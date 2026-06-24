@@ -1,0 +1,25 @@
+sequenceDiagram
+    participant P as Plan / Docs
+    participant A as Actual Code/Test
+    participant H as Hermes CNS
+    participant R as Risk Brain
+    participant X as Action Brain
+    participant PM as PM
+    participant F as Feedback Brain
+
+    H->>P: Retrieve blueprint & decisions
+    H->>A: Retrieve actual state & test status
+    H->>R: Compare plan vs actual
+
+    R-->>H: Risk / Drift / Gap insight event
+    H->>X: Convert decision into approved action
+
+    X-->>PM: Recommend task / approval / doc update
+    PM-->>X: Approve / reject / correct
+
+    X->>A: Agent brief / PR plan / test checklist
+    A-->>H: Result
+
+    H->>F: Store outcome
+    F->>H: Draft policy/trust update
+    F->>P: Suggest doc update if approved

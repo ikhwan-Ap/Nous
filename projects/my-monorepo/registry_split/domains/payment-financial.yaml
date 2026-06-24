@@ -1,0 +1,52 @@
+status: DRAFT_DOMAIN_REGISTRY
+source_batch: T016_BATCH_1000_METADATA_TRIAL.md
+domain: payment_financial
+policy: task_specific_only
+risk_level: critical
+raw_rag_allowed: false
+postgres_raw_import_allowed: false
+entries:
+  - path: final_decision/FINANCIAL_FLOW_CONTRACT.md
+    lifecycle: active
+    authority_level: 1
+    retrieval_policy: allow_task_specific
+    reason: financial flow contract
+  - path: final_agent/project/state/billing/SUBSCRIPTION_CONTRACT.md
+    lifecycle: active
+    authority_level: 2
+    retrieval_policy: allow_task_specific
+    reason: subscription lifecycle contract
+  - path: final_agent/project/state/billing/ENTITLEMENT_RULES.md
+    lifecycle: active
+    authority_level: 2
+    retrieval_policy: allow_task_specific
+    reason: entitlement and billing access control
+  - path: final_agent/project/state/billing/MODULE_REGISTRY.md
+    lifecycle: active
+    authority_level: 2
+    retrieval_policy: allow_task_specific
+    reason: billing module registry
+  - path: docs/FINANCIAL_SCOPE_IMPLEMENTATION_AUDIT.md
+    lifecycle: active
+    authority_level: 4
+    retrieval_policy: allow_task_specific
+    reason: financial implementation audit
+  - path: final_agent/agents/agent-1/AUDIT_PAYMENT_MODEL.md
+    lifecycle: active
+    authority_level: 4
+    retrieval_policy: allow_task_specific
+    reason: payment model audit
+  - path: final_agent/agents/agent-1/AUDIT_PKP_GATE_ARCHITECTURE.md
+    lifecycle: active
+    authority_level: 4
+    retrieval_policy: allow_task_specific
+    reason: PKP/tax gate audit
+required_companion_context:
+  - md_mapping/CONFLICT_MATRIX.md
+  - md_mapping/DECISION_LOG_ADR.md
+  - hermes/PM_DECISION_QUEUE.md
+hard_blocks:
+  - no_payment_flow_change_without_pm
+  - no_tax_or_pkp_change_without_pm
+  - no_gateway_change_without_pm
+  - no_billing_schema_change_without_pm

@@ -1,0 +1,7 @@
+{
+  "hard_block_tokens": 40,
+  "clean_summary_tokens": 2900,
+  "safe_redact_tokens": 1100,
+  "still_blocked_tokens": 150,
+  "total_classification_tokens": 1710
+}

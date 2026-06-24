@@ -1,0 +1,111 @@
+.env
+.env.*
+!.env.example
+node_modules/
+data/telegram-sessions/
+config/hermes-llm.json
+data/hermes_gate_state.json
+config/hermes-llm.json.bak
+*.log
+hermes-server.log
+flowise-foreground.log
+flowise.log
+cloudflared.err
+cloudflared.out
+.n8n-workflow-imported
+.n8n-workflow-imported-v2
+
+# ── Runtime blocklist: local machine state (not source-of-truth) ──
+# Nous/Hermes runtime lives in %LOCALAPPDATA%\hermes; track sanitized configs only in runtime-config/.
+
+# auth / secrets (local credentials, never source)
+config.yaml
+auth.json
+auth.lock
+*.token
+*.key
+*.pem
+
+# SQLite databases (runtime state, user memory, sessions)
+*.db
+*.db-shm
+*.db-wal
+memories/
+
+# caches
+*.cache
+cache/
+audio_cache/
+image_cache/
+
+# logs
+logs/
+
+# sessions
+sessions/
+
+# backups
+*.bak
+*.backup
+*.backup-*
+config.yaml.backup-*
+config.yaml.bak-*
+config.yaml.corrupt-*
+
+# runtime locks
+*.lock
+*.pid
+
+# Nous generated state
+state.json
+gateway_state.json
+gateway.lock
+gateway.pid
+channel_directory.json
+processes.json
+
+# runtime history
+.hermes_history
+.update_check
+
+# skills meta
+*.bundled_manifest
+*.curator_state
+*.usage.json
+*.usage.json.lock
+
+# packaging
+*.egg-info/
+
+# transpiled
+*.pyc
+__pycache__/
+
+# === Runtime/log junk (added 2026-06-19) — regenerable, not source ===
+hermes-mcp.err
+hermes-mcp.out
+data/compression-cache/
+data/hermes_gate_state.json
+# malformed path-join bug dir (Windows HERMES_ROOT join without separator)
+ApplaragonwwwJS-Projecthermes/
+
+# === Artifact lifecycle (added 2026-06-21) ===
+# See projects/_hermes/business_flow_briefs/hermes-v2-artifact-lifecycle.md
+# Layer 1 — Hermes runtime spool (raw, regenerable, NEVER git)
+Hermes/evidence/
+Hermes/tmp/
+Hermes/registry/
+.hermes/runs/
+# Generated graphs (regenerable from source)
+graphify-out/
+projects/*/graphify-out/
+# Graphify 0.15.x runtime state (graph.json, cache, lifecycle metadata) — regenerable, never commit
+.graphify/
+projects/*/.graphify/
+# Legacy/cache scaffolds (kosong; not source-of-truth)
+data/projects/
+config/projects/
+# DB dumps + config backups
+backup-pre-*.sql
+docs/plans/backup-*.sql
+config/*.bak-*

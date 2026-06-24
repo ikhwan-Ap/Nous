@@ -1,0 +1,208 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import {
+  buildExternalWorkerCommand,
+  buildExternalWorkerPrompt,
+  chooseWorkerTool,
+  inferExternalWorkerCraftRole,
+  inferExternalWorkerLane,
+  planExternalWorkerBatches,
+  resolveOpenCodeModel,
+  roleModelLineup,
+  runExternalWorkerBatch,
+  summarizeExternalWorkerEvidence,
+  type ExternalWorkerRunner,
+} from '../external-worker.js';
+
+function fakeHermesRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-external-worker-'));
+  mkdirSync(join(root, 'config'), { recursive: true });
+  writeFileSync(join(root, 'config', 'hermes-llm.json'), JSON.stringify({
+    models: {
+      executor: 'AFR/qwen3-coder-plus',
+      planner: 'cx/gpt-5.5',
+      composer: 'cx/gpt-5.5',
+    },
+    parallel: {
+      enabled: true,
+      mode: 'pool',
+      strategy: 'provider_spread_first',
+      maxActiveBatches: 2,
+      roles: {
+        executor: [
+          'AFR/qwen3-coder-plus',
+          'oc/mimo-v2.5-free',
+          'Executor',
+        ],
+        composer_judge: [
+          'cx/gpt-5.5',
+          'ocg/glm-5',
+        ],
+      },
+    },
+    externalWorkers: {
+      claudeCodeCraftModels: ['anthropic/claude-sonnet-4'],
+    },
+  }, null, 2), 'utf8');
+  return root;
+}
+
+test('external worker: roleModelLineup uses hermes-llm primary + parallel role lineup without remap', () => {
+  const config = {
+    models: { executor: 'AFR/qwen3-coder-plus' },
+    parallel: { roles: { executor: ['AFR/qwen3-coder-plus', 'oc/mimo-v2.5-free', 'Executor'] } },
+  };
+  assert.deepEqual(roleModelLineup(config, 'executor'), [
+    'AFR/qwen3-coder-plus',
+    'oc/mimo-v2.5-free',
+    'Executor',
+  ]);
+});
+
+test('external worker: planner uses maxActiveBatches from config and keeps line order', () => {
+  const root = fakeHermesRoot();
+  const batches = planExternalWorkerBatches({ hermesRoot: root, role: 'executor' });
+  assert.equal(batches.length, 2);
+  assert.equal(batches[0].model, 'AFR/qwen3-coder-plus');
+  assert.equal(batches[1].model, 'oc/mimo-v2.5-free');
+  assert.equal(batches[0].tool, 'opencode');
+  assert.equal(batches[1].tool, 'opencode');
+});
+
+test('external worker: composer role maps to composer_judge pool and non-executor roles keep their role even with craft-like task text', () => {
+  const root = fakeHermesRoot();
+  const batches = planExternalWorkerBatches({ hermesRoot: root, role: 'composer', maxBatches: 2 });
+  assert.deepEqual(batches.map((b) => b.model), ['cx/gpt-5.5', 'ocg/glm-5']);
+  const planner = planExternalWorkerBatches({ hermesRoot: root, role: 'planner', task: 'fix Tailwind shadcn layout', maxBatches: 1 });
+  assert.equal(planner[0].role, 'planner');
+  assert.equal(planner[0].tool, 'opencode');
+});
+
+test('external worker: chooseWorkerTool only sends Claude-family models to Claude Code in craft lane', () => {
+  assert.equal(chooseWorkerTool('anthropic/claude-sonnet-4', ['opencode', 'claude-code']), 'opencode');
+  assert.equal(chooseWorkerTool('anthropic/claude-sonnet-4', ['opencode', 'claude-code'], 'claude_code_craft'), 'claude-code');
+  assert.equal(chooseWorkerTool('AFR/qwen3-coder-plus', ['opencode', 'claude-code'], 'claude_code_craft'), 'opencode');
+});
+
+test('external worker: craft role inference keeps planner/audit/judge in-process and marks selected executor specialties', () => {
+  assert.equal(inferExternalWorkerLane('planner', 'edit UI'), 'composer_in_process');
+  assert.equal(inferExternalWorkerCraftRole('executor', 'fix Tailwind shadcn table layout'), 'ui_executor');
+  assert.equal(inferExternalWorkerCraftRole('executor', 'repair tsc typecheck error'), 'diff_surgeon');
+  assert.equal(inferExternalWorkerCraftRole('executor', 'fix failing Playwright e2e spec'), 'test_repair');
+  assert.equal(inferExternalWorkerCraftRole('executor', 'review diff for edge case regression risk'), 'pr_reviewer_craft');
+});
+
+test('external worker: craft task prepends configured Claude Code craft model and marks specialty role', () => {
+  const root = fakeHermesRoot();
+  const batches = planExternalWorkerBatches({ hermesRoot: root, role: 'executor', task: 'fix Tailwind shadcn table layout', maxBatches: 2 });
+  assert.equal(batches[0].role, 'ui_executor');
+  assert.equal(batches[0].model, 'anthropic/claude-sonnet-4');
+  assert.equal(batches[0].tool, 'claude-code');
+  assert.equal(batches[1].tool, 'opencode');
+});
+
+test('external worker: opencode command maps raw router model to configured role alias', () => {
+  const batch = { id: 'executor-1', role: 'executor', tool: 'opencode' as const, model: 'AFR/qwen3-coder-plus', batchIndex: 0, source: 'primary' as const };
+  const command = buildExternalWorkerCommand(batch, 'do work', {});
+  assert.equal(resolveOpenCodeModel(batch), '9router/Executor');
+  assert.equal(command.args[0], 'run');
+  assert.equal(command.args[1], '--model');
+  assert.equal(command.args[2], '9router/Executor');
+  assert.equal(command.args[3], 'do work');
+});
+
+test('external worker: Claude Code command pins Anthropic slots and narrows tools for craft role', () => {
+  const command = buildExternalWorkerCommand({ id: 'ui_executor-1', role: 'ui_executor', tool: 'claude-code', model: 'anthropic/claude-opus-4', batchIndex: 0, source: 'parallel' }, 'do work', {});
+  assert.equal(command.args[0], '-p');
+  assert.equal(command.args[1], 'do work');
+  assert.match(command.args.join(' '), /--max-turns 8/);
+  assert.match(command.args.join(' '), /--allowedTools Read Edit Bash\(npm run typecheck\)/);
+  assert.equal(command.env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'anthropic/claude-opus-4');
+  assert.equal(command.env.ANTHROPIC_DEFAULT_SONNET_MODEL, 'anthropic/claude-opus-4');
+  assert.equal(command.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'anthropic/claude-opus-4');
+});
+
+test('external worker: prompt includes strict worker JSON contract', () => {
+  const prompt = buildExternalWorkerPrompt('fix thing', 'evidence here');
+  assert.match(prompt, /fix thing/);
+  assert.match(prompt, /evidence here/);
+  assert.match(prompt, /WAJIB output JSON valid saja/);
+});
+
+test('external worker: runner output becomes parsed worker evidence', () => {
+  const calls: Array<{ command: string; args: string[] }> = [];
+  const runner: ExternalWorkerRunner = (command, args) => {
+    calls.push({ command, args });
+    return {
+      status: 0,
+      stdout: JSON.stringify({
+        role: 'executor',
+        verdict: 'PASS',
+        confidence: 0.88,
+        files: ['a.ts'],
+        patchIntent: ['ok'],
+        commands: [],
+        patches: [],
+        blockers: [],
+        needsJudge: false,
+      }),
+      stderr: '',
+    };
+  };
+  const evidence = runExternalWorkerBatch({
+    batch: { id: 'executor-1', role: 'executor', tool: 'opencode', model: 'AFR/qwen3-coder-plus', batchIndex: 0, source: 'primary' },
+    task: 'fix',
+    cwd: process.cwd(),
+    runner,
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(evidence.exitCode, 0);
+  assert.equal(evidence.parsed.ok, true);
+  if (evidence.parsed.ok) assert.equal(evidence.parsed.contract.verdict, 'PASS');
+  assert.match(summarizeExternalWorkerEvidence([evidence]), /executor-1 tool=opencode model=AFR\/qwen3-coder-plus exit=0 parsed=PASS\/0.88/);
+});
+
+test('external worker: runId creates isolated per-worker mutable runtime dirs', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-external-worker-run-'));
+  const calls: Array<{ env: NodeJS.ProcessEnv; args: string[] }> = [];
+  const runner: ExternalWorkerRunner = (_command, args, options) => {
+    calls.push({ env: options.env, args });
+    return {
+      status: 0,
+      stdout: JSON.stringify({
+        role: 'executor',
+        verdict: 'PASS',
+        confidence: 0.8,
+        files: [],
+        patchIntent: 'none',
+        commands: [],
+        patches: [],
+        blockers: [],
+        needsJudge: false,
+      }),
+      stderr: '',
+    };
+  };
+
+  const evidence = runExternalWorkerBatch({
+    batch: { id: 'executor-1', role: 'executor', tool: 'opencode', model: 'AFR/qwen3-coder-plus', batchIndex: 0, source: 'primary' },
+    task: 'fix',
+    cwd: root,
+    runId: 'run-123',
+    runner,
+  });
+
+  assert.equal(evidence.parsed.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].args[2], '9router/Executor');
+  const base = join(root, '.hermes', 'runs', 'run-123', 'external-workers', 'executor-1');
+  assert.equal(calls[0].env.XDG_DATA_HOME, join(base, 'data'));
+  assert.equal(calls[0].env.XDG_CACHE_HOME, join(base, 'cache'));
+  assert.equal(calls[0].env.TMPDIR, join(base, 'tmp'));
+  assert.equal(existsSync(join(base, 'data')), true);
+  assert.equal(existsSync(join(base, 'cache')), true);
+  assert.equal(existsSync(join(base, 'tmp')), true);
+});

@@ -1,0 +1,757 @@
+{
+  "batchId": "COMPANION_B2_58_CLEAN_SUMMARY",
+  "generatedAt": "2026-06-06T11:09:52.026Z",
+  "source": "BATCH_2_RESTRICTED_TRIAGE — PM approved 58 clean summary candidates as companion context (DEC-006)",
+  "total": 58,
+  "byAnchor": {
+    "operations-clean-summary.md": {
+      "count": 40,
+      "files": [
+        {
+          "path": "md_mapping/DECISION_LOG_ADR.md",
+          "tier": 3
+        },
+        {
+          "path": "md_mapping/SUMMARY.md",
+          "tier": 3
+        },
+        {
+          "path": "final_agent/REFERENCE/outputs/programmer-generic/FIX_VERIFICATION_REPORT.md",
+          "tier": 3
+        },
+        {
+          "path": "agent-audit/module-flow-audit/BUG_RISK_REGISTER.md",
+          "tier": 5
+        },
+        {
+          "path": "agent-audit/module-flow-audit/FINAL_RECOMMENDATION.md",
+          "tier": 5
+        },
+        {
+          "path": "agent-audit/module-flow-audit/FRONTEND_API_DB_TRACE.md",
+          "tier": 5
+        },
+        {
+          "path": "agent-audit/module-flow-audit/MODULE_AUDIT_SUMMARY.md",
+          "tier": 5
+        },
+        {
+          "path": "agent-audit/module-flow-audit/README.md",
+          "tier": 5
+        },
+        {
+          "path": "docs/CORE_STABILIZATION_STRICT_CONTRACT_V2_CODEBASE_ALIGNED.md",
+          "tier": 4
+        },
+        {
+          "path": "docs/CORE_STABILIZATION_STRICT_CONTRACT.md",
+          "tier": 4
+        },
+        {
+          "path": "docs/FINAL_QA_ARCHITECTURE_REPORT.md",
+          "tier": 4
+        },
+        {
+          "path": "docs/GEMINI_REVIEW_V1.md",
+          "tier": 4
+        },
+        {
+          "path": "docs/IMPLEMENTATION_SUMMARY.md",
+          "tier": 4
+        },
+        {
+          "path": "docs/MODULE_FLOW_AUDIT_VISUAL_MAP_PROMPT.md",
+          "tier": 4
+        },
+        {
+          "path": "docs/P1_RETAIL_KILOAN_HANDOFF_REPORT.md",
+          "tier": 4
+        },
+        {
+          "path": "docs/REPORT.md",
+          "tier": 4
+        },
+        {
+          "path": "docs/REPORTS_ROUTE_SPLIT_AUDIT.md",
+          "tier": 4
+        },
+        {
+          "path": "docs/SETTINGS_ROUTE_SPLIT_AUDIT.md",
+          "tier": 4
+        },
+        {
+          "path": "resume_pm/00_OVERVIEW.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/04_T007_BUNDLE_DEDUCTION.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/20_AGENT1_TAKEOVER_UX_BATCH.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/23_Q2_Q3_TEMPLATE_AND_PENDING_ORDERS.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/24_FOLLOWUPS_DONE.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/25_MODULE_MAPPING_COMPLETE.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/30_UI_CONSISTENCY_SWEEP.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/99_SMOKE_TEST_CHECKLIST.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/agent_2_sprint2_complete.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/audit-frontend/CONTRACT_COMPLIANCE.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/audit-frontend/FRONTEND_AUDIT_SUMMARY.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/CURRENT_CHANGE_IMPACT_SUMMARY.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/CURRENT_SIDEBAR_MODULE_REVIEW_AND_TASKS.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/new_concept/FINAL_AGENT_V10_GAP_SUMMARY.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/OPERATIONAL_3_MODULE_CHECKLIST.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/OPERATIONAL_MODULE_SEPARATION.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/REDESIGN_LOCATION_CONTEXT_MAP.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/REDESIGN_MAP.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/SMOKE_BLOCKING_SUPERADMIN_02_06_2026.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/SUPERADMIN_MODULE_BOUNDARY.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/UU_PDP_COMPLIANCE_ANALYSIS.md",
+          "tier": 5
+        },
+        {
+          "path": "agent/programmer/output/FIX_VERIFICATION_REPORT.md",
+          "tier": 3
+        }
+      ]
+    },
+    "stock-clean-summary.md": {
+      "count": 6,
+      "files": [
+        {
+          "path": "agent-audit/module-flow-audit/STOCK_REPORT_ACCOUNTING_IMPACT.md",
+          "tier": 5
+        },
+        {
+          "path": "docs/FINAL_INVENTORY_PHASE_CLOSEOUT_SUMMARY.md",
+          "tier": 4
+        },
+        {
+          "path": "docs/FINAL_RESTAURANT_INVENTORY_HANDOFF_REPORT.md",
+          "tier": 4
+        },
+        {
+          "path": "docs/RESTAURANT_INVENTORY_SMOKE_TEST_REPORT.md",
+          "tier": 4
+        },
+        {
+          "path": "docs/T005_INVENTORY_PRODUCT_FORM_UX_SAFETY_PASS_REPORT.md",
+          "tier": 4
+        },
+        {
+          "path": "resume_pm/21_Q4_STOCK_OPNAME_PERMISSION_MITIGATION.md",
+          "tier": 5
+        }
+      ]
+    },
+    "rbac-security-clean-summary.md": {
+      "count": 6,
+      "files": [
+        {
+          "path": "agent-audit/module-flow-audit/TENANT_BRANCH_SCOPE_AUDIT.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/09_T014_REVALIDATE_PERMISSION.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/25_NOTIFICATION_AUDIT_FIX_SESSION.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/31_SESSION_HANDOFF_AGENT1.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/audit-frontend/PAGE_GUARD_MATRIX.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/new_concept/MIMO_FULLSTACK_AGENT_OS_V10_ENFORCED_GUARDRAILS.md",
+          "tier": 5
+        }
+      ]
+    },
+    "payment-financial-clean-summary.md": {
+      "count": 1,
+      "files": [
+        {
+          "path": "docs/FINANCIAL_SCOPE_IMPLEMENTATION_AUDIT.md",
+          "tier": 4
+        }
+      ]
+    },
+    "notification-clean-summary.md": {
+      "count": 5,
+      "files": [
+        {
+          "path": "resume_pm/22_Q1_WHATSAPP_BAILEYS_MITIGATION.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/26_NOTIFICATION_GAP_ANALYSIS.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/27_NOTIFICATION_THIRD_PASS_FIX.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/28_NOTIFICATION_RUNTIME_INTEGRATION.md",
+          "tier": 5
+        },
+        {
+          "path": "resume_pm/29_NOTIFICATION_STRICT_RUNTIME_STABILIZATION.md",
+          "tier": 5
+        }
+      ]
+    }
+  },
+  "entries": [
+    {
+      "path": "md_mapping/DECISION_LOG_ADR.md",
+      "tier": 3,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "mapping"
+      ]
+    },
+    {
+      "path": "md_mapping/SUMMARY.md",
+      "tier": 3,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "mapping"
+      ]
+    },
+    {
+      "path": "final_agent/REFERENCE/outputs/programmer-generic/FIX_VERIFICATION_REPORT.md",
+      "tier": 3,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "agent"
+      ]
+    },
+    {
+      "path": "agent-audit/module-flow-audit/BUG_RISK_REGISTER.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "agent"
+      ]
+    },
+    {
+      "path": "agent-audit/module-flow-audit/FINAL_RECOMMENDATION.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "agent"
+      ]
+    },
+    {
+      "path": "agent-audit/module-flow-audit/FRONTEND_API_DB_TRACE.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "agent"
+      ]
+    },
+    {
+      "path": "agent-audit/module-flow-audit/MODULE_AUDIT_SUMMARY.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "agent"
+      ]
+    },
+    {
+      "path": "agent-audit/module-flow-audit/README.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "agent"
+      ]
+    },
+    {
+      "path": "agent-audit/module-flow-audit/STOCK_REPORT_ACCOUNTING_IMPACT.md",
+      "tier": 5,
+      "anchor": "stock-clean-summary.md",
+      "domains": [
+        "stock",
+        "inventory",
+        "agent"
+      ]
+    },
+    {
+      "path": "agent-audit/module-flow-audit/TENANT_BRANCH_SCOPE_AUDIT.md",
+      "tier": 5,
+      "anchor": "rbac-security-clean-summary.md",
+      "domains": [
+        "auth",
+        "security",
+        "agent"
+      ]
+    },
+    {
+      "path": "docs/CORE_STABILIZATION_STRICT_CONTRACT_V2_CODEBASE_ALIGNED.md",
+      "tier": 4,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "docs/CORE_STABILIZATION_STRICT_CONTRACT.md",
+      "tier": 4,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "docs/FINAL_INVENTORY_PHASE_CLOSEOUT_SUMMARY.md",
+      "tier": 4,
+      "anchor": "stock-clean-summary.md",
+      "domains": [
+        "stock",
+        "inventory"
+      ]
+    },
+    {
+      "path": "docs/FINAL_QA_ARCHITECTURE_REPORT.md",
+      "tier": 4,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "docs/FINAL_RESTAURANT_INVENTORY_HANDOFF_REPORT.md",
+      "tier": 4,
+      "anchor": "stock-clean-summary.md",
+      "domains": [
+        "stock",
+        "inventory",
+        "operations"
+      ]
+    },
+    {
+      "path": "docs/FINANCIAL_SCOPE_IMPLEMENTATION_AUDIT.md",
+      "tier": 4,
+      "anchor": "payment-financial-clean-summary.md",
+      "domains": [
+        "payment",
+        "financial"
+      ]
+    },
+    {
+      "path": "docs/GEMINI_REVIEW_V1.md",
+      "tier": 4,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "docs/IMPLEMENTATION_SUMMARY.md",
+      "tier": 4,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "docs/MODULE_FLOW_AUDIT_VISUAL_MAP_PROMPT.md",
+      "tier": 4,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "docs/P1_RETAIL_KILOAN_HANDOFF_REPORT.md",
+      "tier": 4,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "docs/REPORT.md",
+      "tier": 4,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "docs/REPORTS_ROUTE_SPLIT_AUDIT.md",
+      "tier": 4,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "docs/RESTAURANT_INVENTORY_SMOKE_TEST_REPORT.md",
+      "tier": 4,
+      "anchor": "stock-clean-summary.md",
+      "domains": [
+        "stock",
+        "inventory",
+        "operations"
+      ]
+    },
+    {
+      "path": "docs/SETTINGS_ROUTE_SPLIT_AUDIT.md",
+      "tier": 4,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "docs/T005_INVENTORY_PRODUCT_FORM_UX_SAFETY_PASS_REPORT.md",
+      "tier": 4,
+      "anchor": "stock-clean-summary.md",
+      "domains": [
+        "stock",
+        "inventory"
+      ]
+    },
+    {
+      "path": "resume_pm/00_OVERVIEW.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/04_T007_BUNDLE_DEDUCTION.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/09_T014_REVALIDATE_PERMISSION.md",
+      "tier": 5,
+      "anchor": "rbac-security-clean-summary.md",
+      "domains": [
+        "auth",
+        "security"
+      ]
+    },
+    {
+      "path": "resume_pm/20_AGENT1_TAKEOVER_UX_BATCH.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "agent"
+      ]
+    },
+    {
+      "path": "resume_pm/21_Q4_STOCK_OPNAME_PERMISSION_MITIGATION.md",
+      "tier": 5,
+      "anchor": "stock-clean-summary.md",
+      "domains": [
+        "stock",
+        "inventory",
+        "auth",
+        "security"
+      ]
+    },
+    {
+      "path": "resume_pm/22_Q1_WHATSAPP_BAILEYS_MITIGATION.md",
+      "tier": 5,
+      "anchor": "notification-clean-summary.md",
+      "domains": [
+        "notification"
+      ]
+    },
+    {
+      "path": "resume_pm/23_Q2_Q3_TEMPLATE_AND_PENDING_ORDERS.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/24_FOLLOWUPS_DONE.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/25_MODULE_MAPPING_COMPLETE.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/25_NOTIFICATION_AUDIT_FIX_SESSION.md",
+      "tier": 5,
+      "anchor": "rbac-security-clean-summary.md",
+      "domains": [
+        "auth",
+        "security",
+        "notification"
+      ]
+    },
+    {
+      "path": "resume_pm/26_NOTIFICATION_GAP_ANALYSIS.md",
+      "tier": 5,
+      "anchor": "notification-clean-summary.md",
+      "domains": [
+        "notification"
+      ]
+    },
+    {
+      "path": "resume_pm/27_NOTIFICATION_THIRD_PASS_FIX.md",
+      "tier": 5,
+      "anchor": "notification-clean-summary.md",
+      "domains": [
+        "notification"
+      ]
+    },
+    {
+      "path": "resume_pm/28_NOTIFICATION_RUNTIME_INTEGRATION.md",
+      "tier": 5,
+      "anchor": "notification-clean-summary.md",
+      "domains": [
+        "notification"
+      ]
+    },
+    {
+      "path": "resume_pm/29_NOTIFICATION_STRICT_RUNTIME_STABILIZATION.md",
+      "tier": 5,
+      "anchor": "notification-clean-summary.md",
+      "domains": [
+        "notification"
+      ]
+    },
+    {
+      "path": "resume_pm/30_UI_CONSISTENCY_SWEEP.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/31_SESSION_HANDOFF_AGENT1.md",
+      "tier": 5,
+      "anchor": "rbac-security-clean-summary.md",
+      "domains": [
+        "auth",
+        "security",
+        "agent"
+      ]
+    },
+    {
+      "path": "resume_pm/99_SMOKE_TEST_CHECKLIST.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/agent_2_sprint2_complete.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "agent"
+      ]
+    },
+    {
+      "path": "resume_pm/audit-frontend/CONTRACT_COMPLIANCE.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/audit-frontend/FRONTEND_AUDIT_SUMMARY.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/audit-frontend/PAGE_GUARD_MATRIX.md",
+      "tier": 5,
+      "anchor": "rbac-security-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/CURRENT_CHANGE_IMPACT_SUMMARY.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/CURRENT_SIDEBAR_MODULE_REVIEW_AND_TASKS.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/new_concept/FINAL_AGENT_V10_GAP_SUMMARY.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "agent"
+      ]
+    },
+    {
+      "path": "resume_pm/new_concept/MIMO_FULLSTACK_AGENT_OS_V10_ENFORCED_GUARDRAILS.md",
+      "tier": 5,
+      "anchor": "rbac-security-clean-summary.md",
+      "domains": [
+        "agent"
+      ]
+    },
+    {
+      "path": "resume_pm/OPERATIONAL_3_MODULE_CHECKLIST.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/OPERATIONAL_MODULE_SEPARATION.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/REDESIGN_LOCATION_CONTEXT_MAP.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/REDESIGN_MAP.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/SMOKE_BLOCKING_SUPERADMIN_02_06_2026.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/SUPERADMIN_MODULE_BOUNDARY.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "resume_pm/UU_PDP_COMPLIANCE_ANALYSIS.md",
+      "tier": 5,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "general"
+      ]
+    },
+    {
+      "path": "agent/programmer/output/FIX_VERIFICATION_REPORT.md",
+      "tier": 3,
+      "anchor": "operations-clean-summary.md",
+      "domains": [
+        "agent"
+      ]
+    }
+  ],
+  "mode": "companion_context_only_no_raw_embedding",
+  "phase4Runtime": "NOT_ENABLED",
+  "hardBlocked": [
+    "22 safe after redaction: DEFERRED",
+    "15 still blocked: DEFERRED",
+    "19 hard blocked: DO NOT TOUCH"
+  ]
+}

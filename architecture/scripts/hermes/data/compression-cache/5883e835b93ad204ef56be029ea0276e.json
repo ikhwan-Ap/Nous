@@ -1,0 +1,12 @@
+{
+  "key": "5883e835b93ad204ef56be029ea0276e",
+  "source": "tool_output",
+  "rawChars": 31,
+  "summaryChars": 17,
+  "createdAt": "2026-06-22T06:28:42.024Z",
+  "expiresAt": "2026-06-23T06:28:42.024Z",
+  "summary": "compressed tool A",
+  "originalSize": 31,
+  "compressedSize": 17,
+  "compressedContent": "compressed tool A"
+}

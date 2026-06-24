@@ -1,0 +1,8 @@
+{
+  "input": "SmartPOS button normalization review. Assess admin create/add button consistency across modules — label text (Tambah vs Add vs Create vs Buat), placement (header vs inline), and icon usage. Identify which modules need normalization.",
+  "mode": "team_review",
+  "roles": ["reviewer", "audit", "qa"],
+  "parallel": true,
+  "pmApproved": false,
+  "timeoutMs": 60000
+}

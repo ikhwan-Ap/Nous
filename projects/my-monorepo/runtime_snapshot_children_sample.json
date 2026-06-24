@@ -1,0 +1,48 @@
+{
+  "status": "RUNTIME_SNAPSHOT_CHILDREN_PASS",
+  "generatedAt": "2026-06-06",
+  "script": "projects/my-monorepo/test/runtime-snapshot-children-sample.cjs",
+  "endpoint": "/api/v1/table-sessions/cmq1tu9bn000auoi4p6y7oq51",
+  "tableSessionId": "cmq1tu9bn000auoi4p6y7oq51",
+  "productId": "cmq1tlxwo0001uoy4l3jafinh",
+  "itemName": "Hermes Paket Runtime Audit",
+  "childrenCount": 2,
+  "snapshot": {
+    "sku": "HERMES-PKG-001",
+    "kind": "bundle",
+    "name": "Hermes Paket Runtime Audit",
+    "unit": "paket",
+    "source": "kds-order",
+    "children": [
+      {
+        "productId": "cmq1sxmd800czuo8k0wg4243q",
+        "name": "Nasi Putih",
+        "sku": "RST-MKN-005",
+        "unit": "porsi",
+        "quantity": 1,
+        "unitPrice": 5000,
+        "subtotal": 5000,
+        "itemType": "stockable",
+        "productType": "simple",
+        "isOptional": false,
+        "notes": null
+      },
+      {
+        "productId": "cmq1sxmdd00d3uo8k7jiwwv4r",
+        "name": "Es Teh Manis",
+        "sku": "RST-MNM-001",
+        "unit": "porsi",
+        "quantity": 1,
+        "unitPrice": 8000,
+        "subtotal": 8000,
+        "itemType": "stockable",
+        "productType": "simple",
+        "isOptional": false,
+        "notes": null
+      }
+    ],
+    "itemType": "package",
+    "quantity": 1,
+    "productType": "bundle"
+  }
+}

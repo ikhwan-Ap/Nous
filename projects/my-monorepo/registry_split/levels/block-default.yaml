@@ -1,0 +1,5 @@
+status: DRAFT_LEVEL_REGISTRY
+policy: block_default
+source_batch: T016_BATCH_1000_METADATA_TRIAL.md
+count_from_batch_1000: 158
+rule: archived/stale/blocked/unmapped/default-unsafe files must not enter default boot context

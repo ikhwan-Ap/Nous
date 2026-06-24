@@ -1,0 +1,43 @@
+analyzers:
+  risk_brain:
+    listens_to:
+      - CANONICAL_STATE_UPDATED
+      - RAW_EVENT:TEST_FAILED
+      - RAW_EVENT:GIT_DIFF_SUMMARY
+      - DECISION_EVENT:PM_DECISION_RECORDED
+    ignores:
+      - RISK_INSIGHT_EVENT
+      - REPORT_CREATED
+      - ACTION_CREATED
+    max_generation: 1
+    cooldown_seconds: 300
+
+  evidence_quality_brain:
+    listens_to:
+      - CANONICAL_STATE_UPDATED
+      - RAW_EVENT:DOC_UPDATED
+      - RAW_EVENT:GIT_DIFF_SUMMARY
+      - DECISION_EVENT:PM_DECISION_RECORDED
+    ignores:
+      - EVIDENCE_INSIGHT_EVENT
+    max_generation: 1
+    cooldown_seconds: 600
+
+  complexity_brain:
+    listens_to:
+      - RAW_EVENT:GIT_DIFF_SUMMARY
+      - CANONICAL_STATE_UPDATED
+    ignores:
+      - COMPLEXITY_INSIGHT_EVENT
+    max_generation: 1
+    cooldown_seconds: 900
+
+  forecast_brain:
+    listens_to:
+      - ACTION_EVENT:TASK_COMPLETED
+      - FEEDBACK_EVENT:OUTCOME_RECORDED
+      - ANALYTICAL_STATE_UPDATED
+    ignores:
+      - FORECAST_INSIGHT_EVENT
+    max_generation: 1
+    cooldown_seconds: 3600

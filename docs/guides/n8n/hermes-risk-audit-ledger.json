@@ -1,0 +1,30 @@
+{
+  "id": "hermesRiskAuditLedgerV2",
+  "name": "Hermes Control Room v2 - Risk & Audit Ledger",
+  "active": true,
+  "nodes": [
+    { "parameters": {}, "id": "manual", "name": "Manual Trigger", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [0, 0] },
+    { "parameters": { "httpMethod": "POST", "path": "hermes-risk-audit-ledger", "responseMode": "lastNode", "options": {} }, "id": "webhook", "name": "Risk Audit Webhook", "type": "n8n-nodes-base.webhook", "typeVersion": 2, "position": [0, 220], "webhookId": "hermes-risk-audit-ledger" },
+    { "parameters": { "assignments": { "assignments": [
+      { "id": "source", "name": "source", "value": "={{ $json.source || 'n8n' }}", "type": "string" },
+      { "id": "eventType", "name": "eventType", "value": "={{ $json.eventType || 'manual_check' }}", "type": "string" },
+      { "id": "severity", "name": "severity", "value": "={{ $json.severity || 'low' }}", "type": "string" },
+      { "id": "summary", "name": "summary", "value": "={{ $json.summary || $json.message || 'manual audit check' }}", "type": "string" }
+    ] }, "options": {} }, "id": "normalize", "name": "Normalize Event", "type": "n8n-nodes-base.set", "typeVersion": 3.4, "position": [220, 0] },
+    { "parameters": { "jsCode": "const allowed = new Set(['low', 'medium', 'high', 'critical']);\nlet severity = String($json.severity || 'low').toLowerCase();\nif (!allowed.has(severity)) severity = 'medium';\nconst alert = severity === 'high' || severity === 'critical';\nreturn [{ json: { ...$json, severity, alert, alertPacket: alert ? `PM ALERT: ${severity.toUpperCase()} - ${$json.summary}` : null } }];" }, "id": "classify", "name": "Classify Severity", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [460, 0] },
+    { "parameters": { "method": "POST", "url": "http://127.0.0.1:8731/api/audit/events", "sendHeaders": true, "headerParameters": { "parameters": [{ "name": "Authorization", "value": "={{ 'Bearer ' + ($env.HERMES_V2_API_TOKEN || '') }}" }, { "name": "Content-Type", "value": "application/json" }] }, "sendBody": true, "specifyBody": "json", "jsonBody": "={\n  \"source\": {{ JSON.stringify($json.source) }},\n  \"eventType\": {{ JSON.stringify($json.eventType) }},\n  \"severity\": {{ JSON.stringify($json.severity) }},\n  \"summary\": {{ JSON.stringify($json.summary) }},\n  \"projectSlug\": \"my-monorepo\",\n  \"payload\": {{ JSON.stringify($json) }}\n}", "options": { "response": { "response": { "responseFormat": "json", "fullResponse": false } } } }, "id": "write", "name": "Write Audit Event", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [700, 0], "retryOnFail": true, "maxTries": 3, "waitBetweenTries": 5000 },
+    { "parameters": { "conditions": { "boolean": [{ "value1": "={{ $('Classify Severity').item.json.alert === true }}", "value2": true }] } }, "id": "alert", "name": "PM Alert Needed?", "type": "n8n-nodes-base.if", "typeVersion": 1, "position": [940, 0] },
+    { "parameters": { "method": "POST", "url": "http://127.0.0.1:8731/api/audit/events", "sendHeaders": true, "headerParameters": { "parameters": [{ "name": "Authorization", "value": "={{ 'Bearer ' + ($env.HERMES_V2_API_TOKEN || '') }}" }, { "name": "Content-Type", "value": "application/json" }] }, "sendBody": true, "specifyBody": "json", "jsonBody": "={\n  \"source\": \"n8n\",\n  \"eventType\": \"pm_alert_placeholder\",\n  \"projectSlug\": \"my-monorepo\",\n  \"severity\": {{ JSON.stringify($('Classify Severity').item.json.severity) }},\n  \"summary\": {{ JSON.stringify($('Classify Severity').item.json.alertPacket) }},\n  \"payload\": {{ JSON.stringify($('Classify Severity').item.json) }}\n}", "options": { "response": { "response": { "responseFormat": "json", "fullResponse": false } } } }, "id": "pmAlert", "name": "PM Alert Placeholder", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [1180, -80], "retryOnFail": true, "maxTries": 3, "waitBetweenTries": 5000 },
+    { "parameters": { "method": "GET", "url": "http://127.0.0.1:8731/api/audit/events?limit=20", "sendHeaders": true, "headerParameters": { "parameters": [{ "name": "Authorization", "value": "={{ 'Bearer ' + ($env.HERMES_V2_API_TOKEN || '') }}" }] }, "options": { "response": { "response": { "responseFormat": "json", "fullResponse": false } } } }, "id": "read", "name": "Read Audit Events", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [1180, 120], "retryOnFail": true, "maxTries": 3, "waitBetweenTries": 5000 }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Normalize Event", "type": "main", "index": 0 }]] },
+    "Risk Audit Webhook": { "main": [[{ "node": "Normalize Event", "type": "main", "index": 0 }]] },
+    "Normalize Event": { "main": [[{ "node": "Classify Severity", "type": "main", "index": 0 }]] },
+    "Classify Severity": { "main": [[{ "node": "Write Audit Event", "type": "main", "index": 0 }]] },
+    "Write Audit Event": { "main": [[{ "node": "PM Alert Needed?", "type": "main", "index": 0 }]] },
+    "PM Alert Needed?": { "main": [[{ "node": "PM Alert Placeholder", "type": "main", "index": 0 }], [{ "node": "Read Audit Events", "type": "main", "index": 0 }]] },
+    "PM Alert Placeholder": { "main": [[{ "node": "Read Audit Events", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1", "errorWorkflow": "hermes-error-handler" }
+}

@@ -1,0 +1,14 @@
+{
+  "batchId": "BATCH_2_RESTRICTED_TRIAGE",
+  "generatedAt": "2026-06-06T11:04:18.178Z",
+  "totalTriaged": 114,
+  "summary": {
+    "hard_block": 4,
+    "pii_block": 0,
+    "payment_sensitive": 7,
+    "production_sensitive": 8,
+    "clean_summary_candidate": 58,
+    "safe_after_redaction": 22,
+    "still_needs_pm_review": 15
+  }
+}

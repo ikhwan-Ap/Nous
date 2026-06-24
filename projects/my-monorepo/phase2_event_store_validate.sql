@@ -1,0 +1,3 @@
+SELECT 'phase2_event_count' AS check_name, count(*) AS actual, 5 AS expected FROM events e JOIN projects p ON p.id = e.project_id WHERE p.slug = 'my-monorepo' AND e.idempotency_key LIKE '%:my-monorepo:%';
+SELECT 'phase2_canonical_state' AS check_name, state_version, last_event_sequence, projection_status FROM canonical_states cs JOIN projects p ON p.id = cs.project_id WHERE p.slug = 'my-monorepo' ORDER BY state_version DESC LIMIT 1;
+SELECT 'phase2_raw_rag_blocked' AS check_name, state->'blocked' AS blocked FROM canonical_states cs JOIN projects p ON p.id = cs.project_id WHERE p.slug = 'my-monorepo' ORDER BY state_version DESC LIMIT 1;

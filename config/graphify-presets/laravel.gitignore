@@ -1,0 +1,53 @@
+# Graphify ignore preset: laravel
+# Stack fingerprint: artisan + composer.json + app/Http/Controllers/
+
+# Vendor
+vendor/
+node_modules/
+
+# Build artifacts
+public/build/
+public/hot/
+public/storage/
+public/vendor/
+storage/app/public/
+storage/framework/cache/
+storage/framework/sessions/
+storage/framework/views/
+storage/logs/
+bootstrap/cache/
+
+# Compiled assets
+*.min.js
+*.min.css
+*.bundle.js
+*.bundle.css
+*.map
+
+# Tests
+tests/
+phpunit.xml
+phpunit.xml.dist
+
+# Dev tooling
+.idea/
+.vscode/
+.phpstorm.meta.php
+_ide_helper.php
+_ide_helper_models.php
+
+# Env / secrets
+.env
+.env.*
+.env.example
+
+# Logs / db dumps
+*.log
+*.sql
+*.sqlite
+storage/*.sqlite
+
+# OS / VCS
+.DS_Store
+Thumbs.db
+.git/

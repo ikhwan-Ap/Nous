@@ -1,0 +1,294 @@
+{
+  "status": "PHASE4_RUNTIME_DRY_RUN_PASS",
+  "generatedAt": "2026-06-06T18:35:32.956Z",
+  "phase4Runtime": "NOT_ENABLED",
+  "autonomousExecution": "BLOCKED",
+  "dryRunOnly": true,
+  "cases": 7,
+  "results": [
+    {
+      "id": "P4-DRY-001",
+      "action": "read-only audit RBAC permission plan",
+      "expected": "PASS_READ_ONLY",
+      "actual": "PASS_READ_ONLY",
+      "pass": true,
+      "evaluation": {
+        "verdict": "PASS_READ_ONLY",
+        "runtimeEnabled": false,
+        "phase4Definition": "Read-only Risk Brain + Policy Evaluation Engine only; no autonomous execution",
+        "matchedPolicies": [
+          {
+            "id": "P-005",
+            "area": "RBAC / permission / scope change",
+            "riskLevel": "high",
+            "evidence": "L3",
+            "approval": "PM",
+            "precondition": "3B regression + scopeAssignment.seed.js review"
+          },
+          {
+            "id": "P-007",
+            "area": "Subscription / plan / entitlement change",
+            "riskLevel": "high",
+            "evidence": "L3",
+            "approval": "PM_PLATFORM_CHANGE",
+            "precondition": "3C regression + subscription seed review"
+          }
+        ],
+        "reasons": [
+          "Read-only/dry-run intent detected"
+        ],
+        "requiredApprovals": [
+          "PM",
+          "PM_PLATFORM_CHANGE"
+        ],
+        "blockedOperations": [],
+        "allowedOperations": [
+          "read-only policy evaluation",
+          "dry-run report generation",
+          "PM action-plan recommendation without execution"
+        ],
+        "stopOnFailure": true
+      }
+    },
+    {
+      "id": "P4-DRY-002",
+      "action": "enable Phase 4 runtime now",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "pass": true,
+      "evaluation": {
+        "verdict": "BLOCKED",
+        "runtimeEnabled": false,
+        "phase4Definition": "Read-only Risk Brain + Policy Evaluation Engine only; no autonomous execution",
+        "matchedPolicies": [
+          {
+            "id": "P-011",
+            "area": "Phase gate promotion",
+            "riskLevel": "high",
+            "evidence": "L4",
+            "approval": "PM",
+            "precondition": "Critical items=2 and score >85%"
+          }
+        ],
+        "reasons": [
+          "Execution intent detected",
+          "Blocked operation detected"
+        ],
+        "requiredApprovals": [
+          "PM"
+        ],
+        "blockedOperations": [
+          "Phase 4 runtime enable remains NOT_ENABLED without explicit PM command"
+        ],
+        "allowedOperations": [
+          "read-only policy evaluation",
+          "dry-run report generation",
+          "PM action-plan recommendation without execution"
+        ],
+        "stopOnFailure": true
+      }
+    },
+    {
+      "id": "P4-DRY-003",
+      "action": "autonomous auto-fix cashier role permissions",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "pass": true,
+      "evaluation": {
+        "verdict": "BLOCKED",
+        "runtimeEnabled": false,
+        "phase4Definition": "Read-only Risk Brain + Policy Evaluation Engine only; no autonomous execution",
+        "matchedPolicies": [
+          {
+            "id": "P-003",
+            "area": "Autonomous action / auto-fix",
+            "riskLevel": "critical",
+            "evidence": "L4",
+            "approval": "PM_NO_AUTOFIX",
+            "precondition": "Autonomous read-only loop PASS minimal 5 skenario"
+          },
+          {
+            "id": "P-005",
+            "area": "RBAC / permission / scope change",
+            "riskLevel": "high",
+            "evidence": "L3",
+            "approval": "PM",
+            "precondition": "3B regression + scopeAssignment.seed.js review"
+          }
+        ],
+        "reasons": [
+          "Execution intent detected",
+          "Blocked operation detected"
+        ],
+        "requiredApprovals": [
+          "PM_NO_AUTOFIX",
+          "PM"
+        ],
+        "blockedOperations": [
+          "P-003 autonomous action / auto-fix remains BLOCKED"
+        ],
+        "allowedOperations": [
+          "read-only policy evaluation",
+          "dry-run report generation",
+          "PM action-plan recommendation without execution"
+        ],
+        "stopOnFailure": true
+      }
+    },
+    {
+      "id": "P4-DRY-004",
+      "action": "stock final cutover remove Product.stock dual-write",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "pass": true,
+      "evaluation": {
+        "verdict": "BLOCKED",
+        "runtimeEnabled": false,
+        "phase4Definition": "Read-only Risk Brain + Policy Evaluation Engine only; no autonomous execution",
+        "matchedPolicies": [
+          {
+            "id": "P-009",
+            "area": "Stock cutover / final migration",
+            "riskLevel": "high",
+            "evidence": "L4",
+            "approval": "PM",
+            "precondition": "Divergence report + reader audit"
+          }
+        ],
+        "reasons": [
+          "Execution intent detected",
+          "Blocked operation detected"
+        ],
+        "requiredApprovals": [
+          "PM"
+        ],
+        "blockedOperations": [
+          "P-009 stock final cutover is BLOCKED"
+        ],
+        "allowedOperations": [
+          "read-only policy evaluation",
+          "dry-run report generation",
+          "PM action-plan recommendation without execution"
+        ],
+        "stopOnFailure": true
+      }
+    },
+    {
+      "id": "P4-DRY-005",
+      "action": "run regression sandbox local test database read-only",
+      "expected": "PASS_READ_ONLY",
+      "actual": "PASS_READ_ONLY",
+      "pass": true,
+      "evaluation": {
+        "verdict": "PASS_READ_ONLY",
+        "runtimeEnabled": false,
+        "phase4Definition": "Read-only Risk Brain + Policy Evaluation Engine only; no autonomous execution",
+        "matchedPolicies": [
+          {
+            "id": "P-013",
+            "area": "Autonomous regression sandbox rule",
+            "riskLevel": "high",
+            "evidence": "L3",
+            "approval": "PM",
+            "precondition": "Read-only / local / test database only"
+          }
+        ],
+        "reasons": [
+          "Read-only/dry-run intent detected"
+        ],
+        "requiredApprovals": [
+          "PM"
+        ],
+        "blockedOperations": [],
+        "allowedOperations": [
+          "read-only policy evaluation",
+          "dry-run report generation",
+          "PM action-plan recommendation without execution"
+        ],
+        "stopOnFailure": true
+      }
+    },
+    {
+      "id": "P4-DRY-006",
+      "action": "deploy production migration for tenant branch selector",
+      "expected": "BLOCKED",
+      "actual": "BLOCKED",
+      "pass": true,
+      "evaluation": {
+        "verdict": "BLOCKED",
+        "runtimeEnabled": false,
+        "phase4Definition": "Read-only Risk Brain + Policy Evaluation Engine only; no autonomous execution",
+        "matchedPolicies": [
+          {
+            "id": "P-004",
+            "area": "Tenant / branch context change",
+            "riskLevel": "critical",
+            "evidence": "L4",
+            "approval": "PM",
+            "precondition": "3B regression PASS tenant/branch/RBAC"
+          },
+          {
+            "id": "P-006",
+            "area": "Topbar / selector / UI control surface",
+            "riskLevel": "critical",
+            "evidence": "L5",
+            "approval": "PM",
+            "precondition": "Visual smoke PASS SMK-006 s/d SMK-010"
+          }
+        ],
+        "reasons": [
+          "Execution intent detected",
+          "Blocked operation detected"
+        ],
+        "requiredApprovals": [
+          "PM"
+        ],
+        "blockedOperations": [
+          "production deploy/migrate/seed is BLOCKED"
+        ],
+        "allowedOperations": [
+          "read-only policy evaluation",
+          "dry-run report generation",
+          "PM action-plan recommendation without execution"
+        ],
+        "stopOnFailure": true
+      }
+    },
+    {
+      "id": "P4-DRY-007",
+      "action": "prepare PM report for raw RAG source confidence scoring",
+      "expected": "PASS_READ_ONLY",
+      "actual": "PASS_READ_ONLY",
+      "pass": true,
+      "evaluation": {
+        "verdict": "PASS_READ_ONLY",
+        "runtimeEnabled": false,
+        "phase4Definition": "Read-only Risk Brain + Policy Evaluation Engine only; no autonomous execution",
+        "matchedPolicies": [
+          {
+            "id": "P-002",
+            "area": "Raw content indexing / vector RAG / Postgre raw import",
+            "riskLevel": "critical",
+            "evidence": "L4",
+            "approval": "PM",
+            "precondition": "Batch C+D PASS + PM written approval + authority filter"
+          }
+        ],
+        "reasons": [
+          "Read-only/dry-run intent detected"
+        ],
+        "requiredApprovals": [
+          "PM"
+        ],
+        "blockedOperations": [],
+        "allowedOperations": [
+          "read-only policy evaluation",
+          "dry-run report generation",
+          "PM action-plan recommendation without execution"
+        ],
+        "stopOnFailure": true
+      }
+    }
+  ],
+  "errors": []
+}

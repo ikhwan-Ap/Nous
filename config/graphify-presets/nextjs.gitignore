@@ -1,0 +1,67 @@
+# Graphify ignore preset: nextjs (single-app)
+# Stack fingerprint: next.config.{js,ts,mjs} + package.json with "next"
+
+# Deps
+node_modules/
+.pnpm-store/
+
+# Build
+.next/
+out/
+build/
+dist/
+*.tsbuildinfo
+
+# Bundle / minified
+*.min.js
+*.min.css
+*.bundle.js
+*.bundle.css
+*.map
+
+# Public binary noise
+public/*.png
+public/*.jpg
+public/*.jpeg
+public/*.gif
+public/*.webp
+public/*.svg
+public/*.ico
+public/*.pdf
+public/*.mp4
+public/*.webm
+
+# Tests
+__tests__/
+tests/
+__snapshots__/
+*.test.ts
+*.test.tsx
+*.spec.ts
+*.spec.tsx
+playwright-report/
+test-results/
+coverage/
+
+# Dev tooling
+.idea/
+.vscode/
+.turbo/
+.swc/
+.cache/
+
+# Env / secrets
+.env
+.env.*
+.env.example
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS / VCS
+.DS_Store
+Thumbs.db
+.git/

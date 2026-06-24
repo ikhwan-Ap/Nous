@@ -1,0 +1,13 @@
+{
+  "input": "In apps/admin/src/modules/settings/tenant/GeneralSettingsTab.tsx, there are 3 raw HTML <select> elements (around lines 55, 67, 79) for currency, language, and timezone settings. Replace ALL THREE with shadcn Select component. Import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'. Keep the same value/onChange logic for each. Options are the existing <option> elements. Keep className consistent with other admin form fields. Do NOT touch any other code in the file.",
+  "mode": "execution",
+  "roles": ["executor"],
+  "parallel": false,
+  "externalWorkers": true,
+  "pmApproved": true,
+  "applyPatches": true,
+  "strictWorkerJson": true,
+  "timeoutMs": 300000,
+  "allowedFiles": ["apps/admin/src/modules/settings/tenant/GeneralSettingsTab.tsx"],
+  "approvalScope": "Replace 3 raw <select> with shadcn Select in GeneralSettingsTab.tsx"
+}

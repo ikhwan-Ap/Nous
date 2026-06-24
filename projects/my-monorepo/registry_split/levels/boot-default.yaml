@@ -1,0 +1,53 @@
+status: DRAFT_BOOT_DEFAULT_REGISTRY
+policy: allow_default
+rule: manual_allowlist_only
+entries:
+  - path: md_mapping/AUTHORITY_ORDER.md
+    category: decision
+    lifecycle: active
+    authority_level: 3
+    retrieval_policy: allow_default
+    domains: [governance, mapping]
+    reason: conflict resolution authority
+  - path: md_mapping/CONFLICT_MATRIX.md
+    category: audit
+    lifecycle: active
+    authority_level: 3
+    retrieval_policy: allow_default
+    domains: [governance, conflict, mapping]
+    reason: stale/conflict resolver
+  - path: md_mapping/HERMES_CONTEXT.md
+    category: how_to
+    lifecycle: active
+    authority_level: 3
+    retrieval_policy: allow_default
+    domains: [governance, mapping, hermes]
+    reason: context strategy
+  - path: md_mapping/INDEX.md
+    category: reference
+    lifecycle: active
+    authority_level: 3
+    retrieval_policy: allow_default
+    domains: [governance, mapping]
+    reason: mapping navigation
+  - path: md_mapping/RETRIEVAL_ALLOWLIST.md
+    category: reference
+    lifecycle: active
+    authority_level: 3
+    retrieval_policy: allow_default
+    domains: [governance, retrieval]
+    reason: retrieval scope
+  - path: md_mapping/RETRIEVAL_GOVERNANCE.md
+    category: reference
+    lifecycle: active
+    authority_level: 3
+    retrieval_policy: allow_default
+    domains: [governance, retrieval]
+    reason: retrieval safety rules
+  - path: md_mapping/VERIFICATION.md
+    category: audit
+    lifecycle: active
+    authority_level: 3
+    retrieval_policy: allow_default
+    domains: [governance, verification]
+    reason: PM verification status

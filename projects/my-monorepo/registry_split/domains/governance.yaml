@@ -1,0 +1,25 @@
+status: DRAFT_DOMAIN_REGISTRY
+domain: governance
+policy: boot_default_plus_task_specific
+risk_level: medium
+entries:
+  - path: md_mapping/AUTHORITY_ORDER.md
+    retrieval_policy: allow_default
+  - path: md_mapping/CONFLICT_MATRIX.md
+    retrieval_policy: allow_default
+  - path: md_mapping/HERMES_CONTEXT.md
+    retrieval_policy: allow_default
+  - path: md_mapping/INDEX.md
+    retrieval_policy: allow_default
+  - path: md_mapping/RETRIEVAL_ALLOWLIST.md
+    retrieval_policy: allow_default
+  - path: md_mapping/RETRIEVAL_GOVERNANCE.md
+    retrieval_policy: allow_default
+  - path: md_mapping/VERIFICATION.md
+    retrieval_policy: allow_default
+  - path: md_mapping/DECISION_LOG_ADR.md
+    retrieval_policy: allow_task_specific
+  - path: md_mapping/PHASE_0_VERIFICATION.md
+    retrieval_policy: allow_task_specific
+  - path: md_mapping/BUG_STATUS_UPDATE.md
+    retrieval_policy: allow_task_specific
