@@ -1,0 +1,471 @@
+{
+  "name": "Hermes v2 Chat + Telegram",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [180, 180]
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "question",
+              "value": "ringkas kondisi terbaru proyek"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-manual-question",
+      "name": "Set Manual Question",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 1,
+      "position": [400, 180]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ (($env.HERMES_PUBLIC_BASE_URL || $env.HERMES_N8N_BASE_URL || 'http://host.docker.internal:' + ($env.HERMES_V2_PORT || '8731'))).replace(/\\/$/, '') + '/api/health' }}",
+        "options": {
+          "timeout": 10000,
+          "response": {
+            "response": {
+              "fullResponse": false,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "manual-health-check",
+      "name": "Health Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [620, 80]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ (($env.HERMES_PUBLIC_BASE_URL || $env.HERMES_N8N_BASE_URL || 'http://host.docker.internal:' + ($env.HERMES_V2_PORT || '8731'))).replace(/\\/$/, '') + '/v1/chat/completions' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.HERMES_V2_API_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"hermes-v2\",\n  \"messages\": [\n    { \"role\": \"user\", \"content\": \"{{ $json.question }}\" }\n  ]\n}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "fullResponse": false,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "manual-call-hermes",
+      "name": "Call Hermes (Manual)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [620, 260]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.hermes && $json.hermes.needsScopeChoice === true }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "manual-if-needs-scope",
+      "name": "Needs Scope Choice? (Manual)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [840, 260]
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "scopePrompt",
+              "value": "={{ $json.choices[0].message.content }}"
+            },
+            {
+              "name": "project",
+              "value": "={{ $json.hermes.project }}"
+            },
+            {
+              "name": "topic",
+              "value": "={{ $json.hermes.topic }}"
+            }
+          ],
+          "object": [
+            {
+              "name": "scopeOptions",
+              "value": "={{ $json.hermes.scopeOptions }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "manual-scope-required",
+      "name": "Scope Required",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 1,
+      "position": [1060, 160]
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "answer",
+              "value": "={{ $json.choices[0].message.content }}"
+            },
+            {
+              "name": "model",
+              "value": "={{ $json.model }}"
+            },
+            {
+              "name": "project",
+              "value": "={{ $json.hermes.project }}"
+            },
+            {
+              "name": "scope",
+              "value": "={{ $json.hermes.scope }}"
+            },
+            {
+              "name": "topic",
+              "value": "={{ $json.hermes.topic }}"
+            }
+          ],
+          "number": [
+            {
+              "name": "confidence",
+              "value": "={{ $json.hermes.confidence }}"
+            },
+            {
+              "name": "iterations",
+              "value": "={{ $json.hermes.iterations }}"
+            }
+          ],
+          "boolean": [
+            {
+              "name": "memoryHit",
+              "value": "={{ $json.hermes.memoryHit }}"
+            },
+            {
+              "name": "llmUsed",
+              "value": "={{ $json.hermes.llmUsed }}"
+            },
+            {
+              "name": "topicShifted",
+              "value": "={{ $json.hermes.topicShifted }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "manual-extract-answer",
+      "name": "Extract Answer",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 1,
+      "position": [1060, 340]
+    },
+    {
+      "parameters": {
+        "updates": ["message"],
+        "additionalFields": {}
+      },
+      "id": "telegram-trigger",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [180, 640],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_N8N_TELEGRAM_CREDENTIAL_ID",
+          "name": "Hermes Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ ($env.TELEGRAM_ALLOWED_CHAT_ID || '').split(',').map(s => s.trim()).filter(s => s.length).includes(String($json.message.chat.id)) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "telegram-if-allowed",
+      "name": "Chat Allowed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [400, 640]
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "question",
+              "value": "={{ ($json.message.text || '').trim() }}"
+            },
+            {
+              "name": "chatId",
+              "value": "={{ $json.message.chat.id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-telegram-question",
+      "name": "Set Telegram Question",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 1,
+      "position": [620, 560]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ (($env.HERMES_PUBLIC_BASE_URL || $env.HERMES_N8N_BASE_URL || 'http://host.docker.internal:' + ($env.HERMES_V2_PORT || '8731'))).replace(/\\/$/, '') + '/v1/chat/completions' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.HERMES_V2_API_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"hermes-v2\",\n  \"messages\": [\n    { \"role\": \"user\", \"content\": \"{{ $json.question }}\" }\n  ]\n}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "fullResponse": false,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "telegram-call-hermes",
+      "name": "Call Hermes (Telegram)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [840, 560]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.hermes && $json.hermes.needsScopeChoice === true }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "telegram-if-needs-scope",
+      "name": "Needs Scope Choice? (Telegram)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1060, 560]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Set Telegram Question').item.json.chatId }}",
+        "text": "={{ $json.choices[0].message.content }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "telegram-send-scope",
+      "name": "Send Scope Prompt",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1280, 460],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_N8N_TELEGRAM_CREDENTIAL_ID",
+          "name": "Hermes Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Set Telegram Question').item.json.chatId }}",
+        "text": "={{ $json.choices[0].message.content }}\n\n— conf {{ $json.hermes.confidence }}% · scope {{ $json.hermes.scope }}{{ $json.hermes.memoryHit ? ' · memory' : '' }}{{ $json.hermes.topicShifted ? ' · topic-shift' : '' }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "telegram-send-answer",
+      "name": "Send Answer",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1280, 640],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_N8N_TELEGRAM_CREDENTIAL_ID",
+          "name": "Hermes Telegram Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Manual": {
+      "main": [
+        [
+          {
+            "node": "Set Manual Question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Manual Question": {
+      "main": [
+        [
+          {
+            "node": "Health Check",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Call Hermes (Manual)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Hermes (Manual)": {
+      "main": [
+        [
+          {
+            "node": "Needs Scope Choice? (Manual)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Scope Choice? (Manual)": {
+      "main": [
+        [
+          {
+            "node": "Scope Required",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Chat Allowed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chat Allowed?": {
+      "main": [
+        [
+          {
+            "node": "Set Telegram Question",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Set Telegram Question": {
+      "main": [
+        [
+          {
+            "node": "Call Hermes (Telegram)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Hermes (Telegram)": {
+      "main": [
+        [
+          {
+            "node": "Needs Scope Choice? (Telegram)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Scope Choice? (Telegram)": {
+      "main": [
+        [
+          {
+            "node": "Send Scope Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

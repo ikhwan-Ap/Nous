@@ -1,0 +1,12 @@
+{
+  "key": "973bfb3e8cc12279ddf2e692d56e1f1d",
+  "source": "user_input",
+  "rawChars": 31,
+  "summaryChars": 18,
+  "createdAt": "2026-06-22T06:28:42.007Z",
+  "expiresAt": "2026-06-23T06:28:42.007Z",
+  "summary": "compressed version",
+  "originalSize": 31,
+  "compressedSize": 18,
+  "compressedContent": "compressed version"
+}

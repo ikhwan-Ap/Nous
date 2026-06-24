@@ -1,0 +1,912 @@
+status: GENERATED_FROM_T016_BATCH_1000
+source: projects/my-monorepo/T016_BATCH_1000_METADATA_TRIAL.md
+category: sensitive_topic
+policy: task_specific_with_review
+count: 181
+raw_rag_allowed: false
+entries:
+  - path: "md_mapping/INDEX.md"
+    lifecycle: active
+    authority_level: 3
+    sensitivity: sensitive_topic
+    domains: ["mapping"]
+  - path: "final_decision/AGENT_RESUME_PROMPTS.md"
+    lifecycle: active
+    authority_level: 1
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_decision/COMMUNICATION_CHANNEL_SCOPE_POLICY.md"
+    lifecycle: active
+    authority_level: 1
+    sensitivity: sensitive_topic
+    domains: ["general"]
+  - path: "final_decision/notification_architecture_review/IMPLEMENTATION_REPORT_2026-05-28.md"
+    lifecycle: active
+    authority_level: 1
+    sensitivity: sensitive_topic
+    domains: ["notification"]
+  - path: "final_decision/PHASE1_COMPLETION_REPORT.md"
+    lifecycle: active
+    authority_level: 1
+    sensitivity: sensitive_topic
+    domains: ["general"]
+  - path: "final_decision/TASK_BREAKDOWN_PHASE1.md"
+    lifecycle: active
+    authority_level: 1
+    sensitivity: sensitive_topic
+    domains: ["general"]
+  - path: "final_agent/AGENT_2_MVP_PHASE1_UI_SCOPE_TASKS.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/AGENT_2_MVP02_BILLING_CHECKOUT_IMPL_NOTES.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["payment", "financial", "agent"]
+  - path: "final_agent/AGENT_2_MVP04_RESTAURANT_COMPLAINT_UI_MAPPING.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/AGENT_2_MVP05_LAUNDRY_COMPLAINT_UI_MAPPING.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/AGENT_2_TENANT_CARD_SCOPE_IMPLEMENTATION.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/agents/agent-1/ANALYSIS_CORRECTION_STRATEGY.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/agents/agent-1/AUDIT_A1_MVP_03_refund_domain.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/agents/agent-1/AUDIT_PAYMENT_MODEL.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["payment", "financial", "agent"]
+  - path: "final_agent/agents/agent-1/AUDIT_T028_laundry_total.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/agents/agent-1/DEEP_AUDIT_superadmin.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/agents/agent-1/FRAMING_FINANCIAL_FLOW_B_D.md"
+    lifecycle: active
+    authority_level: 1
+    sensitivity: sensitive_topic
+    domains: ["payment", "financial", "agent"]
+  - path: "final_agent/agents/agent-1/HANDOFF_OWNER_PACKAGES_BILLING_STATEMENT_2026-06-03.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["payment", "financial", "agent"]
+  - path: "final_agent/agents/agent-1/NEXT_SESSION_HANDOFF_2026-06-02.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/agents/agent-1/REPORT_PLANS_ADDONS_OWNER_PACKAGE_2026-06-02.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/agents/agent-1/superadmin-audit/CHECKLIST.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/agents/agent-2/PROFILE.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/agents/agent-2/TASK_QUEUE.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/agents/agent-3/CURRENT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/agents/agent-3/INTEGRATION_READINESS_GATE.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/agents/agent-3/LOOP_INSTRUCTIONS.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/agents/agent-3/PROFILE.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/agents/agent-3/TASK_QUEUE.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/project/BASELINE/INDEX.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/project/BASELINE/settings.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/project/state/AGENT_ROUTING.md"
+    lifecycle: active
+    authority_level: 2
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/project/state/billing/MODULE_REGISTRY.md"
+    lifecycle: active
+    authority_level: 2
+    sensitivity: sensitive_topic
+    domains: ["payment", "financial", "agent"]
+  - path: "final_agent/project/state/billing/SUBSCRIPTION_CONTRACT.md"
+    lifecycle: active
+    authority_level: 2
+    sensitivity: sensitive_topic
+    domains: ["payment", "financial", "agent"]
+  - path: "final_agent/project/state/DOWNGRADE_RULES.md"
+    lifecycle: active
+    authority_level: 2
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/project/state/PHASE3_SPEC.md"
+    lifecycle: active
+    authority_level: 2
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/project/TRACK_OWNERSHIP.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/decisions/SOURCE_OF_TRUTH_MAP.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/journals/planner-current-final.md"
+    lifecycle: active
+    authority_level: 1
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/journals/planner-current.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/architect/output/CONFLICT_MATRIX.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/architect/output/FRONTEND_AUDIT_SPRINT_G.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/architect/output/SOURCE_OF_TRUTH_MAP.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/planner/output/P10_EXECUTION_PLAN.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/planner/output/P12_TASK_BREAKDOWN.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/planner/output/P13_EXECUTION_PLAN.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/planner/output/P4_EXECUTION_PLAN.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/planner/state/CURRENT.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/programmer/PATCH_RULES.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/qa-flow/output/P13_TEST_RESULT.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/outputs/sprint-10/P10_EXECUTION_PLAN.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/outputs/sprint-12/P12_TASK_BREAKDOWN.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/outputs/sprint-13/P13_EXECUTION_PLAN.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/outputs/sprint-13/qa-P13_TEST_RESULT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/outputs/sprint-4/P4_EXECUTION_PLAN.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/_template/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/A2-MVP-03-pos-refund-ui/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/A2-MVP-03-pos-refund-ui/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/A2-MVP-03-pos-refund-ui/qa.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/A2-MVP-03-pos-refund-ui/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/R-A2-PLATFORM-RBAC-DATA-RECOVERY/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/R-A3-SMOKE-UI-RECOVERY/ACTIVE_SCOPE_AFTER_T0141_SPLIT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/R-AGENT1-RECOVERY-CONTROL/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/R-AGENT1-RECOVERY-CONTROL/T038_T048_COLLISION_MAP.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-CL-04-plan-redesign-vertical/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-IMM-04-petty-cash/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-OWNER-PACKAGES/SPLIT_IMPLEMENTATION_TASKS.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-01-tenant-lifecycle/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T-P2-03-trial-management-ui/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-06-support-ticket/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-06-support-ticket/qa.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-08-owner-billing/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["payment", "financial", "agent"]
+  - path: "final_agent/tasks/T-P2-09-notification-log/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["notification", "agent"]
+  - path: "final_agent/tasks/T-P2-09-notification-log/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["notification", "agent"]
+  - path: "final_agent/tasks/T-P2-11-owner-picker/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-13-manual-payment-approval/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["payment", "financial", "agent"]
+  - path: "final_agent/tasks/T-P2-13-manual-payment-approval/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["payment", "financial", "agent"]
+  - path: "final_agent/tasks/T-P2-15-login-anomaly/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-15-login-anomaly/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-16-invoice-detail/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-16-invoice-detail/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-33-platform-email-template/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-33-platform-email-template/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-34-customer-import/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-34-customer-import/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-39-laundry-status-public/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T-P2-39-laundry-status-public/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T-P2-40-shift-swap-enhance/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-40-shift-swap-enhance/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-43-report-export-pdf/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-03-invoice-management-full/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-03-invoice-management-full/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-04-platform-coupon-promo/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-05-zepto-email/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-06-internal-role-split/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-07-sales-crm/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-09-customer-loyalty-points/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-10-tenant-voucher-discount/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T-P3-15-restaurant-complaint-flow/CONTEXT.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T-P3-16-laundry-rewash-status/CONTEXT.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T-P3-16-laundry-rewash-status/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T-P3-17-laundry-compensation/CONTEXT.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T-P3-17-laundry-compensation/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T-P3-18-laundry-money-refund/CONTEXT.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T-P3-18-laundry-money-refund/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T005-p0-p1-small-fixes/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T005-p0-p1-small-fixes/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T005-p0-p1-small-fixes/plan.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T005-p0-p1-small-fixes/qa.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T013-laundry-dp-journaling/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T013-laundry-dp-journaling/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T0140-platform-settings-visibility-recovery/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T0142-role-module-access-hierarchy-recovery/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T0142-role-module-access-hierarchy-recovery/MAPPING.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T0142-role-module-access-hierarchy-recovery/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T0143-agent3-uiux-smoke-polish/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T0143-agent3-uiux-smoke-polish/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T0143-agent3-uiux-smoke-polish/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T0146-ui-context-card-layout-contract/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T0146-ui-context-card-layout-contract/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T015-pending-locked-period-je/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T018-p3-cleanup-batch/qa.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T018-p3-cleanup-batch/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T022-branch-settings-resolver/qa.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T024-tenant-card-scope-review/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T024-tenant-card-scope-review/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T026-owner-checkout-tenant-scope/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T028-laundry-total-centralize/audit.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T028-laundry-total-centralize/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T028-laundry-total-centralize/qa.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T028-laundry-total-centralize/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T029-fix-dashboard-refund-metric/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T029-fix-dashboard-refund-metric/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T029-fix-dashboard-refund-metric/qa.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T030-calc-engine-consolidate/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T030-calc-engine-consolidate/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T031-pkp-gate/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["payment", "financial", "agent"]
+  - path: "final_agent/tasks/T036-refund-void-permission-gate/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T036-refund-void-permission-gate/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T039-report-hub-redesign/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T039-report-hub-redesign/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T039-report-hub-redesign/qa.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T040-settings-redesign/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T040-settings-redesign/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T040-settings-redesign/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T041-owner-page-bug-sweep/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T041-owner-page-bug-sweep/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T042-frontend-consistency-mitigation/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T042-frontend-consistency-mitigation/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T042-frontend-consistency-mitigation/MAPPING.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T042-frontend-consistency-mitigation/qa.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T042-frontend-consistency-mitigation/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T044-design-system-rollout-f01-f07/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T044-design-system-rollout-f01-f07/qa.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T044-design-system-rollout-f01-f07/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T045-tenant-domain-addon-gate/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T048-platform-ui-redesign-batch/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/tasks/T048-platform-ui-redesign-batch/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "final_agent/WORK_DISTRIBUTION_PLATFORM.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "agent-audit/module-flow-audit/PERMISSION_ROUTE_AUDIT.md"
+    lifecycle: active
+    authority_level: 5
+    sensitivity: sensitive_topic
+    domains: ["auth", "security", "agent"]
+  - path: "docs/PM_REVIEW_RESTAURANT_INVENTORY_SMOKE_TEST_REPORT.md"
+    lifecycle: active
+    authority_level: 4
+    sensitivity: sensitive_topic
+    domains: ["stock", "inventory", "operations"]
+  - path: "docs/restaurant_revisi.md"
+    lifecycle: active
+    authority_level: 4
+    sensitivity: sensitive_topic
+    domains: ["operations"]
+  - path: "resume_pm/01_AUDIT_RESULT.md"
+    lifecycle: active
+    authority_level: 5
+    sensitivity: sensitive_topic
+    domains: ["general"]
+  - path: "resume_pm/02_SPRINT1_RESULT.md"
+    lifecycle: active
+    authority_level: 5
+    sensitivity: sensitive_topic
+    domains: ["general"]
+  - path: "resume_pm/06_T011_DEBIT_CASH_NET.md"
+    lifecycle: active
+    authority_level: 5
+    sensitivity: sensitive_topic
+    domains: ["general"]
+  - path: "resume_pm/08_T013_LAUNDRY_DP.md"
+    lifecycle: active
+    authority_level: 5
+    sensitivity: sensitive_topic
+    domains: ["operations"]
+  - path: "resume_pm/10_T015_PENDING_LOCKED_PERIOD.md"
+    lifecycle: active
+    authority_level: 5
+    sensitivity: sensitive_topic
+    domains: ["general"]
+  - path: "resume_pm/13_T016_POS_TOTAL_CALCULATOR.md"
+    lifecycle: active
+    authority_level: 5
+    sensitivity: sensitive_topic
+    domains: ["operations"]
+  - path: "resume_pm/15_T023_T025_AUDIT_AND_BACKFILL.md"
+    lifecycle: active
+    authority_level: 5
+    sensitivity: sensitive_topic
+    domains: ["general"]
+  - path: "resume_pm/audit-frontend/README.md"
+    lifecycle: active
+    authority_level: 5
+    sensitivity: sensitive_topic
+    domains: ["general"]
+  - path: "agent/architect/output/CONFLICT_MATRIX.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "agent/architect/output/DESIGN_HOLE_G5_04_VISIBILITY_SCOPE_AUDIT.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "agent/architect/output/FRONTEND_AUDIT_SPRINT_G.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "agent/architect/output/SOURCE_OF_TRUTH_MAP.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "agent/FILE_OWNERSHIP.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "agent/planner/output/P10_EXECUTION_PLAN.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "agent/planner/output/P12_TASK_BREAKDOWN.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "agent/planner/output/P13_EXECUTION_PLAN.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "agent/planner/output/P4_EXECUTION_PLAN.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "agent/programmer/PATCH_RULES.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "agent/qa-flow/output/P13_TEST_RESULT.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]
+  - path: "agent/reviewer/experiment/baseline/programmer/PATCH_RULES.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: sensitive_topic
+    domains: ["agent"]

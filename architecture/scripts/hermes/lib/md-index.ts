@@ -1,0 +1,123 @@
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
+import { join, relative } from 'path';
+
+export type MdIndexEntry = {
+  path: string;
+  lifecycle: string;
+  authorityLevel: number | null;
+  domain: string[];
+  category: string;
+  verificationStatus: string;
+  retrievalPolicy: string;
+  title: string;
+  bytes: number;
+  mtimeMs: number;
+  hasFrontmatter: boolean;
+};
+
+export type MdIndex = {
+  projectSlug: string;
+  projectRoot: string;
+  generatedAt: string;
+  counts: {
+    total: number;
+    byLifecycle: Record<string, number>;
+    byRetrievalPolicy: Record<string, number>;
+    unclassified: number;
+  };
+  entries: MdIndexEntry[];
+};
+
+const DEFAULT_IGNORES = new Set(['node_modules', '.git', '.next', 'dist', 'build']);
+
+function walkMd(root: string, out: string[] = []): string[] {
+  if (!existsSync(root)) return out;
+  for (const name of readdirSync(root)) {
+    if (DEFAULT_IGNORES.has(name)) continue;
+    const abs = join(root, name);
+    const stat = statSync(abs);
+    if (stat.isDirectory()) walkMd(abs, out);
+    else if (/\.md$/i.test(name)) out.push(abs);
+  }
+  return out;
+}
+
+function parseFrontmatter(raw: string): { data: Record<string, string>; body: string; hasFrontmatter: boolean } {
+  if (!raw.startsWith('---\n') && !raw.startsWith('---\r\n')) return { data: {}, body: raw, hasFrontmatter: false };
+  const normalized = raw.replace(/\r\n/g, '\n');
+  const end = normalized.indexOf('\n---\n', 4);
+  if (end < 0) return { data: {}, body: raw, hasFrontmatter: false };
+  const fm = normalized.slice(4, end).split('\n');
+  const data: Record<string, string> = {};
+  for (const line of fm) {
+    const idx = line.indexOf(':');
+    if (idx <= 0) continue;
+    const key = line.slice(0, idx).trim();
+    const value = line.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '');
+    data[key] = value;
+  }
+  return { data, body: normalized.slice(end + 5), hasFrontmatter: true };
+}
+
+function asList(value: string | undefined): string[] {
+  if (!value) return [];
+  const trimmed = value.trim();
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return trimmed.slice(1, -1).split(',').map((v) => v.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
+  }
+  return trimmed.split(',').map((v) => v.trim()).filter(Boolean);
+}
+
+function firstTitle(body: string, fallback: string): string {
+  const line = body.split(/\r?\n/).find((l) => /^#\s+/.test(l));
+  return line ? line.replace(/^#\s+/, '').trim().slice(0, 160) : fallback;
+}
+
+function bump(map: Record<string, number>, key: string): void {
+  map[key] = (map[key] || 0) + 1;
+}
+
+export function buildMdIndex(opts: { hermesRoot: string; projectSlug: string; projectRoot: string; write?: boolean }): MdIndex {
+  const hermesDocsRoot = join(opts.projectRoot, 'Hermes');
+  const files = walkMd(hermesDocsRoot).sort();
+  const entries: MdIndexEntry[] = files.map((abs) => {
+    const stat = statSync(abs);
+    const raw = readFileSync(abs, 'utf8');
+    const parsed = parseFrontmatter(raw);
+    const rel = relative(opts.projectRoot, abs).replace(/\\/g, '/');
+    const authorityRaw = Number(parsed.data.authority_level ?? parsed.data.authorityLevel);
+    const lifecycle = parsed.data.lifecycle || (parsed.hasFrontmatter ? 'draft' : 'unclassified');
+    const retrievalPolicy = parsed.data.retrieval_policy || parsed.data.retrievalPolicy || (lifecycle === 'crystal' ? 'allow_default' : lifecycle === 'archive' ? 'block_default' : 'allow_task_specific');
+    return {
+      path: rel,
+      lifecycle,
+      authorityLevel: Number.isFinite(authorityRaw) ? authorityRaw : null,
+      domain: asList(parsed.data.domain || parsed.data.domains),
+      category: parsed.data.category || 'unknown',
+      verificationStatus: parsed.data.verification_status || parsed.data.verificationStatus || 'pending',
+      retrievalPolicy,
+      title: firstTitle(parsed.body, rel.split('/').pop() || rel),
+      bytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      hasFrontmatter: parsed.hasFrontmatter,
+    };
+  });
+  const counts = { total: entries.length, byLifecycle: {} as Record<string, number>, byRetrievalPolicy: {} as Record<string, number>, unclassified: 0 };
+  for (const entry of entries) {
+    bump(counts.byLifecycle, entry.lifecycle);
+    bump(counts.byRetrievalPolicy, entry.retrievalPolicy);
+    if (!entry.hasFrontmatter || entry.lifecycle === 'unclassified') counts.unclassified += 1;
+  }
+  const index: MdIndex = { projectSlug: opts.projectSlug, projectRoot: opts.projectRoot, generatedAt: new Date().toISOString(), counts, entries };
+  if (opts.write !== false) {
+    const outDir = join(opts.hermesRoot, 'Hermes', 'registry');
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, `md-index.${opts.projectSlug}.json`), JSON.stringify(index, null, 2), 'utf8');
+  }
+  return index;
+}
+
+export function resolveProjectRoot(hermesRoot: string, projectSlug: string): string {
+  if (projectSlug === 'hermes') return hermesRoot;
+  return join(hermesRoot, '..', projectSlug);
+}

@@ -1,0 +1,19 @@
+{
+  "status": "PHASE2C_MARKITDOWN_SANDBOX_PASS",
+  "generatedAt": "2026-06-06T01:25:00.000Z",
+  "sandbox": "C:/Users/IKHWAN~1/AppData/Local/Temp/opencode/markitdown-sandbox-venv",
+  "input": "projects/my-monorepo/phase2c_markitdown_sandbox_input.html",
+  "output": "projects/my-monorepo/phase2c_markitdown_sandbox_output.md",
+  "tool": "markitdown",
+  "installScope": "temporary_venv_only",
+  "rawRag": "blocked",
+  "rawContentIngested": false,
+  "canonicalPromotion": "blocked_without_pm_review",
+  "checks": {
+    "convertedHeading": true,
+    "hardBlocksPreserved": true,
+    "canonicalAllowedFalsePreserved": true,
+    "requiresPmReviewPreserved": true
+  },
+  "errors": []
+}

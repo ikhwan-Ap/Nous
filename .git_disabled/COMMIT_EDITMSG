@@ -1,0 +1,3 @@
+fix(runtime): increase external worker timeout from 180s to 300s
+
+Root cause: opencode first-run migration (~120s) + actual work exceeded 180s default timeout. Jobs killed before WorkerContract JSON output. Evidence: adv_1782276832038_04a27fbc durationMs=120079, parsed.reason=json_not_found. Fix: default timeout 180s → 300s (5 min) to accommodate migration + work.

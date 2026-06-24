@@ -1,0 +1,50 @@
+{
+  "_hermes": {
+    "label": "Hermes Runtime / Governance",
+    "root": "D:/App/laragon/www/JS-Project/hermes",
+    "stack": "typescript-node",
+    "graphifyPath": null,
+    "smokeChecklist": null,
+    "runtimeProbe": null,
+    "gates": [
+      { "name": "P-002 — Raw RAG", "status": "APPROVED", "level": "g" },
+      { "name": "DEC-007 — Phase 4 Runtime", "status": "ENABLED", "level": "g", "dynamic": "runtime" }
+    ],
+    "keywords": [
+      "hermes", "composer", "governance", "graphify", "runtime", "dashboard", "advisor", "memory graph"
+    ]
+  },
+  "my-monorepo": {
+    "label": "SmartPOS / my-monorepo",
+    "root": "D:/App/laragon/www/JS-Project/my-monorepo",
+    "stack": "node-monorepo",
+    "graphifyPath": null,
+    "smokeChecklist": "Hermes/restaurant-runtime-recovery/MANUAL_SMOKE_CHECKLIST.md",
+    "runtimeProbe": "scripts/reports/runtime-probe/summary.json",
+    "gates": [
+      { "name": "P-002 — Raw RAG", "status": "APPROVED", "level": "g" },
+      { "name": "DEC-007 — Phase 4 Runtime", "status": "ENABLED", "level": "g", "dynamic": "runtime" },
+      { "name": "P-009 — Stock Cutover", "status": "BLOCKED", "level": "r" },
+      { "name": "A8 — Executor Wiring", "status": "WIRED", "level": "g", "dynamic": "writeAccess" }
+    ],
+    "keywords": [
+      "smartpos", "my-monorepo", "pos", "kasir", "cashier", "tenant", "branch", "rbac", "permission",
+      "role", "stock", "inventory", "payment", "billing", "subscription", "restaurant", "laundry",
+      "kds", "serviceorder", "table", "tablesession", "superadmin", "owner", "admin", "staff",
+      "kitchen", "prisma", "backend", "frontend"
+    ]
+  },
+  "festivia": {
+    "label": "Festivia",
+    "root": "D:/App/laragon/www/festivia",
+    "stack": "laravel-modules",
+    "graphifyPath": null,
+    "smokeChecklist": null,
+    "runtimeProbe": null,
+    "gates": [],
+    "keywords": [
+      "festivia", "laravel", "modules", "event", "eventmanagement",
+      "dashboardmanagement", "mastersetup", "comingsoon"
+    ]
+  }
+}

@@ -1,0 +1,46 @@
+# Dependabot — automated dependency & supply-chain update PRs.
+# Tier 2.10 safety quick win: keeps transitive deps (incl. the 11 low/moderate
+# advisories pulled in by @sentropic/graphify 0.15) patched without manual sweeps.
+# Docs: https://docs.github.com/code-security/dependabot/dependabot-version-updates
+version: 2
+updates:
+  # Root npm workspace (Hermes v2 runtime + dashboard build deps)
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Asia/Jakarta"
+    open-pull-requests-limit: 5
+    versioning-strategy: "increase-if-necessary"
+    labels:
+      - "dependencies"
+      - "supply-chain"
+    commit-message:
+      prefix: "chore(deps)"
+      prefix-development: "chore(deps-dev)"
+    groups:
+      # Batch low-risk patch/minor bumps into one PR to cut review noise.
+      patch-and-minor:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      # Graphify is pinned deliberately (breaking output-dir change in majors).
+      # Allow patch/minor, block majors until manually vetted.
+      - dependency-name: "@sentropic/graphify"
+        update-types: ["version-update:semver-major"]
+
+  # GitHub Actions workflow pins (currently none, but future-proofs the seam)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "ci"
+      - "supply-chain"
+    commit-message:
+      prefix: "chore(ci)"

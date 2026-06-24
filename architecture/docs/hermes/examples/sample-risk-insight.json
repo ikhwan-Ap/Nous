@@ -1,0 +1,30 @@
+{
+  "event_id": "evt_002",
+  "project_id": "smartpos",
+  "event_type": "RISK_INSIGHT_CREATED",
+  "event_class": "INSIGHT_EVENT",
+  "source": "risk_brain",
+  "subject_fingerprint": "owner-branch-selector",
+  "sequence": 98213,
+  "causation_id": "evt_001",
+  "correlation_id": "corr_123",
+  "generation": 1,
+  "idempotency_key": "risk_brain:smartpos:owner-branch-selector:state_v1842:rules_v12",
+  "risk_level": "HIGH",
+  "confidence": 0.78,
+  "payload": {
+    "finding": "Owner branch selector touches tenant/branch context.",
+    "risk_dimensions": {
+      "data": "HIGH",
+      "security": "HIGH",
+      "ux": "HIGH",
+      "scope": "MEDIUM"
+    },
+    "required_actions": [
+      "require_map",
+      "require_auditor",
+      "run_branch_switch_active_cart_test"
+    ]
+  },
+  "created_at": "2026-06-02T10:00:02Z"
+}

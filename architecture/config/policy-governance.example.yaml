@@ -1,0 +1,40 @@
+policy_layers:
+  hard_guardrails:
+    mutable_by_ai: false
+    rules:
+      - no_auto_merge_main
+      - no_auto_deploy_production
+      - no_destructive_db_command
+      - no_auto_payment_refund_stock_change
+      - no_auto_policy_override
+
+  project_policy:
+    mutable_by_ai: false
+    requires_approval: PM_OR_ADMIN
+    examples:
+      - refund_always_high_risk
+      - tenant_branch_high_risk
+      - whatsapp_event_based_only
+
+  heuristic_calibration:
+    mutable_by_ai: false
+    requires_approval: PM_OR_ADMIN
+    proposal_allowed: true
+    examples:
+      - notification_template_only_low_risk
+      - generated_file_diff_ignore
+
+feedback_classification:
+  valid_rule_correction:
+    can_create_policy_proposal: true
+  situational_override:
+    can_create_policy_proposal: false
+  missing_context:
+    can_create_policy_proposal: false
+    action: request_decision_log_update
+  false_positive:
+    can_create_policy_proposal: true
+    requires_repeated_count: 3
+  false_negative:
+    can_create_policy_proposal: true
+    severity: high

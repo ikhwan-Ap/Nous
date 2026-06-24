@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#050b14">
+<meta name="description" content="Hermes Analytics Dashboard — System status, LLM metrics &amp; health monitoring.">
+<title>Hermes Dashboard</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📊</text></svg>">
+<link rel="stylesheet" href="/dashboard/dashboard.css">
+<link rel="preconnect" href="https://cdn.jsdelivr.net">
+</head>
+<body>
+
+<header class="topbar" role="banner">
+  <div class="topbar-brand">
+    <h1>Hermes Dashboard</h1>
+    <span class="meta" id="topStatus" aria-live="polite">loading...</span>
+  </div>
+  <nav class="actions" role="toolbar" aria-label="Dashboard actions">
+    <label class="project-switch" title="Active project context">
+      <span class="project-switch-label" aria-hidden="true">Project</span>
+      <select id="projectSwitcher" onchange="switchActiveProject(this.value)" aria-label="Active project">
+        <option value="">loading...</option>
+      </select>
+    </label>
+    <button class="btn accent" onclick="refresh()" title="Refresh data">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px">
+        <path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+      </svg>
+      Refresh
+    </button>
+    <button class="btn" onclick="resetToken()" title="Reset API token">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px">
+        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+      </svg>
+      Key
+    </button>
+    <button class="btn" onclick="exportJson()" title="Export data as JSON">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+      </svg>
+      Export
+    </button>
+    <label class="check">
+      <input type="checkbox" id="auto" onchange="toggleAuto()" aria-label="Auto-refresh every 10 seconds">
+      10s auto
+    </label>
+  </nav>
+</header>
+
+<nav class="tabs" role="tablist" aria-label="Dashboard views">
+  <button class="tab active" role="tab" aria-selected="true" aria-controls="panel-analytics" data-panel="panel-analytics" onclick="switchTab('analytics')" id="tab-analytics">Analytics</button>
+  <button class="tab" role="tab" aria-selected="false" aria-controls="panel-llm" data-panel="panel-llm" onclick="switchTab('llm')" id="tab-llm">LLM Metrics</button>
+  <button class="tab" role="tab" aria-selected="false" aria-controls="panel-health" data-panel="panel-health" onclick="switchTab('health')" id="tab-health">Health</button>
+  <button class="tab" role="tab" aria-selected="false" aria-controls="panel-smoke" data-panel="panel-smoke" onclick="switchTab('smoke')" id="tab-smoke">Smoke</button>
+  <button class="tab" role="tab" aria-selected="false" aria-controls="panel-control" data-panel="panel-control" onclick="switchTab('control')" id="tab-control">Control Room</button>
+  <button class="tab" role="tab" aria-selected="false" aria-controls="panel-alerts" data-panel="panel-alerts" onclick="switchTab('alerts')" id="tab-alerts">Alerts <span id="alertBadge" class="badge badge-r">0</span></button>
+  <button class="tab" role="tab" aria-selected="false" aria-controls="panel-bridge" data-panel="panel-bridge" onclick="switchTab('bridge')" id="tab-bridge">Nous⇄Hermes</button>
+  <button class="tab" role="tab" aria-selected="false" aria-controls="panel-workers" data-panel="panel-workers" onclick="switchTab('workers')" id="tab-workers">Workers</button>
+  <button class="tab" role="tab" aria-selected="false" aria-controls="panel-graphify" data-panel="panel-graphify" onclick="switchTab('graphify')" id="tab-graphify">Graphify</button>
+  <button class="tab" role="tab" aria-selected="false" aria-controls="panel-scanners" data-panel="panel-scanners" onclick="switchTab('scanners')" id="tab-scanners">Scanners <span id="scannerBadge" class="badge badge-r" hidden>0</span></button>
+  <button class="tab" role="tab" aria-selected="false" aria-controls="panel-storage" data-panel="panel-storage" onclick="switchTab('storage')" id="tab-storage">DB Storage</button>
+  <button class="tab" role="tab" aria-selected="false" aria-controls="panel-memory-graph" data-panel="panel-memory-graph" onclick="switchTab('memory-graph')" id="tab-memory-graph">Memory Graph</button>
+  <button class="tab" role="tab" aria-selected="false" aria-controls="panel-chat" data-panel="panel-chat" onclick="switchTab('chat')" id="tab-chat">Chat</button>
+</nav>
+
+<main>
+
+  <!-- Analytics -->
+  <section id="panel-analytics" class="panel active" role="tabpanel" aria-labelledby="tab-analytics">
+    <div class="kpi" id="kpi" aria-label="Analytics KPIs"></div>
+    <div class="grid wide" id="cards" aria-label="Analytics charts"></div>
+  </section>
+
+  <!-- LLM Metrics -->
+  <section id="panel-llm" class="panel" role="tabpanel" aria-labelledby="tab-llm" hidden>
+    <div class="kpi" id="llmKpi" aria-label="LLM KPIs"></div>
+    <div class="grid wide" id="llmGrid" aria-label="LLM metrics details"></div>
+  </section>
+
+  <!-- Health -->
+  <section id="panel-health" class="panel" role="tabpanel" aria-labelledby="tab-health" hidden>
+    <div class="kpi" id="healthKpi" aria-label="Health KPIs"></div>
+    <div class="grid" id="healthGrid" aria-label="Health status details"></div>
+  </section>
+
+  <!-- Smoke (read-only V1) -->
+  <section id="panel-smoke" class="panel" role="tabpanel" aria-labelledby="tab-smoke" hidden>
+    <div class="kpi" id="smokeKpi" aria-label="Smoke KPIs"></div>
+    <div class="grid wide" id="smokeGrid" aria-label="Smoke details"></div>
+  </section>
+
+  <!-- Control Room -->
+  <section id="panel-control" class="panel" role="tabpanel" aria-labelledby="tab-control" hidden>
+    <div class="kpi" id="controlKpi" aria-label="Control Room KPIs"></div>
+    <div class="grid wide" id="controlGrid" aria-label="Control Room details"></div>
+  </section>
+
+  <!-- Alerts -->
+  <section id="panel-alerts" class="panel" role="tabpanel" aria-labelledby="tab-alerts" hidden>
+    <div class="kpi" id="alertsKpi" aria-label="Alert KPIs"></div>
+    <div class="alert-controls">
+      <select id="alertStatusFilter" onchange="loadAlerts()" aria-label="Alert status filter">
+        <option value="open,acknowledged">Open + Acknowledged</option>
+        <option value="open">Open</option>
+        <option value="acknowledged">Acknowledged</option>
+        <option value="resolved,dismissed">Resolved + Dismissed</option>
+        <option value="">All</option>
+      </select>
+      <select id="alertSeverityFilter" onchange="loadAlerts()" aria-label="Alert severity filter">
+        <option value="">All severities</option>
+        <option value="critical,high">Critical + High</option>
+        <option value="critical">Critical</option>
+        <option value="high">High</option>
+        <option value="medium">Medium</option>
+        <option value="low">Low</option>
+      </select>
+      <button class="btn" onclick="loadAlerts()">Reload</button>
+      <button class="btn accent" onclick="acknowledgeAllOpen()">Acknowledge Open</button>
+    </div>
+    <div class="alert-list" id="alertList"></div>
+  </section>
+
+  <!-- Nous⇄Hermes Bridge (data flow) -->
+  <section id="panel-bridge" class="panel" role="tabpanel" aria-labelledby="tab-bridge" hidden>
+    <div class="kpi" id="bridgeKpi" aria-label="Bridge KPIs"></div>
+    <div class="grid wide" id="bridgeGrid" aria-label="Bridge data flow"></div>
+  </section>
+
+  <!-- Workers: model/provider/CLI routing control surface (read-only MVP) -->
+  <section id="panel-workers" class="panel" role="tabpanel" aria-labelledby="tab-workers" hidden>
+    <div class="kpi" id="workerKpi" aria-label="Worker KPIs"></div>
+    <div class="grid wide" id="workerGrid" aria-label="Worker runtime and config details"></div>
+  </section>
+
+  <!-- Graphify -->
+  <section id="panel-graphify" class="panel" role="tabpanel" aria-labelledby="tab-graphify" hidden>
+    <div class="kpi" id="graphifyKpi" aria-label="Graphify KPIs"></div>
+    <div class="grid wide" id="graphifyGrid" aria-label="Graphify details"></div>
+  </section>
+
+  <!-- Scanners (Tier 2.9): read-only surface of <projectRoot>/scripts/reports/*.json -->
+  <section id="panel-scanners" class="panel" role="tabpanel" aria-labelledby="tab-scanners" hidden>
+    <div class="kpi" id="scannerKpi" aria-label="Scanner KPIs"></div>
+    <div class="grid wide" id="scannerGrid" aria-label="Scanner reports"></div>
+    <div class="grid wide" id="scannerDetail" aria-label="Scanner findings"></div>
+  </section>
+
+  <!-- DB Storage (what Hermes saves to database) -->
+  <section id="panel-storage" class="panel" role="tabpanel" aria-labelledby="tab-storage" hidden>
+    <div class="kpi" id="storageKpi" aria-label="Storage KPIs"></div>
+    <div class="grid wide" id="storageGrid" aria-label="Database storage details"></div>
+  </section>
+
+  <!-- Memory Graph -->
+  <section id="panel-memory-graph" class="panel" role="tabpanel" aria-labelledby="tab-memory-graph" hidden>
+    <div class="kpi" id="memoryGraphKpi" aria-label="Memory Graph KPIs"></div>
+    <div class="grid wide" id="memoryGraphGrid" aria-label="Memory graph details"></div>
+  </section>
+
+  <!-- Chat -->
+  <section id="panel-chat" class="panel" role="tabpanel" aria-labelledby="tab-chat" hidden>
+    <div class="chat-container" id="chatContainer">
+      <div class="chat-messages" id="chatMessages"></div>
+      <div class="chat-input-area">
+        <div class="chat-project-bar">
+          <select id="chatProject" class="chat-project-select" aria-label="Project selector"></select>
+          <select id="chatBackend" class="chat-project-select" aria-label="Backend selector" title="Pilih backend">
+            <option value="n8n">via n8n (seperti Telegram)</option>
+            <option value="hermes-v2">via hermes-v2 (langsung)</option>
+          </select>
+          <span class="chat-session-info" id="chatSessionInfo">No session</span>
+          <button class="btn" onclick="resetChatSession()" title="Reset session token">New Session</button>
+        </div>
+        <div class="chat-input-row">
+          <textarea id="chatInput" placeholder="Tanya Hermes..." rows="1"></textarea>
+          <button class="btn accent" onclick="sendChat()">Send</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<output class="toast" id="toast" role="status" aria-live="polite"></output>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dagre@0.8.5/dist/dagre.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cytoscape-dagre@2.5.0/cytoscape-dagre.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/layout-base@2.0.1/layout-base.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cose-base@2.2.0/cose-base.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cytoscape-cose-bilkent@4.1.0/cytoscape-cose-bilkent.js"></script>
+<script src="/dashboard/dashboard-memory-graph.js"></script>
+<script src="/dashboard/dashboard.js"></script>
+
+</body>
+</html>

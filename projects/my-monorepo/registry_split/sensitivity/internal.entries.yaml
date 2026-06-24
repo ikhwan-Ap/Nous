@@ -1,0 +1,937 @@
+status: GENERATED_FROM_T016_BATCH_1000
+source: projects/my-monorepo/T016_BATCH_1000_METADATA_TRIAL.md
+category: internal
+policy: task_specific_with_review
+count: 186
+raw_rag_allowed: false
+entries:
+  - path: "md_mapping/UNMAPPED.md"
+    lifecycle: active
+    authority_level: 3
+    sensitivity: internal
+    domains: ["mapping"]
+  - path: "final_agent/agents/_TEMPLATE/CURRENT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/agents/_TEMPLATE/JOURNAL.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/agents/_TEMPLATE/PROFILE.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/framework/FLOW.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/framework/roles/planner.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/framework/roles/reviewer.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/project/BASELINE/laundry.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["operations", "agent"]
+  - path: "final_agent/project/BASELINE/restaurant.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["operations", "agent"]
+  - path: "final_agent/project/state/ENTITLEMENT_RULES.md"
+    lifecycle: active
+    authority_level: 2
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/project/state/README.md"
+    lifecycle: active
+    authority_level: 2
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/INDEX.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-root-files/PM_AUDIT.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/architect/state/ARCHITECTURE_BRIEF.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/architect/state/QUESTIONS_FOR_PM.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/architect/templates/DECISION_REVIEW_TEMPLATE.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/architect/templates/QUESTION_LIST_TEMPLATE.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/architect/templates/RISK_REVIEW_TEMPLATE.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/planner/output/P3_ROADMAP.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/planner/output/ROADMAP.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/planner/PROTOCOL.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/planner/RULES.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/planner/templates/ROADMAP_TEMPLATE.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/planner/templates/TASK_BREAKDOWN_TEMPLATE.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/PM_AUDIT.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/programmer/AUTO_RESUME.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/programmer/output/SELF_REVIEW.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/programmer/READ_ORDER.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/programmer/state/NEXT_PROMPT.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/programmer/templates/IMPLEMENTATION_REPORT_TEMPLATE.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/programmer/templates/PATCH_SUMMARY_TEMPLATE.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/qa-flow/PROTOCOL.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/qa-flow/READ_ORDER.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/qa-flow/README.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/qa-flow/RULES.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/qa-flow/templates/FLOW_TEST_TEMPLATE.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/legacy-snapshot-2026-05/qa-flow/templates/ROLE_JOURNEY_TEMPLATE.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/obsolete-tasks/T002a-user-filter-topbar-branch-switch/impl.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/obsolete-tasks/T002a-user-filter-topbar-branch-switch/plan.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/obsolete-tasks/T002a-user-filter-topbar-branch-switch/qa.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/outputs/planner-generic/ROADMAP.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/outputs/programmer-generic/SELF_REVIEW.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/REFERENCE/outputs/sprint-3/P3_ROADMAP.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/RESUME.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/runtime/HEARTBEAT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/runtime/IDLE_POOL.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/runtime/LOCKS.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/runtime/MERGE_QUEUE.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/runtime/PM_DASHBOARD.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/runtime/RISKS.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/_template/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/_template/plan.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/_template/qa.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-CL-04-plan-redesign-vertical/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-CL-05-entitlement-migration/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-CL-05-entitlement-migration/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-CL-06-upgrade-downgrade-guard/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-CL-06-upgrade-downgrade-guard/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-IMM-02-branch-settings-override/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-IMM-02-branch-settings-override/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-IMM-03-laundry-weight-snapshot/qa.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T-IMM-03-laundry-weight-snapshot/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T-P2-01-tenant-lifecycle/qa.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T-P2-02-tenant-domain-approval/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T-P2-02-tenant-domain-approval/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T-P2-03-trial-management/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-04-downgrade-flow/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-04-downgrade-flow/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-06-support-ticket/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-10-impersonation-log/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-10-impersonation-log/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-12-plan-comparison/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-12-plan-comparison/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-14-banner-targeting/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-14-banner-targeting/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-17-tenant-activity-log/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T-P2-17-tenant-activity-log/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T-P2-18-settings-history/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-18-settings-history/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-19-tenant-health-monitor/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T-P2-19-tenant-health-monitor/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T-P2-20-audit-log-export/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-20-audit-log-export/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-21-platform-settings-ui/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-21-platform-settings-ui/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-22-activity-filter/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-22-activity-filter/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-23-banner-schedule/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-23-banner-schedule/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-25-addon-purchase/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-25-addon-purchase/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-26-branch-limit-banner/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-26-branch-limit-banner/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-27-user-limit-banner/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-27-user-limit-banner/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-28-export-data-wizard/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-31-maintenance-mode/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-31-maintenance-mode/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-32-rate-limit-dashboard/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-32-rate-limit-dashboard/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-36-dashboard-widgets/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-37-low-stock-alert/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["stock", "inventory", "agent"]
+  - path: "final_agent/tasks/T-P2-38-receipt-preview/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-38-receipt-preview/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-41-po-receiving/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-41-po-receiving/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P2-43-report-export-pdf/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-01-uu-pdp-compliance/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-01-uu-pdp-compliance/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-02-backup-db-architecture/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-02-backup-db-architecture/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-04-platform-coupon-promo/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-06-internal-role-split/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-07-sales-crm/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-08-webhook-management/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-09-customer-loyalty-points/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-10-tenant-voucher-discount/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T-P3-11-employee-performance-dashboard/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-11-employee-performance-dashboard/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-12-api-documentation/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-12-api-documentation/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-13-totp-login-integration/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-14-onboarding-auto-redirect/impl.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T-P3-14-onboarding-auto-redirect/spec.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T001-response-util-tests/plan.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T002-restaurant-db-stock-flow-audit/plan.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["stock", "inventory", "operations", "agent"]
+  - path: "final_agent/tasks/T008-stock-opname-standalone-mvp/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["stock", "inventory", "agent"]
+  - path: "final_agent/tasks/T009-sprint2-safe-cleanup/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T0140-platform-settings-visibility-recovery/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T0145-permission-data-boundary-audit/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["auth", "security", "agent"]
+  - path: "final_agent/tasks/T0147-plans-safe-create-edit-flow/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T0148-hermes-module-refactor-roadmap/CONTEXT.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T0149-subscription-plans-ui-consistency/SUBSCRIPTION_PLANS_UI_ANALYSIS.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T019-sprint3-unit-tests/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T022-branch-settings-resolver/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T022-branch-settings-resolver/qa-smoke-review.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T022-branch-settings-resolver/SMOKE_MATRIX.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T022-branch-settings-resolver/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T023-notification-runtime-stabilization-review-fixes/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["notification", "agent"]
+  - path: "final_agent/tasks/T023-notification-runtime-stabilization-review-fixes/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["notification", "agent"]
+  - path: "final_agent/tasks/T023-notification-runtime-stabilization-review-fixes/plan.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["notification", "agent"]
+  - path: "final_agent/tasks/T027-stock-decimal-precision-fix/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["stock", "inventory", "agent"]
+  - path: "final_agent/tasks/T028-laundry-total-centralize/CONTEXT.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["operations", "agent"]
+  - path: "final_agent/tasks/T039-report-hub-redesign/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T040-settings-redesign/qa.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T046-plan-limit-validator/impl.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/T046-plan-limit-validator/spec.md"
+    lifecycle: active
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "final_agent/tasks/TASKS.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "docs/RISK_REGISTER.md"
+    lifecycle: active
+    authority_level: 4
+    sensitivity: internal
+    domains: ["general"]
+  - path: "resume_pm/16_T027_PENDING_JE.md"
+    lifecycle: active
+    authority_level: 5
+    sensitivity: internal
+    domains: ["general"]
+  - path: "agent/architect/state/ARCHITECTURE_BRIEF.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/architect/state/QUESTIONS_FOR_PM.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/architect/templates/DECISION_REVIEW_TEMPLATE.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/architect/templates/QUESTION_LIST_TEMPLATE.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/architect/templates/RISK_REVIEW_TEMPLATE.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/planner/output/P3_ROADMAP.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/planner/output/ROADMAP.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/planner/PROTOCOL.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/planner/RULES.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/planner/state/CURRENT.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/planner/state/NEXT_PROMPT.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/planner/templates/ROADMAP_TEMPLATE.md"
+    lifecycle: future
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/planner/templates/TASK_BREAKDOWN_TEMPLATE.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/PM_AUDIT.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/programmer/AUTO_RESUME.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/programmer/output/SELF_REVIEW.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/programmer/READ_ORDER.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/programmer/state/NEXT_PROMPT.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/programmer/templates/IMPLEMENTATION_REPORT_TEMPLATE.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/programmer/templates/PATCH_SUMMARY_TEMPLATE.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/qa-flow/PROTOCOL.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/qa-flow/READ_ORDER.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/qa-flow/README.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/qa-flow/RULES.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/qa-flow/templates/FLOW_TEST_TEMPLATE.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/qa-flow/templates/ROLE_JOURNEY_TEMPLATE.md"
+    lifecycle: context_only
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/reviewer/experiment/baseline/planner/PROTOCOL.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/reviewer/experiment/baseline/planner/RULES.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/reviewer/experiment/baseline/programmer/AUTO_RESUME.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/reviewer/experiment/baseline/programmer/READ_ORDER.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/reviewer/experiment/baseline/qa-flow/PROTOCOL.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/reviewer/experiment/baseline/qa-flow/READ_ORDER.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/reviewer/experiment/baseline/qa-flow/README.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/reviewer/experiment/baseline/qa-flow/RULES.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["agent"]
+  - path: "agent/reviewer/experiment/proposed/agents/_TEMPLATE/CURRENT.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["operations", "agent"]
+  - path: "agent/reviewer/experiment/proposed/agents/_TEMPLATE/JOURNAL.md"
+    lifecycle: archived
+    authority_level: 6
+    sensitivity: internal
+    domains: ["operations", "agent"]

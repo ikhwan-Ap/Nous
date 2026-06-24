@@ -1,0 +1,48 @@
+status: DRAFT_DOMAIN_REGISTRY
+source_batch: T016_BATCH_1000_METADATA_TRIAL.md
+domain: stock
+policy: task_specific_only
+risk_level: high
+raw_rag_allowed: false
+postgres_raw_import_allowed: false
+entries:
+  - path: STOCK_SOURCE_OF_TRUTH_REVIEW.md
+    lifecycle: active
+    authority_level: 4
+    retrieval_policy: allow_task_specific
+    reason: stock source of truth and migration decision evidence
+  - path: docs/INVENTORY.md
+    lifecycle: active
+    authority_level: 4
+    retrieval_policy: allow_task_specific
+    reason: inventory contract
+  - path: agent-audit/module-flow-audit/STOCK_REPORT_ACCOUNTING_IMPACT.md
+    lifecycle: active
+    authority_level: 5
+    retrieval_policy: allow_task_specific
+    reason: stock/report/accounting impact evidence
+  - path: final_agent/agents/agent-1/AUDIT_A1_MVP_02_stock_decimal.md
+    lifecycle: active
+    authority_level: 6
+    retrieval_policy: allow_task_specific
+    reason: agent audit evidence; lower authority
+  - path: final_agent/project/BASELINE/inventory.md
+    lifecycle: active
+    authority_level: 6
+    retrieval_policy: allow_task_specific
+    reason: baseline inventory context
+  - path: final_agent/project/state/LD_INVENTORY.md
+    lifecycle: active
+    authority_level: 2
+    retrieval_policy: allow_task_specific
+    reason: live inventory state
+required_companion_context:
+  - md_mapping/CONFLICT_MATRIX.md
+  - md_mapping/DECISION_LOG_ADR.md
+  - hermes/projects/my-monorepo/DRY_RUN_STOCK_AUDIT.md
+  - hermes/projects/my-monorepo/STOCK_DIVERGENCE_REPORT_PLAN.md
+hard_blocks:
+  - no_stock_cutover
+  - no_dual_write_removal
+  - no_product_stock_schema_change_without_pm
+  - no_frontend_stock_cutover_without_divergence_report

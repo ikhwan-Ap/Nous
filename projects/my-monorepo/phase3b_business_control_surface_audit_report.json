@@ -1,0 +1,313 @@
+{
+  "status": "PHASE3B_BUSINESS_CONTROL_SURFACE_PASS",
+  "mode": "runtime_api_sample_read_only_except_rejected_write_probe",
+  "api": "http://localhost:3001/api/v1",
+  "summary": {
+    "total": 23,
+    "passed": 23,
+    "failed": 0
+  },
+  "seedMatrix": {
+    "tenants": [
+      {
+        "slug": "laundry-express-bersih",
+        "businessType": "laundry",
+        "branchCount": 2
+      },
+      {
+        "slug": "toko-basic-test",
+        "businessType": "retail",
+        "branchCount": 1
+      },
+      {
+        "slug": "toko-berkah-jaya",
+        "businessType": "retail",
+        "branchCount": 3
+      },
+      {
+        "slug": "warung-nasi-bakar-mbak-yuni",
+        "businessType": "restaurant",
+        "branchCount": 1
+      }
+    ],
+    "users": [
+      {
+        "username": "basic.owner",
+        "tenantId": "cmq1sxm5z005vuo8kqtn5jyh0",
+        "branchId": null,
+        "roles": [
+          "owner"
+        ],
+        "scopeAssignments": 1
+      },
+      {
+        "username": "budi.owner",
+        "tenantId": "cmq1sxm4e003xuo8k2ba78wkz",
+        "branchId": null,
+        "roles": [
+          "owner"
+        ],
+        "scopeAssignments": 1
+      },
+      {
+        "username": "budi.owner.laundry",
+        "tenantId": "cmq1sxm560052uo8kdiv4md4g",
+        "branchId": null,
+        "roles": [
+          "owner"
+        ],
+        "scopeAssignments": 1
+      },
+      {
+        "username": "dewi.kasir",
+        "tenantId": "cmq1sxm3r003cuo8km0a1z13d",
+        "branchId": "cmq1sxm3u003euo8k2ktqm4hp",
+        "roles": [
+          "cashier"
+        ],
+        "scopeAssignments": 1
+      },
+      {
+        "username": "dual.owner",
+        "tenantId": "cmq1sxm3r003cuo8km0a1z13d",
+        "branchId": null,
+        "roles": [
+          "owner"
+        ],
+        "scopeAssignments": 2
+      },
+      {
+        "username": "yuni.owner",
+        "tenantId": "cmq1sxm3r003cuo8km0a1z13d",
+        "branchId": null,
+        "roles": [
+          "owner"
+        ],
+        "scopeAssignments": 1
+      }
+    ]
+  },
+  "checks": [
+    {
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "tenants=laundry-express-bersih,toko-basic-test,toko-berkah-jaya,warung-nasi-bakar-mbak-yuni"
+      ]
+    },
+    {
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "users=basic.owner,budi.owner,budi.owner.laundry,dewi.kasir,dual.owner,yuni.owner"
+      ]
+    },
+    {
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "yuni.owner: status=200"
+      ]
+    },
+    {
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "budi.owner: status=200"
+      ]
+    },
+    {
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "dual.owner: status=200"
+      ]
+    },
+    {
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "dewi.kasir: status=200"
+      ]
+    },
+    {
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "basic.owner: status=200"
+      ]
+    },
+    {
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "budi.owner.laundry: status=200"
+      ]
+    },
+    {
+      "id": "OWN-yuni.owner",
+      "name": "yuni.owner owner tenant portfolio",
+      "endpoint": "/api/v1/users/me/tenants",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "actualSlugs=warung-nasi-bakar-mbak-yuni",
+        "branch detail is validated via /branches scope checks"
+      ]
+    },
+    {
+      "id": "OWN-budi.owner",
+      "name": "budi.owner owner tenant portfolio",
+      "endpoint": "/api/v1/users/me/tenants",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "actualSlugs=toko-berkah-jaya",
+        "branch detail is validated via /branches scope checks"
+      ]
+    },
+    {
+      "id": "OWN-dual.owner",
+      "name": "dual.owner owner tenant portfolio",
+      "endpoint": "/api/v1/users/me/tenants",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "actualSlugs=laundry-express-bersih,warung-nasi-bakar-mbak-yuni",
+        "branch detail is validated via /branches scope checks"
+      ]
+    },
+    {
+      "id": "OWN-basic.owner",
+      "name": "basic.owner owner tenant portfolio",
+      "endpoint": "/api/v1/users/me/tenants",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "actualSlugs=toko-basic-test",
+        "branch detail is validated via /branches scope checks"
+      ]
+    },
+    {
+      "id": "OWN-budi.owner.laundry",
+      "name": "budi.owner.laundry owner tenant portfolio",
+      "endpoint": "/api/v1/users/me/tenants",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "actualSlugs=laundry-express-bersih",
+        "branch detail is validated via /branches scope checks"
+      ]
+    },
+    {
+      "id": "RBAC-cashier-no-owner-portfolio",
+      "name": "cashier cannot see owner tenant portfolio",
+      "endpoint": "/api/v1/users/me/tenants",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "rows=0"
+      ]
+    },
+    {
+      "id": "BR-yuni-single-restaurant",
+      "name": "yuni.owner branch scope",
+      "endpoint": "/api/v1/branches",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "actual=cmq1sxm3u003euo8k2ktqm4hp",
+        "expected=cmq1sxm3u003euo8k2ktqm4hp"
+      ]
+    },
+    {
+      "id": "BR-budi-retail-multi-branch",
+      "name": "budi.owner branch scope",
+      "endpoint": "/api/v1/branches",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "actual=cmq1sxm4g003zuo8ksqe1ed7f,cmq1sxm4i0043uo8kmzvmtxhq,cmq1sxm4l0047uo8kqp4e2mmg",
+        "expected=cmq1sxm4g003zuo8ksqe1ed7f,cmq1sxm4i0043uo8kmzvmtxhq,cmq1sxm4l0047uo8kqp4e2mmg"
+      ]
+    },
+    {
+      "id": "BR-dual-home-restaurant",
+      "name": "dual.owner branch scope",
+      "endpoint": "/api/v1/branches",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "actual=cmq1sxm3u003euo8k2ktqm4hp",
+        "expected=cmq1sxm3u003euo8k2ktqm4hp"
+      ]
+    },
+    {
+      "id": "BR-dual-switch-laundry",
+      "name": "dual.owner branch scope",
+      "endpoint": "/api/v1/branches",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "actual=cmq1sxm590054uo8k2clkotqm,cmq1sxm5c0058uo8ktu32h5bb",
+        "expected=cmq1sxm590054uo8k2clkotqm,cmq1sxm5c0058uo8ktu32h5bb"
+      ]
+    },
+    {
+      "id": "BR-basic-single-retail",
+      "name": "basic.owner branch scope",
+      "endpoint": "/api/v1/branches",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "actual=cmq1sxm61005xuo8kkadeycib",
+        "expected=cmq1sxm61005xuo8kkadeycib"
+      ]
+    },
+    {
+      "id": "BR-budi-laundry-multi-branch",
+      "name": "budi.owner.laundry branch scope",
+      "endpoint": "/api/v1/branches",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "actual=cmq1sxm590054uo8k2clkotqm,cmq1sxm5c0058uo8ktu32h5bb",
+        "expected=cmq1sxm590054uo8k2clkotqm,cmq1sxm5c0058uo8ktu32h5bb"
+      ]
+    },
+    {
+      "id": "BR-cashier-branch-limited",
+      "name": "dewi.kasir branch scope",
+      "endpoint": "/api/v1/branches",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "actual=cmq1sxm3u003euo8k2ktqm4hp",
+        "expected=cmq1sxm3u003euo8k2ktqm4hp"
+      ]
+    },
+    {
+      "id": "RBAC-cashier-reject-cross-branch-write",
+      "name": "cashier cannot open table session outside branch scope",
+      "endpoint": "/api/v1/table-sessions/open",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "status=403",
+        "message=Branch cmq1sxm590054uo8k2clkotqm is not in your access scope"
+      ]
+    },
+    {
+      "id": "MOD-restaurant-tables-branch-context",
+      "name": "restaurant table/layout data follows selected branch",
+      "endpoint": "/api/v1/tables",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "rows=12",
+        "branchId=cmq1sxm3u003euo8k2ktqm4hp"
+      ]
+    }
+  ],
+  "mitigation": "Use this risk-based sample as Phase 3B baseline; expand only if future changes touch tenant/branch/RBAC control surfaces."
+}

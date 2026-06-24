@@ -1,0 +1,46 @@
+{
+  "mode": "development",
+  "runtime": {
+    "dryRunDefault": true,
+    "envFile": ".env",
+    "hermesRootEnv": "HERMES_ROOT"
+  },
+  "telegram": {
+    "tokenEnv": "TELEGRAM_BOT_TOKEN",
+    "allowedChatIdEnv": "TELEGRAM_ALLOWED_CHAT_ID"
+  },
+  "commands": {
+    "status": {
+      "enabled": true,
+      "writes": false
+    },
+    "task": {
+      "enabled": true,
+      "writes": "TASK_LEDGER.md",
+      "riskLevels": ["low", "medium", "high", "critical"]
+    },
+    "decide": {
+      "enabled": true,
+      "writes": "FINAL_DECISIONS.md",
+      "highRiskQueue": "PM_DECISION_QUEUE.md"
+    },
+    "brief": {
+      "enabled": true,
+      "writes": false
+    },
+    "risk": {
+      "enabled": true,
+      "writes": false
+    }
+  },
+  "audit": {
+    "enabled": true,
+    "file": "HERMES_COMMAND_AUDIT.md"
+  },
+  "blocked": {
+    "rawRag": true,
+    "postgresRawImport": true,
+    "autonomousHighRiskExecution": true,
+    "stockFinalCutoverWithoutDivergenceReport": true
+  }
+}

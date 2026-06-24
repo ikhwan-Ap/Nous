@@ -1,0 +1,85 @@
+# Raw-Clean Pair Index
+
+status: VALIDATION_LAYER_DRAFT
+rule: metadata_only_no_rag_no_postgres
+source_of_truth: my-monorepo/md_mapping
+
+pairs:
+  - id: stock-001
+    domain: inventory_stock
+    risk_level: high
+    status: reviewed_domain_validation
+    raw_files:
+      - projects/my-monorepo/DRY_RUN_STOCK_AUDIT.md
+      - projects/my-monorepo/STOCK_DIVERGENCE_REPORT_PLAN.md
+      - my-monorepo/md_mapping/CONFLICT_MATRIX.md
+      - my-monorepo/md_mapping/DECISION_LOG_ADR.md
+    clean_file: HERMES_PM_QA_CLEAN_FULL_SUMMARY.md
+    validation_report: md_validation/validation_reports/stock-validation.md
+    requires_pm_review: true
+    reason: StockBalance/Product.stock staged migration is high-risk and must not be treated as final cutover.
+
+  - id: rbac-001
+    domain: rbac_security
+    risk_level: critical
+    status: reviewed_domain_validation
+    raw_files:
+      - projects/my-monorepo/registry_split/domains/rbac-security.yaml
+      - my-monorepo/final_decision/STRICT_MODULE_CONTEXT_PERMISSION_UI_BOUNDARY.md
+      - my-monorepo/final_decision/TENANT_PLAN_VERTICAL_BOUNDARY_CONTRACT.md
+      - my-monorepo/final_agent/project/state/PERMISSION_MATRIX.md
+      - my-monorepo/md_mapping/CONFLICT_MATRIX.md
+      - my-monorepo/md_mapping/DECISION_LOG_ADR.md
+    clean_file: HERMES_PM_QA_CLEAN_FULL_SUMMARY.md
+    validation_report: md_validation/validation_reports/rbac-security-validation.md
+    requires_pm_review: true
+    reason: RBAC/security is critical and any permission/tenant-isolation change must remain PM-gated.
+
+  - id: payment-001
+    domain: payment_financial
+    risk_level: critical
+    status: reviewed_domain_validation
+    raw_files:
+      - projects/my-monorepo/registry_split/domains/payment-financial.yaml
+      - my-monorepo/final_decision/FINANCIAL_FLOW_CONTRACT.md
+      - my-monorepo/final_agent/project/state/billing/SUBSCRIPTION_CONTRACT.md
+      - my-monorepo/final_agent/project/state/billing/ENTITLEMENT_RULES.md
+      - my-monorepo/md_mapping/CONFLICT_MATRIX.md
+      - my-monorepo/md_mapping/DECISION_LOG_ADR.md
+      - hermes/PM_DECISION_QUEUE.md
+    clean_file: HERMES_PM_QA_CLEAN_FULL_SUMMARY.md
+    validation_report: md_validation/validation_reports/payment-financial-validation.md
+    requires_pm_review: true
+    reason: Payment/financial/tax/billing domains are critical and must remain PM-gated.
+
+  - id: framework-001
+    domain: hermes_framework_governance
+    risk_level: medium
+    status: pending_validation
+    raw_files:
+      - my-monorepo/md_mapping/AUTHORITY_ORDER.md
+      - my-monorepo/md_mapping/RETRIEVAL_GOVERNANCE.md
+      - my-monorepo/md_mapping/MD_REGISTRY.yaml
+      - hermes-mapping/framework/core/TASK_LIFECYCLE.md
+      - hermes-mapping/framework/core/PM_GATE.md
+      - hermes-mapping/framework/core/FORBIDDEN.md
+      - hermes-mapping/framework/core/ANTI_DRIFT.md
+    clean_file: HERMES_PM_QA_CLEAN_FULL_SUMMARY.md
+    validation_report: md_validation/validation_reports/framework-governance-validation.md
+    requires_pm_review: false
+    reason: Framework rules can be adopted as Hermes governance candidates without replacing md_mapping.
+
+  - id: retrieval-001
+    domain: retrieval_governance
+    risk_level: critical
+    status: pending_validation
+    raw_files:
+      - my-monorepo/md_mapping/MD_REGISTRY.yaml
+      - my-monorepo/md_mapping/RETRIEVAL_ALLOWLIST.md
+      - my-monorepo/md_mapping/RETRIEVAL_GOVERNANCE.md
+      - projects/my-monorepo/T016_BATCH_200_METADATA_TRIAL.md
+      - projects/my-monorepo/SAFETY_SCAN_REPORT.md
+    clean_file: HERMES_PM_QA_CLEAN_FULL_SUMMARY.md
+    validation_report: md_validation/validation_reports/retrieval-validation.md
+    requires_pm_review: true
+    reason: Raw RAG and Postgre raw import remain blocked until metadata and safety review pass.

@@ -1,0 +1,17 @@
+{
+  "input": "Normalize the admin 'Add/Create' button in apps/admin/src/modules/billing/vouchers/VouchersManager.tsx. Current button likely says 'Add Voucher' or similar English text. Change to Indonesian 'Tambah Voucher' with consistent header placement. Keep the button's onClick handler, disabled state, and permission check unchanged. Only modify the button label text and optionally icon if inconsistent. Do NOT touch any POS, cashier, cart, or payment code.",
+  "role": "executor",
+  "mode": "execution",
+  "parallel": false,
+  "pmApproved": true,
+  "approvalScope": "PM approved button normalization for VouchersManager header button only",
+  "strictWorkerJson": true,
+  "artifactOnly": true,
+  "safeExecutor": true,
+  "applyPatches": true,
+  "externalWorkers": true,
+  "autoLoop": false,
+  "maxLoops": 1,
+  "allowedFiles": ["apps/admin/src/modules/billing/vouchers/VouchersManager.tsx"],
+  "timeoutMs": 120000
+}

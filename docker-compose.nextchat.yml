@@ -1,0 +1,18 @@
+services:
+  nextchat:
+    image: yidadaa/chatgpt-next-web:latest
+    container_name: hermes-nextchat
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      # Hermes v2 OpenAI-compatible backend on the host.
+      # Docker Desktop (Windows/Mac): host.docker.internal reaches the host.
+      BASE_URL: http://host.docker.internal:8731
+      OPENAI_API_KEY: ${HERMES_V2_API_TOKEN:-hermes-local}
+      CUSTOM_MODELS: "-all,+hermes-v2"
+      DEFAULT_MODEL: hermes-v2
+      # Optional UI access password (set to protect the NextChat UI itself)
+      CODE: ${NEXTCHAT_ACCESS_CODE:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

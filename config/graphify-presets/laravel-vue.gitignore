@@ -1,0 +1,62 @@
+# Graphify ignore preset: laravel-vue (Inertia/Laravel + Vue SPA)
+# Stack fingerprint: artisan + composer.json + resources/js/ + vite.config.* + @inertiajs
+
+# Vendor
+vendor/
+node_modules/
+
+# Laravel build/runtime
+public/build/
+public/hot/
+public/storage/
+public/vendor/
+storage/app/public/
+storage/framework/cache/
+storage/framework/sessions/
+storage/framework/views/
+storage/logs/
+bootstrap/cache/
+
+# Vite / Vue build
+public/dist/
+resources/js/dist/
+*.min.js
+*.min.css
+*.bundle.js
+*.bundle.css
+*.map
+
+# Asset theme bundles (vendors/, view_template/, etc.)
+**/vendors/
+src/view_template/
+resources/views/templates/
+
+# Tests
+tests/
+phpunit.xml
+phpunit.xml.dist
+playwright-report/
+test-results/
+
+# Dev tooling
+.idea/
+.vscode/
+.phpstorm.meta.php
+_ide_helper.php
+_ide_helper_models.php
+
+# Env / secrets
+.env
+.env.*
+.env.example
+
+# Logs / db dumps
+*.log
+*.sql
+*.sqlite
+storage/*.sqlite
+
+# OS / VCS
+.DS_Store
+Thumbs.db
+.git/

@@ -1,0 +1,17 @@
+{
+  "status": "PHASE2_SQL_DRY_RUN_GENERATED",
+  "generatedAt": "2026-06-06T14:03:15.780Z",
+  "rawContentIngested": false,
+  "migrationPath": "D:\\App\\laragon\\www\\JS-Project\\hermes\\projects\\my-monorepo\\phase2_event_store_migration.sql",
+  "seedPath": "D:\\App\\laragon\\www\\JS-Project\\hermes\\projects\\my-monorepo\\phase2_event_store_seed.sql",
+  "setupRollbackPath": "D:\\App\\laragon\\www\\JS-Project\\hermes\\projects\\my-monorepo\\phase2_event_store_setup_rollback.sql",
+  "setupCommitPath": "D:\\App\\laragon\\www\\JS-Project\\hermes\\projects\\my-monorepo\\phase2_event_store_setup_commit.sql",
+  "validatePath": "D:\\App\\laragon\\www\\JS-Project\\hermes\\projects\\my-monorepo\\phase2_event_store_validate.sql",
+  "eventCount": 5,
+  "transactionMode": "ROLLBACK",
+  "blocked": [
+    "raw_rag",
+    "postgres_raw_md_import",
+    "autonomous_action_brain"
+  ]
+}

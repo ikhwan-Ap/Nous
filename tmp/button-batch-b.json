@@ -1,0 +1,22 @@
+{
+  "input": "SmartPOS button normalization batch B. Normalize only admin create/add header buttons in these inventory/CRM/support files. Goal: labels consistent Indonesian 'Tambah <Entity>' and header create action visual consistency; keep business logic unchanged; do not move modal/form logic in this batch; do not touch save/cancel buttons; skip POS/cart/payment actions.",
+  "role": "executor",
+  "mode": "execution",
+  "parallel": true,
+  "pmApproved": true,
+  "approvalScope": "User explicitly approved parallel executor for button normalization phase. Bounded allowedFiles only.",
+  "strictWorkerJson": true,
+  "artifactOnly": false,
+  "safeExecutor": true,
+  "applyPatches": true,
+  "autoLoop": true,
+  "maxLoops": 1,
+  "allowedFiles": [
+    "apps/admin/src/modules/crm/customers/CustomersList.tsx",
+    "apps/admin/src/modules/inventory/InventoryCategoriesTab.tsx",
+    "apps/admin/src/modules/laundry/addons/AddOnsView.tsx",
+    "apps/admin/src/modules/operations/support-ticket/SupportTicketList.tsx",
+    "apps/admin/src/components/shared/SupportFooterButton.tsx"
+  ],
+  "timeoutMs": 120000
+}

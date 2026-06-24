@@ -1,0 +1,166 @@
+{
+  "status": "PHASE3C_BUSINESS_CONTROL_SURFACE_PASS",
+  "mode": "runtime_api_sample_read_only",
+  "api": "http://localhost:3001/api/v1",
+  "summary": {
+    "total": 11,
+    "passed": 11,
+    "failed": 0
+  },
+  "seedMatrix": {
+    "tenants": [
+      {
+        "slug": "toko-basic-test"
+      },
+      {
+        "slug": "toko-berkah-jaya"
+      },
+      {
+        "slug": "warung-nasi-bakar-mbak-yuni"
+      }
+    ],
+    "users": [
+      {
+        "username": "basic.owner",
+        "tenantId": "cmq1sxm5z005vuo8kqtn5jyh0",
+        "branchId": null
+      },
+      {
+        "username": "budi.owner",
+        "tenantId": "cmq1sxm4e003xuo8k2ba78wkz",
+        "branchId": null
+      },
+      {
+        "username": "dewi.kasir",
+        "tenantId": "cmq1sxm3r003cuo8km0a1z13d",
+        "branchId": "cmq1sxm3u003euo8k2ktqm4hp"
+      },
+      {
+        "username": "yuni.owner",
+        "tenantId": "cmq1sxm3r003cuo8km0a1z13d",
+        "branchId": null
+      }
+    ]
+  },
+  "checks": [
+    {
+      "id": "LOGIN-3C",
+      "name": "All 3C test users login",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "yuni.owner:200",
+        "budi.owner:200",
+        "basic.owner:200",
+        "dewi.kasir:200"
+      ]
+    },
+    {
+      "id": "SUB-my-status-yuni.owner",
+      "name": "yuni.owner can read own subscription status",
+      "endpoint": "/api/v1/subscriptions/my-status",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "hasRecord=true",
+        "status=TRIAL",
+        "daysRemaining=14"
+      ]
+    },
+    {
+      "id": "SUB-my-status-budi.owner",
+      "name": "budi.owner can read own subscription status",
+      "endpoint": "/api/v1/subscriptions/my-status",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "hasRecord=true",
+        "status=TRIAL",
+        "daysRemaining=14"
+      ]
+    },
+    {
+      "id": "SUB-my-status-basic.owner",
+      "name": "basic.owner can read own subscription status",
+      "endpoint": "/api/v1/subscriptions/my-status",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "hasRecord=false",
+        "status=null",
+        "daysRemaining=null"
+      ]
+    },
+    {
+      "id": "ENT-basic-user-quota",
+      "name": "basic tenant user quota matches plan limit",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "current=2",
+        "max=2"
+      ]
+    },
+    {
+      "id": "NOTIF-owner-read-logs",
+      "name": "owner cannot read platform notification logs (403 expected)",
+      "endpoint": "/api/v1/notification-logs",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "status=403"
+      ]
+    },
+    {
+      "id": "NOTIF-cashier-log-isolation",
+      "name": "cashier cannot read platform notification logs (403 expected)",
+      "endpoint": "/api/v1/notification-logs",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "status=403"
+      ]
+    },
+    {
+      "id": "PLAN-owner-cannot-read-platform-plans",
+      "name": "owner cannot read platform-level plans (403 expected)",
+      "endpoint": "/api/v1/plans",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "status=403"
+      ]
+    },
+    {
+      "id": "ADDON-owner-cannot-read-platform-addons",
+      "name": "owner cannot read platform-level add-ons (403 expected)",
+      "endpoint": "/api/v1/add-ons",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "status=403"
+      ]
+    },
+    {
+      "id": "ENT-retail-branch-quota",
+      "name": "retail tenant branch count within plan limit (or unlimited)",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "branches=3",
+        "max=5"
+      ]
+    },
+    {
+      "id": "ENT-basic-branch-quota",
+      "name": "basic tenant branch count within plan limit",
+      "passed": true,
+      "status": "PASS",
+      "notes": [
+        "branches=1",
+        "max=1"
+      ]
+    }
+  ],
+  "mitigation": "Use as baseline for notification/entitlement control surface; expand if notification template, plan tier, add-on, or quota logic changes."
+}
