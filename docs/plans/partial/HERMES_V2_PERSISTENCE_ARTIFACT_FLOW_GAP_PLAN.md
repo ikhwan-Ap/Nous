@@ -969,11 +969,49 @@ GitHub Releases/GHCR = promoted release artifacts
 
 This is the most compatible path with Hermes v2 because it reuses existing PostgreSQL, keeps git clean, preserves auditability, and gives executor_pool a durable governance trail.
 
+## 2026-06-25 Wiring Gap Closure
+
+### Gap: Advisor Artifact Registry Not Wired (FIXED)
+
+`registerAdvisorArtifacts()` existed in `executor-persistence.ts` but was never called from `advisor-loop.ts`.  
+**Fix**: Added call at end of `runAdvisorLoop()` — after `persistJobFinished` + `persistAllStages`,  
+filter stages with `artifactPath` or `patchResults`, map to shape `{ role, artifactPath, patchResults }`,  
+call `registerAdvisorArtifacts(jobId, projectSlug, stagesWithArtifacts)`.
+
+### Gap: Patch Backup Registry Not Wired (FIXED)
+
+`registerPatchBackups()` existed in `executor-persistence.ts` but was never called from `executor-pool.ts`.  
+**Fix**: After patch apply + judge step in `runExecutorPool()`, filter `patchResults` for `applied=true`,  
+call `registerPatchBackups(runId, projectSlug, appliedResults)` as background void.
+
+### Gap: Digest Generation Not Used (ALREADY RESOLVED)
+
+`computeFileDigest()` (sha256) is called inside `registerAdvisorArtifacts()`, `registerPatchBackups()`,  
+and the executor persistence functions. Digest was computed on insert, but those insert functions  
+were never reached from runtime flows. Wiring gaps 1+2 above also close this gap.
+
+### Gap: Retention/Cleanup Script (SCRIPT EXISTS — NEEDS SCHEDULING)
+
+`architecture/scripts/hermes/artifact-retention.ts` is complete (dry-run, live, delete modes,  
+orphan detection). NPM scripts exist: `artifact:retention:dry`, `artifact:retention`, `artifact:retention:delete`.  
+**Remaining**: Cron/scheduled-task setup. Recommended: Windows Task Scheduler or `cron` (WSL/docker)  
+running daily dry-run, weekly with `--delete`.
+
+### Summary
+
+| Gap | Before | After |
+|-----|--------|-------|
+| Advisor artifact registry | Function exists, never called | Wired into `runAdvisorLoop()` ✓ |
+| Patch backup registry | Function exists, never called | Wired into `runExecutorPool()` ✓ |
+| Digest generation | `computeFileDigest()` implemented | Reached via wired registry calls ✓ |
+| Retention/cleanup | Script complete | Needs cron scheduling only |
+
 ## Immediate Next Steps
 
-1. Keep executor_pool implementation focused on worker execution.
-2. After executor_pool lands, add `advisor_jobs` + `advisor_job_stages` persistence.
-3. Then add `artifact_registry` + retention cleanup.
-4. Finally wire promotion to `assistant_knowledge` and GitHub Release/CI artifact flow.
+1. ~~Keep executor_pool implementation focused on worker execution.~~ DONE
+2. ~~After executor_pool lands, add `advisor_jobs` + `advisor_job_stages` persistence.~~ DONE
+3. ~~Then add `artifact_registry` + retention cleanup.~~ DONE
+4. Wire retention cron/scheduled task (daily dry-run, weekly --delete).
+5. Phase 7 promotion/release (Batch C-E) remains deferred.
 
 Do not implement all layers at once. Persistence first, lifecycle second, promotion third.
