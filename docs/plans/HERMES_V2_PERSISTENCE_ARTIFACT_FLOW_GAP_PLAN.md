@@ -1,0 +1,696 @@
+# Hermes v2 Persistence, Artifact, and Executor Pool Flow Gap Plan
+
+Status: draft
+Created: 2026-06-25
+Owner: PM
+Scope: Hermes v2 runtime, PostgreSQL persistence, advisor/executor jobs, artifact lifecycle, executor_pool integration
+
+## Executive Summary
+
+Hermes v2 already has a strong PostgreSQL-backed memory and audit foundation:
+
+- project registry
+- workspace sessions
+- assistant memory
+- feedback loop
+- signal audit trail
+- LLM metrics
+- alerts/control-room data
+
+The main gap is that **advisor/executor runtime flow is not fully persisted**. Advisor jobs currently live mostly in memory, while worker artifacts are written to ignored filesystem paths. This means Hermes can answer, learn, and audit signal decisions, but it cannot yet reliably reconstruct executor/advisor job history after restart or apply artifact retention/promotion rules in a first-class way.
+
+The most suitable architecture for Hermes is:
+
+```text
+PostgreSQL = source of truth for metadata, lifecycle state, audit, and retrieval
+Filesystem = local spool for raw artifact payloads and patch backups
+GitHub Actions artifacts = short-lived build/debug artifacts
+GitHub Releases / registry = promoted release artifacts
+```
+
+This fits Hermes because Hermes is governance-heavy: metadata, PM approval, trust labels, retention, and provenance matter more than keeping raw generated files in git.
+
+## Current Hermes v2 Flow
+
+### Chat / Answer Flow
+
+Entry:
+
+- `architecture/scripts/hermes/hermes-v2-server.ts`
+- `runHermes()`
+- `answerWithHermesV2()`
+- `lib/orchestrator.ts`
+
+Current flow:
+
+```text
+HTTP / chat request
+-> resolveSession()
+-> runHermes(pmApproved=false)
+-> answerWithHermesV2()
+-> classifyMission()
+-> routeTask()
+-> detectSignal()
+-> recordSignalDetection()
+-> compression/cache handling
+-> quiet decision lookup
+-> topic/scope/project context classify
+-> recallMemory()
+-> searchSourcesForTopic()
+-> registry gated evidence search
+-> reconcileHighRisk()
+-> LLM iterations if needed
+-> critique()
+-> storeKnowledge()/storeFeedback()
+-> presentAnswer()
+```
+
+Persistence already present:
+
+- `assistant_knowledge`
+- `assistant_feedback`
+- `signal_audit_trail`
+- `llm_metrics`
+- `workspace_sessions`
+- `projects`
+
+### Advisor / Executor Flow
+
+Entry:
+
+- `POST /api/advisor/run`
+- `runAdvisorJob()`
+- `lib/advisor-loop.ts`
+
+Current flow:
+
+```text
+POST /api/advisor/run
+-> resolveSession()
+-> sanitize input
+-> resolve mode/roles
+-> parse pmApproved, approvalScope, allowedFiles, safeExecutor, applyPatches
+-> create AdvisorJobState in in-memory Map
+-> enqueueAdvisorJob()
+-> runAdvisorJob()
+   -> buildContextPack(pmApproved?)
+   -> routeTask()
+   -> runAdvisorLoop()
+      -> internal LLM role stages
+      -> optional external worker executor stage
+      -> parse WorkerContract
+      -> applyWorkerPatches()
+      -> runSafeExecutorCommands()
+      -> writeWorkerArtifact()
+-> update in-memory job status
+```
+
+Persistence currently partial:
+
+- job state: in-memory only
+- worker artifact JSON: filesystem only
+- patch backup: filesystem only
+- metrics: PostgreSQL `llm_metrics`
+- signal/cache audit: PostgreSQL `signal_audit_trail`
+- promoted composer evidence: can inject into `assistant_knowledge`
+
+## Current Storage Map
+
+### PostgreSQL
+
+| Area | Table | Purpose |
+|---|---|---|
+| Projects | `projects` | Project identity and FK anchor |
+| Sessions | `workspace_sessions` | Per-client/project session scope |
+| Memory | `assistant_knowledge` | Reusable knowledge, evidence answers, promoted knowledge |
+| Feedback | `assistant_feedback` | Challenge/reuse/reject/correction loop |
+| Audit | `signal_audit_trail` | Signal/cache/compression/PM gate events |
+| Metrics | `llm_metrics` | Role/model/token/latency metrics |
+| Alerts | `alerts` | Control-room alert surface |
+
+### Filesystem
+
+| Path | Purpose | Current State |
+|---|---|---|
+| `Hermes/evidence/{project}/advisor-runs/{runId}/` | Raw advisor/executor worker artifacts | Ignored, no DB lifecycle |
+| `.hermes/autoloop-backups/{project}/{runId}/` | Patch backups | Ignored, no DB lifecycle |
+| `dist/` | Vite build output | Generated, should be untracked |
+| `tmp/` | Local scratch | Ignored/no lifecycle |
+
+### In-Memory
+
+| Structure | Purpose | Risk |
+|---|---|---|
+| `advisorJobs: Map` | Advisor job status/history | Lost on restart |
+| `advisorQueue` | Pending jobs | Lost on restart |
+| `activeAdvisorProjectLocks` | Prevent concurrent project writes | Lost on restart |
+| `n8nStatusCache` | Short cache | Acceptable |
+
+## Main Gaps
+
+### Gap 1: Advisor Jobs Are Not Durable
+
+Problem:
+
+- `advisorJobs` is a runtime `Map`.
+- Job history disappears after server restart.
+- Dashboard history cannot be authoritative.
+- PM cannot audit executor decisions later unless raw artifact files still exist.
+
+Impact:
+
+- weak recovery
+- weak audit trail
+- cannot connect job -> artifact -> patch -> release/promotion
+
+Recommended fix:
+
+- Add PostgreSQL tables for advisor/executor jobs and stages.
+- Keep in-memory queue for runtime speed, but persist every state transition.
+
+### Gap 2: Worker Artifacts Lack Lifecycle State
+
+Problem:
+
+- Worker artifacts are files only.
+- No DB record says whether an artifact is raw, retained, promoted, released, expired, or dropped.
+- No digest/source commit/approval metadata.
+
+Impact:
+
+- artifact buildup
+- hard cleanup decisions
+- hard forensic reconstruction
+
+Recommended fix:
+
+- Add `artifact_registry` and `artifact_events` tables.
+- Every raw artifact gets DB metadata.
+- Retention job can safely delete files while keeping summary metadata.
+
+### Gap 3: Build Artifacts and Runtime Artifacts Are Mixed Conceptually
+
+Problem:
+
+- `dist/` is a build artifact.
+- advisor run JSON is a runtime/execution artifact.
+- promoted evidence is governance artifact.
+- Current docs/rules do not cleanly separate them.
+
+Impact:
+
+- confusion: should this be git, DB, file, release, or ignored?
+
+Recommended fix:
+
+- Formalize artifact classes:
+  - `build`
+  - `test`
+  - `advisor`
+  - `executor`
+  - `patch_backup`
+  - `evidence_summary`
+  - `release_bundle`
+  - `migration_bundle`
+
+### Gap 4: Executor Pool Will Need First-Class Persistence
+
+Problem:
+
+- `executor_pool` is being added as an external LLM worker lane.
+- If it uses current advisor path only, its job history will inherit advisor persistence gaps.
+
+Impact:
+
+- worker outputs may be hard to audit
+- cross-worker conflicts not durable
+- PM approval scope not queryable later
+
+Recommended fix:
+
+- Implement persistence before or alongside `executor_pool` final integration.
+- Treat `executor_pool` as a specialized advisor job type with worker batches.
+
+### Gap 5: PM Approval / Gate Evidence Is Spread Across Layers
+
+Current layers:
+
+- `hermes-v2-server.ts`: parses `pmApproved`, `approvalScope`, `allowedFiles`
+- `mission-classifier.ts`: `pmApproved` changes mission classification
+- `context-pack.ts`: lifts policy gates and injects PM override directive
+- `advisor-loop.ts`: checks `isPmApproved()` and external worker eligibility
+- `worker-contract.ts`: enforces `allowedFiles` and command allowlist
+
+Problem:
+
+- Approval exists as flags, not as a durable approval record.
+- Later audit cannot ask: who approved what, when, with which files?
+
+Recommended fix:
+
+- Add `pm_approvals` table or embed approval record into `advisor_jobs`.
+- Store normalized `allowed_files`, `approval_scope`, `approval_source`, `approved_at`.
+
+## Recommended Architecture
+
+### Core Principle
+
+PostgreSQL stores the **truth and lifecycle**. Filesystem stores **payloads**. Git stores **source and curated docs**.
+
+```text
+Source code/docs                 -> Git
+Raw generated payloads           -> Filesystem spool
+Artifact metadata/lifecycle      -> PostgreSQL
+Short-term CI bundles            -> GitHub Actions artifacts
+Long-term release bundles        -> GitHub Releases / registry
+Reusable knowledge               -> assistant_knowledge
+```
+
+### Why This Is Most Suitable
+
+- Hermes is governance-first, so auditability matters.
+- PostgreSQL is already present and used for memory/session/audit.
+- Raw worker output can be large/noisy; keeping it out of DB is cleaner.
+- DB metadata enables retention/promotion without loading full payloads.
+- Git remains clean and source-focused.
+- CI artifacts and Release assets match common open-source practice.
+
+## Proposed Database Additions
+
+### `advisor_jobs`
+
+Purpose: durable job record for advisor and executor_pool runs.
+
+Suggested columns:
+
+```sql
+CREATE TABLE advisor_jobs (
+  id TEXT PRIMARY KEY,
+  project_id UUID REFERENCES projects(id) ON DELETE CASCADE,
+  session_id UUID REFERENCES workspace_sessions(id) ON DELETE SET NULL,
+  source TEXT NOT NULL,
+  job_type TEXT NOT NULL CHECK (job_type IN ('advisor', 'executor_pool', 'composer', 'manual')),
+  input TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  roles JSONB NOT NULL DEFAULT '[]'::jsonb,
+  status TEXT NOT NULL CHECK (status IN ('accepted', 'queued', 'running', 'partial', 'complete', 'error', 'cancelled')),
+  pm_approved BOOLEAN NOT NULL DEFAULT false,
+  approval_scope TEXT,
+  allowed_files JSONB NOT NULL DEFAULT '[]'::jsonb,
+  safe_executor BOOLEAN NOT NULL DEFAULT false,
+  apply_patches BOOLEAN NOT NULL DEFAULT false,
+  strict_worker_json BOOLEAN NOT NULL DEFAULT false,
+  external_workers BOOLEAN NOT NULL DEFAULT false,
+  runtime JSONB NOT NULL DEFAULT '{}'::jsonb,
+  route JSONB NOT NULL DEFAULT '{}'::jsonb,
+  summary TEXT,
+  error TEXT,
+  created_at TIMESTAMP DEFAULT now(),
+  updated_at TIMESTAMP DEFAULT now(),
+  started_at TIMESTAMP,
+  finished_at TIMESTAMP
+);
+```
+
+### `advisor_job_stages`
+
+Purpose: durable role/worker stage outcomes.
+
+```sql
+CREATE TABLE advisor_job_stages (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  job_id TEXT REFERENCES advisor_jobs(id) ON DELETE CASCADE,
+  stage_index INT NOT NULL,
+  role TEXT NOT NULL,
+  model TEXT,
+  status TEXT NOT NULL,
+  duration_ms INT,
+  attempts JSONB NOT NULL DEFAULT '[]'::jsonb,
+  contract JSONB,
+  parse_error TEXT,
+  artifact_id UUID,
+  patch_results JSONB NOT NULL DEFAULT '[]'::jsonb,
+  executor_results JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_at TIMESTAMP DEFAULT now()
+);
+```
+
+### `artifact_registry`
+
+Purpose: metadata + lifecycle for any generated artifact.
+
+```sql
+CREATE TABLE artifact_registry (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  project_id UUID REFERENCES projects(id) ON DELETE CASCADE,
+  job_id TEXT REFERENCES advisor_jobs(id) ON DELETE SET NULL,
+  artifact_type TEXT NOT NULL CHECK (artifact_type IN ('build', 'test', 'advisor', 'executor', 'patch_backup', 'evidence_summary', 'release_bundle', 'migration_bundle')),
+  state TEXT NOT NULL CHECK (state IN ('generated', 'retained', 'promoted', 'released', 'archived', 'expired', 'dropped')),
+  storage_kind TEXT NOT NULL CHECK (storage_kind IN ('filesystem', 'postgres', 'github_actions', 'github_release', 'registry', 'object_storage')),
+  path TEXT,
+  url TEXT,
+  digest_sha256 TEXT,
+  size_bytes BIGINT,
+  source_commit TEXT,
+  source_branch TEXT,
+  generated_by TEXT,
+  retention_until TIMESTAMP,
+  promoted_at TIMESTAMP,
+  released_at TIMESTAMP,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMP DEFAULT now(),
+  updated_at TIMESTAMP DEFAULT now()
+);
+```
+
+### `artifact_events`
+
+Purpose: append-only lifecycle audit.
+
+```sql
+CREATE TABLE artifact_events (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  artifact_id UUID REFERENCES artifact_registry(id) ON DELETE CASCADE,
+  event_type TEXT NOT NULL,
+  from_state TEXT,
+  to_state TEXT,
+  actor TEXT,
+  reason TEXT,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMP DEFAULT now()
+);
+```
+
+## Artifact Lifecycle Model
+
+### States
+
+```text
+generated
+  raw output exists, not yet reviewed
+
+retained
+  kept temporarily for debugging/handoff
+
+promoted
+  accepted as useful evidence or candidate release material
+
+released
+  attached to GitHub Release / package registry / GHCR
+
+archived
+  kept long-term outside normal retention
+
+expired
+  retention elapsed; eligible for cleanup
+
+dropped
+  payload deleted; metadata summary remains
+```
+
+### Storage Rules
+
+| Artifact | Metadata | Payload | Retention |
+|---|---|---|---|
+| `dist/` build | DB/CI metadata optional | GitHub Actions artifact | 14 days |
+| release `dist.zip` | DB + Release metadata | GitHub Release asset | long-term |
+| advisor raw artifact | DB required | filesystem spool | 7-14 days |
+| executor worker output | DB required | filesystem spool | 7-14 days |
+| patch backup | DB required | filesystem spool | until job final + TTL |
+| promoted evidence summary | `assistant_knowledge` + DB artifact | docs/DB | long-term |
+| test report | DB/CI metadata optional | GitHub Actions artifact | 7 days |
+
+## How This Integrates With executor_pool
+
+Executor pool should be treated as a first-class `job_type='executor_pool'`.
+
+Flow after executor_pool is complete:
+
+```text
+executor_pool MCP/API call
+-> validate PM gate
+-> insert advisor_jobs(job_type='executor_pool', status='accepted')
+-> enqueue/run
+-> create worker batches
+-> for each worker:
+   -> insert/update advisor_job_stages
+   -> write raw artifact file
+   -> insert artifact_registry(type='executor', state='generated')
+   -> parse WorkerContract
+   -> persist contract/patch_results/executor_results
+-> Worker Judge aggregates stage contracts
+-> persist judge result in advisor_jobs.route/summary or dedicated field
+-> if clean + applyPatches -> patch apply with allowedFiles
+-> backup artifacts registered as type='patch_backup'
+-> final job status complete/partial/error
+```
+
+Worker Judge output should be durable:
+
+```json
+{
+  "verdict": "clean|needs_pm_review|conflict|blocked",
+  "conflicts": [],
+  "appliedPatches": [],
+  "rejectedPatches": [],
+  "commands": [],
+  "requiresPmReview": false
+}
+```
+
+## Flow Gap Analysis
+
+### Existing Strengths
+
+- Memory is already trust-tiered.
+- Feedback loop exists.
+- Signal and compression audit exist.
+- Workspace sessions provide project scoping.
+- Patch application is bounded by `allowedFiles`.
+- Safe command allowlist exists.
+- External workers are gated by PM approval.
+
+### Weaknesses
+
+- Advisor jobs are volatile.
+- Artifact payloads have no lifecycle metadata.
+- PM approvals are flags, not durable approval records.
+- `dist/` was tracked and causes build churn.
+- No unified retention process.
+- No first-class link: answer -> job -> stage -> artifact -> memory promotion.
+
+### Most Important Missing Link
+
+The critical missing link is:
+
+```text
+job_id -> stage_id -> artifact_id -> memory/evidence/release promotion
+```
+
+Without this, Hermes can run workers, but cannot fully govern them.
+
+## Recommended Implementation Phases
+
+### Phase 1: Clean Build Artifact Policy
+
+Goal: stop `dist` churn.
+
+Tasks:
+
+- Add `dist/` and `.vite/` to `.gitignore`.
+- Untrack `dist` from git.
+- Keep local build behavior unchanged.
+
+Acceptance:
+
+- `npm run build` no longer dirties git with hashed assets.
+
+### Phase 2: Advisor Job Persistence
+
+Goal: server restart should not erase job history.
+
+Tasks:
+
+- Add `advisor_jobs` migration.
+- Add helper module `lib/advisor-persistence.ts`.
+- Insert job on `/api/advisor/run`.
+- Update job on queued/running/complete/error.
+- Dashboard job history reads DB first, Map as fallback.
+
+Acceptance:
+
+- Job history survives restart.
+- Job status query can load historical jobs.
+
+### Phase 3: Stage Persistence
+
+Goal: role/worker outcomes durable.
+
+Tasks:
+
+- Add `advisor_job_stages` migration.
+- Persist every stage outcome from `runAdvisorLoop()`.
+- Store parse errors, patch results, safe command results.
+
+Acceptance:
+
+- A completed job shows exact role/model/stage results from DB.
+
+### Phase 4: Artifact Registry
+
+Goal: every generated artifact has lifecycle metadata.
+
+Tasks:
+
+- Add `artifact_registry` and `artifact_events` migrations.
+- Add helper module `lib/artifact-lifecycle.ts`.
+- Register `writeWorkerArtifact()` outputs.
+- Register patch backups.
+- Generate digest and size.
+
+Acceptance:
+
+- Artifact dashboard can list generated/retained/promoted/dropped artifacts.
+
+### Phase 5: Retention Job
+
+Goal: artifacts do not pile up.
+
+Tasks:
+
+- Add cleanup script `scripts/artifact-retention.ts`.
+- Mark expired artifacts.
+- Delete payload files after retention.
+- Keep metadata row and event log.
+
+Acceptance:
+
+- Expired filesystem artifacts are removed safely.
+- Promoted/released artifacts are not deleted.
+
+### Phase 6: executor_pool Persistence Integration
+
+Goal: executor_pool lands on the durable flow.
+
+Tasks:
+
+- Make executor_pool create `advisor_jobs(job_type='executor_pool')`.
+- Persist worker batches as stages.
+- Persist worker judge output.
+- Register worker artifacts.
+- Register patch backups.
+
+Acceptance:
+
+- executor_pool runs are fully auditable.
+- PM can inspect who changed what and why.
+
+### Phase 7: Promotion To Evidence / Release
+
+Goal: connect artifact lifecycle to Hermes memory and release flow.
+
+Tasks:
+
+- Add promote action:
+  - raw artifact -> evidence summary
+  - evidence summary -> `assistant_knowledge(trust_label='promoted')`
+  - release bundle -> GitHub Release asset
+- Keep raw artifact out of docs unless curated.
+
+Acceptance:
+
+- Only curated summaries enter long-term memory/docs.
+
+## Recommended Table Relationship
+
+```text
+projects
+  -> workspace_sessions
+  -> assistant_knowledge
+  -> assistant_feedback
+  -> signal_audit_trail
+  -> llm_metrics
+  -> advisor_jobs
+       -> advisor_job_stages
+       -> artifact_registry
+            -> artifact_events
+```
+
+## Dashboard Implications
+
+Add or update dashboard tabs:
+
+- Advisor Jobs
+- Executor Pool Runs
+- Artifact Lifecycle
+- Retention Queue
+- Promoted Evidence
+
+Dashboard should show:
+
+- job status
+- PM approval scope
+- allowed files
+- worker stage matrix
+- conflicts
+- patch apply result
+- artifact state
+- retention expiry
+
+## Why Not Store Raw Artifacts Directly In PostgreSQL?
+
+Not recommended because:
+
+- raw LLM outputs can be large
+- patch backups can be large
+- DB bloat hurts memory/query performance
+- filesystem/object storage is better for payloads
+- DB should store digest/path/metadata/state
+
+Store full payload in DB only for small curated summaries or final evidence.
+
+## Why Not Keep Everything In Git?
+
+Not recommended because:
+
+- generated files create noisy diffs
+- hashed Vite assets churn every build
+- raw worker outputs are not source
+- secrets/logs risk increases
+- git history grows with low-value artifacts
+
+Git should hold source and curated docs only.
+
+## Why Not Use GitHub Actions Artifacts For Everything?
+
+Not enough because:
+
+- runtime/advisor artifacts may be generated outside CI
+- Hermes dashboard needs live query by project/job/state
+- Actions artifacts expire and are tied to workflow runs
+- PM approval and artifact lifecycle need domain metadata
+
+Use Actions artifacts for CI outputs, not Hermes runtime truth.
+
+## Final Recommendation
+
+Adopt **Postgres-backed Artifact Governance**:
+
+```text
+Git = source + curated plans/docs
+PostgreSQL = metadata, lifecycle, memory, audit, job truth
+Filesystem = raw local payload spool
+GitHub Actions = short-term CI artifacts
+GitHub Releases/GHCR = promoted release artifacts
+```
+
+This is the most compatible path with Hermes v2 because it reuses existing PostgreSQL, keeps git clean, preserves auditability, and gives executor_pool a durable governance trail.
+
+## Immediate Next Steps
+
+1. Keep executor_pool implementation focused on worker execution.
+2. After executor_pool lands, add `advisor_jobs` + `advisor_job_stages` persistence.
+3. Then add `artifact_registry` + retention cleanup.
+4. Finally wire promotion to `assistant_knowledge` and GitHub Release/CI artifact flow.
+
+Do not implement all layers at once. Persistence first, lifecycle second, promotion third.
