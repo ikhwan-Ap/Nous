@@ -241,14 +241,22 @@
   let allModels = $derived(($modelsQuery?.data?.models || []).map((m: any) => m.id).sort());
 
   $effect(() => {
+    let modelChanged = false;
+    let poolChanged = false;
+    const newEditingModel = { ...editingModel };
+    const newEditingPool = { ...editingPool };
     for (const r of roleRouting) {
-      if (!(r.role in editingModel)) {
-        editingModel[r.role] = r.model || '';
+      if (!(r.role in newEditingModel)) {
+        newEditingModel[r.role] = r.model || '';
+        modelChanged = true;
       }
-      if (!(r.role in editingPool)) {
-        editingPool[r.role] = [...r.parallelModels];
+      if (!(r.role in newEditingPool) || ((newEditingPool[r.role] || []).length === 0 && (r.parallelModels || []).length > 0)) {
+        newEditingPool[r.role] = [...r.parallelModels];
+        poolChanged = true;
       }
     }
+    if (modelChanged) editingModel = newEditingModel;
+    if (poolChanged) editingPool = newEditingPool;
   });
 </script>
 
@@ -310,7 +318,7 @@
           {#each roleRouting as routing}
             {#if EDITABLE_ROLES.includes(routing.role)}
               {@const isExpanded = expandedRoles[routing.role] || false}
-              {@const editModel = getEditModel(routing.role, routing.model)}
+              {@const currentModel = editingModel[routing.role] ?? routing.model ?? ''}
               {@const editPool = getEditPool(routing.role, routing.parallelModels)}
               <div class="rounded-lg border p-3.5 {ROLE_COLORS[routing.role] || 'border-base-300'} transition-all">
                 <div class="flex items-center justify-between mb-2">
@@ -328,6 +336,12 @@
                   </button>
                 </div>
 
+                {#if routing.model}
+                  <div class="text-[10px] font-mono text-primary truncate mb-1" title={routing.model}>
+                    ▸ {routing.model}
+                  </div>
+                {/if}
+
                 <p class="text-[10px] text-base-content/50 mb-3 leading-snug">{ROLE_DESC[routing.role] || ''}</p>
 
                 <div class="space-y-2.5">
@@ -335,28 +349,31 @@
                     <label class="text-[10px] text-base-content/50 uppercase tracking-wide block mb-1">Primary Model</label>
                     <select
                       class="select select-bordered select-xs w-full font-mono"
-                      bind:value={editingModel[routing.role]}
+                      value={currentModel}
+                      onchange={(e) => { editingModel[routing.role] = (e.target as HTMLSelectElement).value; editingModel = {...editingModel}; }}
                     >
                       <option value="">(none)</option>
                       {#if routing.model && !allModels.includes(routing.model)}
-                        <option value={routing.model}>{routing.model} (current)</option>
+                        <option value={routing.model}>{routing.model} (config)</option>
                       {/if}
                       {#each allModels as model}
-                        <option value={model}>{model}</option>
+                        <option value={model} selected={model === currentModel}>{model}</option>
                       {/each}
                     </select>
                   </div>
 
-                  {#if isExpanded}
-                    <div>
-                      <label class="text-[10px] text-base-content/50 uppercase tracking-wide block mb-1">
-                        Parallel Pool ({(editingPool[routing.role] || []).length})
-                      </label>
-                      <div class="flex flex-wrap gap-1 mb-1.5 max-h-20 overflow-y-auto">
-                        {#each (editingPool[routing.role] || []) as model}
-                          {@const avail = availabilityFor(model, routing.role)}
-                          <span class="badge badge-xs gap-1 font-mono {avail ? AVAILABILITY_COLORS[avail] : 'badge-outline'}">
-                            {model}
+                  <!-- Parallel Pool (always visible) -->
+                  <div>
+                    <label class="text-[10px] text-base-content/50 uppercase tracking-wide block mb-1">
+                      Parallel Pool ({(editingPool[routing.role] || []).length} models)
+                    </label>
+                    <div class="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
+                      {#each (editingPool[routing.role] || []) as model}
+                        {@const avail = availabilityFor(model, routing.role)}
+                        {@const isCurrent = model === routing.model}
+                        <span class="badge badge-xs gap-1 font-mono {isCurrent ? 'badge-primary' : avail ? AVAILABILITY_COLORS[avail] : 'badge-outline'}">
+                          {model}
+                          {#if isExpanded}
                             <button
                               class="btn btn-ghost btn-xs btn-circle p-0 ml-0.5"
                               onclick={() => removeModelFromPool(routing.role, model)}
@@ -364,26 +381,30 @@
                             >
                               ×
                             </button>
-                          </span>
+                          {/if}
+                        </span>
+                      {/each}
+                    </div>
+                  </div>
+
+                  {#if isExpanded}
+                    <!-- Add to pool (edit mode only) -->
+                    <div class="flex gap-1">
+                      <select
+                        class="select select-bordered select-xs flex-1 font-mono"
+                        onchange={(e) => {
+                          const val = (e.target as HTMLSelectElement).value;
+                          if (val && !(editingPool[routing.role] || []).includes(val)) {
+                            editingPool[routing.role] = [...(editingPool[routing.role] || []), val];
+                          }
+                          (e.target as HTMLSelectElement).value = '';
+                        }}
+                      >
+                        <option value="">+ Add from 9router…</option>
+                        {#each allModels.filter(m => !(editingPool[routing.role] || []).includes(m)) as model}
+                          <option value={model}>{model}</option>
                         {/each}
-                      </div>
-                      <div class="flex gap-1">
-                        <select
-                          class="select select-bordered select-xs flex-1 font-mono"
-                          onchange={(e) => {
-                            const val = (e.target as HTMLSelectElement).value;
-                            if (val && !(editingPool[routing.role] || []).includes(val)) {
-                              editingPool[routing.role] = [...(editingPool[routing.role] || []), val];
-                            }
-                            (e.target as HTMLSelectElement).value = '';
-                          }}
-                        >
-                          <option value="">+ Add from 9router…</option>
-                          {#each allModels.filter(m => !(editingPool[routing.role] || []).includes(m)) as model}
-                            <option value={model}>{model}</option>
-                          {/each}
-                        </select>
-                      </div>
+                      </select>
                     </div>
                   {/if}
                 </div>
@@ -396,7 +417,7 @@
                   >
                     {savingRoles[routing.role] ? 'Saving…' : 'Save'}
                   </button>
-                  {#if !isPoolOpen}
+                  {#if !isExpanded}
                     <span class="text-[10px] text-base-content/40">
                       {(editingPool[routing.role] || []).length} in pool
                     </span>
