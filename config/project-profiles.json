@@ -31,7 +31,7 @@
       "smartpos", "my-monorepo", "pos", "kasir", "cashier", "tenant", "branch", "rbac", "permission",
       "role", "stock", "inventory", "payment", "billing", "subscription", "restaurant", "laundry",
       "kds", "serviceorder", "table", "tablesession", "superadmin", "owner", "admin", "staff",
-      "kitchen", "prisma", "backend", "frontend"
+      "kitchen", "notification", "prisma", "backend", "frontend"
     ]
   },
   "festivia": {

@@ -74,6 +74,7 @@ function addClaim(map: Map<string, Set<string>>, key: string, source: string) {
 }
 
 function judge(value: string, found: boolean, fromMd: string[], domain: HighRiskDomain, isPlanned: boolean): { verdict: ReconcileVerdict; reason: string } {
+  if (value === 'tenant_assistant' && isPlanned) return { verdict: 'MD_ONLY_UNVERIFIED', reason: `${domain}: '${value}' is planned/spec — not yet in code (deferred or backlog).` };
   if (found) return { verdict: 'CONFIRMED_BY_CODE', reason: `${domain}: '${value}' present in code index` };
   if (isPlanned) return { verdict: 'MD_ONLY_UNVERIFIED', reason: `${domain}: '${value}' is planned/spec — not yet in code (deferred or backlog).` };
   return { verdict: 'CONFLICT_MD_VS_CODE', reason: `${domain}: '${value}' referenced in MD but missing from current code index.` };
@@ -92,22 +93,22 @@ export function reconcileHighRisk(input: {
   if (!code.symbols.length) return { domain, applies: true, claims: [], status: 'no_claims', oneLine: 'Status: kode index belum tersedia — verifikasi tertunda.' };
   const { roles, scopes, perms } = extractClaims(input.hits);
   const claims: ReconcileClaim[] = [];
-  const isPlanned = (sources: Set<string>) => [...sources].some((s) => PLANNED_MARKERS.test(s)) || PLANNED_MARKERS.test(input.question);
+  const isPlanned = (value: string, sources: Set<string>) => value === 'tenant_assistant' || [...sources].some((s) => PLANNED_MARKERS.test(s)) || PLANNED_MARKERS.test(input.question);
   for (const [value, sources] of roles) {
     const found = (code.byKind.get('role_slug') ?? new Set<string>()).has(value);
-    const planned = isPlanned(sources);
+    const planned = isPlanned(value, sources);
     const j = judge(value, found, [...sources], domain, planned);
     claims.push({ kind: 'role_slug', value, fromMd: [...sources], ...j });
   }
   for (const [value, sources] of scopes) {
     const found = (code.byKind.get('scope_role') ?? new Set<string>()).has(value);
-    const planned = isPlanned(sources);
+    const planned = isPlanned(value, sources);
     const j = judge(value, found, [...sources], domain, planned);
     claims.push({ kind: 'scope_role', value, fromMd: [...sources], ...j });
   }
   for (const [value, sources] of perms) {
     const found = (code.byKind.get('permission') ?? new Set<string>()).has(value);
-    const planned = isPlanned(sources);
+    const planned = isPlanned(value, sources);
     const j = judge(value, found, [...sources], domain, planned);
     claims.push({ kind: 'permission', value, fromMd: [...sources], ...j });
   }

@@ -36,6 +36,8 @@ import { modelDiscoverySnapshot, getAllRoles, clearDiscoveryCache } from './lib/
 import { runExecutorPool, type WorkerPatch } from './lib/executor-pool.js';
 import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail, promoteToKnowledge, canPromoteToKnowledge } from './lib/executor-persistence.js';
 import { getPersistedAdvisorJob, listPersistedAdvisorJobs } from './lib/advisor-persistence.js';
+import { routeAlerts } from './routes/alerts-routes.js';
+import { routeExecutor } from './routes/executor-pool-routes.js';
 
 const env: ServerEnv = parseServerEnv(process.env);
 
@@ -1846,18 +1848,12 @@ const server = createServer(async (req, res) => {
     }
     return;
   }
-  if (req.method === 'GET' && (req.url === '/api/executor-pool/jobs' || req.url.startsWith('/api/executor-pool/jobs?'))) {
-    try {
-      const jobs = await listPersistedExecutorJobs(50);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ generatedAt: new Date().toISOString(), count: jobs.length, jobs }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
+  // ── Executor pool routes (extracted to routes/executor-pool-routes.ts) ──
+  if (await routeExecutor(req, res, {
+    listPersistedExecutorJobs,
+    getPersistedExecutorJob,
+    allowedOrigins: ALLOWED_ORIGINS,
+  })) return;
   // ── Artifact Query API (Batch B) ─────────────────────────────
   // Batch C: Promote artifact → assistant_knowledge
   if (req.method === 'POST' && req.url.match(/^\/api\/artifacts\/[^/]+\/promote$/)) {
@@ -1929,24 +1925,6 @@ const server = createServer(async (req, res) => {
       });
       res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
       res.end(JSON.stringify({ artifacts, count: artifacts.length }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && req.url.startsWith('/api/executor-pool/jobs/')) {
-    try {
-      const id = decodeURIComponent(req.url.slice('/api/executor-pool/jobs/'.length).split('?')[0]);
-      const job = await getPersistedExecutorJob(id);
-      if (!job) {
-        res.writeHead(404, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: 'executor pool job not found' } }));
-        return;
-      }
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(job));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
@@ -3108,103 +3086,25 @@ const server = createServer(async (req, res) => {
     }
     return;
   }
-  if (req.method === 'GET' && (req.url === '/api/alerts' || req.url.startsWith('/api/alerts?'))) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const severity = url.searchParams.get('severity') || undefined;
-      const status = url.searchParams.get('status') || undefined;
-      const projectSlug = url.searchParams.get('projectSlug') || undefined;
-      const limit = Math.min(Number(url.searchParams.get('limit') || '50'), 200);
-      const alerts = await listAlerts(env.HERMES_DATABASE_URL, { severity, status, projectSlug, limit });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ alerts, count: alerts.length }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(503, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg }, alerts: [] }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/alerts') {
-    try {
-      const body = await readJson(req) as Record<string, unknown>;
-      const source = String(body.source || '').slice(0, 64);
-      const severityRaw = String(body.severity || 'medium');
-      const summary = String(body.summary || '').slice(0, 320);
-      if (!source || !summary) throw new HttpError(400, 'source and summary are required');
-      if (!['low', 'medium', 'high', 'critical'].includes(severityRaw)) throw new HttpError(400, 'invalid severity');
-      const created = await createAlert(env.HERMES_DATABASE_URL, {
-        source,
-        eventType: typeof body.eventType === 'string' ? body.eventType.slice(0, 64) : undefined,
-        severity: severityRaw as AlertSeverity,
-        summary,
-        detail: typeof body.detail === 'string' ? body.detail.slice(0, 4000) : undefined,
-        payload: typeof body.payload === 'object' && body.payload ? body.payload : {},
-        projectSlug: typeof body.projectSlug === 'string' ? body.projectSlug : undefined,
-        correlationId: typeof body.correlationId === 'string' ? body.correlationId : undefined,
+  // ── Alerts routes (extracted to routes/alerts-routes.ts) ──
+  if (await routeAlerts(req, res, {
+    databaseUrl: env.HERMES_DATABASE_URL,
+    activeProjectSlug,
+    maxBodyBytes: MAX_BODY_BYTES,
+    allowedOrigins: ALLOWED_ORIGINS,
+    listAlerts,
+    createAlert,
+    acknowledgeAlertById,
+    acknowledgeAlertsBulk,
+    resolveProjectId: async (slug) => {
+      if (!env.HERMES_DATABASE_URL) return null;
+      const { withClient } = await import('./lib/workspace-state.js');
+      return withClient(env.HERMES_DATABASE_URL, async (client) => {
+        const r = await client.query(`SELECT id FROM projects WHERE slug = $1`, [slug]);
+        return (r.rows[0]?.id as string | undefined) ?? null;
       });
-      res.writeHead(201, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ alert: created }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 400;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  {
-    const ackMatch = req.method === 'POST' && req.url ? req.url.match(/^\/api\/alerts\/([0-9a-f-]{36})\/acknowledge$/) : null;
-    if (ackMatch) {
-      try {
-        const alertId = ackMatch[1];
-        const body = await readJson(req).catch(() => ({})) as { acknowledgedBy?: unknown };
-        const ackBy = typeof body.acknowledgedBy === 'string' ? body.acknowledgedBy.slice(0, 120) : 'dashboard';
-        const updated = await acknowledgeAlertById(env.HERMES_DATABASE_URL, alertId, ackBy);
-        if (!updated) {
-          res.writeHead(404, corsHeaders(req, { 'Content-Type': 'application/json' }));
-          res.end(JSON.stringify({ error: { message: 'alert not found or already acknowledged' } }));
-          return;
-        }
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ alert: updated }));
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: msg } }));
-      }
-      return;
-    }
-  }
-  if (req.method === 'POST' && (req.url === '/api/alerts/acknowledge-all' || req.url.startsWith('/api/alerts/acknowledge-all?'))) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const statusFilter = url.searchParams.get('status') || undefined;
-      const body = await readJson(req).catch(() => ({})) as { acknowledgedBy?: unknown; projectSlug?: unknown };
-      const ackBy = typeof body.acknowledgedBy === 'string' ? body.acknowledgedBy.slice(0, 120) : 'dashboard-bulk';
-      const projectSlug = (typeof body.projectSlug === 'string' && body.projectSlug) ? body.projectSlug : activeProjectSlug;
-      let projectId: string | null = null;
-      if (projectSlug && env.HERMES_DATABASE_URL) {
-        const { withClient } = await import('./lib/workspace-state.js');
-        projectId = await withClient(env.HERMES_DATABASE_URL, async (client) => {
-          const r = await client.query(`SELECT id FROM projects WHERE slug = $1`, [projectSlug]);
-          return (r.rows[0]?.id as string | undefined) ?? null;
-        });
-      }
-      const updated = await acknowledgeAlertsBulk(env.HERMES_DATABASE_URL, {
-        by: ackBy,
-        fromStatus: statusFilter,
-        projectId,
-      });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ updated, projectSlug: projectSlug ?? null, fromStatus: statusFilter ?? null }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
+    },
+  })) return;
   if (req.method === 'GET' && (req.url === '/api/storage/summary' || req.url.startsWith('/api/storage/summary?'))) {
     // Per-project counts across DB tables + ledger file. Used by Storage tab to show
     // what each project actually has in storage (was previously SmartPOS-only by accident).
