@@ -743,13 +743,13 @@ Non-goals (still deferred):
 - No dashboard UI work.
 - No automatic scheduled delete.
 
-### Batch B — Artifact Query API
+### Batch B — Artifact Query API ✅ DONE (2026-06-25)
 
 Priority: medium. Risk: low. Can run after Batch A or independently.
 
 Goal: make artifacts visible without direct SQL.
 
-Endpoints:
+Endpoints (implemented):
 
 ```text
 GET /api/artifacts
@@ -771,12 +771,14 @@ Detail should include:
 - linked job id/type
 - path/digest/size/retention fields
 
-Acceptance:
+Acceptance (verified):
 
-- List endpoint returns newest artifacts first.
-- Detail endpoint returns event history.
-- Missing artifact returns 404.
-- No raw artifact payload is returned by default.
+- ✓ List endpoint returns newest artifacts first.
+- ✓ Detail endpoint returns event history.
+- ✓ Missing artifact returns 404.
+- ✓ No raw artifact payload is returned by default.
+- ✓ Added to PROTECTED_PREFIXES (requires auth).
+- ✓ Helper functions: `listArtifacts()`, `getArtifactDetail()` in `executor-persistence.ts`.
 
 Non-goals:
 

@@ -675,6 +675,168 @@ export async function getPersistedExecutorJob(id: string): Promise<PersistedExec
   }
 }
 
+// ── Artifact Query API (Batch B) ──────────────────────────────
+
+export type ArtifactListItem = {
+  id: string;
+  projectSlug: string | null;
+  jobId: string | null;
+  jobType: string | null;
+  artifactType: string;
+  lifecycleState: string;
+  path: string | null;
+  digest: string | null;
+  sizeBytes: number | null;
+  retentionUntil: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ArtifactDetail = ArtifactListItem & {
+  url: string | null;
+  sourceCommit: string | null;
+  sourceBranch: string | null;
+  generatedBy: string | null;
+  metadata: Record<string, unknown>;
+  promotedAt: string | null;
+  events: Array<{
+    id: string;
+    eventType: string;
+    fromState: string | null;
+    toState: string | null;
+    actor: string | null;
+    reason: string | null;
+    metadata: Record<string, unknown>;
+    createdAt: string;
+  }>;
+};
+
+/**
+ * List artifacts with optional filters. Newest first.
+ */
+export async function listArtifacts(opts: {
+  projectSlug?: string;
+  type?: string;
+  state?: string;
+  jobId?: string;
+  limit?: number;
+}): Promise<ArtifactListItem[]> {
+  const pool = await getPool();
+  if (!pool) return [];
+  const client = await (pool as any).connect();
+  try {
+    const conditions: string[] = [];
+    const params: any[] = [];
+    let idx = 1;
+
+    if (opts.projectSlug) {
+      conditions.push(`project_slug = $${idx}`);
+      params.push(opts.projectSlug);
+      idx++;
+    }
+    if (opts.type) {
+      conditions.push(`artifact_type = $${idx}`);
+      params.push(opts.type);
+      idx++;
+    }
+    if (opts.state) {
+      conditions.push(`lifecycle_state = $${idx}`);
+      params.push(opts.state);
+      idx++;
+    }
+    if (opts.jobId) {
+      conditions.push(`job_id = $${idx}`);
+      params.push(opts.jobId);
+      idx++;
+    }
+
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const limit = Math.max(1, Math.min(200, opts.limit ?? 50));
+    params.push(limit);
+
+    const { rows } = await client.query(
+      `SELECT id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, created_at, updated_at
+       FROM artifact_registry ${where}
+       ORDER BY created_at DESC
+       LIMIT $${idx}`,
+      params,
+    );
+
+    return rows.map((row: any) => ({
+      id: row.id,
+      projectSlug: row.project_slug ?? null,
+      jobId: row.job_id ?? null,
+      jobType: row.job_type ?? null,
+      artifactType: row.artifact_type,
+      lifecycleState: row.lifecycle_state,
+      path: row.path ?? null,
+      digest: row.digest ?? null,
+      sizeBytes: row.size_bytes ?? null,
+      retentionUntil: row.retention_until ? toIso(row.retention_until) : null,
+      createdAt: toIso(row.created_at) || '',
+      updatedAt: toIso(row.updated_at) || '',
+    }));
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Get single artifact detail with lifecycle events.
+ */
+export async function getArtifactDetail(id: string): Promise<ArtifactDetail | null> {
+  const pool = await getPool();
+  if (!pool) return null;
+  const client = await (pool as any).connect();
+  try {
+    const { rows } = await client.query(
+      `SELECT * FROM artifact_registry WHERE id = $1`,
+      [id],
+    );
+    if (!rows[0]) return null;
+
+    const events = await client.query(
+      `SELECT id, event_type, from_state, to_state, actor, reason, metadata, created_at
+       FROM artifact_events WHERE artifact_id = $1 ORDER BY created_at ASC`,
+      [id],
+    );
+
+    const row = rows[0];
+    return {
+      id: row.id,
+      projectSlug: row.project_slug ?? null,
+      jobId: row.job_id ?? null,
+      jobType: row.job_type ?? null,
+      artifactType: row.artifact_type,
+      lifecycleState: row.lifecycle_state,
+      path: row.path ?? null,
+      digest: row.digest ?? null,
+      sizeBytes: row.size_bytes ?? null,
+      retentionUntil: row.retention_until ? toIso(row.retention_until) : null,
+      createdAt: toIso(row.created_at) || '',
+      updatedAt: toIso(row.updated_at) || '',
+      url: row.url ?? null,
+      sourceCommit: row.source_commit ?? null,
+      sourceBranch: row.source_branch ?? null,
+      generatedBy: row.generated_by ?? null,
+      metadata: row.metadata ?? {},
+      promotedAt: row.promoted_at ? toIso(row.promoted_at) : null,
+      events: events.rows.map((e: any) => ({
+        id: e.id,
+        eventType: e.event_type,
+        fromState: e.from_state ?? null,
+        toState: e.to_state ?? null,
+        actor: e.actor ?? null,
+        reason: e.reason ?? null,
+        metadata: e.metadata ?? {},
+        createdAt: toIso(e.created_at) || '',
+      })),
+    };
+  } finally {
+    client.release();
+  }
+}
+
 // ── Legacy compatibility ────────────────────────────────────────
 
 /**
