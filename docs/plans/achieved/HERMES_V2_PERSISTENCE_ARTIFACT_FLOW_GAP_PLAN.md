@@ -1,6 +1,6 @@
 # Hermes v2 Persistence, Artifact, and Executor Pool Flow Gap Plan
 
-Status: core persistence achieved; all 4 partial items resolved; Batch A–D done; Phase 7 promotion/release deferred
+Status: ACHIEVED — runtime persistence/artifact flow closed; release automation split out
 Created: 2026-06-25
 Owner: PM
 Scope: Hermes v2 runtime, PostgreSQL persistence, advisor/executor jobs, artifact lifecycle, executor_pool integration
@@ -17,7 +17,9 @@ Hermes v2 already has a strong PostgreSQL-backed memory and audit foundation:
 - LLM metrics
 - alerts/control-room data
 
-The core runtime persistence gap is now closed for MVP: advisor jobs/stages, executor jobs, artifact registry/events, and retention cleanup are persisted/queryable in PostgreSQL. The remaining work is non-critical polish and Phase 7 promotion/release integration.
+The core runtime persistence gap is closed: advisor jobs/stages, executor jobs, artifact registry/events, retention cleanup, query API, knowledge promotion gate, and dashboard projection are persisted/queryable in PostgreSQL and visible in Control Room.
+
+Release automation is no longer tracked in this persistence closure plan. It is split to `docs/plans/HERMES_RELEASE_AUTOMATION_PLAN.md`.
 
 Current closure map:
 
@@ -29,12 +31,13 @@ Current closure map:
 | Phase 4 artifact registry | **FULL GLOBAL** | executor/advisor/patch backup + digest auto-generation + query API + knowledge bridge + dashboard tab |
 | Phase 5 retention job | **FULL GLOBAL** | dry-run/live scripts; weekly/daily bat+ps1 scheduled; deletion requires explicit `--delete` |
 | Phase 6 executor_pool persistence | achieved for direct HTTP flow | `executor_jobs`, worker judge/result/artifacts queryable |
-| Phase 7 promotion/release | deferred | evidence/release promotion polish; not required for runtime audit MVP |
+| Release automation | split out | tracked separately in `docs/plans/HERMES_RELEASE_AUTOMATION_PLAN.md` |
 
-Non-critical remaining items:
+Closure notes:
 
-- Phase 7: curated promotion to long-term evidence/release bundles.
-- Dashboard/UI polish: richer artifact lifecycle drilldown.
+- Runtime persistence scope is closed.
+- Release automation scope is intentionally separate.
+- Dashboard/UI artifact drilldown achieved by Batch D.
 - Optional metadata enhancement: `size_bytes` / `retention_until` columns — **ACHIEVED Batch A (2026-06-25)**.
 - **Batch B (2026-06-25)**: Digest auto-generation in `persistExecutorJobFinished`; query API `GET /api/artifacts`, `GET /api/artifacts/:id`.
 - **Batch C (2026-06-25)**: Knowledge bridge `promoteToKnowledge()` + `canPromoteToKnowledge()` read-only gate.
@@ -46,7 +49,7 @@ The most suitable architecture for Hermes is:
 PostgreSQL = source of truth for metadata, lifecycle state, audit, and retrieval
 Filesystem = local spool for raw artifact payloads and patch backups
 GitHub Actions artifacts = short-lived build/debug artifacts
-GitHub Releases / registry = promoted release artifacts
+GitHub Releases / registry = separate release automation plan
 ```
 
 This fits Hermes because Hermes is governance-heavy: metadata, PM approval, trust labels, retention, and provenance matter more than keeping raw generated files in git.
@@ -201,7 +204,7 @@ Recommended fix:
 
 ### Gap 2: Worker Artifacts Lack Lifecycle State
 
-Status: **achieved for runtime MVP** (Batch A verified 2026-06-25). Executor/advisor/patch_backup artifacts all registered with `generated` lifecycle metadata, `digest` (sha256), `size_bytes`, `retention_until`, and `artifact_events`. Promotion/expiration/cleanup logic operational. Phase 7 promotion/release polish remains open.
+Status: **achieved** (verified 2026-06-25). Executor/advisor/patch_backup artifacts all registered with lifecycle metadata, `digest` (sha256), `size_bytes`, `retention_until`, and `artifact_events`. Promotion/expiration/cleanup logic operational. Release automation is split out.
 
 Problem:
 
@@ -858,27 +861,9 @@ Non-goals (still deferred):
 - No production deploy.
 - Retention cron scheduling — bat/ps1 scripts exist, PM decides deployment schedule.
 
-### Batch E — Release Automation Hardening
+### Batch E — Split Out
 
-Priority: low/deferred. Risk: medium-high.
-
-Goal: attach curated release artifacts to GitHub Release/registry later.
-
-Tasks:
-
-- Generate release artifact manifest.
-- Attach release bundles only on tag/release flow.
-- Optional attestation/SBOM later.
-
-Acceptance:
-
-- Release artifact is tied to git tag.
-- Runtime raw logs are never attached as release assets.
-
-Non-goals:
-
-- Not required for local runtime governance.
-- Not needed before dashboard/pre-production control surface.
+Release automation is out of persistence scope. Track it in `docs/plans/HERMES_RELEASE_AUTOMATION_PLAN.md`.
 
 ### Recommended Next Work Order
 
@@ -886,9 +871,9 @@ Non-goals:
 2. Batch B: artifact query API.
 3. Batch C: promotion MVP.
 4. Batch D: dashboard projection.
-5. Batch E: release automation later.
+5. Release automation: separate plan.
 
-If the goal is to move this plan to `achieved/`, complete Batches A-C and split D/E into separate dashboard/release plans.
+This plan is ready for `achieved/`: A-D are complete and release automation is split out.
 
 ## Recommended Table Relationship
 
@@ -1018,6 +1003,6 @@ running daily dry-run, weekly with `--delete`.
 2. ~~After executor_pool lands, add `advisor_jobs` + `advisor_job_stages` persistence.~~ DONE
 3. ~~Then add `artifact_registry` + retention cleanup.~~ DONE
 4. Wire retention cron/scheduled task (daily dry-run, weekly --delete).
-5. Phase 7 promotion/release (Batch C-E) remains deferred.
+5. Release automation remains separate in `docs/plans/HERMES_RELEASE_AUTOMATION_PLAN.md`.
 
 Do not implement all layers at once. Persistence first, lifecycle second, promotion third.
