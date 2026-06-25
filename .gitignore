@@ -116,3 +116,5 @@ dist/
 .vite/
 tmp/
 tmp_*.py
+# One-time migration runner (not source)
+architecture/scripts/hermes/run-migration.cjs
