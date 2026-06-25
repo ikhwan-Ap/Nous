@@ -15,9 +15,20 @@
  *
  * Tested via stdin/stdout JSON lines (one request per line, one response per line).
  */
-import 'dotenv/config';
+
+// ── Fix: CWD is my-monorepo (not hermes dir) when launched via Cline MCP.
+//    dotenv/config alone loads .env from CWD → misses hermes/.env.
+//    HERMES_ROOT not set → llm.ts config path resolves to wrong directory.
+import { resolve, dirname } from 'path';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+
+const __HERMES_MCP_DIR = dirname(fileURLToPath(import.meta.url)); // hermes/architecture/scripts/hermes
+const HERMES_ROOT = process.env.HERMES_ROOT || resolve(__HERMES_MCP_DIR, '..', '..', '..'); // hermes/
+process.env.HERMES_ROOT = HERMES_ROOT;
+dotenv.config({ path: resolve(HERMES_ROOT, '.env') });
 import { existsSync, readFileSync } from 'fs';
-import { isAbsolute, join, normalize, resolve } from 'path';
+import { isAbsolute, join, normalize } from 'path';
 import { classifyProjectContext, formatProjectContextFooter, projectContextRetrievalFailureMessage, type SubjectProject } from './lib/project-context-router.js';
 import { reconcileHighRisk } from './lib/reconcile.js';
 import { searchSourcesForTopic, searchSources, buildContext, aggregateConfidence } from './lib/search.js';
@@ -42,6 +53,7 @@ import { runComposerChain, runParallelComposerChain, evaluateQuality, selectBest
 import { aggregateResults } from './lib/aggregator.js';
 import { resolveConflicts } from './lib/conflict-resolver.js';
 import { detectSignal, deriveToolPolicy, formatPolicyRefusal } from './lib/signal-detector.js';
+import { runExecutorPool, type WorkerPatch } from './lib/executor-pool.js';
 
 // Self-contained flow config (mirrors telegram-assistant flowBriefs) for action_gate.
 const PROJECT_REL = `projects/${process.env.HERMES_PROJECT_SLUG || 'my-monorepo'}`;
@@ -73,7 +85,6 @@ function flowFromText(text: string): string | null {
   return Object.keys(FLOW_ALIASES).find((k) => FLOW_ALIASES[k].test(text)) || null;
 }
 
-const HERMES_ROOT = process.env.HERMES_ROOT || resolve(process.cwd());
 const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || 'my-monorepo';
 const MONOREPO_ROOT = join(HERMES_ROOT, '..', PROJECT_SLUG);
 
@@ -103,6 +114,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        task: { type: 'string', description: 'Mechanical task for external workers. Max 4000 chars.' },
         question: { type: 'string' },
         manualOverride: { type: 'string', enum: ['smartpos', 'hermes', 'general', 'unknown'] },
       },
@@ -443,6 +455,15 @@ const TOOLS = [
         enableFallback: { type: 'boolean', description: 'Try configured fallback models when primary times out/errors. Default true.' },
         maxContextChars: { type: 'number', description: 'Cap context passed to each role. Default 8000 for packet_only, 24000 otherwise.' },
         pmApproved: { type: 'boolean', description: 'PM explicit approval — bypass session identity check. Pass true when calling from external MCP client (Cline, VS Code extension) where PM session is not auto-detected. Equivalent to PM "lanjut/ok" from Telegram.' },
+        projectSlug: { type: 'string', description: 'Project slug for multiproject routing. Default: HERMES_PROJECT_SLUG env or "hermes".' },
+        applyPatches: { type: 'boolean', description: 'Allow bounded executor to apply patches. Default false. Requires pmApproved + approvalScope + allowedFiles.' },
+        safeExecutor: { type: 'boolean', description: 'Enable safe executor mode (allowlisted commands only). Default false.' },
+        allowedFiles: { type: 'array', items: { type: 'string' }, description: 'File paths executor may modify. Max 50 entries. Required if applyPatches=true.' },
+        approvalScope: { type: 'string', description: 'Scope description for PM approval. Max 200 chars. Required if applyPatches=true.' },
+        strictWorkerJson: { type: 'boolean', description: 'Enforce strict JSON contract for worker output. Default false.' },
+        autoLoop: { type: 'boolean', description: 'Enable auto-loop for executor iterations. Default false.' },
+        maxLoops: { type: 'number', description: 'Max executor loop iterations. 0-3, default 1.' },
+        externalWorkers: { type: 'boolean', description: 'Dispatch to external worker processes. Default false.' },
       },
       required: ['question'],
     },
@@ -477,6 +498,48 @@ const TOOLS = [
       properties: {
         question: { type: 'string', description: 'Optional representative question for context/recall checks.' },
       },
+    },
+  },
+  // EXECUTOR lane (Rule 15) — external worker LLM lane + bounded patch apply
+  {
+    name: 'executor_pool',
+    description: 'Batch mechanical/semi-mechanical transformation via external LLM workers (OpenCode/Claude Code) or direct patches. Deterministic parts: PM gate, strict JSON contract, allowedFiles patch apply, safe command allowlist, Worker Judge. JANGAN pakai untuk analysis/audit/planning.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: 'Mechanical task for external workers. Required when externalWorkers=true and patches empty.' },
+        patches: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: 'Relative file path.' },
+              oldString: { type: 'string', description: 'Exact text to find (must be unique in file).' },
+              newString: { type: 'string', description: 'Replacement text.' },
+            },
+            required: ['path', 'oldString', 'newString'],
+          },
+          description: 'Array of patches to apply. Max 10.',
+        },
+        allowedFiles: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'File paths executor may modify. Max 50 entries. Required if pmApproved=true.',
+        },
+        pmApproved: { type: 'boolean', description: 'PM explicit approval. Default false. MUST be true to execute.' },
+        approvalScope: { type: 'string', description: 'Scope description for PM approval. Max 200 chars.' },
+        safeExecutor: { type: 'boolean', description: 'Enable safe executor mode (allowlisted commands only). Default false.' },
+        externalWorkers: { type: 'boolean', description: 'Dispatch external LLM workers to produce WorkerContract JSON. Default false.' },
+        workerCount: { type: 'number', description: 'Max external worker batches. Current clamp from config/code max 8.' },
+        workerTools: { type: 'array', items: { type: 'string', enum: ['opencode', 'claude-code'] }, description: 'Preferred external worker tools.' },
+        projectSlug: { type: 'string', description: 'Project slug for artifact/safe-command scoping. Defaults to MCP runtime project.' },
+        commands: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Allowlisted commands to run after patches. Max 5.',
+        },
+      },
+      required: ['allowedFiles', 'pmApproved'],
     },
   },
   {
@@ -567,7 +630,7 @@ function heavyMcpRedirect(toolName: string, body: Record<string, unknown>): Reco
     pmApproved: body.pmApproved === true,
     note: 'Call endpoint with Authorization: Bearer $HERME...KEN, then poll /api/advisor/jobs/:jobId. Evidence/job state lives in Hermes v2, so MCP timeout cannot hide completed work.',
     curlCommand: `curl -s -X POST "${endpoint}" -H "Authorization: Bearer $HERMES_V2_API_TOKEN" -H "Content-Type: application/json" -d '${bodyJson}'`,
-    executorUnlocked: false,
+    executorUnlocked: body.pmApproved === true,
   };
 }
 
@@ -1165,12 +1228,33 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       const question = String(args.question ?? '').trim();
       if (!question) throw new Error('question is required');
       const mode = (typeof args.mode === 'string' ? args.mode : 'team_review') as 'team_review' | 'execution';
-      if (args.allowMcpHeavy !== true) {
+      const pmApproved = args.pmApproved === true;
+      const projectSlug = projectSlugFromArgs(args);
+      
+      // Redirect only if NOT pmApproved AND NOT allowMcpHeavy (internal flag)
+      // When pmApproved=true, run locally — MCP process IS Hermes runtime
+      if (!pmApproved && args.allowMcpHeavy !== true) {
         const roles = Array.isArray(args.roles) && args.roles.length > 0
           ? args.roles.map((r: unknown) => String(r)).filter(Boolean)
           : (mode === 'team_review' ? ['reviewer', 'audit', 'qa'] : ['architect', 'planner', 'reviewer', 'audit']);
-        const pmApproved = args.pmApproved === true;
-        return heavyMcpRedirect('parallel_composer_chain', { input: question, mode, roles, parallel: true, source: 'mcp-redirect', timeoutMs: args.timeoutMs ?? 30000, pmApproved });
+        return heavyMcpRedirect('parallel_composer_chain', { 
+          input: question, 
+          mode, 
+          roles, 
+          parallel: true, 
+          source: `mcp-${projectSlug}`,
+          projectSlug,
+          timeoutMs: args.timeoutMs ?? 30000, 
+          pmApproved,
+          applyPatches: args.applyPatches === true,
+          safeExecutor: args.safeExecutor === true,
+          allowedFiles: safeFilesList(args.allowedFiles),
+          approvalScope: typeof args.approvalScope === 'string' ? args.approvalScope.slice(0, 200) : undefined,
+          strictWorkerJson: args.strictWorkerJson === true,
+          autoLoop: args.autoLoop === true,
+          maxLoops: clampNumber(args.maxLoops, 1, 0, 3),
+          externalWorkers: args.externalWorkers === true,
+        });
       }
       const evidenceModeRaw = String(args.evidenceMode ?? 'packet_only');
       const evidenceMode = ['packet_only', 'project_evidence', 'hybrid'].includes(evidenceModeRaw)
@@ -1487,6 +1571,39 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
         },
       };
     }
+    case 'executor_pool': {
+      const patchesRaw = Array.isArray(args.patches) ? args.patches : [];
+      const patches: WorkerPatch[] = patchesRaw.slice(0, 10).map((p: any) => ({
+        path: String(p?.path ?? ''),
+        oldString: String(p?.oldString ?? ''),
+        newString: String(p?.newString ?? ''),
+      })).filter((p: WorkerPatch) => p.path && p.oldString);
+      const allowedFiles = safeFilesList(args.allowedFiles);
+      const task = typeof args.task === 'string' ? args.task.trim().slice(0, 4000) : '';
+      const pmApproved = args.pmApproved === true;
+      const approvalScope = String(args.approvalScope ?? '').slice(0, 200);
+      const safeExecutor = args.safeExecutor === true;
+      const commands = Array.isArray(args.commands) ? args.commands.filter((v: any) => typeof v === 'string').slice(0, 5) as string[] : [];
+      const workerTools = Array.isArray(args.workerTools) ? args.workerTools.filter((v: any) => v === 'opencode' || v === 'claude-code').slice(0, 2) as any : undefined;
+      const projectSlug = typeof args.projectSlug === 'string' && args.projectSlug.trim()
+        ? args.projectSlug.trim().slice(0, 80)
+        : PROJECT_SLUG;
+      return runExecutorPool({
+        task,
+        patches,
+        allowedFiles,
+        pmApproved,
+        approvalScope,
+        safeExecutor,
+        commands,
+        repoRoot: MONOREPO_ROOT,
+        hermesRoot: HERMES_ROOT,
+        projectSlug,
+        externalWorkers: args.externalWorkers === true,
+        workerCount: typeof args.workerCount === 'number' ? args.workerCount : undefined,
+        workerTools,
+      });
+    }
     case 'request_context_compaction': {
       const reason = String(args.reason ?? '').trim();
       if (!reason) throw new Error('reason is required');
@@ -1535,6 +1652,8 @@ function questionFromArgs(args: Record<string, unknown>): string {
 
 function enforceSignalToolPolicy(name: string, args: Record<string, unknown>): { allowed: true } | { allowed: false; reason: string; signal: ReturnType<typeof detectSignal> } {
   if (name === 'detect_signal' || name === 'request_context_compaction') return { allowed: true };
+  // G-005: PM override bypasses signal-tier heuristic gate
+  if (args.pmApproved === true) return { allowed: true };
   const question = questionFromArgs(args) || name;
   const mission = classifyMission(question, { projectSlug: PROJECT_SLUG });
   const route = routeTask({ userInput: question, mission, evidence: [], memoryHit: false });
