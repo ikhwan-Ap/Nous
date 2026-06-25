@@ -245,21 +245,30 @@ Non-goals:
 
 ## Batch R2 — MCP Server Tool Split
 
+**Status: R2A ACHIEVED / R2B DEFERRED (2026-06-25).**
+
 Priority: P2. Risk: medium.
 
 Goal: reduce `hermes-mcp-server.ts` from 1.8k lines.
 
 Tasks:
 
-- Extract tool schemas to `mcp/tool-schemas.ts`.
-- Extract handler map to `mcp/tool-handlers.ts`.
-- Keep server transport/bootstrap in `hermes-mcp-server.ts`.
+- [x] R2A: Extract tool schemas to `mcp/tool-schemas.ts` and wire `tools/list` / `initialize` to the shared module.
+- [ ] R2B: Extract handler map to `mcp/tool-handlers.ts`. Deferred because direct inline handler-map extraction causes 40+ API type mismatches. Handler dependencies need an explicit `McpHandlerContext` API first.
+- [ ] Keep server transport/bootstrap in `hermes-mcp-server.ts` while moving handlers behind adapters.
 
 Acceptance:
 
-- MCP server starts.
-- Tool list unchanged.
-- Typecheck passes.
+- MCP server starts. **Yes.**
+- Tool list unchanged. **Yes.**
+- Typecheck passes. **Yes.**
+- `hermes-mcp-server.ts` line count decreases after schema extraction. **Yes.**
+
+**Next steps for full R2 closure:**
+
+1. Define `McpHandlerContext` for server state (`HERMES_ROOT`, project slug, LLM client, artifact registry, flow config).
+2. Add per-tool adapter wrappers so handler input/output shapes are explicit.
+3. Move handlers in small batches, validating `npm run typecheck` and MCP smoke after each batch.
 
 ## Batch R3 — Persistence Module Split
 
