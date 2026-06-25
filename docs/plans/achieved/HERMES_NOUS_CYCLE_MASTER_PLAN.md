@@ -1,5 +1,5 @@
 # Hermes <-> Nous Cycle — Master Plan
-
+------------DRAFT BY PM --------
 Status: DRAFT (NEEDS_PM_REVIEW) — belum LOCKED, belum dieksekusi
 Owner: PM (user) + opencode
 Date: 2026-06-09

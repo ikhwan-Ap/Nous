@@ -1,6 +1,6 @@
 # Hermes v2 Dashboard — Multi-Project Refactor Plan
 
-**Status:** IN PROGRESS
+**Status:** ACHIEVED FOR MVP — multi-project routing implemented; Festivia graphify limitations may remain project-specific
 **Owner:** PM (Ikhwan) + Nous (executor)
 **Started:** 2026-06-21
 **Backup:** `docs/plans/backup-pre-multiproject-20260621-003127.sql` (full pg_dump, 4792 lines, restore via `psql "$HERMES_DATABASE_URL" < file`)

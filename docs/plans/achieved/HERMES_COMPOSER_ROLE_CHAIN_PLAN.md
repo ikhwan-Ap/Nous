@@ -1,6 +1,24 @@
 # Plan — Composer Role Chain + Artifact Registry
 
+Status: ACHIEVED FOR MVP — composer chain, artifacts, next-role hints, and promotion exist
+
 ## Executive Summary
+
+## Reconciliation 2026-06-25
+
+Achieved evidence:
+
+- `lib/composer-chain.ts` implements `runComposerChain()` with `suggestedNext`, `evidenceGaps`, and `pmNote`.
+- `lib/artifact-registry.ts` implements case/artifact registry and next-role metadata.
+- MCP `composer_chain`, `parallel_composer_chain`, and `promote_to_evidence` are implemented.
+- durable parallel artifact tests exist.
+
+Remaining follow-ups:
+
+- formal PostgreSQL composer schema remains future work.
+- richer PM UI for role-chain progression remains future work.
+
+---
 
 Hermes v2 sekarang memiliki composer yang jalan di tiga titik: compose_context, synthesize_with_role, dan advisor-loop. Tapi tiap role berjalan **isolated**, tidak ada handoff. Yang diperlukan: **Composer Role Chain Protocol** — tiap role output mengandung sinyal "next role" dan "butuh PM gate".
 

@@ -1,5 +1,7 @@
 # Plan Implementasi n8n & UI/UX — Lengkap (A-F)
 
+Status: MOSTLY ACHIEVED — A-D/F done; E performance charts deferred
+
 ## Overview
 
 | # | Item | Effort | Priority | Status | Dampak |
@@ -10,6 +12,23 @@
 | D | **Real-time Monitoring** (dashboard + n8n status) | 8-12 jam | P1 | **DONE** (endpoint + widget Health + polling 10s) | PM lihat status n8n real-time |
 | E | **Performance Metrics** (dashboard charts) | 4-6 jam | P2 | Belum dimulai (deferred sprint berikutnya) | Visibility performance |
 | F | **Chat UI** (dashboard interface) | 16-24 jam | P2 | **DONE** (tab Chat sudah ada di dashboard existing) | UX interaksi Hermes |
+
+## Reconciliation 2026-06-25
+
+Achieved evidence:
+
+- n8n workflow JSON files include `retryOnFail`, `maxTries`, and `waitBetweenTries` on HTTP nodes.
+- `hermes-error-handler.json` exists.
+- `hermes-pm-escalation.json` exists and sends Telegram notifications.
+- `/api/alerts` and dashboard Alerts tab exist.
+- health/n8n monitoring endpoints and dashboard tabs exist.
+- Chat tab exists in Svelte dashboard.
+
+Remaining:
+
+- E: performance metrics charts remain deferred unless already covered enough by LLM metrics/analytics views.
+
+---
 
 **Total Effort A-F: 39-57 jam (5-8 hari kerja)**
 

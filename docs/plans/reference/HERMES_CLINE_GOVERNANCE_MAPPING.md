@@ -1,11 +1,29 @@
 # Hermes Governance ↔ Cline Behavior Mapping
 
+Status: REFERENCE / PARTIALLY STALE — update needed after executor_pool + SIGNAL_MECHANICAL changes
+
 **Date**: 2026-06-24
 **Purpose**: Correlate AGENTS.md governance rules → Cline execution behavior
 
 ---
 
 ## Source Authority
+
+## Reconciliation 2026-06-25
+
+This is a mapping/reference doc, not an execution plan.
+
+Known stale points:
+
+- signal tier table does not include `SIGNAL_MECHANICAL`.
+- executor_pool is now external LLM worker lane plus deterministic gates/apply/merge, not pure embedded Cline behavior.
+- active Cline integration is `.clinerules` + MCP bridge, not full embedded skill runtime.
+
+Action needed:
+
+- refresh mapping if Cline remains a supported editor agent.
+
+---
 
 - `D:/App/laragon/www/JS-Project/hermes/AGENTS.md`
 - `runtime-config/skills/hermes-governance/SKILL.md`

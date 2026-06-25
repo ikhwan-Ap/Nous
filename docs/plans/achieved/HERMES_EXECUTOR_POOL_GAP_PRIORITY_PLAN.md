@@ -1,6 +1,6 @@
 # Hermes Executor Pool Gap Priority Plan
 
-Status: partially implemented
+Status: achieved for MVP; follow-ups tracked below
 Created: 2026-06-25
 Owner: PM
 Scope: Hermes v2, MCP governance, external worker lane
@@ -71,7 +71,7 @@ Implemented:
 - dedicated HTTP endpoint `POST /api/executor-pool/run`
 - minimal DB persistence for `executor_jobs`, `artifact_registry`, and `artifact_events`
 
-Not implemented / incomplete:
+Follow-ups not blocking MVP:
 
 - dashboard executor job UI
 - retention/promotion cleanup job for artifacts
@@ -79,6 +79,8 @@ Not implemented / incomplete:
 - long-running async executor queue separate from direct HTTP execution
 
 ## Priority 0: Naming And Policy Alignment
+
+Status: achieved.
 
 Goal: stop semantic drift before coding.
 
@@ -97,7 +99,7 @@ Acceptance:
 
 ## Priority 1: Add SIGNAL_MECHANICAL
 
-Status: implemented.
+Status: achieved.
 
 Goal: mechanical tasks route to executor pool instead of critical/composer by default.
 
@@ -127,7 +129,7 @@ Acceptance:
 
 ## Priority 2: Expose MCP Tool `executor_pool`
 
-Status: implemented.
+Status: achieved.
 
 Goal: `.clinerules` references a real MCP tool.
 
@@ -174,7 +176,7 @@ Acceptance:
 
 ## Priority 3: Worker Judge First-Class Output
 
-Status: implemented minimally. Stronger overlap/low-confidence aggregation remains follow-up.
+Status: achieved for MVP. Stronger overlap/low-confidence aggregation remains follow-up.
 
 Goal: executor pool returns merge/conflict status explicitly.
 
@@ -210,7 +212,7 @@ Acceptance:
 
 ## Priority 4: Runtime API Alignment
 
-Status: implemented minimally with dedicated `POST /api/executor-pool/run` endpoint. MCP and HTTP both dispatch through `runExecutorPool()`; advisor queue remains separate.
+Status: achieved for MVP with dedicated `POST /api/executor-pool/run` endpoint. MCP and HTTP both dispatch through `runExecutorPool()`; advisor queue remains separate.
 
 Goal: Hermes v2 HTTP and MCP share the same semantics.
 
@@ -236,7 +238,7 @@ Acceptance:
 
 ## Priority 4B: Durable Executor Pool Metadata
 
-Status: implemented minimally.
+Status: achieved for MVP.
 
 Files:
 
@@ -251,7 +253,7 @@ Implemented:
 - Persist direct HTTP executor pool result after run
 - Record generated artifact paths with lifecycle state `generated`
 
-Remaining:
+Follow-ups:
 
 - migrate schema into formal SQL migration
 - persist MCP executor_pool runs directly or route MCP through HTTP endpoint
@@ -259,6 +261,8 @@ Remaining:
 - promotion/expiration events
 
 ## Priority 5: Tests
+
+Status: achieved for core executor path; MCP schema-specific test remains follow-up.
 
 Goal: prevent regression.
 
@@ -283,6 +287,8 @@ Adjust commands to existing Hermes scripts.
 
 ## Priority 6: Docs Cleanup
 
+Status: achieved for Hermes docs and `my-monorepo/.clinerules` alignment.
+
 Goal: remove obsolete Cline draft confusion.
 
 Tasks:
@@ -304,14 +310,16 @@ Tasks:
 
 ## Open Decisions
 
-- Max workers: keep 8 or raise to 10?
-- Dedicated `/api/executor-pool/run` now or later?
-- Should executor pool default to artifact-only and require separate PM approval to apply patches?
-- Should `SIGNAL_MECHANICAL` be lower than critical always, even if request includes RBAC/stock/payment words?
+Status: resolved for MVP.
+
+- Max workers: 8.
+- Dedicated `/api/executor-pool/run`: implemented.
+- Executor pool requires explicit PM gate and allowed files before patch execution.
+- Critical override remains higher priority than `SIGNAL_MECHANICAL`.
 
 Recommendation:
 
 - Max workers: 8.
-- API: reuse `/api/advisor/run` first.
-- Default: artifact-only.
+- API: dedicated executor endpoint for MVP.
+- Default: no execution without PM gate.
 - Critical override: yes, high-risk domains always critical.

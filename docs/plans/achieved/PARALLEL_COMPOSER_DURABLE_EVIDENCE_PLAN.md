@@ -1,6 +1,6 @@
 # Parallel Composer Durable Evidence Plan
 
-Status: EXECUTION_APPROVED_BY_PM
+Status: ACHIEVED FOR MVP
 Date: 2026-06-17
 Scope: Hermes v2 / Composer runtime
 
@@ -66,6 +66,17 @@ Required checks:
 4. `promote_to_evidence(caseId)` remains compatible.
 
 ## Remaining Future Work
+
+2026-06-25 reconciliation:
+
+Achieved:
+
+- parallel composer creates durable artifacts/cases.
+- aggregate/judge artifact support exists.
+- evidence promotion path remains available through `promote_to_evidence`.
+- focused tests cover durable parallel artifacts and promotion.
+
+Remaining future work remains the formal PostgreSQL composer schema below.
 
 Proper v2 schema later:
 

@@ -2,12 +2,26 @@
 
 **Author**: opencode (Hermes agent research + PM advisory)
 **Date**: 2026-06-24
-**Status**: DRAFT — siap dieksekusi setelah PM confirm scope
+**Status**: NOT STARTED / SUPERSEDED FOR NOW — MCP bridge + `.clinerules` alignment is current path
 **Verdict**: needs_pm_review (plan only — execution requires PM approve)
 
 ---
 
 ## 1. Tujuan Akhir
+
+## Reconciliation 2026-06-25
+
+Not achieved as written:
+
+- `cline-config/` does not exist in this repo.
+- no embedded Cline governance runtime has been installed.
+- current working path is MCP bridge + `.clinerules` guidance in target workspace.
+
+Decision needed:
+
+- keep this as future Cline-embedded blueprint, or archive as superseded by MCP bridge/executor_pool lane.
+
+---
 
 **Cline jadi editor agent utama PM** dengan governance layer Hermes embedded di dalamnya.
 LLM default = `Hermes-Nous` combo via 9router (combo alias yang resolve ke parallel pool).

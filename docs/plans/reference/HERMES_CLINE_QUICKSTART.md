@@ -1,5 +1,7 @@
 # Cline Configuration — Hermes Governance Embed
 
+Status: REFERENCE / NOT VERIFIED — `.cline/` config not present in this workspace
+
 **Version**: 1.0.0
 **Date**: 2026-06-24
 **Purpose**: Cline as Hermes Nous primary editor agent
@@ -7,6 +9,20 @@
 ---
 
 ## Quick Start
+
+## Reconciliation 2026-06-25
+
+Not verified / not achieved as written:
+
+- `D:/App/laragon/www/JS-Project/.cline/` was not found during repository scan.
+- Embedded Cline skill files are not present in this Hermes repo.
+- Current active workspace guidance is `.clinerules` in target repo plus Hermes MCP tools.
+
+Decision needed:
+
+- create actual `.cline/` config later, or archive this quickstart as obsolete.
+
+---
 
 1. Install Cline: `npm i -g cline`
 2. Cline config sudah ada di `D:/App/laragon/www/JS-Project/.cline/`

@@ -1,5 +1,7 @@
 # Hermes v2 + Composer — Origin and Roadmap
 
+Status: LIVING ROADMAP / REFERENCE — not an execution plan
+
 > Living doc. PM (Ikhwan) kurang dokumentasi sehingga sering lupa apa yang sudah dilakukan.
 > Ini BUKAN catatan sampingan -- ini SEBAB benda ini lahir. Tulis di sini biar tidak nguap.
 

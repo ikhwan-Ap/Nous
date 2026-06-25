@@ -2,12 +2,26 @@
 
 **Author**: opencode (Hermes agent research + PM Advisory)  
 **Date**: 2026-06-24  
-**Status**: DRAFT — PM discussion pending  
+**Status**: RESOLVED FOR NOW — Model B MCP bridge is active; embedded Cline remains future option  
 **Purpose**: Compare Model A (embedded) vs Model B (MCP bridge) for Hermes governance in editor agents
 
 ---
 
 ## 1. Executive Summary
+
+## Reconciliation 2026-06-25
+
+Current active path:
+
+- MCP bridge / Hermes governance server remains source of tools.
+- `my-monorepo/.clinerules` is aligned with executor_pool and signal routing.
+- Cline embedded governance config was not installed.
+
+Remaining decision:
+
+- revisit Model A embedded governance only if PM wants Cline-specific lock-in later.
+
+---
 
 Hermes v2 governance (signal detection, composer chain, token budget, evidence) currently runs as backend MCP server. PM wants Nous governance di Cline. Ada 2 arsitektur:
 
