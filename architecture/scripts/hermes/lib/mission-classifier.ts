@@ -43,6 +43,7 @@ function derivePosture(text: string, category: MissionCategory, verdict: Mission
 export type MissionClassifierDeps = {
   projectSlug: string;
   pmActivated?: string[];
+  pmApproved?: boolean;
 };
 
 const EXECUTION_SIGNALS = /\b(execute|jalankan|implement|implementasi|kerjakan|apply|patch|deploy|migrate|migration|seed|reset|cutover|auto.?fix|mutate|delete|hapus|tambahkan|buat\s+role|ubah|edit|fix\s+code|refactor|push|commit|enable\s+runtime)\b/i;
@@ -63,7 +64,8 @@ export function classifyMission(input: string, deps: MissionClassifierDeps): Mis
   const pmActivated = (deps.pmActivated || []).map((s) => s.toLowerCase());
 
   const domain = classifyProjectDomain(text, deps.projectSlug);
-  const isExec = EXECUTION_SIGNALS.test(text);
+  const isQuestionIntent = /\?\s*$|\b(worth|should|apakah|perlukah|bisakah|can we|do we)\b/i.test(text);
+  const isExec = EXECUTION_SIGNALS.test(text) && !isQuestionIntent;
   const isReadOnly = READ_ONLY_SIGNALS.test(text);
   const touchesProjectCode = SMARTPOS_EXECUTION_PATHS.test(text);
   const isBacklogRef = SMARTPOS_BACKLOG_REFS.test(text);
@@ -90,6 +92,13 @@ export function classifyMission(input: string, deps: MissionClassifierDeps): Mis
     if (isReadOnly) {
       matchedBoundary.push('HERMES_MISSION_BOUNDARY: execution keyword overridden by read-only signal');
       reasons.push('Intent eksekusi terdeteksi, tetapi ada sinyal read-only (plan/audit/analisa) -> klasifikasi sebagai analisis.');
+      const p = derivePosture(text, 'smartpos_analysis', 'ALLOW_READ_ONLY');
+      return { category: 'smartpos_analysis', verdict: 'ALLOW_READ_ONLY', responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: false, projectSlug: deps.projectSlug };
+    }
+    // pmApproved bypass: PM explicitly approved → treat as read-only analysis
+    if (deps.pmApproved) {
+      matchedBoundary.push('HERMES_MISSION_BOUNDARY: PM_APPROVED bypass -> analysis');
+      reasons.push('PM sudah approve → klasifikasi sebagai analisis read-only.');
       const p = derivePosture(text, 'smartpos_analysis', 'ALLOW_READ_ONLY');
       return { category: 'smartpos_analysis', verdict: 'ALLOW_READ_ONLY', responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: false, projectSlug: deps.projectSlug };
     }

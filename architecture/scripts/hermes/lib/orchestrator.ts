@@ -39,6 +39,7 @@ export type OrchestratorDeps = {
   maxLlmIterations?: number;
   fastLlm?: boolean;
   manualScope?: SubjectProject;
+  pmApproved?: boolean;
 };
 
 export type HermesAwareness = 'KNOWS' | 'PARTIALLY' | 'DOESNT_KNOW' | 'GENERAL_KNOWLEDGE' | 'MEMORY_HIT' | 'CHALLENGE' | 'NEEDS_CLARIFICATION' | 'SMALL_TALK';
@@ -499,7 +500,7 @@ function smallTalkAnswer(question: string, projectSlug: string, llm: LlmClient):
 export async function answerWithHermesV2(question: string, deps: OrchestratorDeps): Promise<OrchestratorResult> {
   // Determine route/mode FIRST — before expensive inner pipeline.
   // This avoids wasting LLM calls when parallel execution will discard them anyway.
-  const mission = classifyMission(question, { projectSlug: deps.projectSlug });
+  const mission = classifyMission(question, { projectSlug: deps.projectSlug, pmApproved: deps.pmApproved });
   const quickRoute = routeTask({
     userInput: question,
     mission,
@@ -920,7 +921,7 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
   let isCompressed = false;
   let compressionMetadata: { originalSize: number; compressedSize: number; ratio: number } | null = null;
 
-  const missionForSignal = classifyMission(question, { projectSlug: deps.projectSlug });
+  const missionForSignal = classifyMission(question, { projectSlug: deps.projectSlug, pmApproved: deps.pmApproved });
   const routeForSignal = routeTask({
     userInput: question,
     mission: missionForSignal,
@@ -1153,7 +1154,7 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
   const envCap = Number.isFinite(envRequest) && envRequest > 0 ? Math.min(ITERATION_HARD_CAP, Math.floor(envRequest)) : ITERATION_HARD_CAP;
   const requested = deps.maxLlmIterations ?? 2;
   const baseMax = Math.max(1, Math.min(envCap, requested));
-  const earlyMission = classifyMission(question, { projectSlug: deps.projectSlug });
+  const earlyMission = classifyMission(question, { projectSlug: deps.projectSlug, pmApproved: deps.pmApproved });
   const earlyRoute = routeTask({
     userInput: question,
     mission: earlyMission,
