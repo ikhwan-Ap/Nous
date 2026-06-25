@@ -11,9 +11,10 @@ import { reconcileHighRisk } from './lib/reconcile.js';
 import { actionGate, type ActionGateFlowConfig } from './lib/action-gate.js';
 import { classifyMission } from './lib/mission-classifier.js';
 import { getTaskIndex, summarizeTaskIndex } from './lib/task-source.js';
+import { DEFAULTS } from './lib/runtime-config.js';
 
 const HERMES_ROOT = process.env.HERMES_ROOT || resolve(process.cwd());
-const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || 'my-monorepo';
+const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
 const MONOREPO_ROOT = join(HERMES_ROOT, '..', PROJECT_SLUG);
 
 const FLOW_BRIEFS: ActionGateFlowConfig = {

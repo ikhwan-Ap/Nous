@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { recordImplementationEvent } from './lib/impl-events.js';
+import { DEFAULTS } from './lib/runtime-config.js';
 
 function arg(name: string): string | undefined {
   const prefix = `--${name}=`;
@@ -7,7 +8,7 @@ function arg(name: string): string | undefined {
 }
 
 const hermesRoot = process.env.HERMES_ROOT || process.cwd();
-const projectSlug = arg('project') || process.env.HERMES_PROJECT_SLUG || 'my-monorepo';
+const projectSlug = arg('project') || process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
 const title = arg('title') || '';
 if (!title.trim()) {
   console.error('Missing required --title=...');

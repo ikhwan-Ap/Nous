@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { basename, join } from 'path';
 import { createHash } from 'crypto';
 import { TOPIC_CONFLICTS, TOPIC_PATTERNS } from './lib/constants.js';
+import { DEFAULTS } from './lib/runtime-config.js';
 
 type DocumentMetadata = {
   path: string;
@@ -60,7 +61,7 @@ type RetrievalSimulation = {
 
 const root = process.env.HERMES_WORKSPACE_ROOT || join(process.cwd(), '..');
 const mappingRoot = join(root, 'hermes-mapping', 'mapping');
-const outPath = join(process.cwd(), 'projects', 'my-monorepo', 'metadata_scaffold_report.json');
+const outPath = join(process.cwd(), 'projects', DEFAULTS.PROJECT_SLUG, 'metadata_scaffold_report.json');
 
 const authorityTiers: Record<string, number> = {
   AUTHORITY_ORDER: 1,

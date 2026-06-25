@@ -4,11 +4,12 @@ import { join } from 'path';
 import { z } from 'zod';
 import { storeMetadataKnowledge, type MemoryDeps } from './lib/memory.js';
 import { topicSources } from './lib/metadata-source.js';
+import { DEFAULTS } from './lib/runtime-config.js';
 
 const env = z.object({
   HERMES_ROOT: z.string().min(1).default(process.cwd()),
   HERMES_DATABASE_URL: z.string().min(1),
-  HERMES_PROJECT_SLUG: z.string().min(1).default('my-monorepo'),
+  HERMES_PROJECT_SLUG: z.string().min(1).default(DEFAULTS.PROJECT_SLUG),
 }).parse(process.env);
 
 type DocumentMetadata = {

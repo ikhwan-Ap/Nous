@@ -54,9 +54,10 @@ import { aggregateResults } from './lib/aggregator.js';
 import { resolveConflicts } from './lib/conflict-resolver.js';
 import { detectSignal, deriveToolPolicy, formatPolicyRefusal } from './lib/signal-detector.js';
 import { runExecutorPool, type WorkerPatch } from './lib/executor-pool.js';
+import { parseTelegramEnv, DEFAULTS } from './lib/runtime-config.js';
 
 // Self-contained flow config (mirrors telegram-assistant flowBriefs) for action_gate.
-const PROJECT_REL = `projects/${process.env.HERMES_PROJECT_SLUG || 'my-monorepo'}`;
+const PROJECT_REL = `projects/${process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG}`;
 const FLOW_BRIEFS: ActionGateFlowConfig = {
   rbac: { label: 'RBAC / Permission', file: `${PROJECT_REL}/business_flow_briefs/rbac-permission.md` },
   multi_tenant: { label: 'Multi-tenant / Context Card', file: `${PROJECT_REL}/business_flow_briefs/multi-tenant-context-card.md` },
@@ -85,18 +86,18 @@ function flowFromText(text: string): string | null {
   return Object.keys(FLOW_ALIASES).find((k) => FLOW_ALIASES[k].test(text)) || null;
 }
 
-const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || 'my-monorepo';
+const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
 const MONOREPO_ROOT = join(HERMES_ROOT, '..', PROJECT_SLUG);
 
 // Hermes multi-model LLM client (8 roles via 9router) — lets Nous tap any Hermes model on demand.
 const HERMES_LLM = createLlmClient(HERMES_ROOT, {
-  default: process.env.HERMES_LLM_MODEL_DEFAULT || 'Hermes-Nous',
-  rag: process.env.HERMES_LLM_MODEL_RAG || 'Planner',
-  audit: process.env.HERMES_LLM_MODEL_AUDIT || 'Auditor',
-  reviewer: process.env.HERMES_LLM_MODEL_REVIEWER || 'Reviewer',
-  planner: process.env.HERMES_LLM_MODEL_PLANNER || 'Planner',
-  executor: process.env.HERMES_LLM_MODEL_EXECUTOR || 'Executor',
-  architect: process.env.HERMES_LLM_MODEL_ARCHITECT || 'Thinking-agent',
+  default: process.env.HERMES_LLM_MODEL_DEFAULT || DEFAULTS.LLM_MODEL_DEFAULT,
+  rag: process.env.HERMES_LLM_MODEL_RAG || DEFAULTS.LLM_MODEL_RAG,
+  audit: process.env.HERMES_LLM_MODEL_AUDIT || DEFAULTS.LLM_MODEL_AUDIT,
+  reviewer: process.env.HERMES_LLM_MODEL_REVIEWER || DEFAULTS.LLM_MODEL_REVIEWER,
+  planner: process.env.HERMES_LLM_MODEL_PLANNER || DEFAULTS.LLM_MODEL_PLANNER,
+  executor: process.env.HERMES_LLM_MODEL_EXECUTOR || DEFAULTS.LLM_MODEL_EXECUTOR,
+  architect: process.env.HERMES_LLM_MODEL_ARCHITECT || DEFAULTS.LLM_MODEL_ARCHITECT,
 }, { projectSlug: PROJECT_SLUG });
 const HERMES_LLM_ROLES = ['architect', 'planner', 'audit', 'reviewer', 'rag', 'general', 'light', 'executor'];
 
@@ -613,7 +614,7 @@ function clampNumber(value: unknown, fallback: number, min: number, max: number)
 
 function hermesV2BaseUrl(): string {
   const bind = process.env.HERMES_V2_BIND && process.env.HERMES_V2_BIND !== '0.0.0.0' ? process.env.HERMES_V2_BIND : '127.0.0.1';
-  const port = process.env.HERMES_V2_PORT || '8731';
+  const port = process.env.HERMES_V2_PORT || DEFAULTS.V2_PORT;
   return `http://${bind}:${port}`;
 }
 

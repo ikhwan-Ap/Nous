@@ -1,10 +1,11 @@
 import 'dotenv/config';
 import { z } from 'zod';
 import { memoryStats, formatMemoryStats, pruneMemory } from './lib/memory.js';
+import { DEFAULTS } from './lib/runtime-config.js';
 
 const env = z.object({
   HERMES_DATABASE_URL: z.string().optional().default(''),
-  HERMES_PROJECT_SLUG: z.string().min(1).default('my-monorepo'),
+  HERMES_PROJECT_SLUG: z.string().min(1).default(DEFAULTS.PROJECT_SLUG),
 }).parse(process.env);
 
 const args = process.argv.slice(2);

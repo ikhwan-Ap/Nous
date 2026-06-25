@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import pg from 'pg';
 import { TOPIC_CONFLICTS, TOPIC_ALIASES, TOPIC_NEXT_ACTIONS } from './lib/constants.js';
+import { DEFAULTS } from './lib/runtime-config.js';
 
 const { Client } = pg;
 
@@ -28,8 +29,8 @@ type RetrievalResult = {
 const rawTopic = (process.argv[2] || 'stock').toLowerCase();
 const topic = TOPIC_ALIASES[rawTopic] || rawTopic;
 const databaseUrl = process.env.HERMES_DATABASE_URL || '';
-const projectSlug = process.env.HERMES_PROJECT_SLUG || 'my-monorepo';
-const reportPath = join(process.cwd(), 'projects', 'my-monorepo', 'metadata_scaffold_report.json');
+const projectSlug = process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
+const reportPath = join(process.cwd(), 'projects', DEFAULTS.PROJECT_SLUG, 'metadata_scaffold_report.json');
 
 if (!Object.keys(TOPIC_CONFLICTS).includes(topic)) throw new Error(`Unknown topic: ${rawTopic}`);
 

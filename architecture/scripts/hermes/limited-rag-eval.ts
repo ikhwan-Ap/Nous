@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import pg from 'pg';
+import { DEFAULTS } from './lib/runtime-config.js';
 
 const { Client } = pg;
 
@@ -31,9 +32,9 @@ type ScaffoldReport = {
 };
 
 const databaseUrl = process.env.HERMES_DATABASE_URL || '';
-const projectSlug = process.env.HERMES_PROJECT_SLUG || 'my-monorepo';
-const reportPath = join(process.cwd(), 'projects', 'my-monorepo', 'metadata_scaffold_report.json');
-const outPath = join(process.cwd(), 'projects', 'my-monorepo', 'limited_rag_eval_report.json');
+const projectSlug = process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
+const reportPath = join(process.cwd(), 'projects', DEFAULTS.PROJECT_SLUG, 'metadata_scaffold_report.json');
+const outPath = join(process.cwd(), 'projects', DEFAULTS.PROJECT_SLUG, 'limited_rag_eval_report.json');
 
 const evalCases: EvalCase[] = [
   { id: 'LRAG-001', query: 'stock source of truth', topic: 'stock', expectedConflicts: ['C-013'], requiredSources: ['AUTHORITY_ORDER.md', 'CONFLICT_MATRIX.md'] },

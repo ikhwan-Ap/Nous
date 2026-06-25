@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { Bot, InlineKeyboard } from 'grammy';
 import { z } from 'zod';
+import { parseTelegramEnv, type TelegramEnv, DEFAULTS } from './lib/runtime-config.js';
 import { readMemory as readMemoryRaw, writeMemory as writeMemoryRaw, appendMemory as appendMemoryRaw, safeCell, nowId, firstCodeBlock, section, tableRows } from './lib/utils.js';
 import { resolveCommand, type CommandHandler, type CommandResult } from './lib/commands.js';
 import { createLlmClient } from './lib/llm.js';
@@ -19,21 +20,11 @@ import { blockFromBrief, briefTopicList as briefTopicListFromModule, compactBrie
 import { classifyProjectDomain, scopeOptionsFor } from './lib/domain.js';
 import { initWorkspaceSession, getWorkspaceSession, switchProject, listActiveSessions, type WorkspaceState } from './lib/workspace-state.js';
 
-const env = z.object({
-  TELEGRAM_BOT_TOKEN: z.string().min(1).optional(),
-  TELEGRAM_ALLOWED_CHAT_ID: z.string().optional().default(''),
-  HERMES_ROOT: z.string().min(1).default(process.cwd()),
-  HERMES_DATABASE_URL: z.string().optional().default(''),
-  HERMES_PROJECT_SLUG: z.string().min(1).default('my-monorepo'),
-  HERMES_POLICY_EXPORT_ENABLE: z.enum(['true', 'false']).default('false'),
-  HERMES_TELEGRAM_DRY_RUN: z.enum(['true', 'false']).default('true'),
-  HERMES_LLM_MODEL_DEFAULT: z.string().optional().default('Hermes-Nous'),
-  HERMES_LLM_MODEL_RAG: z.string().optional().default('Planner'),
-  HERMES_LLM_MODEL_AUDIT: z.string().optional().default('Planner'),
-  HERMES_LLM_MODEL_REVIEWER: z.string().optional().default('Planner'),
-  HERMES_LLM_MODEL_PLANNER: z.string().optional().default('Planner'),
-  HERMES_LLM_MODEL_EXECUTOR: z.string().optional().default('Executor'),
-}).parse(process.env);
+const telegramBase = parseTelegramEnv(process.env);
+const env = {
+  ...telegramBase,
+  TELEGRAM_BOT_TOKEN: z.string().min(1).optional().parse(process.env.TELEGRAM_BOT_TOKEN),
+};
 
 const dryRun = env.HERMES_TELEGRAM_DRY_RUN === 'true';
 

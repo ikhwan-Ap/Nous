@@ -6,6 +6,7 @@ import { join, extname, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
 import { z } from 'zod';
+import { parseServerEnv, type ServerEnv, DEFAULTS, localDashboardUrl, bindDisplayLabel, localOriginRegex, DEFAULT_MODEL_ALIAS_MAP } from './lib/runtime-config.js';
 import { createLlmClient, type LlmClient, type LlmRole } from './lib/llm.js';
 import { answerWithHermesV2 } from './lib/orchestrator.js';
 import { memoryStats, memoryAnalytics, memoryGraph } from './lib/memory.js';
@@ -36,29 +37,7 @@ import { runExecutorPool, type WorkerPatch } from './lib/executor-pool.js';
 import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail, promoteToKnowledge, canPromoteToKnowledge } from './lib/executor-persistence.js';
 import { getPersistedAdvisorJob, listPersistedAdvisorJobs } from './lib/advisor-persistence.js';
 
-const env = z.object({
-  HERMES_ROOT: z.string().min(1).default(process.cwd()),
-  HERMES_DATABASE_URL: z.string().optional().default(''),
-  HERMES_PROJECT_SLUG: z.string().min(1).default('my-monorepo'),
-  HERMES_V2_PORT: z.string().optional().default('8731'),
-  HERMES_V2_BIND: z.string().optional().default('0.0.0.0'),
-  HERMES_V2_API_TOKEN: z.string().min(1, 'HERMES_V2_API_TOKEN is required and must be non-empty'),
-  HERMES_V2_ALLOWED_ORIGIN: z.string().optional().default(''),
-  HERMES_V2_RATE_LIMIT_PER_MINUTE: z.string().optional().default('60'),
-  HERMES_V2_STREAM_CHUNK_SIZE: z.string().optional().default('80'),
-  HERMES_V2_STREAM_DELAY_MS: z.string().optional().default('25'),
-  HERMES_V2_MAX_BODY_BYTES: z.string().optional().default('262144'),
-  HERMES_V2_MAX_MESSAGE_CHARS: z.string().optional().default('16000'),
-  HERMES_V2_TRUST_PROXY: z.enum(['true', 'false']).optional().default('false'),
-  HERMES_LLM_MODEL_DEFAULT: z.string().optional().default('Hermes-Nous'),
-  HERMES_LLM_MODEL_RAG: z.string().optional().default('Planner'),
-  HERMES_LLM_MODEL_AUDIT: z.string().optional().default('Planner'),
-  HERMES_LLM_MODEL_REVIEWER: z.string().optional().default('Planner'),
-  HERMES_LLM_MODEL_PLANNER: z.string().optional().default('Planner'),
-  HERMES_LLM_MODEL_EXECUTOR: z.string().optional().default('Executor'),
-  N8N_BASE_URL: z.string().optional().default('http://127.0.0.1:5678'),
-  N8N_API_KEY: z.string().optional().default(''),
-}).parse(process.env);
+const env: ServerEnv = parseServerEnv(process.env);
 
 let activeProjectSlug = env.HERMES_PROJECT_SLUG;
 const n8nStatusCache = { at: 0, ttlMs: 10_000, value: null as null | object };
@@ -860,16 +839,16 @@ type SmokeChecklistItem = { label: string; checked: boolean };
 
 function smartposRepoRoot(): string {
   // Backward-compat shim for SmartPOS-only sites. Prefer per-project resolution.
-  const root = projectRoot('my-monorepo');
+  const root = projectRoot(DEFAULTS.PROJECT_SLUG);
   if (root) return root;
   // Last-ditch fallback: file-relative sibling of Hermes repo (no env dependency).
-  return join(HERMES_REPO_ROOT, '..', 'my-monorepo');
+  return join(HERMES_REPO_ROOT, '..', DEFAULTS.PROJECT_SLUG);
 }
 
 function resolveProjectRootSafe(slug: string): string {
   const root = projectRoot(slug);
   if (root) return root;
-  if (slug === 'my-monorepo') return smartposRepoRoot();
+  if (slug === DEFAULTS.PROJECT_SLUG) return smartposRepoRoot();
   if (slug === HERMES_META_SLUG) return HERMES_REPO_ROOT;
   // unknown -> sibling fallback (will likely not exist; caller should handle)
   return join(HERMES_REPO_ROOT, '..', slug);
@@ -897,7 +876,7 @@ function latestReportFile(dir: string, prefix: string): string | null {
   }
 }
 
-function smokeChecklistSummary(slug: string = 'my-monorepo') {
+function smokeChecklistSummary(slug: string = DEFAULTS.PROJECT_SLUG) {
   const profile = projectProfile(slug);
   const rel = profile?.smokeChecklist ?? null;
   const path = resolveProjectFile(slug, rel);
@@ -932,7 +911,7 @@ type SmokeChecklistV2 = {
   sections: SmokeSection[];
 };
 
-function parseSmokeChecklistV2(slug: string = 'my-monorepo'): SmokeChecklistV2 {
+function parseSmokeChecklistV2(slug: string = DEFAULTS.PROJECT_SLUG): SmokeChecklistV2 {
   const profile = projectProfile(slug);
   const rel = profile?.smokeChecklist ?? null;
   const path = resolveProjectFile(slug, rel);
@@ -1107,7 +1086,7 @@ function rebuildSmokeChecklistMd(sections: SmokeSection[]): string {
   return lines.join('\n');
 }
 
-function smokeChecklistV2Payload(slug: string = 'my-monorepo'): SmokeChecklistV2 {
+function smokeChecklistV2Payload(slug: string = DEFAULTS.PROJECT_SLUG): SmokeChecklistV2 {
   return parseSmokeChecklistV2(slug);
 }
 
@@ -1161,7 +1140,7 @@ function updateSmokeChecklistSignoff(slug: string, sectionId: string, signoff: R
   return parseSmokeChecklistV2(slug);
 }
 
-function smokeSummaryPayload(slug: string = 'my-monorepo') {
+function smokeSummaryPayload(slug: string = DEFAULTS.PROJECT_SLUG) {
   const profile = projectProfile(slug);
   const repo = resolveProjectRootSafe(slug);
   const runtimeRel = profile?.runtimeProbe ?? null;
@@ -1297,7 +1276,7 @@ function dashboardEvidencePayload() {
 function dashboardSettingsPayload() {
   const safeBindings = {
     bind: env.HERMES_V2_BIND || '127.0.0.1',
-    port: env.HERMES_V2_PORT || '8731',
+    port: env.HERMES_V2_PORT || DEFAULTS.V2_PORT,
     maxBodyBytes: MAX_BODY_BYTES,
     maxMessageChars: MAX_MESSAGE_CHARS,
     trustProxy: TRUST_PROXY,
@@ -1363,7 +1342,7 @@ const server = createServer(async (req, res) => {
     // Lets dashboard render Health correctly across projects without hardcoding SmartPOS-specific
     // gates into frontend. Dynamic fields (DEC-007 runtime, A8 writeAccess) resolved from runtime state.
     const url = new URL(req.url, 'http://localhost');
-    const slug = (url.searchParams.get('projectSlug') || activeProjectSlug || 'my-monorepo').trim();
+    const slug = (url.searchParams.get('projectSlug') || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
     const profile = projectProfile(slug);
     const rt = runtimeStateSummary();
     const resolveDynamic = (g: { name: string; status: string; level: 'g' | 'r' | 'a'; dynamic?: string }) => {
@@ -1514,7 +1493,7 @@ const server = createServer(async (req, res) => {
   }
   if (req.method === 'GET' && (req.url === '/api/analytics' || req.url.startsWith('/api/analytics?'))) {
     const url = new URL(req.url, 'http://localhost');
-    const slug = (url.searchParams.get('projectSlug') || activeProjectSlug || 'my-monorepo').trim();
+    const slug = (url.searchParams.get('projectSlug') || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
     const analytics = await memoryAnalytics({ databaseUrl: env.HERMES_DATABASE_URL, projectSlug: slug }).catch(() => null);
     res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
     res.end(JSON.stringify({ projectSlug: slug, analytics }));
@@ -1528,14 +1507,14 @@ const server = createServer(async (req, res) => {
   // Smoke Dashboard V1 (read-only): per-project runtime-probe + judge + manual checklist.
   if (req.method === 'GET' && (req.url === '/api/smoke/summary' || req.url.startsWith('/api/smoke/summary?'))) {
     const u = new URL(req.url, 'http://x');
-    const slug = (u.searchParams.get('projectSlug') || activeProjectSlug || 'my-monorepo').trim();
+    const slug = (u.searchParams.get('projectSlug') || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
     res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
     res.end(JSON.stringify(smokeSummaryPayload(slug)));
     return;
   }
   if (req.method === 'GET' && (req.url === '/api/smoke/checklist' || req.url.startsWith('/api/smoke/checklist?'))) {
     const u = new URL(req.url, 'http://x');
-    const slug = (u.searchParams.get('projectSlug') || activeProjectSlug || 'my-monorepo').trim();
+    const slug = (u.searchParams.get('projectSlug') || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
     res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
     res.end(JSON.stringify(smokeChecklistSummary(slug)));
     return;
@@ -1543,7 +1522,7 @@ const server = createServer(async (req, res) => {
   // Smoke Checklist V2 (structured): full sections with goals, groups, notes, signoff.
   if (req.method === 'GET' && (req.url === '/api/smoke/checklist/v2' || req.url.startsWith('/api/smoke/checklist/v2?'))) {
     const u = new URL(req.url, 'http://x');
-    const slug = (u.searchParams.get('projectSlug') || activeProjectSlug || 'my-monorepo').trim();
+    const slug = (u.searchParams.get('projectSlug') || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
     res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
     res.end(JSON.stringify(smokeChecklistV2Payload(slug)));
     return;
@@ -1552,7 +1531,7 @@ const server = createServer(async (req, res) => {
   if (req.method === 'POST' && req.url === '/api/smoke/checklist/toggle') {
     try {
       const body = await readJson(req) as { projectSlug?: string; sectionId: string; groupLabel: string; itemIndex: number; checked: boolean };
-      const slug = (body.projectSlug || activeProjectSlug || 'my-monorepo').trim();
+      const slug = (body.projectSlug || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
       if (!body.sectionId || !body.groupLabel || body.itemIndex == null || body.checked == null) {
         res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' }));
         res.end(JSON.stringify({ error: 'sectionId, groupLabel, itemIndex, checked required' }));
@@ -1572,7 +1551,7 @@ const server = createServer(async (req, res) => {
   if (req.method === 'POST' && req.url === '/api/smoke/checklist/notes') {
     try {
       const body = await readJson(req) as { projectSlug?: string; sectionId: string; result?: string; screenshot?: string };
-      const slug = (body.projectSlug || activeProjectSlug || 'my-monorepo').trim();
+      const slug = (body.projectSlug || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
       if (!body.sectionId) {
         res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' }));
         res.end(JSON.stringify({ error: 'sectionId required' }));
@@ -1592,7 +1571,7 @@ const server = createServer(async (req, res) => {
   if (req.method === 'POST' && req.url === '/api/smoke/checklist/signoff') {
     try {
       const body = await readJson(req) as { projectSlug?: string; sectionId: string; date?: string; tester?: string; verdict?: string };
-      const slug = (body.projectSlug || activeProjectSlug || 'my-monorepo').trim();
+      const slug = (body.projectSlug || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
       if (!body.sectionId) {
         res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' }));
         res.end(JSON.stringify({ error: 'sectionId required' }));
@@ -3231,7 +3210,7 @@ const server = createServer(async (req, res) => {
     // what each project actually has in storage (was previously SmartPOS-only by accident).
     try {
       const url = new URL(req.url, 'http://localhost');
-      const slug = (url.searchParams.get('projectSlug') || activeProjectSlug || 'my-monorepo').trim();
+      const slug = (url.searchParams.get('projectSlug') || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
       const { withClient } = await import('./lib/workspace-state.js');
       const counts = await withClient(env.HERMES_DATABASE_URL, async (client) => {
         const q = async (sql: string) => {
@@ -3301,7 +3280,7 @@ const server = createServer(async (req, res) => {
   res.end('not found');
 });
 
-const port = Number(env.HERMES_V2_PORT) || 8731;
+const port = Number(env.HERMES_V2_PORT) || Number(DEFAULTS.V2_PORT);
 server.listen(port, env.HERMES_V2_BIND, () => {
   const rt = runtimeStateSummary();
   console.log(JSON.stringify({
