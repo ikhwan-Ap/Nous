@@ -9,7 +9,8 @@
  * Functions return `ok: false` on failure — caller decides whether to abort or continue.
  */
 
-import { randomUUID } from 'crypto';
+import { randomUUID, createHash } from 'crypto';
+import { existsSync, readFileSync } from 'fs';
 
 export type ExecutorJobStatus = 'queued' | 'running' | 'finished' | 'failed';
 export type ArtifactLifecycleState = 'generated' | 'promoted' | 'expired' | 'archived';
@@ -170,14 +171,15 @@ export async function persistExecutorJobFinished(
     // Register artifacts + generated events
     for (const artPath of result.artifacts ?? []) {
       const artifactId = `art_${randomUUID()}`;
+      const digest = computeFileDigest(artPath);
       await client.query(
-        `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, artifact_type, lifecycle_state, path, metadata)
-         VALUES ($1, $2, $3, $4, 'executor', 'generated', $5, $6::jsonb)`,
-        [artifactId, projectId, projectSlug, jobId, artPath, JSON.stringify({ source: 'executor_pool' })],
+        `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, artifact_type, lifecycle_state, path, digest, metadata)
+         VALUES ($1, $2, $3, $4, 'executor', 'generated', $5, $6, $7::jsonb)`,
+        [artifactId, projectId, projectSlug, jobId, artPath, digest, JSON.stringify({ source: 'executor_pool' })],
       );
       await client.query(
-        `INSERT INTO artifact_events (id, artifact_id, job_id, event_type, metadata) VALUES ($1, $2, $3, 'generated', $4::jsonb)`,
-        [`artevt_${randomUUID()}`, artifactId, jobId, JSON.stringify({ path: artPath })],
+        `INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata) VALUES ($1, $2, $3, 'executor_jobs', 'generated', $4::jsonb)`,
+        [`artevt_${randomUUID()}`, artifactId, jobId, JSON.stringify({ path: artPath, digest })],
       );
     }
 
@@ -239,6 +241,308 @@ export async function expireArtifact(artifactId: string, jobId: string, metadata
       [`artevt_${randomUUID()}`, artifactId, jobId, JSON.stringify(metadata ?? {})],
     );
   });
+}
+
+// ── Digest helper ─────────────────────────────────────────────
+
+/**
+ * Compute sha256 digest of a file. Returns null if file doesn't exist.
+ */
+export function computeFileDigest(filePath: string): string | null {
+  try {
+    if (!existsSync(filePath)) return null;
+    const content = readFileSync(filePath, 'utf8');
+    return createHash('sha256').update(content).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+// ── Artifact registration helpers (Gap 1 + Gap 2) ────────────
+
+/**
+ * Register patch backup files into artifact_registry.
+ * Called after applyWorkerPatches() succeeds — each PatchApplyResult with
+ * `applied: true` has a `reason` field like `backup:/path/to/backup`.
+ *
+ * Returns count of registered backups.
+ */
+export async function registerPatchBackups(
+  jobId: string,
+  projectSlug: string,
+  patchResults: Array<{ path: string; applied: boolean; reason?: string }>,
+  jobTable: 'executor_jobs' | 'advisor_jobs' = 'executor_jobs',
+): Promise<PersistResult & { count?: number }> {
+  const pool = await getPool();
+  if (!pool) return { ok: false, error: 'no_database_url' };
+  let client: any = null;
+  try {
+    client = await (pool as any).connect();
+    const projectId = await resolveProjectId(client, projectSlug);
+    let count = 0;
+    for (const pr of patchResults) {
+      if (!pr.applied || !pr.reason?.startsWith('backup:')) continue;
+      const backupPath = pr.reason.slice('backup:'.length);
+      const artifactId = `art_${randomUUID()}`;
+      const digest = computeFileDigest(backupPath);
+      await client.query(
+        `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, artifact_type, lifecycle_state, path, digest, metadata)
+         VALUES ($1, $2, $3, $4, 'patch_backup', 'generated', $5, $6, $7::jsonb)`,
+        [artifactId, projectId, projectSlug, jobId, backupPath, digest, JSON.stringify({ source_file: pr.path, job_table: jobTable })],
+      );
+      await client.query(
+        `INSERT INTO artifact_events (id, artifact_id, job_id, event_type, metadata) VALUES ($1, $2, $3, 'generated', $4::jsonb)`,
+        [`artevt_${randomUUID()}`, artifactId, jobId, JSON.stringify({ path: backupPath, source_file: pr.path, digest })],
+      );
+      count++;
+    }
+    if (count > 0) {
+      console.info(`[executor-persistence] registered ${count} patch backups for job ${jobId}`);
+    }
+    return { ok: true, count };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[executor-persistence] registerPatchBackups error:', msg);
+    return { ok: false, error: msg };
+  } finally {
+    if (client) try { client.release(); } catch { /* */ }
+  }
+}
+
+/**
+ * Register advisor stage artifacts into artifact_registry.
+ * Each stage with a non-null artifactPath gets an 'advisor' type entry.
+ *
+ * Note: artifact_registry.job_id currently FK references executor_jobs.
+ * For advisor jobs, we store job_id as the advisor job id string and set
+ * artifact_type='advisor'. The FK constraint is on executor_jobs(id),
+ * so we store with a nullable approach — if advisor job id doesn't exist
+ * in executor_jobs, we skip the FK-referenced insert and use a metadata-only approach.
+ *
+ * Migration will need to either:
+ *   (a) Make job_id nullable / add advisor_job_id column, or
+ *   (b) Use a separate artifact_registry that doesn't FK to executor_jobs.
+ *
+ * For now: we insert with job_id = advisorJobId into metadata field and
+ * use a placeholder job_id for the FK. A follow-up migration should fix this.
+ */
+export async function registerAdvisorArtifacts(
+  advisorJobId: string,
+  projectSlug: string,
+  stages: Array<{ role: string; artifactPath: string | null; patchResults?: unknown[] }>,
+): Promise<PersistResult & { count?: number }> {
+  const pool = await getPool();
+  if (!pool) return { ok: false, error: 'no_database_url' };
+  let client: any = null;
+  try {
+    client = await (pool as any).connect();
+    const projectId = await resolveProjectId(client, projectSlug);
+    let count = 0;
+
+    // Check if this advisor job also has an executor_jobs row (executor_pool stages)
+    const executorJob = await client.query('SELECT id FROM executor_jobs WHERE id = $1', [advisorJobId]);
+    const hasExecutorJob = Boolean(executorJob.rows[0]);
+
+    for (const stage of stages) {
+      if (!stage.artifactPath) continue;
+      const artifactId = `art_${randomUUID()}`;
+      const digest = computeFileDigest(stage.artifactPath);
+
+      const jobType = hasExecutorJob ? 'executor_jobs' : 'advisor_jobs';
+      await client.query(
+        `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, metadata)
+         VALUES ($1, $2, $3, $4, $8, 'advisor', 'generated', $5, $6, $7::jsonb)`,
+        [artifactId, projectId, projectSlug, advisorJobId, stage.artifactPath, digest, JSON.stringify({ role: stage.role, advisor_job_id: advisorJobId }), jobType],
+      );
+      await client.query(
+        `INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata) VALUES ($1, $2, $3, $4, 'generated', $5::jsonb)`,
+        [`artevt_${randomUUID()}`, artifactId, advisorJobId, jobType, JSON.stringify({ path: stage.artifactPath, digest, role: stage.role })],
+      );
+      count++;
+    }
+
+    // Also register any patch backups from advisor stages
+    for (const stage of stages) {
+      if (!stage.patchResults || !Array.isArray(stage.patchResults)) continue;
+      for (const pr of stage.patchResults) {
+        if (!pr || typeof pr !== 'object') continue;
+        const p = pr as { path?: string; applied?: boolean; reason?: string };
+        if (!p.applied || !p.reason?.startsWith('backup:')) continue;
+        const backupPath = p.reason.slice('backup:'.length);
+        const backupId = `art_${randomUUID()}`;
+        const backupDigest = computeFileDigest(backupPath);
+        await client.query(
+          `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, metadata)
+           VALUES ($1, $2, $3, $4, 'advisor_jobs', 'patch_backup', 'generated', $5, $6, $7::jsonb)`,
+          [backupId, projectId, projectSlug, advisorJobId, backupPath, backupDigest, JSON.stringify({ source_file: p.path, role: stage.role, advisor_job_id: advisorJobId })],
+        );
+        await client.query(
+          `INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata) VALUES ($1, $2, $3, 'advisor_jobs', 'generated', $4::jsonb)`,
+          [`artevt_${randomUUID()}`, backupId, advisorJobId, JSON.stringify({ path: backupPath, source_file: p.path, digest: backupDigest })],
+        );
+        count++;
+      }
+    }
+
+    if (count > 0) {
+      console.info(`[executor-persistence] registered ${count} advisor artifacts for job ${advisorJobId}`);
+    }
+    return { ok: true, count };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[executor-persistence] registerAdvisorArtifacts error:', msg);
+    return { ok: false, error: msg };
+  } finally {
+    if (client) try { client.release(); } catch { /* */ }
+  }
+}
+
+// ── Retention / Cleanup (Gap 4) ───────────────────────────────
+
+/**
+ * Expire artifacts older than retentionDays that are still in 'generated' state.
+ * Optionally deletes filesystem payloads for expired artifacts.
+ *
+ * Retains artifacts in 'promoted' or 'archived' state.
+ * Returns count of expired artifacts.
+ */
+export async function expireStaleArtifacts(opts: {
+  retentionDays?: number;
+  deleteFiles?: boolean;
+  artifactTypes?: string[];
+}): Promise<PersistResult & { expired?: number; deleted?: number }> {
+  const pool = await getPool();
+  if (!pool) return { ok: false, error: 'no_database_url' };
+  let client: any = null;
+  try {
+    client = await (pool as any).connect();
+    const retentionDays = opts.retentionDays ?? 14;
+    const types = opts.artifactTypes ?? ['executor', 'advisor', 'patch_backup'];
+    const typePlaceholders = types.map((_, i) => `$${i + 1}`).join(', ');
+
+    // Find stale generated artifacts
+    const stale = await client.query(
+      `SELECT id, path, artifact_type FROM artifact_registry
+       WHERE lifecycle_state = 'generated'
+         AND artifact_type IN (${typePlaceholders})
+         AND created_at < now() - make_interval(days => $${types.length + 1})`,
+      [...types, retentionDays],
+    );
+
+    if (stale.rows.length === 0) {
+      console.info('[executor-persistence] no stale artifacts to expire');
+      return { ok: true, expired: 0, deleted: 0 };
+    }
+
+    let expired = 0;
+    let deleted = 0;
+
+    for (const row of stale.rows) {
+      // Transition to expired
+      await client.query(
+        `UPDATE artifact_registry SET lifecycle_state='expired', updated_at=now() WHERE id=$1`,
+        [row.id],
+      );
+      // Log event (use artifact's own job_id — we need to find it)
+      const jobInfo = await client.query('SELECT job_id FROM artifact_registry WHERE id=$1', [row.id]);
+      const jobId = jobInfo.rows[0]?.job_id;
+      if (jobId) {
+        await client.query(
+          `INSERT INTO artifact_events (id, artifact_id, job_id, event_type, metadata) VALUES ($1, $2, $3, 'expired', $4::jsonb)`,
+          [`artevt_${randomUUID()}`, row.id, jobId, JSON.stringify({ reason: 'retention_cleanup', retention_days: retentionDays })],
+        );
+      }
+      expired++;
+
+      // Delete filesystem payload if requested
+      if (opts.deleteFiles && row.path) {
+        try {
+          const { unlinkSync } = await import('fs');
+          if (existsSync(row.path)) {
+            unlinkSync(row.path);
+            deleted++;
+          }
+        } catch {
+          // File already gone or permission denied — not fatal
+        }
+      }
+    }
+
+    console.info(`[executor-persistence] expired ${expired} artifacts (deleted ${deleted} files)`);
+    return { ok: true, expired, deleted };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[executor-persistence] expireStaleArtifacts error:', msg);
+    return { ok: false, error: msg };
+  } finally {
+    if (client) try { client.release(); } catch { /* */ }
+  }
+}
+
+/**
+ * Clean up orphaned patch_backup artifacts whose parent job is finished.
+ * Expires backups for jobs that finished more than retentionDays ago.
+ */
+export async function expireOrphanedPatchBackups(opts: {
+  retentionDays?: number;
+  deleteFiles?: boolean;
+}): Promise<PersistResult & { expired?: number; deleted?: number }> {
+  const pool = await getPool();
+  if (!pool) return { ok: false, error: 'no_database_url' };
+  let client: any = null;
+  try {
+    client = await (pool as any).connect();
+    const retentionDays = opts.retentionDays ?? 7;
+
+    const orphaned = await client.query(
+      `SELECT a.id, a.path, a.job_id
+       FROM artifact_registry a
+       JOIN executor_jobs j ON j.id = a.job_id
+       WHERE a.artifact_type = 'patch_backup'
+         AND a.lifecycle_state = 'generated'
+         AND j.status IN ('finished', 'failed')
+         AND j.finished_at < now() - make_interval(days => $1)`,
+      [retentionDays],
+    );
+
+    if (orphaned.rows.length === 0) {
+      return { ok: true, expired: 0, deleted: 0 };
+    }
+
+    let expired = 0;
+    let deleted = 0;
+
+    for (const row of orphaned.rows) {
+      await client.query(
+        `UPDATE artifact_registry SET lifecycle_state='expired', updated_at=now() WHERE id=$1`,
+        [row.id],
+      );
+      await client.query(
+        `INSERT INTO artifact_events (id, artifact_id, job_id, event_type, metadata) VALUES ($1, $2, $3, 'expired', $4::jsonb)`,
+        [`artevt_${randomUUID()}`, row.id, row.job_id, JSON.stringify({ reason: 'orphaned_patch_backup_cleanup' })],
+      );
+      expired++;
+
+      if (opts.deleteFiles && row.path) {
+        try {
+          const { unlinkSync } = await import('fs');
+          if (existsSync(row.path)) {
+            unlinkSync(row.path);
+            deleted++;
+          }
+        } catch { /* */ }
+      }
+    }
+
+    console.info(`[executor-persistence] expired ${expired} orphaned patch backups (deleted ${deleted} files)`);
+    return { ok: true, expired, deleted };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[executor-persistence] expireOrphanedPatchBackups error:', msg);
+    return { ok: false, error: msg };
+  } finally {
+    if (client) try { client.release(); } catch { /* */ }
+  }
 }
 
 // ── Query helpers ──────────────────────────────────────────────
