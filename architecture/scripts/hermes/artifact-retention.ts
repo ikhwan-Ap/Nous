@@ -64,29 +64,41 @@ async function main() {
     try {
       const typePlaceholders = artifactTypes.map((_, i) => `$${i + 1}`).join(', ');
 
-      // Stale artifacts count
+      // Stale artifacts count — prefer retention_until, fallback to created_at + days
       const stale = await client.query(
-        `SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(path::text)), 0) AS est_bytes
+        `SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS total_bytes
          FROM artifact_registry
          WHERE lifecycle_state = 'generated'
            AND artifact_type IN (${typePlaceholders})
-           AND created_at < now() - make_interval(days => $${artifactTypes.length + 1})`,
+           AND (
+             (retention_until IS NOT NULL AND retention_until < now())
+             OR (retention_until IS NULL AND created_at < now() - make_interval(days => $${artifactTypes.length + 1}))
+           )`,
         [...artifactTypes, retentionDays],
       );
       const staleCount = parseInt(stale.rows[0]?.cnt || '0', 10);
-      const estBytes = parseInt(stale.rows[0]?.est_bytes || '0', 10);
+      const totalBytes = parseInt(stale.rows[0]?.total_bytes || '0', 10);
 
-      console.log(`Stale artifacts: ${staleCount} (~${(estBytes / 1024).toFixed(1)} KB paths)`);
+      console.log(`Stale artifacts: ${staleCount} (~${(totalBytes / 1024).toFixed(1)} KB total payload)`);
 
       if (!skipOrphans) {
+        // UNION ALL: executor_jobs + advisor_jobs orphaned patch backups
         const orphaned = await client.query(
-          `SELECT COUNT(*) AS cnt
-           FROM artifact_registry a
-           JOIN executor_jobs j ON j.id = a.job_id
-           WHERE a.artifact_type = 'patch_backup'
-             AND a.lifecycle_state = 'generated'
-             AND j.status IN ('finished', 'failed')
-             AND j.finished_at < now() - make_interval(days => $1)`,
+          `SELECT COUNT(*) AS cnt FROM (
+             SELECT a.id FROM artifact_registry a
+             JOIN executor_jobs j ON j.id = a.job_id AND a.job_type = 'executor_jobs'
+             WHERE a.artifact_type = 'patch_backup'
+               AND a.lifecycle_state = 'generated'
+               AND j.status IN ('finished', 'failed')
+               AND j.finished_at < now() - make_interval(days => $1)
+             UNION ALL
+             SELECT a.id FROM artifact_registry a
+             JOIN advisor_jobs adv ON adv.id = a.job_id AND a.job_type = 'advisor_jobs'
+             WHERE a.artifact_type = 'patch_backup'
+               AND a.lifecycle_state = 'generated'
+               AND adv.status IN ('finished', 'failed')
+               AND adv.finished_at < now() - make_interval(days => $1)
+           ) sub`,
           [orphanDays],
         );
         console.log(`Orphaned patch backups: ${orphaned.rows[0]?.cnt || 0}`);

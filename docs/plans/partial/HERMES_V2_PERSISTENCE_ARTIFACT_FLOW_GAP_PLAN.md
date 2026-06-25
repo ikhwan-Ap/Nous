@@ -35,7 +35,7 @@ Non-critical remaining items:
 
 - Phase 7: curated promotion to long-term evidence/release bundles.
 - Dashboard/UI polish: richer artifact lifecycle drilldown.
-- Optional metadata enhancement: `size_bytes` / `retention_until` columns.
+- Optional metadata enhancement: `size_bytes` / `retention_until` columns — **ACHIEVED Batch A (2026-06-25)**.
 
 The most suitable architecture for Hermes is:
 
@@ -138,7 +138,7 @@ Persistence currently partial:
 - generated executor artifacts are registered in `artifact_registry`
 - generated lifecycle events are recorded in `artifact_events`
 - advisor queue/history remains in-memory
-- artifact digest, promotion, expiration, and cleanup are not yet implemented
+- artifact digest (sha256), size_bytes, retention_until, and expiration cleanup now implemented (Batch A verified 2026-06-25). Promotion/release remain Phase 7.
 
 ## Current Storage Map
 
@@ -198,7 +198,7 @@ Recommended fix:
 
 ### Gap 2: Worker Artifacts Lack Lifecycle State
 
-Status: partially achieved. Executor pool artifacts now get `generated` lifecycle metadata; digest, retention, promotion, expiration, and cleanup remain open.
+Status: **achieved for runtime MVP** (Batch A verified 2026-06-25). Executor/advisor/patch_backup artifacts all registered with `generated` lifecycle metadata, `digest` (sha256), `size_bytes`, `retention_until`, and `artifact_events`. Promotion/expiration/cleanup logic operational. Phase 7 promotion/release polish remains open.
 
 Problem:
 
@@ -700,30 +700,44 @@ Do not rework these unless a bug is found:
 
 ### Batch A — Metadata And Retention Polish
 
-Priority: medium. Risk: low-medium. Can run now.
+**Status: ACHIEVED & VERIFIED 2026-06-25.**
+
+Priority: medium. Risk: low-medium. Completed.
 
 Goal: make artifact rows clearer for dashboard/storage inspection.
 
-Tasks:
+Tasks (all completed):
 
-- Add nullable metadata columns:
-  - `size_bytes BIGINT`
-  - `retention_until TIMESTAMPTZ`
-- Populate `size_bytes` for newly registered artifacts when file exists.
-- Populate `retention_until` for newly registered generated artifacts using default TTL:
+- ✓ Add nullable metadata columns: `size_bytes BIGINT`, `retention_until TIMESTAMPTZ`
+- ✓ Add `project_slug` to `artifact_registry` for direct project filtering
+- ✓ Add `job_type` polymorphic column (advisor_jobs + executor_jobs both linkable)
+- ✓ Populate `size_bytes` for newly registered artifacts when file exists
+- ✓ Populate `retention_until` for newly registered generated artifacts using default TTL:
   - executor/advisor raw artifacts: 14 days
   - patch backups: 7 days
-- Update retention logic to prefer `retention_until` when present, fallback to `created_at + days`.
-- Keep file deletion opt-in with `--delete`.
+- ✓ Update retention logic to prefer `retention_until` when present, fallback to `created_at + days`
+- ✓ Keep file deletion opt-in with `--delete`
+- ✓ Fix FK polymorphic `job_type` (advisor_jobs + executor_jobs both linkable)
+- ✓ Add `job_type` + `project_slug` to `executor_jobs` for consistency
 
-Acceptance:
+Acceptance (all verified):
 
-- Migration applies idempotently.
-- New artifact rows include `size_bytes` when file exists.
-- `npm run artifact:retention:dry` still passes.
-- Promoted/archived artifacts are not selected for deletion.
+- ✓ Migration applies idempotently: `2026-06-25_artifact_registry_batch_a_polish.sql` + `2026-06-25_artifact_registry_fk_fix.sql`
+- ✓ New artifact rows include `size_bytes` when file exists
+- ✓ `npm run artifact:retention:dry` still passes
+- ✓ Promoted/archived artifacts are not selected for deletion
+- ✓ Advisor artifacts registered with `job_type='advisor_jobs'`
+- ✓ Patch backups registered with `artifact_type='patch_backup'`, `size_bytes`, `retention_until`
+- ✓ Digest column populated with `sha256:` prefix hash
+- ✓ Expired artifact detection query returns correct count
+- ✓ Orphaned patch backup detection (UNION ALL executor_jobs + advisor_jobs) works
 
-Non-goals:
+Evidence:
+
+- Lifecycle test: `tmp/test-artifact-lifecycle.cjs` — all 5 tests pass
+- Schema verified: `artifact_registry` columns include `id, project_id, project_slug, job_id, artifact_type, lifecycle_state, path, digest, metadata, created_at, updated_at, job_type, size_bytes, retention_until`
+
+Non-goals (still deferred):
 
 - No GitHub Release upload.
 - No dashboard UI work.

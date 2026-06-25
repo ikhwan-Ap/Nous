@@ -10,7 +10,7 @@
  */
 
 import { randomUUID, createHash } from 'crypto';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, statSync } from 'fs';
 
 export type ExecutorJobStatus = 'queued' | 'running' | 'finished' | 'failed';
 export type ArtifactLifecycleState = 'generated' | 'promoted' | 'expired' | 'archived';
@@ -43,6 +43,8 @@ export type PersistedExecutorJobDetail = PersistedExecutorJobSummary & {
     lifecycleState: string;
     path: string;
     digest: string | null;
+    sizeBytes: number | null;
+    retentionUntil: string | null;
     createdAt: string;
   }>;
 };
@@ -144,7 +146,7 @@ export async function persistExecutorJobRunning(jobId: string): Promise<PersistR
 
 /**
  * Transition executor job to status='finished' with result. Call AFTER execution completes.
- * Also registers artifact paths + generated events.
+ * Also registers artifact paths + generated events with digest, size_bytes, retention_until.
  */
 export async function persistExecutorJobFinished(
   jobId: string,
@@ -172,14 +174,16 @@ export async function persistExecutorJobFinished(
     for (const artPath of result.artifacts ?? []) {
       const artifactId = `art_${randomUUID()}`;
       const digest = computeFileDigest(artPath);
+      const sizeBytes = getFileSizeBytes(artPath);
+      const retentionUntil = computeRetentionUntil('executor');
       await client.query(
-        `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, artifact_type, lifecycle_state, path, digest, metadata)
-         VALUES ($1, $2, $3, $4, 'executor', 'generated', $5, $6, $7::jsonb)`,
-        [artifactId, projectId, projectSlug, jobId, artPath, digest, JSON.stringify({ source: 'executor_pool' })],
+        `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata)
+         VALUES ($1, $2, $3, $4, 'executor', 'generated', $5, $6, $7, $8, $9::jsonb)`,
+        [artifactId, projectId, projectSlug, jobId, artPath, digest, sizeBytes, retentionUntil, JSON.stringify({ source: 'executor_pool' })],
       );
       await client.query(
         `INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata) VALUES ($1, $2, $3, 'executor_jobs', 'generated', $4::jsonb)`,
-        [`artevt_${randomUUID()}`, artifactId, jobId, JSON.stringify({ path: artPath, digest })],
+        [`artevt_${randomUUID()}`, artifactId, jobId, JSON.stringify({ path: artPath, digest, size_bytes: sizeBytes })],
       );
     }
 
@@ -243,7 +247,7 @@ export async function expireArtifact(artifactId: string, jobId: string, metadata
   });
 }
 
-// ── Digest helper ─────────────────────────────────────────────
+// ── Digest & file helpers ─────────────────────────────────────
 
 /**
  * Compute sha256 digest of a file. Returns null if file doesn't exist.
@@ -258,6 +262,29 @@ export function computeFileDigest(filePath: string): string | null {
   }
 }
 
+/**
+ * Get file size in bytes. Returns null if file doesn't exist.
+ */
+export function getFileSizeBytes(filePath: string): number | null {
+  try {
+    if (!existsSync(filePath)) return null;
+    const stat = statSync(filePath);
+    return stat.size;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Calculate retention timestamp based on artifact type.
+ * patch_backup → 7 days; executor / advisor → 14 days; default → 14 days.
+ */
+function computeRetentionUntil(artifactType: string): string {
+  const days = artifactType === 'patch_backup' ? 7 : 14;
+  const retentionDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+  return retentionDate.toISOString();
+}
+
 // ── Artifact registration helpers (Gap 1 + Gap 2) ────────────
 
 /**
@@ -265,6 +292,7 @@ export function computeFileDigest(filePath: string): string | null {
  * Called after applyWorkerPatches() succeeds — each PatchApplyResult with
  * `applied: true` has a `reason` field like `backup:/path/to/backup`.
  *
+ * Now writes size_bytes + retention_until columns.
  * Returns count of registered backups.
  */
 export async function registerPatchBackups(
@@ -285,14 +313,16 @@ export async function registerPatchBackups(
       const backupPath = pr.reason.slice('backup:'.length);
       const artifactId = `art_${randomUUID()}`;
       const digest = computeFileDigest(backupPath);
+      const sizeBytes = getFileSizeBytes(backupPath);
+      const retentionUntil = computeRetentionUntil('patch_backup');
       await client.query(
-        `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, artifact_type, lifecycle_state, path, digest, metadata)
-         VALUES ($1, $2, $3, $4, 'patch_backup', 'generated', $5, $6, $7::jsonb)`,
-        [artifactId, projectId, projectSlug, jobId, backupPath, digest, JSON.stringify({ source_file: pr.path, job_table: jobTable })],
+        `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata)
+         VALUES ($1, $2, $3, $4, $5, 'patch_backup', 'generated', $6, $7, $8, $9, $10::jsonb)`,
+        [artifactId, projectId, projectSlug, jobId, jobTable, backupPath, digest, sizeBytes, retentionUntil, JSON.stringify({ source_file: pr.path, job_table: jobTable })],
       );
       await client.query(
-        `INSERT INTO artifact_events (id, artifact_id, job_id, event_type, metadata) VALUES ($1, $2, $3, 'generated', $4::jsonb)`,
-        [`artevt_${randomUUID()}`, artifactId, jobId, JSON.stringify({ path: backupPath, source_file: pr.path, digest })],
+        `INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata) VALUES ($1, $2, $3, $4, 'generated', $5::jsonb)`,
+        [`artevt_${randomUUID()}`, artifactId, jobId, jobTable, JSON.stringify({ path: backupPath, source_file: pr.path, digest, size_bytes: sizeBytes })],
       );
       count++;
     }
@@ -312,19 +342,7 @@ export async function registerPatchBackups(
 /**
  * Register advisor stage artifacts into artifact_registry.
  * Each stage with a non-null artifactPath gets an 'advisor' type entry.
- *
- * Note: artifact_registry.job_id currently FK references executor_jobs.
- * For advisor jobs, we store job_id as the advisor job id string and set
- * artifact_type='advisor'. The FK constraint is on executor_jobs(id),
- * so we store with a nullable approach — if advisor job id doesn't exist
- * in executor_jobs, we skip the FK-referenced insert and use a metadata-only approach.
- *
- * Migration will need to either:
- *   (a) Make job_id nullable / add advisor_job_id column, or
- *   (b) Use a separate artifact_registry that doesn't FK to executor_jobs.
- *
- * For now: we insert with job_id = advisorJobId into metadata field and
- * use a placeholder job_id for the FK. A follow-up migration should fix this.
+ * Now writes size_bytes + retention_until.
  */
 export async function registerAdvisorArtifacts(
   advisorJobId: string,
@@ -347,16 +365,18 @@ export async function registerAdvisorArtifacts(
       if (!stage.artifactPath) continue;
       const artifactId = `art_${randomUUID()}`;
       const digest = computeFileDigest(stage.artifactPath);
+      const sizeBytes = getFileSizeBytes(stage.artifactPath);
+      const retentionUntil = computeRetentionUntil('advisor');
 
       const jobType = hasExecutorJob ? 'executor_jobs' : 'advisor_jobs';
       await client.query(
-        `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, metadata)
-         VALUES ($1, $2, $3, $4, $8, 'advisor', 'generated', $5, $6, $7::jsonb)`,
-        [artifactId, projectId, projectSlug, advisorJobId, stage.artifactPath, digest, JSON.stringify({ role: stage.role, advisor_job_id: advisorJobId }), jobType],
+        `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata)
+         VALUES ($1, $2, $3, $4, $9, 'advisor', 'generated', $5, $6, $7, $8, $10::jsonb)`,
+        [artifactId, projectId, projectSlug, advisorJobId, stage.artifactPath, digest, sizeBytes, retentionUntil, jobType, JSON.stringify({ role: stage.role, advisor_job_id: advisorJobId })],
       );
       await client.query(
         `INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata) VALUES ($1, $2, $3, $4, 'generated', $5::jsonb)`,
-        [`artevt_${randomUUID()}`, artifactId, advisorJobId, jobType, JSON.stringify({ path: stage.artifactPath, digest, role: stage.role })],
+        [`artevt_${randomUUID()}`, artifactId, advisorJobId, jobType, JSON.stringify({ path: stage.artifactPath, digest, size_bytes: sizeBytes, role: stage.role })],
       );
       count++;
     }
@@ -371,14 +391,16 @@ export async function registerAdvisorArtifacts(
         const backupPath = p.reason.slice('backup:'.length);
         const backupId = `art_${randomUUID()}`;
         const backupDigest = computeFileDigest(backupPath);
+        const backupSizeBytes = getFileSizeBytes(backupPath);
+        const backupRetentionUntil = computeRetentionUntil('patch_backup');
         await client.query(
-          `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, metadata)
-           VALUES ($1, $2, $3, $4, 'advisor_jobs', 'patch_backup', 'generated', $5, $6, $7::jsonb)`,
-          [backupId, projectId, projectSlug, advisorJobId, backupPath, backupDigest, JSON.stringify({ source_file: p.path, role: stage.role, advisor_job_id: advisorJobId })],
+          `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata)
+           VALUES ($1, $2, $3, $4, 'advisor_jobs', 'patch_backup', 'generated', $5, $6, $7, $8, $9::jsonb)`,
+          [backupId, projectId, projectSlug, advisorJobId, backupPath, backupDigest, backupSizeBytes, backupRetentionUntil, JSON.stringify({ source_file: p.path, role: stage.role, advisor_job_id: advisorJobId })],
         );
         await client.query(
           `INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata) VALUES ($1, $2, $3, 'advisor_jobs', 'generated', $4::jsonb)`,
-          [`artevt_${randomUUID()}`, backupId, advisorJobId, JSON.stringify({ path: backupPath, source_file: p.path, digest: backupDigest })],
+          [`artevt_${randomUUID()}`, backupId, advisorJobId, JSON.stringify({ path: backupPath, source_file: p.path, digest: backupDigest, size_bytes: backupSizeBytes })],
         );
         count++;
       }
@@ -397,10 +419,11 @@ export async function registerAdvisorArtifacts(
   }
 }
 
-// ── Retention / Cleanup (Gap 4) ───────────────────────────────
+// ── Retention / Cleanup (Gap 4 + Batch A) ────────────────────
 
 /**
- * Expire artifacts older than retentionDays that are still in 'generated' state.
+ * Expire artifacts past retention_until that are still in 'generated' state.
+ * Falls back to created_at + retentionDays if retention_until is NULL.
  * Optionally deletes filesystem payloads for expired artifacts.
  *
  * Retains artifacts in 'promoted' or 'archived' state.
@@ -420,12 +443,15 @@ export async function expireStaleArtifacts(opts: {
     const types = opts.artifactTypes ?? ['executor', 'advisor', 'patch_backup'];
     const typePlaceholders = types.map((_, i) => `$${i + 1}`).join(', ');
 
-    // Find stale generated artifacts
+    // Prefer retention_until column, fallback to created_at + days for pre-Batch-A rows
     const stale = await client.query(
-      `SELECT id, path, artifact_type FROM artifact_registry
+      `SELECT id, path, artifact_type, job_id FROM artifact_registry
        WHERE lifecycle_state = 'generated'
          AND artifact_type IN (${typePlaceholders})
-         AND created_at < now() - make_interval(days => $${types.length + 1})`,
+         AND (
+           (retention_until IS NOT NULL AND retention_until < now())
+           OR (retention_until IS NULL AND created_at < now() - make_interval(days => $${types.length + 1}))
+         )`,
       [...types, retentionDays],
     );
 
@@ -443,13 +469,11 @@ export async function expireStaleArtifacts(opts: {
         `UPDATE artifact_registry SET lifecycle_state='expired', updated_at=now() WHERE id=$1`,
         [row.id],
       );
-      // Log event (use artifact's own job_id — we need to find it)
-      const jobInfo = await client.query('SELECT job_id FROM artifact_registry WHERE id=$1', [row.id]);
-      const jobId = jobInfo.rows[0]?.job_id;
-      if (jobId) {
+      // Log event — job_id comes directly from stale query (no N+1)
+      if (row.job_id) {
         await client.query(
           `INSERT INTO artifact_events (id, artifact_id, job_id, event_type, metadata) VALUES ($1, $2, $3, 'expired', $4::jsonb)`,
-          [`artevt_${randomUUID()}`, row.id, jobId, JSON.stringify({ reason: 'retention_cleanup', retention_days: retentionDays })],
+          [`artevt_${randomUUID()}`, row.id, row.job_id, JSON.stringify({ reason: 'retention_cleanup', retention_days: retentionDays })],
         );
       }
       expired++;
@@ -481,6 +505,7 @@ export async function expireStaleArtifacts(opts: {
 
 /**
  * Clean up orphaned patch_backup artifacts whose parent job is finished.
+ * Handles BOTH executor_jobs AND advisor_jobs via UNION ALL.
  * Expires backups for jobs that finished more than retentionDays ago.
  */
 export async function expireOrphanedPatchBackups(opts: {
@@ -494,14 +519,21 @@ export async function expireOrphanedPatchBackups(opts: {
     client = await (pool as any).connect();
     const retentionDays = opts.retentionDays ?? 7;
 
+    // UNION ALL: executor_jobs patch_backups + advisor_jobs patch_backups
     const orphaned = await client.query(
-      `SELECT a.id, a.path, a.job_id
-       FROM artifact_registry a
-       JOIN executor_jobs j ON j.id = a.job_id
+      `SELECT a.id, a.path, a.job_id FROM artifact_registry a
+       JOIN executor_jobs j ON j.id = a.job_id AND a.job_type = 'executor_jobs'
        WHERE a.artifact_type = 'patch_backup'
          AND a.lifecycle_state = 'generated'
          AND j.status IN ('finished', 'failed')
-         AND j.finished_at < now() - make_interval(days => $1)`,
+         AND j.finished_at < now() - make_interval(days => $1)
+       UNION ALL
+       SELECT a.id, a.path, a.job_id FROM artifact_registry a
+       JOIN advisor_jobs adv ON adv.id = a.job_id AND a.job_type = 'advisor_jobs'
+       WHERE a.artifact_type = 'patch_backup'
+         AND a.lifecycle_state = 'generated'
+         AND adv.status IN ('finished', 'failed')
+         AND adv.finished_at < now() - make_interval(days => $1)`,
       [retentionDays],
     );
 
@@ -605,7 +637,7 @@ export async function getPersistedExecutorJob(id: string): Promise<PersistedExec
     if (!job.rows[0]) return null;
 
     const artifacts = await client.query(
-      `SELECT id, artifact_type, lifecycle_state, path, digest, created_at
+      `SELECT id, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, created_at
        FROM artifact_registry WHERE job_id = $1 ORDER BY created_at ASC`,
       [id],
     );
@@ -633,6 +665,8 @@ export async function getPersistedExecutorJob(id: string): Promise<PersistedExec
         lifecycleState: a.lifecycle_state,
         path: a.path,
         digest: a.digest ?? null,
+        sizeBytes: a.size_bytes ?? null,
+        retentionUntil: a.retention_until ? toIso(a.retention_until) : null,
         createdAt: toIso(a.created_at) || '',
       })),
     };
