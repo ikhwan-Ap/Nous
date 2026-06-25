@@ -525,6 +525,8 @@ Acceptance:
 
 ### Phase 2: Advisor Job Persistence
 
+Status: achieved for MVP runtime persistence on 2026-06-25.
+
 Goal: server restart should not erase job history.
 
 Tasks:
@@ -540,19 +542,31 @@ Acceptance:
 - Job history survives restart.
 - Job status query can load historical jobs.
 
+Evidence:
+
+- Migration applied locally: `architecture/db/migrations/2026-06-25_advisor_job_persistence.sql`.
+- Runtime helper exists: `architecture/scripts/hermes/lib/advisor-persistence.ts`.
+- `/api/advisor/jobs` and `/api/advisor/jobs/:id` read PostgreSQL first, in-memory Map fallback.
+
 ### Phase 3: Stage Persistence
+
+Status: achieved for MVP stage persistence on 2026-06-25.
 
 Goal: role/worker outcomes durable.
 
 Tasks:
 
-- Add `advisor_job_stages` migration.
+- Add stage persistence migration. Implemented table name: `advisor_stages`.
 - Persist every stage outcome from `runAdvisorLoop()`.
 - Store parse errors, patch results, safe command results.
 
 Acceptance:
 
 - A completed job shows exact role/model/stage results from DB.
+
+Evidence:
+
+- `advisor_stages` includes `stage_index`, role/model/status/duration, parse errors, artifact path, attempts, executor results, and patch results.
 
 ### Phase 4: Artifact Registry
 

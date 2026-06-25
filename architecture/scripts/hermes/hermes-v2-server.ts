@@ -34,6 +34,7 @@ import { bulkAddProviders, deleteProvider, fetch9routerModels, fetchModelsFromEn
 import { modelDiscoverySnapshot, getAllRoles, clearDiscoveryCache } from './lib/model-discovery.js';
 import { runExecutorPool, type WorkerPatch } from './lib/executor-pool.js';
 import { persistExecutorPoolRun } from './lib/executor-persistence.js';
+import { getPersistedAdvisorJob, listPersistedAdvisorJobs } from './lib/advisor-persistence.js';
 
 const env = z.object({
   HERMES_ROOT: z.string().min(1).default(process.cwd()),
@@ -2246,9 +2247,16 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (req.method === 'GET' && (req.url === '/api/advisor/jobs' || req.url.startsWith('/api/advisor/jobs?'))) {
-    const all = Array.from(advisorJobs.values())
+    let dbJobs: Awaited<ReturnType<typeof listPersistedAdvisorJobs>> = [];
+    try {
+      dbJobs = await listPersistedAdvisorJobs(50);
+    } catch (err) {
+      if (process.env.HERMES_DEBUG) console.warn('advisor jobs DB list failed', err instanceof Error ? err.message : String(err));
+    }
+    const dbIds = new Set(dbJobs.map((job) => job.id));
+    const memoryJobs = Array.from(advisorJobs.values())
+      .filter((job) => !dbIds.has(job.id))
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
-      .slice(0, 50)
       .map((job) => ({
         id: job.id,
         status: job.status,
@@ -2265,13 +2273,28 @@ const server = createServer(async (req, res) => {
         safeExecutor: job.safeExecutor,
         stageCount: Array.isArray(job.stages) ? job.stages.length : 0,
         inputPreview: typeof job.input === 'string' ? job.input.slice(0, 160) : '',
+        verdict: job.verdict ?? null,
+        reason: job.reason ?? null,
       }));
+    const all = [...dbJobs, ...memoryJobs]
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+      .slice(0, 50);
     res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify({ generatedAt: new Date().toISOString(), count: all.length, jobs: all }));
+    res.end(JSON.stringify({ generatedAt: new Date().toISOString(), source: dbJobs.length ? 'db_first' : 'memory', count: all.length, jobs: all }));
     return;
   }
   if (req.method === 'GET' && req.url.startsWith('/api/advisor/jobs/')) {
     const id = decodeURIComponent(req.url.slice('/api/advisor/jobs/'.length).split('?')[0]);
+    try {
+      const persisted = await getPersistedAdvisorJob(id);
+      if (persisted) {
+        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
+        res.end(JSON.stringify({ ...persisted, source: 'db' }));
+        return;
+      }
+    } catch (err) {
+      if (process.env.HERMES_DEBUG) console.warn('advisor job DB detail failed', err instanceof Error ? err.message : String(err));
+    }
     const job = advisorJobs.get(id);
     if (!job) {
       res.writeHead(404, corsHeaders(req, { 'Content-Type': 'application/json' }));
