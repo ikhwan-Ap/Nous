@@ -1,7 +1,7 @@
 <script lang="ts">
   import { createQuery, createMutation } from '@tanstack/svelte-query';
   import { queryClient } from '$lib/queryClient';
-  import { toastMessage } from '$lib/stores';
+  import { activeTab, toastMessage } from '$lib/stores';
   import { fetchWithAuth } from '$lib/api';
   import type {
     ExternalWorkerStatus,
@@ -28,6 +28,12 @@
   let testAllRunning = $state(false);
   let testAllResults = $state<Map<string, { ok: boolean; latencyMs: number; error?: string }>>(new Map());
   let groupTestModel = $state<Record<string, string>>({});
+  let advisorHistoryOpen = $state(false);
+  const activeAdvisorJobStatuses = new Set(['pending', 'running']);
+
+  function shouldFetchAdvisorJobs() {
+    return $activeTab === 'workers' && advisorHistoryOpen;
+  }
 
   const statusQuery = createQuery<ExternalWorkerStatus>({
     queryKey: ['external-workers', 'status'],
@@ -47,7 +53,12 @@
   const advisorJobsQuery = createQuery<AdvisorJobsResponse>({
     queryKey: ['advisor', 'jobs'],
     queryFn: () => fetchWithAuth<AdvisorJobsResponse>('/api/advisor/jobs'),
-    refetchInterval: 5000,
+    enabled: shouldFetchAdvisorJobs(),
+    refetchInterval: (query) => {
+      if (!shouldFetchAdvisorJobs()) return false;
+      const jobs = (query.state.data as AdvisorJobsResponse | undefined)?.jobs ?? [];
+      return jobs.some((job) => activeAdvisorJobStatuses.has(job.status)) ? 5000 : false;
+    },
   });
 
   function formatJobStatus(status: string) {
@@ -506,7 +517,7 @@
     </div>
   </div>
 
-  <details class="collapse collapse-arrow bg-base-100 shadow-md rounded-lg">
+  <details class="collapse collapse-arrow bg-base-100 shadow-md rounded-lg" bind:open={advisorHistoryOpen}>
     <summary class="collapse-title text-sm font-semibold py-3">Advisor Run History</summary>
     <div class="collapse-content space-y-2">
       <div class="flex justify-between items-center">
