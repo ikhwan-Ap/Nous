@@ -16,7 +16,7 @@ This is not one refactor task. Treat it as two lanes:
 
 | Lane | Goal | Risk | Priority |
 |---|---|---|---|
-| Secret/redaction | remove tracked key exposure and prevent recurrence | high | P0 |
+| Secret/redaction | split out to `docs/plans/HERMES_H0_SECRET_REDACTION_AND_ROTATION_PLAN.md` | high | P0 |
 | Runtime config centralization | stop new hardcoded defaults in runtime core | medium | P1 |
 | Route split | reduce god files without behavior change | medium | P1 |
 | Legacy script quarantine | label/contain SmartPOS-specific old scripts | low-medium | P2 |
@@ -97,28 +97,11 @@ Do not churn unless already touching file:
 
 ## Batch H0 — Secret And Log Redaction
 
-Priority: P0. Risk: medium because history may already contain secrets.
+Status: split out.
 
-Goal: remove active secret exposure from tracked files and stop recurrence.
+Tracked separately in `docs/plans/HERMES_H0_SECRET_REDACTION_AND_ROTATION_PLAN.md` because final closure may require PM-only/manual actions: token rotation, GitHub/remote history review, and smoke verification that LLM providers still work after any key change.
 
-Tasks:
-
-- Scan tracked files excluding `.env`, `node_modules`, `package-lock.json` for `sk-*` and known key formats.
-- Redact `audit/ledger.jsonl` historical key payloads in working tree.
-- Replace docs examples with placeholders like `sk-hermes-local` or `<API_KEY>`.
-- Add/verify security audit catches tracked real-looking keys.
-- Decide with PM whether key rotation is required if key was pushed to GitHub.
-
-Acceptance:
-
-- `rg "sk-[A-Za-z0-9][A-Za-z0-9_-]{8,}" --glob "!.env"` returns only placeholders/docs explicitly allowlisted.
-- `npm run security:audit` passes.
-- No runtime secret is printed in final reports.
-
-Non-goals:
-
-- Do not rewrite git history unless PM explicitly approves.
-- Do not rotate credentials automatically.
+Do not rotate or rewrite secrets automatically from this route-split plan.
 
 ## Batch H1 — Runtime Config Centralization
 
@@ -316,7 +299,7 @@ Acceptance:
 ## Recommended Order
 
 1. Finish current artifact Batch A/B/C.
-2. Batch H0: secret/log redaction.
+2. Batch H0: split to PM/manual-gated secret plan.
 3. Batch H1: runtime config centralization.
 4. Batch R1: route split, starting with artifact/executor read routes.
 5. Batch H2: legacy SmartPOS script quarantine.
