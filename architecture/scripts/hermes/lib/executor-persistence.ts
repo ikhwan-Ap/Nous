@@ -889,6 +889,118 @@ export async function persistExecutorPoolRun(input: {
     : { persisted: false, reason: res.error };
 }
 
+// ── Knowledge Bridge (Batch C) ─────────────────────────────────
+
+/** Promote artifact → assistant_knowledge. Expiry + state gate. */
+export async function promoteToKnowledge(
+  artifactId: string,
+  projectId: string,
+): Promise<{ ok: boolean; knowledgeId?: string; reason?: string }> {
+  const pool = await getPool();
+  if (!pool) return { ok: false, reason: 'no_database_url' };
+  let client: any = null;
+  try {
+    client = await (pool as any).connect();
+    // 1. Fetch artifact
+    const { rows } = await client.query(
+      `SELECT id, job_id, project_slug, path, digest, lifecycle_state, metadata, created_at, retention_until
+         FROM artifact_registry WHERE id = $1`, [artifactId]
+    );
+    if (!rows.length) return { ok: false, reason: 'artifact_not_found' };
+    const art = rows[0];
+    // 2. Expiry gate
+    if (art.retention_until && new Date(art.retention_until) < new Date()) {
+      return { ok: false, reason: 'artifact_expired' };
+    }
+    // 3. State gate
+    const promotable = ['verified', 'active', 'unverified', 'generated', 'promoted'];
+    if (!promotable.includes(art.lifecycle_state)) {
+      return { ok: false, reason: `state_${art.lifecycle_state}_not_promotable` };
+    }
+    // 4. Build knowledge payload from artifact metadata
+    const meta = art.metadata ?? {};
+    const question = meta.question || meta.task || `Artifact ${art.path || art.id}`;
+    const answer = meta.result || meta.answer || meta.output || (art.digest ? `digest:${art.digest}` : 'artifact_ref');
+    if (!answer && !meta.result && !meta.answer && !meta.output) {
+      return { ok: false, reason: 'no_answer_content' };
+    }
+    const fingerprint = `afp:${art.id}:${art.digest || 'nohash'}`;
+    const topic = meta.topic || meta.domain || 'artifact_promotion';
+    const domain = meta.domain ?? null;
+    const confidence = typeof meta.confidence === 'number' ? meta.confidence : 0.50;
+    const trustLabel = 'promoted_artifact';
+    const evidence = Array.isArray(meta.evidence) ? meta.evidence : [];
+    const sources = Array.isArray(meta.sources) ? meta.sources : [];
+    const llmModel = typeof meta.llm_model === 'string' ? meta.llm_model : null;
+    // 5. Upsert assistant_knowledge (ignore no table — advisor schema may not be loaded)
+    try {
+      const upsert = await client.query(
+        `INSERT INTO assistant_knowledge (project_id, topic, domain, question, question_fingerprint, answer, evidence, sources, confidence, trust_label, llm_model, llm_iterations, reused_count, status)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,0,'active')
+         ON CONFLICT (project_id, question_fingerprint) DO UPDATE SET
+           answer = EXCLUDED.answer, confidence = EXCLUDED.confidence, trust_label = EXCLUDED.trust_label,
+           evidence = EXCLUDED.evidence, sources = EXCLUDED.sources, status = 'active', updated_at = now()
+         RETURNING id`,
+        [projectId, topic, domain, question, fingerprint, answer,
+         JSON.stringify(evidence), JSON.stringify(sources), confidence, trustLabel, llmModel]
+      );
+      const knowledgeId = upsert.rows[0]?.id;
+      // 6. Update artifact state → promoted + event
+      await client.query(
+        `UPDATE artifact_registry SET lifecycle_state = 'promoted', metadata = metadata || $1::jsonb, updated_at = now() WHERE id = $2`,
+        [JSON.stringify({ promoted_to_knowledge: true, knowledge_id: knowledgeId }), art.id]
+      );
+      if (art.job_id) {
+        await client.query(
+          `INSERT INTO artifact_events (id, artifact_id, job_id, event_type, metadata) VALUES ($1, $2, $3, 'promoted', $4::jsonb)`,
+          [`artevt_${randomUUID()}`, art.id, art.job_id, JSON.stringify({ knowledge_id: knowledgeId, via: 'knowledge_bridge' })]
+        );
+      }
+      console.info(`[executor-persistence] artifact ${art.id} → knowledge ${knowledgeId}`);
+      return { ok: true, knowledgeId };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('assistant_knowledge') && (msg.includes('does not exist') || msg.includes('undefined table') || msg.includes('relation "assistant_knowledge" does not exist'))) {
+        return { ok: false, reason: 'assistant_knowledge_table_missing' };
+      }
+      console.error('[executor-persistence] promoteToKnowledge upsert failed:', msg);
+      return { ok: false, reason: `insert_failed: ${msg.slice(0, 200)}` };
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[executor-persistence] promoteToKnowledge error:', msg);
+    return { ok: false, error: msg };
+  } finally {
+    if (client) try { client.release(); } catch { /* */ }
+  }
+}
+
+/** Read-only gate — check if artifact can be promoted. */
+export async function canPromoteToKnowledge(
+  artifactId: string,
+): Promise<{ promotable: boolean; reason?: string; state?: string; expiresAt?: string }> {
+  const pool = await getPool();
+  if (!pool) return { promotable: false, reason: 'no_database_url' };
+  const client = await (pool as any).connect();
+  try {
+    const { rows } = await client.query(
+      `SELECT id, lifecycle_state, retention_until FROM artifact_registry WHERE id = $1`, [artifactId]
+    );
+    if (!rows.length) return { promotable: false, reason: 'artifact_not_found' };
+    const art = rows[0];
+    if (art.retention_until && new Date(art.retention_until) < new Date()) {
+      return { promotable: false, reason: 'artifact_expired', state: art.lifecycle_state, expiresAt: art.retention_until };
+    }
+    const promotable = ['verified', 'active', 'unverified', 'generated', 'promoted'];
+    if (!promotable.includes(art.lifecycle_state)) {
+      return { promotable: false, reason: `state_${art.lifecycle_state}_not_promotable`, state: art.lifecycle_state };
+    }
+    return { promotable: true, state: art.lifecycle_state, expiresAt: art.retention_until };
+  } finally {
+    client.release();
+  }
+}
+
 /**
  * Close the connection pool (for graceful shutdown / tests).
  */

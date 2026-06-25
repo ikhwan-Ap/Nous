@@ -327,6 +327,19 @@ export function runExecutorPool(input: ExecutorPoolInput): ExecutorPoolResult {
     ? (patchResults.some(r => r.applied) ? 'executed' : 'error')
     : 'needs_pm_review';
 
+  // ARTIFACT REGISTRY — register patch backups into global artifact_registry (Gap 2)
+  const appliedResults = patchResults.filter(r => r.applied);
+  if (appliedResults.length > 0) {
+    void (async () => {
+      try {
+        const { registerPatchBackups } = await import('./executor-persistence.js');
+        const r = await registerPatchBackups(runId, projectSlug, appliedResults);
+        if (!r.ok) console.warn('[executor-pool] registerPatchBackups failed:', r.error);
+        else if (r.count) console.info(`[executor-pool] registered ${r.count} patch backups for run ${runId}`);
+      } catch { /* best-effort */ }
+    })();
+  }
+
   return {
     status,
     patchesApplied: patchResults,

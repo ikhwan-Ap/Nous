@@ -623,6 +623,17 @@ export async function runAdvisorLoop(opts: AdvisorLoopOptions): Promise<AdvisorR
     // 3. FINISHED — persist verdict + all stages
     void persistJobFinished(jobId, result).then((r) => { if (!r.ok) console.warn('[advisor-loop] persistJobFinished failed:', r.error); });
     void persistAllStages(jobId, projectSlug, result.stages).then((r) => { if (!r.ok) console.warn('[advisor-loop] persistAllStages failed:', r.error); });
+    // 4. ARTIFACT REGISTRY — register advisor artifacts + patch backups into global artifact_registry
+    const { registerAdvisorArtifacts } = await import('./executor-persistence.js');
+    const stagesWithArtifacts = result.stages
+      .filter((s: any) => s.artifactPath || (s.patchResults && s.patchResults.length > 0))
+      .map((s: any) => ({ role: s.role, artifactPath: s.artifactPath ?? null, patchResults: s.patchResults }));
+    if (stagesWithArtifacts.length > 0) {
+      void registerAdvisorArtifacts(jobId, projectSlug, stagesWithArtifacts).then((r) => {
+        if (!r.ok) console.warn('[advisor-loop] registerAdvisorArtifacts failed:', r.error);
+        else if (r.count) console.info(`[advisor-loop] registered ${r.count} artifacts for job ${jobId}`);
+      });
+    }
     return result;
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
