@@ -1,5 +1,7 @@
 # Hermes v2 Tier 2 — Runtime Flow Test Plan (manual browser)
 
+Status: REFERENCE TEST PLAN — feature evidence mostly implemented; manual browser pass still required when preparing release.
+
 **Build under test:** `feat/hybrid-nous-bridge` @ `7b162ed`
 **Server:** `npm run hermes:v2:server` → http://127.0.0.1:8731/dashboard/
 **Token:** `HERMES_V2_API_TOKEN` di `.env` (dashboard prompts on first load).

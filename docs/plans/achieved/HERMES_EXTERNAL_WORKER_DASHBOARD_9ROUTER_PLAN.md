@@ -1,6 +1,6 @@
 # Hermes External Worker Dashboard + 9router Dynamic Discovery Plan
 
-Status: **Phase 1-3 COMPLETED** | Phase 4-5 pending
+Status: **Phase 1-4 ACHIEVED FOR MVP** | advanced PM run controls pending
 Last Updated: 2026-06-24
 Original Date: 2026-06-21
 Scope: Hermes v2 only
@@ -47,6 +47,24 @@ Scope: Hermes v2 only
   - `AdvisorJobsResponse` interface
 
 ## Remaining Work
+
+2026-06-25 reconciliation:
+
+Achieved:
+
+- model discovery library and tests exist.
+- `/api/external-workers/models` endpoint exists.
+- `/api/external-workers/preview` endpoint exists.
+- `/api/external-workers/discovery-cache-clear` endpoint exists.
+- advisor job history endpoints exist.
+- Workers/ComposerWiring dashboard controls exist.
+- executor pool runtime exists separately via MCP and `POST /api/executor-pool/run`.
+
+Remaining:
+
+- full PM run-control UX for executor pool.
+- stronger artifact/job drilldown UI.
+- richer per-worker history display.
 
 ## Goal
 

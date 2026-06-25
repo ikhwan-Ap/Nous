@@ -110,3 +110,8 @@ backup-pre-*.sql
 docs/plans/backup-*.sql
 config/*.bak-*
 .cline/
+
+# === Build artifacts (Phase 1 — clean build artifact policy) ===
+dist/
+.vite/
+tmp/

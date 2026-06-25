@@ -2,12 +2,31 @@
 
 **Author**: Nous (Hermes governance)
 **Date**: 2026-06-24
-**Status**: DRAFT — waiting PM approval
+**Status**: SUPERSEDED / NOT ACTIVE — PM decided not to add Cline as worker lane because it is not stable enough
 **Verdict**: needs_pm_review (plan only, no execution)
 
 ---
 
 ## 1. Goal
+
+## Reconciliation 2026-06-25
+
+Not achieved as written:
+
+- `ExternalWorkerTool` currently supports `opencode | claude-code` only.
+- `external-worker.ts` has no `cline` lane/tool support.
+- `config/hermes-llm.json` has no Cline lane evidence.
+
+Achieved adjacent work:
+
+- executor_pool now replaces `delegate_task`/`new_task` for bounded mechanical execution.
+- OpenCode and Claude Code external worker lanes remain the active worker implementation.
+
+Decision needed:
+
+- resolved: do not add Cline as third worker lane for now. Keep executor_pool on OpenCode/Claude Code.
+
+---
 
 Tambah Cline sebagai **lane #3** di Hermes v2 external-worker system, alongside existing `opencode` dan `claude-code`.
 

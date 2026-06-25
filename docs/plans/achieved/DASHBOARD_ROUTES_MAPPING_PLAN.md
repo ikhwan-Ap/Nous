@@ -1,6 +1,6 @@
 # Hermes Dashboard — API Routes Mapping (Pre-React Migration)
 
-**Status:** PLAN — mapping routes per tab  
+**Status:** ACHIEVED AS REFERENCE — mapping used by Svelte dashboard migration  
 **Purpose:** Inventory semua endpoint yang dipanggil dashboard sebelum migrasi React monolith  
 **Date:** 2026-06-22
 
@@ -10,6 +10,17 @@
 
 Dashboard vanilla JS memanggil **~35 unique API routes** tersebar di 14 tabs.  
 Mapping ini jadi acuan saat migrasi ke React: tiap tab = 1 route group, bisa di-convert ke React Query hooks atau SWR.
+
+## Reconciliation 2026-06-25
+
+This document is now a reference artifact. The dashboard is implemented in Svelte/Vite, not React. Route groups are represented by Svelte tab components and server endpoints.
+
+Achieved evidence:
+
+- Svelte tab structure exists under `src/components/tabs/`.
+- `Scanners` tab calls `/api/scanners`.
+- `Smoke` tab calls `/api/smoke/checklist/v2` and mutation endpoints.
+- Graphify, external worker, advisor job, and dashboard plan endpoints exist in `hermes-v2-server.ts`.
 
 **Risk:** Zero — ini hanya dokumentasi, tidak ubah kode.
 

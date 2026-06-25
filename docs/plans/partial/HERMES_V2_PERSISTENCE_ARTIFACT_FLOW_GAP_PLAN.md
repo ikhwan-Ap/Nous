@@ -1,6 +1,6 @@
 # Hermes v2 Persistence, Artifact, and Executor Pool Flow Gap Plan
 
-Status: draft
+Status: partially achieved
 Created: 2026-06-25
 Owner: PM
 Scope: Hermes v2 runtime, PostgreSQL persistence, advisor/executor jobs, artifact lifecycle, executor_pool integration
@@ -17,7 +17,7 @@ Hermes v2 already has a strong PostgreSQL-backed memory and audit foundation:
 - LLM metrics
 - alerts/control-room data
 
-The main gap is that **advisor/executor runtime flow is not fully persisted**. Advisor jobs currently live mostly in memory, while worker artifacts are written to ignored filesystem paths. This means Hermes can answer, learn, and audit signal decisions, but it cannot yet reliably reconstruct executor/advisor job history after restart or apply artifact retention/promotion rules in a first-class way.
+The main remaining gap is that **advisor runtime flow is not fully persisted**. Executor pool now has minimal durable metadata, but advisor queue/jobs remain mostly in memory and artifact retention/promotion is not yet enforced.
 
 The most suitable architecture for Hermes is:
 
@@ -114,6 +114,14 @@ Persistence currently partial:
 - signal/cache audit: PostgreSQL `signal_audit_trail`
 - promoted composer evidence: can inject into `assistant_knowledge`
 
+2026-06-25 update:
+
+- direct executor pool HTTP runs persist into `executor_jobs`
+- generated executor artifacts are registered in `artifact_registry`
+- generated lifecycle events are recorded in `artifact_events`
+- advisor queue/history remains in-memory
+- artifact digest, promotion, expiration, and cleanup are not yet implemented
+
 ## Current Storage Map
 
 ### PostgreSQL
@@ -150,6 +158,8 @@ Persistence currently partial:
 
 ### Gap 1: Advisor Jobs Are Not Durable
 
+Status: still open for advisor jobs. Executor pool direct HTTP jobs have MVP persistence.
+
 Problem:
 
 - `advisorJobs` is a runtime `Map`.
@@ -170,6 +180,8 @@ Recommended fix:
 
 ### Gap 2: Worker Artifacts Lack Lifecycle State
 
+Status: partially achieved. Executor pool artifacts now get `generated` lifecycle metadata; digest, retention, promotion, expiration, and cleanup remain open.
+
 Problem:
 
 - Worker artifacts are files only.
@@ -189,6 +201,8 @@ Recommended fix:
 - Retention job can safely delete files while keeping summary metadata.
 
 ### Gap 3: Build Artifacts and Runtime Artifacts Are Mixed Conceptually
+
+Status: documented, not fully enforced by automation.
 
 Problem:
 
@@ -215,6 +229,8 @@ Recommended fix:
 
 ### Gap 4: Executor Pool Will Need First-Class Persistence
 
+Status: achieved for MVP direct executor-pool runs.
+
 Problem:
 
 - `executor_pool` is being added as an external LLM worker lane.
@@ -232,6 +248,8 @@ Recommended fix:
 - Treat `executor_pool` as a specialized advisor job type with worker batches.
 
 ### Gap 5: PM Approval / Gate Evidence Is Spread Across Layers
+
+Status: partially achieved. Executor job row stores `pm_approved`, `approval_scope`, and `allowed_files`; separate approval ledger/source identity remains open.
 
 Current layers:
 

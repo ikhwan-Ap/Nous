@@ -1,6 +1,6 @@
 # Nous Runtime Enforcement Gap Plan
 
-> **Status:** Implementation in progress  
+> **Status:** ACHIEVED FOR MVP — runtime enforcement guardrails exist; hardening follow-ups remain  
 > **Date:** 2026-06-17  
 > **Scope:** Hermes / Nous runtime enforcement, governance MCP, Composer parallel pipeline  
 > **Owner:** PM decision gate  
@@ -9,6 +9,22 @@
 ## 1. Goal
 
 Make AGENTS.md rules become runtime-enforced behavior, not best-effort prompt instructions.
+
+## Reconciliation 2026-06-25
+
+Achieved evidence:
+
+- MCP preflight enforcement exists via `enforceSignalToolPolicy()` in `hermes-mcp-server.ts`.
+- `detectSignal()` and `deriveToolPolicy()` gate tools by signal tier.
+- `request_context_compaction` MCP tool exists.
+- `governance_health_check` exposes compression/cache readiness.
+- tool output budget helpers exist in `lib/context-budget.ts`.
+- parallel execution tests cover timeout/content parsing/durable artifacts.
+
+Remaining follow-ups:
+
+- stricter raw-output middleware coverage for every MCP response path.
+- more negative tests around policy refusal and huge tool outputs.
 
 ## 2. Current Problems
 

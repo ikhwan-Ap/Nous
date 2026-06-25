@@ -1,7 +1,7 @@
 # Svelte Component Refactoring Plan
 
 **Date:** 2026-06-24
-**Status:** PLANNED
+**Status:** ACHIEVED FOR MVP — shared components/utilities integrated; final cleanup optional
 **Scope:** `src/components/shared/` + `src/components/tabs/` + `src/lib/utils/`
 
 ---
@@ -32,6 +32,21 @@ function formatTime(iso?: string) {
 ```
 
 **Fix:** Ganti jadi `function formatTime(iso: string | undefined)` atau `function formatTime(iso: string = '')`.
+
+## Reconciliation 2026-06-25
+
+Achieved evidence:
+
+- `src/lib/utils/badges.ts` exists and is imported by tab components.
+- `src/lib/utils/format.ts` exists and is imported by tab components.
+- Shared components exist: `LoadingSkeleton`, `ErrorAlert`, `StatsRow`, `StatsItem`, `Pagination`, `ConfirmModal`, `DataCard`.
+- Tabs already import shared utilities/components: Alerts, Analytics, ControlRoom, Health, LlmMetrics, Scanners, Smoke, MemoryGraph, Chat.
+
+Remaining optional cleanup:
+
+- `StatusBadge.svelte` still exists.
+- Some tabs still use `KpiCard` or local wrappers where appropriate.
+- Final full visual smoke remains useful after future dashboard changes.
 
 ---
 

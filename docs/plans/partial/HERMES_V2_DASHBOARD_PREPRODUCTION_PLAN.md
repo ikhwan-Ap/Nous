@@ -1,6 +1,6 @@
 # Hermes v2 Dashboard Pre-Production Plan
 
-Status: DRAFT — PM review required
+Status: PARTIALLY ACHIEVED — dashboard projections added; full pre-production control room still open
 Date: 2026-06-20
 Owner: PM / Hermes governance
 Composer job: `adv_1781966275872_9879199c`
@@ -11,6 +11,24 @@ Execution mode: planning only; no source code patch; no commit
 ---
 
 ## 0. Executive Summary
+
+## Reconciliation 2026-06-25
+
+Achieved evidence:
+
+- dashboard plans endpoint exists: `GET /api/dashboard/plans`.
+- structured smoke checklist V2 exists: `GET /api/smoke/checklist/v2` plus toggle/notes/signoff mutation endpoints.
+- Svelte dashboard has project switcher, Scanners, Graphify, Workers, Smoke, Storage, MemoryGraph, Chat, Alerts, Control Room.
+- plan status reconciliation has started across `docs/plans`.
+
+Remaining gaps:
+
+- dedicated Plans tab/UI is not confirmed in Svelte app.
+- feature readiness matrix is not confirmed.
+- smoke runnable-now/PM-gated run action remains incomplete.
+- artifact/evidence drilldown still partial.
+
+---
 
 Hermes v2 Dashboard is not yet proper as a pre-production control surface.
 

@@ -1,6 +1,6 @@
 # Hermes v2 ↔ Graphify Integration Plan
 
-Status: DRAFT_FOR_PM_REVIEW
+Status: PARTIALLY ACHIEVED — CLI sidecar/dashboard endpoints implemented; advanced query/import hardening remains
 Owner: PM + opencode
 Date: 2026-06-11
 Scope: Add Graphify as read-only evidence graph engine behind Hermes v2, without replacing Hermes governance or Nous language layer.
@@ -10,6 +10,20 @@ Scope: Add Graphify as read-only evidence graph engine behind Hermes v2, without
 ## 0. Executive Decision
 
 Graphify should be integrated as a sidecar evidence engine, not merged into Hermes core.
+
+## Reconciliation 2026-06-25
+
+Achieved evidence:
+
+- Graphify helper library exists: `architecture/scripts/hermes/lib/graphify.ts`.
+- Server endpoints exist for status, tree, report, query, build, and import paths.
+- Dashboard Graphify tab exists in Svelte app.
+
+Remaining:
+
+- project-specific build reliability hardening, especially non-Node projects.
+- richer graph query UX and evidence ranking.
+- optional MCP/sidecar server integration remains deferred.
 
 Target loop:
 

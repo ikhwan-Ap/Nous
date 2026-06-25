@@ -1,6 +1,6 @@
 # Hermes Artifact Lifecycle Promotion Plan
 
-Status: draft
+Status: partially achieved
 Created: 2026-06-25
 Owner: PM
 Scope: Hermes build artifacts, runtime artifacts, executor/advisor artifacts, release archives
@@ -240,11 +240,25 @@ hermes-vX.Y.Z-artifact-manifest.json
 
 ### Phase 1: Stop Local Noise
 
+Status: partially achieved.
+
 - Add `dist/`, `.vite/`, `coverage/`, `test-results/` to `.gitignore`.
 - Untrack existing `dist` with `git rm -r --cached dist`.
 - Keep local `npm run build` behavior unchanged.
 
+Achieved:
+
+- `.cline/` ignored in Hermes repo.
+- report image artifacts removed from SmartPOS report folders during cleanup.
+
+Remaining:
+
+- confirm/update Hermes `.gitignore` for all generated artifact paths.
+- untrack any already-tracked generated outputs if present.
+
 ### Phase 2: CI Retention
+
+Status: not started.
 
 - Add `.github/workflows/hermes-artifacts.yml`.
 - Run install, typecheck, test, build.
@@ -253,6 +267,8 @@ hermes-vX.Y.Z-artifact-manifest.json
 
 ### Phase 3: Promotion
 
+Status: not started.
+
 - Add script `scripts/artifact-manifest.ts` or simple Node script.
 - Generate SHA256 digest for promoted files.
 - Emit `artifact-manifest.json`.
@@ -260,16 +276,31 @@ hermes-vX.Y.Z-artifact-manifest.json
 
 ### Phase 4: Release
 
+Status: not started.
+
 - On tag `v*`, build `dist`, zip it, generate manifest.
 - Attach zip + manifest to GitHub Release.
 - Optional: add GitHub artifact attestation later.
 
 ### Phase 5: Hermes Runtime Integration
 
+Status: partially achieved.
+
 - Advisor/executor raw artifacts stay ignored.
 - Curated summaries can be promoted to docs/evidence.
 - Add `retention` metadata to advisor/executor results.
 - Add cleanup command for expired local runtime artifacts.
+
+Achieved:
+
+- executor pool generated artifacts now register DB lifecycle state `generated`.
+
+Remaining:
+
+- add digest metadata.
+- add retention windows and cleanup command.
+- add promotion/expiration events.
+- add curated summary promotion path for executor/advisor outputs.
 
 ## Future Hardening
 

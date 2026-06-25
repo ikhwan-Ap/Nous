@@ -1,6 +1,6 @@
 # MCP Executor Gate Fix Plan
 
-Status: DRAFT
+Status: achieved
 Date: 2026-06-25
 Scope: hermes-mcp-server.ts
 Files: `architecture/scripts/hermes/hermes-mcp-server.ts`
@@ -46,3 +46,19 @@ Add `projectSlug` to schema. Pass to redirect body. Remove static source → `mc
 5. executorUnlocked reflects pmApproved
 6. projectSlug in redirect body
 7. Existing tools unaffected
+
+## Completion Notes
+
+Status checked against code on 2026-06-25.
+
+Achieved:
+
+- `parallel_composer_chain` MCP schema includes executor flags.
+- `executorUnlocked` reflects `pmApproved`.
+- `pmApproved=true` bypasses heavy redirect and runs locally.
+- `projectSlug` propagates through redirect payload/source.
+- Dedicated `executor_pool` MCP tool now exists for execution-lane work.
+
+Remaining:
+
+- None for this MCP gate fix plan.

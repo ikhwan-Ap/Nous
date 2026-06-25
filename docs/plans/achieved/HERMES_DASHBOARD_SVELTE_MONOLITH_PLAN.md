@@ -1,6 +1,6 @@
 # Hermes Dashboard — Svelte Monolith Migration Plan
 
-**Status:** PLAN — pre-implementation  
+**Status:** ACHIEVED FOR MVP — Svelte/Vite dashboard is current implementation  
 **Based on:** `DASHBOARD_ROUTES_MAPPING_PLAN.md` (35 routes, 14 tabs, 5 groups)  
 **Target:** React monolith → Svelte + Vite + existing `hermes-v2-server.ts`  
 **Date:** 2026-06-22
@@ -10,6 +10,20 @@
 ## Executive Summary
 
 Migrate vanilla JS dashboard (2000+ LOC, 14 tabs, 31 API routes) ke **Svelte 5 + Vite + TypeScript** monolith.
+
+## Reconciliation 2026-06-25
+
+Achieved evidence:
+
+- `src/App.svelte` is the dashboard shell.
+- `src/components/tabs/` contains Svelte tab components including Analytics, LlmMetrics, Health, Smoke, ControlRoom, Alerts, Bridge, Workers, Graphify, Scanners, Storage, MemoryGraph, Chat, ComposerWiring.
+- `vite.config.ts`, `package.json` scripts, Svelte dependencies, and `@tanstack/svelte-query` are present.
+- Shared components and utility modules exist under `src/components/shared/` and `src/lib/utils/`.
+
+Remaining follow-ups:
+
+- dashboard plan/status tracker maturity.
+- production UI polish and final browser smoke.
 
 **Stack:**
 - Svelte 5 (runes mode: `$state`, `$derived`, `$effect`)
