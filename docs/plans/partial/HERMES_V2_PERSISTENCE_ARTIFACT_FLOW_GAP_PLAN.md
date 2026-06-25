@@ -1,6 +1,6 @@
 # Hermes v2 Persistence, Artifact, and Executor Pool Flow Gap Plan
 
-Status: partially achieved
+Status: core persistence achieved; Phase 7 promotion/release deferred
 Created: 2026-06-25
 Owner: PM
 Scope: Hermes v2 runtime, PostgreSQL persistence, advisor/executor jobs, artifact lifecycle, executor_pool integration
@@ -17,7 +17,25 @@ Hermes v2 already has a strong PostgreSQL-backed memory and audit foundation:
 - LLM metrics
 - alerts/control-room data
 
-The main remaining gap is that **advisor runtime flow is not fully persisted**. Executor pool now has minimal durable metadata, but advisor queue/jobs remain mostly in memory and artifact retention/promotion is not yet enforced.
+The core runtime persistence gap is now closed for MVP: advisor jobs/stages, executor jobs, artifact registry/events, and retention cleanup are persisted/queryable in PostgreSQL. The remaining work is non-critical polish and Phase 7 promotion/release integration.
+
+Current closure map:
+
+| Area | Status | Notes |
+|---|---|---|
+| Phase 1 build artifact policy | achieved | `dist/`, `.vite/`, `tmp/` ignored/untracked policy in place |
+| Phase 2 advisor job persistence | achieved | `advisor_jobs`, queued/running/finished/failed, DB-first API |
+| Phase 3 advisor stage persistence | achieved | `advisor_stages`, stage ordering/results/artifact paths |
+| Phase 4 artifact registry | achieved for runtime MVP | executor/advisor/patch backup artifacts registered with digest/path/lifecycle/events |
+| Phase 5 retention job | achieved for MVP | dry-run/live scripts; deletion requires explicit `--delete` |
+| Phase 6 executor_pool persistence | achieved for direct HTTP flow | `executor_jobs`, worker judge/result/artifacts queryable |
+| Phase 7 promotion/release | deferred | evidence/release promotion polish; not required for runtime audit MVP |
+
+Non-critical remaining items:
+
+- Phase 7: curated promotion to long-term evidence/release bundles.
+- Dashboard/UI polish: richer artifact lifecycle drilldown.
+- Optional metadata enhancement: `size_bytes` / `retention_until` columns.
 
 The most suitable architecture for Hermes is:
 
