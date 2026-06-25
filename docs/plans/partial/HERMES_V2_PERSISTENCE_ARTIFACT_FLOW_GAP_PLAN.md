@@ -667,6 +667,8 @@ Evidence:
 
 ### Phase 7: Promotion To Evidence / Release
 
+Status: open. This is the next non-critical phase after runtime persistence MVP.
+
 Goal: connect artifact lifecycle to Hermes memory and release flow.
 
 Tasks:
@@ -680,6 +682,191 @@ Tasks:
 Acceptance:
 
 - Only curated summaries enter long-term memory/docs.
+
+## Remaining Execution Roadmap
+
+This section is the handoff checklist for finishing the non-critical tail without reopening the already-closed persistence core.
+
+### Closed Baseline
+
+Do not rework these unless a bug is found:
+
+| Area | Status | Evidence |
+|---|---|---|
+| Advisor jobs/stages | closed | `advisor_jobs`, `advisor_stages`, DB-first `/api/advisor/jobs` |
+| Executor pool jobs | closed | `executor_jobs`, `/api/executor-pool/jobs` |
+| Runtime artifact registry | closed MVP | `artifact_registry`, `artifact_events`, digest/path/lifecycle |
+| Retention script | closed MVP | `npm run artifact:retention:dry` verified |
+
+### Batch A — Metadata And Retention Polish
+
+Priority: medium. Risk: low-medium. Can run now.
+
+Goal: make artifact rows clearer for dashboard/storage inspection.
+
+Tasks:
+
+- Add nullable metadata columns:
+  - `size_bytes BIGINT`
+  - `retention_until TIMESTAMPTZ`
+- Populate `size_bytes` for newly registered artifacts when file exists.
+- Populate `retention_until` for newly registered generated artifacts using default TTL:
+  - executor/advisor raw artifacts: 14 days
+  - patch backups: 7 days
+- Update retention logic to prefer `retention_until` when present, fallback to `created_at + days`.
+- Keep file deletion opt-in with `--delete`.
+
+Acceptance:
+
+- Migration applies idempotently.
+- New artifact rows include `size_bytes` when file exists.
+- `npm run artifact:retention:dry` still passes.
+- Promoted/archived artifacts are not selected for deletion.
+
+Non-goals:
+
+- No GitHub Release upload.
+- No dashboard UI work.
+- No automatic scheduled delete.
+
+### Batch B — Artifact Query API
+
+Priority: medium. Risk: low. Can run after Batch A or independently.
+
+Goal: make artifacts visible without direct SQL.
+
+Endpoints:
+
+```text
+GET /api/artifacts
+GET /api/artifacts/:id
+```
+
+List filters:
+
+- `projectSlug`
+- `type`
+- `state`
+- `jobId`
+- `limit`
+
+Detail should include:
+
+- artifact metadata
+- lifecycle events
+- linked job id/type
+- path/digest/size/retention fields
+
+Acceptance:
+
+- List endpoint returns newest artifacts first.
+- Detail endpoint returns event history.
+- Missing artifact returns 404.
+- No raw artifact payload is returned by default.
+
+Non-goals:
+
+- No dashboard UI yet.
+- No payload download endpoint.
+
+### Batch C — Phase 7 Promotion MVP
+
+Priority: high after Batch A/B. Risk: medium. Needs PM approval for promotion semantics.
+
+Goal: promote curated artifact evidence into Hermes memory without dumping raw worker output into docs.
+
+Endpoint/action:
+
+```text
+POST /api/artifacts/:id/promote
+```
+
+Input:
+
+```json
+{
+  "summary": "curated human-readable evidence summary",
+  "trustLabel": "promoted",
+  "reason": "why this artifact is worth retaining"
+}
+```
+
+Tasks:
+
+- Validate artifact exists and is not `expired`/`dropped`.
+- Require curated summary text; do not promote raw JSON blindly.
+- Insert/update curated summary into `assistant_knowledge` with promoted trust label.
+- Update artifact lifecycle to `promoted`.
+- Insert `artifact_events(event_type='promoted')` with actor/reason metadata.
+- Keep filesystem payload unchanged.
+
+Acceptance:
+
+- Promoted artifact appears in artifact detail with `promoted` event.
+- Curated summary is queryable through Hermes memory.
+- Raw artifact payload is not copied into docs by default.
+- Promotion is explicit and auditable.
+
+Non-goals:
+
+- No GitHub Release asset.
+- No automatic promotion.
+- No bulk promotion.
+
+### Batch D — Dashboard Projection
+
+Priority: lower. Risk: medium. Do after Batch B.
+
+Goal: show the already-persisted data in Control Room without changing lifecycle rules.
+
+Tasks:
+
+- Add Artifact Lifecycle panel/list.
+- Add Retention Queue panel.
+- Link executor/advisor job detail to artifact detail.
+- Show PM approval scope and lifecycle event trail.
+
+Acceptance:
+
+- PM can inspect generated/promoted/expired artifacts from UI.
+- No UI action deletes files without explicit PM-confirmed flow.
+
+Non-goals:
+
+- No production deploy.
+- No automatic scheduled retention.
+
+### Batch E — Release Automation Hardening
+
+Priority: low/deferred. Risk: medium-high.
+
+Goal: attach curated release artifacts to GitHub Release/registry later.
+
+Tasks:
+
+- Generate release artifact manifest.
+- Attach release bundles only on tag/release flow.
+- Optional attestation/SBOM later.
+
+Acceptance:
+
+- Release artifact is tied to git tag.
+- Runtime raw logs are never attached as release assets.
+
+Non-goals:
+
+- Not required for local runtime governance.
+- Not needed before dashboard/pre-production control surface.
+
+### Recommended Next Work Order
+
+1. Batch A: metadata/retention polish.
+2. Batch B: artifact query API.
+3. Batch C: promotion MVP.
+4. Batch D: dashboard projection.
+5. Batch E: release automation later.
+
+If the goal is to move this plan to `achieved/`, complete Batches A-C and split D/E into separate dashboard/release plans.
 
 ## Recommended Table Relationship
 
