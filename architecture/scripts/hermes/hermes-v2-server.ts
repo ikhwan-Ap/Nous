@@ -33,7 +33,7 @@ import { inferExternalWorkerCraftRole, inferExternalWorkerLane, loadHermesLlmRun
 import { bulkAddProviders, deleteProvider, fetch9routerModels, fetchModelsFromEndpoint, getApiKeyById, getApiKeyForGroup, getProviderModels, importModelsForGroup, importModelsForProvider, listProviders, testModelConnection, toggleProvider, toggleProviderGroup } from './lib/nine-router.js';
 import { modelDiscoverySnapshot, getAllRoles, clearDiscoveryCache } from './lib/model-discovery.js';
 import { runExecutorPool, type WorkerPatch } from './lib/executor-pool.js';
-import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail } from './lib/executor-persistence.js';
+import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail, promoteToKnowledge, canPromoteToKnowledge } from './lib/executor-persistence.js';
 import { getPersistedAdvisorJob, listPersistedAdvisorJobs } from './lib/advisor-persistence.js';
 
 const env = z.object({
@@ -1880,6 +1880,46 @@ const server = createServer(async (req, res) => {
     return;
   }
   // ── Artifact Query API (Batch B) ─────────────────────────────
+  // Batch C: Promote artifact → assistant_knowledge
+  if (req.method === 'POST' && req.url.match(/^\/api\/artifacts\/[^/]+\/promote$/)) {
+    try {
+      const id = decodeURIComponent(req.url.slice('/api/artifacts/'.length, -'/promote'.length));
+      // Pre-check: can promote?
+      const check = await canPromoteToKnowledge(id);
+      if (!check.promotable) {
+        res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' }));
+        res.end(JSON.stringify({ error: { message: `cannot promote: ${check.reason}`, state: check.state, expiresAt: check.expiresAt } }));
+        return;
+      }
+      // Resolve project_id from active project
+      const { withClient: wsWithClient } = await import('./lib/workspace-state.js');
+      let projectId: string | null = null;
+      if (env.HERMES_DATABASE_URL) {
+        projectId = await wsWithClient(env.HERMES_DATABASE_URL, async (client) => {
+          const r = await client.query(`SELECT id FROM projects WHERE slug = $1`, [activeProjectSlug]);
+          return (r.rows[0]?.id as string | undefined) ?? null;
+        });
+      }
+      if (!projectId) {
+        res.writeHead(503, corsHeaders(req, { 'Content-Type': 'application/json' }));
+        res.end(JSON.stringify({ error: { message: 'project not resolved or DB unavailable' } }));
+        return;
+      }
+      const result = await promoteToKnowledge(id, projectId);
+      if (!result.ok) {
+        res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' }));
+        res.end(JSON.stringify({ error: { message: `promote failed: ${result.reason}` } }));
+        return;
+      }
+      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ ok: true, knowledgeId: result.knowledgeId, artifactId: id }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ error: { message: msg } }));
+    }
+    return;
+  }
   if (req.method === 'GET' && req.url.startsWith('/api/artifacts/')) {
     try {
       const id = decodeURIComponent(req.url.slice('/api/artifacts/'.length).split('?')[0]);
