@@ -679,6 +679,54 @@ export interface WiringUpdateResponse {
   savedAt: string;
 }
 
+// Artifacts (Batch D — Dashboard Projection)
+export interface ArtifactListItem {
+  id: string;
+  projectSlug: string | null;
+  jobId: string | null;
+  jobType: string | null;
+  artifactType: string;
+  lifecycleState: string;
+  path: string | null;
+  digest: string | null;
+  sizeBytes: number | null;
+  retentionUntil: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ArtifactEvent {
+  id: string;
+  eventType: string;
+  fromState: string | null;
+  toState: string | null;
+  actor: string | null;
+  reason: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ArtifactDetail extends ArtifactListItem {
+  url: string | null;
+  sourceCommit: string | null;
+  sourceBranch: string | null;
+  generatedBy: string | null;
+  metadata: Record<string, unknown>;
+  promotedAt: string | null;
+  events: ArtifactEvent[];
+}
+
+export interface ArtifactsListResponse {
+  artifacts: ArtifactListItem[];
+  count: number;
+}
+
+export interface ArtifactPromoteResponse {
+  ok: boolean;
+  knowledgeId?: string;
+  reason?: string;
+}
+
 // Feedback
 export interface FeedbackRequest {
   projectSlug: string;
