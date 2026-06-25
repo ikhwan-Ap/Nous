@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import { DEFAULTS } from './lib/runtime-config.js';
 
 type DocumentMetadata = {
   path: string;
@@ -60,10 +61,10 @@ type ScaffoldReport = {
   };
 };
 
-const reportPath = join(process.cwd(), 'projects', 'my-monorepo', 'metadata_scaffold_report.json');
+const reportPath = join(process.cwd(), 'projects', DEFAULTS.PROJECT_SLUG, 'metadata_scaffold_report.json');
 const commitMode = process.argv.includes('--commit');
-const outPath = join(process.cwd(), 'projects', 'my-monorepo', commitMode ? 'metadata_scaffold_seed_commit.sql' : 'metadata_scaffold_seed.sql');
-const projectSlug = 'my-monorepo';
+const outPath = join(process.cwd(), 'projects', DEFAULTS.PROJECT_SLUG, commitMode ? 'metadata_scaffold_seed_commit.sql' : 'metadata_scaffold_seed.sql');
+const projectSlug = DEFAULTS.PROJECT_SLUG;
 
 function safeText(value: string): string {
   return value
@@ -107,7 +108,7 @@ validate(report);
 const lines: string[] = [
   "SET client_encoding = 'UTF8';",
   'BEGIN;',
-  `INSERT INTO projects (slug, name, type, lifecycle_stage) VALUES (${sql(projectSlug)}, ${sql('my-monorepo')}, ${sql('metadata_scaffold')}, ${sql('development_trial')}) ON CONFLICT (slug) DO UPDATE SET updated_at = now();`,
+  `INSERT INTO projects (slug, name, type, lifecycle_stage) VALUES (${sql(projectSlug)}, ${sql(DEFAULTS.PROJECT_SLUG)}, ${sql('metadata_scaffold')}, ${sql('development_trial')}) ON CONFLICT (slug) DO UPDATE SET updated_at = now();`,
   `DELETE FROM retrieval_allowlist WHERE project_id = ${projectIdSelect()};`,
   `DELETE FROM conflict_refs WHERE project_id = ${projectIdSelect()};`,
   `DELETE FROM authority_edges WHERE project_id = ${projectIdSelect()};`,

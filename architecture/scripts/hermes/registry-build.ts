@@ -21,6 +21,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
+import { DEFAULTS } from './lib/runtime-config.js';
 
 type RetrievalLevel = 'allow_default' | 'allow_task_specific' | 'block_default' | 'context_only';
 type Sensitivity = 'restricted' | 'sensitive_topic' | 'internal';
@@ -35,7 +36,7 @@ type T016Row = {
 };
 
 const HERMES_ROOT = process.env.HERMES_ROOT || resolve(process.cwd());
-const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || 'my-monorepo';
+const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
 const PROJECT_ROOT = join(HERMES_ROOT, 'projects', PROJECT_SLUG);
 const REGISTRY_ROOT = join(PROJECT_ROOT, 'registry_split');
 const T016_PATH = join(PROJECT_ROOT, 'T016_BATCH_1000_METADATA_TRIAL.md');

@@ -2,10 +2,11 @@ import 'dotenv/config';
 import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import pg from 'pg';
+import { DEFAULTS } from './lib/runtime-config.js';
 
 const { Client } = pg;
 const sqlPath = join(process.cwd(), 'architecture', 'db', 'hermes_v2_assistant.sql');
-const reportPath = join(process.cwd(), 'projects', 'my-monorepo', 'hermes_v2_assistant_migration_report.json');
+const reportPath = join(process.cwd(), 'projects', DEFAULTS.PROJECT_SLUG, 'hermes_v2_assistant_migration_report.json');
 
 if (!process.env.HERMES_DATABASE_URL) throw new Error('Missing HERMES_DATABASE_URL');
 

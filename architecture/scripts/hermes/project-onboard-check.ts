@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, statSync } from 'fs';
 import { join, resolve } from 'path';
 import { isKnownProject, listKnownProjects, projectLabel } from './lib/domain.js';
+import { DEFAULTS } from './lib/runtime-config.js';
 
 function countDirs(path: string): number {
   if (!existsSync(path)) return 0;
@@ -18,7 +19,7 @@ function bool(value: boolean): string {
   return value ? 'yes' : 'no';
 }
 
-const slug = process.argv[2] || process.env.HERMES_PROJECT_SLUG || 'my-monorepo';
+const slug = process.argv[2] || process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
 const hermesRoot = resolve(process.env.HERMES_ROOT || process.cwd());
 const monorepoRoot = resolve(process.argv[3] || join(hermesRoot, '..', slug));
 const checks = [

@@ -3,9 +3,10 @@ import { writeFileSync } from 'fs';
 import { join } from 'path';
 import { createLlmClient } from './lib/llm.js';
 import { answerWithHermesV2, type HermesAwareness } from './lib/orchestrator.js';
+import { DEFAULTS } from './lib/runtime-config.js';
 
 const root = process.env.HERMES_ROOT || process.cwd();
-const projectSlug = process.env.HERMES_PROJECT_SLUG || 'my-monorepo';
+const projectSlug = process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
 const databaseUrl = process.env.HERMES_DATABASE_URL || '';
 
 const llm = createLlmClient(root, {

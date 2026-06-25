@@ -8,9 +8,10 @@
 import { writeFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { getTaskIndex, summarizeTaskIndex } from './lib/task-source.js';
+import { DEFAULTS } from './lib/runtime-config.js';
 
 const HERMES_ROOT = process.env.HERMES_ROOT || resolve(process.cwd());
-const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || 'my-monorepo';
+const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
 const MONOREPO_ROOT = join(HERMES_ROOT, '..', PROJECT_SLUG);
 
 function main() {

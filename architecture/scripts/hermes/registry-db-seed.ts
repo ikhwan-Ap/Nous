@@ -2,9 +2,10 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { Client } from 'pg';
 import { createHash } from 'crypto';
+import { DEFAULTS } from './lib/runtime-config.js';
 
 const HERMES_ROOT = process.env.HERMES_ROOT || process.cwd();
-const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || 'my-monorepo';
+const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
 const REGISTRY_ROOT = join(HERMES_ROOT, 'projects', PROJECT_SLUG, 'registry_split');
 
 function hashPath(path: string): string {
