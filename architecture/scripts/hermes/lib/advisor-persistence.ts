@@ -274,6 +274,18 @@ export async function persistAllStages(jobId: string, projectSlug: string, stage
         ],
       );
     }
+    const artifactStages = stages
+      .filter((outcome) => outcome.status !== 'skipped')
+      .map((outcome) => ({
+        role: outcome.role,
+        artifactPath: 'artifactPath' in outcome ? outcome.artifactPath ?? null : null,
+        patchResults: outcome.status === 'success' ? outcome.patchResults : undefined,
+      }));
+    if (artifactStages.some((stage) => stage.artifactPath || Array.isArray(stage.patchResults))) {
+      const { registerAdvisorArtifacts } = await import('./executor-persistence.js');
+      const registered = await registerAdvisorArtifacts(jobId, projectSlug, artifactStages);
+      if (!registered.ok) console.warn('[advisor-persistence] registerAdvisorArtifacts failed:', registered.error);
+    }
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

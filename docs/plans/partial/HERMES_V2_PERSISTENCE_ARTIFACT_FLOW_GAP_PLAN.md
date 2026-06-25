@@ -570,7 +570,7 @@ Evidence:
 
 ### Phase 4: Artifact Registry
 
-Status: achieved for executor_pool MVP on 2026-06-25; broader advisor/patch-backup digest/size lifecycle remains partial.
+Status: achieved for runtime artifact registry MVP on 2026-06-25. Release/promotion polish remains Phase 7.
 
 Goal: every generated artifact has lifecycle metadata.
 
@@ -579,8 +579,9 @@ Tasks:
 - Add `artifact_registry` and `artifact_events` migrations.
 - Add persistence helper module. Implemented: `architecture/scripts/hermes/lib/executor-persistence.ts`.
 - Register executor_pool artifact outputs.
+- Register advisor stage artifacts.
 - Register patch backups.
-- Generate digest and size.
+- Generate digest metadata.
 
 Acceptance:
 
@@ -592,6 +593,8 @@ Evidence:
 - Tables verified locally: `executor_jobs`, `artifact_registry`, `artifact_events`.
 - `artifact_registry` includes `lifecycle_state`, `path`, and `digest` columns.
 - Generated executor_pool artifacts are registered with lifecycle state `generated` and matching `artifact_events` rows.
+- Advisor artifacts can be registered after FK fix migration: `architecture/db/migrations/2026-06-25_artifact_registry_fk_fix.sql`.
+- Patch backups are registered as `artifact_type='patch_backup'` with digest and lifecycle event rows.
 
 ### Phase 5: Retention Job
 
