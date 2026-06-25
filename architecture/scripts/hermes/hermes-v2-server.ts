@@ -33,7 +33,7 @@ import { inferExternalWorkerCraftRole, inferExternalWorkerLane, loadHermesLlmRun
 import { bulkAddProviders, deleteProvider, fetch9routerModels, fetchModelsFromEndpoint, getApiKeyById, getApiKeyForGroup, getProviderModels, importModelsForGroup, importModelsForProvider, listProviders, testModelConnection, toggleProvider, toggleProviderGroup } from './lib/nine-router.js';
 import { modelDiscoverySnapshot, getAllRoles, clearDiscoveryCache } from './lib/model-discovery.js';
 import { runExecutorPool, type WorkerPatch } from './lib/executor-pool.js';
-import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun } from './lib/executor-persistence.js';
+import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail } from './lib/executor-persistence.js';
 import { getPersistedAdvisorJob, listPersistedAdvisorJobs } from './lib/advisor-persistence.js';
 
 const env = z.object({
@@ -850,7 +850,7 @@ function emptyTokenMetrics(projectSlug: string | undefined, days: number) {
   return { projectSlug, days, summary: { totalInput: 0, totalOutput: 0, totalCalls: 0, avgLatency: 0, byRole: {} }, safety: { executorCalls: 0, errors: 0, timeouts: 0 }, schemaReady: false, migrationRequired: 'architecture/db/migrations/2026-06-08_workspace_sessions_llm_metrics.sql' };
 }
 
-const PROTECTED_PREFIXES = ['/v1/', '/api/ask', '/api/chat', '/chat/completions', '/api/models', '/models', '/api/memory', '/api/analytics', '/api/compose', '/api/advisor', '/api/external-workers', '/api/external-workers/models', '/api/external-workers/discovery-cache-clear', '/api/external-workers/wiring-update', '/api/9router', '/api/handoff', '/api/llm-metrics', '/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/reconcile', '/api/feedback', '/api/smoke', '/api/dashboard'];
+const PROTECTED_PREFIXES = ['/v1/', '/api/ask', '/api/chat', '/chat/completions', '/api/models', '/models', '/api/memory', '/api/analytics', '/api/compose', '/api/advisor', '/api/external-workers', '/api/external-workers/models', '/api/external-workers/discovery-cache-clear', '/api/external-workers/wiring-update', '/api/9router', '/api/handoff', '/api/llm-metrics', '/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/reconcile', '/api/feedback', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/scanners', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n'];
 
 function requiresProtection(url: string): boolean {
   return PROTECTED_PREFIXES.some((prefix) => url.startsWith(prefix));
@@ -1872,6 +1872,44 @@ const server = createServer(async (req, res) => {
       const jobs = await listPersistedExecutorJobs(50);
       res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
       res.end(JSON.stringify({ generatedAt: new Date().toISOString(), count: jobs.length, jobs }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ error: { message: msg } }));
+    }
+    return;
+  }
+  // ── Artifact Query API (Batch B) ─────────────────────────────
+  if (req.method === 'GET' && req.url.startsWith('/api/artifacts/')) {
+    try {
+      const id = decodeURIComponent(req.url.slice('/api/artifacts/'.length).split('?')[0]);
+      const artifact = await getArtifactDetail(id);
+      if (!artifact) {
+        res.writeHead(404, corsHeaders(req, { 'Content-Type': 'application/json' }));
+        res.end(JSON.stringify({ error: { message: 'artifact not found' } }));
+        return;
+      }
+      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify(artifact));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ error: { message: msg } }));
+    }
+    return;
+  }
+  if (req.method === 'GET' && req.url.startsWith('/api/artifacts')) {
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      const artifacts = await listArtifacts({
+        projectSlug: url.searchParams.get('project') ?? undefined,
+        type: url.searchParams.get('type') ?? undefined,
+        state: url.searchParams.get('state') ?? undefined,
+        jobId: url.searchParams.get('job_id') ?? undefined,
+        limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : undefined,
+      });
+      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ artifacts, count: artifacts.length }));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
