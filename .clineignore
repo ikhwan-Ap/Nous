@@ -1,0 +1,65 @@
+# Dependencies
+node_modules/
+**/node_modules/
+vendor/
+.venv/
+venv/
+
+# Build outputs
+dist/
+build/
+.next/
+out/
+.cache/
+.tmp/
+tmp/
+
+# Testing artifacts
+coverage/
+test-results/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Large data files
+*.csv
+*.xlsx
+*.sqlite
+*.db
+*.parquet
+
+# Generated/minified code
+*.min.js
+*.min.css
+*.map
+
+# Logs
+*.log
+logs/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Lock files (large, rarely needed by LLM)
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# Binary assets
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.ico
+*.woff
+*.woff2
+*.ttf
+*.eot
+*.mp4
+*.mp3
+*.zip
+*.tar.gz
+*.7z
