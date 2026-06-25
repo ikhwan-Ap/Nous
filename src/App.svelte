@@ -20,6 +20,7 @@
   import Scanners from './components/tabs/Scanners.svelte';
   import MemoryGraph from './components/tabs/MemoryGraph.svelte';
   import Chat from './components/tabs/Chat.svelte';
+  import Artifacts from './components/tabs/Artifacts.svelte';
 
   // Shared components
   import ProjectSwitcher from './components/shared/ProjectSwitcher.svelte';
@@ -44,6 +45,7 @@
     { id: 'storage', label: 'DB Storage' },
     { id: 'memory-graph', label: 'Memory Graph' },
     { id: 'chat', label: 'Chat' },
+    { id: 'artifacts', label: 'Artifacts' },
   ];
 
   async function loadProjects() {
@@ -147,7 +149,7 @@
 
     const onPopState = () => {
       const path = window.location.pathname.replace(/^\/|\/$/g, '');
-      const valid = ['analytics','llm','health','smoke','control','alerts','bridge','workers','graphify','scanners','storage','memory-graph','chat'];
+      const valid = ['analytics','llm','health','smoke','control','alerts','bridge','workers','graphify','scanners','storage','memory-graph','chat','artifacts'];
       const tab = valid.includes(path) ? path : 'analytics';
       if (tab !== $activeTab) {
         activeTab.set(tab);
@@ -264,6 +266,8 @@
         <MemoryGraph />
       {:else if $activeTab === 'chat'}
         <Chat />
+      {:else if $activeTab === 'artifacts'}
+        <Artifacts />
       {:else}
         <div class="alert alert-info">
           <span>Tab "{$activeTab}" not yet implemented in Svelte migration.</span>

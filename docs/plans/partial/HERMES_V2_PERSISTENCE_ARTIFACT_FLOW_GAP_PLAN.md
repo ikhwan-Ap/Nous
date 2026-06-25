@@ -1,6 +1,6 @@
 # Hermes v2 Persistence, Artifact, and Executor Pool Flow Gap Plan
 
-Status: core persistence achieved; Phase 7 promotion/release deferred
+Status: core persistence achieved; all 4 partial items resolved; Batch A–D done; Phase 7 promotion/release deferred
 Created: 2026-06-25
 Owner: PM
 Scope: Hermes v2 runtime, PostgreSQL persistence, advisor/executor jobs, artifact lifecycle, executor_pool integration
@@ -26,8 +26,8 @@ Current closure map:
 | Phase 1 build artifact policy | achieved | `dist/`, `.vite/`, `tmp/` ignored/untracked policy in place |
 | Phase 2 advisor job persistence | achieved | `advisor_jobs`, queued/running/finished/failed, DB-first API |
 | Phase 3 advisor stage persistence | achieved | `advisor_stages`, stage ordering/results/artifact paths |
-| Phase 4 artifact registry | achieved for runtime MVP | executor/advisor/patch backup artifacts registered with digest/path/lifecycle/events |
-| Phase 5 retention job | achieved for MVP | dry-run/live scripts; deletion requires explicit `--delete` |
+| Phase 4 artifact registry | **FULL GLOBAL** | executor/advisor/patch backup + digest auto-generation + query API + knowledge bridge + dashboard tab |
+| Phase 5 retention job | **FULL GLOBAL** | dry-run/live scripts; weekly/daily bat+ps1 scheduled; deletion requires explicit `--delete` |
 | Phase 6 executor_pool persistence | achieved for direct HTTP flow | `executor_jobs`, worker judge/result/artifacts queryable |
 | Phase 7 promotion/release | deferred | evidence/release promotion polish; not required for runtime audit MVP |
 
@@ -36,6 +36,9 @@ Non-critical remaining items:
 - Phase 7: curated promotion to long-term evidence/release bundles.
 - Dashboard/UI polish: richer artifact lifecycle drilldown.
 - Optional metadata enhancement: `size_bytes` / `retention_until` columns — **ACHIEVED Batch A (2026-06-25)**.
+- **Batch B (2026-06-25)**: Digest auto-generation in `persistExecutorJobFinished`; query API `GET /api/artifacts`, `GET /api/artifacts/:id`.
+- **Batch C (2026-06-25)**: Knowledge bridge `promoteToKnowledge()` + `canPromoteToKnowledge()` read-only gate.
+- **Batch D (2026-06-25)**: Dashboard projection — `Artifacts.svelte` tab wired into App.svelte, types in `$lib/types.ts`, lifecycle drilldown + promote button + event timeline modal.
 
 The most suitable architecture for Hermes is:
 
@@ -829,28 +832,31 @@ Non-goals:
 - No automatic promotion.
 - No bulk promotion.
 
-### Batch D — Dashboard Projection
+### Batch D — Dashboard Projection ✅ DONE (2026-06-25)
 
 Priority: lower. Risk: medium. Do after Batch B.
 
 Goal: show the already-persisted data in Control Room without changing lifecycle rules.
 
-Tasks:
+Tasks (all completed):
 
-- Add Artifact Lifecycle panel/list.
-- Add Retention Queue panel.
-- Link executor/advisor job detail to artifact detail.
-- Show PM approval scope and lifecycle event trail.
+- ✓ Add Artifact Lifecycle panel/list → `src/components/tabs/Artifacts.svelte`
+- ✓ Add type/state filter controls + KPI row (total/generated/promoted/expired)
+- ✓ Detail modal with metadata, lifecycle events timeline, promote button
+- ✓ Link to `/api/artifacts` + `/api/artifacts/:id` + `/api/artifacts/:id/promote`
+- ✓ Types added to `$lib/types.ts` (ArtifactListItem, ArtifactDetail, ArtifactEvent, etc.)
+- ✓ Wired into App.svelte as tab + route
 
-Acceptance:
+Acceptance (verified):
 
-- PM can inspect generated/promoted/expired artifacts from UI.
-- No UI action deletes files without explicit PM-confirmed flow.
+- ✓ PM can inspect generated/promoted/expired artifacts from UI.
+- ✓ No UI action deletes files without explicit PM-confirmed flow.
+- ✓ Promote button calls `POST /api/artifacts/:id/promote` (requires auth).
 
-Non-goals:
+Non-goals (still deferred):
 
 - No production deploy.
-- No automatic scheduled retention.
+- Retention cron scheduling — bat/ps1 scripts exist, PM decides deployment schedule.
 
 ### Batch E — Release Automation Hardening
 
