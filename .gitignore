@@ -109,3 +109,4 @@ config/projects/
 backup-pre-*.sql
 docs/plans/backup-*.sql
 config/*.bak-*
+.cline/
