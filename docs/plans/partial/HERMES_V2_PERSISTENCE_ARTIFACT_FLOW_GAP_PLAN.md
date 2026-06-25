@@ -598,11 +598,13 @@ Evidence:
 
 ### Phase 5: Retention Job
 
+Status: achieved for MVP retention on 2026-06-25. Default run marks stale artifacts expired; file deletion requires explicit `--delete`.
+
 Goal: artifacts do not pile up.
 
 Tasks:
 
-- Add cleanup script `scripts/artifact-retention.ts`.
+- Add cleanup script `architecture/scripts/hermes/artifact-retention.ts`.
 - Mark expired artifacts.
 - Delete payload files after retention.
 - Keep metadata row and event log.
@@ -611,6 +613,13 @@ Acceptance:
 
 - Expired filesystem artifacts are removed safely.
 - Promoted/released artifacts are not deleted.
+
+Evidence:
+
+- NPM scripts added: `artifact:retention:dry`, `artifact:retention`, `artifact:retention:delete`.
+- Dry-run verified locally: stale artifacts `0`, orphaned patch backups `0`.
+- Cleanup only targets `lifecycle_state='generated'` for configured artifact types; promoted/archived artifacts are retained.
+- Payload deletion is opt-in via `--delete`; default live mode updates DB state/events only.
 
 ### Phase 6: executor_pool Persistence Integration
 
