@@ -1,3 +1,4 @@
+// SmartPOS-specific historical/eval script. Not generic Hermes runtime.
 import 'dotenv/config';
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { join } from 'path';

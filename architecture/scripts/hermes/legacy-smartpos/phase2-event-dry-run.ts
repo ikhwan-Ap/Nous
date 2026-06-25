@@ -1,7 +1,8 @@
+// SmartPOS-specific historical/eval script. Not generic Hermes runtime.
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { createHermesEvent } from './event-types.js';
-import { createEmptyCanonicalState, projectCanonicalState } from './projector.stub.js';
+import { createHermesEvent } from '../event-types.js';
+import { createEmptyCanonicalState, projectCanonicalState } from '../projector.stub.js';
 
 type MetadataReport = {
   rawContentIngested: boolean;

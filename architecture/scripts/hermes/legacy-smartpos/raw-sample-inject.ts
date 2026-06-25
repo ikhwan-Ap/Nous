@@ -1,8 +1,9 @@
+// SmartPOS-specific historical/eval script. Not generic Hermes runtime.
 import 'dotenv/config';
 import { readFileSync, existsSync } from 'fs';
 import { join } from 'path';
 import { z } from 'zod';
-import { storeMetadataKnowledge, classifyDomain, type MemoryDeps } from './lib/memory.js';
+import { storeMetadataKnowledge, classifyDomain, type MemoryDeps } from '../lib/memory.js';
 
 const env = z.object({
   HERMES_ROOT: z.string().min(1).default(process.cwd()),

@@ -1,6 +1,7 @@
+// SmartPOS-specific historical/eval script. Not generic Hermes runtime.
 import { writeFileSync } from 'fs';
 import { join } from 'path';
-import { evaluatePolicy, type PolicyVerdict } from './lib/policy-matrix.js';
+import { evaluatePolicy, type PolicyVerdict } from '../lib/policy-matrix.js';
 
 const outPath = join(process.cwd(), 'projects', 'my-monorepo', 'phase4_runtime_dry_run_report.json');
 const customAction = process.argv.slice(2).join(' ').trim();
