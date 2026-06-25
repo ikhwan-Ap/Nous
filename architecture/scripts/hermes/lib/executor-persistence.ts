@@ -360,6 +360,25 @@ export async function persistExecutorPoolRun(input: {
     process.env.HERMES_DATABASE_URL = input.databaseUrl;
   }
 
+  const queued = await persistExecutorJobQueued({
+    jobId: input.jobId,
+    projectSlug: input.projectSlug,
+    task: input.task,
+    pmApproved: input.pmApproved,
+    approvalScope: input.approvalScope,
+    allowedFiles: input.allowedFiles,
+  });
+  if (!queued.ok) {
+    if (prevUrl === undefined && input.databaseUrl) process.env.HERMES_DATABASE_URL = prevUrl ?? '';
+    return { persisted: false, reason: queued.error };
+  }
+
+  const running = await persistExecutorJobRunning(input.jobId);
+  if (!running.ok) {
+    if (prevUrl === undefined && input.databaseUrl) process.env.HERMES_DATABASE_URL = prevUrl ?? '';
+    return { persisted: false, reason: running.error };
+  }
+
   const res = await persistExecutorJobFinished(input.jobId, input.projectSlug, input.result);
   if (prevUrl === undefined && input.databaseUrl) {
     process.env.HERMES_DATABASE_URL = prevUrl ?? '';
