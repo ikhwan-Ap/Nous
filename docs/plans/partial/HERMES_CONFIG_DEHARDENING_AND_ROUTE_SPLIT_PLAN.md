@@ -105,6 +105,8 @@ Do not rotate or rewrite secrets automatically from this route-split plan.
 
 ## Batch H1 — Runtime Config Centralization
 
+**Status: ACHIEVED (2026-06-25).**
+
 Priority: P1. Risk: medium.
 
 Goal: stop spreading defaults across server/gateway files.
@@ -143,6 +145,8 @@ Non-goals:
 - No route split yet.
 
 ## Batch H2 — SmartPOS Specific Script Quarantine
+
+**Status: ACHIEVED (2026-06-25).**
 
 Priority: P2. Risk: low.
 
