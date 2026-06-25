@@ -33,4 +33,16 @@ const heavyPolicy = deriveToolPolicy(heavy);
 assert.strictEqual(heavyPolicy.allows('parallel_composer_chain'), true, 'SIGNAL_HEAVY should allow parallel composer');
 console.log('✅ SIGNAL_HEAVY policy allows parallel path\n');
 
+const mechanicalQuestion = 'convert 8 select to shadcn Select';
+const mechanical = detectSignal({ question: mechanicalQuestion, inputSize: mechanicalQuestion.length });
+assert.strictEqual(mechanical.tier, 'SIGNAL_MECHANICAL', 'Batch UI conversion should be SIGNAL_MECHANICAL');
+assert.strictEqual(mechanical.handler, 'executor_pool', 'SIGNAL_MECHANICAL should route to executor_pool');
+const mechanicalPolicy = deriveToolPolicy(mechanical);
+assert.strictEqual(mechanicalPolicy.allows('executor_pool'), true, 'SIGNAL_MECHANICAL should allow executor_pool');
+assert.strictEqual(mechanicalPolicy.allows('composer_chain'), false, 'SIGNAL_MECHANICAL should block composer_chain by default');
+
+const criticalMechanical = detectSignal({ question: 'replace pattern payment gateway midtrans di 4 file', inputSize: 49 });
+assert.strictEqual(criticalMechanical.tier, 'SIGNAL_CRITICAL', 'High-risk domain should override SIGNAL_MECHANICAL');
+console.log('✅ SIGNAL_MECHANICAL routes to executor_pool and respects critical override\n');
+
 console.log('🎉 All signal policy tests passed!');
