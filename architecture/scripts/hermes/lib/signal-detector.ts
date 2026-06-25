@@ -3,7 +3,7 @@ import type { TaskRoute } from './task-router.js';
 import type { SignalRule, SignalRuleMatch } from './signal-rules.js';
 import { SIGNAL_RULES, matchRules } from './signal-rules.js';
 
-export type SignalTier = 'SIGNAL_LIGHT' | 'SIGNAL_MEDIUM' | 'SIGNAL_HEAVY' | 'SIGNAL_CRITICAL' | 'SIGNAL_CACHED';
+export type SignalTier = 'SIGNAL_LIGHT' | 'SIGNAL_MEDIUM' | 'SIGNAL_MECHANICAL' | 'SIGNAL_HEAVY' | 'SIGNAL_CRITICAL' | 'SIGNAL_CACHED';
 
 export type SignalDetectionInput = {
   question: string;
@@ -17,7 +17,7 @@ export type SignalDetectionInput = {
 
 export type SignalDetectionResult = {
   tier: SignalTier;
-  handler: 'nous_direct' | 'nous_composer_single' | 'composer_chain' | 'composer_chain_pm_gate' | 'cache_return';
+  handler: 'nous_direct' | 'nous_composer_single' | 'executor_pool' | 'composer_chain' | 'composer_chain_pm_gate' | 'cache_return';
   shouldCompress: boolean;
   maxRoles: number;
   estimatedTokens: number;
@@ -64,6 +64,7 @@ function resolveTier(
   mission?: MissionClassification,
   route?: TaskRoute,
 ): SignalTier {
+  // Critical always wins (high-risk domains override everything)
   const hasCriticalRule = matchedRules.some((r) => r.rule.tier === 'SIGNAL_CRITICAL');
   if (hasCriticalRule) return 'SIGNAL_CRITICAL';
 
@@ -72,6 +73,10 @@ function resolveTier(
   }
 
   if (route?.complexity === 'execution') return 'SIGNAL_CRITICAL';
+
+  // Mechanical: batch file transform / pattern replacement (below critical, above heavy)
+  const hasMechanicalRule = matchedRules.some((r) => r.rule.tier === 'SIGNAL_MECHANICAL');
+  if (hasMechanicalRule) return 'SIGNAL_MECHANICAL';
 
   const hasHeavyRule = matchedRules.some((r) => r.rule.tier === 'SIGNAL_HEAVY');
   if (hasHeavyRule || inputSize > 10000) return 'SIGNAL_HEAVY';
@@ -88,6 +93,7 @@ function handlerFor(tier: SignalTier): SignalDetectionResult['handler'] {
   switch (tier) {
     case 'SIGNAL_LIGHT': return 'nous_direct';
     case 'SIGNAL_MEDIUM': return 'nous_composer_single';
+    case 'SIGNAL_MECHANICAL': return 'executor_pool';
     case 'SIGNAL_HEAVY': return 'composer_chain';
     case 'SIGNAL_CRITICAL': return 'composer_chain_pm_gate';
     case 'SIGNAL_CACHED': return 'cache_return';
@@ -98,6 +104,7 @@ function maxRolesFor(tier: SignalTier): number {
   switch (tier) {
     case 'SIGNAL_LIGHT': return 0;
     case 'SIGNAL_MEDIUM': return 1;
+    case 'SIGNAL_MECHANICAL': return 8; // up to 8 parallel workers
     case 'SIGNAL_HEAVY': return 4;
     case 'SIGNAL_CRITICAL': return 5;
     case 'SIGNAL_CACHED': return 0;
@@ -108,6 +115,7 @@ function estimateTokens(tier: SignalTier, inputSize: number): number {
   switch (tier) {
     case 'SIGNAL_LIGHT': return 0;
     case 'SIGNAL_MEDIUM': return Math.min(inputSize, 10000);
+    case 'SIGNAL_MECHANICAL': return inputSize + 8 * 500;
     case 'SIGNAL_HEAVY': return inputSize + 4 * 500;
     case 'SIGNAL_CRITICAL': return inputSize + 5 * 500;
     case 'SIGNAL_CACHED': return 0;
@@ -150,6 +158,12 @@ export function deriveToolPolicy(signal: SignalDetectionResult): ToolPolicy {
       return {
         allows: (toolName: string) => !parallelTools.includes(toolName),
         maxInputTokens: 10000,
+        requiresSignal: true,
+      };
+    case 'SIGNAL_MECHANICAL':
+      return {
+        allows: (toolName: string) => toolName === 'executor_pool' || toolName === 'detect_signal' || toolName === 'action_gate' || toolName === 'mission_boundary_check',
+        maxInputTokens: 128000,
         requiresSignal: true,
       };
     case 'SIGNAL_HEAVY':

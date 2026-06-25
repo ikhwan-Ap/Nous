@@ -94,6 +94,37 @@ export const SIGNAL_RULES: SignalRule[] = [
     sizeCondition: { min: 10000 },
     description: 'Large input (>10K chars) auto-classified as heavy',
   },
+  // Mechanical: batch file transform / pattern replacement
+  {
+    id: 'SR-013',
+    tier: 'SIGNAL_MECHANICAL',
+    pattern: /\b(convert|replace|rename|refactor)\s+\d+\s*(file|component|select|import|module|class|function|variable)\b/i,
+    description: 'Batch convert/replace/rename across multiple files',
+  },
+  {
+    id: 'SR-014',
+    tier: 'SIGNAL_MECHANICAL',
+    pattern: /\b(replace\s+pattern|apply\s+template|bulk\s+replace|batch\s+(edit|transform|update|rename))\b/i,
+    description: 'Pattern replacement / template application across files',
+  },
+  {
+    id: 'SR-015',
+    tier: 'SIGNAL_MECHANICAL',
+    pattern: /\b(rename\s+import|rename\s+variable|rename\s+file|move\s+import)\b/i,
+    description: 'Rename/move import or variable across files',
+  },
+  {
+    id: 'SR-016',
+    tier: 'SIGNAL_MECHANICAL',
+    pattern: /\bconvert\s+\d+\s*(select|component|button|input|modal|table|form)\s+to\s+(shadcn|mui|antd|custom)\b/i,
+    description: 'Batch UI component conversion (e.g. convert 8 select to shadcn)',
+  },
+  {
+    id: 'SR-017',
+    tier: 'SIGNAL_MECHANICAL',
+    pattern: /\b(apply\s+same\s+template|apply\s+same\s+pattern)\s+to\s+multiple\b/i,
+    description: 'Apply same template/pattern to multiple components',
+  },
 ];
 
 export function matchRules(
@@ -126,8 +157,9 @@ export function highestTier(matches: SignalRuleMatch[]): SignalTier | null {
     SIGNAL_CACHED: 0,
     SIGNAL_LIGHT: 1,
     SIGNAL_MEDIUM: 2,
-    SIGNAL_HEAVY: 3,
-    SIGNAL_CRITICAL: 4,
+    SIGNAL_MECHANICAL: 3,
+    SIGNAL_HEAVY: 4,
+    SIGNAL_CRITICAL: 5,
   };
 
   let highest: SignalRuleMatch = matches[0];
