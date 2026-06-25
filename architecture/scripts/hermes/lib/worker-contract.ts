@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
-import { dirname, join, basename } from 'path';
+import { dirname, join, basename, normalize, resolve } from 'path';
 import { spawnSync } from 'child_process';
 
 export type WorkerVerdict = 'PASS' | 'FAIL' | 'NEEDS_REVIEW' | 'BLOCKED';
@@ -21,6 +21,9 @@ export type WorkerContract = {
 export type ContractParseResult =
   | { ok: true; contract: WorkerContract }
   | { ok: false; reason: string };
+
+export type PatchApplyResult = { path: string; applied: boolean; reason?: string; originalChars?: number; newChars?: number };
+type SafeCommandResult = { command: string; exitCode: number | null; stdoutTail: string; stderrTail: string; allowed?: boolean };
 
 const VERDICTS = new Set(['PASS', 'FAIL', 'NEEDS_REVIEW', 'BLOCKED']);
 
@@ -58,7 +61,7 @@ function extractJsonObject(text: string): string | null {
   return raw.slice(start, end + 1);
 }
 
-export function parseWorkerContract(answer: string, expectedRole: string): ContractParseResult {
+export function parseWorkerContract(answer: string, expectedRole = 'executor'): ContractParseResult {
   const jsonText = extractJsonObject(answer);
   if (!jsonText) return { ok: false, reason: 'json_not_found' };
   try {
@@ -104,18 +107,14 @@ export function writeWorkerArtifact(root: string, runId: string, role: string, a
 }
 
 export function summarizeContract(contract: WorkerContract): string {
-  const parts = [
+  return [
     `verdict=${contract.verdict}`,
     `confidence=${contract.confidence}`,
     `files=${contract.files.length}`,
     `blockers=${contract.blockers.length}`,
     `needsJudge=${contract.needsJudge}`,
-  ];
-  return parts.join(' ');
+  ].join(' ');
 }
-
-type SafeCommandResult = { command: string; exitCode: number | null; stdoutTail: string; stderrTail: string };
-export type PatchApplyResult = { path: string; applied: boolean; reason?: string };
 
 const SAFE_COMMANDS: Record<string, { projects?: string[]; cmd: string; args: string[]; cwd: (repoRoot: string) => string }> = {
   'hermes:typecheck': { projects: ['hermes'], cmd: 'npm', args: ['run', 'typecheck'], cwd: (repoRoot) => repoRoot },
@@ -135,11 +134,11 @@ export function runSafeExecutorCommands(commands: string[], repoRoot: string, en
   for (const requestedCommand of commands.slice(0, 5)) {
     const spec = SAFE_COMMANDS[requestedCommand];
     if (!spec) {
-      results.push({ command: requestedCommand, exitCode: null, stdoutTail: '', stderrTail: 'command_not_allowlisted' });
+      results.push({ command: requestedCommand, exitCode: null, stdoutTail: '', stderrTail: 'command_not_allowlisted', allowed: false });
       continue;
     }
     if (spec.projects && !spec.projects.includes(projectSlug)) {
-      results.push({ command: requestedCommand, exitCode: null, stdoutTail: '', stderrTail: `command_not_allowed_for_project:${projectSlug}` });
+      results.push({ command: requestedCommand, exitCode: null, stdoutTail: '', stderrTail: `command_not_allowed_for_project:${projectSlug}`, allowed: false });
       continue;
     }
     const executable = process.platform === 'win32' && spec.cmd === 'npm' ? 'npm.cmd' : spec.cmd;
@@ -149,6 +148,7 @@ export function runSafeExecutorCommands(commands: string[], repoRoot: string, en
       exitCode: res.status,
       stdoutTail: String(res.stdout || '').slice(-1200),
       stderrTail: String(res.stderr || '').slice(-1200),
+      allowed: true,
     });
   }
   return results;
@@ -157,20 +157,47 @@ export function runSafeExecutorCommands(commands: string[], repoRoot: string, en
 function isSafeRelativePath(path: string): boolean {
   return Boolean(path)
     && !path.includes('..')
-    && !path.includes('\\')
     && !path.startsWith('/')
     && !/^[A-Za-z]:/.test(path);
 }
 
-export function applyWorkerPatches(patches: WorkerPatch[], repoRoot: string, allowedFiles: string[], enabled: boolean, runId = 'manual', projectSlug = 'default'): PatchApplyResult[] {
+function globMatch(pattern: string, path: string): boolean {
+  if (!pattern.includes('*')) return pattern === path;
+  const parts = pattern.split('/');
+  const pathParts = path.split('/');
+  let pi = 0;
+  for (let gi = 0; gi < parts.length; gi++) {
+    const g = parts[gi];
+    if (g === '**') {
+      if (gi === parts.length - 1) return true;
+      const next = parts[gi + 1];
+      for (; pi < pathParts.length; pi++) {
+        if (globMatch(next, pathParts.slice(pi).join('/'))) return true;
+      }
+      return false;
+    }
+    if (g === '*') { pi++; continue; }
+    if (pi >= pathParts.length || g !== pathParts[pi]) return false;
+    pi++;
+  }
+  return pi === pathParts.length;
+}
+
+function isAllowedFile(rel: string, allowedFiles: string[]): boolean {
+  const normalized = rel.replace(/\\/g, '/');
+  return allowedFiles.some((pattern) => globMatch(pattern.replace(/\\/g, '/'), normalized));
+}
+
+export function applyWorkerPatches(patches: WorkerPatch[], repoRoot: string, allowedFiles: string[], enabled = true, runId = 'manual', projectSlug = 'default'): PatchApplyResult[] {
   if (!enabled) return [];
-  const allowed = new Set(allowedFiles.map((p) => p.replace(/\\/g, '/')));
   const results: PatchApplyResult[] = [];
   for (const item of patches.slice(0, 10)) {
     const rel = item.path.replace(/\\/g, '/');
     if (!isSafeRelativePath(rel)) { results.push({ path: item.path, applied: false, reason: 'unsafe_path' }); continue; }
-    if (!allowed.has(rel)) { results.push({ path: rel, applied: false, reason: 'outside_allowed_files' }); continue; }
-    const abs = join(repoRoot, rel);
+    if (!isAllowedFile(rel, allowedFiles)) { results.push({ path: rel, applied: false, reason: 'outside_allowed_files' }); continue; }
+    const abs = resolve(repoRoot, rel);
+    const root = normalize(repoRoot);
+    if (!normalize(abs).startsWith(root)) { results.push({ path: rel, applied: false, reason: 'unsafe_path' }); continue; }
     if (!existsSync(abs)) { results.push({ path: rel, applied: false, reason: 'missing_file' }); continue; }
     const before = readFileSync(abs, 'utf8');
     const count = before.split(item.oldString).length - 1;
@@ -178,8 +205,9 @@ export function applyWorkerPatches(patches: WorkerPatch[], repoRoot: string, all
     const backupPath = join(repoRoot, '.hermes', 'autoloop-backups', safeSegment(projectSlug), safeSegment(runId), rel + `.bak.${Date.now()}.${basename(rel)}`);
     ensureDir(dirname(backupPath));
     writeFileSync(backupPath, before, 'utf8');
-    writeFileSync(abs, before.replace(item.oldString, item.newString), 'utf8');
-    results.push({ path: rel, applied: true, reason: `backup:${backupPath}` });
+    const next = before.replace(item.oldString, item.newString);
+    writeFileSync(abs, next, 'utf8');
+    results.push({ path: rel, applied: true, reason: `backup:${backupPath}`, originalChars: before.length, newChars: next.length });
   }
   return results;
 }
@@ -200,12 +228,19 @@ export function restorePatchBackups(results: PatchApplyResult[], repoRoot: strin
   return restored;
 }
 
-export function needsJudgeFromContracts(contracts: WorkerContract[], badStatuses: number): boolean {
+export function needsJudgeFromContracts(contracts: WorkerContract[], badStatuses = 0): boolean {
   if (badStatuses > 0) return true;
   if (!contracts.length) return true;
   if (contracts.some((c) => c.needsJudge || c.confidence < 0.75)) return true;
   const verdicts = new Set(contracts.map((c) => c.verdict));
   if (verdicts.size > 1) return true;
   if (contracts.some((c) => c.verdict !== 'PASS')) return true;
-  return false;
+  const fileOwners = new Map<string, string[]>();
+  for (const contract of contracts) {
+    for (const patch of contract.patches) {
+      const rel = patch.path.replace(/\\/g, '/');
+      fileOwners.set(rel, [...(fileOwners.get(rel) || []), contract.role]);
+    }
+  }
+  return [...fileOwners.values()].some((owners) => new Set(owners).size > 1);
 }

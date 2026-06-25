@@ -110,6 +110,7 @@ export type AdvisorLoopOptions = {
   externalWorkerTools?: ExternalWorkerTool[];
   externalWorkerMaxBatches?: number;
   externalWorkerRunner?: ExternalWorkerAsyncRunner;
+  timeoutMs?: number;
 };
 
 function pickPipeline(pack: ContextPack): AdvisorStageConfig[] {

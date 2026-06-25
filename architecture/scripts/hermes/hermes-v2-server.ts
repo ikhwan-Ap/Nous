@@ -32,6 +32,8 @@ import { recordImplementationEvent, readImplementationEvents } from './lib/impl-
 import { inferExternalWorkerCraftRole, inferExternalWorkerLane, loadHermesLlmRuntimeConfig, planExternalWorkerBatches, type ExternalWorkerRole, type ExternalWorkerTool } from './lib/external-worker.js';
 import { bulkAddProviders, deleteProvider, fetch9routerModels, fetchModelsFromEndpoint, getApiKeyById, getApiKeyForGroup, getProviderModels, importModelsForGroup, importModelsForProvider, listProviders, testModelConnection, toggleProvider, toggleProviderGroup } from './lib/nine-router.js';
 import { modelDiscoverySnapshot, getAllRoles, clearDiscoveryCache } from './lib/model-discovery.js';
+import { runExecutorPool, type WorkerPatch } from './lib/executor-pool.js';
+import { persistExecutorPoolRun } from './lib/executor-persistence.js';
 
 const env = z.object({
   HERMES_ROOT: z.string().min(1).default(process.cwd()),
@@ -258,6 +260,7 @@ async function runHermes(question: string, messages?: ChatMessage[], projectSlug
     projectSlug: projectSlugOverride || activeProjectSlug,
     llm: llmOverride || llm,
     messages,
+    pmApproved: false,
   });
 }
 
@@ -646,7 +649,7 @@ function runAdvisorJob(job: AdvisorJobState, role: ContextPackRole, timeoutMs: n
       job.startedAt = new Date().toISOString();
       job.updatedAt = job.startedAt;
       job.concurrency = advisorQueueSnapshot();
-      const pack = buildContextPack({ hermesRoot: env.HERMES_ROOT, projectSlug: job.projectSlug, userInput: job.input, role });
+      const pack = buildContextPack({ hermesRoot: env.HERMES_ROOT, projectSlug: job.projectSlug, userInput: job.input, role, pmApproved: job.pmApproved, approvalScope: job.approvalScope ?? undefined });
       const route = routeTask({ userInput: job.input, mission: pack.mission.classification, evidence: pack.evidence.hits, memoryHit: false });
       job.summary = summarizeContextPack(pack);
       job.route = { complexity: route.complexity, primaryRole: route.primaryRole, escalateTo: route.escalateTo, maxIterations: route.maxIterations, verdict: route.verdict, reason: route.reason };
@@ -1803,6 +1806,66 @@ const server = createServer(async (req, res) => {
     }
     return;
   }
+  if (req.method === 'POST' && req.url === '/api/executor-pool/run') {
+    if (composeRateLimited(req)) {
+      res.writeHead(429, corsHeaders(req, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
+      res.end(JSON.stringify({ error: { message: 'executor pool rate limit exceeded', type: 'rate_limit_error' } }));
+      return;
+    }
+    try {
+      const body = await readJson(req) as { task?: unknown; patches?: unknown; allowedFiles?: unknown; pmApproved?: unknown; approvalScope?: unknown; safeExecutor?: unknown; externalWorkers?: unknown; workerCount?: unknown; workerTools?: unknown; commands?: unknown; projectSlug?: unknown };
+      const resolved = await resolveSession(req, body, { autoInit: true });
+      const task = typeof body.task === 'string' ? sanitizePromptInjection(body.task).sanitized.slice(0, 4000) : '';
+      const patchesRaw = Array.isArray(body.patches) ? body.patches : [];
+      const patches: WorkerPatch[] = patchesRaw.slice(0, 10).map((p: any) => ({
+        path: String(p?.path ?? ''),
+        oldString: String(p?.oldString ?? ''),
+        newString: String(p?.newString ?? ''),
+      })).filter((p: WorkerPatch) => p.path && p.oldString);
+      const allowedFiles = Array.isArray(body.allowedFiles)
+        ? body.allowedFiles.filter((p): p is string => typeof p === 'string').slice(0, 50).map((p) => p.replace(/\\/g, '/').trim()).filter((p) => p && !p.includes('..') && !p.startsWith('/') && !/^[A-Za-z]:/.test(p))
+        : [];
+      const commands = Array.isArray(body.commands) ? body.commands.filter((c): c is string => typeof c === 'string' && c.length > 0).slice(0, 5) : [];
+      const workerTools = Array.isArray(body.workerTools) ? body.workerTools.filter((v): v is ExternalWorkerTool => v === 'opencode' || v === 'claude-code').slice(0, 2) : undefined;
+      const runId = `exec_${Date.now()}_${randomUUID().slice(0, 8)}`;
+      const pmApproved = body.pmApproved === true;
+      const approvalScope = typeof body.approvalScope === 'string' ? body.approvalScope.trim().slice(0, 200) : '';
+      const result = runExecutorPool({
+        task,
+        patches,
+        allowedFiles,
+        pmApproved,
+        approvalScope,
+        safeExecutor: body.safeExecutor === true,
+        commands,
+        repoRoot: env.HERMES_ROOT,
+        hermesRoot: env.HERMES_ROOT,
+        runId,
+        projectSlug: resolved.projectSlug,
+        externalWorkers: body.externalWorkers === true,
+        workerCount: typeof body.workerCount === 'number' ? body.workerCount : undefined,
+        workerTools,
+      });
+      const persistence = await persistExecutorPoolRun({
+        databaseUrl: env.HERMES_DATABASE_URL,
+        jobId: runId,
+        projectSlug: resolved.projectSlug,
+        task,
+        pmApproved,
+        approvalScope,
+        allowedFiles,
+        result,
+      });
+      res.writeHead(result.status === 'blocked' ? 403 : result.status === 'needs_pm_review' ? 202 : 200, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ jobId: runId, project: resolved.projectSlug, persistence, ...result }));
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 500;
+      const msg = err instanceof Error ? err.message : String(err);
+      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ error: { message: msg } }));
+    }
+    return;
+  }
   if (req.method === 'GET' && (req.url === '/api/external-workers/status' || req.url.startsWith('/api/external-workers/status?'))) {
     res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
     res.end(JSON.stringify(externalWorkerStatusPayload()));
@@ -2298,6 +2361,7 @@ const server = createServer(async (req, res) => {
         showEvidence,
         fastLlm,
         maxLlmIterations,
+        pmApproved: false,
       });
       const presented = presentAnswer(result, req, { source, wantsDetail });
       const advisorMeta = await maybeAdvisorEnrich(sanitized);
