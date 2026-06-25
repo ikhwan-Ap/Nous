@@ -33,7 +33,7 @@ import { inferExternalWorkerCraftRole, inferExternalWorkerLane, loadHermesLlmRun
 import { bulkAddProviders, deleteProvider, fetch9routerModels, fetchModelsFromEndpoint, getApiKeyById, getApiKeyForGroup, getProviderModels, importModelsForGroup, importModelsForProvider, listProviders, testModelConnection, toggleProvider, toggleProviderGroup } from './lib/nine-router.js';
 import { modelDiscoverySnapshot, getAllRoles, clearDiscoveryCache } from './lib/model-discovery.js';
 import { runExecutorPool, type WorkerPatch } from './lib/executor-pool.js';
-import { persistExecutorPoolRun } from './lib/executor-persistence.js';
+import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun } from './lib/executor-persistence.js';
 import { getPersistedAdvisorJob, listPersistedAdvisorJobs } from './lib/advisor-persistence.js';
 
 const env = z.object({
@@ -1863,6 +1863,36 @@ const server = createServer(async (req, res) => {
       const status = err instanceof HttpError ? err.status : 500;
       const msg = err instanceof Error ? err.message : String(err);
       res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ error: { message: msg } }));
+    }
+    return;
+  }
+  if (req.method === 'GET' && (req.url === '/api/executor-pool/jobs' || req.url.startsWith('/api/executor-pool/jobs?'))) {
+    try {
+      const jobs = await listPersistedExecutorJobs(50);
+      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ generatedAt: new Date().toISOString(), count: jobs.length, jobs }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ error: { message: msg } }));
+    }
+    return;
+  }
+  if (req.method === 'GET' && req.url.startsWith('/api/executor-pool/jobs/')) {
+    try {
+      const id = decodeURIComponent(req.url.slice('/api/executor-pool/jobs/'.length).split('?')[0]);
+      const job = await getPersistedExecutorJob(id);
+      if (!job) {
+        res.writeHead(404, corsHeaders(req, { 'Content-Type': 'application/json' }));
+        res.end(JSON.stringify({ error: { message: 'executor pool job not found' } }));
+        return;
+      }
+      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify(job));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
       res.end(JSON.stringify({ error: { message: msg } }));
     }
     return;

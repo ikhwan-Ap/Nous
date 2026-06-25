@@ -570,19 +570,28 @@ Evidence:
 
 ### Phase 4: Artifact Registry
 
+Status: achieved for executor_pool MVP on 2026-06-25; broader advisor/patch-backup digest/size lifecycle remains partial.
+
 Goal: every generated artifact has lifecycle metadata.
 
 Tasks:
 
 - Add `artifact_registry` and `artifact_events` migrations.
-- Add helper module `lib/artifact-lifecycle.ts`.
-- Register `writeWorkerArtifact()` outputs.
+- Add persistence helper module. Implemented: `architecture/scripts/hermes/lib/executor-persistence.ts`.
+- Register executor_pool artifact outputs.
 - Register patch backups.
 - Generate digest and size.
 
 Acceptance:
 
 - Artifact dashboard can list generated/retained/promoted/dropped artifacts.
+
+Evidence:
+
+- Migration applied locally: `architecture/db/migrations/2026-06-25_executor_artifact_persistence.sql`.
+- Tables verified locally: `executor_jobs`, `artifact_registry`, `artifact_events`.
+- `artifact_registry` includes `lifecycle_state`, `path`, and `digest` columns.
+- Generated executor_pool artifacts are registered with lifecycle state `generated` and matching `artifact_events` rows.
 
 ### Phase 5: Retention Job
 
@@ -602,12 +611,14 @@ Acceptance:
 
 ### Phase 6: executor_pool Persistence Integration
 
+Status: achieved for direct executor_pool HTTP flow on 2026-06-25.
+
 Goal: executor_pool lands on the durable flow.
 
 Tasks:
 
-- Make executor_pool create `advisor_jobs(job_type='executor_pool')`.
-- Persist worker batches as stages.
+- Make executor_pool create durable job rows. Implemented table: `executor_jobs`.
+- Persist worker result and artifact list.
 - Persist worker judge output.
 - Register worker artifacts.
 - Register patch backups.
@@ -616,6 +627,13 @@ Acceptance:
 
 - executor_pool runs are fully auditable.
 - PM can inspect who changed what and why.
+
+Evidence:
+
+- `POST /api/executor-pool/run` persists `queued -> running -> finished` through `persistExecutorPoolRun()`.
+- `GET /api/executor-pool/jobs` lists persisted executor jobs.
+- `GET /api/executor-pool/jobs/:id` returns persisted job detail plus registered artifacts.
+- `worker_judge`, `allowed_files`, PM approval fields, result JSON, and artifact lifecycle events are queryable from PostgreSQL.
 
 ### Phase 7: Promotion To Evidence / Release
 
