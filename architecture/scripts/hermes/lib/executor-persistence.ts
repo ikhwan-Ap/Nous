@@ -969,7 +969,7 @@ export async function promoteToKnowledge(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[executor-persistence] promoteToKnowledge error:', msg);
-    return { ok: false, error: msg };
+    return { ok: false, reason: msg };
   } finally {
     if (client) try { client.release(); } catch { /* */ }
   }
