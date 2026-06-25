@@ -370,7 +370,59 @@ async function runStage(stage: AdvisorStageConfig, llm: LlmClient, question: str
   }
 }
 
-export async function runAdvisorLoop(opts: AdvisorLoopOptions): Promise<AdvisorRunResult> {
+async function persistAdvisorRun(result: AdvisorRunResult, opts: AdvisorLoopOptions): Promise<void> {
+  const databaseUrl = process.env.HERMES_DATABASE_URL || '';
+  if (!databaseUrl) return;
+  try {
+    const { Pool } = await import('pg');
+    const pool = new Pool({ connectionString: databaseUrl, max: 2, idleTimeoutMillis: 30_000 });
+    const client = await pool.connect();
+    try {
+      const projectSlug = opts.pack.repo.project || 'hermes';
+      let projectId: string | null = null;
+      const found = await client.query<{ id: string }>('SELECT id FROM projects WHERE slug = $1 LIMIT 1', [projectSlug]);
+      if (found.rows[0]?.id) projectId = found.rows[0]?.id;
+      else {
+        const created = await client.query<{ id: string }>('INSERT INTO projects (slug, name, type) VALUES ($1, $1, $2) RETURNING id', [projectSlug, 'hermes_v2']);
+        projectId = created.rows[0]?.id;
+      }
+      const jobId = opts.runId || `adv_${Date.now()}`;
+      const pipeline = opts.pipeline ?? PIPELINE_PRESETS[opts.pack.mission.ownership.riskLevel] ?? PIPELINE_PRESETS.low;
+      const totalDuration = result.stages.reduce((sum, s) => sum + (s.status === 'skipped' ? 0 : s.durationMs), 0);
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO advisor_jobs (id, project_id, project_slug, question, pipeline, verdict, reason, blocked_by_mission, pm_approved, run_mode, total_duration_ms, finished_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, now())
+         ON CONFLICT (id) DO UPDATE SET verdict=EXCLUDED.verdict, reason=EXCLUDED.reason, total_duration_ms=EXCLUDED.total_duration_ms, finished_at=now()`,
+        [jobId, projectId, projectSlug, opts.pack.mission.input.slice(0, 4000), JSON.stringify(pipeline.map(s => ({ role: s.role, timeoutMs: s.timeoutMs, required: s.required }))),
+         result.verdict, result.reason?.slice(0, 1000), result.blockedByMission, Boolean(opts.pmApproved), opts.parallel ? 'parallel' : 'sequential', totalDuration],
+      );
+      for (const stage of result.stages) {
+        const stageId = `stg_${jobId}_${stage.role}_${stage.model.replace(/[^a-zA-Z0-9]/g, '_')}`;
+        const answerSummary = stage.status === 'success' ? (stage as Extract<AdvisorStageOutcome, { status: 'success' }>).answer?.slice(0, 2000) : null;
+        const durationMs = stage.status === 'skipped' ? 0 : (stage as Extract<AdvisorStageOutcome, { status: 'success' | 'timeout' | 'error' }>).durationMs;
+        const stageReason = stage.status === 'error' ? (stage as Extract<AdvisorStageOutcome, { status: 'error' }>).reason?.slice(0, 500) || null : null;
+        const parseError = stage.status === 'success' && (stage as Extract<AdvisorStageOutcome, { status: 'success' }>).parseError ? (stage as Extract<AdvisorStageOutcome, { status: 'success' }>).parseError!.slice(0, 500) : null;
+        const artifactPath = stage.status !== 'skipped' ? ((stage as Extract<AdvisorStageOutcome, { status: 'success' | 'timeout' | 'error' }>).artifactPath || null) : null;
+        const executorResults = stage.status === 'success' ? ((stage as Extract<AdvisorStageOutcome, { status: 'success' }>).executorResults ? JSON.stringify((stage as Extract<AdvisorStageOutcome, { status: 'success' }>).executorResults) : null) : null;
+        const patchResults = stage.status === 'success' ? ((stage as Extract<AdvisorStageOutcome, { status: 'success' }>).patchResults ? JSON.stringify((stage as Extract<AdvisorStageOutcome, { status: 'success' }>).patchResults) : null) : null;
+        await client.query(
+          `INSERT INTO advisor_stages (id, job_id, project_id, role, model, status, duration_ms, reason, parse_error, answer_summary, artifact_path, attempts, executor_results, patch_results)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, $14::jsonb)
+           ON CONFLICT (id) DO NOTHING`,
+          [stageId, jobId, projectId, stage.role, stage.model, stage.status, durationMs,
+           stageReason, parseError, answerSummary, artifactPath,
+           JSON.stringify(stage.attempts || []),
+           executorResults, patchResults],
+        );
+      }
+      await client.query('COMMIT');
+    } catch { await client.query('ROLLBACK').catch(() => undefined); }
+    finally { client.release(); await pool.end().catch(() => undefined); }
+  } catch { /* silent best-effort */ }
+}
+
+async function runAdvisorLoopInner(opts: AdvisorLoopOptions): Promise<AdvisorRunResult> {
   const pack = opts.pack;
   const mission = pack.mission.classification;
   const pmApproved = isPmApproved(opts);
@@ -603,4 +655,10 @@ export async function runAdvisorLoop(opts: AdvisorLoopOptions): Promise<AdvisorR
   }
 
   return { verdict: getEscalationVerdict(escalation.tier), reason: escalation.action, pack, stages: outcomes, blockedByMission: false };
+}
+
+export async function runAdvisorLoop(opts: AdvisorLoopOptions): Promise<AdvisorRunResult> {
+  const result = await runAdvisorLoopInner(opts);
+  void persistAdvisorRun(result, opts);
+  return result;
 }
