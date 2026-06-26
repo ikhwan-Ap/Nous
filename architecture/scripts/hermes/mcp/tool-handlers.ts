@@ -1,0 +1,1156 @@
+/**
+ * R2B.1–R2B.4 — Extracted MCP tool handlers.
+ *
+ * Batch history:
+ *   R2B.1: 8 low-dependency handlers (no LLM/artifact/executor)
+ *   R2B.2: Wired into hermes-mcp-server.ts via McpHandlerContext
+ *   R2B.3: 8 repo tool handlers (repo_status..repo_search)
+ *   R2B.4: 9 context/memory/LLM handlers (governance_memory_search..project_brief)
+ *
+ * Future batch: R2B.5 composer/executor handlers.
+ */
+
+import { resolve, join, normalize, isAbsolute } from 'path';
+import type { McpHandlerContext, McpToolArgs, McpToolHandler } from './handler-context.js';
+import type { SubjectProject } from '../lib/project-context-router.js';
+import {
+  classifyProjectContext,
+  formatProjectContextFooter,
+  projectContextRetrievalFailureMessage,
+} from '../lib/project-context-router.js';
+import {
+  getRegistryIndex,
+  lookupRegistry,
+  lookupClassification,
+  isPathBlockedByClassification,
+} from '../lib/registry-index.js';
+import { actionGate, type ActionGateFlowConfig } from '../lib/action-gate.js';
+import { classifyMission } from '../lib/mission-classifier.js';
+import { runtimeStateSummary } from '../lib/runtime-state.js';
+import {
+  repoStatus,
+  repoDiffStat,
+  repoDiffFiles,
+  repoDiffHunks,
+  repoShowCommit,
+  repoRecentCommits,
+  repoReadFile,
+  repoSearch,
+} from '../lib/repo-tools.js';
+// R2B.4 imports
+import { searchSourcesForTopic, searchSources, buildContext, aggregateConfidence } from '../lib/search.js';
+import { isSmallTalk } from '../lib/small-talk.js';
+import { critique } from '../lib/critic.js';
+import { recordLlmMetric } from '../lib/llm-metrics.js';
+import { storeFeedback, storeKnowledge, classifyDomain, recallMemory, scanPriorWork, trustTier, memoryStats } from '../lib/memory.js';
+import { buildContextPack, buildContextPackAsync, summarizeContextPack, type ContextPackRole } from '../lib/context-pack.js';
+import { routeTask } from '../lib/task-router.js';
+import { getTaskIndex, summarizeTaskIndex, buildProjectBrief, formatProjectBrief } from '../lib/task-source.js';
+import type { LlmRole } from '../lib/llm.js';
+import { getCacheStats } from '../lib/compression-cache.js';
+import { requestContextCompaction } from '../lib/context-budget.js';
+import { reconcileHighRisk } from '../lib/reconcile.js';
+import { detectSignal, deriveToolPolicy, formatPolicyRefusal } from '../lib/signal-detector.js';
+import { buildPmPersona } from '../lib/pm-persona.js';
+import { quietMatchFor } from '../lib/quiet-assistant.js';
+import { getCodeIndex } from '../lib/code-index.js';
+import { runComposerChain, runParallelComposerChain, evaluateQuality, type QualityEvaluation, type QualityCriteria } from '../lib/composer-chain.js';
+import { runExecutorPool, type WorkerPatch } from '../lib/executor-pool.js';
+import { aggregateResults } from '../lib/aggregator.js';
+import { resolveConflicts } from '../lib/conflict-resolver.js';
+import { existsSync, readFileSync } from 'fs';
+import type { RoleOutput } from '../lib/artifact-registry.js';
+import { parseTelegramEnv, DEFAULTS } from '../lib/runtime-config.js';
+
+export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpToolHandler> {
+
+  // ── Repo-tool helpers (extracted from hermes-mcp-server.ts) ──
+
+  function projectSlugFromArgs(args: McpToolArgs): string {
+    const slug = typeof args.projectSlug === 'string' ? args.projectSlug.trim() : '';
+    return slug || ctx.projectSlug;
+  }
+
+  function resolveProjectCwd(projectSlug: string): string {
+    const sibling = resolve(ctx.hermesRoot, '..', projectSlug);
+    // ctx.monorepoRoot is pre-resolved join(HERMES_ROOT, '..', PROJECT_SLUG)
+    return projectSlug === ctx.projectSlug ? ctx.monorepoRoot : sibling;
+  }
+
+  function sanitizeRepoPath(raw: string): string {
+    const path = raw.trim().replace(/\\/g, '/');
+    if (!path) throw new Error('path is required');
+    if (isAbsolute(path)) throw new Error('absolute paths are not allowed');
+    const normalized = normalize(path).replace(/\\/g, '/');
+    if (normalized === '..' || normalized.startsWith('../') || normalized.includes('/../')) {
+      throw new Error('path traversal is not allowed');
+    }
+    return normalized.replace(/^\.\//, '');
+  }
+
+  function safeFilesList(value: unknown): string[] {
+    if (!Array.isArray(value)) return [];
+    return value.map((item) => sanitizeRepoPath(String(item ?? ''))).filter(Boolean).slice(0, 50);
+  }
+
+  function registryGatePath(path: string, projectSlug: string): { blocked: boolean; reason?: string; classification?: unknown } {
+    const idx = getRegistryIndex(ctx.hermesRoot, projectSlug);
+    const classification = lookupClassification(idx, path);
+    const allowSensitive = (classification?.authorityLevel ?? 99) <= 2 && classification?.lifecycle === 'active';
+    const blocked = isPathBlockedByClassification(classification, { allowSensitive });
+    if (blocked) return { blocked: true, reason: 'blocked_by_registry', classification };
+    return { blocked: false, classification };
+  }
+
+  // ── R2B.4 helpers (extracted from hermes-mcp-server.ts) ──
+
+  function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  }
+
+  function fallbackRolesFor(role: string): string[] {
+    if (role === 'planner') return ['reviewer', 'audit', 'light'];
+    if (role === 'architect') return ['planner', 'reviewer', 'light'];
+    if (role === 'reviewer') return ['audit', 'light'];
+    if (role === 'audit') return ['reviewer', 'light'];
+    return ['light'];
+  }
+
+  function chunkText(text: string, size: number): string[] {
+    const chunks: string[] = [];
+    for (let i = 0; i < text.length; i += size) {
+      chunks.push(text.slice(i, i + size));
+    }
+    return chunks;
+  }
+
+  async function summarizeContextChunks(question: string, context: string, finalRole: string, chunkRole: string, chunkSize: number): Promise<{ context: string; chunks: number; failedChunks: number; chunkRole: string }> {
+    const chunks = chunkText(context, chunkSize).slice(0, 8);
+    const summaries: string[] = [];
+    let failedChunks = 0;
+    for (const chunk of chunks) {
+      try {
+        const summary = await ctx.llm.chat(question, chunk, chunkRole as LlmRole);
+        if (summary) summaries.push(summary);
+        else failedChunks++;
+      } catch { failedChunks++; }
+    }
+    const merged = summaries.join('\n\n');
+    if (!merged) return { context: context.slice(0, chunkSize), chunks: chunks.length, failedChunks, chunkRole };
+    // Second pass: synthesize merged summaries into final role context
+    if (summaries.length > 1) {
+      try {
+        const finalSummary = await ctx.llm.chat(question, merged, finalRole as LlmRole);
+        if (finalSummary) return { context: finalSummary, chunks: chunks.length, failedChunks, chunkRole };
+      } catch { /* use merged */ }
+    }
+    return { context: merged, chunks: chunks.length, failedChunks, chunkRole };
+  }
+
+  function searchSourcesOpts() {
+    return searchSourcesForTopic({
+      hermesRoot: ctx.hermesRoot,
+      monorepoRoot: ctx.monorepoRoot,
+      hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+      projectSlug: ctx.projectSlug,
+    }, 'project');
+  }
+
+  function registryIdx() {
+    return getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+  }
+
+  function contextPackOpts() {
+    return {
+      hermesRoot: ctx.hermesRoot,
+      monorepoRoot: ctx.monorepoRoot,
+      hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+      projectSlug: ctx.projectSlug,
+    };
+  }
+
+  // ── Handlers ──
+
+  return {
+    // R2B.1 — Classification / gateway
+    runtime_state: () => runtimeStateSummary(),
+
+    classify_project_context: (args: McpToolArgs) => {
+      const question = String(args.question ?? '').trim();
+      if (!question) throw new Error('question is required');
+      const manualOverride = args.manualOverride as SubjectProject | undefined;
+      return classifyProjectContext({ question, manualOverride: manualOverride ?? null });
+    },
+
+    retrieval_failure_message: (args: McpToolArgs) => {
+      const question = String(args.question ?? '').trim();
+      const manualOverride = args.manualOverride as SubjectProject | undefined;
+      const c = classifyProjectContext({ question, manualOverride: manualOverride ?? null });
+      return { message: projectContextRetrievalFailureMessage(c), context: c };
+    },
+
+    posture_footer: (args: McpToolArgs) => {
+      const question = String(args.question ?? '').trim();
+      const manualOverride = args.manualOverride as SubjectProject | undefined;
+      const c = classifyProjectContext({ question, manualOverride: manualOverride ?? null });
+      return { footer: formatProjectContextFooter(c), context: c };
+    },
+
+    // R2B.1 — Safety / gate
+    action_gate: (args: McpToolArgs) => {
+      const action = String(args.action ?? '').trim();
+      if (!action) throw new Error('action is required');
+      const verdict = actionGate(action, { flowBriefs: ctx.flowBriefs, flowFromText: ctx.flowFromText });
+      return { verdict: verdict ?? 'no_match', input: action };
+    },
+
+    mission_boundary_check: (args: McpToolArgs) => {
+      const question = String(args.question ?? '').trim();
+      if (!question) throw new Error('question is required');
+      return classifyMission(question, { projectSlug: ctx.projectSlug });
+    },
+
+    // R2B.1 — Registry
+    registry_lookup: (args: McpToolArgs) => {
+      const path = String(args.path ?? '').trim();
+      if (!path) throw new Error('path is required');
+      const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+      const entry = lookupRegistry(idx, path);
+      const classification = lookupClassification(idx, path);
+      const allowSensitive = (classification?.authorityLevel ?? 99) <= 2 && classification?.lifecycle === 'active';
+      const blocked = isPathBlockedByClassification(classification, { allowSensitive });
+      return { entry, classification, blocked, hardBlocks: idx.hardBlocks };
+    },
+
+    list_briefs: () => {
+      const briefs = ctx.flowBriefs as ActionGateFlowConfig;
+      return Object.entries(briefs).map(([key, v]) => ({
+        topic: key,
+        label: v.label,
+        file: v.file,
+        aliases: ctx.flowAliases[key]?.source ?? null,
+      }));
+    },
+
+    // R2B.3 — Repo tools
+    repo_status: (args: McpToolArgs) => {
+      const slug = projectSlugFromArgs(args);
+      const cwd = resolveProjectCwd(slug);
+      const status = repoStatus(cwd);
+      return { projectSlug: slug, cwd, status: status ?? null };
+    },
+
+    repo_diff_stat: (args: McpToolArgs) => {
+      const slug = projectSlugFromArgs(args);
+      const base = typeof args.base === 'string' ? args.base.trim() : undefined;
+      const cwd = resolveProjectCwd(slug);
+      const stat = repoDiffStat(cwd, base);
+      return { projectSlug: slug, base: base || 'HEAD', stat: stat ?? null };
+    },
+
+    repo_diff_files: (args: McpToolArgs) => {
+      const slug = projectSlugFromArgs(args);
+      const base = typeof args.base === 'string' ? args.base.trim() : undefined;
+      const cwd = resolveProjectCwd(slug);
+      const files = repoDiffFiles(cwd, base);
+      return { projectSlug: slug, base: base || 'HEAD', files: files ?? [] };
+    },
+
+    repo_diff_hunks: (args: McpToolArgs) => {
+      const slug = projectSlugFromArgs(args);
+      const files = safeFilesList(args.files);
+      const maxLines = Math.max(1, Math.min(1000, Number(args.maxLines) || 200));
+      const cwd = resolveProjectCwd(slug);
+      const hunks = repoDiffHunks(cwd, files.length ? files : undefined, maxLines);
+      return { projectSlug: slug, files, maxLines, hunks: hunks ?? [] };
+    },
+
+    repo_show_commit: (args: McpToolArgs) => {
+      const slug = projectSlugFromArgs(args);
+      const hash = String(args.hash ?? '').trim();
+      if (!hash) throw new Error('hash is required');
+      const cwd = resolveProjectCwd(slug);
+      const commit = repoShowCommit(cwd, hash);
+      return { projectSlug: slug, hash, commit: commit ?? null };
+    },
+
+    repo_recent_commits: (args: McpToolArgs) => {
+      const slug = projectSlugFromArgs(args);
+      const limit = Math.max(1, Math.min(50, Number(args.limit) || 10));
+      const cwd = resolveProjectCwd(slug);
+      const commits = repoRecentCommits(cwd, limit);
+      return { projectSlug: slug, limit, commits: commits ?? [] };
+    },
+
+    repo_read_file: (args: McpToolArgs) => {
+      const slug = projectSlugFromArgs(args);
+      const path = sanitizeRepoPath(String(args.path ?? ''));
+      const maxChars = Math.max(1, Math.min(100000, Number(args.maxChars) || 60000));
+      const gate = registryGatePath(path, slug);
+      if (gate.blocked) {
+        return { projectSlug: slug, path, blocked: true, reason: gate.reason, classification: gate.classification, content: null };
+      }
+      const cwd = resolveProjectCwd(slug);
+      const content = repoReadFile(cwd, path);
+      if (content && content.length > maxChars) {
+        return { projectSlug: slug, path, truncated: true, maxChars, totalChars: content.length, content: content.slice(0, maxChars) + '\n\n[... truncated ...]' };
+      }
+      return { projectSlug: slug, path, truncated: false, content: content ?? null };
+    },
+
+    repo_search: (args: McpToolArgs) => {
+      const slug = projectSlugFromArgs(args);
+      const query = String(args.query ?? '').trim();
+      if (!query) throw new Error('query is required');
+      const limit = Math.max(1, Math.min(200, Number(args.limit) || 50));
+      const cwd = resolveProjectCwd(slug);
+      const results = repoSearch(cwd, query);
+      const hits = (results ?? []).slice(0, limit);
+      return { projectSlug: slug, query, limit, hits, total: (results ?? []).length };
+    },
+
+    // ── R2B.4 — Context / Memory / LLM handlers ──
+
+    governance_memory_search: (args: McpToolArgs) => {
+      const query = String(args.query ?? '').trim();
+      if (!query) throw new Error('query is required');
+      const limit = Math.max(1, Math.min(20, Number(args.limit ?? 8)));
+      const sources = searchSourcesForTopic({
+        hermesRoot: ctx.hermesRoot,
+        monorepoRoot: ctx.monorepoRoot,
+        hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+        projectSlug: ctx.projectSlug,
+      }, 'project');
+      const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+      const all = searchSources(query, sources, limit * 2, idx);
+      const authoritative = all.filter((h) => h.trust !== 'unverified').slice(0, limit);
+      return {
+        query,
+        confidence: aggregateConfidence(authoritative),
+        hits: authoritative.map((h) => ({ path: h.path, trust: h.trust, score: h.score, snippet: h.snippet.slice(0, 600) })),
+        previewContext: buildContext(authoritative, 4000, { meta: false }),
+      };
+    },
+
+    critique_answer: (args: McpToolArgs) => {
+      const question = String(args.question ?? '').trim();
+      const answer = String(args.answer ?? '').trim();
+      if (!question || !answer) throw new Error('question and answer are required');
+      const iterations = Math.max(0, Math.min(5, Number(args.iterations ?? 1)));
+      const sources = searchSourcesForTopic({
+        hermesRoot: ctx.hermesRoot,
+        monorepoRoot: ctx.monorepoRoot,
+        hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+        projectSlug: ctx.projectSlug,
+      }, 'project');
+      const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+      const hits = searchSources(question, sources, 10, idx);
+      const baseConfidence = aggregateConfidence(hits);
+      const report = critique({ question, answer, hits, iterations, baseConfidence });
+      return { ...report, baseConfidence, hitCount: hits.length };
+    },
+
+    synthesize_with_role: async (args: McpToolArgs) => {
+      const question = String(args.question ?? '').trim();
+      const role = String(args.role ?? '').trim();
+      if (!question || !role) throw new Error('question and role are required');
+      if (!ctx.llmRoles.includes(role as any)) throw new Error(`role must be one of ${ctx.llmRoles.join(', ')}`);
+      if (!ctx.llm.hasConfig()) throw new Error('Hermes LLM config (config/hermes-llm.json) not loaded');
+      if (isSmallTalk(question)) {
+        return {
+          role,
+          model: ctx.llm.modelFor(role as any),
+          answer: 'Halo! Saya Hermes Assistant. Ada yang bisa saya bantu terkait project?',
+          hadEvidence: false,
+          llmUsed: false,
+          awareness: 'SMALL_TALK',
+        };
+      }
+      const useEvidence = args.useProjectEvidence !== false;
+      const providedContext = typeof args.context === 'string' ? args.context.trim() : '';
+      let context = '';
+      let contextSource = 'none';
+      if (providedContext && providedContext.length > 30) {
+        context = providedContext;
+        contextSource = 'compose_context';
+      } else if (useEvidence) {
+        const sources = searchSourcesForTopic({
+          hermesRoot: ctx.hermesRoot,
+          monorepoRoot: ctx.monorepoRoot,
+          hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+          projectSlug: ctx.projectSlug,
+        }, 'project');
+        const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+        const hits = searchSources(question, sources, 8, idx);
+        const budgetChars = role === 'planner' ? 48000 : (role === 'architect' ? 60000 : 24000);
+        context = buildContext(hits, budgetChars, { meta: false }) || 'No internal context found.';
+        const dbUrl = process.env.HERMES_DATABASE_URL || '';
+        if (dbUrl) {
+          try {
+            const memoryDeps = { databaseUrl: dbUrl, projectSlug: ctx.projectSlug, topic: 'project' as const, minTrustTier: trustTier('promoted') };
+            const memoryHit = await recallMemory(memoryDeps, question);
+            if (memoryHit) {
+              context += '\n\n## Memory Recall\n' + `Topic: ${memoryHit.topic}\nQ: ${memoryHit.question}\nA: ${memoryHit.answer}`;
+            }
+          } catch { /* silently skip if DB fails */ }
+        }
+        if (args.includePriorWork === true) {
+          const priorWork = scanPriorWork(ctx.hermesRoot, question);
+          if (priorWork.length) {
+            context += '\n\n## Prior Work\n' + priorWork.map(p => `- ${p.source}: ${p.line}`).join('\n');
+          }
+        }
+        contextSource = 'internal';
+      } else {
+        context = 'General software engineering question. No project evidence is loaded.';
+      }
+      const chunkSize = clampNumber(args.chunkSizeChars, 10000, 4000, 16000);
+      const chunkRoleRaw = String(args.chunkRole ?? 'light').trim();
+      const chunkRole = ['light', 'reviewer', 'audit'].includes(chunkRoleRaw) ? chunkRoleRaw : 'light';
+      const shouldChunk = args.chunked === true || context.length > 16000;
+      const originalContextLength = context.length;
+      let chunkInfo: { chunks: number; failedChunks: number; chunkRole: string } | null = null;
+      const startTime = Date.now();
+      if (shouldChunk && context.length > chunkSize) {
+        const summarized = await summarizeContextChunks(question, context, role, chunkRole, chunkSize);
+        context = summarized.context;
+        chunkInfo = { chunks: summarized.chunks, failedChunks: summarized.failedChunks, chunkRole: summarized.chunkRole };
+      }
+      let usedRole = role;
+      let answer = await ctx.llm.chat(question, context, role as any);
+      const fallbackTried: string[] = [];
+      const fallbackEnabled = args.disableFallback !== true;
+      if (!answer && fallbackEnabled) {
+        for (const candidate of fallbackRolesFor(role)) {
+          fallbackTried.push(candidate);
+          const fallbackAnswer = await ctx.llm.chat(question, context, candidate as any);
+          if (fallbackAnswer) {
+            answer = fallbackAnswer;
+            usedRole = candidate;
+            break;
+          }
+        }
+      }
+      const latencyMs = Date.now() - startTime;
+      const model = ctx.llm.modelFor(usedRole as any);
+      const chunkingSignal = (() => {
+        if (!chunkInfo) return null;
+        const originalChars = originalContextLength;
+        const chunkCount = chunkInfo.chunks;
+        const estimatedTimeSec = chunkCount * 15;
+        const cost = chunkCount <= 2 ? 'low' : chunkCount <= 4 ? 'medium' : 'high';
+        return {
+          active: true,
+          chunks: chunkCount,
+          originalChars,
+          chunkSize,
+          estimatedTime: `${estimatedTimeSec}s`,
+          cost,
+          suggestion: cost === 'high'
+            ? 'Context > 100k. Consider narrowing scope or disabling includePriorWork.'
+            : cost === 'medium'
+            ? 'Context > 40k. Chunking active for stability.'
+            : 'Chunking active for large context.',
+          autoAction: cost === 'high' && args.includePriorWork === true
+            ? { type: 'reduce_scope', action: 'retry_with_includePriorWork_false', reason: 'Large context caused heavy chunking. Prior work added significant overhead.' }
+            : null,
+        };
+      })();
+      const inputTokensEst = Math.round((question.length + context.length) / 4);
+      const outputLength = answer?.length || 0;
+      const outputTokensEst = Math.round(outputLength / 4);
+      const status = answer ? 'ok' : 'error';
+      recordLlmMetric({
+        role: usedRole,
+        model,
+        provider: 'hermes-composer',
+        inputTokensEst,
+        outputLength: outputTokensEst,
+        latencyMs,
+        status: status as any,
+        escalationHops: 0,
+        at: new Date().toISOString(),
+      });
+      return {
+        role,
+        actualRole: usedRole,
+        model,
+        answer,
+        hadEvidence: useEvidence && context.length > 30,
+        llmUsed: true,
+        contextSource,
+        contextLength: context.length,
+        originalContextLength,
+        chunked: Boolean(chunkInfo),
+        chunkInfo,
+        chunking: chunkingSignal,
+        fallback: { enabled: fallbackEnabled, tried: fallbackTried, used: usedRole !== role ? usedRole : null },
+        handoff: {
+          needsNextRole: role === 'architect',
+          nextRole: role === 'architect' ? 'planner' : undefined,
+          requiresPmApproval: false,
+        },
+        tokens: { inputTokensEst, outputTokensEst, totalTokensEst: inputTokensEst + outputTokensEst },
+        latencyMs,
+      };
+    },
+
+    record_answer_learning: async (args: McpToolArgs) => {
+      const question = String(args.question ?? '').trim();
+      const answer = String(args.answer ?? '').trim();
+      const source = String(args.source ?? 'nous').trim() || 'nous';
+      if (!question || !answer) throw new Error('question and answer are required');
+      const sources = searchSourcesForTopic({
+        hermesRoot: ctx.hermesRoot,
+        monorepoRoot: ctx.monorepoRoot,
+        hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+        projectSlug: ctx.projectSlug,
+      }, 'project');
+      const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+      const hits = searchSources(question, sources, 10, idx);
+      const baseConfidence = aggregateConfidence(hits);
+      const report = critique({ question, answer, hits, iterations: 0, baseConfidence });
+      const deps = { databaseUrl: process.env.HERMES_DATABASE_URL || '', projectSlug: ctx.projectSlug, topic: 'project' as const };
+      let stored = false;
+      if (report.verdict !== 'discuss_further' && report.confidence >= 50) {
+        await storeKnowledge(deps, {
+          question,
+          answer,
+          domain: classifyDomain(question),
+          evidence: hits,
+          sources: hits.map((h) => h.path),
+          confidence: report.confidence,
+          trustLabel: report.verdict,
+          llmModel: source,
+          llmIterations: 0,
+        });
+        stored = Boolean(process.env.HERMES_DATABASE_URL);
+      } else {
+        await storeFeedback(deps, { question, priorAnswer: answer, feedbackType: 'reject', detail: `record_answer_learning rejected: ${report.verdict}/${report.confidence}` });
+      }
+      return { stored, source, critique: report, baseConfidence, hitCount: hits.length, memoryConfigured: Boolean(process.env.HERMES_DATABASE_URL) };
+    },
+
+    llm_models: () => {
+      const roles: Record<string, string> = {};
+      for (const r of ctx.llmRoles) roles[r] = ctx.llm.modelFor(r as any);
+      return { hasConfig: ctx.llm.hasConfig(), roles };
+    },
+
+    compose_context: async (args: McpToolArgs) => {
+      const question = String(args.question ?? '').trim();
+      if (!question) throw new Error('question is required');
+      const role = (typeof args.role === 'string' ? args.role : 'planner') as ContextPackRole;
+      const pack = await buildContextPackAsync({
+        ...contextPackOpts(),
+        userInput: question,
+        role,
+      });
+      const route = routeTask({ userInput: question, mission: pack.mission.classification, evidence: pack.evidence.hits, memoryHit: false });
+      const suggestedModel = route.primaryRole ? ctx.llm.modelFor(route.primaryRole as any) : null;
+      return {
+        summary: summarizeContextPack(pack),
+        mission: pack.mission.classification,
+        posture: pack.mission.classification.responsePosture,
+        authority: pack.authority,
+        scope: pack.mission.scope.mode,
+        evidenceCount: pack.evidence.hits.length,
+        confidenceBase: pack.evidence.confidenceBase,
+        route: {
+          complexity: route.complexity,
+          primaryRole: route.primaryRole,
+          escalateTo: route.escalateTo,
+          maxIterations: route.maxIterations,
+          verdict: route.verdict,
+          reason: route.reason,
+        },
+        suggestedModel,
+        context: pack.context.trimmed?.context ?? '',
+        contextSource: 'compose_context',
+        contextLength: pack.context.trimmed?.context?.length ?? 0,
+        note: process.env.HERMES_P003_OPEN === 'true'
+          ? 'Read-only routing plan. P-003 OPEN — execution allowed with review gate. Full pipeline active: architect -> planner -> executor -> reviewer -> audit.'
+          : 'Read-only routing plan. Execution stays BLOCKED (P-003); call synthesize_with_role(role) for the actual answer. When context is needed, pass `context` from this response to synthesize_with_role.',
+      };
+    },
+
+    project_brief: (args: McpToolArgs) => {
+      const idx = getTaskIndex({ hermesRoot: ctx.hermesRoot, monorepoRoot: ctx.monorepoRoot });
+      const limit = Math.max(1, Math.min(10, Number(args.limit) || 5));
+      const brief = buildProjectBrief(idx, limit);
+      const formatted = formatProjectBrief(brief);
+      return {
+        mode: 'project_brief',
+        summary: brief.summary,
+        formatted,
+        stats: {
+          activeCount: brief.activeCount,
+          waitingPmCount: brief.waitingPmCount,
+          actionableCount: brief.actionableCount,
+          blockedCount: brief.blockedCount,
+          uncategorizedCount: brief.uncategorizedCount,
+        },
+        topTasks: brief.topTasks,
+        note: 'Hermes pre-processed task summary. Nous tinggal presentasi dengan bahasa natural. Jauh lebih hemat dari task_index(mode=full).',
+      };
+    },
+
+    governance_health_check: async (args: McpToolArgs) => {
+      const question = String(args.question ?? 'Hermes governance health check').trim();
+      const dbUrl = process.env.HERMES_DATABASE_URL || '';
+      const cache = getCacheStats();
+      const mem = dbUrl ? await memoryStats({ databaseUrl: dbUrl, projectSlug: ctx.projectSlug, topic: 'hermes_meta' }, { limit: 5 }) : null;
+      const recalled = dbUrl ? await recallMemory({ databaseUrl: dbUrl, projectSlug: ctx.projectSlug, topic: 'hermes_meta', allowUnknownFallback: true, minTrustTier: trustTier('llm_general') }, question) : null;
+      const pack = buildContextPack({
+        ...contextPackOpts(),
+        userInput: question,
+        role: 'general',
+      });
+      const sharedContextChars = pack.context.trimmed?.context.length ?? 0;
+      return {
+        status: 'ok',
+        seams: {
+          compressionCache: {
+            available: true,
+            totalEntries: cache.totalEntries,
+            totalSaved: cache.totalSaved,
+            avgCompression: cache.avgCompression,
+          },
+          memory: {
+            databaseConfigured: Boolean(dbUrl),
+            statsAvailable: Boolean(mem),
+            totalKnowledge: mem?.totalKnowledge ?? null,
+            activeKnowledge: mem?.activeKnowledge ?? null,
+            recentCount: mem?.recent.length ?? null,
+            recallHit: Boolean(recalled),
+            recallTrust: recalled?.trustLabel ?? null,
+          },
+          parallelContextSharing: {
+            ready: sharedContextChars > 0,
+            sharedContextChars,
+            evidenceHits: pack.evidence.hits.length,
+            note: 'parallel_composer_chain prebuilds shared context once for hybrid/project_evidence and passes it to all roles; packet_only stays lean.',
+          },
+        },
+      };
+    },
+
+    request_context_compaction: (args: McpToolArgs) => {
+      const reason = String(args.reason ?? '').trim();
+      if (!reason) throw new Error('reason is required');
+      const targetRatio = typeof args.targetRatio === 'number' ? args.targetRatio : undefined;
+      const preserve = Array.isArray(args.preserve) ? args.preserve.filter((s: unknown) => typeof s === 'string') as string[] : [];
+      const activeContext = [
+        `reason=${reason}`,
+        `targetRatio=${targetRatio ?? 'default'}`,
+        `preserve=${preserve.join(', ')}`,
+        `project=${ctx.projectSlug}`,
+        `runtime=mcp`,
+      ].join('\n');
+      const result = requestContextCompaction(activeContext, { reason, targetRatio, preserve });
+      return {
+        requested: true,
+        reason,
+        targetRatio,
+        preserve,
+        status: result.compacted ? 'compacted' : 'accepted',
+        result,
+        note: result.compacted
+          ? 'MCP-local context payload compacted. Host agent/runtime must apply returned summary to active model context.'
+          : 'Compaction request accepted. Current MCP-local payload already within budget; host agent/runtime may still compact outer conversation context.',
+      };
+    },
+
+    // ── R2B.5a — Mid-tier handlers (detect_signal, reconcile_high_risk, task_index, quiet_decision_lookup, code_index_summary, registry_overview) ──
+
+    detect_signal: async (args: McpToolArgs) => {
+      const question = String(args.question ?? '').trim();
+      if (!question) throw new Error('question is required');
+      const mission = classifyMission(question, { projectSlug: ctx.projectSlug });
+      const route = routeTask({ userInput: question, mission, evidence: [], memoryHit: false });
+      const result = detectSignal({ question, inputSize: question.length, mission, route, projectSlug: ctx.projectSlug, sessionToken: 'mcp' });
+      try {
+        const { recordSignalDetection } = await import('../lib/audit-trail.js');
+        const dbUrl = process.env.HERMES_DATABASE_URL || '';
+        if (dbUrl) await recordSignalDetection({ databaseUrl: dbUrl, projectSlug: ctx.projectSlug, sessionToken: 'mcp' }, result, question);
+      } catch { /* audit non-blocking */ }
+      return result;
+    },
+
+    reconcile_high_risk: (args: McpToolArgs) => {
+      const question = String(args.question ?? '').trim();
+      if (!question) throw new Error('question is required');
+      const hits = Array.isArray(args.evidenceHits) ? args.evidenceHits as any[] : [];
+      let normalizedHits = hits.map((h) => ({
+        path: String(h?.path ?? ''),
+        trust: String(h?.trust ?? 'reference') as any,
+        score: Number(h?.score ?? 0),
+        size: Number(h?.size ?? 0),
+        snippet: String(h?.snippet ?? ''),
+      })).filter((h) => h.path);
+      if (!normalizedHits.length) {
+        const sources = searchSourcesForTopic({
+          hermesRoot: ctx.hermesRoot,
+          monorepoRoot: ctx.monorepoRoot,
+          hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+          projectSlug: ctx.projectSlug,
+        }, 'project');
+        const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+        normalizedHits = searchSources(question, sources, 12, idx);
+      }
+      return reconcileHighRisk({ question, hits: normalizedHits, monorepoRoot: ctx.monorepoRoot });
+    },
+
+    task_index: (args: McpToolArgs) => {
+      const idx = getTaskIndex({ hermesRoot: ctx.hermesRoot, monorepoRoot: ctx.monorepoRoot });
+      const summary = summarizeTaskIndex(idx);
+      const mode = (typeof args.mode === 'string' ? args.mode : 'active').toLowerCase();
+      const layer = (typeof args.layer === 'string' ? args.layer : 'all').toLowerCase();
+      const statusFilter = typeof args.status === 'string' ? args.status : '';
+      const q = typeof args.q === 'string' ? args.q.trim().toLowerCase() : '';
+      const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
+      const summaryBlock = {
+        hermes: summary.hermes,
+        smartpos: summary.smartpos,
+        smartposActiveCount: summary.smartposActive.length,
+        smartposDanglingCount: summary.smartposDangling.length,
+        hermesActiveCount: idx.hermes.filter((r) => r.status === 'in_progress' || r.status === 'planned').length,
+        duplicatesCount: idx.duplicates.length,
+      };
+      if (mode === 'summary') {
+        return { mode: 'summary', summary: summaryBlock, hint: 'Pakai mode=active untuk lihat task aktif, mode=full untuk semua. Tambah q="kata" untuk filter.' };
+      }
+      const passQ = (r: { id: string; title: string; rawStatus: string }) => !q || r.id.toLowerCase().includes(q) || r.title.toLowerCase().includes(q) || r.rawStatus.toLowerCase().includes(q);
+      const passStatus = (r: { status: string }) => !statusFilter || r.status === statusFilter;
+      const slim = (r: any) => ({ id: r.id, title: r.title, status: r.status, rawStatus: r.rawStatus, owner: r.owner, layer: r.layer, recommended: r.recommended });
+      if (mode === 'full') {
+        const perLayerLimit = Math.max(1, Math.floor(limit / 2));
+        const hermesList = (layer === 'smartpos' ? [] : idx.hermes).filter(passStatus).filter(passQ).slice(0, perLayerLimit).map(slim);
+        const smartposList = (layer === 'hermes' ? [] : idx.smartpos).filter(passStatus).filter(passQ).slice(0, perLayerLimit).map(slim);
+        return { mode: 'full', summary: summaryBlock, hermes: hermesList, smartpos: smartposList, duplicates: idx.duplicates, filters: { status: statusFilter || null, layer, q: q || null, limit }, truncated: { hermes: idx.hermes.length > hermesList.length, smartpos: idx.smartpos.length > smartposList.length } };
+      }
+      const perLayerLimit = Math.max(1, Math.floor(limit / 2));
+      const hermesActive = (layer === 'smartpos' ? [] : idx.hermes).filter((r) => r.status === 'in_progress' || r.status === 'planned').filter(passQ).slice(0, perLayerLimit).map(slim);
+      const smartposActive = (layer === 'hermes' ? [] : summary.smartposActive).filter(passQ).slice(0, perLayerLimit).map(slim);
+      return { mode: 'active', summary: summaryBlock, hermesActive, smartposActive, hint: q ? null : 'Hasil disaring ke task aktif (in_progress + planned). Pakai mode=full untuk semua, atau q="kata" untuk filter.' };
+    },
+
+    quiet_decision_lookup: async (args: McpToolArgs) => {
+      const question = String(args.question ?? '').trim();
+      if (!question) throw new Error('question is required');
+      try {
+        const persona = buildPmPersona(ctx.hermesRoot);
+        const quiet = quietMatchFor(question, persona);
+        if (!quiet) return { match: null };
+        return { match: { id: quiet.decision.id, source: quiet.decision.source, status: quiet.decision.status ?? null, text: quiet.text } };
+      } catch (e) {
+        return { match: null, error: (e as Error)?.message };
+      }
+    },
+
+    code_index_summary: () => {
+      const code = getCodeIndex(ctx.monorepoRoot);
+      const byKind: Record<string, number> = {};
+      for (const [k, v] of code.byKind) byKind[k] = v.size;
+      const byDomain: Record<string, number> = {};
+      for (const [k, v] of code.byDomain) byDomain[k] = v.size;
+      return {
+        fileCount: code.fileCount,
+        symbolCount: code.symbols.length,
+        byKind,
+        byDomain,
+        roleSlugs: [...(code.byKind.get('role_slug') ?? [])].sort(),
+        scopeRoles: [...(code.byKind.get('scope_role') ?? [])].sort(),
+      };
+    },
+
+    registry_overview: () => {
+      const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+      const counts: Record<string, number> = { allow_default: 0, allow_task_specific: 0, block_default: 0, context_only: 0 };
+      const sens: Record<string, number> = { restricted: 0, sensitive_topic: 0, internal: 0 };
+      for (const cls of idx.byPathClass.values()) {
+        if (cls.level && counts[cls.level] !== undefined) counts[cls.level] += 1;
+        if (cls.sensitivity && sens[cls.sensitivity] !== undefined) sens[cls.sensitivity] += 1;
+      }
+      return {
+        domains: idx.domains,
+        levelCounts: counts,
+        sensitivityCounts: sens,
+        sensitivityCategories: idx.sensitivityCategories,
+        hardBlocks: idx.hardBlocks,
+        totalPathsClassified: idx.byPathClass.size,
+      };
+    },
+
+    // ── R2B.5b — Composer / Executor handlers ──
+
+    composer_chain: async (args: McpToolArgs) => {
+      const question = String(args.question ?? '').trim();
+      if (!question) throw new Error('question is required');
+      const role = (typeof args.role === 'string' ? args.role : 'planner') as ContextPackRole;
+      const caseId = typeof args.caseId === 'string' ? args.caseId.trim() : undefined;
+      const dbUrl = process.env.HERMES_DATABASE_URL || '';
+      const result = await runComposerChain({
+        llm: ctx.llm,
+        artifactRegistry: ctx.artifactRegistry,
+        hermesRoot: ctx.hermesRoot,
+        monorepoRoot: ctx.monorepoRoot,
+        projectSlug: ctx.projectSlug,
+        databaseUrl: dbUrl,
+      }, { question, role, caseId });
+      return {
+        caseId: result.caseId,
+        role: result.role,
+        status: result.status,
+        output: result.output ? { summary: result.output.summary.slice(0, 600), evidenceCount: result.output.evidenceLinks.length } : null,
+        suggestedNext: result.suggestedNext,
+        reasoning: result.reasoning,
+        evidenceGaps: result.evidenceGaps,
+        canGoToExecution: result.canGoToExecution,
+        requiresPmApproval: result.requiresPmApproval,
+        pmNote: result.pmNote,
+        nextAction: result.suggestedNext.length
+          ? 'PM decide: ' + result.suggestedNext.map(r => 'composer_chain(role=' + r + ', caseId=' + result.caseId + ')').join(' | ')
+          : 'No further role needed. promote_to_evidence(caseId) if ready.',
+      };
+    },
+
+    pm_approve_next_role: async (args: McpToolArgs) => {
+      const caseId = String(args.caseId ?? '').trim();
+      if (!caseId) throw new Error('caseId is required');
+      const beforeManifest = ctx.artifactRegistry.getCase(caseId);
+      ctx.artifactRegistry.approveNextRole(caseId);
+      const manifest = ctx.artifactRegistry.getCase(caseId);
+      try {
+        const dbUrl = process.env.HERMES_DATABASE_URL || '';
+        if (dbUrl && beforeManifest) {
+          const { recordPmOverrideEvent } = await import('../lib/audit-trail.js');
+          await recordPmOverrideEvent({ databaseUrl: dbUrl, projectSlug: ctx.projectSlug, sessionToken: 'mcp' }, {
+            question: beforeManifest.question,
+            caseId,
+            originalStatus: beforeManifest.status,
+            currentRole: String(beforeManifest.currentRole ?? ''),
+            overridePhrase: String(args.overridePhrase ?? 'pm_approve_next_role'),
+            source: 'mcp.pm_approve_next_role',
+            effect: 'advance_composer_role_only_no_execution_unlock',
+          });
+        }
+      } catch { /* audit non-blocking */ }
+      return {
+        caseId,
+        status: manifest?.status || 'unknown',
+        approved: true,
+        overrideRecorded: Boolean(beforeManifest),
+        executionUnlocked: false,
+        note: 'PM approved. Lanjutkan composer_chain dari role berikutnya. Override tidak membuka executor.',
+      };
+    },
+
+    promote_to_evidence: async (args: McpToolArgs) => {
+      const caseId = String(args.caseId ?? '').trim();
+      if (!caseId) throw new Error('caseId is required');
+      const dbUrl = process.env.HERMES_DATABASE_URL || '';
+      const memoryDeps = dbUrl ? { databaseUrl: dbUrl, projectSlug: ctx.projectSlug } : undefined;
+      const result = await ctx.artifactRegistry.promoteToEvidence(caseId, memoryDeps);
+      if (!result) throw new Error('Promotion failed. Case must be complete.');
+      return {
+        caseId,
+        evidencePath: result.evidencePath,
+        hermesV2Injected: result.hermesV2Injected,
+        promoted: true,
+        memory: { inserted: result.inserted, superseded: result.superseded },
+        manifest: { status: result.manifest.status, promotedAt: result.manifest.promotedAt, artifactCount: result.manifest.artifacts.length },
+        note: result.hermesV2Injected
+          ? 'Evidence disimpan ke Hermes v2 memory. RecallMemory dan compose_context akan membaca di sesi berikutnya.'
+          : 'Evidence disalin ke file. Hermes v2 memory tidak bisa di-inject (databaseUrl missing).',
+      };
+    },
+
+    executor_pool: (args: McpToolArgs) => {
+      const patchesRaw = Array.isArray(args.patches) ? args.patches : [];
+      const patches: WorkerPatch[] = patchesRaw.slice(0, 10).map((p: any) => ({
+        path: String(p?.path ?? ''),
+        oldString: String(p?.oldString ?? ''),
+        newString: String(p?.newString ?? ''),
+      })).filter((p: WorkerPatch) => p.path && p.oldString);
+      const allowedFiles = safeFilesList(args.allowedFiles);
+      const task = typeof args.task === 'string' ? args.task.trim().slice(0, 4000) : '';
+      const pmApproved = args.pmApproved === true;
+      const approvalScope = String(args.approvalScope ?? '').slice(0, 200);
+      const safeExec = args.safeExecutor === true;
+      const commands = Array.isArray(args.commands) ? args.commands.filter((v: any) => typeof v === 'string').slice(0, 5) as string[] : [];
+      const workerTools = Array.isArray(args.workerTools) ? args.workerTools.filter((v: any) => v === 'opencode' || v === 'claude-code').slice(0, 2) as any : undefined;
+      const slug = typeof args.projectSlug === 'string' && args.projectSlug.trim()
+        ? args.projectSlug.trim().slice(0, 80)
+        : ctx.projectSlug;
+      return runExecutorPool({
+        task,
+        patches,
+        allowedFiles,
+        pmApproved,
+        approvalScope,
+        safeExecutor: safeExec,
+        commands,
+        repoRoot: ctx.monorepoRoot,
+        hermesRoot: ctx.hermesRoot,
+        projectSlug: slug,
+        externalWorkers: args.externalWorkers === true,
+        workerCount: typeof args.workerCount === 'number' ? args.workerCount : undefined,
+        workerTools,
+      });
+    },
+
+    // ── R2B.5c — parallel_composer_chain ──
+    parallel_composer_chain: async (args: McpToolArgs) => {
+      const question = String(args.question ?? '').trim();
+      if (!question) throw new Error('question is required');
+      const pmApproved = args.pmApproved === true;
+
+      // Redirect to v2 HTTP server unless pmApproved or allowMcpHeavy
+      if (!pmApproved && args.allowMcpHeavy !== true) {
+        const bind = process.env.HERMES_V2_BIND && process.env.HERMES_V2_BIND !== '0.0.0.0' ? process.env.HERMES_V2_BIND : '127.0.0.1';
+        const port = process.env.HERMES_V2_PORT || DEFAULTS.V2_PORT;
+        const endpoint = `http://${bind}:${port}/api/advisor/run`;
+        const rolesRedirect = Array.isArray(args.roles) && args.roles.length > 0
+          ? args.roles.map((r: unknown) => String(r)).filter(Boolean)
+          : ((typeof args.mode === 'string' ? args.mode : 'team_review') === 'team_review'
+            ? ['reviewer', 'audit', 'qa']
+            : ['architect', 'planner', 'reviewer', 'audit']);
+        const body = {
+          input: question,
+          mode: typeof args.mode === 'string' ? args.mode : 'team_review',
+          roles: rolesRedirect,
+          parallel: true,
+          source: `mcp-${projectSlugFromArgs(args)}`,
+          projectSlug: projectSlugFromArgs(args),
+          timeoutMs: args.timeoutMs ?? 30000,
+          pmApproved,
+          applyPatches: args.applyPatches === true,
+          safeExecutor: args.safeExecutor === true,
+          allowedFiles: safeFilesList(args.allowedFiles),
+          approvalScope: typeof args.approvalScope === 'string' ? args.approvalScope.slice(0, 200) : undefined,
+          strictWorkerJson: args.strictWorkerJson === true,
+          autoLoop: args.autoLoop === true,
+          maxLoops: clampNumber(args.maxLoops, 1, 0, 3),
+          externalWorkers: args.externalWorkers === true,
+        };
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!response.ok) {
+          const errorText = await response.text().catch(() => 'Unknown error');
+          throw new Error(`Redirect to Hermes v2 server failed (${response.status}): ${errorText.slice(0, 500)}`);
+        }
+        return response.json();
+      }
+
+      const mode = (typeof args.mode === 'string' ? args.mode : 'team_review') as 'team_review' | 'execution';
+      const evidenceModeRaw = String(args.evidenceMode ?? 'packet_only');
+      const evidenceMode = ['packet_only', 'project_evidence', 'hybrid'].includes(evidenceModeRaw)
+        ? evidenceModeRaw as 'packet_only' | 'project_evidence' | 'hybrid'
+        : 'packet_only';
+      const timeoutMs = clampNumber(args.timeoutMs, 45_000, 5_000, 180_000);
+      const staggerMs = clampNumber(args.staggerMs, 2_000, 0, 30_000);
+      const maxRetries = clampNumber(args.maxRetries, 0, 0, 3);
+      const enableFallback = args.enableFallback !== false;
+      const maxContextChars = clampNumber(args.maxContextChars, evidenceMode === 'packet_only' ? 8_000 : 24_000, 1_000, 60_000);
+
+      let roles: string[];
+      if (Array.isArray(args.roles) && args.roles.length > 0) {
+        roles = args.roles.map((r: unknown) => String(r)).filter(Boolean);
+      } else {
+        roles = mode === 'team_review'
+          ? ['reviewer', 'audit', 'qa']
+          : ['architect', 'planner', 'reviewer', 'audit'];
+      }
+
+      // Read parallel model mapping from config
+      const configPath = join(ctx.hermesRoot, 'config', 'hermes-llm.json');
+      let parallelConfig: Record<string, string[]> = {};
+      try {
+        if (existsSync(configPath)) {
+          const configJson = JSON.parse(readFileSync(configPath, 'utf8'));
+          if (configJson.parallel && configJson.parallel.roles) {
+            parallelConfig = configJson.parallel.roles;
+          }
+        }
+      } catch { /* fallback */ }
+
+      const modelMapping: Record<string, string> = {};
+      const modelFallbacks: Record<string, string[]> = {};
+      const usedModels = new Set<string>();
+      for (let i = 0; i < roles.length; i++) {
+        const role = roles[i];
+        const roleModels = parallelConfig[role] || [];
+        let picked = 'Op/deepseek-v4-flash';
+        for (const candidate of roleModels) {
+          if (!usedModels.has(candidate)) {
+            picked = candidate;
+            break;
+          }
+        }
+        if (usedModels.has(picked)) {
+          picked = roleModels[i % roleModels.length] || 'Op/deepseek-v4-flash';
+        }
+        usedModels.add(picked);
+        modelMapping[role] = picked;
+        modelFallbacks[role] = roleModels.filter((candidate) => candidate !== picked);
+      }
+
+      const dbUrl = process.env.HERMES_DATABASE_URL || '';
+      const caseId = ctx.artifactRegistry.createCase(question, ctx.projectSlug);
+
+      let sharedContext: string | undefined;
+      if (evidenceMode !== 'packet_only') {
+        try {
+          const sharedPack = buildContextPack({
+            ...contextPackOpts(),
+            userInput: question,
+            role: 'general',
+          });
+          sharedContext = (sharedPack.context.trimmed?.context || '').slice(0, maxContextChars);
+        } catch { /* fall back to per-role context */ }
+      }
+
+      const chainResults = await runParallelComposerChain({
+        llm: ctx.llm,
+        artifactRegistry: ctx.artifactRegistry,
+        hermesRoot: ctx.hermesRoot,
+        monorepoRoot: ctx.monorepoRoot,
+        projectSlug: ctx.projectSlug,
+        databaseUrl: dbUrl,
+      }, {
+        question,
+        role: 'planner',
+        caseId,
+        evidenceMode,
+        maxContextChars,
+        context: sharedContext,
+      }, roles as any, false, modelMapping, modelFallbacks, {
+        timeoutMs,
+        staggerMs,
+        maxRetries,
+        enableFallback,
+      });
+
+      // Quality evaluation
+      const qualityEvaluations = new Map<string, QualityEvaluation>();
+      const qualityCriteria: QualityCriteria[] = ['completeness', 'accuracy', 'relevance', 'clarity'];
+      for (const result of chainResults) {
+        if (result.output?.summary) {
+          qualityEvaluations.set(result.role, evaluateQuality(result.output.summary, qualityCriteria));
+        }
+      }
+      const qualityThresholds = { good: 80, acceptable: 60, poor: 40 };
+      const lowQualityRoles: string[] = [];
+      for (const [role, evaluation] of qualityEvaluations) {
+        if (evaluation.score < qualityThresholds.acceptable) lowQualityRoles.push(role);
+      }
+      const qualityMetrics = {
+        evaluations: Object.fromEntries(qualityEvaluations),
+        lowQualityRoles,
+        averageScore: qualityEvaluations.size > 0
+          ? Array.from(qualityEvaluations.values()).reduce((sum, e) => sum + e.score, 0) / qualityEvaluations.size
+          : 0,
+      };
+
+      const aggregated = aggregateResults(caseId, mode, chainResults);
+      const resolution = resolveConflicts(aggregated);
+
+      const aggregateArtifact: RoleOutput = {
+        role: 'judge',
+        status: 'complete',
+        needsNextRole: false,
+        requiresPmApproval: resolution.requiresPmDecision,
+        pmApprovalReason: resolution.requiresPmDecision ? resolution.pmNote : undefined,
+        artifactPath: '',
+        artifactJson: JSON.stringify({
+          type: 'parallel_composer_aggregate',
+          mode,
+          roles,
+          modelMapping,
+          modelFallbacks,
+          execution: { evidenceMode, timeoutMs, staggerMs, maxRetries, enableFallback, maxContextChars, sharedContext: Boolean(sharedContext), sharedContextChars: sharedContext?.length ?? 0 },
+          quality: qualityMetrics,
+          aggregated: aggregated.merged,
+          resolution,
+          roleStatuses: chainResults.map(r => ({
+            role: r.role,
+            status: r.status,
+            actualModel: r.actualModel ?? null,
+            attemptedModels: r.attemptedModels ?? [],
+            elapsedMs: r.elapsedMs ?? null,
+            fallbackUsed: r.fallbackUsed ?? false,
+          })),
+        }),
+        summary: [
+          `Parallel composer aggregate (${mode})`,
+          `Verdict: ${aggregated.merged.verdict}`,
+          `Confidence: ${aggregated.merged.confidence}`,
+          `Resolution: ${resolution.verdict}`,
+          `PM decision required: ${resolution.requiresPmDecision ? 'yes' : 'no'}`,
+          '',
+          '## Role Statuses',
+          ...chainResults.map(r => `- ${r.role}: ${r.status}${r.actualModel ? ` (${r.actualModel})` : ''} — ${r.reasoning || r.output?.summary?.slice(0, 160) || 'no summary'}`),
+          '',
+          '## Blockers',
+          ...(aggregated.merged.blockers.length ? aggregated.merged.blockers.map(b => `- ${b}`) : ['- none']),
+          '',
+          '## Conflicts',
+          ...(aggregated.merged.conflicts.length ? aggregated.merged.conflicts.map(c => `- ${c}`) : ['- none']),
+        ].join('\n'),
+        evidenceLinks: chainResults.flatMap(r => r.output?.evidenceLinks ?? []),
+        trustLabel: resolution.requiresPmDecision ? 'draft' : 'candidate',
+        createdAt: new Date().toISOString(),
+        caseId,
+        question,
+      };
+      ctx.artifactRegistry.registerArtifact(aggregateArtifact);
+
+      return {
+        caseId,
+        mode,
+        roles,
+        modelMapping,
+        modelFallbacks,
+        execution: { evidenceMode, timeoutMs, staggerMs, maxRetries, enableFallback, maxContextChars, sharedContext: Boolean(sharedContext), sharedContextChars: sharedContext?.length ?? 0 },
+        results: chainResults.map(r => ({
+          role: r.role,
+          status: r.status,
+          summary: r.output?.summary?.slice(0, 400) || null,
+          confidence: r.output?.summary ? 'see evidence' : 'N/A',
+        })),
+        quality: {
+          evaluations: Object.fromEntries(qualityEvaluations),
+          lowQualityRoles,
+          averageScore: qualityMetrics.averageScore,
+        },
+        aggregated: {
+          verdict: aggregated.merged.verdict,
+          confidence: aggregated.merged.confidence,
+          blockers: aggregated.merged.blockers,
+          conflicts: aggregated.merged.conflicts,
+        },
+        resolution: {
+          resolved: resolution.resolved,
+          verdict: resolution.verdict,
+          requiresPmDecision: resolution.requiresPmDecision,
+          pmNote: resolution.pmNote,
+        },
+        durability: {
+          artifactCase: true,
+          aggregateArtifact: true,
+          promotable: true,
+          promotionTool: `promote_to_evidence(caseId=${caseId})`,
+        },
+        nextAction: resolution.resolved
+          ? 'PM approve: all roles agree. promote_to_evidence(caseId) if ready.'
+          : 'Conflict detected. PM review required.',
+      };
+    },
+  };
+}

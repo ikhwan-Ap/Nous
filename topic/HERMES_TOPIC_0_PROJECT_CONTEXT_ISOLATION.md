@@ -159,7 +159,7 @@ Ketika request masuk ke `hermes-v2-server.ts`, resolution seharusnya:
 | `hermes-v2-server.ts` | 613-615 | `sessionId` body diterima tapi tidak call DB |
 | `telegram-assistant.ts` | 492-708 | Per-chat session Map yang sudah berjalan |
 | `repo-tools.ts` | 72-287 | 8 fungsi yang sudah ada, belum di-register ke MCP |
-| `mcp-server-wrapper.bat` | 1-6 | Spawn MCP server → hermes-mcp-server.ts |
+| `mcp-server-wrapper.bat` | 1-13 | Spawn MCP server → hermes-mcp-server.ts (local `tsx.cmd`, no `npx` noise) |
 | `config.yaml` | 528-537 | MCP config di hermes-runtime (Nous) |
 | `docs/composer/WORKSPACE_STATE_EVENT_LISTENER.md` | Full | Spec A0 |
 | `HERMES_COMPOSER_REVISION_PLAN.md` | 1-279 | A0 + A2 + A4 + A6 implemented |
@@ -240,4 +240,3 @@ repo_show_commit, repo_recent_commits, repo_read_file, repo_search
 - Full test suite current WIP → 281/284 PASS; 3 failures are pre-existing unrelated WIP in `task-router.test.ts` due current modified `task-router.ts` outside TOPIC-0.
 
 **End of TOPIC-0 Document**
-
