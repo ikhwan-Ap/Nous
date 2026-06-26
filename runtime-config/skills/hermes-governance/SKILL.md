@@ -91,7 +91,7 @@ The `hermes-governance` MCP server sometimes fails to connect (e.g. `[WinError 2
 4. **Still follow the two-layer separation**: present Hermes tasks and SmartPOS tasks separately.
 5. **Still respect posture**: autonomous execution = false, PM is final gate, no autonomous claims.
 6. **Still append posture footer** — but derive it from file evidence instead of `posture_footer()`.
-7. **Mention the MCP server wrapper path** for troubleshooting: `D:\App\laragon\www\JS-Project\hermes\mcp-server-wrapper.bat` — verify it exists and the Node.js path inside is correct.
+7. **Mention the MCP server wrapper path** for troubleshooting: `D:\App\laragon\www\JS-Project\hermes\mcp-server-wrapper.bat` — verify it exists, `node_modules\.bin\tsx.cmd` exists, and wrapper stdout stays JSON-only.
 
 Common MCP failure causes:
 - Wrapper `.bat` file missing or moved

@@ -38,7 +38,7 @@ Created comprehensive governance skill with:
 
 | Issue | Resolution |
 |-------|------------|
-| WinError 2 (file not found) | Created `C:\hermes-mcp\mcp-server-wrapper.bat` with absolute Node path |
+| WinError 2 (file not found) | Use wrapper with deterministic local runtime path; verify `node_modules\.bin\tsx.cmd` exists |
 | Path truncation (80 char limit) | Used path without spaces: `C:\hermes-mcp\` instead of `D:\App\laragon...` |
 | `npx` inaccessible from Python subprocess | Wrapper calls `node.exe` directly + `tsx` via absolute path |
 

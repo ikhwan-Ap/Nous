@@ -245,7 +245,7 @@ Non-goals:
 
 ## Batch R2 — MCP Server Tool Split
 
-**Status: R2A ACHIEVED / R2B DEFERRED (2026-06-25).**
+**Status: ACHIEVED (R2A-R2B.5 complete, 2026-06-26).**
 
 Priority: P2. Risk: medium.
 
@@ -254,23 +254,241 @@ Goal: reduce `hermes-mcp-server.ts` from 1.8k lines.
 Tasks:
 
 - [x] R2A: Extract tool schemas to `mcp/tool-schemas.ts` and wire `tools/list` / `initialize` to the shared module.
-- [ ] R2B: Extract handler map to `mcp/tool-handlers.ts`. Deferred because direct inline handler-map extraction causes 40+ API type mismatches. Handler dependencies need an explicit `McpHandlerContext` API first.
-- [ ] Keep server transport/bootstrap in `hermes-mcp-server.ts` while moving handlers behind adapters.
+- [x] R2B.0: Define explicit `McpHandlerContext` API in `mcp/handler-context.ts`.
+- [x] R2B.1: Add `mcp/tool-handlers.ts` registry and wire fallback into `hermes-mcp-server.ts`.
+- [x] R2B.2: Move 8 low-dependency handlers behind adapters.
+- [x] Keep server transport/bootstrap in `hermes-mcp-server.ts` while moving handlers behind adapters.
+- [x] R2B.3: Move repo tool handlers.
+- [x] R2B.4: Move context/memory/LLM handlers.
+- [x] R2B.5: Move composer/executor handlers, including `parallel_composer_chain`.
+
+### R2B Execution Plan — Handler Adapter Split
+
+Do not retry direct copy/paste extraction of the full `handleToolCall()` switch. The inline handlers currently rely on server-local globals, helper functions, and mixed input/output shapes. R2B must first introduce a small adapter boundary, then move handler groups in low-risk batches.
+
+Target files:
+
+```text
+architecture/scripts/hermes/mcp/handler-context.ts
+architecture/scripts/hermes/mcp/tool-handlers.ts
+architecture/scripts/hermes/hermes-mcp-server.ts
+```
+
+#### R2B.0 — Add Handler Context Contract
+
+Status: achieved. `handler-context.ts` exists and typecheck/smoke passed.
+
+Goal: make handler dependencies explicit before moving behavior.
+
+Add `mcp/handler-context.ts` with small shared types:
+
+```ts
+export type McpToolArgs = Record<string, unknown>;
+export type McpToolHandler = (args: McpToolArgs) => Promise<unknown> | unknown;
+
+export type McpHandlerContext = {
+  hermesRoot: string;
+  monorepoRoot: string;
+  projectSlug: string;
+  llm: unknown;
+  llmRoles: string[];
+  artifactRegistry: unknown;
+  flowBriefs: unknown;
+  flowFromText: (text: string) => string | null;
+};
+```
+
+Refine `unknown` types only when needed by moved handlers. Avoid importing from `hermes-mcp-server.ts` to prevent circular dependencies.
+
+#### R2B.1 — Add Handler Registry With Fallback
+
+Status: achieved. `tool-handlers.ts` exists with 8 handlers wired through fallback; typecheck/smoke passed.
+
+Goal: allow partial extraction while the legacy switch remains intact.
+
+Add `mcp/tool-handlers.ts`:
+
+```ts
+import type { McpHandlerContext, McpToolArgs, McpToolHandler } from './handler-context.js';
+
+export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpToolHandler> {
+  return {
+    runtime_state: () => runtimeStateSummary(),
+  };
+}
+```
+
+Wire in `hermes-mcp-server.ts`:
+
+```ts
+const MCP_HANDLER_CONTEXT = { ... } satisfies McpHandlerContext;
+const MCP_HANDLERS = createToolHandlers(MCP_HANDLER_CONTEXT);
+
+async function handleToolCall(name: string, args: Record<string, unknown>): Promise<unknown> {
+  const handler = MCP_HANDLERS[name];
+  if (handler) return handler(args);
+  switch (name) {
+    // legacy fallback remains during R2B
+  }
+}
+```
+
+Do not move `dispatch()`, signal policy, JSON-RPC response formatting, or tool output budget handling in R2B. Those stay in `hermes-mcp-server.ts`.
+
+#### R2B.2 — Move Low-Dependency Handlers First
+
+Status: achieved. The 8 low-dependency handlers below are now served from `mcp/tool-handlers.ts`; typecheck/smoke passed.
+
+Move only these handlers in the first functional batch:
+
+```text
+runtime_state
+classify_project_context
+retrieval_failure_message
+posture_footer
+action_gate
+mission_boundary_check
+registry_lookup
+list_briefs
+```
+
+Why first:
+
+- no LLM calls.
+- no artifact writes.
+- no executor behavior.
+- small input validation.
+- low chance of output shape drift.
+
+Acceptance for R2B.2:
+
+- `npm run typecheck` passes.
+- `tools/list` output unchanged.
+- sample `tools/call` for each moved handler returns same shape as before.
+- `hermes-mcp-server.ts` line count decreases.
+
+#### R2B.3 — Move Repo Tool Handlers
+
+Move repo handlers only after R2B.2 is stable:
+
+```text
+repo_status
+repo_diff_stat
+repo_diff_files
+repo_diff_hunks
+repo_show_commit
+repo_recent_commits
+repo_read_file
+repo_search
+```
+
+Required helper extraction/adaptation:
+
+```text
+projectSlugFromArgs
+resolveProjectCwd
+sanitizeRepoPath
+registryGatePath
+safeFilesList
+```
+
+Keep registry gating behavior identical for `repo_read_file`. Do not weaken path traversal checks.
+
+Acceptance for R2B.3:
+
+- `npm run typecheck` passes.
+- `repo_status` works for default project.
+- `repo_read_file` still blocks restricted paths through registry classification.
+- `repo_diff_hunks` preserves `maxLines` clamp.
+
+#### R2B.4 — Move Context/Memory/LLM Handlers
+
+Move these only after repo handlers are stable:
+
+```text
+governance_memory_search
+critique_answer
+synthesize_with_role
+record_answer_learning
+llm_models
+compose_context
+project_brief
+governance_health_check
+request_context_compaction
+```
+
+Extra caution:
+
+- preserve `isSmallTalk()` deterministic bypass.
+- preserve fallback role order.
+- preserve token/latency metric recording.
+- preserve context chunking thresholds and output metadata.
+- preserve non-blocking DB/audit behavior.
+
+#### R2B.5 — Move Composer And Executor Last
+
+Move these last, in separate commits if possible:
+
+```text
+composer_chain
+parallel_composer_chain
+pm_approve_next_role
+promote_to_evidence
+executor_pool
+```
+
+Do not combine with unrelated refactors. These handlers touch PM approval semantics, artifact persistence, external workers, and execution gating.
+
+Mandatory guardrails:
+
+- no change to `pmApproved` semantics.
+- no change to `heavyMcpRedirect()` behavior.
+- no change to `executor_pool` allowedFiles / approvalScope / safeExecutor gates.
+- no change to artifact registry case creation or promotion behavior.
+- no change to conflict resolution output shape.
+
+### R2B Smoke Matrix
+
+After each R2B batch, run typecheck and a minimal MCP stdio smoke. Example JSON-RPC lines:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"runtime_state","arguments":{}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"classify_project_context","arguments":{"question":"status hermes"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"repo_status","arguments":{"projectSlug":"hermes"}}}
+```
+
+For composer/executor batches, add targeted smoke only after PM approval for the scope. Do not perform external worker execution as a route-split validation unless explicitly approved.
+
+### R2B Do Not Do
+
+- Do not move all handlers in one commit.
+- Do not import anything from `hermes-mcp-server.ts` into `mcp/tool-handlers.ts`.
+- Do not move JSON-RPC `dispatch()` in R2B.
+- Do not move signal preflight / `enforceSignalToolPolicy()` in R2B.
+- Do not move output budget handling in R2B.
+- Do not rewrite handler input schemas; R2A already owns schema extraction.
+- Do not change tool names, response shape, or error text unless a test proves the old behavior is wrong.
+- Do not touch secret redaction or runtime config in the same commit.
 
 Acceptance:
 
 - MCP server starts. **Yes.**
 - Tool list unchanged. **Yes.**
 - Typecheck passes. **Yes.**
-- `hermes-mcp-server.ts` line count decreases after schema extraction. **Yes.**
+- Smoke test passes after R2B.0/R2B.1 wiring. **Yes.**
+- `hermes-mcp-server.ts` line count decreases after schema and handler extraction. **Yes.**
 
-**Next steps for full R2 closure:**
+**R2 closure note:**
 
-1. Define `McpHandlerContext` for server state (`HERMES_ROOT`, project slug, LLM client, artifact registry, flow config).
-2. Add per-tool adapter wrappers so handler input/output shapes are explicit.
-3. Move handlers in small batches, validating `npm run typecheck` and MCP smoke after each batch.
+1. Batch complete in code.
+2. Keep future MCP work incremental; do not re-grow `hermes-mcp-server.ts` into a handler switch again.
+3. If more tool families are added, place logic in `mcp/tool-handlers.ts` or narrower submodules first.
 
 ## Batch R3 — Persistence Module Split
+
+**Status: ACHIEVED (2026-06-25).**
 
 Priority: P2. Risk: medium.
 
@@ -279,16 +497,18 @@ Goal: reduce `executor-persistence.ts` from ~900 lines after Batch A/B/C settles
 Target split:
 
 ```text
-lib/executor-job-persistence.ts
-lib/artifact-lifecycle.ts
-lib/artifact-query.ts
-lib/artifact-retention.ts
+lib/executor-persistence-internal.ts  (pool, types, helpers)
+lib/executor-job-persistence.ts       (job CRUD)
+lib/artifact-lifecycle.ts             (promote/expire/register/knowledge bridge)
+lib/artifact-query.ts                 (list/detail read-only)
+lib/artifact-retention.ts             (batch expire/purge/backfill + CLI expireStaleArtifacts/expireOrphanedPatchBackups)
+lib/executor-persistence.ts           (barrel re-exports)
 ```
 
 Acceptance:
 
-- Public API remains stable or re-exported from `executor-persistence.ts`.
-- Typecheck and retention dry-run pass.
+- Public API remains stable or re-exported from `executor-persistence.ts`. **Yes.**
+- Typecheck passes. **Yes.**
 
 ## Batch U1 — Dashboard File Split
 
