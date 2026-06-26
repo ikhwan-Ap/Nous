@@ -260,25 +260,25 @@
   });
 </script>
 
-<div class="card bg-base-100 shadow-md">
+<div class="card bg-white shadow-md">
   <div class="card-body p-5 gap-5">
-    <div class="flex items-center justify-between gap-3">
-      <div>
+    <div class="flex items-start justify-between gap-3 flex-wrap">
+      <div class="min-w-0 flex-1">
         <h2 class="card-title text-base gap-2">
-          <span class="text-lg">Composer & Parallel Wiring</span>
+          <span class="text-lg truncate">Composer & Parallel Wiring</span>
         </h2>
-        <p class="text-xs text-base-content/50 mt-0.5">
+        <p class="text-xs text-gray-500 mt-0.5">
           Edit role-model mapping and parallel pools from
-          <code class="bg-base-200 px-1.5 py-0.5 rounded text-[10px]">config/hermes-llm.json</code>
+          <code class="bg-gray-100 px-1.5 py-0.5 rounded text-[10px]">config/hermes-llm.json</code>
         </p>
       </div>
       {#if $statusQuery.data}
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 shrink-0">
           <span class="badge badge-sm {$statusQuery.data.configFound ? 'badge-success' : 'badge-error'}">
             {$statusQuery.data.configFound ? 'Config OK' : 'Missing'}
           </span>
           {#if $statusQuery.data.generatedAt}
-            <span class="text-[10px] text-base-content/40">
+            <span class="text-[10px] text-gray-400">
               {new Date($statusQuery.data.generatedAt).toLocaleTimeString()}
             </span>
           {/if}
@@ -294,26 +294,26 @@
       </div>
     {:else}
       <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
-        <div class="bg-base-200/50 rounded-lg px-3 py-2.5 text-center">
-          <div class="text-[10px] text-base-content/50 uppercase tracking-wide">Max Batches</div>
+        <div class="bg-gray-50 border border-gray-100 rounded-lg px-3 py-2.5 text-center">
+          <div class="text-[10px] text-gray-500 uppercase tracking-wide">Max Batches</div>
           <div class="text-xl font-bold mt-0.5">{concurrency?.maxActiveBatches ?? parallelConfig?.maxActiveBatches ?? '—'}</div>
         </div>
-        <div class="bg-base-200/50 rounded-lg px-3 py-2.5 text-center">
-          <div class="text-[10px] text-base-content/50 uppercase tracking-wide">Active</div>
+        <div class="bg-gray-50 border border-gray-100 rounded-lg px-3 py-2.5 text-center">
+          <div class="text-[10px] text-gray-500 uppercase tracking-wide">Active</div>
           <div class="text-xl font-bold mt-0.5">{concurrency?.activeBatches ?? '—'}</div>
         </div>
-        <div class="bg-base-200/50 rounded-lg px-3 py-2.5 text-center">
-          <div class="text-[10px] text-base-content/50 uppercase tracking-wide">Queue</div>
+        <div class="bg-gray-50 border border-gray-100 rounded-lg px-3 py-2.5 text-center">
+          <div class="text-[10px] text-gray-500 uppercase tracking-wide">Queue</div>
           <div class="text-xl font-bold mt-0.5">{concurrency?.queueDepth ?? '—'}</div>
         </div>
-        <div class="bg-base-200/50 rounded-lg px-3 py-2.5 text-center">
-          <div class="text-[10px] text-base-content/50 uppercase tracking-wide">Judge Slots</div>
+        <div class="bg-gray-50 border border-gray-100 rounded-lg px-3 py-2.5 text-center">
+          <div class="text-[10px] text-gray-500 uppercase tracking-wide">Judge Slots</div>
           <div class="text-xl font-bold mt-0.5">{$statusQuery.data?.judgeSemaphore ?? parallelConfig?.judgeSemaphore ?? '—'}</div>
         </div>
       </div>
 
       {#if roleRouting.length > 0}
-        <div class="divider text-xs text-base-content/40 my-2">Role Wiring</div>
+        <div class="divider text-xs text-gray-400 my-2">Role Wiring</div>
         <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
           {#each roleRouting as routing}
             {#if EDITABLE_ROLES.includes(routing.role)}
@@ -342,11 +342,11 @@
                   </div>
                 {/if}
 
-                <p class="text-[10px] text-base-content/50 mb-3 leading-snug">{ROLE_DESC[routing.role] || ''}</p>
+                <p class="text-[10px] text-gray-500 mb-3 leading-snug">{ROLE_DESC[routing.role] || ''}</p>
 
                 <div class="space-y-2.5">
                   <div>
-                    <label class="text-[10px] text-base-content/50 uppercase tracking-wide block mb-1">Primary Model</label>
+                    <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Primary Model</label>
                     <select
                       class="select select-bordered select-xs w-full font-mono"
                       value={currentModel}
@@ -364,7 +364,7 @@
 
                   <!-- Parallel Pool (always visible) -->
                   <div>
-                    <label class="text-[10px] text-base-content/50 uppercase tracking-wide block mb-1">
+                    <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">
                       Parallel Pool ({(editingPool[routing.role] || []).length} models)
                     </label>
                     <div class="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
@@ -418,7 +418,7 @@
                     {savingRoles[routing.role] ? 'Saving…' : 'Save'}
                   </button>
                   {#if !isExpanded}
-                    <span class="text-[10px] text-base-content/40">
+                    <span class="text-[10px] text-gray-400">
                       {(editingPool[routing.role] || []).length} in pool
                     </span>
                   {/if}
@@ -429,14 +429,14 @@
         </div>
       {/if}
 
-      <div class="divider text-xs text-base-content/40 my-3"></div>
+      <div class="divider text-xs text-gray-400 my-3"></div>
 
-      <details bind:open={previewOpen} class="collapse collapse-arrow bg-base-200/30">
+      <details bind:open={previewOpen} class="collapse collapse-arrow bg-gray-50">
         <summary class="collapse-title text-sm font-semibold py-3">Preview Batch Plan</summary>
         <div class="collapse-content space-y-3">
           <div class="grid grid-cols-2 md:grid-cols-12 gap-2">
             <div class="md:col-span-3">
-              <label class="text-[10px] text-base-content/50 uppercase tracking-wide block mb-1">Role</label>
+              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Role</label>
               <select bind:value={previewRole} class="select select-bordered select-sm w-full">
                 {#each EDITABLE_ROLES as r}
                   <option value={r}>{r}</option>
@@ -444,11 +444,11 @@
               </select>
             </div>
             <div class="md:col-span-2">
-              <label class="text-[10px] text-base-content/50 uppercase tracking-wide block mb-1">Max Batches</label>
+              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Max Batches</label>
               <input type="number" bind:value={previewBatches} min="1" max="10" class="input input-bordered input-sm w-full" />
             </div>
             <div class="md:col-span-4">
-              <label class="text-[10px] text-base-content/50 uppercase tracking-wide block mb-1">Tools</label>
+              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Tools</label>
               <div class="flex gap-3 pt-0.5">
                 <label class="cursor-pointer flex items-center gap-1.5 text-xs">
                   <input type="checkbox" class="checkbox checkbox-sm" checked={previewTools.includes('opencode')} onchange={() => toggleTool('opencode')} />
@@ -473,7 +473,7 @@
             placeholder="Optional task description (improves lane inference)"
           ></textarea>
           {#if previewData}
-            <div class="bg-base-100 rounded-lg p-3 border border-base-300">
+            <div class="bg-white rounded-lg p-3 border border-gray-200">
               <div class="flex justify-between items-center mb-2">
                 <div class="flex items-center gap-2">
                   <span class="font-semibold text-sm">Planned: {previewData.batches.length} batch(es)</span>
@@ -509,13 +509,13 @@
         </div>
       </details>
 
-      <details bind:open={manualOpen} class="collapse collapse-arrow bg-base-200/30">
+      <details bind:open={manualOpen} class="collapse collapse-arrow bg-gray-50">
         <summary class="collapse-title text-sm font-semibold py-3">Manual Wiring (in-memory)</summary>
         <div class="collapse-content space-y-3">
-          <p class="text-xs text-base-content/50">Add custom role/tool/model wiring. Not saved to config.</p>
+          <p class="text-xs text-gray-500">Add custom role/tool/model wiring. Not saved to config.</p>
           <div class="grid grid-cols-2 md:grid-cols-12 gap-2">
             <div class="md:col-span-2">
-              <label class="text-[10px] text-base-content/50 uppercase tracking-wide block mb-1">Role</label>
+              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Role</label>
               <select bind:value={manualRole} class="select select-bordered select-xs w-full">
                 {#each EDITABLE_ROLES as r}
                   <option value={r}>{r}</option>
@@ -523,22 +523,22 @@
               </select>
             </div>
             <div class="md:col-span-2">
-              <label class="text-[10px] text-base-content/50 uppercase tracking-wide block mb-1">Tool</label>
+              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Tool</label>
               <select bind:value={manualTool} class="select select-bordered select-xs w-full">
                 <option value="opencode">opencode</option>
                 <option value="claude-code">claude-code</option>
               </select>
             </div>
             <div class="md:col-span-3">
-              <label class="text-[10px] text-base-content/50 uppercase tracking-wide block mb-1">Model</label>
+              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Model</label>
               <input type="text" bind:value={manualModel} placeholder="cx/gpt-5.5" class="input input-bordered input-xs w-full font-mono" />
             </div>
             <div class="md:col-span-1">
-              <label class="text-[10px] text-base-content/50 uppercase tracking-wide block mb-1">Batches</label>
+              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Batches</label>
               <input type="number" bind:value={manualBatches} min="1" max="10" class="input input-bordered input-xs w-full" />
             </div>
             <div class="md:col-span-3">
-              <label class="text-[10px] text-base-content/50 uppercase tracking-wide block mb-1">Note</label>
+              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Note</label>
               <input type="text" bind:value={manualNote} placeholder="Description" class="input input-bordered input-xs w-full" />
             </div>
             <div class="md:col-span-1 flex items-end">
@@ -555,7 +555,7 @@
                     <td><span class="badge badge-sm {wiring.tool === 'opencode' ? 'badge-primary' : 'badge-secondary'}">{wiring.tool}</span></td>
                     <td class="font-mono text-xs">{wiring.model}</td>
                     <td class="text-center">{wiring.batches}</td>
-                    <td class="text-xs text-base-content/60">{wiring.note || '—'}</td>
+                    <td class="text-xs text-gray-500">{wiring.note || '—'}</td>
                     <td>
                       <button class="btn btn-xs btn-error btn-outline btn-circle" onclick={() => removeManual(wiring.id)}>×</button>
                     </td>
@@ -564,7 +564,7 @@
               </tbody>
             </table>
           {:else}
-            <p class="text-xs text-base-content/40 italic">No manual wiring yet.</p>
+            <p class="text-xs text-gray-400 italic">No manual wiring yet.</p>
           {/if}
         </div>
       </details>
