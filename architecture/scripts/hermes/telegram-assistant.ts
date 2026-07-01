@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { parseTelegramEnv, type TelegramEnv, DEFAULTS } from './lib/runtime-config.js';
 import { readMemory as readMemoryRaw, writeMemory as writeMemoryRaw, appendMemory as appendMemoryRaw, safeCell, nowId, firstCodeBlock, section, tableRows } from './lib/utils.js';
 import { resolveCommand, type CommandHandler, type CommandResult } from './lib/commands.js';
+import { loadCommands, matchCommand } from './lib/command-loader.js';
 import { createLlmClient } from './lib/llm.js';
 import { createHermesGate, defaultGatePersistPath } from './lib/gate.js';
 import { actionGate as actionGateFromModule } from './lib/action-gate.js';
@@ -493,6 +494,12 @@ function scopeKeyboardFor(text: string): InlineKeyboard | undefined {
 }
 
 const commandRegistry: CommandHandler[] = [
+  async ({ text }) => {
+    const command = matchCommand(text, loadCommands(env.HERMES_ROOT));
+    if (!command) return null;
+    const answer = await hermesV2Answer(text, false, true, command.risk === 'high');
+    return { name: `declarative_${command.name}`, answer, detail: safeCell(command.description || text), gateType: 'READ_CONTEXT' };
+  },
   async ({ text }) => {
     if (!/^\/?(?:ask|tanya|hermes2|h2)(?:@\w+)?\b/i.test(text)) return null;
     let stripped = text.replace(/^\/?(?:ask|tanya|hermes2|h2)(?:@\w+)?\s*/i, '').trim();

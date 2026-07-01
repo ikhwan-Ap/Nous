@@ -1,6 +1,6 @@
-﻿import 'dotenv/config';
+import 'dotenv/config';
 import { createServer } from 'http';
-import { randomUUID, timingSafeEqual } from 'crypto';
+import { timingSafeEqual } from 'crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
 import { join, extname, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
@@ -31,7 +31,7 @@ import { listScannerReports, readScannerDetail } from './lib/scanners.js';
 import { buildMdIndex, resolveProjectRoot } from './lib/md-index.js';
 import { recordImplementationEvent, readImplementationEvents } from './lib/impl-events.js';
 import { inferExternalWorkerCraftRole, inferExternalWorkerLane, loadHermesLlmRuntimeConfig, planExternalWorkerBatches, type ExternalWorkerRole, type ExternalWorkerTool } from './lib/external-worker.js';
-import { bulkAddProviders, deleteProvider, fetch9routerModels, fetchModelsFromEndpoint, getApiKeyById, getApiKeyForGroup, getProviderModels, importModelsForGroup, importModelsForProvider, listProviders, testModelConnection, toggleProvider, toggleProviderGroup, harvestProxies, assignProxiesToKeys, assignProxyToSingleKey, clearProxiesFromKeys, getProxyStats, smokeTestOpenAICompatibleModels } from './lib/nine-router.js';
+import { assignProxiesToKeys, assignProxyToSingleKey } from './lib/nine-router.js';
 import {
   connectMysterium,
   disconnectMysterium,
@@ -41,12 +41,25 @@ import {
   rotateMysterium,
 } from './lib/mysterium.js';
 import { modelDiscoverySnapshot, getAllRoles, clearDiscoveryCache } from './lib/model-discovery.js';
-import { runExecutorPool, type WorkerPatch } from './lib/executor-pool.js';
+import { runExecutorPool } from './lib/executor-pool.js';
 import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail, promoteToKnowledge, canPromoteToKnowledge } from './lib/executor-persistence.js';
 import { getPersistedAdvisorJob, listPersistedAdvisorJobs } from './lib/advisor-persistence.js';
 import { routeAlerts } from './routes/alerts-routes.js';
 import { routeExecutor } from './routes/executor-pool-routes.js';
 import { routeMysterium } from './routes/mysterium-routes.js';
+import { routeNineRouter } from './routes/nine-router-routes.js';
+import { routeProjectIntel } from './routes/project-intel-routes.js';
+import { routeAdvisor } from './routes/advisor-routes.js';
+import { routeChat } from './routes/chat-routes.js';
+import { routeGovernance } from './routes/governance-routes.js';
+import { routeDashboard } from './routes/dashboard-routes.js';
+import { routeExternalWorker } from './routes/external-worker-routes.js';
+import { routeGovernanceData } from './routes/governance-data-routes.js';
+import { routeControlRoom } from './routes/control-room-routes.js';
+import { routeArtifacts } from './routes/artifact-routes.js';
+import { routeCompose } from './routes/compose-routes.js';
+import { routeBrowseDirs } from './routes/browse-dirs-routes.js';
+import { routeProjectImport } from './routes/project-import-routes.js';
 
 const env: ServerEnv = parseServerEnv(process.env);
 
@@ -132,27 +145,6 @@ function isValidAbsPath(p: string | undefined): p is string {
   return existsSync(p);
 }
 const HERMES_REPO_ROOT = isValidAbsPath(env.HERMES_ROOT) ? env.HERMES_ROOT : join(__dirname, '..', '..', '..');
-
-
-function analyticsDashboardHtml(): string {
-  try {
-    return readFileSync(join(DASHBOARD_DIR, 'index.html'), 'utf8');
-  } catch {
-    return '<!doctype html><html><head><title>Hermes Dashboard</title></head><body style="background:#0a0e14;color:#e2e8f0;font-family:system-ui;padding:40px"><h1>Dashboard not found</h1><p style="color:#94a3b8">Missing dashboard/index.html. Rebuild dashboard assets.</p></body></html>';
-  }
-}
-
-function serveStatic(pathname: string): { body: string; contentType: string } | null {
-  const normalized = pathname.replace(/^\/dashboard\//, '').replace(/\.\./g, '');
-  const allowed = ['index.html', 'dashboard.css', 'dashboard.js', 'dashboard-memory-graph.js'];
-  if (!allowed.includes(normalized)) return null;
-  try {
-    const body = readFileSync(join(DASHBOARD_DIR, normalized), 'utf8');
-    const ext = extname(normalized);
-    const mimes: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8' };
-    return { body, contentType: mimes[ext] || 'text/plain' };
-  } catch { return null; }
-}
 
 
 class HttpError extends Error {
@@ -1367,1878 +1359,239 @@ const server = createServer(async (req, res) => {
       return;
     }
   }
-  if (req.method === 'GET' && (req.url === '/' || req.url === '/index.html')) {
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }));
-    res.end(landingHtml());
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/dashboard' || req.url === '/dashboard.html' || req.url === '/dashboard/' || req.url === '/dashboard-legacy' || req.url === '/dashboard-legacy/' || req.url === '/dashboard-legacy.html')) {
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }));
-    res.end(analyticsDashboardHtml());
-    return;
-  }
-  if (req.method === 'GET' && req.url && req.url.startsWith('/dashboard/')) {
-    const static_ = serveStatic(req.url.split('?')[0]);
-    if (static_) {
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': static_.contentType, 'Cache-Control': 'no-store' }));
-      res.end(static_.body);
-    } else {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
-      res.end('not found');
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/governance/gates' || req.url.startsWith('/api/governance/gates?'))) {
-    // Returns gates split into GLOBAL (P-003 + Hermes-wide) and PROJECT (per-slug from registry).
-    // Lets dashboard render Health correctly across projects without hardcoding SmartPOS-specific
-    // gates into frontend. Dynamic fields (DEC-007 runtime, A8 writeAccess) resolved from runtime state.
-    const url = new URL(req.url, 'http://localhost');
-    const slug = (url.searchParams.get('projectSlug') || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
-    const profile = projectProfile(slug);
-    const rt = runtimeStateSummary();
-    const resolveDynamic = (g: { name: string; status: string; level: 'g' | 'r' | 'a'; dynamic?: string }) => {
-      if (g.dynamic === 'runtime') {
-        const status = rt.runtime === 'ENABLED' ? 'ENABLED' : 'NOT_ENABLED';
-        return { name: g.name, status, level: rt.runtime === 'ENABLED' ? 'g' : 'r' };
-      }
-      if (g.dynamic === 'writeAccess') {
-        const status = rt.writeAccess ? 'WIRED' : 'DEFERRED';
-        return { name: g.name, status, level: rt.writeAccess ? 'g' : 'a' };
-      }
-      return { name: g.name, status: g.status, level: g.level };
-    };
-    // GLOBAL gates apply Hermes-wide regardless of project. P-003 is policy-level, never per-project.
-    const globalGates = [
-      { name: 'P-003 — Auto-fix / Executor', status: 'BLOCKED', level: 'r' as const },
-    ];
-    const projectGates = (profile?.gates || []).map(resolveDynamic);
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify({ projectSlug: slug, global: globalGates, project: projectGates }));
-    return;
-  }
-  if (req.method === 'GET' && req.url === '/api/health') {
-    const rt = runtimeStateSummary();
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify({
-      status: 'ok',
-      llm: llm.hasConfig(),
-      runtime: rt.runtime,
-      phase4: rt.runtime,
-      mode: rt.mode,
-      autonomousExecution: rt.autonomousExecution,
-      writeAccess: rt.writeAccess,
-      activeProject: activeProjectSlug,
-      assistantLayers: ['code-source-search', 'trust-label-canonical/code/curated/governance/reference/unverified', 'ownership-gate-resolver', 'domain-guard', 'project-switch'],
-      note: rt.runtime === 'ENABLED'
-        ? 'Runtime enabled: actions evaluated against policy matrix. PM gate still required for writes. Bounded autonomous loop available for PM-approved strict worker jobs with allowedFiles.'
-        : 'Read-only assistant. No autonomous action, no production write, no auto-fix.',
-    }));
-    return;
-  }
-  if (req.method === 'GET' && req.url === '/api/project') {
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify({ activeProject: activeProjectSlug, label: projectLabel(activeProjectSlug), runtime: runtimeLabel(), mode: runtimeMode(), known: listKnownProjects() }));
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/project') {
-    try {
-      const body = await readJson(req) as { slug?: string; confirm?: boolean };
-      const slug = (body.slug || '').trim();
-      if (!slug) { res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' })).end(JSON.stringify({ error: 'slug required' })); return; }
-      if (!isKnownProject(slug)) {
-        res.writeHead(409, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: `unknown project '${slug}'`, hint: 'add a project profile in lib/domain.ts before switching', known: listKnownProjects() }));
-        return;
-      }
-      if (body.confirm !== true) {
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ requiresConfirmation: true, from: activeProjectSlug, to: slug, label: projectLabel(slug), message: `Switching project context from '${activeProjectSlug}' to '${slug}'. Re-send with confirm=true.` }));
-        return;
-      }
-      const previous = activeProjectSlug;
-      activeProjectSlug = slug;
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ switched: true, from: previous, to: activeProjectSlug, label: projectLabel(activeProjectSlug) }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' })).end(JSON.stringify({ error: msg }));
-    }
-    return;
-  }
-
-  // TOPIC-0: per-session project introspection
-  if (req.method === 'GET' && (req.url === '/api/session' || req.url.startsWith('/api/session?'))) {
-    try {
-      const resolved = await resolveSession(req, null, { autoInit: false });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({
-        sessionToken: resolved.sessionToken,
-        projectSlug: resolved.projectSlug,
-        label: projectLabel(resolved.projectSlug),
-        eventSource: resolved.source,
-        reason: resolved.reason,
-        branch: resolved.session?.activeBranch || null,
-        touchedFiles: resolved.session?.recentTouchedFiles || [],
-        activeFile: resolved.session?.activeFile || null,
-        globalFallback: !resolved.session,
-      }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' })).end(JSON.stringify({ error: msg }));
-    }
-    return;
-  }
-
-  // TOPIC-0: per-session project switch (does not touch global activeProjectSlug)
-  if (req.method === 'POST' && req.url === '/api/session/switch') {
-    try {
-      const body = await readJson(req) as { slug?: unknown; sessionId?: unknown; confirm?: boolean };
-      const slug = String(body.slug || '').trim();
-      if (!slug) throw new HttpError(400, 'slug required');
-      if (!isKnownProject(slug)) {
-        res.writeHead(409, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: `unknown project '${slug}'`, known: listKnownProjects() }));
-        return;
-      }
-      if (!env.HERMES_DATABASE_URL) throw new HttpError(503, 'workspace DB unavailable; cannot persist session switch');
-      const token = extractSessionToken(req, body);
-      if (!token) throw new HttpError(400, 'sessionId required (header X-Hermes-Session or body.sessionId)');
-      const updated = await switchWorkspaceProject(token, slug, env.HERMES_DATABASE_URL, env.HERMES_ROOT);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({
-        switched: true,
-        sessionToken: token,
-        projectSlug: updated.activeProject,
-        label: projectLabel(updated.activeProject),
-        branch: updated.activeBranch,
-        eventSource: updated.eventSource,
-        message: `Session locked to project '${updated.activeProject}'.`,
-      }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' })).end(JSON.stringify({ error: msg }));
-    }
-    return;
-  }
-
-  if (req.method === 'GET' && (req.url === '/api/memory' || req.url.startsWith('/api/memory?'))) {
-    const url = new URL(req.url, 'http://localhost');
-    const topicFilter = url.searchParams.get('topic') || undefined;
-    const limit = Number(url.searchParams.get('limit') || '8');
-    const stats = await memoryStats({ databaseUrl: env.HERMES_DATABASE_URL, projectSlug: activeProjectSlug }, { limit, topicFilter }).catch(() => null);
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify({ projectSlug: activeProjectSlug, stats }));
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/memory/graph' || req.url.startsWith('/api/memory/graph?'))) {
-    const url = new URL(req.url, 'http://localhost');
-    const projectSlug = url.searchParams.get('projectSlug') || activeProjectSlug;
-    const limit = Number(url.searchParams.get('limit') || '60');
-    const graph = await memoryGraph({ databaseUrl: env.HERMES_DATABASE_URL, projectSlug }, { limit }).catch((err) => ({ error: err instanceof Error ? err.message : String(err) }));
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify({ projectSlug, graph }));
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/analytics' || req.url.startsWith('/api/analytics?'))) {
-    const url = new URL(req.url, 'http://localhost');
-    const slug = (url.searchParams.get('projectSlug') || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
-    const analytics = await memoryAnalytics({ databaseUrl: env.HERMES_DATABASE_URL, projectSlug: slug }).catch(() => null);
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify({ projectSlug: slug, analytics }));
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/llm-metrics' || req.url.startsWith('/api/llm-metrics?'))) {
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify(getLlmMetricsSummary()));
-    return;
-  }
-  // Smoke Dashboard V1 (read-only): per-project runtime-probe + judge + manual checklist.
-  if (req.method === 'GET' && (req.url === '/api/smoke/summary' || req.url.startsWith('/api/smoke/summary?'))) {
-    const u = new URL(req.url, 'http://x');
-    const slug = (u.searchParams.get('projectSlug') || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify(smokeSummaryPayload(slug)));
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/smoke/checklist' || req.url.startsWith('/api/smoke/checklist?'))) {
-    const u = new URL(req.url, 'http://x');
-    const slug = (u.searchParams.get('projectSlug') || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify(smokeChecklistSummary(slug)));
-    return;
-  }
-  // Smoke Checklist V2 (structured): full sections with goals, groups, notes, signoff.
-  if (req.method === 'GET' && (req.url === '/api/smoke/checklist/v2' || req.url.startsWith('/api/smoke/checklist/v2?'))) {
-    const u = new URL(req.url, 'http://x');
-    const slug = (u.searchParams.get('projectSlug') || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify(smokeChecklistV2Payload(slug)));
-    return;
-  }
-  // Toggle checkbox item
-  if (req.method === 'POST' && req.url === '/api/smoke/checklist/toggle') {
-    try {
-      const body = await readJson(req) as { projectSlug?: string; sectionId: string; groupLabel: string; itemIndex: number; checked: boolean };
-      const slug = (body.projectSlug || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
-      if (!body.sectionId || !body.groupLabel || body.itemIndex == null || body.checked == null) {
-        res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: 'sectionId, groupLabel, itemIndex, checked required' }));
-        return;
-      }
-      const result = toggleSmokeChecklistItem(slug, body.sectionId, body.groupLabel, body.itemIndex, body.checked);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(result));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' })).end(JSON.stringify({ error: msg }));
-    }
-    return;
-  }
-  // Update notes for a section
-  if (req.method === 'POST' && req.url === '/api/smoke/checklist/notes') {
-    try {
-      const body = await readJson(req) as { projectSlug?: string; sectionId: string; result?: string; screenshot?: string };
-      const slug = (body.projectSlug || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
-      if (!body.sectionId) {
-        res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: 'sectionId required' }));
-        return;
-      }
-      const result = updateSmokeChecklistNotes(slug, body.sectionId, { result: body.result, screenshot: body.screenshot });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(result));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' })).end(JSON.stringify({ error: msg }));
-    }
-    return;
-  }
-  // Update PM sign-off fields
-  if (req.method === 'POST' && req.url === '/api/smoke/checklist/signoff') {
-    try {
-      const body = await readJson(req) as { projectSlug?: string; sectionId: string; date?: string; tester?: string; verdict?: string };
-      const slug = (body.projectSlug || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
-      if (!body.sectionId) {
-        res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: 'sectionId required' }));
-        return;
-      }
-      const signoff: Record<string, string> = {};
-      if (body.date !== undefined) signoff.date = body.date;
-      if (body.tester !== undefined) signoff.tester = body.tester;
-      if (body.verdict !== undefined) signoff.verdict = body.verdict;
-      const result = updateSmokeChecklistSignoff(slug, body.sectionId, signoff);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(result));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' })).end(JSON.stringify({ error: msg }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/dashboard/plans' || req.url.startsWith('/api/dashboard/plans?'))) {
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify(dashboardPlansPayload()));
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/dashboard/evidence' || req.url.startsWith('/api/dashboard/evidence?'))) {
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify(dashboardEvidencePayload()));
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/dashboard/settings' || req.url.startsWith('/api/dashboard/settings?'))) {
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify(dashboardSettingsPayload()));
-    return;
-  }
-  // Stage 4: reconciliation coverage for dashboard (read-only). Returns code-index coverage by domain/kind.
-  if (req.method === 'GET' && (req.url === '/api/reconcile' || req.url.startsWith('/api/reconcile?'))) {
-    const monorepoRoot = join(env.HERMES_ROOT, '..', activeProjectSlug);
-    const code = getCodeIndex(monorepoRoot);
-    const byKind: Record<string, number> = {};
-    for (const [kind, set] of code.byKind) byKind[kind] = set.size;
-    const byDomain: Record<string, number> = {};
-    for (const [dom, set] of code.byDomain) byDomain[dom] = set.size;
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify({
-      project: activeProjectSlug,
-      codeIndex: { fileCount: code.fileCount, symbolCount: code.symbols.length, byKind, byDomain, loaded: Boolean(code.loadedFrom) },
-      roleSlugs: [...(code.byKind.get('role_slug') ?? [])].sort(),
-      scopeRoles: [...(code.byKind.get('scope_role') ?? [])].sort(),
-      highRiskDomains: ['rbac', 'tenant', 'stock', 'payment'],
-      note: 'Code = source of truth. MD claims reconciled per-query in chat/api responses (field: hermes.reconcile).',
-    }));
-    return;
-  }
-  // Stage 4: per-query reconciliation (POST { question }). Read-only.
-  if (req.method === 'POST' && req.url === '/api/reconcile') {
-    if (composeRateLimited(req)) {
-      res.writeHead(429, corsHeaders(req, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
-      res.end(JSON.stringify({ error: { message: 'reconcile rate limit exceeded', type: 'rate_limit_error' } }));
-      return;
-    }
-    try {
-      const body = await readJson(req) as { question?: unknown };
-      if (typeof body.question !== 'string' || !body.question.trim()) throw new HttpError(400, 'question must be a non-empty string');
-      const question = sanitizePromptInjection(body.question).sanitized;
-      const sources = searchSourcesForTopic({ hermesRoot: env.HERMES_ROOT, monorepoRoot: join(env.HERMES_ROOT, '..', activeProjectSlug), hermesMappingRoot: join(env.HERMES_ROOT, '..', 'hermes-mapping', 'mapping'), projectSlug: activeProjectSlug }, 'project');
-      const idx = getRegistryIndex(env.HERMES_ROOT, activeProjectSlug);
-      const hits = searchSources(question, sources, 12, idx);
-      const summary = reconcileHighRisk({ question, hits, monorepoRoot: join(env.HERMES_ROOT, '..', activeProjectSlug) });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ project: activeProjectSlug, reconcile: summary }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/compose') {
-    if (composeRateLimited(req)) {
-      res.writeHead(429, corsHeaders(req, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
-      res.end(JSON.stringify({ error: { message: 'compose rate limit exceeded', type: 'rate_limit_error' } }));
-      return;
-    }
-    try {
-      const body = await readJson(req) as { input?: unknown; role?: unknown; runAdvisor?: unknown };
-      if (typeof body.input !== 'string' || !body.input.trim()) throw new HttpError(400, 'input must be a non-empty string');
-      if (body.input.length > MAX_MESSAGE_CHARS) throw new HttpError(413, 'input too large');
-      const role = (typeof body.role === 'string' ? body.role : 'planner') as ContextPackRole;
-      const pack = buildContextPack({ hermesRoot: env.HERMES_ROOT, projectSlug: activeProjectSlug, userInput: body.input, role });
-      const route = routeTask({ userInput: body.input, mission: pack.mission.classification, evidence: pack.evidence.hits, memoryHit: false });
-      const wantAdvisor = body.runAdvisor === true;
-      const advisor = wantAdvisor ? await runAdvisorLoop({ pack, llm, route }) : null;
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({
-        summary: summarizeContextPack(pack),
-        mission: pack.mission.classification,
-        posture: pack.mission.classification.responsePosture,
-        pmPersona: pack.pmPersona.patterns,
-        authority: pack.authority,
-        evidenceCount: pack.evidence.hits.length,
-        route: { complexity: route.complexity, primaryRole: route.primaryRole, escalateTo: route.escalateTo, maxIterations: route.maxIterations, verdict: route.verdict, reason: route.reason },
-        advisor: advisor ? { verdict: advisor.verdict, reason: advisor.reason, blockedByMission: advisor.blockedByMission, stages: advisor.stages.map((s) => ({ role: s.role, status: s.status })) } : null,
-        runtime: runtimeStateSummary(),
-      }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/advisor/run') {
-    if (composeRateLimited(req)) {
-      res.writeHead(429, corsHeaders(req, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
-      res.end(JSON.stringify({ error: { message: 'advisor rate limit exceeded', type: 'rate_limit_error' } }));
-      return;
-    }
-    try {
-      const body = await readJson(req) as { input?: unknown; role?: unknown; roles?: unknown; mode?: unknown; parallel?: unknown; source?: unknown; projectSlug?: unknown; timeoutMs?: unknown; pmApproved?: unknown; approvalScope?: unknown; strictWorkerJson?: unknown; artifactOnly?: unknown; safeExecutor?: unknown; applyPatches?: unknown; allowedFiles?: unknown; autoLoop?: unknown; maxLoops?: unknown; forcedCommands?: unknown; modelOverrides?: unknown; externalWorkers?: unknown };
-      if (typeof body.input !== 'string' || !body.input.trim()) throw new HttpError(400, 'input must be a non-empty string');
-      if (body.input.length > MAX_MESSAGE_CHARS) throw new HttpError(413, 'input too large');
-      const resolved = await resolveSession(req, body, { autoInit: true });
-      const input = sanitizePromptInjection(body.input).sanitized;
-      const role = (typeof body.role === 'string' ? body.role : 'planner') as ContextPackRole;
-      const { mode, roles } = advisorRolesFromBody(body);
-      const parallel = body.parallel !== false;
-      const timeoutMs = Math.max(5_000, Math.min(180_000, Number(body.timeoutMs) || 30_000));
-      const pmApproved = body.pmApproved === true;
-      const approvalScope = typeof body.approvalScope === 'string' ? body.approvalScope.trim().slice(0, 200) : undefined;
-      const strictWorkerJson = body.strictWorkerJson === false ? false : pmApproved;
-      const artifactOnly = body.artifactOnly === false ? false : strictWorkerJson;
-      const maxLoops = Math.max(0, Math.min(3, Number(body.maxLoops) || 1));
-      const rawAllowedFiles = Array.isArray(body.allowedFiles)
-        ? body.allowedFiles.filter((p): p is string => typeof p === 'string').slice(0, 50)
-        : [];
-      const allowedFiles = rawAllowedFiles
-        .map((p) => p.replace(/\\/g, '/').trim())
-        .filter((p) => p && !p.includes('..') && !p.startsWith('/') && !/^[A-Za-z]:/.test(p));
-      const scopedPmApproval = Boolean(pmApproved && strictWorkerJson && approvalScope && allowedFiles.length > 0);
-      const safeExecutor = Boolean(body.safeExecutor === true && pmApproved && approvalScope);
-      const applyPatches = body.applyPatches === false ? false : scopedPmApproval;
-      const autoLoop = body.autoLoop === false ? false : scopedPmApproval;
-      const forcedCommands = Array.isArray(body.forcedCommands)
-        ? body.forcedCommands.filter((c): c is string => typeof c === 'string' && c.length > 0).slice(0, 5)
-        : [];
-      const externalWorkers = body.externalWorkers === true;
-      const requestedModelOverrides = body.modelOverrides && typeof body.modelOverrides === 'object' && !Array.isArray(body.modelOverrides)
-        ? Object.fromEntries(Object.entries(body.modelOverrides as Record<string, unknown>)
-          .filter(([roleKey, model]) => roles.includes(roleKey) && typeof model === 'string' && model.trim().length > 0 && model.length <= 160)
-          .map(([roleKey, model]) => [roleKey, (model as string).trim()]))
-        : {};
-      const id = `adv_${Date.now()}_${randomUUID().slice(0, 8)}`;
-      const now = new Date().toISOString();
-      const job: AdvisorJobState = {
-        id,
-        status: 'accepted',
-        input,
-        mode,
-        roles,
-        parallel,
-        createdAt: now,
-        updatedAt: now,
-        projectSlug: resolved.projectSlug,
-        source: String(body.source || resolved.source || 'http'),
-        pmApproved,
-        approvalScope,
-        strictWorkerJson,
-        artifactOnly,
-        safeExecutor,
-        applyPatches,
-        allowedFiles,
-        autoLoop,
-        maxLoops,
-        forcedCommands,
-        externalWorkers,
-        requestedModelOverrides,
-        stages: [],
-        runtime: runtimeStateSummary(),
-      };
-      advisorJobs.set(id, job);
-      enqueueAdvisorJob(job, role, timeoutMs);
-      res.writeHead(202, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({
-        jobId: id,
-        status: job.status,
-        mode,
-        roles,
-        parallel,
-        project: resolved.projectSlug,
-        poll: `/api/advisor/jobs/${id}`,
-        concurrency: job.concurrency,
-        queuePosition: job.queuePosition ?? null,
-        pmApproved,
-        approvalScope: approvalScope ?? null,
-        strictWorkerJson,
-        artifactOnly,
-        safeExecutor,
-        applyPatches,
-        allowedFiles,
-        autoLoop,
-        maxLoops,
-        externalWorkers,
-        modelOverrides: requestedModelOverrides,
-        note: pmApproved ? 'Hermes v2 advisor accepted with bounded autonomous loop: project-scoped artifacts, allowedFiles-only patches, and per-project write lock.' : 'Hermes v2 direct advisor job accepted. No executor unlock.',
-      }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/executor-pool/run') {
-    if (composeRateLimited(req)) {
-      res.writeHead(429, corsHeaders(req, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
-      res.end(JSON.stringify({ error: { message: 'executor pool rate limit exceeded', type: 'rate_limit_error' } }));
-      return;
-    }
-    try {
-      const body = await readJson(req) as { task?: unknown; patches?: unknown; allowedFiles?: unknown; pmApproved?: unknown; approvalScope?: unknown; safeExecutor?: unknown; externalWorkers?: unknown; workerCount?: unknown; workerTools?: unknown; commands?: unknown; projectSlug?: unknown };
-      const resolved = await resolveSession(req, body, { autoInit: true });
-      const task = typeof body.task === 'string' ? sanitizePromptInjection(body.task).sanitized.slice(0, 4000) : '';
-      const patchesRaw = Array.isArray(body.patches) ? body.patches : [];
-      const patches: WorkerPatch[] = patchesRaw.slice(0, 10).map((p: any) => ({
-        path: String(p?.path ?? ''),
-        oldString: String(p?.oldString ?? ''),
-        newString: String(p?.newString ?? ''),
-      })).filter((p: WorkerPatch) => p.path && p.oldString);
-      const allowedFiles = Array.isArray(body.allowedFiles)
-        ? body.allowedFiles.filter((p): p is string => typeof p === 'string').slice(0, 50).map((p) => p.replace(/\\/g, '/').trim()).filter((p) => p && !p.includes('..') && !p.startsWith('/') && !/^[A-Za-z]:/.test(p))
-        : [];
-      const commands = Array.isArray(body.commands) ? body.commands.filter((c): c is string => typeof c === 'string' && c.length > 0).slice(0, 5) : [];
-      const workerTools = Array.isArray(body.workerTools) ? body.workerTools.filter((v): v is ExternalWorkerTool => v === 'opencode' || v === 'claude-code').slice(0, 2) : undefined;
-      const runId = `exec_${Date.now()}_${randomUUID().slice(0, 8)}`;
-      const pmApproved = body.pmApproved === true;
-      const approvalScope = typeof body.approvalScope === 'string' ? body.approvalScope.trim().slice(0, 200) : '';
-      const result = runExecutorPool({
-        task,
-        patches,
-        allowedFiles,
-        pmApproved,
-        approvalScope,
-        safeExecutor: body.safeExecutor === true,
-        commands,
-        repoRoot: env.HERMES_ROOT,
-        hermesRoot: env.HERMES_ROOT,
-        runId,
-        projectSlug: resolved.projectSlug,
-        externalWorkers: body.externalWorkers === true,
-        workerCount: typeof body.workerCount === 'number' ? body.workerCount : undefined,
-        workerTools,
-      });
-      const persistence = await persistExecutorPoolRun({
-        databaseUrl: env.HERMES_DATABASE_URL,
-        jobId: runId,
-        projectSlug: resolved.projectSlug,
-        task,
-        pmApproved,
-        approvalScope,
-        allowedFiles,
-        result,
-      });
-      res.writeHead(result.status === 'blocked' ? 403 : result.status === 'needs_pm_review' ? 202 : 200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ jobId: runId, project: resolved.projectSlug, persistence, ...result }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
+  if (await routeGovernance(req, res, {
+    allowedOrigins: ALLOWED_ORIGINS,
+    databaseUrl: env.HERMES_DATABASE_URL,
+    hermesRoot: env.HERMES_ROOT,
+    defaultProjectSlug: DEFAULTS.PROJECT_SLUG,
+    maxBodyBytes: MAX_BODY_BYTES,
+    getActiveProjectSlug: () => activeProjectSlug,
+    setActiveProjectSlug: (slug) => { activeProjectSlug = slug; },
+    projectProfile,
+    runtimeStateSummary,
+    runtimeLabel,
+    runtimeMode,
+    llmHasConfig: () => llm.hasConfig(),
+    projectLabel,
+    listKnownProjects,
+    isKnownProject,
+    resolveSession,
+    switchWorkspaceProject,
+    extractSessionToken,
+    memoryStats,
+    memoryGraph,
+    memoryAnalytics,
+    getLlmMetricsSummary,
+  })) return;
+  if (await routeDashboard(req, res, {
+    allowedOrigins: ALLOWED_ORIGINS,
+    maxBodyBytes: MAX_BODY_BYTES,
+    activeProjectSlug,
+    defaultProjectSlug: DEFAULTS.PROJECT_SLUG,
+    landingHtml,
+    dashboardDir: DASHBOARD_DIR,
+    smokeSummaryPayload,
+    smokeChecklistSummary,
+    smokeChecklistV2Payload,
+    toggleSmokeChecklistItem,
+    updateSmokeChecklistNotes,
+    updateSmokeChecklistSignoff,
+    dashboardPlansPayload,
+    dashboardEvidencePayload,
+    dashboardSettingsPayload,
+  })) return;
+  if (await routeGovernanceData(req, res, {
+    allowedOrigins: ALLOWED_ORIGINS,
+    maxBodyBytes: MAX_BODY_BYTES,
+    hermesRoot: env.HERMES_ROOT,
+    databaseUrl: env.HERMES_DATABASE_URL,
+    activeProjectSlug,
+    defaultProjectSlug: DEFAULTS.PROJECT_SLUG,
+    composeRateLimited,
+    controlRoomDbUnavailable,
+    emptyTokenMetrics,
+    wantsDebug,
+    listControlRoomSessions,
+    tokenMetrics,
+    validateAuditEvent,
+    writeAuditEvent,
+    ingestAuditEventToMemory,
+    readAuditEvents,
+    resolveProjectRoot,
+    buildMdIndex,
+    recordImplementationEvent,
+    readImplementationEvents,
+    riskLogs,
+    storeFeedback,
+    getCodeIndex,
+    searchSourcesForTopic,
+    getRegistryIndex,
+    searchSources,
+    reconcileHighRisk,
+    sanitizePromptInjection,
+  })) return;
+  if (await routeControlRoom(req, res, {
+    allowedOrigins: ALLOWED_ORIGINS,
+    hermesRoot: env.HERMES_ROOT,
+    databaseUrl: env.HERMES_DATABASE_URL,
+    activeProjectSlug,
+    n8nBaseUrl: env.N8N_BASE_URL,
+    n8nApiKey: env.N8N_API_KEY,
+    n8nStatusCache,
+    controlRoomHealth,
+    backupStatus,
+    learningLoopStatus,
+    controlRoomDbUnavailable,
+    emptyTokenMetrics,
+  })) return;
+  if (await routeCompose(req, res, {
+    allowedOrigins: ALLOWED_ORIGINS,
+    activeProjectSlug,
+    hermesRoot: env.HERMES_ROOT,
+    maxMessageChars: MAX_MESSAGE_CHARS,
+    maxBodyBytes: MAX_BODY_BYTES,
+    composeRateLimited,
+    buildContextPack,
+    summarizeContextPack,
+    routeTask,
+    runAdvisorLoop,
+    runtimeStateSummary,
+    llm,
+  })) return;
   // ── Executor pool routes (extracted to routes/executor-pool-routes.ts) ──
   if (await routeExecutor(req, res, {
     listPersistedExecutorJobs,
     getPersistedExecutorJob,
     allowedOrigins: ALLOWED_ORIGINS,
+    maxBodyBytes: MAX_BODY_BYTES,
+    hermesRoot: env.HERMES_ROOT,
+    databaseUrl: env.HERMES_DATABASE_URL,
+    composeRateLimited,
+    resolveSession,
+    sanitizePromptInjection,
+    runExecutorPool,
+    persistExecutorPoolRun,
   })) return;
-  // ── Artifact Query API (Batch B) ─────────────────────────────
-  // Batch C: Promote artifact → assistant_knowledge
-  if (req.method === 'POST' && req.url.match(/^\/api\/artifacts\/[^/]+\/promote$/)) {
-    try {
-      const id = decodeURIComponent(req.url.slice('/api/artifacts/'.length, -'/promote'.length));
-      // Pre-check: can promote?
-      const check = await canPromoteToKnowledge(id);
-      if (!check.promotable) {
-        res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: `cannot promote: ${check.reason}`, state: check.state, expiresAt: check.expiresAt } }));
-        return;
-      }
-      // Resolve project_id from active project
-      const { withClient: wsWithClient } = await import('./lib/workspace-state.js');
-      let projectId: string | null = null;
-      if (env.HERMES_DATABASE_URL) {
-        projectId = await wsWithClient(env.HERMES_DATABASE_URL, async (client) => {
-          const artifact = await client.query(`SELECT project_slug FROM artifact_registry WHERE id = $1`, [id]);
-          const slug = artifact.rows[0]?.project_slug || activeProjectSlug;
-          const r = await client.query(`SELECT id FROM projects WHERE slug = $1`, [slug]);
-          return (r.rows[0]?.id as string | undefined) ?? null;
-        });
-      }
-      if (!projectId) {
-        res.writeHead(503, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: 'project not resolved or DB unavailable' } }));
-        return;
-      }
-      const result = await promoteToKnowledge(id, projectId);
-      if (!result.ok) {
-        res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: `promote failed: ${result.reason}` } }));
-        return;
-      }
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ ok: true, knowledgeId: result.knowledgeId, artifactId: id }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && req.url.startsWith('/api/artifacts/')) {
-    try {
-      const id = decodeURIComponent(req.url.slice('/api/artifacts/'.length).split('?')[0]);
-      const artifact = await getArtifactDetail(id);
-      if (!artifact) {
-        res.writeHead(404, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: 'artifact not found' } }));
-        return;
-      }
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(artifact));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && req.url.startsWith('/api/artifacts')) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const artifacts = await listArtifacts({
-        projectSlug: url.searchParams.get('project') ?? undefined,
-        type: url.searchParams.get('type') ?? undefined,
-        state: url.searchParams.get('state') ?? undefined,
-        jobId: url.searchParams.get('job_id') ?? undefined,
-        limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : undefined,
+  if (await routeArtifacts(req, res, {
+    allowedOrigins: ALLOWED_ORIGINS,
+    activeProjectSlug,
+    listArtifacts,
+    getArtifactDetail,
+    canPromoteToKnowledge,
+    promoteToKnowledge,
+    resolveProjectIdForArtifact: async (artifactId, fallbackProjectSlug) => {
+      if (!env.HERMES_DATABASE_URL) return null;
+      const { withClient } = await import('./lib/workspace-state.js');
+      return withClient(env.HERMES_DATABASE_URL, async (client) => {
+        const artifact = await client.query(`SELECT project_slug FROM artifact_registry WHERE id = $1`, [artifactId]);
+        const slug = artifact.rows[0]?.project_slug || fallbackProjectSlug;
+        const r = await client.query(`SELECT id FROM projects WHERE slug = $1`, [slug]);
+        return (r.rows[0]?.id as string | undefined) ?? null;
       });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ artifacts, count: artifacts.length }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/external-workers/status' || req.url.startsWith('/api/external-workers/status?'))) {
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify(externalWorkerStatusPayload()));
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/external-workers/config' || req.url.startsWith('/api/external-workers/config?'))) {
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify(externalWorkerStatusPayload()));
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/external-workers/preview') {
-    try {
-      const body = await readJson(req) as { role?: unknown; task?: unknown; tools?: unknown; maxBatches?: unknown };
-      const role = sanitizeExternalWorkerRole(body.role);
-      const task = typeof body.task === 'string' ? body.task.slice(0, MAX_MESSAGE_CHARS) : '';
-      const tools = sanitizeExternalWorkerTools(body.tools);
-      const maxBatches = Number(body.maxBatches);
-      const batches = planExternalWorkerBatches({
-        hermesRoot: env.HERMES_ROOT,
-        role,
-        task,
-        tools,
-        maxBatches: Number.isFinite(maxBatches) ? maxBatches : undefined,
-      });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({
-        generatedAt: new Date().toISOString(),
-        readOnly: true,
-        role,
-        taskPreview: task.slice(0, 240),
-        inferredLane: inferExternalWorkerLane(role, task),
-        inferredCraftRole: inferExternalWorkerCraftRole(role, task),
-        batches: batches.map((b) => ({ id: b.id, role: b.role, tool: b.tool, model: b.model, source: b.source, batchIndex: b.batchIndex })),
-        note: 'Preview only. No external CLI spawned, no config write, no patch.',
-      }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/external-workers/models' || req.url.startsWith('/api/external-workers/models?'))) {
-    try {
-      const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-      const role = urlObj.searchParams.get('role') || 'executor';
-      const roles = urlObj.searchParams.get('roles') === 'all' ? getAllRoles(env.HERMES_ROOT) : [role];
-      const snapshots = await Promise.all(roles.map((r) => modelDiscoverySnapshot(env.HERMES_ROOT, r)));
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({
-        generatedAt: new Date().toISOString(),
-        snapshots: roles.length > 1 ? snapshots : snapshots[0],
-        allRoles: getAllRoles(env.HERMES_ROOT),
-      }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/external-workers/discovery-cache-clear') {
-    clearDiscoveryCache();
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify({ ok: true, clearedAt: new Date().toISOString() }));
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/external-workers/wiring-update') {
-    try {
-      const body = await readJson(req) as { role?: unknown; primaryModel?: unknown; parallelModels?: unknown };
-      const role = typeof body.role === 'string' && body.role.trim() ? body.role.trim() : '';
-      if (!role) throw new HttpError(400, 'role is required');
-      const primaryModel = typeof body.primaryModel === 'string' && body.primaryModel.trim() ? body.primaryModel.trim() : null;
-      const parallelModels = Array.isArray(body.parallelModels) ? body.parallelModels.filter((m): m is string => typeof m === 'string' && m.trim().length > 0).map((m: string) => m.trim()) : undefined;
-      const configPath = join(env.HERMES_ROOT, 'config', 'hermes-llm.json');
-      if (!existsSync(configPath)) throw new HttpError(404, 'config/hermes-llm.json not found');
-      const raw = readFileSync(configPath, 'utf8');
-      const config = JSON.parse(raw);
-      if (primaryModel !== null) {
-        if (!config.models) config.models = {};
-        config.models[role] = primaryModel;
-      } else {
-        if (config.models) delete config.models[role];
-      }
-      if (parallelModels !== undefined) {
-        if (!config.parallel) config.parallel = {};
-        if (!config.parallel.roles) config.parallel.roles = {};
-        config.parallel.roles[role] = parallelModels;
-      }
-      writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
-      clearDiscoveryCache();
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({
-        ok: true,
-        role,
-        primaryModel: primaryModel || null,
-        parallelModels: parallelModels || [],
-        savedAt: new Date().toISOString(),
-      }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ ok: false, error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/9router/providers' || req.url.startsWith('/api/9router/providers?'))) {
-    try {
-      const payload = await listProviders();
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(payload));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/9router/models' || req.url.startsWith('/api/9router/models?'))) {
-    try {
-      const result = await fetch9routerModels();
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ models: result.models, total: result.models.length, online: !result.error, error: result.error || null }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/9router/providers/fetch-models') {
-    try {
-      const body = await readJson(req) as { baseUrl?: unknown; apiKey?: unknown };
-      const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : '';
-      const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
-      if (!baseUrl || !apiKey) throw new HttpError(400, 'baseUrl and apiKey are required');
-      const result = await fetchModelsFromEndpoint(baseUrl, apiKey);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ models: result.models, total: result.models.length, error: result.error || null }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/9router/providers/bulk-add') {
-    try {
-      const body = await readJson(req) as { entries?: unknown; autoFetchModels?: unknown; confirmBulk?: unknown };
-      if (!Array.isArray(body.entries) || body.entries.length === 0) {
-        throw new HttpError(400, 'entries must be non-empty array');
-      }
-      const entries = body.entries
-        .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
-        .map((entry) => {
-          const apiKey = typeof entry.apiKey === 'string' ? entry.apiKey.trim() : '';
-          const baseUrl = typeof entry.baseUrl === 'string' ? entry.baseUrl.trim() : '';
-          const nameRaw = typeof entry.name === 'string' ? entry.name.trim() : '';
-          const prefix = typeof entry.prefix === 'string' ? entry.prefix.trim() : '';
-          const defaultModel = typeof entry.defaultModel === 'string' ? entry.defaultModel.trim() : '';
-          const nodeName = typeof entry.nodeName === 'string' ? entry.nodeName.trim() : '';
-          const autoName = nameRaw || `Key-${apiKey.slice(0, 6)}${apiKey.slice(-4)}`;
-          const autoPrefix = prefix || `k${randomUUID().slice(0, 4)}`;
-          return { name: autoName, apiKey, baseUrl, prefix: autoPrefix, defaultModel, nodeName: nodeName || autoName };
-        })
-        .filter((entry) => entry.apiKey && entry.baseUrl && entry.defaultModel)
-        .slice(0, 100);
-      if (!entries.length) throw new HttpError(400, 'no valid entries after validation');
-
-      const result = await bulkAddProviders(entries);
-      let modelsDiscovered = 0;
-      if (body.autoFetchModels === true && result.added > 0) {
-        for (const entry of entries.slice(0, 20)) {
-          const fetched = await fetchModelsFromEndpoint(entry.baseUrl, entry.apiKey);
-          modelsDiscovered += fetched.models.length;
-        }
-      }
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ ...result, modelsDiscovered }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/9router/providers/import-models') {
-    try {
-      const body = await readJson(req) as { id?: unknown; baseUrl?: unknown; models?: unknown; prefix?: unknown; autoFetch?: unknown; scope?: unknown };
-      const scope = typeof body.scope === 'string' ? body.scope : 'key';
-      const prefix = typeof body.prefix === 'string' ? body.prefix.trim() : '';
-
-      if (scope === 'group') {
-        const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : '';
-        if (!baseUrl) throw new HttpError(400, 'baseUrl is required for group scope');
-
-        const apiKey = getApiKeyForGroup(baseUrl);
-        if (!apiKey) throw new HttpError(400, 'no active key found for this provider group');
-        const fetched = await fetchModelsFromEndpoint(baseUrl, apiKey);
-        if (fetched.error) throw new HttpError(400, `fetch models failed: ${fetched.error}`);
-        const availableModels = new Set(fetched.models.map((m) => m.id));
-
-        let models: string[] = [];
-        if (body.autoFetch === true) {
-          models = Array.from(availableModels);
-        } else {
-          const requested = Array.isArray(body.models)
-            ? body.models.filter((m): m is string => typeof m === 'string' && m.trim().length > 0).map((m) => m.trim()).slice(0, 500)
-            : [];
-          const valid: string[] = [];
-          const invalid: string[] = [];
-          for (const m of requested) {
-            if (availableModels.has(m)) valid.push(m);
-            else invalid.push(m);
-          }
-          if (invalid.length && !valid.length) throw new HttpError(400, `none of the models exist on endpoint: ${invalid.slice(0, 5).join(', ')}`);
-          models = valid;
-          if (invalid.length) {
-            const result = importModelsForGroup(baseUrl, models);
-            res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-            res.end(JSON.stringify({ ...result, totalRequested: requested.length, validated: valid.length, rejected: invalid.length, rejectedModels: invalid.slice(0, 20) }));
-            return;
-          }
-        }
-        if (!models.length) throw new HttpError(400, 'no valid models to import');
-
-        const result = importModelsForGroup(baseUrl, models);
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ ...result, totalRequested: models.length, validated: models.length, rejected: 0 }));
-      } else {
-        const id = typeof body.id === 'string' ? body.id.trim() : '';
-        if (!id) throw new HttpError(400, 'id is required');
-
-        const resolved = getApiKeyById(id);
-        if (!resolved) throw new HttpError(400, 'could not resolve key/baseUrl from id');
-
-        const fetched = await fetchModelsFromEndpoint(resolved.baseUrl, resolved.apiKey);
-        const availableModels = new Set(fetched.models.map((m) => m.id));
-
-        let models: string[] = [];
-        if (body.autoFetch === true) {
-          if (fetched.error) throw new HttpError(400, `fetch models failed: ${fetched.error}`);
-          models = Array.from(availableModels);
-        } else {
-          const requested = Array.isArray(body.models)
-            ? body.models.filter((m): m is string => typeof m === 'string' && m.trim().length > 0).map((m) => m.trim()).slice(0, 500)
-            : [];
-          const valid: string[] = [];
-          const invalid: string[] = [];
-          for (const m of requested) {
-            if (availableModels.has(m)) valid.push(m);
-            else invalid.push(m);
-          }
-          models = valid;
-          if (invalid.length && !valid.length) throw new HttpError(400, `none of the models exist on endpoint: ${invalid.slice(0, 5).join(', ')}`);
-          if (invalid.length) {
-            const result = importModelsForProvider(id, models, prefix);
-            res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-            res.end(JSON.stringify({ ...result, totalRequested: requested.length, validated: valid.length, rejected: invalid.length, rejectedModels: invalid.slice(0, 20) }));
-            return;
-          }
-        }
-        if (!models.length) throw new HttpError(400, 'no valid models to import');
-
-        const result = importModelsForProvider(id, models, prefix);
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ ...result, totalRequested: models.length, validated: models.length, rejected: 0 }));
-      }
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && req.url.startsWith('/api/9router/providers/') && req.url.endsWith('/models')) {
-    try {
-      const id = decodeURIComponent(req.url.slice('/api/9router/providers/'.length, -'/models'.length));
-      if (!id) throw new HttpError(400, 'id is required');
-      const models = getProviderModels(id);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ models, total: models.length }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/9router/providers/toggle') {
-    try {
-      const body = await readJson(req) as { id?: unknown; isActive?: unknown; scope?: unknown };
-      const id = typeof body.id === 'string' ? body.id.trim() : '';
-      if (!id) throw new HttpError(400, 'id is required');
-      const isActive = Boolean(body.isActive);
-      const scope = typeof body.scope === 'string' ? body.scope : 'key';
-
-      if (scope === 'group') {
-        const result = toggleProviderGroup(id, isActive);
-        if (!result.success) throw new HttpError(400, result.error || 'toggle group failed');
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ success: true, affected: result.affected }));
-      } else {
-        const result = toggleProvider(id, isActive);
-        if (!result.success) throw new HttpError(400, result.error || 'toggle failed');
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ success: true }));
-      }
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/9router/providers/test-connection') {
-    try {
-      const body = await readJson(req) as { baseUrl?: unknown; apiKey?: unknown; model?: unknown; id?: unknown };
-      let baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : '';
-      let apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
-      const model = typeof body.model === 'string' ? body.model.trim() : '';
-      const id = typeof body.id === 'string' ? body.id.trim() : '';
-
-      if (!model) throw new HttpError(400, 'model is required');
-
-      if (id && !apiKey) {
-        const resolved = getApiKeyById(id);
-        if (resolved) {
-          apiKey = resolved.apiKey;
-          if (!baseUrl) baseUrl = resolved.baseUrl;
-        }
-      }
-
-      if (!apiKey && baseUrl) {
-        apiKey = getApiKeyForGroup(baseUrl) || '';
-      }
-
-      if (!baseUrl || !apiKey) {
-        throw new HttpError(400, 'could not resolve baseUrl/apiKey');
-      }
-
-      const result = await testModelConnection(baseUrl, apiKey, model, id || undefined);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(result));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/9router/models/smoke') {
-    try {
-      const body = await readJson(req) as {
-        models?: unknown;
-        prefix?: unknown;
-        attemptsPerModel?: unknown;
-        concurrency?: unknown;
-        delayMs?: unknown;
-        timeoutMs?: unknown;
-      };
-      const models = Array.isArray(body.models)
-        ? body.models.filter((m): m is string => typeof m === 'string' && m.trim().length > 0).map((m) => m.trim()).slice(0, 20)
-        : undefined;
-      const result = await smokeTestOpenAICompatibleModels({
-        models,
-        prefix: typeof body.prefix === 'string' ? body.prefix : 'al',
-        attemptsPerModel: Number(body.attemptsPerModel),
-        concurrency: Number(body.concurrency),
-        delayMs: Number(body.delayMs),
-        timeoutMs: Number(body.timeoutMs),
-      });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(result));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/9router/proxies/harvest') {
-    try {
-      const result = await harvestProxies();
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ proxies: result.proxies, total: result.proxies.length, errors: result.errors }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/9router/proxies/auto-assign') {
-    try {
-      const body = await readJson(req) as { proxies?: unknown; mode?: unknown };
-      const proxyList = Array.isArray(body.proxies) ? body.proxies.filter((p: unknown) => typeof p === 'string') as string[] : [];
-      const mode = typeof body.mode === 'string' && body.mode === 'round-robin' ? 'round-robin' : 'random';
-      if (!proxyList.length) throw new HttpError(400, 'proxies must be non-empty string array');
-      const result = assignProxiesToKeys(mode, proxyList);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(result));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/9router/proxies/clear') {
-    try {
-      const result = clearProxiesFromKeys();
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(result));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && req.url === '/api/9router/proxies/stats') {
-    try {
-      const result = getProxyStats();
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(result));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  // ── Mysterium VPN proxy routes (extracted to routes/mysterium-routes.ts) ──
-  if (await routeMysterium(req, res, {
+    },
+  })) return;
+  if (await routeExternalWorker(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     maxBodyBytes: MAX_BODY_BYTES,
-    getMysteriumStatus,
-    connectMysterium,
-    disconnectMysterium,
-    rotateMysterium,
-    getMysteriumConfig,
-    getMysteriumProxyUrl,
-    assignProxyToSingleKey,
-    assignProxiesToKeys,
+    maxMessageChars: MAX_MESSAGE_CHARS,
+    hermesRoot: env.HERMES_ROOT,
+    externalWorkerStatusPayload,
+    sanitizeExternalWorkerRole,
+    sanitizeExternalWorkerTools,
+    planExternalWorkerBatches,
+    inferExternalWorkerLane,
+    inferExternalWorkerCraftRole,
+    getAllRoles,
+    modelDiscoverySnapshot,
+    clearDiscoveryCache,
+  })) return;
+  if (await routeNineRouter(req, res, { allowedOrigins: ALLOWED_ORIGINS, maxBodyBytes: MAX_BODY_BYTES })) return;
+
+  if (await routeAdvisor(req, res, {
+    allowedOrigins: ALLOWED_ORIGINS,
+    maxBodyBytes: MAX_BODY_BYTES,
+    maxMessageChars: MAX_MESSAGE_CHARS,
+    advisorJobs,
+    listPersistedAdvisorJobs,
+    getPersistedAdvisorJob,
+    composeRateLimited,
+    resolveSession,
+    sanitizePromptInjection,
+    advisorRolesFromBody,
+    enqueueAdvisorJob,
+    runtimeStateSummary,
   })) return;
 
-  if (req.method === 'POST' && req.url === '/api/9router/providers/delete') {
-    try {
-      const body = await readJson(req) as { id?: unknown };
-      const id = typeof body.id === 'string' ? body.id.trim() : '';
-      if (!id) throw new HttpError(400, 'id is required');
-      const result = await deleteProvider(id);
-      if (!result.success) throw new HttpError(400, result.error || 'delete failed');
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ success: true }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/advisor/jobs' || req.url.startsWith('/api/advisor/jobs?'))) {
-    let dbJobs: Awaited<ReturnType<typeof listPersistedAdvisorJobs>> = [];
-    try {
-      dbJobs = await listPersistedAdvisorJobs(50);
-    } catch (err) {
-      if (process.env.HERMES_DEBUG) console.warn('advisor jobs DB list failed', err instanceof Error ? err.message : String(err));
-    }
-    const dbIds = new Set(dbJobs.map((job) => job.id));
-    const memoryJobs = Array.from(advisorJobs.values())
-      .filter((job) => !dbIds.has(job.id))
-      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
-      .map((job) => ({
-        id: job.id,
-        status: job.status,
-        mode: job.mode,
-        roles: job.roles,
-        parallel: job.parallel,
-        createdAt: job.createdAt,
-        updatedAt: job.updatedAt,
-        projectSlug: job.projectSlug,
-        source: job.source,
-        pmApproved: job.pmApproved,
-        approvalScope: job.approvalScope ?? null,
-        applyPatches: job.applyPatches,
-        safeExecutor: job.safeExecutor,
-        stageCount: Array.isArray(job.stages) ? job.stages.length : 0,
-        inputPreview: typeof job.input === 'string' ? job.input.slice(0, 160) : '',
-        verdict: job.verdict ?? null,
-        reason: job.reason ?? null,
-      }));
-    const all = [...dbJobs, ...memoryJobs]
-      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
-      .slice(0, 50);
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify({ generatedAt: new Date().toISOString(), source: dbJobs.length ? 'db_first' : 'memory', count: all.length, jobs: all }));
-    return;
-  }
-  if (req.method === 'GET' && req.url.startsWith('/api/advisor/jobs/')) {
-    const id = decodeURIComponent(req.url.slice('/api/advisor/jobs/'.length).split('?')[0]);
-    try {
-      const persisted = await getPersistedAdvisorJob(id);
-      if (persisted) {
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ ...persisted, source: 'db' }));
-        return;
-      }
-    } catch (err) {
-      if (process.env.HERMES_DEBUG) console.warn('advisor job DB detail failed', err instanceof Error ? err.message : String(err));
-    }
-    const job = advisorJobs.get(id);
-    if (!job) {
-      res.writeHead(404, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: 'advisor job not found or expired' } }));
-      return;
-    }
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify(job));
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/handoff') {
-    if (composeRateLimited(req)) {
-      res.writeHead(429, corsHeaders(req, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
-      res.end(JSON.stringify({ error: { message: 'handoff rate limit exceeded', type: 'rate_limit_error' } }));
-      return;
-    }
-    try {
-      const body = await readJson(req) as { input?: unknown; role?: unknown; allowedPaths?: unknown };
-      if (typeof body.input !== 'string' || !body.input.trim()) throw new HttpError(400, 'input must be a non-empty string');
-      if (body.input.length > MAX_MESSAGE_CHARS) throw new HttpError(413, 'input too large');
-      const role = (typeof body.role === 'string' ? body.role : 'planner') as ContextPackRole;
-      let allowedPaths: string[] = [];
-      if (Array.isArray(body.allowedPaths)) {
-        allowedPaths = body.allowedPaths.filter((p): p is string => typeof p === 'string' && p.length > 0).slice(0, 64);
-      }
-      const pack = buildContextPack({ hermesRoot: env.HERMES_ROOT, projectSlug: activeProjectSlug, userInput: body.input, role });
-      const proposal = buildHandoffProposal(pack, allowedPaths);
-      const validation = validateHandoff(proposal);
-      const readiness = executionReadiness();
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({
-        mode: 'dry_run',
-        note: 'Proposal only. No file edits, no execution. Executor wiring is intentionally absent.',
-        proposal,
-        validation,
-        executionReadiness: readiness,
-        runtime: runtimeStateSummary(),
-      }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/v1/models' || req.url === '/api/models' || req.url === '/models')) {
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify({
-      object: 'list',
-      data: [{ id: OPENAI_MODEL_ID, object: 'model', created: Math.floor(Date.now() / 1000), owned_by: 'hermes' }],
-    }));
-    return;
-  }
-  if (req.method === 'POST' && (req.url === '/v1/chat/completions' || req.url === '/chat/completions' || req.url === '/api/chat/completions')) {
-    try {
-      const body = await readJson(req) as { messages?: unknown; stream?: boolean; model?: string; sessionId?: unknown; source?: unknown; projectSlug?: unknown };
-      const messages = validateMessages(body.messages);
-      const question = lastUserMessage(messages);
-      if (!question) { res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' })).end(JSON.stringify({ error: { message: 'no user message' } })); return; }
-      const sanitized = sanitizePromptInjection(question).sanitized;
+  if (await routeChat(req, res, {
+    allowedOrigins: ALLOWED_ORIGINS,
+    hermesRoot: env.HERMES_ROOT,
+    databaseUrl: env.HERMES_DATABASE_URL,
+    activeProjectSlug,
+    maxMessageChars: MAX_MESSAGE_CHARS,
+    openaiModelId: OPENAI_MODEL_ID,
+    streamChunkSize: STREAM_CHUNK_SIZE,
+    streamDelayMs: STREAM_DELAY_MS,
+    composeRateLimited,
+    validateMessages,
+    lastUserMessage,
+    resolveSession,
+    meteredLlm,
+    llm,
+    detectProjectStack,
+    answerWithHermesV2,
+    runHermes,
+    presentAnswer,
+    maybeAdvisorEnrich,
+    chunkText,
+    sleep,
+  })) return;
 
-      // TOPIC-0: resolve session → projectSlug + cross-project guard
-      const resolved = await resolveSession(req, body, { autoInit: true });
-      const sessionProjectSlug = resolved.projectSlug;
+  if (await routeProjectImport(req, res, {
+    allowedOrigins: ALLOWED_ORIGINS,
+    maxBodyBytes: MAX_BODY_BYTES,
+    hermesRoot: env.HERMES_ROOT,
+    databaseUrl: env.HERMES_DATABASE_URL,
+    activeProjectSlug,
+    composeRateLimited,
+    controlRoomDbUnavailable,
+    projectLabel,
+    detectProjectStack,
+    listControlRoomProjects,
+    validateProjectImport,
+    validateProjectPathImport,
+    buildProjectImportFromPath,
+    importProject,
+    writeAuditEvent,
+    ingestAuditEventToMemory,
+  })) return;
+  if (await routeBrowseDirs(req, res, {
+    allowedOrigins: ALLOWED_ORIGINS,
+    hermesRoot: env.HERMES_ROOT,
+  })) return;
+  if (await routeProjectIntel(req, res, {
+    allowedOrigins: ALLOWED_ORIGINS,
+    maxBodyBytes: MAX_BODY_BYTES,
+    hermesRoot: env.HERMES_ROOT,
+    hermesRepoRoot: HERMES_REPO_ROOT,
+    databaseUrl: env.HERMES_DATABASE_URL,
+    activeProjectSlug,
+    composeRateLimited,
+    projectRoot,
+    smartposRepoRoot,
+    projectProfile,
+    checkGraphifyStatus,
+    graphifyOutputDir,
+    runGraphifyQuery,
+    generateGraphifyNotes,
+    runGraphifyBuild,
+    buildProjectImportFromPath,
+    importProject,
+    writeAuditEvent,
+    ingestAuditEventToMemory,
+    listScannerReports,
+    readScannerDetail,
+  })) return;
 
-      // Persist session token in response so dashboard can bind to workspace_sessions
-      const sessionToken = resolved.sessionToken;
-
-      const wantsDetail = /\b(detail|detailed|sumber|bukti|evidence|lengkap|rinci|panjang|mendalam|full|deep|analisa penuh|analisis penuh)\b/i.test(sanitized);
-      const wantsShort = /\b(short|ringkas|singkat|compact|pendek)\b/i.test(sanitized);
-      const source = String(body.source || 'dashboard');
-      const isDashboard = source === 'dashboard' || source === 'n8n' || source === 'chat';
-      const compact = isDashboard ? !wantsDetail : false;
-      const showEvidence = isDashboard ? wantsDetail : true;
-      const fastLlm = isDashboard ? !wantsDetail : false;
-      const maxLlmIterations = isDashboard ? (wantsDetail ? 2 : 1) : undefined;
-      const stackInfo = detectProjectStack(env.HERMES_ROOT, sessionProjectSlug);
-      const requestLlm = meteredLlm(llm, { projectId: resolved.session?.projectId, sessionId: resolved.session?.sessionId, provider: `hermes-v2:${source}` });
-      const result = await answerWithHermesV2(sanitized, {
-        hermesRoot: env.HERMES_ROOT,
-        databaseUrl: env.HERMES_DATABASE_URL,
-        projectSlug: sessionProjectSlug,
-        llm: requestLlm,
-        messages,
-        compact,
-        showEvidence,
-        fastLlm,
-        maxLlmIterations,
-        pmApproved: false,
-      });
-      const presented = presentAnswer(result, req, { source, wantsDetail });
-      const advisorMeta = await maybeAdvisorEnrich(sanitized);
-      const created = Math.floor(Date.now() / 1000);
-      const id = `chatcmpl-hermes-${created}`;
-      if (body.stream) {
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive' }));
-        const first = { id, object: 'chat.completion.chunk', created, model: OPENAI_MODEL_ID, choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }] };
-        res.write(`data: ${JSON.stringify(first)}\n\n`);
-        for (const piece of chunkText(presented.answer, STREAM_CHUNK_SIZE)) {
-          const chunk = { id, object: 'chat.completion.chunk', created, model: OPENAI_MODEL_ID, choices: [{ index: 0, delta: { content: piece }, finish_reason: null }] };
-          res.write(`data: ${JSON.stringify(chunk)}\n\n`);
-          if (STREAM_DELAY_MS > 0) await sleep(STREAM_DELAY_MS);
-        }
-        const done = { id, object: 'chat.completion.chunk', created, model: OPENAI_MODEL_ID, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] };
-        res.write(`data: ${JSON.stringify(done)}\n\n`);
-        res.write('data: [DONE]\n\n');
-        res.end();
-        return;
-      }
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({
-        id,
-        object: 'chat.completion',
-        created,
-        model: OPENAI_MODEL_ID,
-        choices: [{ index: 0, message: { role: 'assistant', content: presented.answer }, finish_reason: 'stop' }],
-        usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
-        hermes: { memoryHit: result.memoryHit, llmUsed: result.llmUsed, iterations: result.iterations, confidence: result.confidence, sourceType: result.sourceType, awareness: result.awareness, posture: result.posture, route: result.route, advisor: advisorMeta, footer: presented.footer, debug: presented.debug, detailMode: wantsDetail, reconcile: result.reconcile ? { domain: result.reconcile.domain, status: result.reconcile.status, oneLine: result.reconcile.oneLine, claimCount: result.reconcile.claims.length } : null, project: sessionProjectSlug, stack: stackInfo.stack, languages: stackInfo.languages, frameworks: stackInfo.frameworks, stackMarkers: stackInfo.markers, sessionToken: resolved.sessionToken, sessionReason: resolved.reason, eventSource: resolved.source, scope: result.scope?.mode, topic: result.topic?.currentTopic, topicShifted: result.topic?.topicShifted ?? false, needsScopeChoice: result.needsScopeChoice ?? false, scopeOptions: result.needsScopeChoice ? result.topic?.scopeOptions : undefined },
-      }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!res.headersSent) {
-        res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: msg } }));
-      }
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/ask') {
-    try {
-      const body = await readJson(req) as { question?: unknown; sessionId?: unknown; source?: unknown; projectSlug?: unknown };
-      if (typeof body.question !== 'string') throw new HttpError(400, 'question must be a string');
-      if (body.question.length > MAX_MESSAGE_CHARS) throw new HttpError(413, 'question too large');
-      const question = body.question.trim();
-      if (!question) { res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' })).end(JSON.stringify({ error: 'empty question' })); return; }
-      // TOPIC-0: session resolution + cross-project guard
-      const resolved = await resolveSession(req, body, { autoInit: true });
-      const requestLlm = meteredLlm(llm, { projectId: resolved.session?.projectId, sessionId: resolved.session?.sessionId, provider: `hermes-v2:${resolved.source}` });
-      const result = await runHermes(sanitizePromptInjection(question).sanitized, undefined, resolved.projectSlug, requestLlm);
-      const presented = presentAnswer(result, req);
-      const advisorMeta = await maybeAdvisorEnrich(question);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({
-        answer: presented.answer,
-        memoryHit: result.memoryHit,
-        llmUsed: result.llmUsed,
-        iterations: result.iterations,
-        confidence: result.confidence,
-        sourceType: result.sourceType,
-        awareness: result.awareness,
-        posture: result.posture,
-        route: result.route,
-        advisor: advisorMeta,
-        footer: presented.footer,
-        debug: presented.debug,
-        reconcile: result.reconcile ? { domain: result.reconcile.domain, status: result.reconcile.status, oneLine: result.reconcile.oneLine, claimCount: result.reconcile.claims.length } : null,
-        project: resolved.projectSlug,
-        sessionToken: resolved.sessionToken,
-        sessionReason: resolved.reason,
-        eventSource: resolved.source,
-        scope: result.scope,
-        topic: result.topic ? { currentTopic: result.topic.currentTopic, priorTopic: result.topic.priorTopic, topicShifted: result.topic.topicShifted, ambiguous: result.topic.ambiguous } : undefined,
-        needsScopeChoice: result.needsScopeChoice ?? false,
-        scopeOptions: result.needsScopeChoice ? result.topic?.scopeOptions : undefined,
-        ownership: result.ownership,
-        evidence: result.hits.slice(0, 8).map((hit) => ({ path: hit.path, trust: hit.trust, score: hit.score })),
-      }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!res.headersSent) {
-        res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: msg }));
-      }
-    }
-    return;
-  }
-  if (req.method === 'GET' && req.url === '/api/control-room/health') {
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify({ ...controlRoomHealth(env.HERMES_ROOT, activeProjectSlug, env.HERMES_DATABASE_URL), backup: backupStatus(env.HERMES_ROOT) }));
-    return;
-  }
-  if (req.method === 'GET' && req.url === '/api/n8n/status') {
-    try {
-      const now = Date.now();
-      if (n8nStatusCache.value && now - n8nStatusCache.at < n8nStatusCache.ttlMs) {
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json', 'X-Cache': 'HIT' }));
-        res.end(JSON.stringify(n8nStatusCache.value));
-        return;
-      }
-
-      const ac = new AbortController();
-      const timeout = setTimeout(() => ac.abort(), 5000);
-      let n8nOnline = false;
-      try {
-        const h = await fetch(`${env.N8N_BASE_URL}/healthz`, { signal: ac.signal });
-        n8nOnline = h.ok;
-      } catch { n8nOnline = false; }
-
-      type WorkflowMeta = { id: string; name: string; active: boolean; updatedAt?: string };
-      let workflows: WorkflowMeta[] = [];
-      let workflowsError: string | null = null;
-      if (n8nOnline && env.N8N_API_KEY) {
-        try {
-          const w = await fetch(`${env.N8N_BASE_URL}/api/v1/workflows`, {
-            headers: { 'X-N8N-API-KEY': env.N8N_API_KEY, Accept: 'application/json' },
-            signal: ac.signal,
-          });
-          if (w.ok) {
-            const json = await w.json() as { data?: WorkflowMeta[] };
-            workflows = Array.isArray(json.data) ? json.data : [];
-          } else {
-            workflowsError = `workflows API ${w.status}`;
-          }
-        } catch (err) {
-          workflowsError = err instanceof Error ? err.message : String(err);
-        }
-      } else if (n8nOnline && !env.N8N_API_KEY) {
-        workflowsError = 'N8N_API_KEY not set';
-      }
-      clearTimeout(timeout);
-
-      const expected = ['control-room-intake', 'metrics-monitor', 'risk-audit-ledger', 'security-health-ops', 'project-onboarding'];
-      const workflowNames = workflows.map((w) => w.name.toLowerCase());
-      const missing = expected.filter((slug) => !workflowNames.some((name) => name.includes(slug)));
-      const body = {
-        n8nOnline,
-        apiKeyConfigured: Boolean(env.N8N_API_KEY),
-        totalWorkflows: workflows.length,
-        activeWorkflows: workflows.filter((w) => w.active).length,
-        inactiveWorkflows: workflows.filter((w) => !w.active).length,
-        expectedWorkflows: expected,
-        missingWorkflows: missing,
-        workflows: workflows.map((w) => ({ id: w.id, name: w.name, active: w.active, updatedAt: w.updatedAt ?? null })),
-        workflowsError,
-        checkedAt: new Date().toISOString(),
-      };
-      n8nStatusCache.value = body;
-      n8nStatusCache.at = now;
-      res.writeHead(n8nOnline ? 200 : 503, corsHeaders(req, { 'Content-Type': 'application/json', 'X-Cache': 'MISS' }));
-      res.end(JSON.stringify(body));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (controlRoomDbUnavailable(err)) {
-        const url = new URL(req.url, 'http://localhost');
-        const projectSlug = url.searchParams.get('projectSlug') || undefined;
-        const days = Number(url.searchParams.get('days') || '7');
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ ...emptyTokenMetrics(projectSlug, days), warning: msg }));
-      } else {
-        res.writeHead(503, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: msg } }));
-      }
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/control-room/learning-loop' || req.url.startsWith('/api/control-room/learning-loop?'))) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const projectSlug = url.searchParams.get('projectSlug') || activeProjectSlug;
-      const status = await learningLoopStatus(env.HERMES_DATABASE_URL, env.HERMES_ROOT, projectSlug);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(status));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(503, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/projects' || req.url.startsWith('/api/projects?'))) {
-    try {
-      const projects = await listControlRoomProjects(env.HERMES_DATABASE_URL, env.HERMES_ROOT);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ projects }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (controlRoomDbUnavailable(err)) {
-        const fallback = { slug: activeProjectSlug, name: projectLabel(activeProjectSlug), topicCount: 0, ...detectProjectStack(env.HERMES_ROOT, activeProjectSlug) };
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ projects: [fallback], schemaReady: false, migrationRequired: 'architecture/db/migrations/2026-06-08_workspace_sessions_llm_metrics.sql', warning: msg }));
-      } else {
-        res.writeHead(503, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: msg }, projects: [] }));
-      }
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/projects/import') {
-    if (composeRateLimited(req)) {
-      res.writeHead(429, corsHeaders(req, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
-      res.end(JSON.stringify({ error: { message: 'import rate limit exceeded', type: 'rate_limit_error' } }));
-      return;
-    }
-    try {
-      const body = await readJson(req);
-      const input = validateProjectImport(body);
-      const result = await importProject(env.HERMES_DATABASE_URL, input);
-      writeAuditEvent(env.HERMES_ROOT, { source: 'http', eventType: 'project_import', projectSlug: result.slug, severity: 'low', summary: `imported ${result.slug} (${result.topicCount} topics)`, payload: { topics: result.topics } });
-      await ingestAuditEventToMemory(env.HERMES_DATABASE_URL, result.slug, { source: 'http', eventType: 'project_import', projectSlug: result.slug, severity: 'low', summary: `imported ${result.slug} (${result.topicCount} topics)`, payload: { topics: result.topics } }).catch((err) => { if (process.env.HERMES_DEBUG) console.warn('Hermes learning-loop ingest (import) failed', err instanceof Error ? err.message : String(err)); });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ imported: true, ...result }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 400;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/projects/import-path') {
-    if (composeRateLimited(req)) {
-      res.writeHead(429, corsHeaders(req, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
-      res.end(JSON.stringify({ error: { message: 'import rate limit exceeded', type: 'rate_limit_error' } }));
-      return;
-    }
-    try {
-      const body = await readJson(req);
-      const pathInput = validateProjectPathImport(body);
-      const input = buildProjectImportFromPath(env.HERMES_ROOT, pathInput);
-      const result = await importProject(env.HERMES_DATABASE_URL, input);
-      writeAuditEvent(env.HERMES_ROOT, { source: 'http', eventType: 'project_import_path', projectSlug: result.slug, severity: 'low', summary: `imported ${result.slug} from path (${result.topicCount} topics)`, payload: { root: input.root, stack: input.stack, topics: result.topics } });
-      await ingestAuditEventToMemory(env.HERMES_DATABASE_URL, result.slug, { source: 'http', eventType: 'project_import_path', projectSlug: result.slug, severity: 'low', summary: `imported ${result.slug} from path (${result.topicCount} topics)`, payload: { stack: input.stack, topics: result.topics } }).catch((err) => { if (process.env.HERMES_DEBUG) console.warn('Hermes learning-loop ingest (import path) failed', err instanceof Error ? err.message : String(err)); });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ imported: true, ...result, root: input.root, stack: input.stack }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 400;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/projects/preview-path') {
-    try {
-      const body = await readJson(req);
-      const pathInput = validateProjectPathImport(body);
-      const input = buildProjectImportFromPath(env.HERMES_ROOT, pathInput);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ preview: true, ...input, root: input.root, stack: input.stack }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 400;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  // Browse directories for project import folder picker
-  if (req.method === 'GET' && req.url && req.url.startsWith('/api/browse-dirs')) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const requestedPath = url.searchParams.get('path') || '';
-      const workspaceRoot = resolve(env.HERMES_ROOT, '..');
-      const target = requestedPath ? resolve(workspaceRoot, requestedPath) : workspaceRoot;
-      const resolved = resolve(target);
-      // Security: must be inside workspace root
-      const rel = relative(workspaceRoot, resolved);
-      if (rel.startsWith('..') || isAbsolute(rel)) {
-        res.writeHead(403, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: 'path must be inside workspace root' }));
-        return;
-      }
-      if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
-        res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: 'path must be an existing directory' }));
-        return;
-      }
-      const entries = readdirSync(resolved, { withFileTypes: true })
-        .filter(d => d.isDirectory() && !d.name.startsWith('.') && d.name !== 'node_modules')
-        .map(d => d.name)
-        .sort();
-      const parent = rel && rel !== '.' ? relative(workspaceRoot, resolve(resolved, '..')) : null;
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({
-        current: rel || '.',
-        parent: parent && !parent.startsWith('..') ? parent : null,
-        entries,
-        workspaceRoot
-      }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: msg }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && req.url && req.url.startsWith('/api/graphify/status')) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const slug = url.searchParams.get('projectSlug') || activeProjectSlug;
-      const status = await checkGraphifyStatus(env.HERMES_ROOT, slug);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(status));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(503, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ available: false, error: msg }));
-    }
-    return;
-  }
-  // Tier 2.9: list scanner reports under <projectRoot>/scripts/reports/.
-  if (req.method === 'GET' && req.url && req.url.startsWith('/api/scanners')) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const slug = url.searchParams.get('projectSlug') || activeProjectSlug;
-      const id = url.searchParams.get('id');
-      if (id) {
-        const severity = url.searchParams.get('severity') as 'critical' | 'high' | 'medium' | 'low' | 'info' | 'any' | null;
-        const limit = Number(url.searchParams.get('limit') || '200');
-        const detail = readScannerDetail(slug, id, { limit, severity: severity || 'any' });
-        if (!detail) {
-          res.writeHead(404, corsHeaders(req, { 'Content-Type': 'application/json' }));
-          res.end(JSON.stringify({ error: 'scanner report not found', slug, id }));
-          return;
-        }
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify(detail));
-        return;
-      }
-      const reports = listScannerReports(slug);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ projectSlug: slug, reports }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: msg }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && req.url && req.url.startsWith('/api/graphify/tree')) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const slug = decodeURIComponent(url.searchParams.get('projectSlug') || '');
-      if (!slug) {
-        res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: 'projectSlug is required' } }));
-        return;
-      }
-      const treePath = join(graphifyOutputDir(env.HERMES_ROOT, slug), 'GRAPH_TREE.html');
-      if (!existsSync(treePath)) {
-        res.writeHead(404, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: 'GRAPH_TREE.html not found — build Graphify first' } }));
-        return;
-      }
-      const html = readFileSync(treePath, 'utf8');
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'text/html; charset=utf-8' }));
-      res.end(html);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && req.url && req.url.startsWith('/api/graphify/report')) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const slug = decodeURIComponent(url.searchParams.get('projectSlug') || '');
-      if (!slug) {
-        res.writeHead(400, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: 'projectSlug is required' } }));
-        return;
-      }
-      const reportPath = join(graphifyOutputDir(env.HERMES_ROOT, slug), 'GRAPH_REPORT.md');
-      if (!existsSync(reportPath)) {
-        res.writeHead(404, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: 'GRAPH_REPORT.md not found — build Graphify first' } }));
-        return;
-      }
-      const report = readFileSync(reportPath, 'utf8');
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'text/markdown; charset=utf-8' }));
-      res.end(report);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/graphify/query') {
-    if (composeRateLimited(req)) {
-      res.writeHead(429, corsHeaders(req, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
-      res.end(JSON.stringify({ error: { message: 'query rate limit exceeded', type: 'rate_limit_error' } }));
-      return;
-    }
-    try {
-      const body = await readJson(req) as { projectSlug?: string; question?: string };
-      const projectSlug = body.projectSlug || activeProjectSlug;
-      const question = body.question || '';
-      const result = await runGraphifyQuery(env.HERMES_ROOT, projectSlug, question);
-      writeAuditEvent(env.HERMES_ROOT, { source: 'http', eventType: 'graphify_query', projectSlug, severity: 'low', summary: `graphify query: ${question}`, payload: { question, nodes: result.nodes } });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(result));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 400;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/graphify/notes') {
-    if (composeRateLimited(req)) {
-      res.writeHead(429, corsHeaders(req, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
-      res.end(JSON.stringify({ error: { message: 'notes rate limit exceeded', type: 'rate_limit_error' } }));
-      return;
-    }
-    try {
-      const body = await readJson(req) as { projectSlug?: string };
-      const projectSlug = body.projectSlug || activeProjectSlug;
-      const result = generateGraphifyNotes(env.HERMES_ROOT, projectSlug);
-      writeAuditEvent(env.HERMES_ROOT, { source: 'http', eventType: 'graphify_notes', projectSlug, severity: 'low', summary: `graphify notes: ${projectSlug} (${result.files.length} files)`, payload: { files: result.files, counts: result.counts } });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(result));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 400;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/projects/build-graphify') {
-    if (composeRateLimited(req)) {
-      res.writeHead(429, corsHeaders(req, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
-      res.end(JSON.stringify({ error: { message: 'build rate limit exceeded', type: 'rate_limit_error' } }));
-      return;
-    }
-    try {
-      const body = await readJson(req) as { path?: string; projectSlug?: string; autoWriteGraphifyIgnore?: boolean };
-      const projectSlug = body.projectSlug || activeProjectSlug;
-      const path = body.path || projectRoot(projectSlug) || smartposRepoRoot();
-      const profile = projectProfile(projectSlug);
-      const result = await runGraphifyBuild(HERMES_REPO_ROOT, path, projectSlug, undefined, {
-        autoWriteGraphifyIgnore: body.autoWriteGraphifyIgnore === true,
-        profileStack: profile?.stack ?? null,
-        extraIgnore: profile?.extraIgnore ?? [],
-      });
-      writeAuditEvent(HERMES_REPO_ROOT, { source: 'http', eventType: 'graphify_build', projectSlug, severity: 'low', summary: `graphify build: ${result.slug} (${result.nodes} nodes, ${result.edges} edges, stack=${result.stack || 'unknown'})`, payload: { slug: result.slug, nodes: result.nodes, edges: result.edges, stack: result.stack, ignoreSource: result.ignoreSource, autoWritten: result.autoWritten, extraIgnoreApplied: result.extraIgnoreApplied } });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ imported: true, ...result }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 400;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/projects/import-graphify') {
-    if (composeRateLimited(req)) {
-      res.writeHead(429, corsHeaders(req, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
-      res.end(JSON.stringify({ error: { message: 'import rate limit exceeded', type: 'rate_limit_error' } }));
-      return;
-    }
-    try {
-      const body = await readJson(req) as { path?: string; projectSlug?: string; slug?: string; name?: string };
-      const projectSlug = body.projectSlug || body.slug || activeProjectSlug;
-      const path = body.path || projectRoot(projectSlug) || smartposRepoRoot();
-      const name = body.name || projectSlug;
-      const profile = projectProfile(projectSlug);
-      const buildResult = await runGraphifyBuild(HERMES_REPO_ROOT, path, projectSlug, undefined, {
-        autoWriteGraphifyIgnore: (body as { autoWriteGraphifyIgnore?: boolean }).autoWriteGraphifyIgnore === true,
-        profileStack: profile?.stack ?? null,
-        extraIgnore: profile?.extraIgnore ?? [],
-      });
-      const importInput = buildProjectImportFromPath(HERMES_REPO_ROOT, { path, slug: projectSlug, name });
-      const importResult = await importProject(env.HERMES_DATABASE_URL, importInput);
-      writeAuditEvent(env.HERMES_ROOT, { source: 'http', eventType: 'graphify_import', projectSlug: importResult.slug, severity: 'low', summary: `graphify import: ${importResult.slug} (${buildResult.nodes} nodes, ${buildResult.edges} edges)`, payload: { ...buildResult, topics: importResult.topics } });
-      await ingestAuditEventToMemory(env.HERMES_DATABASE_URL, importResult.slug, { source: 'http', eventType: 'graphify_import', projectSlug: importResult.slug, severity: 'low', summary: `graphify import: ${importResult.slug} (${buildResult.nodes} nodes, ${buildResult.edges} edges)`, payload: { ...buildResult, topics: importResult.topics } }).catch((err) => { if (process.env.HERMES_DEBUG) console.warn('Hermes learning-loop ingest (graphify import) failed', err instanceof Error ? err.message : String(err)); });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ imported: true, ...buildResult, ...importResult, root: importInput.root, stack: importInput.stack }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 400;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/sessions' || req.url.startsWith('/api/sessions?'))) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const projectSlug = url.searchParams.get('projectSlug') || undefined;
-      const debug = wantsDebug(req);
-      const rows = await listControlRoomSessions(env.HERMES_DATABASE_URL, projectSlug);
-      const out = rows.map((row) => ({ sessionToken: debug ? row.sessionToken : row.redactedToken, activeProject: row.activeProject, eventSource: row.eventSource, expiresAt: row.expiresAt }));
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ sessions: out }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (controlRoomDbUnavailable(err)) {
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ sessions: [], schemaReady: false, migrationRequired: 'architecture/db/migrations/2026-06-08_workspace_sessions_llm_metrics.sql', warning: msg }));
-      } else {
-        res.writeHead(503, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: msg }, sessions: [] }));
-      }
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/metrics/tokens' || req.url.startsWith('/api/metrics/tokens?'))) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const projectSlug = url.searchParams.get('projectSlug') || undefined;
-      const days = Number(url.searchParams.get('days') || '7');
-      const metrics = await tokenMetrics(env.HERMES_DATABASE_URL, projectSlug, days);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(metrics));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (controlRoomDbUnavailable(err)) {
-        const url = new URL(req.url, 'http://localhost');
-        const projectSlug = url.searchParams.get('projectSlug') || undefined;
-        const days = Number(url.searchParams.get('days') || '7');
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ ...emptyTokenMetrics(projectSlug, days), warning: msg }));
-      } else {
-        res.writeHead(503, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: msg } }));
-      }
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/audit/events') {
-    try {
-      const body = await readJson(req);
-      const event = validateAuditEvent(body);
-      const written = writeAuditEvent(env.HERMES_ROOT, event);
-      await ingestAuditEventToMemory(env.HERMES_DATABASE_URL, event.projectSlug || activeProjectSlug, event).catch((err) => { if (process.env.HERMES_DEBUG) console.warn('Hermes learning-loop ingest failed', err instanceof Error ? err.message : String(err)); });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ accepted: written.accepted, ts: written.event.ts }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 400;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/audit/events' || req.url.startsWith('/api/audit/events?'))) {
-    const url = new URL(req.url, 'http://localhost');
-    const limit = Number(url.searchParams.get('limit') || '50');
-    const projectSlug = url.searchParams.get('projectSlug') || undefined;
-    res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-    res.end(JSON.stringify({ events: readAuditEvents(env.HERMES_ROOT, limit, projectSlug), projectSlug: projectSlug || null }));
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/signal/audit' || req.url?.startsWith('/api/signal/audit?'))) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const limit = Math.min(Number(url.searchParams.get('limit') || '50'), 200);
-      const { getRecentAuditEvents } = await import('./lib/audit-trail.js');
-      const events = await getRecentAuditEvents({ databaseUrl: env.HERMES_DATABASE_URL, projectSlug: activeProjectSlug, sessionToken: 'server' }, limit);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ events, count: events.length }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(503, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg }, events: [] }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/md-index' || req.url.startsWith('/api/md-index?'))) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const slug = url.searchParams.get('projectSlug') || activeProjectSlug;
-      const projectRoot = resolveProjectRoot(env.HERMES_ROOT, slug);
-      const refresh = url.searchParams.get('refresh') === '1';
-      const cachedPath = join(env.HERMES_ROOT, 'Hermes', 'registry', `md-index.${slug}.json`);
-      let index;
-      if (!refresh && existsSync(cachedPath)) {
-        index = JSON.parse(readFileSync(cachedPath, 'utf8'));
-      } else {
-        index = buildMdIndex({ hermesRoot: env.HERMES_ROOT, projectSlug: slug, projectRoot, write: true });
-      }
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify(index));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/impl-events') {
-    try {
-      const body = await readJson(req) as { projectSlug?: unknown; kind?: unknown; title?: unknown; files?: unknown; commands?: unknown; verify?: unknown; runId?: unknown; source?: unknown };
-      const slug = typeof body.projectSlug === 'string' && body.projectSlug.trim() ? body.projectSlug.trim() : activeProjectSlug;
-      const kind = (typeof body.kind === 'string' && ['implementation', 'milestone', 'fix', 'audit', 'decision'].includes(body.kind) ? body.kind : 'implementation') as 'implementation' | 'milestone' | 'fix' | 'audit' | 'decision';
-      const title = typeof body.title === 'string' ? body.title.trim().slice(0, 240) : '';
-      if (!title) throw new HttpError(400, 'title required');
-      const files = Array.isArray(body.files) ? body.files.filter((p): p is string => typeof p === 'string').slice(0, 50) : undefined;
-      const commands = Array.isArray(body.commands) ? body.commands.filter((c): c is string => typeof c === 'string').slice(0, 10) : undefined;
-      const verify = typeof body.verify === 'string' ? body.verify.slice(0, 500) : undefined;
-      const runId = typeof body.runId === 'string' ? body.runId.slice(0, 80) : undefined;
-      const source = typeof body.source === 'string' && body.source.trim() ? body.source.slice(0, 80) : 'http';
-      const event = recordImplementationEvent(env.HERMES_ROOT, { projectSlug: slug, kind, title, files, commands, verify, runId, source });
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ accepted: true, event }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 400;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/impl-events' || req.url.startsWith('/api/impl-events?'))) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const slug = url.searchParams.get('projectSlug') || activeProjectSlug;
-      const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') || '50')));
-      const events = readImplementationEvents(env.HERMES_ROOT, slug, limit);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ projectSlug: slug, count: events.length, events }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
   // ── Alerts routes (extracted to routes/alerts-routes.ts) ──
   if (await routeAlerts(req, res, {
     databaseUrl: env.HERMES_DATABASE_URL,
@@ -3258,77 +1611,6 @@ const server = createServer(async (req, res) => {
       });
     },
   })) return;
-  if (req.method === 'GET' && (req.url === '/api/storage/summary' || req.url.startsWith('/api/storage/summary?'))) {
-    // Per-project counts across DB tables + ledger file. Used by Storage tab to show
-    // what each project actually has in storage (was previously SmartPOS-only by accident).
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const slug = (url.searchParams.get('projectSlug') || activeProjectSlug || DEFAULTS.PROJECT_SLUG).trim();
-      const { withClient } = await import('./lib/workspace-state.js');
-      const counts = await withClient(env.HERMES_DATABASE_URL, async (client) => {
-        const q = async (sql: string) => {
-          try { const r = await client.query(sql, [slug]); return Number(r.rows[0]?.count || 0); }
-          catch { return null; }
-        };
-        return {
-          sessions: await q(`SELECT COUNT(*) FROM workspace_sessions ws JOIN projects p ON p.id=ws.project_id WHERE p.slug=$1`),
-          llmMetrics: await q(`SELECT COUNT(*) FROM llm_metrics m JOIN projects p ON p.id=m.project_id WHERE p.slug=$1`),
-          riskLogs: await q(`SELECT COUNT(*) FROM risk_heuristic_logs l JOIN projects p ON p.id=l.project_id WHERE p.slug=$1`),
-          feedback: await q(`SELECT COUNT(*) FROM feedback f JOIN projects p ON p.id=f.project_id WHERE p.slug=$1`),
-          alerts: await q(`SELECT COUNT(*) FROM alerts a JOIN projects p ON p.id=a.project_id WHERE p.slug=$1`),
-        };
-      });
-      const auditCount = readAuditEvents(env.HERMES_ROOT, 500, slug).length;
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ projectSlug: slug, db: counts, file: { auditEvents: auditCount } }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(503, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
-  if (req.method === 'GET' && (req.url === '/api/risk/logs' || req.url.startsWith('/api/risk/logs?'))) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const projectSlug = url.searchParams.get('projectSlug') || undefined;
-      const limit = Number(url.searchParams.get('limit') || '50');
-      const logs = await riskLogs(env.HERMES_DATABASE_URL, projectSlug, limit);
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ logs }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (controlRoomDbUnavailable(err)) {
-        res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ logs: [], schemaReady: false, migrationRequired: 'architecture/db/migrations/2026-06-08_workspace_sessions_llm_metrics.sql', warning: msg }));
-      } else {
-        res.writeHead(503, corsHeaders(req, { 'Content-Type': 'application/json' }));
-        res.end(JSON.stringify({ error: { message: msg }, logs: [] }));
-      }
-    }
-    return;
-  }
-  if (req.method === 'POST' && req.url === '/api/feedback') {
-    try {
-      const body = await readJson(req) as { sessionId?: unknown; source?: unknown; projectSlug?: unknown; question?: unknown; answer?: unknown; rating?: unknown; feedbackType?: unknown };
-      const question = String(body.question || '').slice(0, 2000);
-      const answer = String(body.answer || '').slice(0, 4000);
-      const rating = String(body.rating || '');
-      const feedbackType = rating === 'good' ? 'reuse' : 'reject';
-      await storeFeedback(
-        { databaseUrl: env.HERMES_DATABASE_URL, projectSlug: String(body.projectSlug || activeProjectSlug) },
-        { question, priorAnswer: answer, feedbackType: feedbackType as any, signal: rating, detail: String(body.source || 'dashboard') }
-      );
-      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ accepted: true, feedbackType }));
-    } catch (err) {
-      const status = err instanceof HttpError ? err.status : 400;
-      const msg = err instanceof Error ? err.message : String(err);
-      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message: msg } }));
-    }
-    return;
-  }
   res.writeHead(404, { 'Content-Type': 'text/plain' });
   res.end('not found');
 });

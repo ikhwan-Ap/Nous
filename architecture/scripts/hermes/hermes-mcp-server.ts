@@ -51,6 +51,7 @@ import { repoStatus, repoDiffStat, repoDiffFiles, repoDiffHunks, repoShowCommit,
 import { routeTask } from './lib/task-router.js';
 import { createArtifactRegistry, type ArtifactRegistry } from './lib/artifact-registry.js';
 import { detectSignal, deriveToolPolicy, formatPolicyRefusal } from './lib/signal-detector.js';
+import { hooks } from './lib/hooks.js';
 import { parseTelegramEnv, DEFAULTS } from './lib/runtime-config.js';
 import { SERVER_INFO as MCP_SERVER_INFO, TOOLS as MCP_TOOLS } from './mcp/tool-schemas.js';
 import { createToolHandlers } from './mcp/tool-handlers.js';
@@ -278,7 +279,9 @@ async function dispatch(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
           isError: true,
         });
       }
+      await hooks.emit('pre_tool', { toolName: name, args, hermesRoot: HERMES_ROOT });
       const result = await handleToolCall(name, args);
+      await hooks.emit('post_tool', { toolName: name, result, hermesRoot: HERMES_ROOT });
       // G-004: Tool output budget guard
       const resultText = JSON.stringify(result, null, 2);
       const { checkToolOutputBudget, formatToolOutputCheck } = await import('./lib/context-budget.js');

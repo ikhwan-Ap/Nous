@@ -59,6 +59,7 @@ import { runComposerChain, runParallelComposerChain, evaluateQuality, type Quali
 import { runExecutorPool, type WorkerPatch } from '../lib/executor-pool.js';
 import { dispatchExecutorJob, getExecutorJobStatus, listExecutorJobs } from '../lib/executor-dispatch.js';
 import { runProjectForensicsScan, type ProjectScanRole } from '../lib/project-forensics.js';
+import { hooks } from '../lib/hooks.js';
 
 import { aggregateResults } from '../lib/aggregator.js';
 import { resolveConflicts } from '../lib/conflict-resolver.js';
@@ -356,7 +357,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       };
     },
 
-    critique_answer: (args: McpToolArgs) => {
+    critique_answer: async (args: McpToolArgs) => {
       const question = String(args.question ?? '').trim();
       const answer = String(args.answer ?? '').trim();
       if (!question || !answer) throw new Error('question and answer are required');
@@ -371,6 +372,13 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const hits = searchSources(question, sources, 10, idx);
       const baseConfidence = aggregateConfidence(hits);
       const report = critique({ question, answer, hits, iterations, baseConfidence });
+      await hooks.emit('post_critic', {
+        hermesRoot: ctx.hermesRoot,
+        question,
+        answer,
+        report,
+        findings: [...report.notes, ...report.conflicts].map((issue) => ({ issue, severity: report.verdict === 'discuss_further' ? 'high' : 'medium' })),
+      });
       return { ...report, baseConfidence, hitCount: hits.length };
     },
 
@@ -565,11 +573,13 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const question = String(args.question ?? '').trim();
       if (!question) throw new Error('question is required');
       const role = (typeof args.role === 'string' ? args.role : 'planner') as ContextPackRole;
+      await hooks.emit('pre_context', { question, role, hermesRoot: ctx.hermesRoot, projectSlug: ctx.projectSlug });
       const pack = await buildContextPackAsync({
         ...contextPackOpts(),
         userInput: question,
         role,
       });
+      await hooks.emit('compose_context', { question, role, hermesRoot: ctx.hermesRoot, projectSlug: ctx.projectSlug, pack });
       const route = routeTask({ userInput: question, mission: pack.mission.classification, evidence: pack.evidence.hits, memoryHit: false });
       const suggestedModel = route.primaryRole ? ctx.llm.modelFor(route.primaryRole as any) : null;
       return {
@@ -1014,6 +1024,10 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const question = String(args.question ?? '').trim();
       if (!question) throw new Error('question is required');
       const pmApproved = args.pmApproved === true;
+      const requestedMode = typeof args.mode === 'string' ? args.mode : 'team_review';
+      if (requestedMode === 'batch_audit' && !pmApproved) {
+        throw new Error('batch_audit requires pmApproved=true and explicit includePaths/patterns/roles; expensive PM-gated rare mode.');
+      }
 
       // Redirect to v2 HTTP server unless pmApproved or allowMcpHeavy
       if (!pmApproved && args.allowMcpHeavy !== true) {
@@ -1027,7 +1041,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
             : ['architect', 'planner', 'reviewer', 'audit']);
         const body = {
           input: question,
-          mode: typeof args.mode === 'string' ? args.mode : 'team_review',
+          mode: requestedMode,
           roles: rolesRedirect,
           parallel: true,
           source: `mcp-${projectSlugFromArgs(args)}`,
@@ -1076,7 +1090,57 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         return response.json();
       }
 
-      const mode = (typeof args.mode === 'string' ? args.mode : 'team_review') as 'team_review' | 'execution';
+      if (requestedMode === 'batch_audit') {
+        const includePaths = Array.isArray(args.includePaths) ? args.includePaths.map(String).filter(Boolean) : [];
+        const patterns = Array.isArray(args.patterns) ? args.patterns.map(String).filter(Boolean) : [];
+        const roles = Array.isArray(args.roles) ? args.roles.map(String).filter((r): r is ProjectScanRole => ['architect', 'planner', 'qa', 'reviewer', 'audit'].includes(r)) : [];
+        if (!includePaths.length) throw new Error('batch_audit requires includePaths; use ["."] only for intentional full-project scan.');
+        if (!patterns.length) throw new Error('batch_audit requires patterns to scope the audit.');
+        if (!roles.length) throw new Error('batch_audit requires roles.');
+        const projectSlug = projectSlugFromArgs(args);
+        const result = await runProjectForensicsScan({
+          question,
+          projectSlug,
+          hermesRoot: ctx.hermesRoot,
+          monorepoRoot: resolveProjectCwd(projectSlug),
+          llm: ctx.llm,
+          includePaths,
+          excludePaths: Array.isArray(args.excludePaths) ? args.excludePaths.map(String) : undefined,
+          patterns,
+          includeExtensions: Array.isArray(args.includeExtensions) ? args.includeExtensions.map(String) : undefined,
+          roles,
+          judgeMode: ['heuristic', 'llm', 'both'].includes(String(args.judgeMode)) ? String(args.judgeMode) as 'heuristic' | 'llm' | 'both' : 'both',
+          batchSize: typeof args.batchSize === 'number' ? args.batchSize : undefined,
+          maxBatches: typeof args.maxBatches === 'number' ? args.maxBatches : undefined,
+          maxFileChars: typeof args.maxFileChars === 'number' ? args.maxFileChars : undefined,
+          maxContextChars: typeof args.maxContextChars === 'number' ? args.maxContextChars : undefined,
+          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+          prepareExecutorPack: args.prepareExecutorPack === true,
+          judgeConsolidation: args.judgeConsolidation === true,
+        });
+        return {
+          mode: 'batch_audit',
+          pmGated: true,
+          expensive: true,
+          projectSlug: result.projectSlug,
+          scope: result.scope,
+          roles: result.roles,
+          filesMatched: result.filesMatched,
+          batches: result.batches.length,
+          severityCounts: result.severityCounts,
+          finalJudge: result.finalJudge,
+          findings: result.findings.slice(0, 100),
+          pipelineNotes: result.pipelineNotes.slice(0, 100),
+          normalizedReport: result.normalizedReport,
+          consolidatedReport: result.consolidatedReport,
+          consolidationJudge: result.consolidationJudge,
+          patchPlan: result.patchPlan,
+          executorTaskPack: result.executorTaskPack,
+          note: result.executorTaskPack ? 'Executor pack prepared; executor_pool still requires explicit PM approval, approvalScope, and allowedFiles.' : 'Read-only batch audit complete. Prepare executor pack only with PM approval.',
+        };
+      }
+
+      const mode = requestedMode as 'team_review' | 'execution';
       const evidenceModeRaw = String(args.evidenceMode ?? 'packet_only');
       const evidenceMode = ['packet_only', 'project_evidence', 'hybrid'].includes(evidenceModeRaw)
         ? evidenceModeRaw as 'packet_only' | 'project_evidence' | 'hybrid'

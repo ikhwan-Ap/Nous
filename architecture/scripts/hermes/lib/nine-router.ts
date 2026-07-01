@@ -5,17 +5,13 @@
  */
 
 import { existsSync } from 'fs';
-import { join } from 'path';
 import { randomUUID } from 'crypto';
-import { homedir } from 'os';
 import { createRequire } from 'module';
+import { parseProviderData, previewApiKey } from './nine-router-helpers.js';
+import { NINE_ROUTER_API_BASE, NINE_ROUTER_DATA_DIR, NINE_ROUTER_DB_PATH } from './nine-router-paths.js';
+import { checkNineRouterOnline, fetch9routerModels, fetchModelsFromEndpoint, testModelConnection as testModelConnectionHttp } from './nine-router-http.js';
 
-const NINE_ROUTER_DATA_DIR = process.platform === 'win32'
-  ? join(process.env.APPDATA || join(homedir(), 'AppData', 'Roaming'), '9router')
-  : join(homedir(), '.9router');
-
-const NINE_ROUTER_DB_PATH = join(NINE_ROUTER_DATA_DIR, 'db', 'data.sqlite');
-const NINE_ROUTER_API_BASE = 'http://localhost:20128';
+export { checkNineRouterOnline, fetch9routerModels, fetchModelsFromEndpoint };
 
 export interface NineRouterProviderRow {
   id: string;
@@ -92,20 +88,6 @@ function getDb(): import('better-sqlite3').Database | null {
   }
 }
 
-function parseProviderData(dataStr: string): NineRouterProviderData {
-  try {
-    return JSON.parse(dataStr);
-  } catch {
-    return {};
-  }
-}
-
-function previewApiKey(key: string | undefined): string {
-  if (!key) return '';
-  if (key.length <= 12) return '***';
-  return key.slice(0, 6) + '...' + key.slice(-4);
-}
-
 export interface ProviderGroup {
   nodeId: string;
   nodeName: string;
@@ -152,7 +134,7 @@ export async function listProviders(): Promise<{ groups: ProviderGroup[]; totalP
 
     const groupMap = new Map<string, ProviderGroup>();
     for (const row of rows) {
-      const parsed = parseProviderData(row.data);
+      const parsed = parseProviderData<NineRouterProviderData>(row.data);
       const key = {
         id: row.id,
         name: row.name || 'Unnamed',
@@ -195,63 +177,6 @@ export async function listProviders(): Promise<{ groups: ProviderGroup[]; totalP
   } catch (err) {
     db.close();
     throw err;
-  }
-}
-
-export async function checkNineRouterOnline(): Promise<boolean> {
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3000);
-    const res = await fetch(`${NINE_ROUTER_API_BASE}/v1/models`, {
-      signal: controller.signal,
-      headers: { 'Accept': 'application/json' },
-    });
-    clearTimeout(timeout);
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-export async function fetchModelsFromEndpoint(baseUrl: string, apiKey: string): Promise<{ models: NineRouterModel[]; error?: string }> {
-  try {
-    const url = baseUrl.replace(/\/+$/, '') + '/models';
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Accept': 'application/json',
-      },
-    });
-    clearTimeout(timeout);
-    if (!res.ok) {
-      return { models: [], error: `HTTP ${res.status}` };
-    }
-    const data = await res.json() as { data?: NineRouterModel[] };
-    return { models: data.data || [] };
-  } catch (err) {
-    return { models: [], error: err instanceof Error ? err.message : String(err) };
-  }
-}
-
-export async function fetch9routerModels(): Promise<{ models: NineRouterModel[]; error?: string }> {
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(`${NINE_ROUTER_API_BASE}/v1/models`, {
-      signal: controller.signal,
-      headers: { 'Accept': 'application/json' },
-    });
-    clearTimeout(timeout);
-    if (!res.ok) {
-      return { models: [], error: `HTTP ${res.status}` };
-    }
-    const data = await res.json() as { data?: NineRouterModel[] };
-    return { models: data.data || [] };
-  } catch (err) {
-    return { models: [], error: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -544,41 +469,12 @@ export function getApiKeyById(connId: string): { apiKey: string; baseUrl: string
 }
 
 export async function testModelConnection(baseUrl: string, apiKey: string, model: string, connId?: string): Promise<{ ok: boolean; latencyMs: number; error?: string; response?: string }> {
-  const start = Date.now();
-  try {
-    const url = baseUrl.replace(/\/+$/, '') + '/chat/completions';
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15000);
-    const res = await fetch(url, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: 'reply with exactly: OK' }],
-        max_tokens: 5,
-      }),
-    });
-    clearTimeout(timeout);
-    const latencyMs = Date.now() - start;
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      const result = { ok: false, latencyMs, error: `HTTP ${res.status}`, response: text.slice(0, 200) };
-      if (connId) updateTestStatus(connId, 'unavailable', res.status, text.slice(0, 200));
-      return result;
-    }
-    const data = await res.json() as { choices?: Array<{ message?: { content?: string } }> };
-    const content = data.choices?.[0]?.message?.content || '';
-    if (connId) updateTestStatus(connId, 'active', 0, '');
-    return { ok: true, latencyMs, response: content.slice(0, 100) };
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    if (connId) updateTestStatus(connId, 'unavailable', 0, errMsg.slice(0, 200));
-    return { ok: false, latencyMs: Date.now() - start, error: errMsg };
-  }
+  return testModelConnectionHttp({
+    baseUrl,
+    apiKey,
+    model,
+    updateStatus: connId ? (testStatus, errorCode, lastError) => updateTestStatus(connId, testStatus, errorCode, lastError) : undefined,
+  });
 }
 
 function updateTestStatus(connId: string, testStatus: string, errorCode: number, lastError: string) {
@@ -607,7 +503,7 @@ export function assignProxyToSingleKey(keyId: string, proxyUrl: string): { ok: b
   try {
     const row = db.prepare('SELECT data FROM providerConnections WHERE id = ?').get(keyId) as { data?: string } | undefined;
     if (!row?.data) return { ok: false, error: 'Provider not found' };
-    const data = parseProviderData(row.data);
+    const data = parseProviderData<NineRouterProviderData>(row.data);
     data.providerSpecificData = { ...(data.providerSpecificData || {}), connectionProxyEnabled: true, connectionProxyUrl: proxyUrl };
     db.prepare('UPDATE providerConnections SET data = ?, updatedAt = ? WHERE id = ?').run(JSON.stringify(data), new Date().toISOString(), keyId);
     return { ok: true };
@@ -631,7 +527,7 @@ export function assignProxiesToKeys(mode: 'random' | 'round-robin', proxyList: s
     for (let i = 0; i < rows.length; i++) {
       const proxy = mode === 'random' ? proxies[Math.floor(Math.random() * proxies.length)] : proxies[i % proxies.length];
       try {
-        const data = parseProviderData(rows[i].data);
+        const data = parseProviderData<NineRouterProviderData>(rows[i].data);
         data.providerSpecificData = { ...(data.providerSpecificData || {}), connectionProxyEnabled: true, connectionProxyUrl: proxy };
         db.prepare('UPDATE providerConnections SET data = ?, updatedAt = ? WHERE id = ?').run(JSON.stringify(data), new Date().toISOString(), rows[i].id);
         assigned++;
@@ -655,7 +551,7 @@ export function clearProxiesFromKeys(): { cleared: number; errors: string[] } {
     const rows = db.prepare('SELECT id, data FROM providerConnections').all() as Array<{ id: string; data: string }>;
     for (const row of rows) {
       try {
-        const data = parseProviderData(row.data);
+        const data = parseProviderData<NineRouterProviderData>(row.data);
         data.providerSpecificData = { ...(data.providerSpecificData || {}), connectionProxyEnabled: false, connectionProxyUrl: '' };
         db.prepare('UPDATE providerConnections SET data = ?, updatedAt = ? WHERE id = ?').run(JSON.stringify(data), new Date().toISOString(), row.id);
         cleared++;
