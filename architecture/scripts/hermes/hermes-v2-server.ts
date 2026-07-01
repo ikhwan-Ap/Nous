@@ -1974,7 +1974,6 @@ const server = createServer(async (req, res) => {
         state: url.searchParams.get('state') ?? undefined,
         jobId: url.searchParams.get('job_id') ?? undefined,
         limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : undefined,
-        offset: url.searchParams.get('offset') ? Number(url.searchParams.get('offset')) : undefined,
       });
       res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
       res.end(JSON.stringify({ artifacts, count: artifacts.length }));

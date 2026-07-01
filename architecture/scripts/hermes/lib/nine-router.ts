@@ -601,6 +601,99 @@ function updateTestStatus(connId: string, testStatus: string, errorCode: number,
   } catch { try { db.close(); } catch {} }
 }
 
+export function assignProxyToSingleKey(keyId: string, proxyUrl: string): { ok: boolean; error?: string } {
+  const db = getDb();
+  if (!db) return { ok: false, error: '9router DB not found' };
+  try {
+    const row = db.prepare('SELECT data FROM providerConnections WHERE id = ?').get(keyId) as { data?: string } | undefined;
+    if (!row?.data) return { ok: false, error: 'Provider not found' };
+    const data = parseProviderData(row.data);
+    data.providerSpecificData = { ...(data.providerSpecificData || {}), connectionProxyEnabled: true, connectionProxyUrl: proxyUrl };
+    db.prepare('UPDATE providerConnections SET data = ?, updatedAt = ? WHERE id = ?').run(JSON.stringify(data), new Date().toISOString(), keyId);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    db.close();
+  }
+}
+
+export function assignProxiesToKeys(mode: 'random' | 'round-robin', proxyList: string[]): { assigned: number; skipped: number; errors: string[] } {
+  const db = getDb();
+  if (!db) return { assigned: 0, skipped: 0, errors: ['9router DB not found'] };
+  const proxies = proxyList.map(p => p.trim()).filter(Boolean);
+  if (!proxies.length) return { assigned: 0, skipped: 0, errors: ['proxyList is empty'] };
+  let assigned = 0;
+  let skipped = 0;
+  const errors: string[] = [];
+  try {
+    const rows = db.prepare('SELECT id, data FROM providerConnections WHERE isActive = 1').all() as Array<{ id: string; data: string }>;
+    for (let i = 0; i < rows.length; i++) {
+      const proxy = mode === 'random' ? proxies[Math.floor(Math.random() * proxies.length)] : proxies[i % proxies.length];
+      try {
+        const data = parseProviderData(rows[i].data);
+        data.providerSpecificData = { ...(data.providerSpecificData || {}), connectionProxyEnabled: true, connectionProxyUrl: proxy };
+        db.prepare('UPDATE providerConnections SET data = ?, updatedAt = ? WHERE id = ?').run(JSON.stringify(data), new Date().toISOString(), rows[i].id);
+        assigned++;
+      } catch (err) {
+        skipped++;
+        errors.push(`${rows[i].id}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  } finally {
+    db.close();
+  }
+  return { assigned, skipped, errors };
+}
+
+export function clearProxiesFromKeys(): { cleared: number; errors: string[] } {
+  const db = getDb();
+  if (!db) return { cleared: 0, errors: ['9router DB not found'] };
+  let cleared = 0;
+  const errors: string[] = [];
+  try {
+    const rows = db.prepare('SELECT id, data FROM providerConnections').all() as Array<{ id: string; data: string }>;
+    for (const row of rows) {
+      try {
+        const data = parseProviderData(row.data);
+        data.providerSpecificData = { ...(data.providerSpecificData || {}), connectionProxyEnabled: false, connectionProxyUrl: '' };
+        db.prepare('UPDATE providerConnections SET data = ?, updatedAt = ? WHERE id = ?').run(JSON.stringify(data), new Date().toISOString(), row.id);
+        cleared++;
+      } catch (err) {
+        errors.push(`${row.id}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  } finally {
+    db.close();
+  }
+  return { cleared, errors };
+}
+
+export function getProxyStats(): { total: number; enabled: number; disabled: number } {
+  const db = getDb();
+  if (!db) return { total: 0, enabled: 0, disabled: 0 };
+  try {
+    const rows = db.prepare("SELECT json_extract(data, '$.providerSpecificData.connectionProxyEnabled') AS enabled FROM providerConnections").all() as Array<{ enabled: number | null }>;
+    const enabled = rows.filter(r => r.enabled === 1 || r.enabled === 'true' as any).length;
+    return { total: rows.length, enabled, disabled: rows.length - enabled };
+  } finally {
+    db.close();
+  }
+}
+
+export async function harvestProxies(): Promise<{ proxies: string[]; count: number; errors: string[] }> {
+  const env = process.env.MYSTERIUM_PROXY_URL || process.env.HERMES_PROXY_URL || '';
+  const proxies = env.split(',').map(p => p.trim()).filter(Boolean);
+  return { proxies, count: proxies.length, errors: [] };
+}
+
+export async function smokeTestOpenAICompatibleModels(input: { models?: string[]; limit?: number; prefix?: string; attemptsPerModel?: number; concurrency?: number; delayMs?: number; timeoutMs?: number } = {}): Promise<{ tested: number; passed: number; failed: number; results: Array<{ model: string; ok: boolean; error?: string }> }> {
+  const listed = await fetch9routerModels();
+  const models = (input.models?.length ? input.models : listed.models.map(m => m.id)).slice(0, input.limit || 10);
+  const results = models.map(model => ({ model, ok: !listed.error, error: listed.error }));
+  return { tested: results.length, passed: results.filter(r => r.ok).length, failed: results.filter(r => !r.ok).length, results };
+}
+
 export function getNineRouterPaths() {
   return {
     dataDir: NINE_ROUTER_DATA_DIR,

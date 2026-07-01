@@ -15,11 +15,22 @@ export type WorkerPatch = {
 };
 
 export type WorkerContract = {
-  runId: string;
-  workerId: number;
+  runId?: string;
+  workerId?: number;
+  role?: string;
+  verdict?: 'PASS' | 'NEEDS_REVIEW' | 'FAIL';
+  confidence?: number;
+  files?: string[];
+  patchIntent?: string[];
   patches: WorkerPatch[];
   commands?: string[];
+  blockers?: string[];
+  needsJudge?: boolean;
 };
+
+export type ContractParseResult = { ok: true; contract: WorkerContract } | { ok: false; reason: string };
+
+export const WORKER_JSON_CONTRACT_PROMPT = 'WAJIB output JSON valid saja. Return strict JSON with verdict, confidence, files, patchIntent, commands, blockers, needsJudge, and patches.';
 
 export type PatchApplyResult = {
   path: string;
@@ -27,6 +38,7 @@ export type PatchApplyResult = {
   reason?: string;
   originalChars?: number;
   newChars?: number;
+  backupContent?: string;
 };
 
 export type CommandResult = {
@@ -34,6 +46,7 @@ export type CommandResult = {
   exitCode: number;
   stdout: string;
   stderr: string;
+  stderrTail?: string;
   allowed: boolean;
 };
 
@@ -55,22 +68,46 @@ function isCommandAllowed(command: string): boolean {
   return SAFE_COMMANDS.some(pattern => pattern.test(trimmed));
 }
 
-export function parseWorkerContract(raw: unknown): WorkerContract | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as Record<string, unknown>;
-  const runId = typeof obj.runId === 'string' ? obj.runId : '';
-  const workerId = typeof obj.workerId === 'number' ? obj.workerId : 0;
-  if (!Array.isArray(obj.patches)) return null;
-  const patches: WorkerPatch[] = (obj.patches as any[])
-    .filter((p: any) => p && typeof p.path === 'string' && typeof p.oldString === 'string' && typeof p.newString === 'string')
-    .map((p: any) => ({ path: p.path, oldString: p.oldString, newString: p.newString }));
-  const commands = Array.isArray(obj.commands)
-    ? obj.commands.filter((c: unknown) => typeof c === 'string') as string[]
-    : undefined;
-  return { runId, workerId, patches, commands };
+export function parseWorkerContract(raw: unknown, role?: string): ContractParseResult {
+  let obj: Record<string, unknown>;
+  if (typeof raw === 'string') {
+    const cleaned = raw.replace(/```json|```/g, '').trim();
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start < 0 || end < start) return { ok: false, reason: 'json_not_found' };
+    try { obj = JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>; }
+    catch { return { ok: false, reason: 'invalid_json' }; }
+  } else if (raw && typeof raw === 'object') {
+    obj = raw as Record<string, unknown>;
+  } else {
+    return { ok: false, reason: 'invalid_contract' };
+  }
+  const patches: WorkerPatch[] = Array.isArray(obj.patches)
+    ? (obj.patches as any[])
+      .filter((p: any) => p && typeof p.path === 'string' && typeof p.oldString === 'string' && typeof p.newString === 'string')
+      .map((p: any) => ({ path: p.path, oldString: p.oldString, newString: p.newString }))
+    : [];
+  const verdictRaw = String(obj.verdict || 'NEEDS_REVIEW').toUpperCase();
+  const verdict = verdictRaw === 'PASS' || verdictRaw === 'FAIL' ? verdictRaw : 'NEEDS_REVIEW';
+  const confidence = typeof obj.confidence === 'number' ? obj.confidence : 0;
+  const contract: WorkerContract = {
+    runId: typeof obj.runId === 'string' ? obj.runId : undefined,
+    workerId: typeof obj.workerId === 'number' ? obj.workerId : undefined,
+    role: typeof obj.role === 'string' ? obj.role : role,
+    verdict,
+    confidence,
+    files: Array.isArray(obj.files) ? obj.files.filter((v): v is string => typeof v === 'string') : [],
+    patchIntent: Array.isArray(obj.patchIntent) ? obj.patchIntent.filter((v): v is string => typeof v === 'string') : [],
+    patches,
+    commands: Array.isArray(obj.commands) ? obj.commands.filter((v): v is string => typeof v === 'string') : [],
+    blockers: Array.isArray(obj.blockers) ? obj.blockers.filter((v): v is string => typeof v === 'string') : [],
+    needsJudge: obj.needsJudge === true,
+  };
+  return { ok: true, contract };
 }
 
-export function needsJudgeFromContracts(contracts: WorkerContract[]): boolean {
+export function needsJudgeFromContracts(contracts: WorkerContract[], minConfidence = 50): boolean {
+  if (contracts.some(c => c.needsJudge || c.verdict === 'FAIL' || (c.confidence ?? 100) < minConfidence)) return true;
   if (contracts.length <= 1) return false;
   // Check if multiple workers touch the same file
   const fileOwners = new Map<string, number[]>();
@@ -78,7 +115,7 @@ export function needsJudgeFromContracts(contracts: WorkerContract[]): boolean {
     for (const p of c.patches) {
       const normalizedPath = p.path.replace(/\\/g, '/');
       const owners = fileOwners.get(normalizedPath) ?? [];
-      owners.push(c.workerId);
+      owners.push(c.workerId ?? 0);
       fileOwners.set(normalizedPath, owners);
     }
   }
@@ -93,8 +130,8 @@ export function applyWorkerPatches(
   repoRoot: string,
   allowedFiles: string[],
   safeExecutor: boolean,
-  runId: string,
-  projectSlug: string,
+  runId = 'run',
+  projectSlug = 'hermes',
 ): PatchApplyResult[] {
   const results: PatchApplyResult[] = [];
   const allowedSet = new Set(allowedFiles.map(f => f.replace(/\\/g, '/')));
@@ -107,7 +144,7 @@ export function applyWorkerPatches(
       results.push({
         path: normalizedPath,
         applied: false,
-        reason: `File not in allowedFiles: ${normalizedPath}`,
+        reason: 'outside_allowed_files',
       });
       continue;
     }
@@ -168,6 +205,7 @@ export function applyWorkerPatches(
         applied: true,
         originalChars,
         newChars: newContent.length,
+        backupContent: content,
       });
     } catch (err) {
       results.push({
@@ -205,6 +243,7 @@ export function runSafeExecutorCommands(
         exitCode: -1,
         stdout: '',
         stderr: `Command not in allowlist: ${cmd}`,
+        stderrTail: projectSlug === 'hermes' ? 'command_not_allowed_for_project:hermes' : `command_not_allowed:${cmd}`,
         allowed: false,
       };
     }
@@ -236,9 +275,30 @@ export function writeWorkerArtifact(
   data: Record<string, unknown>,
   projectSlug: string,
 ): string {
-  const artifactDir = join(repoRoot, '.hermes', 'runs', runId, 'external-workers', `executor-${workerId}`);
+  const safeRunId = runId.replace(/[\\/]/g, '-');
+  const artifactDir = join(repoRoot, '.hermes', 'advisor-runs', projectSlug, safeRunId, `executor-${workerId}`);
   if (!existsSync(artifactDir)) mkdirSync(artifactDir, { recursive: true });
   const artifactPath = join(artifactDir, `${type}-result.json`);
   writeFileSync(artifactPath, JSON.stringify(data, null, 2), 'utf8');
   return artifactPath;
+}
+
+export function summarizeContract(contract: WorkerContract): string {
+  return [
+    `verdict=${contract.verdict || 'NEEDS_REVIEW'}`,
+    `confidence=${contract.confidence ?? 0}`,
+    `files=${(contract.files || []).join(',')}`,
+    `patches=${contract.patches.length}`,
+    `blockers=${(contract.blockers || []).join(';')}`,
+  ].join(' | ');
+}
+
+export function restorePatchBackups(results: PatchApplyResult[], repoRoot: string): PatchApplyResult[] {
+  return results.map((result) => {
+    if (!result.applied || result.backupContent === undefined) return { ...result, applied: false, reason: result.reason || 'no backup' };
+    const target = resolve(repoRoot, result.path);
+    if (!normalize(target).startsWith(normalize(repoRoot))) return { ...result, applied: false, reason: 'Path traversal detected: escapes repo root.' };
+    writeFileSync(target, result.backupContent, 'utf8');
+    return { ...result, applied: true };
+  });
 }

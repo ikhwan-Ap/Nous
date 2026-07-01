@@ -296,7 +296,7 @@ export function runExecutorPool(input: ExecutorPoolInput): ExecutorPoolResult {
       artifacts.push(writeWorkerArtifact(repoRoot, runId, `executor_pool_${batch.id}`, batch.batchIndex, { evidence }, projectSlug));
       if (!evidence.parsed.ok) { badWorkers++; continue; }
       collectedPatches.push(...evidence.parsed.contract.patches);
-      collectedCommands.push(...evidence.parsed.contract.commands);
+      collectedCommands.push(...(evidence.parsed.contract.commands || []));
       if (needsJudgeFromContracts([evidence.parsed.contract], evidence.exitCode === 0 ? 0 : 1)) badWorkers++;
     }
     effectivePatches = collectedPatches;
