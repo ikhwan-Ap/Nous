@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'fs';
 import type { LlmClient } from './llm.js';
 import { isSmallTalk } from './small-talk.js';
 import { aggregateConfidence, buildContext, searchSourcesForTopic, searchSources, type SearchHit, type SearchTopic } from './search.js';
-import { critique, detectAntiRepeatHints, detectChallenge, type CriticReport } from './critic.js';
+import { critique, detectChallenge, type CriticReport } from './critic.js';
 import { recallMemory, scanPriorWork, storeFeedback, storeKnowledge, storeGeneralKnowledge, supersedeKnowledge, rejectKnowledgeById, classifyDomain, type MemoryDeps, type MemoryHit, type PriorWorkHit } from './memory.js';
 import { resolveOwnership, formatOwnershipBlock, type OwnershipResolution } from './ownership.js';
 import { classifyProjectDomain, formatProjectScopeHeader, formatScopeChoice, type DomainClassification } from './domain.js';
@@ -24,9 +24,13 @@ import { runParallelComposerChain, evaluateQuality, selectBestModel, makeFinalDe
 import { aggregateResults } from './aggregator.js';
 import { resolveConflicts } from './conflict-resolver.js';
 import { collectEvidence } from './evidence-collector.js';
-import { checkBudget, type BudgetMode } from './context-budget.js';
+import type { BudgetMode } from './context-budget.js';
 import { createSharedContext, isContextExpired } from './context-builder.js';
 import { createArtifactRegistry, type ContextPackRole } from './artifact-registry.js';
+import { cleanLlmAnswer, deriveAwareness, hasRawSnippetLeak, isLowInformationAnswer, mapRouteRoleToOrchestratorRole, type HermesAwareness } from './orchestrator-answer-utils.js';
+import { formatFallbackAnswer, formatFinalAnswer, formatFinalCompact, formatMemoryAnswer, formatNeedsEvidence, isLifecycleStatusQuestion, isUnsafeAbsoluteAbsence, pmGateNote, sourceFooter, userRequestedDetail } from './orchestrator-formatters.js';
+export { cleanLlmAnswer, deriveAwareness, hasRawSnippetLeak, isLowInformationAnswer, mapRouteRoleToOrchestratorRole } from './orchestrator-answer-utils.js';
+export type { HermesAwareness } from './orchestrator-answer-utils.js';
 
 export type OrchestratorDeps = {
   hermesRoot: string;
@@ -41,8 +45,6 @@ export type OrchestratorDeps = {
   manualScope?: SubjectProject;
   pmApproved?: boolean;
 };
-
-export type HermesAwareness = 'KNOWS' | 'PARTIALLY' | 'DOESNT_KNOW' | 'GENERAL_KNOWLEDGE' | 'MEMORY_HIT' | 'CHALLENGE' | 'NEEDS_CLARIFICATION' | 'SMALL_TALK';
 
 export type OrchestratorResult = {
   answer: string;
@@ -92,21 +94,6 @@ export type OrchestratorResult = {
   };
 };
 
-export function deriveAwareness(input: {
-  memoryHit: boolean;
-  challengeSignal: boolean;
-  llmUsed: boolean;
-  hitCount: number;
-  confidence: number;
-}): HermesAwareness {
-  if (input.challengeSignal) return 'CHALLENGE';
-  if (input.memoryHit) return 'MEMORY_HIT';
-  if (input.hitCount >= 3 && input.confidence >= 70) return 'KNOWS';
-  if (input.hitCount > 0) return 'PARTIALLY';
-  if (input.llmUsed) return 'GENERAL_KNOWLEDGE';
-  return 'DOESNT_KNOW';
-}
-
 function conversationTopicTag(state: ConversationTopicState): SearchTopic {
   if (state.currentTopic === 'hermes_meta') return 'hermes_meta';
   if (state.currentTopic === 'project') return 'project';
@@ -127,262 +114,6 @@ function intentFrom(text: string): string {
   return 'answer';
 }
 
-function pmGateNote(ownership: OwnershipResolution): string {
-  if (ownership.blocked) return `Catatan: aksi ini BLOCKED (${ownership.blockedReason}). Hanya analisis read-only.`;
-  if (ownership.pmGateRequired) {
-    const owner = ownership.ownerRoles[0] ?? 'unassigned';
-    return `Catatan: perubahan ini perlu approval PM (owner: ${owner}, risk: ${ownership.riskLevel}).`;
-  }
-  return '';
-}
-
-function formatMemoryAnswer(question: string, memory: MemoryHit, ownership: OwnershipResolution, scope: DomainClassification, compact = false): string {
-  const note = pmGateNote(ownership);
-  if (compact) {
-    const summary = memory.answer.split(/\n\n+/).filter(Boolean).slice(0, 1).join('\n\n');
-    return [
-      summary,
-      note,
-      '',
-      `(jawaban dari memori, sudah dipakai ${memory.reusedCount}x — ketik "detail" untuk evaluasi ulang)`,
-    ].filter(Boolean).join('\n').slice(0, 1800);
-  }
-  return [
-    memory.answer,
-    note ? `\n${note}` : '',
-    '',
-    '— Jawaban ini diambil dari memori. Kalau ada perubahan terbaru, ketik "challenge" untuk re-check dengan corpus + LLM.',
-  ].filter(Boolean).join('\n').slice(0, 3900);
-}
-
-function truncateWithMarker(text: string, limit: number): string {
-  if (text.length <= limit) return text;
-  return text.slice(0, limit - 80) + '\n\n[…truncated; output limited to ' + limit + ' chars]';
-}
-
-export function cleanLlmAnswer(raw: string): string {
-  const withoutTag = raw.replace(/^\[LLM:[^\n]+\]\n?/, '').trim();
-  const lines = withoutTag.split('\n');
-  const metaKeywords = '(project|domain|intent|base confidence|prior work(?: hits)?|owner|risk|review|pm gate|runtime|scope|scopeconf|ownership)';
-  const bullet = new RegExp(`^-\\s*${metaKeywords}\\b`, 'i');
-  const bare = new RegExp(`^${metaKeywords}\\s*:`, 'i');
-  while (lines.length) {
-    const line = lines[0].trim();
-    if (!line) { lines.shift(); continue; }
-    if (/^(the user is asking|i am acting|context provided:?|context:|berdasarkan instruksi|berdasarkan prompt)/i.test(line)) { lines.shift(); continue; }
-    if (bullet.test(line) || bare.test(line)) { lines.shift(); continue; }
-    break;
-  }
-  return lines.join('\n').trim();
-}
-
-function cleanSnippet(snippet: string): string {
-  return snippet.replace(/^[#>\-*\s]+/, '').replace(/\s+/g, ' ').trim();
-}
-
-function userRequestedDetail(question: string): boolean {
-  return /\b(detail|detailed|rinci|lengkap|full|mendalam|sumber|bukti|evidence|apa saja|role yang tersedia|rolenya|role.*apa|modul.*tersedia|module.*available|module.*detail|modul.*detail)\b/i.test(question);
-}
-
-function isLifecycleStatusQuestion(question: string): boolean {
-  return /\b(saat ini|sekarang|current(?:ly)?|ada belum|sudah ada|aktif|active|implemented|implementasi|spec|spesifikasi|desain|design|planned|rencana|backlog|blocked|deferred|tertunda|pm activation|aktivasi pm|hasil|terbaru|terbarunya|dari c-?\d{3}|c-?\d{3})\b/i.test(question);
-}
-
-function hasLifecycleEvidence(hits: SearchHit[], priorWork: PriorWorkHit[]): boolean {
-  const text = [
-    ...hits.map((hit) => `${hit.path}\n${hit.snippet}`),
-    ...priorWork.map((hit) => `${hit.source}\n${hit.line}`),
-  ].join('\n').toLowerCase();
-  return /\b(c-?\d{3}|active|implemented|implementasi|spec|spesifikasi|design|desain|planned|rencana|backlog|blocked|deferred|tertunda|not started|closed|done|verified|pm activation|aktivasi pm|planning only|implementation steps|mission|handoff|decision|keputusan)\b/i.test(text);
-}
-
-function isUnsafeAbsoluteAbsence(answer: string, question: string, hits: SearchHit[], priorWork: PriorWorkHit[]): boolean {
-  if (!isLifecycleStatusQuestion(question)) return false;
-  if (!hasLifecycleEvidence(hits, priorWork)) return false;
-  return /^\s*(tidak\.?|tidak ada|belum ada|nggak ada|gak ada|no\.?|none\b)/i.test(answer.trim());
-}
-
-export function isLowInformationAnswer(answer: string): boolean {
-  const text = answer.toLowerCase();
-  return /tidak cukup informasi|belum cukup bukti|context kurang|data project terbatas|tidak punya data internal/.test(text);
-}
-
-export function hasRawSnippetLeak(answer: string): boolean {
-  return /processed_reference_candidate|draft_domain_registry|source_batch|retrieval_policy|authority_level|context yang diberikan mencakup|path fragment|draft marker|raw snippet|```txt|\.{3,}\s*$|###\s+.*\.(md|yaml|ts|js)|^\s*\d+\.\s+.*\.(md|yaml|ts|js)\s*:/im.test(answer);
-}
-
-function authoritativeHits(hits: SearchHit[]): SearchHit[] {
-  return hits.filter((hit) => hit.trust === 'canonical' || hit.trust === 'code' || hit.trust === 'curated' || hit.trust === 'governance');
-}
-
-function sourceFooter(hits: SearchHit[], confidence: number): string[] {
-  const top = hits.slice(0, 5);
-  if (!top.length) return ['Sumber: tidak ada evidence project yang cukup.'];
-  return [
-    'Sumber:',
-    ...top.map((hit) => `- ${hit.path} (trust=${hit.trust}, score=${Math.round(hit.score * 10) / 10})`),
-    `Confidence: ${confidence}%`,
-  ];
-}
-
-function formatNeedsEvidence(question: string, hits: SearchHit[], ownership: OwnershipResolution, scope: DomainClassification, showEvidence: boolean, confidence: number): string {
-  const note = pmGateNote(ownership);
-  const asked = userRequestedDetail(question);
-  const liveHint = /git\s+diff|diff|commit|branch|ubah(?:an)?|baru\s+saja|file|folder|path|kode|code|implement/i.test(question)
-    ? 'Untuk pertanyaan state sekarang (code/git/path), jalur yang benar adalah membaca repo live: repo_status → repo_diff_files/repo_search → repo_read_file/repo_diff_hunks, bukan menjawab dari memory lama.'
-    : 'Yang perlu dicek: sumber canonical/code/curated yang relevan dengan scope pertanyaan.';
-  const lines = [
-    'NEEDS_EVIDENCE',
-    '',
-    asked
-      ? 'Saya belum punya evidence otoritatif yang cukup untuk merinci data yang diminta tanpa menebak.'
-      : 'Saya belum punya evidence otoritatif yang cukup untuk menjawab dengan yakin.',
-    liveHint,
-    note ? `\n${note}` : '',
-    '',
-    ...sourceFooter(hits, confidence),
-    ...(showEvidence ? ['', 'Evidence kandidat:', ...evidenceLines(hits.slice(0, 5), true)] : []),
-  ].filter((line) => line !== '');
-  return truncateWithMarker(lines.join('\n'), 3900);
-}
-
-function evidenceLines(hits: SearchHit[], showPath: boolean): string[] {
-  return hits.map((hit) => {
-    const snippet = cleanSnippet(hit.snippet);
-    const quote = snippet ? `"${snippet.slice(0, 180)}"` : '(tidak ada kutipan teks; kemungkinan match di nama/struktur file)';
-    const source = showPath ? ` — ${hit.path}` : '';
-    return `- ${quote}${source}`;
-  });
-}
-
-function formatFallbackAnswer(question: string, hits: SearchHit[], critic: CriticReport, priorWork: PriorWorkHit[], iterations: number, ownership: OwnershipResolution, scope: DomainClassification, compact = false, showEvidence = false): string {
-  const note = pmGateNote(ownership);
-  const auth = authoritativeHits(hits);
-  if (!auth.length || userRequestedDetail(question)) {
-    return formatNeedsEvidence(question, hits, ownership, scope, showEvidence, critic.confidence);
-  }
-  const lines: string[] = [
-    'Ringkasan sementara berdasarkan evidence yang tersedia:',
-    '- Evidence otoritatif ditemukan, tetapi belum cukup untuk merinci seluruh struktur tanpa berisiko menebak.',
-    '- Saya bisa menjawab bagian yang eksplisit di sumber; bagian lain harus ditandai NEEDS_EVIDENCE.',
-    note ? `\n${note}` : '',
-    '',
-    ...priorWorkSection(priorWork),
-    ...escalationSection(critic, iterations),
-    ...sourceFooter(auth, critic.confidence),
-    ...(showEvidence ? ['', 'Evidence kandidat:', ...evidenceLines(auth.slice(0, 5), true)] : []),
-  ].filter((line) => line !== '');
-  return truncateWithMarker(lines.join('\n'), compact ? 1800 : 3900);
-}
-
-function priorWorkSection(priorWork: PriorWorkHit[]): string[] {
-  if (!priorWork.length) return [];
-  return [
-    'Anti-ulang / prior work:',
-    ...priorWork.slice(0, 5).map((hit) => `- ${hit.source}: ${hit.line}`),
-    '',
-  ];
-}
-
-function escalationSection(critic: CriticReport, iterations: number): string[] {
-  if (critic.verdict !== 'discuss_further' && critic.confidence >= 45) return [];
-  return [
-    'Perlu diskusi lanjut:',
-    `- Confidence tetap rendah setelah ${iterations} loop.`,
-    '- Hermes tidak akan memaksa jawaban sebagai benar.',
-    '- Pilihan: lanjut cari evidence tambahan / ubah scope pertanyaan / putuskan sebagai PM decision.',
-    '',
-  ];
-}
-
-function formatFinalCompact(input: {
-  question: string;
-  domain: string;
-  intent: string;
-  llmAnswer: string;
-  hits: SearchHit[];
-  critic: CriticReport;
-  challengeSignal: string | null;
-  iterations: number;
-  priorWork: PriorWorkHit[];
-  ownership: OwnershipResolution;
-  scope: DomainClassification;
-}): string {
-  const cleaned = cleanLlmAnswer(input.llmAnswer);
-  if (hasRawSnippetLeak(cleaned) || (isLowInformationAnswer(cleaned) && input.hits.length > 0) || isUnsafeAbsoluteAbsence(cleaned, input.question, input.hits, input.priorWork) || /^\s*(Pertanyaan|Context yang diberikan|Context provided)\s*:/i.test(cleaned)) {
-    return formatNeedsEvidence(input.question, input.hits, input.ownership, input.scope, false, input.critic.confidence);
-  }
-  const summary = cleaned.split(/\n\n+/).filter(Boolean).slice(0, 2).join('\n\n');
-  const note = pmGateNote(input.ownership);
-  const lines = [
-    summary,
-    note,
-  ].filter(Boolean);
-  if (input.priorWork.length) lines.push('', `(catatan: sudah pernah dibahas di ${input.priorWork.slice(0, 2).map((hit) => hit.source).join(', ')} — pertimbangkan audit delta, bukan ulang dari nol)`);
-  return truncateWithMarker(lines.join('\n'), 1800);
-}
-
-function formatFinalAnswer(input: {
-  question: string;
-  domain: string;
-  intent: string;
-  llmAnswer: string;
-  hits: SearchHit[];
-  critic: CriticReport;
-  challengeSignal: string | null;
-  iterations: number;
-  priorWork: PriorWorkHit[];
-  ownership: OwnershipResolution;
-  scope: DomainClassification;
-  showEvidence?: boolean;
-}): string {
-  const showFullEvidence = input.showEvidence === true;
-  const hints = detectAntiRepeatHints(input.llmAnswer);
-  const answer = cleanLlmAnswer(input.llmAnswer);
-  if (hasRawSnippetLeak(answer) || (isLowInformationAnswer(answer) && input.hits.length > 0) || isUnsafeAbsoluteAbsence(answer, input.question, input.hits, input.priorWork) || /^\s*(Pertanyaan|Context yang diberikan|Context provided)\s*:/i.test(answer)) {
-    return formatNeedsEvidence(input.question, input.hits, input.ownership, input.scope, showFullEvidence, input.critic.confidence);
-  }
-  const note = pmGateNote(input.ownership);
-  const evidenceTop = authoritativeHits(input.hits).filter((hit) => cleanSnippet(hit.snippet).length > 0).slice(0, 5);
-  const wantsDetail = userRequestedDetail(input.question);
-  const lines = [
-    answer,
-    note ? `\n${note}` : '',
-    '',
-    ...priorWorkSection(input.priorWork),
-    ...sourceFooter(evidenceTop.length ? evidenceTop : input.hits, input.critic.confidence),
-    ...(showFullEvidence ? ['', 'Evidence kandidat:', ...evidenceLines(evidenceTop.length ? evidenceTop : input.hits.slice(0, 5), true)] : []),
-    ...(showFullEvidence ? ['', 'Critic:', ...(input.critic.notes.length ? input.critic.notes.map((note) => `- ${note}`) : ['- Answer passed evidence/authority check.'])] : []),
-    ...(showFullEvidence && input.critic.conflicts.length ? ['Conflicts:', ...input.critic.conflicts.map((item) => `- ${item}`)] : []),
-    ...(showFullEvidence && hints.length ? ['Reminder:', ...hints.map((hint) => `- ${hint}`)] : []),
-    ...(showFullEvidence ? ['', formatOwnershipBlock(input.ownership)] : []),
-    ...(showFullEvidence ? ['', ...escalationSection(input.critic, input.iterations)] : []),
-    ...(showFullEvidence || wantsDetail ? [] : ['', '(ketik "detail" untuk sumber lengkap + analisis ownership/critic)']),
-  ].filter((line) => line !== '');
-  return truncateWithMarker(lines.join('\n'), 3900);
-}
-
-export function mapRouteRoleToOrchestratorRole(routeRole: string | null | undefined): 'architect' | 'planner' | 'reviewer' | 'audit' | 'executor' | null {
-  if (!routeRole) return null;
-  switch (routeRole) {
-    case 'architect':
-      return 'architect';
-    case 'planner':
-      return 'planner';
-    case 'light_rag':
-    case 'light_simple':
-    case 'light':
-      return 'reviewer';
-    case 'reviewer':
-      return 'reviewer';
-    case 'audit':
-      return 'audit';
-    case 'executor':
-      return 'executor';
-    default:
-      return null;
-  }
-}
 
 function pickRoleForIteration(intent: string, iteration: number, challengeSignal: string | null): 'architect' | 'planner' | 'executor' | 'reviewer' | 'audit' {
   if (challengeSignal) return iteration === 1 ? 'reviewer' : 'audit';
@@ -591,13 +322,7 @@ async function runParallelExecution(question: string, deps: OrchestratorDeps, ro
     modelFallbacks[role] = fallbacks;
   }
 
-  // Budget check
-  const budgetCheck = checkBudget(0, mode);
-
-  // Resolve monorepo root properly (not empty string)
   const monorepoRoot = join(deps.hermesRoot, '..', deps.projectSlug);
-
-  // Build shared context ONCE for all parallel roles (avoids redundant search per role)
   const sharedSources = searchSourcesForTopic({
     hermesRoot: deps.hermesRoot,
     monorepoRoot,
@@ -606,7 +331,6 @@ async function runParallelExecution(question: string, deps: OrchestratorDeps, ro
   }, 'project');
   const sharedRegistry = getRegistryIndex(deps.hermesRoot, deps.projectSlug);
   const sharedHits = searchSources(question, sharedSources, 10, sharedRegistry);
-  const sharedContext = buildContext(sharedHits, 24000, { meta: false }) || 'No internal context found.';
 
   // Run parallel composer chain with model override + shared context
   const chainDeps = {

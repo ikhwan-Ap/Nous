@@ -7,6 +7,7 @@ import { getRegistryIndex } from './registry-index.js';
 import { type ArtifactRegistry, type RoleOutput } from './artifact-registry.js';
 import { trimContextByTokens } from './tokenizer.js';
 import { scanProjectFiles } from './file-scanner.js';
+import { checkGraphifyStatus, graphifyEvidenceSnippet, runGraphifyQuery } from './graphify.js';
 import { join } from 'path';
 
 export type ChainOptions = {
@@ -138,6 +139,20 @@ async function buildRichContext(question: string, role: ContextPackRole, deps: C
     } catch { /* silent */ }
   }
   return context;
+}
+
+async function graphifyEvidence(question: string, deps: ChainDeps): Promise<string> {
+  const snippet = graphifyEvidenceSnippet(deps.hermesRoot, deps.projectSlug, question);
+  if (snippet) return snippet;
+  try {
+    const status = await checkGraphifyStatus(deps.hermesRoot, deps.projectSlug);
+    if (!status.available || !status.nodes) return '';
+    const result = await runGraphifyQuery(deps.hermesRoot, deps.projectSlug, question, 10000);
+    if (!result.answer) return '';
+    return ['## Graphify Evidence', `Graph: ${result.graphPath}`, result.nodes.length ? `Nodes: ${result.nodes.slice(0, 20).join(', ')}` : '', result.answer].filter(Boolean).join('\n');
+  } catch {
+    return '';
+  }
 }
 
 function suggestNext(role: ContextPackRole, evidenceCount: number, contextLength: number): {
@@ -299,6 +314,9 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
       context = `${context}\n\n## Scanned Files Evidence\n\n${scanResult.evidence}`;
     }
   }
+
+  const graphEvidence = await graphifyEvidence(options.question, deps);
+  if (graphEvidence) context = `${context}\n\n${graphEvidence}`;
 
   if (options.maxContextChars && options.maxContextChars > 0) {
     context = trimContextByTokens(context, Math.floor(options.maxContextChars / 3));

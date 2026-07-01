@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { answerWithHermesV2, deriveAwareness } from '../orchestrator.js';
+import { answerWithHermesV2 } from '../orchestrator.js';
+import { deriveAwareness } from '../orchestrator-answer-utils.js';
 import { isSmallTalk } from '../small-talk.js';
 
 function fakeRoot(): string {

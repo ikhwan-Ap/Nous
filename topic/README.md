@@ -21,6 +21,11 @@ Lihat `HERMES_TOPIC_2_ANTI_DRIFT_GUARDIAN.md` untuk identity lock detail.
 HERMES_TOPIC_<id>_<short-slug>.md
 ```
 
+## Folder Structure
+
+- Root `topic/` = original topics
+- `topic/adjustment-topic/` = follow-up audits, reviews, and adjustment topics spawned from original topics
+
 ## Status Topik
 
 | ID | Title | Status | Decision |
@@ -35,11 +40,22 @@ HERMES_TOPIC_<id>_<short-slug>.md
 | TOPIC-7 | Learning Loop n8n poisoning risk | DRAFT placeholder | — |
 | TOPIC-8 | tenant_assistant / C-016 (SmartPOS execution backlog) | DRAFT placeholder | — |
 | TOPIC-9 | ECC Feature Adoption (Claude Code → Hermes v2) | IN-ANALYSIS | Awaiting PM Q1-Q4 |
+| TOPIC-9B | [adjustment-topic] ECC Adoption (TOPIC-9) Review & Audit | IN-ANALYSIS | Awaiting PM Q1-Q3 |
 | TOPIC-10 | Repository Structure Audit & Cleanup | IN-ANALYSIS | Awaiting PM Q1-Q4 |
+| TOPIC-10A | [adjustment-topic] Repo Structure Audit Review | IN-ANALYSIS | Awaiting PM Q1-Q3 |
 | TOPIC-11 | Swarm Coordinator (Hermes-native multi-agent layer) | IN-ANALYSIS | Awaiting PM Q1-Q4 |
+| TOPIC-11A | [adjustment-topic] Parallel Composer Chain Deep Audit | IN-ANALYSIS | Awaiting PM Q1-Q3 |
+| TOPIC-11B | [adjustment-topic] Task-Level Swarm Deep Audit | IN-ANALYSIS | Awaiting PM Q1-Q3 |
 | TOPIC-12 | Architecture Flow (PostgreSQL vs Graphify vs Server) | REFERENCE | — |
+| TOPIC-12A | [adjustment-topic] Architecture Flow Review | IN-ANALYSIS | Awaiting PM Q1-Q3 |
 | TOPIC-13 | Code Quality Audit (lib/ modules) | COMPLETE | Score 7/10, no blockers |
+| TOPIC-13A | [adjustment-topic] Code Quality Audit Review | IN-ANALYSIS | Awaiting PM Q1-Q3 |
 | TOPIC-14 | ECC Role Catalog → Hermes Mapping | REFERENCE | Roles mapped, skills added |
+| TOPIC-14A | [adjustment-topic] ECC Role Catalog Review | IN-ANALYSIS | Awaiting PM Q1-Q3 |
+| TOPIC-15 | Skill Gap Audit & Per-Role Skill Packs | IN_PROGRESS | Skill inventory + gaps |
+| TOPIC-15A | [adjustment-topic] Skill Gap Audit Review | IN-ANALYSIS | Awaiting PM Q1-Q3 |
+| TOPIC-16 | Unified Orchestrator (parallel_composer_chain + forensics merge) | DECISION_NEEDED | Awaiting PM Q1-Q3 |
+| TOPIC-16A | [adjustment-topic] Unified Orchestrator Review | IN-ANALYSIS | Awaiting PM Q1-Q3 |
 
 ## Status Lifecycle
 
@@ -77,4 +93,4 @@ DRAFT → IN-ANALYSIS → PLAN_APPROVED → EXECUTING → CLOSED
 ---
 
 **Maintainer**: PM
-**Last updated**: 2026-06-10
+**Last updated**: 2026-07-01

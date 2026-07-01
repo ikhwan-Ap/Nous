@@ -95,6 +95,8 @@ ApplaragonwwwJS-Projecthermes/
 Hermes/evidence/
 Hermes/tmp/
 Hermes/registry/
+architecture/scripts/hermes/Hermes/
+architecture/scripts/hermes/data/
 .hermes/runs/
 .hermes/
 projects/
@@ -114,6 +116,9 @@ backup-pre-*.sql
 docs/plans/backup-*.sql
 config/*.bak-*
 .cline/
+
+# === Generated audit / research artifacts (local, not source) ===
+topic/adjustment-topic/
 
 # === Build artifacts (Phase 1 — clean build artifact policy) ===
 dist/

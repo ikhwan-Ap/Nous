@@ -371,3 +371,38 @@ test('Phase 4: deep-reasoning flag off keeps iterations bounded to base for deep
     else process.env.HERMES_DEEP_REASONING_IN_CHAT = prev;
   }
 });
+
+test('Phase 5: deep-reasoning flag on uses parallel composer path', async () => {
+  const root = fakeRoot();
+  const prev = process.env.HERMES_DEEP_REASONING_IN_CHAT;
+  process.env.HERMES_DEEP_REASONING_IN_CHAT = 'true';
+  try {
+    const llm = {
+      chat: async () => 'judge fallback',
+      chatWithMeta: async (_q: string, _c: string, role = 'planner') => ({
+        content: `## ${role}\n\n- evidence source path line\n- action step for smartpos project`,
+        model: `mock-${role}`,
+        elapsedMs: 1,
+        status: 'ok' as const,
+      }),
+      modelFor: (role: string) => `mock-${role}`,
+      hasConfig: () => true,
+      overrideModel: () => undefined,
+    };
+    const result = await answerWithHermesV2('rancang arsitektur multi-tenant baru untuk smartpos dengan rbac dan billing', {
+      hermesRoot: root,
+      databaseUrl: '',
+      projectSlug: 'my-monorepo',
+      llm,
+    });
+    assert.match(result.answer, /PARALLEL EXECUTION COMPLETE/);
+    assert.equal(result.llmUsed, true);
+    assert.ok(result.quality);
+    assert.ok(result.finalDecision);
+    assert.ok(result.verification);
+  } finally {
+    if (prev === undefined) delete process.env.HERMES_DEEP_REASONING_IN_CHAT;
+    else process.env.HERMES_DEEP_REASONING_IN_CHAT = prev;
+  }
+});
+

@@ -446,6 +446,25 @@ function extractNodeLabels(stdout: string): string[] {
   return labels;
 }
 
+export function graphifyEvidenceSnippet(hermesRoot: string, projectSlug: string, question: string, limit = 20): string {
+  if (!/(flow|architecture|call|route|dependency|module|service|component|graph|kode|code|arsitektur)/i.test(question)) return '';
+  const graphPath = graphifyOutPath(hermesRoot, projectSlug);
+  if (!existsSync(graphPath)) return '';
+  try {
+    const graph = JSON.parse(readFileSync(graphPath, 'utf8')) as { nodes?: Array<Record<string, unknown>>; links?: Array<Record<string, unknown>> };
+    const terms = question.toLowerCase().split(/[^a-z0-9_./-]+/).filter((t) => t.length > 2);
+    const nodes = (Array.isArray(graph.nodes) ? graph.nodes : []).filter((node) => {
+      const haystack = Object.values(node).join(' ').toLowerCase();
+      return terms.length === 0 || terms.some((term) => haystack.includes(term));
+    }).slice(0, limit);
+    if (!nodes.length) return '';
+    const lines = nodes.map((node) => `- ${String(node.label || node.id || node.path || 'unknown')}`);
+    return ['## Graphify Evidence', `Graph: ${graphPath}`, `Nodes: ${Array.isArray(graph.nodes) ? graph.nodes.length : 0}`, ...lines].join('\n');
+  } catch {
+    return '';
+  }
+}
+
 export async function runGraphifyBuild(
   hermesRoot: string,
   projectPath: string,

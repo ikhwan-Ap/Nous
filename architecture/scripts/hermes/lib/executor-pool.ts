@@ -21,6 +21,7 @@ import {
 } from './worker-contract.js';
 import { actionGate } from './action-gate.js';
 import { hooks } from './hooks.js';
+import { reviewPendingDiff } from './repo-security.js';
 import { planExternalWorkerBatches, runExternalWorkerBatch, summarizeExternalWorkerEvidence, type ExternalWorkerTool, type ExternalWorkerRunner } from './external-worker.js';
 
 export type { WorkerPatch } from './worker-contract.js';
@@ -251,8 +252,28 @@ export function runExecutorPool(input: ExecutorPoolInput): ExecutorPoolResult {
     };
   }
 
-  // Emit pre_executor hook (fire-and-forget for sync function, or we can just call it synchronously if handlers are sync, but hooks.emit is async. Since runExecutorPool is sync, we'll fire-and-forget)
-  void hooks.emit('pre_executor', { commands, patches });
+  const security = reviewPendingDiff(repoRoot, allowedFiles);
+  if (!security.ok) {
+    return {
+      status: 'blocked',
+      patchesApplied: [],
+      commandsRun: [],
+      judge: {
+        verdict: 'blocked',
+        conflicts: security.findings.map((f) => ({ type: 'file_boundary_collision', files: [], description: `${f.type}: ${f.detail}` })),
+        clean: false,
+        summary: 'Repo security review blocked executor_pool.',
+        appliedPatches: [],
+        rejectedPatches: [],
+        commands: [],
+      },
+      gate,
+      reason: 'Repo security review found risky pending diff. PM review required.',
+      artifacts: [],
+    };
+  }
+
+  void hooks.emit('pre_executor', { commands, patches, hermesRoot, repoRoot, allowedFiles });
 
   let effectivePatches = patches;
   let effectiveCommands = commands;
