@@ -34,6 +34,12 @@ HERMES_TOPIC_<id>_<short-slug>.md
 | TOPIC-6 | Phase 4 Runtime Enablement | DRAFT placeholder | — |
 | TOPIC-7 | Learning Loop n8n poisoning risk | DRAFT placeholder | — |
 | TOPIC-8 | tenant_assistant / C-016 (SmartPOS execution backlog) | DRAFT placeholder | — |
+| TOPIC-9 | ECC Feature Adoption (Claude Code → Hermes v2) | IN-ANALYSIS | Awaiting PM Q1-Q4 |
+| TOPIC-10 | Repository Structure Audit & Cleanup | IN-ANALYSIS | Awaiting PM Q1-Q4 |
+| TOPIC-11 | Swarm Coordinator (Hermes-native multi-agent layer) | IN-ANALYSIS | Awaiting PM Q1-Q4 |
+| TOPIC-12 | Architecture Flow (PostgreSQL vs Graphify vs Server) | REFERENCE | — |
+| TOPIC-13 | Code Quality Audit (lib/ modules) | COMPLETE | Score 7/10, no blockers |
+| TOPIC-14 | ECC Role Catalog → Hermes Mapping | REFERENCE | Roles mapped, skills added |
 
 ## Status Lifecycle
 

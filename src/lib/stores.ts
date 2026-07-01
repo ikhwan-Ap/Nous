@@ -19,7 +19,7 @@ token.subscribe((t) => {
   }
 });
 
-const VALID_TABS = ['analytics', 'llm', 'health', 'smoke', 'control', 'alerts', 'bridge', 'workers', 'graphify', 'scanners', 'storage', 'memory-graph', 'chat'];
+const VALID_TABS = ['analytics', 'llm', 'health', 'smoke', 'control', 'alerts', 'bridge', 'workers', 'graphify', 'scanners', 'storage', 'memory-graph', 'chat', 'artifacts'];
 
 function getTabFromPath(): string {
   const path = window.location.pathname.replace(/^\/|\/$/g, '');

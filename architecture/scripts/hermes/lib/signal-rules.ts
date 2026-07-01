@@ -47,7 +47,7 @@ export const SIGNAL_RULES: SignalRule[] = [
   {
     id: 'SR-005',
     tier: 'SIGNAL_HEAVY',
-    pattern: /\b(design|arsitektur|architecture|rancang|redesign|refactor|brainstorm|plan|rencana)\b/i,
+    pattern: /\b(design|arsitektur|architecture|rancang|redesign|refactor|brainstorm|rencana)\b|\bplan\b(?!\s+mode)/i,
     sizeCondition: { min: 200 },
     description: 'Architecture / design / planning request',
   },
@@ -78,7 +78,7 @@ export const SIGNAL_RULES: SignalRule[] = [
   {
     id: 'SR-010',
     tier: 'SIGNAL_CRITICAL',
-    pattern: /\b(deploy|production|migrate|migration|seed|reset|delete|hapus|drop)\b/i,
+    pattern: /\b(deploy|production|migrate|migration|seed)\b|\b(reset|delete|hapus|drop)\s+(db|database|table|schema|data|cache|state|production|prod)\b/i,
     description: 'Destructive / deployment action',
   },
   {
@@ -93,6 +93,12 @@ export const SIGNAL_RULES: SignalRule[] = [
     pattern: /./,
     sizeCondition: { min: 10000 },
     description: 'Large input (>10K chars) auto-classified as heavy',
+  },
+  {
+    id: 'SR-018',
+    tier: 'SIGNAL_HEAVY',
+    pattern: /\b(task_swarm|multi.?file\s+(scan|audit|review|analysis)|forensik\s+(scan|audit|review|analisis))\b/i,
+    description: 'Multi-file swarm review / audit request',
   },
   // Mechanical: batch file transform / pattern replacement
   {

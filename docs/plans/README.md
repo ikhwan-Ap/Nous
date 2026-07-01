@@ -10,3 +10,4 @@ Status folders:
 Current active root plans:
 
 - `HERMES_NOUS_CYCLE_MASTER_PLAN.md`
+- `HERMES_TOPIC_9_TO_16_MASTER_PLAN.md` — ECC adoption, swarm upgrade, skills, orchestrator unification

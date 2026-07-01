@@ -329,6 +329,12 @@ export const TOOLS = [
         question: { type: 'string' },
         role: { type: 'string', enum: ['architect', 'planner', 'reviewer', 'audit', 'general'], default: 'planner' },
         caseId: { type: 'string', description: 'Case ID untuk melanjutkan case yang sudah ada.' },
+        targets: { type: 'array', items: { type: 'string' }, description: 'Target files/folders to scan before LLM call.' },
+        includePaths: { type: 'array', items: { type: 'string' }, description: 'Paths to scan.' },
+        patterns: { type: 'array', items: { type: 'string' }, description: 'Filename patterns to match.' },
+        includeExtensions: { type: 'array', items: { type: 'string' }, description: 'File extensions to include.' },
+        excludePaths: { type: 'array', items: { type: 'string' }, description: 'Paths to exclude.' },
+        maxFileChars: { type: 'number', description: 'Max chars to read per file.' },
       },
       required: ['question'],
     },
@@ -347,6 +353,12 @@ export const TOOLS = [
         },
         mode: { type: 'string', enum: ['team_review', 'execution'], default: 'team_review', description: 'Mode menentukan role default jika roles tidak diisi.' },
         evidenceMode: { type: 'string', enum: ['packet_only', 'project_evidence', 'hybrid'], default: 'packet_only', description: 'packet_only untuk worker hemat; project_evidence untuk judge/final; hybrid untuk packet + capped context.' },
+        targets: { type: 'array', items: { type: 'string' }, description: 'Target files/folders to scan before LLM call.' },
+        includePaths: { type: 'array', items: { type: 'string' }, description: 'Paths to scan.' },
+        patterns: { type: 'array', items: { type: 'string' }, description: 'Filename patterns to match.' },
+        includeExtensions: { type: 'array', items: { type: 'string' }, description: 'File extensions to include.' },
+        excludePaths: { type: 'array', items: { type: 'string' }, description: 'Paths to exclude.' },
+        maxFileChars: { type: 'number', description: 'Max chars to read per file.' },
         timeoutMs: { type: 'number', description: 'Per-role hard timeout in ms. Default 45000, min 5000, max 180000.' },
         staggerMs: { type: 'number', description: 'Delay antar role in ms. Default 2000.' },
         maxRetries: { type: 'number', description: 'Retry loops per role after model list exhausted. Default 0, max 3.' },
@@ -389,6 +401,25 @@ export const TOOLS = [
     },
   },
   {
+    name: 'task_swarm',
+    description: 'Micro-swarm task-parallel review. Each target file = 1 task. Each task runs reviewer+audit+qa in parallel, then gets judge. Concurrency window bounds parallelism. Output: per-task findings + judge verdict.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'Review question or objective.' },
+        targets: { type: 'array', items: { type: 'string' }, description: 'Target files to review. Each becomes 1 task. Max 50.' },
+        roles: { type: 'array', items: { type: 'string', enum: ['reviewer', 'audit', 'qa'] }, description: 'Roles to run per task. Default: [reviewer, audit, qa].' },
+        concurrencyWindow: { type: 'number', description: 'Max tasks running at once. Default 3, max 10.' },
+        timeoutMs: { type: 'number', description: 'Per-role timeout. Default 30000.' },
+        staggerMs: { type: 'number', description: 'Delay between role starts within a task. Default 500.' },
+        maxFileChars: { type: 'number', description: 'Max chars to read per file. Default 6000.' },
+        maxContextChars: { type: 'number', description: 'Max context chars for project_evidence mode. Default 16000.' },
+        evidenceMode: { type: 'string', enum: ['packet_only', 'project_evidence'], description: 'packet_only: just file content. project_evidence: full context pack. Default packet_only.' },
+      },
+      required: ['question', 'targets'],
+    },
+  },
+  {
     name: 'governance_health_check',
     description: 'Read-only health check for governance seams: compression cache, memory stats/recall, and parallel context-sharing readiness.',
     inputSchema: {
@@ -396,6 +427,19 @@ export const TOOLS = [
       properties: {
         question: { type: 'string', description: 'Optional representative question for context/recall checks.' },
       },
+    },
+  },
+  {
+    name: 'feedback_rules',
+    description: 'Manage feedback-loop rule proposals generated from repeated critic patterns. Actions: stats, list, approve, reject.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['stats', 'list', 'approve', 'reject'], description: 'Action to run.' },
+        proposalId: { type: 'string', description: 'Required for approve/reject.' },
+        reviewedBy: { type: 'string', description: 'Reviewer name/id for approve/reject. Default PM.' },
+      },
+      required: ['action'],
     },
   },
   // EXECUTOR lane (Rule 15) — external worker LLM lane + bounded patch apply
@@ -422,10 +466,10 @@ export const TOOLS = [
         allowedFiles: {
           type: 'array',
           items: { type: 'string' },
-          description: 'File paths executor may modify. Max 50 entries. Required if pmApproved=true.',
+          description: 'File paths executor may modify. Max 50 entries. Required with pmApproved=true.',
         },
         pmApproved: { type: 'boolean', description: 'PM explicit approval. Default false. MUST be true to execute.' },
-        approvalScope: { type: 'string', description: 'Scope description for PM approval. Max 200 chars.' },
+        approvalScope: { type: 'string', description: 'Scope description for PM approval. Max 200 chars. Required with pmApproved=true.' },
         safeExecutor: { type: 'boolean', description: 'Enable safe executor mode (allowlisted commands only). Default false.' },
         externalWorkers: { type: 'boolean', description: 'Dispatch external LLM workers to produce WorkerContract JSON. Default false.' },
         workerCount: { type: 'number', description: 'Max external worker batches. Current clamp from config/code max 8.' },
@@ -437,9 +481,49 @@ export const TOOLS = [
           description: 'Allowlisted commands to run after patches. Max 5.',
         },
       },
-      required: ['allowedFiles', 'pmApproved'],
+      required: ['allowedFiles', 'pmApproved', 'approvalScope'],
     },
   },
+  // ASYNC EXECUTOR lane — non-blocking dispatch for long-running jobs
+  {
+    name: 'executor_dispatch',
+    description: 'Fire-and-forget async executor. Spawns detached child process, returns jobId immediately. Poll executor_status for result. Use for long-running commands (Playwright, builds). Same args as executor_pool.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: 'Task description for worker. Max 4000 chars.' },
+        patches: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, oldString: { type: 'string' }, newString: { type: 'string' } }, required: ['path', 'oldString', 'newString'] }, description: 'Patches to apply. Max 10.' },
+        allowedFiles: { type: 'array', items: { type: 'string' }, description: 'File paths executor may modify. Max 50.' },
+        pmApproved: { type: 'boolean', description: 'PM explicit approval. MUST be true.' },
+        approvalScope: { type: 'string', description: 'Scope description. Max 200 chars.' },
+        safeExecutor: { type: 'boolean', description: 'Enable safe executor mode.' },
+        externalWorkers: { type: 'boolean', description: 'Dispatch external LLM workers.' },
+        workerCount: { type: 'number', description: 'Max worker batches (1-8).' },
+        workerTools: { type: 'array', items: { type: 'string', enum: ['opencode', 'claude-code'] } },
+        projectSlug: { type: 'string' },
+        commands: { type: 'array', items: { type: 'string' }, description: 'Allowlisted commands. Max 5.' },
+      },
+      required: ['allowedFiles', 'pmApproved', 'approvalScope'],
+    },
+  },
+  {
+    name: 'executor_status',
+    description: 'Poll status/result of a dispatched executor job. Returns status (queued/running/finished/failed) + result when done.',
+    inputSchema: {
+      type: 'object',
+      properties: { jobId: { type: 'string', description: 'Job ID from executor_dispatch.' } },
+      required: ['jobId'],
+    },
+  },
+  {
+    name: 'executor_list',
+    description: 'List recent executor jobs (dispatched + pool). Shows status, verdict, timestamps.',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number', description: 'Max results. Default 20.' } },
+    },
+  },
+
   {
     name: 'request_context_compaction',
     description: 'Request context compaction when input exceeds budget. Agent can call this to compact active context safely. Returns compacted context summary.',

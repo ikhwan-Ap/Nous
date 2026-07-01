@@ -10,6 +10,7 @@ import { buildPmPersona, pmPersonaContextBlock, type PmPattern } from './pm-pers
 import { redactSecrets, looksLikeSecretPath, sanitizePromptInjection } from './redaction.js';
 import { HIGH_RISK_ZONES, tagUnknownSensitive, comprehensiveRiskAssessment, type UnknownSensitiveTag } from './risk-heuristic.js';
 import { createContextSections, type TrimmedContext } from './context-builder.js';
+import { loadAllSkills, selectSkillsForTask, UNIVERSAL_FINDINGS_SCHEMA, type SkillDef } from './skill-loader.js';
 
 export type ContextPackRole = 'architect' | 'planner' | 'executor' | 'reviewer' | 'qa' | 'audit' | 'compressor' | 'composer' | 'general';
 
@@ -36,6 +37,7 @@ export type ContextPack = {
   constraints: { role: ContextPackRole; budget: ContextPackBudget; readOnly: boolean; runtimeEnabled: boolean };
   workspace: WorkspaceAnchor;
   context: { trimmed: TrimmedContext | null };
+  skills: { all: string[]; selected: string[] };
 };
 
 export type ContextPackInput = {
@@ -244,6 +246,20 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
     };
   }
 
+  // ── Skill loading ──
+  const allSkills = loadAllSkills(input.hermesRoot);
+  const selectedSkills = selectSkillsForTask(allSkills, userInput, input.projectSlug);
+  const skillBodies: string[] = selectedSkills.map(s => 
+    `[SKILL: ${s.name}]\n${s.body.slice(0, 4000)}`
+  );
+  if (selectedSkills.length > 0) {
+    skillBodies.unshift(UNIVERSAL_FINDINGS_SCHEMA);
+  }
+
+  if (trimmed && trimmed.context) {
+    trimmed.context = `${trimmed.context}\n\n# ACTIVE SKILLS\n\n${skillBodies.join('\n\n')}`;
+  }
+
   return {
     version: '1.1',
     generatedAt: new Date().toISOString(),
@@ -273,6 +289,10 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
     constraints: { role, budget, readOnly: !input.pmApproved, runtimeEnabled: isRuntimeEnabled() },
     workspace,
     context: { trimmed },
+    skills: {
+      all: allSkills.map(s => s.name),
+      selected: selectedSkills.map(s => s.name),
+    },
   };
 }
 

@@ -77,8 +77,8 @@ PM: "context 1M okey 1M tapi faktanya apapun context 1M itu hanya tulisan. Reali
 | File | Peran sebagai anti-drift |
 |------|--------------------------|
 | `FINAL_DECISIONS.md` | DEC-001..DEC-006 — PM-approved, tidak bisa diubah LLM |
-| `AUTHORITY_ORDER.md` (di SmartPOS) | Hierarchy: PM > FINAL_DECISIONS > CONFLICT_MATRIX > ... > LLM |
-| `CONFLICT_MATRIX.md` (di SmartPOS) | Daftar drift point yang sudah pernah terjadi, dengan resolusi locked |
+| `AUTHORITY_ORDER.md` (per-project) | Hierarchy: PM > FINAL_DECISIONS > CONFLICT_MATRIX > ... > LLM |
+| `CONFLICT_MATRIX.md` (per-project) | Daftar drift point yang sudah pernah terjadi, dengan resolusi locked |
 | Policy Matrix P-001..P-013 | Hard-coded rules di `lib/policy-matrix.ts` |
 | Mission Boundary | C-013/C-014/C-015 CLOSED, C-016 BACKLOG — LLM TIDAK BISA reopen |
 
@@ -139,7 +139,7 @@ Dengan Hermes (MCP atau /v1):
 ## 5. Why TOPIC-0 + TOPIC-1 Penting untuk Anti-Drift
 
 ### TOPIC-0 (Multi-Project Isolation)
-**Tanpa**: PM punya banyak project, semuanya share `activeProjectSlug` global → SmartPOS drift bisa "tabrak" project lain. Cross-project hallucination.
+**Tanpa**: PM punya banyak project, semuanya share `activeProjectSlug` global → satu project drift bisa "tabrak" project lain. Cross-project hallucination.
 **Dengan**: setiap project punya context lock sendiri. Project A tidak bisa mempengaruhi Project B.
 
 ### TOPIC-1 (Composer as LLM-Replacement)
@@ -154,7 +154,7 @@ Dengan Hermes (MCP atau /v1):
 
 ### Short-term (1-2 minggu): Multi-Project untuk PM
 - TOPIC-0 Phase 1-3 selesai
-- PM bisa switch antara SmartPOS + project lain tanpa drift
+- PM bisa switch antara project-project tanpa drift
 - Source of truth per-project locked
 
 ### Mid-term (1-2 bulan): Composer-as-LLM Adoption
@@ -164,7 +164,7 @@ Dengan Hermes (MCP atau /v1):
 - Anti-drift jadi default, bukan opt-in
 
 ### Long-term (3-6 bulan): Konsep Diluncurkan
-- Setelah SmartPOS launch (SaaS-nya PM)
+- Setelah project-project PM production-ready
 - Hermes konsep di-publikasi sebagai:
   - Blog post / paper: "Anti-drift LLM Guardian for Long-Lived Projects"
   - Open-source (atau model lain) sebagai contoh implementasi
@@ -217,7 +217,7 @@ Hal yang **TIDAK** akan dikerjakan (sebelumnya dianggap perlu, ternyata tidak):
 |------|--------|
 | Multi-project via `workspace_sessions` | ✅ TOPIC-0 Phase 1-3 |
 | Per-project memory scoping | ✅ Extension TOPIC-0 |
-| Per-project policy overlay | ⚠️ OPSIONAL — kalau policy SmartPOS tidak applicable di project lain |
+| Per-project policy overlay | ⚠️ OPSIONAL — kalau policy satu project tidak applicable di project lain |
 | Project switcher UI di Dashboard | ✅ Nice-to-have |
 | Telegram per-project session (sudah ada) | ✅ |
 | MCP per-project repo tools | ✅ TOPIC-0 Phase 3 |
@@ -226,16 +226,16 @@ Hal yang **TIDAK** akan dikerjakan (sebelumnya dianggap perlu, ternyata tidak):
 
 ## 10. Open Questions to PM
 
-### Q1: Apakah project lain (selain SmartPOS) sudah ada di filesystem?
+### Q1: Apakah project lain sudah ada di filesystem?
 - Kalau YA → langsung bisa di-test TOPIC-0 multi-project
-- Kalau BELUM → TOPIC-0 fokus ke SmartPOS dulu, multi-project foundation siap untuk project berikutnya
+- Kalau BELUM → TOPIC-0 fokus ke satu project dulu, multi-project foundation siap untuk project berikutnya
 
-### Q2: Apakah policy matrix (P-001..P-013) berlaku untuk semua project, atau khusus SmartPOS?
+### Q2: Apakah policy matrix (P-001..P-013) berlaku untuk semua project, atau khusus per-project?
 - P-003 (autonomous BLOCKED), P-001 (bulk MD), P-002 (raw RAG) — **generic**, applicable universal
-- P-005 (RBAC), P-007 (payment), P-008 (notification), P-009 (stock) — **SmartPOS-specific**
-- Saran: tag policy → `scope: global | smartpos` di policy-matrix.ts
+- P-005 (RBAC), P-007 (payment), P-008 (notification), P-009 (stock) — **project-specific**
+- Saran: tag policy → `scope: global | <projectSlug>` di policy-matrix.ts
 
-### Q3: Tujuan akhir Hermes setelah SmartPOS launch?
+### Q3: Tujuan akhir Hermes setelah project utama launch?
 - A. Hermes dipakai untuk project PM berikutnya
 - B. Hermes diopen-source-kan sebagai konsep
 - C. Hermes ditulis sebagai paper / blog post

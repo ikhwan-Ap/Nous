@@ -47,6 +47,7 @@ import { buildContextPack, buildContextPackAsync, summarizeContextPack, type Con
 import { routeTask } from '../lib/task-router.js';
 import { getTaskIndex, summarizeTaskIndex, buildProjectBrief, formatProjectBrief } from '../lib/task-source.js';
 import type { LlmRole } from '../lib/llm.js';
+import { countTokens, trimContextByTokens } from '../lib/tokenizer.js';
 import { getCacheStats } from '../lib/compression-cache.js';
 import { requestContextCompaction } from '../lib/context-budget.js';
 import { reconcileHighRisk } from '../lib/reconcile.js';
@@ -56,6 +57,9 @@ import { quietMatchFor } from '../lib/quiet-assistant.js';
 import { getCodeIndex } from '../lib/code-index.js';
 import { runComposerChain, runParallelComposerChain, evaluateQuality, type QualityEvaluation, type QualityCriteria } from '../lib/composer-chain.js';
 import { runExecutorPool, type WorkerPatch } from '../lib/executor-pool.js';
+import { dispatchExecutorJob, getExecutorJobStatus, listExecutorJobs } from '../lib/executor-dispatch.js';
+import { runProjectForensicsScan, type ProjectScanRole } from '../lib/project-forensics.js';
+
 import { aggregateResults } from '../lib/aggregator.js';
 import { resolveConflicts } from '../lib/conflict-resolver.js';
 import { existsSync, readFileSync } from 'fs';
@@ -72,9 +76,12 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
   }
 
   function resolveProjectCwd(projectSlug: string): string {
-    const sibling = resolve(ctx.hermesRoot, '..', projectSlug);
-    // ctx.monorepoRoot is pre-resolved join(HERMES_ROOT, '..', PROJECT_SLUG)
-    return projectSlug === ctx.projectSlug ? ctx.monorepoRoot : sibling;
+    if (projectSlug === ctx.projectSlug) return ctx.monorepoRoot;
+    const candidates = [
+      resolve(ctx.hermesRoot, '..', projectSlug),
+      resolve(ctx.hermesRoot, 'projects', projectSlug),
+    ];
+    return candidates.find((p) => existsSync(p)) || candidates[0];
   }
 
   function sanitizeRepoPath(raw: string): string {
@@ -119,15 +126,30 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
   }
 
   function chunkText(text: string, size: number): string[] {
+    // Token-aware chunking: split by paragraphs, merge until token budget exceeded.
+    // `size` is treated as max tokens per chunk.
+    const paragraphs = text.split(/\n\n+/).filter((p) => p.trim().length > 0);
     const chunks: string[] = [];
-    for (let i = 0; i < text.length; i += size) {
-      chunks.push(text.slice(i, i + size));
+    let current: string[] = [];
+    let currentTokens = 0;
+    for (const para of paragraphs) {
+      const tk = countTokens(para);
+      if (currentTokens + tk > size && current.length > 0) {
+        chunks.push(current.join('\n\n'));
+        current = [para];
+        currentTokens = tk;
+      } else {
+        current.push(para);
+        currentTokens += tk;
+      }
     }
-    return chunks;
+    if (current.length > 0) chunks.push(current.join('\n\n'));
+    return chunks.length > 0 ? chunks : [text];
   }
 
-  async function summarizeContextChunks(question: string, context: string, finalRole: string, chunkRole: string, chunkSize: number): Promise<{ context: string; chunks: number; failedChunks: number; chunkRole: string }> {
-    const chunks = chunkText(context, chunkSize).slice(0, 8);
+  async function summarizeContextChunks(question: string, context: string, finalRole: string, chunkRole: string, chunkSizeChars: number): Promise<{ context: string; chunks: number; failedChunks: number; chunkRole: string }> {
+    const chunkSizeTokens = Math.floor(chunkSizeChars / 4);
+    const chunks = chunkText(context, chunkSizeTokens).slice(0, 8);
     const summaries: string[] = [];
     let failedChunks = 0;
     for (const chunk of chunks) {
@@ -138,7 +160,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       } catch { failedChunks++; }
     }
     const merged = summaries.join('\n\n');
-    if (!merged) return { context: context.slice(0, chunkSize), chunks: chunks.length, failedChunks, chunkRole };
+    if (!merged) return { context: trimContextByTokens(context, Math.floor(chunkSizeChars / 3)), chunks: chunks.length, failedChunks, chunkRole };
     // Second pass: synthesize merged summaries into final role context
     if (summaries.length > 1) {
       try {
@@ -597,6 +619,28 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       };
     },
 
+    feedback_rules: async (args: McpToolArgs) => {
+      const { getFeedbackStats, listPendingProposals, approveProposal, rejectProposal } = await import('../lib/feedback-loop.js');
+      const action = String(args.action || 'stats');
+
+      if (action === 'stats') return getFeedbackStats(ctx.hermesRoot);
+      if (action === 'list') return { proposals: listPendingProposals(ctx.hermesRoot) };
+
+      if (action === 'approve') {
+        const proposalId = String(args.proposalId || '').trim();
+        if (!proposalId) throw new Error('proposalId is required');
+        return approveProposal(ctx.hermesRoot, proposalId, String(args.reviewedBy || 'PM'));
+      }
+
+      if (action === 'reject') {
+        const proposalId = String(args.proposalId || '').trim();
+        if (!proposalId) throw new Error('proposalId is required');
+        return rejectProposal(ctx.hermesRoot, proposalId, String(args.reviewedBy || 'PM'));
+      }
+
+      throw new Error(`unknown action: ${action}`);
+    },
+
     governance_health_check: async (args: McpToolArgs) => {
       const question = String(args.question ?? 'Hermes governance health check').trim();
       const dbUrl = process.env.HERMES_DATABASE_URL || '';
@@ -799,7 +843,17 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         monorepoRoot: ctx.monorepoRoot,
         projectSlug: ctx.projectSlug,
         databaseUrl: dbUrl,
-      }, { question, role, caseId });
+      }, {
+        question,
+        role,
+        caseId,
+        targets: Array.isArray(args.targets) ? args.targets.map(String) : undefined,
+        includePaths: Array.isArray(args.includePaths) ? args.includePaths.map(String) : undefined,
+        patterns: Array.isArray(args.patterns) ? args.patterns.map(String) : undefined,
+        includeExtensions: Array.isArray(args.includeExtensions) ? args.includeExtensions.map(String) : undefined,
+        excludePaths: Array.isArray(args.excludePaths) ? args.excludePaths.map(String) : undefined,
+        maxFileChars: typeof args.maxFileChars === 'number' ? args.maxFileChars : undefined,
+      });
       return {
         caseId: result.caseId,
         role: result.role,
@@ -902,8 +956,61 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       });
     },
 
+
+    // ── R2B.5d — async executor dispatch/status/list ──
+
+    executor_dispatch: async (args: McpToolArgs) => {
+      const patchesRaw = Array.isArray(args.patches) ? args.patches : [];
+      const patches: WorkerPatch[] = patchesRaw.slice(0, 10).map((p: any) => ({
+        path: String(p?.path ?? ''),
+        oldString: String(p?.oldString ?? ''),
+        newString: String(p?.newString ?? ''),
+      })).filter((p: WorkerPatch) => p.path && p.oldString);
+      const allowedFiles = safeFilesList(args.allowedFiles);
+      const task = typeof args.task === 'string' ? args.task.trim().slice(0, 4000) : '';
+      const pmApproved = args.pmApproved === true;
+      const approvalScope = String(args.approvalScope ?? '').slice(0, 200);
+      const safeExec = args.safeExecutor === true;
+      const commands = Array.isArray(args.commands) ? args.commands.filter((v: any) => typeof v === 'string').slice(0, 5) as string[] : [];
+      const workerTools = Array.isArray(args.workerTools) ? args.workerTools.filter((v: any) => v === 'opencode' || v === 'claude-code').slice(0, 2) : undefined;
+      const slug = typeof args.projectSlug === 'string' && args.projectSlug.trim()
+        ? args.projectSlug.trim().slice(0, 80)
+        : ctx.projectSlug;
+      if (!pmApproved) return { error: 'pmApproved must be true for executor_dispatch.' };
+      if (!approvalScope.trim()) return { error: 'approvalScope is required.' };
+      if (!allowedFiles.length) return { error: 'allowedFiles is required (max 50).' };
+      return dispatchExecutorJob({
+        task,
+        patches,
+        allowedFiles,
+        pmApproved,
+        approvalScope,
+        safeExecutor: safeExec,
+        commands,
+        repoRoot: ctx.monorepoRoot,
+        hermesRoot: ctx.hermesRoot,
+        projectSlug: slug,
+        externalWorkers: args.externalWorkers === true,
+        workerCount: typeof args.workerCount === 'number' ? args.workerCount : undefined,
+        workerTools,
+      });
+    },
+
+    executor_status: async (args: McpToolArgs) => {
+      const jobId = String(args.jobId ?? '').trim();
+      if (!jobId) throw new Error('jobId is required');
+      return getExecutorJobStatus(jobId, ctx.hermesRoot);
+    },
+
+    executor_list: async (args: McpToolArgs) => {
+      const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
+      return listExecutorJobs(ctx.hermesRoot, limit);
+    },
+
+
     // ── R2B.5c — parallel_composer_chain ──
     parallel_composer_chain: async (args: McpToolArgs) => {
+
       const question = String(args.question ?? '').trim();
       if (!question) throw new Error('question is required');
       const pmApproved = args.pmApproved === true;
@@ -935,15 +1042,36 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           autoLoop: args.autoLoop === true,
           maxLoops: clampNumber(args.maxLoops, 1, 0, 3),
           externalWorkers: args.externalWorkers === true,
+          targets: Array.isArray(args.targets) ? args.targets.map(String) : undefined,
+          includePaths: Array.isArray(args.includePaths) ? args.includePaths.map(String) : undefined,
+          patterns: Array.isArray(args.patterns) ? args.patterns.map(String) : undefined,
+          includeExtensions: Array.isArray(args.includeExtensions) ? args.includeExtensions.map(String) : undefined,
+          excludePaths: Array.isArray(args.excludePaths) ? args.excludePaths.map(String) : undefined,
+          maxFileChars: typeof args.maxFileChars === 'number' ? args.maxFileChars : undefined,
         };
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
+        const fetchTimeoutMs = clampNumber(args.timeoutMs, 60_000, 5_000, 180_000);
+        const ctrl = new AbortController();
+        const fetchTimer = setTimeout(() => ctrl.abort(), fetchTimeoutMs);
+        let response: Response;
+        try {
+          response = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+            signal: ctrl.signal,
+          });
+        } catch (fetchErr) {
+          clearTimeout(fetchTimer);
+          const isTimeout = fetchErr instanceof Error && fetchErr.name === 'AbortError';
+          const msg = isTimeout
+            ? `parallel_composer_chain redirect timed out after ${fetchTimeoutMs}ms — v2 server at ${endpoint} unreachable or slow. Start v2 server: npm run hermes:v2:server, or pass allowMcpHeavy: true to run in-process.`
+            : `parallel_composer_chain redirect failed: ${fetchErr instanceof Error ? fetchErr.message : 'unknown error'}. Start v2 server or pass allowMcpHeavy: true.`;
+          throw new Error(msg);
+        }
+        clearTimeout(fetchTimer);
         if (!response.ok) {
           const errorText = await response.text().catch(() => 'Unknown error');
-          throw new Error(`Redirect to Hermes v2 server failed (${response.status}): ${errorText.slice(0, 500)}`);
+          throw new Error(`parallel_composer_chain redirect failed (${response.status}): ${errorText.slice(0, 500)}`);
         }
         return response.json();
       }
@@ -953,9 +1081,10 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const evidenceMode = ['packet_only', 'project_evidence', 'hybrid'].includes(evidenceModeRaw)
         ? evidenceModeRaw as 'packet_only' | 'project_evidence' | 'hybrid'
         : 'packet_only';
-      const timeoutMs = clampNumber(args.timeoutMs, 45_000, 5_000, 180_000);
-      const staggerMs = clampNumber(args.staggerMs, 2_000, 0, 30_000);
-      const maxRetries = clampNumber(args.maxRetries, 0, 0, 3);
+      // Default 25s per-role. Total parallel = stagger + timeoutMs. Must stay under MCP 60s limit.
+      const timeoutMs = clampNumber(args.timeoutMs, 25_000, 5_000, 55_000);
+      const staggerMs = clampNumber(args.staggerMs, 2_000, 0, 5_000);
+      const maxRetries = clampNumber(args.maxRetries, 0, 0, 1);
       const enableFallback = args.enableFallback !== false;
       const maxContextChars = clampNumber(args.maxContextChars, evidenceMode === 'packet_only' ? 8_000 : 24_000, 1_000, 60_000);
 
@@ -1012,30 +1141,35 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
             userInput: question,
             role: 'general',
           });
-          sharedContext = (sharedPack.context.trimmed?.context || '').slice(0, maxContextChars);
+          sharedContext = trimContextByTokens(sharedPack.context.trimmed?.context || '', Math.floor(maxContextChars / 3));
         } catch { /* fall back to per-role context */ }
       }
 
-      const chainResults = await runParallelComposerChain({
-        llm: ctx.llm,
-        artifactRegistry: ctx.artifactRegistry,
-        hermesRoot: ctx.hermesRoot,
-        monorepoRoot: ctx.monorepoRoot,
-        projectSlug: ctx.projectSlug,
-        databaseUrl: dbUrl,
-      }, {
-        question,
-        role: 'planner',
-        caseId,
-        evidenceMode,
-        maxContextChars,
-        context: sharedContext,
-      }, roles as any, false, modelMapping, modelFallbacks, {
-        timeoutMs,
-        staggerMs,
-        maxRetries,
-        enableFallback,
-      });
+      const chainStartMs = Date.now();
+      const globalTimeoutMs = 55_000;
+      const chainResults = await Promise.race([
+        runParallelComposerChain({
+          llm: ctx.llm,
+          artifactRegistry: ctx.artifactRegistry,
+          hermesRoot: ctx.hermesRoot,
+          monorepoRoot: ctx.monorepoRoot,
+          projectSlug: ctx.projectSlug,
+          databaseUrl: dbUrl,
+        }, {
+          question,
+          role: 'planner',
+          caseId,
+          evidenceMode,
+          maxContextChars,
+          context: sharedContext,
+        }, roles as any, false, modelMapping, modelFallbacks, {
+          timeoutMs,
+          staggerMs,
+          maxRetries,
+          enableFallback,
+        }),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`parallel_composer_chain global timeout after ${(Date.now() - chainStartMs) / 1000}s (limit 55s). Reduce roles or increase LLM speed.`)), globalTimeoutMs)),
+      ]);
 
       // Quality evaluation
       const qualityEvaluations = new Map<string, QualityEvaluation>();
@@ -1095,7 +1229,10 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           `PM decision required: ${resolution.requiresPmDecision ? 'yes' : 'no'}`,
           '',
           '## Role Statuses',
-          ...chainResults.map(r => `- ${r.role}: ${r.status}${r.actualModel ? ` (${r.actualModel})` : ''} — ${r.reasoning || r.output?.summary?.slice(0, 160) || 'no summary'}`),
+          ...chainResults.map(r => {
+            const elapsed = r.elapsedMs ? ` [${(r.elapsedMs / 1000).toFixed(1)}s]` : '';
+            return `- ${r.role}: ${r.status}${elapsed}${r.actualModel ? ` (${r.actualModel})` : ''} — ${r.reasoning || r.output?.summary?.slice(0, 160) || 'no summary'}`;
+          }),
           '',
           '## Blockers',
           ...(aggregated.merged.blockers.length ? aggregated.merged.blockers.map(b => `- ${b}`) : ['- none']),
@@ -1150,6 +1287,80 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         nextAction: resolution.resolved
           ? 'PM approve: all roles agree. promote_to_evidence(caseId) if ready.'
           : 'Conflict detected. PM review required.',
+      };
+    },
+
+    // ── R2B.5e — task_swarm (micro-swarm task-parallel) ──
+    task_swarm: async (args: McpToolArgs) => {
+      const { runTaskSwarm } = await import('../lib/task-swarm.js');
+      
+      const question = String(args.question ?? '').trim();
+      if (!question) throw new Error('question is required');
+      
+      const targets = Array.isArray(args.targets) 
+        ? args.targets.map((t: unknown) => String(t).trim()).filter(Boolean).slice(0, 50)
+        : [];
+      if (!targets.length) throw new Error('targets is required (array of file paths)');
+      
+      const allowedRoles = new Set(['reviewer', 'audit', 'qa']);
+      const roles = Array.isArray(args.roles)
+        ? args.roles.map((r: unknown) => String(r)).filter((r): r is any => allowedRoles.has(r))
+        : undefined;
+      
+      const result = await runTaskSwarm({
+        llm: ctx.llm,
+        hermesRoot: ctx.hermesRoot,
+        monorepoRoot: ctx.monorepoRoot,
+        projectSlug: ctx.projectSlug,
+      }, {
+        question,
+        targets,
+        roles,
+        concurrencyWindow: typeof args.concurrencyWindow === 'number' ? args.concurrencyWindow : undefined,
+        timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+        staggerMs: typeof args.staggerMs === 'number' ? args.staggerMs : undefined,
+        maxFileChars: typeof args.maxFileChars === 'number' ? args.maxFileChars : undefined,
+        maxContextChars: typeof args.maxContextChars === 'number' ? args.maxContextChars : undefined,
+        evidenceMode: ['packet_only', 'project_evidence'].includes(String(args.evidenceMode)) 
+          ? String(args.evidenceMode) as any 
+          : undefined,
+      });
+      
+      return {
+        question: result.question,
+        totalTasks: result.summary.totalTasks,
+        totalElapsedMs: result.totalElapsedMs,
+        summary: result.summary,
+        tasks: result.tasks.map(t => ({
+          target: t.target,
+          verdict: t.judge.verdict,
+          confidence: t.judge.confidence,
+          synthesis: t.judge.synthesis.slice(0, 400),
+          blockers: t.judge.blockers,
+          allowedFiles: t.judge.allowedFiles,
+          roleCount: t.roles.length,
+          roles: t.roles.map(r => ({
+            role: r.role,
+            status: r.status,
+            findingsCount: r.findings.length,
+            criticals: r.findings.filter(f => f.severity === 'critical').length,
+            highs: r.findings.filter(f => f.severity === 'high').length,
+          })),
+        })),
+        executorReady: result.tasks.every(t => t.judge.verdict === 'pass'),
+        executorPack: result.tasks.every(t => t.judge.verdict === 'pass') 
+          ? {
+              allowedFiles: result.tasks.flatMap(t => t.judge.allowedFiles),
+              tasks: result.tasks.map(t => ({
+                target: t.target,
+                verdict: t.judge.verdict,
+                blockers: t.judge.blockers,
+              })),
+            }
+          : null,
+        note: result.tasks.every(t => t.judge.verdict === 'pass')
+          ? 'All tasks passed. Ready for executor_pool with allowedFiles from executorPack.'
+          : `${result.summary.needsReviewTasks + result.summary.failedTasks} tasks need PM review before execution.`,
       };
     },
   };

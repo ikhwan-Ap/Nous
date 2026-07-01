@@ -511,8 +511,7 @@ export async function answerWithHermesV2(question: string, deps: OrchestratorDep
 
   // Parallel modes: skip inner pipeline entirely, go straight to parallel execution.
   // Inner pipeline results would be discarded anyway — no point burning LLM calls.
-  const explicitExecutionIntent = /\b(execute|jalankan|implement|implementasi|kerjakan|apply|patch|deploy|handoff|eksekusi)\b/i.test(question);
-  if ((mode === 'team_review' || mode === 'execution') && mission.verdict !== 'ALLOW_READ_ONLY' && explicitExecutionIntent) {
+  if (mode === 'team_review' || mode === 'execution') {
     return runParallelExecution(question, deps, quickRoute, mode);
   }
 

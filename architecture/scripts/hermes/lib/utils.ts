@@ -45,3 +45,38 @@ export function tableRows(markdown: string): string[][] {
     .map((line) => line.split('|').slice(1, -1).map((cell) => cell.trim()))
     .filter((cells) => cells.length > 1 && !['ID', 'Phase', 'Change', 'Risk', 'Time'].includes(cells[0]));
 }
+
+/**
+ * Shared minimal YAML frontmatter parser (no external deps).
+ * Supports: string values, inline arrays [a, b], multi-line arrays with `- item`.
+ */
+export function parseFrontmatter(raw: string): { frontmatter: Record<string, unknown>; body: string } | null {
+  const match = raw.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+  if (!match) return null;
+  const fm: Record<string, unknown> = {};
+  let lastKey: string | null = null;
+  for (const line of match[1].split('\n')) {
+    const kv = line.match(/^(\w+):\s*(.*)$/);
+    if (kv) {
+      const key = kv[1];
+      const val = kv[2].trim();
+      lastKey = key;
+      if (val.startsWith('[') && val.endsWith(']')) {
+        fm[key] = val.slice(1, -1).split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
+      } else if (val === '' || val === '[]') {
+        fm[key] = [];
+      } else {
+        fm[key] = val.replace(/^['"]|['"]$/g, '');
+      }
+    } else if (line.trim().startsWith('- ') && lastKey && Array.isArray(fm[lastKey])) {
+      (fm[lastKey] as string[]).push(line.trim().slice(2).replace(/^['"]|['"]$/g, ''));
+    }
+  }
+  return { frontmatter: fm, body: match[2].trim() };
+}
+
+export function clamp(n: unknown, fallback: number, min: number, max: number): number {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(v)));
+}

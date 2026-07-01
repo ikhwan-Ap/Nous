@@ -1,9 +1,18 @@
-# HANDOFF — 2026-06-06 — Phase 3 Curated Cockpit
+# HANDOFF — Master Index
 
-> Latest handoffs (read these first for newest state):
-> - `docs/handoffs/HANDOFF_2026-06-07_HERMES_TOPIC_LOCK_MAIN_MERGE.md` — project isolation + topic lock + scope buttons merged to main (`41e4dde`)
-> - `docs/handoffs/HANDOFF_2026-06-07_HERMES_N8N_VISUAL_UI.md` — Flowise/Langflow removed, n8n is the visual UI
-> - Stack note: Flowise is no longer used; `HANDOFF_2026-06-07_HERMES_V2_FLOWISE_FINAL.md` is historical.
+> **Updated**: 2026-07-01
+>
+> Active handoffs (read these first for newest state):
+> - `HANDOFF_2026-06-09_LEARNING_LOOP_N8N.md` — learning loop n8n → Hermes memory
+> - `HANDOFF-20260628-9router-qwen.md` — 9router auto-limit + Qwen bot
+> - `HANDOFF_2026-06-13_HERMES_V2_COMPOSER_HYBRID.md` — composer hybrid v2
+>
+> Consolidated summaries (replace individual per-day files):
+> - `HANDOFF_2026-06-06_CONSOLIDATED.md` — Phase 3 complete, missions C-013/14/15 closed, controller split, audit fixes
+> - `HANDOFF_2026-06-07_CONSOLIDATED.md` — Main merge, security hardening, Flowise→n8n, topic lock, dashboard v2
+> - `HANDOFF_2026-06-08_CONSOLIDATED.md` — Composer rev, Control Room v2, Nous bridge, security hardening
+>
+> Originals archived in `docs/handoffs/archive/` for reference.
 
 ## 1. Current Status
 
