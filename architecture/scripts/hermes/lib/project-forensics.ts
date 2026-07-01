@@ -1,0 +1,371 @@
+import { readFileSync, existsSync } from 'fs';
+import { join } from 'path';
+import { trimContextByTokens } from './tokenizer.js';
+import { consolidateReports, normalizeAuditReport, type ConsolidatedAuditReport, type NormalizedAuditReport } from './audit-normalizer.js';
+import { buildExecutorTaskPack, buildPatchPlan, type ExecutorTaskPack, type PatchPlan } from './audit-patch-planner.js';
+import { judgeConsolidatedAudit, type ConsolidationJudgeResult } from './audit-consolidation-judge.js';
+import { runComposerJudgePool, type ComposerJudgePoolResult } from './composer-judge-pool.js';
+import { scanProjectFiles } from './file-scanner.js';
+import type { LlmClient, LlmRole } from './llm.js';
+
+export type ProjectScanRole = 'architect' | 'planner' | 'qa' | 'reviewer' | 'audit';
+
+export type ProjectScanInput = {
+  question: string;
+  projectSlug: string;
+  hermesRoot: string;
+  monorepoRoot: string;
+  llm: LlmClient;
+  includePaths?: string[];
+  excludePaths?: string[];
+  patterns?: string[];
+  includeExtensions?: string[];
+  roles?: ProjectScanRole[];
+  rolePrompts?: Partial<Record<ProjectScanRole, string>>;
+  judgeMode?: 'heuristic' | 'llm' | 'both';
+  batchSize?: number;
+  maxBatches?: number;
+  maxFileChars?: number;
+  maxContextChars?: number;
+  timeoutMs?: number;
+  prepareExecutorPack?: boolean;
+  judgeConsolidation?: boolean;
+};
+
+export type ProjectScanFinding = {
+  batch: number;
+  role: ProjectScanRole;
+  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+  file?: string;
+  summary: string;
+  sourceStatus?: 'confirmed' | 'unverified' | 'false_positive';
+  confidence?: number;
+};
+
+export type ProjectScanPipelineNote = {
+  batch: number;
+  role: ProjectScanRole;
+  type: string;
+  message: string;
+};
+
+export type ProjectScanResult = {
+  projectSlug: string;
+  cwd: string;
+  scope: { includePaths: string[]; excludePaths: string[]; patterns: string[]; extensions: string[] };
+  roles: ProjectScanRole[];
+  filesMatched: number;
+  totalFilesInScope: number;
+  batches: Array<{
+    index: number;
+    files: string[];
+    results: Array<{ role: ProjectScanRole; status: string; model?: string; elapsedMs?: number; summary: string }>;
+    judge: { verdict: 'pass' | 'needs_review' | 'failed'; score: number; confidence?: number; votes?: ComposerJudgePoolResult['votes']; consensus?: boolean; judges?: ComposerJudgePoolResult['judges']; reasons: string[]; mode?: string; llmSummary?: string; degraded?: boolean };
+  }>;
+  findings: ProjectScanFinding[];
+  pipelineNotes: ProjectScanPipelineNote[];
+  severityCounts: Record<string, number>;
+  finalJudge: { verdict: 'pass' | 'needs_review' | 'failed'; score: number; confidence?: number; votes?: ComposerJudgePoolResult['votes']; consensus?: boolean; judges?: ComposerJudgePoolResult['judges']; reasons: string[]; mode?: string; degraded?: boolean };
+  normalizedReport?: NormalizedAuditReport;
+  consolidatedReport?: ConsolidatedAuditReport;
+  consolidationJudge?: ConsolidationJudgeResult;
+  patchPlan?: PatchPlan;
+  executorTaskPack?: ExecutorTaskPack;
+};
+
+const DEFAULT_EXCLUDES = ['node_modules/', '.next/', 'dist/', 'build/', 'coverage/', '.git/'];
+const DEFAULT_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.md', '.json'];
+
+type LlmModelOverride = LlmClient & { overrideModel?: (role: string, model: string) => void; clearOverride?: (role: string) => void };
+
+function readRoleModels(hermesRoot: string, role: ProjectScanRole, primary: string): string[] {
+  try {
+    const raw = JSON.parse(readFileSync(join(hermesRoot, 'config', 'hermes-llm.json'), 'utf8')) as { parallel?: { roles?: Record<string, string[]> } };
+    const pool = raw.parallel?.roles?.[role] || [];
+    return Array.from(new Set([primary, ...pool].filter(Boolean))).slice(0, 4);
+  } catch {
+    return [primary].filter(Boolean);
+  }
+}
+
+function clamp(n: unknown, fallback: number, min: number, max: number): number {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(v)));
+}
+
+function norm(path: string): string {
+  return path.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+const JSON_INSTRUCTION = `\n\nReturn ONLY valid JSON, no markdown fences, no prose. Schema:\n{"findings":[{"id":"string","status":"confirmed|unverified|false_positive","severity":"critical|high|medium|low|info","file":"string","lines":"string|null","title":"string","evidence":"string","risk":"string","recommendedFix":"string","standardizationPattern":"string|null","confidence":0}],"pipelineNotes":[{"type":"truncated_file|no_content|low_evidence|role_failed","message":"string"}]}`;
+
+function defaultRolePrompt(role: ProjectScanRole): string {
+  const base = 'Analyze only the supplied files. Do not assume framework, runtime, domain, routes, UI, DB, tests, or deployment. Return concrete findings only. Cite file paths. No generic advice. Include severity (critical/high/medium/low/info) and recommended fix.';
+  const focus: Record<ProjectScanRole, string> = {
+    architect: ' Focus structural consistency, boundaries, coupling, duplication, ownership, dependency direction, naming, and cross-file patterns.',
+    planner: ' Produce an evidence-based fix/verification plan only for findings visible in this batch; include safe ordering and unresolved questions.',
+    qa: ' Focus observable behavior, validation gaps, regression risk, edge cases, error handling, and checks that can be run from available evidence.',
+    reviewer: ' Focus correctness, maintainability, readability, type/API contracts, state/data flow, and implementation consistency.',
+    audit: ' Focus security, authorization, isolation, data integrity, destructive operations, secrets, compliance, and boundary risks when evidence exists.',
+  };
+  return base + focus[role] + JSON_INSTRUCTION;
+}
+
+function judgeBatch(results: Array<{ role: string; summary: string; status: string }>): { verdict: 'pass' | 'needs_review' | 'failed'; score: number; reasons: string[]; mode: string } {
+  const joined = results.map((r) => r.summary).join('\n').toLowerCase();
+  const failures = results.filter((r) => r.status !== 'ok').length;
+  const criticals = results.reduce((n, r) => n + r.summary.split('\n').filter((line) => /^(?:[-*]\s*)?(?:severity:\s*)?critical\b/i.test(line.trim())).length, 0);
+  const highs = results.reduce((n, r) => n + r.summary.split('\n').filter((line) => /^(?:[-*]\s*)?(?:severity:\s*)?high\b/i.test(line.trim())).length, 0);
+  const specifics = (joined.match(/`[^`]+`|["'][^"']+["']|\/[^\s]+\.(tsx?|jsx?)/g) || []).length;
+  let score = 80 - failures * 20 - criticals * 5 - highs * 2 + Math.min(20, specifics);
+  score = Math.max(0, Math.min(100, score));
+  const verdict = failures > results.length / 2 ? 'failed' : score < 60 || criticals > 2 ? 'needs_review' : 'pass';
+  const reasons: string[] = [];
+  if (failures) reasons.push(`${failures}/${results.length} roles failed`);
+  if (criticals) reasons.push(`${criticals} critical finding(s)`);
+  if (!specifics) reasons.push('low path-specific evidence in summaries');
+  return { verdict, score, reasons, mode: 'heuristic' };
+}
+
+async function composerJudgeBatch(input: {
+  hermesRoot: string;
+  llm: LlmClient;
+  question: string;
+  context: string;
+  files: string[];
+  results: Array<{ role: ProjectScanRole; status: string; summary: string }>;
+  heuristic: ReturnType<typeof judgeBatch>;
+  timeoutMs: number;
+}): Promise<ProjectScanResult['batches'][number]['judge']> {
+  const judgeContext = [
+    '=== PROJECT FORENSICS BATCH ===',
+    `Files:\n${input.files.map((f) => `- ${f}`).join('\n')}`,
+    '',
+    '=== ORIGINAL TASK ===',
+    input.question,
+    '',
+    '=== WORKER ROLE OUTPUTS ===',
+    ...input.results.map((r) => [`## ${r.role} (${r.status})`, r.summary].join('\n')),
+    '',
+    '=== HEURISTIC PRECHECK ===',
+    JSON.stringify(input.heuristic),
+    '',
+    '=== REQUIRED JUDGMENT ===',
+    'Judge whether worker findings are supported by supplied evidence/context.',
+    'Detect hallucinated paths, role conflicts, invalid severity, and missing evidence.',
+    'Return final verdict: PASS, FAIL, or NEEDS_PM_REVIEW. Include confidence 0-100 and 1-3 reasons.',
+  ].join('\n');
+  const judged = await runComposerJudgePool({
+    hermesRoot: input.hermesRoot,
+    llm: input.llm,
+    question: input.question,
+    context: input.context + '\n\n' + judgeContext,
+    fallbackConfidence: input.heuristic.score,
+    timeoutMs: input.timeoutMs,
+  });
+  return {
+    verdict: judged.verdict,
+    score: judged.confidence,
+    confidence: judged.confidence,
+    votes: judged.votes,
+    consensus: judged.consensus,
+    judges: judged.judges,
+    reasons: judged.reasons,
+    mode: 'composer_judge_pool',
+    llmSummary: JSON.stringify({ votes: judged.votes, consensus: judged.consensus }),
+  };
+}
+
+function parseWorkerJson(summary: string): unknown | null {
+  const jsonStart = summary.search(/\{[\s\S]*"findings"[\s\S]*\}/);
+  if (jsonStart < 0) return null;
+  try {
+    const candidate = summary.slice(jsonStart).replace(/```json|```/g, '').trim();
+    const endIdx = candidate.lastIndexOf('}');
+    return endIdx > 0 ? JSON.parse(candidate.slice(0, endIdx + 1)) : null;
+  } catch { return null; }
+}
+
+function extractPipelineNotes(batch: number, role: ProjectScanRole, summary: string): ProjectScanPipelineNote[] {
+  const parsed = parseWorkerJson(summary) as { pipelineNotes?: Array<Record<string, unknown>> } | null;
+  if (!parsed || !Array.isArray(parsed.pipelineNotes)) return [];
+  return parsed.pipelineNotes.slice(0, 20).map((n) => ({
+    batch,
+    role,
+    type: String(n.type || 'unknown').slice(0, 80),
+    message: String(n.message || '').slice(0, 500),
+  }));
+}
+
+function extractFindings(batch: number, role: ProjectScanRole, summary: string): ProjectScanFinding[] {
+  const parsed = parseWorkerJson(summary) as { findings?: Array<Record<string, unknown>> } | null;
+  if (parsed && Array.isArray(parsed.findings)) {
+    return parsed.findings.slice(0, 30).map((f) => ({
+      batch, role,
+      severity: (['critical', 'high', 'medium', 'low', 'info'].includes(String(f.severity).toLowerCase()) ? String(f.severity).toLowerCase() : 'info') as ProjectScanFinding['severity'],
+      file: f.file ? String(f.file) : undefined,
+      summary: String(f.title || f.evidence || f.risk || 'unspecified').slice(0, 500),
+      sourceStatus: (['confirmed', 'unverified', 'false_positive'].includes(String(f.status).toLowerCase()) ? String(f.status).toLowerCase() : 'unverified') as ProjectScanFinding['sourceStatus'],
+      confidence: typeof f.confidence === 'number' ? f.confidence : undefined,
+    }));
+  }
+  const findings: ProjectScanFinding[] = [];
+  for (const line of summary.split('\n')) {
+    const text = line.trim();
+    if (!text || text.length < 15) continue;
+    const sev = (text.match(/\b(critical|high|medium|low|info)\b/i)?.[1]?.toLowerCase() || 'info') as ProjectScanFinding['severity'];
+    const file = text.match(/([\w./()\[\]-]+\.(?:tsx|ts|jsx|js))/)?.[1];
+    if (file || /critical|high|medium|low|inconsistent|mismatch|missing|duplicate|risk/i.test(text)) {
+      findings.push({ batch, role, severity: sev, file, summary: text.slice(0, 500) });
+    }
+  }
+  return findings.slice(0, 30);
+}
+
+export async function runProjectForensicsScan(input: ProjectScanInput): Promise<ProjectScanResult> {
+  const includePaths = (input.includePaths?.length ? input.includePaths : []).map(norm);
+  if (!includePaths.length) throw new Error('includePaths is required. Pass explicit project-relative scope; use ["."] only when intentionally scanning the full project.');
+  const excludePaths = [...DEFAULT_EXCLUDES, ...(input.excludePaths || [])].map(norm);
+  const patterns = input.patterns?.length ? input.patterns : [];
+  if (!patterns.length) throw new Error('patterns is required. Pass explicit filename/content patterns to scope the scan.');
+  const roles: ProjectScanRole[] = (input.roles?.length ? input.roles : []) as ProjectScanRole[];
+  if (!roles.length) throw new Error('roles is required. Pass explicit roles to run (architect/planner/qa/reviewer/audit).');
+  const extensions = input.includeExtensions?.length ? input.includeExtensions : DEFAULT_EXTENSIONS;
+  const batchSize = clamp(input.batchSize, 12, 1, 40);
+  const maxBatches = clamp(input.maxBatches, 8, 1, 50);
+  const maxFileChars = clamp(input.maxFileChars, 6000, 500, 20000);
+  const maxContextChars = clamp(input.maxContextChars, 50000, 4000, 120000);
+  const timeoutMs = clamp(input.timeoutMs, 60000, 5000, 180000);
+  const roleOverrides = input.rolePrompts || {};
+  const judgeMode = input.judgeMode || 'both';
+
+  const cwd = input.monorepoRoot;
+  if (!existsSync(cwd)) throw new Error(`project root not found: ${cwd}`);
+
+  const scanResult = scanProjectFiles(cwd, {
+    includePaths,
+    excludePaths,
+    patterns,
+    includeExtensions: extensions,
+    maxFileChars,
+    maxFiles: batchSize * maxBatches,
+  });
+  const selected = scanResult.files;
+  const batches: ProjectScanResult['batches'] = [];
+  const findings: ProjectScanFinding[] = [];
+  const pipelineNotes: ProjectScanPipelineNote[] = [];
+
+  for (let i = 0; i < selected.length; i += batchSize) {
+    const index = Math.floor(i / batchSize) + 1;
+    const batchFiles = selected.slice(i, i + batchSize);
+    const evidence = scanProjectFiles(cwd, {
+      includePaths: batchFiles,
+      maxFileChars,
+      maxFiles: batchFiles.length,
+    }).evidence;
+    const batchContext = trimContextByTokens([
+      `## Batch ${index} — Project: ${input.projectSlug}`,
+      `Scope: ${includePaths.join(', ')}`,
+      `Files (${batchFiles.length}):`,
+      batchFiles.map((f) => `- ${f}`).join('\n'),
+      `## Task`,
+      input.question,
+      `## Evidence`,
+      evidence,
+    ].join('\n\n'), Math.floor(maxContextChars / 3));
+
+    const results = await Promise.all(roles.map(async (role): Promise<{ role: ProjectScanRole; status: string; model?: string; elapsedMs?: number; summary: string }> => {
+      const prompt = (roleOverrides[role] || defaultRolePrompt(role)) + '\n\n' + input.question;
+      const started = Date.now();
+      const models = readRoleModels(input.hermesRoot, role, input.llm.modelFor(role));
+      let last: { status?: string; model?: string; elapsedMs?: number; error?: string } = {};
+      for (const model of models) {
+        const llm = input.llm as LlmModelOverride;
+        try {
+          llm.overrideModel?.(role, model);
+          const res = input.llm.chatWithMeta
+            ? await input.llm.chatWithMeta(prompt, batchContext, role as LlmRole, { timeoutMs, maxRetries: 2 })
+            : { content: await input.llm.chat(prompt, batchContext, role as LlmRole), model: input.llm.modelFor(role), elapsedMs: Date.now() - started, status: 'ok' as const };
+          last = { status: res.status, model: res.model, elapsedMs: res.elapsedMs, error: res.error };
+          if (!res.content) continue;
+          const summary = res.content;
+          findings.push(...extractFindings(index, role, summary));
+          pipelineNotes.push(...extractPipelineNotes(index, role, summary));
+          return { role, status: 'ok', model: res.model, elapsedMs: res.elapsedMs, summary: summary.slice(0, 6000) };
+        } catch (err) {
+          last = { status: 'error', model, elapsedMs: Date.now() - started, error: err instanceof Error ? err.message : 'unknown error' };
+        } finally {
+          (input.llm as LlmModelOverride).clearOverride?.(role);
+        }
+      }
+      const summary = `[no content] attempted_models=${models.join(', ')} error=${last.error || last.status || 'unknown'}`;
+      pipelineNotes.push({ batch: index, role, type: 'no_content', message: summary.slice(0, 500) });
+      return { role, status: last.status || 'no_content', model: last.model, elapsedMs: last.elapsedMs, summary };
+    }));
+
+    const heuristic = judgeBatch(results.map((r) => ({ role: r.role, status: r.status === 'ok' ? 'ok' : r.status, summary: r.summary })));
+    const judge = judgeMode === 'heuristic'
+      ? heuristic
+      : await composerJudgeBatch({ hermesRoot: input.hermesRoot, llm: input.llm, question: input.question, context: batchContext, files: batchFiles, results, heuristic, timeoutMs });
+    const finalJudgeForBatch: ProjectScanResult['batches'][number]['judge'] = judgeMode === 'both' && judge.mode === 'composer_judge_pool' ? { ...judge, mode: 'composer_judge_pool+heuristic' } : judge;
+    if (results.some((r) => r.status !== 'ok') && finalJudgeForBatch.judges?.length) {
+      for (const vote of finalJudgeForBatch.judges) {
+        findings.push(...extractFindings(index, 'audit', vote.summary).map((f) => ({ ...f, sourceStatus: f.sourceStatus || 'unverified' as const, confidence: Math.min(f.confidence || vote.confidence || 50, 70) })));
+      }
+    }
+    batches.push({ index, files: batchFiles, results, judge: finalJudgeForBatch });
+  }
+
+  const severityCounts = findings.reduce<Record<string, number>>((acc, f) => {
+    acc[f.severity] = (acc[f.severity] || 0) + 1;
+    return acc;
+  }, {});
+  const avgScore = batches.length ? Math.round(batches.reduce((sum, b) => sum + b.judge.score, 0) / batches.length) : 0;
+  const finalVotes = batches.reduce<ComposerJudgePoolResult['votes']>((acc, batch) => {
+    acc.pass += batch.judge.votes?.pass || 0;
+    acc.needs_review += batch.judge.votes?.needs_review || 0;
+    acc.failed += batch.judge.votes?.failed || 0;
+    return acc;
+  }, { pass: 0, needs_review: 0, failed: 0 });
+  const finalJudge = {
+    verdict: (batches.some((b) => b.judge.verdict === 'failed') ? 'failed' : (avgScore < 70 || findings.some((f) => f.severity === 'critical' || f.severity === 'high') ? 'needs_review' : 'pass')) as ProjectScanResult['finalJudge']['verdict'],
+    score: avgScore,
+    confidence: avgScore,
+    votes: finalVotes.pass || finalVotes.needs_review || finalVotes.failed ? finalVotes : undefined,
+    consensus: batches.length ? batches.every((b) => b.judge.consensus !== false) : undefined,
+    judges: batches.flatMap((b) => b.judge.judges || []),
+    reasons: batches.flatMap((b, bi) => b.judge.reasons.map((r) => `batch ${bi + 1}: ${r}`)).slice(0, 20),
+    mode: judgeMode,
+    degraded: batches.some((b) => b.judge.degraded),
+  };
+
+  const baseResult = {
+    projectSlug: input.projectSlug,
+    cwd,
+    scope: { includePaths, excludePaths, patterns, extensions },
+    roles,
+    filesMatched: selected.length,
+    totalFilesInScope: selected.length,
+    batches,
+    findings: findings.slice(0, 300),
+    pipelineNotes: pipelineNotes.slice(0, 300),
+    severityCounts,
+    finalJudge,
+  };
+  const normalizedReport = normalizeAuditReport(baseResult);
+  const consolidatedReport = input.prepareExecutorPack || input.judgeConsolidation ? consolidateReports([normalizedReport], input.projectSlug) : undefined;
+  const consolidationJudge = input.judgeConsolidation && consolidatedReport
+    ? await judgeConsolidatedAudit({ hermesRoot: input.hermesRoot, llm: input.llm, question: input.question, report: consolidatedReport, timeoutMs })
+    : undefined;
+  const patchPlan = input.prepareExecutorPack && consolidatedReport ? buildPatchPlan(consolidatedReport) : undefined;
+  const executorTaskPack = patchPlan ? buildExecutorTaskPack(patchPlan) : undefined;
+  return {
+    ...baseResult,
+    normalizedReport,
+    consolidatedReport,
+    consolidationJudge,
+    patchPlan,
+    executorTaskPack,
+  };
+}

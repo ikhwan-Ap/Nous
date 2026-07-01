@@ -5,6 +5,8 @@ import { recallMemory, trustTier } from './memory.js';
 import { searchSourcesForTopic, searchSources, buildContext } from './search.js';
 import { getRegistryIndex } from './registry-index.js';
 import { type ArtifactRegistry, type RoleOutput } from './artifact-registry.js';
+import { trimContextByTokens } from './tokenizer.js';
+import { scanProjectFiles } from './file-scanner.js';
 import { join } from 'path';
 
 export type ChainOptions = {
@@ -14,6 +16,12 @@ export type ChainOptions = {
   context?: string;
   evidenceMode?: 'packet_only' | 'project_evidence' | 'hybrid';
   maxContextChars?: number;
+  targets?: string[];
+  includePaths?: string[];
+  patterns?: string[];
+  includeExtensions?: string[];
+  excludePaths?: string[];
+  maxFileChars?: number;
 };
 
 export type ChainResult = {
@@ -274,8 +282,26 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
   } else {
     context = await buildRichContext(options.question, role, deps, ctxPack);
   }
+
+  // ── Scoped File Scanner (Eyes) ──
+  const hasScanParams = (options.targets && options.targets.length > 0) || 
+                        (options.includePaths && options.includePaths.length > 0) || 
+                        (options.patterns && options.patterns.length > 0);
+  if (hasScanParams) {
+    const scanResult = scanProjectFiles(deps.monorepoRoot, {
+      includePaths: options.targets || options.includePaths,
+      patterns: options.patterns,
+      includeExtensions: options.includeExtensions,
+      excludePaths: options.excludePaths,
+      maxFileChars: options.maxFileChars || 6000,
+    });
+    if (scanResult.files.length > 0) {
+      context = `${context}\n\n## Scanned Files Evidence\n\n${scanResult.evidence}`;
+    }
+  }
+
   if (options.maxContextChars && options.maxContextChars > 0) {
-    context = context.slice(0, options.maxContextChars);
+    context = trimContextByTokens(context, Math.floor(options.maxContextChars / 3));
   }
   
   // Use chatWithMeta to get timing and model info (fallback to regular chat if not available)
@@ -653,7 +679,7 @@ export async function runParallelComposerChain(
             context = await buildRichContext(options.question, role, deps, ctxPack);
           }
           if (options.maxContextChars && options.maxContextChars > 0) {
-            context = context.slice(0, options.maxContextChars);
+            context = trimContextByTokens(context, Math.floor(options.maxContextChars / 3));
           }
 
           // Apply timeout ONLY to LLM call, not context building

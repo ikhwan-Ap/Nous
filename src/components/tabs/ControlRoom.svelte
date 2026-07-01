@@ -6,6 +6,7 @@
   import StatsRow from '../shared/StatsRow.svelte';
   import Pagination from '../shared/Pagination.svelte';
   import ErrorAlert from '../shared/ErrorAlert.svelte';
+  import ImportProjectCard from '../control-room/ImportProjectCard.svelte';
 
   interface ControlData {
     health: ControlRoomHealth | null;
@@ -19,40 +20,12 @@
     errors?: { index: number; message: string }[];
   }
 
-  // Folder browser types
-  interface BrowseResult {
-    current: string;
-    parent: string | null;
-    entries: string[];
-    workspaceRoot: string;
-  }
-
   let projectSlug = $state($activeProject);
   let data = $state<ControlData | null>(null);
   let loading = $state(true);
   let error = $state<string | null>(null);
   let controlDiag = $state<string>('');
-
-  // Import form state
-  let importSlug = $state('');
-  let importPath = $state('');
-  let importName = $state('');
   let graphifyPath = $state('');
-
-  // Folder browser state
-  let showBrowser = $state(false);
-  let browserLoading = $state(false);
-  let browserCurrent = $state('.');
-  let browserEntries = $state<string[]>([]);
-  let browserParent = $state<string | null>(null);
-  let browserSelectedPath = $state('');
-  let browserError = $state<string | null>(null);
-
-  // Preview state
-  let previewData = $state<any>(null);
-  let previewLoading = $state(false);
-  let importLoading = $state(false);
-  let importSuccess = $state(false);
 
   // Pagination
   let auditPage = $state(1);
@@ -107,115 +80,6 @@
     }
   }
 
-  // Folder browser functions
-  async function openBrowser() {
-    showBrowser = true;
-    await browseTo('.');
-  }
-
-  function closeBrowser() {
-    showBrowser = false;
-    browserError = null;
-  }
-
-  async function browseTo(path: string) {
-    browserLoading = true;
-    browserError = null;
-    try {
-      const result = await fetchWithAuth<BrowseResult>(`/api/browse-dirs?path=${encodeURIComponent(path)}`);
-      browserCurrent = result.current;
-      browserEntries = result.entries;
-      browserParent = result.parent;
-      browserSelectedPath = result.current;
-    } catch (e: any) {
-      browserError = e.message;
-    } finally {
-      browserLoading = false;
-    }
-  }
-
-  function selectFolder(name: string) {
-    const newPath = browserCurrent === '.' ? name : `${browserCurrent}/${name}`;
-    browseTo(newPath);
-  }
-
-  function goParent() {
-    if (browserParent) browseTo(browserParent);
-  }
-
-  function confirmSelection() {
-    importPath = browserSelectedPath;
-    // Auto-fill slug from folder name
-    const parts = browserSelectedPath.split('/');
-    const folderName = parts[parts.length - 1] || '';
-    if (!importSlug) {
-      importSlug = folderName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
-    }
-    if (!importName) {
-      importName = folderName;
-    }
-    showBrowser = false;
-  }
-
-  async function previewImport() {
-    if (!importPath) return;
-    previewLoading = true;
-    previewData = null;
-    error = null;
-    try {
-      const result = await fetchWithAuth<any>('/api/projects/preview-path', {
-        method: 'POST',
-        body: JSON.stringify({ path: importPath, slug: importSlug || undefined, name: importName || undefined })
-      });
-      previewData = result;
-      // Auto-fill from preview
-      if (result.slug && !importSlug) importSlug = result.slug;
-      if (result.name && !importName) importName = result.name;
-    } catch (e: any) {
-      error = e.message;
-    } finally {
-      previewLoading = false;
-    }
-  }
-
-  async function importProjectPath() {
-    if (!importPath) return;
-    importLoading = true;
-    importSuccess = false;
-    error = null;
-    try {
-      await fetchWithAuth('/api/projects/import-path', {
-        method: 'POST',
-        body: JSON.stringify({ path: importPath, slug: importSlug || undefined, name: importName || undefined })
-      });
-      importSuccess = true;
-      importSlug = '';
-      importPath = '';
-      importName = '';
-      previewData = null;
-      await loadAllData();
-    } catch (e: any) {
-      error = e.message;
-    } finally {
-      importLoading = false;
-    }
-  }
-
-  async function importProject() {
-    if (!importSlug || !importPath) return;
-    try {
-      await fetchWithAuth('/api/projects/import', {
-        method: 'POST',
-        body: JSON.stringify({ slug: importSlug, path: importPath })
-      });
-      importSlug = '';
-      importPath = '';
-      await loadAllData();
-    } catch (e: any) {
-      error = e.message;
-    }
-  }
-
   async function buildGraphify() {
     if (!graphifyPath) return;
     try {
@@ -241,6 +105,11 @@
   const sessionsList = $derived<ControlRoomSession[]>(
     (data?.sessions as any)?.sessions || []
   );
+
+  function fmtMs(ms: number): string {
+    if (ms < 1000) return `${Math.round(ms)}ms`;
+    return `${(ms / 1000).toFixed(1)}s`;
+  }
 </script>
 
 <div class="space-y-6">
@@ -269,192 +138,8 @@
     </div>
   {/if}
 
-  <!-- Import Project Card (with Folder Browser) -->
-  <div class="card bg-base-100 shadow">
-    <div class="card-body">
-      <h2 class="card-title">Import Project from Path</h2>
-      <p class="text-xs text-base-content/60 mb-2">Browse and select a project folder to import into Hermes.</p>
-
-      <div class="grid grid-cols-1 gap-4">
-        <!-- Path field with Browse button -->
-        <div class="form-control">
-          <label class="label" for="ctrl-import-path"><span class="label-text">Project Path</span></label>
-          <div class="join">
-            <input
-              id="ctrl-import-path"
-              type="text"
-              class="input input-bordered join-item flex-1"
-              bind:value={importPath}
-              placeholder="e.g. my-monorepo or D:/path/to/project"
-            />
-            <button class="btn btn-outline join-item" onclick={openBrowser}>
-              <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" /></svg>
-              Browse
-            </button>
-          </div>
-        </div>
-
-        <!-- Slug & Name (auto-filled from browse/preview) -->
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div class="form-control">
-            <label class="label" for="ctrl-import-slug"><span class="label-text">Slug</span> <span class="label-text-alt text-base-content/40">auto-detected</span></label>
-            <input id="ctrl-import-slug" type="text" class="input input-bordered" bind:value={importSlug} placeholder="my-project" />
-          </div>
-          <div class="form-control">
-            <label class="label" for="ctrl-import-name"><span class="label-text">Name</span> <span class="label-text-alt text-base-content/40">auto-detected</span></label>
-            <input id="ctrl-import-name" type="text" class="input input-bordered" bind:value={importName} placeholder="My Project" />
-          </div>
-        </div>
-
-        <!-- Action buttons -->
-        <div class="flex gap-2">
-          <button class="btn btn-outline" onclick={previewImport} disabled={!importPath || previewLoading}>
-            {#if previewLoading}
-              <span class="loading loading-spinner loading-sm"></span>
-            {:else}
-              <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
-            {/if}
-            Preview
-          </button>
-          <button class="btn btn-primary" onclick={importProjectPath} disabled={!importPath || importLoading}>
-            {#if importLoading}
-              <span class="loading loading-spinner loading-sm"></span>
-            {:else}
-              <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
-            {/if}
-            Import
-          </button>
-        </div>
-      </div>
-
-      <!-- Import success message -->
-      {#if importSuccess}
-        <div class="alert alert-success mt-3">
-          <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-          <span>Project imported successfully!</span>
-        </div>
-      {/if}
-
-      <!-- Preview result -->
-      {#if previewData}
-        <div class="mt-3 p-3 bg-base-200 rounded-lg">
-          <h3 class="font-semibold text-sm mb-2">Preview</h3>
-          <div class="grid grid-cols-2 gap-2 text-sm">
-            <div><span class="text-base-content/60">Slug:</span> <span class="font-mono">{previewData.slug}</span></div>
-            <div><span class="text-base-content/60">Name:</span> {previewData.name}</div>
-            <div><span class="text-base-content/60">Stack:</span> <span class="badge badge-sm">{previewData.stack?.stack || 'unknown'}</span></div>
-            <div><span class="text-base-content/60">Root:</span> <span class="font-mono text-xs">{previewData.root}</span></div>
-          </div>
-          {#if previewData.stack?.languages?.length}
-            <div class="mt-2">
-              <span class="text-xs text-base-content/60">Languages:</span>
-              {#each previewData.stack.languages as lang}
-                <span class="badge badge-xs badge-ghost ml-1">{lang}</span>
-              {/each}
-            </div>
-          {/if}
-          {#if previewData.stack?.frameworks?.length}
-            <div class="mt-1">
-              <span class="text-xs text-base-content/60">Frameworks:</span>
-              {#each previewData.stack.frameworks as fw}
-                <span class="badge badge-xs badge-ghost ml-1">{fw}</span>
-              {/each}
-            </div>
-          {/if}
-          {#if previewData.topics?.length}
-            <div class="mt-2">
-              <span class="text-xs text-base-content/60">Topics ({previewData.topics.length}):</span>
-              {#each previewData.topics as topic}
-                <span class="badge badge-xs badge-primary ml-1">{topic.topic}</span>
-              {/each}
-            </div>
-          {/if}
-        </div>
-      {/if}
-    </div>
-  </div>
-
-  <!-- Folder Browser Modal -->
-  {#if showBrowser}
-    <dialog class="modal modal-open">
-      <div class="modal-box max-w-lg">
-        <h3 class="font-bold text-lg mb-1">Browse Folders</h3>
-        <p class="text-xs text-base-content/60 mb-4">Select a project folder to import.</p>
-
-        <!-- Breadcrumb -->
-        <div class="breadcrumbs text-sm mb-3">
-          <ul>
-            <li>
-              <button class="link link-primary" onclick={() => browseTo('.')}>
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" /></svg>
-                workspace
-              </button>
-            </li>
-            {#each browserCurrent.split('/').filter(Boolean) as segment, i}
-              {@const pathToSegment = browserCurrent.split('/').slice(0, i + 1).join('/')}
-              <li><button class="link" onclick={() => browseTo(pathToSegment)}>{segment}</button></li>
-            {/each}
-          </ul>
-        </div>
-
-        {#if browserError}
-          <div class="alert alert-error text-xs mb-2">{browserError}</div>
-        {/if}
-
-        {#if browserLoading}
-          <div class="flex justify-center py-8">
-            <span class="loading loading-spinner loading-md"></span>
-          </div>
-        {:else}
-          <div class="border border-base-300 rounded-lg max-h-64 overflow-y-auto">
-            <!-- Parent directory -->
-            {#if browserParent !== null}
-              <button
-                class="flex items-center gap-2 w-full px-3 py-2 hover:bg-base-200 transition-colors border-b border-base-300"
-                onclick={goParent}
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-base-content/40" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 10l7-7m0 0l7 7m-7-7v18" /></svg>
-                <span class="text-sm">..</span>
-              </button>
-            {/if}
-
-            <!-- Directory entries -->
-            {#if browserEntries.length === 0}
-              <p class="text-sm text-base-content/60 p-4 text-center">No subdirectories</p>
-            {:else}
-              {#each browserEntries as entry}
-                {@const fullPath = browserCurrent === '.' ? entry : `${browserCurrent}/${entry}`}
-                {@const isSelected = browserSelectedPath === fullPath}
-                <button
-                  class="flex items-center gap-2 w-full px-3 py-2 hover:bg-base-200 transition-colors {isSelected ? 'bg-primary/10 border-l-2 border-primary' : ''}"
-                  onclick={() => selectFolder(entry)}
-                >
-                  <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-warning" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" /></svg>
-                  <span class="text-sm {isSelected ? 'font-semibold' : ''}">{entry}</span>
-                </button>
-              {/each}
-            {/if}
-          </div>
-
-          <!-- Selected path display -->
-          <div class="mt-3 text-sm">
-            <span class="text-base-content/60">Selected:</span>
-            <span class="font-mono ml-1 {browserSelectedPath ? 'text-primary' : 'text-base-content/40'}">
-              {browserSelectedPath || '(none)'}
-            </span>
-          </div>
-        {/if}
-
-        <div class="modal-action">
-          <button class="btn btn-ghost" onclick={closeBrowser}>Cancel</button>
-          <button class="btn btn-primary" onclick={confirmSelection} disabled={!browserSelectedPath}>Select Folder</button>
-        </div>
-      </div>
-      <form method="dialog" class="modal-backdrop">
-        <button onclick={closeBrowser}>close</button>
-      </form>
-    </dialog>
-  {/if}
+  <!-- Import Project -->
+  <ImportProjectCard onImportSuccess={() => loadAllData()} />
 
   <!-- Graphify Evidence Graph -->
   <div class="card bg-base-100 shadow">

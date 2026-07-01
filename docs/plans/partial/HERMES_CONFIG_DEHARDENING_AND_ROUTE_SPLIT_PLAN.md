@@ -245,7 +245,7 @@ Non-goals:
 
 ## Batch R2 — MCP Server Tool Split
 
-**Status: ACHIEVED (R2A-R2B.5 complete, 2026-06-26).**
+**Status: R2A ACHIEVED / R2B.0+R2B.1 ACHIEVED (2026-06-25).**
 
 Priority: P2. Risk: medium.
 
@@ -258,9 +258,7 @@ Tasks:
 - [x] R2B.1: Add `mcp/tool-handlers.ts` registry and wire fallback into `hermes-mcp-server.ts`.
 - [x] R2B.2: Move 8 low-dependency handlers behind adapters.
 - [x] Keep server transport/bootstrap in `hermes-mcp-server.ts` while moving handlers behind adapters.
-- [x] R2B.3: Move repo tool handlers.
-- [x] R2B.4: Move context/memory/LLM handlers.
-- [x] R2B.5: Move composer/executor handlers, including `parallel_composer_chain`.
+- [ ] R2B.3+: Continue moving remaining handler groups in staged batches.
 
 ### R2B Execution Plan — Handler Adapter Split
 
@@ -480,11 +478,11 @@ Acceptance:
 - Smoke test passes after R2B.0/R2B.1 wiring. **Yes.**
 - `hermes-mcp-server.ts` line count decreases after schema and handler extraction. **Yes.**
 
-**R2 closure note:**
+**Next steps for full R2 closure:**
 
-1. Batch complete in code.
-2. Keep future MCP work incremental; do not re-grow `hermes-mcp-server.ts` into a handler switch again.
-3. If more tool families are added, place logic in `mcp/tool-handlers.ts` or narrower submodules first.
+1. Continue R2B.3+ staged handler movement.
+2. Move repo handlers next.
+3. Move composer/executor handlers last, validating `npm run typecheck` and MCP smoke after each batch.
 
 ## Batch R3 — Persistence Module Split
 

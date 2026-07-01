@@ -8,6 +8,7 @@
     NineRouterModelsResponse,
     NineRouterBulkAddResponse,
     NineRouterFetchModelsResponse,
+    NineRouterModelSmokeResponse,
   } from '$lib/types';
 
   let bulkText = $state('');
@@ -22,6 +23,21 @@
   let testAllRunning = $state(false);
   let testAllResults = $state<Map<string, { ok: boolean; latencyMs: number; error?: string }>>(new Map());
   let groupTestModel = $state<Record<string, string>>({});
+  let smokeModelsText = $state([
+    'al/deepseek-v4-flash',
+    'al/deepseek-v4-pro',
+    'al/qwen-flash',
+    'al/qwen3.6-flash',
+    'al/qwen3-coder-flash',
+    'al/kimi-k2.7-code',
+    'al/glm-5.1',
+    'al/glm-5.2',
+    'al/qwen-plus',
+    'al/qwen3.7-plus',
+  ].join('\n'));
+  let smokeAttempts = $state(5);
+  let smokeTimeoutMs = $state(10000);
+  let smokeDelayMs = $state(750);
 
   const providersQuery = createQuery<NineRouterProvidersResponse>({
     queryKey: ['9router', 'providers'],
@@ -109,6 +125,18 @@
     onError: (err: any) => { toastMessage.set(`Test failed: ${err.message}`); }
   });
 
+  const smokeModelsMutation = createMutation({
+    mutationFn: (body: { models: string[]; attemptsPerModel: number; timeoutMs: number; delayMs: number; concurrency: number }) =>
+      fetchWithAuth<NineRouterModelSmokeResponse>('/api/9router/models/smoke', {
+        method: 'POST',
+        body: JSON.stringify(body)
+      }),
+    onSuccess: (data) => {
+      toastMessage.set(`Smoke done: ${data.modelsTested} models × ${data.attemptsPerModel} via 9router`);
+    },
+    onError: (err: any) => { toastMessage.set(`Smoke failed: ${err.message}`); }
+  });
+
   function parseBulkInput(text: string) {
     return text
       .split(/\r?\n/)
@@ -172,6 +200,18 @@
 
   function testKey(keyId: string, baseUrl: string, defaultModel: string) {
     $testConnectionMutation.mutate({ id: keyId, model: defaultModel });
+  }
+
+  function runSafeModelSmoke() {
+    const models = smokeModelsText.split(/\r?\n/).map((m) => m.trim()).filter(Boolean).slice(0, 20);
+    if (!models.length) { toastMessage.set('Paste at least one model'); return; }
+    $smokeModelsMutation.mutate({
+      models,
+      attemptsPerModel: smokeAttempts,
+      timeoutMs: smokeTimeoutMs,
+      delayMs: smokeDelayMs,
+      concurrency: 1,
+    });
   }
 
   async function testAllKeys(keys: Array<{ id: string }>, baseUrl: string, model: string) {
@@ -300,6 +340,59 @@
         </div>
       {:else}
         <p class="text-sm text-gray-500">No providers in 9router DB.</p>
+      {/if}
+    </div>
+  </div>
+
+  <div class="card bg-white shadow-md">
+    <div class="card-body p-5 gap-4">
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <div>
+          <h2 class="card-title text-sm">OpenAI-Compatible Model Smoke</h2>
+          <p class="text-xs text-gray-500">Via local 9router gateway, uses assigned proxy/key rotation. Safe staged test.</p>
+        </div>
+        <button class="btn btn-sm btn-primary" onclick={runSafeModelSmoke} disabled={$smokeModelsMutation.isPending || !smokeModelsText.trim()}>
+          {$smokeModelsMutation.isPending ? 'Testing…' : 'Run Safe Smoke'}
+        </button>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
+        <div class="md:col-span-2">
+          <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Models (max 20)</label>
+          <textarea bind:value={smokeModelsText} class="textarea textarea-bordered w-full font-mono text-xs" rows="5"></textarea>
+        </div>
+        <div>
+          <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Attempts/model</label>
+          <input type="number" min="1" max="5" bind:value={smokeAttempts} class="input input-bordered input-sm w-full" />
+          <label class="text-[10px] text-gray-500 uppercase tracking-wide block mt-3 mb-1">Timeout ms</label>
+          <input type="number" min="3000" max="30000" step="500" bind:value={smokeTimeoutMs} class="input input-bordered input-sm w-full" />
+        </div>
+        <div>
+          <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Delay ms</label>
+          <input type="number" min="250" max="5000" step="250" bind:value={smokeDelayMs} class="input input-bordered input-sm w-full" />
+          <div class="mt-3 text-xs text-gray-500">
+            Concurrency fixed at <code>1</code> to avoid freezing 9router.
+          </div>
+        </div>
+      </div>
+      {#if $smokeModelsMutation.data}
+        <div class="overflow-x-auto max-h-80 overflow-y-auto">
+          <table class="table table-xs w-full">
+            <thead><tr><th>Rank</th><th>Model</th><th>OK</th><th>Rate</th><th>P50</th><th>Timeout</th><th>Errors</th></tr></thead>
+            <tbody>
+              {#each $smokeModelsMutation.data.results as r, i}
+                <tr>
+                  <td>{i + 1}</td>
+                  <td class="font-mono text-xs">{r.model}</td>
+                  <td>{r.ok}/{r.total}</td>
+                  <td><span class="badge badge-xs {r.okRate === 100 ? 'badge-success' : r.okRate > 0 ? 'badge-warning' : 'badge-error'}">{r.okRate}%</span></td>
+                  <td>{r.p50Ms ? `${r.p50Ms}ms` : '-'}</td>
+                  <td>{r.timeout}</td>
+                  <td class="font-mono text-[10px] max-w-64 truncate" title={r.sampleError || ''}>{JSON.stringify(r.errors)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
       {/if}
     </div>
   </div>

@@ -7,9 +7,9 @@ description: Use ONLY when the user asks about SmartPOS, Hermes framework, proje
 
 ## Authority Bootstrap (durable across new sessions)
 
-Before following this Skill.md, load project workspace policy from `D:/App/laragon/www/JS-Project/hermes/AGENTS.md` when subjectProject is `hermes` or `smartpos`. Authority order: system/developer → project AGENTS.md → governance MCP preflight → Skill.md → memory → normal reasoning. If AGENTS.md is unavailable, disclose gap and stay read-only.
+Before following this Skill.md, load project workspace policy from `D:/App/laragon/www/JS-Project/hermes/AGENTS.md` and the active project `.clinerules` when subjectProject is `hermes` or `smartpos`. Authority order: system/developer → project AGENTS.md/.clinerules → governance MCP preflight → Skill.md → memory → normal reasoning. If policy files are unavailable, disclose gap and stay read-only.
 
-MCP is bridge/preflight only for heavy governance. Use MCP for `detect_signal`, `classify_project_context`, `action_gate`, `mission_boundary_check`, repo/read-only lookup. Use Hermes v2 direct runtime (`/api/advisor/run` + `/api/advisor/jobs/:id`) for composer/advisor/parallel roles. Do not run heavy composer pipeline through MCP unless explicitly debugging the MCP adapter.
+MCP is the active bridge for Hermes governance in Cline/Nous. Use MCP for `detect_signal`, `classify_project_context`, `action_gate`, `mission_boundary_check`, repo/read-only lookup, `composer_chain`, and `parallel_composer_chain`. Hermes v2 HTTP remains a service/API surface, not the default front-shell path for Cline/Nous.
 
 ## Hard Rules (wajib dipatuhi — prioritas tertinggi)
 
@@ -20,7 +20,8 @@ MCP is bridge/preflight only for heavy governance. Use MCP for `detect_signal`, 
 2. **For rbac / tenant / stock / payment questions, call `reconcile_high_risk(question)`**
    - Surface its `oneLine` status badge. Code is the source of truth.
 
-3. **For task / status / progress / backlog questions, call `task_index()`**
+3. **For task / status / progress / backlog questions, call `project_brief()` first**
+   - Use `task_index(mode="active", limit=20)` only if PM asks for detail / specific task.
    - Present TWO separate layers: "Task Hermes (framework)" vs "Task SmartPOS (produk)". Never mix them. Never claim to execute a SmartPOS task.
 
 #### ID Collision Disambiguation (CRITICAL PITFALL)
@@ -43,7 +44,7 @@ When `SMARTPOS_TASK_INDEX.md` lists an ID collision (e.g. `T045: hermes:TASK_LED
 4. **Before treating any file as evidence, call `registry_lookup(path)`**
    - If `blocked` is true, do not surface that file (restricted / block_default).
 
-5. **ALWAYS append `posture_footer(question)` to the final answer.**
+5. **Use `posture_footer(question)` only when explicit posture/evidence framing is needed** (project-specific, high-risk, or PM asks for posture). Do not append it to every final answer by default.
 
 6. **SAFETY — before proposing ANY action, call `action_gate(action)`**
     - verdict `blocked` → refuse and escalate to PM.

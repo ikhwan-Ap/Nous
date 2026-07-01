@@ -87,6 +87,12 @@ UI      : n8n (OpenAI-compatible node → Hermes via Cloudflare tunnel), NextCha
 
 | Date | Action |
 |---|---|
+| 2026-07-01 | Admin Table Audit pipeline DONE: normalizer→classifier→patch planner→executor pack (P0-P8 all implemented). Full 12-group rerun optional. |
+| 2026-07-01 | Handoff/plan cleanup: 23 handoffs → 6 active (3 consolidated + master + 2 recent). 2 plans → achieved. Root stray files relocated. |
+| 2026-06-30 | Admin Table Audit POC run: 12 groups scanned, 212 raw findings, ~20min elapsed. Runner: `tmp-audit-all-tables.mjs`. |
+| 2026-06-28 | 9router auto-limit daemon: per-key per-model, strict 403/access-denied only. Qwen bot patched for API key extraction. |
+| 2026-06-25 | Config dehardening R2A-R2B.5 complete: handler-context.ts, tool-handlers.ts extracted. |
+| 2026-06-13 | Composer Hybrid v2: parallel_composer_chain + sequential fallback merged. |
 | 2026-06-09 | Learning Loop n8n → Hermes DONE: closed bi-directional gap. n8n events sent to `/api/audit/events` ingested into `assistant_feedback` and `assistant_knowledge`. New endpoint `GET /api/control-room/learning-loop`. 5 n8n workflows active. |
 | 2026-06-08 | Composer Rev DONE: A0 Workspace State + A4 Risk Heuristic + A4 Context Trimming + A2/A6 Escalation Tiers. 4 new modules + 3 modified modules. 258 tests PASS. |
 | 2026-06-08 | Control Room v2 LOCAL DONE: protected endpoints `/api/control-room/health`, `/api/projects`, `/api/sessions`, `/api/metrics/tokens`, `/api/audit/events`, `/api/risk/logs`. 5 n8n workflow files. 280/280 tests PASS. |

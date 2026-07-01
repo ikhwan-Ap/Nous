@@ -31,13 +31,22 @@ import { listScannerReports, readScannerDetail } from './lib/scanners.js';
 import { buildMdIndex, resolveProjectRoot } from './lib/md-index.js';
 import { recordImplementationEvent, readImplementationEvents } from './lib/impl-events.js';
 import { inferExternalWorkerCraftRole, inferExternalWorkerLane, loadHermesLlmRuntimeConfig, planExternalWorkerBatches, type ExternalWorkerRole, type ExternalWorkerTool } from './lib/external-worker.js';
-import { bulkAddProviders, deleteProvider, fetch9routerModels, fetchModelsFromEndpoint, getApiKeyById, getApiKeyForGroup, getProviderModels, importModelsForGroup, importModelsForProvider, listProviders, testModelConnection, toggleProvider, toggleProviderGroup } from './lib/nine-router.js';
+import { bulkAddProviders, deleteProvider, fetch9routerModels, fetchModelsFromEndpoint, getApiKeyById, getApiKeyForGroup, getProviderModels, importModelsForGroup, importModelsForProvider, listProviders, testModelConnection, toggleProvider, toggleProviderGroup, harvestProxies, assignProxiesToKeys, assignProxyToSingleKey, clearProxiesFromKeys, getProxyStats, smokeTestOpenAICompatibleModels } from './lib/nine-router.js';
+import {
+  connectMysterium,
+  disconnectMysterium,
+  getMysteriumConfig,
+  getMysteriumProxyUrl,
+  getMysteriumStatus,
+  rotateMysterium,
+} from './lib/mysterium.js';
 import { modelDiscoverySnapshot, getAllRoles, clearDiscoveryCache } from './lib/model-discovery.js';
 import { runExecutorPool, type WorkerPatch } from './lib/executor-pool.js';
 import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail, promoteToKnowledge, canPromoteToKnowledge } from './lib/executor-persistence.js';
 import { getPersistedAdvisorJob, listPersistedAdvisorJobs } from './lib/advisor-persistence.js';
 import { routeAlerts } from './routes/alerts-routes.js';
 import { routeExecutor } from './routes/executor-pool-routes.js';
+import { routeMysterium } from './routes/mysterium-routes.js';
 
 const env: ServerEnv = parseServerEnv(process.env);
 
@@ -490,6 +499,45 @@ function commandProbe(candidates: string[]): { available: boolean; command: stri
   return { available: false, command: null, note: 'not_found_or_not_executable' };
 }
 
+function local9RouterAutoLimitPayload(): Record<string, unknown> {
+  const appData = process.env.APPDATA;
+  if (!appData) return { available: false, note: 'APPDATA_missing' };
+  const base = join(appData, '9router');
+  const logPath = join(base, 'logs', 'openai-compatible-auto-limits.log');
+  const pidPath = join(base, 'runtime', 'openai-compatible-auto-limits.pid');
+  let pid: number | null = null;
+  let running = false;
+  try {
+    const rawPid = readFileSync(pidPath, 'utf8').trim();
+    pid = rawPid ? Number(rawPid) : null;
+    if (pid) process.kill(pid, 0), running = true;
+  } catch {
+    running = false;
+  }
+  try {
+    if (!existsSync(logPath)) return { available: false, running, pid, logPath, note: 'log_missing' };
+    const lines = readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean).slice(-200);
+    const entries = lines.map((line) => {
+      try { return JSON.parse(line); } catch { return null; }
+    }).filter(Boolean) as Array<Record<string, unknown>>;
+    const latest = entries[entries.length - 1] || null;
+    const totalChanged = entries.reduce((sum, entry) => sum + (Number(entry.changed) || 0), 0);
+    const lastChanged = [...entries].reverse().find((entry) => (Number(entry.changed) || 0) > 0) || null;
+    return {
+      available: true,
+      running,
+      pid,
+      logPath,
+      latest,
+      totalChanged,
+      lastChanged,
+      recentRuns: entries.length,
+    };
+  } catch (error) {
+    return { available: false, running, pid, logPath, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 function externalWorkerStatusPayload(): Record<string, unknown> {
   const config = loadHermesLlmRuntimeConfig(env.HERMES_ROOT);
   const configuredRoles = Object.keys(config.models || {});
@@ -524,6 +572,7 @@ function externalWorkerStatusPayload(): Record<string, unknown> {
     routing: config.routing || {},
     parallel: config.parallel || {},
     externalWorkers: config.externalWorkers || {},
+    local9RouterAutoLimit: local9RouterAutoLimitPayload(),
     roleRouting,
     cli: {
       opencode: commandProbe(process.platform === 'win32' ? ['opencode.cmd', 'opencode'] : ['opencode']),
@@ -831,7 +880,7 @@ function emptyTokenMetrics(projectSlug: string | undefined, days: number) {
   return { projectSlug, days, summary: { totalInput: 0, totalOutput: 0, totalCalls: 0, avgLatency: 0, byRole: {} }, safety: { executorCalls: 0, errors: 0, timeouts: 0 }, schemaReady: false, migrationRequired: 'architecture/db/migrations/2026-06-08_workspace_sessions_llm_metrics.sql' };
 }
 
-const PROTECTED_PREFIXES = ['/v1/', '/api/ask', '/api/chat', '/chat/completions', '/api/models', '/models', '/api/memory', '/api/analytics', '/api/compose', '/api/advisor', '/api/external-workers', '/api/external-workers/models', '/api/external-workers/discovery-cache-clear', '/api/external-workers/wiring-update', '/api/9router', '/api/handoff', '/api/llm-metrics', '/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/reconcile', '/api/feedback', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/scanners', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n'];
+const PROTECTED_PREFIXES = ['/v1/', '/api/ask', '/api/chat', '/chat/completions', '/api/models', '/models', '/api/memory', '/api/analytics', '/api/compose', '/api/advisor', '/api/external-workers', '/api/external-workers/models', '/api/external-workers/discovery-cache-clear', '/api/external-workers/wiring-update', '/api/9router', '/api/mysterium', '/api/handoff', '/api/llm-metrics', '/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/reconcile', '/api/feedback', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/scanners', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n'];
 
 function requiresProtection(url: string): boolean {
   return PROTECTED_PREFIXES.some((prefix) => url.startsWith(prefix));
@@ -1707,9 +1756,6 @@ const server = createServer(async (req, res) => {
       const approvalScope = typeof body.approvalScope === 'string' ? body.approvalScope.trim().slice(0, 200) : undefined;
       const strictWorkerJson = body.strictWorkerJson === false ? false : pmApproved;
       const artifactOnly = body.artifactOnly === false ? false : strictWorkerJson;
-      const safeExecutor = body.safeExecutor === true;
-      const applyPatches = body.applyPatches === false ? false : Boolean(pmApproved && strictWorkerJson);
-      const autoLoop = body.autoLoop === false ? false : Boolean(pmApproved && strictWorkerJson);
       const maxLoops = Math.max(0, Math.min(3, Number(body.maxLoops) || 1));
       const rawAllowedFiles = Array.isArray(body.allowedFiles)
         ? body.allowedFiles.filter((p): p is string => typeof p === 'string').slice(0, 50)
@@ -1717,6 +1763,10 @@ const server = createServer(async (req, res) => {
       const allowedFiles = rawAllowedFiles
         .map((p) => p.replace(/\\/g, '/').trim())
         .filter((p) => p && !p.includes('..') && !p.startsWith('/') && !/^[A-Za-z]:/.test(p));
+      const scopedPmApproval = Boolean(pmApproved && strictWorkerJson && approvalScope && allowedFiles.length > 0);
+      const safeExecutor = Boolean(body.safeExecutor === true && pmApproved && approvalScope);
+      const applyPatches = body.applyPatches === false ? false : scopedPmApproval;
+      const autoLoop = body.autoLoop === false ? false : scopedPmApproval;
       const forcedCommands = Array.isArray(body.forcedCommands)
         ? body.forcedCommands.filter((c): c is string => typeof c === 'string' && c.length > 0).slice(0, 5)
         : [];
@@ -1871,7 +1921,9 @@ const server = createServer(async (req, res) => {
       let projectId: string | null = null;
       if (env.HERMES_DATABASE_URL) {
         projectId = await wsWithClient(env.HERMES_DATABASE_URL, async (client) => {
-          const r = await client.query(`SELECT id FROM projects WHERE slug = $1`, [activeProjectSlug]);
+          const artifact = await client.query(`SELECT project_slug FROM artifact_registry WHERE id = $1`, [id]);
+          const slug = artifact.rows[0]?.project_slug || activeProjectSlug;
+          const r = await client.query(`SELECT id FROM projects WHERE slug = $1`, [slug]);
           return (r.rows[0]?.id as string | undefined) ?? null;
         });
       }
@@ -1922,6 +1974,7 @@ const server = createServer(async (req, res) => {
         state: url.searchParams.get('state') ?? undefined,
         jobId: url.searchParams.get('job_id') ?? undefined,
         limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : undefined,
+        offset: url.searchParams.get('offset') ? Number(url.searchParams.get('offset')) : undefined,
       });
       res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
       res.end(JSON.stringify({ artifacts, count: artifacts.length }));
@@ -2294,6 +2347,107 @@ const server = createServer(async (req, res) => {
     }
     return;
   }
+  if (req.method === 'POST' && req.url === '/api/9router/models/smoke') {
+    try {
+      const body = await readJson(req) as {
+        models?: unknown;
+        prefix?: unknown;
+        attemptsPerModel?: unknown;
+        concurrency?: unknown;
+        delayMs?: unknown;
+        timeoutMs?: unknown;
+      };
+      const models = Array.isArray(body.models)
+        ? body.models.filter((m): m is string => typeof m === 'string' && m.trim().length > 0).map((m) => m.trim()).slice(0, 20)
+        : undefined;
+      const result = await smokeTestOpenAICompatibleModels({
+        models,
+        prefix: typeof body.prefix === 'string' ? body.prefix : 'al',
+        attemptsPerModel: Number(body.attemptsPerModel),
+        concurrency: Number(body.concurrency),
+        delayMs: Number(body.delayMs),
+        timeoutMs: Number(body.timeoutMs),
+      });
+      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify(result));
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 500;
+      const msg = err instanceof Error ? err.message : String(err);
+      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ error: { message: msg } }));
+    }
+    return;
+  }
+  if (req.method === 'POST' && req.url === '/api/9router/proxies/harvest') {
+    try {
+      const result = await harvestProxies();
+      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ proxies: result.proxies, total: result.proxies.length, errors: result.errors }));
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 500;
+      const msg = err instanceof Error ? err.message : String(err);
+      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ error: { message: msg } }));
+    }
+    return;
+  }
+  if (req.method === 'POST' && req.url === '/api/9router/proxies/auto-assign') {
+    try {
+      const body = await readJson(req) as { proxies?: unknown; mode?: unknown };
+      const proxyList = Array.isArray(body.proxies) ? body.proxies.filter((p: unknown) => typeof p === 'string') as string[] : [];
+      const mode = typeof body.mode === 'string' && body.mode === 'round-robin' ? 'round-robin' : 'random';
+      if (!proxyList.length) throw new HttpError(400, 'proxies must be non-empty string array');
+      const result = assignProxiesToKeys(mode, proxyList);
+      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify(result));
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 500;
+      const msg = err instanceof Error ? err.message : String(err);
+      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ error: { message: msg } }));
+    }
+    return;
+  }
+  if (req.method === 'POST' && req.url === '/api/9router/proxies/clear') {
+    try {
+      const result = clearProxiesFromKeys();
+      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify(result));
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 500;
+      const msg = err instanceof Error ? err.message : String(err);
+      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ error: { message: msg } }));
+    }
+    return;
+  }
+  if (req.method === 'GET' && req.url === '/api/9router/proxies/stats') {
+    try {
+      const result = getProxyStats();
+      res.writeHead(200, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify(result));
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 500;
+      const msg = err instanceof Error ? err.message : String(err);
+      res.writeHead(status, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ error: { message: msg } }));
+    }
+    return;
+  }
+  // ── Mysterium VPN proxy routes (extracted to routes/mysterium-routes.ts) ──
+  if (await routeMysterium(req, res, {
+    allowedOrigins: ALLOWED_ORIGINS,
+    maxBodyBytes: MAX_BODY_BYTES,
+    getMysteriumStatus,
+    connectMysterium,
+    disconnectMysterium,
+    rotateMysterium,
+    getMysteriumConfig,
+    getMysteriumProxyUrl,
+    assignProxyToSingleKey,
+    assignProxiesToKeys,
+  })) return;
+
   if (req.method === 'POST' && req.url === '/api/9router/providers/delete') {
     try {
       const body = await readJson(req) as { id?: unknown };

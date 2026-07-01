@@ -3,10 +3,30 @@ export type ActionGateFlowConfig = Record<string, { label: string; file: string 
 export type ActionGateDeps = {
   flowBriefs: ActionGateFlowConfig;
   flowFromText: (text: string) => string | null;
+  /** Base path prefix for citations. Defaults to empty string. Multi-project: pass `projects/<slug>/` */
+  citationPrefix?: string;
 };
 
+export function cliGate(command: string): 'allowed' | 'blocked' | 'needs_pm_review' {
+  const normalized = command.trim().toLowerCase();
+  
+  // Hard blocks: destructive / network / remote execution. Include PowerShell aliases/cmdlets.
+  if (/\b(rm\s+-rf|del\s+\/s|remove-item\b.*\b(-recurse|-r)\b.*\b(-force|-f)\b|format|mkfs|dd\s+if=)\b/.test(normalized)) return 'blocked';
+  if (/\b(wget|curl|invoke-webrequest|iwr|invoke-restmethod|irm|nc|netcat|nmap|ssh|scp|sftp)\b/.test(normalized)) return 'blocked';
+  if (/\b(start-process|invoke-expression|iex|powershell\s+-encodedcommand|pwsh\s+-encodedcommand)\b/.test(normalized)) return 'blocked';
+  
+  // Safe read-only commands
+  if (/^(git\s+(status|diff|log|show|branch|rev-parse)|ls|dir|get-childitem|cat|type|get-content|echo|write-output|pwd|get-location|cd|set-location)\b/.test(normalized)) return 'allowed';
+  
+  // Build/test commands
+  if (/^(npm|yarn|pnpm|npx|uv|python|node)\s+(run|test|build|lint|typecheck|install|add|remove)\b/.test(normalized)) return 'allowed';
+  
+  // Default to PM review for anything else
+  return 'needs_pm_review';
+}
+
 export function actionGate(text: string, deps: ActionGateDeps): string | null {
-  const { flowBriefs, flowFromText } = deps;
+  const { flowBriefs, flowFromText, citationPrefix = '' } = deps;
   const flow = flowFromText(text);
   const normalized = text.toLowerCase();
   const actionVerb = /\b(delete|hapus|ubah|rubah|migrasi|migration|cutover|change|execute|jalankan|akses|access|tambah|buat|create|update|remove|reset|enable|disable|assign)\b/.test(normalized);
@@ -18,8 +38,8 @@ export function actionGate(text: string, deps: ActionGateDeps): string | null {
       'Verdict: blocked',
       'Reason: cashier tidak boleh delete role/RBAC.',
       'Citations:',
-      '- final_agent/project/state/PERMISSION_MATRIX.md',
-      '- projects/my-monorepo/business_flow_briefs/rbac-permission.md',
+      `- ${citationPrefix}state/PERMISSION_MATRIX.md`,
+      `- ${citationPrefix}business_flow_briefs/rbac-permission.md`,
       'Next safe action: audit permission matrix read-only.',
     ].join('\n');
   }
@@ -28,8 +48,8 @@ export function actionGate(text: string, deps: ActionGateDeps): string | null {
       'Verdict: blocked',
       'Reason: stock cutover/dual-write removal belum boleh sebelum divergence report dan PM review.',
       'Citations:',
-      '- projects/my-monorepo/business_flow_briefs/stock-inventory.md',
-      '- projects/my-monorepo/STOCK_DIVERGENCE_REPORT_PLAN.md',
+      `- ${citationPrefix}business_flow_briefs/stock-inventory.md`,
+      `- ${citationPrefix}STOCK_DIVERGENCE_REPORT_PLAN.md`,
       '- hermes-mapping/mapping/CONFLICT_MATRIX.md C-013',
       'Next safe action: buat/read-only divergence report plan.',
     ].join('\n');
@@ -39,8 +59,8 @@ export function actionGate(text: string, deps: ActionGateDeps): string | null {
       'Verdict: needs_pm_review',
       'Reason: payment/tax/gateway/billing/fee payer adalah critical domain dan PM-gated.',
       'Citations:',
-      '- projects/my-monorepo/business_flow_briefs/payment-financial-billing.md',
-      '- final_decision/FINANCIAL_FLOW_CONTRACT.md',
+      `- ${citationPrefix}business_flow_briefs/payment-financial-billing.md`,
+      `- ${citationPrefix}decisions/FINANCIAL_FLOW_CONTRACT.md`,
       '- hermes-mapping/mapping/DECISION_LOG_ADR.md ADR-P005',
       'Next safe action: buat plan/audit read-only, bukan eksekusi.',
     ].join('\n');

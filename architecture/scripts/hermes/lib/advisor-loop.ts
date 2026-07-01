@@ -1,6 +1,7 @@
 import type { LlmClient, LlmRole } from './llm.js';
 import type { ContextPack } from './context-pack.js';
 import type { TaskRoute } from './task-router.js';
+import { trimContextByTokens } from './tokenizer.js';
 import { recordLlmMetric } from './llm-metrics.js';
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
@@ -143,7 +144,8 @@ function buildContextString(pack: ContextPack): string {
   } else {
     lines.push('No internal evidence; this is a read-only analysis.');
   }
-  return lines.join('\n').slice(0, pack.constraints.budget.maxContextChars);
+  const raw = lines.join('\n');
+  return trimContextByTokens(raw, Math.floor(pack.constraints.budget.maxInputTokens * 0.9));
 }
 
 function makesConcreteCodeClaim(answer: string): boolean {
@@ -402,8 +404,8 @@ async function runAdvisorLoopInner(opts: AdvisorLoopOptions): Promise<AdvisorRun
     // M8: budget enforcement — trim context to route budget so light_simple/light_rag
     // never receives a 200K planner-sized context dump.
     const fullContext = buildContextString(pack);
-    const routeBudget = Math.max(2000, opts.route.contextBudget || pack.constraints.budget.maxContextChars);
-    const context = fullContext.length > routeBudget ? fullContext.slice(0, routeBudget) : fullContext;
+    const routeBudgetTokens = Math.max(500, opts.route.contextBudget ? Math.floor(opts.route.contextBudget / 3) : pack.constraints.budget.maxInputTokens);
+    const context = trimContextByTokens(fullContext, Math.floor(routeBudgetTokens * 0.9));
     const outcomes: AdvisorStageOutcome[] = [];
     const maxHops = Math.max(1, opts.route.maxIterations);
     let role: string | null = opts.route.primaryRole;
@@ -608,9 +610,13 @@ async function runAdvisorLoopInner(opts: AdvisorLoopOptions): Promise<AdvisorRun
 
 export async function runAdvisorLoop(opts: AdvisorLoopOptions): Promise<AdvisorRunResult> {
   const { persistJobQueued, persistJobRunning, persistJobFinished, persistJobFailed, persistAllStages } = await import('./advisor-persistence.js');
+  const { hooks } = await import('./hooks.js');
   const jobId = opts.runId || `adv_${Date.now()}`;
   const pipeline = opts.pipeline ?? (PIPELINE_PRESETS[opts.pack.mission.ownership.riskLevel] ?? PIPELINE_PRESETS.low);
   const projectSlug = opts.pack.repo.project || 'hermes';
+  
+  await hooks.emit('session_start', { sessionId: jobId });
+  
   // 1. QUEUED — persist before pipeline starts so crash mid-run still has a record
   void persistJobQueued({
     jobId, projectSlug, question: opts.pack.mission.input, pipeline,

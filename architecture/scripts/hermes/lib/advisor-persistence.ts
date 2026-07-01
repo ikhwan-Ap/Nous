@@ -15,75 +15,27 @@ export type JobStatus = 'queued' | 'running' | 'finished' | 'failed';
 
 export type PersistResult = { ok: true } | { ok: false; error: string };
 
-export type PersistedAdvisorJobSummary = {
-  id: string;
-  status: string;
-  mode: string;
-  roles: string[];
-  parallel: boolean;
-  createdAt: string;
-  updatedAt: string;
-  startedAt: string | null;
-  finishedAt: string | null;
-  projectSlug: string;
-  source: string;
-  pmApproved: boolean;
-  approvalScope: string | null;
-  applyPatches: boolean;
-  safeExecutor: boolean;
-  stageCount: number;
-  inputPreview: string;
-  verdict: string | null;
-  reason: string | null;
-};
-
-export type PersistedAdvisorJobDetail = PersistedAdvisorJobSummary & {
-  input: string;
-  pipeline: unknown;
-  blockedByMission: boolean;
-  totalDurationMs: number;
-  stages: Array<{
-    id: string;
-    stageIndex: number;
-    role: string;
-    model: string;
-    status: string;
-    durationMs: number;
-    reason: string | null;
-    parseError: string | null;
-    answerSummary: string | null;
-    artifactPath: string | null;
-    attempts: unknown;
-    executorResults: unknown;
-    patchResults: unknown;
-    createdAt: string;
-  }>;
-};
-
 type Pool = { connect(): Promise<any>; end(): Promise<void> };
 let _pool: Pool | null = null;
-let _poolPromise: Promise<Pool | null> | null = null;
 
-async function getPool(): Promise<Pool | null> {
+function getPool(): Pool | null {
   const databaseUrl = process.env.HERMES_DATABASE_URL || '';
   if (!databaseUrl) return null;
   if (_pool) return _pool;
-  if (_poolPromise) return _poolPromise;
   // lazy-import pg to avoid hard dependency
-  _poolPromise = import('pg').then(({ Pool }) => {
+  import('pg').then(({ Pool }) => {
     _pool = new Pool({ connectionString: databaseUrl, max: 2, idleTimeoutMillis: 30_000 }) as unknown as Pool;
-    return _pool;
   }).catch((err) => {
     console.error('[advisor-persistence] pg import failed:', err);
-    _poolPromise = null;
-    return null;
   });
-  return _poolPromise;
+  return _pool;
 }
 
 async function withClient<T>(fn: (client: any) => Promise<T>): Promise<PersistResult> {
-  const pool = await getPool();
+  const pool = getPool();
   if (!pool) return { ok: false, error: 'no_database_url' };
+  // Race import in case getPool hasn't resolved yet
+  if (!pool) return { ok: false, error: 'pool_not_ready' };
   let client: any = null;
   try {
     client = await (pool as any).connect();
@@ -235,7 +187,7 @@ export async function persistStage(opts: {
  * Persist all stages from a completed run (batch, used by legacy wrapper).
  */
 export async function persistAllStages(jobId: string, projectSlug: string, stages: AdvisorStageOutcome[]): Promise<PersistResult> {
-  const pool = await getPool();
+  const pool = getPool();
   if (!pool) return { ok: false, error: 'no_database_url' };
   let client: any = null;
   try {
@@ -274,18 +226,6 @@ export async function persistAllStages(jobId: string, projectSlug: string, stage
         ],
       );
     }
-    const artifactStages = stages
-      .filter((outcome) => outcome.status !== 'skipped')
-      .map((outcome) => ({
-        role: outcome.role,
-        artifactPath: 'artifactPath' in outcome ? outcome.artifactPath ?? null : null,
-        patchResults: outcome.status === 'success' ? outcome.patchResults : undefined,
-      }));
-    if (artifactStages.some((stage) => stage.artifactPath || Array.isArray(stage.patchResults))) {
-      const { registerAdvisorArtifacts } = await import('./executor-persistence.js');
-      const registered = await registerAdvisorArtifacts(jobId, projectSlug, artifactStages);
-      if (!registered.ok) console.warn('[advisor-persistence] registerAdvisorArtifacts failed:', registered.error);
-    }
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -303,118 +243,5 @@ export async function closePersistencePool(): Promise<void> {
   if (_pool) {
     await (_pool as any).end().catch(() => undefined);
     _pool = null;
-    _poolPromise = null;
-  }
-}
-
-function mapJobStatus(status: string): string {
-  if (status === 'queued') return 'accepted';
-  if (status === 'finished') return 'complete';
-  if (status === 'failed') return 'error';
-  return status;
-}
-
-function jsonArrayRoles(pipeline: unknown): string[] {
-  if (!Array.isArray(pipeline)) return [];
-  return pipeline.map((stage) => typeof stage === 'object' && stage && 'role' in stage ? String((stage as { role?: unknown }).role || '') : '').filter(Boolean);
-}
-
-function toIso(value: unknown): string | null {
-  if (!value) return null;
-  return value instanceof Date ? value.toISOString() : String(value);
-}
-
-function mapJobSummary(row: any): PersistedAdvisorJobSummary {
-  const pipeline = row.pipeline ?? [];
-  const roles = jsonArrayRoles(pipeline);
-  const createdAt = toIso(row.created_at) || '';
-  const finishedAt = toIso(row.finished_at);
-  return {
-    id: row.id,
-    status: mapJobStatus(String(row.status || 'queued')),
-    mode: String(row.mode || 'advisor'),
-    roles,
-    parallel: row.run_mode === 'parallel',
-    createdAt,
-    updatedAt: finishedAt || toIso(row.started_at) || createdAt,
-    startedAt: toIso(row.started_at),
-    finishedAt,
-    projectSlug: row.project_slug,
-    source: String(row.source || 'db'),
-    pmApproved: Boolean(row.pm_approved),
-    approvalScope: row.approval_scope ?? null,
-    applyPatches: Boolean(row.apply_patches),
-    safeExecutor: Boolean(row.safe_executor),
-    stageCount: Number(row.stage_count || 0),
-    inputPreview: String(row.question || '').slice(0, 160),
-    verdict: row.verdict ?? null,
-    reason: row.reason ?? null,
-  };
-}
-
-export async function listPersistedAdvisorJobs(limit = 50): Promise<PersistedAdvisorJobSummary[]> {
-  const pool = await getPool();
-  if (!pool) return [];
-  const client = await (pool as any).connect();
-  try {
-    const { rows } = await client.query(
-      `SELECT j.*, COUNT(s.id)::int AS stage_count
-       FROM advisor_jobs j
-       LEFT JOIN advisor_stages s ON s.job_id = j.id
-       GROUP BY j.id
-       ORDER BY j.created_at DESC
-       LIMIT $1`,
-      [Math.max(1, Math.min(100, limit))],
-    );
-    return rows.map(mapJobSummary);
-  } finally {
-    client.release();
-  }
-}
-
-export async function getPersistedAdvisorJob(id: string): Promise<PersistedAdvisorJobDetail | null> {
-  const pool = await getPool();
-  if (!pool) return null;
-  const client = await (pool as any).connect();
-  try {
-    const job = await client.query(
-      `SELECT j.*, COUNT(s.id)::int AS stage_count
-       FROM advisor_jobs j
-       LEFT JOIN advisor_stages s ON s.job_id = j.id
-       WHERE j.id = $1
-       GROUP BY j.id`,
-      [id],
-    );
-    if (!job.rows[0]) return null;
-    const stages = await client.query(
-      `SELECT * FROM advisor_stages WHERE job_id = $1 ORDER BY stage_index ASC, created_at ASC`,
-      [id],
-    );
-    const summary = mapJobSummary(job.rows[0]);
-    return {
-      ...summary,
-      input: String(job.rows[0].question || ''),
-      pipeline: job.rows[0].pipeline ?? [],
-      blockedByMission: Boolean(job.rows[0].blocked_by_mission),
-      totalDurationMs: Number(job.rows[0].total_duration_ms || 0),
-      stages: stages.rows.map((stage: any) => ({
-        id: stage.id,
-        stageIndex: Number(stage.stage_index || 0),
-        role: stage.role,
-        model: stage.model,
-        status: stage.status,
-        durationMs: Number(stage.duration_ms || 0),
-        reason: stage.reason ?? null,
-        parseError: stage.parse_error ?? null,
-        answerSummary: stage.answer_summary ?? null,
-        artifactPath: stage.artifact_path ?? null,
-        attempts: stage.attempts ?? [],
-        executorResults: stage.executor_results ?? null,
-        patchResults: stage.patch_results ?? null,
-        createdAt: toIso(stage.created_at) || '',
-      })),
-    };
-  } finally {
-    client.release();
   }
 }

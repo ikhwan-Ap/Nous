@@ -16,6 +16,8 @@
  * Tested via stdin/stdout JSON lines (one request per line, one response per line).
  */
 
+import './lib/mcp-redirect-stdout.js'; // FIRST: redirect console.log/info to stderr
+
 // ── Fix: CWD is my-monorepo (not hermes dir) when launched via Cline MCP.
 //    dotenv/config alone loads .env from CWD → misses hermes/.env.
 //    HERMES_ROOT not set → llm.ts config path resolves to wrong directory.
@@ -101,6 +103,10 @@ const HERMES_LLM_ROLES = ['architect', 'planner', 'audit', 'reviewer', 'rag', 'g
 
 const ARTIFACT_REGISTRY: ArtifactRegistry = createArtifactRegistry(HERMES_ROOT, MONOREPO_ROOT);
 
+// Bootstrap hook system — MUST run before any tool handler calls
+import { registerBuiltinHooks } from './lib/hook-builtins.js';
+registerBuiltinHooks();
+
 // R2B.0 — Explicit handler context (replaces implicit server-local globals)
 const MCP_HANDLER_CTX: McpHandlerContext = {
   hermesRoot: HERMES_ROOT,
@@ -185,14 +191,25 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       return _toolHandlers.composer_chain(args);
     case 'parallel_composer_chain':
       return _toolHandlers.parallel_composer_chain(args);
+    case 'task_swarm':
+      return _toolHandlers.task_swarm(args);
     case 'pm_approve_next_role':
       return _toolHandlers.pm_approve_next_role(args);
     case 'promote_to_evidence':
       return _toolHandlers.promote_to_evidence(args);
+    case 'feedback_rules':
+      return _toolHandlers.feedback_rules(args);
     case 'governance_health_check':
       return _toolHandlers.governance_health_check(args);
     case 'executor_pool':
       return _toolHandlers.executor_pool(args);
+    case 'executor_dispatch':
+      return _toolHandlers.executor_dispatch(args);
+    case 'executor_status':
+      return _toolHandlers.executor_status(args);
+    case 'executor_list':
+      return _toolHandlers.executor_list(args);
+
     case 'request_context_compaction':
       return _toolHandlers.request_context_compaction(args);
     default:
@@ -216,7 +233,7 @@ function questionFromArgs(args: Record<string, unknown>): string {
 }
 
 function enforceSignalToolPolicy(name: string, args: Record<string, unknown>): { allowed: true } | { allowed: false; reason: string; signal: ReturnType<typeof detectSignal> } {
-  if (name === 'detect_signal' || name === 'request_context_compaction') return { allowed: true };
+  if (name === 'detect_signal' || name === 'request_context_compaction' || name === 'executor_status' || name === 'executor_list') return { allowed: true };
   // G-005: PM override bypasses signal-tier heuristic gate
   if (args.pmApproved === true) return { allowed: true };
   const question = questionFromArgs(args) || name;
@@ -231,9 +248,13 @@ function enforceSignalToolPolicy(name: string, args: Record<string, unknown>): {
 }
 
 async function dispatch(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
-  const id = req.id ?? null;
+  const id = req.id;
   const method = req.method;
-  if (!method) return err(id, -32600, 'invalid request: missing method');
+  if (!method) return err(id ?? null, -32600, 'invalid request: missing method');
+  // Notifications (no id) must not receive a response.
+  if (id === undefined) {
+    return null;
+  }
   if (method === 'initialize') {
     return ok(id, { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: MCP_SERVER_INFO });
   }

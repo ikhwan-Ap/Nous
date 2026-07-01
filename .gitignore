@@ -96,6 +96,10 @@ Hermes/evidence/
 Hermes/tmp/
 Hermes/registry/
 .hermes/runs/
+.hermes/
+projects/
+data/
+tmp/
 # Generated graphs (regenerable from source)
 graphify-out/
 projects/*/graphify-out/

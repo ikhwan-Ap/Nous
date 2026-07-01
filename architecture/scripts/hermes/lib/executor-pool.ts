@@ -20,6 +20,7 @@ import {
   writeWorkerArtifact,
 } from './worker-contract.js';
 import { actionGate } from './action-gate.js';
+import { hooks } from './hooks.js';
 import { planExternalWorkerBatches, runExternalWorkerBatch, summarizeExternalWorkerEvidence, type ExternalWorkerTool, type ExternalWorkerRunner } from './external-worker.js';
 
 export type { WorkerPatch } from './worker-contract.js';
@@ -202,6 +203,18 @@ export function runExecutorPool(input: ExecutorPoolInput): ExecutorPoolResult {
     };
   }
 
+  if (!approvalScope.trim()) {
+    return {
+      status: 'needs_pm_review',
+      patchesApplied: [],
+      commandsRun: [],
+      judge: { verdict: 'needs_pm_review', conflicts: [], clean: false, summary: 'approvalScope is required for executor_pool execution.', appliedPatches: [], rejectedPatches: [], commands: [] },
+      gate,
+      reason: 'approvalScope is empty. PM approval must include explicit scope.',
+      artifacts: [],
+    };
+  }
+
   if (gateVerdict === 'blocked') {
     return {
       status: 'blocked',
@@ -237,6 +250,9 @@ export function runExecutorPool(input: ExecutorPoolInput): ExecutorPoolResult {
       artifacts: [],
     };
   }
+
+  // Emit pre_executor hook (fire-and-forget for sync function, or we can just call it synchronously if handlers are sync, but hooks.emit is async. Since runExecutorPool is sync, we'll fire-and-forget)
+  void hooks.emit('pre_executor', { commands, patches });
 
   let effectivePatches = patches;
   let effectiveCommands = commands;

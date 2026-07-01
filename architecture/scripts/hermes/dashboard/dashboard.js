@@ -19,67 +19,18 @@ let lastControl = null;
 let lastAlerts = null;
 let lastN8n = null;
 let lastBridge = null;
-let lastWorkers = null;
 let lastStorage = null;
 let lastMemoryGraph = null;
-let lastSmoke = null;
 let memoryGraphCy = null;
 let controlDiag = '';
 let projectsList = [];
 let controlFormState = {
-  path: '',
-  slug: '',
+  path: 'my-monorepo',
+  slug: 'my-monorepo',
   name: '',
   topics: '',
 };
 let activeTab = 'analytics';
-
-/* ── Project switcher (multi-project filter) ── */
-// Default project: prefer first known project from registry (loaded into projectsList by
-// loadProjectsForChat / loadProjectSwitcher). Falls back to 'my-monorepo' only as a last
-// resort if registry is empty during initial bootstrap.
-function defaultProjectSlug() {
-  if (Array.isArray(projectsList) && projectsList.length && projectsList[0]?.slug) return projectsList[0].slug;
-  return 'my-monorepo';
-}
-
-function currentProject() {
-  return localStorage.getItem('hermesActiveProject') || defaultProjectSlug();
-}
-
-// Helper: append projectSlug to a URL (handles existing query string).
-function withSlug(url, slug) {
-  var s = encodeURIComponent(slug || currentProject());
-  return url + (url.indexOf('?') >= 0 ? '&' : '?') + 'projectSlug=' + s;
-}
-
-async function loadProjectSwitcher() {
-  var sel = document.getElementById('projectSwitcher');
-  if (!sel) return;
-  try {
-    var data = await fetchJson('/api/project');
-    var current = currentProject();
-    var known = (data && data.known) || [];
-    if (!known.length && data && data.activeProject) known = [{ slug: data.activeProject, label: data.activeProject }];
-    // Keep projectsList in sync with topbar — defaultProjectSlug() and graphify
-    // overview both read from this list.
-    projectsList = known.map(function (p) { return { slug: p.slug, name: p.label || p.slug, label: p.label || p.slug }; });
-    sel.innerHTML = known.map(function (p) {
-      return '<option value="' + escapeHtml(p.slug) + '"' + (p.slug === current ? ' selected' : '') + '>' + escapeHtml(p.label || p.slug) + '</option>';
-    }).join('');
-  } catch (err) {
-    // Bootstrap fallback only — populated after /api/project loads.
-    sel.innerHTML = '<option value="">(loading projects…)</option>';
-  }
-}
-
-function switchActiveProject(slug) {
-  if (!slug) return;
-  if (slug === currentProject()) return;
-  localStorage.setItem('hermesActiveProject', slug);
-  // Vanilla dashboard, no SPA hydration. Hard reload = single source of truth across all tabs.
-  location.reload();
-}
 
 // n8n webhook URL (override via localStorage 'hermesN8nUrl')
 function n8nUrl() {
@@ -128,23 +79,16 @@ function switchTab(name) {
     if (name === 'analytics' && lastData) renderAnalytics(lastData);
     if (name === 'llm' && lastLlm) renderLlm(lastLlm);
     if (name === 'health' && lastHealth) renderHealth(lastHealth);
-    if (name === 'smoke') {
-      if (lastSmoke) renderSmoke(lastSmoke);
-      else loadSmoke();
-    }
     if (name === 'control') {
       if (lastControl) renderControl(lastControl);
       else loadControlRoom();
     }
     if (name === 'graphify') {
-      loadGraphifyOverview();
-    }
-    if (name === 'scanners') {
-      loadScanners();
+      if (lastControl && lastControl.graphify) renderGraphifyTab(lastControl.graphify);
+      else loadControlRoom();
     }
     if (name === 'alerts') loadAlerts();
     if (name === 'bridge') loadBridge();
-    if (name === 'workers') loadWorkers();
     if (name === 'storage') loadStorage();
     if (name === 'memory-graph') loadMemoryGraph();
     if (name === 'chat') loadProjectsForChat();
@@ -270,12 +214,11 @@ async function refresh() {
     return;
   }
   document.getElementById('topStatus').textContent = 'loading…';
-  loadProjectSwitcher();
 
   try {
     var results = await Promise.allSettled([
-      fetch(withSlug('/api/analytics'), { headers: { Authorization: 'Bearer ' + token } }),
-      fetch(withSlug('/api/llm-metrics'), { headers: { Authorization: 'Bearer ' + token } }),
+      fetch('/api/analytics', { headers: { Authorization: 'Bearer ' + token } }),
+      fetch('/api/llm-metrics', { headers: { Authorization: 'Bearer ' + token } }),
       fetch('/api/health', { headers: { Authorization: 'Bearer ' + token } }),
     ]);
 
@@ -323,7 +266,6 @@ async function refresh() {
     if (activeTab === 'control') loadControlRoom();
     if (activeTab === 'alerts') loadAlerts();
     if (activeTab === 'bridge') loadBridge();
-    if (activeTab === 'workers') loadWorkers();
     if (activeTab === 'storage') loadStorage();
     // Always poll: alert badge + n8n status + offline-cache bridge/storage (lightweight)
     refreshAlertBadge();
@@ -332,7 +274,7 @@ async function refresh() {
     // Pre-fetch bridge data for offline viewing
     var t = tok();
     if (t) {
-      fetchJson(withSlug('/api/sessions')).then(function(d) { lastBridge = Object.assign(lastBridge || {}, { sessions: d }); }).catch(function(){});
+      fetchJson('/api/sessions').then(function(d) { lastBridge = Object.assign(lastBridge || {}, { sessions: d }); }).catch(function(){});
     }
   } catch (err) {
     document.getElementById('topStatus').textContent = 'error: ' + (err.message || err);
@@ -508,30 +450,21 @@ function renderHealth(d) {
     kpiCard('Mode', d.mode, 'var(--accent2)') +
     kpiCard('Autonomous', d.autonomousExecution ? 'ON' : 'OFF', d.autonomousExecution ? 'var(--orange)' : 'var(--green)') +
     kpiCard('LLM', d.llm ? 'Active' : 'Off', d.llm ? 'var(--green)' : 'var(--muted)') +
-    kpiCard('Project', currentProject(), 'var(--text)');
+    kpiCard('Project', d.activeProject || '—', 'var(--text)');
 
   grid.innerHTML = '';
 
-  // Gates split: GLOBAL (Hermes-wide policy) vs PROJECT (per-slug from registry).
-  // Fetch async; render skeleton first so layout doesn't shift.
-  grid.innerHTML += card('Gate Status', '<div id="gateStatusBody"><p class="muted">Loading gates…</p></div>');
-  fetchJson(withSlug('/api/governance/gates')).then(function (g) {
-    var renderTable = function (rows, emptyMsg) {
-      if (!rows.length) return '<p class="muted">' + emptyMsg + '</p>';
-      return '<table><thead><tr><th>Gate</th><th>Status</th></tr></thead><tbody>' +
-        rows.map(function (r) { return '<tr><td>' + escapeHtml(r.name) + '</td><td><span class="badge badge-' + r.level + '">' + escapeHtml(r.status) + '</span></td></tr>'; }).join('') +
-        '</tbody></table>';
-    };
-    var html = '<div style="margin-bottom:8px"><strong>Global (Hermes-wide)</strong></div>' +
-      renderTable(g.global || [], 'No global gates') +
-      '<div style="margin-top:12px;margin-bottom:8px"><strong>Project: ' + escapeHtml(g.projectSlug) + '</strong></div>' +
-      renderTable(g.project || [], 'No gates configured for this project. Add gates to <code>config/project-profiles.json</code>.');
-    var body = document.getElementById('gateStatusBody');
-    if (body) body.innerHTML = html;
-  }).catch(function (err) {
-    var body = document.getElementById('gateStatusBody');
-    if (body) body.innerHTML = '<p class="muted">Gates unavailable: ' + escapeHtml(err.message || String(err)) + '</p>';
-  });
+  var gates = [
+    { name: 'P-002 — Raw RAG', status: 'APPROVED', cls: 'badge-g' },
+    { name: 'P-003 — Auto-fix / Executor', status: 'BLOCKED', cls: 'badge-r' },
+    { name: 'DEC-007 — Phase 4 Runtime', status: d.runtime === 'ENABLED' ? 'ENABLED' : 'NOT_ENABLED', cls: d.runtime === 'ENABLED' ? 'badge-g' : 'badge-r' },
+    { name: 'P-009 — Stock Cutover', status: 'BLOCKED', cls: 'badge-r' },
+    { name: 'A8 — Executor Wiring', status: d.writeAccess ? 'WIRED' : 'DEFERRED', cls: d.writeAccess ? 'badge-g' : 'badge-a' },
+  ];
+  var gateTable = '<table><thead><tr><th>Gate</th><th>Status</th></tr></thead><tbody>' +
+    gates.map(function (g) { return '<tr><td>' + escapeHtml(g.name) + '</td><td><span class="badge ' + g.cls + '">' + g.status + '</span></td></tr>'; }).join('') +
+    '</tbody></table>';
+  grid.innerHTML += card('Gate Status', gateTable);
 
   var layers = (d.assistantLayers || []).map(function (l) { return '<tr><td style="font-size:13px">' + escapeHtml(l) + '</td></tr>'; }).join('');
   grid.innerHTML += card('Active Assistant Layers', '<table><tbody>' + layers + '</tbody></table>');
@@ -580,7 +513,7 @@ async function refreshN8nStatus() {
 /* ── Alerts Tab (C3) ── */
 async function refreshAlertBadge() {
   try {
-    var data = await fetchJson(withSlug('/api/alerts?status=open&limit=200'));
+    var data = await fetchJson('/api/alerts?status=open&limit=200');
     var openCount = (data.alerts || []).length;
     var badge = document.getElementById('alertBadge');
     if (badge) {
@@ -588,106 +521,6 @@ async function refreshAlertBadge() {
       badge.className = 'badge ' + (openCount === 0 ? 'badge-g' : openCount < 5 ? 'badge-a' : 'badge-r');
     }
   } catch (err) { /* silent */ }
-}
-
-async function loadSmoke() {
-  var token = tok();
-  if (!token) return;
-  try {
-    var data = await fetchJson('/api/smoke/summary?projectSlug=' + encodeURIComponent(currentProject()));
-    lastSmoke = data;
-    renderSmoke(data);
-  } catch (err) {
-    var grid = document.getElementById('smokeGrid');
-    if (grid) grid.innerHTML = card('Smoke', '<p class="muted">Failed to load: ' + escapeHtml(err.message || String(err)) + '</p>');
-  }
-}
-
-function renderSmokeRoute(name, route) {
-  if (!route) return '<li><span class="name">' + escapeHtml(name) + '</span> <span class="badge badge-r">missing</span></li>';
-  var apiCount = route.apiCallCount != null ? route.apiCallCount : (Array.isArray(route.apiCalls) ? route.apiCalls.length : 0);
-  var apiErrors = Array.isArray(route.apiErrors) ? route.apiErrors.length : 0;
-  var pageErrors = Array.isArray(route.pageErrors) ? route.pageErrors.length : 0;
-  var ready = route.routeContentReady === true;
-  var pickerStuck = route.pickerStuck === true;
-  var pass = ready && apiErrors === 0 && pageErrors === 0 && !pickerStuck;
-  var badge = pass
-    ? '<span class="badge badge-g">PASS</span>'
-    : (pickerStuck ? '<span class="badge badge-a">STUCK</span>' : '<span class="badge badge-r">FAIL</span>');
-  return (
-    '<li>' +
-      '<div><span class="name">' + escapeHtml(name) + '</span> ' + badge + '</div>' +
-      '<div class="info">api=' + apiCount + ' · apiErr=' + apiErrors + ' · pageErr=' + pageErrors +
-        ' · ready=' + (ready ? 'yes' : 'no') + (pickerStuck ? ' · picker=stuck' : '') + '</div>' +
-    '</li>'
-  );
-}
-
-function renderSmoke(data) {
-  var kpiEl = document.getElementById('smokeKpi');
-  var grid = document.getElementById('smokeGrid');
-  if (!kpiEl || !grid) return;
-  data = data || {};
-  var runtime = data.runtimeProbe || {};
-  var judge = data.judge || {};
-  var checklist = data.checklist || {};
-  var routes = (runtime.data && runtime.data.routes) || {};
-  var routeNames = Object.keys(routes);
-  var passCount = 0;
-  var failCount = 0;
-  routeNames.forEach(function (name) {
-    var r = routes[name];
-    var apiErrors = Array.isArray(r.apiErrors) ? r.apiErrors.length : 0;
-    var pageErrors = Array.isArray(r.pageErrors) ? r.pageErrors.length : 0;
-    var pickerStuck = r.pickerStuck === true;
-    var ready = r.routeContentReady === true;
-    if (ready && apiErrors === 0 && pageErrors === 0 && !pickerStuck) passCount += 1;
-    else failCount += 1;
-  });
-  var judgeVerdict = (judge.data && (judge.data.verdict || (judge.data.judge && judge.data.judge.verdict))) || (judge.exists ? 'unknown' : '—');
-  var judgeColor = judgeVerdict === 'PASS' ? 'var(--ok)' : (judgeVerdict === 'NEEDS_REVIEW' ? 'var(--warn)' : (judgeVerdict === 'FAIL' ? 'var(--err)' : 'var(--accent)'));
-  kpiEl.innerHTML = [
-    kpiCard('Auto routes PASS', passCount + ' / ' + routeNames.length, 'var(--ok)'),
-    kpiCard('Auto routes FAIL', String(failCount), failCount ? 'var(--err)' : 'var(--ok)'),
-    kpiCard('Manual checklist', (checklist.checked || 0) + ' / ' + (checklist.total || 0), 'var(--accent)'),
-    kpiCard('Judge verdict', escapeHtml(String(judgeVerdict)), judgeColor),
-  ].join('');
-
-  var routesHtml = routeNames.length
-    ? '<ul class="list">' + routeNames.map(function (n) { return renderSmokeRoute(n, routes[n]); }).join('') + '</ul>'
-    : '<p class="muted">No runtime probe summary found' + (currentProject() === 'my-monorepo' ? '. Run <code>node scripts/runtime-multi-probe.mjs</code> in my-monorepo.' : ' for project <code>' + escapeHtml(currentProject()) + '</code>. Configure a runtime probe path in <code>config/project-profiles.json</code>.') + '</p>';
-
-  var checklistHtml = (checklist.items && checklist.items.length)
-    ? '<ul class="list">' + checklist.items.slice(0, 60).map(function (it) {
-        var b = it.checked ? '<span class="badge badge-g">done</span>' : '<span class="badge badge-r">pending</span>';
-        return '<li><span class="name">' + escapeHtml(it.label) + '</span> ' + b + '</li>';
-      }).join('') + '</ul>' + (checklist.items.length > 60 ? '<p class="muted">… ' + (checklist.items.length - 60) + ' more not shown.</p>' : '')
-    : '<p class="muted">Checklist not found at ' + escapeHtml(checklist.path || '') + '</p>';
-
-  var judgeHtml;
-  if (!judge.exists) {
-    judgeHtml = '<p class="muted">No composer judge artifact found yet.</p>';
-  } else {
-    var summary = (judge.data && judge.data.summary) || (judge.data && judge.data.reason) || '';
-    var confidence = (judge.data && judge.data.confidence) != null ? judge.data.confidence : null;
-    judgeHtml = '<p><strong>Verdict:</strong> ' + escapeHtml(String(judgeVerdict)) +
-      (confidence != null ? ' · confidence ' + escapeHtml(String(confidence)) : '') + '</p>' +
-      (summary ? '<p class="muted">' + escapeHtml(String(summary).slice(0, 600)) + '</p>' : '') +
-      '<p class="muted">Source: <code>' + escapeHtml(judge.path || '') + '</code></p>';
-  }
-
-  var meta =
-    '<p class="muted">Runtime: <code>' + escapeHtml(runtime.path || '') + '</code>' +
-    (runtime.mtime ? ' · updated ' + escapeHtml(runtime.mtime) : ' · missing') + '</p>' +
-    '<p class="muted">Checklist: <code>' + escapeHtml(checklist.path || '') + '</code>' +
-    (checklist.mtime ? ' · updated ' + escapeHtml(checklist.mtime) : ' · missing') + '</p>';
-
-  grid.innerHTML = [
-    card('Auto route smoke (runtime probe)', routesHtml),
-    card('Manual checklist', checklistHtml),
-    card('Composer judge verdict', judgeHtml),
-    card('Sources', meta),
-  ].join('');
 }
 
 async function loadAlerts() {
@@ -698,7 +531,7 @@ async function loadAlerts() {
     if (status) qs.push('status=' + encodeURIComponent(status));
     if (severity) qs.push('severity=' + encodeURIComponent(severity));
     qs.push('limit=100');
-    var data = await fetchJson(withSlug('/api/alerts?' + qs.join('&')));
+    var data = await fetchJson('/api/alerts?' + qs.join('&'));
     lastAlerts = data.alerts || [];
     renderAlerts(lastAlerts);
   } catch (err) {
@@ -813,9 +646,7 @@ function rememberControlForm() {
 
 function currentControlSlug() {
   rememberControlForm();
-  // Header switcher is the single source of truth across the dashboard.
-  // Control Room used to keep its own slug field; it now just shadows currentProject().
-  return currentProject();
+  return controlFormState.slug || 'my-monorepo';
 }
 
 async function loadControlRoom() {
@@ -828,7 +659,7 @@ async function loadControlRoom() {
     fetchJson('/api/projects'),
     fetchJson('/api/sessions?projectSlug=' + slugParam),
     fetchJson('/api/metrics/tokens?projectSlug=' + slugParam + '&days=1'),
-    fetchJson('/api/audit/events?projectSlug=' + slugParam + '&limit=50'),
+    fetchJson('/api/audit/events?limit=50'),
     fetchJson('/api/risk/logs?projectSlug=' + slugParam + '&limit=50'),
     fetchJson('/api/control-room/learning-loop?projectSlug=' + slugParam),
     fetchJson('/api/graphify/status?projectSlug=' + slugParam),
@@ -887,230 +718,22 @@ function renderControl(data) {
     renderControlErrors(data.errors);
 }
 
-function renderGraphifyTab(g, overview) {
+function renderGraphifyTab(g) {
   var kpi = document.getElementById('graphifyKpi');
   var grid = document.getElementById('graphifyGrid');
   if (!kpi || !grid) return;
-  var slug = currentProject();
   if (!g || !g.available) {
-    kpi.innerHTML =
-      kpiCard('Graphify', 'Unavailable', 'var(--red)') +
-      kpiCard('Active project', slug || '—', 'var(--muted)');
-    grid.innerHTML =
-      card('Active project: ' + escapeHtml(slug || '—'), renderGraphifyStatus(g)) +
-      card('All projects', renderGraphifyOverview(overview, slug));
+    kpi.innerHTML = kpiCard('Status', 'Unavailable', 'var(--red)');
+    grid.innerHTML = renderGraphifyStatus(g);
     return;
   }
   kpi.innerHTML =
-    kpiCard('Active project', slug || '—', 'var(--accent)') +
-    kpiCard('Version', g.version || '—', 'var(--accent2)') +
+    kpiCard('Version', g.version || '—', 'var(--accent)') +
     kpiCard('Nodes', g.nodes || 0, 'var(--accent2)') +
     kpiCard('Edges', g.edges || 0, 'var(--green)') +
     kpiCard('Communities', g.communities || 0, 'var(--amber)') +
     kpiCard('Tree HTML', g.treeHtml ? 'YES' : 'NO', g.treeHtml ? 'var(--green)' : 'var(--muted)');
-  grid.innerHTML =
-    card('Active project: ' + escapeHtml(slug || '—'), renderGraphifyStatus(g)) +
-    card('All projects', renderGraphifyOverview(overview, slug));
-}
-
-function renderGraphifyOverview(overview, activeSlug) {
-  if (!overview || !overview.length) {
-    return '<p class="empty" style="text-align:left">Belum ada project terdaftar di registry.</p>';
-  }
-  var html = overview.map(function (item) {
-    var slug = item.slug;
-    var s = item.status || {};
-    var pillClass = 'off';
-    var pillText = 'NO BIN';
-    var note = s.error || 'Graphify binary tidak terdeteksi.';
-    if (s.available) {
-      if ((s.nodes || 0) > 0) {
-        pillClass = 'ok';
-        pillText = 'GRAPH';
-        note = (s.nodes || 0) + ' nodes · ' + (s.edges || 0) + ' edges';
-      } else {
-        pillClass = 'empty';
-        pillText = 'EMPTY';
-        note = 'Graphify ready, graph belum di-build.';
-      }
-    }
-    var actions = '';
-    if (s.available && (s.nodes || 0) > 0) {
-      actions += '<button class="btn" onclick="openGraphTreeFor(\'' + escapeHtml(slug) + '\')">Tree</button>';
-      actions += '<button class="btn" onclick="viewGraphReportFor(\'' + escapeHtml(slug) + '\')">Report</button>';
-    }
-    actions += '<button class="btn" onclick="switchActiveProject(\'' + escapeHtml(slug) + '\')">Activate</button>';
-    return '<div class="graphify-overview-card' + (slug === activeSlug ? ' active' : '') + '">' +
-      '<div class="slug">' + escapeHtml(slug) +
-        '<span class="pill ' + pillClass + '">' + pillText + '</span>' +
-      '</div>' +
-      '<div class="meta">' + escapeHtml(note) + '</div>' +
-      '<div class="row-actions">' + actions + '</div>' +
-      '</div>';
-  }).join('');
-  return '<div class="graphify-overview">' + html + '</div>';
-}
-
-function openGraphTreeFor(slug) {
-  if (!slug) return;
-  window.open('/api/graphify/tree?projectSlug=' + encodeURIComponent(slug), '_blank');
-}
-
-async function viewGraphReportFor(slug) {
-  if (!slug) return;
-  try {
-    var report = await fetch('/api/graphify/report?projectSlug=' + encodeURIComponent(slug), {
-      headers: authHeaders(),
-    }).then(function (r) { return r.text(); });
-    var win = window.open('', '_blank');
-    if (win) {
-      win.document.title = 'Graphify Report — ' + slug;
-      win.document.body.innerText = report;
-    }
-  } catch (err) {
-    toast('Report gagal: ' + (err.message || err));
-  }
-}
-
-/* ── Scanner tab (Tier 2.9): read-only surface of <projectRoot>/scripts/reports/*.json ── */
-async function loadScanners() {
-  var token = tok();
-  if (!token) return;
-  var slug = currentProject();
-  var kpi = document.getElementById('scannerKpi');
-  var grid = document.getElementById('scannerGrid');
-  var detail = document.getElementById('scannerDetail');
-  if (!kpi || !grid) return;
-  kpi.innerHTML = '<div class="card"><div class="muted">Memuat scanner reports…</div></div>';
-  grid.innerHTML = '';
-  if (detail) detail.innerHTML = '';
-  try {
-    var url = withSlug('/api/scanners', slug);
-    var res = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
-    var data = await res.json();
-    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-    var reports = data.reports || [];
-    var totals = reports.reduce(function (acc, r) {
-      acc.scanners += 1;
-      acc.findings += r.totals.findings || 0;
-      acc.critical += r.totals.critical || 0;
-      acc.high += r.totals.high || 0;
-      acc.medium += r.totals.medium || 0;
-      acc.low += r.totals.low || 0;
-      return acc;
-    }, { scanners: 0, findings: 0, critical: 0, high: 0, medium: 0, low: 0 });
-    kpi.innerHTML = ''
-      + '<div class="card"><div class="num">' + totals.scanners + '</div><div class="muted">Scanner reports</div></div>'
-      + '<div class="card"><div class="num" style="color:#ff5c5c">' + totals.critical + '</div><div class="muted">Critical findings</div></div>'
-      + '<div class="card"><div class="num" style="color:#ffae42">' + totals.high + '</div><div class="muted">High</div></div>'
-      + '<div class="card"><div class="num" style="color:#f8d050">' + totals.medium + '</div><div class="muted">Medium</div></div>'
-      + '<div class="card"><div class="num">' + totals.low + '</div><div class="muted">Low / info</div></div>'
-      + '<div class="card"><div class="num">' + totals.findings + '</div><div class="muted">All findings</div></div>';
-    var badge = document.getElementById('scannerBadge');
-    if (badge) {
-      var bad = totals.critical + totals.high;
-      if (bad > 0) { badge.hidden = false; badge.textContent = String(bad); } else { badge.hidden = true; }
-    }
-    if (reports.length === 0) {
-      grid.innerHTML = '<div class="card"><div class="muted">Belum ada scanner report di <code>' + slug + '/scripts/reports/</code>. Jalankan scanner lokal lebih dulu (mis. <code>python scripts/role-contract-scanner.py</code>).</div></div>';
-      return;
-    }
-    grid.innerHTML = reports.map(function (r) {
-      var sevCls = r.totals.critical ? 'badge-r' : (r.totals.high ? 'badge-r' : (r.totals.medium ? 'badge-y' : 'badge-g'));
-      var sevLabel = r.totals.critical ? (r.totals.critical + ' critical')
-        : r.totals.high ? (r.totals.high + ' high')
-        : r.totals.medium ? (r.totals.medium + ' medium')
-        : 'clean';
-      var fresh = r.ageHours <= 24 ? 'fresh' : (r.ageHours <= 168 ? 'recent' : 'stale');
-      return ''
-        + '<div class="card scanner-card" data-scanner="' + r.id + '" onclick="loadScannerDetail(\'' + r.id + '\')" style="cursor:pointer">'
-        + '  <div class="row" style="justify-content:space-between;align-items:flex-start">'
-        + '    <div><strong>' + escapeHtml(r.name || r.id) + '</strong>'
-        + '      <div class="muted" style="font-size:11px;margin-top:2px">shape: ' + r.shape + ' · ' + fresh + ' (' + r.ageHours + 'h)</div>'
-        + '    </div>'
-        + '    <span class="badge ' + sevCls + '">' + sevLabel + '</span>'
-        + '  </div>'
-        + '  <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap">'
-        + (r.totals.critical ? '<span class="muted" style="color:#ff5c5c">C ' + r.totals.critical + '</span>' : '')
-        + (r.totals.high ? '<span class="muted" style="color:#ffae42">H ' + r.totals.high + '</span>' : '')
-        + (r.totals.medium ? '<span class="muted" style="color:#f8d050">M ' + r.totals.medium + '</span>' : '')
-        + (r.totals.low ? '<span class="muted">L ' + r.totals.low + '</span>' : '')
-        + (r.totals.info ? '<span class="muted">I ' + r.totals.info + '</span>' : '')
-        + '    <span class="muted" style="margin-left:auto">total: ' + r.totals.findings + '</span>'
-        + '  </div>'
-        + '</div>';
-    }).join('');
-  } catch (err) {
-    kpi.innerHTML = '<div class="card"><div class="muted" style="color:#ff5c5c">Scanner load error: ' + escapeHtml(err.message || String(err)) + '</div></div>';
-  }
-}
-
-async function loadScannerDetail(scannerId) {
-  var token = tok();
-  if (!token) return;
-  var slug = currentProject();
-  var detail = document.getElementById('scannerDetail');
-  if (!detail) return;
-  detail.innerHTML = '<div class="card"><div class="muted">Memuat findings…</div></div>';
-  try {
-    var url = withSlug('/api/scanners', slug) + '&id=' + encodeURIComponent(scannerId) + '&limit=200';
-    var res = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
-    var data = await res.json();
-    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-    var findings = data.findings || [];
-    var sum = data.summary || {};
-    if (findings.length === 0) {
-      detail.innerHTML = '<div class="card"><strong>' + escapeHtml(scannerId) + '</strong><div class="muted" style="margin-top:8px">Tidak ada finding (atau report shape tidak dikenali). Built ' + (sum.builtAt || '?') + '.</div></div>';
-      return;
-    }
-    var sevColor = { critical: '#ff5c5c', high: '#ffae42', medium: '#f8d050', low: '#9aa0a6', info: '#7c7c7c', unknown: '#7c7c7c' };
-    detail.innerHTML = ''
-      + '<div class="card" style="grid-column:1/-1">'
-      + '  <div class="row" style="justify-content:space-between"><strong>' + escapeHtml(scannerId) + '</strong>'
-      + '    <span class="muted">' + findings.length + ' / ' + sum.totals.findings + ' findings' + (data.truncated ? ' (truncated)' : '') + '</span>'
-      + '  </div>'
-      + '  <div style="margin-top:10px;max-height:520px;overflow:auto">'
-      + '    <table style="width:100%;border-collapse:collapse;font-size:12px">'
-      + '      <thead><tr style="text-align:left;border-bottom:1px solid #2a2a2a">'
-      + '        <th style="padding:6px">Severity</th><th style="padding:6px">Where</th><th style="padding:6px">Issue</th><th style="padding:6px">Message</th>'
-      + '      </tr></thead><tbody>'
-      + findings.map(function (f) {
-        var loc = f.route || ((f.file || '?') + (f.line ? ':' + f.line : ''));
-        return ''
-          + '<tr style="border-bottom:1px solid #1a1a1a;vertical-align:top">'
-          + '<td style="padding:6px;color:' + (sevColor[f.severity] || '#7c7c7c') + ';font-weight:bold">' + f.severity + '</td>'
-          + '<td style="padding:6px"><code style="font-size:11px">' + escapeHtml(loc) + '</code></td>'
-          + '<td style="padding:6px"><span class="muted">' + escapeHtml(f.category || '') + '</span></td>'
-          + '<td style="padding:6px">' + escapeHtml(f.message || '').slice(0, 200) + '</td>'
-          + '</tr>';
-      }).join('')
-      + '      </tbody></table>'
-      + '  </div>'
-      + '</div>';
-  } catch (err) {
-    detail.innerHTML = '<div class="card"><div class="muted" style="color:#ff5c5c">Detail load error: ' + escapeHtml(err.message || String(err)) + '</div></div>';
-  }
-}
-
-async function loadGraphifyOverview() {
-  var token = tok();
-  if (!token) return;
-  // Make sure projectsList is fresh — switcher may not have loaded yet on first
-  // tab click before initial refresh() finishes.
-  try {
-    if (!Array.isArray(projectsList) || !projectsList.length) await loadProjectSwitcher();
-  } catch (e) { /* ignore */ }
-  var slug = currentProject();
-  var slugs = (projectsList || []).map(function (p) { return p.slug; });
-  if (!slugs.length && slug) slugs = [slug];
-  var statuses = await Promise.allSettled(slugs.map(function (s) {
-    return fetchJson('/api/graphify/status?projectSlug=' + encodeURIComponent(s));
-  }));
-  var overview = slugs.map(function (s, i) {
-    return { slug: s, status: settledValue(statuses[i]) || { available: false, error: 'no response' } };
-  });
-  var active = overview.find(function (o) { return o.slug === slug; });
-  renderGraphifyTab(active ? active.status : null, overview);
+  grid.innerHTML = renderGraphifyStatus(g);
 }
 
 function renderGraphifyStatus(g) {
@@ -1192,8 +815,8 @@ function renderLearningLoop(l) {
 }
 
 function controlImportCard() {
-  var path = escapeHtml(controlFormState.path || currentProject());
-  var slug = escapeHtml(controlFormState.slug || currentProject());
+  var path = escapeHtml(controlFormState.path || 'my-monorepo');
+  var slug = escapeHtml(controlFormState.slug || 'my-monorepo');
   var name = escapeHtml(controlFormState.name || '');
   var topics = escapeHtml(controlFormState.topics || '');
   return card('Project Import',
@@ -1338,31 +961,18 @@ async function importProjectPath() {
 function renderControlHealth(h) {
   if (!h || !Object.keys(h).length) return '<p class="empty">Unavailable</p>';
   var local = h.local || {};
-  var slug = currentProject();
-  var serverDefault = h.activeProject && h.activeProject !== slug ? ' <span class="muted">(server default: ' + escapeHtml(h.activeProject) + ')</span>' : '';
-  // Section 1: project-scoped row (driven by header switcher).
-  var projectRows = [
-    ['Status', escapeHtml(h.status || '—')],
-    ['Active Project', escapeHtml(slug) + serverDefault],
+  var rows = [
+    ['Status', h.status || '—'],
+    ['Active Project', h.activeProject || '—'],
+    ['Database Configured', local.databaseConfigured ? 'yes' : 'no'],
+    ['Audit Directory', local.auditDirectory ? 'yes' : 'no'],
+    ['Backup Directory', local.backupDirectory ? 'yes' : 'no'],
+    ['n8n Workflow Directory', local.n8nWorkflowDirectory ? 'yes' : 'no'],
+    ['Backup Count', h.backup ? String(h.backup.count) : '—'],
+    ['Backup Newest', h.backup && h.backup.newest ? h.backup.newest : '—'],
+    ['Backup Age (h)', h.backup && h.backup.newestAgeHours != null ? String(Math.round(h.backup.newestAgeHours)) : '—'],
   ];
-  // Section 2: Hermes-install flags (global, not per-project). Labeled tegas so it's not confusing.
-  var hermesRows = [
-    ['Database Configured', local.databaseConfigured ? '<span class="badge badge-g">yes</span>' : '<span class="badge badge-r">no</span>'],
-    ['Audit Directory', local.auditDirectory ? '<span class="badge badge-g">yes</span>' : '<span class="badge badge-r">no</span>'],
-    ['Backup Directory', local.backupDirectory ? '<span class="badge badge-g">yes</span>' : '<span class="badge badge-r">no</span>'],
-    ['n8n Workflow Directory', local.n8nWorkflowDirectory ? '<span class="badge badge-g">yes</span>' : '<span class="badge badge-r">no</span>'],
-    ['Backup Count', escapeHtml(h.backup ? String(h.backup.count) : '—')],
-    ['Backup Newest', escapeHtml(h.backup && h.backup.newest ? h.backup.newest : '—')],
-    ['Backup Age (h)', escapeHtml(h.backup && h.backup.newestAgeHours != null ? String(Math.round(h.backup.newestAgeHours)) : '—')],
-  ];
-  var renderRows = function (rows) {
-    return '<table><tbody>' + rows.map(function (r) { return '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td></tr>'; }).join('') + '</tbody></table>';
-  };
-  return '<div style="margin-bottom:8px"><strong>Project: ' + escapeHtml(slug) + '</strong></div>' +
-    renderRows(projectRows) +
-    '<div style="margin-top:12px;margin-bottom:8px"><strong>Hermes Install (global)</strong></div>' +
-    renderRows(hermesRows) +
-    '<p class="muted" style="margin-top:8px">Project rows track the header switcher. Install rows describe the Hermes deployment itself and do not change per project.</p>';
+  return '<table><tbody>' + rows.map(function (r) { return '<tr><td>' + escapeHtml(r[0]) + '</td><td>' + escapeHtml(String(r[1])) + '</td></tr>'; }).join('') + '</tbody></table>';
 }
 
 function renderProjects(projects) {
@@ -1479,7 +1089,7 @@ async function loadProjectsForChat() {
       select.appendChild(opt);
     });
     if (current) select.value = current;
-    else select.value = defaultProjectSlug();
+    else select.value = 'my-monorepo';
   } catch (err) {
     console.warn('Failed to load projects for chat:', err);
   }
@@ -1500,7 +1110,7 @@ async function sendChat() {
   if (!chatSessionId) { chatSessionId = generateSessionId(); localStorage.setItem('chatSessionId', chatSessionId); }
   document.getElementById('chatSessionInfo').textContent = 'Session: ' + chatSessionId.slice(0, 16) + '...';
 
-  var project = document.getElementById('chatProject').value || currentProject();
+  var project = document.getElementById('chatProject').value || 'my-monorepo';
   var backend = document.getElementById('chatBackend').value || 'hermes-v2';
   var container = document.getElementById('chatMessages');
 
@@ -1648,12 +1258,12 @@ async function loadBridge() {
   try {
     var [health, llm, sessions, metrics, audit, learning, analytics] = await Promise.all([
       fetchJson('/api/health').catch(function() { return null; }),
-      fetchJson(withSlug('/api/llm-metrics')).catch(function() { return null; }),
-      fetchJson(withSlug('/api/sessions')).catch(function() { return null; }),
-      fetchJson('/api/metrics/tokens?projectSlug=' + encodeURIComponent(currentProject()) + '&days=1').catch(function() { return null; }),
-      fetchJson(withSlug('/api/audit/events?limit=20')).catch(function() { return null; }),
-      fetchJson('/api/control-room/learning-loop?projectSlug=' + encodeURIComponent(currentProject())).catch(function() { return null; }),
-      fetchJson(withSlug('/api/analytics')).catch(function() { return null; }),
+      fetchJson('/api/llm-metrics').catch(function() { return null; }),
+      fetchJson('/api/sessions').catch(function() { return null; }),
+      fetchJson('/api/metrics/tokens?projectSlug=my-monorepo&days=1').catch(function() { return null; }),
+      fetchJson('/api/audit/events?limit=20').catch(function() { return null; }),
+      fetchJson('/api/control-room/learning-loop?projectSlug=my-monorepo').catch(function() { return null; }),
+      fetchJson('/api/analytics').catch(function() { return null; }),
     ]);
     lastBridge = {
       health: health,
@@ -1776,116 +1386,20 @@ function renderBridge(data) {
   renderMermaidDiagrams();
 }
 
-/* ── Workers Tab: model/provider/CLI routing control surface ── */
-async function loadWorkers() {
-  var token = tok();
-  if (!token) return;
-  try {
-    var data = await fetchJson('/api/external-workers/status');
-    lastWorkers = data;
-    renderWorkers(data);
-  } catch (err) {
-    console.error('Workers load error:', err);
-    var grid = document.getElementById('workerGrid');
-    if (grid) grid.innerHTML = card('Workers', '<p class="empty">' + escapeHtml(err.message || err) + '</p>');
-  }
-}
-
-function boolBadge(value) {
-  return value ? '<span class="badge badge-g">YES</span>' : '<span class="badge badge-r">NO</span>';
-}
-
-function workerCliBadge(cli) {
-  if (!cli) return '<span class="badge badge-m">UNKNOWN</span>';
-  return cli.available ? '<span class="badge badge-g">' + escapeHtml(cli.command || 'available') + '</span>' : '<span class="badge badge-r">MISSING</span>';
-}
-
-function renderWorkers(data) {
-  var kpi = document.getElementById('workerKpi');
-  var grid = document.getElementById('workerGrid');
-  if (!kpi || !grid) return;
-
-  var providers = data.providers || {};
-  var roles = data.roleRouting || [];
-  var cli = data.cli || {};
-  var ext = data.externalWorkers || {};
-  var craftModels = ext.claudeCodeCraftModels || [];
-
-  kpi.innerHTML =
-    kpiCard('Config', data.configFound ? 'FOUND' : 'MISSING', data.configFound ? 'var(--green)' : 'var(--red)') +
-    kpiCard('Providers', Object.keys(providers).length, 'var(--accent)') +
-    kpiCard('Roles', roles.length, 'var(--accent2)') +
-    kpiCard('OpenCode', cli.opencode && cli.opencode.available ? 'OK' : 'MISS', cli.opencode && cli.opencode.available ? 'var(--green)' : 'var(--amber)') +
-    kpiCard('Claude Code', cli.claudeCode && cli.claudeCode.available ? 'OK' : 'MISS', cli.claudeCode && cli.claudeCode.available ? 'var(--green)' : 'var(--amber)') +
-    kpiCard('Queue', (data.concurrency && data.concurrency.queueDepth) || 0, 'var(--text)');
-
-  var providerRows = Object.entries(providers).map(function(entry) {
-    var key = entry[0];
-    var p = entry[1] || {};
-    return '<tr><td>' + escapeHtml(key) + '</td><td>' + escapeHtml(p.type || '') + '</td><td>' + escapeHtml(p.baseUrl || '') + '</td><td>' + escapeHtml(p.apiKeyEnv || '—') + '</td><td>' + boolBadge(p.apiKeyConfigured) + '</td></tr>';
-  }).join('') || '<tr><td colspan="5" class="muted">No providers</td></tr>';
-
-  var roleRows = roles.map(function(r) {
-    var batchText = (r.batches || []).map(function(b) { return b.tool + ':' + b.role + ' → ' + b.model; }).join('<br>');
-    return '<tr><td>' + escapeHtml(r.role) + '</td><td>' + escapeHtml(r.model || '—') + '</td><td>' + escapeHtml(r.lane || '—') + '</td><td>' + escapeHtml((r.parallelModels || []).join(', ') || '—') + '</td><td>' + batchText + '</td></tr>';
-  }).join('') || '<tr><td colspan="5" class="muted">No role routing</td></tr>';
-
-  var cliHtml = '<table class="kv"><tr><td>OpenCode CLI</td><td>' + workerCliBadge(cli.opencode) + '</td></tr>' +
-    '<tr><td>Claude Code CLI</td><td>' + workerCliBadge(cli.claudeCode) + '</td></tr>' +
-    '<tr><td>OPENCODE_BIN</td><td>' + boolBadge(cli.env && cli.env.OPENCODE_BIN) + '</td></tr>' +
-    '<tr><td>CLAUDE_CODE_BIN</td><td>' + boolBadge(cli.env && cli.env.CLAUDE_CODE_BIN) + '</td></tr>' +
-    '<tr><td>ANTHROPIC_API_KEY</td><td>' + boolBadge(cli.env && cli.env.ANTHROPIC_API_KEY) + '</td></tr>' +
-    '<tr><td>ANTHROPIC_AUTH_TOKEN</td><td>' + boolBadge(cli.env && cli.env.ANTHROPIC_AUTH_TOKEN) + '</td></tr></table>';
-
-  var previewForm = '<div class="form-grid">' +
-    '<div class="form-field"><label>Role</label><select id="workerPreviewRole"><option value="executor">executor</option><option value="planner">planner</option><option value="reviewer">reviewer</option><option value="audit">audit</option><option value="qa">qa</option><option value="composer">composer</option><option value="general">general</option></select></div>' +
-    '<div class="form-field"><label>Max batches</label><select id="workerPreviewBatches"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option><option value="4">4</option></select></div>' +
-    '<div class="form-field full"><label>Task text <span class="muted">preview routing only</span></label><textarea id="workerPreviewTask" rows="4">Fix UI table layout and run typecheck</textarea></div>' +
-    '</div><div class="actions-row"><button class="btn accent" onclick="previewWorkers()">Preview routing</button><span class="muted">Read-only. No CLI run, no config write.</span></div><div id="workerPreviewResult" class="code-block" style="margin-top:12px">Belum preview.</div>';
-
-  grid.innerHTML =
-    card('Runtime CLI + Secrets Presence', cliHtml) +
-    card('Provider Registry (sanitized)', '<div class="table-wrap"><table><thead><tr><th>Provider</th><th>Type</th><th>Base URL</th><th>Key Env</th><th>Configured</th></tr></thead><tbody>' + providerRows + '</tbody></table></div>') +
-    card('Role → Model → Worker Routing', '<div class="table-wrap"><table><thead><tr><th>Role</th><th>Primary</th><th>Lane</th><th>Parallel Pool</th><th>Preview Batches</th></tr></thead><tbody>' + roleRows + '</tbody></table></div>') +
-    card('Claude Code Craft Policy', '<table class="kv"><tr><td>Craft roles</td><td>' + escapeHtml((ext.claudeCodeCraftRoles || []).join(', ') || 'default') + '</td></tr><tr><td>Craft models</td><td>' + escapeHtml(craftModels.join(', ') || 'none') + '</td></tr></table>') +
-    card('Routing Preview', previewForm) +
-    card('Framework Direction', '<div class="help-box"><p><strong>Ini bukan monitor doang.</strong> Ini control surface framework: provider registry, role lineup, worker lane, queue/concurrency, PM gate, lalu nanti config write.</p><p><strong>MVP sekarang read-only.</strong> Write setting model/provider perlu schema + audit event + rollback supaya tidak ngerusak runtime.</p></div>');
-}
-
-async function previewWorkers() {
-  var role = (document.getElementById('workerPreviewRole') || {}).value || 'executor';
-  var task = (document.getElementById('workerPreviewTask') || {}).value || '';
-  var maxBatches = Number((document.getElementById('workerPreviewBatches') || {}).value || 2);
-  var target = document.getElementById('workerPreviewResult');
-  if (target) target.textContent = 'loading...';
-  try {
-    var data = await fetchJson('/api/external-workers/preview', {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ role: role, task: task, maxBatches: maxBatches, tools: ['opencode', 'claude-code'] }),
-    });
-    if (target) target.textContent = JSON.stringify(data, null, 2);
-  } catch (err) {
-    if (target) target.textContent = 'ERROR: ' + (err.message || err);
-  }
-}
-
 /* ── DB Storage Tab ── */
 async function loadStorage() {
   var token = tok();
   if (!token) return;
   try {
-    var [control, audit, health, summary] = await Promise.all([
+    var [control, audit, health] = await Promise.all([
       fetchJson('/api/control-room/health').catch(function() { return null; }),
-      fetchJson(withSlug('/api/audit/events?limit=50')).catch(function() { return null; }),
+      fetchJson('/api/audit/events?limit=50').catch(function() { return null; }),
       fetchJson('/api/health').catch(function() { return null; }),
-      fetchJson(withSlug('/api/storage/summary')).catch(function() { return null; }),
     ]);
     lastStorage = {
       control: control,
       audit: audit,
       health: health,
-      summary: summary,
       loadedAt: new Date().toISOString(),
     };
     renderStorage(lastStorage);
@@ -1901,54 +1415,20 @@ function renderStorage(data) {
 
   var control = data.control || {};
   var local = control.local || {};
-  var summary = data.summary || {};
-  var dbCounts = summary.db || {};
-  var fileCounts = summary.file || {};
+  var audit = data.audit || {};
+  var events = audit.events || [];
 
-  // KPIs split: PROJECT counts (top, scoped to current slug) + HERMES INSTALL flags (bottom-ish).
-  var slug = currentProject();
   kpi.innerHTML =
-    kpiCard('Project: ' + slug, '', 'var(--text)') +
-    kpiCard('Audit Events', fileCounts.auditEvents != null ? fileCounts.auditEvents : '—', 'var(--accent)') +
-    kpiCard('LLM Metrics', dbCounts.llmMetrics != null ? dbCounts.llmMetrics : '—', 'var(--accent2)') +
-    kpiCard('Sessions', dbCounts.sessions != null ? dbCounts.sessions : '—', 'var(--accent2)') +
-    kpiCard('Risk Logs', dbCounts.riskLogs != null ? dbCounts.riskLogs : '—', 'var(--amber)') +
-    kpiCard('Alerts', dbCounts.alerts != null ? dbCounts.alerts : '—', 'var(--amber)') +
-    kpiCard('Feedback', dbCounts.feedback != null ? dbCounts.feedback : '—', 'var(--green)');
+    kpiCard('Audit Events', events.length, 'var(--accent)') +
+    kpiCard('DB Configured', local.databaseConfigured ? 'YES' : 'NO', local.databaseConfigured ? 'var(--green)' : 'var(--red)') +
+    kpiCard('Audit Dir', local.auditDirectory ? 'YES' : 'NO', local.auditDirectory ? 'var(--green)' : 'var(--red)') +
+    kpiCard('Backup Dir', local.backupDirectory ? 'YES' : 'NO', local.backupDirectory ? 'var(--green)' : 'var(--red)') +
+    kpiCard('Backup Count', control.backup ? control.backup.count : 0, 'var(--amber)') +
+    kpiCard('Safe Mode', control.safe ? 'YES' : 'NO', control.safe ? 'var(--green)' : 'var(--red)');
 
   grid.innerHTML = '';
 
-  // Per-project breakdown (DB + file ledger), labeled clearly so it's obvious these are scoped.
-  var projectCard = '<div class="storage-list">' +
-    '<h3>📊 Counts for project: <strong>' + escapeHtml(slug) + '</strong></h3>' +
-    '<table><thead><tr><th>Source</th><th>Count</th></tr></thead><tbody>' +
-    '<tr><td>llm_metrics (DB)</td><td>' + escapeHtml(String(dbCounts.llmMetrics ?? '—')) + '</td></tr>' +
-    '<tr><td>workspace_sessions (DB)</td><td>' + escapeHtml(String(dbCounts.sessions ?? '—')) + '</td></tr>' +
-    '<tr><td>risk_heuristic_logs (DB)</td><td>' + escapeHtml(String(dbCounts.riskLogs ?? '—')) + '</td></tr>' +
-    '<tr><td>feedback (DB)</td><td>' + escapeHtml(String(dbCounts.feedback ?? '—')) + '</td></tr>' +
-    '<tr><td>alerts (DB)</td><td>' + escapeHtml(String(dbCounts.alerts ?? '—')) + '</td></tr>' +
-    '<tr><td>audit/ledger.jsonl (file)</td><td>' + escapeHtml(String(fileCounts.auditEvents ?? '—')) + '</td></tr>' +
-    '</tbody></table>' +
-    '<p class="muted" style="margin-top:8px">Counts scoped to this project only. Switch project in the header to see other projects.</p>' +
-    '</div>';
-  grid.innerHTML += card('Project Storage', projectCard);
-
-  // Hermes-install flags (audit dir, backup dir, n8n dir) are intentionally global. Label them clearly.
-  var hermesInstallCard = '<div class="storage-list">' +
-    '<h3>🛠️ Hermes Install (global, not per-project)</h3>' +
-    '<table><tbody>' +
-    '<tr><td>DB Configured</td><td>' + (local.databaseConfigured ? '<span class="badge badge-g">YES</span>' : '<span class="badge badge-r">NO</span>') + '</td></tr>' +
-    '<tr><td>Audit Directory</td><td>' + (local.auditDirectory ? '<span class="badge badge-g">YES</span>' : '<span class="badge badge-r">NO</span>') + '</td></tr>' +
-    '<tr><td>Backup Directory</td><td>' + (local.backupDirectory ? '<span class="badge badge-g">YES</span>' : '<span class="badge badge-r">NO</span>') + '</td></tr>' +
-    '<tr><td>n8n Workflow Directory</td><td>' + (local.n8nWorkflowDirectory ? '<span class="badge badge-g">YES</span>' : '<span class="badge badge-r">NO</span>') + '</td></tr>' +
-    '<tr><td>Backup Count</td><td>' + escapeHtml(String(control.backup ? control.backup.count : 0)) + '</td></tr>' +
-    '<tr><td>Safe Mode</td><td>' + (control.safe ? '<span class="badge badge-g">YES</span>' : '<span class="badge badge-r">NO</span>') + '</td></tr>' +
-    '</tbody></table>' +
-    '<p class="muted" style="margin-top:8px">These flags describe the Hermes install itself. They do not change per project.</p>' +
-    '</div>';
-  grid.innerHTML += card('Hermes Install', hermesInstallCard);
-
-  // What Hermes stores to database (informational reference, kept).
+  // What Hermes stores to database
   var whatStored = '<div class="storage-list">' +
     '<h3>📦 Database Tables (PostgreSQL)</h3>' +
     '<ul>' +
@@ -1991,7 +1471,6 @@ function renderStorage(data) {
   grid.innerHTML += card('Kapan Data Baru Masuk', intakeGuide);
 
   // Recent audit events
-  var events = (data && data.audit && Array.isArray(data.audit.events)) ? data.audit.events : [];
   if (events.length) {
     var rows = events.slice(0, 10).map(function(e) {
       return '<tr><td>' + escapeHtml(e.ts || '') + '</td>' +

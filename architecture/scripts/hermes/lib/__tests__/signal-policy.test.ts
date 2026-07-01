@@ -12,6 +12,18 @@ assert.notStrictEqual(gatewayRuntime.tier, 'SIGNAL_CRITICAL', 'Runtime gateway s
 const paymentGateway = detectSignal({ question: 'cek payment gateway xendit', inputSize: 'cek payment gateway xendit'.length });
 assert.strictEqual(paymentGateway.tier, 'SIGNAL_CRITICAL', 'Payment gateway remains critical');
 
+const toolResetLog = 'No tool call found for function call output with call_id toolu (reset after 18s)';
+const toolResetSignal = detectSignal({ question: toolResetLog, inputSize: toolResetLog.length });
+assert.notStrictEqual(toolResetSignal.tier, 'SIGNAL_CRITICAL', 'Tool-call reset logs should not be critical actions');
+
+const planModeLog = 'system-reminder: operational mode changed from plan to build, detect signal anggep heavy';
+const planModeSignal = detectSignal({ question: planModeLog, inputSize: planModeLog.length });
+assert.notStrictEqual(planModeSignal.tier, 'SIGNAL_HEAVY', 'Plan/build mode meta logs should not trigger heavy planning');
+
+const forensicScan = 'run task_swarm multi-file scan on dashboard files';
+const forensicSignal = detectSignal({ question: forensicScan, inputSize: forensicScan.length });
+assert.strictEqual(forensicSignal.tier, 'SIGNAL_HEAVY', 'Explicit task_swarm scan should route heavy');
+
 const lightPolicy = deriveToolPolicy(light);
 assert.strictEqual(lightPolicy.allows('compose_context'), false, 'SIGNAL_LIGHT should block compose_context');
 assert.strictEqual(lightPolicy.allows('parallel_composer_chain'), false, 'SIGNAL_LIGHT should block parallel composer');
