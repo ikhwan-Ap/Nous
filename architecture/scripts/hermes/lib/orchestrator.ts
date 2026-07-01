@@ -508,10 +508,11 @@ export async function answerWithHermesV2(question: string, deps: OrchestratorDep
     memoryHit: false,
   });
   const mode = quickRoute.mode || 'light';
+  const deepReasoningEnabled = (process.env.HERMES_DEEP_REASONING_IN_CHAT ?? 'true').toLowerCase() !== 'false';
 
   // Parallel modes: skip inner pipeline entirely, go straight to parallel execution.
   // Inner pipeline results would be discarded anyway — no point burning LLM calls.
-  if (mode === 'team_review' || mode === 'execution') {
+  if ((mode === 'team_review' || mode === 'execution') && deps.llm.hasConfig() && deepReasoningEnabled) {
     return runParallelExecution(question, deps, quickRoute, mode);
   }
 

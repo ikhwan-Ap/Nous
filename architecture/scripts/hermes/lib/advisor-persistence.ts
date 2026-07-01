@@ -245,3 +245,36 @@ export async function closePersistencePool(): Promise<void> {
     _pool = null;
   }
 }
+
+export async function getPersistedAdvisorJob(jobId: string): Promise<any | null> {
+  const pool = getPool();
+  if (!pool) return null;
+  let client: any = null;
+  try {
+    client = await (pool as any).connect();
+    const job = await client.query('SELECT * FROM advisor_jobs WHERE id=$1 LIMIT 1', [jobId]);
+    const stages = await client.query('SELECT * FROM advisor_stages WHERE job_id=$1 ORDER BY stage_index ASC', [jobId]);
+    return job.rows[0] ? { ...job.rows[0], stages: stages.rows } : null;
+  } catch (err) {
+    if (process.env.HERMES_DEBUG) console.warn('[advisor-persistence] get job failed:', err instanceof Error ? err.message : String(err));
+    return null;
+  } finally {
+    if (client) try { client.release(); } catch { /* */ }
+  }
+}
+
+export async function listPersistedAdvisorJobs(limit = 20): Promise<any[]> {
+  const pool = getPool();
+  if (!pool) return [];
+  let client: any = null;
+  try {
+    client = await (pool as any).connect();
+    const rows = await client.query('SELECT * FROM advisor_jobs ORDER BY created_at DESC LIMIT $1', [limit]);
+    return rows.rows;
+  } catch (err) {
+    if (process.env.HERMES_DEBUG) console.warn('[advisor-persistence] list jobs failed:', err instanceof Error ? err.message : String(err));
+    return [];
+  } finally {
+    if (client) try { client.release(); } catch { /* */ }
+  }
+}

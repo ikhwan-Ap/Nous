@@ -208,7 +208,7 @@ async function runExternalWorkerStage(stage: AdvisorStageConfig, question: strin
       ? applyWorkerPatches(parsed.contract.patches, repoRoot, opts.allowedFiles || [], Boolean(opts.applyPatches), opts.runId || 'manual', opts.pack.repo.project || 'default')
       : [];
     const executorResults = parsed.ok
-      ? runSafeExecutorCommands(parsed.contract.commands, repoRoot, Boolean(opts.safeExecutor), opts.pack.repo.project || 'default')
+      ? runSafeExecutorCommands(parsed.contract.commands || [], repoRoot, Boolean(opts.safeExecutor), opts.pack.repo.project || 'default')
       : [];
     const artifactPath = opts.artifactOnly && opts.runId
       ? writeWorkerArtifact(root, opts.runId, `${stage.role}_${batch.id}`, index, { status: 'external-worker', evidence, patchResults, executorResults }, opts.pack.repo.project)
@@ -354,7 +354,7 @@ async function runStage(stage: AdvisorStageConfig, llm: LlmClient, question: str
       ? applyWorkerPatches(parsed.contract.patches, repoRoot, opts?.allowedFiles || [], Boolean(opts?.applyPatches && canExecute), opts?.runId || 'manual', opts?.pack.repo.project || 'default')
       : [];
     const executorResults = parsed?.ok
-      ? runSafeExecutorCommands(parsed.contract.commands, repoRoot, Boolean(opts?.safeExecutor && canExecute), opts?.pack.repo.project || 'default')
+      ? runSafeExecutorCommands(parsed.contract.commands || [], repoRoot, Boolean(opts?.safeExecutor && canExecute), opts?.pack.repo.project || 'default')
       : [];
     const artifactPath = opts?.artifactOnly && opts.runId
       ? writeWorkerArtifact(process.env.HERMES_ROOT || process.cwd(), opts.runId, stage.role, hops, { status: 'success', role: stage.role, model, durationMs, raw: result.answer, parsed, patchResults, executorResults }, opts.pack.repo.project)
@@ -497,7 +497,7 @@ async function runAdvisorLoopInner(opts: AdvisorLoopOptions): Promise<AdvisorRun
         .filter((o): o is Extract<AdvisorStageOutcome, { status: 'success' }> => o.status === 'success' && Boolean(o.contract))
         .map((o) => o.contract as WorkerContract);
       const verifierBad = loopOutcomes.some((o) => o.status === 'timeout' || o.status === 'error' || (o.status === 'success' && Boolean(o.parseError)))
-        || verifierContracts.some((c) => c.verdict !== 'PASS' || c.confidence < 0.75 || c.needsJudge);
+        || verifierContracts.some((c) => c.verdict !== 'PASS' || (c.confidence ?? 0) < 0.75 || c.needsJudge);
       if (verifierBad) {
         const rollbackResults = restorePatchBackups(appliedPatchResults, opts.pack.workspace.activeRepoRoot || process.cwd());
         outcomes.push({ status: 'success', role: 'audit', model: 'autoloop-rollback', answer: `rollback=${rollbackResults.length}`, durationMs: 0, patchResults: rollbackResults });
@@ -514,7 +514,7 @@ async function runAdvisorLoopInner(opts: AdvisorLoopOptions): Promise<AdvisorRun
     const judge = await runStageWithFallback(judgeStage, opts.llm, question, `${context}\n\nWorker contracts:\n${JSON.stringify(contracts, null, 2)}`, opts);
     outcomes.push(judge);
     const judgeContract = judge.status === 'success' ? judge.contract : undefined;
-    if (!judgeContract || judgeContract.verdict !== 'PASS' || judgeContract.confidence < 0.75) {
+    if (!judgeContract || judgeContract.verdict !== 'PASS' || (judgeContract.confidence ?? 0) < 0.75) {
       return { verdict: 'NEEDS_PM_APPROVAL', reason: 'Hard judge criteria triggered; composer judge did not return confident PASS.', pack, stages: outcomes, blockedByMission: false };
     }
   }

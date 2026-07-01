@@ -23,7 +23,7 @@ const mockLlm = {
 };
 
 // Mock implementation — real task-swarm doesn't exist at HEAD, simulate behavior
-const runTaskSwarm = async (_deps: unknown, opts: { targets: string[]; roles: string[] }) => {
+const runTaskSwarm = async (_deps: unknown, opts: { question?: string; targets: string[]; roles: string[]; concurrencyWindow?: number; timeoutMs?: number; maxFileChars?: number; evidenceMode?: string }) => {
   return {
     tasks: opts.targets.map((t, i) => ({
       target: t,

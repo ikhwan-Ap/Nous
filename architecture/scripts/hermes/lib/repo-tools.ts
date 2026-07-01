@@ -70,6 +70,14 @@ function resolveRepo(cwd: string): string | null {
   }
 }
 
+export function repoListFiles(cwd: string, includePaths: string[] = ['.']): string[] {
+  const repoRoot = resolveRepo(cwd) || cwd;
+  const args = ['ls-files', '--', ...includePaths];
+  const output = git(repoRoot, args, 10000);
+  if (!output) return [];
+  return output.split('\n').filter(Boolean);
+}
+
 export function repoStatus(cwd: string): RepoStatus | null {
   const repoRoot = resolveRepo(cwd);
   if (!repoRoot) return null;
