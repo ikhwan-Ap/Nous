@@ -376,18 +376,101 @@ Reason:
 | TOPIC-14 "3 skills" | ✅ CORRECTED | TOPIC-15 updated to "17 total" |
 | TOPIC-15 "13 skills" | ✅ CORRECTED | TOPIC-15 updated to "17 total" |
 
-### Remaining Open Items
-
-- Phase 5: Repo cleanup decisions (PM-gated)
-
 ### Final Status (Updated 2026-07-02)
 
-- Phase 2: DONE
-- Phase 3: DONE
-- Phase 4: DONE
-- Phase 5: PENDING_PM_DECISION_ONLY
+- Phase 1: DONE (stale doc updates)
+- Phase 2: DONE (low-diff safety fixes)
+- Phase 3: DONE (context sharing + swarm correctness)
+- Phase 4: DONE (skills + architecture docs)
+- Phase 5: DONE (repo cleanup)
+- Phase 6: PLANNED (decision candidates — see below)
 
-Interpretation:
+---
 
-- Topic 9-16 follow-up implementation work is complete.
-- Remaining work is repo/governance cleanup that must be approved and executed separately under PM gate.
+## Phase 6 — Decision Candidates Lifecycle
+
+**Status:** PLANNED
+**Effort:** 4-8 jam (full spec) atau 1-2 jam (simplified)
+**Plan Detail:** `docs/plans/HERMES_PM_APPROVAL_PENDING.md`
+
+### Why This Matters
+
+Saat ini `feedback_rules` cuma handle satu use case: critic pattern → auto-propose rule → PM approve → .md file.
+
+Tapi PM decisions datang dari banyak sumber:
+- PM koreksi di chat ("harusnya begini")
+- Artifact promotion
+- Explicit PM decision ("approve this direction")
+- Workflow preference
+
+Dan perlu lifecycle yang proper:
+- Detect duplicate/conflict/supersede vs existing rules
+- Track lineage (rule A supersede rule B)
+- Persist ke DB, bukan JSON file
+
+### Sub-phases
+
+| Sub-phase | Scope | Effort | Dependencies |
+|-----------|-------|--------|--------------|
+| **6.A** | Schema + JSON storage | 30 min | — |
+| **6.B** | Candidate detector (PM chat signals) | 1 jam | 6.A |
+| **6.C** | Resolver (new/update/conflict/supersede) | 2 jam | 6.A |
+| **6.D** | MCP tool `decision_candidates` | 1.5 jam | 6.B, 6.C |
+| **6.E** | Artifact linkage | 1 jam | 6.D |
+| **6.F** | DB migration (JSON → PostgreSQL) | 1 jam | 6.D |
+
+### Simplified Version (1-2 jam)
+
+Skip 6.C (resolver) dan 6.E (artifact linkage). Cuma:
+- 6.A: Schema + JSON
+- 6.B: Multi-source detector (critic + chat)
+- 6.D: MCP tool (approve/reject/list only, no supersede logic)
+
+Resolver bisa ditambah later.
+
+### Candidate Schema
+
+```ts
+type DecisionCandidate = {
+  id: string;
+  type: 'rule' | 'decision_note' | 'workflow_preference' | 'evidence_note' | 'supersession';
+  scope: 'global' | 'workspace' | `project:${string}`;
+  title: string;
+  summary: string;
+  sourceKind: 'critic_pattern' | 'pm_chat' | 'artifact' | 'explicit';
+  sourceRef: string;
+  status: 'draft' | 'pending_pm' | 'approved' | 'rejected' | 'deferred' | 'superseded';
+  supersedesId?: string;
+  supersededById?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+```
+
+### MCP Actions (Full Spec)
+
+| Action | Description |
+|--------|-------------|
+| `detect` | Scan recent chat/artifact for candidate signals |
+| `list` | List candidates by status |
+| `detail` | Show candidate with related rules/artifacts |
+| `approve_new` | Approve as new rule/decision |
+| `approve_update` | Approve as update to existing |
+| `approve_supersede` | Approve and mark old item superseded |
+| `edit` | Modify candidate before approve |
+| `reject` | Reject candidate |
+| `defer` | Postpone decision |
+| `retire` | Retire old approved item |
+
+### PM Decision Required
+
+1. Full spec (6.A-F, 4-8 jam) atau simplified (6.A+B+D, 1-2 jam)?
+2. JSON first atau langsung DB?
+3. New MCP tool `decision_candidates` atau extend `feedback_rules`?
+
+---
+
+## Summary
+
+Topic 9-16 follow-up **implementation complete**. Remaining:
+- Phase 6 (decision candidates) = new feature, butuh PM decision untuk proceed
