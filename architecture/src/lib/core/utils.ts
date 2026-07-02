@@ -17,6 +17,7 @@ export function appendMemory(root: string, relativePath: string, value: string):
   appendFileSync(join(root, relativePath), value, 'utf8');
 }
 
+/** Escape pipe chars and newlines for safe table cell rendering. */
 export function safeCell(value: string): string {
   return value.replace(/\|/g, '/').replace(/\r?\n/g, ' ').slice(0, 240);
 }
