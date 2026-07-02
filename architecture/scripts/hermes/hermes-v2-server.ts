@@ -1,4 +1,4 @@
-import 'dotenv/config';
+﻿import 'dotenv/config';
 import { createServer } from 'http';
 import { timingSafeEqual } from 'crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
@@ -42,8 +42,11 @@ import {
 } from './lib/mysterium.js';
 import { modelDiscoverySnapshot, getAllRoles, clearDiscoveryCache } from './lib/model-discovery.js';
 import { runExecutorPool } from './lib/executor-pool.js';
-import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail, promoteToKnowledge, canPromoteToKnowledge } from './lib/executor-persistence.js';
+import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail, promoteToKnowledge, canPromoteToKnowledge, resolveProjectIdForArtifact } from './lib/executor-persistence.js';
 import { getPersistedAdvisorJob, listPersistedAdvisorJobs } from './lib/advisor-persistence.js';
+import { smokeChecklistSummary, smokeChecklistV2Payload, toggleSmokeChecklistItem, updateSmokeChecklistNotes, updateSmokeChecklistSignoff } from './lib/smoke-checklist.js';
+import { smokeSummaryPayload, dashboardPlansPayload, dashboardEvidencePayload, dashboardSettingsPayload } from './lib/dashboard-payloads.js';
+import { AdvisorJobManager, type AdvisorJobState } from './lib/advisor-job-state.js';
 import { routeAlerts } from './routes/alerts-routes.js';
 import { routeExecutor } from './routes/executor-pool-routes.js';
 import { routeMysterium } from './routes/mysterium-routes.js';
@@ -303,7 +306,7 @@ async function resolveSession(
         }
         return { sessionToken: token, projectSlug: session.activeProject, source, session, reason: 'session_lookup' };
       }
-      // Token provided but expired/not-found → ignore and fall through to auto-init
+      // Token provided but expired/not-found â†’ ignore and fall through to auto-init
     } catch (err) {
       if (err instanceof HttpError) throw err;
       if (process.env.HERMES_DEBUG) console.warn('Hermes resolveSession: token lookup failed', err instanceof Error ? err.message : String(err));
@@ -387,97 +390,23 @@ async function maybeAdvisorEnrich(question: string): Promise<{ verdict: string; 
   }
 }
 
-type AdvisorJobStatus = 'accepted' | 'running' | 'partial' | 'complete' | 'error';
-type AdvisorJobState = {
-  id: string;
-  status: AdvisorJobStatus;
-  input: string;
-  mode: 'team_review' | 'execution' | 'custom';
-  roles: string[];
-  parallel: boolean;
-  createdAt: string;
-  updatedAt: string;
-  projectSlug: string;
-  source: string;
-  pmApproved?: boolean;
-  approvalScope?: string;
-  strictWorkerJson?: boolean;
-  artifactOnly?: boolean;
-  safeExecutor?: boolean;
-  applyPatches?: boolean;
-  allowedFiles?: string[];
-  autoLoop?: boolean;
-  maxLoops?: number;
-  forcedCommands?: string[];
-  externalWorkers?: boolean;
-  requestedModelOverrides?: Record<string, string>;
-  summary?: string;
-  route?: Record<string, unknown>;
-  verdict?: string;
-  reason?: string;
-  blockedByMission?: boolean;
-  stages: Array<Record<string, unknown>>;
-  authority?: Record<string, unknown>;
-  runtime?: ReturnType<typeof runtimeStateSummary>;
-  error?: string;
-  queuedAt?: string;
-  startedAt?: string;
-  finishedAt?: string;
-  queuePosition?: number;
-  concurrency?: { maxActiveBatches: number; activeBatches: number; queueDepth: number };
-  slotIndex?: number;
-  modelOverrides?: Record<string, string>;
-};
+const advisorJobManager = new AdvisorJobManager({
+  hermesRoot: env.HERMES_ROOT,
+  llmModels: {
+    default: env.HERMES_LLM_MODEL_DEFAULT,
+    rag: env.HERMES_LLM_MODEL_RAG,
+    audit: env.HERMES_LLM_MODEL_AUDIT,
+    reviewer: env.HERMES_LLM_MODEL_REVIEWER,
+    planner: env.HERMES_LLM_MODEL_PLANNER,
+    executor: env.HERMES_LLM_MODEL_EXECUTOR,
+  },
+}, Number(process.env.HERMES_ADVISOR_JOB_TTL_MS) || undefined);
+advisorJobManager.start();
 
-const advisorJobs = new Map<string, AdvisorJobState>();
-const ADVISOR_JOB_TTL_MS = Math.max(60_000, Number(process.env.HERMES_ADVISOR_JOB_TTL_MS) || 3_600_000);
-function advisorConcurrencyConfig(): { maxActiveBatches: number; maxQueueDepth: number } {
-  let configured: { maxActiveBatches?: unknown; maxQueueDepth?: unknown } = {};
-  try {
-    const configPath = join(env.HERMES_ROOT, 'config', 'hermes-llm.json');
-    if (existsSync(configPath)) {
-      const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as { parallel?: { maxActiveBatches?: unknown; maxQueueDepth?: unknown } };
-      configured = parsed.parallel || {};
-    }
-  } catch {
-    configured = {};
-  }
-  const maxActiveBatches = Math.max(1, Math.min(3, Number(process.env.HERMES_ADVISOR_MAX_ACTIVE_BATCHES || configured.maxActiveBatches) || 2));
-  const maxQueueDepth = Math.max(0, Math.min(50, Number(process.env.HERMES_ADVISOR_MAX_QUEUE_DEPTH || configured.maxQueueDepth) || 20));
-  return { maxActiveBatches, maxQueueDepth };
-}
-let activeAdvisorBatches = 0;
-const activeAdvisorProjectLocks = new Set<string>();
-const advisorQueue: Array<{ job: AdvisorJobState; role: ContextPackRole; timeoutMs: number }> = [];
-
-function advisorJobNeedsProjectLock(job: AdvisorJobState): boolean {
-  return Boolean(job.pmApproved && (job.applyPatches || job.safeExecutor));
-}
-
-function cleanupAdvisorJobs(): void {
-  const cutoff = Date.now() - ADVISOR_JOB_TTL_MS;
-  for (const [id, job] of advisorJobs.entries()) {
-    if (Date.parse(job.updatedAt) < cutoff) advisorJobs.delete(id);
-  }
-}
-
-setInterval(cleanupAdvisorJobs, 60_000);
-
-function advisorRolesFromBody(body: { roles?: unknown; mode?: unknown }): { mode: 'team_review' | 'execution' | 'custom'; roles: string[] } {
-  const allowed = new Set(['architect', 'planner', 'executor', 'reviewer', 'qa', 'audit', 'general', 'composer', 'composer_judge_primary', 'composer_judge_secondary', 'composer_judge_tertiary']);
-  if (Array.isArray(body.roles) && body.roles.length) {
-    const roles = body.roles.map((r) => String(r)).filter((r) => allowed.has(r)).slice(0, 6);
-    if (!roles.length) throw new HttpError(400, 'roles must include at least one allowed role');
-    return { mode: 'custom', roles };
-  }
-  const mode = body.mode === 'execution' ? 'execution' : 'team_review';
-  return { mode, roles: mode === 'execution' ? ['architect', 'planner', 'executor', 'reviewer', 'audit'] : ['reviewer', 'audit', 'qa'] };
-}
-
-function advisorQueueSnapshot(): { maxActiveBatches: number; activeBatches: number; queueDepth: number } {
-  const { maxActiveBatches } = advisorConcurrencyConfig();
-  return { maxActiveBatches, activeBatches: activeAdvisorBatches, queueDepth: advisorQueue.length };
-}
+const advisorJobs = advisorJobManager.getAllJobs();
+function advisorRolesFromBody(body: { roles?: unknown; mode?: unknown }) { return advisorJobManager.rolesFromBody(body); }
+function enqueueAdvisorJob(job: AdvisorJobState, role: ContextPackRole, timeoutMs: number) { advisorJobManager.enqueueJob(job, role, timeoutMs); }
+function advisorQueueSnapshot() { return advisorJobManager.queueSnapshot(); }
 
 function redactEnvName(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -588,168 +517,6 @@ function sanitizeExternalWorkerTools(value: unknown): ExternalWorkerTool[] | und
   const allowed = new Set(['opencode', 'claude-code']);
   const tools = value.filter((tool): tool is ExternalWorkerTool => typeof tool === 'string' && allowed.has(tool)).slice(0, 2);
   return tools.length ? tools : undefined;
-}
-
-function appendAdvisorJobLog(event: Record<string, unknown>): void {
-  try {
-    const dir = join(env.HERMES_ROOT, 'Hermes', 'evidence', 'advisor-runs');
-    mkdirSync(dir, { recursive: true });
-    appendFileSync(join(dir, 'job-log.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n', 'utf8');
-  } catch {
-    // best-effort runtime visibility only
-  }
-}
-
-function refreshAdvisorQueuePositions(): void {
-  advisorQueue.forEach((entry, index) => {
-    entry.job.queuePosition = index + 1;
-    entry.job.concurrency = advisorQueueSnapshot();
-    entry.job.updatedAt = new Date().toISOString();
-  });
-}
-
-function drainAdvisorQueue(): void {
-  const { maxActiveBatches } = advisorConcurrencyConfig();
-  while (activeAdvisorBatches < maxActiveBatches && advisorQueue.length > 0) {
-    const index = advisorQueue.findIndex((entry) => !advisorJobNeedsProjectLock(entry.job) || !activeAdvisorProjectLocks.has(entry.job.projectSlug));
-    if (index < 0) break;
-    const [next] = advisorQueue.splice(index, 1);
-    if (!next) break;
-    next.job.queuePosition = undefined;
-    runAdvisorJob(next.job, next.role, next.timeoutMs);
-  }
-  refreshAdvisorQueuePositions();
-}
-
-function enqueueAdvisorJob(job: AdvisorJobState, role: ContextPackRole, timeoutMs: number): void {
-  const { maxActiveBatches, maxQueueDepth } = advisorConcurrencyConfig();
-  job.queuedAt = new Date().toISOString();
-  const locked = advisorJobNeedsProjectLock(job) && activeAdvisorProjectLocks.has(job.projectSlug);
-  if (!locked && activeAdvisorBatches < maxActiveBatches) {
-    runAdvisorJob(job, role, timeoutMs);
-    return;
-  }
-  if (advisorQueue.length >= maxQueueDepth) {
-    job.status = 'error';
-    job.error = 'advisor queue full';
-    job.concurrency = advisorQueueSnapshot();
-    job.updatedAt = new Date().toISOString();
-    return;
-  }
-  advisorQueue.push({ job, role, timeoutMs });
-  job.status = 'accepted';
-  job.queuePosition = advisorQueue.length;
-  job.concurrency = advisorQueueSnapshot();
-  job.updatedAt = new Date().toISOString();
-}
-
-function advisorRoleModelOverrides(roles: string[], slotIndex: number): Record<string, string> {
-  try {
-    const configPath = join(env.HERMES_ROOT, 'config', 'hermes-llm.json');
-    if (!existsSync(configPath)) return {};
-    const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as { parallel?: { roles?: Record<string, string[]> } };
-    const pools = parsed.parallel?.roles || {};
-    const out: Record<string, string> = {};
-    for (const r of roles) {
-      const pool = Array.isArray(pools[r]) ? pools[r].filter((m): m is string => typeof m === 'string' && m.trim().length > 0) : [];
-      if (pool.length) out[r] = pool[slotIndex % pool.length];
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function runAdvisorJob(job: AdvisorJobState, role: ContextPackRole, timeoutMs: number): void {
-  const slotIndex = activeAdvisorBatches;
-  activeAdvisorBatches += 1;
-  const lockedProject = advisorJobNeedsProjectLock(job) ? job.projectSlug : null;
-  if (lockedProject) activeAdvisorProjectLocks.add(lockedProject);
-  job.concurrency = advisorQueueSnapshot();
-  setTimeout(async () => {
-    try {
-      job.status = 'running';
-      job.startedAt = new Date().toISOString();
-      job.updatedAt = job.startedAt;
-      job.concurrency = advisorQueueSnapshot();
-      const pack = buildContextPack({ hermesRoot: env.HERMES_ROOT, projectSlug: job.projectSlug, userInput: job.input, role, pmApproved: job.pmApproved, approvalScope: job.approvalScope ?? undefined });
-      const route = routeTask({ userInput: job.input, mission: pack.mission.classification, evidence: pack.evidence.hits, memoryHit: false });
-      job.summary = summarizeContextPack(pack);
-      job.route = { complexity: route.complexity, primaryRole: route.primaryRole, escalateTo: route.escalateTo, maxIterations: route.maxIterations, verdict: route.verdict, reason: route.reason };
-      job.authority = pack.authority;
-      job.runtime = runtimeStateSummary();
-      const pipeline = job.roles.map((r) => ({ role: r as any, timeoutMs, required: true, fallback: 'escalate' as const }));
-      const jobLlm = createLlmClient(env.HERMES_ROOT, {
-        default: env.HERMES_LLM_MODEL_DEFAULT,
-        rag: env.HERMES_LLM_MODEL_RAG,
-        audit: env.HERMES_LLM_MODEL_AUDIT,
-        reviewer: env.HERMES_LLM_MODEL_REVIEWER,
-        planner: env.HERMES_LLM_MODEL_PLANNER,
-        executor: env.HERMES_LLM_MODEL_EXECUTOR,
-      }, { projectSlug: job.projectSlug });
-      const modelOverrides = Object.keys(job.requestedModelOverrides || {}).length
-        ? job.requestedModelOverrides || {}
-        : advisorRoleModelOverrides(job.roles, slotIndex);
-      job.slotIndex = slotIndex;
-      job.modelOverrides = modelOverrides;
-      job.updatedAt = new Date().toISOString();
-      console.info(`[advisor-job] ${job.id} slot=${slotIndex} roles=${job.roles.join(',')} models=${JSON.stringify(modelOverrides)}`);
-      appendAdvisorJobLog({ event: 'start', jobId: job.id, projectSlug: job.projectSlug, slotIndex, roles: job.roles, modelOverrides, concurrency: job.concurrency });
-      for (const [overrideRole, model] of Object.entries(modelOverrides)) jobLlm.overrideModel?.(overrideRole, model);
-      const result = await runAdvisorLoop({
-        pack,
-        llm: jobLlm,
-        pipeline,
-        parallel: job.parallel,
-        pmApproved: job.pmApproved,
-        approvalScope: job.approvalScope,
-        strictWorkerJson: job.strictWorkerJson,
-        artifactOnly: job.artifactOnly,
-        safeExecutor: job.safeExecutor,
-        applyPatches: job.applyPatches,
-        allowedFiles: job.allowedFiles,
-        autoLoop: job.autoLoop,
-        maxLoops: job.maxLoops,
-        forcedCommands: job.forcedCommands,
-        externalWorkers: job.externalWorkers,
-        runId: job.id,
-      });
-      job.verdict = result.verdict;
-      job.reason = result.reason;
-      job.blockedByMission = result.blockedByMission;
-      job.stages = result.stages.map((stage) => ({ ...stage }));
-      const degraded = result.stages.some((stage) => stage.status === 'timeout' || stage.status === 'error');
-      job.status = degraded ? 'partial' : 'complete';
-      job.finishedAt = new Date().toISOString();
-      job.updatedAt = job.finishedAt;
-      appendAdvisorJobLog({
-        event: 'finish',
-        jobId: job.id,
-        projectSlug: job.projectSlug,
-        slotIndex: job.slotIndex,
-        status: job.status,
-        verdict: job.verdict,
-        stages: job.stages.map((stage) => ({
-          role: stage.role,
-          status: stage.status,
-          model: stage.model,
-          durationMs: stage.durationMs,
-          attempts: stage.attempts,
-        })),
-      });
-    } catch (err) {
-      job.status = 'error';
-      job.error = err instanceof Error ? err.message : String(err);
-      job.finishedAt = new Date().toISOString();
-      job.updatedAt = job.finishedAt;
-      appendAdvisorJobLog({ event: 'error', jobId: job.id, projectSlug: job.projectSlug, slotIndex: job.slotIndex, error: job.error });
-    } finally {
-      activeAdvisorBatches = Math.max(0, activeAdvisorBatches - 1);
-      if (lockedProject) activeAdvisorProjectLocks.delete(lockedProject);
-      job.concurrency = advisorQueueSnapshot();
-      drainAdvisorQueue();
-    }
-  }, 0);
 }
 
 const ALLOWED_ORIGINS = env.HERMES_V2_ALLOWED_ORIGIN
@@ -878,13 +645,9 @@ function requiresProtection(url: string): boolean {
   return PROTECTED_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 
-type SmokeChecklistItem = { label: string; checked: boolean };
-
 function smartposRepoRoot(): string {
-  // Backward-compat shim for SmartPOS-only sites. Prefer per-project resolution.
   const root = projectRoot(DEFAULTS.PROJECT_SLUG);
   if (root) return root;
-  // Last-ditch fallback: file-relative sibling of Hermes repo (no env dependency).
   return join(HERMES_REPO_ROOT, '..', DEFAULTS.PROJECT_SLUG);
 }
 
@@ -893,451 +656,7 @@ function resolveProjectRootSafe(slug: string): string {
   if (root) return root;
   if (slug === DEFAULTS.PROJECT_SLUG) return smartposRepoRoot();
   if (slug === HERMES_META_SLUG) return HERMES_REPO_ROOT;
-  // unknown -> sibling fallback (will likely not exist; caller should handle)
   return join(HERMES_REPO_ROOT, '..', slug);
-}
-
-function readJsonFileSafe(path: string): unknown | null {
-  try {
-    if (!existsSync(path)) return null;
-    return JSON.parse(readFileSync(path, 'utf8')) as unknown;
-  } catch {
-    return null;
-  }
-}
-
-function latestReportFile(dir: string, prefix: string): string | null {
-  try {
-    if (!existsSync(dir)) return null;
-    const files = readdirSync(dir)
-      .filter((name) => name.startsWith(prefix) && name.endsWith('.json'))
-      .map((name) => join(dir, name))
-      .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
-    return files[0] || null;
-  } catch {
-    return null;
-  }
-}
-
-function smokeChecklistSummary(slug: string = DEFAULTS.PROJECT_SLUG) {
-  const profile = projectProfile(slug);
-  const rel = profile?.smokeChecklist ?? null;
-  const path = resolveProjectFile(slug, rel);
-  if (!path || !existsSync(path)) return { path: path || null, exists: false, total: 0, checked: 0, pending: 0, items: [] as SmokeChecklistItem[], mtime: null as string | null };
-  const stat = statSync(path);
-  const lines = readFileSync(path, 'utf8').split(/\r?\n/);
-  const items = lines
-    .map((line) => line.match(/^\s*- \[([ xX])]\s+(.+)$/))
-    .filter((match): match is RegExpMatchArray => Boolean(match))
-    .map((match) => ({ checked: match[1].toLowerCase() === 'x', label: match[2].trim() }));
-  const checked = items.filter((item) => item.checked).length;
-  return { path, exists: true, total: items.length, checked, pending: items.length - checked, items, mtime: stat.mtime.toISOString() };
-}
-
-// ── Enhanced Smoke Checklist Parser (v2) ─────────────────────────────────────
-
-type SmokeSectionGroup = { label: string; items: SmokeChecklistItem[] };
-type SmokeSection = {
-  id: string;
-  title: string;
-  goal?: string;
-  groups: SmokeSectionGroup[];
-  notes?: { result?: string; screenshot?: string };
-  signoff?: Record<string, string>;
-};
-type SmokeChecklistV2 = {
-  path: string | null;
-  exists: boolean;
-  mtime: string | null;
-  totalItems: number;
-  checkedItems: number;
-  sections: SmokeSection[];
-};
-
-function parseSmokeChecklistV2(slug: string = DEFAULTS.PROJECT_SLUG): SmokeChecklistV2 {
-  const profile = projectProfile(slug);
-  const rel = profile?.smokeChecklist ?? null;
-  const path = resolveProjectFile(slug, rel);
-  if (!path || !existsSync(path)) {
-    return { path: path || null, exists: false, mtime: null, totalItems: 0, checkedItems: 0, sections: [] };
-  }
-  const stat = statSync(path);
-  const raw = readFileSync(path, 'utf8');
-  const lines = raw.split(/\r?\n/);
-
-  const sections: SmokeSection[] = [];
-  let current: SmokeSection | null = null;
-  let currentGroupLabel: string | null = null;
-  let sectionCounter = 0;
-
-  function makeId(title: string): string {
-    const m = title.match(/Smoke\s+(\d+)/i);
-    if (m) return `smoke-${m[1]}`;
-    if (/environment/i.test(title)) return 'env';
-    if (/final/i.test(title)) return 'final';
-    return `section-${++sectionCounter}`;
-  }
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    // Section header (## ...)
-    const h2 = line.match(/^##\s+(.+)$/);
-    if (h2) {
-      const title = h2[1].trim();
-      current = { id: makeId(title), title, groups: [], notes: {} };
-      currentGroupLabel = null;
-      sections.push(current);
-      continue;
-    }
-
-    // Goal line
-    if (current && /^Goal:\s*/i.test(line.trim())) {
-      current.goal = line.replace(/^Goal:\s*/i, '').trim();
-      continue;
-    }
-
-    // Group label (Steps:, PASS:, Safe manual variant:, Optional disruptive variant:, Expected status:, Observe during ...:, Light check:, Full check:, PM sign-off:)
-    const groupMatch = line.match(/^(Steps|PASS|Safe manual variant|Optional disruptive variant|Expected status|Observe during[^:]*|Light check|Full check|PM sign-off)\s*:\s*$/i);
-    if (groupMatch && current) {
-      currentGroupLabel = groupMatch[1].trim();
-      if (!current.groups.find(g => g.label.toLowerCase() === currentGroupLabel!.toLowerCase())) {
-        current.groups.push({ label: currentGroupLabel!, items: [] });
-      }
-      continue;
-    }
-
-    // Checklist item
-    const checkMatch = line.match(/^\s*- \[([ xX])]\s+(.+)$/);
-    if (checkMatch && current) {
-      const label = checkMatch[2].trim();
-      const checked = checkMatch[1].toLowerCase() === 'x';
-      // Find or create group
-      let group = currentGroupLabel
-        ? current.groups.find(g => g.label.toLowerCase() === currentGroupLabel!.toLowerCase())
-        : current.groups.length > 0 ? current.groups[current.groups.length - 1] : null;
-      if (!group) {
-        group = { label: 'Items', items: [] };
-        current.groups.push(group);
-      }
-      group.items.push({ label, checked });
-      continue;
-    }
-
-    // Notes fields (Result:, Screenshot:)
-    if (current) {
-      const resultMatch = line.match(/^-\s*Result:\s*(.*)$/);
-      if (resultMatch) {
-        if (!current.notes) current.notes = {};
-        current.notes.result = resultMatch[1].trim() || undefined;
-        continue;
-      }
-      const screenshotMatch = line.match(/^-\s*Screenshot(?:\/log)?:\s*(.*)$/);
-      if (screenshotMatch) {
-        if (!current.notes) current.notes = {};
-        current.notes.screenshot = screenshotMatch[1].trim() || undefined;
-        continue;
-      }
-      // PM sign-off fields (Date:, Tester:, Verdict:)
-      if (/^PM sign-off/i.test(line)) {
-        currentGroupLabel = 'PM sign-off';
-        if (!current.groups.find(g => g.label === 'PM sign-off')) {
-          current.groups.push({ label: 'PM sign-off', items: [] });
-        }
-        continue;
-      }
-      const signoffField = line.match(/^-\s*(Date|Tester|Verdict):\s*(.*)$/);
-      if (signoffField && currentGroupLabel === 'PM sign-off') {
-        if (!current.signoff) current.signoff = {};
-        current.signoff[signoffField[1].toLowerCase()] = signoffField[2].trim();
-        continue;
-      }
-    }
-  }
-
-  let totalItems = 0;
-  let checkedItems = 0;
-  for (const s of sections) {
-    for (const g of s.groups) {
-      totalItems += g.items.length;
-      checkedItems += g.items.filter(i => i.checked).length;
-    }
-  }
-
-  return { path, exists: true, mtime: stat.mtime.toISOString(), totalItems, checkedItems, sections };
-}
-
-function rebuildSmokeChecklistMd(sections: SmokeSection[]): string {
-  const lines: string[] = [];
-  lines.push('# SmartPOS Restaurant Runtime — Manual Smoke Checklist');
-  lines.push('');
-  lines.push('Last updated: ' + new Date().toISOString().slice(0, 10));
-  lines.push('Owner: PM / manual tester');
-  lines.push('Branch: `feature/smartpos-redesign`');
-  lines.push('Purpose: PM can smoke when ready without blocking agent audit/execution. Tick results one by one.');
-  lines.push('');
-  lines.push('## Rules');
-  lines.push('');
-  lines.push('- This checklist is product/UI smoke. `tsc PASS` is not enough.');
-  lines.push('- Test as real user, not only static scanner.');
-  lines.push('- If fail, record:');
-  lines.push('  - route');
-  lines.push('  - role');
-  lines.push('  - exact click path');
-  lines.push('  - expected vs actual');
-  lines.push('  - screenshot or console/network note');
-  lines.push('- Do not mark PASS if page only compiles but flow feels broken.');
-
-  for (const section of sections) {
-    lines.push('');
-    lines.push(`## ${section.title}`);
-    if (section.goal) {
-      lines.push('');
-      lines.push(`Goal: ${section.goal}`);
-    }
-    for (const group of section.groups) {
-      // Special handling for PM sign-off
-      if (group.label === 'PM sign-off') {
-        lines.push('');
-        lines.push('PM sign-off:');
-        if (section.signoff) {
-          lines.push(`- Date: ${section.signoff.date || ''}`);
-          lines.push(`- Tester: ${section.signoff.tester || ''}`);
-          lines.push(`- Verdict: ${section.signoff.verdict || ''}`);
-        } else {
-          lines.push('- Date:');
-          lines.push('- Tester:');
-          lines.push('- Verdict: PASS / NEEDS_FIX / BLOCKED');
-        }
-        continue;
-      }
-      lines.push('');
-      lines.push(`${group.label}:`);
-      for (const item of group.items) {
-        lines.push(`- [${item.checked ? 'x' : ' '}] ${item.label}`);
-      }
-    }
-    // Notes
-    if (section.notes && (section.notes.result !== undefined || section.notes.screenshot !== undefined)) {
-      lines.push('');
-      lines.push('Notes:');
-      lines.push(`- Result: ${section.notes.result || ''}`);
-      lines.push(`- Screenshot: ${section.notes.screenshot || ''}`);
-    }
-  }
-
-  return lines.join('\n');
-}
-
-function smokeChecklistV2Payload(slug: string = DEFAULTS.PROJECT_SLUG): SmokeChecklistV2 {
-  return parseSmokeChecklistV2(slug);
-}
-
-function toggleSmokeChecklistItem(slug: string, sectionId: string, groupLabel: string, itemIndex: number, checked: boolean): SmokeChecklistV2 {
-  const parsed = parseSmokeChecklistV2(slug);
-  const section = parsed.sections.find(s => s.id === sectionId);
-  if (!section) throw new HttpError(404, `section '${sectionId}' not found`);
-  const group = section.groups.find(g => g.label === groupLabel);
-  if (!group) throw new HttpError(404, `group '${groupLabel}' not found in section '${sectionId}'`);
-  if (itemIndex < 0 || itemIndex >= group.items.length) throw new HttpError(400, `item index ${itemIndex} out of range`);
-  group.items[itemIndex].checked = checked;
-
-  const profile = projectProfile(slug);
-  const rel = profile?.smokeChecklist ?? null;
-  const path = resolveProjectFile(slug, rel);
-  if (!path) throw new HttpError(500, 'checklist path not configured');
-  const newMd = rebuildSmokeChecklistMd(parsed.sections);
-  writeFileSync(path, newMd, 'utf8');
-  return parseSmokeChecklistV2(slug);
-}
-
-function updateSmokeChecklistNotes(slug: string, sectionId: string, notes: { result?: string; screenshot?: string }): SmokeChecklistV2 {
-  const parsed = parseSmokeChecklistV2(slug);
-  const section = parsed.sections.find(s => s.id === sectionId);
-  if (!section) throw new HttpError(404, `section '${sectionId}' not found`);
-  if (!section.notes) section.notes = {};
-  if (notes.result !== undefined) section.notes.result = notes.result;
-  if (notes.screenshot !== undefined) section.notes.screenshot = notes.screenshot;
-
-  const profile = projectProfile(slug);
-  const rel = profile?.smokeChecklist ?? null;
-  const path = resolveProjectFile(slug, rel);
-  if (!path) throw new HttpError(500, 'checklist path not configured');
-  const newMd = rebuildSmokeChecklistMd(parsed.sections);
-  writeFileSync(path, newMd, 'utf8');
-  return parseSmokeChecklistV2(slug);
-}
-
-function updateSmokeChecklistSignoff(slug: string, sectionId: string, signoff: Record<string, string>): SmokeChecklistV2 {
-  const parsed = parseSmokeChecklistV2(slug);
-  const section = parsed.sections.find(s => s.id === sectionId);
-  if (!section) throw new HttpError(404, `section '${sectionId}' not found`);
-  section.signoff = { ...(section.signoff || {}), ...signoff };
-
-  const profile = projectProfile(slug);
-  const rel = profile?.smokeChecklist ?? null;
-  const path = resolveProjectFile(slug, rel);
-  if (!path) throw new HttpError(500, 'checklist path not configured');
-  const newMd = rebuildSmokeChecklistMd(parsed.sections);
-  writeFileSync(path, newMd, 'utf8');
-  return parseSmokeChecklistV2(slug);
-}
-
-function smokeSummaryPayload(slug: string = DEFAULTS.PROJECT_SLUG) {
-  const profile = projectProfile(slug);
-  const repo = resolveProjectRootSafe(slug);
-  const runtimeRel = profile?.runtimeProbe ?? null;
-  const runtimePath = runtimeRel ? resolveProjectFile(slug, runtimeRel) : null;
-  const juryPath = latestReportFile(join(repo, 'scripts', 'reports'), 'smoke-jury-');
-  const runtime = runtimePath ? readJsonFileSafe(runtimePath) : null;
-  const jury = juryPath ? readJsonFileSafe(juryPath) : null;
-  return {
-    projectSlug: slug,
-    generatedAt: new Date().toISOString(),
-    runtimeProbe: {
-      path: runtimePath,
-      exists: runtimePath ? existsSync(runtimePath) : false,
-      mtime: runtimePath && existsSync(runtimePath) ? statSync(runtimePath).mtime.toISOString() : null,
-      data: runtime,
-    },
-    judge: {
-      path: juryPath,
-      exists: Boolean(juryPath),
-      mtime: juryPath && existsSync(juryPath) ? statSync(juryPath).mtime.toISOString() : null,
-      data: jury,
-    },
-    checklist: smokeChecklistSummary(slug),
-  };
-}
-
-type DashboardPlanSummary = {
-  id: string;
-  title: string;
-  status: string;
-  relativePath: string;
-  updatedAt: string;
-  sizeBytes: number;
-  excerpt: string;
-  tags: string[];
-};
-
-function inferPlanStatus(content: string): string {
-  const status = content.match(/^Status:\s*(.+)$/im)?.[1]?.trim();
-  if (status) return status;
-  if (/\b(DRAFT|PM review required)\b/i.test(content)) return 'draft';
-  if (/\b(BLOCKED|blocker)\b/i.test(content)) return 'needs_review';
-  if (/\b(PASS|completed|done)\b/i.test(content)) return 'active';
-  return 'unknown';
-}
-
-function dashboardPlansPayload() {
-  const plansDir = join(HERMES_REPO_ROOT, 'docs', 'plans');
-  if (!existsSync(plansDir)) {
-    return { generatedAt: new Date().toISOString(), root: plansDir, exists: false, count: 0, plans: [] as DashboardPlanSummary[] };
-  }
-  const plans = readdirSync(plansDir)
-    .filter((name) => name.endsWith('.md'))
-    .map((name) => {
-      const fullPath = join(plansDir, name);
-      const stat = statSync(fullPath);
-      const content = readFileSync(fullPath, 'utf8');
-      const title = content.match(/^#\s+(.+)$/m)?.[1]?.trim() || name.replace(/\.md$/, '').replace(/[_-]+/g, ' ');
-      const excerpt = content
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line && !line.startsWith('#') && !/^Status:/i.test(line) && !/^Date:/i.test(line) && !/^Owner:/i.test(line))
-        .slice(0, 2)
-        .join(' ')
-        .slice(0, 240);
-      const tags = [
-        /dashboard/i.test(name + content) ? 'dashboard' : '',
-        /smoke/i.test(name + content) ? 'smoke' : '',
-        /composer|advisor/i.test(name + content) ? 'composer' : '',
-        /security|gate|policy/i.test(name + content) ? 'governance' : '',
-      ].filter(Boolean);
-      return {
-        id: name.replace(/\.md$/, ''),
-        title,
-        status: inferPlanStatus(content),
-        relativePath: `docs/plans/${name}`,
-        updatedAt: stat.mtime.toISOString(),
-        sizeBytes: stat.size,
-        excerpt,
-        tags,
-      };
-    })
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  return { generatedAt: new Date().toISOString(), root: plansDir, exists: true, count: plans.length, plans };
-}
-
-type DashboardEvidenceSummary = {
-  id: string;
-  name: string;
-  relativePath: string;
-  ext: string;
-  sizeBytes: number;
-  updatedAt: string;
-  preview: string;
-};
-
-function dashboardEvidencePayload() {
-  const evidenceDir = join(HERMES_REPO_ROOT, 'Hermes', 'evidence');
-  if (!existsSync(evidenceDir)) {
-    return { generatedAt: new Date().toISOString(), root: evidenceDir, exists: false, count: 0, items: [] as DashboardEvidenceSummary[] };
-  }
-  const items = readdirSync(evidenceDir)
-    .filter((name) => /\.(md|json|txt|log)$/i.test(name))
-    .map((name): DashboardEvidenceSummary => {
-      const fullPath = join(evidenceDir, name);
-      const stat = statSync(fullPath);
-      const ext = extname(name).slice(1).toLowerCase();
-      let preview = '';
-      try {
-        const raw = readFileSync(fullPath, 'utf8').slice(0, 4096);
-        preview = raw
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter((line) => line && !line.startsWith('#') && !/^---$/.test(line))
-          .slice(0, 2)
-          .join(' ')
-          .slice(0, 220);
-      } catch { preview = ''; }
-      return {
-        id: name,
-        name,
-        relativePath: `Hermes/evidence/${name}`,
-        ext,
-        sizeBytes: stat.size,
-        updatedAt: stat.mtime.toISOString(),
-        preview,
-      };
-    })
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  return { generatedAt: new Date().toISOString(), root: evidenceDir, exists: true, count: items.length, items };
-}
-
-function dashboardSettingsPayload() {
-  const safeBindings = {
-    bind: env.HERMES_V2_BIND || '127.0.0.1',
-    port: env.HERMES_V2_PORT || DEFAULTS.V2_PORT,
-    maxBodyBytes: MAX_BODY_BYTES,
-    maxMessageChars: MAX_MESSAGE_CHARS,
-    trustProxy: TRUST_PROXY,
-  };
-  const runtime = runtimeStateSummary();
-  return {
-    generatedAt: new Date().toISOString(),
-    runtime,
-    server: safeBindings,
-    protectedRoutes: PROTECTED_PREFIXES.slice(),
-    activeProject: activeProjectSlug,
-    knownProjects: listKnownProjects(),
-    notes: [
-      'Read-only settings projection.',
-      'Tokens never leave the server. Rotate via .env (HERMES_V2_API_TOKEN).',
-      'PM gate still required for every write/run action.',
-    ],
-  };
 }
 
 const server = createServer(async (req, res) => {
@@ -1390,15 +709,24 @@ const server = createServer(async (req, res) => {
     defaultProjectSlug: DEFAULTS.PROJECT_SLUG,
     landingHtml,
     dashboardDir: DASHBOARD_DIR,
-    smokeSummaryPayload,
+    smokeSummaryPayload: (slug: string) => smokeSummaryPayload(slug, HERMES_REPO_ROOT),
     smokeChecklistSummary,
     smokeChecklistV2Payload,
     toggleSmokeChecklistItem,
     updateSmokeChecklistNotes,
     updateSmokeChecklistSignoff,
-    dashboardPlansPayload,
-    dashboardEvidencePayload,
-    dashboardSettingsPayload,
+    dashboardPlansPayload: () => dashboardPlansPayload(HERMES_REPO_ROOT),
+    dashboardEvidencePayload: () => dashboardEvidencePayload(HERMES_REPO_ROOT),
+    dashboardSettingsPayload: () => dashboardSettingsPayload({
+      bind: env.HERMES_V2_BIND,
+      port: env.HERMES_V2_PORT || DEFAULTS.V2_PORT,
+      maxBodyBytes: MAX_BODY_BYTES,
+      maxMessageChars: MAX_MESSAGE_CHARS,
+      trustProxy: TRUST_PROXY,
+      protectedPrefixes: PROTECTED_PREFIXES,
+      activeProjectSlug,
+      knownProjects: listKnownProjects().map(p => typeof p === 'string' ? p : p.slug),
+    }),
   })) return;
   if (await routeGovernanceData(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
@@ -1458,7 +786,7 @@ const server = createServer(async (req, res) => {
     runtimeStateSummary,
     llm,
   })) return;
-  // ── Executor pool routes (extracted to routes/executor-pool-routes.ts) ──
+  // â”€â”€ Executor pool routes (extracted to routes/executor-pool-routes.ts) â”€â”€
   if (await routeExecutor(req, res, {
     listPersistedExecutorJobs,
     getPersistedExecutorJob,
@@ -1479,16 +807,7 @@ const server = createServer(async (req, res) => {
     getArtifactDetail,
     canPromoteToKnowledge,
     promoteToKnowledge,
-    resolveProjectIdForArtifact: async (artifactId, fallbackProjectSlug) => {
-      if (!env.HERMES_DATABASE_URL) return null;
-      const { withClient } = await import('./lib/workspace-state.js');
-      return withClient(env.HERMES_DATABASE_URL, async (client) => {
-        const artifact = await client.query(`SELECT project_slug FROM artifact_registry WHERE id = $1`, [artifactId]);
-        const slug = artifact.rows[0]?.project_slug || fallbackProjectSlug;
-        const r = await client.query(`SELECT id FROM projects WHERE slug = $1`, [slug]);
-        return (r.rows[0]?.id as string | undefined) ?? null;
-      });
-    },
+    resolveProjectIdForArtifact,
   })) return;
   if (await routeExternalWorker(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
@@ -1592,7 +911,7 @@ const server = createServer(async (req, res) => {
     readScannerDetail,
   })) return;
 
-  // ── Alerts routes (extracted to routes/alerts-routes.ts) ──
+  // â”€â”€ Alerts routes (extracted to routes/alerts-routes.ts) â”€â”€
   if (await routeAlerts(req, res, {
     databaseUrl: env.HERMES_DATABASE_URL,
     activeProjectSlug,
