@@ -374,7 +374,7 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
     // ponytail: real patches need oldString from file scan — this is placeholder structure
     // Upgrade path: audit-patch-planner outputs actual oldString/newString pairs
     if (patches.length > 0 && patches.every(p => p.oldString)) {
-      const poolResult = runExecutorPool({
+      const poolResult = await runExecutorPool({
         task: `Auto-wire from forensics: ${input.question}`,
         patches,
         allowedFiles: input.allowedFiles,
