@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { answerWithHermesV2 } from '../orchestrator.js';
-import { scanPriorWork } from '../memory.js';
+import { answerWithHermesV2 } from '../core/orchestrator.js';
+import { scanPriorWork } from '../conversation/memory.js';
 
 function fakeRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'hermes-v2-test-'));

@@ -1,4 +1,4 @@
-﻿import 'dotenv/config';
+import 'dotenv/config';
 import { createServer } from 'http';
 import { timingSafeEqual } from 'crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
@@ -6,32 +6,32 @@ import { join, extname, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
 import { z } from 'zod';
-import { parseServerEnv, type ServerEnv, DEFAULTS, localDashboardUrl, bindDisplayLabel, localOriginRegex, DEFAULT_MODEL_ALIAS_MAP } from './lib/runtime-config.js';
-import { createLlmClient, type LlmClient, type LlmRole } from './lib/llm.js';
-import { answerWithHermesV2 } from './lib/orchestrator.js';
-import { memoryStats, memoryAnalytics, memoryGraph } from './lib/memory.js';
-import { listKnownProjects, isKnownProject, projectLabel, projectRoot, projectProfile, resolveProjectFile, HERMES_META_SLUG } from './lib/domain.js';
-import { runtimeStateSummary, runtimeLabel, runtimeMode, isRuntimeEnabled } from './lib/runtime-state.js';
-import { buildContextPack, summarizeContextPack, type ContextPackRole } from './lib/context-pack.js';
-import { runAdvisorLoop } from './lib/advisor-loop.js';
-import { buildHandoffProposal, validateHandoff, executionReadiness } from './lib/handoff.js';
-import { getLlmMetricsSummary, recordLlmMetricPersist } from './lib/llm-metrics.js';
-import { routeTask } from './lib/task-router.js';
-import { sanitizePromptInjection } from './lib/redaction.js';
-import { getCodeIndex } from './lib/code-index.js';
-import { reconcileHighRisk } from './lib/reconcile.js';
-import { searchSourcesForTopic, searchSources } from './lib/search.js';
-import { getRegistryIndex } from './lib/registry-index.js';
-import { storeFeedback } from './lib/memory.js';
-import { backupStatus, buildProjectImportFromPath, controlRoomHealth, detectProjectStack, importProject, listProjects as listControlRoomProjects, readAuditEvents, riskLogs, sessions as listControlRoomSessions, tokenMetrics, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, ingestAuditEventToMemory, learningLoopStatus } from './lib/control-room.js';
-import { acknowledgeAlertById, acknowledgeAlertsBulk, createAlert, listAlerts, type AlertSeverity } from './lib/alerts.js';
-import { getWorkspaceSession, initWorkspaceSession, switchProject as switchWorkspaceProject, type WorkspaceState, type EventSource } from './lib/workspace-state.js';
-import { checkGraphifyStatus, generateGraphifyNotes, graphifyOutputDir, runGraphifyBuild, runGraphifyQuery } from './lib/graphify.js';
-import { listScannerReports, readScannerDetail } from './lib/scanners.js';
-import { buildMdIndex, resolveProjectRoot } from './lib/md-index.js';
-import { recordImplementationEvent, readImplementationEvents } from './lib/impl-events.js';
-import { inferExternalWorkerCraftRole, inferExternalWorkerLane, loadHermesLlmRuntimeConfig, planExternalWorkerBatches, type ExternalWorkerRole, type ExternalWorkerTool } from './lib/external-worker.js';
-import { assignProxiesToKeys, assignProxyToSingleKey } from './lib/nine-router.js';
+import { parseServerEnv, type ServerEnv, DEFAULTS, localDashboardUrl, bindDisplayLabel, localOriginRegex, DEFAULT_MODEL_ALIAS_MAP } from './lib/core/runtime-config.js';
+import { createLlmClient, type LlmClient, type LlmRole } from './lib/core/llm.js';
+import { answerWithHermesV2 } from './lib/core/orchestrator.js';
+import { memoryStats, memoryAnalytics, memoryGraph } from './lib/conversation/memory.js';
+import { listKnownProjects, isKnownProject, projectLabel, projectRoot, projectProfile, resolveProjectFile, HERMES_META_SLUG } from './lib/core/domain.js';
+import { runtimeStateSummary, runtimeLabel, runtimeMode, isRuntimeEnabled } from './lib/core/runtime-state.js';
+import { buildContextPack, summarizeContextPack, type ContextPackRole } from './lib/context/context-pack.js';
+import { runAdvisorLoop } from './lib/persistence/advisor-loop.js';
+import { buildHandoffProposal, validateHandoff, executionReadiness } from './lib/conversation/handoff.js';
+import { getLlmMetricsSummary, recordLlmMetricPersist } from './lib/server/llm-metrics.js';
+import { routeTask } from './lib/tools/task-router.js';
+import { sanitizePromptInjection } from './lib/security/redaction.js';
+import { getCodeIndex } from './lib/search/code-index.js';
+import { reconcileHighRisk } from './lib/tools/reconcile.js';
+import { searchSourcesForTopic, searchSources } from './lib/search/search.js';
+import { getRegistryIndex } from './lib/search/registry-index.js';
+import { storeFeedback } from './lib/conversation/memory.js';
+import { backupStatus, buildProjectImportFromPath, controlRoomHealth, detectProjectStack, importProject, listProjects as listControlRoomProjects, readAuditEvents, riskLogs, sessions as listControlRoomSessions, tokenMetrics, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, ingestAuditEventToMemory, learningLoopStatus } from './lib/reporting/control-room.js';
+import { acknowledgeAlertById, acknowledgeAlertsBulk, createAlert, listAlerts, type AlertSeverity } from './lib/reporting/alerts.js';
+import { getWorkspaceSession, initWorkspaceSession, switchProject as switchWorkspaceProject, type WorkspaceState, type EventSource } from './lib/conversation/workspace-state.js';
+import { checkGraphifyStatus, generateGraphifyNotes, graphifyOutputDir, runGraphifyBuild, runGraphifyQuery } from './lib/integrations/graphify.js';
+import { listScannerReports, readScannerDetail } from './lib/search/scanners.js';
+import { buildMdIndex, resolveProjectRoot } from './lib/search/md-index.js';
+import { recordImplementationEvent, readImplementationEvents } from './lib/reporting/impl-events.js';
+import { inferExternalWorkerCraftRole, inferExternalWorkerLane, loadHermesLlmRuntimeConfig, planExternalWorkerBatches, type ExternalWorkerRole, type ExternalWorkerTool } from './lib/integrations/external-worker.js';
+import { assignProxiesToKeys, assignProxyToSingleKey } from './lib/integrations/nine-router.js';
 import {
   connectMysterium,
   disconnectMysterium,
@@ -39,14 +39,14 @@ import {
   getMysteriumProxyUrl,
   getMysteriumStatus,
   rotateMysterium,
-} from './lib/mysterium.js';
-import { modelDiscoverySnapshot, getAllRoles, clearDiscoveryCache } from './lib/model-discovery.js';
-import { runExecutorPool } from './lib/executor-pool.js';
-import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail, promoteToKnowledge, canPromoteToKnowledge, resolveProjectIdForArtifact } from './lib/executor-persistence.js';
-import { getPersistedAdvisorJob, listPersistedAdvisorJobs } from './lib/advisor-persistence.js';
-import { smokeChecklistSummary, smokeChecklistV2Payload, toggleSmokeChecklistItem, updateSmokeChecklistNotes, updateSmokeChecklistSignoff } from './lib/smoke-checklist.js';
-import { smokeSummaryPayload, dashboardPlansPayload, dashboardEvidencePayload, dashboardSettingsPayload } from './lib/dashboard-payloads.js';
-import { AdvisorJobManager, type AdvisorJobState } from './lib/advisor-job-state.js';
+} from './lib/integrations/mysterium.js';
+import { modelDiscoverySnapshot, getAllRoles, clearDiscoveryCache } from './lib/integrations/model-discovery.js';
+import { runExecutorPool } from './lib/persistence/executor-pool.js';
+import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail, promoteToKnowledge, canPromoteToKnowledge, resolveProjectIdForArtifact } from './lib/persistence/executor-persistence.js';
+import { getPersistedAdvisorJob, listPersistedAdvisorJobs } from './lib/persistence/advisor-persistence.js';
+import { smokeChecklistSummary, smokeChecklistV2Payload, toggleSmokeChecklistItem, updateSmokeChecklistNotes, updateSmokeChecklistSignoff } from './lib/reporting/smoke-checklist.js';
+import { smokeSummaryPayload, dashboardPlansPayload, dashboardEvidencePayload, dashboardSettingsPayload } from './lib/reporting/dashboard-payloads.js';
+import { AdvisorJobManager, type AdvisorJobState } from './lib/persistence/advisor-job-state.js';
 import { routeAlerts } from './routes/alerts-routes.js';
 import { routeExecutor } from './routes/executor-pool-routes.js';
 import { routeMysterium } from './routes/mysterium-routes.js';
@@ -923,7 +923,7 @@ const server = createServer(async (req, res) => {
     acknowledgeAlertsBulk,
     resolveProjectId: async (slug) => {
       if (!env.HERMES_DATABASE_URL) return null;
-      const { withClient } = await import('./lib/workspace-state.js');
+      const { withClient } = await import('./lib/conversation/workspace-state.js');
       return withClient(env.HERMES_DATABASE_URL, async (client) => {
         const r = await client.query(`SELECT id FROM projects WHERE slug = $1`, [slug]);
         return (r.rows[0]?.id as string | undefined) ?? null;

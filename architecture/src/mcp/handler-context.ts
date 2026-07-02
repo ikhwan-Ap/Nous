@@ -8,9 +8,9 @@
  * R2B.4: Added typed LLM client + roles for context/memory/LLM handlers.
  */
 
-import type { ActionGateFlowConfig } from '../lib/action-gate.js';
-import type { LlmClient, LlmRole } from '../lib/llm.js';
-import type { ArtifactRegistry } from '../lib/artifact-registry.js';
+import type { ActionGateFlowConfig } from '../lib/tools/action-gate.js';
+import type { LlmClient, LlmRole } from '../lib/core/llm.js';
+import type { ArtifactRegistry } from '../lib/persistence/artifact-registry.js';
 
 export type McpToolArgs = Record<string, unknown>;
 export type McpToolHandler = (args: McpToolArgs) => Promise<unknown> | unknown;

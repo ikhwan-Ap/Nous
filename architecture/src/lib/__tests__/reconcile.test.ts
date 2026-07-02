@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { reconcileHighRisk, classifyHighRisk } from '../reconcile.js';
-import type { SearchHit } from '../search.js';
+import { reconcileHighRisk, classifyHighRisk } from '../tools/reconcile.js';
+import type { SearchHit } from '../search/search.js';
 import { join } from 'path';
 
 const monorepoRoot = join(process.cwd(), '..', 'my-monorepo');

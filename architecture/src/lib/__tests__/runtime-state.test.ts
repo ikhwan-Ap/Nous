@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isRuntimeEnabled, isAutonomousAllowed, runtimeLabel, runtimeMode, runtimeStateSummary } from '../runtime-state.js';
+import { isRuntimeEnabled, isAutonomousAllowed, runtimeLabel, runtimeMode, runtimeStateSummary } from '../core/runtime-state.js';
 
 test('isRuntimeEnabled accepts true/1/yes (case-insensitive)', () => {
   for (const v of ['true', 'TRUE', '1', 'yes', 'YES']) assert.equal(isRuntimeEnabled(v), true);

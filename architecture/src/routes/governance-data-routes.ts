@@ -137,7 +137,7 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
     try {
       const url = new URL(path, 'http://localhost');
       const limit = Math.min(Number(url.searchParams.get('limit') || '50'), 200);
-      const { getRecentAuditEvents } = await import('../lib/audit-trail.js');
+      const { getRecentAuditEvents } = await import('../lib/analysis/audit-trail.js');
       const events = await getRecentAuditEvents({ databaseUrl: ctx.databaseUrl, projectSlug: ctx.activeProjectSlug, sessionToken: 'server' }, limit);
       json(req, res, ctx, 200, { events, count: events.length });
     } catch (err) {
@@ -198,7 +198,7 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
     try {
       const url = new URL(path, 'http://localhost');
       const slug = (url.searchParams.get('projectSlug') || ctx.activeProjectSlug || ctx.defaultProjectSlug).trim();
-      const { withClient } = await import('../lib/workspace-state.js');
+      const { withClient } = await import('../lib/conversation/workspace-state.js');
       const counts = await withClient(ctx.databaseUrl, async (client) => {
         const q = async (sql: string) => {
           try { const r = await client.query(sql, [slug]); return Number(r.rows[0]?.count || 0); } catch { return null; }

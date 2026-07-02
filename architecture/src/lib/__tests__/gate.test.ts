@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { existsSync, rmSync, writeFileSync } from 'fs';
-import { createHermesGate, defaultGatePersistPath } from '../gate.js';
+import { createHermesGate, defaultGatePersistPath } from '../tools/gate.js';
 
 test('gate starts in developmentTrial state', () => {
   const gate = createHermesGate();

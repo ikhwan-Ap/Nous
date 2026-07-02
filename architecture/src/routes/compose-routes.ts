@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { corsHeaders } from '../lib/http/cors.js';
 import { HttpError } from '../lib/http/errors.js';
 import { readJson } from '../lib/http/json.js';
-import type { ContextPackRole } from '../lib/context-pack.js';
+import type { ContextPackRole } from '../lib/context/context-pack.js';
 
 export interface ComposeRouteContext {
   allowedOrigins: string[];

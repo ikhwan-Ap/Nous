@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyMission } from '../mission-classifier.js';
+import { classifyMission } from '../tools/mission-classifier.js';
 
 const deps = { projectSlug: 'my-monorepo' };
 

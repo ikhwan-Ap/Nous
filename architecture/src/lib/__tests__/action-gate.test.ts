@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { actionGate, cliGate } from '../action-gate.js';
+import { actionGate, cliGate } from '../tools/action-gate.js';
 
 const flowBriefs = {
   rbac: { label: 'RBAC / Permission', file: 'projects/my-monorepo/business_flow_briefs/rbac-permission.md' },

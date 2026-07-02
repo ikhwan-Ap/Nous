@@ -12,7 +12,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { corsHeaders } from '../lib/http/cors.js';
 import { readJson } from '../lib/http/json.js';
 import { HttpError } from '../lib/http/errors.js';
-import type { AlertSeverity, AlertRow, ListAlertsOptions, CreateAlertInput } from '../lib/alerts.js';
+import type { AlertSeverity, AlertRow, ListAlertsOptions, CreateAlertInput } from '../lib/reporting/alerts.js';
 
 export interface AlertsRouteContext {
   databaseUrl: string;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classify } from '../intent.js';
+import { classify } from '../conversation/intent.js';
 
 test('classifies next action', () => {
   assert.equal(classify('apa yang harus dilakukan sekarang'), 'next');

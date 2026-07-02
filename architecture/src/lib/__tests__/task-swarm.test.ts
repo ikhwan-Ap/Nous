@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { runTaskSwarm } from '../task-swarm.js';
+import { runTaskSwarm } from '../tools/task-swarm.js';
 
 function fakeRepo(): string {
   const repo = mkdtempSync(join(tmpdir(), 'hermes-task-swarm-repo-'));

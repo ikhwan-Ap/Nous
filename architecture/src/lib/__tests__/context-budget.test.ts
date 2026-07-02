@@ -1,4 +1,4 @@
-import { checkToolOutputBudget, storeToolOutputArtifact, TOOL_OUTPUT_LIMITS, requestContextCompaction, shouldAutoCompact } from '../context-budget.js';
+import { checkToolOutputBudget, storeToolOutputArtifact, TOOL_OUTPUT_LIMITS, requestContextCompaction, shouldAutoCompact } from '../context/context-budget.js';
 import { strict as assert } from 'assert';
 import { existsSync, readFileSync } from 'fs';
 

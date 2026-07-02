@@ -1,5 +1,5 @@
 import { strict as assert } from 'assert';
-import { detectSignal, deriveToolPolicy } from '../signal-detector.js';
+import { detectSignal, deriveToolPolicy } from '../tools/signal-detector.js';
 
 console.log('🧪 Running Signal Policy Tests...\n');
 

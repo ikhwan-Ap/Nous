@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildStructuredContext, estimateTokens, extractSymbolOutline, createContextSections } from '../context-builder.js';
+import { buildStructuredContext, estimateTokens, extractSymbolOutline, createContextSections } from '../context/context-builder.js';
 
 test('estimateTokens accounts for words, punctuation, and multibyte text', () => {
   assert.equal(estimateTokens(''), 0);

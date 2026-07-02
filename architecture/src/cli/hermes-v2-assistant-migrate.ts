@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import pg from 'pg';
-import { DEFAULTS } from '../lib/runtime-config.js';
+import { DEFAULTS } from '../lib/core/runtime-config.js';
 
 const { Client } = pg;
 const sqlPath = join(process.cwd(), 'architecture', 'db', 'hermes_v2_assistant.sql');

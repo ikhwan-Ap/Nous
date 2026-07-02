@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { buildContextPack } from '../context-pack.js';
-import { runAdvisorLoop } from '../advisor-loop.js';
-import type { LlmClient } from '../llm.js';
-import type { TaskRoute } from '../task-router.js';
+import { buildContextPack } from '../context/context-pack.js';
+import { runAdvisorLoop } from '../persistence/advisor-loop.js';
+import type { LlmClient } from '../core/llm.js';
+import type { TaskRoute } from '../tools/task-router.js';
 
 function fakeRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'hermes-advisor-'));

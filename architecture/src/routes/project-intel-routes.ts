@@ -4,10 +4,10 @@ import { join } from 'path';
 import { corsHeaders } from '../lib/http/cors.js';
 import { HttpError } from '../lib/http/errors.js';
 import { readJson } from '../lib/http/json.js';
-import type { AuditEventInput, ProjectImportInput } from '../lib/control-room.js';
-import type { ProjectProfile } from '../lib/domain.js';
-import type { GraphifyNotesResult, GraphifyQueryResult, GraphifyStatus } from '../lib/graphify.js';
-import type { ScannerDetail, ScannerSummary } from '../lib/scanners.js';
+import type { AuditEventInput, ProjectImportInput } from '../lib/reporting/control-room.js';
+import type { ProjectProfile } from '../lib/core/domain.js';
+import type { GraphifyNotesResult, GraphifyQueryResult, GraphifyStatus } from '../lib/integrations/graphify.js';
+import type { ScannerDetail, ScannerSummary } from '../lib/search/scanners.js';
 
 export interface ProjectIntelRouteContext {
   allowedOrigins: string[];

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { determineEscalationTier, formatEscalationResult, getEscalationVerdict, shouldEscalateToPm } from '../escalation-tier.js';
+import { determineEscalationTier, formatEscalationResult, getEscalationVerdict, shouldEscalateToPm } from '../analysis/escalation-tier.js';
 
 test('determineEscalationTier hard-blocks policy violations', () => {
   const r = determineEscalationTier({

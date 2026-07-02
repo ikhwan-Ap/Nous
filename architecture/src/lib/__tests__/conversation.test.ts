@@ -7,7 +7,7 @@ import {
   formatConversationScopeChoice,
   CONVERSATION_TOPIC_WINDOW,
   type ConversationMessage,
-} from '../conversation.js';
+} from '../conversation/conversation.js';
 
 function userMsg(text: string): ConversationMessage {
   return { role: 'user', content: text };

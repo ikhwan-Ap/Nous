@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { parseWorkerContract, needsJudgeFromContracts, writeWorkerArtifact, applyWorkerPatches, restorePatchBackups, runSafeExecutorCommands } from '../worker-contract.js';
+import { parseWorkerContract, needsJudgeFromContracts, writeWorkerArtifact, applyWorkerPatches, restorePatchBackups, runSafeExecutorCommands } from '../integrations/worker-contract.js';
 
 test('worker contract: parses fenced JSON and normalizes fields', () => {
   const parsed = parseWorkerContract('```json\n{"role":"executor","verdict":"pass","confidence":0.9,"files":["a.ts"],"patchIntent":["fix"],"commands":["git:diff-name-only"],"blockers":[],"needsJudge":false}\n```', 'executor');

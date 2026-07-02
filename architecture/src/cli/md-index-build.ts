@@ -1,6 +1,6 @@
 import 'dotenv/config';
-import { buildMdIndex, resolveProjectRoot } from '../lib/md-index.js';
-import { DEFAULTS } from '../lib/runtime-config.js';
+import { buildMdIndex, resolveProjectRoot } from '../lib/search/md-index.js';
+import { DEFAULTS } from '../lib/core/runtime-config.js';
 
 const hermesRoot = process.env.HERMES_ROOT || process.cwd();
 const projectSlug = process.argv.find((arg) => arg.startsWith('--project='))?.slice('--project='.length)

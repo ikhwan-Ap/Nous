@@ -15,7 +15,7 @@ import {
   runExternalWorkerBatch,
   summarizeExternalWorkerEvidence,
   type ExternalWorkerRunner,
-} from '../external-worker.js';
+} from '../integrations/external-worker.js';
 
 function fakeHermesRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'hermes-external-worker-'));

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { detectChallenge, detectAntiRepeatHints, critique } from '../critic.js';
+import { detectChallenge, detectAntiRepeatHints, critique } from '../composer/critic.js';
 
 test('detectChallenge picks up yakin', () => {
   assert.equal(detectChallenge('yakin gak perlu code change?'), 'are_you_sure');

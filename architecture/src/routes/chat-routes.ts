@@ -2,10 +2,10 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { corsHeaders } from '../lib/http/cors.js';
 import { HttpError } from '../lib/http/errors.js';
 import { readJson } from '../lib/http/json.js';
-import { buildContextPack, type ContextPackRole } from '../lib/context-pack.js';
-import { buildHandoffProposal, executionReadiness, validateHandoff } from '../lib/handoff.js';
-import { runtimeStateSummary } from '../lib/runtime-state.js';
-import { sanitizePromptInjection } from '../lib/redaction.js';
+import { buildContextPack, type ContextPackRole } from '../lib/context/context-pack.js';
+import { buildHandoffProposal, executionReadiness, validateHandoff } from '../lib/conversation/handoff.js';
+import { runtimeStateSummary } from '../lib/core/runtime-state.js';
+import { sanitizePromptInjection } from '../lib/security/redaction.js';
 
 export interface ChatRouteContext {
   allowedOrigins: string[];

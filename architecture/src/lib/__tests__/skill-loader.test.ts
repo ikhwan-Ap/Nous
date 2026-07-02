@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { loadAllSkills, selectSkillsForTask } from '../skill-loader.js';
+import { loadAllSkills, selectSkillsForTask } from '../commands/skill-loader.js';
 
 function skill(root: string, dir: string, body: string): void {
   const full = join(root, 'skills', dir);

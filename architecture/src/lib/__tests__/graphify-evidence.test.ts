@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'fs';
 import { mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { graphifyEvidenceSnippet } from '../graphify.js';
+import { graphifyEvidenceSnippet } from '../integrations/graphify.js';
 
 test('graphify evidence snippet reads existing graph.json', () => {
   const root = mkdtempSync(join(tmpdir(), 'graphify-evidence-'));
