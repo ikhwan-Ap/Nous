@@ -129,7 +129,7 @@ test('external worker: prompt includes strict worker JSON contract', () => {
   const prompt = buildExternalWorkerPrompt('fix thing', 'evidence here');
   assert.match(prompt, /fix thing/);
   assert.match(prompt, /evidence here/);
-  assert.match(prompt, /WAJIB output JSON valid saja/);
+  assert.match(prompt, /CRITICAL.*FINAL output MUST be valid JSON/i);
 });
 
 test('external worker: runner output becomes parsed worker evidence', () => {

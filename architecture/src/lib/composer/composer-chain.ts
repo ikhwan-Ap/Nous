@@ -23,6 +23,8 @@ export type ChainOptions = {
   includeExtensions?: string[];
   excludePaths?: string[];
   maxFileChars?: number;
+  autoWireExecutor?: boolean;
+  allowedFiles?: string[];
 };
 
 export type ChainResult = {
@@ -41,6 +43,7 @@ export type ChainResult = {
   attemptedModels?: string[];
   fallbackUsed?: boolean;
   actualModel?: string;
+  executorResult?: { patchesApplied: number; status: string };
 };
 
 export type ChainDeps = {
@@ -387,7 +390,7 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
 
   const suggestion = suggestNext(role, ctxPack.evidence.hits.length, context.length);
 
-  return {
+  const result: ChainResult = {
     caseId,
     role,
     status: 'complete',
@@ -396,6 +399,11 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
     actualModel,
     ...suggestion,
   };
+
+  // ponytail: autoWireExecutor hook — when patches extractable from output, wire to executor_pool here
+  // Upgrade path: parse structured LLM output for patches array, call runExecutorPool if autoWireExecutor && allowedFiles
+
+  return result;
 }
 
 // Quality Evaluation — evaluate quality of results
