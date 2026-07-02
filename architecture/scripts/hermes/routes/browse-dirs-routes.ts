@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { existsSync, readdirSync, statSync } from 'fs';
 import { isAbsolute, relative, resolve } from 'path';
-import { corsHeaders } from '../http/cors.js';
+import { corsHeaders } from '../lib/http/cors.js';
 
 export interface BrowseDirsRouteContext {
   allowedOrigins: string[];

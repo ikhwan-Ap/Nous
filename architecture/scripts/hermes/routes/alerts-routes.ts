@@ -9,9 +9,9 @@
  *   POST /api/alerts/acknowledge-all          → bulk acknowledge
  */
 import type { IncomingMessage, ServerResponse } from 'http';
-import { corsHeaders } from '../http/cors.js';
-import { readJson } from '../http/json.js';
-import { HttpError } from '../http/errors.js';
+import { corsHeaders } from '../lib/http/cors.js';
+import { readJson } from '../lib/http/json.js';
+import { HttpError } from '../lib/http/errors.js';
 import type { AlertSeverity, AlertRow, ListAlertsOptions, CreateAlertInput } from '../lib/alerts.js';
 
 export interface AlertsRouteContext {

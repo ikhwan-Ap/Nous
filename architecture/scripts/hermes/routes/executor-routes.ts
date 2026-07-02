@@ -3,8 +3,8 @@
  * Extracted from hermes-v2-server.ts (Batch R1).
  */
 import type { IncomingMessage, ServerResponse } from 'http';
-import { corsHeaders } from '../http/cors.js';
-import { HttpError } from '../http/errors.js';
+import { corsHeaders } from '../lib/http/cors.js';
+import { HttpError } from '../lib/http/errors.js';
 
 export interface ExecutorRouteContext {
   listPersistedExecutorJobs: (limit: number) => Promise<Array<Record<string, unknown>>>;

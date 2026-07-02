@@ -1,8 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { randomUUID } from 'crypto';
-import { corsHeaders } from '../http/cors.js';
-import { HttpError } from '../http/errors.js';
-import { readJson } from '../http/json.js';
+import { corsHeaders } from '../lib/http/cors.js';
+import { HttpError } from '../lib/http/errors.js';
+import { readJson } from '../lib/http/json.js';
+import { routeExecutor as routeExecutorRead } from './executor-routes.js';
 import type { ExecutorPoolResult, WorkerPatch } from '../lib/executor-pool.js';
 import type { ExternalWorkerTool } from '../lib/external-worker.js';
 
@@ -117,38 +118,6 @@ async function handleRun(req: IncomingMessage, res: ServerResponse, ctx: Executo
   return true;
 }
 
-async function handleListJobs(req: IncomingMessage, res: ServerResponse, ctx: ExecutorRouteContext) {
-  const headers = corsHeaders(req, ctx.allowedOrigins);
-  try {
-    const jobs = await ctx.listPersistedExecutorJobs(50);
-    res.writeHead(200, { ...headers, 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ generatedAt: new Date().toISOString(), count: jobs.length, jobs }));
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    res.writeHead(500, { ...headers, 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: { message: msg } }));
-  }
-}
-
-async function handleGetJob(req: IncomingMessage, res: ServerResponse, ctx: ExecutorRouteContext) {
-  const headers = corsHeaders(req, ctx.allowedOrigins);
-  try {
-    const id = decodeURIComponent((req.url || '').slice('/api/executor-pool/jobs/'.length).split('?')[0]);
-    const job = await ctx.getPersistedExecutorJob(id);
-    if (!job) {
-      res.writeHead(404, { ...headers, 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: { message: 'executor pool job not found' } }));
-      return;
-    }
-    res.writeHead(200, { ...headers, 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(job));
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    res.writeHead(500, { ...headers, 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: { message: msg } }));
-  }
-}
-
 export async function routeExecutor(
   req: IncomingMessage,
   res: ServerResponse,
@@ -160,16 +129,6 @@ export async function routeExecutor(
     return handleRun(req, res, ctx);
   }
 
-  if (req.method === 'GET' && (url === '/api/executor-pool/jobs' || url.startsWith('/api/executor-pool/jobs?'))) {
-    await handleListJobs(req, res, ctx);
-    return true;
-  }
-
-  if (req.method === 'GET' && url.startsWith('/api/executor-pool/jobs/') && !url.startsWith('/api/executor-pool/jobs?')) {
-    await handleGetJob(req, res, ctx);
-    return true;
-  }
-
-  return false;
+  return routeExecutorRead(req, res, ctx);
 }
 
