@@ -21,7 +21,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
-import { DEFAULTS } from './lib/runtime-config.js';
+import { DEFAULTS } from '../lib/runtime-config.js';
 
 type RetrievalLevel = 'allow_default' | 'allow_task_specific' | 'block_default' | 'context_only';
 type Sensitivity = 'restricted' | 'sensitive_topic' | 'internal';

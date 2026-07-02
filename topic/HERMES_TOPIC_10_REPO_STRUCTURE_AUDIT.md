@@ -1,7 +1,7 @@
 # HERMES_TOPIC_10 — Repository Structure Audit & Cleanup
 
 **Date:** 2026-07-01
-**Status:** IN-ANALYSIS
+**Status:** UPDATED_FOLLOW_UP
 **Scope:** Hermes repo hygiene
 **Artifact:** TOPIC-10
 **Parent:** HERMES_TOPIC series (topic/)
@@ -351,4 +351,16 @@ Most are experiment artifacts — safe to delete or archive.
 
 ---
 
-*Status: IN-ANALYSIS — awaiting PM decisions*
+## Current Truth Update — 2026-07-02
+
+Old inventory counts are stale and should not be used as execution authority. Current posture:
+
+- Runtime/artifact paths are ignored: `.hermes/`, `data/`, `projects/`, `tmp/`, `Hermes/evidence/`, `topic/adjustment-topic/`.
+- Some runtime artifacts were removed from git history going forward; ignored-but-tracked candidates still need explicit review before deletion.
+- Source path rename from `architecture/scripts/hermes/` is deferred by default.
+- Cleanup must be split into: ignored-untracked cleanup, ignored-but-tracked cleanup, tracked source/tool candidates.
+- Destructive cleanup of `framework/`, Docker files, `tools/`, `projects/`, `tmp/`, or root probes is PM-gated.
+
+Next: generate a fresh cleanup diff only after PM approves tracked cleanup scope.
+
+*Status: UPDATED_FOLLOW_UP — old migration commands are historical, not direct instructions.*

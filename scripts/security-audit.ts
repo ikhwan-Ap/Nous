@@ -1,4 +1,4 @@
-import { runSecurityAudit } from '../architecture/scripts/hermes/security-audit.js';
+import { runSecurityAudit } from '../architecture/scripts/hermes/cli/security-audit.js';
 
 const result = runSecurityAudit();
 console.log(JSON.stringify(result, null, 2));

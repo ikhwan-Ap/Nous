@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { DEFAULTS } from './lib/runtime-config.js';
+import { DEFAULTS } from '../lib/runtime-config.js';
 
 type DocumentMetadata = {
   path: string;

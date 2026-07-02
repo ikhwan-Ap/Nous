@@ -40,7 +40,7 @@ export {
 } from './artifact-lifecycle.js';
 
 // Artifact query
-export { listArtifacts, getArtifactDetail } from './artifact-query.js';
+export { listArtifacts, getArtifactDetail, resolveProjectIdForArtifact } from './artifact-query.js';
 
 // Artifact retention
 export {

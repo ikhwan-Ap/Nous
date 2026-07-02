@@ -1,9 +1,9 @@
 import 'dotenv/config';
 import { writeFileSync } from 'fs';
 import { join } from 'path';
-import { createLlmClient } from './lib/llm.js';
-import { answerWithHermesV2, type HermesAwareness } from './lib/orchestrator.js';
-import { DEFAULTS } from './lib/runtime-config.js';
+import { createLlmClient } from '../lib/llm.js';
+import { answerWithHermesV2, type HermesAwareness } from '../lib/orchestrator.js';
+import { DEFAULTS } from '../lib/runtime-config.js';
 
 const root = process.env.HERMES_ROOT || process.cwd();
 const projectSlug = process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;

@@ -12,6 +12,10 @@ export type ParallelResult = {
     nextAction: string;
     evidence: string[];
     conflicts: string[];
+    suggestedNext: string[];
+    evidenceGaps: string[];
+    canGoToExecution: boolean;
+    requiresPmApproval: boolean;
   };
   timestamp: string;
   pmNote: string;
@@ -37,6 +41,10 @@ export function aggregateResults(caseId: string, mode: 'light' | 'team_review' |
         nextAction: 'PM review: all roles failed',
         evidence: [],
         conflicts: [],
+        suggestedNext: [],
+        evidenceGaps: [],
+        canGoToExecution: false,
+        requiresPmApproval: true,
       },
       timestamp: new Date().toISOString(),
       pmNote: 'All roles failed. PM must review.',
@@ -48,9 +56,15 @@ export function aggregateResults(caseId: string, mode: 'light' | 'team_review' |
   const allNonBlockers: string[] = [];
   const allEvidence: string[] = [];
   const allConflicts: string[] = [];
+  const allSuggestedNext: string[] = [];
+  const allEvidenceGaps: string[] = [];
   let totalConfidence = 0;
+  let confidenceCount = 0;
 
   for (const result of validResults) {
+    allSuggestedNext.push(...result.suggestedNext);
+    allEvidenceGaps.push(...result.evidenceGaps);
+    if (result.requiresPmApproval) allBlockers.push(`${result.role}: PM approval required`);
     const output = result.output;
     if (output?.summary) {
       try {
@@ -58,7 +72,10 @@ export function aggregateResults(caseId: string, mode: 'light' | 'team_review' |
         if (parsed.blockers) allBlockers.push(...parsed.blockers);
         if (parsed.non_blockers) allNonBlockers.push(...parsed.non_blockers);
         if (parsed.evidence) allEvidence.push(...parsed.evidence);
-        if (parsed.confidence) totalConfidence += parsed.confidence;
+        if (typeof parsed.confidence === 'number') {
+          totalConfidence += parsed.confidence;
+          confidenceCount += 1;
+        }
       } catch {
         // Non-structured output, extract text
         if (result.status === 'blocked') {
@@ -84,7 +101,7 @@ export function aggregateResults(caseId: string, mode: 'light' | 'team_review' |
   }
 
   // Calculate average confidence
-  const avgConfidence = validResults.length > 0 ? Math.round(totalConfidence / validResults.length) : 0;
+  const avgConfidence = confidenceCount > 0 ? Math.round(totalConfidence / confidenceCount) : 0;
 
   // Detect conflicts
   const uniqueBlockers = [...new Set(allBlockers)];
@@ -94,6 +111,9 @@ export function aggregateResults(caseId: string, mode: 'light' | 'team_review' |
   if (hasMixed) {
     allConflicts.push('Mixed verdicts from roles: some PASS, some BLOCKED');
   }
+
+  const requiresPmApproval = validResults.some(r => r.requiresPmApproval || r.output?.requiresPmApproval) || verdict !== 'PASS';
+  const canGoToExecution = verdict === 'PASS' && !requiresPmApproval && validResults.some(r => r.canGoToExecution);
 
   // Determine next action
   let nextAction: string;
@@ -117,6 +137,10 @@ export function aggregateResults(caseId: string, mode: 'light' | 'team_review' |
       nextAction,
       evidence: [...new Set(allEvidence)],
       conflicts: allConflicts,
+      suggestedNext: [...new Set(allSuggestedNext)],
+      evidenceGaps: [...new Set(allEvidenceGaps)],
+      canGoToExecution,
+      requiresPmApproval,
     },
     timestamp: new Date().toISOString(),
     pmNote: verdict === 'PASS' 
@@ -158,6 +182,9 @@ export function formatParallelResult(result: ParallelResult): string {
       : ['- None']),
     '',
     `Next Action: ${result.merged.nextAction}`,
+    `Requires PM Approval: ${result.merged.requiresPmApproval ? 'YES' : 'NO'}`,
+    `Can Go To Execution: ${result.merged.canGoToExecution ? 'YES' : 'NO'}`,
+    result.merged.suggestedNext.length ? `Suggested Next: ${result.merged.suggestedNext.join(', ')}` : 'Suggested Next: None',
     '',
     `PM Note: ${result.pmNote}`,
     '',

@@ -11,14 +11,14 @@ export type ConflictResolution = {
 export function resolveConflicts(result: ParallelResult): ConflictResolution {
   const { merged, results } = result;
   
-  // If no conflicts, just pass through
+  // If no conflicts, just pass through but preserve PM gate from role outputs.
   if (merged.conflicts.length === 0 && merged.verdict !== 'MIXED') {
     return {
       resolved: true,
-      verdict: merged.verdict,
-      reasoning: 'No conflicts detected. All roles agree.',
-      requiresPmDecision: false,
-      pmNote: 'All roles agree. PM can approve.',
+      verdict: merged.requiresPmApproval ? 'NEEDS_PM_REVIEW' : merged.verdict,
+      reasoning: merged.requiresPmApproval ? 'No conflicts, but at least one role requires PM approval.' : 'No conflicts detected. All roles agree.',
+      requiresPmDecision: merged.requiresPmApproval,
+      pmNote: merged.requiresPmApproval ? 'PM approval required by role output.' : 'All roles agree. PM can approve.',
     };
   }
 

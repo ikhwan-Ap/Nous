@@ -12,6 +12,19 @@ import {
 /**
  * List artifacts with optional filters.
  */
+export async function resolveProjectIdForArtifact(artifactId: string, fallbackProjectSlug: string): Promise<string | null> {
+  const pool = await getPool();
+  if (!pool) return null;
+  const client = await (pool as any).connect();
+  try {
+    const artifact = await client.query(`SELECT project_slug FROM artifact_registry WHERE id = $1`, [artifactId]);
+    const project = await client.query(`SELECT id FROM projects WHERE slug = $1`, [artifact.rows[0]?.project_slug || fallbackProjectSlug]);
+    return (project.rows[0]?.id as string | undefined) ?? null;
+  } finally {
+    client.release();
+  }
+}
+
 export async function listArtifacts(opts: {
   projectSlug?: string;
   type?: string;

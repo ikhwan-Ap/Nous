@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { actionGate } from '../action-gate.js';
+import { actionGate, cliGate } from '../action-gate.js';
 
 const flowBriefs = {
   rbac: { label: 'RBAC / Permission', file: 'projects/my-monorepo/business_flow_briefs/rbac-permission.md' },
@@ -58,4 +58,15 @@ test('rbac read-only audit is not action-gated (falls through)', () => {
 test('rbac access request is gated as allowed_read_only-or-review', () => {
   const out = actionGate('apakah cashier boleh akses accounting?', deps);
   assert.ok(out === null || /Verdict:/.test(out));
+});
+
+test('cliGate requires PM review for package mutation commands', () => {
+  assert.equal(cliGate('npm install left-pad'), 'needs_pm_review');
+  assert.equal(cliGate('pnpm add zod'), 'needs_pm_review');
+  assert.equal(cliGate('yarn remove old-lib'), 'needs_pm_review');
+});
+
+test('cliGate still allows build and test commands', () => {
+  assert.equal(cliGate('npm run typecheck'), 'allowed');
+  assert.equal(cliGate('npx test'), 'allowed');
 });

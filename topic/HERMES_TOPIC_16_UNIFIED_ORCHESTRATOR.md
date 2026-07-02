@@ -1,7 +1,7 @@
 # HERMES_TOPIC_16 — Unified Orchestrator: parallel_composer_chain + forensics merge
 
 **Date:** 2026-07-01
-**Status:** DECISION_NEEDED
+**Status:** UPDATED_FOLLOW_UP
 **Scope:** Merge file-reading capability from forensics into parallel_composer_chain
 **Triggered by:** PM feedback — "2 tools doing overlapping things, LLM bolak-balik gak beres"
 
@@ -151,5 +151,18 @@ Total: 3-4 LLM calls
 2. Should `batch_audit` mode still be accessible via the same tool, or completely internal?
 
 ---
+
+## Current Truth Update — 2026-07-02
+
+Implemented:
+- `project_forensics_scan` is hidden from public MCP surface and kept internal.
+- `batch_audit` exists and is PM-gated.
+- `parallel_composer_chain` accepts/forwards scoped scan parameters in current code path.
+
+Still partial:
+- `evidenceMode: "scoped"` name was not adopted; current modes are `packet_only`, `project_evidence`, `hybrid` plus batch audit handler semantics.
+- Scanner registry/block gating needs verification before broad claims.
+- Forensics artifact migration/retention policy remains open.
+- Normal composer MCP `evidenceMode` exposure should be either documented or removed.
 
 *End of topic*

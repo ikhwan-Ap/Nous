@@ -18,8 +18,10 @@ export function cliGate(command: string): 'allowed' | 'blocked' | 'needs_pm_revi
   // Safe read-only commands
   if (/^(git\s+(status|diff|log|show|branch|rev-parse)|ls|dir|get-childitem|cat|type|get-content|echo|write-output|pwd|get-location|cd|set-location)\b/.test(normalized)) return 'allowed';
   
+  if (/^(npm|yarn|pnpm|npx|uv|python|node)\s+(install|add|remove)\b/.test(normalized)) return 'needs_pm_review';
+  
   // Build/test commands
-  if (/^(npm|yarn|pnpm|npx|uv|python|node)\s+(run|test|build|lint|typecheck|install|add|remove)\b/.test(normalized)) return 'allowed';
+  if (/^(npm|yarn|pnpm|npx|uv|python|node)\s+(run|test|build|lint|typecheck)\b/.test(normalized)) return 'allowed';
   
   // Default to PM review for anything else
   return 'needs_pm_review';

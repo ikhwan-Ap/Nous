@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import pg from 'pg';
-import { DEFAULTS } from './lib/runtime-config.js';
+import { DEFAULTS } from '../lib/runtime-config.js';
 
 const { Client } = pg;
 

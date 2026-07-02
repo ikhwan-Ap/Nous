@@ -74,5 +74,5 @@ Known test noise:
 
 ## Final Posture
 
-Topic 9-16 actionable engineering work is complete.
-Remaining items are PM policy/product decisions, not implementation blockers.
+Topic 9-16 main implementation phases are archived here.
+Remaining follow-ups live in `docs/plans/HERMES_TOPIC_9_TO_16_ADJUSTMENT_FOLLOWUP_PLAN.md`: truth-doc refresh, scoped evidence hardening, swarm correctness, skill spec/tests/budget, architecture docs, and PM-gated cleanup decisions.

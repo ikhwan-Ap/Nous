@@ -2,8 +2,8 @@ import 'dotenv/config';
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import pg from 'pg';
-import { TOPIC_CONFLICTS, ALLOWED_TOPICS } from './lib/constants.js';
-import { DEFAULTS } from './lib/runtime-config.js';
+import { TOPIC_CONFLICTS, ALLOWED_TOPICS } from '../lib/constants.js';
+import { DEFAULTS } from '../lib/runtime-config.js';
 
 const { Client } = pg;
 

@@ -18,7 +18,7 @@
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                    HERMES v2 SERVER (Node.js)                            │
 │                                                                         │
-│   HTTP Server (60+ endpoints)          MCP Server (38 tools, stdio)     │
+│   HTTP Server (60+ endpoints)          MCP Server (42 tools, stdio)     │
 │   ├── /api/ask                         ├── detect_signal                │
 │   ├── /api/graphify/*                  ├── compose_context              │
 │   ├── /api/executor-pool/*             ├── executor_pool                │
@@ -110,7 +110,7 @@ STEP 1: Build (one-time per project, refresh when stale)
 PM clicks "Build Graph" on Dashboard
        │
        ▼
-POST /api/projects/build-graphify { path, slug }
+POST /api/projects/build-graphify { path, projectSlug }
        │
        ▼
 hermes-v2-server.ts
@@ -247,5 +247,18 @@ OPTIONAL (tambah kalau perlu):
 ```
 
 ---
+
+## Current Truth Update — 2026-07-02
+
+This topic is a plain-language snapshot. Living architecture should move under `docs/architecture/`.
+
+Missing/added lanes to track:
+- `task_swarm`: per-target reviewer/audit/qa roles + judge + aggregate.
+- Async executor lane: `executor_dispatch`, `executor_status`, `executor_list`.
+- `batch_audit`: PM-gated heavy audit path.
+- Route modules live under `architecture/scripts/hermes/routes/*`.
+- 9Router has config/model fallback behavior; document provider fallback separately.
+- Failure flows still need explicit diagrams: LLM timeout, DB unavailable, MCP error, Graphify error, PM-gated executor.
+- PostgreSQL table map should be generated from migrations, not hand-guessed.
 
 *End of architecture flow doc*

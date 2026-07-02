@@ -6,12 +6,12 @@
  * Read-only. No SmartPOS mutation. Run: npm run hermes:matrix
  */
 import { join, resolve } from 'path';
-import { classifyProjectContext } from './lib/project-context-router.js';
-import { reconcileHighRisk } from './lib/reconcile.js';
-import { actionGate, type ActionGateFlowConfig } from './lib/action-gate.js';
-import { classifyMission } from './lib/mission-classifier.js';
-import { getTaskIndex, summarizeTaskIndex } from './lib/task-source.js';
-import { DEFAULTS } from './lib/runtime-config.js';
+import { classifyProjectContext } from '../lib/project-context-router.js';
+import { reconcileHighRisk } from '../lib/reconcile.js';
+import { actionGate, type ActionGateFlowConfig } from '../lib/action-gate.js';
+import { classifyMission } from '../lib/mission-classifier.js';
+import { getTaskIndex, summarizeTaskIndex } from '../lib/task-source.js';
+import { DEFAULTS } from '../lib/runtime-config.js';
 
 const HERMES_ROOT = process.env.HERMES_ROOT || resolve(process.cwd());
 const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
