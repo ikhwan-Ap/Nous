@@ -60,12 +60,24 @@ All from initial commit (`3f3d9fb`). Manual dev testing during executor/advisor 
 
 ---
 
-## Batch 2 — Pending
+## Batch 2 — Completed (2026-07-02)
 
-Items to verify:
-- `scripts/security-audit.ts` vs `architecture/scripts/hermes/security-audit.ts` — which is canonical?
-- `limited-rag-answer.ts`, `limited-rag-eval.ts` — still used?
-- `matrix-run.ts`, `hybrid-test-matrix.ts` — still used?
+### Verification results
+
+All candidates verified — **zero deletions**. All are active tooling.
+
+| Script | In package.json? | Evidence | Verdict |
+|--------|-----------------|----------|---------|
+| `scripts/security-audit.ts` | — | 5-line wrapper that imports canonical impl | KEEP (wrapper pattern, not duplicate) |
+| `architecture/.../security-audit.ts` | — | 10KB canonical implementation (secret scanning, env audit) | KEEP (canonical) |
+| `limited-rag-answer.ts` | YES (`rag:limited:answer`) | Task H-T-057 verified, PROGRESS_MAP reference | KEEP |
+| `limited-rag-eval.ts` | YES (`rag:limited:eval`) | Task H-T-056 verified | KEEP |
+| `hybrid-test-matrix.ts` | YES (`hermes:matrix`) | 18-question governance routing test matrix | KEEP |
+| `matrix-run.ts` | NO | 12-scenario orchestrator integration test (awareness/routing) | KEEP (useful regression tool) |
+
+### Notes
+- `scripts/security-audit.ts` was suspected as duplicate but is actually a convenience entrypoint (5 lines importing from canonical).
+- `matrix-run.ts` has no package.json entry — consider adding `"hermes:matrix-run"` later if needed. Not blocking.
 
 ---
 
