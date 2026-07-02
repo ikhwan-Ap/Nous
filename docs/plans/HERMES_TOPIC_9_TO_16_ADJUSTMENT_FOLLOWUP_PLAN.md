@@ -240,10 +240,73 @@ Priority fixes:
 
 ### Phase 5 — Larger Cleanup Decisions
 
-- repo/index cleanup: tracked ignored files, framework/tools/Docker/tmp probes.
-- route ownership cleanup.
-- defer source path rename unless PM explicitly approves.
-- Current PM-gated cleanup inventory: `docs/plans/HERMES_TOPIC_9_TO_16_PHASE5_CLEANUP_DECISIONS.md`.
+Phase 5 scope is **Hermes repo cleanup only**. It is not SmartPOS product work and not new feature delivery.
+
+Included areas:
+
+- `projects/` — tracked curated project evidence + runtime reports; may need move/archive/retention decision before cleanup.
+- `tmp/` — tracked probe/result JSON/SH files; candidate for cleanup only after verifying no scripts/tests still depend on them.
+- `framework/` — legacy/BMAD compatibility docs/scripts; keep/delete/archive depends on PM decision.
+- `tools/myst-network-fix.bat` — likely one-off utility; remove or relocate only if confirmed obsolete.
+- root infra files: `Dockerfile`, `docker-compose.nextchat.yml` — keep unless PM wants infra consolidated or removed.
+- root/duplicate script surface outside main runtime tree:
+  - `scripts/security-audit.ts`
+  - root TS entrypoints that may duplicate `architecture/scripts/hermes/*` behavior or deserve relocation/ownership clarification
+- legacy/stub script surface under `architecture/scripts/hermes/`:
+  - `legacy-smartpos/*` — legacy migration/dry-run helpers; likely archive-or-ignore candidates, not active runtime lane
+  - `projector.stub.ts`
+  - `noise-filter.stub.ts`
+- standalone operational/build scripts under `architecture/scripts/hermes/` that may need categorization into runtime vs tooling vs migration buckets:
+  - `telegram-assistant.ts`
+  - `limited-rag-answer.ts`
+  - `limited-rag-eval.ts`
+  - `metadata-load.ts`, `metadata-query.ts`, `metadata-scaffold.ts`, `metadata-seed.ts`
+  - `registry-build.ts`, `registry-db-seed.ts`
+  - `md-index-build.ts`, `task-index-build.ts`
+  - `artifact-retention.ts`, `decision-rationale-sync.ts`, `hermes-v2-memory-inspect.ts`, `matrix-run.ts`, `hybrid-test-matrix.ts`
+- `architecture/scripts/hermes/lib/*` ownership review:
+  - identify modules that are now compatibility shims, legacy adapters, or no longer primary entrypoints
+  - verify duplicated responsibility is not spread across `lib/*`, `routes/*`, `mcp/*`, and top-level TS entrypoints
+- route ownership cleanup around executor surface:
+  - core logic should stay in `architecture/scripts/hermes/lib/*`
+  - HTTP adapters should stay in `architecture/scripts/hermes/routes/*`
+  - MCP adapters should stay in `architecture/scripts/hermes/mcp/*`
+  - runner entrypoints should stay isolated (e.g. `executor-runner.ts`)
+
+Specific ownership-review hotspots discovered from current repo scan:
+
+- executor surface spans:
+  - `lib/executor-pool.ts`
+  - `lib/executor-dispatch.ts`
+  - `executor-runner.ts`
+  - `routes/executor-routes.ts`
+  - `routes/executor-pool-routes.ts`
+  - `mcp/tool-handlers.ts`
+- compatibility/legacy markers exist in:
+  - `lib/compression-cache.ts`
+  - `lib/executor-job-persistence.ts`
+  - `lib/external-worker.ts`
+  - `lib/graphify.ts`
+  - `lib/advisor-persistence.ts`
+  - `routes/dashboard-routes.ts` (`/dashboard-legacy*` paths)
+
+Deferred by default in this phase:
+
+- source path rename from `architecture/scripts/hermes/`
+- broad repo moves
+- deleting tracked project evidence
+- removing infra/framework/tool files without PM sign-off
+- deleting legacy/stub/helper scripts until runtime/test references are verified
+- collapsing compatibility shims until callers are audited
+
+Execution posture:
+
+- inventory first
+- safe cleanup second
+- destructive delete/move in separate PM-approved diff only
+- for TS/script cleanup: classify each file as one of `runtime_entrypoint`, `tooling`, `migration`, `legacy`, `stub`, `compat_shim`, or `delete_candidate` before action
+
+Current PM-gated cleanup inventory: `docs/plans/HERMES_TOPIC_9_TO_16_PHASE5_CLEANUP_DECISIONS.md`.
 
 ## PM Decisions Needed
 
@@ -292,9 +355,9 @@ Reason:
 | Item | Status | Evidence |
 |------|--------|----------|
 | Shared context in parallel composer core | ✅ DONE | `sharedCtxPack` built once before `runOneRole`, commit c8fd7f0 |
-| Shared project context per swarm | ⏳ OPEN | Per-task context still built separately |
+| Shared project context per swarm | ✅ ALREADY_DONE | `SharedSwarmContext` built once in `runTaskSwarm()`, reused across tasks |
 | Cross-task conflict detection | ✅ ALREADY_FIXED | `conflicts = tasks.flatMap(...)` line 449, `executorReady` gated |
-| Heuristic judge default | ⏳ OPEN | LLM judge still default |
+| Heuristic judge default | ✅ DONE | `task-swarm.ts` now defaults to `judgeMode='heuristic'`; `llm`/`hybrid` opt-in only |
 | Swarm aggregate artifact persistence | ✅ ALREADY_FIXED | `persistTaskSwarmArtifact()` + DB insert |
 
 ### Phase 4 — Skills + Architecture Docs
@@ -304,7 +367,7 @@ Reason:
 | `skills/README.md` spec | ✅ ALREADY_EXISTS | `skills/README.md` present |
 | role/risk-aware skill selection | ✅ ALREADY_DONE | `selectSkillsForTask()` accepts `role` param, line 90 |
 | skill budget cap | ✅ DONE | 8K total, 2K per skill, commit 2a42eda |
-| Architecture living doc | ⏳ OPEN | Not yet moved to `docs/architecture/` |
+| Architecture living doc | ✅ DONE | `docs/architecture/HERMES_LIVING_ARCHITECTURE.md` expanded with async executor, tool inventory, extracted modules |
 
 ### Stale Claims
 
@@ -315,8 +378,16 @@ Reason:
 
 ### Remaining Open Items
 
-- A6: `hermes-v2-server.ts` hotspot (~1530 lines) — deferred, needs design decision
-- Phase 3: Shared project context per swarm
-- Phase 3: Heuristic judge default
-- Phase 4: Architecture living doc
 - Phase 5: Repo cleanup decisions (PM-gated)
+
+### Final Status (Updated 2026-07-02)
+
+- Phase 2: DONE
+- Phase 3: DONE
+- Phase 4: DONE
+- Phase 5: PENDING_PM_DECISION_ONLY
+
+Interpretation:
+
+- Topic 9-16 follow-up implementation work is complete.
+- Remaining work is repo/governance cleanup that must be approved and executed separately under PM gate.
