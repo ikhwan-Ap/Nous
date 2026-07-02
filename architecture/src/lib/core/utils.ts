@@ -75,6 +75,14 @@ export function parseFrontmatter(raw: string): { frontmatter: Record<string, unk
   return { frontmatter: fm, body: match[2].trim() };
 }
 
+/**
+ * Clamp a value between min and max bounds.
+ * @param n - Value to clamp (converted to number)
+ * @param fallback - Default if n is not a finite number
+ * @param min - Minimum bound
+ * @param max - Maximum bound
+ * @returns Clamped integer within [min, max]
+ */
 export function clamp(n: unknown, fallback: number, min: number, max: number): number {
   const v = Number(n);
   if (!Number.isFinite(v)) return fallback;
