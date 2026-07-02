@@ -108,16 +108,73 @@ ALWAYS prefer these tools over guessing. Hermes is an ASSISTANT, not an autonomo
 ## Available MCP tools (hermes-governance)
 
 ```txt
-detect_signal, classify_project_context, reconcile_high_risk, task_index, project_brief, registry_lookup,
-retrieval_failure_message, posture_footer,
-action_gate, mission_boundary_check, runtime_state,
-quiet_decision_lookup, code_index_summary, registry_overview, list_briefs,
-governance_memory_search, critique_answer, governance_health_check, request_context_compaction,
-compose_context, synthesize_with_role, llm_models, record_answer_learning,
-composer_chain, parallel_composer_chain, pm_approve_next_role, promote_to_evidence,
-executor_pool,
+# Signal & Classification
+detect_signal, classify_project_context, reconcile_high_risk
+
+# Task & Project
+task_index, project_brief, registry_lookup, list_briefs
+
+# Response Helpers
+retrieval_failure_message, posture_footer
+
+# Safety Gates
+action_gate, mission_boundary_check, runtime_state
+
+# Evidence & Memory
+quiet_decision_lookup, code_index_summary, registry_overview,
+governance_memory_search, critique_answer, record_answer_learning
+
+# Health & Context
+governance_health_check, request_context_compaction
+
+# Composer (Analysis Lane)
+compose_context, synthesize_with_role, llm_models,
+composer_chain, parallel_composer_chain, pm_approve_next_role, promote_to_evidence
+
+# Executor (Execution Lane)
+executor_pool, executor_dispatch, executor_status, executor_list
+
+# Task Swarm (Parallel File Review)
+task_swarm
+
+# Repo Tools (Git-Aware)
 repo_status, repo_diff_stat, repo_diff_files, repo_diff_hunks,
 repo_show_commit, repo_recent_commits, repo_read_file, repo_search
+
+# Feedback/Decision (PM-Gated)
+feedback_rules
+```
+
+## Source Structure (Updated 2026-07-02)
+
+```
+architecture/src/
+├── server.ts           # Main HTTP server (entrypoint)
+├── mcp-server.ts       # MCP server (entrypoint)
+├── telegram.ts         # Telegram gateway (entrypoint)
+├── executor-runner.ts  # Async executor worker
+├── event-types.ts      # Shared event types
+├── lib/                # Core library (grouped into 14 subfolders)
+│   ├── core/           # orchestrator, llm, runtime-config, utils
+│   ├── persistence/    # executor-*, artifact-*, advisor-*
+│   ├── context/        # context-pack, compression-cache, tokenizer
+│   ├── composer/       # composer-chain, aggregator, critic, qa
+│   ├── analysis/       # audit-*, policy-*, risk-heuristic
+│   ├── tools/          # action-gate, signal-detector, task-*
+│   ├── search/         # search, registry-index, raw-rag
+│   ├── integrations/   # nine-router-*, external-worker, graphify
+│   ├── conversation/   # memory, intent, conversation, small-talk
+│   ├── security/       # redaction, repo-security, repo-tools
+│   ├── commands/       # command-loader, hooks, skill-loader
+│   ├── reporting/      # reports, alerts, control-room, dashboard
+│   ├── server/         # server-helpers, llm-metrics
+│   ├── validation/     # skill-pr-validation
+│   ├── http/           # cors, errors, json
+│   └── __tests__/      # 53 test files
+├── routes/             # HTTP route handlers
+├── mcp/                # MCP handlers/schemas
+├── cli/                # 20 tooling scripts
+└── dashboard/          # Static dashboard assets
 ```
 
 ## Nous & Parallel Execution Rules
@@ -204,7 +261,7 @@ repo_show_commit, repo_recent_commits, repo_read_file, repo_search
 ## Appendix: Architecture Notes (v2.1 — pmApproved wiring)
 
 ### 17. PM APPROVED PROPAGATION (`pmApproved?: boolean`)
-- `pmApproved` field wired end-to-end: `hermes-v2-server.ts` → `orchestrator.ts` → `mission-classifier.ts` → `context-pack.ts`
+- `pmApproved` field wired end-to-end: `server.ts` → `orchestrator.ts` → `mission-classifier.ts` → `context-pack.ts`
 - Default: `pmApproved: false` (no autonomous execution). PM must explicitly set `true` via override/approve gate.
 - In `classifyMission`: question-intent detected as highest priority → early return `general` role (bypass execution gate).
 - In execution gate block: `pmApproved: true` → bypass → treat as `smartpos_analysis` / `ALLOW_READ_ONLY`.
