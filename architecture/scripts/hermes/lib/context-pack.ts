@@ -246,13 +246,20 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
     };
   }
 
-  // ── Skill loading ──
+  // ── Skill loading (A5-FIX: enforce skill budget cap) ──
+  const SKILL_BUDGET_CHARS = 8000;
+  const SKILL_PER_BODY_CAP = 2000;
   const allSkills = loadAllSkills(input.hermesRoot);
-  const selectedSkills = selectSkillsForTask(allSkills, userInput, input.projectSlug);
-  const skillBodies: string[] = selectedSkills.map(s => 
-    `[SKILL: ${s.name}]\n${s.body.slice(0, 4000)}`
-  );
-  if (selectedSkills.length > 0) {
+  const selectedSkills = selectSkillsForTask(allSkills, userInput, input.projectSlug, input.role);
+  const skillBodies: string[] = [];
+  let skillCharsUsed = 0;
+  for (const s of selectedSkills) {
+    const body = `[SKILL: ${s.name}]\n${s.body.slice(0, SKILL_PER_BODY_CAP)}`;
+    if (skillCharsUsed + body.length > SKILL_BUDGET_CHARS) break;
+    skillBodies.push(body);
+    skillCharsUsed += body.length;
+  }
+  if (skillBodies.length > 0) {
     skillBodies.unshift(UNIVERSAL_FINDINGS_SCHEMA);
   }
 
