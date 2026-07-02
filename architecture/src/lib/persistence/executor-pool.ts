@@ -8,15 +8,12 @@
  * Worker Judge: cross-file conflict check after merge outputs.
  * Bounded: only modify files in allowedFiles, reject path else.
  */
-import { join } from 'path';
 import {
-  type WorkerContract,
   type WorkerPatch,
   type PatchApplyResult,
   applyWorkerPatches,
   runSafeExecutorCommands,
   needsJudgeFromContracts,
-  parseWorkerContract,
   writeWorkerArtifact,
 } from '../integrations/worker-contract.js';
 import { actionGate } from '../tools/action-gate.js';

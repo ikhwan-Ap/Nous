@@ -14,6 +14,9 @@ import { evaluatePolicy, formatPolicyAnswer, formatPolicySources, formatPolicyPl
 import { writePolicyAudit } from './lib/analysis/policy-audit.js';
 import { knowledgeCoverage } from './lib/search/coverage.js';
 import { answerWithHermesV2 } from './lib/core/orchestrator.js';
+import { buildContextPack } from './lib/context/context-pack.js';
+import { runAdvisorLoop } from './lib/persistence/advisor-loop.js';
+import { routeTask } from './lib/tools/task-router.js';
 import { memoryStats, formatMemoryStats } from './lib/conversation/memory.js';
 import { rawRagBatch1Search, rawRagBatch2Companion, rawRagTopicList } from './lib/search/raw-rag.js';
 import { metadataSource as metadataSourceFromModule, metadataSourceResult as metadataSourceResultFromModule, sourceTopicList as sourceTopicListFromModule, topicSources, validateSourceGraph as validateSourceGraphFromModule, type MetadataSourceResult, type SourceDeps } from './lib/search/metadata-source.js';
@@ -497,6 +500,22 @@ const commandRegistry: CommandHandler[] = [
   async ({ text }) => {
     const command = matchCommand(text, loadCommands(env.HERMES_ROOT));
     if (!command) return null;
+    
+    // If command has a pipeline, route through advisor loop with that pipeline
+    if (command.pipeline?.length) {
+      const pack = buildContextPack({
+        hermesRoot: env.HERMES_ROOT,
+        monorepoRoot: env.HERMES_ROOT,
+        projectSlug: env.HERMES_PROJECT_SLUG,
+        userInput: text,
+        role: command.pipeline[0]?.role || 'planner',
+      });
+      const route = routeTask({ userInput: text, mission: pack.mission.classification, evidence: [], memoryHit: false });
+      const advisor = await runAdvisorLoop({ pack, llm: llmClient, route, pipeline: command.pipeline });
+      return { name: `declarative_${command.name}`, answer: advisor.reason, detail: safeCell(command.description || text), gateType: 'READ_CONTEXT' };
+    }
+    
+    // Fallback: standard orchestrator path
     const answer = await hermesV2Answer(text, false, true, command.risk === 'high');
     return { name: `declarative_${command.name}`, answer, detail: safeCell(command.description || text), gateType: 'READ_CONTEXT' };
   },

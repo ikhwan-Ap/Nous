@@ -14,9 +14,74 @@
  *   --delete       Delete filesystem payloads (default: false, only mark DB state)
  *   --orphans      Also clean orphaned patch backups for finished jobs (default: true)
  *   --orphan-days  Retention for orphaned backups (default: 7)
+ *   --projects     Also clean projects/ folder (graphify cache, old artifacts)
  */
 
 import 'dotenv/config';
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+
+function cleanProjectsFolder(hermesRoot: string, dryRun: boolean, retentionDays: number): { deleted: number; freedBytes: number } {
+  const projectsDir = join(hermesRoot, 'projects');
+  if (!existsSync(projectsDir)) return { deleted: 0, freedBytes: 0 };
+
+  let deleted = 0;
+  let freedBytes = 0;
+  const cutoff = Date.now() - retentionDays * 86_400_000;
+
+  const purgeDirs = ['.graphify', 'graphify-out'];
+  
+  function walkAndPurge(dir: string) {
+    if (!existsSync(dir)) return;
+    const entries = readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (purgeDirs.includes(entry.name)) {
+          const size = dirSize(full);
+          if (dryRun) {
+            console.log(`  [dry] Would delete: ${full} (~${(size / 1024).toFixed(1)} KB)`);
+          } else {
+            rmSync(full, { recursive: true, force: true });
+            console.log(`  Deleted: ${full} (~${(size / 1024).toFixed(1)} KB)`);
+          }
+          deleted++;
+          freedBytes += size;
+        } else {
+          walkAndPurge(full);
+        }
+      } else if (entry.isFile() && /\.(json|sql)$/i.test(entry.name)) {
+        const stat = statSync(full);
+        if (stat.mtimeMs < cutoff) {
+          if (dryRun) {
+            console.log(`  [dry] Would delete: ${full} (${(stat.size / 1024).toFixed(1)} KB)`);
+          } else {
+            rmSync(full, { force: true });
+            console.log(`  Deleted: ${full}`);
+          }
+          deleted++;
+          freedBytes += stat.size;
+        }
+      }
+    }
+  }
+
+  function dirSize(dir: string): number {
+    let total = 0;
+    try {
+      const entries = readdirSync(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) total += dirSize(full);
+        else total += statSync(full).size;
+      }
+    } catch { /* ignore */ }
+    return total;
+  }
+
+  walkAndPurge(projectsDir);
+  return { deleted, freedBytes };
+}
 
 async function main() {
   const args = process.argv.slice(2);
@@ -24,6 +89,7 @@ async function main() {
   const dryRun = args.includes('--dry-run');
   const deleteFiles = args.includes('--delete');
   const skipOrphans = args.includes('--no-orphans');
+  const cleanProjects = args.includes('--projects');
 
   const daysIdx = args.indexOf('--days');
   const retentionDays = daysIdx >= 0 ? parseInt(args[daysIdx + 1] || '14', 10) : 14;
@@ -42,7 +108,18 @@ async function main() {
   console.log(`Types: ${artifactTypes.join(', ')}`);
   console.log(`Delete files: ${deleteFiles}`);
   console.log(`Orphans: ${!skipOrphans}`);
+  console.log(`Projects cleanup: ${cleanProjects}`);
   console.log('');
+
+  // Projects-only mode: can run without DB
+  const hermesRoot = process.env.HERMES_ROOT || process.cwd();
+  if (cleanProjects && !process.env.HERMES_DATABASE_URL) {
+    console.log('No DATABASE_URL — running projects cleanup only.');
+    const projResult = cleanProjectsFolder(hermesRoot, dryRun, retentionDays);
+    console.log(`Projects cleanup: ${projResult.deleted} items, ~${(projResult.freedBytes / 1024 / 1024).toFixed(1)} MB freed`);
+    console.log('\nRetention run complete (projects only).');
+    return;
+  }
 
   const databaseUrl = process.env.HERMES_DATABASE_URL;
   if (!databaseUrl) {
@@ -144,6 +221,13 @@ async function main() {
   // Close pool
   const { closeExecutorPersistencePool } = await import('../lib/persistence/executor-persistence.js');
   await closeExecutorPersistencePool();
+
+  // Projects folder cleanup (graphify cache + old JSON/SQL artifacts)
+  if (cleanProjects) {
+    console.log('\nCleaning projects/ folder...');
+    const projResult = cleanProjectsFolder(hermesRoot, dryRun, retentionDays);
+    console.log(`Projects cleanup: ${projResult.deleted} items, ~${(projResult.freedBytes / 1024 / 1024).toFixed(1)} MB freed`);
+  }
 
   console.log('\nRetention run complete.');
 }
