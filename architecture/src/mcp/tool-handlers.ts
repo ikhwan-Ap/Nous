@@ -1165,6 +1165,59 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         };
       }
 
+      // file_review mode: per-file swarm (internally calls runTaskSwarm)
+      if (requestedMode === 'file_review') {
+        const targets = Array.isArray(args.targets) ? args.targets.map(String).filter(Boolean) : [];
+        if (!targets.length) throw new Error('file_review requires targets array (file paths to review).');
+        const roles: Array<'reviewer' | 'audit' | 'qa'> = Array.isArray(args.roles)
+          ? args.roles.map(String).filter((r): r is 'reviewer' | 'audit' | 'qa' => ['reviewer', 'audit', 'qa'].includes(r))
+          : ['reviewer', 'audit', 'qa'];
+        const { runTaskSwarm } = await import('../lib/tools/task-swarm.js');
+        const projectSlug = projectSlugFromArgs(args);
+        const result = await runTaskSwarm({
+          hermesRoot: ctx.hermesRoot,
+          monorepoRoot: resolveProjectCwd(projectSlug),
+          projectSlug,
+          llm: ctx.llm,
+        }, {
+          question,
+          targets,
+          roles,
+          concurrencyWindow: typeof args.concurrencyWindow === 'number' ? args.concurrencyWindow : 3,
+          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : 30000,
+          staggerMs: typeof args.staggerMs === 'number' ? args.staggerMs : 0,
+          maxFileChars: typeof args.maxFileChars === 'number' ? args.maxFileChars : 6000,
+          maxContextChars: typeof args.maxContextChars === 'number' ? args.maxContextChars : 16000,
+          evidenceMode: args.evidenceMode === 'project_evidence' ? 'project_evidence' : 'packet_only',
+          persistAggregate: args.persistAggregate === true,
+          autoWireExecutor: args.autoWireExecutor === true,
+          allowedFiles: safeFilesList(args.allowedFiles),
+        });
+        return {
+          mode: 'file_review',
+          question: result.question,
+          totalTasks: result.tasks.length,
+          totalElapsedMs: result.totalElapsedMs,
+          summary: result.summary,
+          aggregate: result.aggregate,
+          tasks: result.tasks.map(t => ({
+            target: t.target,
+            verdict: t.judge.verdict,
+            confidence: t.judge.confidence,
+            blockers: t.judge.blockers,
+            roleCount: t.roles.length,
+          })),
+          executorReady: result.aggregate.executorReady,
+          executorPack: result.aggregate.executorReady ? {
+            allowedFiles: result.aggregate.allowedFiles,
+            tasks: result.tasks.map(t => ({ target: t.target, verdict: t.judge.verdict, blockers: t.judge.blockers })),
+          } : undefined,
+          note: result.aggregate.executorReady
+            ? 'Aggregate clean. Ready for executor_pool with allowedFiles from executorPack.'
+            : 'Some tasks need review. Check tasks array for details.',
+        };
+      }
+
       const mode = requestedMode as 'team_review' | 'execution';
       const evidenceModeRaw = String(args.evidenceMode ?? 'packet_only');
       const evidenceMode = ['packet_only', 'project_evidence', 'hybrid'].includes(evidenceModeRaw)

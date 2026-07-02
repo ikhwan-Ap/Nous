@@ -354,7 +354,7 @@ export const TOOLS = [
           items: { type: 'string', enum: ['architect', 'planner', 'reviewer', 'audit', 'qa', 'general'] },
           description: 'Roles yang akan dijalankan paralel. Contoh: ["reviewer","audit","qa"] untuk team_review, atau ["architect","planner","reviewer","audit"] untuk execution.',
         },
-        mode: { type: 'string', enum: ['team_review', 'execution', 'batch_audit'], default: 'team_review', description: 'Mode menentukan role default jika roles tidak diisi. batch_audit = expensive PM-gated project forensics via runProjectForensicsScan; requires pmApproved, includePaths, patterns, roles.' },
+        mode: { type: 'string', enum: ['team_review', 'execution', 'batch_audit', 'file_review'], default: 'team_review', description: 'team_review/execution = multi-role parallel. file_review = per-file swarm (replaces task_swarm). batch_audit = project forensics (heavy, PM-gated).' },
         evidenceMode: { type: 'string', enum: ['packet_only', 'project_evidence', 'hybrid'], default: 'packet_only', description: 'packet_only untuk worker hemat; project_evidence untuk judge/final; hybrid untuk packet + capped context.' },
         targets: { type: 'array', items: { type: 'string' }, description: 'Target files/folders to scan before LLM call.' },
         includePaths: { type: 'array', items: { type: 'string' }, description: 'Paths to scan.' },
