@@ -115,8 +115,57 @@ Clean separation. Merge would add complexity without benefit.
 
 ---
 
-## Batch 4 — Pending (PM decisions)
+## Batch 4 — PM Decisions (2026-07-02)
 
-- `projects/` long-term retention policy
-- Source path rename (`architecture/scripts/hermes/` → shorter)
-- `legacy-smartpos/` + stubs — revisit or permanent skip?
+### 4.1 — `projects/` bootstrap script
+**Decision:** Create `scripts/project-bootstrap.ts`
+**Status:** PENDING
+
+### 4.2 — Source path rename
+**Decision:** DEFERRED indefinitely
+**Reason:** File cleanup more important, avoid churn
+
+### 4.3 — `legacy-smartpos/` + stubs investigation — DONE
+
+**Investigation results:**
+
+| Path | Imported by | package.json | Verdict |
+|------|-------------|--------------|---------|
+| `legacy-smartpos/` (13 files) | Nothing — zero imports | YES but **broken paths** | DELETE |
+| `projector.stub.ts` | Only `legacy-smartpos/phase2-event-dry-run.ts` | — | DELETE |
+| `noise-filter.stub.ts` | Nothing | — | DELETE |
+
+**Root cause:** Files were moved to `legacy-smartpos/` folder but package.json scripts never updated → all 10 script entries point to non-existent paths.
+
+**Deleted files (15 total):**
+- `architecture/scripts/hermes/legacy-smartpos/batch2-companion-build.ts`
+- `architecture/scripts/hermes/legacy-smartpos/batch2-final-merge.ts`
+- `architecture/scripts/hermes/legacy-smartpos/batch2-restricted-triage.ts`
+- `architecture/scripts/hermes/legacy-smartpos/phase2-db-validate.ts`
+- `architecture/scripts/hermes/legacy-smartpos/phase2-event-dry-run.ts`
+- `architecture/scripts/hermes/legacy-smartpos/phase2-sql-dry-run.ts`
+- `architecture/scripts/hermes/legacy-smartpos/phase2c-context-trial.ts`
+- `architecture/scripts/hermes/legacy-smartpos/phase3-curated-answer-eval.ts`
+- `architecture/scripts/hermes/legacy-smartpos/phase3-curated-answer.ts`
+- `architecture/scripts/hermes/legacy-smartpos/phase3-curated-rag-eval.ts`
+- `architecture/scripts/hermes/legacy-smartpos/phase4-runtime-dry-run.ts`
+- `architecture/scripts/hermes/legacy-smartpos/raw-rag-batch1.ts`
+- `architecture/scripts/hermes/legacy-smartpos/raw-sample-inject.ts`
+- `architecture/scripts/hermes/projector.stub.ts`
+- `architecture/scripts/hermes/noise-filter.stub.ts`
+
+**Removed package.json scripts (10 entries):**
+- `raw:sample:inject`
+- `phase2:dry-run`
+- `phase2:sql:dry-run`
+- `phase2:db:validate`
+- `phase2c:context:trial`
+- `phase3:curated:eval`
+- `phase3:curated:answer`
+- `phase3:curated:answer:eval`
+- `phase4:runtime:dry-run`
+- `rag:raw:batch1`
+
+### 4.4 — Dashboard legacy route removal
+**Decision:** Remove `/dashboard-legacy` route (Svelte dashboard is primary now)
+**Status:** PENDING

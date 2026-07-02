@@ -197,11 +197,27 @@ executor-pool-routes.ts (write routes)
 └── imports executor-routes.ts (read routes)
 ```
 
-### Batch 4 — PM decision required (PENDING)
+### Batch 4 — PM decisions
 
-- [ ] `projects/` retention policy — currently gitignored, files on disk. Long-term?
-- [ ] Source path rename (`architecture/scripts/hermes/` → shorter) — proceed or defer indefinitely?
-- [ ] Dashboard legacy route removal timing.
+#### 4.1 — `projects/` bootstrap script — PENDING
+Create `scripts/project-bootstrap.ts` to generate minimal structure for fresh clones.
+
+#### 4.2 — Source path rename — DEFERRED
+`architecture/scripts/hermes/` rename deferred indefinitely. File cleanup more important.
+
+#### 4.3 — `legacy-smartpos/` + stubs — DONE (deleted)
+
+**Investigation:** Zero runtime imports. package.json had 10 broken script entries pointing to moved files.
+
+| Deleted | Count | Reason |
+|---------|-------|--------|
+| `legacy-smartpos/` folder | 13 files | Zero imports, broken package.json refs |
+| `projector.stub.ts` | 1 file | Only used by deleted legacy script |
+| `noise-filter.stub.ts` | 1 file | Zero imports |
+| package.json broken scripts | 10 entries | Pointed to non-existent paths |
+
+#### 4.4 — Dashboard legacy route — PENDING
+Remove `/dashboard-legacy` route. Svelte dashboard is primary now.
 
 ---
 
