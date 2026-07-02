@@ -22,6 +22,7 @@ export function safeCell(value: string): string {
   return value.replace(/\|/g, '/').replace(/\r?\n/g, ' ').slice(0, 240);
 }
 
+/** Generate a timestamped ID with given prefix. */
 export function nowId(prefix: string): string {
   return `${prefix}-${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}`;
 }
