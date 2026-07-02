@@ -27,6 +27,7 @@ export function nowId(prefix: string): string {
   return `${prefix}-${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}`;
 }
 
+/** Extract first txt code block content from markdown string. */
 export function firstCodeBlock(markdown: string): string {
   const match = markdown.match(/```txt\s*([\s\S]*?)```/);
   return match?.[1]?.trim() || 'unknown';
