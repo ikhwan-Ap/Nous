@@ -117,9 +117,38 @@ Clean separation. Merge would add complexity without benefit.
 
 ## Batch 4 — PM Decisions (2026-07-02)
 
-### 4.1 — `projects/` bootstrap script
+### 4.1 — `projects/` bootstrap script — DONE
 **Decision:** Create `scripts/project-bootstrap.ts`
-**Status:** PENDING
+
+**Created:** `scripts/project-bootstrap.ts`
+
+**Usage:**
+```bash
+npm run project:bootstrap              # bootstrap default slug (my-monorepo)
+npm run project:bootstrap -- my-app    # bootstrap custom slug
+```
+
+**Generated structure:**
+```
+projects/
+├── <slug>/
+│   ├── PROJECT_CONTEXT.md           # template with overview/stack/domains
+│   ├── business_flow_briefs/
+│   │   └── .gitkeep
+│   └── md_validation/
+│       └── clean_summaries/
+│           └── .gitkeep
+└── _hermes/                         # hermes self-project (auto-created)
+    ├── PROJECT_CONTEXT.md
+    └── business_flow_briefs/
+        └── .gitkeep
+```
+
+**Fresh clone workflow:**
+1. `git clone <repo>`
+2. `npm install`
+3. `npm run project:bootstrap`
+4. Populate `business_flow_briefs/` and `md_validation/clean_summaries/` with curated evidence
 
 ### 4.2 — Source path rename
 **Decision:** DEFERRED indefinitely

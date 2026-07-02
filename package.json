@@ -10,6 +10,7 @@
     "assistant:dry:watch": "cross-env HERMES_TELEGRAM_DRY_RUN=true tsx watch architecture/scripts/hermes/telegram-assistant.ts",
     "telegram": "npm run assistant",
     "telegram:dry": "npm run assistant:dry",
+    "project:bootstrap": "tsx scripts/project-bootstrap.ts",
     "metadata:scaffold": "tsx architecture/scripts/hermes/metadata-scaffold.ts",
     "metadata:seed": "tsx architecture/scripts/hermes/metadata-seed.ts",
     "metadata:seed:commit": "tsx architecture/scripts/hermes/metadata-seed.ts --commit",
