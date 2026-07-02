@@ -76,3 +76,13 @@ Before starting any mission, classify it first:
 ```
 
 If the answer is category 3 and there is no explicit PM activation, stop and ask for approval.
+
+## PM Activation Semantics
+
+`pmApproved=true` means the PM activation gate for a non-blocked mission is already satisfied.
+
+Generic rule:
+- `BLOCKED` remains blocked unless the specific boundary defines an activation path.
+- `NEEDS_PM_ACTIVATION` + `pmApproved=true` may become `ALLOW` for the same classified scope.
+- Approval must not change the mission category; it only satisfies the activation gate.
+- SmartPOS execution still needs explicit scope/brief/risk policy before product code changes.

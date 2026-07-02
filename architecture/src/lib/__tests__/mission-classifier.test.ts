@@ -49,6 +49,19 @@ test('hermes framework execution needs PM activation', () => {
   assert.equal(r.verdict, 'NEEDS_PM_ACTIVATION');
 });
 
+test('hermes framework migration is not classified as SmartPOS execution', () => {
+  const r = classifyMission('implement Hermes Phase 6 decision_candidates migration', deps);
+  assert.equal(r.category, 'hermes_framework');
+  assert.equal(r.verdict, 'NEEDS_PM_ACTIVATION');
+});
+
+test('pmApproved satisfies activation gate for non-blocked framework execution', () => {
+  const r = classifyMission('implement Hermes Phase 6 decision_candidates migration', { ...deps, pmApproved: true });
+  assert.equal(r.category, 'hermes_framework');
+  assert.equal(r.verdict, 'ALLOW');
+  assert.equal(r.pmActivationRequired, false);
+});
+
 test('general question with no project/hermes signal is allowed read-only', () => {
   const r = classifyMission('apa kabar dunia luar angkasa hari ini', deps);
   assert.equal(r.verdict, 'ALLOW_READ_ONLY');

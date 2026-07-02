@@ -389,9 +389,10 @@ Reason:
 
 ## Phase 6 — Decision Candidates Lifecycle
 
-**Status:** PLANNED
-**Effort:** 4-8 jam (full spec) atau 1-2 jam (simplified)
+**Status:** IN PROGRESS — production-hard completion required, MVP/functional pass is not accepted as done
+**Effort:** 4-8 jam implementation + source review/executor hardening
 **Plan Detail:** `docs/plans/HERMES_PM_APPROVAL_PENDING.md`
+**PM Direction:** FULL SPEC, direct DB, extend `feedback_rules`, multi-project generic, no hardcoded SmartPOS/Hermes-only behavior.
 
 ### Why This Matters
 
@@ -407,6 +408,51 @@ Dan perlu lifecycle yang proper:
 - Detect duplicate/conflict/supersede vs existing rules
 - Track lineage (rule A supersede rule B)
 - Persist ke DB, bukan JSON file
+
+### Impact / Dampak Yang Diharapkan
+
+| Area | Current Pain | Phase 6 Impact |
+|------|--------------|----------------|
+| Context budget | Keputusan PM tersebar di chat history; agent cenderung bawa session panjang untuk mempertahankan konteks. | Keputusan penting dipersist sebagai kandidat/rule searchable di DB; future prompt cukup retrieve summary/evidence yang relevan. |
+| PM decision memory | Koreksi PM seperti "harusnya..." bisa hilang setelah session panjang/compact. | PM correction jadi `decision_candidate` dengan status/lifecycle jelas. |
+| Feedback rules | `feedback_rules` hanya proposal dari critic pattern. | Tool yang sama mengelola critic, chat, artifact, explicit decision tanpa memecah surface MCP. |
+| Audit trail | `.md` rule hasil approve tidak punya lineage DB/supersession. | Candidate punya source, resolver, approval, supersede/retire linkage. |
+| Artifact knowledge | Artifact promotion tidak otomatis terkait keputusan/rule yang lahir dari artifact. | `decision_candidate_artifacts` menghubungkan artifact registry dengan lifecycle keputusan. |
+
+### Risk / Mitigation
+
+| Risk | Impact | Mitigation |
+|------|--------|------------|
+| Detector terlalu noisy | Banyak candidate rendah nilai → PM overload. | Confidence threshold, source quote wajib, `draft`/`pending_pm` terpisah, `defer`/`reject` ringan. |
+| Migration salah dari JSON/rules | Rule lama hilang/duplikat. | One-time migration idempotent, JSON/rules tetap read-only fallback, no delete in 6.F. |
+| Backward compatibility MCP rusak | Existing `feedback_rules stats/list/approve/reject` caller gagal. | Keep old actions; `approve` alias `approve_new`; schema tetap menerima `proposalId`. |
+| DB unavailable | Candidate lifecycle tidak bisa dipakai. | Fallback read-only JSON for old feedback state; write path fail closed dengan error jelas. |
+| Resolver false conflict/duplicate | Candidate valid tertahan atau salah update. | Resolver hanya rekomendasi; PM approval menentukan `approve_new/update/supersede`. |
+| Context saving tidak langsung terasa | Token spike tetap terjadi bila chat/tool output dibawa mentah. | Phase 6 bukan compactor; impact via future retrieval/rule memory. Tetap perlu runtime context trimming terpisah bila spike berulang. |
+
+### Success Metrics
+
+- `feedback_rules` old actions tetap jalan: `stats`, `list`, `approve`, `reject`.
+- New actions jalan: `detect`, `detail`, `approve_new`, `approve_update`, `approve_supersede`, `edit`, `defer`, `retire`.
+- PM chat correction menghasilkan candidate dengan `source_kind='pm_chat'`, `source_quote`, confidence.
+- Artifact-derived candidate punya row di `decision_candidate_artifacts` dan artifact id valid di `artifact_registry`.
+- Resolver menandai minimal: `new`, `duplicate`, `update`, `conflict`, `supersede`.
+- Legacy `data/feedback-loop-state.json` dan `config/rules/*.md` termigrasi idempotent ke DB tanpa menghapus file lama.
+- Future governance answer bisa merujuk candidate/rule DB tanpa membawa seluruh chat history.
+
+### Source Evidence / Current Code Gap Check
+
+| Gap | Current Evidence | Required Phase 6 Work |
+|-----|------------------|-----------------------|
+| Feedback state masih JSON | `architecture/src/lib/composer/feedback-loop.ts:60-90` reads/writes `data/feedback-loop-state.json`. | Add DB persistence for candidates; keep JSON fallback read-only/no-DB. |
+| Proposal type sempit | `RuleProposal` only `patternId/title/description/trigger/action/status` in `feedback-loop.ts:27-38`. | Add `DecisionCandidate` model with type/scope/source/resolution/supersession. |
+| Detector hanya critic pattern | `recordCriticFeedback()` only accepts `CriticFeedback.issue` in `feedback-loop.ts:138-197`. | Add detector for PM chat, artifact, explicit decision, and critic reuse. |
+| Approve writes `.md` directly | `approveProposal()` writes `config/rules/*.md` in `feedback-loop.ts:231-277`. | Approve should update DB lifecycle first; `.md` rule generation stays compatibility/export path. |
+| MCP action surface sempit | `tool-handlers.ts:619-639` only supports `stats/list/approve/reject`. | Extend handler with detect/detail/approve_new/approve_update/approve_supersede/edit/defer/retire. |
+| MCP schema sempit | `tool-schemas.ts:440-449` enum only `stats/list/approve/reject`. | Extend schema while preserving old params/actions. |
+| Artifact registry exists but no candidate link | `artifact_registry`/`artifact_events` tables exist in `architecture/db/migrations/2026-06-25_executor_artifact_persistence.sql:28-56`. | Add `decision_candidate_artifacts` and link validation to artifact registry. |
+| No decision candidate migration | Existing migrations only executor/artifact/advisor/signal/cache/session; no `decision_candidates` table. | Add new migration under `architecture/db/migrations/`. |
+| Source hook exists for critic only | `hook-builtins.ts` imports `recordCriticFeedback`; no PM chat/artifact detector hook found. | Add explicit detection integration point; keep automatic detection conservative. |
 
 ### Sub-phases
 
@@ -467,6 +513,38 @@ type DecisionCandidate = {
 1. Full spec (6.A-F, 4-8 jam) atau simplified (6.A+B+D, 1-2 jam)? **→ FULL SPEC**
 2. JSON first atau langsung DB? **→ LANGSUNG DB**
 3. New MCP tool `decision_candidates` atau extend `feedback_rules`? **→ EXTEND `feedback_rules`**
+
+### Production-Hard Definition of Done
+
+Phase 6 is **not done** until all rows below pass. A functional/MVP pass only means the happy path works.
+
+| Gate | Requirement | Evidence Required |
+|------|-------------|-------------------|
+| Schema | `decision_candidates` + `decision_candidate_artifacts` migration is idempotent and applied to local DB. | migration smoke query confirms both tables. |
+| Multi-project scope | Candidate scope supports `global`, `workspace`, `project` without hardcoded project names. | tests cover project-scoped isolation. |
+| Detector | PM chat, critic, artifact/file, explicit decision inputs produce conservative candidates with source refs. | unit tests for strong/weak/noisy signals. |
+| Resolver | `new`, `duplicate`, `update`, `conflict`, `supersede`, `obsolete` recommendations are deterministic and PM-reviewed. | unit tests for all resolution kinds. |
+| MCP surface | `feedback_rules` old actions still work and new actions are schema + handler wired. | handler smoke tests for `detect/list/detail/edit/approve_*/defer/retire/link_artifact/migrate_legacy`. |
+| Artifact linkage | Candidate-artifact link validates candidate/artifact existence and is idempotent. | DB integration smoke. |
+| Legacy migration | JSON/rules migrate idempotently; old files are not deleted. | migration run twice: second run no duplicate growth. |
+| Safety | Approval lifecycle never auto-applies runtime behavior; PM approval only changes candidate status/lineage. | tests for approve/supersede/retire states. |
+| Validation | `npm run typecheck`, targeted tests, full `npm test`. | command output pass. |
+| Runtime | MCP server restart or direct handler smoke proves new schema/actions load. | smoke result recorded. |
+
+### Parallel Execution Plan
+
+1. Freeze current Phase 6 source/doc context.
+2. Run `parallel_composer_chain` roles `architect`, `planner`, `reviewer`, `audit`, `qa` over:
+   - `architecture/src/lib/persistence/decision-candidates.ts`
+   - `architecture/src/lib/__tests__/decision-candidates.test.ts`
+   - `architecture/src/mcp/tool-handlers.ts`
+   - `architecture/src/mcp/tool-schemas.ts`
+   - `architecture/db/migrations/2026-07-02_decision_candidates.sql`
+   - this plan section
+3. Aggregate findings; if conflict, audit judge decides.
+4. Open bounded executor lane only for approved files above.
+5. Apply mechanical/semi-mechanical fixes from findings.
+6. Validate: migration smoke, MCP handler smoke, typecheck, full tests.
 
 ### Execution Plan (Full Spec)
 

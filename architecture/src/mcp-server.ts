@@ -21,12 +21,27 @@ import './lib/server/mcp-redirect-stdout.js'; // FIRST: redirect console.log/inf
 // ── Fix: CWD is my-monorepo (not hermes dir) when launched via Cline MCP.
 //    dotenv/config alone loads .env from CWD → misses hermes/.env.
 //    HERMES_ROOT not set → llm.ts config path resolves to wrong directory.
-import { resolve, dirname } from 'path';
+import { resolve, dirname, join as pathJoin } from 'path';
 import { fileURLToPath } from 'url';
+import { existsSync, readFileSync } from 'fs';
 import dotenv from 'dotenv';
 
 const __HERMES_MCP_DIR = dirname(fileURLToPath(import.meta.url)); // hermes/architecture/src
-const HERMES_ROOT = process.env.HERMES_ROOT || resolve(__HERMES_MCP_DIR, '..', '..', '..'); // hermes/
+const __HERMES_REPO_ROOT = resolve(__HERMES_MCP_DIR, '..', '..'); // hermes/
+const __ENV_HERMES_ROOT = process.env.HERMES_ROOT ? resolve(process.env.HERMES_ROOT) : '';
+function hasValidLlmConfig(root: string): boolean {
+  const path = pathJoin(root, 'config', 'hermes-llm.json');
+  if (!existsSync(path)) return false;
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+    return Boolean(raw.providers && raw.models && raw.limits);
+  } catch {
+    return false;
+  }
+}
+const HERMES_ROOT = __ENV_HERMES_ROOT && hasValidLlmConfig(__ENV_HERMES_ROOT)
+  ? __ENV_HERMES_ROOT
+  : __HERMES_REPO_ROOT;
 process.env.HERMES_ROOT = HERMES_ROOT;
 dotenv.config({ path: resolve(HERMES_ROOT, '.env'), quiet: true });
 import { join } from 'path';
