@@ -1,8 +1,0 @@
-status: DRAFT_DOMAIN_REGISTRY
-domain: notification
-policy: task_specific_only
-risk_level: medium
-notes:
-  - Notification architecture and PM locks are task-specific.
-  - Do not execute runtime integration without PM approval.
-raw_rag_allowed: false

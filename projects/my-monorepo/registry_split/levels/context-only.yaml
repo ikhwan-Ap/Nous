@@ -1,5 +1,0 @@
-status: DRAFT_LEVEL_REGISTRY
-policy: context_only
-source_batch: T016_BATCH_1000_METADATA_TRIAL.md
-count_from_batch_1000: 134
-rule: usable as historical/process context only, never canonical truth

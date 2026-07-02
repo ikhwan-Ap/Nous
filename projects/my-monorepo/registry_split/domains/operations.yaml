@@ -1,8 +1,0 @@
-status: DRAFT_DOMAIN_REGISTRY
-domain: operations
-policy: task_specific_only
-risk_level: high
-notes:
-  - POS, restaurant, laundry, cashier, refund, and operational flow docs are task-specific.
-  - Must cite conflict matrix before treating old operational bugs as current.
-raw_rag_allowed: false
