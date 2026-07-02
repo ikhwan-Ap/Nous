@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { readFileSync } from 'fs';
 import { extname, join } from 'path';
-import { corsHeaders } from '../http/cors.js';
-import { HttpError } from '../http/errors.js';
-import { readJson } from '../http/json.js';
+import { corsHeaders } from '../lib/http/cors.js';
+import { HttpError } from '../lib/http/errors.js';
+import { readJson } from '../lib/http/json.js';
 
 export interface DashboardRouteContext {
   allowedOrigins: string[];

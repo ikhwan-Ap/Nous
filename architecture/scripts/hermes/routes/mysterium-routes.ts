@@ -11,9 +11,9 @@
  *   GET  /api/mysterium/config    → current mysterium config
  */
 import type { IncomingMessage, ServerResponse } from 'http';
-import { corsHeaders } from '../http/cors.js';
-import { readJson } from '../http/json.js';
-import { HttpError } from '../http/errors.js';
+import { corsHeaders } from '../lib/http/cors.js';
+import { readJson } from '../lib/http/json.js';
+import { HttpError } from '../lib/http/errors.js';
 
 export interface MysteriumRouteContext {
   allowedOrigins: string[];

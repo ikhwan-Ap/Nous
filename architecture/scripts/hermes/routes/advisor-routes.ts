@@ -1,8 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { randomUUID } from 'crypto';
-import { corsHeaders } from '../http/cors.js';
-import { HttpError } from '../http/errors.js';
-import { readJson } from '../http/json.js';
+import { corsHeaders } from '../lib/http/cors.js';
+import { HttpError } from '../lib/http/errors.js';
+import { readJson } from '../lib/http/json.js';
 import type { ContextPackRole } from '../lib/context-pack.js';
 
 export interface AdvisorRouteContext {

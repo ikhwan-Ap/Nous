@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from 'fs';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { join } from 'path';
-import { corsHeaders } from '../http/cors.js';
-import { HttpError } from '../http/errors.js';
-import { readJson } from '../http/json.js';
+import { corsHeaders } from '../lib/http/cors.js';
+import { HttpError } from '../lib/http/errors.js';
+import { readJson } from '../lib/http/json.js';
 import type { AuditEventInput, ProjectImportInput } from '../lib/control-room.js';
 import type { ProjectProfile } from '../lib/domain.js';
 import type { GraphifyNotesResult, GraphifyQueryResult, GraphifyStatus } from '../lib/graphify.js';

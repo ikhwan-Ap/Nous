@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { corsHeaders } from '../http/cors.js';
+import { corsHeaders } from '../lib/http/cors.js';
 
 export interface ControlRoomRouteContext {
   allowedOrigins: string[];
