@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'fs';
-import { spawn, spawnSync } from 'child_process';
+import { spawn, spawnSync, execSync } from 'child_process';
 import { join } from 'path';
-import { WORKER_JSON_CONTRACT_PROMPT, parseWorkerContract, type ContractParseResult } from './worker-contract.js';
+import { WORKER_JSON_CONTRACT_PROMPT, parseWorkerContract, type ContractParseResult, type WorkerPatch } from './worker-contract.js';
 
 export type ExternalWorkerTool = 'opencode' | 'claude-code';
 export type ExternalWorkerRole = 'architect' | 'planner' | 'executor' | 'reviewer' | 'audit' | 'qa' | 'composer' | 'general' | string;
@@ -421,4 +421,99 @@ export function summarizeExternalWorkerEvidence(evidence: ExternalWorkerEvidence
     const parsed = item.parsed.ok ? `parsed=${item.parsed.contract.verdict}/${item.parsed.contract.confidence}` : `parse_error=${item.parsed.reason}`;
     return `${item.batch.id} tool=${item.batch.tool} model=${item.batch.model} exit=${item.exitCode} ${parsed}`;
   }).join('\n');
+}
+
+export type DiffPatch = {
+  path: string;
+  oldString: string;
+  newString: string;
+};
+
+export type EditThenDiffResult = {
+  evidence: ExternalWorkerEvidence;
+  patches: DiffPatch[];
+  diffRaw: string;
+  filesChanged: string[];
+};
+
+function parseGitDiffToPatches(diffOutput: string, allowedFiles: string[]): DiffPatch[] {
+  const patches: DiffPatch[] = [];
+  const allowedSet = new Set(allowedFiles.map(f => f.replace(/\\/g, '/')));
+  const fileSections = diffOutput.split(/^diff --git /m).filter(Boolean);
+
+  for (const section of fileSections) {
+    const headerMatch = section.match(/^a\/(.+?) b\/(.+?)$/m);
+    if (!headerMatch) continue;
+    const filePath = headerMatch[2].replace(/\\/g, '/');
+    if (allowedSet.size > 0 && !allowedSet.has(filePath)) continue;
+
+    const hunks = section.split(/^@@/m).slice(1);
+    for (const hunk of hunks) {
+      const lines = hunk.split('\n');
+      const oldLines: string[] = [];
+      const newLines: string[] = [];
+      for (const line of lines.slice(1)) {
+        if (line.startsWith('-') && !line.startsWith('---')) {
+          oldLines.push(line.slice(1));
+        } else if (line.startsWith('+') && !line.startsWith('+++')) {
+          newLines.push(line.slice(1));
+        } else if (!line.startsWith('\\')) {
+          oldLines.push(line.slice(1) || line);
+          newLines.push(line.slice(1) || line);
+        }
+      }
+      if (oldLines.length || newLines.length) {
+        patches.push({
+          path: filePath,
+          oldString: oldLines.join('\n'),
+          newString: newLines.join('\n'),
+        });
+      }
+    }
+  }
+  return patches;
+}
+
+export function buildEditTaskPrompt(task: string, allowedFiles: string[]): string {
+  return [
+    task.trim(),
+    '',
+    '## Allowed files',
+    allowedFiles.map(f => `- ${f}`).join('\n'),
+    '',
+    '## Instructions',
+    'Edit the files directly to complete the task. Only modify files in the allowed list.',
+    'Do NOT output JSON. Just make the edits.',
+  ].join('\n');
+}
+
+export async function runEditThenDiff(input: {
+  batch: ExternalWorkerBatch;
+  task: string;
+  allowedFiles: string[];
+  cwd: string;
+  timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
+}): Promise<EditThenDiffResult> {
+  const started = Date.now();
+  const prompt = buildEditTaskPrompt(input.task, input.allowedFiles);
+  const env = workerRunEnv({ ...input, runId: `edit_${Date.now()}` }, { ...(input.env || process.env) });
+  const built = buildExternalWorkerCommand(input.batch, prompt, env);
+  const result = await spawnAsync(built.command, built.args, workerSpawnOptions(input, built.env));
+  const evidence = evidenceFromResult(input, built.command, built.args, started, result);
+
+  let diffRaw = '';
+  let filesChanged: string[] = [];
+  let patches: DiffPatch[] = [];
+
+  try {
+    diffRaw = execSync('git diff --no-color', { cwd: input.cwd, encoding: 'utf8', timeout: 10000 });
+    const statusOut = execSync('git diff --name-only', { cwd: input.cwd, encoding: 'utf8', timeout: 5000 });
+    filesChanged = statusOut.split('\n').map(s => s.trim()).filter(Boolean);
+    patches = parseGitDiffToPatches(diffRaw, input.allowedFiles);
+  } catch {
+    // git not available or no changes
+  }
+
+  return { evidence, patches, diffRaw, filesChanged };
 }
