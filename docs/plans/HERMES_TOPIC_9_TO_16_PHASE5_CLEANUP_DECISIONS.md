@@ -174,11 +174,28 @@ All verified. Zero deletions needed.
 | `hybrid-test-matrix.ts` | KEEP | Active (`hermes:matrix` in package.json), 18-question governance test |
 | `matrix-run.ts` | KEEP | 12-scenario orchestrator integration test (no package.json entry but useful) |
 
-### Batch 3 — Ownership consolidation (PENDING)
+### Batch 3 — Ownership consolidation — DONE (review only)
 
-- [ ] Audit `lib/executor-job-persistence.ts` callers → merge into `lib/executor-persistence.ts` if safe.
-- [ ] Merge `routes/executor-routes.ts` into `routes/executor-pool-routes.ts` (PM said skip for now — different logic).
-- [ ] Remove `/dashboard-legacy*` route when dashboard v2 confirmed.
+All items reviewed. Zero changes needed — architecture already clean.
+
+| Item | Verdict | Reason |
+|------|---------|--------|
+| `executor-job-persistence.ts` | KEEP | Split module, re-exported via barrel (`executor-persistence.ts`) — correct pattern |
+| Executor routes merge | SKIP | `executor-routes.ts` (read) + `executor-pool-routes.ts` (write+imports read) — clean separation |
+| Dashboard legacy route | DEFERRED | `/dashboard-legacy` in `dashboard-routes.ts:75` — wait for dashboard v2 confirmed |
+
+**Architecture verified:**
+```
+executor-persistence.ts (barrel re-export)
+├── executor-persistence-internal.ts (pool, types)
+├── executor-job-persistence.ts (job CRUD)
+├── artifact-lifecycle.ts
+├── artifact-query.ts
+└── artifact-retention.ts
+
+executor-pool-routes.ts (write routes)
+└── imports executor-routes.ts (read routes)
+```
 
 ### Batch 4 — PM decision required (PENDING)
 
