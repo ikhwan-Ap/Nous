@@ -30,7 +30,7 @@ export type WorkerContract = {
 
 export type ContractParseResult = { ok: true; contract: WorkerContract } | { ok: false; reason: string };
 
-export const WORKER_JSON_CONTRACT_PROMPT = 'WAJIB output JSON valid saja. Return strict JSON with verdict, confidence, files, patchIntent, commands, blockers, needsJudge, and patches.';
+export const WORKER_JSON_CONTRACT_PROMPT = 'CRITICAL: Your FINAL output MUST be valid JSON only. All keys and string values MUST be double-quoted. Example: {"verdict":"PASS","confidence":90,"files":[],"patchIntent":[],"patches":[{"path":"file.ts","oldString":"old","newString":"new"}],"commands":[],"blockers":[],"needsJudge":false}. No markdown, no explanation, ONLY the JSON object.';
 
 export type PatchApplyResult = {
   path: string;
