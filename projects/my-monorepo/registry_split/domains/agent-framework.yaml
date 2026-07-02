@@ -1,9 +1,0 @@
-status: DRAFT_DOMAIN_REGISTRY
-domain: agent_framework
-policy: task_specific_or_context_only
-risk_level: medium
-notes:
-  - final_agent framework docs can inform agent governance.
-  - legacy agent/ docs are context_only.
-  - hermes-mapping/framework remains candidate improvement, not source of truth.
-raw_rag_allowed: false

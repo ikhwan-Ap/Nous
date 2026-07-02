@@ -1,8 +1,0 @@
-{
-  "input": "SmartPOS admin UI tab consistency review. Assess whether all admin module tab toggles use bg-slate-50/80 container with bg-white shadow-sm active pattern consistently. Identify any remaining inconsistencies.",
-  "mode": "execution",
-  "roles": ["architect", "planner", "executor", "reviewer", "audit"],
-  "parallel": false,
-  "pmApproved": false,
-  "timeoutMs": 60000
-}

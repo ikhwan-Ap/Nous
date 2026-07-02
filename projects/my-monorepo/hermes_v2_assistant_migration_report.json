@@ -1,8 +1,0 @@
-{
-  "status": "HERMES_V2_ASSISTANT_MIGRATION_PASS",
-  "generatedAt": "2026-06-06T17:54:06.902Z",
-  "tables": [
-    "assistant_feedback",
-    "assistant_knowledge"
-  ]
-}
