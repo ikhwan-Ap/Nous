@@ -464,9 +464,194 @@ type DecisionCandidate = {
 
 ### PM Decision Required
 
-1. Full spec (6.A-F, 4-8 jam) atau simplified (6.A+B+D, 1-2 jam)?
-2. JSON first atau langsung DB?
-3. New MCP tool `decision_candidates` atau extend `feedback_rules`?
+1. Full spec (6.A-F, 4-8 jam) atau simplified (6.A+B+D, 1-2 jam)? **→ FULL SPEC**
+2. JSON first atau langsung DB? **→ LANGSUNG DB**
+3. New MCP tool `decision_candidates` atau extend `feedback_rules`? **→ EXTEND `feedback_rules`**
+
+### Execution Plan (Full Spec)
+
+#### 6.A — DB Schema (30 min)
+
+Migration file: `migrations/xxx_decision_candidates.sql`
+
+```sql
+CREATE TABLE decision_candidates (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL CHECK (type IN ('rule', 'decision_note', 'workflow_preference', 'evidence_note', 'supersession')),
+  scope TEXT NOT NULL, -- 'global' | 'workspace' | 'project:<slug>'
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  proposed_action TEXT,
+  source_kind TEXT NOT NULL CHECK (source_kind IN ('critic_pattern', 'pm_chat', 'artifact', 'explicit')),
+  source_ref TEXT, -- chat turn id, artifact id, etc
+  source_quote TEXT, -- relevant snippet
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'pending_pm', 'approved', 'rejected', 'deferred', 'superseded', 'retired')),
+  health TEXT DEFAULT 'active' CHECK (health IN ('active', 'stale', 'contradicted', 'superseded', 'retired')),
+  resolution_kind TEXT CHECK (resolution_kind IN ('new', 'duplicate', 'update', 'conflict', 'supersede', 'obsolete')),
+  resolution_target_ids TEXT[], -- ids of related existing items
+  resolution_reason TEXT,
+  supersedes_id TEXT REFERENCES decision_candidates(id),
+  superseded_by_id TEXT REFERENCES decision_candidates(id),
+  confidence INTEGER DEFAULT 50,
+  approved_by TEXT,
+  approved_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE decision_candidate_artifacts (
+  candidate_id TEXT REFERENCES decision_candidates(id) ON DELETE CASCADE,
+  artifact_id TEXT NOT NULL,
+  artifact_type TEXT, -- executor, advisor, swarm, etc
+  relationship TEXT DEFAULT 'source', -- source, derived, supersedes
+  created_at TIMESTAMPTZ DEFAULT now(),
+  PRIMARY KEY (candidate_id, artifact_id)
+);
+
+CREATE INDEX idx_decision_candidates_status ON decision_candidates(status);
+CREATE INDEX idx_decision_candidates_scope ON decision_candidates(scope);
+CREATE INDEX idx_decision_candidates_type ON decision_candidates(type);
+```
+
+#### 6.B — Candidate Detector (1 jam)
+
+File: `lib/composer/candidate-detector.ts`
+
+**Input sources:**
+1. **Critic patterns** — reuse existing `feedback-loop.ts` tracker
+2. **PM chat signals** — detect correction phrases:
+   - "harusnya ...", "yang benar ...", "jangan ... karena ..."
+   - "ini bukan generic", "kalau X, harus Y"
+   - PM explains repeatable principle
+3. **Artifact events** — artifact promoted, plan achieved
+4. **Explicit** — PM says "jadikan rule", "approve this"
+
+**Output:**
+```ts
+type DetectedCandidate = {
+  type: CandidateType;
+  scope: string;
+  title: string;
+  summary: string;
+  sourceKind: SourceKind;
+  sourceRef: string;
+  sourceQuote?: string;
+  confidence: number;
+};
+```
+
+**Integration point:** Hook into `post_answer` or dedicated `/detect_candidates` endpoint.
+
+#### 6.C — Resolver (2 jam)
+
+File: `lib/composer/candidate-resolver.ts`
+
+**Compare candidate against:**
+- Existing `decision_candidates` (approved/pending)
+- Legacy `config/rules/*.md` files
+- `policy_rules` / `policy_proposals` tables (if used)
+
+**Matching dimensions:**
+- scope match
+- type match
+- title/summary similarity (normalized text, optional embedding later)
+- source recency
+
+**Resolution output:**
+```ts
+type CandidateResolution = {
+  kind: 'new' | 'duplicate' | 'update' | 'conflict' | 'supersede' | 'obsolete';
+  targetIds: string[];
+  previousSummary?: string;
+  reason: string;
+};
+```
+
+**Rules:**
+- `duplicate` → don't create, just notify
+- `update` → link to existing, PM decides
+- `conflict` → surface both, PM decides
+- `supersede` → mark old as superseded after approval
+- `new` → proceed normally
+
+#### 6.D — Extend `feedback_rules` MCP Tool (1.5 jam)
+
+File: `mcp/tool-handlers.ts` — extend existing `feedback_rules` handler
+
+**New actions:**
+
+| Action | Params | Description |
+|--------|--------|-------------|
+| `detect` | `{ source?: 'all' \| 'chat' \| 'critic' \| 'artifact' }` | Scan for candidates, return drafts |
+| `list` | `{ status?: string, scope?: string, limit?: number }` | List candidates |
+| `detail` | `{ id: string }` | Full candidate with resolution + related |
+| `approve_new` | `{ id: string }` | Approve as new |
+| `approve_update` | `{ id: string }` | Approve as update to target |
+| `approve_supersede` | `{ id: string }` | Approve and supersede target |
+| `edit` | `{ id: string, title?: string, summary?: string, scope?: string }` | Edit before approve |
+| `reject` | `{ id: string, reason?: string }` | Reject candidate |
+| `defer` | `{ id: string }` | Postpone |
+| `retire` | `{ id: string }` | Retire approved item |
+
+**Backward compat:**
+- Keep existing actions: `stats`, `list`, `approve`, `reject`
+- `approve` → alias to `approve_new`
+- Old JSON state (`data/feedback-loop-state.json`) → one-time migrate to DB
+
+#### 6.E — Artifact Linkage (1 jam)
+
+File: `lib/composer/candidate-artifact-link.ts`
+
+**When candidate detected from artifact:**
+1. Check artifact exists in `artifact_registry`
+2. Check lifecycle state (promotable/promoted)
+3. Link via `decision_candidate_artifacts` table
+4. When candidate approved → update artifact lifecycle if needed
+
+**When old candidate superseded:**
+1. Find linked artifacts
+2. Mark artifact-derived knowledge as stale (optional)
+
+#### 6.F — Migration + Cleanup (1 jam)
+
+1. **Migrate legacy data:**
+   - `data/feedback-loop-state.json` → `decision_candidates` table
+   - `config/rules/*.md` → `decision_candidates` with `status='approved'`
+
+2. **Update `feedback-loop.ts`:**
+   - Keep pattern tracker
+   - Change output: instead of JSON file → insert to `decision_candidates` table
+   - Remove proposal storage logic (DB handles it)
+
+3. **Deprecation path:**
+   - `feedback_rules` tool stays, actions extended
+   - JSON files become read-only fallback for no-DB mode
+
+### Verification
+
+After each sub-phase:
+1. `npm run typecheck`
+2. `npm run test`
+
+After 6.F complete:
+1. MCP tool `feedback_rules` actions work
+2. Candidates persist to DB
+3. Resolver detects duplicate/update/supersede
+4. Old JSON data migrated
+5. Artifact linkage works
+
+### Estimated Timeline
+
+| Sub-phase | Effort | Cumulative |
+|-----------|--------|------------|
+| 6.A | 30 min | 30 min |
+| 6.B | 1 jam | 1.5 jam |
+| 6.C | 2 jam | 3.5 jam |
+| 6.D | 1.5 jam | 5 jam |
+| 6.E | 1 jam | 6 jam |
+| 6.F | 1 jam | 7 jam |
+
+**Total: ~7 jam** (bisa split across sessions)
 
 ---
 
