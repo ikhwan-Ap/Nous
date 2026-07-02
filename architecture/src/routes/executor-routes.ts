@@ -23,7 +23,8 @@ async function handleListJobs(req: IncomingMessage, res: ServerResponse, ctx: Ex
     res.end(JSON.stringify({ generatedAt: new Date().toISOString(), count: jobs.length, jobs }));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    res.writeHead(500, { ...headers, 'Content-Type': 'application/json' });
+    const status = err instanceof HttpError ? err.status : 500;
+    res.writeHead(status, { ...headers, 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message: msg } }));
   }
 }
@@ -36,16 +37,13 @@ async function handleGetJob(req: IncomingMessage, res: ServerResponse, ctx: Exec
   try {
     const id = decodeURIComponent((req.url || '').slice('/api/executor-pool/jobs/'.length).split('?')[0]);
     const job = await ctx.getPersistedExecutorJob(id);
-    if (!job) {
-      res.writeHead(404, { ...headers, 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: { message: 'executor pool job not found' } }));
-      return;
-    }
+    if (!job) throw new HttpError(404, 'executor pool job not found');
     res.writeHead(200, { ...headers, 'Content-Type': 'application/json' });
     res.end(JSON.stringify(job));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    res.writeHead(500, { ...headers, 'Content-Type': 'application/json' });
+    const status = err instanceof HttpError ? err.status : 500;
+    res.writeHead(status, { ...headers, 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message: msg } }));
   }
 }

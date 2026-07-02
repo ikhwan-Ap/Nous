@@ -30,29 +30,14 @@ const HERMES_ROOT = process.env.HERMES_ROOT || resolve(__HERMES_MCP_DIR, '..', '
 process.env.HERMES_ROOT = HERMES_ROOT;
 dotenv.config({ path: resolve(HERMES_ROOT, '.env'), quiet: true });
 import { join } from 'path';
-import { classifyProjectContext, formatProjectContextFooter, projectContextRetrievalFailureMessage, type SubjectProject } from './lib/tools/project-context-router.js';
-import { reconcileHighRisk } from './lib/tools/reconcile.js';
-import { searchSourcesForTopic, searchSources, buildContext, aggregateConfidence } from './lib/search/search.js';
-import { isSmallTalk } from './lib/conversation/small-talk.js';
-import { getRegistryIndex, lookupRegistry, lookupClassification, isPathBlockedByClassification } from './lib/search/registry-index.js';
-import { getTaskIndex, summarizeTaskIndex, buildProjectBrief, formatProjectBrief } from './lib/tools/task-source.js';
-import { actionGate, type ActionGateFlowConfig } from './lib/tools/action-gate.js';
+import type { ActionGateFlowConfig } from './lib/tools/action-gate.js';
 import { classifyMission } from './lib/tools/mission-classifier.js';
-import { runtimeStateSummary } from './lib/core/runtime-state.js';
-import { buildPmPersona } from './lib/conversation/pm-persona.js';
-import { quietMatchFor } from './lib/conversation/quiet-assistant.js';
-import { getCodeIndex } from './lib/search/code-index.js';
-import { critique } from './lib/composer/critic.js';
 import { createLlmClient } from './lib/core/llm.js';
-import { recordLlmMetric } from './lib/server/llm-metrics.js';
-import { storeFeedback, storeKnowledge, classifyDomain, recallMemory, scanPriorWork, trustTier, memoryStats } from './lib/conversation/memory.js';
-import { buildContextPack, buildContextPackAsync, summarizeContextPack, type ContextPackRole } from './lib/context/context-pack.js';
-import { repoStatus, repoDiffStat, repoDiffFiles, repoDiffHunks, repoShowCommit, repoRecentCommits, repoReadFile, repoSearch } from './lib/security/repo-tools.js';
 import { routeTask } from './lib/tools/task-router.js';
 import { createArtifactRegistry, type ArtifactRegistry } from './lib/persistence/artifact-registry.js';
 import { detectSignal, deriveToolPolicy, formatPolicyRefusal } from './lib/tools/signal-detector.js';
 import { hooks } from './lib/commands/hooks.js';
-import { parseTelegramEnv, DEFAULTS } from './lib/core/runtime-config.js';
+import { DEFAULTS } from './lib/core/runtime-config.js';
 import { SERVER_INFO as MCP_SERVER_INFO, TOOLS as MCP_TOOLS } from './mcp/tool-schemas.js';
 import { createToolHandlers } from './mcp/tool-handlers.js';
 import type { McpHandlerContext } from './mcp/handler-context.js';
@@ -284,7 +269,7 @@ async function dispatch(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
       await hooks.emit('post_tool', { toolName: name, result, hermesRoot: HERMES_ROOT });
       // G-004: Tool output budget guard
       const resultText = JSON.stringify(result, null, 2);
-      const { checkToolOutputBudget, formatToolOutputCheck } = await import('./lib/context/context-budget.js');
+      const { checkToolOutputBudget } = await import('./lib/context/context-budget.js');
       const check = checkToolOutputBudget(resultText, name);
       
       if (check.action === 'pass') {

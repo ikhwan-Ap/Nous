@@ -264,6 +264,7 @@ async function judgeTask(
 ): Promise<TaskJudge> {
   const criticals = roles.flatMap(r => r.findings.filter(f => f.severity === 'critical')).length;
   const highs = roles.flatMap(r => r.findings.filter(f => f.severity === 'high')).length;
+  const hardFailed = roles.filter(r => r.status !== 'ok' && !r.parseError).length;
   const failed = roles.filter(r => r.status !== 'ok' || r.parseError).length;
   const noFindings = roles.every(r => r.findings.length === 0);
   const hasConflicts = roles.length >= 2 && new Set(roles.map(r => r.findings.length > 0)).size > 1;
@@ -318,7 +319,7 @@ async function judgeTask(
     }
   }
 
-  const verdict = failed > roles.length / 2 ? 'failed'
+  const verdict = hardFailed >= roles.length ? 'failed'
     : criticals > 0 ? 'needs_review'
     : highs > 2 ? 'needs_review'
     : failed > 0 || noFindings ? 'needs_review'

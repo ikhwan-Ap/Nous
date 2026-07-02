@@ -51,7 +51,7 @@ import { countTokens, trimContextByTokens } from '../lib/context/tokenizer.js';
 import { getCacheStats } from '../lib/context/compression-cache.js';
 import { requestContextCompaction } from '../lib/context/context-budget.js';
 import { reconcileHighRisk } from '../lib/tools/reconcile.js';
-import { detectSignal, deriveToolPolicy, formatPolicyRefusal } from '../lib/tools/signal-detector.js';
+import { detectSignal } from '../lib/tools/signal-detector.js';
 import { buildPmPersona } from '../lib/conversation/pm-persona.js';
 import { quietMatchFor } from '../lib/conversation/quiet-assistant.js';
 import { getCodeIndex } from '../lib/search/code-index.js';
@@ -65,7 +65,7 @@ import { aggregateResults } from '../lib/composer/aggregator.js';
 import { resolveConflicts } from '../lib/composer/conflict-resolver.js';
 import { existsSync, readFileSync } from 'fs';
 import type { RoleOutput } from '../lib/persistence/artifact-registry.js';
-import { parseTelegramEnv, DEFAULTS } from '../lib/core/runtime-config.js';
+import { DEFAULTS } from '../lib/core/runtime-config.js';
 
 export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpToolHandler> {
 
@@ -170,19 +170,6 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       } catch { /* use merged */ }
     }
     return { context: merged, chunks: chunks.length, failedChunks, chunkRole };
-  }
-
-  function searchSourcesOpts() {
-    return searchSourcesForTopic({
-      hermesRoot: ctx.hermesRoot,
-      monorepoRoot: ctx.monorepoRoot,
-      hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'),
-      projectSlug: ctx.projectSlug,
-    }, 'project');
-  }
-
-  function registryIdx() {
-    return getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
   }
 
   function contextPackOpts() {
