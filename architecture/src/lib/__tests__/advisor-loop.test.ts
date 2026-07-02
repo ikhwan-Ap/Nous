@@ -149,7 +149,8 @@ test('advisor loop: PM-approved executor can use external worker batches from he
       artifactOnly: true,
       externalWorkers: true,
       externalWorkerRunner: async (_command, args) => {
-        seenModels.push(args[2]);
+        // args: ['run', '--dir', cwd, prompt] — no --model since default model has edit capability
+        seenModels.push(args[1]); // capture --dir flag presence
         return {
           status: 0,
           stdout: JSON.stringify({
@@ -168,7 +169,7 @@ test('advisor loop: PM-approved executor can use external worker batches from he
       },
     });
     assert.equal(result.verdict, 'PASS');
-    assert.deepEqual(seenModels, ['9router/Executor', '9router/Executor']);
+    assert.deepEqual(seenModels, ['--dir', '--dir']); // two worker batches, both use --dir
     assert.deepEqual(result.stages.map((s) => s.model), ['AFR/qwen3-coder-plus', 'oc/mimo-v2.5-free']);
     assert.equal(result.stages.length, 2);
     assert.equal(result.stages.every((s) => s.status === 'success' && s.role === 'executor'), true);
