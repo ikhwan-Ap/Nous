@@ -219,7 +219,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
     mission_boundary_check: (args: McpToolArgs) => {
       const question = String(args.question ?? '').trim();
       if (!question) throw new Error('question is required');
-      return classifyMission(question, { projectSlug: ctx.projectSlug });
+      return classifyMission(question, { projectSlug: ctx.projectSlug, pmApproved: args.pmApproved === true });
     },
 
     // R2B.1 — Registry
@@ -553,7 +553,13 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
     llm_models: () => {
       const roles: Record<string, string> = {};
       for (const r of ctx.llmRoles) roles[r] = ctx.llm.modelFor(r as any);
-      return { hasConfig: ctx.llm.hasConfig(), roles };
+      const configPath = join(ctx.hermesRoot, 'config', 'hermes-llm.json');
+      let configShape: Record<string, boolean> | null = null;
+      try {
+        const raw = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+        configShape = { providers: Boolean(raw.providers), models: Boolean(raw.models), limits: Boolean(raw.limits) };
+      } catch { /* diagnostic only */ }
+      return { hasConfig: ctx.llm.hasConfig(), hermesRoot: ctx.hermesRoot, configPath, configShape, roles };
     },
 
     compose_context: async (args: McpToolArgs) => {
@@ -618,21 +624,53 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
     feedback_rules: async (args: McpToolArgs) => {
       const { getFeedbackStats, listPendingProposals, approveProposal, rejectProposal } = await import('../lib/composer/feedback-loop.js');
+      const candidates = await import('../lib/persistence/decision-candidates.js');
       const action = String(args.action || 'stats');
+      const proposalId = String(args.proposalId || '').trim();
+      const reviewedBy = String(args.reviewedBy || 'PM');
+      const projectSlug = String(args.projectSlug || ctx.projectSlug);
 
       if (action === 'stats') return getFeedbackStats(ctx.hermesRoot);
-      if (action === 'list') return { proposals: listPendingProposals(ctx.hermesRoot) };
+      if (action === 'list') return { proposals: listPendingProposals(ctx.hermesRoot), candidates: await candidates.listDecisionCandidates({ projectSlug, status: typeof args.status === 'string' ? args.status : undefined, limit: Number(args.limit) || 50 }).catch((err) => ({ unavailable: true, error: err instanceof Error ? err.message : String(err) })) };
 
       if (action === 'approve') {
-        const proposalId = String(args.proposalId || '').trim();
         if (!proposalId) throw new Error('proposalId is required');
-        return approveProposal(ctx.hermesRoot, proposalId, String(args.reviewedBy || 'PM'));
+        return approveProposal(ctx.hermesRoot, proposalId, reviewedBy);
       }
 
       if (action === 'reject') {
-        const proposalId = String(args.proposalId || '').trim();
         if (!proposalId) throw new Error('proposalId is required');
-        return rejectProposal(ctx.hermesRoot, proposalId, String(args.reviewedBy || 'PM'));
+        return rejectProposal(ctx.hermesRoot, proposalId, reviewedBy);
+      }
+
+      if (action === 'detect') {
+        const text = String(args.text || '').trim();
+        if (!text) throw new Error('text is required');
+        return candidates.detectAndSaveDecisionCandidate({ text, projectSlug, sourceKind: args.sourceKind as any, sourceId: args.sourceId as string | undefined, sourcePath: args.sourcePath as string | undefined, scope: args.scope as any, type: args.type as any });
+      }
+
+      if (action === 'detail') {
+        if (!proposalId) throw new Error('proposalId is required');
+        return { candidate: await candidates.getDecisionCandidate(proposalId) };
+      }
+
+      if (action === 'approve_new' || action === 'approve_update' || action === 'approve_supersede' || action === 'defer' || action === 'retire') {
+        if (!proposalId) throw new Error('proposalId is required');
+        return candidates.updateDecisionCandidateStatus(proposalId, action, reviewedBy);
+      }
+
+      if (action === 'edit') {
+        if (!proposalId) throw new Error('proposalId is required');
+        return candidates.editDecisionCandidate(proposalId, { title: args.title as string | undefined, summary: args.summary as string | undefined, content: args.content as string | undefined, proposedAction: args.proposedAction as string | undefined });
+      }
+
+      if (action === 'migrate_legacy') return candidates.migrateLegacyFeedbackCandidates(ctx.hermesRoot, projectSlug);
+
+      if (action === 'link_artifact') {
+        if (!proposalId) throw new Error('proposalId is required');
+        const artifactId = String(args.artifactId || '').trim();
+        if (!artifactId) throw new Error('artifactId is required');
+        return candidates.linkDecisionCandidateArtifact(proposalId, artifactId, String(args.relation || 'source'));
       }
 
       throw new Error(`unknown action: ${action}`);

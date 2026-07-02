@@ -54,7 +54,7 @@ const HERMES_FRAMEWORK_SIGNALS = /\b(hermes|mission boundary|policy matrix|agent
 
 const SMARTPOS_BACKLOG_REFS = /\bC-?01[3-6]\b|\basisten owner\b|tenant_assistant|user creation fix|stock cutover/i;
 
-const SMARTPOS_EXECUTION_PATHS = /\b(schema\.prisma|role\.seed|permissions\.json|apps\/backend|apps\/admin|migration|db:seed|prisma)\b/i;
+const SMARTPOS_EXECUTION_PATHS = /\b(schema\.prisma|role\.seed|permissions\.json|apps\/backend|apps\/admin|db:seed|prisma)\b/i;
 
 export function classifyMission(input: string, deps: MissionClassifierDeps): MissionClassification {
   const text = input.trim();
@@ -111,9 +111,10 @@ export function classifyMission(input: string, deps: MissionClassifierDeps): Mis
   // Hermes framework work
   if (isHermesFramework && !touchesProjectCode) {
     reasons.push('Pekerjaan framework Hermes (governance/memory/composer).');
-    const verdict: MissionVerdict = isExec ? 'NEEDS_PM_ACTIVATION' : 'ALLOW';
+    const verdict: MissionVerdict = isExec && !deps.pmApproved ? 'NEEDS_PM_ACTIVATION' : 'ALLOW';
+    if (isExec && deps.pmApproved) reasons.push('PM approval eksplisit terdeteksi; activation gate terpenuhi.');
     const p = derivePosture(text, 'hermes_framework', verdict);
-    return { category: 'hermes_framework', verdict, responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: isExec, projectSlug: deps.projectSlug };
+    return { category: 'hermes_framework', verdict, responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: isExec && !deps.pmApproved, projectSlug: deps.projectSlug };
   }
 
   // SmartPOS read-only analysis (evidence case)

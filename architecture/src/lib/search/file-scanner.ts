@@ -49,6 +49,14 @@ function buildFileBlock(cwd: string, file: string, maxFileChars: number): string
   }
 }
 
+function looksLikeExplicitFiles(paths: string[]): boolean {
+  return paths.length > 0 && paths.every((p) => /\.\w+$/.test(p) && !p.includes('*'));
+}
+
+function resolveExplicitFiles(cwd: string, paths: string[]): string[] {
+  return paths.map(norm).filter((f) => existsSync(join(cwd, f)));
+}
+
 export function scanProjectFiles(cwd: string, opts: ScanOptions): { files: string[]; evidence: string } {
   if (!existsSync(cwd)) {
     return { files: [], evidence: '' };
@@ -60,7 +68,17 @@ export function scanProjectFiles(cwd: string, opts: ScanOptions): { files: strin
   const maxFileChars = opts.maxFileChars || 6000;
   const maxFiles = opts.maxFiles || 100;
 
-  const allFiles = (repoListFiles(cwd, includePaths) || []).map(norm);
+  let allFiles: string[];
+  if (looksLikeExplicitFiles(includePaths)) {
+    allFiles = resolveExplicitFiles(cwd, includePaths);
+  } else {
+    allFiles = (repoListFiles(cwd, includePaths) || []).map(norm);
+    const explicitFallbacks = includePaths.filter((p) => /\.\w+$/.test(p) && !allFiles.includes(norm(p)));
+    if (explicitFallbacks.length) {
+      allFiles.push(...resolveExplicitFiles(cwd, explicitFallbacks));
+    }
+  }
+
   let files = allFiles
     .filter((f) => !isExcluded(f, excludePaths))
     .filter((f) => hasExtension(f, extensions));
@@ -69,7 +87,7 @@ export function scanProjectFiles(cwd: string, opts: ScanOptions): { files: strin
     files = files.filter((f) => matchesPattern(f, patterns));
   }
 
-  const selected = files.slice(0, maxFiles);
+  const selected = [...new Set(files)].slice(0, maxFiles);
   const evidence = selected.map((f) => buildFileBlock(cwd, f, maxFileChars)).join('\n\n---\n\n');
 
   return { files: selected, evidence };
