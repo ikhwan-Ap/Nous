@@ -161,11 +161,18 @@ Executed: 2026-07-02 | Commit: Phase 5 Batch 1
 - `legacy-smartpos/`, `projector.stub.ts`, `noise-filter.stub.ts` — PM said skip
 - Migration scripts (`metadata-scaffold.ts`, etc.) — not yet classified as safe to archive
 
-### Batch 2 — Verify then clean (NEXT)
+### Batch 2 — Verify then clean — DONE
 
-- [ ] Verify `scripts/security-audit.ts` vs `architecture/scripts/hermes/security-audit.ts` → remove duplicate.
-- [ ] Verify `limited-rag-answer.ts`, `limited-rag-eval.ts` → keep as tooling or archive.
-- [ ] Verify `matrix-run.ts`, `hybrid-test-matrix.ts` → keep as tooling or archive.
+All verified. Zero deletions needed.
+
+| Script | Verdict | Reason |
+|--------|---------|--------|
+| `scripts/security-audit.ts` | KEEP | 5-line wrapper → imports canonical from architecture/ |
+| `architecture/.../security-audit.ts` | KEEP | 10KB canonical impl |
+| `limited-rag-answer.ts` | KEEP | Active (`rag:limited:answer` in package.json), task-verified H-T-057 |
+| `limited-rag-eval.ts` | KEEP | Active (`rag:limited:eval` in package.json), task-verified H-T-056 |
+| `hybrid-test-matrix.ts` | KEEP | Active (`hermes:matrix` in package.json), 18-question governance test |
+| `matrix-run.ts` | KEEP | 12-scenario orchestrator integration test (no package.json entry but useful) |
 
 ### Batch 3 — Ownership consolidation (PENDING)
 
