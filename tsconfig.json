@@ -19,7 +19,7 @@
   },
   "include": [
     "src/**/*",
-    "architecture/scripts/hermes/**/*.ts"
+    "architecture/src/**/*.ts"
   ],
   "exclude": [
     "node_modules"
