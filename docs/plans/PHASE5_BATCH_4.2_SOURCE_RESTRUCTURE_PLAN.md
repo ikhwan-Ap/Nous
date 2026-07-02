@@ -1,170 +1,258 @@
 # Phase 5 Batch 4.2 — Source Path Restructure Plan
 
-Status: IN_PROGRESS
+Status: **4.2.A-E DONE** | 4.2.F PLANNED
 Created: 2026-07-02
-Scope: Restructure `architecture/scripts/hermes/` → `architecture/src/`
+Updated: 2026-07-02
 
 ---
 
-## Current State
+## Completed Phases (4.2.A → 4.2.E)
+
+### Current State (after 4.2.E)
 
 ```
-architecture/scripts/hermes/           # 34 entries at root level
-├── lib/                               # 106 files — core runtime
-│   └── __tests__/                     # tests
-├── routes/                            # 17 files — HTTP route handlers  
+architecture/src/                      # RENAMED from architecture/scripts/hermes/
+├── lib/                               # 106 files — NEEDS GROUPING (Phase 4.2.F)
+│   ├── __tests__/                     # 41 test files
+│   └── http/                          # 3 files (merged from http/)
+├── routes/                            # 17 files — HTTP route handlers
 ├── mcp/                               # 3 files — MCP handlers/schemas
-├── http/                              # 3 files — HTTP utilities (cors, errors, json)
 ├── dashboard/                         # 4 files — static dashboard assets
-├── node_modules/                      # JUNK — .vite/ cache only
-├── hermes-v2-server.ts                # ENTRYPOINT — main HTTP server
-├── hermes-mcp-server.ts               # ENTRYPOINT — MCP server
-├── telegram-assistant.ts              # ENTRYPOINT — Telegram gateway
-├── executor-runner.ts                 # ENTRYPOINT — async executor worker
-├── event-types.ts                     # SHARED — type definitions
-├── run-migration.cjs                  # ONE-OFF — migration script
-├── run-migration.js                   # ONE-OFF — migration script (dupe)
-├── t016-batch-classify.cjs            # ONE-OFF — old batch classifier
-├── security-audit.ts                  # TOOLING — security audit
-├── metadata-scaffold.ts               # TOOLING — metadata scaffold
-├── metadata-seed.ts                   # TOOLING — metadata seed
-├── metadata-query.ts                  # TOOLING — metadata query
-├── metadata-load.ts                   # TOOLING — metadata load
-├── registry-build.ts                  # TOOLING — registry build
-├── registry-db-seed.ts                # TOOLING — registry DB seed
-├── task-index-build.ts                # TOOLING — task index build
-├── md-index-build.ts                  # TOOLING — MD index build
-├── impl-event-record.ts               # TOOLING — impl event recorder
-├── decision-rationale-sync.ts         # TOOLING — decision sync
-├── artifact-retention.ts              # TOOLING — artifact retention CLI
-├── limited-rag-answer.ts              # TOOLING — RAG test
-├── limited-rag-eval.ts                # TOOLING — RAG eval
-├── matrix-run.ts                      # TOOLING — test matrix
-├── hybrid-test-matrix.ts              # TOOLING — governance test matrix
-├── project-onboard-check.ts           # TOOLING — project onboard check
-├── hermes-v2-assistant-migrate.ts     # TOOLING — migration
-├── hermes-v2-memory-inspect.ts        # TOOLING — memory debug
-└── hermes-v2-sql.ts                   # TOOLING — SQL utility
+├── cli/                               # 20 files — tooling scripts (grouped)
+├── server.ts                          # main HTTP server
+├── mcp-server.ts                      # MCP server
+├── telegram.ts                        # Telegram gateway
+├── executor-runner.ts                 # async executor worker
+└── event-types.ts                     # shared types
 ```
 
-**Issues:**
-1. Path too deep: `architecture/scripts/hermes/` (3 levels)
-2. Tooling scripts (17) mixed with entrypoints (4)
-3. `http/` only 3 files — merge candidate
-4. `node_modules/.vite/` junk — delete
-5. One-off scripts should be removed or archived
+### Execution Log
+
+| Phase | Action | Files | Commit |
+|-------|--------|------:|--------|
+| 4.2.A | Delete junk (`node_modules/.vite/`, one-off scripts) | 2 deleted | `fc4be47` |
+| 4.2.B | Merge `http/` → `lib/http/` | 3 moved, 17 imports | `81fed0c` |
+| 4.2.C | Group tooling → `cli/` | 20 moved | `897cab6` |
+| 4.2.D | Rename entrypoints | 3 renamed | `ad72d0e` |
+| 4.2.E | Rename folder → `architecture/src/` | 213 files | `14295a2` |
 
 ---
 
-## Target State
+## Phase 4.2.F — Group lib/ internals (PLANNED)
+
+### Problem
+
+`lib/` has 106 files flat — hard to navigate, no logical grouping.
+
+### Target Structure
 
 ```
-architecture/src/                      # RENAMED — shorter path
-├── lib/                               # core runtime (unchanged internally)
-│   ├── __tests__/                     # tests
-│   └── http/                          # MERGED from http/ (cors, errors, json)
-├── routes/                            # HTTP route handlers (unchanged)
-├── mcp/                               # MCP handlers (unchanged)
-├── dashboard/                         # static assets (unchanged)
-├── cli/                               # NEW — tooling scripts grouped here
-│   ├── metadata-scaffold.ts
-│   ├── metadata-seed.ts
-│   ├── metadata-query.ts
-│   ├── metadata-load.ts
-│   ├── registry-build.ts
-│   ├── registry-db-seed.ts
-│   ├── task-index-build.ts
-│   ├── md-index-build.ts
-│   ├── impl-event-record.ts
-│   ├── decision-rationale-sync.ts
+lib/
+├── core/              # Core runtime & orchestration
+│   ├── orchestrator.ts
+│   ├── orchestrator-answer-utils.ts
+│   ├── orchestrator-formatters.ts
+│   ├── llm.ts
+│   ├── runtime-config.ts
+│   ├── runtime-state.ts
+│   ├── domain.ts
+│   ├── constants.ts
+│   └── utils.ts
+│
+├── persistence/       # Database & artifact persistence
+│   ├── executor-persistence.ts
+│   ├── executor-persistence-internal.ts
+│   ├── executor-job-persistence.ts
+│   ├── executor-pool.ts
+│   ├── executor-dispatch.ts
+│   ├── artifact-lifecycle.ts
+│   ├── artifact-query.ts
+│   ├── artifact-registry.ts
 │   ├── artifact-retention.ts
-│   ├── limited-rag-answer.ts
-│   ├── limited-rag-eval.ts
-│   ├── matrix-run.ts
-│   ├── hybrid-test-matrix.ts
-│   ├── project-onboard-check.ts
-│   ├── hermes-v2-assistant-migrate.ts
-│   ├── hermes-v2-memory-inspect.ts
-│   ├── hermes-v2-sql.ts
-│   └── security-audit.ts
-├── server.ts                          # RENAMED from hermes-v2-server.ts
-├── mcp-server.ts                      # RENAMED from hermes-mcp-server.ts
-├── telegram.ts                        # RENAMED from telegram-assistant.ts
-├── executor-runner.ts                 # async worker (unchanged name)
-└── event-types.ts                     # shared types (unchanged)
+│   ├── advisor-persistence.ts
+│   ├── advisor-job-state.ts
+│   └── advisor-loop.ts
+│
+├── context/           # Context building & compression
+│   ├── context-pack.ts
+│   ├── context-builder.ts
+│   ├── context-budget.ts
+│   ├── compression-cache.ts
+│   ├── cache-manager.ts
+│   ├── tokenizer.ts
+│   └── essence-generator.ts
+│
+├── composer/          # Composer chain & analysis
+│   ├── composer-chain.ts
+│   ├── composer-judge-pool.ts
+│   ├── aggregator.ts
+│   ├── conflict-resolver.ts
+│   ├── critic.ts
+│   ├── qa.ts
+│   └── feedback-loop.ts
+│
+├── analysis/          # Audit, policy, risk analysis
+│   ├── audit-consolidation-judge.ts
+│   ├── audit-normalizer.ts
+│   ├── audit-patch-planner.ts
+│   ├── audit-trail.ts
+│   ├── policy-audit.ts
+│   ├── policy-matrix.ts
+│   ├── risk-heuristic.ts
+│   ├── escalation-tier.ts
+│   └── project-forensics.ts
+│
+├── tools/             # MCP tools & gates
+│   ├── action-gate.ts
+│   ├── gate.ts
+│   ├── reconcile.ts
+│   ├── mission-classifier.ts
+│   ├── project-context-router.ts
+│   ├── task-router.ts
+│   ├── task-source.ts
+│   ├── task-swarm.ts
+│   ├── signal-detector.ts
+│   ├── signal-rules.ts
+│   └── ownership.ts
+│
+├── search/            # Search, retrieval, RAG
+│   ├── search.ts
+│   ├── registry-index.ts
+│   ├── md-index.ts
+│   ├── code-index.ts
+│   ├── file-scanner.ts
+│   ├── scanners.ts
+│   ├── raw-rag.ts
+│   ├── rag-format.ts
+│   ├── coverage.ts
+│   ├── metadata-source.ts
+│   ├── brief-curated.ts
+│   └── evidence-collector.ts
+│
+├── integrations/      # External service integrations
+│   ├── graphify.ts
+│   ├── mysterium.ts
+│   ├── nine-router.ts
+│   ├── nine-router-helpers.ts
+│   ├── nine-router-http.ts
+│   ├── nine-router-paths.ts
+│   ├── external-worker.ts
+│   ├── worker-contract.ts
+│   └── model-discovery.ts
+│
+├── conversation/      # Chat & memory
+│   ├── conversation.ts
+│   ├── memory.ts
+│   ├── intent.ts
+│   ├── small-talk.ts
+│   ├── pm-persona.ts
+│   ├── quiet-assistant.ts
+│   ├── handoff.ts
+│   └── workspace-state.ts
+│
+├── security/          # Security & redaction
+│   ├── redaction.ts
+│   ├── repo-security.ts
+│   └── repo-tools.ts
+│
+├── commands/          # Command system
+│   ├── command-loader.ts
+│   ├── commands.ts
+│   ├── hooks.ts
+│   ├── hook-builtins.ts
+│   └── skill-loader.ts
+│
+├── reporting/         # Reports & dashboards
+│   ├── reports.ts
+│   ├── alerts.ts
+│   ├── control-room.ts
+│   ├── dashboard-payloads.ts
+│   ├── smoke-checklist.ts
+│   ├── decision-rationale.ts
+│   ├── diff-awareness.ts
+│   ├── impl-events.ts
+│   └── structured-output.ts
+│
+├── server/            # Server utilities
+│   ├── server-helpers.ts
+│   ├── llm-metrics.ts
+│   └── mcp-redirect-stdout.ts
+│
+├── validation/        # PR & skill validation
+│   └── skill-pr-validation.ts
+│
+├── http/              # HTTP utilities (already grouped)
+│   ├── cors.ts
+│   ├── errors.ts
+│   └── json.ts
+│
+└── __tests__/         # Tests (keep flat, mirrors old structure)
+    └── *.test.ts
 ```
 
----
+### Execution Sub-phases
 
-## Execution Phases
+| Sub-phase | Action | Files | Risk |
+|-----------|--------|------:|------|
+| 4.2.F.1 | Create folder structure | 0 | LOW |
+| 4.2.F.2 | Move `core/` files | 9 | MEDIUM |
+| 4.2.F.3 | Move `persistence/` files | 12 | HIGH (many cross-imports) |
+| 4.2.F.4 | Move `context/` files | 7 | MEDIUM |
+| 4.2.F.5 | Move `composer/` files | 7 | MEDIUM |
+| 4.2.F.6 | Move `analysis/` files | 9 | LOW |
+| 4.2.F.7 | Move `tools/` files | 11 | MEDIUM |
+| 4.2.F.8 | Move `search/` files | 12 | MEDIUM |
+| 4.2.F.9 | Move `integrations/` files | 9 | LOW |
+| 4.2.F.10 | Move `conversation/` files | 8 | LOW |
+| 4.2.F.11 | Move `security/` files | 3 | LOW |
+| 4.2.F.12 | Move `commands/` files | 5 | LOW |
+| 4.2.F.13 | Move `reporting/` files | 9 | LOW |
+| 4.2.F.14 | Move `server/` + `validation/` files | 4 | LOW |
+| 4.2.F.15 | Update all imports (~500) | 0 | HIGH |
+| 4.2.F.16 | Update tests | 41 | MEDIUM |
 
-### Phase 4.2.A — Cleanup junk (safe)
-- [ ] Delete `node_modules/.vite/` (build cache)
-- [ ] Delete `run-migration.cjs`, `run-migration.js` (one-off, unused)
-- [ ] Delete `t016-batch-classify.cjs` (one-off, unused)
+**Total:** 106 files reorganized, ~500+ import updates
 
-### Phase 4.2.B — Merge http/ → lib/http/
-- [ ] `git mv http/ lib/http/`
-- [ ] Update imports in routes/, server (3 files affected)
+### Impact Analysis
 
-### Phase 4.2.C — Group tooling → cli/
-- [ ] Create `cli/` folder
-- [ ] Move 20 tooling scripts to `cli/`
-- [ ] Update package.json scripts (20 entries)
+**High-risk files (many dependents):**
+- `orchestrator.ts` — imported by 15+ files
+- `llm.ts` — imported by 20+ files
+- `runtime-config.ts` — imported by 30+ files
+- `utils.ts` — imported by 40+ files
+- `executor-persistence.ts` — imported by 10+ files
 
-### Phase 4.2.D — Rename entrypoints (optional, cleaner names)
-- [ ] `hermes-v2-server.ts` → `server.ts`
-- [ ] `hermes-mcp-server.ts` → `mcp-server.ts`
-- [ ] `telegram-assistant.ts` → `telegram.ts`
-- [ ] Update package.json + docs
+**Strategy:**
+1. Move files in dependency order (leaves first, roots last)
+2. Barrel re-exports from `lib/index.ts` for backward compat
+3. Or: update all imports in one pass (riskier but cleaner)
 
-### Phase 4.2.E — Rename folder (final)
-- [ ] `git mv architecture/scripts/hermes/ architecture/src/`
-- [ ] Update ALL 405 references:
-  - package.json (28 refs)
-  - tsconfig.json (1 ref)
-  - scripts/security-audit.ts (1 ref)
-  - 5 internal .ts files
-  - 370+ docs references
+### Verification
 
----
+After each sub-phase:
+1. `npm run typecheck`
+2. `npm run test`
 
-## Impact Summary
-
-| Phase | Files moved/deleted | Refs updated | Risk |
-|-------|--------------------:|-------------:|------|
-| 4.2.A | 3 deleted | 0 | LOW |
-| 4.2.B | 3 moved | ~10 | LOW |
-| 4.2.C | 20 moved | ~25 | MEDIUM |
-| 4.2.D | 3 renamed | ~10 | LOW |
-| 4.2.E | 1 folder | 405 | HIGH |
-
-**Total:** ~26 files restructured, ~450 references updated
-
----
-
-## Verification
-
-After each phase:
-1. `npm run typecheck` — must pass
-2. `npm run test` — must pass
-3. `npm run hermes:v2:server` — must start
-
-After 4.2.E (final):
+After 4.2.F complete:
 1. All above
-2. `npm run hermes:mcp` — must start
-3. `npm run telegram` — must start
+2. `npm run hermes:v2:server` — must start
+3. `npm run hermes:mcp` — must start
 
 ---
 
-## Rollback
+## Docs Update (deferred)
 
-Each phase is a separate commit. Rollback = `git revert <commit>`.
+370+ docs still reference `architecture/scripts/hermes/`. Options:
+1. Update all → high churn, historical accuracy lost
+2. Leave as-is → docs become historical record
+3. Update active docs only (`docs/plans/`, `AGENTS.md`, `README.md`)
+
+**Decision:** Deferred. Focus on code first.
 
 ---
 
-## PM Decision Required
+## PM Decision Required for 4.2.F
 
-1. Proceed with all phases (A→E)?
-2. Skip 4.2.D (entrypoint rename) — keep old names?
-3. Skip 4.2.E (folder rename) — defer to later?
+1. Proceed with lib/ grouping? (heavy refactor, ~500 imports)
+2. Use barrel re-exports for backward compat?
+3. Batch all moves in one commit or separate per group?
