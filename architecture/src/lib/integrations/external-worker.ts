@@ -360,6 +360,11 @@ function workerSpawnOptions(input: Pick<ExternalWorkerRunInput, 'cwd' | 'timeout
 function evidenceFromResult(input: Pick<ExternalWorkerRunInput, 'batch'>, command: string, args: string[], started: number, result: RunnerResult): ExternalWorkerEvidence {
   const stdout = tail(result.stdout);
   const stderr = tail(result.stderr || result.error?.message || '');
+  const combined = [result.stdout, result.stderr].filter(Boolean).join('\n');
+  let parsed = parseWorkerContract(stdout, input.batch.role);
+  if (!parsed.ok && stderr) {
+    parsed = parseWorkerContract(combined, input.batch.role);
+  }
   return {
     batch: input.batch,
     command,
@@ -368,7 +373,7 @@ function evidenceFromResult(input: Pick<ExternalWorkerRunInput, 'batch'>, comman
     durationMs: Date.now() - started,
     stdoutTail: stdout,
     stderrTail: stderr,
-    parsed: parseWorkerContract(stdout, input.batch.role),
+    parsed,
   };
 }
 
