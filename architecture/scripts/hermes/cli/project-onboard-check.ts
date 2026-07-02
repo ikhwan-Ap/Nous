@@ -1,8 +1,8 @@
 #!/usr/bin/env tsx
 import { existsSync, readdirSync, statSync } from 'fs';
 import { join, resolve } from 'path';
-import { isKnownProject, listKnownProjects, projectLabel } from './lib/domain.js';
-import { DEFAULTS } from './lib/runtime-config.js';
+import { isKnownProject, listKnownProjects, projectLabel } from '../lib/domain.js';
+import { DEFAULTS } from '../lib/runtime-config.js';
 
 function countDirs(path: string): number {
   if (!existsSync(path)) return 0;

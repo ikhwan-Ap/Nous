@@ -1147,19 +1147,21 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         : 'packet_only';
       // Default 25s per-role. Total parallel = stagger + timeoutMs. Must stay under MCP 60s limit.
       const timeoutMs = clampNumber(args.timeoutMs, 25_000, 5_000, 55_000);
-      const staggerMs = clampNumber(args.staggerMs, 2_000, 0, 5_000);
+      const staggerMs = clampNumber(args.staggerMs, 0, 0, 5_000);
       const maxRetries = clampNumber(args.maxRetries, 0, 0, 1);
       const enableFallback = args.enableFallback !== false;
       const maxContextChars = clampNumber(args.maxContextChars, evidenceMode === 'packet_only' ? 8_000 : 24_000, 1_000, 60_000);
 
-      let roles: string[];
+      const composerRoles = new Set<ContextPackRole>(['architect', 'planner', 'reviewer', 'audit', 'qa', 'executor', 'compressor', 'general']);
+      let roles: ContextPackRole[];
       if (Array.isArray(args.roles) && args.roles.length > 0) {
-        roles = args.roles.map((r: unknown) => String(r)).filter(Boolean);
+        roles = args.roles.map((r: unknown) => String(r)).filter((r): r is ContextPackRole => composerRoles.has(r as ContextPackRole));
       } else {
         roles = mode === 'team_review'
           ? ['reviewer', 'audit', 'qa']
           : ['architect', 'planner', 'reviewer', 'audit'];
       }
+      if (!roles.length) roles = ['reviewer', 'audit', 'qa'];
 
       // Read parallel model mapping from config
       const configPath = join(ctx.hermesRoot, 'config', 'hermes-llm.json');
@@ -1226,7 +1228,13 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           evidenceMode,
           maxContextChars,
           context: sharedContext,
-        }, roles as any, false, modelMapping, modelFallbacks, {
+          targets: Array.isArray(args.targets) ? args.targets.map(String) : undefined,
+          includePaths: Array.isArray(args.includePaths) ? args.includePaths.map(String) : undefined,
+          patterns: Array.isArray(args.patterns) ? args.patterns.map(String) : undefined,
+          includeExtensions: Array.isArray(args.includeExtensions) ? args.includeExtensions.map(String) : undefined,
+          excludePaths: Array.isArray(args.excludePaths) ? args.excludePaths.map(String) : undefined,
+          maxFileChars: typeof args.maxFileChars === 'number' ? args.maxFileChars : undefined,
+        }, roles, false, modelMapping, modelFallbacks, {
           timeoutMs,
           staggerMs,
           maxRetries,
@@ -1388,6 +1396,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         evidenceMode: ['packet_only', 'project_evidence'].includes(String(args.evidenceMode)) 
           ? String(args.evidenceMode) as any 
           : undefined,
+        runId: typeof args.runId === 'string' ? args.runId : undefined,
+        persistAggregate: args.persistAggregate === true,
       });
       
       return {
@@ -1395,6 +1405,9 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         totalTasks: result.summary.totalTasks,
         totalElapsedMs: result.totalElapsedMs,
         summary: result.summary,
+        aggregate: result.aggregate,
+        artifactPath: result.artifactPath,
+        persistence: result.persistence,
         tasks: result.tasks.map(t => ({
           target: t.target,
           verdict: t.judge.verdict,
@@ -1411,10 +1424,10 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
             highs: r.findings.filter(f => f.severity === 'high').length,
           })),
         })),
-        executorReady: result.tasks.every(t => t.judge.verdict === 'pass'),
-        executorPack: result.tasks.every(t => t.judge.verdict === 'pass') 
+        executorReady: result.aggregate.executorReady,
+        executorPack: result.aggregate.executorReady 
           ? {
-              allowedFiles: result.tasks.flatMap(t => t.judge.allowedFiles),
+              allowedFiles: result.aggregate.allowedFiles,
               tasks: result.tasks.map(t => ({
                 target: t.target,
                 verdict: t.judge.verdict,
@@ -1422,9 +1435,9 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
               })),
             }
           : null,
-        note: result.tasks.every(t => t.judge.verdict === 'pass')
-          ? 'All tasks passed. Ready for executor_pool with allowedFiles from executorPack.'
-          : `${result.summary.needsReviewTasks + result.summary.failedTasks} tasks need PM review before execution.`,
+        note: result.aggregate.executorReady
+          ? 'Aggregate clean. Ready for executor_pool with allowedFiles from executorPack.'
+          : `${result.aggregate.blockerTargets.length} blocked/failed targets and ${result.aggregate.conflicts.length} conflicts need PM review before execution.`,
       };
     },
   };

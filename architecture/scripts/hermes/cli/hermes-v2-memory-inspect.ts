@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { z } from 'zod';
-import { memoryStats, formatMemoryStats, pruneMemory } from './lib/memory.js';
-import { DEFAULTS } from './lib/runtime-config.js';
+import { memoryStats, formatMemoryStats, pruneMemory } from '../lib/memory.js';
+import { DEFAULTS } from '../lib/runtime-config.js';
 
 const env = z.object({
   HERMES_DATABASE_URL: z.string().optional().default(''),

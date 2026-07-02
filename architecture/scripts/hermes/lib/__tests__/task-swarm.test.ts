@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -64,6 +64,131 @@ test('task_swarm: runs real implementation across repo files with windowed concu
       assert.deepEqual(task.judge.allowedFiles, [task.target]);
     }
   } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('task_swarm: drops unsafe targets and reports aggregate readiness', async () => {
+  const repo = fakeRepo();
+  try {
+    const result = await runTaskSwarm(
+      {
+        llm: mockLlm as any,
+        hermesRoot: repo,
+        monorepoRoot: repo,
+        projectSlug: 'test-project',
+      },
+      {
+        question: 'Review safely',
+        targets: ['src/Component1.ts', '../secret.txt', 'src/Component1.ts'],
+        roles: ['reviewer'],
+        timeoutMs: 2000,
+        evidenceMode: 'packet_only',
+      },
+    );
+
+    assert.equal(result.tasks.length, 1);
+    assert.equal(result.tasks[0].target, 'src/Component1.ts');
+    assert.equal(result.aggregate.executorReady, true);
+    assert.deepEqual(result.aggregate.allowedFiles, ['src/Component1.ts']);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('task_swarm: project_evidence still includes target file context', async () => {
+  const repo = fakeRepo();
+  const contexts: string[] = [];
+  const llm = {
+    ...mockLlm,
+    chat: async (_prompt: string, context: string, role: string) => {
+      contexts.push(context);
+      return mockLlm.chat(_prompt, context, role);
+    },
+  };
+  try {
+    await runTaskSwarm(
+      {
+        llm: llm as any,
+        hermesRoot: repo,
+        monorepoRoot: repo,
+        projectSlug: 'test-project',
+      },
+      {
+        question: 'Review with project evidence',
+        targets: ['src/Component1.ts'],
+        roles: ['reviewer'],
+        timeoutMs: 2000,
+        evidenceMode: 'project_evidence',
+      },
+    );
+
+    assert.ok(contexts.some((context) => context.includes('export const component1 = 1')));
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('task_swarm: malformed findings JSON sets parseError and needs review', async () => {
+  const repo = fakeRepo();
+  const llm = {
+    ...mockLlm,
+    chat: async () => '```json\n{ "findings": [ }\n```',
+  };
+  try {
+    const result = await runTaskSwarm(
+      {
+        llm: llm as any,
+        hermesRoot: repo,
+        monorepoRoot: repo,
+        projectSlug: 'test-project',
+      },
+      {
+        question: 'Review malformed output',
+        targets: ['src/Component1.ts'],
+        roles: ['reviewer'],
+        timeoutMs: 2000,
+        evidenceMode: 'packet_only',
+      },
+    );
+
+    assert.equal(result.tasks[0].roles[0].parseError, 'invalid findings JSON');
+    assert.equal(result.tasks[0].judge.verdict, 'needs_review');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('task_swarm: persists aggregate artifact when requested', async () => {
+  const repo = fakeRepo();
+  const oldDatabaseUrl = process.env.HERMES_DATABASE_URL;
+  delete process.env.HERMES_DATABASE_URL;
+  try {
+    const result = await runTaskSwarm(
+      {
+        llm: mockLlm as any,
+        hermesRoot: repo,
+        monorepoRoot: repo,
+        projectSlug: 'test-project',
+      },
+      {
+        question: 'Review and persist',
+        targets: ['src/Component1.ts'],
+        roles: ['reviewer'],
+        timeoutMs: 2000,
+        evidenceMode: 'packet_only',
+        runId: 'test-run',
+        persistAggregate: true,
+      },
+    );
+
+    assert.ok(result.artifactPath);
+    assert.ok(existsSync(result.artifactPath || ''));
+    assert.match(readFileSync(result.artifactPath || '', 'utf8'), /Review and persist/);
+    assert.deepEqual(result.persistence, { ok: false, error: 'no_database_url' });
+  } finally {
+    if (oldDatabaseUrl === undefined) delete process.env.HERMES_DATABASE_URL;
+    else process.env.HERMES_DATABASE_URL = oldDatabaseUrl;
     rmSync(repo, { recursive: true, force: true });
   }
 });

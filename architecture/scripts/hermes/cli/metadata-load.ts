@@ -2,9 +2,9 @@ import 'dotenv/config';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { z } from 'zod';
-import { storeMetadataKnowledge, type MemoryDeps } from './lib/memory.js';
-import { topicSources } from './lib/metadata-source.js';
-import { DEFAULTS } from './lib/runtime-config.js';
+import { storeMetadataKnowledge, type MemoryDeps } from '../lib/memory.js';
+import { topicSources } from '../lib/metadata-source.js';
+import { DEFAULTS } from '../lib/runtime-config.js';
 
 const env = z.object({
   HERMES_ROOT: z.string().min(1).default(process.cwd()),

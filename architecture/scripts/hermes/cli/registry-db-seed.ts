@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { Client } from 'pg';
 import { createHash } from 'crypto';
-import { DEFAULTS } from './lib/runtime-config.js';
+import { DEFAULTS } from '../lib/runtime-config.js';
 
 const HERMES_ROOT = process.env.HERMES_ROOT || process.cwd();
 const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;

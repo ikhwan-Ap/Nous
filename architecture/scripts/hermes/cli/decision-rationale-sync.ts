@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
-import { syncDecisionRationale } from './lib/decision-rationale.js';
+import { syncDecisionRationale } from '../lib/decision-rationale.js';
 
 const env = z.object({
   HERMES_ROOT: z.string().min(1).default(process.cwd()),

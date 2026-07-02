@@ -133,4 +133,12 @@ Keep small:
 
 ---
 
-*Status: REFERENCE — ECC roles mapped, 3 useful review skills added*
+## Current Truth Update — 2026-07-02
+
+- This is a role mapping/reference doc, not current skill inventory authority.
+- Current skills inventory belongs in Topic 15 and `skills/`.
+- `repo-security.ts` exists; security-auditor mapping is no longer purely future.
+- Graphify is wired as direct evidence, not hook-only.
+- Task swarm exists as Hermes-native coordination, not an ECC clone.
+
+*Status: REFERENCE — ECC roles mapped; inventory details deferred to Topic 15.*

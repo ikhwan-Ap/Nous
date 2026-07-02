@@ -6,6 +6,7 @@ export interface SkillDef {
   name: string;
   description: string;
   applyTo: string[];
+  roles: string[];
   risk: string;
   priority: string;
   body: string;
@@ -44,6 +45,7 @@ export function loadAllSkills(root: string): SkillDef[] {
         name: (fm.name as string) || 'unknown',
         description: (fm.description as string) || '',
         applyTo: (fm.applyTo as string[]) || [],
+        roles: (fm.roles as string[]) || [],
         risk: (fm.risk as string) || 'low',
         priority: (fm.priority as string) || 'normal',
         body: parsed.body,
@@ -56,24 +58,36 @@ export function loadAllSkills(root: string): SkillDef[] {
   return skills;
 }
 
-export function selectSkillsForTask(skills: SkillDef[], input: string, projectSlug: string): SkillDef[] {
+export function selectSkillsForTask(skills: SkillDef[], input: string, projectSlug: string, role?: string): SkillDef[] {
   const normalized = input.toLowerCase();
   const selected: SkillDef[] = [];
+  const selectedNames = new Set<string>();
+  const addSkill = (skill: SkillDef | undefined): void => {
+    if (!skill || selectedNames.has(skill.name)) return;
+    selectedNames.add(skill.name);
+    selected.push(skill);
+  };
   
   // Always include anti-hallucination
   const antiHallucination = skills.find(s => s.name === 'anti-hallucination');
-  if (antiHallucination) selected.push(antiHallucination);
+  addSkill(antiHallucination);
   
   // Check UI/UX triggers
   const isUiTask = /\b(ui|ux|frontend|component|css|html|react|svelte|tailwind|design|layout|button|modal)\b/.test(normalized);
+  const isHighRiskTask = /\b(rbac|tenant|payment|stock|schema|auth|secret|migration|migrasi|permission|role)\b/.test(normalized);
+  if (isHighRiskTask) {
+    addSkill(skills.find(s => s.name === 'devsecops-appsec'));
+    addSkill(skills.find(s => s.name === 'security-execution'));
+  }
   
   for (const skill of skills) {
     if (skill.name === 'anti-hallucination') continue; // already added
     
     let matchScore = 0;
     
-    // 1. Explicit applyTo match (strong signal)
+    // 1. Explicit applyTo / role match (strong signal)
     if (skill.applyTo.includes(projectSlug)) matchScore += 2;
+    if (role && skill.roles.map(r => r.toLowerCase()).includes(role.toLowerCase())) matchScore += 2;
     if (skill.applyTo.some(tag => normalized.includes(tag.toLowerCase()))) matchScore += 2;
     
     // 2. UI tasks → ui-ux folder skills
@@ -87,7 +101,7 @@ export function selectSkillsForTask(skills: SkillDef[], input: string, projectSl
     
     // Only select if strong signal (score >= 2)
     if (matchScore >= 2) {
-      selected.push(skill);
+      addSkill(skill);
     }
   }
   
@@ -98,7 +112,7 @@ export function selectSkillsForTask(skills: SkillDef[], input: string, projectSl
     return 0;
   });
   
-  return selected;
+  return selected.slice(0, 5);
 }
 
 export const UNIVERSAL_FINDINGS_SCHEMA = `

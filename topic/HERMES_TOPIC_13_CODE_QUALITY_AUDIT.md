@@ -1,7 +1,7 @@
 # HERMES_TOPIC_13 — Code Quality Audit (lib/ Modules)
 
 **Date:** 2026-07-01
-**Status:** COMPLETE (initial audit)
+**Status:** UPDATED_FOLLOW_UP (initial audit reconciled)
 **Scope:** `architecture/scripts/hermes/lib/` (87 modules)
 **Method:** Manual sampling of 10 largest/critical modules + TypeScript type check
 
@@ -188,4 +188,15 @@ Main issue = **scale of individual files**, not code quality. This is normal for
 
 ---
 
-*Status: COMPLETE — no blocking issues found*
+## Current Truth Update — 2026-07-02
+
+Stale claims in this initial audit:
+- `orchestrator.ts` is smaller after helper/formatter extraction; still a hotspot, but no longer the only largest file.
+- `nine-router.ts` was split into helper/path/http modules; DB/business coupling still exists but reduced.
+- `hermes-v2-server.ts` is now the largest hotspot and route ownership should keep moving into `routes/*`.
+- “No tests” is stale; `lib/__tests__` has broad regression coverage. Coverage percentage/script is still absent.
+- `action-gate.ts` still has hardcoded rules; `cliGate()` package mutation commands now require PM review.
+
+Next: refresh exact line counts with a script before using this doc as metrics evidence.
+
+*Status: UPDATED_FOLLOW_UP — initial audit retained as historical baseline.*

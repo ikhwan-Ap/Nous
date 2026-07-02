@@ -7,7 +7,7 @@
 
 ---
 
-## 1. Current Skill Inventory (13 total)
+## 1. Current Skill Inventory (17 total as of 2026-07-02)
 
 | Category | Skill | Role |
 |----------|-------|------|
@@ -209,3 +209,17 @@ skills/
 - https://github.com/anthropics/claude-code/tree/main/plugins/security-guidance
 - https://opencode.ai/docs/config (agents, skills, rules)
 - https://opencode.ai/docs/skills (skill format)
+
+---
+
+## Current Truth Update — 2026-07-02
+
+Current known gaps:
+- `skills/README.md` format spec was missing; add it before expanding skills further.
+- Direct `skill-loader` selection tests are still needed.
+- High-risk domain selection must force relevant governance/security skills for RBAC/tenant/payment/stock/schema.
+- Skill selection should be role-aware, capped, deduped, and budgeted after injection.
+- Anti-hallucination order must match docs/code; current loader behavior should be tested before changing semantics.
+- Product-specific SmartPOS references do not belong in generic skills.
+
+*Status: UPDATED_FOLLOW_UP — inventory reconciled; hardening remains active follow-up.*

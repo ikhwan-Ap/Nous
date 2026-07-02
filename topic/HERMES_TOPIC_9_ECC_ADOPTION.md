@@ -1,7 +1,7 @@
 # HERMES_TOPIC_9 — ECC Feature Adoption (Claude Code Patterns → Hermes v2)
 
 **Date:** 2026-07-01
-**Status:** IN-ANALYSIS
+**Status:** UPDATED_FOLLOW_UP
 **Scope:** Hermes framework extensibility
 **Artifact:** TOPIC-9
 **Parent:** HERMES_TOPIC series (topic/)
@@ -237,4 +237,16 @@ But implementation should be Hermes governance-first.
 
 ---
 
-*Status: IN-ANALYSIS — awaiting PM decisions on Q1-Q4*
+## Current Truth Update — 2026-07-02
+
+- Hooks exist as hooks-only extension; full ECC plugin system remains skipped.
+- Declarative commands exist and Telegram trigger is wired; `pipeline` is metadata until PM decides real routing.
+- `cliGate()` exists; package mutation commands are now PM-review.
+- Skills auto-load exists, but spec/tests/risk/budget hardening remains Topic 15 follow-up.
+- `repo-security.ts` exists and is wired into executor path.
+- Graphify is a direct evidence provider in composer/routes, not a hook plugin.
+- Multi-MCP contract still needs documentation; no local ignored config should be surfaced.
+
+Next: decide command `pipeline` semantics, document Multi-MCP contract, finish skill spec/tests.
+
+*Status: UPDATED_FOLLOW_UP — implemented items reconciled; remaining items are explicit follow-ups.*
