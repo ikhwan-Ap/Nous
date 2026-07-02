@@ -5,12 +5,12 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { runExecutorPool } from '../persistence/executor-pool.js';
 
-test('executor pool: applies allowed direct patch and returns first-class workerJudge', () => {
+test('executor pool: applies allowed direct patch and returns first-class workerJudge', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hermes-executor-pool-'));
   mkdirSync(join(root, 'src'), { recursive: true });
   writeFileSync(join(root, 'src', 'a.ts'), 'const value = 1;\n', 'utf8');
 
-  const result = runExecutorPool({
+  const result = await runExecutorPool({
     patches: [{ path: 'src/a.ts', oldString: 'const value = 1;', newString: 'const value = 2;' }],
     allowedFiles: ['src/a.ts'],
     pmApproved: true,
@@ -26,12 +26,12 @@ test('executor pool: applies allowed direct patch and returns first-class worker
   assert.equal(readFileSync(join(root, 'src', 'a.ts'), 'utf8'), 'const value = 2;\n');
 });
 
-test('executor pool: rejected patch is surfaced in workerJudge', () => {
+test('executor pool: rejected patch is surfaced in workerJudge', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hermes-executor-pool-reject-'));
   mkdirSync(join(root, 'src'), { recursive: true });
   writeFileSync(join(root, 'src', 'a.ts'), 'const value = 1;\n', 'utf8');
 
-  const result = runExecutorPool({
+  const result = await runExecutorPool({
     patches: [{ path: 'src/b.ts', oldString: 'missing', newString: 'x' }],
     allowedFiles: ['src/a.ts'],
     pmApproved: true,

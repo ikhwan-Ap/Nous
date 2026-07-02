@@ -19,7 +19,7 @@ import {
 import { actionGate } from '../tools/action-gate.js';
 import { hooks } from '../commands/hooks.js';
 import { reviewPendingDiff } from '../security/repo-security.js';
-import { planExternalWorkerBatches, runExternalWorkerBatch, summarizeExternalWorkerEvidence, type ExternalWorkerTool, type ExternalWorkerRunner } from '../integrations/external-worker.js';
+import { planExternalWorkerBatches, runExternalWorkerBatch, runEditThenDiff, summarizeExternalWorkerEvidence, type ExternalWorkerTool, type ExternalWorkerRunner } from '../integrations/external-worker.js';
 
 export type { WorkerPatch } from '../integrations/worker-contract.js';
 
@@ -163,7 +163,7 @@ function runWorkerJudge(patches: WorkerPatch[], results: PatchApplyResult[], com
  * 4. Worker Judge conflict check
  * 5. Return result — if conflicts, report to PM (never auto-fix)
  */
-export function runExecutorPool(input: ExecutorPoolInput): ExecutorPoolResult {
+export async function runExecutorPool(input: ExecutorPoolInput): Promise<ExecutorPoolResult> {
   const {
     task = '',
     patches,
@@ -298,39 +298,79 @@ export function runExecutorPool(input: ExecutorPoolInput): ExecutorPoolResult {
       };
     }
 
-    const collectedPatches: WorkerPatch[] = [...patches];
-    const collectedCommands = [...commands];
-    let badWorkers = 0;
-    for (const batch of batches) {
-      const evidence = runExternalWorkerBatch({
-        batch,
-        task: task || 'Perform bounded mechanical transformation. Return WorkerContract JSON only.',
-        context: `Allowed files:\n${allowedFiles.map((f) => `- ${f}`).join('\n')}`,
-        cwd: repoRoot,
-        runId,
-        runner: workerRunner,
-      });
-      workerSummaries.push({ batch: batch.id, tool: batch.tool, model: batch.model, exitCode: evidence.exitCode, parsed: evidence.parsed.ok ? evidence.parsed.contract.verdict : evidence.parsed.reason });
-      artifacts.push(writeWorkerArtifact(repoRoot, runId, `executor_pool_${batch.id}`, batch.batchIndex, { evidence }, projectSlug));
-      if (!evidence.parsed.ok) { badWorkers++; continue; }
-      collectedPatches.push(...evidence.parsed.contract.patches);
-      collectedCommands.push(...(evidence.parsed.contract.commands || []));
-      if (needsJudgeFromContracts([evidence.parsed.contract], evidence.exitCode === 0 ? 0 : 1)) badWorkers++;
-    }
-    effectivePatches = collectedPatches;
-    effectiveCommands = collectedCommands;
-    if (badWorkers > 0 && effectivePatches.length === 0) {
+    // Edit-then-diff mode: let worker edit files directly, capture git diff
+    const batch = batches[0]; // Use first batch for edit-then-diff
+    const editResult = await runEditThenDiff({
+      batch,
+      task: task || 'Perform the requested changes on the allowed files.',
+      allowedFiles,
+      cwd: repoRoot,
+      timeoutMs: 120000,
+    });
+    workerSummaries.push({ batch: batch.id, tool: batch.tool, model: batch.model, exitCode: editResult.evidence.exitCode, parsed: 'edit_then_diff', filesChanged: editResult.filesChanged });
+    artifacts.push(writeWorkerArtifact(repoRoot, runId, `executor_pool_${batch.id}`, batch.batchIndex, { evidence: editResult.evidence, patches: editResult.patches, filesChanged: editResult.filesChanged }, projectSlug));
+
+    if (editResult.patches.length === 0 && editResult.filesChanged.length === 0) {
       return {
-        status: 'needs_pm_review',
+        status: 'error',
         patchesApplied: [],
         commandsRun: [],
-        judge: { verdict: 'needs_pm_review', conflicts: [{ type: 'file_boundary_collision', files: [], description: `${badWorkers} worker(s) failed or returned low-confidence/non-pass contracts.` }], clean: false, summary: summarizeExternalWorkerEvidence([]) || `${badWorkers} worker(s) need PM review.`, appliedPatches: [], rejectedPatches: [], commands: [] },
+        judge: { verdict: 'needs_pm_review', conflicts: [], clean: false, summary: 'Worker made no changes (git diff empty).', appliedPatches: [], rejectedPatches: [], commands: [] },
         gate,
-        reason: 'External workers did not produce safe applicable patches.',
+        reason: 'External worker completed but no file changes detected via git diff.',
         artifacts,
         workers: workerSummaries,
       };
     }
+
+    // Patches already applied by worker — just validate
+    const appliedPatches: PatchApplyResult[] = editResult.filesChanged.map(f => ({
+      path: f,
+      applied: true,
+      originalChars: 0,
+      newChars: 0,
+    }));
+    const judge = runWorkerJudge(editResult.patches, appliedPatches, []);
+
+    // Check if changes are within allowedFiles
+    const allowedSet = new Set(allowedFiles.map(f => f.replace(/\\/g, '/')));
+    const outsideAllowed = editResult.filesChanged.filter(f => !allowedSet.has(f.replace(/\\/g, '/')));
+    if (outsideAllowed.length > 0) {
+      // Revert changes outside allowed files
+      for (const f of outsideAllowed) {
+        try {
+          const { execSync } = await import('child_process');
+          execSync(`git checkout -- "${f}"`, { cwd: repoRoot });
+        } catch { /* best effort */ }
+      }
+      judge.conflicts.push({ type: 'file_boundary_collision', files: outsideAllowed, description: `Worker edited files outside allowedFiles: ${outsideAllowed.join(', ')}` });
+      judge.clean = false;
+    }
+
+    const artifactData = {
+      runId,
+      mode: 'edit_then_diff',
+      filesChanged: editResult.filesChanged,
+      patchCount: editResult.patches.length,
+      judge,
+      gate,
+      timestamp: new Date().toISOString(),
+    };
+    artifacts.push(writeWorkerArtifact(repoRoot, runId, 'executor_pool', 1, artifactData, projectSlug));
+
+    return {
+      status: judge.clean ? 'executed' : 'needs_pm_review',
+      patchesApplied: appliedPatches,
+      commandsRun: [],
+      judge,
+      workerJudge: judge,
+      gate,
+      reason: judge.clean
+        ? `Worker edited ${editResult.filesChanged.length} file(s) via edit-then-diff.`
+        : `Worker made changes but conflicts detected. PM review required.`,
+      artifacts,
+      workers: workerSummaries,
+    };
   }
 
   // Step 2/3: Apply patches (bounded by allowedFiles)

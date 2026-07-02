@@ -32,7 +32,7 @@ export interface ExecutorRouteContext {
     externalWorkers: boolean;
     workerCount?: number;
     workerTools?: ExternalWorkerTool[];
-  }) => ExecutorPoolResult;
+  }) => Promise<ExecutorPoolResult>;
   persistExecutorPoolRun?: (input: {
     databaseUrl: string;
     jobId: string;
@@ -85,7 +85,7 @@ async function handleRun(req: IncomingMessage, res: ServerResponse, ctx: Executo
     const runId = ctx.randomId?.() ?? `exec_${Date.now()}_${randomUUID().slice(0, 8)}`;
     const pmApproved = body.pmApproved === true;
     const approvalScope = typeof body.approvalScope === 'string' ? body.approvalScope.trim().slice(0, 200) : '';
-    const result = ctx.runExecutorPool({
+    const result = await ctx.runExecutorPool({
       task,
       patches,
       allowedFiles,
