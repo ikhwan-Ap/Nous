@@ -59,6 +59,22 @@ export type ParallelRunOptions = {
   enableFallback?: boolean;
 };
 
+function appendScannedEvidence(context: string, deps: ChainDeps, options: ChainOptions): string {
+  const hasScanParams = (options.targets && options.targets.length > 0) ||
+    (options.includePaths && options.includePaths.length > 0) ||
+    (options.patterns && options.patterns.length > 0);
+  if (!hasScanParams) return context;
+  const scanResult = scanProjectFiles(deps.monorepoRoot, {
+    includePaths: options.targets || options.includePaths,
+    patterns: options.patterns,
+    includeExtensions: options.includeExtensions,
+    excludePaths: options.excludePaths,
+    maxFileChars: options.maxFileChars || 6000,
+  });
+  if (scanResult.files.length === 0) return context;
+  return `${context}\n\n## Scanned Files Evidence\n\n${scanResult.evidence}`;
+}
+
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
@@ -298,22 +314,7 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
     context = await buildRichContext(options.question, role, deps, ctxPack);
   }
 
-  // ── Scoped File Scanner (Eyes) ──
-  const hasScanParams = (options.targets && options.targets.length > 0) || 
-                        (options.includePaths && options.includePaths.length > 0) || 
-                        (options.patterns && options.patterns.length > 0);
-  if (hasScanParams) {
-    const scanResult = scanProjectFiles(deps.monorepoRoot, {
-      includePaths: options.targets || options.includePaths,
-      patterns: options.patterns,
-      includeExtensions: options.includeExtensions,
-      excludePaths: options.excludePaths,
-      maxFileChars: options.maxFileChars || 6000,
-    });
-    if (scanResult.files.length > 0) {
-      context = `${context}\n\n## Scanned Files Evidence\n\n${scanResult.evidence}`;
-    }
-  }
+  context = appendScannedEvidence(context, deps, options);
 
   const graphEvidence = await graphifyEvidence(options.question, deps);
   if (graphEvidence) context = `${context}\n\n${graphEvidence}`;
@@ -630,10 +631,22 @@ export async function runParallelComposerChain(
   modelFallbacks?: Record<string, string[]>,
   runOptions: ParallelRunOptions = {}
 ): Promise<ChainResult[]> {
-  const STAGGER_DELAY_MS = clampInt(runOptions.staggerMs, 2000, 0, 30_000);
+  const STAGGER_DELAY_MS = clampInt(runOptions.staggerMs, 0, 0, 30_000);
   const MAX_RETRIES = clampInt(runOptions.maxRetries, 0, 0, 3);
   const ROLE_TIMEOUT_MS = clampInt(runOptions.timeoutMs, 45_000, 5_000, 180_000);
   const fallbackEnabled = runOptions.enableFallback !== false;
+  const caseId = options.caseId || deps.artifactRegistry.createCase(options.question, deps.projectSlug);
+
+  // A1-FIX: Build context pack ONCE, share across all roles (saves token/compute per role)
+  const sharedCtxPack = buildContextPack({
+    hermesRoot: deps.hermesRoot,
+    monorepoRoot: deps.monorepoRoot,
+    hermesMappingRoot: join(deps.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+    projectSlug: deps.projectSlug,
+    userInput: options.question,
+    role: 'planner', // base role for shared context; role-specific budget applied later if needed
+  });
+  const sharedRoute = routeTask({ userInput: options.question, mission: sharedCtxPack.mission.classification, evidence: sharedCtxPack.evidence.hits, memoryHit: false });
 
   async function runOneRole(role: ContextPackRole, delayMs: number): Promise<ChainResult> {
     if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
@@ -649,22 +662,12 @@ export async function runParallelComposerChain(
         let originalModel: string | null = null;
         try {
           originalModel = deps.llm.modelFor(role);
-          if (model && 'overrideModel' in deps.llm) {
-            (deps.llm as any).overrideModel(role, model);
-          }
+          deps.llm.overrideModel?.(role, model);
           attemptedModels.push(model);
 
-          // Build context OUTSIDE timeout (context building is not the LLM call)
-          const ctxPack = buildContextPack({
-            hermesRoot: deps.hermesRoot,
-            monorepoRoot: deps.monorepoRoot,
-            hermesMappingRoot: join(deps.hermesRoot, '..', 'hermes-mapping', 'mapping'),
-            projectSlug: deps.projectSlug,
-            userInput: options.question,
-            role,
-          });
-
-          const route = routeTask({ userInput: options.question, mission: ctxPack.mission.classification, evidence: ctxPack.evidence.hits, memoryHit: false });
+          // A1-FIX: Use shared context pack and route (built once above)
+          const ctxPack = sharedCtxPack;
+          const route = sharedRoute;
 
           if (route.verdict === 'blocked') {
             // Handle blocked immediately, no LLM call needed
@@ -696,6 +699,7 @@ export async function runParallelComposerChain(
           } else {
             context = await buildRichContext(options.question, role, deps, ctxPack);
           }
+          context = appendScannedEvidence(context, deps, options);
           if (options.maxContextChars && options.maxContextChars > 0) {
             context = trimContextByTokens(context, Math.floor(options.maxContextChars / 3));
           }
@@ -745,7 +749,7 @@ export async function runParallelComposerChain(
               evidenceLinks: ctxPack.evidence.hits.map(h => h.path),
               trustLabel: route.verdict === 'needs_pm_review' ? 'draft' : 'candidate',
               createdAt: new Date().toISOString(),
-              caseId: options.caseId || deps.artifactRegistry.createCase(options.question, deps.projectSlug),
+              caseId,
               question: options.question,
             };
             deps.artifactRegistry.registerArtifact(output);
@@ -753,7 +757,7 @@ export async function runParallelComposerChain(
             const suggestion = suggestNext(role, ctxPack.evidence.hits.length, context.length);
 
             return {
-              caseId: options.caseId || deps.artifactRegistry.createCase(options.question, deps.projectSlug),
+              caseId,
               role,
               status: 'complete',
               output,
@@ -775,7 +779,7 @@ export async function runParallelComposerChain(
               ? `Role ${role} timeout: no model returned usable output after ${attemptedModels.length} attempts (${result.error || result.status || 'timeout'})`
               : `Role ${role} parse_error: provider completed but no parsable content after ${attemptedModels.length} attempts (${result.error || result.status || 'no_content'})`;
             return failureResult(
-              options.caseId,
+              caseId,
               role,
               status,
               reason,
@@ -796,22 +800,22 @@ export async function runParallelComposerChain(
 
           const elapsedMs = Date.now() - startTime;
           return timeoutResult(
-            options.caseId,
+            caseId,
             role,
             `Parallel execution failed${isRateLimit ? ' (rate limited)' : ''}: ${error instanceof Error ? error.message : 'Unknown error'}`,
             elapsedMs,
             attemptedModels,
           );
         } finally {
-          if (originalModel && 'overrideModel' in deps.llm) {
-            (deps.llm as any).overrideModel(role, originalModel);
+          if (originalModel) {
+            deps.llm.overrideModel?.(role, originalModel);
           }
         }
       }
     }
 
     const elapsedMs = Date.now() - startTime;
-    return timeoutResult(options.caseId, role, 'Max retries exceeded', elapsedMs, attemptedModels);
+    return timeoutResult(caseId, role, 'Max retries exceeded', elapsedMs, attemptedModels);
   }
 
   const promises = roles.map((role, index) => runOneRole(role, index * STAGGER_DELAY_MS));
@@ -824,13 +828,13 @@ export async function runParallelComposerChain(
     if (settled.status === 'fulfilled') {
       results.push(settled.value);
     } else {
-      results.push(timeoutResult(options.caseId, role, `Parallel execution rejected: ${settled.reason}`));
+      results.push(timeoutResult(caseId, role, `Parallel execution rejected: ${settled.reason}`));
     }
   }
 
   // Persist failure artifacts too. Successful role outputs already register inside runOneRole.
   // Without this, timeout/parse-error evidence only exists in the MCP response and is lost after context compaction.
-  if (options.caseId) {
+  if (caseId) {
     for (const result of results) {
       if (result.output) continue;
       const status = result.status === 'timeout' ? 'timeout' : 'incomplete';
@@ -855,7 +859,7 @@ export async function runParallelComposerChain(
         evidenceLinks: [],
         trustLabel: 'draft',
         createdAt: new Date().toISOString(),
-        caseId: options.caseId,
+        caseId,
         question: options.question,
       };
       try {
