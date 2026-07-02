@@ -10,6 +10,9 @@
  */
 
 import type { LlmClient, LlmRole } from './llm.js';
+import { randomUUID } from 'crypto';
+import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { join, normalize } from 'path';
 import { scanProjectFiles } from './file-scanner.js';
 import { buildContextPack, type ContextPackRole } from './context-pack.js';
 import { trimContextByTokens } from './tokenizer.js';
@@ -28,6 +31,9 @@ export type TaskSwarmOptions = {
   maxFileChars?: number;
   maxContextChars?: number;
   evidenceMode?: 'packet_only' | 'project_evidence';
+  judgeMode?: 'heuristic' | 'llm' | 'hybrid'; // default: heuristic
+  runId?: string;
+  persistAggregate?: boolean;
 };
 
 export type TaskSwarmDeps = {
@@ -43,6 +49,7 @@ export type RoleResult = {
   model?: string;
   elapsedMs?: number;
   summary: string;
+  parseError?: string;
   findings: Array<{
     severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
     issue: string;
@@ -77,6 +84,18 @@ export type TaskSwarmResult = {
     needsReviewTasks: number;
     failedTasks: number;
   };
+  aggregate: {
+    conflicts: string[];
+    blockerTargets: string[];
+    allowedFiles: string[];
+    executorReady: boolean;
+  };
+  artifactPath?: string;
+  persistence?: { ok: boolean; error?: string; artifactId?: string };
+};
+
+type SharedSwarmContext = {
+  projectContext?: string;
 };
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -94,7 +113,23 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
   }
 }
 
-function parseRoleFindings(summary: string): RoleResult['findings'] {
+function sanitizeTargets(monorepoRoot: string, targets: string[]): string[] {
+  const seen = new Set<string>();
+  const safe: string[] = [];
+  for (const raw of targets) {
+    const target = String(raw || '').trim().replace(/\\/g, '/');
+    if (!target || target.startsWith('/') || /^[a-z]:/i.test(target) || target.split('/').includes('..')) continue;
+    const normalized = normalize(target).replace(/\\/g, '/');
+    if (!normalized || normalized.startsWith('..') || seen.has(normalized)) continue;
+    if (!existsSync(join(monorepoRoot, normalized))) continue;
+    seen.add(normalized);
+    safe.push(normalized);
+    if (safe.length >= 50) break;
+  }
+  return safe;
+}
+
+function parseRoleFindings(summary: string): { findings: RoleResult['findings']; parseError?: string } {
   const findings: RoleResult['findings'] = [];
   
   // Try JSON parse first
@@ -103,18 +138,18 @@ function parseRoleFindings(summary: string): RoleResult['findings'] {
     if (jsonMatch) {
       const parsed = JSON.parse(jsonMatch[0]) as { findings?: Array<any> };
       if (Array.isArray(parsed.findings)) {
-        return parsed.findings.slice(0, 10).map(f => ({
+        return { findings: parsed.findings.slice(0, 10).map(f => ({
           severity: (['critical', 'high', 'medium', 'low', 'info'].includes(String(f.severity).toLowerCase())
             ? String(f.severity).toLowerCase()
             : 'info') as RoleResult['findings'][number]['severity'],
           issue: String(f.title || f.issue || f.evidence || 'unspecified').slice(0, 300),
           recommendation: String(f.recommendedFix || f.recommendation || '').slice(0, 300),
           confidence: typeof f.confidence === 'number' ? Math.max(0, Math.min(100, f.confidence)) : 50,
-        }));
+        })) };
       }
     }
   } catch {
-    // fallback to text parsing
+    return { findings, parseError: 'invalid findings JSON' };
   }
 
   // Fallback: line-by-line extraction
@@ -132,7 +167,7 @@ function parseRoleFindings(summary: string): RoleResult['findings'] {
     }
   }
 
-  return findings.slice(0, 10);
+  return { findings: findings.slice(0, 10) };
 }
 
 async function runTaskRoles(
@@ -141,11 +176,12 @@ async function runTaskRoles(
   question: string,
   deps: TaskSwarmDeps,
   opts: TaskSwarmOptions,
+  shared: SharedSwarmContext,
 ): Promise<RoleResult[]> {
   const maxFileChars = opts.maxFileChars || 6000;
   const maxContextChars = opts.maxContextChars || 16000;
   const timeoutMs = opts.timeoutMs || 30000;
-  const staggerMs = opts.staggerMs || 500;
+  const staggerMs = opts.staggerMs ?? 0;
 
   // Scan target file
   const scanResult = scanProjectFiles(deps.monorepoRoot, {
@@ -154,21 +190,18 @@ async function runTaskRoles(
     maxFiles: 1,
   });
 
-  let context = '';
-  if (opts.evidenceMode === 'project_evidence') {
-    const pack = buildContextPack({
-      hermesRoot: deps.hermesRoot,
-      monorepoRoot: deps.monorepoRoot,
-      projectSlug: deps.projectSlug,
-      userInput: question,
-      role: 'reviewer',
-    });
-    context = trimContextByTokens(pack.context.trimmed?.context || '', Math.floor(maxContextChars / 3));
-  } else {
-    context = `# Target File\n\n${scanResult.evidence}`;
+  const targetContext = `# Target File\n\n${scanResult.evidence}`;
+  let context = targetContext;
+  if (opts.evidenceMode === 'project_evidence' && shared.projectContext) {
+    context = `${targetContext}\n\n# Project Evidence\n\n${shared.projectContext}`;
   }
+  context = trimContextByTokens(context, Math.floor(maxContextChars / 3));
 
-  const prompt = `${question}\n\nAnalyze the supplied file. Return findings in JSON format.`;
+  const roleLens: Record<TaskSwarmRole, string> = {
+    reviewer: 'Focus on correctness, maintainability, and minimal safe fixes.',
+    audit: 'Focus on security, governance, risk, and PM-gated boundaries.',
+    qa: 'Focus on tests, regressions, edge cases, and verification.',
+  };
 
   const rolePromises = roles.map(async (role, idx): Promise<RoleResult> => {
     // Stagger role starts
@@ -178,6 +211,7 @@ async function runTaskRoles(
 
     const started = Date.now();
     try {
+      const prompt = `${question}\n\n${roleLens[role]}\nAnalyze the supplied file. Return findings in JSON format.`;
       const summary = await withTimeout(
         deps.llm.chat(prompt, context, role as LlmRole),
         timeoutMs,
@@ -195,13 +229,15 @@ async function runTaskRoles(
         };
       }
 
+      const parsedFindings = parseRoleFindings(summary);
       return {
         role,
         status: 'ok',
         model: deps.llm.modelFor(role as LlmRole),
         elapsedMs,
         summary: summary.slice(0, 4000),
-        findings: parseRoleFindings(summary),
+        parseError: parsedFindings.parseError,
+        findings: parsedFindings.findings,
       };
     } catch (err) {
       const elapsedMs = Date.now() - started;
@@ -224,73 +260,82 @@ async function judgeTask(
   question: string,
   deps: TaskSwarmDeps,
   timeoutMs: number,
+  judgeMode: 'heuristic' | 'llm' | 'hybrid' = 'heuristic',
 ): Promise<TaskJudge> {
-  const judgeContext = [
-    `# Task: ${target}`,
-    '',
-    '## Question',
-    question,
-    '',
-    '## Role Outputs',
-    ...roles.map(r => [
-      `### ${r.role} (${r.status})`,
-      r.summary.slice(0, 1000),
-    ].join('\n')),
-    '',
-    '## Required Judgment',
-    'Synthesize findings from all roles.',
-    'Identify conflicts between role outputs.',
-    'List blockers that prevent safe execution.',
-    'Return verdict: pass / needs_review / failed.',
-    'Include confidence 0-100.',
-  ].join('\n');
+  const criticals = roles.flatMap(r => r.findings.filter(f => f.severity === 'critical')).length;
+  const highs = roles.flatMap(r => r.findings.filter(f => f.severity === 'high')).length;
+  const failed = roles.filter(r => r.status !== 'ok' || r.parseError).length;
+  const noFindings = roles.every(r => r.findings.length === 0);
+  const hasConflicts = roles.length >= 2 && new Set(roles.map(r => r.findings.length > 0)).size > 1;
 
-  try {
-    const judged = await runComposerJudgePool({
-      hermesRoot: deps.hermesRoot,
-      llm: deps.llm,
+  const needsLlm = judgeMode === 'llm' || (judgeMode === 'hybrid' && (hasConflicts || criticals > 0));
+
+  if (needsLlm) {
+    const judgeContext = [
+      `# Task: ${target}`,
+      '',
+      '## Question',
       question,
-      context: judgeContext,
-      fallbackConfidence: 50,
-      timeoutMs,
-    });
+      '',
+      '## Role Outputs',
+      ...roles.map(r => [
+        `### ${r.role} (${r.status})`,
+        r.summary.slice(0, 1000),
+      ].join('\n')),
+      '',
+      '## Required Judgment',
+      'Synthesize findings from all roles.',
+      'Identify conflicts between role outputs.',
+      'List blockers that prevent safe execution.',
+      'Return one allowed verdict value.',
+      'Include confidence 0-100.',
+    ].join('\n');
 
-    return {
-      verdict: judged.verdict,
-      confidence: judged.confidence,
-      synthesis: judged.reasons.join(' | '),
-      conflicts: judged.reasons.filter(r => /conflict|disagree/i.test(r)),
-      blockers: roles.flatMap(r => 
-        r.findings
-          .filter(f => f.severity === 'critical' || f.severity === 'high')
-          .map(f => f.issue)
-      ).slice(0, 5),
-      allowedFiles: [target],
-    };
-  } catch {
-    // Fallback heuristic judge
-    const criticals = roles.flatMap(r => r.findings.filter(f => f.severity === 'critical')).length;
-    const highs = roles.flatMap(r => r.findings.filter(f => f.severity === 'high')).length;
-    const failed = roles.filter(r => r.status !== 'ok').length;
+    try {
+      const judged = await runComposerJudgePool({
+        hermesRoot: deps.hermesRoot,
+        llm: deps.llm,
+        question,
+        context: judgeContext,
+        fallbackConfidence: 50,
+        timeoutMs,
+      });
 
-    const verdict = failed > roles.length / 2 ? 'failed'
-      : criticals > 0 ? 'needs_review'
-      : highs > 2 ? 'needs_review'
-      : 'pass';
-
-    return {
-      verdict,
-      confidence: 50,
-      synthesis: `Heuristic: ${failed} failed roles, ${criticals} critical, ${highs} high findings`,
-      conflicts: [],
-      blockers: roles.flatMap(r => 
-        r.findings
-          .filter(f => f.severity === 'critical')
-          .map(f => f.issue)
-      ).slice(0, 5),
-      allowedFiles: [target],
-    };
+      return {
+        verdict: failed > 0 || noFindings ? 'needs_review' : judged.verdict,
+        confidence: failed > 0 || noFindings ? Math.min(50, judged.confidence) : judged.confidence,
+        synthesis: (failed > 0 || noFindings ? [`Heuristic fallback: ${failed} failed roles, noFindings=${noFindings}`] : []).concat(judged.reasons).join(' | '),
+        conflicts: judged.reasons.filter(r => /conflict|disagree/i.test(r)),
+        blockers: roles.flatMap(r => 
+          r.findings
+            .filter(f => f.severity === 'critical' || f.severity === 'high')
+            .map(f => f.issue)
+        ).slice(0, 5),
+        allowedFiles: [target],
+      };
+    } catch {
+      // Fall through to heuristic
+    }
   }
+
+  const verdict = failed > roles.length / 2 ? 'failed'
+    : criticals > 0 ? 'needs_review'
+    : highs > 2 ? 'needs_review'
+    : failed > 0 || noFindings ? 'needs_review'
+    : 'pass';
+
+  return {
+    verdict,
+    confidence: 50,
+    synthesis: `Heuristic: ${failed} failed roles, ${criticals} critical, ${highs} high findings`,
+    conflicts: [],
+    blockers: roles.flatMap(r => 
+      r.findings
+        .filter(f => f.severity === 'critical')
+        .map(f => f.issue)
+    ).slice(0, 5),
+    allowedFiles: [target],
+  };
 }
 
 async function runTask(
@@ -299,14 +344,15 @@ async function runTask(
   roles: TaskSwarmRole[],
   deps: TaskSwarmDeps,
   opts: TaskSwarmOptions,
+  shared: SharedSwarmContext,
 ): Promise<TaskResult> {
   const started = Date.now();
   
   // Run all roles in parallel for this task
-  const roleResults = await runTaskRoles(target, roles, question, deps, opts);
+  const roleResults = await runTaskRoles(target, roles, question, deps, opts, shared);
   
   // Judge task
-  const judge = await judgeTask(target, roleResults, question, deps, opts.timeoutMs || 30000);
+  const judge = await judgeTask(target, roleResults, question, deps, opts.timeoutMs || 30000, opts.judgeMode || 'heuristic');
   
   return {
     target,
@@ -316,18 +362,76 @@ async function runTask(
   };
 }
 
+function writeTaskSwarmArtifact(deps: TaskSwarmDeps, opts: TaskSwarmOptions, result: TaskSwarmResult): string | undefined {
+  if (!opts.persistAggregate) return undefined;
+  const runId = (opts.runId || `task_swarm_${Date.now()}`).replace(/[^a-z0-9_.-]/gi, '_');
+  const dir = join(deps.hermesRoot, '.hermes', 'task-swarm');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${runId}.json`);
+  writeFileSync(file, JSON.stringify(result, null, 2));
+  return file;
+}
+
+async function persistTaskSwarmArtifact(deps: TaskSwarmDeps, opts: TaskSwarmOptions, result: TaskSwarmResult): Promise<TaskSwarmResult['persistence']> {
+  if (!result.artifactPath) return undefined;
+  const { getPool, resolveProjectId, computeFileDigest, getFileSizeBytes, computeRetentionUntil } = await import('./executor-persistence-internal.js');
+  const pool = await getPool();
+  if (!pool) return { ok: false, error: 'no_database_url' };
+  let client: any = null;
+  try {
+    client = await (pool as any).connect();
+    const projectId = await resolveProjectId(client, deps.projectSlug);
+    const jobId = (opts.runId || `task_swarm_${Date.now()}`).replace(/[^a-z0-9_.-]/gi, '_');
+    const artifactId = `art_${randomUUID()}`;
+    await client.query('BEGIN');
+    await client.query(
+      `INSERT INTO advisor_jobs (id, project_id, project_slug, question, pipeline, status, verdict, reason, pm_approved, run_mode, total_duration_ms, started_at, finished_at)
+       VALUES ($1, $2, $3, $4, $5::jsonb, 'finished', $6, $7, false, 'parallel', $8, now(), now())
+       ON CONFLICT (id) DO UPDATE SET status='finished', verdict=EXCLUDED.verdict, reason=EXCLUDED.reason, total_duration_ms=EXCLUDED.total_duration_ms, finished_at=now()`,
+      [jobId, projectId, deps.projectSlug, opts.question.slice(0, 4000), JSON.stringify([{ role: 'task_swarm', targets: result.summary.totalTasks }]), result.aggregate.executorReady ? 'pass' : 'needs_review', JSON.stringify(result.summary), result.totalElapsedMs],
+    );
+    await client.query(
+      `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata)
+       VALUES ($1, $2, $3, $4, 'advisor_jobs', 'advisor', 'generated', $5, $6, $7, $8, $9::jsonb)`,
+      [artifactId, projectId, deps.projectSlug, jobId, result.artifactPath, computeFileDigest(result.artifactPath), getFileSizeBytes(result.artifactPath), computeRetentionUntil('advisor'), JSON.stringify({ source: 'task_swarm', aggregate: result.aggregate })],
+    );
+    await client.query(
+      `INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata) VALUES ($1, $2, $3, 'advisor_jobs', 'generated', $4::jsonb)`,
+      [`artevt_${randomUUID()}`, artifactId, jobId, JSON.stringify({ path: result.artifactPath, source: 'task_swarm' })],
+    );
+    await client.query('COMMIT');
+    return { ok: true, artifactId };
+  } catch (err) {
+    if (client) await client.query('ROLLBACK').catch(() => undefined);
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    if (client) try { client.release(); } catch { /* */ }
+  }
+}
+
 export async function runTaskSwarm(
   deps: TaskSwarmDeps,
   opts: TaskSwarmOptions,
 ): Promise<TaskSwarmResult> {
   const started = Date.now();
   
-  const targets = opts.targets.slice(0, 50); // Safety cap
+  const targets = sanitizeTargets(deps.monorepoRoot, opts.targets);
   const roles: TaskSwarmRole[] = opts.roles?.length 
     ? opts.roles 
     : ['reviewer', 'audit', 'qa'];
   
   const concurrencyWindow = clamp(opts.concurrencyWindow, 3, 1, 10);
+  const shared: SharedSwarmContext = {};
+  if (opts.evidenceMode === 'project_evidence') {
+    const pack = buildContextPack({
+      hermesRoot: deps.hermesRoot,
+      monorepoRoot: deps.monorepoRoot,
+      projectSlug: deps.projectSlug,
+      userInput: opts.question,
+      role: 'reviewer',
+    });
+    shared.projectContext = pack.context.trimmed?.context || '';
+  }
   
   const tasks: TaskResult[] = [];
   const pending = [...targets];
@@ -336,7 +440,7 @@ export async function runTaskSwarm(
   while (pending.length > 0) {
     const batch = pending.splice(0, concurrencyWindow);
     const batchResults = await Promise.all(
-      batch.map(target => runTask(target, opts.question, roles, deps, opts))
+      batch.map(target => runTask(target, opts.question, roles, deps, opts, shared))
     );
     tasks.push(...batchResults);
   }
@@ -347,11 +451,24 @@ export async function runTaskSwarm(
     needsReviewTasks: tasks.filter(t => t.judge.verdict === 'needs_review').length,
     failedTasks: tasks.filter(t => t.judge.verdict === 'failed').length,
   };
+  const blockerTargets = tasks.filter(t => t.judge.blockers.length > 0 || t.judge.verdict === 'failed').map(t => t.target);
+  const conflicts = tasks.flatMap(t => t.judge.conflicts.map(c => `${t.target}: ${c}`));
+  const allowedFiles = Array.from(new Set(tasks.flatMap(t => t.judge.allowedFiles)));
+  const aggregate = {
+    conflicts,
+    blockerTargets,
+    allowedFiles,
+    executorReady: tasks.length > 0 && conflicts.length === 0 && blockerTargets.length === 0,
+  };
   
-  return {
+  const result: TaskSwarmResult = {
     question: opts.question,
     tasks,
     totalElapsedMs: Date.now() - started,
     summary,
+    aggregate,
   };
+  result.artifactPath = writeTaskSwarmArtifact(deps, opts, result);
+  result.persistence = await persistTaskSwarmArtifact(deps, opts, result);
+  return result;
 }
