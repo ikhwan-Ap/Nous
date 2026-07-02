@@ -18,4 +18,4 @@ COPY tsconfig.json ./
 COPY architecture ./architecture
 COPY config ./config
 EXPOSE 8731
-CMD ["node", "--import", "tsx", "architecture/scripts/hermes/hermes-v2-server.ts"]
+CMD ["node", "--import", "tsx", "architecture/src/server.ts"]

@@ -25,7 +25,7 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 
-const __HERMES_MCP_DIR = dirname(fileURLToPath(import.meta.url)); // hermes/architecture/scripts/hermes
+const __HERMES_MCP_DIR = dirname(fileURLToPath(import.meta.url)); // hermes/architecture/src
 const HERMES_ROOT = process.env.HERMES_ROOT || resolve(__HERMES_MCP_DIR, '..', '..', '..'); // hermes/
 process.env.HERMES_ROOT = HERMES_ROOT;
 dotenv.config({ path: resolve(HERMES_ROOT, '.env'), quiet: true });
