@@ -3,7 +3,7 @@
  * Generate SMARTPOS_TASK_INDEX.md snapshot from the task-source resolver.
  * Read-only. No SmartPOS source mutation.
  *
- * Usage: tsx architecture/scripts/hermes/task-index-build.ts
+ * Usage: tsx architecture/src/cli/task-index-build.ts
  */
 import { writeFileSync } from 'fs';
 import { join, resolve } from 'path';

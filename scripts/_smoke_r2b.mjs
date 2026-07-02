@@ -1,4 +1,4 @@
-import { createToolHandlers } from '../architecture/scripts/hermes/mcp/tool-handlers.js';
+import { createToolHandlers } from '../architecture/src/mcp/tool-handlers.js';
 
 const ctx = {
   hermesRoot: 'C:/fake',

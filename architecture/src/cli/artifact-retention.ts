@@ -5,7 +5,7 @@
  * Run as cron/scheduled task to expire stale artifacts and delete payload files.
  * 
  * Usage:
- *   npx tsx architecture/scripts/hermes/artifact-retention.ts [--dry-run] [--days 14] [--types executor,advisor]
+ *   npx tsx architecture/src/cli/artifact-retention.ts [--dry-run] [--days 14] [--types executor,advisor]
  * 
  * Options:
  *   --dry-run      Report what would be cleaned without actually doing it

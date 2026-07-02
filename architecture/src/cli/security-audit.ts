@@ -73,7 +73,7 @@ function scanSecrets(files: string[]): Finding[] {
         if (!pattern.regex.test(line)) return;
         if (rel.endsWith('.env.example')) return;
         if (rel === 'docs/audits/AUDIT_HERMES_2026-06-08_21-11.md' && pattern.id === 'OPENAI_KEY') return;
-        if (rel.startsWith('architecture/scripts/hermes/security-audit.ts')) return;
+        if (rel.startsWith('architecture/src/cli/security-audit.ts')) return;
         if (rel.includes('/__tests__/') && /MIIabc123|REDACTED|abcdef0123456789xyz|fake|placeholder|example/i.test(line)) return;
         if (rel.startsWith('docs/') && line.includes('sk-d855') === false && pattern.id === 'OPENAI_KEY' && /example|placeholder|fake/i.test(line)) return;
         findings.push({ id: pattern.id, severity: pattern.severity, message: `${pattern.message} in tracked file`, file: rel, line: idx + 1 });

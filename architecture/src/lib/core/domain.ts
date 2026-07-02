@@ -54,7 +54,7 @@ function isValidAbsPath(p: string | undefined | null): p is string {
 
 function hermesRepoRoot(): string {
   if (isValidAbsPath(process.env.HERMES_ROOT)) return process.env.HERMES_ROOT;
-  // domain.ts lives at <repo>/architecture/scripts/hermes/lib/domain.ts → up 4
+  // domain.ts lives at <repo>/architecture/src/lib/core/domain.ts → up 4
   return join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 }
 
