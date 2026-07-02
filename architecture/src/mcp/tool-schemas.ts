@@ -325,7 +325,7 @@ export const TOOLS = [
   },
   {
     name: 'composer_chain',
-    description: 'Jalankan composer role (PM-driven). Input role apa saja: architect|planner|reviewer|audit|general. PM masuk di titik mana saja. Output: result + suggested next role + evidence gaps.',
+    description: 'Single-role composer call. USE: simple questions needing 1 perspective (e.g. quick planner draft, architect structure check). NOT: multi-perspective review (use parallel_composer_chain), file-by-file analysis (use task_swarm), code changes (use executor_pool).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -344,7 +344,7 @@ export const TOOLS = [
   },
   {
     name: 'parallel_composer_chain',
-    description: 'Jalankan BEBERAPA role composer SECARA PARALEL. Gunakan untuk TEAM_REVIEW (reviewer+audit+qa) atau EXECUTION (architect+planner+reviewer+audit). Lebih cepat dari composer_chain satu per satu. Output: aggregated results + conflict check.',
+    description: 'Multi-role parallel composer. USE: team review needing multiple perspectives (reviewer+audit+qa), execution planning (architect+planner+reviewer+audit), batch_audit mode for project forensics. NOT: single-role queries (use composer_chain), per-file granular review (use task_swarm), applying code changes (use executor_pool).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -410,7 +410,7 @@ export const TOOLS = [
   },
   {
     name: 'task_swarm',
-    description: 'Micro-swarm task-parallel review. Each target file = 1 task. Each task runs reviewer+audit+qa in parallel, then gets judge. Concurrency window bounds parallelism. Output: per-task findings + judge verdict.',
+    description: 'Per-file parallel review swarm. USE: reviewing multiple specific files with per-file verdict, granular file-by-file analysis where each file = 1 task. NOT: project-wide analysis (use parallel_composer_chain batch_audit), applying code changes (use executor_pool), single question/single role (use composer_chain).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -470,7 +470,7 @@ export const TOOLS = [
   // EXECUTOR lane (Rule 15) — external worker LLM lane + bounded patch apply
   {
     name: 'executor_pool',
-    description: 'Batch mechanical/semi-mechanical transformation via external LLM workers (OpenCode/Claude Code) or direct patches. Deterministic parts: PM gate, strict JSON contract, allowedFiles patch apply, safe command allowlist, Worker Judge. JANGAN pakai untuk analysis/audit/planning.',
+    description: 'Bounded mechanical execution via patches or external workers. USE: applying code changes with PM approval, batch file transformations, running safe commands. NOT: analysis/audit/planning (use composer tools), review without changes (use task_swarm). Requires pmApproved=true + allowedFiles.',
     inputSchema: {
       type: 'object',
       properties: {
