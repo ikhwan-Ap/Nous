@@ -372,7 +372,7 @@ async function runParallelExecution(question: string, deps: OrchestratorDeps, ro
   const qualityMetrics = {
     evaluations: Object.fromEntries(qualityEvaluations),
     lowQualityRoles,
-    averageScore: Array.from(qualityEvaluations.values()).reduce((sum, e) => sum + e.score, 0) / qualityEvaluations.size,
+    averageScore: qualityEvaluations.size > 0 ? Array.from(qualityEvaluations.values()).reduce((sum, e) => sum + e.score, 0) / qualityEvaluations.size : 0,
   };
 
   // FINAL DECISION: make final decision based on quality evaluations
