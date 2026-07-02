@@ -1,6 +1,6 @@
 # Hermes Topic 9-16 Phase 5 Cleanup Decisions
 
-Status: PM-gated cleanup plan
+Status: Batch 1 DONE. Batch 2-4 pending.
 Updated: 2026-07-02
 Scope: Hermes repo only (`D:\App\laragon\www\JS-Project\hermes`). Not SmartPOS product work.
 
@@ -17,15 +17,15 @@ Scope: Hermes repo only (`D:\App\laragon\www\JS-Project\hermes`). Not SmartPOS p
 
 ## A. Root/runtime candidate paths
 
-| Path | Category | Risk | Recommendation | Notes |
-|------|----------|------|----------------|-------|
-| `projects/` | runtime_data | medium | PM decision | Contains curated project evidence + runtime reports; needs registry check before move/delete |
-| `tmp/` | probe_artifacts | low | delete_candidate | Tracked probe/result JSON/SH; verify no test/script deps first |
-| `framework/` | legacy | low | archive | BMAD compatibility docs/scripts; unlikely active |
-| `tools/myst-network-fix.bat` | one-off | low | delete_candidate | Obsolete utility |
-| `Dockerfile` | infra | low | keep or move to `infra/` | Only if PM wants consolidation |
-| `docker-compose.nextchat.yml` | infra | low | keep or move to `infra/` | Only if PM wants consolidation |
-| `scripts/security-audit.ts` | tooling | low | verify vs `architecture/scripts/hermes/security-audit.ts` duplicate | May be dead duplicate |
+| Path | Category | Risk | Recommendation | Status |
+|------|----------|------|----------------|--------|
+| `projects/` | runtime_data | medium | Gitignore only | DONE — untracked, on disk |
+| `tmp/` | probe_artifacts | low | delete | DONE — deleted |
+| `framework/` | legacy | low | delete | DONE — deleted |
+| `tools/myst-network-fix.bat` | one-off | low | delete | DONE — deleted |
+| `Dockerfile` | infra | low | move to `infra/` | DONE — moved |
+| `docker-compose.nextchat.yml` | infra | low | move to `infra/` | DONE — moved |
+| `scripts/security-audit.ts` | tooling | low | verify vs duplicate | Batch 2 |
 
 ---
 
@@ -133,39 +133,68 @@ Potential cleanup:
 
 ## H. Recommended execution order
 
-### Batch 1 — Safe (no runtime impact)
+### Batch 1 — Safe (no runtime impact) — DONE
 
-- Archive `framework/` (git mv to `archive/framework/` or delete).
-- Delete `tools/myst-network-fix.bat`.
-- Archive `architecture/scripts/hermes/legacy-smartpos/`.
-- Delete stubs: `projector.stub.ts`, `noise-filter.stub.ts`.
-- Archive migration scripts: `metadata-scaffold.ts`, `metadata-seed.ts`, `registry-db-seed.ts`, `hermes-v2-assistant-migrate.ts`.
+Executed: 2026-07-02 | Commit: Phase 5 Batch 1
 
-### Batch 2 — Verify then clean
+**Deleted (233 files removed from tracking):**
 
-- Verify `tmp/` has no test/script deps → delete contents or whole folder.
-- Verify `scripts/security-audit.ts` vs `architecture/scripts/hermes/security-audit.ts` → remove duplicate.
-- Verify `limited-rag-answer.ts`, `limited-rag-eval.ts`, `matrix-run.ts`, `hybrid-test-matrix.ts` → keep as tooling or archive.
+| Action | Path | Files removed | Notes |
+|--------|------|---------------|-------|
+| delete | `framework/` | 11 files | BMAD legacy docs/scripts — confirmed unused |
+| delete | `tmp/` | 75 files | Probe artifacts, result JSONs, shell scripts — no deps found |
+| delete | `tools/myst-network-fix.bat` | 1 file | Obsolete one-off utility |
+| untrack | `projects/` | 144 files | Added to `.gitignore`; files remain on disk for local use |
+| move | `Dockerfile` → `infra/Dockerfile` | — | Consolidated infra |
+| move | `docker-compose.nextchat.yml` → `infra/docker-compose.nextchat.yml` | — | Consolidated infra |
 
-### Batch 3 — Ownership consolidation
+**PM decisions applied:**
+- `framework/` → delete (not archive)
+- `tmp/` → delete entirely
+- `projects/` → gitignore only (untrack, keep on disk)
+- Docker files → move to `infra/`
+- `tools/myst-network-fix.bat` → delete
+- `legacy-smartpos/` + stubs → skip for now (deferred)
+- Executor route merge → skip (different logic, not safe to merge blindly)
 
-- Merge `routes/executor-routes.ts` into `routes/executor-pool-routes.ts`.
-- Audit `lib/executor-job-persistence.ts` callers → merge into `lib/executor-persistence.ts` if safe.
-- Remove `/dashboard-legacy*` route when dashboard v2 confirmed.
+**Not included in Batch 1 (deferred):**
+- `legacy-smartpos/`, `projector.stub.ts`, `noise-filter.stub.ts` — PM said skip
+- Migration scripts (`metadata-scaffold.ts`, etc.) — not yet classified as safe to archive
 
-### Batch 4 — PM decision required
+### Batch 2 — Verify then clean (NEXT)
 
-- `projects/` — keep / move / archive?
-- `Dockerfile` + `docker-compose.nextchat.yml` — keep / move to `infra/`?
-- Source path rename — proceed or defer indefinitely?
+- [ ] Verify `scripts/security-audit.ts` vs `architecture/scripts/hermes/security-audit.ts` → remove duplicate.
+- [ ] Verify `limited-rag-answer.ts`, `limited-rag-eval.ts` → keep as tooling or archive.
+- [ ] Verify `matrix-run.ts`, `hybrid-test-matrix.ts` → keep as tooling or archive.
+
+### Batch 3 — Ownership consolidation (PENDING)
+
+- [ ] Audit `lib/executor-job-persistence.ts` callers → merge into `lib/executor-persistence.ts` if safe.
+- [ ] Merge `routes/executor-routes.ts` into `routes/executor-pool-routes.ts` (PM said skip for now — different logic).
+- [ ] Remove `/dashboard-legacy*` route when dashboard v2 confirmed.
+
+### Batch 4 — PM decision required (PENDING)
+
+- [ ] `projects/` retention policy — currently gitignored, files on disk. Long-term?
+- [ ] Source path rename (`architecture/scripts/hermes/` → shorter) — proceed or defer indefinitely?
+- [ ] Dashboard legacy route removal timing.
 
 ---
 
-## PM Decisions Still Needed
+## PM Decisions — Resolved
 
-1. Delete `framework/` or archive to `archive/`?
-2. Delete `tmp/` contents or keep as reference?
-3. Keep infra files at root or consolidate under `infra/`?
-4. Proceed with executor route merge?
-5. Proceed with `legacy-smartpos/` + stubs deletion?
-6. What to do with `projects/` — registry-based retention or manual PM review?
+| # | Question | Decision | Applied |
+|---|----------|----------|---------|
+| 1 | Delete `framework/` or archive? | Delete | Batch 1 |
+| 2 | Delete `tmp/` or keep? | Delete | Batch 1 |
+| 3 | Infra files at root or `infra/`? | Move to `infra/` | Batch 1 |
+| 4 | Executor route merge? | Skip (different logic) | — |
+| 5 | `legacy-smartpos/` + stubs? | Skip for now | — |
+| 6 | `projects/` handling? | Gitignore only (untrack, keep on disk) | Batch 1 |
+
+## PM Decisions — Still Open
+
+1. `projects/` long-term retention policy (currently gitignored).
+2. Source path rename (`architecture/scripts/hermes/` → shorter path).
+3. Dashboard legacy route removal timing.
+4. `legacy-smartpos/` + stubs — revisit later or permanent skip?

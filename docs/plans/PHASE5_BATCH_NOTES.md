@@ -1,0 +1,84 @@
+# Phase 5 Batch Notes
+
+Catatan per-batch untuk hal-hal yang perlu di-follow-up, risiko, dan keputusan kecil yang belum masuk plan utama.
+
+---
+
+## Batch 1 — Completed (2026-07-02)
+
+### Deleted
+
+| Path | Files | Reason |
+|------|-------|--------|
+| `framework/` | 11 | BMAD legacy compat docs/scripts — unused, initial commit artifact |
+| `tmp/` | 75 | Manual dev testing artifacts (executor/advisor probe JSONs) — accidentally committed |
+| `tools/myst-network-fix.bat` | 1 | Obsolete one-off utility |
+
+### Moved
+
+| From | To | Reason |
+|------|-----|--------|
+| `Dockerfile` | `infra/Dockerfile` | Infra consolidation |
+| `docker-compose.nextchat.yml` | `infra/docker-compose.nextchat.yml` | Infra consolidation |
+
+### Untracked (gitignored, stays on disk)
+
+| Path | Files | Reason |
+|------|-------|--------|
+| `projects/` | 144 | Runtime data — actively used by code at runtime |
+
+### Dependency check: `projects/`
+
+`projects/` is NOT tracked in git anymore but **must exist on disk** for runtime.
+
+**Who reads:**
+- `lib/utils.ts` → `readMemory()` — graceful fallback ("not found" string)
+- `lib/coverage.ts` → business_flow_briefs, clean_summaries
+- `lib/metadata-source.ts` → metadata_scaffold_report.json
+- `lib/brief-curated.ts` → phase3_curated_answer_samples.md
+- `mcp/tool-handlers.ts` → resolves project dir
+- `lib/graphify.ts` → .graphify/, graphify-out/
+
+**Who writes:**
+- `metadata-scaffold.ts`, `registry-build.ts`, `task-index-build.ts` (manual tooling)
+- `project-import-routes.ts` (API import)
+- `lib/graphify.ts` (on graphify import)
+
+**Fresh clone behavior:** `projects/` folder empty → Hermes runs but "blind" (no project evidence, empty RAG). No crash — `readMemory()` returns graceful fallback.
+
+**Follow-up needed:** Create `scripts/project-bootstrap.ts` that generates minimal structure. Deferred — not blocking.
+
+### Dependency check: `tmp/`, `framework/`, `tools/`
+
+Zero code references. Only mentioned in docs/plans. Safe delete confirmed.
+
+### Root cause: why `tmp/` had 75 files
+
+All from initial commit (`3f3d9fb`). Manual dev testing during executor/advisor development — probe JSONs, button-batch tests, executor smoke results. Should have been gitignored from day 1.
+
+**Prevention:** `tmp/` now in `.gitignore`.
+
+---
+
+## Batch 2 — Pending
+
+Items to verify:
+- `scripts/security-audit.ts` vs `architecture/scripts/hermes/security-audit.ts` — which is canonical?
+- `limited-rag-answer.ts`, `limited-rag-eval.ts` — still used?
+- `matrix-run.ts`, `hybrid-test-matrix.ts` — still used?
+
+---
+
+## Batch 3 — Pending
+
+- `lib/executor-job-persistence.ts` caller audit
+- Executor route merge (PM said skip for now)
+- Dashboard legacy route removal timing
+
+---
+
+## Batch 4 — Pending (PM decisions)
+
+- `projects/` long-term retention policy
+- Source path rename (`architecture/scripts/hermes/` → shorter)
+- `legacy-smartpos/` + stubs — revisit or permanent skip?
