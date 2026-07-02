@@ -33,6 +33,7 @@ export function firstCodeBlock(markdown: string): string {
   return match?.[1]?.trim() || 'unknown';
 }
 
+/** Extract markdown section content by heading. */
 export function section(markdown: string, heading: string): string {
   const start = markdown.indexOf(heading);
   if (start < 0) return markdown;
