@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { getTaskIndex, summarizeTaskIndex, isTaskQuery, formatTaskAnswer } from '../task-source.js';
+import { getTaskIndex, summarizeTaskIndex, isTaskQuery, formatTaskAnswer } from '../tools/task-source.js';
 
 function makeFixture(): { hermesRoot: string; monorepoRoot: string } {
   const root = mkdtempSync(join(tmpdir(), 'hermes-task-test-'));

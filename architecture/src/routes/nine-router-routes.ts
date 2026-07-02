@@ -22,7 +22,7 @@ import {
   testModelConnection,
   toggleProvider,
   toggleProviderGroup,
-} from '../lib/nine-router.js';
+} from '../lib/integrations/nine-router.js';
 
 export interface NineRouterRouteContext {
   allowedOrigins: string[];

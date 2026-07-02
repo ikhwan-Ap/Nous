@@ -4,7 +4,7 @@ import { join } from 'path';
 import { corsHeaders } from '../lib/http/cors.js';
 import { HttpError } from '../lib/http/errors.js';
 import { readJson } from '../lib/http/json.js';
-import type { ExternalWorkerRole, ExternalWorkerTool } from '../lib/external-worker.js';
+import type { ExternalWorkerRole, ExternalWorkerTool } from '../lib/integrations/external-worker.js';
 
 export interface ExternalWorkerRouteContext {
   allowedOrigins: string[];

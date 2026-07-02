@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTokenBurnSummaryQuery, closeWorkspaceStatePool, generateSessionToken } from '../workspace-state.js';
+import { buildTokenBurnSummaryQuery, closeWorkspaceStatePool, generateSessionToken } from '../conversation/workspace-state.js';
 
 test('generateSessionToken uses a long unpredictable hex suffix', () => {
   const a = generateSessionToken('n8n', 'user@example.com');

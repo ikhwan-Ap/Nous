@@ -1,8 +1,8 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { basename, join } from 'path';
 import { createHash } from 'crypto';
-import { TOPIC_CONFLICTS, TOPIC_PATTERNS } from '../lib/constants.js';
-import { DEFAULTS } from '../lib/runtime-config.js';
+import { TOPIC_CONFLICTS, TOPIC_PATTERNS } from '../lib/core/constants.js';
+import { DEFAULTS } from '../lib/core/runtime-config.js';
 
 type DocumentMetadata = {
   path: string;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { readDiffState, diffRiskSummary } from '../diff-awareness.js';
+import { readDiffState, diffRiskSummary } from '../reporting/diff-awareness.js';
 
 test('readDiffState returns available=false for non-git directory', () => {
   const root = mkdtempSync(join(tmpdir(), 'hermes-diff-'));

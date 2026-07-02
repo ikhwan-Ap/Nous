@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fingerprint, questionTokens, classifyDomain, scanPriorWork, formatMemoryStats, shouldRecallEntry, trustTier, type MemoryStats } from '../memory.js';
+import { fingerprint, questionTokens, classifyDomain, scanPriorWork, formatMemoryStats, shouldRecallEntry, trustTier, type MemoryStats } from '../conversation/memory.js';
 
 // trust tier guard
 

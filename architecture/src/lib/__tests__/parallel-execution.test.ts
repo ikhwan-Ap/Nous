@@ -1,14 +1,14 @@
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { aggregateResults, formatParallelResult } from '../aggregator.js';
-import { resolveConflicts, formatConflictResolution } from '../conflict-resolver.js';
-import { runParallelComposerChain } from '../composer-chain.js';
-import { createSharedContext, isContextExpired } from '../context-builder.js';
-import { checkBudget } from '../context-budget.js';
-import { validateStructuredOutput } from '../structured-output.js';
-import { extractLlmContent } from '../llm.js';
-import { createArtifactRegistry, type RoleOutput } from '../artifact-registry.js';
+import { aggregateResults, formatParallelResult } from '../composer/aggregator.js';
+import { resolveConflicts, formatConflictResolution } from '../composer/conflict-resolver.js';
+import { runParallelComposerChain } from '../composer/composer-chain.js';
+import { createSharedContext, isContextExpired } from '../context/context-builder.js';
+import { checkBudget } from '../context/context-budget.js';
+import { validateStructuredOutput } from '../reporting/structured-output.js';
+import { extractLlmContent } from '../core/llm.js';
+import { createArtifactRegistry, type RoleOutput } from '../persistence/artifact-registry.js';
 
 // Helper function to check conditions
 function check(condition: boolean, message: string) {

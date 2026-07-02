@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { buildContextPack, summarizeContextPack } from '../context-pack.js';
+import { buildContextPack, summarizeContextPack } from '../context/context-pack.js';
 
 function fakeRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'hermes-ctxpack-'));

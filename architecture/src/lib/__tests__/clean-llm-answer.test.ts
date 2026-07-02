@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanLlmAnswer } from '../orchestrator-answer-utils.js';
+import { cleanLlmAnswer } from '../core/orchestrator-answer-utils.js';
 
 test('cleanLlmAnswer strips the [LLM: ...] tag', () => {
   assert.equal(cleanLlmAnswer('[LLM: mimo via cloud (general)]\nJawaban nyata.'), 'Jawaban nyata.');

@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { execFileSync } from 'child_process';
-import { reviewPendingDiff } from '../repo-security.js';
+import { reviewPendingDiff } from '../security/repo-security.js';
 
 test('repo security blocks secret-like pending diff', () => {
   const root = mkdtempSync(join(tmpdir(), 'repo-security-'));

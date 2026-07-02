@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { buildPmPersona, pmPersonaContextBlock } from '../pm-persona.js';
+import { buildPmPersona, pmPersonaContextBlock } from '../conversation/pm-persona.js';
 
 function fakeRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'hermes-pm-persona-'));

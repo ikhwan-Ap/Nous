@@ -7,7 +7,7 @@ import {
   CompressionCache,
   type CompressionCacheEntry,
   type CacheSource
-} from '../compression-cache.js';
+} from '../context/compression-cache.js';
 import { strict as assert } from 'assert';
 
 console.log('🧪 Running Compression Cache Tests...\n');

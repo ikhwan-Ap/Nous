@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildExecutorTaskPack, buildPatchPlan, type PatchPlan } from '../audit-patch-planner.js';
-import { consolidateReports, groupStandardizations, normalizeAuditArtifact, type NormalizedAuditReport } from '../audit-normalizer.js';
+import { buildExecutorTaskPack, buildPatchPlan, type PatchPlan } from '../analysis/audit-patch-planner.js';
+import { consolidateReports, groupStandardizations, normalizeAuditArtifact, type NormalizedAuditReport } from '../analysis/audit-normalizer.js';
 
 const report: NormalizedAuditReport = {
   projectSlug: 'my-monorepo',

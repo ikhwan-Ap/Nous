@@ -4,8 +4,8 @@ import { corsHeaders } from '../lib/http/cors.js';
 import { HttpError } from '../lib/http/errors.js';
 import { readJson } from '../lib/http/json.js';
 import { routeExecutor as routeExecutorRead } from './executor-routes.js';
-import type { ExecutorPoolResult, WorkerPatch } from '../lib/executor-pool.js';
-import type { ExternalWorkerTool } from '../lib/external-worker.js';
+import type { ExecutorPoolResult, WorkerPatch } from '../lib/persistence/executor-pool.js';
+import type { ExternalWorkerTool } from '../lib/integrations/external-worker.js';
 
 export interface ExecutorRouteContext {
   listPersistedExecutorJobs: (limit: number) => Promise<Array<Record<string, unknown>>>;

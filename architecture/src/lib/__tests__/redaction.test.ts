@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { redactSecrets, looksLikeSecretPath, sanitizePromptInjection } from '../redaction.js';
-import { validateEscalationChain } from '../llm.js';
+import { redactSecrets, looksLikeSecretPath, sanitizePromptInjection } from '../security/redaction.js';
+import { validateEscalationChain } from '../core/llm.js';
 
 test('redactSecrets removes assignment-style secrets', () => {
   const r = redactSecrets('HERMES_V2_API_TOKEN=abcdef0123456789xyz\nnormal text here');

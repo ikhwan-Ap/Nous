@@ -1,0 +1,675 @@
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'path';
+import { projectRoot, listKnownProjects } from '../core/domain.js';
+
+const execFileAsync = promisify(execFile);
+
+export interface GraphifyStatus {
+  available: boolean;
+  version: string | null;
+  installHint?: string;
+  nodes?: number;
+  edges?: number;
+  communities?: number;
+  treeHtml?: boolean;
+  error?: string;
+  // Freshness (Tier 2.7): derived from graph.json mtime. Nx uses a 7-day staleness window.
+  freshness?: 'fresh' | 'stale' | 'missing';
+  builtAt?: string | null;     // ISO timestamp of graph.json mtime
+  ageHours?: number | null;    // hours since last build
+  lifecycleStale?: boolean;    // native branch.json stale flag, if present
+  lifecycleReason?: string | null;
+}
+
+const FRESHNESS_STALE_HOURS = 24 * 7; // 7 days (Nx precedent)
+
+function readGraphifyFreshness(outDir: string): {
+  freshness: 'fresh' | 'stale' | 'missing';
+  builtAt: string | null;
+  ageHours: number | null;
+  lifecycleStale?: boolean;
+  lifecycleReason?: string | null;
+} {
+  const graphPath = join(outDir, 'graph.json');
+  if (!existsSync(graphPath)) {
+    return { freshness: 'missing', builtAt: null, ageHours: null };
+  }
+  let builtAt: string | null = null;
+  let ageHours: number | null = null;
+  try {
+    const mtime = statSync(graphPath).mtime;
+    builtAt = mtime.toISOString();
+    ageHours = Math.max(0, (Date.now() - mtime.getTime()) / 3_600_000);
+  } catch {
+    // ignore stat failure; treat as missing freshness info
+  }
+  // Native lifecycle signal (0.15.x): .graphify/branch.json carries a stale flag.
+  let lifecycleStale: boolean | undefined;
+  let lifecycleReason: string | null | undefined;
+  const branchPath = join(outDir, 'branch.json');
+  if (existsSync(branchPath)) {
+    try {
+      const b = JSON.parse(readFileSync(branchPath, 'utf8')) as { stale?: boolean; staleReason?: string | null };
+      lifecycleStale = b.stale === true;
+      lifecycleReason = b.staleReason ?? null;
+    } catch {
+      // ignore parse failure
+    }
+  }
+  // Stale if either the build is old OR Graphify's own lifecycle flag says so.
+  const ageStale = ageHours !== null && ageHours > FRESHNESS_STALE_HOURS;
+  const freshness: 'fresh' | 'stale' = ageStale || lifecycleStale === true ? 'stale' : 'fresh';
+  return { freshness, builtAt, ageHours, lifecycleStale, lifecycleReason };
+}
+
+export interface GraphifyQueryResult {
+  question: string;
+  answer: string;
+  nodes: string[];
+  graphPath: string;
+}
+
+function graphifyBin(): string {
+  if (process.env.GRAPHIFY_BIN) return process.env.GRAPHIFY_BIN;
+  // Prefer the pinned local @sentropic/graphify (0.15.x) shipped as a Hermes devDependency.
+  // Falls back to the legacy global 0.8.37 binary only if the local one is missing.
+  const hermesRoot = process.env.HERMES_ROOT || process.cwd();
+  const localBinName = process.platform === 'win32' ? 'graphify.cmd' : 'graphify';
+  const localBin = join(hermesRoot, 'node_modules', '.bin', localBinName);
+  if (existsSync(localBin)) return localBin;
+  return join(process.env.USERPROFILE || process.env.HOME || '.', '.local', 'bin', 'graphify.exe');
+}
+
+// Resolve the Graphify CLI entry. The 0.15.x npm package ships an ESM entry at
+// node_modules/@sentropic/graphify/dist/cli.js. Invoking that JS directly with the
+// current node binary avoids the Windows `.cmd` shim, which fails execFile with
+// `spawn EINVAL` (execFile does not use a shell). Returns { cmd, baseArgs }.
+function graphifyInvocation(): { cmd: string; baseArgs: string[] } {
+  if (process.env.GRAPHIFY_BIN) return { cmd: process.env.GRAPHIFY_BIN, baseArgs: [] };
+  const hermesRoot = process.env.HERMES_ROOT || process.cwd();
+  const cliJs = join(hermesRoot, 'node_modules', '@sentropic', 'graphify', 'dist', 'cli.js');
+  if (existsSync(cliJs)) return { cmd: process.execPath, baseArgs: [cliJs] };
+  // Legacy global 0.8.37 binary (native exe, spawns fine).
+  return { cmd: graphifyBin(), baseArgs: [] };
+}
+
+// Whether any Graphify CLI is resolvable (local JS entry or legacy exe).
+function graphifyAvailable(): boolean {
+  const { cmd } = graphifyInvocation();
+  return existsSync(cmd);
+}
+
+// Thin wrapper over execFileAsync that prepends the resolved CLI invocation.
+// Forces string encoding so callers get .stdout / .stderr as string.
+async function runGraphify(
+  args: string[],
+  opts: { timeout?: number; cwd?: string; maxBuffer?: number } = {},
+): Promise<{ stdout: string; stderr: string }> {
+  const { cmd, baseArgs } = graphifyInvocation();
+  const result = await execFileAsync(cmd, [...baseArgs, ...args], {
+    encoding: 'utf8',
+    ...opts,
+  });
+  return { stdout: String(result.stdout), stderr: String(result.stderr) };
+}
+
+// Graphify 0.15.x writes output to <scan-path>/.graphify/ (was <scan-path>/graphify-out/ in 0.8.x).
+// We mirror that: per-project output lives inside the project root (preferred when registered).
+// Legacy fallbacks: hermes/projects/<slug>/.graphify/ then ./graphify-out/ for projects not yet migrated.
+function legacyGraphifyOutDir(hermesRoot: string, projectSlug: string): string {
+  return join(hermesRoot, 'projects', projectSlug, 'graphify-out');
+}
+
+function legacyHermesGraphifyDir(hermesRoot: string, projectSlug: string): string {
+  return join(hermesRoot, 'projects', projectSlug, '.graphify');
+}
+
+export function graphifyOutputDir(hermesRoot: string, projectSlug: string): string {
+  const root = projectRoot(projectSlug);
+  // 0.15.x canonical: <projectRoot>/.graphify/
+  const preferred = root ? join(root, '.graphify') : legacyHermesGraphifyDir(hermesRoot, projectSlug);
+  // 0.15.x in hermes mirror: hermes/projects/<slug>/.graphify/  (post migrate-state target)
+  const hermesMirror = legacyHermesGraphifyDir(hermesRoot, projectSlug);
+  // 0.8.x legacy: <projectRoot>/graphify-out/
+  const legacyProj = root ? join(root, 'graphify-out') : '';
+  // 0.8.x mirror: hermes/projects/<slug>/graphify-out/
+  const legacyHermes = legacyGraphifyOutDir(hermesRoot, projectSlug);
+  const candidates = [preferred, hermesMirror, legacyProj, legacyHermes].filter(Boolean) as string[];
+  for (const c of candidates) {
+    if (existsSync(join(c, 'graph.json')) || existsSync(join(c, 'GRAPH_TREE.html')) || existsSync(join(c, 'GRAPH_REPORT.md'))) return c;
+  }
+  return preferred;
+}
+
+function graphifyOutPath(hermesRoot: string, projectSlug: string): string {
+  return join(graphifyOutputDir(hermesRoot, projectSlug), 'graph.json');
+}
+
+function isInsideRoot(target: string, root: string): boolean {
+  const rel = relative(root, target);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+function resolveWorkspacePath(hermesRoot: string, inputPath: string): string {
+  const workspaceRoot = resolve(hermesRoot, '..');
+  const target = isAbsolute(inputPath) ? resolve(inputPath) : resolve(workspaceRoot, inputPath);
+  if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error('path must be an existing directory');
+  // Accept if under traditional sibling workspace (legacy behaviour)
+  if (isInsideRoot(target, workspaceRoot)) return target;
+  // Accept if target equals or is inside any registered project root (multi-project)
+  const known = listKnownProjects();
+  for (const p of known) {
+    const root = projectRoot(p.slug);
+    if (root && isInsideRoot(target, resolve(root))) return target;
+  }
+  throw new Error('path must be inside workspace root or a registered project root');
+}
+
+function countFiles(dir: string, limit = 101): number {
+  let count = 0;
+  const stack = [dir];
+  while (stack.length && count < limit) {
+    const current = stack.pop()!;
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'vendor' || entry.name === 'dist' || entry.name === 'build') continue;
+      const path = join(current, entry.name);
+      if (entry.isDirectory()) stack.push(path);
+      else if (entry.isFile()) count += 1;
+      if (count >= limit) break;
+    }
+  }
+  return count;
+}
+
+// Tier 2: stack auto-detect from fingerprint files. No manual `stack` per project required.
+// Resolution order on `.graphifyignore`:
+//   1. <projectRoot>/.graphifyignore         (project override, highest)
+//   2. profile.stack preset                   (explicit registry config)
+//   3. detectStack() preset                   (fingerprint auto-detect)
+//   4. config/graphify-presets/default        (last resort)
+export type GraphifyStack =
+  | 'laravel-livewire'
+  | 'laravel-vue'
+  | 'laravel'
+  | 'nextjs-monorepo'
+  | 'nextjs'
+  | 'nodejs-generic'
+  | 'default';
+
+const KNOWN_STACKS: ReadonlySet<GraphifyStack> = new Set([
+  'laravel-livewire', 'laravel-vue', 'laravel', 'nextjs-monorepo', 'nextjs', 'nodejs-generic', 'default',
+]);
+
+function safeReadJson(path: string): Record<string, unknown> | null {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+export interface StackDetection {
+  stack: GraphifyStack;
+  confidence: 'high' | 'medium' | 'low';
+  signals: string[]; // human-readable reasons (e.g. "artisan exists", "composer.json has livewire/livewire")
+}
+
+// Tier 2.1 (refined): fingerprint-driven stack detection with reason trail.
+// Cascade matches Linguist: filename existence > manifest content > heuristic.
+// Confidence:
+//   high   = primary fingerprint + content disambiguator both matched
+//   medium = primary fingerprint matched, no content match (variant unclear)
+//   low    = no primary fingerprint, fell through to default
+export function detectStackDetailed(projectPath: string): StackDetection {
+  if (!existsSync(projectPath)) {
+    return { stack: 'default', confidence: 'low', signals: ['project path missing'] };
+  }
+  const has = (rel: string): boolean => existsSync(join(projectPath, rel));
+  const hasAny = (...rels: string[]): boolean => rels.some(has);
+  const signals: string[] = [];
+
+  // ---- Laravel family ----
+  const isLaravel = has('artisan') && has('composer.json');
+  if (isLaravel) {
+    signals.push('artisan exists', 'composer.json exists');
+    const composer = safeReadJson(join(projectPath, 'composer.json'));
+    const deps = composer
+      ? { ...((composer.require as Record<string, unknown>) || {}), ...((composer['require-dev'] as Record<string, unknown>) || {}) }
+      : {};
+    const depKeys = Object.keys(deps).map((k) => k.toLowerCase());
+    if (depKeys.some((k) => k.startsWith('livewire/'))) {
+      signals.push('composer dep livewire/* present');
+      return { stack: 'laravel-livewire', confidence: 'high', signals };
+    }
+    if (depKeys.some((k) => k.startsWith('inertiajs/'))) {
+      signals.push('composer dep inertiajs/* present');
+      return { stack: 'laravel-vue', confidence: 'high', signals };
+    }
+    if (has('resources/js') && hasAny('vite.config.js', 'vite.config.ts')) {
+      signals.push('resources/js + vite.config present (likely Inertia/Vue SPA)');
+      return { stack: 'laravel-vue', confidence: 'medium', signals };
+    }
+    signals.push('no livewire/inertia disambiguator → plain Laravel');
+    return { stack: 'laravel', confidence: 'medium', signals };
+  }
+
+  // ---- Node family ----
+  const pkg = safeReadJson(join(projectPath, 'package.json'));
+  if (pkg) {
+    signals.push('package.json exists');
+    const deps = { ...((pkg.dependencies as Record<string, unknown>) || {}), ...((pkg.devDependencies as Record<string, unknown>) || {}) };
+    const depKeys = Object.keys(deps).map((k) => k.toLowerCase());
+    const monorepoSignals: string[] = [];
+    if (has('turbo.json')) monorepoSignals.push('turbo.json');
+    if (has('pnpm-workspace.yaml')) monorepoSignals.push('pnpm-workspace.yaml');
+    if (has('nx.json')) monorepoSignals.push('nx.json');
+    if (Array.isArray(pkg.workspaces) && pkg.workspaces.length > 0) monorepoSignals.push('package.json workspaces[]');
+    const isMonorepo = monorepoSignals.length > 0;
+    if (isMonorepo) signals.push('monorepo: ' + monorepoSignals.join(', '));
+    const nextSignals: string[] = [];
+    if (depKeys.includes('next')) nextSignals.push('dep next');
+    if (hasAny('next.config.js', 'next.config.ts', 'next.config.mjs')) nextSignals.push('next.config.*');
+    const hasNext = nextSignals.length > 0;
+    if (hasNext) signals.push('next.js: ' + nextSignals.join(', '));
+    if (hasNext && isMonorepo) return { stack: 'nextjs-monorepo', confidence: 'high', signals };
+    if (hasNext) return { stack: 'nextjs', confidence: 'high', signals };
+    signals.push('no next.js fingerprint → plain Node');
+    return { stack: 'nodejs-generic', confidence: 'medium', signals };
+  }
+
+  signals.push('no manifest (composer.json / package.json) — fallback default');
+  return { stack: 'default', confidence: 'low', signals };
+}
+
+// Backwards-compatible adapter: existing callers expect a plain GraphifyStack string.
+export function detectStack(projectPath: string): GraphifyStack {
+  return detectStackDetailed(projectPath).stack;
+}
+
+function presetPath(hermesRoot: string, stack: GraphifyStack): string {
+  return join(hermesRoot, 'config', 'graphify-presets', `${stack}.gitignore`);
+}
+
+export interface GraphifyIgnoreResolution {
+  source: 'project-file' | 'profile-stack' | 'auto-detect' | 'default';
+  stack: GraphifyStack;
+  presetUsed: string | null;
+  projectIgnore: boolean;
+}
+
+export function resolveGraphifyIgnore(
+  hermesRoot: string,
+  projectPath: string,
+  profileStack?: string | null,
+): GraphifyIgnoreResolution {
+  const projectIgnore = existsSync(join(projectPath, '.graphifyignore'));
+  if (projectIgnore) {
+    return { source: 'project-file', stack: 'default', presetUsed: null, projectIgnore: true };
+  }
+  if (profileStack && KNOWN_STACKS.has(profileStack as GraphifyStack)) {
+    const stack = profileStack as GraphifyStack;
+    const path = presetPath(hermesRoot, stack);
+    if (existsSync(path)) return { source: 'profile-stack', stack, presetUsed: path, projectIgnore: false };
+  }
+  const detected = detectStack(projectPath);
+  const detectedPath = presetPath(hermesRoot, detected);
+  if (existsSync(detectedPath)) return { source: 'auto-detect', stack: detected, presetUsed: detectedPath, projectIgnore: false };
+  const fallback = presetPath(hermesRoot, 'default');
+  return { source: 'default', stack: 'default', presetUsed: existsSync(fallback) ? fallback : null, projectIgnore: false };
+}
+
+// Optional helper: write the resolved preset to <projectPath>/.graphifyignore.
+// Opt-in only; never overwrites an existing file.
+export function autoWriteGraphifyIgnore(
+  hermesRoot: string,
+  projectPath: string,
+  profileStack?: string | null,
+): { written: boolean; path: string; resolution: GraphifyIgnoreResolution; reason?: string } {
+  const target = join(projectPath, '.graphifyignore');
+  const resolution = resolveGraphifyIgnore(hermesRoot, projectPath, profileStack);
+  if (resolution.projectIgnore) return { written: false, path: target, resolution, reason: 'already_exists' };
+  if (!resolution.presetUsed) return { written: false, path: target, resolution, reason: 'no_preset_available' };
+  try {
+    writeFileSync(target, readFileSync(resolution.presetUsed, 'utf8'), 'utf8');
+    return { written: true, path: target, resolution };
+  } catch (err) {
+    return { written: false, path: target, resolution, reason: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function requireGraphifyIgnore(
+  projectPath: string,
+  opts?: { hermesRoot?: string; profileStack?: string | null; autoWrite?: boolean },
+): { graphifyIgnore: boolean; estimatedFiles: number; warning?: string; resolution?: GraphifyIgnoreResolution; autoWritten?: boolean } {
+  let graphifyIgnore = existsSync(join(projectPath, '.graphifyignore'));
+  const estimatedFiles = countFiles(projectPath);
+  let resolution: GraphifyIgnoreResolution | undefined;
+  let autoWritten = false;
+  // Tier 2: when project has no .graphifyignore but a preset resolves, opt-in auto-write
+  // satisfies the >100-file guard with a stack-appropriate ignore file.
+  if (!graphifyIgnore && opts?.hermesRoot) {
+    resolution = resolveGraphifyIgnore(opts.hermesRoot, projectPath, opts.profileStack);
+    if (opts.autoWrite && resolution.presetUsed) {
+      const result = autoWriteGraphifyIgnore(opts.hermesRoot, projectPath, opts.profileStack);
+      autoWritten = result.written;
+      if (result.written) graphifyIgnore = true;
+    }
+  }
+  if (!graphifyIgnore && estimatedFiles > 100) {
+    throw new Error('.graphifyignore required before scanning projects with more than 100 files. Set autoWriteGraphifyIgnore=true or add config/graphify-presets/<stack>.gitignore.');
+  }
+  return {
+    graphifyIgnore,
+    estimatedFiles,
+    warning: graphifyIgnore ? undefined : '.graphifyignore not found; scan allowed because project is small',
+    resolution,
+    autoWritten,
+  };
+}
+
+export async function checkGraphifyStatus(hermesRoot?: string, projectSlug?: string): Promise<GraphifyStatus> {
+  const installHint = 'npm install --save-dev @sentropic/graphify@^0.15.0';
+  if (!graphifyAvailable()) {
+    return { available: false, version: null, installHint, error: 'Graphify CLI not resolvable. Run: ' + installHint };
+  }
+  let version: string | null = null;
+  try {
+    const { stdout } = await runGraphify(['--version'], { timeout: 10000 });
+    version = stdout.trim();
+  } catch (err) {
+    return { available: false, version: null, installHint, error: err instanceof Error ? err.message : String(err) };
+  }
+  const stats: Partial<Pick<GraphifyStatus, 'nodes' | 'edges' | 'communities' | 'treeHtml'>> = {};
+  let freshness: ReturnType<typeof readGraphifyFreshness> | null = null;
+  if (hermesRoot && projectSlug) {
+    const outDir = graphifyOutputDir(hermesRoot, projectSlug);
+    const graphPath = join(outDir, 'graph.json');
+    stats.treeHtml = existsSync(join(outDir, 'GRAPH_TREE.html'));
+    if (existsSync(graphPath)) {
+      try {
+        const raw = readFileSync(graphPath, 'utf8');
+        const graph = JSON.parse(raw) as { nodes?: unknown[]; links?: unknown[] };
+        if (Array.isArray(graph.nodes)) stats.nodes = graph.nodes.length;
+        if (Array.isArray(graph.links)) stats.edges = graph.links.length;
+      } catch {
+        // ignore stats failure
+      }
+    }
+    freshness = readGraphifyFreshness(outDir);
+  }
+  return {
+    available: true,
+    version,
+    installHint,
+    ...stats,
+    ...(freshness ? {
+      freshness: freshness.freshness,
+      builtAt: freshness.builtAt,
+      ageHours: freshness.ageHours === null ? null : Math.round(freshness.ageHours * 10) / 10,
+      lifecycleStale: freshness.lifecycleStale,
+      lifecycleReason: freshness.lifecycleReason ?? null,
+    } : {}),
+  };
+}
+
+export async function runGraphifyQuery(
+  hermesRoot: string,
+  projectSlug: string,
+  question: string,
+  timeoutMs = 30000,
+): Promise<GraphifyQueryResult> {
+  const graphPath = graphifyOutPath(hermesRoot, projectSlug);
+  if (!existsSync(graphPath)) {
+    throw new Error('graph.json not found for project ' + projectSlug);
+  }
+  const { stdout } = await runGraphify(
+    ['query', question, '--graph', graphPath, '--budget', '4000'],
+    { timeout: timeoutMs },
+  );
+  return {
+    question,
+    answer: stdout.trim(),
+    nodes: extractNodeLabels(stdout),
+    graphPath,
+  };
+}
+
+function extractNodeLabels(stdout: string): string[] {
+  const lines = stdout.split('\n');
+  const labels: string[] = [];
+  for (const line of lines) {
+    const m = line.match(/^NODE\s+(.+?)\s+\[/);
+    if (m) labels.push(m[1].trim());
+  }
+  return labels;
+}
+
+export function graphifyEvidenceSnippet(hermesRoot: string, projectSlug: string, question: string, limit = 20): string {
+  if (!/(flow|architecture|call|route|dependency|module|service|component|graph|kode|code|arsitektur)/i.test(question)) return '';
+  const graphPath = graphifyOutPath(hermesRoot, projectSlug);
+  if (!existsSync(graphPath)) return '';
+  try {
+    const graph = JSON.parse(readFileSync(graphPath, 'utf8')) as { nodes?: Array<Record<string, unknown>>; links?: Array<Record<string, unknown>> };
+    const terms = question.toLowerCase().split(/[^a-z0-9_./-]+/).filter((t) => t.length > 2);
+    const nodes = (Array.isArray(graph.nodes) ? graph.nodes : []).filter((node) => {
+      const haystack = Object.values(node).join(' ').toLowerCase();
+      return terms.length === 0 || terms.some((term) => haystack.includes(term));
+    }).slice(0, limit);
+    if (!nodes.length) return '';
+    const lines = nodes.map((node) => `- ${String(node.label || node.id || node.path || 'unknown')}`);
+    return ['## Graphify Evidence', `Graph: ${graphPath}`, `Nodes: ${Array.isArray(graph.nodes) ? graph.nodes.length : 0}`, ...lines].join('\n');
+  } catch {
+    return '';
+  }
+}
+
+export async function runGraphifyBuild(
+  hermesRoot: string,
+  projectPath: string,
+  projectSlug: string,
+  timeoutMs = 600000,
+  buildOpts?: { autoWriteGraphifyIgnore?: boolean; profileStack?: string | null; extraIgnore?: string[] },
+): Promise<{ slug: string; nodes: number; edges: number; treeHtml: boolean; root: string; graphifyIgnore: boolean; estimatedFiles: number; warning?: string; stack?: string; ignoreSource?: string; autoWritten?: boolean; extraIgnoreApplied?: number }> {
+  const resolvedProjectPath = resolveWorkspacePath(hermesRoot, projectPath);
+  // Graphify 0.15.x writes to <resolvedProjectPath>/.graphify/ regardless of cwd.
+  const outDir = join(resolvedProjectPath, '.graphify');
+  // Tier 2.4: layer profile.extraIgnore[] into the project's .graphifyignore before build.
+  // `graphify update` reads .graphifyignore (gitignore syntax) but has no --exclude flag,
+  // so file-based overlay is the correct seam (cf. semgrep :include, Linguist .gitattributes).
+  const extraIgnoreApplied = applyExtraIgnore(resolvedProjectPath, buildOpts?.extraIgnore ?? []);
+  const preflight = requireGraphifyIgnore(resolvedProjectPath, {
+    hermesRoot,
+    profileStack: buildOpts?.profileStack ?? null,
+    autoWrite: buildOpts?.autoWriteGraphifyIgnore === true,
+  });
+  mkdirSync(outDir, { recursive: true });
+  const { stdout } = await runGraphify(
+    ['update', resolvedProjectPath],
+    { timeout: timeoutMs, cwd: resolvedProjectPath, maxBuffer: 10 * 1024 * 1024 },
+  );
+  const nodesMatch = stdout.match(/(\d+)\s+nodes/);
+  const edgesMatch = stdout.match(/(\d+)\s+edges/);
+  // Fallback: nodes/edges may not be in stdout when graphify says "no topology changes".
+  // In that case, read graph.json on disk if it exists.
+  const graphPath = join(outDir, 'graph.json');
+  let nodes = nodesMatch ? parseInt(nodesMatch[1], 10) : 0;
+  let edges = edgesMatch ? parseInt(edgesMatch[1], 10) : 0;
+  if ((!nodes || !edges) && existsSync(graphPath)) {
+    try {
+      const g = JSON.parse(readFileSync(graphPath, 'utf8')) as { nodes?: unknown[]; links?: unknown[] };
+      if (Array.isArray(g.nodes)) nodes = g.nodes.length;
+      if (Array.isArray(g.links)) edges = g.links.length;
+    } catch { /* ignore */ }
+  }
+  const treeHtmlPath = join(outDir, 'GRAPH_TREE.html');
+  try {
+    await runGraphify(
+      ['tree', '--graph', graphPath, '--output', treeHtmlPath, '--root', resolvedProjectPath, '--label', projectSlug],
+      { timeout: 60000, cwd: resolvedProjectPath },
+    );
+  } catch (e) {
+    // tree generation optional; ignore error
+  }
+  return {
+    slug: projectSlug,
+    nodes,
+    edges,
+    treeHtml: existsSync(treeHtmlPath),
+    root: resolvedProjectPath,
+    graphifyIgnore: preflight.graphifyIgnore,
+    estimatedFiles: preflight.estimatedFiles,
+    warning: preflight.warning,
+    stack: preflight.resolution?.stack,
+    ignoreSource: preflight.resolution?.source,
+    autoWritten: preflight.autoWritten,
+    extraIgnoreApplied,
+  };
+}
+
+// Tier 2.4: idempotently merge profile.extraIgnore[] into <projectPath>/.graphifyignore.
+// Patterns are appended under a clearly marked Hermes block so user-authored rules are
+// preserved; existing patterns inside the block are deduped on each run.
+function applyExtraIgnore(projectPath: string, extra: string[]): number {
+  if (!extra || extra.length === 0) return 0;
+  const ignorePath = join(projectPath, '.graphifyignore');
+  const beginMarker = '# >>> hermes:extraIgnore (managed; edit project-profiles.json) >>>';
+  const endMarker = '# <<< hermes:extraIgnore <<<';
+  const existing = existsSync(ignorePath) ? readFileSync(ignorePath, 'utf8') : '';
+  // Strip any prior managed block by splitting on markers (regex-free, robust to CRLF).
+  let stripped = existing;
+  const beginIdx = existing.indexOf(beginMarker);
+  if (beginIdx !== -1) {
+    const endIdx = existing.indexOf(endMarker, beginIdx);
+    if (endIdx !== -1) {
+      const before = existing.slice(0, beginIdx).replace(/\s+$/, '');
+      const after = existing.slice(endIdx + endMarker.length).replace(/^\s+/, '');
+      stripped = before + (before && after ? '\n' : '') + after;
+    }
+  }
+  const cleanPatterns = Array.from(new Set(extra.map((p) => p.trim()).filter(Boolean)));
+  if (cleanPatterns.length === 0) {
+    if (stripped !== existing) writeFileSync(ignorePath, stripped.endsWith('\n') ? stripped : stripped + '\n', 'utf8');
+    return 0;
+  }
+  const block = [beginMarker, ...cleanPatterns, endMarker].join('\n');
+  const head = stripped === '' ? '' : (stripped.endsWith('\n') ? stripped : stripped + '\n');
+  writeFileSync(ignorePath, head + block + '\n', 'utf8');
+  return cleanPatterns.length;
+}
+
+export interface GraphifyNotesResult {
+  projectSlug: string;
+  notesDir: string;
+  files: string[];
+  counts: { modules: number; routes: number; components: number; services: number; callflows: number };
+}
+
+export function generateGraphifyNotes(
+  hermesRoot: string,
+  projectSlug: string,
+): GraphifyNotesResult {
+  const graphPath = graphifyOutPath(hermesRoot, projectSlug);
+  const reportPath = join(graphifyOutputDir(hermesRoot, projectSlug), 'GRAPH_REPORT.md');
+  const notesDir = join(hermesRoot, 'projects', projectSlug, 'graphify-notes');
+
+  if (!existsSync(graphPath)) {
+    throw new Error('graph.json not found for project ' + projectSlug + '. Build Graphify first.');
+  }
+
+  const graph = JSON.parse(readFileSync(graphPath, 'utf8')) as {
+    nodes?: Array<Record<string, unknown>>;
+    links?: Array<Record<string, unknown>>;
+  };
+  const reportStr = existsSync(reportPath) ? readFileSync(reportPath, 'utf8') : '';
+
+  mkdirSync(notesDir, { recursive: true });
+  const files: string[] = [];
+  const counts = { modules: 0, routes: 0, components: 0, services: 0, callflows: 0 };
+
+  const byType: Record<string, Array<Record<string, string>>> = {
+    module: [], route: [], component: [], service: [], callflow: [], other: [],
+  };
+  const nodes = Array.isArray(graph.nodes) ? graph.nodes : [];
+
+  for (const node of nodes) {
+    const entry: Record<string, string> = {};
+    for (const [k, v] of Object.entries(node)) {
+      if (typeof v === 'string') entry[k] = v;
+    }
+    const kind = (node.kind || node.type || node.group || 'other').toString().toLowerCase();
+    if (kind.includes('module') || kind.includes('page')) byType.module.push(entry);
+    else if (kind.includes('route') || kind.includes('endpoint') || kind.includes('api')) byType.route.push(entry);
+    else if (kind.includes('component') || kind.includes('ui') || kind.includes('view')) byType.component.push(entry);
+    else if (kind.includes('service') || kind.includes('provider') || kind.includes('middleware')) byType.service.push(entry);
+    else if (kind.includes('callflow') || kind.includes('flow') || kind.includes('sequence')) byType.callflow.push(entry);
+    else byType.other.push(entry);
+  }
+
+  function writeNodeDir(category: string, entries: Array<Record<string, string>>): void {
+    const dir = join(notesDir, category);
+    mkdirSync(dir, { recursive: true });
+    for (const entry of entries) {
+      const label = (entry.label || entry.id || entry.path || 'unnamed').replace(/[/\\:*?"<>|]/g, '_').slice(0, 120);
+      const displayLabel = entry.label || entry.id || entry.path || 'unnamed';
+      let md = `# ${displayLabel}\n\n`;
+      md += `_generated evidence — not canonical truth_\n\n## Properties\n\n`;
+      for (const [k, v] of Object.entries(entry)) {
+        md += `- **${k}**: ${v}\n`;
+      }
+      const nodeId = entry.id || '';
+      if (nodeId && Array.isArray(graph.links)) {
+        const related = graph.links.filter((l) => (l.source === nodeId || l.target === nodeId));
+        if (related.length > 0) {
+          md += `\n## Related\n\n`;
+          for (const l of related) {
+            const other = (l.source === nodeId ? l.target : l.source) as string | undefined;
+            const otherLabel = other || 'unknown';
+            md += `- [[${otherLabel.replace(/[/\\:*?"<>|]/g, '_').slice(0, 120)}]] (${l.label || 'related'})\n`;
+          }
+        }
+      }
+      const filePath = join(dir, `${label}.md`);
+      if (!existsSync(dirname(filePath))) mkdirSync(dirname(filePath), { recursive: true });
+      writeFileSync(filePath, md, 'utf8');
+      files.push(relative(notesDir, filePath));
+      (counts as Record<string, number>)[category] += 1;
+    }
+  }
+
+  let indexMd = `# ${projectSlug} — Graphify Notes\n\n`;
+  indexMd += `_generated evidence-tier notes — not canonical truth_\n\n`;
+  indexMd += `## Graph Summary\n\n`;
+  indexMd += `- **Nodes**: ${nodes.length}\n- **Edges**: ${Array.isArray(graph.links) ? graph.links.length : 0}\n\n`;
+
+  if (reportStr) {
+    const lines = reportStr.split('\n');
+    const firstParagraphs = lines.slice(0, 20).join('\n');
+    indexMd += `## Graph Report\n\n${firstParagraphs}\n\n`;
+  }
+
+  const categories: Array<keyof typeof counts> = ['modules', 'routes', 'components', 'services', 'callflows'];
+  for (const category of categories) {
+    indexMd += `## ${category.charAt(0).toUpperCase() + category.slice(1)}\n\n`;
+    for (const entry of byType[category]) {
+      const lbl = entry.label || entry.id || 'unknown';
+      const safeLabel = lbl.replace(/[/\\:*?"<>|]/g, '_').slice(0, 120);
+      indexMd += `- [[${category}/${safeLabel}|${lbl}]]\n`;
+    }
+  }
+
+  writeFileSync(join(notesDir, 'index.md'), indexMd, 'utf8');
+  files.unshift('index.md');
+
+  for (const [category, entries] of Object.entries(byType)) {
+    if (category !== 'other') writeNodeDir(category, entries);
+  }
+
+  return {
+    projectSlug,
+    notesDir,
+    files,
+    counts,
+  };
+}

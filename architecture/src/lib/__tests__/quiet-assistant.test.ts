@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { quietMatchFor, formatQuietAnswer } from '../quiet-assistant.js';
-import type { PmPersona } from '../pm-persona.js';
+import { quietMatchFor, formatQuietAnswer } from '../conversation/quiet-assistant.js';
+import type { PmPersona } from '../conversation/pm-persona.js';
 
 const persona: PmPersona = {
   generatedAt: 'now',

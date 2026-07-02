@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'fs';
 import { mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { validateChangedFilesAgainstSkills } from '../skill-pr-validation.js';
+import { validateChangedFilesAgainstSkills } from '../validation/skill-pr-validation.js';
 
 test('skill PR validation selects skills and reports placeholders', () => {
   const root = mkdtempSync(join(tmpdir(), 'skill-pr-'));

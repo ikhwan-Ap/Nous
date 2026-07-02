@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { routeTask } from '../task-router.js';
-import type { MissionClassification } from '../mission-classifier.js';
-import type { SearchHit } from '../search.js';
+import { routeTask } from '../tools/task-router.js';
+import type { MissionClassification } from '../tools/mission-classifier.js';
+import type { SearchHit } from '../search/search.js';
 
 function mission(over: Partial<MissionClassification> = {}): MissionClassification {
   return {

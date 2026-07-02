@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyProjectContext, formatProjectContextFooter, projectContextRetrievalFailureMessage } from '../project-context-router.js';
+import { classifyProjectContext, formatProjectContextFooter, projectContextRetrievalFailureMessage } from '../tools/project-context-router.js';
 
 test('router: "RBAC restaurant mencakup apa?" -> smartpos / smartpos_curated, no LLM general', () => {
   const ctx = classifyProjectContext({ question: 'RBAC restaurant mencakup apa?' });

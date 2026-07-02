@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluatePolicy, formatPolicyAnswer, phase4Policies } from '../policy-matrix.js';
+import { evaluatePolicy, formatPolicyAnswer, phase4Policies } from '../analysis/policy-matrix.js';
 
 test('policy matrix has 13 entries P-001..P-013', () => {
   assert.equal(phase4Policies.length, 13);

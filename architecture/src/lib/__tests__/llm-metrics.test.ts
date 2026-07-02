@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { recordLlmMetric, getLlmMetricsSummary, clearLlmMetricsForTest } from '../llm-metrics.js';
+import { recordLlmMetric, getLlmMetricsSummary, clearLlmMetricsForTest } from '../server/llm-metrics.js';
 
 test('llm-metrics: aggregates by role with avg latency and error rate', () => {
   clearLlmMetricsForTest();

@@ -10,7 +10,7 @@ import {
   isAliasOrCombo,
   type ConfiguredModel,
   type LiveModelResult,
-} from '../model-discovery.js';
+} from '../integrations/model-discovery.js';
 
 const TEST_ROOT = join(process.cwd(), 'test-model-discovery-tmp');
 

@@ -54,7 +54,7 @@ async function main() {
   const {
     expireStaleArtifacts,
     expireOrphanedPatchBackups,
-  } = await import('../lib/executor-persistence.js');
+  } = await import('../lib/persistence/executor-persistence.js');
 
   if (dryRun) {
     // Dry run: query only, no mutations
@@ -142,7 +142,7 @@ async function main() {
   }
 
   // Close pool
-  const { closeExecutorPersistencePool } = await import('../lib/executor-persistence.js');
+  const { closeExecutorPersistencePool } = await import('../lib/persistence/executor-persistence.js');
   await closeExecutorPersistencePool();
 
   console.log('\nRetention run complete.');

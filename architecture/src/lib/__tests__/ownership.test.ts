@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveOwnership, formatOwnershipBlock } from '../ownership.js';
+import { resolveOwnership, formatOwnershipBlock } from '../tools/ownership.js';
 
 test('resolveOwnership classifies RBAC change as high-risk PM gated work', () => {
   const result = resolveOwnership('tolong ubah permission cashier dan role owner', 'rbac');

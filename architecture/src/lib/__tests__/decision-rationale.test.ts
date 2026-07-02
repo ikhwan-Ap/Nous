@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { syncDecisionRationale, loadRationaleStore, rationaleFor } from '../decision-rationale.js';
+import { syncDecisionRationale, loadRationaleStore, rationaleFor } from '../reporting/decision-rationale.js';
 
 function writeDecisions(root: string, reason: string): void {
   const md = [

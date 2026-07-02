@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { buildContextPack, summarizeContextPack, type ContextPackRole } from '../context-pack.js';
-import { routeTask } from '../task-router.js';
+import { buildContextPack, summarizeContextPack, type ContextPackRole } from '../context/context-pack.js';
+import { routeTask } from '../tools/task-router.js';
 
 function fakeRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'hermes-compose-'));

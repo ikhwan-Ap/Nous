@@ -1,0 +1,296 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { dirname, join } from 'path';
+import { storePromotedEvidenceKnowledge, type MemoryDeps } from '../conversation/memory.js';
+import { type ContextPackRole as ChainContextPackRole } from '../context/context-pack.js';
+
+export type ContextPackRole = ChainContextPackRole;
+export type ArtifactRole = ContextPackRole | 'judge';
+
+export type RoleOutput = {
+  role: ArtifactRole;
+  status: 'complete' | 'incomplete' | 'blocked' | 'timeout';
+  needsNextRole: boolean;
+  nextRole?: ContextPackRole;
+  requiresPmApproval: boolean;
+  pmApprovalReason?: string;
+  artifactPath: string;
+  artifactJson: string;
+  summary: string;
+  evidenceLinks: string[];
+  trustLabel: 'draft' | 'candidate' | 'curated' | 'canonical';
+  createdAt: string;
+  caseId: string;
+  question: string;
+};
+
+export type CaseManifest = {
+  caseId: string;
+  question: string;
+  projectSlug: string;
+  status: 'draft' | 'in_progress' | 'awaiting_pm' | 'complete' | 'promoted';
+  currentRole: ArtifactRole | null;
+  artifacts: RoleOutput[];
+  createdAt: string;
+  updatedAt: string;
+  promotedAt?: string;
+  evidencePath?: string;
+};
+
+export type RegistryIndex = {
+  cases: Record<string, string>; // caseId -> manifestPath
+  lastCaseNumber: number;
+  updatedAt: string;
+};
+
+const REGISTRY_DIR = '.registry';
+const CASES_JSON = 'cases.json';
+const EVIDENCE_DIR = 'evidence';
+
+function ensureDir(dir: string): void {
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+}
+
+function loadJson<T>(path: string): T | null {
+  try {
+    if (!existsSync(path)) return null;
+    return JSON.parse(readFileSync(path, 'utf8')) as T;
+  } catch { return null; }
+}
+
+function saveJson(path: string, data: unknown): void {
+  ensureDir(dirname(path));
+  writeFileSync(path, JSON.stringify(data, null, 2), 'utf8');
+}
+
+function nextCaseId(last: number): string {
+  return `R${String(last + 1).padStart(3, '0')}`;
+}
+
+export class ArtifactRegistry {
+  private hermesRoot: string;
+  private monorepoRoot: string;
+  private registryPath: string;
+  private casesPath: string;
+
+  constructor(hermesRoot: string, monorepoRoot: string) {
+    this.hermesRoot = hermesRoot;
+    this.monorepoRoot = monorepoRoot;
+    this.registryPath = join(monorepoRoot, 'Hermes', REGISTRY_DIR);
+    this.casesPath = join(this.registryPath, CASES_JSON);
+    ensureDir(this.registryPath);
+  }
+
+  private loadIndex(): RegistryIndex {
+    return loadJson<RegistryIndex>(this.casesPath) || { cases: {}, lastCaseNumber: 0, updatedAt: new Date().toISOString() };
+  }
+
+  private saveIndex(index: RegistryIndex): void {
+    index.updatedAt = new Date().toISOString();
+    saveJson(this.casesPath, index);
+  }
+
+  createCase(question: string, projectSlug: string): string {
+    const index = this.loadIndex();
+    const caseId = nextCaseId(index.lastCaseNumber);
+    index.lastCaseNumber += 1;
+    index.cases[caseId] = join(this.registryPath, caseId, 'manifest.json');
+    this.saveIndex(index);
+
+    const manifest: CaseManifest = {
+      caseId,
+      question,
+      projectSlug,
+      status: 'draft',
+      currentRole: null,
+      artifacts: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const caseDir = join(this.registryPath, caseId);
+    ensureDir(caseDir);
+    ensureDir(join(caseDir, EVIDENCE_DIR));
+    saveJson(join(caseDir, 'manifest.json'), manifest);
+
+    return caseId;
+  }
+
+  getCase(caseId: string): CaseManifest | null {
+    const index = this.loadIndex();
+    const path = index.cases[caseId];
+    if (!path) return null;
+    return loadJson<CaseManifest>(path);
+  }
+
+  private saveCase(manifest: CaseManifest): void {
+    const index = this.loadIndex();
+    const path = index.cases[manifest.caseId];
+    if (!path) throw new Error('Case not found: ' + manifest.caseId);
+    manifest.updatedAt = new Date().toISOString();
+    saveJson(path, manifest);
+  }
+
+  registerArtifact(output: RoleOutput): void {
+    const manifest = this.getCase(output.caseId);
+    if (!manifest) throw new Error('Case not found: ' + output.caseId);
+
+    const existing = manifest.artifacts.findIndex(a => a.role === output.role);
+    if (existing >= 0) manifest.artifacts[existing] = output;
+    else manifest.artifacts.push(output);
+
+    manifest.currentRole = output.role;
+    manifest.status = output.requiresPmApproval ? 'awaiting_pm' : 'in_progress';
+    if (!output.needsNextRole) manifest.status = 'complete';
+
+    this.saveCase(manifest);
+
+    // Save artifact files
+    const caseDir = join(this.registryPath, output.caseId);
+    const prefix = String(manifest.artifacts.length).padStart(2, '0') + '_' + output.role;
+    const jsonPath = join(caseDir, prefix + '.json');
+    const mdPath = join(caseDir, prefix + '.md');
+
+    saveJson(jsonPath, output);
+    writeFileSync(mdPath, this.toMarkdown(output), 'utf8');
+  }
+
+  private toMarkdown(output: RoleOutput): string {
+    const lines = [
+      `# ${output.role.toUpperCase()} Output — Case ${output.caseId}`,
+      '',
+      `- **Question**: ${output.question}`,
+      `- **Status**: ${output.status}`,
+      `- **Trust**: ${output.trustLabel}`,
+      `- **Created**: ${output.createdAt}`,
+      `- **Summary**: ${output.summary}`,
+      '',
+      `## Evidence Links`,
+      ...output.evidenceLinks.map(l => `- ${l}`),
+      ...(output.evidenceLinks.length ? [] : ['_none_']),
+      '',
+      `## Next Steps`,
+      output.needsNextRole
+        ? `- Next role: **${output.nextRole}**${output.requiresPmApproval ? ' (requires PM approval)' : ''}`
+        : '- Chain complete',
+      '',
+      `## Full Output`,
+      output.summary,
+    ];
+    return lines.join('\n');
+  }
+
+  getNextRole(caseId: string): { nextRole: ContextPackRole | null; requiresPmApproval: boolean; reason?: string } | null {
+    const manifest = this.getCase(caseId);
+    if (!manifest) return null;
+
+    const last = manifest.artifacts[manifest.artifacts.length - 1];
+    if (!last) return null;
+
+    if (last.needsNextRole && last.nextRole) {
+      return {
+        nextRole: last.nextRole,
+        requiresPmApproval: last.requiresPmApproval,
+        reason: last.pmApprovalReason,
+      };
+    }
+    return { nextRole: null, requiresPmApproval: false };
+  }
+
+  needsPmApproval(caseId: string): boolean {
+    const manifest = this.getCase(caseId);
+    if (!manifest) return false;
+    return manifest.status === 'awaiting_pm';
+  }
+
+  approveNextRole(caseId: string): void {
+    const manifest = this.getCase(caseId);
+    if (!manifest) throw new Error('Case not found: ' + caseId);
+    if (manifest.status !== 'awaiting_pm') throw new Error('Case not awaiting PM approval');
+
+    manifest.status = 'in_progress';
+    manifest.updatedAt = new Date().toISOString();
+    this.saveCase(manifest);
+  }
+
+  async promoteToEvidence(caseId: string, memoryDeps?: MemoryDeps): Promise<{ evidencePath: string; manifest: CaseManifest; hermesV2Injected: boolean; inserted: number; superseded: number } | null> {
+    const manifest = this.getCase(caseId);
+    if (!manifest) return null;
+    if (manifest.status !== 'complete') return null;
+
+    const caseDir = join(this.registryPath, caseId);
+    const evidenceDir = join(caseDir, EVIDENCE_DIR);
+    ensureDir(evidenceDir);
+
+    for (const artifact of manifest.artifacts) {
+      const prefix = String(manifest.artifacts.indexOf(artifact) + 1).padStart(2, '0') + '_' + artifact.role;
+      const srcJson = join(caseDir, prefix + '.json');
+      const srcMd = join(caseDir, prefix + '.md');
+      const dstJson = join(evidenceDir, prefix + '.json');
+      const dstMd = join(evidenceDir, prefix + '.md');
+
+      if (existsSync(srcJson)) writeFileSync(dstJson, readFileSync(srcJson, 'utf8'), 'utf8');
+      if (existsSync(srcMd)) writeFileSync(dstMd, readFileSync(srcMd, 'utf8'), 'utf8');
+    }
+
+    const evidenceManifest = {
+      caseId,
+      question: manifest.question,
+      projectSlug: manifest.projectSlug,
+      artifacts: manifest.artifacts.map(a => ({ role: a.role, trust: a.trustLabel, summary: a.summary })),
+      promotedAt: new Date().toISOString(),
+    };
+    saveJson(join(evidenceDir, 'manifest.json'), evidenceManifest);
+
+    manifest.status = 'promoted';
+    manifest.promotedAt = new Date().toISOString();
+    manifest.evidencePath = evidenceDir;
+    this.saveCase(manifest);
+
+    let hermesV2Injected = false;
+    let inserted = 0;
+    let superseded = 0;
+    if (memoryDeps?.databaseUrl) {
+      for (const artifact of manifest.artifacts) {
+        const result = await storePromotedEvidenceKnowledge(memoryDeps, {
+          question: artifact.question,
+          answer: artifact.summary.slice(0, 8000),
+          topic: 'project',
+          domain: artifact.role === 'architect' ? 'architecture' : (artifact.role === 'planner' ? 'planning' : artifact.role),
+          confidence: artifact.trustLabel === 'candidate' ? 75 : 65,
+          sources: artifact.evidenceLinks,
+          caseId,
+        });
+        if (result.inserted) inserted += 1;
+        superseded += result.superseded;
+      }
+      hermesV2Injected = inserted > 0;
+    }
+
+    return { evidencePath: evidenceDir, manifest, hermesV2Injected, inserted, superseded };
+  }
+
+  listCases(): Array<{ caseId: string; status: string; currentRole: string | null; question: string; updatedAt: string }> {
+    const index = this.loadIndex();
+    return Object.entries(index.cases).map(([caseId, path]) => {
+      const manifest = loadJson<CaseManifest>(path);
+      return {
+        caseId,
+        status: manifest?.status || 'unknown',
+        currentRole: manifest?.currentRole || null,
+        question: manifest?.question || '',
+        updatedAt: manifest?.updatedAt || '',
+      };
+    }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  getArtifactPath(caseId: string, role: ContextPackRole): string | null {
+    const manifest = this.getCase(caseId);
+    if (!manifest) return null;
+    const artifact = manifest.artifacts.find(a => a.role === role);
+    return artifact?.artifactPath || null;
+  }
+}
+
+export function createArtifactRegistry(hermesRoot: string, monorepoRoot: string): ArtifactRegistry {
+  return new ArtifactRegistry(hermesRoot, monorepoRoot);
+}

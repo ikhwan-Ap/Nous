@@ -12,21 +12,21 @@
 
 import { resolve, join, normalize, isAbsolute } from 'path';
 import type { McpHandlerContext, McpToolArgs, McpToolHandler } from './handler-context.js';
-import type { SubjectProject } from '../lib/project-context-router.js';
+import type { SubjectProject } from '../lib/tools/project-context-router.js';
 import {
   classifyProjectContext,
   formatProjectContextFooter,
   projectContextRetrievalFailureMessage,
-} from '../lib/project-context-router.js';
+} from '../lib/tools/project-context-router.js';
 import {
   getRegistryIndex,
   lookupRegistry,
   lookupClassification,
   isPathBlockedByClassification,
-} from '../lib/registry-index.js';
-import { actionGate, type ActionGateFlowConfig } from '../lib/action-gate.js';
-import { classifyMission } from '../lib/mission-classifier.js';
-import { runtimeStateSummary } from '../lib/runtime-state.js';
+} from '../lib/search/registry-index.js';
+import { actionGate, type ActionGateFlowConfig } from '../lib/tools/action-gate.js';
+import { classifyMission } from '../lib/tools/mission-classifier.js';
+import { runtimeStateSummary } from '../lib/core/runtime-state.js';
 import {
   repoStatus,
   repoDiffStat,
@@ -36,36 +36,36 @@ import {
   repoRecentCommits,
   repoReadFile,
   repoSearch,
-} from '../lib/repo-tools.js';
+} from '../lib/security/repo-tools.js';
 // R2B.4 imports
-import { searchSourcesForTopic, searchSources, buildContext, aggregateConfidence } from '../lib/search.js';
-import { isSmallTalk } from '../lib/small-talk.js';
-import { critique } from '../lib/critic.js';
-import { recordLlmMetric } from '../lib/llm-metrics.js';
-import { storeFeedback, storeKnowledge, classifyDomain, recallMemory, scanPriorWork, trustTier, memoryStats } from '../lib/memory.js';
-import { buildContextPack, buildContextPackAsync, summarizeContextPack, type ContextPackRole } from '../lib/context-pack.js';
-import { routeTask } from '../lib/task-router.js';
-import { getTaskIndex, summarizeTaskIndex, buildProjectBrief, formatProjectBrief } from '../lib/task-source.js';
-import type { LlmRole } from '../lib/llm.js';
-import { countTokens, trimContextByTokens } from '../lib/tokenizer.js';
-import { getCacheStats } from '../lib/compression-cache.js';
-import { requestContextCompaction } from '../lib/context-budget.js';
-import { reconcileHighRisk } from '../lib/reconcile.js';
-import { detectSignal, deriveToolPolicy, formatPolicyRefusal } from '../lib/signal-detector.js';
-import { buildPmPersona } from '../lib/pm-persona.js';
-import { quietMatchFor } from '../lib/quiet-assistant.js';
-import { getCodeIndex } from '../lib/code-index.js';
-import { runComposerChain, runParallelComposerChain, evaluateQuality, type QualityEvaluation, type QualityCriteria } from '../lib/composer-chain.js';
-import { runExecutorPool, type WorkerPatch } from '../lib/executor-pool.js';
-import { dispatchExecutorJob, getExecutorJobStatus, listExecutorJobs } from '../lib/executor-dispatch.js';
-import { runProjectForensicsScan, type ProjectScanRole } from '../lib/project-forensics.js';
-import { hooks } from '../lib/hooks.js';
+import { searchSourcesForTopic, searchSources, buildContext, aggregateConfidence } from '../lib/search/search.js';
+import { isSmallTalk } from '../lib/conversation/small-talk.js';
+import { critique } from '../lib/composer/critic.js';
+import { recordLlmMetric } from '../lib/server/llm-metrics.js';
+import { storeFeedback, storeKnowledge, classifyDomain, recallMemory, scanPriorWork, trustTier, memoryStats } from '../lib/conversation/memory.js';
+import { buildContextPack, buildContextPackAsync, summarizeContextPack, type ContextPackRole } from '../lib/context/context-pack.js';
+import { routeTask } from '../lib/tools/task-router.js';
+import { getTaskIndex, summarizeTaskIndex, buildProjectBrief, formatProjectBrief } from '../lib/tools/task-source.js';
+import type { LlmRole } from '../lib/core/llm.js';
+import { countTokens, trimContextByTokens } from '../lib/context/tokenizer.js';
+import { getCacheStats } from '../lib/context/compression-cache.js';
+import { requestContextCompaction } from '../lib/context/context-budget.js';
+import { reconcileHighRisk } from '../lib/tools/reconcile.js';
+import { detectSignal, deriveToolPolicy, formatPolicyRefusal } from '../lib/tools/signal-detector.js';
+import { buildPmPersona } from '../lib/conversation/pm-persona.js';
+import { quietMatchFor } from '../lib/conversation/quiet-assistant.js';
+import { getCodeIndex } from '../lib/search/code-index.js';
+import { runComposerChain, runParallelComposerChain, evaluateQuality, type QualityEvaluation, type QualityCriteria } from '../lib/composer/composer-chain.js';
+import { runExecutorPool, type WorkerPatch } from '../lib/persistence/executor-pool.js';
+import { dispatchExecutorJob, getExecutorJobStatus, listExecutorJobs } from '../lib/persistence/executor-dispatch.js';
+import { runProjectForensicsScan, type ProjectScanRole } from '../lib/analysis/project-forensics.js';
+import { hooks } from '../lib/commands/hooks.js';
 
-import { aggregateResults } from '../lib/aggregator.js';
-import { resolveConflicts } from '../lib/conflict-resolver.js';
+import { aggregateResults } from '../lib/composer/aggregator.js';
+import { resolveConflicts } from '../lib/composer/conflict-resolver.js';
 import { existsSync, readFileSync } from 'fs';
-import type { RoleOutput } from '../lib/artifact-registry.js';
-import { parseTelegramEnv, DEFAULTS } from '../lib/runtime-config.js';
+import type { RoleOutput } from '../lib/persistence/artifact-registry.js';
+import { parseTelegramEnv, DEFAULTS } from '../lib/core/runtime-config.js';
 
 export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpToolHandler> {
 
@@ -630,7 +630,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
     },
 
     feedback_rules: async (args: McpToolArgs) => {
-      const { getFeedbackStats, listPendingProposals, approveProposal, rejectProposal } = await import('../lib/feedback-loop.js');
+      const { getFeedbackStats, listPendingProposals, approveProposal, rejectProposal } = await import('../lib/composer/feedback-loop.js');
       const action = String(args.action || 'stats');
 
       if (action === 'stats') return getFeedbackStats(ctx.hermesRoot);
@@ -726,7 +726,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const route = routeTask({ userInput: question, mission, evidence: [], memoryHit: false });
       const result = detectSignal({ question, inputSize: question.length, mission, route, projectSlug: ctx.projectSlug, sessionToken: 'mcp' });
       try {
-        const { recordSignalDetection } = await import('../lib/audit-trail.js');
+        const { recordSignalDetection } = await import('../lib/analysis/audit-trail.js');
         const dbUrl = process.env.HERMES_DATABASE_URL || '';
         if (dbUrl) await recordSignalDetection({ databaseUrl: dbUrl, projectSlug: ctx.projectSlug, sessionToken: 'mcp' }, result, question);
       } catch { /* audit non-blocking */ }
@@ -890,7 +890,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       try {
         const dbUrl = process.env.HERMES_DATABASE_URL || '';
         if (dbUrl && beforeManifest) {
-          const { recordPmOverrideEvent } = await import('../lib/audit-trail.js');
+          const { recordPmOverrideEvent } = await import('../lib/analysis/audit-trail.js');
           await recordPmOverrideEvent({ databaseUrl: dbUrl, projectSlug: ctx.projectSlug, sessionToken: 'mcp' }, {
             question: beforeManifest.question,
             caseId,
@@ -1364,7 +1364,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
     // ── R2B.5e — task_swarm (micro-swarm task-parallel) ──
     task_swarm: async (args: McpToolArgs) => {
-      const { runTaskSwarm } = await import('../lib/task-swarm.js');
+      const { runTaskSwarm } = await import('../lib/tools/task-swarm.js');
       
       const question = String(args.question ?? '').trim();
       if (!question) throw new Error('question is required');

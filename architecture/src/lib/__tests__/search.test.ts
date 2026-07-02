@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { aggregateConfidence, buildContext, codeSearchSources, defaultSearchSources, searchSources, searchSourcesForTopic, CONFIDENCE_WEIGHTS } from '../search.js';
-import { getRegistryIndex } from '../registry-index.js';
+import { aggregateConfidence, buildContext, codeSearchSources, defaultSearchSources, searchSources, searchSourcesForTopic, CONFIDENCE_WEIGHTS } from '../search/search.js';
+import { getRegistryIndex } from '../search/registry-index.js';
 
 test('searchSources finds local markdown matches', () => {
   const hits = searchSources('laundry', [

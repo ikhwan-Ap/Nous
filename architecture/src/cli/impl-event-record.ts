@@ -1,6 +1,6 @@
 import 'dotenv/config';
-import { recordImplementationEvent } from '../lib/impl-events.js';
-import { DEFAULTS } from '../lib/runtime-config.js';
+import { recordImplementationEvent } from '../lib/reporting/impl-events.js';
+import { DEFAULTS } from '../lib/core/runtime-config.js';
 
 function arg(name: string): string | undefined {
   const prefix = `--${name}=`;

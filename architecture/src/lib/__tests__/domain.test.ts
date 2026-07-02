@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyProjectDomain, formatOffTopicRefusal, formatProjectScopeHeader, formatScopeChoice, scopeOptionsFor, isKnownProject, isHermesMetaSlug, projectLabel, HERMES_META_SLUG } from '../domain.js';
+import { classifyProjectDomain, formatOffTopicRefusal, formatProjectScopeHeader, formatScopeChoice, scopeOptionsFor, isKnownProject, isHermesMetaSlug, projectLabel, HERMES_META_SLUG } from '../core/domain.js';
 
 test('classifyProjectDomain detects SmartPOS project scope', () => {
   const result = classifyProjectDomain('list role rbac cashier di SmartPOS', 'my-monorepo');

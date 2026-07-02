@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assessPathRisk, assessTextRisk, comprehensiveRiskAssessment, HIGH_RISK_ZONES, tagUnknownSensitive } from '../risk-heuristic.js';
+import { assessPathRisk, assessTextRisk, comprehensiveRiskAssessment, HIGH_RISK_ZONES, tagUnknownSensitive } from '../analysis/risk-heuristic.js';
 
 test('assessPathRisk marks known high-risk zone', () => {
   const r = assessPathRisk('apps/backend/src/payment/gateway.ts');

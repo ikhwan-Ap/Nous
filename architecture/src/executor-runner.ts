@@ -20,12 +20,12 @@ const HERMES_ROOT = process.env.HERMES_ROOT || resolve(__dirname, '..', '..', '.
 process.env.HERMES_ROOT = HERMES_ROOT;
 dotenv.config({ path: resolve(HERMES_ROOT, '.env'), quiet: true });
 
-import { runExecutorPool, type WorkerPatch } from './lib/executor-pool.js';
+import { runExecutorPool, type WorkerPatch } from './lib/persistence/executor-pool.js';
 import {
   persistExecutorJobRunning,
   persistExecutorJobFinished,
   persistExecutorJobFailed,
-} from './lib/executor-persistence.js';
+} from './lib/persistence/executor-persistence.js';
 
 type RunnerInput = {
   task?: string;

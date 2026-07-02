@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHookRegistry, hooks } from '../hooks.js';
+import { createHookRegistry, hooks } from '../commands/hooks.js';
 import { createToolHandlers } from '../../mcp/tool-handlers.js';
 
 function fakeRoot(): string {

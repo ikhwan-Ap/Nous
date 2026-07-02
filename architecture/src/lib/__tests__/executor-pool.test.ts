@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { runExecutorPool } from '../executor-pool.js';
+import { runExecutorPool } from '../persistence/executor-pool.js';
 
 test('executor pool: applies allowed direct patch and returns first-class workerJudge', () => {
   const root = mkdtempSync(join(tmpdir(), 'hermes-executor-pool-'));
