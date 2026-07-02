@@ -72,7 +72,7 @@ export async function routeDashboard(req: IncomingMessage, res: ServerResponse, 
     return true;
   }
 
-  if (req.method === 'GET' && (path === '/dashboard' || path === '/dashboard.html' || path === '/dashboard/' || path === '/dashboard-legacy' || path === '/dashboard-legacy/' || path === '/dashboard-legacy.html')) {
+  if (req.method === 'GET' && (path === '/dashboard' || path === '/dashboard.html' || path === '/dashboard/')) {
     html(req, res, ctx, 200, analyticsDashboardHtml(ctx));
     return true;
   }
