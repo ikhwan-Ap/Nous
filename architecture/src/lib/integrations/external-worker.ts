@@ -316,9 +316,12 @@ export function buildExternalWorkerCommand(batch: ExternalWorkerBatch, prompt: s
     };
   }
 
+  const dir = env.OPENCODE_CWD || process.cwd();
+  // ponytail: skip --model for edit tasks — OpenCode default model has full tool access
+  // Upgrade path: use --model only when confirmed model supports Edit tool
   return {
     command: resolveOpenCodeCommand(env),
-    args: ['run', '--dir', env.OPENCODE_CWD || process.cwd(), '--model', resolveOpenCodeModel(batch), prompt],
+    args: ['run', '--dir', dir, prompt],
     env: { ...env },
   };
 }

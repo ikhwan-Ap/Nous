@@ -104,13 +104,13 @@ test('external worker: craft task prepends configured Claude Code craft model an
   assert.equal(batches[1].tool, 'opencode');
 });
 
-test('external worker: opencode command maps raw router model to configured role alias', () => {
+test('external worker: opencode command uses --dir and skips --model for edit capability', () => {
   const batch = { id: 'executor-1', role: 'executor', tool: 'opencode' as const, model: 'AFR/qwen3-coder-plus', batchIndex: 0, source: 'primary' as const };
-  const command = buildExternalWorkerCommand(batch, 'do work', {});
+  const command = buildExternalWorkerCommand(batch, 'do work', { OPENCODE_CWD: '/tmp/test' });
   assert.equal(resolveOpenCodeModel(batch), '9router/Executor');
   assert.equal(command.args[0], 'run');
-  assert.equal(command.args[1], '--model');
-  assert.equal(command.args[2], '9router/Executor');
+  assert.equal(command.args[1], '--dir');
+  assert.equal(command.args[2], '/tmp/test');
   assert.equal(command.args[3], 'do work');
 });
 
@@ -197,7 +197,9 @@ test('external worker: runId creates isolated per-worker mutable runtime dirs', 
 
   assert.equal(evidence.parsed.ok, true);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].args[2], '9router/Executor');
+  assert.equal(calls[0].args[0], 'run');
+  assert.equal(calls[0].args[1], '--dir');
+  // args[2] is cwd, args[3] is prompt
   const base = join(root, '.hermes', 'runs', 'run-123', 'external-workers', 'executor-1');
   assert.equal(calls[0].env.XDG_DATA_HOME, join(base, 'data'));
   assert.equal(calls[0].env.XDG_CACHE_HOME, join(base, 'cache'));
