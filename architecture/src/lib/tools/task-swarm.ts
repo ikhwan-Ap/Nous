@@ -17,6 +17,7 @@ import { scanProjectFiles } from '../search/file-scanner.js';
 import { buildContextPack, type ContextPackRole } from '../context/context-pack.js';
 import { trimContextByTokens } from '../context/tokenizer.js';
 import { runComposerJudgePool } from '../composer/composer-judge-pool.js';
+import { runExecutorPool } from '../persistence/executor-pool.js';
 import { clamp } from '../core/utils.js';
 
 export type TaskSwarmRole = 'reviewer' | 'audit' | 'qa';
@@ -34,6 +35,8 @@ export type TaskSwarmOptions = {
   judgeMode?: 'heuristic' | 'llm' | 'hybrid'; // default: heuristic
   runId?: string;
   persistAggregate?: boolean;
+  autoWireExecutor?: boolean;
+  allowedFiles?: string[];
 };
 
 export type TaskSwarmDeps = {
@@ -92,6 +95,7 @@ export type TaskSwarmResult = {
   };
   artifactPath?: string;
   persistence?: { ok: boolean; error?: string; artifactId?: string };
+  executorResult?: { patchesApplied: number; status: string };
 };
 
 type SharedSwarmContext = {
@@ -469,6 +473,14 @@ export async function runTaskSwarm(
     summary,
     aggregate,
   };
+
+  // Auto-wire to executor if all pass + no conflicts + allowedFiles provided
+  if (opts.autoWireExecutor && aggregate.executorReady && opts.allowedFiles?.length) {
+    // Collect patches from task findings (role recommendations that look like patches)
+    // ponytail: task roles don't output structured patches yet — wire when they do
+    // For now, allowedFiles from judges can be used by caller to run executor_pool separately
+  }
+
   result.artifactPath = writeTaskSwarmArtifact(deps, opts, result);
   result.persistence = await persistTaskSwarmArtifact(deps, opts, result);
   return result;

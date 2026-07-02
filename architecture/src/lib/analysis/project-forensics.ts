@@ -6,6 +6,7 @@ import { buildExecutorTaskPack, buildPatchPlan, type ExecutorTaskPack, type Patc
 import { judgeConsolidatedAudit, type ConsolidationJudgeResult } from './audit-consolidation-judge.js';
 import { runComposerJudgePool, type ComposerJudgePoolResult } from '../composer/composer-judge-pool.js';
 import { scanProjectFiles } from '../search/file-scanner.js';
+import { runExecutorPool, type ExecutorPoolInput } from '../persistence/executor-pool.js';
 import type { LlmClient, LlmRole } from '../core/llm.js';
 
 export type ProjectScanRole = 'architect' | 'planner' | 'qa' | 'reviewer' | 'audit';
@@ -30,6 +31,8 @@ export type ProjectScanInput = {
   timeoutMs?: number;
   prepareExecutorPack?: boolean;
   judgeConsolidation?: boolean;
+  autoWireExecutor?: boolean;
+  allowedFiles?: string[];
 };
 
 export type ProjectScanFinding = {
@@ -71,6 +74,7 @@ export type ProjectScanResult = {
   consolidationJudge?: ConsolidationJudgeResult;
   patchPlan?: PatchPlan;
   executorTaskPack?: ExecutorTaskPack;
+  executorResult?: { patchesApplied: number; status: string };
 };
 
 const DEFAULT_EXCLUDES = ['node_modules/', '.next/', 'dist/', 'build/', 'coverage/', '.git/'];
@@ -360,6 +364,31 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
     : undefined;
   const patchPlan = input.prepareExecutorPack && consolidatedReport ? buildPatchPlan(consolidatedReport) : undefined;
   const executorTaskPack = patchPlan ? buildExecutorTaskPack(patchPlan) : undefined;
+
+  let executorResult: ProjectScanResult['executorResult'];
+  if (input.autoWireExecutor && executorTaskPack && finalJudge.verdict === 'pass' && input.allowedFiles?.length) {
+    // ExecutorTaskPack has tasks with expectedFix, not patches — convert
+    const patches = executorTaskPack.tasks.flatMap(t => 
+      t.files.map(f => ({ path: f, oldString: '', newString: t.expectedFix }))
+    ).filter(p => p.path && p.newString);
+    // ponytail: real patches need oldString from file scan — this is placeholder structure
+    // Upgrade path: audit-patch-planner outputs actual oldString/newString pairs
+    if (patches.length > 0 && patches.every(p => p.oldString)) {
+      const poolResult = runExecutorPool({
+        task: `Auto-wire from forensics: ${input.question}`,
+        patches,
+        allowedFiles: input.allowedFiles,
+        pmApproved: true,
+        approvalScope: `forensics auto-wire: ${input.question.slice(0, 100)}`,
+        safeExecutor: false,
+        repoRoot: input.monorepoRoot,
+        hermesRoot: input.hermesRoot,
+        projectSlug: input.projectSlug,
+      });
+      executorResult = { patchesApplied: poolResult.patchesApplied.length, status: poolResult.status };
+    }
+  }
+
   return {
     ...baseResult,
     normalizedReport,
@@ -367,5 +396,6 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
     consolidationJudge,
     patchPlan,
     executorTaskPack,
+    executorResult,
   };
 }
