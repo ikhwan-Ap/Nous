@@ -195,6 +195,16 @@ projects/
 - `phase4:runtime:dry-run`
 - `rag:raw:batch1`
 
-### 4.4 — Dashboard legacy route removal
+### 4.4 — Dashboard legacy route removal — DONE
 **Decision:** Remove `/dashboard-legacy` route (Svelte dashboard is primary now)
-**Status:** PENDING
+
+**Removed from:** `routes/dashboard-routes.ts:75`
+
+**Before:**
+```ts
+path === '/dashboard-legacy' || path === '/dashboard-legacy/' || path === '/dashboard-legacy.html'
+```
+
+**After:** Removed — only `/dashboard`, `/dashboard.html`, `/dashboard/` remain.
+
+**Reason:** Svelte dashboard (`/` root) is now primary. Old analytics dashboard at `/dashboard` still available. Legacy alias no longer needed.
