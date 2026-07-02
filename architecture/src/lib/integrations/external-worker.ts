@@ -318,7 +318,7 @@ export function buildExternalWorkerCommand(batch: ExternalWorkerBatch, prompt: s
 
   return {
     command: resolveOpenCodeCommand(env),
-    args: ['run', '--model', resolveOpenCodeModel(batch), prompt],
+    args: ['run', '--dir', env.OPENCODE_CWD || process.cwd(), '--model', resolveOpenCodeModel(batch), prompt],
     env: { ...env },
   };
 }
@@ -497,7 +497,8 @@ export async function runEditThenDiff(input: {
 }): Promise<EditThenDiffResult> {
   const started = Date.now();
   const prompt = buildEditTaskPrompt(input.task, input.allowedFiles);
-  const env = workerRunEnv({ ...input, runId: `edit_${Date.now()}` }, { ...(input.env || process.env) });
+  const baseEnv = { ...(input.env || process.env), OPENCODE_CWD: input.cwd };
+  const env = workerRunEnv({ ...input, runId: `edit_${Date.now()}` }, baseEnv);
   const built = buildExternalWorkerCommand(input.batch, prompt, env);
   const result = await spawnAsync(built.command, built.args, workerSpawnOptions(input, built.env));
   const evidence = evidenceFromResult(input, built.command, built.args, started, result);
