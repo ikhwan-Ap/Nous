@@ -76,8 +76,14 @@ ALWAYS prefer these tools over guessing. Hermes is an ASSISTANT, not an autonomo
    - PM = governance gate, can enter at any role. Nous calls composer, not PM.
    - `synthesize_with_role` only for quick answer. Planning/analysis/draft → always `composer_chain`.
    - `executor` role in COMPOSER lane = read-only by default. Gate opens only if PM-approved + scoped.
-   - `executor_pool` tool = separate EXECUTOR lane (Rule 14). External LLM workers allowed; deterministic parts are PM gate, strict JSON contract, allowedFiles patch apply, safe command allowlist, and Worker Judge.
+   - `executor_pool` tool = separate EXECUTOR lane (Rule 14). Two modes: direct patches (exact text replace) or edit-then-diff (external worker edits, git diff captured, Worker Judge validates). PM gate + allowedFiles boundary enforced.
    - Executor-role (composer) ≠ executor_pool (tool). Different entities.
+   - **Tool selection** (see `docs/mcp/MCP_TOOL_ROUTING_GUIDE.md`):
+     - Single-role simple question → `composer_chain`
+     - Multi-role team review → `parallel_composer_chain`
+     - Per-file granular review → `task_swarm`
+     - Project-wide forensics → `parallel_composer_chain(mode=batch_audit)`
+     - Apply code changes → `executor_pool`
    - Lifecycle: `composer_chain` → PM approve → `promote_to_evidence`.
    - Built-in: stagger 2s, exponential backoff 3s/6s, context sharing (save 60-75% token).
    - **Error recovery**: composer/parallel fails (timeout/rate-limit/model error) → retry backoff 3s→6s→12s (max 3x).
