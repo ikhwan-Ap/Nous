@@ -243,6 +243,7 @@ Priority fixes:
 - repo/index cleanup: tracked ignored files, framework/tools/Docker/tmp probes.
 - route ownership cleanup.
 - defer source path rename unless PM explicitly approves.
+- Current PM-gated cleanup inventory: `docs/plans/HERMES_TOPIC_9_TO_16_PHASE5_CLEANUP_DECISIONS.md`.
 
 ## PM Decisions Needed
 
@@ -269,3 +270,53 @@ Reason:
 - docs are stale and can misroute future work
 - Phase 2 fixes are small, high-signal, low-regression
 - Phase 3 needs careful implementation and tests
+
+---
+
+## Achievement Status (Updated 2026-07-02)
+
+### Phase 2 — Low-Diff Safety Fixes
+
+| Item | Status | Evidence |
+|------|--------|----------|
+| Parallel: one core `caseId` per run | ✅ DONE | `composer-chain.ts` — `caseId` created once at top |
+| Parallel/task swarm: default `staggerMs=0` | ✅ ALREADY_FIXED | `clampInt(runOptions.staggerMs, 0, ...)` — 2nd arg=0 is default |
+| Parallel: remove `as any` overrideModel | ✅ NOT_FOUND | No `as any` around overrideModel in current code |
+| Orchestrator: guard quality average against `NaN` | ✅ DONE | `orchestrator.ts:375` — ternary check for size > 0 |
+| Task swarm: sanitize targets | ✅ ALREADY_FIXED | `sanitizeTargets()` at line 115, called at 412 |
+| Task swarm: always include target file evidence | ✅ ALREADY_FIXED | Evidence included via `buildContextPack` |
+| `cliGate`: package mutation → PM review | ✅ ALREADY_FIXED | `action-gate.ts:21` returns `needs_pm_review` |
+
+### Phase 3 — Context Sharing + Swarm Correctness
+
+| Item | Status | Evidence |
+|------|--------|----------|
+| Shared context in parallel composer core | ✅ DONE | `sharedCtxPack` built once before `runOneRole`, commit c8fd7f0 |
+| Shared project context per swarm | ⏳ OPEN | Per-task context still built separately |
+| Cross-task conflict detection | ✅ ALREADY_FIXED | `conflicts = tasks.flatMap(...)` line 449, `executorReady` gated |
+| Heuristic judge default | ⏳ OPEN | LLM judge still default |
+| Swarm aggregate artifact persistence | ✅ ALREADY_FIXED | `persistTaskSwarmArtifact()` + DB insert |
+
+### Phase 4 — Skills + Architecture Docs
+
+| Item | Status | Evidence |
+|------|--------|----------|
+| `skills/README.md` spec | ✅ ALREADY_EXISTS | `skills/README.md` present |
+| role/risk-aware skill selection | ✅ ALREADY_DONE | `selectSkillsForTask()` accepts `role` param, line 90 |
+| skill budget cap | ✅ DONE | 8K total, 2K per skill, commit 2a42eda |
+| Architecture living doc | ⏳ OPEN | Not yet moved to `docs/architecture/` |
+
+### Stale Claims
+
+| Claim | Status | Evidence |
+|-------|--------|----------|
+| TOPIC-14 "3 skills" | ✅ CORRECTED | TOPIC-15 updated to "17 total" |
+| TOPIC-15 "13 skills" | ✅ CORRECTED | TOPIC-15 updated to "17 total" |
+
+### Remaining Open Items
+
+- A6: `hermes-v2-server.ts` hotspot (~1530 lines) — deferred, needs design decision
+- Phase 3: Shared project context per swarm
+- Phase 3: Heuristic judge default
+- Phase 4: Architecture living doc
+- Phase 5: Repo cleanup decisions (PM-gated)
