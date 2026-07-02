@@ -81,11 +81,37 @@ All candidates verified — **zero deletions**. All are active tooling.
 
 ---
 
-## Batch 3 — Pending
+## Batch 3 — Completed (2026-07-02)
 
-- `lib/executor-job-persistence.ts` caller audit
-- Executor route merge (PM said skip for now)
-- Dashboard legacy route removal timing
+### Ownership consolidation review
+
+All items reviewed — **zero changes needed**. Architecture already clean.
+
+| Item | Status | Verdict |
+|------|--------|---------|
+| `executor-job-persistence.ts` | Split module via barrel | KEEP — correct pattern, all callers import from barrel |
+| Executor routes merge | Clean read/write separation | SKIP — PM decision, not urgent |
+| Dashboard legacy route | `/dashboard-legacy` serves same HTML | DEFERRED — needs dashboard v2 confirmed |
+
+### Architecture verification
+
+**Executor persistence (split modules):**
+```
+executor-persistence.ts (barrel)
+├── executor-persistence-internal.ts (pool, types, helpers)
+├── executor-job-persistence.ts (job CRUD: queued/running/finished/failed)
+├── artifact-lifecycle.ts (promote/expire/backup)
+├── artifact-query.ts (list/detail)
+└── artifact-retention.ts (batch expire/purge)
+```
+All 7 callers import from barrel, not directly from split modules. Correct.
+
+**Executor routes (read/write split):**
+```
+executor-pool-routes.ts (write: POST /api/executor-pool/run)
+└── imports executor-routes.ts (read: GET /api/executor-pool/jobs/*)
+```
+Clean separation. Merge would add complexity without benefit.
 
 ---
 
