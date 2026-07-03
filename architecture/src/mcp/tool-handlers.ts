@@ -1120,11 +1120,13 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       }
 
       if (requestedMode === 'batch_audit') {
+        const targets = Array.isArray(args.targets) ? args.targets.map(String).filter(Boolean) : [];
         const includePaths = Array.isArray(args.includePaths) ? args.includePaths.map(String).filter(Boolean) : [];
         const patterns = Array.isArray(args.patterns) ? args.patterns.map(String).filter(Boolean) : [];
         const roles = Array.isArray(args.roles) ? args.roles.map(String).filter((r): r is ProjectScanRole => ['architect', 'planner', 'qa', 'reviewer', 'audit'].includes(r)) : [];
-        if (!includePaths.length) throw new Error('batch_audit requires includePaths; use ["."] only for intentional full-project scan.');
-        if (!patterns.length) throw new Error('batch_audit requires patterns to scope the audit.');
+        const explicitFileScope = targets.length > 0 && targets.every((p) => /\.\w+$/.test(p) && !p.includes('*'));
+        if (!targets.length && !includePaths.length) throw new Error('batch_audit requires targets or includePaths; use ["."] only for intentional full-project scan.');
+        if (!patterns.length && !explicitFileScope) throw new Error('batch_audit requires patterns for broad scans; explicit file targets may omit patterns.');
         if (!roles.length) throw new Error('batch_audit requires roles.');
         const projectSlug = projectSlugFromArgs(args);
         const result = await runProjectForensicsScan({
@@ -1133,6 +1135,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           hermesRoot: ctx.hermesRoot,
           monorepoRoot: resolveProjectCwd(projectSlug),
           llm: ctx.llm,
+          targets,
           includePaths,
           excludePaths: Array.isArray(args.excludePaths) ? args.excludePaths.map(String) : undefined,
           patterns,
@@ -1251,8 +1254,12 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
             target: t.target,
             verdict: t.judge.verdict,
             confidence: t.judge.confidence,
+            synthesis: t.judge.synthesis,
+            conflicts: t.judge.conflicts,
             blockers: t.judge.blockers,
+            allowedFiles: t.judge.allowedFiles,
             roleCount: t.roles.length,
+            findings: t.roles.flatMap(r => r.findings.map(f => ({ ...f, role: r.role, target: t.target }))).slice(0, 50),
             roles: t.roles.map(r => ({
               role: r.role,
               status: r.status,
@@ -1260,6 +1267,9 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
               actualModel: r.actualModel || r.model,
               attemptedModels: r.attemptedModels,
               fallbackUsed: r.fallbackUsed,
+              parseError: r.parseError,
+              summary: r.summary,
+              findings: r.findings,
             })),
           })),
           executorReady: result.aggregate.executorReady,

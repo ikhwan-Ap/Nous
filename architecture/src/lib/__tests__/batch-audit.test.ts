@@ -33,11 +33,26 @@ test('parallel_composer_chain batch_audit is PM-gated and delegates to project f
 
     await assert.rejects(async () => handlers.parallel_composer_chain({ question: 'audit', mode: 'batch_audit', includePaths: ['.'], patterns: ['safe'], roles: ['reviewer'] }), /pmApproved=true/);
 
-    const result = await handlers.parallel_composer_chain({ question: 'audit', mode: 'batch_audit', pmApproved: true, includePaths: ['.'], patterns: ['safe'], roles: ['reviewer'], judgeMode: 'heuristic', maxBatches: 1, batchSize: 1 }) as any;
+    const result = await handlers.parallel_composer_chain({ question: 'audit', mode: 'batch_audit', pmApproved: true, targets: ['safe.ts'], roles: ['reviewer'], judgeMode: 'heuristic', maxBatches: 1, batchSize: 1 }) as any;
     assert.equal(result.mode, 'batch_audit');
     assert.equal(result.pmGated, true);
     assert.equal(result.filesMatched, 1);
     assert.deepEqual(result.roles, ['reviewer']);
+    assert.deepEqual(result.scope.targets, ['safe.ts']);
+
+    const globResult = await handlers.parallel_composer_chain({ question: 'audit', mode: 'batch_audit', pmApproved: true, includePaths: ['.'], patterns: ['*.ts'], roles: ['reviewer'], judgeMode: 'heuristic', maxBatches: 1, batchSize: 5 }) as any;
+    assert.equal(globResult.filesMatched, 1);
+
+    const zeroResult = await handlers.parallel_composer_chain({ question: 'audit', mode: 'batch_audit', pmApproved: true, includePaths: ['.'], patterns: ['*.php'], roles: ['reviewer'], judgeMode: 'heuristic', maxBatches: 1, batchSize: 5 }) as any;
+    assert.equal(zeroResult.filesMatched, 0);
+    assert.equal(zeroResult.finalJudge.verdict, 'needs_review');
+
+    const fileReview = await handlers.parallel_composer_chain({ question: 'review', mode: 'file_review', pmApproved: true, targets: ['safe.ts'], roles: ['reviewer'], timeoutMs: 2000 }) as any;
+    assert.equal(fileReview.mode, 'file_review');
+    assert.equal(fileReview.tasks[0].target, 'safe.ts');
+    assert.equal(fileReview.tasks[0].roles[0].summary.includes('findings'), true);
+    assert.deepEqual(fileReview.tasks[0].roles[0].findings, []);
+    assert.equal(typeof fileReview.tasks[0].synthesis, 'string');
 
     writeFileSync(join(repo, 'ok.js'), 'const ok = true;\n');
     execFileSync('git', ['add', 'ok.js'], { cwd: repo, stdio: 'ignore' });
