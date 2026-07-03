@@ -5,7 +5,7 @@ import { consolidateReports, normalizeAuditReport, type ConsolidatedAuditReport,
 import { buildExecutorTaskPack, buildPatchPlan, type ExecutorTaskPack, type PatchPlan } from './audit-patch-planner.js';
 import { judgeConsolidatedAudit, type ConsolidationJudgeResult } from './audit-consolidation-judge.js';
 import { runComposerJudgePool, type ComposerJudgePoolResult } from '../composer/composer-judge-pool.js';
-import { scanProjectFiles } from '../search/file-scanner.js';
+import { scanProjectFiles, resolveScanScope, type ScanScopeResult } from '../search/file-scanner.js';
 import { runExecutorPool, type ExecutorPoolInput } from '../persistence/executor-pool.js';
 import type { LlmClient, LlmRole } from '../core/llm.js';
 
@@ -17,6 +17,7 @@ export type ProjectScanInput = {
   hermesRoot: string;
   monorepoRoot: string;
   llm: LlmClient;
+  targets?: string[];
   includePaths?: string[];
   excludePaths?: string[];
   patterns?: string[];
@@ -55,7 +56,7 @@ export type ProjectScanPipelineNote = {
 export type ProjectScanResult = {
   projectSlug: string;
   cwd: string;
-  scope: { includePaths: string[]; excludePaths: string[]; patterns: string[]; extensions: string[] };
+  scope: { includePaths: string[]; excludePaths: string[]; patterns: string[]; extensions: string[]; targets?: string[]; diagnostics?: string[]; skipped?: ScanScopeResult['skipped'] };
   roles: ProjectScanRole[];
   filesMatched: number;
   totalFilesInScope: number;
@@ -228,11 +229,13 @@ function extractFindings(batch: number, role: ProjectScanRole, summary: string):
 }
 
 export async function runProjectForensicsScan(input: ProjectScanInput): Promise<ProjectScanResult> {
+  const targets = (input.targets?.length ? input.targets : []).map(norm);
   const includePaths = (input.includePaths?.length ? input.includePaths : []).map(norm);
-  if (!includePaths.length) throw new Error('includePaths is required. Pass explicit project-relative scope; use ["."] only when intentionally scanning the full project.');
+  if (!targets.length && !includePaths.length) throw new Error('targets or includePaths is required. Pass explicit project-relative scope; use ["."] only when intentionally scanning the full project.');
   const excludePaths = [...DEFAULT_EXCLUDES, ...(input.excludePaths || [])].map(norm);
   const patterns = input.patterns?.length ? input.patterns : [];
-  if (!patterns.length) throw new Error('patterns is required. Pass explicit filename/content patterns to scope the scan.');
+  const explicitFileScope = targets.length > 0 && targets.every((p) => /\.\w+$/.test(p) && !p.includes('*'));
+  if (!patterns.length && !explicitFileScope) throw new Error('patterns is required for broad scans. Explicit file targets may omit patterns.');
   const roles: ProjectScanRole[] = (input.roles?.length ? input.roles : []) as ProjectScanRole[];
   if (!roles.length) throw new Error('roles is required. Pass explicit roles to run (architect/planner/qa/reviewer/audit).');
   const extensions = input.includeExtensions?.length ? input.includeExtensions : DEFAULT_EXTENSIONS;
@@ -247,15 +250,15 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
   const cwd = input.monorepoRoot;
   if (!existsSync(cwd)) throw new Error(`project root not found: ${cwd}`);
 
-  const scanResult = scanProjectFiles(cwd, {
+  const scopeResult = resolveScanScope(cwd, {
+    targets,
     includePaths,
     excludePaths,
     patterns,
     includeExtensions: extensions,
-    maxFileChars,
     maxFiles: batchSize * maxBatches,
   });
-  const selected = scanResult.files;
+  const selected = scopeResult.files;
   const batches: ProjectScanResult['batches'] = [];
   const findings: ProjectScanFinding[] = [];
   const pipelineNotes: ProjectScanPipelineNote[] = [];
@@ -332,22 +335,23 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
     acc.failed += batch.judge.votes?.failed || 0;
     return acc;
   }, { pass: 0, needs_review: 0, failed: 0 });
+  const zeroMatch = selected.length === 0;
   const finalJudge = {
-    verdict: (batches.some((b) => b.judge.verdict === 'failed') ? 'failed' : (avgScore < 70 || findings.some((f) => f.severity === 'critical' || f.severity === 'high') ? 'needs_review' : 'pass')) as ProjectScanResult['finalJudge']['verdict'],
-    score: avgScore,
-    confidence: avgScore,
+    verdict: (zeroMatch ? 'needs_review' : (batches.some((b) => b.judge.verdict === 'failed') ? 'failed' : (avgScore < 70 || findings.some((f) => f.severity === 'critical' || f.severity === 'high') ? 'needs_review' : 'pass'))) as ProjectScanResult['finalJudge']['verdict'],
+    score: zeroMatch ? 0 : avgScore,
+    confidence: zeroMatch ? 0 : avgScore,
     votes: finalVotes.pass || finalVotes.needs_review || finalVotes.failed ? finalVotes : undefined,
-    consensus: batches.length ? batches.every((b) => b.judge.consensus !== false) : undefined,
+    consensus: batches.length ? batches.every((b) => b.judge.consensus !== false) : false,
     judges: batches.flatMap((b) => b.judge.judges || []),
-    reasons: batches.flatMap((b, bi) => b.judge.reasons.map((r) => `batch ${bi + 1}: ${r}`)).slice(0, 20),
+    reasons: (zeroMatch ? ['no files matched scan scope'] : batches.flatMap((b, bi) => b.judge.reasons.map((r) => `batch ${bi + 1}: ${r}`))).slice(0, 20),
     mode: judgeMode,
-    degraded: batches.some((b) => b.judge.degraded),
+    degraded: zeroMatch || batches.some((b) => b.judge.degraded),
   };
 
   const baseResult = {
     projectSlug: input.projectSlug,
     cwd,
-    scope: { includePaths, excludePaths, patterns, extensions },
+    scope: { includePaths: scopeResult.normalized.includePaths, excludePaths: scopeResult.normalized.excludePaths, patterns: scopeResult.normalized.patterns, extensions: scopeResult.normalized.includeExtensions, targets, diagnostics: scopeResult.diagnostics, skipped: scopeResult.skipped.slice(0, 100) },
     roles,
     filesMatched: selected.length,
     totalFilesInScope: selected.length,
