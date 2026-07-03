@@ -366,6 +366,8 @@ export const TOOLS = [
         includeExtensions: { type: 'array', items: { type: 'string' }, description: 'File extensions to include.' },
         excludePaths: { type: 'array', items: { type: 'string' }, description: 'Paths to exclude.' },
         maxFileChars: { type: 'number', description: 'Max chars to read per file.' },
+        async: { type: 'boolean', description: 'Return immediately with composer jobId for long file_review/batch_audit; poll parallel_composer_status.' },
+        dispatch: { type: 'boolean', description: 'Alias for async composer job dispatch.' },
         timeoutMs: { type: 'number', description: 'Per-role hard timeout in ms. Default 45000, min 5000, max 180000.' },
         staggerMs: { type: 'number', description: 'Delay antar role in ms. Default 0.' },
         maxRetries: { type: 'number', description: 'Retry loops per role after model list exhausted. Default 0, max 3.' },
@@ -395,6 +397,17 @@ export const TOOLS = [
         judgeConsolidation: { type: 'boolean', description: 'batch_audit only: run consolidation judge after normalized report.' },
       },
       required: ['question'],
+    },
+  },
+  {
+    name: 'parallel_composer_status',
+    description: 'Poll/list async parallel_composer_chain jobs dispatched with async=true or dispatch=true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        jobId: { type: 'string', description: 'Composer job ID returned by parallel_composer_chain async dispatch.' },
+        limit: { type: 'number', description: 'List limit when jobId is omitted. Default 20.' },
+      },
     },
   },
   {

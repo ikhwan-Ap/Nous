@@ -54,6 +54,17 @@ test('parallel_composer_chain batch_audit is PM-gated and delegates to project f
     assert.deepEqual(fileReview.tasks[0].roles[0].findings, []);
     assert.equal(typeof fileReview.tasks[0].synthesis, 'string');
 
+    const dispatched = await handlers.parallel_composer_chain({ question: 'review async', mode: 'file_review', pmApproved: true, async: true, targets: ['safe.ts'], roles: ['reviewer'], timeoutMs: 2000 }) as any;
+    assert.equal(dispatched.status, 'queued');
+    assert.equal(dispatched.statusTool, 'parallel_composer_status');
+    let asyncStatus = await handlers.parallel_composer_status({ jobId: dispatched.jobId }) as any;
+    for (let i = 0; i < 20 && asyncStatus.status !== 'finished' && asyncStatus.status !== 'failed'; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      asyncStatus = await handlers.parallel_composer_status({ jobId: dispatched.jobId }) as any;
+    }
+    assert.equal(asyncStatus.status, 'finished');
+    assert.equal(asyncStatus.result.mode, 'file_review');
+
     writeFileSync(join(repo, 'ok.js'), 'const ok = true;\n');
     execFileSync('git', ['add', 'ok.js'], { cwd: repo, stdio: 'ignore' });
     const executed = await handlers.parallel_composer_chain({ question: 'audit', mode: 'batch_audit', pmApproved: true, includePaths: ['.'], patterns: ['ok'], roles: ['reviewer'], judgeMode: 'heuristic', maxBatches: 1, batchSize: 1, executor: true, safeExecutor: true, commands: ['node --check ok.js'], allowedFiles: ['ok.js'], approvalScope: 'test one-gate validation' }) as any;

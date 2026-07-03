@@ -58,6 +58,7 @@ import { getCodeIndex } from '../lib/search/code-index.js';
 import { runComposerChain, runParallelComposerChain, evaluateQuality, type QualityEvaluation, type QualityCriteria } from '../lib/composer/composer-chain.js';
 import { runExecutorPool, type WorkerPatch } from '../lib/persistence/executor-pool.js';
 import { dispatchExecutorJob, getExecutorJobStatus, listExecutorJobs } from '../lib/persistence/executor-dispatch.js';
+import { dispatchComposerJob, getComposerJobStatus, listComposerJobs } from '../lib/persistence/composer-dispatch.js';
 import { runProjectForensicsScan, type ProjectScanRole } from '../lib/analysis/project-forensics.js';
 import { hooks } from '../lib/commands/hooks.js';
 
@@ -1046,6 +1047,13 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       return listExecutorJobs(ctx.hermesRoot, limit);
     },
 
+    parallel_composer_status: async (args: McpToolArgs) => {
+      const jobId = String(args.jobId ?? '').trim();
+      if (jobId) return getComposerJobStatus(ctx.hermesRoot, jobId);
+      const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
+      return { jobs: listComposerJobs(ctx.hermesRoot, limit) };
+    },
+
 
     // ── R2B.5c — parallel_composer_chain ──
     parallel_composer_chain: async (args: McpToolArgs) => {
@@ -1056,6 +1064,17 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const requestedMode = typeof args.mode === 'string' ? args.mode : 'team_review';
       if (requestedMode === 'batch_audit' && !pmApproved) {
         throw new Error('batch_audit requires pmApproved=true and explicit includePaths/patterns/roles; expensive PM-gated rare mode.');
+      }
+      const asyncComposer = args.async === true || args.dispatch === true;
+      if (asyncComposer && (requestedMode === 'batch_audit' || requestedMode === 'file_review')) {
+        const projectSlug = projectSlugFromArgs(args);
+        return dispatchComposerJob({
+          hermesRoot: ctx.hermesRoot,
+          projectSlug,
+          mode: requestedMode,
+          question,
+          run: () => Promise.resolve(createToolHandlers(ctx).parallel_composer_chain({ ...args, async: false, dispatch: false })) as Promise<unknown>,
+        });
       }
 
       // Redirect to v2 HTTP server unless pmApproved or allowMcpHeavy

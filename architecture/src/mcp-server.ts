@@ -192,6 +192,8 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       return _toolHandlers.composer_chain(args);
     case 'parallel_composer_chain':
       return _toolHandlers.parallel_composer_chain(args);
+    case 'parallel_composer_status':
+      return _toolHandlers.parallel_composer_status(args);
     case 'pm_approve_next_role':
       return _toolHandlers.pm_approve_next_role(args);
     case 'promote_to_evidence':
