@@ -29,7 +29,7 @@ Deep check status against current code/docs:
 | F2 auto-retrieval / metadata search | SUPERSEDED/PARTIAL | Current retrieval uses `compose_context`, `governance_memory_search`, repo tools, registry, Graphify evidence; no separate `metadata_search` plan needed. | Keep as architecture reference only. |
 | F4 Graphify evidence | PARTIAL, tracked elsewhere | `docs/plans/partial/HERMES_GRAPHIFY_INTEGRATION_PLAN.md`; endpoints exist for status/tree/report/query/build/import. | Continue in Graphify partial plan, not here. |
 | Clean/adjust/revisi loop | ACHIEVED 2026-07-03 | `diff-awareness.ts` classifies `clean`/`adjustment`/`revisi` and maps to feedback payload (`confirmation`/`correction`/`challenge`) via `diffLoopFeedbackInput()`. Context packs expose `repo.diffLoop`. | Optional DB auto-store hook can be wired later. |
-| Architecture + Executor preset | PARTIAL | `advisor-loop.ts` stage role supports `architect` and `executor`, config overlay exists, but built-in `PIPELINE_PRESETS` still planner/reviewer/qa/audit only. | Optional preset update, PM-gated due execution semantics. |
+| Architecture + Executor preset | ACHIEVED_BY_CONFIG 2026-07-03 | `config/pipeline-presets.json` overlay adds `architect` + `executor` to high/critical pipelines; `advisor-loop.ts` validates those roles and only executes executor stage with PM approval/scope. Built-in fallback remains conservative. | No action; keep executor PM-gated. |
 | n8n live smoke | STILL_OPEN/PM live | Requires live services/env; not handled in this doc. | Keep PM/manual-gated. |
 
 Conclusion: this master plan is no longer the active execution source. It should become reference after extracting the remaining active gaps above.
@@ -65,7 +65,7 @@ Diuji 2026-06-09 (read-only). Mengubah anggapan "perlu dibangun" jadi "verify/wi
 
 | Komponen | Klaim plan lama | Fakta di source | Sisa kerja |
 |---|---|---|---|
-| Right-sizing pipeline | "rapuh, bangun baru" | ADA: `advisor-loop.ts` `PIPELINE_PRESETS` (low/medium/high/critical) + `pickPipeline()` by riskLevel | tambah stage Architecture+Executor |
+| Right-sizing pipeline | "rapuh, bangun baru" | ADA: `advisor-loop.ts` `PIPELINE_PRESETS` (low/medium/high/critical) + `pickPipeline()` by riskLevel; overlay config already adds Architecture+Executor for high/critical | no action |
 | Token-saving routing | "perlu dirancang" | ADA: `task-router.ts` `routeTask()` — memory hit conf>=85 = 0 LLM, light_simple, light_rag, architect | verify ter-wire ke chat |
 | Triage greeting | "fitur F0 baru" | ADA: `small-talk.ts` + test (`hi/helo/halo!/pagi/ok/sip` = small-talk, conf 100, no domain guard) | verify bypass LLM || Context budget per role | "perlu" | ADA: `context-builder.ts` + `DEFAULT_BUDGETS` (architect 20K..general 8K) | reuse |
 | Risk detection | "perlu" | ADA: `risk-heuristic.ts` (rbac/tenant/payment/stock/notif + zones) | TS-only, PHP belum |
@@ -137,12 +137,11 @@ Catatan koreksi vs audit:
 
 ## 5. Yang perlu DIBANGUN (gap nyata, bukan verify)
 
-1. Loop clean/adjustment/revisi: extend `diff-awareness.ts` agar baca repo project
-   (bukan hermesRoot), tambah jendela waktu sejak briefing, klasifikasi 3 kategori,
-   map ke `storeFeedback`.
-2. Stage Architecture + Executor di `PIPELINE_PRESETS` (executor tetap BLOCKED P-003,
-   hanya placeholder untuk handoff ke LLM besar).
-3. Graphify sidecar adapter untuk F4: import project by path, build/query `graphify-out/graph.json`, dan jadikan Graphify evidence source sebelum custom scanner PHP/Laravel dibuat.
+1. Graphify sidecar adapter untuk F4: import project by path, build/query `graphify-out/graph.json`, dan jadikan Graphify evidence source sebelum custom scanner PHP/Laravel dibuat.
+
+Selesai 2026-07-03:
+- Loop clean/adjustment/revisi: `diff-awareness.ts` classifies and maps feedback payload.
+- Stage Architecture + Executor: `config/pipeline-presets.json` overlay wires high/critical pipelines; executor remains PM-gated by `advisor-loop.ts`.
 
 ---
 
@@ -190,8 +189,8 @@ Konsekuensi:
 | Code map / relation antar file | SUPERSEDED_BY_GRAPHIFY_PILOT | Graphify menghasilkan `graph.json`, `GRAPH_REPORT.md`, `graph.html`, query/path/explain | Hermes bisa query `graphify-out/graph.json` dari chat |
 | Architecture/callflow extraction | SUPERSEDED_BY_GRAPHIFY_PILOT | Graphify punya `graphify export callflow-html` | Callflow HTML muncul untuk project pilot |
 | Auto-retrieval evidence source | PARTIAL_REPLACEMENT | Graphify bisa jadi evidence source, tapi Hermes routing belum wire | `project question + graph exists` route query Graphify sebelum RAG/search |
-| Clean/adjustment/revisi loop | STILL_OPEN | Graphify tidak klasifikasi hasil diff sebagai clean/adjustment/revisi | `diff-awareness.ts` baca repo project dan map ke `storeFeedback` |
-| Stage Architecture + Executor preset | STILL_OPEN | Graphify bukan role pipeline; hanya evidence | `PIPELINE_PRESETS` punya stage Architecture + Executor placeholder |
+| Clean/adjustment/revisi loop | ACHIEVED 2026-07-03 | Graphify tidak klasifikasi hasil diff; Hermes `diff-awareness.ts` sekarang yang klasifikasi dan map feedback payload | Optional auto-store hook later |
+| Stage Architecture + Executor preset | ACHIEVED_BY_CONFIG 2026-07-03 | Graphify bukan role pipeline; overlay `config/pipeline-presets.json` sudah menambah `architect` + `executor` untuk high/critical | No action; executor remains PM-gated |
 | PM gate / governance / blocked action | NOT_REPLACED | Tetap Hermes domain | Semua Graphify answer tetap lewat Hermes policy/reconcile |
 | n8n live smoke PASS/DISCUSS/PM_REVIEW/BLOCKED | STILL_OPEN | Graphify tidak mengganti smoke n8n | Live n8n runtime branch test selesai |
 
@@ -206,7 +205,7 @@ Praktisnya:
 
 1. Jika Graphify pilot sukses, gap scanner PHP/Laravel + code map + callflow bisa ditutup sebagai `ACHIEVED_BY_GRAPHIFY`.
 2. Jika Hermes sudah wire query Graphify di chat, gap auto-retrieval bisa naik dari `PARTIAL_REPLACEMENT` ke `ACHIEVED_BY_GRAPHIFY`.
-3. Clean/adjust/revisi loop dan Architecture+Executor preset tetap gap aktif karena bukan fungsi Graphify.
+3. Clean/adjust/revisi loop dan Architecture+Executor preset sudah ditutup di Hermes; Graphify tidak mengganti fungsi itu.
 
 ---
 
