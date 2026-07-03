@@ -48,10 +48,8 @@
   }, { findings: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 }));
 
   const detailOptions = writable({
-    queryKey: ['scanner-detail', $activeProject, selectedReport?.id, currentPage],
-    queryFn: () => fetchWithAuth<ScannerDetailResponse>(
-      withProjectSlug(`/api/scanners?id=${selectedReport!.id}&limit=${pageSize}&page=${currentPage}`)
-    ),
+    queryKey: ['scanner-detail'],
+    queryFn: () => fetchWithAuth<ScannerDetailResponse>(withProjectSlug('/api/scanners')),
     enabled: false
   });
 
@@ -183,7 +181,7 @@
               <h3 class="font-bold text-lg">{selectedReport.name ?? selectedReport.id}</h3>
               <p class="text-sm text-base-content/60">{selectedReport.shape} &bull; {formatAge(selectedReport.ageHours)}</p>
             </div>
-            <button class="btn btn-sm btn-ghost btn-circle" onclick={closeModal}>
+            <button class="btn btn-sm btn-ghost btn-circle" onclick={closeModal} aria-label="Close scanner detail">
               <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
                 <path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" />
               </svg>

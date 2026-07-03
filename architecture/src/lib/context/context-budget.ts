@@ -107,11 +107,20 @@ export type ToolOutputCheck = {
 
 let artifactCounter = 0;
 
+function projectSlugForArtifacts(): string {
+  const raw = process.env.HERMES_PROJECT_SLUG || 'hermes';
+  return /^[a-z0-9][a-z0-9_-]{1,63}$/.test(raw) ? raw : 'hermes';
+}
+
+function toolOutputArtifactDir(): string {
+  return join(process.cwd(), 'projects', projectSlugForArtifacts(), 'runtime', 'evidence', 'tool-outputs');
+}
+
 function generateArtifactPath(toolName?: string): string {
   const timestamp = Date.now();
   const counter = ++artifactCounter;
   const toolPrefix = toolName ? toolName.replace(/[^a-z0-9]/gi, '_') : 'output';
-  return join(process.cwd(), 'Hermes', 'evidence', 'tool-outputs', `tool-output-${toolPrefix}-${timestamp}-${counter}.json`);
+  return join(toolOutputArtifactDir(), `tool-output-${toolPrefix}-${timestamp}-${counter}.json`);
 }
 
 export function storeToolOutputArtifact(output: string, toolName?: string): { path: string; summary: string } {
@@ -144,7 +153,7 @@ export function storeToolOutputArtifact(output: string, toolName?: string): { pa
     `Full content available at: ${path}`,
   ].join('\n');
   
-  const dir = join(process.cwd(), 'Hermes', 'evidence', 'tool-outputs');
+  const dir = toolOutputArtifactDir();
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   writeFileSync(path, JSON.stringify(artifact, null, 2), 'utf8');
   return { path, summary };

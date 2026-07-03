@@ -40,6 +40,8 @@ const testOutput = 'Line 1\nLine 2\nLine 3\n' + 'More content\n'.repeat(25);
 const artifact = storeToolOutputArtifact(testOutput, 'my_tool');
 assert.ok(artifact.path.includes('my_tool'), 'Artifact path should include tool name');
 assert.ok(artifact.path.includes('tool-output-'), 'Artifact path should have prefix');
+assert.ok(artifact.path.includes('projects'), 'Artifact path should be project-scoped');
+assert.ok(artifact.path.includes('runtime'), 'Artifact path should be under runtime');
 assert.ok(artifact.summary.includes('my_tool'), 'Summary should mention tool name');
 assert.ok(artifact.summary.includes('Total size:'), 'Summary should have size info');
 assert.ok(existsSync(artifact.path), 'Artifact path should point to a real file');

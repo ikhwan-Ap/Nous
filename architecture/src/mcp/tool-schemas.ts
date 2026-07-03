@@ -410,7 +410,7 @@ export const TOOLS = [
   },
   {
     name: 'promote_to_evidence',
-    description: 'Promote composer chain output ke evidence. Artifacts disalin ke Hermes/evidence/.',
+    description: 'Promote composer chain output ke project evidence registry.',
     inputSchema: {
       type: 'object',
       properties: {

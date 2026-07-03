@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { buildMdIndex, resolveProjectRoot } from '../lib/search/md-index.js';
+import { buildMdIndex, mdIndexOutputPath, resolveProjectRoot } from '../lib/search/md-index.js';
 import { DEFAULTS } from '../lib/core/runtime-config.js';
 
 const hermesRoot = process.env.HERMES_ROOT || process.cwd();
@@ -14,6 +14,6 @@ console.log(JSON.stringify({
   status: 'MD_INDEX_BUILT',
   projectSlug,
   projectRoot,
-  output: `${hermesRoot}/Hermes/registry/md-index.${projectSlug}.json`,
+  output: mdIndexOutputPath(hermesRoot, projectSlug),
   counts: index.counts,
 }, null, 2));

@@ -297,6 +297,7 @@ try {
   check(manifest?.artifacts.length === 3, 'Role artifacts plus aggregate artifact registered');
   const promotion = await registry.promoteToEvidence(caseId);
   check(Boolean(promotion), 'Durable parallel case promotes to evidence');
+  check(Boolean(promotion && promotion.evidencePath.includes(join('projects', 'test-project', 'runtime', 'evidence'))), 'Evidence path is project-scoped runtime evidence');
   check(Boolean(promotion && existsSync(join(promotion.evidencePath, 'manifest.json'))), 'Evidence manifest written');
   check((promotion ? readdirSync(promotion.evidencePath).length : 0) >= 7, 'Evidence files include role and aggregate artifacts');
 } finally {

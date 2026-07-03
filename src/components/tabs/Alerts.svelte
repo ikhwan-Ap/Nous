@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { writable } from 'svelte/store';
+  import { derived } from 'svelte/store';
   import { createQuery, createMutation } from '@tanstack/svelte-query';
   import { queryClient } from '$lib/queryClient';
   import { activeProject } from '$lib/stores';
@@ -39,23 +39,12 @@
     return withProjectSlug('/api/alerts?' + params.toString(), projectSlug);
   }
 
-  const alertsOptions = writable({
+  const alertsQuery = createQuery(derived(activeProject, () => ({
     queryKey: ['alerts', projectSlug, statusFilter, severityFilter, page],
     queryFn: () => fetchWithAuth<AlertsResponse>(buildAlertsUrl()),
     enabled: !!projectSlug,
     staleTime: 30000
-  });
-
-  $effect(() => {
-    alertsOptions.set({
-      queryKey: ['alerts', projectSlug, statusFilter, severityFilter, page],
-      queryFn: () => fetchWithAuth<AlertsResponse>(buildAlertsUrl()),
-      enabled: !!projectSlug,
-      staleTime: 30000
-    });
-  });
-
-  const alertsQuery = createQuery(alertsOptions);
+  })));
 
   let alerts = $derived($alertsQuery.data?.alerts ?? []);
 
@@ -124,8 +113,9 @@
       <div class="card-body p-4">
         <div class="flex flex-wrap gap-3 items-end">
           <div class="flex-1 min-w-48">
-            <label class="label py-1"><span class="label-text text-xs">Search</span></label>
+            <label class="label py-1" for="alerts-search"><span class="label-text text-xs">Search</span></label>
             <input
+              id="alerts-search"
               type="text"
               placeholder="Search alerts..."
               class="input input-bordered input-sm w-full"
@@ -133,8 +123,8 @@
             />
           </div>
           <div>
-            <label class="label py-1"><span class="label-text text-xs">Status</span></label>
-            <select class="select select-bordered select-sm" bind:value={statusFilter} onchange={() => goToPage(1)}>
+            <label class="label py-1" for="alerts-status"><span class="label-text text-xs">Status</span></label>
+            <select id="alerts-status" class="select select-bordered select-sm" bind:value={statusFilter} onchange={() => goToPage(1)}>
               <option value="all">All</option>
               <option value="open">Open</option>
               <option value="acknowledged">Acknowledged</option>
@@ -143,8 +133,8 @@
             </select>
           </div>
           <div>
-            <label class="label py-1"><span class="label-text text-xs">Severity</span></label>
-            <select class="select select-bordered select-sm" bind:value={severityFilter} onchange={() => goToPage(1)}>
+            <label class="label py-1" for="alerts-severity"><span class="label-text text-xs">Severity</span></label>
+            <select id="alerts-severity" class="select select-bordered select-sm" bind:value={severityFilter} onchange={() => goToPage(1)}>
               <option value="all">All</option>
               <option value="critical">Critical</option>
               <option value="high">High</option>
@@ -153,7 +143,7 @@
             </select>
           </div>
           <div>
-            <label class="label py-1"><span class="label-text text-xs">&nbsp;</span></label>
+            <div class="label py-1"><span class="label-text text-xs">&nbsp;</span></div>
             {#if statusFilter === 'open' && kpis.open > 0}
               <button
                 class="btn btn-sm btn-warning"

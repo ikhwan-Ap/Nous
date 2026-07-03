@@ -77,6 +77,10 @@ function bump(map: Record<string, number>, key: string): void {
   map[key] = (map[key] || 0) + 1;
 }
 
+export function mdIndexOutputPath(hermesRoot: string, projectSlug: string): string {
+  return join(hermesRoot, 'projects', projectSlug, 'runtime', 'registry', `md-index.${projectSlug}.json`);
+}
+
 export function buildMdIndex(opts: { hermesRoot: string; projectSlug: string; projectRoot: string; write?: boolean }): MdIndex {
   const hermesDocsRoot = join(opts.projectRoot, 'Hermes');
   const files = walkMd(hermesDocsRoot).sort();
@@ -110,9 +114,9 @@ export function buildMdIndex(opts: { hermesRoot: string; projectSlug: string; pr
   }
   const index: MdIndex = { projectSlug: opts.projectSlug, projectRoot: opts.projectRoot, generatedAt: new Date().toISOString(), counts, entries };
   if (opts.write !== false) {
-    const outDir = join(opts.hermesRoot, 'Hermes', 'registry');
-    mkdirSync(outDir, { recursive: true });
-    writeFileSync(join(outDir, `md-index.${opts.projectSlug}.json`), JSON.stringify(index, null, 2), 'utf8');
+    const outPath = mdIndexOutputPath(opts.hermesRoot, opts.projectSlug);
+    mkdirSync(join(opts.hermesRoot, 'projects', opts.projectSlug, 'runtime', 'registry'), { recursive: true });
+    writeFileSync(outPath, JSON.stringify(index, null, 2), 'utf8');
   }
   return index;
 }

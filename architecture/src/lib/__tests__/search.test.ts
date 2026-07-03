@@ -1,10 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { aggregateConfidence, buildContext, codeSearchSources, defaultSearchSources, searchSources, searchSourcesForTopic, CONFIDENCE_WEIGHTS } from '../search/search.js';
 import { getRegistryIndex } from '../search/registry-index.js';
+import { buildMdIndex, mdIndexOutputPath } from '../search/md-index.js';
+
+test('buildMdIndex writes project-scoped runtime registry output', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-md-index-'));
+  const projectRoot = join(root, '..', 'demo');
+  mkdirSync(join(projectRoot, 'Hermes'), { recursive: true });
+  writeFileSync(join(projectRoot, 'Hermes', 'README.md'), '# Demo\n');
+  buildMdIndex({ hermesRoot: root, projectSlug: 'demo', projectRoot, write: true });
+  assert.ok(existsSync(mdIndexOutputPath(root, 'demo')));
+});
 
 test('searchSources finds local markdown matches', () => {
   const hits = searchSources('laundry', [
