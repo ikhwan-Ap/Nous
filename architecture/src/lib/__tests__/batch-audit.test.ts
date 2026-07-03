@@ -38,6 +38,12 @@ test('parallel_composer_chain batch_audit is PM-gated and delegates to project f
     assert.equal(result.pmGated, true);
     assert.equal(result.filesMatched, 1);
     assert.deepEqual(result.roles, ['reviewer']);
+
+    writeFileSync(join(repo, 'ok.js'), 'const ok = true;\n');
+    execFileSync('git', ['add', 'ok.js'], { cwd: repo, stdio: 'ignore' });
+    const executed = await handlers.parallel_composer_chain({ question: 'audit', mode: 'batch_audit', pmApproved: true, includePaths: ['.'], patterns: ['ok'], roles: ['reviewer'], judgeMode: 'heuristic', maxBatches: 1, batchSize: 1, executor: true, safeExecutor: true, commands: ['node --check ok.js'], allowedFiles: ['ok.js'], approvalScope: 'test one-gate validation' }) as any;
+    assert.equal(executed.executorResult.status, 'executed');
+    assert.equal(executed.executorResult.workerJudge.commands[0].allowed, true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

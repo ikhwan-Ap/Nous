@@ -398,7 +398,7 @@ export async function runExecutorPool(input: ExecutorPoolInput): Promise<Executo
   artifacts.push(artifactPath);
 
   const status: ExecutorPoolResult['status'] = judge.clean
-    ? (patchResults.some(r => r.applied) ? 'executed' : 'error')
+    ? (patchResults.some(r => r.applied) || commandResults.some((r: any) => r.allowed && r.exitCode === 0) ? 'executed' : 'error')
     : 'needs_pm_review';
 
   // ARTIFACT REGISTRY — register patch backups into global artifact_registry (Gap 2)
@@ -422,7 +422,7 @@ export async function runExecutorPool(input: ExecutorPoolInput): Promise<Executo
     workerJudge: judge,
     gate,
     reason: judge.clean
-      ? `Executed: ${patchResults.filter(r => r.applied).length}/${patches.length} patches applied.`
+      ? `Executed: ${patchResults.filter(r => r.applied).length}/${patches.length} patches applied, ${commandResults.filter((r: any) => r.allowed && r.exitCode === 0).length}/${commandResults.length} commands passed.`
       : `Conflicts detected: ${judge.conflicts.length}. PM must decide resolution. No auto-fix applied.`,
     artifacts,
     workers: workerSummaries,

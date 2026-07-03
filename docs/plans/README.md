@@ -12,3 +12,4 @@ Current active root plans:
 - `HERMES_NOUS_CYCLE_MASTER_PLAN.md` — draft/PM review; many items superseded or moved to achieved/partial plans.
 - `HERMES_H0_SECRET_REDACTION_AND_ROTATION_PLAN.md` — partial; H0A/H0B done, H0C/H0D PM/manual-gated.
 - `HERMES_RELEASE_AUTOMATION_PLAN.md` — open; local manifest generator is next low-risk batch.
+- `HERMES_RUNTIME_PROJECT_SCOPE_GRAPHIFY_PLAN.md` — draft/PM review; Svelte Graphify import/build + per-project runtime/ledger scope gap.

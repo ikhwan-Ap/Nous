@@ -151,17 +151,24 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
   if (req.method === 'POST' && rawUrl === '/api/projects/build-graphify') {
     if (rateLimited(req, res, ctx, 'build')) return true;
     try {
-      const body = await readJson(req, ctx.maxBodyBytes) as { path?: string; projectSlug?: string; autoWriteGraphifyIgnore?: boolean };
-      const projectSlug = body.projectSlug || ctx.activeProjectSlug;
-      const path = body.path || ctx.projectRoot(projectSlug) || ctx.smartposRepoRoot();
+      const body = await readJson(req, ctx.maxBodyBytes) as { path?: string; projectSlug?: string; slug?: string; name?: string; importProject?: boolean; autoWriteGraphifyIgnore?: boolean };
+      const projectSlug = body.projectSlug || body.slug || ctx.activeProjectSlug;
+      const root = ctx.projectRoot(projectSlug);
+      const path = body.path || root || ctx.smartposRepoRoot();
+      const shouldImport = body.importProject === true || !root;
       const profile = ctx.projectProfile(projectSlug);
       const result = await ctx.runGraphifyBuild(ctx.hermesRepoRoot, path, projectSlug, undefined, {
         autoWriteGraphifyIgnore: body.autoWriteGraphifyIgnore === true,
         profileStack: profile?.stack ?? null,
         extraIgnore: profile?.extraIgnore ?? [],
       });
-      ctx.writeAuditEvent(ctx.hermesRepoRoot, { source: 'http', eventType: 'graphify_build', projectSlug, severity: 'low', summary: `graphify build: ${result.slug} (${result.nodes} nodes, ${result.edges} edges, stack=${result.stack || 'unknown'})`, payload: { slug: result.slug, nodes: result.nodes, edges: result.edges, stack: result.stack, ignoreSource: result.ignoreSource, autoWritten: result.autoWritten, extraIgnoreApplied: result.extraIgnoreApplied } });
-      json(req, res, ctx, 200, { imported: true, ...result });
+      let importResult: (Record<string, unknown> & { slug: string; topics?: unknown }) | null = null;
+      if (shouldImport) {
+        const input = ctx.buildProjectImportFromPath(ctx.hermesRepoRoot, { path, slug: projectSlug, name: body.name || projectSlug });
+        importResult = await ctx.importProject(ctx.databaseUrl, input);
+      }
+      ctx.writeAuditEvent(ctx.hermesRoot, { source: 'http', eventType: shouldImport ? 'graphify_build_import' : 'graphify_build', projectSlug: importResult?.slug || projectSlug, severity: 'low', summary: `graphify build: ${result.slug} (${result.nodes} nodes, ${result.edges} edges, stack=${result.stack || 'unknown'})`, payload: { slug: result.slug, nodes: result.nodes, edges: result.edges, stack: result.stack, ignoreSource: result.ignoreSource, autoWritten: result.autoWritten, extraIgnoreApplied: result.extraIgnoreApplied, imported: shouldImport } });
+      json(req, res, ctx, 200, { imported: shouldImport, ...result, ...(importResult || {}) });
     } catch (err) {
       error(req, res, ctx, err);
     }

@@ -32,6 +32,8 @@
   let queryLoading = $state(false);
   let showBuildModal = $state(false);
   let buildLoading = $state(false);
+  let buildPath = $state('');
+  let buildAndImport = $state(false);
 
   async function loadOverview() {
     loading = true;
@@ -116,10 +118,12 @@
       const slug = get(activeProject);
       const result = await fetchWithAuth<any>('/api/projects/build-graphify', {
         method: 'POST',
-        body: JSON.stringify({ projectSlug: slug })
+        body: JSON.stringify({ projectSlug: slug, path: buildPath.trim() || undefined, importProject: buildAndImport })
       });
-      toastMessage.set(`Built: ${result.nodes} nodes, ${result.edges} edges`);
+      toastMessage.set(`${result.imported ? 'Imported + built' : 'Built'}: ${result.nodes} nodes, ${result.edges} edges`);
       showBuildModal = false;
+      buildPath = '';
+      buildAndImport = false;
       loadOverview();
     } catch (err: any) {
       toastMessage.set(`Build failed: ${err.message}`);
@@ -193,8 +197,8 @@
         {#if (activeStatus.nodes || 0) > 0}
           <div class="flex gap-2 mt-4">
             <button class="btn btn-primary" onclick={() => { queryText = prompt('Tanya Graphify:') || ''; if (queryText) executeQuery(); }}>Query Graph</button>
-            <button class="btn btn-secondary" onclick={() => openTree()}>Open Graph Tree</button>
-            <button class="btn btn-secondary" onclick={() => viewReport()}>View Report</button>
+            <button class="btn btn-secondary" onclick={() => openTree(get(activeProject))}>Open Graph Tree</button>
+            <button class="btn btn-secondary" onclick={() => viewReport(get(activeProject))}>View Report</button>
           </div>
         {:else}
           <p class="text-sm opacity-70 mt-4">Graphify terinstall tapi graph belum dibuat. Klik <strong>Build Graphify</strong> untuk membuat graph.</p>
@@ -249,6 +253,14 @@
       <div class="modal-box">
         <h3 class="font-bold text-lg">Build Graphify</h3>
         <p class="py-4">Build graph untuk project <strong>{get(activeProject)}</strong>? Bisa 2-10 menit.</p>
+        <label class="form-control mb-3">
+          <span class="label-text">Project path override</span>
+          <input class="input input-bordered" bind:value={buildPath} placeholder="Kosongkan untuk registered root" />
+        </label>
+        <label class="label justify-start gap-3 cursor-pointer">
+          <input type="checkbox" class="checkbox" bind:checked={buildAndImport} />
+          <span class="label-text">Import/update project registry after build</span>
+        </label>
         <div class="modal-action">
           <button class="btn" onclick={() => showBuildModal = false}>Cancel</button>
           <button class="btn btn-warning" onclick={confirmBuild} disabled={buildLoading}>

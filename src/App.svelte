@@ -50,8 +50,11 @@
 
   async function loadProjects() {
     try {
-      const data = await fetchWithAuth<{ known: Project[]; activeProject?: string }>('/api/project');
-      projects = data.known || [];
+      const data = await fetchWithAuth<{ projects?: Array<Project & { name?: string }>; activeProject?: string }>('/api/projects');
+      projects = (data.projects || []).map((project) => ({
+        ...project,
+        label: project.label || project.name || project.slug,
+      }));
       if (!projects.length && data.activeProject) {
         projects = [{ slug: data.activeProject, label: data.activeProject }];
       }

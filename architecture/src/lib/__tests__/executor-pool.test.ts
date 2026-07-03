@@ -45,3 +45,22 @@ test('executor pool: rejected patch is surfaced in workerJudge', async () => {
   assert.equal(result.workerJudge?.verdict, 'needs_pm_review');
   assert.equal(result.workerJudge?.rejectedPatches[0]?.reason, 'outside_allowed_files');
 });
+
+test('executor pool: validation-only safe command is executed', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-executor-pool-command-'));
+  writeFileSync(join(root, 'ok.js'), 'const ok = true;\n', 'utf8');
+  const result = await runExecutorPool({
+    patches: [],
+    allowedFiles: ['ok.js'],
+    pmApproved: true,
+    approvalScope: 'test validation command',
+    safeExecutor: true,
+    commands: ['node --check ok.js'],
+    repoRoot: root,
+    projectSlug: 'hermes',
+  });
+
+  assert.equal(result.status, 'executed');
+  assert.equal((result.commandsRun[0] as any).allowed, true);
+  assert.equal((result.commandsRun[0] as any).exitCode, 0);
+});

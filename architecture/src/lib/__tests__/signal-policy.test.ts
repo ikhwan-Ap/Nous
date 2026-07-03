@@ -20,9 +20,9 @@ const planModeLog = 'system-reminder: operational mode changed from plan to buil
 const planModeSignal = detectSignal({ question: planModeLog, inputSize: planModeLog.length });
 assert.notStrictEqual(planModeSignal.tier, 'SIGNAL_HEAVY', 'Plan/build mode meta logs should not trigger heavy planning');
 
-const forensicScan = 'run task_swarm multi-file scan on dashboard files';
+const forensicScan = 'run file_review multi-file scan on dashboard files';
 const forensicSignal = detectSignal({ question: forensicScan, inputSize: forensicScan.length });
-assert.strictEqual(forensicSignal.tier, 'SIGNAL_HEAVY', 'Explicit task_swarm scan should route heavy');
+assert.strictEqual(forensicSignal.tier, 'SIGNAL_HEAVY', 'Explicit file_review scan should route heavy');
 
 const lightPolicy = deriveToolPolicy(light);
 assert.strictEqual(lightPolicy.allows('compose_context'), false, 'SIGNAL_LIGHT should block compose_context');

@@ -325,7 +325,7 @@ export const TOOLS = [
   },
   {
     name: 'composer_chain',
-    description: 'Single-role composer call. USE: simple questions needing 1 perspective (e.g. quick planner draft, architect structure check). NOT: multi-perspective review (use parallel_composer_chain), file-by-file analysis (use task_swarm), code changes (use executor_pool).',
+    description: 'Single-role composer call. USE: simple questions needing 1 perspective (e.g. quick planner draft, architect structure check). NOT: multi-perspective review or file-by-file analysis (use parallel_composer_chain), code changes (use executor_pool).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -348,7 +348,7 @@ export const TOOLS = [
   },
   {
     name: 'parallel_composer_chain',
-    description: 'Multi-role parallel composer. USE: team review needing multiple perspectives (reviewer+audit+qa), execution planning (architect+planner+reviewer+audit), batch_audit mode for project forensics. NOT: single-role queries (use composer_chain), per-file granular review (use task_swarm), applying code changes (use executor_pool).',
+    description: 'Multi-role parallel composer. USE: team review needing multiple perspectives (reviewer+audit+qa), execution planning (architect+planner+reviewer+audit), file_review mode for per-file review, batch_audit mode for project forensics. NOT: single-role queries (use composer_chain), applying code changes (use executor_pool).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -373,9 +373,12 @@ export const TOOLS = [
         maxContextChars: { type: 'number', description: 'Cap context passed to each role. Default 8000 for packet_only, 24000 otherwise.' },
         pmApproved: { type: 'boolean', description: 'PM explicit approval — bypass session identity check. Pass true when calling from external MCP client (Cline, VS Code extension) where PM session is not auto-detected. Equivalent to PM "lanjut/ok" from Telegram.' },
         projectSlug: { type: 'string', description: 'Project slug for multiproject routing. Default: HERMES_PROJECT_SLUG env or "hermes".' },
+        executor: { type: 'boolean', description: 'One-gate orchestration flag: after composer/judge, call executor_pool for validation or bounded execution. Requires pmApproved + approvalScope. Alias for executor lane, not an LLM role.' },
+        judge: { type: 'boolean', description: 'Enable/force judge behavior where the selected mode supports it. file_review has per-file judge; batch_audit has batch/consolidation judge.' },
+        commands: { type: 'array', items: { type: 'string' }, description: 'Validation commands for executor_pool when executor=true/safeExecutor=true. Allowlisted: npm test ..., npm run typecheck, npm run lint, npm run build, npx tsc --noEmit.' },
         applyPatches: { type: 'boolean', description: 'Allow bounded executor to apply patches. Default false. Requires pmApproved + approvalScope + allowedFiles.' },
         safeExecutor: { type: 'boolean', description: 'Enable safe executor mode (allowlisted commands only). Default false.' },
-        allowedFiles: { type: 'array', items: { type: 'string' }, description: 'File paths executor may modify. Max 50 entries. Required if applyPatches=true.' },
+        allowedFiles: { type: 'array', items: { type: 'string' }, description: 'File paths executor may modify. Max 50 entries. Required if executor=true/applyPatches=true; can default from file_review/batch_audit executorPack.' },
         approvalScope: { type: 'string', description: 'Scope description for PM approval. Max 200 chars. Required if applyPatches=true.' },
         strictWorkerJson: { type: 'boolean', description: 'Enforce strict JSON contract for worker output. Default false.' },
         autoLoop: { type: 'boolean', description: 'Enable auto-loop for executor iterations. Default false.' },
@@ -416,27 +419,7 @@ export const TOOLS = [
       required: ['caseId'],
     },
   },
-  {
-    name: 'task_swarm',
-    description: 'Per-file parallel review swarm. USE: reviewing multiple specific files with per-file verdict, granular file-by-file analysis where each file = 1 task. NOT: project-wide analysis (use parallel_composer_chain batch_audit), applying code changes (use executor_pool), single question/single role (use composer_chain).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        question: { type: 'string', description: 'Review question or objective.' },
-        targets: { type: 'array', items: { type: 'string' }, description: 'Target files to review. Each becomes 1 task. Max 50.' },
-        roles: { type: 'array', items: { type: 'string', enum: ['reviewer', 'audit', 'qa'] }, description: 'Roles to run per task. Default: [reviewer, audit, qa].' },
-        concurrencyWindow: { type: 'number', description: 'Max tasks running at once. Default 3, max 10.' },
-        timeoutMs: { type: 'number', description: 'Per-role timeout. Default 30000.' },
-        staggerMs: { type: 'number', description: 'Delay between role starts within a task. Default 0.' },
-        maxFileChars: { type: 'number', description: 'Max chars to read per file. Default 6000.' },
-        maxContextChars: { type: 'number', description: 'Max context chars for project_evidence mode. Default 16000.' },
-        evidenceMode: { type: 'string', enum: ['packet_only', 'project_evidence'], description: 'packet_only: just file content. project_evidence: full context pack. Default packet_only.' },
-        runId: { type: 'string', description: 'Optional artifact run id when persistAggregate=true.' },
-        persistAggregate: { type: 'boolean', description: 'Write aggregate JSON under .hermes/task-swarm/. Default false.' },
-      },
-      required: ['question', 'targets'],
-    },
-  },
+
   {
     name: 'governance_health_check',
     description: 'Read-only health check for governance seams: compression cache, memory stats/recall, and parallel context-sharing readiness.',
@@ -478,7 +461,7 @@ export const TOOLS = [
   // EXECUTOR lane (Rule 15) — external worker LLM lane + bounded patch apply
   {
     name: 'executor_pool',
-    description: 'Bounded mechanical execution via patches or external workers. USE: applying code changes with PM approval, batch file transformations, running safe commands. NOT: analysis/audit/planning (use composer tools), review without changes (use task_swarm). Requires pmApproved=true + allowedFiles.',
+    description: 'Bounded mechanical execution via patches or external workers. USE: applying code changes with PM approval, batch file transformations, running safe commands. NOT: analysis/audit/planning/review without changes (use composer tools). Requires pmApproved=true + allowedFiles.',
     inputSchema: {
       type: 'object',
       properties: {

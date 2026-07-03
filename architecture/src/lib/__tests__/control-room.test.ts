@@ -58,10 +58,15 @@ test('buildProjectImportFromPath creates bounded metadata from local path', () =
 
 test('audit ledger append and read works locally', () => {
   const root = mkdtempSync(join(tmpdir(), 'hermes-audit-'));
-  writeAuditEvent(root, { source: 'test', eventType: 'health', severity: 'low', summary: 'ok', payload: { ok: true } });
+  const written = writeAuditEvent(root, { source: 'test', eventType: 'health', projectSlug: 'demo', severity: 'low', summary: 'ok', payload: { ok: true } });
+  assert.equal(written.path, join(root, 'projects', 'demo', 'runtime', 'audit', 'ledger.jsonl'));
+  assert.equal(written.aggregatePath, join(root, 'audit', 'ledger.jsonl'));
   const events = readAuditEvents(root, 1);
+  const projectEvents = readAuditEvents(root, 1, 'demo');
   assert.equal(events.length, 1);
+  assert.equal(projectEvents.length, 1);
   assert.equal(events[0].eventType, 'health');
+  assert.equal(projectEvents[0].projectSlug, 'demo');
 });
 
 test('controlRoomHealth keeps read-only safety posture visible', () => {

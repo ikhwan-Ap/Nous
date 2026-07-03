@@ -79,10 +79,11 @@ export type LlmCallOptions = {
   timeoutMs?: number;
   maxRetries?: number;
   retryDelayMs?: number;
+  modelOverride?: string;
 };
 
 export type LlmClient = {
-  chat: (userQuestion: string, context: string, role?: LlmRole) => Promise<string | null>;
+  chat: (userQuestion: string, context: string, role?: LlmRole, options?: LlmCallOptions) => Promise<string | null>;
   chatWithMeta?: (userQuestion: string, context: string, role?: LlmRole, options?: LlmCallOptions) => Promise<LlmResponse>;
   modelFor: (role: LlmRole) => string;
   escalationFor?: (role: LlmRole) => string | null;
@@ -94,6 +95,22 @@ export type LlmClient = {
 export type LlmClientOptions = {
   projectSlug?: string;
 };
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (!signal) return new Promise((resolve) => setTimeout(() => resolve(false), ms));
+  if (signal.aborted) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(false);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 function textFromUnknown(value: unknown): string | null {
   if (typeof value === 'string') return value.trim() ? value : null;
@@ -221,13 +238,13 @@ function systemPrompt(role: LlmRole, projectSlug?: string): string {
   }
   if (role === 'executor') {
     return [
-      'Anda adalah Hermes Executor — role handoff eksekusi, bukan process yang menyentuh file.',
+      'Anda adalah Hermes Planner — alias kompatibilitas untuk role executor lama; Anda membuat execution plan/checklist, bukan process yang menyentuh file.',
       roleLine,
       projectLine,
-      'Tugas Anda: ubah plan menjadi execution handoff/checklist operasional yang bisa dijalankan executor fisik downstream.',
+      'Tugas Anda: ubah plan menjadi execution plan/checklist operasional yang bisa dijalankan executor_pool downstream.',
       'P-003 tertutup kecuali context eksplisit menyatakan terbuka. Jika P-003 tertutup, JANGAN mengklaim sudah edit file, menjalankan command, commit, push, atau deploy.',
       'Output wajib: scope, preconditions/gates, ordered steps, verification commands, rollback notes, risks, dan PM checkpoint.',
-      'Jawab hanya berdasarkan context yang diberikan. Jika context tidak cukup, tulis gap evidence dan tetap buat handoff terbatas.',
+      'Jawab hanya berdasarkan context yang diberikan. Jika context tidak cukup, tulis gap evidence dan tetap buat plan terbatas.',
       'Gunakan Bahasa Indonesia, singkat, dan langsung.',
       LANGUAGE_LOCK,
     ].join(' ');
@@ -313,8 +330,8 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
     return null;
   }
 
-  async function chat(userQuestion: string, context: string, role: LlmRole = 'rag'): Promise<string | null> {
-    const result = await chatWithMeta(userQuestion, context, role);
+  async function chat(userQuestion: string, context: string, role: LlmRole = 'rag', callOptions: LlmCallOptions = {}): Promise<string | null> {
+    const result = await chatWithMeta(userQuestion, context, role, callOptions);
     return result.content;
   }
 
@@ -322,7 +339,7 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
     if (!config) return { content: null, model: '', elapsedMs: 0, status: 'no_config', error: 'LLM config missing' };
     
     const startTime = Date.now();
-    const model = modelForWithOverride(role);
+    const model = callOptions.modelOverride || modelForWithOverride(role);
     const limit = config.limits[role] || { maxInputTokens: 8000, maxOutputTokens: 1000, temperature: 0.5 };
     const contextTruncated = context.slice(0, Math.min(limit.maxInputTokens * 2, 100_000));
     const sanitizedQuestion = userQuestion.trim().slice(0, 4000);
@@ -353,7 +370,9 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
         if (attempt > 0) {
           // Exponential backoff: 2s, 4s, 8s (longer for rate limits)
           const backoff = Math.min(RETRY_DELAY_MS * Math.pow(2, attempt), 15_000);
-          await new Promise((r) => setTimeout(r, backoff));
+          if (await abortableDelay(backoff, callOptions.signal)) {
+            return { content: null, model, elapsedMs: Date.now() - startTime, provider: lastProvider || undefined, status: 'aborted', error: 'aborted during retry delay' };
+          }
         }
         let res: Response | null = null;
         const ctrl = new AbortController();
@@ -388,7 +407,9 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
             const retryAfter = res?.headers?.get('retry-after');
             if (retryAfter) {
               const waitMs = Math.min(Number(retryAfter) * 1000, 30_000);
-              await new Promise((r) => setTimeout(r, waitMs));
+              if (await abortableDelay(waitMs, callOptions.signal)) {
+                return { content: null, model, elapsedMs: Date.now() - startTime, provider: lastProvider || undefined, status: 'aborted', error: 'aborted during retry-after delay' };
+              }
             }
             continue;
           }

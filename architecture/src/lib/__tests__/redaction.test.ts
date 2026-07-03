@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { redactSecrets, looksLikeSecretPath, sanitizePromptInjection } from '../security/redaction.js';
-import { validateEscalationChain } from '../core/llm.js';
+import { createLlmClient, validateEscalationChain } from '../core/llm.js';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 test('redactSecrets removes assignment-style secrets', () => {
   const r = redactSecrets('HERMES_V2_API_TOKEN=abcdef0123456789xyz\nnormal text here');
@@ -68,4 +71,34 @@ test('validateEscalationChain detects cycle', () => {
   const v = validateEscalationChain(cfg);
   assert.equal(v.valid, false);
   assert.ok(v.issues.some((i) => /cycle/.test(i)));
+});
+
+test('llm chat legacy path accepts abort signal', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-llm-'));
+  mkdirSync(join(root, 'config'), { recursive: true });
+  writeFileSync(join(root, 'config', 'hermes-llm.json'), JSON.stringify({
+    providers: { local: { type: 'openai', baseUrl: 'https://example.test', apiKeyEnv: 'TEST_LLM_KEY' } },
+    baseUrl: 'https://example.test',
+    defaultModel: 'test-model',
+    models: { rag: 'test-model' },
+    limits: { rag: { maxInputTokens: 100, maxOutputTokens: 10, temperature: 0 } },
+    routing: {},
+  }));
+  const previousKey = process.env.TEST_LLM_KEY;
+  const previousFetch = globalThis.fetch;
+  process.env.TEST_LLM_KEY = 'test';
+  const controller = new AbortController();
+  globalThis.fetch = ((_url: unknown, init?: RequestInit) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    controller.abort();
+  })) as typeof fetch;
+  try {
+    const llm = createLlmClient(root, { default: 'test-model', rag: 'test-model', audit: 'test-model', reviewer: 'test-model', planner: 'test-model', executor: 'test-model' });
+    const result = await llm.chat('q', 'c', 'rag', { signal: controller.signal });
+    assert.equal(result, null);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousKey === undefined) delete process.env.TEST_LLM_KEY;
+    else process.env.TEST_LLM_KEY = previousKey;
+  }
 });
