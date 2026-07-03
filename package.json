@@ -43,6 +43,7 @@
     "artifact:retention:dry": "tsx architecture/src/cli/artifact-retention.ts --dry-run",
     "artifact:retention": "tsx architecture/src/cli/artifact-retention.ts",
     "artifact:retention:delete": "tsx architecture/src/cli/artifact-retention.ts --delete",
+    "artifact:release:manifest": "tsx scripts/release-manifest.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "dev": "concurrently \"npm run hermes:v2:server\" \"vite\"",
     "build": "vite build",

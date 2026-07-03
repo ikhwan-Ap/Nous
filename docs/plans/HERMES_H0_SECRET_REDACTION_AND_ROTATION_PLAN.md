@@ -1,6 +1,6 @@
 # Hermes H0 Secret Redaction And Rotation Plan
 
-Status: open — PM/manual-gated
+Status: PARTIAL — H0A/H0B local audit passed; H0C rotation decision remains PM/manual-gated
 Created: 2026-06-25
 Owner: PM
 Scope: tracked secret audit, redaction evidence, token rotation decision, post-rotation smoke checks
@@ -13,12 +13,14 @@ Reason: secret rotation can break running LLM integrations if done blindly. Herm
 
 ## Current Evidence
 
-- `scripts/security-audit.ts` delegates to `architecture/scripts/hermes/security-audit.ts`.
-- `architecture/scripts/hermes/security-audit.ts` already uses a tightened OpenAI-style key pattern: `sk-[A-Za-z0-9]{20,}`.
+- `scripts/security-audit.ts` delegates to `architecture/src/cli/security-audit.ts`.
+- `architecture/src/cli/security-audit.ts` uses a tightened OpenAI-style key pattern: `sk-[A-Za-z0-9]{20,}`.
 - `.env` is intentionally ignored and may contain active local secrets. Do not commit it.
-- H0 closure still needs explicit audit output and PM decision on rotation.
+- 2026-07-03: `npm run security:audit` exits 0 with `high=0`, `medium=0`, `low=1` (`BACKUP_DIR_MISSING`).
+- 2026-07-03: repo grep for tracked literal `sk-[A-Za-z0-9]{20,}` returned no file hits after test fixture redaction.
+- H0 closure still needs PM decision on token rotation/defer.
 
-## Batch H0A — Local Tracked Secret Audit
+## Batch H0A — Local Tracked Secret Audit — DONE 2026-07-03
 
 Priority: P0. Risk: low.
 
@@ -35,7 +37,7 @@ Acceptance:
 - No high-severity tracked secret findings.
 - Audit output is summarized without exposing secret values.
 
-## Batch H0B — Redaction Evidence
+## Batch H0B — Redaction Evidence — DONE 2026-07-03
 
 Priority: P0. Risk: medium.
 
