@@ -1,9 +1,9 @@
 # Hermes Runtime Project Scope + Graphify/Svelte Gap Plan
 
-Status: PARTIAL IMPLEMENTED / LIVE_SMOKE_DONE / RUNTIME_AUDIT_MIGRATION_CLI_ADDED
+Status: IMPLEMENTED / FOLLOWUP_UI_DONE / DESIGN_GAP_REOPENED
 Owner: PM + opencode
 Date: 2026-07-03
-Mode: implementation in progress; runtime audit ledger migration implemented, broader artifacts/evidence migration still pending
+Mode: core runtime scoping exists, but multi-project boundary is reopened: target apps must be read-only; all evidence/runtime must stay inside Hermes.
 
 ## 0. Why this exists
 
@@ -24,67 +24,63 @@ This plan captures the gap for review before any fix.
 | Active UI | Svelte app is active dashboard/control UI. | `src/App.svelte`, `src/components/tabs/ControlRoom.svelte`, `src/components/tabs/Graphify.svelte`, `src/components/control-room/ImportProjectCard.svelte` |
 | Legacy UI | Old dashboard exists but should not be patched for this issue. | `architecture/src/dashboard/dashboard.js` |
 | Project import | Svelte import calls `/api/projects/import-path`. | `ImportProjectCard.svelte` |
-| Project switcher | Header project list loads `/api/project`, while Control Room loads `/api/projects`. | `src/App.svelte`, `ControlRoom.svelte` |
-| Graphify build | Svelte Graphify build calls `/api/projects/build-graphify`. | `Graphify.svelte`, `ControlRoom.svelte` |
-| Build + register | Backend has `/api/projects/import-graphify` that builds and imports/registers. | `architecture/src/routes/project-intel-routes.ts` |
-| Runtime artifacts | Generated runtime evidence/artifacts can land under global `Hermes/` paths, not clearly under project ownership. | `Hermes/evidence/*`, `Hermes/artifacts/*` |
+| Project switcher | Header project list now loads canonical `/api/projects`. | `src/App.svelte`, `ControlRoom.svelte` |
+| Graphify build | Svelte Graphify build calls `/api/projects/build-graphify` with optional path override + register-after-build. | `Graphify.svelte`, `ControlRoom.svelte` |
+| Build + register | Backend supports `/api/projects/import-graphify`; build endpoint can also import when requested/root missing. | `architecture/src/routes/project-intel-routes.ts` |
+| Runtime artifacts | Code-path tool outputs, composer cases, and md-index now write under `projects/<slug>/runtime/*`; legacy `Hermes/` remains compat/transitional. | `context-budget.ts`, `artifact-registry.ts`, `md-index.ts` |
 | Audit ledger | New writes are project-scoped under `projects/<slug>/runtime/audit/ledger.jsonl`; `audit/ledger.jsonl` is regenerated as compat aggregate. Legacy backfill CLI added. | `control-room.ts`, `runtime:audit:migrate` |
 
-## 2. Confirmed gaps
+## 2. Gap status
 
-### G1 — Project list source mismatch
+### G1 — Project list source mismatch — CLOSED 2026-07-03
 
-Svelte has two project-list APIs in use:
+Svelte header now uses the canonical project list endpoint:
 
-- `/api/project` returns `known` for header/project switcher.
-- `/api/projects` returns `projects` for Graphify overview and Control Room import list.
+```txt
+GET /api/projects
+```
 
-Risk: after importing via `/api/projects/import-path`, one UI area can refresh while header/project switcher stays stale or reads a different shape/source.
+Evidence: `src/App.svelte` maps `/api/projects` response to `ProjectSwitcher` items.
 
-### G2 — Import does not automatically build Graphify
+### G2 — Import does not automatically build Graphify — CLOSED BY PRODUCT DECISION 2026-07-03
 
-`ImportProjectCard.svelte` imports metadata only via `/api/projects/import-path`.
+Decision: no hidden auto-build. Import/register and Graphify build stay explicit user actions.
 
-Graphify build is a separate user action. That is valid architecturally, but UX currently makes it feel like import should make the project graph-ready.
+### G3 — Build Graphify does not guarantee project registration — CLOSED 2026-07-03
 
-### G3 — Build Graphify does not guarantee project registration
+`/api/projects/build-graphify` now supports explicit `importProject=true`; it also imports/registers when the slug has no registered root. Dedicated `/api/projects/import-graphify` remains available for build+import in one call.
 
-`/api/projects/build-graphify` builds graph for a slug/path, but does not necessarily register/import the project into the project DB/list.
+Evidence: `architecture/src/routes/project-intel-routes.ts`.
 
-Backend already has `/api/projects/import-graphify`, which does both:
+### G4 — Runtime/global vs project state boundary is unclear — CLOSED 2026-07-03
 
-1. build graph
-2. build project metadata from path
-3. import/register project
-4. write audit/memory event
+Storage boundary and UI labels now separate:
 
-Gap: active Svelte UI does not route unknown/new project build through this combined endpoint.
+- project-scoped canonical runtime: `projects/<slug>/runtime/*`
+- generated compatibility aggregate: `audit/ledger.jsonl`
+- legacy/transitional area: `Hermes/*`
 
-### G4 — Runtime/global vs project state boundary is unclear
+Evidence: `ControlRoom.svelte`, `Storage.svelte`.
 
-Current UI mixes:
+### G5 — Ledger is global file, not project-owned file — CLOSED 2026-07-03
 
-- global Hermes health/runtime
-- project-scoped metrics/session/audit/risk/Graphify
-- global file ledger filtered by project
+Canonical ledger is now per project:
 
-This makes PM unsure where runtime lives.
+```txt
+projects/<slug>/runtime/audit/ledger.jsonl
+```
 
-### G5 — Ledger is global file, not project-owned file
-
-Current file ledger is global:
+Global file remains generated compatibility aggregate:
 
 ```txt
 audit/ledger.jsonl
 ```
 
-It includes `projectSlug`, and APIs filter it, but storage is not physically under:
+Backfill CLI:
 
 ```txt
-projects/<slug>/...
+npm run runtime:audit:migrate
 ```
-
-PM leaning: make project-scoped runtime files canonical, then keep a generated/global aggregate only if needed for cross-project audit.
 
 ### G6 — `file_review` true model-slot parallel — CLOSED 2026-07-03
 
@@ -105,7 +101,7 @@ per role model pool                          # yes
 model spread across task slots               # yes, round-robin per target/role
 scheduler metadata in output                 # yes: concurrencyWindow, targetCount, roleCount, modelSlotCount, providerCap
 metadata per role result                     # yes: modelSlot, actualModel, attemptedModels, fallbackUsed
-provider call cancellation on timeout        # still partial; chatWithMeta timeout exists, legacy chat path cannot cancel provider request
+provider call cancellation on timeout        # yes: chat() options support AbortSignal; retry/backoff delay abortable
 ```
 
 PM expectation:
@@ -120,41 +116,43 @@ fallback -> next available model/provider only when slot fails
 judge -> aggregate result
 ```
 
-Impact: without model-slot scheduling, a large file review can still bottleneck on the same primary model/provider and behave like delegated batch work rather than a real distributed LLM pool.
+Implementation note: large file review now distributes work across configured model slots where possible and exposes scheduler metadata for verification.
 
-## 3. Proposed direction, not approved yet
+## 3. Implemented direction + remaining followups
 
-### D1 — Make `projects/<slug>/runtime/*` the canonical runtime home — PARTIAL DONE 2026-07-03
+### D1 — Make `projects/<slug>/runtime/*` the canonical runtime home — CORE DONE 2026-07-03
 
-Decision for next migration slice: runtime output should live with the project so the owner can answer "hasil runtime project ini di mana?" without chasing global folders.
+Decision: runtime output should live with the project so the owner can answer "hasil runtime project ini di mana?" without chasing global folders.
 
-Implemented first slice:
-
-```txt
-projects/<slug>/runtime/audit/ledger.jsonl   # canonical per-project audit ledger
-audit/ledger.jsonl                           # regenerated compat aggregate
-npm run runtime:audit:migrate                # backfill legacy global ledger
-```
-
-Remaining: project-scoped composer/evidence/artifact registry paths.
-
-Proposed target layout:
+Implemented:
 
 ```txt
-projects/<slug>/
-  runtime/
-    audit/ledger.jsonl          # project-scoped audit/runtime events
-    graphify.json               # graph status pointer + last build summary
-    import.json                 # import/root/stack metadata
-    sessions.json               # current/last session snapshot, if file mirror needed
-    metrics.json                # token/runtime summary snapshot, if file mirror needed
-  evidence/
-    tool-outputs/               # project-scoped tool evidence
-    composer/                   # composer/advisor evidence
-    executor/                   # executor artifacts/index pointers
+projects/<slug>/runtime/audit/ledger.jsonl                         # canonical per-project audit ledger
+audit/ledger.jsonl                                                 # regenerated compat aggregate
+npm run runtime:audit:migrate                                      # backfill legacy global ledger
+projects/<slug>/runtime/evidence/tool-outputs/                     # tool output artifacts from code path
+projects/<slug>/runtime/evidence/composer/.registry/<caseId>/      # composer case artifacts/evidence
+projects/_global/runtime/evidence/composer/.registry/cases.json    # global case index only
+projects/<slug>/runtime/registry/md-index.<slug>.json              # markdown index output
 ```
 
-`Hermes/` should become transitional/internal only, then be deleted or reduced after migration.
+Still not done:
+
+```txt
+PM-approved deletion/phasing of legacy generated `Hermes/`
+live-browser import smoke
+```
+
+Backup completed before cleanup decision:
+
+```txt
+.hermes/backups/runtime-legacy-20260703-162512
+files: 2434
+bytes: 104503239
+scope: Hermes/, audit/, projects/
+```
+
+`Hermes/` remains transitional/internal until PM confirms backup and deletion policy.
 
 Possible migration policy:
 
@@ -195,9 +193,9 @@ GET /api/projects
 
 Header `App.svelte` now reads the same endpoint as Control Room/Graphify and maps `name` to `label` for `ProjectSwitcher`.
 
-### D3 — Make import/build lifecycle explicit in UI
+### D3 — Make import/build lifecycle explicit in UI — DONE 2026-07-03
 
-Replace ambiguous buttons with lifecycle:
+Explicit lifecycle kept; no hidden auto-build:
 
 ```txt
 1. Detect path
@@ -206,27 +204,30 @@ Replace ambiguous buttons with lifecycle:
 4. Activate project
 ```
 
-For new path + Graphify action, call combined endpoint:
+For new path + Graphify action, backend supports combined endpoint:
 
 ```txt
 POST /api/projects/import-graphify
 ```
 
-For existing registered project, call:
+For existing registered project, Svelte Graphify calls:
 
 ```txt
 POST /api/projects/build-graphify
 ```
 
-### D4 — Active project switch after import
+Build modal supports project path override and `importProject=true` for register-after-build.
 
-After import/register success:
+### D4 — Active project switch after import — DONE 2026-07-03
 
-- set `activeProject` to imported slug
-- refresh project list
-- refresh Control Room + Graphify overview
+Done:
 
-No page reload unless needed.
+- Import card sets `activeProject` to imported slug after `/api/projects/import-path` success.
+- Import card emits `hermes:projects-changed` so header project list refreshes.
+- Control Room reloads after import with the new slug.
+- Graphify project cards still support manual activate.
+
+No page reload needed for import path.
 
 ### D5 — Add true model-slot scheduler for `file_review` — DONE 2026-07-03
 
@@ -245,44 +246,36 @@ input targets[]
   -> aggregate judge/readiness
 ```
 
-Estimated depth:
+Implemented slices:
 
-| Layer | Impact | Notes |
+| Layer | Status | Notes |
 |---|---|---|
-| Internal scheduler | Medium | Add slot assignment/round-robin/provider-spread; keep existing target/role judge logic. |
-| LLM client timeout | Medium/high | Current task timeout may not cancel provider calls; needs AbortSignal/chatWithMeta path if available. |
-| MCP surface | Low | Public MCP already routes via `parallel_composer_chain(mode=file_review)`. |
-| Artifacts | Low/medium | Store `modelSlot`, `actualModel`, `attemptedModels`, `fallbackUsed` per role result. |
-| Tests | Medium | Need deterministic fake LLM tests for model distribution + fallback. |
-| Runtime risk | Medium | Too much concurrency can hit provider limits; need configurable cap. |
-
-Realistic estimate:
-
-```txt
-Phase A: scheduler metadata + deterministic tests        1-2h
-Phase B: real model-slot assignment + fallback behavior  2-4h
-Phase C: timeout/cancel cleanup                          2-4h
-Phase D: artifact/UI visibility                          1-2h
-```
-
-Recommended first slice: Phase A+B only. Do not touch timeout cancellation until the scheduler behavior is proven.
+| Internal scheduler | DONE | Dynamic concurrency + round-robin model slots. |
+| LLM client timeout | DONE | `chat()` accepts options; retry/backoff delay is abortable. |
+| MCP surface | DONE | Public MCP routes through `parallel_composer_chain(mode=file_review)`. |
+| Artifacts | DONE | Role result exposes `modelSlot`, `actualModel`, `attemptedModels`, `fallbackUsed`. |
+| Tests | DONE | Deterministic scheduler/model-slot coverage added. |
+| Runtime risk | DONE | Concurrency bounded by targets, model slots, provider cap, explicit override. |
 
 ## 4. Acceptance criteria
 
-- Import `route-dashboard` from Svelte Control Room registers project and shows it in header project switcher.
-- User can activate imported project without new session/manual guessing.
-- Graphify tab lists imported project after import.
-- Build Graphify clearly says whether it only builds or also imports/registers.
-- Runtime panel clearly labels global vs project-scoped data.
-- Audit ledger writes project-scoped runtime files; global ledger remains generated compat aggregate. UI copy still pending.
-- `parallel_composer_chain(mode=file_review)` distributes target/role work across multiple configured models where possible.
-- `file_review` default concurrency scales dynamically from target count, model slots, and provider cap; explicit `concurrencyWindow` still overrides.
-- `file_review` output exposes scheduler metadata plus `actualModel`, `modelSlot`, `attemptedModels`, and `fallbackUsed` per role/task.
-- No changes to legacy `architecture/src/dashboard/*` for this gap.
+| Criteria | Status |
+|---|---|
+| Import `route-dashboard` from Svelte Control Room registers project and shows it in header project switcher. | DONE — shared `/api/projects` list + import event refresh. |
+| User can activate imported project without new session/manual guessing. | DONE — import card auto-activates; Graphify cards support manual activate. |
+| Graphify tab lists imported project after import. | DONE for canonical `/api/projects` list + refresh after Graphify build/import. |
+| Build Graphify clearly says whether it only builds or also imports/registers. | DONE — build modal has explicit register-after-build checkbox; backend returns `imported`. |
+| Runtime panel clearly labels global vs project-scoped data. | DONE — Control Room boundary card + Storage canonical/compat labels. |
+| Audit ledger writes project-scoped runtime files; global ledger remains generated compat aggregate. | DONE. |
+| Composer/tool/md-index artifacts write to project runtime paths from code path. | DONE. |
+| `parallel_composer_chain(mode=file_review)` distributes target/role work across multiple configured models where possible. | DONE. |
+| `file_review` default concurrency scales dynamically from target count, model slots, and provider cap; explicit `concurrencyWindow` still overrides. | DONE. |
+| `file_review` output exposes scheduler metadata plus `actualModel`, `modelSlot`, `attemptedModels`, and `fallbackUsed` per role/task. | DONE. |
+| No changes to legacy `architecture/src/dashboard/*` for this gap. | DONE. |
 
 ## 5. Unified Composer → Executor Gate Plan
 
-Status: NEW / PM-DIRECTED 2026-07-03
+Status: IMPLEMENTED / LIVE_SMOKE_DONE / COMMITTED 2026-07-03
 
 Problem:
 
@@ -437,17 +430,234 @@ execution    -> planner judge -> executor_pool -> Worker Judge
 
 ## 6. Review questions for PM
 
-1. Should `projects/<slug>/runtime/*` become canonical, with `Hermes/` phased out after backup? Answered partial: audit ledger yes; broader artifacts/evidence pending.
+1. Should `projects/<slug>/runtime/*` become canonical, with `Hermes/` phased out after backup? Answered: yes for audit/composer/tool-output/md-index code paths; deletion blocked until backup.
 2. Should a global audit aggregate remain generated from project ledgers? Answered: yes, compat aggregate.
 3. Should import auto-build Graphify by default, or require explicit second click? Answered: explicit build/import controls, no hidden auto-build.
 4. Should build unknown project auto-register via `/api/projects/import-graphify`? Answered: build endpoint can import when requested or when no registered root exists.
 5. Should `/api/project` be deprecated in favor of `/api/projects` for Svelte? Answered: active Svelte header now uses `/api/projects`.
 6. What max concurrency is safe for `file_review` model-slot scheduling: 4, 6, or 8 work items? Answered: dynamic cap min(targets, modelSlots, providerCap, 50); live smoke used 6.
 
-## 6. Non-goals for first pass
+## 7. Reopened gap — Hermes must be the only runtime/evidence owner
+
+### Problem statement
+
+PM expectation:
+
+```txt
+Hermes = central multi-project aggregator
+Target app = external read-only source tree
+```
+
+Therefore importing a project must only register and index the external root. Hermes must not require evidence files inside that app, and must not write runtime artifacts into that app.
+
+Current implementation violates that boundary in Graphify and project root inference:
+
+| Gap | Current behavior | Required behavior |
+|---|---|---|
+| Graphify output | Writes/reads `<projectRoot>/.graphify` as preferred output. | Write/read `projects/<slug>/runtime/graphify/*` in Hermes. |
+| Graphify ignore | Can auto-write `<projectRoot>/.graphifyignore`. | Keep ignore/profile rules in Hermes config/runtime only. Target app stays untouched. |
+| Extra ignore | `extraIgnore` mutates target `.graphifyignore`. | Pass/derive ignore from Hermes-side temp profile or scanner config. |
+| Import path | Absolute path must be inside `HERMES_PROJECTS_ROOT`. | Absolute paths can point anywhere readable, with explicit safe read-only boundary. |
+| Stack lookup | DB project list can infer root from `join(hermesRoot, '..', slug)`. | Stack/path must come from registered root metadata. No sibling-path guessing. |
+| Profile persistence | Import writes live registry into `config/project-profiles.json`. | Runtime registry should live in Hermes runtime/DB; `config/` is seed/default only. |
+| Composer audit reliability | `batch_audit` matched zero files for existing targets; multi-file `file_review` timed out; single-file `file_review` returned pass metadata without detailed findings. | Parallel composer must produce deterministic per-file/folder evidence before it is trusted as final audit gate. |
+
+### Canonical boundary
+
+```txt
+external app root
+  source files only
+  read-only from Hermes
+  no .graphify writes
+  no .graphifyignore writes
+  no Hermes evidence/runtime files
+
+Hermes repo
+  projects/<slug>/runtime/profile.json
+  projects/<slug>/runtime/audit/ledger.jsonl
+  projects/<slug>/runtime/evidence/*
+  projects/<slug>/runtime/graphify/graph.json
+  projects/<slug>/runtime/graphify/GRAPH_TREE.html
+  projects/<slug>/runtime/registry/*
+  projects/<slug>/runtime/scanners/*
+```
+
+### Implementation plan
+
+#### Phase 1 — Hard boundary guard
+
+- Add one central helper:
+
+```txt
+resolveRegisteredProjectRoot(slug) -> external app root
+projectRuntimeDir(slug) -> Hermes runtime root
+```
+
+- All code must choose explicitly between:
+
+```txt
+read source: external root
+write runtime: Hermes runtime dir
+```
+
+- Add guard tests: no Graphify/audit/evidence function may write under external root.
+
+#### Phase 2 — Move Graphify runtime into Hermes
+
+- Change Graphify output target from:
+
+```txt
+<projectRoot>/.graphify
+```
+
+  to:
+
+```txt
+projects/<slug>/runtime/graphify
+```
+
+- Preserve legacy reader fallback only:
+
+```txt
+1. projects/<slug>/runtime/graphify
+2. old <projectRoot>/.graphify       # read-only migration fallback
+3. old projects/<slug>/.graphify     # read-only migration fallback
+4. old projects/<slug>/graphify-out  # read-only migration fallback
+```
+
+- New writes must only hit Hermes runtime.
+
+#### Phase 3 — Remove target `.graphifyignore` mutation
+
+- Disable `autoWriteGraphifyIgnore()` for target app paths.
+- Replace with Hermes-side generated ignore profile:
+
+```txt
+projects/<slug>/runtime/graphify/ignore.generated
+```
+
+- If Graphify CLI cannot consume external ignore file directly, use a Hermes temp scan workspace/cache, not target app mutation.
+
+#### Phase 4 — Import path should be global read-only
+
+- Allow absolute import paths outside `HERMES_PROJECTS_ROOT`.
+- Keep browser default at `HERMES_PROJECTS_ROOT`, but manual absolute path may point elsewhere.
+- Validate:
+
+```txt
+exists
+is directory
+readable
+not Hermes restricted path unless explicit _hermes
+not network/system blocked path unless PM approves
+```
+
+#### Phase 5 — Store registered root as source of truth
+
+- Runtime profile canonical:
+
+```json
+{
+  "slug": "festivia",
+  "name": "festivia",
+  "root": "D:/App/laragon/www/festivia",
+  "rootMode": "external-readonly",
+  "stack": "laravel",
+  "languages": ["php", "javascript"],
+  "frameworks": ["laravel", "laravel-modules"],
+  "markers": ["composer.json", "artisan", "routes/web.php"]
+}
+```
+
+- DB may mirror it, but stack detection/listing must not guess sibling root.
+- `config/project-profiles.json` becomes default/seed overlay, not live import registry.
+
+#### Phase 6 — Scanner + UI alignment
+
+- UI labels:
+
+```txt
+Source root: external app path
+Hermes runtime: projects/<slug>/runtime/*
+```
+
+- Project dropdown/selectability based on registered source root existing.
+- Import success should show:
+
+```txt
+registered root
+detected stack
+runtime path
+next action: build graphify / scan / audit
+```
+
+#### Phase 7 — Parallel composer audit repair
+
+Dedicated production plan: `docs/plans/HERMES_PARALLEL_COMPOSER_AUDIT_RELIABILITY_PLAN.md`.
+
+Observed during this review:
+
+```txt
+parallel_composer_chain(mode=batch_audit) with explicit targets -> filesMatched=0
+parallel_composer_chain(mode=file_review) with 11 explicit files -> MCP timeout at 120s
+parallel_composer_chain(mode=file_review) with 1 file -> completes, but returns pass/metadata only, no useful per-file findings
+parallel_composer_chain(mode=team_review) -> completes, but summaries are partial/truncated and not enough as source of truth
+```
+
+Conclusion: parallel composer is useful as second opinion, but not yet reliable as the primary per-file/folder audit gate for this migration. Until fixed, deterministic repo tools (`repo_read_file`, `repo_search`, `repo_diff_*`, local grep/read) remain source of truth.
+
+Fix requirements:
+
+- `batch_audit` must correctly resolve explicit file targets and folder targets.
+- `file_review` must return detailed per-file findings, not only pass/fail metadata.
+- Multi-file `file_review` must chunk/schedule without MCP request timeout.
+- Output must include:
+
+```txt
+target file
+matched lines/functions
+finding summary
+severity
+confidence
+evidence excerpt
+recommended fix
+false-positive notes
+```
+
+- Composer aggregate must expose all per-file findings in the MCP response, not only stored artifact pointers.
+- Acceptance: given the current target list, review returns findings for at least:
+
+```txt
+architecture/src/lib/integrations/graphify.ts
+architecture/src/lib/reporting/control-room.ts
+architecture/src/routes/project-intel-routes.ts
+architecture/src/server.ts
+src/components/control-room/ImportProjectCard.svelte
+```
+
+- Until acceptance passes, use composer only after deterministic evidence collection, not before.
+
+### Acceptance criteria
+
+- Importing `D:/App/laragon/www/festivia` creates/updates only Hermes-owned registry/runtime files.
+- No file is created/modified inside `D:/App/laragon/www/festivia` by import, scan, or Graphify build.
+- Graphify status reads from `projects/festivia/runtime/graphify/*`.
+- Audit/event/evidence paths all live under `projects/festivia/runtime/*`.
+- Project list shows external source root and Hermes runtime path separately.
+- Stack detection uses registered root, not `join(hermesRoot, '..', slug)` guessing.
+- Parallel composer `batch_audit` and `file_review` correctly scan explicit targets and return detailed per-file findings without timeout.
+
+### Non-goals for this fix
+
+- No auto-modifying target apps.
+- No hidden Graphify build after import.
+- No deleting legacy Graphify outputs until PM approves migration cleanup.
+- No changing target app repos unless PM explicitly requests app-side edits.
+
+## 8. Non-goals for first pass
 
 - No DB schema migration unless required.
 - No legacy dashboard patch.
-- No Graphify parser changes.
+- No Graphify parser changes unless needed for Hermes-side output routing.
 - No autonomous runtime execution changes.
 - No deleting existing `Hermes/` or legacy audit backups until PM confirms backup. `audit/ledger.jsonl` remains compat aggregate.

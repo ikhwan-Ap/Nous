@@ -53,10 +53,14 @@
       const data = await fetchWithAuth<{ projects?: Array<Project & { name?: string }>; activeProject?: string }>('/api/projects');
       projects = (data.projects || []).map((project) => ({
         ...project,
-        label: project.label || project.name || project.slug,
+        label: project.slug === '_hermes' ? 'Hermes Root / Global' : (project.label || project.name || project.slug),
       }));
       if (!projects.length && data.activeProject) {
         projects = [{ slug: data.activeProject, label: data.activeProject }];
+      }
+      const selectable = projects.filter((project) => project.rootExists !== false);
+      if (selectable.length && !selectable.some((project) => project.slug === $activeProject)) {
+        activeProject.set(data.activeProject && selectable.some((project) => project.slug === data.activeProject) ? data.activeProject : selectable[0].slug);
       }
     } catch (err) {
       console.error('Failed to load projects:', err);
@@ -158,8 +162,17 @@
         activeTab.set(tab);
       }
     };
+    const onProjectsChanged = () => {
+      loadProjects();
+      queryClient.invalidateQueries();
+      topStatus = 'updated ' + new Date().toLocaleTimeString();
+    };
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener('hermes:projects-changed', onProjectsChanged);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('hermes:projects-changed', onProjectsChanged);
+    };
   });
 </script>
 

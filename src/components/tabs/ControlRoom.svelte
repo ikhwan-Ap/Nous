@@ -102,6 +102,7 @@
   const riskItems = $derived(data?.risk?.logs?.slice((riskPage - 1) * PAGE_SIZE, riskPage * PAGE_SIZE) || []);
   const totalAuditPages = $derived(Math.ceil((data?.audit?.events?.length || 0) / PAGE_SIZE));
   const totalRiskPages = $derived(Math.ceil((data?.risk?.logs?.length || 0) / PAGE_SIZE));
+  const projectsList = $derived(data?.projects?.projects || data?.projects?.known || []);
   const sessionsList = $derived<ControlRoomSession[]>(
     (data?.sessions as any)?.sessions || []
   );
@@ -116,7 +117,7 @@
   <!-- KPI Row -->
   <StatsRow items={[
     { label: 'Safe', value: loading ? '...' : (data?.health?.safe ? 'OK' : 'DEGRADED') },
-    { label: 'Projects', value: data?.projects?.known?.length || 0 },
+    { label: 'Projects', value: projectsList.length },
     { label: 'Sessions', value: sessionsList.length },
     { label: 'Token Calls', value: data?.metrics?.summary?.totalCalls ?? 0 },
     { label: 'Avg Latency', value: data?.metrics?.summary?.avgLatency ? Math.round(data.metrics.summary.avgLatency) + 'ms' : '0ms' },
@@ -139,7 +140,28 @@
   {/if}
 
   <!-- Import Project -->
-  <ImportProjectCard onImportSuccess={() => loadAllData()} />
+  <ImportProjectCard projectsRoot={data?.projects?.projectsRoot || ''} onImportSuccess={async (slug) => {
+    projectSlug = slug || projectSlug;
+    await loadAllData();
+  }} />
+
+  <div class="card bg-base-100 shadow">
+    <div class="card-body">
+      <h2 class="card-title">Runtime Boundary</h2>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+        <div class="rounded bg-base-200 p-3">
+          <div class="font-semibold">Project-scoped canonical</div>
+          <div class="font-mono text-xs mt-1">projects/{projectSlug}/runtime/*</div>
+          <p class="text-xs opacity-70 mt-1">Audit ledger, evidence, registry, Graphify state for active project.</p>
+        </div>
+        <div class="rounded bg-base-200 p-3">
+          <div class="font-semibold">Global compatibility</div>
+          <div class="font-mono text-xs mt-1">audit/ledger.jsonl · Hermes/*</div>
+          <p class="text-xs opacity-70 mt-1">Generated aggregate / legacy area. Cleanup waits for PM backup approval.</p>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- Graphify Evidence Graph -->
   <div class="card bg-base-100 shadow">
@@ -215,7 +237,7 @@
             </tbody>
           </table>
         </div>
-        <h3 class="font-semibold text-sm mt-4 mb-2">Hermes Install (global)</h3>
+        <h3 class="font-semibold text-sm mt-4 mb-2">Hermes Install (global, not project runtime)</h3>
         <div class="overflow-x-auto">
           <table class="table table-sm w-full">
             <tbody>
@@ -239,13 +261,17 @@
   <div class="card bg-base-100 shadow">
     <div class="card-body">
       <h2 class="card-title">Projects</h2>
-      {#if data?.projects?.known?.length}
+      {#if projectsList.length}
         <div class="overflow-x-auto">
           <table class="table table-sm w-full">
-            <thead><tr><th>Slug</th><th>Label</th></tr></thead>
+            <thead><tr><th>Slug</th><th>Label</th><th>Root</th></tr></thead>
             <tbody>
-              {#each data.projects.known as proj}
-                <tr><td>{proj.slug}</td><td>{proj.label || proj.slug}</td></tr>
+              {#each projectsList as proj}
+                <tr>
+                  <td>{proj.slug}</td>
+                  <td>{proj.slug === '_hermes' ? 'Hermes Root / Global' : (proj.label || proj.name || proj.slug)}</td>
+                  <td><span class="badge badge-sm {proj.rootExists === false ? 'badge-warning' : 'badge-success'}">{proj.rootExists === false ? 'missing' : 'ok'}</span></td>
+                </tr>
               {/each}
             </tbody>
           </table>

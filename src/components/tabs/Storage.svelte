@@ -56,7 +56,7 @@
     { source: 'risk_heuristic_logs (DB)', count: dbCounts.riskLogs != null ? dbCounts.riskLogs : '—' },
     { source: 'feedback (DB)', count: dbCounts.feedback != null ? dbCounts.feedback : '—' },
     { source: 'alerts (DB)', count: dbCounts.alerts != null ? dbCounts.alerts : '—' },
-    { source: 'audit/ledger.jsonl (file)', count: fileCounts.auditEvents != null ? fileCounts.auditEvents : '—' },
+    { source: `projects/${get(activeProject)}/runtime/audit/ledger.jsonl (canonical file)`, count: fileCounts.auditEvents != null ? fileCounts.auditEvents : '—' },
   ]);
 
   const installTable = $derived([
@@ -93,8 +93,8 @@
 
     <div class="card bg-base-100 shadow mb-6">
       <div class="card-body">
-        <h2 class="card-title">Project Storage — {get(activeProject)}</h2>
-        <p class="text-sm opacity-70 mb-4">Counts scoped to this project only. Switch project to see others.</p>
+        <h2 class="card-title">Project Runtime Storage — {get(activeProject)}</h2>
+        <p class="text-sm opacity-70 mb-4">Canonical project-scoped runtime lives under <span class="font-mono">projects/{get(activeProject)}/runtime/*</span>. The root <span class="font-mono">audit/ledger.jsonl</span> is only a generated compatibility aggregate.</p>
         <div class="overflow-x-auto">
           <table class="table table-sm">
             <thead>
@@ -163,11 +163,11 @@
         <div class="card-body">
           <h3 class="card-title text-base">File Storage (Local)</h3>
           <ul class="list-disc list-inside text-sm space-y-1 mt-2">
-            <li><b>logs/gateway.log</b> — inbound messages, responses, errors</li>
-            <li><b>logs/errors.log</b> — MCP errors, tool failures</li>
-            <li><b>logs/agent.log</b> — agent reasoning, tool calls</li>
-            <li><b>audit/ledger.jsonl</b> — audit event ledger (immutable)</li>
-            <li><b>sessions/*.json</b> — session state (ephemeral)</li>
+            <li><b>projects/&lt;slug&gt;/runtime/audit/ledger.jsonl</b> — canonical project audit ledger</li>
+            <li><b>projects/&lt;slug&gt;/runtime/evidence/*</b> — project tool/composer evidence</li>
+            <li><b>projects/&lt;slug&gt;/runtime/registry/*</b> — project runtime indexes</li>
+            <li><b>audit/ledger.jsonl</b> — generated compatibility aggregate</li>
+            <li><b>Hermes/*</b> — legacy/generated compatibility area until backup-gated cleanup</li>
           </ul>
         </div>
       </div>

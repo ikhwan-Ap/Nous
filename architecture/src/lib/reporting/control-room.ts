@@ -33,6 +33,7 @@ export async function closeControlRoomPool(): Promise<void> {
 
 export function validateProjectSlug(slug: string): string {
   const normalized = slug.trim().toLowerCase();
+  if (normalized === '_hermes') return normalized;
   if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(normalized)) {
     throw new Error('slug must match ^[a-z0-9][a-z0-9_-]{1,63}$');
   }
@@ -159,20 +160,26 @@ function slugFromPath(path: string): string {
   return validateProjectSlug(basename(path).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'project');
 }
 
+export function projectsRoot(hermesRoot: string): string {
+  return resolve(process.env.HERMES_PROJECTS_ROOT || resolve(hermesRoot, '..', '..'));
+}
+
 function resolveImportPath(hermesRoot: string, inputPath: string): string {
-  const workspaceRoot = resolve(hermesRoot, '..');
-  const target = isAbsolute(inputPath) ? resolve(inputPath) : resolve(workspaceRoot, inputPath);
-  const rel = relative(workspaceRoot, target);
-  if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('path must be inside workspace root');
+  const root = projectsRoot(hermesRoot);
+  const target = isAbsolute(inputPath) ? resolve(inputPath) : resolve(root, inputPath);
+  const rel = relative(root, target);
+  if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('path must be inside projects root');
   if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error('path must be an existing directory');
   return target;
 }
 
 function topicFromStack(info: ProjectStackInfo): TopicImportInput[] {
-  const topics: TopicImportInput[] = [{ topic: 'project', label: 'Project Overview', authority: info.markers, conflicts: [], nextAction: 'review', bootAllowlist: info.markers }];
-  if (info.stack !== 'unknown') topics.push({ topic: info.stack, label: `${info.stack} Stack`, authority: info.markers, conflicts: [], nextAction: 'review', bootAllowlist: info.markers });
-  for (const framework of info.frameworks) topics.push({ topic: framework, label: `${framework} Framework`, authority: info.markers, conflicts: [], nextAction: 'review', bootAllowlist: info.markers });
-  return topics.slice(0, 20);
+  const byTopic = new Map<string, TopicImportInput>();
+  const add = (topic: string, label: string) => byTopic.set(topic, { topic, label, authority: info.markers, conflicts: [], nextAction: 'review', bootAllowlist: info.markers });
+  add('project', 'Project Overview');
+  if (info.stack !== 'unknown') add(info.stack, `${info.stack} Stack`);
+  for (const framework of info.frameworks) add(framework, `${framework} Framework`);
+  return [...byTopic.values()].slice(0, 20);
 }
 
 export function buildProjectImportFromPath(hermesRoot: string, input: ProjectPathImportInput): ProjectImportInput & { root: string; stack: ProjectStackInfo } {
