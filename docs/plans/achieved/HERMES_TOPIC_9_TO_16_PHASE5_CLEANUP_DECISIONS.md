@@ -1,7 +1,7 @@
 # Hermes Topic 9-16 Phase 5 Cleanup Decisions
 
-Status: Batch 1 DONE. Batch 2-4 pending.
-Updated: 2026-07-02
+Status: ACHIEVED — Batch 1-4.4 DONE; 4.2 source rename deferred indefinitely
+Updated: 2026-07-03
 Scope: Hermes repo only (`D:\App\laragon\www\JS-Project\hermes`). Not SmartPOS product work.
 
 ---
@@ -199,8 +199,8 @@ executor-pool-routes.ts (write routes)
 
 ### Batch 4 — PM decisions
 
-#### 4.1 — `projects/` bootstrap script — PENDING
-Create `scripts/project-bootstrap.ts` to generate minimal structure for fresh clones.
+#### 4.1 — `projects/` bootstrap script — DONE
+Created `scripts/project-bootstrap.ts` to generate minimal structure for fresh clones.
 
 #### 4.2 — Source path rename — DEFERRED
 `architecture/scripts/hermes/` rename deferred indefinitely. File cleanup more important.
@@ -216,8 +216,8 @@ Create `scripts/project-bootstrap.ts` to generate minimal structure for fresh cl
 | `noise-filter.stub.ts` | 1 file | Zero imports |
 | package.json broken scripts | 10 entries | Pointed to non-existent paths |
 
-#### 4.4 — Dashboard legacy route — PENDING
-Remove `/dashboard-legacy` route. Svelte dashboard is primary now.
+#### 4.4 — Dashboard legacy route — DONE
+Removed `/dashboard-legacy` route. Svelte dashboard is primary now.
 
 ---
 
@@ -229,12 +229,10 @@ Remove `/dashboard-legacy` route. Svelte dashboard is primary now.
 | 2 | Delete `tmp/` or keep? | Delete | Batch 1 |
 | 3 | Infra files at root or `infra/`? | Move to `infra/` | Batch 1 |
 | 4 | Executor route merge? | Skip (different logic) | — |
-| 5 | `legacy-smartpos/` + stubs? | Skip for now | — |
+| 5 | `legacy-smartpos/` + stubs? | Delete | Batch 4.3 |
 | 6 | `projects/` handling? | Gitignore only (untrack, keep on disk) | Batch 1 |
 
 ## PM Decisions — Still Open
 
 1. `projects/` long-term retention policy (currently gitignored).
-2. Source path rename (`architecture/scripts/hermes/` → shorter path).
-3. Dashboard legacy route removal timing.
-4. `legacy-smartpos/` + stubs — revisit later or permanent skip?
+2. Source path rename (`architecture/scripts/hermes/` → shorter path) — deferred indefinitely.

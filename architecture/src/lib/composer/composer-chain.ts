@@ -8,6 +8,7 @@ import { type ArtifactRegistry, type RoleOutput } from '../persistence/artifact-
 import { trimContextByTokens } from '../context/tokenizer.js';
 import { scanProjectFiles } from '../search/file-scanner.js';
 import { checkGraphifyStatus, graphifyEvidenceSnippet, runGraphifyQuery } from '../integrations/graphify.js';
+import { planExternalWorkerBatches, runReadOnlyEvidenceWorker, summarizeExternalWorkerEvidence, type ExternalWorkerTool } from '../integrations/external-worker.js';
 import { join } from 'path';
 
 export type ChainOptions = {
@@ -25,6 +26,10 @@ export type ChainOptions = {
   maxFileChars?: number;
   autoWireExecutor?: boolean;
   allowedFiles?: string[];
+  evidenceWorkers?: boolean;
+  evidenceWorkerTools?: ExternalWorkerTool[];
+  evidenceWorkerCount?: number;
+  evidenceWorkerTimeoutMs?: number;
 };
 
 export type ChainResult = {
@@ -158,6 +163,38 @@ async function buildRichContext(question: string, role: ContextPackRole, deps: C
     } catch { /* silent */ }
   }
   return context;
+}
+
+async function gatherReadOnlyWorkerEvidence(question: string, role: ContextPackRole, context: string, deps: ChainDeps, options: ChainOptions, caseId: string): Promise<{ text: string; summary: string; count: number }> {
+  if (!options.evidenceWorkers) return { text: '', summary: '', count: 0 };
+  const batches = planExternalWorkerBatches({
+    hermesRoot: deps.hermesRoot,
+    role,
+    task: question,
+    tools: options.evidenceWorkerTools,
+    maxBatches: options.evidenceWorkerCount || 1,
+  }).slice(0, 3);
+  if (!batches.length) return { text: '', summary: '', count: 0 };
+  const task = [
+    `Gather missing evidence for ${role} role.`,
+    `Question: ${question}`,
+    options.targets?.length ? `Targets: ${options.targets.join(', ')}` : '',
+    options.includePaths?.length ? `Include paths: ${options.includePaths.join(', ')}` : '',
+    options.patterns?.length ? `Patterns: ${options.patterns.join(', ')}` : '',
+  ].filter(Boolean).join('\n');
+  const timeoutMs = clampInt(options.evidenceWorkerTimeoutMs, 45_000, 5_000, 120_000);
+  const results = await Promise.all(batches.map((batch) => runReadOnlyEvidenceWorker({
+    batch,
+    task,
+    context: context.slice(0, 12000),
+    cwd: deps.monorepoRoot,
+    timeoutMs,
+    runId: `${caseId}_readonly_${role}_${batch.batchIndex + 1}`,
+  })));
+  const usable = results.filter(r => !r.skipped && r.clean && r.evidence.exitCode === 0 && r.content.trim());
+  const text = usable.map((r, index) => `### Evidence worker ${index + 1}: ${r.evidence.batch.id}\n${r.content.trim()}`).join('\n\n');
+  const summary = summarizeExternalWorkerEvidence(results.map(r => r.evidence));
+  return { text: text ? `## Read-only Worker Evidence\n\n${text}` : '', summary, count: usable.length };
 }
 
 async function graphifyEvidence(question: string, deps: ChainDeps): Promise<string> {
@@ -322,6 +359,9 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
   const graphEvidence = await graphifyEvidence(options.question, deps);
   if (graphEvidence) context = `${context}\n\n${graphEvidence}`;
 
+  const workerEvidence = await gatherReadOnlyWorkerEvidence(options.question, role, context, deps, options, caseId);
+  if (workerEvidence.text) context = `${context}\n\n${workerEvidence.text}`;
+
   if (options.maxContextChars && options.maxContextChars > 0) {
     context = trimContextByTokens(context, Math.floor(options.maxContextChars / 3));
   }
@@ -346,7 +386,7 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
       needsNextRole: false,
       requiresPmApproval: false,
       artifactPath: '',
-      artifactJson: JSON.stringify({ question: options.question, role, route_verdict: route.verdict, contextLength: context.length, latencyMs, evidenceMode, actualModel }),
+      artifactJson: JSON.stringify({ question: options.question, role, route_verdict: route.verdict, contextLength: context.length, latencyMs, evidenceMode, actualModel, evidenceWorkers: { enabled: Boolean(options.evidenceWorkers), count: workerEvidence.count, summary: workerEvidence.summary } }),
       summary: 'LLM timeout or no response',
       evidenceLinks: [],
       trustLabel: 'draft',
@@ -378,7 +418,7 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
     requiresPmApproval: role === 'planner',
     pmApprovalReason: role === 'planner' ? 'Planner output needs PM approval before execution.' : undefined,
     artifactPath: '',
-    artifactJson: JSON.stringify({ question: options.question, role, route_verdict: route.verdict, contextLength: context.length, latencyMs, evidenceMode, actualModel }),
+    artifactJson: JSON.stringify({ question: options.question, role, route_verdict: route.verdict, contextLength: context.length, latencyMs, evidenceMode, actualModel, evidenceWorkers: { enabled: Boolean(options.evidenceWorkers), count: workerEvidence.count, summary: workerEvidence.summary } }),
     summary: answer,
     evidenceLinks: ctxPack.evidence.hits.map(h => h.path),
     trustLabel: route.verdict === 'needs_pm_review' ? 'draft' : 'candidate',
@@ -708,6 +748,8 @@ export async function runParallelComposerChain(
             context = await buildRichContext(options.question, role, deps, ctxPack);
           }
           context = appendScannedEvidence(context, deps, options);
+          const workerEvidence = await gatherReadOnlyWorkerEvidence(options.question, role, context, deps, options, caseId);
+          if (workerEvidence.text) context = `${context}\n\n${workerEvidence.text}`;
           if (options.maxContextChars && options.maxContextChars > 0) {
             context = trimContextByTokens(context, Math.floor(options.maxContextChars / 3));
           }
@@ -752,6 +794,7 @@ export async function runParallelComposerChain(
                 latencyMs: llmResult.elapsedMs, 
                 evidenceMode,
                 actualModel: llmResult.model,
+                evidenceWorkers: { enabled: Boolean(options.evidenceWorkers), count: workerEvidence.count, summary: workerEvidence.summary },
               }),
               summary: llmResult.content || '',
               evidenceLinks: ctxPack.evidence.hits.map(h => h.path),

@@ -1,8 +1,8 @@
 # Phase 5 Batch 4.2 — Source Path Restructure Plan
 
-Status: **4.2.A-E DONE** | 4.2.F PLANNED
+Status: ACHIEVED — 4.2.A-F DONE
 Created: 2026-07-02
-Updated: 2026-07-02
+Updated: 2026-07-03
 
 ---
 
@@ -12,9 +12,10 @@ Updated: 2026-07-02
 
 ```
 architecture/src/                      # RENAMED from architecture/scripts/hermes/
-├── lib/                               # 106 files — NEEDS GROUPING (Phase 4.2.F)
-│   ├── __tests__/                     # 41 test files
-│   └── http/                          # 3 files (merged from http/)
+├── lib/                               # grouped by domain (Phase 4.2.F DONE)
+│   ├── core/ persistence/ context/ composer/ analysis/ tools/
+│   ├── search/ integrations/ conversation/ security/ commands/
+│   └── reporting/ server/ validation/ http/ __tests__/
 ├── routes/                            # 17 files — HTTP route handlers
 ├── mcp/                               # 3 files — MCP handlers/schemas
 ├── dashboard/                         # 4 files — static dashboard assets
@@ -38,11 +39,13 @@ architecture/src/                      # RENAMED from architecture/scripts/herme
 
 ---
 
-## Phase 4.2.F — Group lib/ internals (PLANNED)
+## Phase 4.2.F — Group lib/ internals (DONE)
+
+Completed: `architecture/src/lib/` is grouped into domain folders (`core/`, `persistence/`, `context/`, `composer/`, `analysis/`, `tools/`, `search/`, `integrations/`, `conversation/`, `security/`, `commands/`, `reporting/`, `server/`, `validation/`, `http/`, `__tests__/`).
 
 ### Problem
 
-`lib/` has 106 files flat — hard to navigate, no logical grouping.
+Before 4.2.F, `lib/` had 106 files flat — hard to navigate, no logical grouping.
 
 ### Target Structure
 

@@ -439,6 +439,36 @@ export type EditThenDiffResult = {
   filesChanged: string[];
 };
 
+export type ReadOnlyEvidenceResult = {
+  evidence: ExternalWorkerEvidence;
+  clean: boolean;
+  skipped: boolean;
+  reason?: string;
+  statusBefore: string;
+  statusAfter: string;
+  content: string;
+};
+
+function gitStatusPorcelain(cwd: string): string {
+  try {
+    return execSync('git status --porcelain', { cwd, encoding: 'utf8', timeout: 5000 }).trim();
+  } catch {
+    return 'git_status_unavailable';
+  }
+}
+
+export function buildReadOnlyEvidencePrompt(task: string, context = ''): string {
+  return [
+    'Read-only evidence gathering only. Do not edit, create, delete, move, stage, commit, or mutate files.',
+    'Allowed actions: read files, search text, inspect git status/log/diff, run safe read-only listing/search commands.',
+    'Return concise evidence with file paths and line refs when possible. Do not propose patches.',
+    '',
+    '## Task',
+    task.trim(),
+    context.trim() ? `\n## Existing context\n${context.trim()}` : '',
+  ].filter(Boolean).join('\n');
+}
+
 function parseGitDiffToPatches(diffOutput: string, allowedFiles: string[]): DiffPatch[] {
   const patches: DiffPatch[] = [];
   const allowedSet = new Set(allowedFiles.map(f => f.replace(/\\/g, '/')));
@@ -520,4 +550,40 @@ export async function runEditThenDiff(input: {
   }
 
   return { evidence, patches, diffRaw, filesChanged };
+}
+
+export async function runReadOnlyEvidenceWorker(input: {
+  batch: ExternalWorkerBatch;
+  task: string;
+  context?: string;
+  cwd: string;
+  timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
+  runId?: string;
+  runner?: ExternalWorkerAsyncRunner;
+}): Promise<ReadOnlyEvidenceResult> {
+  const statusBefore = gitStatusPorcelain(input.cwd);
+  if (statusBefore) {
+    const emptyEvidence = evidenceFromResult(input, 'none', [], Date.now(), { status: 0, stdout: '', stderr: '' });
+    return { evidence: emptyEvidence, clean: false, skipped: true, reason: 'working_tree_not_clean', statusBefore, statusAfter: statusBefore, content: '' };
+  }
+  const started = Date.now();
+  const prompt = buildReadOnlyEvidencePrompt(input.task, input.context || '');
+  const baseEnv = { ...(input.env || process.env), OPENCODE_CWD: input.cwd };
+  const env = workerRunEnv({ ...input, runId: input.runId || `readonly_${Date.now()}` }, baseEnv);
+  const built = buildExternalWorkerCommand(input.batch, prompt, env);
+  const runner = input.runner || spawnAsync;
+  const result = await runner(built.command, built.args, workerSpawnOptions(input, built.env));
+  const evidence = evidenceFromResult(input, built.command, built.args, started, result);
+  const statusAfter = gitStatusPorcelain(input.cwd);
+  const clean = !statusAfter;
+  return {
+    evidence,
+    clean,
+    skipped: false,
+    reason: clean ? undefined : 'worker_modified_working_tree',
+    statusBefore,
+    statusAfter,
+    content: tail(result.stdout, 6000),
+  };
 }

@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'fs';
+import { execSync } from 'child_process';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   buildExternalWorkerCommand,
   buildExternalWorkerPrompt,
+  buildReadOnlyEvidencePrompt,
   chooseWorkerTool,
   inferExternalWorkerCraftRole,
   inferExternalWorkerLane,
@@ -13,6 +15,7 @@ import {
   resolveOpenCodeModel,
   roleModelLineup,
   runExternalWorkerBatch,
+  runReadOnlyEvidenceWorker,
   summarizeExternalWorkerEvidence,
   type ExternalWorkerRunner,
 } from '../integrations/external-worker.js';
@@ -207,4 +210,39 @@ test('external worker: runId creates isolated per-worker mutable runtime dirs', 
   assert.equal(existsSync(join(base, 'data')), true);
   assert.equal(existsSync(join(base, 'cache')), true);
   assert.equal(existsSync(join(base, 'tmp')), true);
+});
+
+test('external worker: read-only evidence prompt forbids mutation and allows git inspection', () => {
+  const prompt = buildReadOnlyEvidencePrompt('inspect composer', 'ctx');
+  assert.match(prompt, /Do not edit, create, delete, move, stage, commit, or mutate files/i);
+  assert.match(prompt, /git status\/log\/diff/i);
+  assert.match(prompt, /ctx/);
+});
+
+test('external worker: read-only evidence worker skips dirty repositories', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-readonly-dirty-'));
+  execSync('git init', { cwd: root, stdio: 'ignore' });
+  writeFileSync(join(root, 'dirty.txt'), 'x', 'utf8');
+  const result = await runReadOnlyEvidenceWorker({
+    batch: { id: 'planner-1', role: 'planner', tool: 'opencode', model: 'cx/gpt-5.5', batchIndex: 0, source: 'primary' },
+    task: 'inspect',
+    cwd: root,
+  });
+  assert.equal(result.skipped, true);
+  assert.equal(result.clean, false);
+  assert.equal(result.reason, 'working_tree_not_clean');
+});
+
+test('external worker: read-only evidence worker returns stdout and verifies clean tree', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-readonly-clean-'));
+  execSync('git init', { cwd: root, stdio: 'ignore' });
+  const result = await runReadOnlyEvidenceWorker({
+    batch: { id: 'planner-1', role: 'planner', tool: 'opencode', model: 'cx/gpt-5.5', batchIndex: 0, source: 'primary' },
+    task: 'inspect',
+    cwd: root,
+    runner: async () => ({ status: 0, stdout: 'evidence from worker', stderr: '' }),
+  });
+  assert.equal(result.skipped, false);
+  assert.equal(result.clean, true);
+  assert.match(result.content, /evidence from worker/);
 });

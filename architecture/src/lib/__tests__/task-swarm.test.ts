@@ -192,3 +192,41 @@ test('task_swarm: persists aggregate artifact when requested', async () => {
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test('task_swarm: retries configured fallback model per role', async () => {
+  const repo = fakeRepo();
+  mkdirSync(join(repo, 'config'), { recursive: true });
+  writeFileSync(join(repo, 'config', 'hermes-llm.json'), JSON.stringify({ parallel: { roles: { reviewer: ['fallback-reviewer'] } } }));
+  const overrides = new Map<string, string>();
+  const attempts: string[] = [];
+  const llm = {
+    chat: async (_prompt: string, _context: string, role: string) => {
+      const model = overrides.get(role) || `primary-${role}`;
+      attempts.push(model);
+      if (model === 'primary-reviewer') throw new Error('timeout');
+      return JSON.stringify({ findings: [{ severity: 'info', issue: `ok via ${model}`, recommendation: '', confidence: 90 }] });
+    },
+    modelFor: (role: string) => overrides.get(role) || `primary-${role}`,
+    overrideModel: (role: string, model: string) => { overrides.set(role, model); },
+    clearOverride: (role: string) => { overrides.delete(role); },
+    escalationFor: () => null,
+    hasConfig: () => true,
+  };
+
+  try {
+    const result = await runTaskSwarm(
+      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { question: 'Review with fallback', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only' },
+    );
+
+    const role = result.tasks[0].roles[0];
+    assert.equal(role.status, 'ok');
+    assert.equal(role.model, 'fallback-reviewer');
+    assert.equal(role.fallbackUsed, true);
+    assert.deepEqual(role.attemptedModels, ['primary-reviewer', 'fallback-reviewer']);
+    assert.deepEqual(attempts, ['primary-reviewer', 'fallback-reviewer']);
+    assert.equal(overrides.size, 0);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});

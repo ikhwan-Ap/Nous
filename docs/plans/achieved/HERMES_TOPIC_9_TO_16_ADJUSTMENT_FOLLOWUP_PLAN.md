@@ -1,7 +1,8 @@
 # Hermes Topic 9-16 Adjustment Follow-up Plan
 
 Date: 2026-07-01
-Status: FOLLOW_UP_PLAN
+Status: ACHIEVED
+Completed: 2026-07-03
 Source: `topic/adjustment-topic/*.md` deep audit vs current working tree
 
 ## Context
@@ -376,14 +377,16 @@ Reason:
 | TOPIC-14 "3 skills" | ✅ CORRECTED | TOPIC-15 updated to "17 total" |
 | TOPIC-15 "13 skills" | ✅ CORRECTED | TOPIC-15 updated to "17 total" |
 
-### Final Status (Updated 2026-07-02)
+### Final Status (Updated 2026-07-03)
 
 - Phase 1: DONE (stale doc updates)
 - Phase 2: DONE (low-diff safety fixes)
 - Phase 3: DONE (context sharing + swarm correctness)
 - Phase 4: DONE (skills + architecture docs)
 - Phase 5: DONE (repo cleanup)
-- Phase 6: PLANNED (decision candidates — see below)
+- Phase 6: DONE (decision candidates — full lifecycle 6.A-6.F complete)
+
+**PLAN ACHIEVED** — All phases complete. Minor Batch 4 items (project bootstrap script, dashboard legacy route) tracked separately in `HERMES_TOPIC_9_TO_16_PHASE5_CLEANUP_DECISIONS.md`.
 
 ---
 
@@ -735,5 +738,7 @@ After 6.F complete:
 
 ## Summary
 
-Topic 9-16 follow-up **implementation complete**. Remaining:
-- Phase 6 (decision candidates) = new feature, butuh PM decision untuk proceed
+Topic 9-16 follow-up **ACHIEVED**. All phases (1-6) complete as of 2026-07-03.
+
+Remaining minor items tracked in Phase 5 cleanup doc:
+- None. Batch 4.1 and 4.4 are DONE; source path rename remains deferred by decision.
