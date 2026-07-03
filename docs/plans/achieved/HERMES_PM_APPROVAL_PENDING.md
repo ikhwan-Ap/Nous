@@ -1,7 +1,8 @@
 # Hermes Decision Candidate Lifecycle Plan
 
 Date: 2026-07-01
-Status: PLANNING / PM DISCUSSION
+Status: ACHIEVED — implemented as Phase 6 decision-candidate lifecycle
+Completed: 2026-07-03
 Related achievement: `docs/plans/achieved/HERMES_TOPIC_9_TO_16_ACHIEVEMENTS.md`
 
 ## Why This Exists

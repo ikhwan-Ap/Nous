@@ -1,6 +1,6 @@
 # Hermes Release Automation Plan
 
-Status: open
+Status: PARTIAL — E1 local manifest generator implemented; E2/E3 remain manual/deferred
 Created: 2026-06-25
 Owner: PM
 Scope: release manifest, GitHub Release assets, optional attestation/SBOM for promoted Hermes artifacts
@@ -18,7 +18,7 @@ This plan tracks the separate release automation lane. It must not block local H
 - Keep runtime raw logs, worker scratch output, and uncurated payloads out of release assets.
 - Preserve digest/provenance metadata for promoted bundles.
 
-## Batch E1 — Local Release Manifest
+## Batch E1 — Local Release Manifest — DONE 2026-07-03
 
 Priority: medium. Risk: low.
 
@@ -34,6 +34,14 @@ Acceptance:
 - Manifest generation works without GitHub credentials.
 - Manifest excludes runtime raw logs and patch backups by default.
 - Typecheck/build still pass.
+
+Evidence 2026-07-03:
+
+- Added `scripts/release-manifest.ts`.
+- Added npm script `artifact:release:manifest`.
+- Command writes ignored `.hermes/release-manifest.json` with path, size, SHA256, commit, optional tag, generated timestamp.
+- `npm run artifact:release:manifest` passed locally.
+- `npm run typecheck` passed.
 
 ## Batch E2 — Manual GitHub Release Attach
 

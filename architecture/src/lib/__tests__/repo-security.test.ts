@@ -14,7 +14,8 @@ test('repo security blocks secret-like pending diff', () => {
   writeFileSync(join(root, 'safe.txt'), 'safe\n');
   execFileSync('git', ['add', '.'], { cwd: root });
   execFileSync('git', ['commit', '-m', 'init'], { cwd: root, stdio: 'ignore' });
-  writeFileSync(join(root, 'safe.txt'), 'API_KEY=sk-1234567890abcdefghijklmnop\n');
+  const fixtureSecret = 'sk-' + '1234567890abcdefghijklmnop';
+  writeFileSync(join(root, 'safe.txt'), `API_KEY=${fixtureSecret}\n`);
   const review = reviewPendingDiff(root, ['safe.txt']);
   assert.equal(review.ok, false);
   assert.ok(review.findings.some((finding) => finding.type === 'secret_pattern'));

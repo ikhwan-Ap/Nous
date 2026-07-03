@@ -9,5 +9,6 @@ Status folders:
 
 Current active root plans:
 
-- `HERMES_NOUS_CYCLE_MASTER_PLAN.md`
-- `HERMES_TOPIC_9_TO_16_MASTER_PLAN.md` — ECC adoption, swarm upgrade, skills, orchestrator unification
+- `HERMES_NOUS_CYCLE_MASTER_PLAN.md` — draft/PM review; many items superseded or moved to achieved/partial plans.
+- `HERMES_H0_SECRET_REDACTION_AND_ROTATION_PLAN.md` — partial; H0A/H0B done, H0C/H0D PM/manual-gated.
+- `HERMES_RELEASE_AUTOMATION_PLAN.md` — open; local manifest generator is next low-risk batch.
