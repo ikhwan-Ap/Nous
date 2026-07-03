@@ -1,9 +1,10 @@
 # Hermes <-> Nous Cycle — Master Plan
 ------------DRAFT BY PM --------
-Status: DRAFT (NEEDS_PM_REVIEW) — belum LOCKED, belum dieksekusi
+Status: REBASELINED 2026-07-03 — mostly superseded by implemented Hermes v2 lanes; active gaps listed in Section 0
 Owner: PM (user) + opencode
 Date: 2026-06-09
-Mode: HERMES_AUTONOMOUS_ENABLED=false, HERMES_RUNTIME_ENABLED (Phase 4) NOT_ENABLED
+Rebaseline: 2026-07-03
+Mode: Hermes runtime enabled for governed analysis; autonomous execution still PM/boundary gated
 
 Scope: Menyatukan dua sumber:
 1. Hasil diskusi PM <-> opencode (root `JS-Project/HERMES_NOUS_V2_MONITORING_2026-06-09.md`
@@ -13,6 +14,25 @@ Scope: Menyatukan dua sumber:
 Plan ini ditulis SETELAH uji source nyata (lihat Section 2). Banyak komponen
 ternyata SUDAH ADA di kode — jadi mayoritas pekerjaan = verify + wire, bukan
 build dari nol.
+
+---
+
+## 0. Rebaseline 2026-07-03
+
+Deep check status against current code/docs:
+
+| Area | Current status | Evidence | Next |
+|---|---|---|---|
+| F0 small-talk MCP guard | ACHIEVED | `architecture/src/mcp/tool-handlers.ts` imports `isSmallTalk()` and `synthesize_with_role` returns `llmUsed:false` before LLM call. | Move F0 references to achieved/stale note. |
+| F1 `project_brief` | ACHIEVED | MCP has `project_brief`; AGENTS.md routes task/status questions to it. | No action. |
+| F3 discussion capture / candidates | ACHIEVED as Phase 6 | `feedback_rules` supports `detect/detail/approve_new/approve_update/approve_supersede/edit/defer/retire/migrate_legacy/link_artifact`; DB table `decision_candidates` exists. | No action; plan moved achieved separately. |
+| F2 auto-retrieval / metadata search | SUPERSEDED/PARTIAL | Current retrieval uses `compose_context`, `governance_memory_search`, repo tools, registry, Graphify evidence; no separate `metadata_search` plan needed. | Keep as architecture reference only. |
+| F4 Graphify evidence | PARTIAL, tracked elsewhere | `docs/plans/partial/HERMES_GRAPHIFY_INTEGRATION_PLAN.md`; endpoints exist for status/tree/report/query/build/import. | Continue in Graphify partial plan, not here. |
+| Clean/adjust/revisi loop | STILL_OPEN | `diff-awareness.ts` reads git state and risk tags but does not classify clean/adjustment/revisi or map to `storeFeedback()`. | New focused plan/batch if PM wants. |
+| Architecture + Executor preset | PARTIAL | `advisor-loop.ts` stage role supports `architect` and `executor`, config overlay exists, but built-in `PIPELINE_PRESETS` still planner/reviewer/qa/audit only. | Optional preset update, PM-gated due execution semantics. |
+| n8n live smoke | STILL_OPEN/PM live | Requires live services/env; not handled in this doc. | Keep PM/manual-gated. |
+
+Conclusion: this master plan is no longer the active execution source. It should become reference after extracting the two real open code gaps above.
 
 ---
 
@@ -207,7 +227,7 @@ Praktisnya:
 - Diskusi mentah: `../../HERMES_NOUS_V2_MONITORING_2026-06-09.md` (root JS-Project)
 - Flow draft: `../../HERMES_NOUS_CYCLE_FLOW_PLAN_2026-06-09.md` (root JS-Project)
 - Audit agent lain: `../../audit_architecture/` (root JS-Project)
-- Source diuji: `architecture/scripts/hermes/lib/{advisor-loop,task-router,context-pack,context-builder,risk-heuristic,diff-awareness,small-talk,memory}.ts`
+- Source diuji: current paths under `architecture/src/lib/{persistence/advisor-loop,tools/task-router,context/context-pack,context/context-builder,analysis/risk-heuristic,reporting/diff-awareness,conversation/small-talk,conversation/memory}.ts`
 
 ---
 
