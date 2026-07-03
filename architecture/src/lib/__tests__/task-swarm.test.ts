@@ -184,6 +184,7 @@ test('task_swarm: persists aggregate artifact when requested', async () => {
 
     assert.ok(result.artifactPath);
     assert.ok(existsSync(result.artifactPath || ''));
+    assert.equal(result.artifactPath, join(repo, 'projects', 'test-project', 'runtime', 'evidence', 'task-swarm', 'test-run.json'));
     assert.match(readFileSync(result.artifactPath || '', 'utf8'), /Review and persist/);
     assert.deepEqual(result.persistence, { ok: false, error: 'no_database_url' });
   } finally {

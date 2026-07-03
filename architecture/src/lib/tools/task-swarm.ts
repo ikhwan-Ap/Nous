@@ -435,7 +435,8 @@ async function runTask(
 function writeTaskSwarmArtifact(deps: TaskSwarmDeps, opts: TaskSwarmOptions, result: TaskSwarmResult): string | undefined {
   if (!opts.persistAggregate) return undefined;
   const runId = (opts.runId || `task_swarm_${Date.now()}`).replace(/[^a-z0-9_.-]/gi, '_');
-  const dir = join(deps.hermesRoot, '.hermes', 'task-swarm');
+  const projectSlug = deps.projectSlug.replace(/[^a-z0-9_-]/gi, '_');
+  const dir = join(deps.hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'task-swarm');
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${runId}.json`);
   writeFileSync(file, JSON.stringify(result, null, 2));
