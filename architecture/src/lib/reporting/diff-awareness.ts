@@ -10,6 +10,16 @@ export type DiffState = {
   recentCommits: RecentCommit[];
 };
 
+export type DiffLoopKind = 'clean' | 'adjustment' | 'revisi';
+export type DiffLoopClassification = {
+  kind: DiffLoopKind;
+  feedbackType: 'confirmation' | 'correction' | 'challenge';
+  signal: string;
+  confidence: number;
+  reasons: string[];
+  files: string[];
+};
+
 const RISK_PATTERNS: Array<{ re: RegExp; tag: string }> = [
   { re: /(auth|role\.seed|permissions?\.json|rbac)/i, tag: 'P-005' },
   { re: /(payment|billing|tax|fee|refund)/i, tag: 'P-007' },
@@ -73,4 +83,54 @@ export function diffRiskSummary(state: DiffState): string[] {
   const tags = new Set<string>();
   for (const entry of state.modified) for (const tag of entry.riskTags) tags.add(tag);
   return [...tags];
+}
+
+export function classifyDiffLoop(state: DiffState): DiffLoopClassification {
+  const files = [...state.modified.map((entry) => entry.path), ...state.untracked];
+  if (!state.available || files.length === 0) {
+    return { kind: 'clean', feedbackType: 'confirmation', signal: 'diff_clean', confidence: state.available ? 95 : 50, reasons: [state.available ? 'working tree clean' : 'git state unavailable'], files: [] };
+  }
+
+  const highRisk = state.modified.filter((entry) => entry.riskTags.length > 0);
+  const deletedOrRenamed = state.modified.filter((entry) => /D|R/.test(entry.status));
+  const sourceChanges = files.filter((path) => /\.(ts|tsx|js|jsx|php|sql|prisma)$/i.test(path));
+  const docsOnly = sourceChanges.length === 0;
+
+  if (highRisk.length > 0 || deletedOrRenamed.length > 0) {
+    return {
+      kind: 'revisi',
+      feedbackType: 'challenge',
+      signal: 'diff_revisi',
+      confidence: 80,
+      reasons: [
+        highRisk.length ? `risk tags: ${Array.from(new Set(highRisk.flatMap((entry) => entry.riskTags))).join(', ')}` : '',
+        deletedOrRenamed.length ? 'delete/rename present' : '',
+      ].filter(Boolean),
+      files,
+    };
+  }
+
+  if (!docsOnly || state.untracked.length > 0) {
+    return { kind: 'adjustment', feedbackType: 'correction', signal: 'diff_adjustment', confidence: 70, reasons: [docsOnly ? 'untracked docs/config present' : 'source changes present'], files };
+  }
+
+  return { kind: 'clean', feedbackType: 'confirmation', signal: 'diff_clean_docs', confidence: 85, reasons: ['docs-only tracked changes'], files };
+}
+
+export function diffLoopFeedbackDetail(classification: DiffLoopClassification): string {
+  return [
+    `diff_loop=${classification.kind}`,
+    `confidence=${classification.confidence}`,
+    `reasons=${classification.reasons.join('; ') || 'none'}`,
+    `files=${classification.files.slice(0, 12).join(', ') || 'none'}`,
+  ].join(' | ');
+}
+
+export function diffLoopFeedbackInput(question: string, classification: DiffLoopClassification): { question: string; feedbackType: DiffLoopClassification['feedbackType']; signal: string; detail: string } {
+  return {
+    question,
+    feedbackType: classification.feedbackType,
+    signal: classification.signal,
+    detail: diffLoopFeedbackDetail(classification),
+  };
 }

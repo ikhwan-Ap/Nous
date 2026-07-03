@@ -4,7 +4,7 @@ import { searchSources, searchSourcesForTopic, aggregateConfidence, type SearchH
 import { classifyProjectDomain, type DomainClassification } from '../core/domain.js';
 import { resolveOwnership, type OwnershipResolution } from '../tools/ownership.js';
 import { classifyMission, type MissionClassification } from '../tools/mission-classifier.js';
-import { readDiffState, diffRiskSummary, type DiffState } from '../reporting/diff-awareness.js';
+import { classifyDiffLoop, readDiffState, diffRiskSummary, type DiffLoopClassification, type DiffState } from '../reporting/diff-awareness.js';
 import { isRuntimeEnabled } from '../core/runtime-state.js';
 import { buildPmPersona, pmPersonaContextBlock, type PmPattern } from '../conversation/pm-persona.js';
 import { redactSecrets, looksLikeSecretPath, sanitizePromptInjection } from '../security/redaction.js';
@@ -29,7 +29,7 @@ export type ContextPack = {
   version: string;
   generatedAt: string;
   mission: { input: string; classification: MissionClassification; ownership: OwnershipResolution; scope: DomainClassification };
-  repo: { project: string; selectedPaths: string[]; highRiskZones: string[]; riskCandidates: UnknownSensitiveTag[]; recentChanges: DiffState['modified']; recentCommits: DiffState['recentCommits']; diffAvailable: boolean };
+  repo: { project: string; selectedPaths: string[]; highRiskZones: string[]; riskCandidates: UnknownSensitiveTag[]; recentChanges: DiffState['modified']; recentCommits: DiffState['recentCommits']; diffAvailable: boolean; diffLoop: DiffLoopClassification };
   authority: { policyGates: string[]; forbiddenActions: string[]; pmActivationRequired: boolean; workspacePolicyLoaded: boolean; workspacePolicyPath: string | null };
   pmPersona: { patterns: PmPattern[]; contextBlock: string };
   evidence: { hits: Array<{ path: string; trust: string; score: number; snippet: string }>; confidenceBase: number };
@@ -155,6 +155,7 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
   const diffHermes = readDiffState(input.hermesRoot);
   const diff = diffRepo.available ? diffRepo : diffHermes;
   const diffTags = diffRiskSummary(diff);
+  const diffLoop = classifyDiffLoop(diff);
 
   const rawPolicyGates = unique([
     ...ownership.policies,
@@ -279,6 +280,7 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
       recentChanges: diff.modified.slice(0, 12),
       recentCommits: diff.recentCommits.slice(0, 8),
       diffAvailable: diff.available,
+      diffLoop,
     },
     authority: {
       policyGates,
@@ -335,6 +337,7 @@ export function summarizeContextPack(pack: ContextPack): string {
     `Workspace policy: ${pack.authority.workspacePolicyLoaded ? `loaded (${pack.authority.workspacePolicyPath})` : 'not loaded'}`,
     `PM activation required: ${pack.authority.pmActivationRequired ? 'yes' : 'no'}`,
     `Diff modified: ${pack.repo.recentChanges.length}${pack.repo.diffAvailable ? '' : ' (git unavailable)'}`,
+    `Diff loop: ${pack.repo.diffLoop.kind} (${pack.repo.diffLoop.signal})`,
     `Risk candidates: ${pack.repo.riskCandidates.length}`,
     pack.context.trimmed ? `Context: ${pack.context.trimmed.usedTokens}/${pack.context.trimmed.totalTokens} tokens` : '',
   ].filter(Boolean).join('\n');
