@@ -28,11 +28,11 @@ Deep check status against current code/docs:
 | F3 discussion capture / candidates | ACHIEVED as Phase 6 | `feedback_rules` supports `detect/detail/approve_new/approve_update/approve_supersede/edit/defer/retire/migrate_legacy/link_artifact`; DB table `decision_candidates` exists. | No action; plan moved achieved separately. |
 | F2 auto-retrieval / metadata search | SUPERSEDED/PARTIAL | Current retrieval uses `compose_context`, `governance_memory_search`, repo tools, registry, Graphify evidence; no separate `metadata_search` plan needed. | Keep as architecture reference only. |
 | F4 Graphify evidence | PARTIAL, tracked elsewhere | `docs/plans/partial/HERMES_GRAPHIFY_INTEGRATION_PLAN.md`; endpoints exist for status/tree/report/query/build/import. | Continue in Graphify partial plan, not here. |
-| Clean/adjust/revisi loop | STILL_OPEN | `diff-awareness.ts` reads git state and risk tags but does not classify clean/adjustment/revisi or map to `storeFeedback()`. | New focused plan/batch if PM wants. |
+| Clean/adjust/revisi loop | ACHIEVED 2026-07-03 | `diff-awareness.ts` classifies `clean`/`adjustment`/`revisi` and maps to feedback payload (`confirmation`/`correction`/`challenge`) via `diffLoopFeedbackInput()`. Context packs expose `repo.diffLoop`. | Optional DB auto-store hook can be wired later. |
 | Architecture + Executor preset | PARTIAL | `advisor-loop.ts` stage role supports `architect` and `executor`, config overlay exists, but built-in `PIPELINE_PRESETS` still planner/reviewer/qa/audit only. | Optional preset update, PM-gated due execution semantics. |
 | n8n live smoke | STILL_OPEN/PM live | Requires live services/env; not handled in this doc. | Keep PM/manual-gated. |
 
-Conclusion: this master plan is no longer the active execution source. It should become reference after extracting the two real open code gaps above.
+Conclusion: this master plan is no longer the active execution source. It should become reference after extracting the remaining active gaps above.
 
 ---
 
