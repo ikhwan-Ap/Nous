@@ -1,6 +1,6 @@
 # Hermes H0 Secret Redaction And Rotation Plan
 
-Status: PARTIAL — H0A/H0B local audit passed; H0C rotation decision remains PM/manual-gated
+Status: PARTIAL — H0A/H0B local audit passed; H0C remains open due suspected historical push/share
 Created: 2026-06-25
 Owner: PM
 Scope: tracked secret audit, redaction evidence, token rotation decision, post-rotation smoke checks
@@ -52,9 +52,15 @@ Acceptance:
 - Working tree has no tracked active `sk-[A-Za-z0-9]{20,}` values outside allowlisted placeholders.
 - Redaction does not delete audit history.
 
-## Batch H0C — PM Token Rotation Decision
+## Batch H0C — PM Token Rotation Decision — OPEN
 
 Priority: P0 if any real key was pushed/shared. Risk: high.
+
+PM note 2026-07-03:
+
+- PM suspects some tokens may have been pushed/shared historically.
+- Decision: keep H0C open for manual provider-side rotation decision.
+- No repo deletion, git history rewrite, `.env` edit, or automatic token rotation is approved in this step.
 
 PM decision required:
 
