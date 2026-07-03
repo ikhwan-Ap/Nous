@@ -1,7 +1,8 @@
 # Hermes Composer/Parallel Consolidation Plan
 
 Date: 2026-07-02
-Status: PLANNED
+Status: ACHIEVED
+Completed: 2026-07-03
 Source: deep investigation + PM direction during Phase 6 completion session
 
 ## Context
@@ -112,9 +113,17 @@ Current surface area for same domain:
 - If context is incomplete (G1), roles just say "kurang evidence"
 - External workers (opencode/claude-code) have full tools but only available in executor lane
 
-**Fix (future):** Allow composer roles to dispatch to external workers for evidence gathering (read-only mode). Not immediate priority — G1 fix solves 80% of the problem.
+**Fix:** Composer roles can dispatch read-only external evidence workers before LLM answer when `evidenceWorkers=true`.
 
-**Effort:** 4-8 hours. Future phase.
+Production guardrails:
+- Clean git tree required before dispatch.
+- Worker prompt forbids edit/create/delete/move/stage/commit/mutation.
+- Allowed scope is evidence only: file reads/search + git status/log/diff inspection.
+- Worker output is appended as context only when exit=0 and git tree stays clean.
+- Timeout/count/tool caps exposed via MCP: `evidenceWorkerTimeoutMs`, `evidenceWorkerCount`, `evidenceWorkerTools`.
+- Artifact metadata records worker count + summary.
+
+**Status:** DONE 2026-07-03.
 
 ## Execution Order
 
@@ -140,11 +149,11 @@ Current surface area for same domain:
 | G4 | Remove batch_audit as separate mode, merge into file_review | Medium |
 | G5 full | MCP routing guide + AGENTS.md update | Low |
 
-### Phase D — Future (deferred)
+### Phase D — Production Evidence Workers — DONE
 
 | Item | Fix | Risk |
 |------|-----|------|
-| G6 | External worker evidence gathering for composer roles | Medium |
+| G6 | Read-only external worker evidence gathering for composer roles | Medium, mitigated by clean-tree + no-write guardrails |
 
 ## PM Decisions Needed
 
@@ -158,7 +167,7 @@ Current surface area for same domain:
 - Phase A: zero regression, pure additive fix
 - Phase B: low risk, forensics functions already work in batch_audit
 - Phase C: medium risk — existing AGENTS.md references batch_audit, task_swarm; LLMs may have cached behavior. Needs migration period.
-- Phase D: deferred, no immediate risk
+- Phase D: implemented behind explicit `evidenceWorkers=true`; no-write prompt + clean-tree verification blocks mutation leakage
 
 ## Size Assessment
 

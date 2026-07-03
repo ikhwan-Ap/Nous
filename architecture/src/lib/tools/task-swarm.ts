@@ -11,7 +11,7 @@
 
 import type { LlmClient, LlmRole } from '../core/llm.js';
 import { randomUUID } from 'crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { join, normalize } from 'path';
 import { scanProjectFiles } from '../search/file-scanner.js';
 import { buildContextPack, type ContextPackRole } from '../context/context-pack.js';
@@ -50,6 +50,8 @@ export type RoleResult = {
   role: TaskSwarmRole;
   status: 'ok' | 'timeout' | 'error';
   model?: string;
+  attemptedModels?: string[];
+  fallbackUsed?: boolean;
   elapsedMs?: number;
   summary: string;
   parseError?: string;
@@ -133,6 +135,16 @@ function sanitizeTargets(monorepoRoot: string, targets: string[]): string[] {
   return safe;
 }
 
+function readRoleModels(hermesRoot: string, role: TaskSwarmRole, primary: string): string[] {
+  try {
+    const raw = JSON.parse(readFileSync(join(hermesRoot, 'config', 'hermes-llm.json'), 'utf8')) as { parallel?: { roles?: Record<string, string[]> } };
+    const pool = raw.parallel?.roles?.[role] || [];
+    return Array.from(new Set([primary, ...pool].filter(Boolean))).slice(0, 4);
+  } catch {
+    return [primary].filter(Boolean);
+  }
+}
+
 function parseRoleFindings(summary: string): { findings: RoleResult['findings']; parseError?: string } {
   const findings: RoleResult['findings'] = [];
   
@@ -214,45 +226,55 @@ async function runTaskRoles(
     }
 
     const started = Date.now();
-    try {
-      const prompt = `${question}\n\n${roleLens[role]}\nAnalyze the supplied file. Return findings in JSON format.`;
-      const summary = await withTimeout(
-        deps.llm.chat(prompt, context, role as LlmRole),
-        timeoutMs,
-      );
+    const prompt = `${question}\n\n${roleLens[role]}\nAnalyze the supplied file. Return findings in JSON format.`;
+    const originalModel = deps.llm.modelFor(role as LlmRole);
+    const models = readRoleModels(deps.hermesRoot, role, originalModel);
+    const attemptedModels: string[] = [];
+    let lastError = 'no content';
 
-      const elapsedMs = Date.now() - started;
-      
-      if (!summary) {
+    for (const model of models) {
+      attemptedModels.push(model);
+      try {
+        if (model !== originalModel) deps.llm.overrideModel?.(role, model);
+        const summary = await withTimeout(
+          deps.llm.chat(prompt, context, role as LlmRole),
+          timeoutMs,
+        );
+
+        if (!summary) {
+          lastError = 'no content';
+          continue;
+        }
+
+        const parsedFindings = parseRoleFindings(summary);
         return {
           role,
-          status: 'error',
-          elapsedMs,
-          summary: '[no content]',
-          findings: [],
+          status: 'ok',
+          model,
+          attemptedModels,
+          fallbackUsed: model !== originalModel,
+          elapsedMs: Date.now() - started,
+          summary: summary.slice(0, 4000),
+          parseError: parsedFindings.parseError,
+          findings: parsedFindings.findings,
         };
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : 'unknown error';
+      } finally {
+        if (model !== originalModel) deps.llm.clearOverride?.(role);
       }
-
-      const parsedFindings = parseRoleFindings(summary);
-      return {
-        role,
-        status: 'ok',
-        model: deps.llm.modelFor(role as LlmRole),
-        elapsedMs,
-        summary: summary.slice(0, 4000),
-        parseError: parsedFindings.parseError,
-        findings: parsedFindings.findings,
-      };
-    } catch (err) {
-      const elapsedMs = Date.now() - started;
-      return {
-        role,
-        status: err instanceof Error && err.message === 'timeout' ? 'timeout' : 'error',
-        elapsedMs,
-        summary: `[${err instanceof Error ? err.message : 'unknown error'}]`,
-        findings: [],
-      };
     }
+
+    const elapsedMs = Date.now() - started;
+    return {
+      role,
+      status: lastError === 'timeout' ? 'timeout' : 'error',
+      attemptedModels,
+      fallbackUsed: attemptedModels.length > 1,
+      elapsedMs,
+      summary: `[${lastError}]`,
+      findings: [],
+    };
   });
 
   return Promise.all(rolePromises);

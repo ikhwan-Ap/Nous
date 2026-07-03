@@ -888,6 +888,10 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         includeExtensions: Array.isArray(args.includeExtensions) ? args.includeExtensions.map(String) : undefined,
         excludePaths: Array.isArray(args.excludePaths) ? args.excludePaths.map(String) : undefined,
         maxFileChars: typeof args.maxFileChars === 'number' ? args.maxFileChars : undefined,
+        evidenceWorkers: args.evidenceWorkers === true,
+        evidenceWorkerTools: Array.isArray(args.evidenceWorkerTools) ? args.evidenceWorkerTools.map(String).filter((t): t is 'opencode' | 'claude-code' => ['opencode', 'claude-code'].includes(t)) : undefined,
+        evidenceWorkerCount: typeof args.evidenceWorkerCount === 'number' ? args.evidenceWorkerCount : undefined,
+        evidenceWorkerTimeoutMs: typeof args.evidenceWorkerTimeoutMs === 'number' ? args.evidenceWorkerTimeoutMs : undefined,
       });
       return {
         caseId: result.caseId,
@@ -1312,6 +1316,10 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           includeExtensions: Array.isArray(args.includeExtensions) ? args.includeExtensions.map(String) : undefined,
           excludePaths: Array.isArray(args.excludePaths) ? args.excludePaths.map(String) : undefined,
           maxFileChars: typeof args.maxFileChars === 'number' ? args.maxFileChars : undefined,
+          evidenceWorkers: args.evidenceWorkers === true,
+          evidenceWorkerTools: Array.isArray(args.evidenceWorkerTools) ? args.evidenceWorkerTools.map(String).filter((t): t is 'opencode' | 'claude-code' => ['opencode', 'claude-code'].includes(t)) : undefined,
+          evidenceWorkerCount: typeof args.evidenceWorkerCount === 'number' ? args.evidenceWorkerCount : undefined,
+          evidenceWorkerTimeoutMs: typeof args.evidenceWorkerTimeoutMs === 'number' ? args.evidenceWorkerTimeoutMs : undefined,
         }, roles, false, modelMapping, modelFallbacks, {
           timeoutMs,
           staggerMs,
