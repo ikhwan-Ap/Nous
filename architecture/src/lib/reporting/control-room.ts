@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'path';
 import { getTokenBurnSummary, listActiveSessions, type EventSource } from '../conversation/workspace-state.js';
 import { runtimeStateSummary } from '../core/runtime-state.js';
@@ -288,28 +288,48 @@ export function auditLedgerPath(hermesRoot: string): string {
   return join(hermesRoot, 'audit', 'ledger.jsonl');
 }
 
-export function writeAuditEvent(hermesRoot: string, event: AuditEventInput): { accepted: true; path: string; event: AuditEventInput & { ts: string } } {
-  const file = auditLedgerPath(hermesRoot);
+export function projectRuntimeAuditLedgerPath(hermesRoot: string, projectSlug: string): string {
+  return join(hermesRoot, 'projects', validateProjectSlug(projectSlug), 'runtime', 'audit', 'ledger.jsonl');
+}
+
+function parseAuditLedger(file: string): Array<Record<string, unknown>> {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, 'utf8').trim().split(/\r?\n/).filter(Boolean).map((line) => {
+    try { return JSON.parse(line) as Record<string, unknown>; } catch { return { malformed: true, raw: line }; }
+  });
+}
+
+function refreshAuditAggregate(hermesRoot: string): void {
+  const projectsDir = join(hermesRoot, 'projects');
+  const aggregate = auditLedgerPath(hermesRoot);
+  const events: Array<Record<string, unknown>> = [];
+  if (existsSync(projectsDir)) {
+    for (const entry of readdirSync(projectsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      events.push(...parseAuditLedger(projectRuntimeAuditLedgerPath(hermesRoot, entry.name)));
+    }
+  }
+  events.sort((a, b) => String(a.ts || '').localeCompare(String(b.ts || '')));
+  mkdirSync(dirname(aggregate), { recursive: true });
+  writeFileSync(aggregate, events.map((event) => JSON.stringify(event)).join('\n') + (events.length ? '\n' : ''), 'utf8');
+}
+
+export function writeAuditEvent(hermesRoot: string, event: AuditEventInput): { accepted: true; path: string; aggregatePath: string; event: AuditEventInput & { ts: string } } {
+  const projectSlug = event.projectSlug ? validateProjectSlug(event.projectSlug) : 'global';
+  const file = projectRuntimeAuditLedgerPath(hermesRoot, projectSlug);
   mkdirSync(dirname(file), { recursive: true });
-  const entry = { ts: new Date().toISOString(), ...event };
+  const entry = { ts: new Date().toISOString(), ...event, projectSlug };
   appendFileSync(file, `${JSON.stringify(entry)}\n`, 'utf8');
-  return { accepted: true, path: file, event: entry };
+  refreshAuditAggregate(hermesRoot);
+  return { accepted: true, path: file, aggregatePath: auditLedgerPath(hermesRoot), event: entry };
 }
 
 export function readAuditEvents(hermesRoot: string, limit = 50, projectSlug?: string): Array<Record<string, unknown>> {
-  const file = auditLedgerPath(hermesRoot);
-  if (!existsSync(file)) return [];
   const safeLimit = Math.max(1, Math.min(500, limit));
-  const allLines = readFileSync(file, 'utf8').trim().split(/\r?\n/).filter(Boolean);
-  const parsed = allLines.map((line) => {
-    try { return JSON.parse(line) as Record<string, unknown>; } catch { return { malformed: true, raw: line }; }
-  });
-  // Filter by projectSlug after parsing — events without slug are global (kept for backward compat).
-  const filtered = projectSlug
-    ? parsed.filter((e) => !e.projectSlug || e.projectSlug === projectSlug)
-    : parsed;
-  // Take last N (newest at end of file), then reverse so newest comes first.
-  return filtered.slice(-safeLimit).reverse();
+  const parsed = projectSlug
+    ? parseAuditLedger(projectRuntimeAuditLedgerPath(hermesRoot, projectSlug))
+    : parseAuditLedger(auditLedgerPath(hermesRoot));
+  return parsed.slice(-safeLimit).reverse();
 }
 
 export async function riskLogs(databaseUrl: string, projectSlug?: string, limit = 50): Promise<Array<Record<string, unknown>>> {

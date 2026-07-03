@@ -50,6 +50,8 @@ export type RoleResult = {
   role: TaskSwarmRole;
   status: 'ok' | 'timeout' | 'error';
   model?: string;
+  modelSlot?: string;
+  actualModel?: string;
   attemptedModels?: string[];
   fallbackUsed?: boolean;
   elapsedMs?: number;
@@ -95,6 +97,14 @@ export type TaskSwarmResult = {
     allowedFiles: string[];
     executorReady: boolean;
   };
+  scheduler: {
+    concurrencyWindow: number;
+    targetCount: number;
+    roleCount: number;
+    modelSlotCount: number;
+    providerCap: number;
+    explicitOverride: boolean;
+  };
   artifactPath?: string;
   persistence?: { ok: boolean; error?: string; artifactId?: string };
   executorResult?: { patchesApplied: number; status: string };
@@ -139,10 +149,38 @@ function readRoleModels(hermesRoot: string, role: TaskSwarmRole, primary: string
   try {
     const raw = JSON.parse(readFileSync(join(hermesRoot, 'config', 'hermes-llm.json'), 'utf8')) as { parallel?: { roles?: Record<string, string[]> } };
     const pool = raw.parallel?.roles?.[role] || [];
-    return Array.from(new Set([primary, ...pool].filter(Boolean))).slice(0, 4);
+    return Array.from(new Set([primary, ...pool].filter(Boolean))).slice(0, 16);
   } catch {
     return [primary].filter(Boolean);
   }
+}
+
+function roleModelSlot(role: TaskSwarmRole, taskIndex: number, roleIndex: number, models: string[]): { modelSlot: string; models: string[] } {
+  if (models.length <= 1) return { modelSlot: `${role}:0`, models };
+  const slot = (taskIndex + roleIndex) % models.length;
+  return { modelSlot: `${role}:${slot}`, models: [...models.slice(slot), ...models.slice(0, slot)] };
+}
+
+function providerKey(model: string): string {
+  return model.includes('/') ? model.split('/')[0] : model;
+}
+
+function computeSchedulerWindow(deps: TaskSwarmDeps, targets: string[], roles: TaskSwarmRole[], opts: TaskSwarmOptions): TaskSwarmResult['scheduler'] {
+  const explicitOverride = typeof opts.concurrencyWindow === 'number' && Number.isFinite(opts.concurrencyWindow);
+  const primaryModels = roles.map(role => deps.llm.modelFor(role as LlmRole));
+  const roleModelPools = roles.map((role, index) => readRoleModels(deps.hermesRoot, role, primaryModels[index] || role));
+  const modelSlotCount = Math.max(1, roleModelPools.reduce((sum, models) => sum + Math.max(1, models.length), 0));
+  const providerCount = Math.max(1, new Set(roleModelPools.flat().map(providerKey)).size);
+  const providerCap = providerCount * 4;
+  const dynamicWindow = Math.min(targets.length || 1, Math.max(1, modelSlotCount), providerCap, 50);
+  return {
+    concurrencyWindow: clamp(explicitOverride ? opts.concurrencyWindow : dynamicWindow, 1, 1, 50),
+    targetCount: targets.length,
+    roleCount: roles.length,
+    modelSlotCount,
+    providerCap,
+    explicitOverride,
+  };
 }
 
 function parseRoleFindings(summary: string): { findings: RoleResult['findings']; parseError?: string } {
@@ -188,6 +226,7 @@ function parseRoleFindings(summary: string): { findings: RoleResult['findings'];
 
 async function runTaskRoles(
   target: string,
+  taskIndex: number,
   roles: TaskSwarmRole[],
   question: string,
   deps: TaskSwarmDeps,
@@ -228,18 +267,17 @@ async function runTaskRoles(
     const started = Date.now();
     const prompt = `${question}\n\n${roleLens[role]}\nAnalyze the supplied file. Return findings in JSON format.`;
     const originalModel = deps.llm.modelFor(role as LlmRole);
-    const models = readRoleModels(deps.hermesRoot, role, originalModel);
+    const slot = roleModelSlot(role, taskIndex, idx, readRoleModels(deps.hermesRoot, role, originalModel));
     const attemptedModels: string[] = [];
     let lastError = 'no content';
 
-    for (const model of models) {
+    for (const model of slot.models) {
       attemptedModels.push(model);
       try {
-        if (model !== originalModel) deps.llm.overrideModel?.(role, model);
-        const summary = await withTimeout(
-          deps.llm.chat(prompt, context, role as LlmRole),
-          timeoutMs,
-        );
+        const response = deps.llm.chatWithMeta
+          ? await withTimeout(deps.llm.chatWithMeta(prompt, context, role as LlmRole, { modelOverride: model, timeoutMs, maxRetries: 0 }), timeoutMs)
+          : { content: await withTimeout(deps.llm.chat(prompt, context, role as LlmRole), timeoutMs), model };
+        const summary = response.content;
 
         if (!summary) {
           lastError = 'no content';
@@ -251,8 +289,10 @@ async function runTaskRoles(
           role,
           status: 'ok',
           model,
+          modelSlot: slot.modelSlot,
+          actualModel: response.model || model,
           attemptedModels,
-          fallbackUsed: model !== originalModel,
+          fallbackUsed: attemptedModels.length > 1,
           elapsedMs: Date.now() - started,
           summary: summary.slice(0, 4000),
           parseError: parsedFindings.parseError,
@@ -269,6 +309,8 @@ async function runTaskRoles(
     return {
       role,
       status: lastError === 'timeout' ? 'timeout' : 'error',
+      modelSlot: slot.modelSlot,
+      actualModel: attemptedModels[attemptedModels.length - 1],
       attemptedModels,
       fallbackUsed: attemptedModels.length > 1,
       elapsedMs,
@@ -367,6 +409,7 @@ async function judgeTask(
 
 async function runTask(
   target: string,
+  taskIndex: number,
   question: string,
   roles: TaskSwarmRole[],
   deps: TaskSwarmDeps,
@@ -376,7 +419,7 @@ async function runTask(
   const started = Date.now();
   
   // Run all roles in parallel for this task
-  const roleResults = await runTaskRoles(target, roles, question, deps, opts, shared);
+  const roleResults = await runTaskRoles(target, taskIndex, roles, question, deps, opts, shared);
   
   // Judge task
   const judge = await judgeTask(target, roleResults, question, deps, opts.timeoutMs || 30000, opts.judgeMode || 'heuristic');
@@ -447,7 +490,8 @@ export async function runTaskSwarm(
     ? opts.roles 
     : ['reviewer', 'audit', 'qa'];
   
-  const concurrencyWindow = clamp(opts.concurrencyWindow, 3, 1, 10);
+  const scheduler = computeSchedulerWindow(deps, targets, roles, opts);
+  const concurrencyWindow = scheduler.concurrencyWindow;
   const shared: SharedSwarmContext = {};
   if (opts.evidenceMode === 'project_evidence') {
     const pack = buildContextPack({
@@ -461,13 +505,13 @@ export async function runTaskSwarm(
   }
   
   const tasks: TaskResult[] = [];
-  const pending = [...targets];
+  const pending = targets.map((target, index) => ({ target, index }));
   
   // Windowed execution: max K tasks at once
   while (pending.length > 0) {
     const batch = pending.splice(0, concurrencyWindow);
     const batchResults = await Promise.all(
-      batch.map(target => runTask(target, opts.question, roles, deps, opts, shared))
+      batch.map(task => runTask(task.target, task.index, opts.question, roles, deps, opts, shared))
     );
     tasks.push(...batchResults);
   }
@@ -494,6 +538,7 @@ export async function runTaskSwarm(
     totalElapsedMs: Date.now() - started,
     summary,
     aggregate,
+    scheduler,
   };
 
   // Auto-wire to executor if all pass + no conflicts + allowedFiles provided

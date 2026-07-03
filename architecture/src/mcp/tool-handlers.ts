@@ -1144,9 +1144,29 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           maxFileChars: typeof args.maxFileChars === 'number' ? args.maxFileChars : undefined,
           maxContextChars: typeof args.maxContextChars === 'number' ? args.maxContextChars : undefined,
           timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
-          prepareExecutorPack: args.prepareExecutorPack === true,
-          judgeConsolidation: args.judgeConsolidation === true,
+          prepareExecutorPack: args.prepareExecutorPack === true || args.executor === true,
+          judgeConsolidation: args.judgeConsolidation === true || args.judge === true,
         });
+        const requestedCommands = Array.isArray(args.commands) ? args.commands.map(String).filter(Boolean).slice(0, 5) : [];
+        const requestedAllowedFiles = safeFilesList(args.allowedFiles);
+        const packAllowedFiles = Array.from(new Set((result.executorTaskPack?.tasks || []).flatMap(t => t.files))).slice(0, 50);
+        const effectiveAllowedFiles = requestedAllowedFiles.length ? requestedAllowedFiles : packAllowedFiles;
+        const shouldRunExecutor = args.executor === true || args.applyPatches === true || (args.safeExecutor === true && requestedCommands.length > 0);
+        const batchExecutorResult = shouldRunExecutor ? await runExecutorPool({
+          task: `parallel_composer_chain batch_audit executor follow-up: ${question}`,
+          patches: [],
+          allowedFiles: effectiveAllowedFiles,
+          pmApproved,
+          approvalScope: typeof args.approvalScope === 'string' ? args.approvalScope.slice(0, 200) : 'parallel_composer_chain batch_audit executor follow-up',
+          safeExecutor: args.safeExecutor === true || requestedCommands.length > 0,
+          externalWorkers: false,
+          workerCount: 1,
+          workerTools: ['opencode'],
+          projectSlug,
+          repoRoot: resolveProjectCwd(projectSlug),
+          hermesRoot: ctx.hermesRoot,
+          commands: requestedCommands,
+        }) : undefined;
         return {
           mode: 'batch_audit',
           pmGated: true,
@@ -1165,7 +1185,10 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           consolidationJudge: result.consolidationJudge,
           patchPlan: result.patchPlan,
           executorTaskPack: result.executorTaskPack,
-          note: result.executorTaskPack ? 'Executor pack prepared; executor_pool still requires explicit PM approval, approvalScope, and allowedFiles.' : 'Read-only batch audit complete. Prepare executor pack only with PM approval.',
+          executorResult: batchExecutorResult,
+          note: batchExecutorResult
+            ? 'One-gate batch_audit completed and executor_pool follow-up ran.'
+            : (result.executorTaskPack ? 'Executor pack prepared; pass executor=true + allowedFiles + approvalScope to run executor_pool from this gate.' : 'Read-only batch audit complete. Prepare executor pack only with PM approval.'),
         };
       }
 
@@ -1187,7 +1210,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           question,
           targets,
           roles,
-          concurrencyWindow: typeof args.concurrencyWindow === 'number' ? args.concurrencyWindow : 3,
+          concurrencyWindow: typeof args.concurrencyWindow === 'number' ? args.concurrencyWindow : undefined,
           timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : 30000,
           staggerMs: typeof args.staggerMs === 'number' ? args.staggerMs : 0,
           maxFileChars: typeof args.maxFileChars === 'number' ? args.maxFileChars : 6000,
@@ -1197,6 +1220,25 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           autoWireExecutor: args.autoWireExecutor === true,
           allowedFiles: safeFilesList(args.allowedFiles),
         });
+        const requestedCommands = Array.isArray(args.commands) ? args.commands.map(String).filter(Boolean).slice(0, 5) : [];
+        const requestedAllowedFiles = safeFilesList(args.allowedFiles);
+        const effectiveAllowedFiles = requestedAllowedFiles.length ? requestedAllowedFiles : result.aggregate.allowedFiles.slice(0, 50);
+        const shouldRunExecutor = args.executor === true || args.applyPatches === true || (args.safeExecutor === true && requestedCommands.length > 0);
+        const fileReviewExecutorResult = shouldRunExecutor ? await runExecutorPool({
+          task: `parallel_composer_chain file_review executor follow-up: ${question}`,
+          patches: [],
+          allowedFiles: effectiveAllowedFiles,
+          pmApproved,
+          approvalScope: typeof args.approvalScope === 'string' ? args.approvalScope.slice(0, 200) : 'parallel_composer_chain file_review executor follow-up',
+          safeExecutor: args.safeExecutor === true || requestedCommands.length > 0,
+          externalWorkers: false,
+          workerCount: 1,
+          workerTools: ['opencode'],
+          projectSlug,
+          repoRoot: resolveProjectCwd(projectSlug),
+          hermesRoot: ctx.hermesRoot,
+          commands: requestedCommands,
+        }) : undefined;
         return {
           mode: 'file_review',
           question: result.question,
@@ -1204,21 +1246,31 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           totalElapsedMs: result.totalElapsedMs,
           summary: result.summary,
           aggregate: result.aggregate,
+          scheduler: result.scheduler,
           tasks: result.tasks.map(t => ({
             target: t.target,
             verdict: t.judge.verdict,
             confidence: t.judge.confidence,
             blockers: t.judge.blockers,
             roleCount: t.roles.length,
+            roles: t.roles.map(r => ({
+              role: r.role,
+              status: r.status,
+              modelSlot: r.modelSlot,
+              actualModel: r.actualModel || r.model,
+              attemptedModels: r.attemptedModels,
+              fallbackUsed: r.fallbackUsed,
+            })),
           })),
           executorReady: result.aggregate.executorReady,
           executorPack: result.aggregate.executorReady ? {
             allowedFiles: result.aggregate.allowedFiles,
             tasks: result.tasks.map(t => ({ target: t.target, verdict: t.judge.verdict, blockers: t.judge.blockers })),
           } : undefined,
-          note: result.aggregate.executorReady
-            ? 'Aggregate clean. Ready for executor_pool with allowedFiles from executorPack.'
-            : 'Some tasks need review. Check tasks array for details.',
+          executorResult: fileReviewExecutorResult,
+          note: fileReviewExecutorResult
+            ? 'One-gate file_review completed and executor_pool follow-up ran.'
+            : (result.aggregate.executorReady ? 'Aggregate clean. Pass executor=true + commands/allowedFiles to run executor_pool from this gate.' : 'Some tasks need review. Check tasks array for details.'),
         };
       }
 
@@ -1448,83 +1500,5 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       };
     },
 
-    // ── R2B.5e — task_swarm (micro-swarm task-parallel) ──
-    task_swarm: async (args: McpToolArgs) => {
-      const { runTaskSwarm } = await import('../lib/tools/task-swarm.js');
-      
-      const question = String(args.question ?? '').trim();
-      if (!question) throw new Error('question is required');
-      
-      const targets = Array.isArray(args.targets) 
-        ? args.targets.map((t: unknown) => String(t).trim()).filter(Boolean).slice(0, 50)
-        : [];
-      if (!targets.length) throw new Error('targets is required (array of file paths)');
-      
-      const allowedRoles = new Set(['reviewer', 'audit', 'qa']);
-      const roles = Array.isArray(args.roles)
-        ? args.roles.map((r: unknown) => String(r)).filter((r): r is any => allowedRoles.has(r))
-        : undefined;
-      
-      const result = await runTaskSwarm({
-        llm: ctx.llm,
-        hermesRoot: ctx.hermesRoot,
-        monorepoRoot: ctx.monorepoRoot,
-        projectSlug: ctx.projectSlug,
-      }, {
-        question,
-        targets,
-        roles,
-        concurrencyWindow: typeof args.concurrencyWindow === 'number' ? args.concurrencyWindow : undefined,
-        timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
-        staggerMs: typeof args.staggerMs === 'number' ? args.staggerMs : undefined,
-        maxFileChars: typeof args.maxFileChars === 'number' ? args.maxFileChars : undefined,
-        maxContextChars: typeof args.maxContextChars === 'number' ? args.maxContextChars : undefined,
-        evidenceMode: ['packet_only', 'project_evidence'].includes(String(args.evidenceMode)) 
-          ? String(args.evidenceMode) as any 
-          : undefined,
-        runId: typeof args.runId === 'string' ? args.runId : undefined,
-        persistAggregate: args.persistAggregate === true,
-      });
-      
-      return {
-        question: result.question,
-        totalTasks: result.summary.totalTasks,
-        totalElapsedMs: result.totalElapsedMs,
-        summary: result.summary,
-        aggregate: result.aggregate,
-        artifactPath: result.artifactPath,
-        persistence: result.persistence,
-        tasks: result.tasks.map(t => ({
-          target: t.target,
-          verdict: t.judge.verdict,
-          confidence: t.judge.confidence,
-          synthesis: t.judge.synthesis.slice(0, 400),
-          blockers: t.judge.blockers,
-          allowedFiles: t.judge.allowedFiles,
-          roleCount: t.roles.length,
-          roles: t.roles.map(r => ({
-            role: r.role,
-            status: r.status,
-            findingsCount: r.findings.length,
-            criticals: r.findings.filter(f => f.severity === 'critical').length,
-            highs: r.findings.filter(f => f.severity === 'high').length,
-          })),
-        })),
-        executorReady: result.aggregate.executorReady,
-        executorPack: result.aggregate.executorReady 
-          ? {
-              allowedFiles: result.aggregate.allowedFiles,
-              tasks: result.tasks.map(t => ({
-                target: t.target,
-                verdict: t.judge.verdict,
-                blockers: t.judge.blockers,
-              })),
-            }
-          : null,
-        note: result.aggregate.executorReady
-          ? 'Aggregate clean. Ready for executor_pool with allowedFiles from executorPack.'
-          : `${result.aggregate.blockerTargets.length} blocked/failed targets and ${result.aggregate.conflicts.length} conflicts need PM review before execution.`,
-      };
-    },
   };
 }

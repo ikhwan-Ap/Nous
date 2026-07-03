@@ -7,7 +7,7 @@ Status: living reference
 - Input lanes: Telegram, dashboard HTTP, n8n webhook, MCP stdio clients.
 - Context lane: signal detection, project classification, registry/search/memory/context pack.
 - Composer lane: `composer_chain`, `parallel_composer_chain`, role outputs, aggregate/judge.
-- Swarm lane: `task_swarm` runs reviewer/audit/qa per target, then per-task judge plus aggregate readiness.
+- File review lane: `parallel_composer_chain(mode=file_review)` runs reviewer/audit/qa per target, then per-task judge plus aggregate readiness.
 - Executor lane: `executor_pool` and async executor dispatch are PM-gated write paths.
 - Evidence lane: repo scanner, registry, memory, Graphify, docs.
 
@@ -65,7 +65,7 @@ Categories:
 - Signal/routing: detect_signal, classify_project_context
 - Safety: action_gate, mission_boundary_check, runtime_state, registry_lookup
 - Evidence: governance_memory_search, reconcile_high_risk, quiet_decision_lookup, repo_*
-- Composer: compose_context, synthesize_with_role, composer_chain, parallel_composer_chain, task_swarm
+- Composer: compose_context, synthesize_with_role, composer_chain, parallel_composer_chain
 - Executor: executor_pool, executor_dispatch, executor_status, executor_list
 - Task/project: task_index, project_brief, list_briefs, code_index_summary, registry_overview
 - Lifecycle: pm_approve_next_role, promote_to_evidence, record_answer_learning, feedback_rules

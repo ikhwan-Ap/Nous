@@ -231,7 +231,7 @@ test('routes: project intel graphify status and scanners preserve responses', as
     databaseUrl: '',
     activeProjectSlug: 'app',
     composeRateLimited: () => false,
-    projectRoot: () => null,
+    projectRoot: (slug: string) => slug === 'known' ? 'known-root' : null,
     smartposRepoRoot: () => 'repo',
     projectProfile: () => null,
     checkGraphifyStatus: async () => ({ available: true, version: 'test', installHint: '' }),
@@ -258,6 +258,17 @@ test('routes: project intel graphify status and scanners preserve responses', as
   assert.equal(scannersHandled, true);
   assert.equal(scannersRes.statusCode, 200);
   assert.match(scannersRes.body, /scan-1/);
+
+  let imported = false;
+  const buildRes = new MockResponse();
+  const buildHandled = await routeProjectIntel(mockRequest('POST', '/api/projects/build-graphify', { projectSlug: 'new-app', path: 'repo' }), buildRes as never, {
+    ...baseCtx,
+    importProject: async () => { imported = true; return { slug: 'new-app', topics: [] }; },
+  });
+  assert.equal(buildHandled, true);
+  assert.equal(buildRes.statusCode, 200);
+  assert.equal(imported, true);
+  assert.match(buildRes.body, /"imported":true/);
 });
 
 test('routes: 9router read and validation handlers preserve responses', async () => {

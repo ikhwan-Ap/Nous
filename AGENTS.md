@@ -75,13 +75,13 @@ ALWAYS prefer these tools over guessing. Hermes is an ASSISTANT, not an autonomo
    - `composer_chain` returns `suggestedNext`, `evidenceGaps`, `pmNote`. Present all to PM.
    - PM = governance gate, can enter at any role. Nous calls composer, not PM.
    - `synthesize_with_role` only for quick answer. Planning/analysis/draft → always `composer_chain`.
-   - `executor` role in COMPOSER lane = read-only by default. Gate opens only if PM-approved + scoped.
+   - `planner` role creates execution plan/checklist; old `executor` role is only a compatibility alias and remains read-only by default.
    - `executor_pool` tool = separate EXECUTOR lane (Rule 14). Two modes: direct patches (exact text replace) or edit-then-diff (external worker edits, git diff captured, Worker Judge validates). PM gate + allowedFiles boundary enforced.
-   - Executor-role (composer) ≠ executor_pool (tool). Different entities.
+   - Planner/executor-alias (composer) ≠ executor_pool (tool). Different entities.
    - **Tool selection** (see `docs/mcp/MCP_TOOL_ROUTING_GUIDE.md`):
      - Single-role simple question → `composer_chain`
      - Multi-role team review → `parallel_composer_chain`
-     - Per-file granular review → `task_swarm`
+     - Per-file granular review → `parallel_composer_chain(mode=file_review)`
      - Project-wide forensics → `parallel_composer_chain(mode=batch_audit)`
      - Apply code changes → `executor_pool`
    - Lifecycle: `composer_chain` → PM approve → `promote_to_evidence`.
@@ -140,9 +140,6 @@ composer_chain, parallel_composer_chain, pm_approve_next_role, promote_to_eviden
 # Executor (Execution Lane)
 executor_pool, executor_dispatch, executor_status, executor_list
 
-# Task Swarm (Parallel File Review)
-task_swarm
-
 # Repo Tools (Git-Aware)
 repo_status, repo_diff_stat, repo_diff_files, repo_diff_hunks,
 repo_show_commit, repo_recent_commits, repo_read_file, repo_search
@@ -194,11 +191,15 @@ architecture/src/
   - Conflict → `composer_chain(role=audit)` as judge (majority vote dari `llm_models()`).
   - Conflict criteria: `critique_answer` verdict=discuss_further OR confidence<50, OR `reconcile_high_risk` returns CONFLICT_MD_VS_CODE.
 - **Two lanes**:
-  - COMPOSER: `composer_chain` / `parallel_composer_chain` — analysis/plan/review/audit
-  - EXECUTOR: `executor_pool` — batch mechanical/semi-mechanical transforms via external LLM workers or direct patches (PM-gated)
-  - Rule: multi-role analysis → COMPOSER. batch mechanical → EXECUTOR. Never mix.
+  - COMPOSER: `composer_chain` / `parallel_composer_chain` — analysis/plan/review/audit.
+    - `mode=file_review`: per-file granular review, model-slot spread, per-file judge, aggregate executor pack.
+    - `mode=batch_audit`: project-wide/batched forensics, batch judge, optional consolidation judge, optional executor pack.
+    - `mode=execution`: multi-role execution planning/review; still does not physically edit unless patch apply is explicitly gated.
+  - EXECUTOR: `executor_pool` — physical file edits/patches/external-worker edit-then-diff and validation commands (PM-gated).
+  - Judge can run per file, per batch, after all batches, or as Worker Judge after executor merge.
+  - Rule: multi-role analysis → COMPOSER. actual changes/validation commands → EXECUTOR.
 - Context lock: freeze saat dispatch, tidak update sampai semua selesai.
-- Executor-role (COMPOSER) ≠ executor_pool workers (EXECUTOR).
+- Planner/executor-alias (COMPOSER) ≠ executor_pool workers (EXECUTOR).
 
 ### 12. PM OVERRIDE
 - PM bilang "override" atau "lanjutkan" → PM_OVERRIDE_ACTIVE=true
@@ -260,7 +261,7 @@ architecture/src/
 - MCP/HTTP inputs may include: `task`, `patches`, `allowedFiles`, `pmApproved`, `approvalScope`, `safeExecutor`, `externalWorkers`, `workerCount`, `workerTools`, `commands`, `projectSlug`.
 - WAJIB panggil `action_gate(executor_pool)` + `mission_boundary_check(question)` SEBELUM call executor_pool — same safety as Rule 6.
 - Bounded: hanya modify files di `allowedFiles`, reject path lain.
-- Validation: skip per-file tsc → validate sekali di akhir (mechanical output = predictable).
+- Validation: skip per-file tsc → validate sekali di akhir (mechanical output = predictable). Safe executor allowlist includes `npm test ...`, `npm run typecheck`, `npm run lint`, `npm run build`, and `npx tsc --noEmit`.
 - Signal routing: `SIGNAL_MECHANICAL` → `executor_pool`. Jika ada analysis component → SIGNAL_HEAVY (composer) lalu executor_pool separately.
 - **Rule**: heavy/strict multi-role → `parallel_composer_chain` (COMPOSER lane). batch mechanical → `executor_pool` (EXECUTOR lane). JANGAN pakai composer untuk pattern replacement. JANGAN pakai executor_pool untuk analysis/audit/planning.
 

@@ -206,6 +206,12 @@ test('task_swarm: retries configured fallback model per role', async () => {
       if (model === 'primary-reviewer') throw new Error('timeout');
       return JSON.stringify({ findings: [{ severity: 'info', issue: `ok via ${model}`, recommendation: '', confidence: 90 }] });
     },
+    chatWithMeta: async (_prompt: string, _context: string, role: string, options?: { modelOverride?: string }) => {
+      const model = options?.modelOverride || `primary-${role}`;
+      attempts.push(model);
+      if (model === 'primary-reviewer') throw new Error('timeout');
+      return { content: JSON.stringify({ findings: [{ severity: 'info', issue: `ok via ${model}`, recommendation: '', confidence: 90 }] }), model, elapsedMs: 1, status: 'ok' };
+    },
     modelFor: (role: string) => overrides.get(role) || `primary-${role}`,
     overrideModel: (role: string, model: string) => { overrides.set(role, model); },
     clearOverride: (role: string) => { overrides.delete(role); },
@@ -222,10 +228,90 @@ test('task_swarm: retries configured fallback model per role', async () => {
     const role = result.tasks[0].roles[0];
     assert.equal(role.status, 'ok');
     assert.equal(role.model, 'fallback-reviewer');
+    assert.equal(role.actualModel, 'fallback-reviewer');
+    assert.equal(role.modelSlot, 'reviewer:0');
     assert.equal(role.fallbackUsed, true);
     assert.deepEqual(role.attemptedModels, ['primary-reviewer', 'fallback-reviewer']);
     assert.deepEqual(attempts, ['primary-reviewer', 'fallback-reviewer']);
     assert.equal(overrides.size, 0);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('task_swarm: spreads file_review work across configured model slots', async () => {
+  const repo = fakeRepo();
+  mkdirSync(join(repo, 'config'), { recursive: true });
+  writeFileSync(join(repo, 'config', 'hermes-llm.json'), JSON.stringify({ parallel: { roles: { reviewer: ['slot-a', 'slot-b', 'slot-c'] } } }));
+  const overrides = new Map<string, string>();
+  const attempts: string[] = [];
+  const llm = {
+    chat: async (_prompt: string, _context: string, role: string) => {
+      const model = overrides.get(role) || `primary-${role}`;
+      attempts.push(model);
+      return JSON.stringify({ findings: [{ severity: 'info', issue: `ok via ${model}`, recommendation: '', confidence: 90 }] });
+    },
+    chatWithMeta: async (_prompt: string, _context: string, role: string, options?: { modelOverride?: string }) => {
+      const model = options?.modelOverride || `primary-${role}`;
+      attempts.push(model);
+      return { content: JSON.stringify({ findings: [{ severity: 'info', issue: `ok via ${model}`, recommendation: '', confidence: 90 }] }), model, elapsedMs: 1, status: 'ok' };
+    },
+    modelFor: (role: string) => overrides.get(role) || `primary-${role}`,
+    overrideModel: (role: string, model: string) => { overrides.set(role, model); },
+    clearOverride: (role: string) => { overrides.delete(role); },
+    escalationFor: () => null,
+    hasConfig: () => true,
+  };
+
+  try {
+    const result = await runTaskSwarm(
+      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { question: 'Review with model slots', targets: ['src/Component1.ts', 'src/Component2.ts', 'src/Component3.ts', 'src/Component4.ts'], roles: ['reviewer'], concurrencyWindow: 4, timeoutMs: 2000, evidenceMode: 'packet_only' },
+    );
+
+    assert.deepEqual(result.tasks.map(task => task.roles[0].modelSlot), ['reviewer:0', 'reviewer:1', 'reviewer:2', 'reviewer:3']);
+    assert.deepEqual(result.tasks.map(task => task.roles[0].actualModel), ['primary-reviewer', 'slot-a', 'slot-b', 'slot-c']);
+    assert.deepEqual(attempts, ['primary-reviewer', 'slot-a', 'slot-b', 'slot-c']);
+    assert.equal(result.scheduler.explicitOverride, true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('task_swarm: dynamic scheduler expands default concurrency to model/provider capacity', async () => {
+  const repo = fakeRepo();
+  mkdirSync(join(repo, 'config'), { recursive: true });
+  writeFileSync(join(repo, 'config', 'hermes-llm.json'), JSON.stringify({ parallel: { roles: { reviewer: ['p1/a', 'p2/b', 'p3/c', 'p4/d', 'p5/e', 'p6/f', 'p7/g'] } } }));
+  const inFlight: number[] = [];
+  let active = 0;
+  let maxActive = 0;
+  const llm = {
+    chatWithMeta: async (_prompt: string, _context: string, role: string, options?: { modelOverride?: string }) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      inFlight.push(active);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      active -= 1;
+      const model = options?.modelOverride || `primary-${role}`;
+      return { content: JSON.stringify({ findings: [{ severity: 'info', issue: `ok via ${model}`, recommendation: '', confidence: 90 }] }), model, elapsedMs: 1, status: 'ok' };
+    },
+    chat: async () => JSON.stringify({ findings: [] }),
+    modelFor: (role: string) => `primary-${role}`,
+    escalationFor: () => null,
+    hasConfig: () => true,
+  };
+
+  try {
+    const targets = Array.from({ length: 12 }, (_, i) => `src/Component${i + 1}.ts`);
+    const result = await runTaskSwarm(
+      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { question: 'Review with dynamic concurrency', targets, roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only' },
+    );
+
+    assert.equal(result.scheduler.explicitOverride, false);
+    assert.equal(result.scheduler.concurrencyWindow, 8);
+    assert.equal(maxActive, 8);
+    assert.equal(result.tasks.length, 12);
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

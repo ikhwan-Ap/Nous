@@ -97,8 +97,8 @@ export const SIGNAL_RULES: SignalRule[] = [
   {
     id: 'SR-018',
     tier: 'SIGNAL_HEAVY',
-    pattern: /\b(task_swarm|multi.?file\s+(scan|audit|review|analysis)|forensik\s+(scan|audit|review|analisis))\b/i,
-    description: 'Multi-file swarm review / audit request',
+    pattern: /\b(file_review|multi.?file\s+(scan|audit|review|analysis)|forensik\s+(scan|audit|review|analisis))\b/i,
+    description: 'Multi-file review / audit request',
   },
   // Mechanical: batch file transform / pattern replacement
   {
