@@ -14,6 +14,7 @@ export interface ProjectImportRoutesContext {
   projectLabel: (slug: string) => string;
   detectProjectStack: (hermesRoot: string, projectSlug: string) => unknown;
   listControlRoomProjects: (databaseUrl: string, hermesRoot: string) => Promise<unknown[]>;
+  projectsRoot?: (hermesRoot: string) => string;
   validateProjectImport: (body: unknown) => any;
   validateProjectPathImport: (body: unknown) => any;
   buildProjectImportFromPath: (hermesRoot: string, input: any) => any;
@@ -32,12 +33,12 @@ export async function routeProjectImport(req: IncomingMessage, res: ServerRespon
 
   if (req.method === 'GET' && (path === '/api/projects' || path.startsWith('/api/projects?'))) {
     try {
-      json(req, res, ctx, 200, { projects: await ctx.listControlRoomProjects(ctx.databaseUrl, ctx.hermesRoot) });
+      json(req, res, ctx, 200, { projects: await ctx.listControlRoomProjects(ctx.databaseUrl, ctx.hermesRoot), projectsRoot: ctx.projectsRoot?.(ctx.hermesRoot) });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (ctx.controlRoomDbUnavailable(err)) {
         const fallback = { slug: ctx.activeProjectSlug, name: ctx.projectLabel(ctx.activeProjectSlug), topicCount: 0, ...(ctx.detectProjectStack(ctx.hermesRoot, ctx.activeProjectSlug) as object) };
-        json(req, res, ctx, 200, { projects: [fallback], schemaReady: false, migrationRequired: 'architecture/db/migrations/2026-06-08_workspace_sessions_llm_metrics.sql', warning: msg });
+        json(req, res, ctx, 200, { projects: [fallback], projectsRoot: ctx.projectsRoot?.(ctx.hermesRoot), schemaReady: false, migrationRequired: 'architecture/db/migrations/2026-06-08_workspace_sessions_llm_metrics.sql', warning: msg });
       } else {
         json(req, res, ctx, 503, { error: { message: msg }, projects: [] });
       }

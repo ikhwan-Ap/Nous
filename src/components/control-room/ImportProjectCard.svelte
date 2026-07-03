@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { activeProject } from '$lib/stores';
   import { fetchWithAuth } from '$lib/api';
   import FolderBrowser from './FolderBrowser.svelte';
 
-  let { onImportSuccess }: { onImportSuccess: () => void } = $props();
+  let { onImportSuccess, projectsRoot = '' }: { onImportSuccess: (slug: string) => void | Promise<void>; projectsRoot?: string } = $props();
 
   let importSlug = $state('');
   let importPath = $state('');
@@ -55,16 +56,19 @@
     importSuccess = false;
     error = null;
     try {
-      await fetchWithAuth('/api/projects/import-path', {
+      const result = await fetchWithAuth<{ slug?: string }>('/api/projects/import-path', {
         method: 'POST',
         body: JSON.stringify({ path: importPath, slug: importSlug || undefined, name: importName || undefined })
       });
+      const slug = result.slug || importSlug;
+      if (slug) activeProject.set(slug);
+      window.dispatchEvent(new CustomEvent('hermes:projects-changed', { detail: { slug } }));
       importSuccess = true;
       importSlug = '';
       importPath = '';
       importName = '';
       previewData = null;
-      onImportSuccess();
+      await onImportSuccess(slug);
     } catch (e: any) {
       error = e.message;
     } finally {
@@ -76,7 +80,7 @@
 <div class="card bg-base-100 shadow">
   <div class="card-body">
     <h2 class="card-title">Import Project from Path</h2>
-    <p class="text-xs text-base-content/60 mb-2">Browse and select a project folder to import into Hermes.</p>
+    <p class="text-xs text-base-content/60 mb-2">Relative paths resolve from <span class="font-mono">{projectsRoot || 'projects root'}</span>. Absolute paths must stay inside that root.</p>
 
     <div class="grid grid-cols-1 gap-4">
       <div class="form-control">

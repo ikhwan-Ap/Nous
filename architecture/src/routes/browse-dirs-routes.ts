@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { existsSync, readdirSync, statSync } from 'fs';
 import { isAbsolute, relative, resolve } from 'path';
 import { corsHeaders } from '../lib/http/cors.js';
+import { projectsRoot } from '../lib/reporting/control-room.js';
 
 export interface BrowseDirsRouteContext {
   allowedOrigins: string[];
@@ -18,12 +19,12 @@ export async function routeBrowseDirs(req: IncomingMessage, res: ServerResponse,
   try {
     const url = new URL(req.url, 'http://localhost');
     const requestedPath = url.searchParams.get('path') || '';
-    const workspaceRoot = resolve(ctx.hermesRoot, '..');
+    const workspaceRoot = projectsRoot(ctx.hermesRoot);
     const target = requestedPath ? resolve(workspaceRoot, requestedPath) : workspaceRoot;
     const resolved = resolve(target);
     const rel = relative(workspaceRoot, resolved);
     if (rel.startsWith('..') || isAbsolute(rel)) {
-      json(req, res, ctx, 403, { error: 'path must be inside workspace root' });
+      json(req, res, ctx, 403, { error: 'path must be inside projects root' });
       return true;
     }
     if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {

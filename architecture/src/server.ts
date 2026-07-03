@@ -23,7 +23,7 @@ import { reconcileHighRisk } from './lib/tools/reconcile.js';
 import { searchSourcesForTopic, searchSources } from './lib/search/search.js';
 import { getRegistryIndex } from './lib/search/registry-index.js';
 import { storeFeedback } from './lib/conversation/memory.js';
-import { backupStatus, buildProjectImportFromPath, controlRoomHealth, detectProjectStack, importProject, listProjects as listControlRoomProjects, readAuditEvents, riskLogs, sessions as listControlRoomSessions, tokenMetrics, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, ingestAuditEventToMemory, learningLoopStatus } from './lib/reporting/control-room.js';
+import { backupStatus, buildProjectImportFromPath, controlRoomHealth, detectProjectStack, detectProjectStackAt, importProject, listProjects as listControlRoomProjects, projectsRoot, readAuditEvents, riskLogs, sessions as listControlRoomSessions, tokenMetrics, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, ingestAuditEventToMemory, learningLoopStatus } from './lib/reporting/control-room.js';
 import { acknowledgeAlertById, acknowledgeAlertsBulk, createAlert, listAlerts, type AlertSeverity } from './lib/reporting/alerts.js';
 import { getWorkspaceSession, initWorkspaceSession, switchProject as switchWorkspaceProject, type WorkspaceState, type EventSource } from './lib/conversation/workspace-state.js';
 import { checkGraphifyStatus, generateGraphifyNotes, graphifyOutputDir, runGraphifyBuild, runGraphifyQuery } from './lib/integrations/graphify.js';
@@ -659,7 +659,61 @@ function resolveProjectRootSafe(slug: string): string {
   return join(HERMES_REPO_ROOT, '..', slug);
 }
 
-const server = createServer(async (req, res) => {
+function upsertProjectProfile(input: { slug?: string; name?: string; root?: string; stack?: { stack?: string; languages?: string[]; frameworks?: string[]; markers?: string[] } }): void {
+  if (!input.slug || !input.root || !existsSync(input.root)) return;
+  const configPath = join(HERMES_REPO_ROOT, 'config', 'project-profiles.json');
+  const current = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown> : {};
+  const previous = (current[input.slug] && typeof current[input.slug] === 'object') ? current[input.slug] as Record<string, unknown> : {};
+  current[input.slug] = {
+    ...previous,
+    label: String(previous.label || input.name || input.slug),
+    root: input.root.replace(/\\/g, '/'),
+    stack: input.stack?.stack || previous.stack || 'unknown',
+    graphifyPath: previous.graphifyPath ?? null,
+    smokeChecklist: previous.smokeChecklist ?? null,
+    runtimeProbe: previous.runtimeProbe ?? null,
+    gates: Array.isArray(previous.gates) ? previous.gates : [],
+    keywords: Array.isArray(previous.keywords) ? previous.keywords : [input.slug],
+  };
+  writeFileSync(configPath, JSON.stringify(current, null, 2) + '\n', 'utf8');
+}
+
+async function importProjectAndPersistProfile(databaseUrl: string, input: Parameters<typeof importProject>[1]) {
+  const result = await importProject(databaseUrl, input);
+  const importMeta = input as Parameters<typeof importProject>[1] & { root?: string; stack?: { stack?: string; languages?: string[]; frameworks?: string[]; markers?: string[] } };
+  upsertProjectProfile({ slug: result.slug, name: result.name, root: importMeta.root, stack: importMeta.stack });
+  return result;
+}
+
+async function listProjectsWithProfiles(databaseUrl: string, hermesRoot: string) {
+  const dbProjects = await listControlRoomProjects(databaseUrl, hermesRoot).catch((err) => {
+    if (controlRoomDbUnavailable(err)) return [];
+    throw err;
+  });
+  const bySlug = new Map<string, Record<string, unknown>>();
+  for (const project of listKnownProjects()) {
+    const root = projectRoot(project.slug);
+    bySlug.set(project.slug, {
+      slug: project.slug,
+      name: project.label,
+      label: project.label,
+      topicCount: 0,
+      ...(detectProjectStackAtRoot(root || (project.slug === HERMES_META_SLUG ? HERMES_REPO_ROOT : ''))),
+      rootExists: !!root,
+    });
+  }
+  for (const project of dbProjects as Array<Record<string, unknown>>) {
+    bySlug.set(String(project.slug), { ...bySlug.get(String(project.slug)), ...project });
+  }
+  return [...bySlug.values()].sort((a, b) => String(a.name || a.label || a.slug).localeCompare(String(b.name || b.label || b.slug)));
+}
+
+function detectProjectStackAtRoot(root: string) {
+  return root && existsSync(root) ? detectProjectStackAt(root) : { stack: 'unknown', languages: [], frameworks: [], markers: [], rootExists: false };
+}
+
+const server = createServer((req, res) => {
+  void (async () => {
   if (!req.url) { res.writeHead(400).end('no url'); return; }
   if (req.method === 'OPTIONS') {
     res.writeHead(204, corsHeaders(req));
@@ -875,11 +929,12 @@ const server = createServer(async (req, res) => {
     controlRoomDbUnavailable,
     projectLabel,
     detectProjectStack,
-    listControlRoomProjects,
+    listControlRoomProjects: listProjectsWithProfiles,
+    projectsRoot,
     validateProjectImport,
     validateProjectPathImport,
     buildProjectImportFromPath,
-    importProject,
+    importProject: importProjectAndPersistProfile,
     writeAuditEvent,
     ingestAuditEventToMemory,
   })) return;
@@ -904,7 +959,7 @@ const server = createServer(async (req, res) => {
     generateGraphifyNotes,
     runGraphifyBuild,
     buildProjectImportFromPath,
-    importProject,
+    importProject: importProjectAndPersistProfile,
     writeAuditEvent,
     ingestAuditEventToMemory,
     listScannerReports,
@@ -932,6 +987,16 @@ const server = createServer(async (req, res) => {
   })) return;
   res.writeHead(404, { 'Content-Type': 'text/plain' });
   res.end('not found');
+  })().catch((err) => {
+    const message = err instanceof Error ? err.message : String(err);
+    if (process.env.HERMES_DEBUG) console.error('Hermes HTTP handler failed', err);
+    if (!res.headersSent) {
+      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify({ error: { message } }));
+    } else {
+      res.destroy(err instanceof Error ? err : new Error(message));
+    }
+  });
 });
 
 const port = Number(env.HERMES_V2_PORT) || Number(DEFAULTS.V2_PORT);
