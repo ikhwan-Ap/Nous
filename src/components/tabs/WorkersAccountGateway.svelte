@@ -357,18 +357,18 @@
       </div>
       <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
         <div class="md:col-span-2">
-          <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Models (max 20)</label>
-          <textarea bind:value={smokeModelsText} class="textarea textarea-bordered w-full font-mono text-xs" rows="5"></textarea>
+          <label for="workers-smoke-models" class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Models (max 20)</label>
+          <textarea id="workers-smoke-models" bind:value={smokeModelsText} class="textarea textarea-bordered w-full font-mono text-xs" rows="5"></textarea>
         </div>
         <div>
-          <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Attempts/model</label>
-          <input type="number" min="1" max="5" bind:value={smokeAttempts} class="input input-bordered input-sm w-full" />
-          <label class="text-[10px] text-gray-500 uppercase tracking-wide block mt-3 mb-1">Timeout ms</label>
-          <input type="number" min="3000" max="30000" step="500" bind:value={smokeTimeoutMs} class="input input-bordered input-sm w-full" />
+          <label for="workers-smoke-attempts" class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Attempts/model</label>
+          <input id="workers-smoke-attempts" type="number" min="1" max="5" bind:value={smokeAttempts} class="input input-bordered input-sm w-full" />
+          <label for="workers-smoke-timeout" class="text-[10px] text-gray-500 uppercase tracking-wide block mt-3 mb-1">Timeout ms</label>
+          <input id="workers-smoke-timeout" type="number" min="3000" max="30000" step="500" bind:value={smokeTimeoutMs} class="input input-bordered input-sm w-full" />
         </div>
         <div>
-          <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Delay ms</label>
-          <input type="number" min="250" max="5000" step="250" bind:value={smokeDelayMs} class="input input-bordered input-sm w-full" />
+          <label for="workers-smoke-delay" class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Delay ms</label>
+          <input id="workers-smoke-delay" type="number" min="250" max="5000" step="250" bind:value={smokeDelayMs} class="input input-bordered input-sm w-full" />
           <div class="mt-3 text-xs text-gray-500">
             Concurrency fixed at <code>1</code> to avoid freezing 9router.
           </div>
@@ -458,12 +458,12 @@
         <h2 class="card-title text-sm">Test / Fetch from Endpoint</h2>
         <div class="grid grid-cols-3 gap-2">
           <div>
-            <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Base URL</label>
-            <input type="text" class="input input-bordered input-sm" bind:value={singleBaseUrl} placeholder="https://api.example.com/v1" />
+            <label for="workers-endpoint-base-url" class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Base URL</label>
+            <input id="workers-endpoint-base-url" type="text" class="input input-bordered input-sm" bind:value={singleBaseUrl} placeholder="https://api.example.com/v1" />
           </div>
           <div>
-            <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">API Key</label>
-            <input type="password" class="input input-bordered input-sm" bind:value={singleApiKey} placeholder="sk-xxx" />
+            <label for="workers-endpoint-api-key" class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">API Key</label>
+            <input id="workers-endpoint-api-key" type="password" class="input input-bordered input-sm" bind:value={singleApiKey} placeholder="sk-xxx" />
           </div>
           <div class="flex items-end">
             <button class="btn btn-accent btn-sm w-full" onclick={fetchEndpointModels} disabled={$fetchEndpointModelsMutation.isPending || !singleBaseUrl || !singleApiKey}>

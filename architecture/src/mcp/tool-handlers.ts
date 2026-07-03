@@ -957,7 +957,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         manifest: { status: result.manifest.status, promotedAt: result.manifest.promotedAt, artifactCount: result.manifest.artifacts.length },
         note: result.hermesV2Injected
           ? 'Evidence disimpan ke Hermes v2 memory. RecallMemory dan compose_context akan membaca di sesi berikutnya.'
-          : 'Evidence disalin ke file. Hermes v2 memory tidak bisa di-inject (databaseUrl missing).',
+          : 'Evidence disalin ke project evidence registry. Hermes v2 memory tidak bisa di-inject (databaseUrl missing).',
       };
     },
 

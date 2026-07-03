@@ -131,16 +131,16 @@
       <div class="card-body">
         <div class="flex flex-wrap gap-3 items-end">
           <div class="form-control">
-            <label class="label label-text text-xs">Type</label>
-            <select class="select select-sm select-bordered" bind:value={filterType} onchange={loadArtifacts}>
+            <label class="label label-text text-xs" for="artifact-type">Type</label>
+            <select id="artifact-type" class="select select-sm select-bordered" bind:value={filterType} onchange={loadArtifacts}>
               {#each typeOptions as t}
                 <option value={t}>{t || 'All types'}</option>
               {/each}
             </select>
           </div>
           <div class="form-control">
-            <label class="label label-text text-xs">State</label>
-            <select class="select select-sm select-bordered" bind:value={filterState} onchange={loadArtifacts}>
+            <label class="label label-text text-xs" for="artifact-state">State</label>
+            <select id="artifact-state" class="select select-sm select-bordered" bind:value={filterState} onchange={loadArtifacts}>
               {#each stateOptions as s}
                 <option value={s}>{s || 'All states'}</option>
               {/each}

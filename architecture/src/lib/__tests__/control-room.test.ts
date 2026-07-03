@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildProjectImportFromPath, detectProjectStack, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, readAuditEvents, controlRoomHealth, backupStatus, ingestAuditEventToMemory, learningLoopStatus } from '../reporting/control-room.js';
+import { buildProjectImportFromPath, detectProjectStack, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, readAuditEvents, controlRoomHealth, backupStatus, ingestAuditEventToMemory, learningLoopStatus, migrateLegacyAuditLedger } from '../reporting/control-room.js';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -67,6 +67,24 @@ test('audit ledger append and read works locally', () => {
   assert.equal(projectEvents.length, 1);
   assert.equal(events[0].eventType, 'health');
   assert.equal(projectEvents[0].projectSlug, 'demo');
+});
+
+test('audit ledger migration backfills legacy aggregate idempotently', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-audit-migrate-'));
+  mkdirSync(join(root, 'audit'), { recursive: true });
+  const legacy = [
+    { ts: '2026-01-01T00:00:00.000Z', source: 'test', eventType: 'a', projectSlug: 'demo', severity: 'low', summary: 'one' },
+    { ts: '2026-01-01T00:00:01.000Z', source: 'test', eventType: 'b', severity: 'low', summary: 'two' },
+  ];
+  writeFileSync(join(root, 'audit', 'ledger.jsonl'), legacy.map((event) => JSON.stringify(event)).join('\n') + '\n');
+  const first = migrateLegacyAuditLedger(root, 'fallback');
+  const second = migrateLegacyAuditLedger(root, 'fallback');
+  assert.equal(first.read, 2);
+  assert.equal(first.written, 2);
+  assert.equal(second.written, 0);
+  assert.equal(readAuditEvents(root, 10, 'demo').length, 1);
+  assert.equal(readAuditEvents(root, 10, 'fallback').length, 1);
+  assert.equal(readAuditEvents(root, 10).length, 2);
 });
 
 test('controlRoomHealth keeps read-only safety posture visible', () => {

@@ -132,22 +132,22 @@
     <div class="card-body p-3">
       <div class="flex flex-wrap gap-3 items-end">
         <div class="flex-1 min-w-40">
-          <label class="label py-1"><span class="label-text text-xs">Project</span></label>
-          <select class="select select-bordered select-sm w-full" bind:value={projectSlug}>
+          <label class="label py-1" for="chat-project"><span class="label-text text-xs">Project</span></label>
+          <select id="chat-project" class="select select-bordered select-sm w-full" bind:value={projectSlug}>
             {#each projects as p}
               <option value={p.slug}>{p.label || p.slug}</option>
             {/each}
           </select>
         </div>
         <div class="flex-1 min-w-40">
-          <label class="label py-1"><span class="label-text text-xs">Backend</span></label>
-          <select class="select select-bordered select-sm w-full" bind:value={backend}>
+          <label class="label py-1" for="chat-backend"><span class="label-text text-xs">Backend</span></label>
+          <select id="chat-backend" class="select select-bordered select-sm w-full" bind:value={backend}>
             <option value="hermes-v2">hermes-v2 (direct)</option>
             <option value="n8n">n8n (webhook)</option>
           </select>
         </div>
         <div>
-          <label class="label py-1"><span class="label-text text-xs">Session</span></label>
+          <div class="label py-1"><span class="label-text text-xs">Session</span></div>
           <div class="flex gap-2 items-center">
             <span class="badge badge-sm {sessionId ? 'badge-info' : 'badge-ghost'}">
               {sessionId ? sessionId.slice(0, 12) : 'No session'}

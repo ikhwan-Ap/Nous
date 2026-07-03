@@ -44,6 +44,8 @@
     "artifact:retention": "tsx architecture/src/cli/artifact-retention.ts",
     "artifact:retention:delete": "tsx architecture/src/cli/artifact-retention.ts --delete",
     "artifact:release:manifest": "tsx scripts/release-manifest.ts",
+    "runtime:audit:migrate": "tsx architecture/src/cli/runtime-audit-migrate.ts",
+    "smoke:prod": "npm run typecheck && npm test && npm run build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "dev": "concurrently \"npm run hermes:v2:server\" \"vite\"",
     "build": "vite build",

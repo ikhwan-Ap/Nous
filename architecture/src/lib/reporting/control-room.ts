@@ -299,7 +299,37 @@ function parseAuditLedger(file: string): Array<Record<string, unknown>> {
   });
 }
 
-function refreshAuditAggregate(hermesRoot: string): void {
+function auditEventKey(event: Record<string, unknown>): string {
+  return [event.ts, event.projectSlug, event.source, event.eventType, event.summary].map((v) => String(v ?? '')).join('\u001f');
+}
+
+function auditEventProjectSlug(event: Record<string, unknown>, fallback: string): string {
+  const raw = typeof event.projectSlug === 'string' && event.projectSlug.trim() ? event.projectSlug : fallback;
+  try { return validateProjectSlug(raw); } catch { return fallback; }
+}
+
+function writeAuditLedger(file: string, events: Array<Record<string, unknown>>): void {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, events.map((event) => JSON.stringify(event)).join('\n') + (events.length ? '\n' : ''), 'utf8');
+}
+
+function appendUniqueAuditEvents(file: string, events: Array<Record<string, unknown>>): number {
+  const existing = parseAuditLedger(file);
+  const seen = new Set(existing.map(auditEventKey));
+  const next = [...existing];
+  let written = 0;
+  for (const event of events) {
+    const key = auditEventKey(event);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    next.push(event);
+    written += 1;
+  }
+  if (written > 0) writeAuditLedger(file, next);
+  return written;
+}
+
+export function refreshAuditAggregate(hermesRoot: string): { path: string; events: number } {
   const projectsDir = join(hermesRoot, 'projects');
   const aggregate = auditLedgerPath(hermesRoot);
   const events: Array<Record<string, unknown>> = [];
@@ -310,8 +340,29 @@ function refreshAuditAggregate(hermesRoot: string): void {
     }
   }
   events.sort((a, b) => String(a.ts || '').localeCompare(String(b.ts || '')));
-  mkdirSync(dirname(aggregate), { recursive: true });
-  writeFileSync(aggregate, events.map((event) => JSON.stringify(event)).join('\n') + (events.length ? '\n' : ''), 'utf8');
+  writeAuditLedger(aggregate, events);
+  return { path: aggregate, events: events.length };
+}
+
+export function migrateLegacyAuditLedger(hermesRoot: string, fallbackProjectSlug = 'global'): { sourcePath: string; aggregatePath: string; read: number; written: number; projects: Record<string, number> } {
+  const sourcePath = auditLedgerPath(hermesRoot);
+  const legacy = parseAuditLedger(sourcePath).filter((event) => !event.malformed);
+  const projects: Record<string, Array<Record<string, unknown>>> = {};
+  for (const raw of legacy) {
+    const projectSlug = auditEventProjectSlug(raw, fallbackProjectSlug);
+    const event = { ...raw, projectSlug };
+    projects[projectSlug] = projects[projectSlug] || [];
+    projects[projectSlug].push(event);
+  }
+  let written = 0;
+  const projectCounts: Record<string, number> = {};
+  for (const [projectSlug, events] of Object.entries(projects)) {
+    const count = appendUniqueAuditEvents(projectRuntimeAuditLedgerPath(hermesRoot, projectSlug), events);
+    projectCounts[projectSlug] = count;
+    written += count;
+  }
+  const aggregate = refreshAuditAggregate(hermesRoot);
+  return { sourcePath, aggregatePath: aggregate.path, read: legacy.length, written, projects: projectCounts };
 }
 
 export function writeAuditEvent(hermesRoot: string, event: AuditEventInput): { accepted: true; path: string; aggregatePath: string; event: AuditEventInput & { ts: string } } {
@@ -326,10 +377,14 @@ export function writeAuditEvent(hermesRoot: string, event: AuditEventInput): { a
 
 export function readAuditEvents(hermesRoot: string, limit = 50, projectSlug?: string): Array<Record<string, unknown>> {
   const safeLimit = Math.max(1, Math.min(500, limit));
-  const parsed = projectSlug
-    ? parseAuditLedger(projectRuntimeAuditLedgerPath(hermesRoot, projectSlug))
+  const projectEvents = projectSlug ? parseAuditLedger(projectRuntimeAuditLedgerPath(hermesRoot, projectSlug)) : [];
+  const aggregateEvents = projectSlug && projectEvents.length
+    ? projectEvents
     : parseAuditLedger(auditLedgerPath(hermesRoot));
-  return parsed.slice(-safeLimit).reverse();
+  const filtered = projectSlug
+    ? aggregateEvents.filter((event) => !event.projectSlug || event.projectSlug === projectSlug)
+    : aggregateEvents;
+  return filtered.slice(-safeLimit).reverse();
 }
 
 export async function riskLogs(databaseUrl: string, projectSlug?: string, limit = 50): Promise<Array<Record<string, unknown>>> {

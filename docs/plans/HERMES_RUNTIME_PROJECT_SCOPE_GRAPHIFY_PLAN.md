@@ -1,9 +1,9 @@
 # Hermes Runtime Project Scope + Graphify/Svelte Gap Plan
 
-Status: PARTIAL IMPLEMENTED / NEEDS_MCP_RESTART_FOR_LIVE_ONE_GATE_SMOKE
+Status: PARTIAL IMPLEMENTED / LIVE_SMOKE_DONE / RUNTIME_AUDIT_MIGRATION_CLI_ADDED
 Owner: PM + opencode
 Date: 2026-07-03
-Mode: implementation in progress; runtime/Graphify migration still deferred
+Mode: implementation in progress; runtime audit ledger migration implemented, broader artifacts/evidence migration still pending
 
 ## 0. Why this exists
 
@@ -28,7 +28,7 @@ This plan captures the gap for review before any fix.
 | Graphify build | Svelte Graphify build calls `/api/projects/build-graphify`. | `Graphify.svelte`, `ControlRoom.svelte` |
 | Build + register | Backend has `/api/projects/import-graphify` that builds and imports/registers. | `architecture/src/routes/project-intel-routes.ts` |
 | Runtime artifacts | Generated runtime evidence/artifacts can land under global `Hermes/` paths, not clearly under project ownership. | `Hermes/evidence/*`, `Hermes/artifacts/*` |
-| Audit ledger | File ledger is global and filtered by `projectSlug`; not physically per project. | `audit/ledger.jsonl`, `readAuditEvents(..., projectSlug)` |
+| Audit ledger | New writes are project-scoped under `projects/<slug>/runtime/audit/ledger.jsonl`; `audit/ledger.jsonl` is regenerated as compat aggregate. Legacy backfill CLI added. | `control-room.ts`, `runtime:audit:migrate` |
 
 ## 2. Confirmed gaps
 
@@ -124,16 +124,26 @@ Impact: without model-slot scheduling, a large file review can still bottleneck 
 
 ## 3. Proposed direction, not approved yet
 
-### D1 — Make `projects/<slug>/runtime/*` the canonical runtime home
+### D1 — Make `projects/<slug>/runtime/*` the canonical runtime home — PARTIAL DONE 2026-07-03
 
 Decision for next migration slice: runtime output should live with the project so the owner can answer "hasil runtime project ini di mana?" without chasing global folders.
+
+Implemented first slice:
+
+```txt
+projects/<slug>/runtime/audit/ledger.jsonl   # canonical per-project audit ledger
+audit/ledger.jsonl                           # regenerated compat aggregate
+npm run runtime:audit:migrate                # backfill legacy global ledger
+```
+
+Remaining: project-scoped composer/evidence/artifact registry paths.
 
 Proposed target layout:
 
 ```txt
 projects/<slug>/
   runtime/
-    audit-ledger.jsonl          # project-scoped audit/runtime events
+    audit/ledger.jsonl          # project-scoped audit/runtime events
     graphify.json               # graph status pointer + last build summary
     import.json                 # import/root/stack metadata
     sessions.json               # current/last session snapshot, if file mirror needed
@@ -156,6 +166,24 @@ Phase 4: delete/ignore old generated `Hermes/` after PM backup approval.
 ```
 
 Decision: keep global audit as generated/compat aggregate, but make per-project runtime ledgers canonical after migration. Global readers should become aggregate readers, not primary writers.
+
+Migration runbook:
+
+```txt
+# dry backup first: copy audit/ledger.jsonl + projects/*/runtime/audit/ledger.jsonl externally
+npm run runtime:audit:migrate -- --fallback-project=hermes
+npm test -- architecture/src/lib/__tests__/control-room.test.ts
+npm run typecheck
+```
+
+Rollback:
+
+```txt
+# restore backed up audit/ledger.jsonl and projects/*/runtime/audit/ledger.jsonl
+# rerun npm run runtime:audit:migrate only after verifying restored source
+```
+
+Migration is idempotent: repeated runs dedupe by timestamp/project/source/event/summary key.
 
 ### D2 — Normalize project list source — DONE 2026-07-03
 
@@ -246,7 +274,7 @@ Recommended first slice: Phase A+B only. Do not touch timeout cancellation until
 - Graphify tab lists imported project after import.
 - Build Graphify clearly says whether it only builds or also imports/registers.
 - Runtime panel clearly labels global vs project-scoped data.
-- Audit UI explains: global ledger source + project-scoped filtered view, or shows per-project mirror if implemented.
+- Audit ledger writes project-scoped runtime files; global ledger remains generated compat aggregate. UI copy still pending.
 - `parallel_composer_chain(mode=file_review)` distributes target/role work across multiple configured models where possible.
 - `file_review` default concurrency scales dynamically from target count, model slots, and provider cap; explicit `concurrencyWindow` still overrides.
 - `file_review` output exposes scheduler metadata plus `actualModel`, `modelSlot`, `attemptedModels`, and `fallbackUsed` per role/task.
@@ -400,7 +428,7 @@ execution    -> planner judge -> executor_pool -> Worker Judge
 
 ### Acceptance criteria
 
-- PM can run one MCP call for review + judge + executor validation. Code path added; live MCP smoke waits for restart.
+- PM can run one MCP call for review + judge + executor validation. Code path added; live MCP smoke passed after restart.
 - `executor=true` on `parallel_composer_chain` calls `executor_pool` internally for `file_review` and `batch_audit`.
 - `commands=["npm run typecheck"]` works from executor safe allowlist after MCP restart.
 - `executor` role is deprecated in docs in favor of `planner`, but old alias remains.
@@ -409,12 +437,12 @@ execution    -> planner judge -> executor_pool -> Worker Judge
 
 ## 6. Review questions for PM
 
-1. Should `projects/<slug>/runtime/*` become canonical, with `Hermes/` phased out after backup?
-2. Should a global audit aggregate remain generated from project ledgers?
-3. Should import auto-build Graphify by default, or require explicit second click?
-4. Should build unknown project auto-register via `/api/projects/import-graphify`?
-5. Should `/api/project` be deprecated in favor of `/api/projects` for Svelte?
-6. What max concurrency is safe for `file_review` model-slot scheduling: 4, 6, or 8 work items?
+1. Should `projects/<slug>/runtime/*` become canonical, with `Hermes/` phased out after backup? Answered partial: audit ledger yes; broader artifacts/evidence pending.
+2. Should a global audit aggregate remain generated from project ledgers? Answered: yes, compat aggregate.
+3. Should import auto-build Graphify by default, or require explicit second click? Answered: explicit build/import controls, no hidden auto-build.
+4. Should build unknown project auto-register via `/api/projects/import-graphify`? Answered: build endpoint can import when requested or when no registered root exists.
+5. Should `/api/project` be deprecated in favor of `/api/projects` for Svelte? Answered: active Svelte header now uses `/api/projects`.
+6. What max concurrency is safe for `file_review` model-slot scheduling: 4, 6, or 8 work items? Answered: dynamic cap min(targets, modelSlots, providerCap, 50); live smoke used 6.
 
 ## 6. Non-goals for first pass
 
@@ -422,4 +450,4 @@ execution    -> planner judge -> executor_pool -> Worker Judge
 - No legacy dashboard patch.
 - No Graphify parser changes.
 - No autonomous runtime execution changes.
-- No moving/deleting existing `Hermes/` or `audit/ledger.jsonl` until PM approves migration + backup.
+- No deleting existing `Hermes/` or legacy audit backups until PM confirms backup. `audit/ledger.jsonl` remains compat aggregate.

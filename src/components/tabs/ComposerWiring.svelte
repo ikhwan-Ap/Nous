@@ -346,8 +346,9 @@
 
                 <div class="space-y-2.5">
                   <div>
-                    <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Primary Model</label>
+                    <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1" for={`composer-primary-${routing.role}`}>Primary Model</label>
                     <select
+                      id={`composer-primary-${routing.role}`}
                       class="select select-bordered select-xs w-full font-mono"
                       value={currentModel}
                       onchange={(e) => { editingModel[routing.role] = (e.target as HTMLSelectElement).value; editingModel = {...editingModel}; }}
@@ -364,9 +365,9 @@
 
                   <!-- Parallel Pool (always visible) -->
                   <div>
-                    <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">
+                    <div class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">
                       Parallel Pool ({(editingPool[routing.role] || []).length} models)
-                    </label>
+                    </div>
                     <div class="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
                       {#each (editingPool[routing.role] || []) as model}
                         {@const avail = availabilityFor(model, routing.role)}
@@ -436,19 +437,19 @@
         <div class="collapse-content space-y-3">
           <div class="grid grid-cols-2 md:grid-cols-12 gap-2">
             <div class="md:col-span-3">
-              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Role</label>
-              <select bind:value={previewRole} class="select select-bordered select-sm w-full">
+              <label for="composer-preview-role" class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Role</label>
+              <select id="composer-preview-role" bind:value={previewRole} class="select select-bordered select-sm w-full">
                 {#each EDITABLE_ROLES as r}
                   <option value={r}>{r}</option>
                 {/each}
               </select>
             </div>
             <div class="md:col-span-2">
-              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Max Batches</label>
-              <input type="number" bind:value={previewBatches} min="1" max="10" class="input input-bordered input-sm w-full" />
+              <label for="composer-preview-batches" class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Max Batches</label>
+              <input id="composer-preview-batches" type="number" bind:value={previewBatches} min="1" max="10" class="input input-bordered input-sm w-full" />
             </div>
             <div class="md:col-span-4">
-              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Tools</label>
+              <div class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Tools</div>
               <div class="flex gap-3 pt-0.5">
                 <label class="cursor-pointer flex items-center gap-1.5 text-xs">
                   <input type="checkbox" class="checkbox checkbox-sm" checked={previewTools.includes('opencode')} onchange={() => toggleTool('opencode')} />
@@ -515,31 +516,31 @@
           <p class="text-xs text-gray-500">Add custom role/tool/model wiring. Not saved to config.</p>
           <div class="grid grid-cols-2 md:grid-cols-12 gap-2">
             <div class="md:col-span-2">
-              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Role</label>
-              <select bind:value={manualRole} class="select select-bordered select-xs w-full">
+              <label for="composer-manual-role" class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Role</label>
+              <select id="composer-manual-role" bind:value={manualRole} class="select select-bordered select-xs w-full">
                 {#each EDITABLE_ROLES as r}
                   <option value={r}>{r}</option>
                 {/each}
               </select>
             </div>
             <div class="md:col-span-2">
-              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Tool</label>
-              <select bind:value={manualTool} class="select select-bordered select-xs w-full">
+              <label for="composer-manual-tool" class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Tool</label>
+              <select id="composer-manual-tool" bind:value={manualTool} class="select select-bordered select-xs w-full">
                 <option value="opencode">opencode</option>
                 <option value="claude-code">claude-code</option>
               </select>
             </div>
             <div class="md:col-span-3">
-              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Model</label>
-              <input type="text" bind:value={manualModel} placeholder="cx/gpt-5.5" class="input input-bordered input-xs w-full font-mono" />
+              <label for="composer-manual-model" class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Model</label>
+              <input id="composer-manual-model" type="text" bind:value={manualModel} placeholder="cx/gpt-5.5" class="input input-bordered input-xs w-full font-mono" />
             </div>
             <div class="md:col-span-1">
-              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Batches</label>
-              <input type="number" bind:value={manualBatches} min="1" max="10" class="input input-bordered input-xs w-full" />
+              <label for="composer-manual-batches" class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Batches</label>
+              <input id="composer-manual-batches" type="number" bind:value={manualBatches} min="1" max="10" class="input input-bordered input-xs w-full" />
             </div>
             <div class="md:col-span-3">
-              <label class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Note</label>
-              <input type="text" bind:value={manualNote} placeholder="Description" class="input input-bordered input-xs w-full" />
+              <label for="composer-manual-note" class="text-[10px] text-gray-500 uppercase tracking-wide block mb-1">Note</label>
+              <input id="composer-manual-note" type="text" bind:value={manualNote} placeholder="Description" class="input input-bordered input-xs w-full" />
             </div>
             <div class="md:col-span-1 flex items-end">
               <button class="btn btn-secondary btn-xs w-full" onclick={addManual}>Add</button>

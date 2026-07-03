@@ -75,7 +75,7 @@ export class ArtifactRegistry {
   constructor(hermesRoot: string, monorepoRoot: string) {
     this.hermesRoot = hermesRoot;
     this.monorepoRoot = monorepoRoot;
-    this.registryPath = join(monorepoRoot, 'Hermes', REGISTRY_DIR);
+    this.registryPath = join(hermesRoot, 'projects', '_global', 'runtime', 'evidence', 'composer', REGISTRY_DIR);
     this.casesPath = join(this.registryPath, CASES_JSON);
     ensureDir(this.registryPath);
   }
@@ -89,11 +89,23 @@ export class ArtifactRegistry {
     saveJson(this.casesPath, index);
   }
 
+  private projectCaseDir(projectSlug: string, caseId: string): string {
+    const slug = /^[a-z0-9][a-z0-9_-]{1,63}$/.test(projectSlug) ? projectSlug : 'hermes';
+    return join(this.hermesRoot, 'projects', slug, 'runtime', 'evidence', 'composer', REGISTRY_DIR, caseId);
+  }
+
+  private caseDir(caseId: string): string {
+    const index = this.loadIndex();
+    const path = index.cases[caseId];
+    if (!path) throw new Error('Case not found: ' + caseId);
+    return dirname(path);
+  }
+
   createCase(question: string, projectSlug: string): string {
     const index = this.loadIndex();
     const caseId = nextCaseId(index.lastCaseNumber);
     index.lastCaseNumber += 1;
-    index.cases[caseId] = join(this.registryPath, caseId, 'manifest.json');
+    index.cases[caseId] = join(this.projectCaseDir(projectSlug, caseId), 'manifest.json');
     this.saveIndex(index);
 
     const manifest: CaseManifest = {
@@ -107,7 +119,7 @@ export class ArtifactRegistry {
       updatedAt: new Date().toISOString(),
     };
 
-    const caseDir = join(this.registryPath, caseId);
+    const caseDir = this.projectCaseDir(projectSlug, caseId);
     ensureDir(caseDir);
     ensureDir(join(caseDir, EVIDENCE_DIR));
     saveJson(join(caseDir, 'manifest.json'), manifest);
@@ -145,7 +157,7 @@ export class ArtifactRegistry {
     this.saveCase(manifest);
 
     // Save artifact files
-    const caseDir = join(this.registryPath, output.caseId);
+    const caseDir = this.caseDir(output.caseId);
     const prefix = String(manifest.artifacts.length).padStart(2, '0') + '_' + output.role;
     const jsonPath = join(caseDir, prefix + '.json');
     const mdPath = join(caseDir, prefix + '.md');
@@ -217,7 +229,7 @@ export class ArtifactRegistry {
     if (!manifest) return null;
     if (manifest.status !== 'complete') return null;
 
-    const caseDir = join(this.registryPath, caseId);
+    const caseDir = this.caseDir(caseId);
     const evidenceDir = join(caseDir, EVIDENCE_DIR);
     ensureDir(evidenceDir);
 
