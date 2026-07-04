@@ -80,7 +80,7 @@
 <div class="card bg-base-100 shadow">
   <div class="card-body">
     <h2 class="card-title">Import Project from Path</h2>
-    <p class="text-xs text-base-content/60 mb-2">Relative paths resolve from <span class="font-mono">{projectsRoot || 'projects root'}</span>. Absolute paths must stay inside that root.</p>
+    <p class="text-xs text-base-content/60 mb-2">Relative paths resolve from <span class="font-mono">{projectsRoot || 'projects root'}</span>. Absolute paths may point to any readable external source root. Hermes writes runtime artifacts only under <span class="font-mono">projects/&lt;slug&gt;/runtime</span>.</p>
 
     <div class="grid grid-cols-1 gap-4">
       <div class="form-control">

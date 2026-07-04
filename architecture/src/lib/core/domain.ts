@@ -1,5 +1,5 @@
 import { runtimeLabel, runtimeMode } from './runtime-state.js';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, readdirSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -84,10 +84,37 @@ function capitalizeSlug(slug: string): string {
 //   { "<slug>": { "root": "/abs/path" } }
 // label auto = capitalize(slug); keywords = previous default (if any) or [];
 // stack stays optional and resolves at Graphify build time via detectStack(projectPath).
+function mergeRuntimeProfiles(root: string, overlay: Record<string, ProjectProfile>): Record<string, ProjectProfile> {
+  const projectsDir = join(root, 'projects');
+  if (!existsSync(projectsDir)) return overlay;
+  for (const entry of readdirSync(projectsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const file = join(projectsDir, entry.name, 'runtime', 'profile.json');
+    if (!existsSync(file)) continue;
+    try {
+      const profile = JSON.parse(readFileSync(file, 'utf8')) as { slug?: string; name?: string; root?: string; stack?: string };
+      if (!profile.slug || !profile.root || !isValidAbsPath(profile.root)) continue;
+      const previous = overlay[profile.slug];
+      overlay[profile.slug] = {
+        label: profile.name || previous?.label || capitalizeSlug(profile.slug),
+        keywords: previous?.keywords ?? [],
+        root: profile.root,
+        stack: profile.stack || previous?.stack,
+        graphifyPath: previous?.graphifyPath ?? null,
+        smokeChecklist: previous?.smokeChecklist ?? null,
+        runtimeProbe: previous?.runtimeProbe ?? null,
+        gates: previous?.gates ?? [],
+        extraIgnore: previous?.extraIgnore ?? [],
+      };
+    } catch { /* ignore bad runtime profile */ }
+  }
+  return overlay;
+}
+
 function loadProjectProfiles(): Record<string, ProjectProfile> {
   const root = hermesRepoRoot();
   const configPath = join(root, 'config', 'project-profiles.json');
-  if (!existsSync(configPath)) return DEFAULT_PROJECT_PROFILES;
+  if (!existsSync(configPath)) return mergeRuntimeProfiles(root, { ...DEFAULT_PROJECT_PROFILES });
   try {
     const raw = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, ProjectProfileConfig>;
     const overlay: Record<string, ProjectProfile> = { ...DEFAULT_PROJECT_PROFILES };
@@ -110,20 +137,18 @@ function loadProjectProfiles(): Record<string, ProjectProfile> {
         extraIgnore: Array.isArray(value.extraIgnore) ? value.extraIgnore : (previous?.extraIgnore ?? []),
       };
     }
-    return overlay;
+    return mergeRuntimeProfiles(root, overlay);
   } catch {
-    return DEFAULT_PROJECT_PROFILES;
+    return mergeRuntimeProfiles(root, { ...DEFAULT_PROJECT_PROFILES });
   }
 }
 
-const PROJECT_PROFILES: Record<string, ProjectProfile> = loadProjectProfiles();
-
 export function listKnownProjects(): Array<{ slug: string; label: string }> {
-  return Object.entries(PROJECT_PROFILES).map(([slug, profile]) => ({ slug, label: profile.label }));
+  return Object.entries(loadProjectProfiles()).map(([slug, profile]) => ({ slug, label: profile.label }));
 }
 
 export function isKnownProject(slug: string): boolean {
-  return slug === HERMES_META_SLUG || Object.prototype.hasOwnProperty.call(PROJECT_PROFILES, slug);
+  return slug === HERMES_META_SLUG || Object.prototype.hasOwnProperty.call(loadProjectProfiles(), slug);
 }
 
 export function isHermesMetaSlug(slug: string): boolean {
@@ -132,12 +157,13 @@ export function isHermesMetaSlug(slug: string): boolean {
 
 export function projectLabel(slug: string): string {
   if (slug === HERMES_META_SLUG) return 'Hermes (own runtime/governance)';
-  return PROJECT_PROFILES[slug]?.label ?? slug;
+  return loadProjectProfiles()[slug]?.label ?? slug;
 }
 
 export function projectProfile(slug: string): ProjectProfile | null {
-  if (slug === HERMES_META_SLUG) return PROJECT_PROFILES[HERMES_META_SLUG] ?? { label: 'Hermes (own runtime/governance)', keywords: [], root: hermesRepoRoot(), stack: 'typescript-node' };
-  return PROJECT_PROFILES[slug] ?? null;
+  const profiles = loadProjectProfiles();
+  if (slug === HERMES_META_SLUG) return profiles[HERMES_META_SLUG] ?? { label: 'Hermes (own runtime/governance)', keywords: [], root: hermesRepoRoot(), stack: 'typescript-node' };
+  return profiles[slug] ?? null;
 }
 
 export function projectRoot(slug: string): string | null {
@@ -211,7 +237,7 @@ function isDefinitionalQuestion(question: string): boolean {
 }
 
 export function classifyProjectDomain(question: string, projectSlug: string): DomainClassification {
-  const profile = PROJECT_PROFILES[projectSlug === HERMES_META_SLUG ? 'my-monorepo' : projectSlug];
+  const profile = loadProjectProfiles()[projectSlug === HERMES_META_SLUG ? 'my-monorepo' : projectSlug];
   const reasons: string[] = [];
 
   const generalOverride = GENERAL_OVERRIDE_RE.test(question) || INDUSTRY_GENERAL_RE.test(question);

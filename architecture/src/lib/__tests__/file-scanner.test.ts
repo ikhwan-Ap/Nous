@@ -42,3 +42,13 @@ test('file-scanner: reports zero files for non-matching scoped globs', () => {
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test('file-scanner: marks truncated file evidence', () => {
+  const repo = fakeRepo();
+  try {
+    const result = scanProjectFiles(repo, { targets: ['src/index.ts'], maxFileChars: 6 });
+    assert.match(result.evidence, /\[truncated: \d+ chars omitted\]/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});

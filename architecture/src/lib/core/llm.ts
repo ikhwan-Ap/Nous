@@ -140,7 +140,8 @@ export function extractLlmContent(data: unknown): string | null {
   const direct = textFromUnknown(root.output_text ?? root.content ?? root.text);
   if (direct) return direct;
 
-  const choices = Array.isArray(root.choices) ? root.choices : [];
+  const nestedData = root.data && typeof root.data === 'object' ? root.data as Record<string, unknown> : null;
+  const choices = Array.isArray(root.choices) ? root.choices : (Array.isArray(nestedData?.choices) ? nestedData.choices : []);
   for (const choiceRaw of choices) {
     if (!choiceRaw || typeof choiceRaw !== 'object') continue;
     const choice = choiceRaw as Record<string, unknown>;
@@ -335,6 +336,11 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
     return result.content;
   }
 
+  function temperatureFor(model: string, fallback: number): number {
+    if (model.includes('kimi-k2.7-code')) return 1;
+    return fallback;
+  }
+
   async function chatWithMeta(userQuestion: string, context: string, role: LlmRole = 'rag', callOptions: LlmCallOptions = {}): Promise<LlmResponse> {
     if (!config) return { content: null, model: '', elapsedMs: 0, status: 'no_config', error: 'LLM config missing' };
     
@@ -386,7 +392,7 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
           res = await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-            body: JSON.stringify({ model, messages, max_tokens: limit.maxOutputTokens, temperature: limit.temperature, stream: false }),
+            body: JSON.stringify({ model, messages, max_tokens: limit.maxOutputTokens, temperature: temperatureFor(model, limit.temperature), stream: false }),
             signal: ctrl.signal,
           });
         } catch (err) {

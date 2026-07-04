@@ -1,5 +1,6 @@
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import { randomUUID } from 'crypto';
 import { trimContextByTokens } from '../context/tokenizer.js';
 import { consolidateReports, normalizeAuditReport, type ConsolidatedAuditReport, type NormalizedAuditReport } from './audit-normalizer.js';
 import { buildExecutorTaskPack, buildPatchPlan, type ExecutorTaskPack, type PatchPlan } from './audit-patch-planner.js';
@@ -56,7 +57,7 @@ export type ProjectScanPipelineNote = {
 export type ProjectScanResult = {
   projectSlug: string;
   cwd: string;
-  scope: { includePaths: string[]; excludePaths: string[]; patterns: string[]; extensions: string[]; targets?: string[]; diagnostics?: string[]; skipped?: ScanScopeResult['skipped'] };
+  scope: { includePaths: string[]; excludePaths: string[]; patterns: string[]; extensions: string[]; targets?: string[]; diagnostics?: string[]; skipped?: ScanScopeResult['skipped']; limits?: ScanScopeResult['limits'] };
   roles: ProjectScanRole[];
   filesMatched: number;
   totalFilesInScope: number;
@@ -76,6 +77,7 @@ export type ProjectScanResult = {
   patchPlan?: PatchPlan;
   executorTaskPack?: ExecutorTaskPack;
   executorResult?: { patchesApplied: number; status: string };
+  artifactPath?: string;
 };
 
 const DEFAULT_EXCLUDES = ['node_modules/', '.next/', 'dist/', 'build/', 'coverage/', '.git/'];
@@ -201,6 +203,15 @@ function extractPipelineNotes(batch: number, role: ProjectScanRole, summary: str
     type: String(n.type || 'unknown').slice(0, 80),
     message: String(n.message || '').slice(0, 500),
   }));
+}
+
+function writeBatchAuditArtifact(hermesRoot: string, projectSlug: string, result: ProjectScanResult): string {
+  const safeSlug = projectSlug.replace(/[^a-z0-9_-]/gi, '_') || '_hermes';
+  const dir = join(hermesRoot, 'projects', safeSlug, 'runtime', 'evidence', 'composer', 'batch-audit');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `batch_audit_${Date.now()}_${randomUUID().slice(0, 8)}.json`);
+  writeFileSync(file, JSON.stringify(result, null, 2), 'utf8');
+  return file;
 }
 
 function extractFindings(batch: number, role: ProjectScanRole, summary: string): ProjectScanFinding[] {
@@ -351,7 +362,7 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
   const baseResult = {
     projectSlug: input.projectSlug,
     cwd,
-    scope: { includePaths: scopeResult.normalized.includePaths, excludePaths: scopeResult.normalized.excludePaths, patterns: scopeResult.normalized.patterns, extensions: scopeResult.normalized.includeExtensions, targets, diagnostics: scopeResult.diagnostics, skipped: scopeResult.skipped.slice(0, 100) },
+    scope: { includePaths: scopeResult.normalized.includePaths, excludePaths: scopeResult.normalized.excludePaths, patterns: scopeResult.normalized.patterns, extensions: scopeResult.normalized.includeExtensions, targets, diagnostics: scopeResult.diagnostics, skipped: scopeResult.skipped.slice(0, 100), limits: scopeResult.limits },
     roles,
     filesMatched: selected.length,
     totalFilesInScope: selected.length,
@@ -393,7 +404,7 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
     }
   }
 
-  return {
+  const result: ProjectScanResult = {
     ...baseResult,
     normalizedReport,
     consolidatedReport,
@@ -402,4 +413,6 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
     executorTaskPack,
     executorResult,
   };
+  result.artifactPath = writeBatchAuditArtifact(input.hermesRoot, input.projectSlug, result);
+  return result;
 }

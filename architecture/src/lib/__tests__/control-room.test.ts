@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildProjectImportFromPath, detectProjectStack, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, readAuditEvents, controlRoomHealth, backupStatus, ingestAuditEventToMemory, learningLoopStatus, migrateLegacyAuditLedger } from '../reporting/control-room.js';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'fs';
+import { buildProjectImportFromPath, detectProjectStack, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, readAuditEvents, controlRoomHealth, backupStatus, ingestAuditEventToMemory, learningLoopStatus, migrateLegacyAuditLedger, writeProjectRuntimeProfile, projectRuntimeProfilePath } from '../reporting/control-room.js';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -53,7 +53,18 @@ test('buildProjectImportFromPath creates bounded metadata from local path', () =
   assert.equal(output.name, 'demo-app');
   assert.equal(output.stack.stack, 'javascript');
   assert.ok(output.topics.some((topic) => topic.topic === 'project'));
-  assert.throws(() => buildProjectImportFromPath(hermesRoot, validateProjectPathImport({ path: '..' })), /workspace root/);
+  assert.throws(() => buildProjectImportFromPath(hermesRoot, validateProjectPathImport({ path: hermesRoot })), /Hermes internal path/);
+});
+
+test('buildProjectImportFromPath accepts external read-only absolute roots and writes runtime profile', () => {
+  const hermesRoot = mkdtempSync(join(tmpdir(), 'hermes-import-external-'));
+  const externalRoot = mkdtempSync(join(tmpdir(), 'external-app-'));
+  writeFileSync(join(externalRoot, 'package.json'), '{}');
+  const output = buildProjectImportFromPath(hermesRoot, validateProjectPathImport({ path: externalRoot, slug: 'external-app' }));
+  assert.equal(output.root, externalRoot);
+  const profile = writeProjectRuntimeProfile(hermesRoot, output);
+  assert.equal(profile, projectRuntimeProfilePath(hermesRoot, 'external-app'));
+  assert.match(readFileSync(profile, 'utf8'), /external-readonly/);
 });
 
 test('audit ledger append and read works locally', () => {

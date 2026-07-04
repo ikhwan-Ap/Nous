@@ -252,7 +252,7 @@
     <div class="modal modal-open">
       <div class="modal-box">
         <h3 class="font-bold text-lg">Build Graphify</h3>
-        <p class="py-4">Build graph untuk project <strong>{get(activeProject)}</strong>? Bisa 2-10 menit.</p>
+        <p class="py-4">Build graph untuk project <strong>{get(activeProject)}</strong>? Source root dibaca read-only; output ditulis ke Hermes runtime <span class="font-mono">projects/&lt;slug&gt;/runtime/graphify</span>. Bisa 2-10 menit.</p>
         <label class="form-control mb-3">
           <span class="label-text">Project path override</span>
           <input class="input input-bordered" bind:value={buildPath} placeholder="Kosongkan untuk registered root" />
