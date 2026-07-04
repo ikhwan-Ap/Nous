@@ -63,8 +63,7 @@ export function defaultSearchSources(opts: SearchOptions): SearchSource[] {
     { label: 'hermes_project_mission_boundary', trust: 'governance', root: join(opts.hermesRoot, 'docs', 'governance', 'HERMES_MISSION_BOUNDARY.md'), snippetChars: 1800, priority: 60, domain: 'project' },
     { label: 'hermes_project_state_overview', trust: 'reference', root: join(opts.hermesRoot, 'docs', 'guides', 'HERMES_STATE_OVERVIEW.md'), snippetChars: 1800, priority: 58, domain: 'project' },
     { label: 'hermes_project_drafts', trust: 'reference', root: join(opts.hermesRoot, 'drafts'), maxDepth: 0, snippetChars: 2200, priority: 150, domain: 'project' },
-    { label: 'project_hermes_promoted_evidence', trust: 'governance', root: join(opts.monorepoRoot, 'Hermes', '.registry'), extensions: ['.md', '.json'], maxDepth: 4, snippetChars: 2200, priority: 90, domain: 'project' },
-    { label: 'project_hermes_workspace', trust: 'reference', root: join(opts.monorepoRoot, 'Hermes'), extensions: ['.md', '.json'], maxDepth: 3, snippetChars: 1800, priority: 100, domain: 'project' },
+    { label: 'project_hermes_promoted_evidence', trust: 'governance', root: join(opts.hermesRoot, 'projects', opts.projectSlug, 'runtime', 'evidence', 'composer', '.registry'), extensions: ['.md', '.json'], maxDepth: 4, snippetChars: 2200, priority: 90, domain: 'project' },
     { label: 'hermes_drafts', trust: 'reference', root: join(opts.hermesRoot, 'drafts'), domain: 'hermes' },
     { label: 'hermes_root', trust: 'governance', root: opts.hermesRoot, domain: 'hermes' },
     ...codeSearchSources(opts),
@@ -123,7 +122,7 @@ function codeAuthorityBoost(path: string): number {
 }
 
 function isPromotedEvidencePath(filePath: string): boolean {
-  return /[\\/]Hermes[\\/]\.registry[\\/]R\d{3}[\\/]evidence[\\/]/i.test(filePath);
+  return /[\\/]projects[\\/]\.registry[\\/]R\d{3}[\\/]evidence[\\/]/i.test(filePath) || /[\\/]projects[\\/][^\\/]+[\\/]runtime[\\/]evidence[\\/]composer[\\/]\.registry[\\/]R\d{3}[\\/]evidence[\\/]/i.test(filePath);
 }
 
 function walk(root: string, depth: number, max: number, extensions: readonly string[], maxFileSize: number): string[] {

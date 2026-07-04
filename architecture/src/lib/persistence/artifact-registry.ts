@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { storePromotedEvidenceKnowledge, type MemoryDeps } from '../conversation/memory.js';
 import { type ContextPackRole as ChainContextPackRole } from '../context/context-pack.js';
@@ -71,22 +71,48 @@ export class ArtifactRegistry {
   private monorepoRoot: string;
   private registryPath: string;
   private casesPath: string;
+  private legacyCasesPath: string;
 
   constructor(hermesRoot: string, monorepoRoot: string) {
     this.hermesRoot = hermesRoot;
     this.monorepoRoot = monorepoRoot;
     this.registryPath = join(hermesRoot, 'projects', '_global', 'runtime', 'evidence', 'composer', REGISTRY_DIR);
     this.casesPath = join(this.registryPath, CASES_JSON);
-    ensureDir(this.registryPath);
+    this.legacyCasesPath = join(hermesRoot, 'projects', REGISTRY_DIR, CASES_JSON);
   }
 
   private loadIndex(): RegistryIndex {
-    return loadJson<RegistryIndex>(this.casesPath) || { cases: {}, lastCaseNumber: 0, updatedAt: new Date().toISOString() };
+    const scanned = this.scanCaseIndex();
+    const canonical = loadJson<RegistryIndex>(this.casesPath);
+    const legacy = loadJson<RegistryIndex>(this.legacyCasesPath);
+    const cases = { ...(legacy?.cases ?? {}), ...(canonical?.cases ?? {}), ...scanned.cases };
+    const lastCaseNumber = Math.max(
+      legacy?.lastCaseNumber ?? 0,
+      canonical?.lastCaseNumber ?? 0,
+      scanned.lastCaseNumber,
+      ...Object.keys(cases).map((id) => Number(id.replace(/^R/i, '')) || 0),
+    );
+    return { cases, lastCaseNumber, updatedAt: new Date().toISOString() };
   }
 
-  private saveIndex(index: RegistryIndex): void {
-    index.updatedAt = new Date().toISOString();
-    saveJson(this.casesPath, index);
+  private scanCaseIndex(): RegistryIndex {
+    const projectsDir = join(this.hermesRoot, 'projects');
+    const cases: Record<string, string> = {};
+    let lastCaseNumber = 0;
+    if (!existsSync(projectsDir)) return { cases, lastCaseNumber, updatedAt: new Date().toISOString() };
+    for (const project of readdirSync(projectsDir, { withFileTypes: true })) {
+      if (!project.isDirectory() || project.name.startsWith('.')) continue;
+      const registryDir = join(projectsDir, project.name, 'runtime', 'evidence', 'composer', REGISTRY_DIR);
+      if (!existsSync(registryDir)) continue;
+      for (const entry of readdirSync(registryDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !/^R\d{3,}$/i.test(entry.name)) continue;
+        const manifestPath = join(registryDir, entry.name, 'manifest.json');
+        if (!existsSync(manifestPath)) continue;
+        cases[entry.name] = manifestPath;
+        lastCaseNumber = Math.max(lastCaseNumber, Number(entry.name.slice(1)) || 0);
+      }
+    }
+    return { cases, lastCaseNumber, updatedAt: new Date().toISOString() };
   }
 
   private projectCaseDir(projectSlug: string, caseId: string): string {
@@ -105,8 +131,6 @@ export class ArtifactRegistry {
     const index = this.loadIndex();
     const caseId = nextCaseId(index.lastCaseNumber);
     index.lastCaseNumber += 1;
-    index.cases[caseId] = join(this.projectCaseDir(projectSlug, caseId), 'manifest.json');
-    this.saveIndex(index);
 
     const manifest: CaseManifest = {
       caseId,

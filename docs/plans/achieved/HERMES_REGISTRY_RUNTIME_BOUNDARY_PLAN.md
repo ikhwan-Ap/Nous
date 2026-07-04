@@ -1,8 +1,9 @@
 # Hermes Registry + Runtime Boundary Cleanup Plan
 
-Status: DRAFT — PM decision required before implementation.
+Status: IMPLEMENTED — Phase 1-4 complete.
 Date: 2026-07-04
 Last audit: 2026-07-04 (source-verified)
+Last implementation: 2026-07-04
 
 ## Goal
 
@@ -17,11 +18,30 @@ db                                 # durable governance memory/feedback/decision
 
 No new writes to legacy `Hermes/`, `projects/.registry`, or `data/projects`.
 
-## Current problem
+## Implementation summary
 
-Composer registry was moved only halfway.
+Implemented:
 
-Current mixed state (source-verified 2026-07-04):
+- Phase 1 committed `.gitignore` guard for `Hermes/.registry/` and clarified `data/` as cache/control-state only.
+- Phase 2 moved promoted evidence retrieval to `projects/<slug>/runtime/evidence/composer/.registry` and removed legacy `project_hermes_workspace` search source.
+- Phase 3 changed `ArtifactRegistry` to scan per-project manifests and keep old `projects/.registry/cases.json` as read-only fallback.
+- Phase 4 moved dashboard evidence payload to `projects/hermes/runtime/evidence/` and removed ignored legacy runtime residue: `Hermes/`, `data/projects/`, `projects/.registry/`.
+
+Validation passed:
+
+- `node --import tsx --test "architecture/src/lib/__tests__/search.test.ts"`
+- `node --import tsx --test "architecture/src/lib/__tests__/artifact-registry.test.ts"`
+- `node --import tsx --test "architecture/src/lib/__tests__/dashboard-payloads.test.ts"`
+- `node --import tsx "architecture/src/lib/__tests__/parallel-execution.test.ts"`
+- `npm run typecheck`
+- `npm run build`
+- `git diff --check`
+
+## Original problem
+
+Composer registry had been moved only halfway.
+
+Original mixed state (source-verified 2026-07-04):
 
 - `ArtifactRegistry` stores global case index at `projects/.registry/cases.json`. **CONFIRMED**: `artifact-registry.ts:78` → `join(hermesRoot, 'projects', '.registry')`. Constructor calls `ensureDir()` on it.
 - `ArtifactRegistry` stores case dirs at `projects/<slug>/runtime/evidence/composer/.registry/<caseId>/`. **CONFIRMED**: `artifact-registry.ts:94` → `projectCaseDir()`.
@@ -114,7 +134,7 @@ data/projects/
 
 ## Gap analysis (source-verified 2026-07-04)
 
-### G1 — Search reads wrong registry root — OPEN
+### G1 — Search reads wrong registry root — CLOSED
 
 Current (`search.ts:66`):
 
@@ -138,7 +158,7 @@ Fix:
 - Or add aggregate source scanning all known project runtime registries.
 - Keep `isPromotedEvidencePath()` gate so only `*/evidence/*` is indexed.
 
-### G2 — Global index path is non-canonical — OPEN
+### G2 — Global index path is non-canonical — CLOSED
 
 Current (`artifact-registry.ts:78`):
 
@@ -162,7 +182,7 @@ Fix:
 - Read old `projects/.registry/cases.json` as fallback only.
 - New writes must not recreate `projects/.registry`.
 
-### G3 — Per-project `cases.json` ownership unclear — OPEN
+### G3 — Per-project `cases.json` ownership unclear — CLOSED
 
 Filesystem has per-project case dirs:
 
@@ -183,7 +203,7 @@ Fix options:
 
 Recommended: Option A (scan manifests) for simplicity; add caching layer if performance matters.
 
-### G4 — Legacy `Hermes/` still reachable — OPEN
+### G4 — Legacy `Hermes/` still reachable — CLOSED
 
 Current search source (`search.ts:67`):
 
@@ -211,7 +231,7 @@ Fix:
 - Update `dashboardEvidencePayload()` to read from `projects/hermes/runtime/evidence/`.
 - Delete `Hermes/` folder after PM approval.
 
-### G5 — `.gitignore` typo/miss — OPEN
+### G5 — `.gitignore` typo/miss — CLOSED
 
 Current ignores (`.gitignore:94-98`):
 
@@ -231,7 +251,7 @@ Hermes/.registry/
 
 Fix: add explicit `Hermes/.registry/` to `.gitignore`.
 
-### G6 — `data/projects` legacy scaffold — OPEN
+### G6 — `data/projects` legacy scaffold — CLOSED
 
 `data/projects/smartpos/` has 7 empty subdirs:
 
@@ -316,15 +336,15 @@ Files to change:
 
 ## Acceptance criteria
 
-- [ ] New composer case creates no `projects/.registry` dir on fresh runtime.
-- [ ] Case manifest/artifacts are under `projects/<slug>/runtime/evidence/composer/.registry/<caseId>/`.
-- [ ] Promoted evidence search finds per-project `Rxxx/evidence/*`.
-- [ ] Raw draft files outside `evidence/` are not retrieved as promoted evidence.
-- [ ] Legacy `Hermes/.registry` is ignored/not searched.
-- [ ] `data/projects` has no code references (`rg "data[\\/]projects" --type ts` returns empty).
-- [ ] `data/` remains cache/control-state only.
-- [ ] Existing old `projects/.registry/cases.json` can be read during migration but is not rewritten.
-- [ ] `dashboard-payloads.ts` reads from `projects/hermes/runtime/evidence/` (not `Hermes/evidence/`).
+- [x] New composer case creates no `projects/.registry` dir on fresh runtime.
+- [x] Case manifest/artifacts are under `projects/<slug>/runtime/evidence/composer/.registry/<caseId>/`.
+- [x] Promoted evidence search finds per-project `Rxxx/evidence/*`.
+- [x] Raw draft files outside `evidence/` are not retrieved as promoted evidence.
+- [x] Legacy `Hermes/.registry` is ignored/not searched.
+- [x] `data/projects` has no code references (`rg "data[\\/]projects" --type ts` returns empty).
+- [x] `data/` remains cache/control-state only.
+- [x] Existing old `projects/.registry/cases.json` can be read during migration but is not rewritten.
+- [x] `dashboard-payloads.ts` reads from `projects/hermes/runtime/evidence/` (not `Hermes/evidence/`).
 
 ## Non-goals
 

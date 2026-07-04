@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
-import { join, extname } from 'path';
+import { join, extname, relative } from 'path';
 import { projectProfile, projectRoot } from '../core/domain.js';
 import { DEFAULTS } from '../core/runtime-config.js';
 import { runtimeStateSummary } from '../core/runtime-state.js';
@@ -131,15 +131,26 @@ export function dashboardPlansPayload(hermesRepoRoot: string) {
   return { generatedAt: new Date().toISOString(), root: plansDir, exists: true, count: plans.length, plans };
 }
 
+function collectEvidenceFiles(dir: string, depth = 0): string[] {
+  if (!existsSync(dir) || depth > 4) return [];
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const fullPath = join(dir, name);
+    const stat = statSync(fullPath);
+    if (stat.isDirectory()) out.push(...collectEvidenceFiles(fullPath, depth + 1));
+    else if (/\.(md|json|txt|log)$/i.test(name)) out.push(fullPath);
+  }
+  return out;
+}
+
 export function dashboardEvidencePayload(hermesRepoRoot: string) {
-  const evidenceDir = join(hermesRepoRoot, 'Hermes', 'evidence');
+  const evidenceDir = join(hermesRepoRoot, 'projects', 'hermes', 'runtime', 'evidence');
   if (!existsSync(evidenceDir)) {
     return { generatedAt: new Date().toISOString(), root: evidenceDir, exists: false, count: 0, items: [] as DashboardEvidenceSummary[] };
   }
-  const items = readdirSync(evidenceDir)
-    .filter((name) => /\.(md|json|txt|log)$/i.test(name))
-    .map((name): DashboardEvidenceSummary => {
-      const fullPath = join(evidenceDir, name);
+  const items = collectEvidenceFiles(evidenceDir)
+    .map((fullPath): DashboardEvidenceSummary => {
+      const name = relative(evidenceDir, fullPath).replace(/\\/g, '/');
       const stat = statSync(fullPath);
       const ext = extname(name).slice(1).toLowerCase();
       let preview = '';
@@ -156,7 +167,7 @@ export function dashboardEvidencePayload(hermesRepoRoot: string) {
       return {
         id: name,
         name,
-        relativePath: `Hermes/evidence/${name}`,
+        relativePath: `projects/hermes/runtime/evidence/${name}`,
         ext,
         sizeBytes: stat.size,
         updatedAt: stat.mtime.toISOString(),
