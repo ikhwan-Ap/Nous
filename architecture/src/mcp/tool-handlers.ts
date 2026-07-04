@@ -1067,18 +1067,26 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       }
       const asyncComposer = args.async === true || args.dispatch === true;
       const targetCountForDispatch = Array.isArray(args.targets) ? args.targets.length : (Array.isArray(args.includePaths) ? args.includePaths.length : 0);
-      const roleCountForDispatch = Array.isArray(args.roles) && args.roles.length ? args.roles.length : (requestedMode === 'file_review' ? 3 : 5);
+      const roleCountForDispatch = Array.isArray(args.roles) && args.roles.length
+        ? args.roles.length
+        : (requestedMode === 'team_review' || requestedMode === 'file_review' ? 3 : 5);
       const estimatedRoleCalls = targetCountForDispatch * roleCountForDispatch;
-      const autoDispatch = args.__composerJobSync !== true && (requestedMode === 'file_review' || requestedMode === 'batch_audit') && estimatedRoleCalls > 10;
-      if ((asyncComposer || autoDispatch) && (requestedMode === 'batch_audit' || requestedMode === 'file_review')) {
+      const heavyReviewMode = ['team_review', 'execution', 'file_review', 'batch_audit'].includes(requestedMode);
+      const autoDispatch = args.__composerJobSync !== true && heavyReviewMode && estimatedRoleCalls > 10;
+      if ((asyncComposer || autoDispatch) && heavyReviewMode) {
         const projectSlug = projectSlugFromArgs(args);
-        return dispatchComposerJob({
-          hermesRoot: ctx.hermesRoot,
-          projectSlug,
-          mode: requestedMode,
-          question,
-          run: () => Promise.resolve(createToolHandlers(ctx).parallel_composer_chain({ ...args, async: false, dispatch: false, __composerJobSync: true })) as Promise<unknown>,
-        });
+        return {
+          ...dispatchComposerJob({
+            hermesRoot: ctx.hermesRoot,
+            projectSlug,
+            mode: requestedMode,
+            question,
+            run: () => Promise.resolve(createToolHandlers(ctx).parallel_composer_chain({ ...args, async: false, dispatch: false, __composerJobSync: true })) as Promise<unknown>,
+          }),
+          autoDispatched: autoDispatch,
+          dispatchReason: autoDispatch ? `estimatedRoleCalls=${estimatedRoleCalls} exceeds sync threshold 10` : 'explicit async/dispatch requested',
+          estimatedRoleCalls,
+        };
       }
 
       // Redirect to v2 HTTP server unless pmApproved or allowMcpHeavy
@@ -1178,21 +1186,26 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         const packAllowedFiles = Array.from(new Set((result.executorTaskPack?.tasks || []).flatMap(t => t.files))).slice(0, 50);
         const effectiveAllowedFiles = requestedAllowedFiles.length ? requestedAllowedFiles : packAllowedFiles;
         const shouldRunExecutor = args.executor === true || args.applyPatches === true || (args.safeExecutor === true && requestedCommands.length > 0);
-        const batchExecutorResult = shouldRunExecutor ? await runExecutorPool({
-          task: `parallel_composer_chain batch_audit executor follow-up: ${question}`,
-          patches: [],
-          allowedFiles: effectiveAllowedFiles,
-          pmApproved,
-          approvalScope: typeof args.approvalScope === 'string' ? args.approvalScope.slice(0, 200) : 'parallel_composer_chain batch_audit executor follow-up',
-          safeExecutor: args.safeExecutor === true || requestedCommands.length > 0,
-          externalWorkers: false,
-          workerCount: 1,
-          workerTools: ['opencode'],
-          projectSlug,
-          repoRoot: resolveProjectCwd(projectSlug),
-          hermesRoot: ctx.hermesRoot,
-          commands: requestedCommands,
-        }) : undefined;
+        const batchExecutorReady = result.finalJudge.verdict === 'pass'
+          && result.finalJudge.degraded !== true
+          && effectiveAllowedFiles.length > 0;
+        const batchExecutorResult = shouldRunExecutor && !batchExecutorReady
+          ? { status: 'skipped', reason: `judge_not_ready:${result.finalJudge.verdict}`, patchesApplied: 0 }
+          : shouldRunExecutor ? await runExecutorPool({
+            task: `parallel_composer_chain batch_audit executor follow-up: ${question}`,
+            patches: [],
+            allowedFiles: effectiveAllowedFiles,
+            pmApproved,
+            approvalScope: typeof args.approvalScope === 'string' ? args.approvalScope.slice(0, 200) : 'parallel_composer_chain batch_audit executor follow-up',
+            safeExecutor: args.safeExecutor === true || requestedCommands.length > 0,
+            externalWorkers: false,
+            workerCount: 1,
+            workerTools: ['opencode'],
+            projectSlug,
+            repoRoot: resolveProjectCwd(projectSlug),
+            hermesRoot: ctx.hermesRoot,
+            commands: requestedCommands,
+          }) : undefined;
         return {
           mode: 'batch_audit',
           pmGated: true,
@@ -1256,26 +1269,28 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         const requestedAllowedFiles = safeFilesList(args.allowedFiles);
         const effectiveAllowedFiles = requestedAllowedFiles.length ? requestedAllowedFiles : result.aggregate.allowedFiles.slice(0, 50);
         const shouldRunExecutor = args.executor === true || args.applyPatches === true || (args.safeExecutor === true && requestedCommands.length > 0);
-        const fileReviewExecutorResult = shouldRunExecutor ? await runExecutorPool({
-          task: `parallel_composer_chain file_review executor follow-up: ${question}`,
-          patches: [],
-          allowedFiles: effectiveAllowedFiles,
-          pmApproved,
-          approvalScope: typeof args.approvalScope === 'string' ? args.approvalScope.slice(0, 200) : 'parallel_composer_chain file_review executor follow-up',
-          safeExecutor: args.safeExecutor === true || requestedCommands.length > 0,
-          externalWorkers: false,
-          workerCount: 1,
-          workerTools: ['opencode'],
-          projectSlug,
-          repoRoot: resolveProjectCwd(projectSlug),
-          hermesRoot: ctx.hermesRoot,
-          commands: requestedCommands,
-        }) : undefined;
         const fileReviewExecutorReady = result.aggregate.executorReady
           && result.tasks.length > 0
           && result.tasks.every(t => t.judge.verdict === 'pass')
           && result.tasks.every(t => !t.judge.skipped && !t.judge.degraded)
           && result.tasks.every(t => t.roles.every(r => r.findings.length === 0));
+        const fileReviewExecutorResult = shouldRunExecutor && !fileReviewExecutorReady
+          ? { status: 'skipped', reason: 'judge_not_ready', patchesApplied: 0 }
+          : shouldRunExecutor ? await runExecutorPool({
+            task: `parallel_composer_chain file_review executor follow-up: ${question}`,
+            patches: [],
+            allowedFiles: effectiveAllowedFiles,
+            pmApproved,
+            approvalScope: typeof args.approvalScope === 'string' ? args.approvalScope.slice(0, 200) : 'parallel_composer_chain file_review executor follow-up',
+            safeExecutor: args.safeExecutor === true || requestedCommands.length > 0,
+            externalWorkers: false,
+            workerCount: 1,
+            workerTools: ['opencode'],
+            projectSlug,
+            repoRoot: resolveProjectCwd(projectSlug),
+            hermesRoot: ctx.hermesRoot,
+            commands: requestedCommands,
+          }) : undefined;
         const fileReviewAggregate = { ...result.aggregate, executorReady: fileReviewExecutorReady };
         return {
           mode: 'file_review',
@@ -1401,6 +1416,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
       const chainStartMs = Date.now();
       const globalTimeoutMs = 55_000;
+      let globalTimeout: ReturnType<typeof setTimeout> | undefined;
       const chainResults = await Promise.race([
         runParallelComposerChain({
           llm: ctx.llm,
@@ -1431,8 +1447,12 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           staggerMs,
           maxRetries,
           enableFallback,
+        }).finally(() => {
+          if (globalTimeout) clearTimeout(globalTimeout);
         }),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`parallel_composer_chain global timeout after ${(Date.now() - chainStartMs) / 1000}s (limit 55s). Reduce roles or increase LLM speed.`)), globalTimeoutMs)),
+        new Promise<never>((_, reject) => {
+          globalTimeout = setTimeout(() => reject(new Error(`parallel_composer_chain global timeout after ${(Date.now() - chainStartMs) / 1000}s (limit 55s). Reduce roles or increase LLM speed.`)), globalTimeoutMs);
+        }),
       ]);
 
       // Quality evaluation
