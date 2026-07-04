@@ -92,6 +92,9 @@ ApplaragonwwwJS-Projecthermes/
 # === Artifact lifecycle (added 2026-06-21) ===
 # See projects/_hermes/business_flow_briefs/hermes-v2-artifact-lifecycle.md
 # Layer 1 — Hermes runtime spool (raw, regenerable, NEVER git)
+audit/ledger.jsonl
+config/project-profiles.json
+model-llm.txt
 Hermes/.registry/
 Hermes/evidence/
 Hermes/tmp/
