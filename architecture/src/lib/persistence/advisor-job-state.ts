@@ -144,7 +144,7 @@ export class AdvisorJobManager {
 
   private appendJobLog(event: Record<string, unknown>): void {
     try {
-      const dir = join(this.deps.hermesRoot, 'Hermes', 'evidence', 'advisor-runs');
+      const dir = join(this.deps.hermesRoot, 'projects', 'hermes', 'runtime', 'evidence', 'advisor-runs');
       mkdirSync(dir, { recursive: true });
       appendFileSync(join(dir, 'job-log.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n', 'utf8');
     } catch {

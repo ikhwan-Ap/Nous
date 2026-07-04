@@ -353,19 +353,31 @@ Files to change:
 - No DB schema change unless PM separately approves feedback/rationale migration.
 - No deletion of legacy residue without PM cleanup approval.
 
-## Source files verified
+## Source files verified (post-implementation 2026-07-04)
 
-| File | Line | Concern |
-|------|------|---------|
-| `artifact-registry.ts` | 78 | Global index path `projects/.registry` |
-| `artifact-registry.ts` | 80 | `ensureDir()` recreates on every instantiation |
-| `artifact-registry.ts` | 94 | Per-project case dir (correct) |
-| `search.ts` | 66 | Source root `projects/.registry` (wrong) |
-| `search.ts` | 67 | Source `Hermes/` (legacy) |
-| `search.ts` | 126 | `isPromotedEvidencePath()` regex (correct) |
-| `dashboard-payloads.ts` | 135 | Reads `Hermes/evidence` (legacy) |
-| `compression-cache.ts` | 75 | `data/compression-cache` (correct) |
-| `gate.ts` | 63 | `data/hermes_gate_state.json` (correct) |
-| `feedback-loop.ts` | 61 | `data/feedback-loop-state.json` (correct) |
-| `decision-rationale.ts` | 28 | `data/decision_rationale.json` (correct) |
-| `.gitignore` | 94-98 | Missing `Hermes/.registry/` |
+| File | Line | Status |
+|------|------|--------|
+| `artifact-registry.ts` | 79 | FIXED → `projects/_global/runtime/evidence/composer/.registry` |
+| `artifact-registry.ts` | 81 | FIXED → legacy fallback read-only |
+| `artifact-registry.ts` | 94 | OK → per-project case dir |
+| `search.ts` | 66 | FIXED → `projects/<slug>/runtime/evidence/composer/.registry` |
+| `search.ts` | 67 | FIXED → `project_hermes_workspace` removed |
+| `search.ts` | 124-126 | OK → `isPromotedEvidencePath()` regex correct |
+| `dashboard-payloads.ts` | 147 | FIXED → reads `projects/hermes/runtime/evidence/` |
+| `advisor-job-state.ts` | 147 | FIXED → writes `projects/hermes/runtime/evidence/advisor-runs` |
+| `compression-cache.ts` | 75 | OK → `data/compression-cache` |
+| `gate.ts` | 63 | OK → `data/hermes_gate_state.json` |
+| `feedback-loop.ts` | 61 | OK → `data/feedback-loop-state.json` |
+| `decision-rationale.ts` | 28 | OK → `data/decision_rationale.json` |
+| `.gitignore` | 95 | FIXED → `Hermes/.registry/` added |
+| `.gitignore` | 114 | FIXED → `data/projects/` added |
+
+## Filesystem verification (2026-07-04)
+
+| Path | Status |
+|------|--------|
+| `projects/.registry/cases.json` | DELETED (no longer exists) |
+| `Hermes/` folder | DELETED (no longer exists) |
+| `data/projects/` | EMPTY (zero files, dirs only) |
+| `projects/_global/runtime/evidence/composer/.registry/` | ACTIVE (canonical index) |
+| `projects/hermes/runtime/evidence/composer/.registry/R001-R009/` | ACTIVE (per-project cases) |
