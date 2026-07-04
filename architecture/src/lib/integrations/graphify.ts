@@ -1,8 +1,8 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'path';
-import { projectRoot, listKnownProjects } from '../core/domain.js';
+import { projectRoot } from '../core/domain.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -115,32 +115,36 @@ async function runGraphify(
   return { stdout: String(result.stdout), stderr: String(result.stderr) };
 }
 
-// Graphify 0.15.x writes output to <scan-path>/.graphify/ (was <scan-path>/graphify-out/ in 0.8.x).
-// We mirror that: per-project output lives inside the project root (preferred when registered).
-// Legacy fallbacks: hermes/projects/<slug>/.graphify/ then ./graphify-out/ for projects not yet migrated.
+function safeProjectSlug(projectSlug: string): string {
+  return (projectSlug || '_hermes').replace(/[^a-z0-9_-]/gi, '_');
+}
+
+export function projectRuntimeDir(hermesRoot: string, projectSlug: string): string {
+  return join(hermesRoot, 'projects', safeProjectSlug(projectSlug), 'runtime');
+}
+
+export function resolveRegisteredProjectRoot(projectSlug: string): string | null {
+  return projectRoot(projectSlug);
+}
+
 function legacyGraphifyOutDir(hermesRoot: string, projectSlug: string): string {
-  return join(hermesRoot, 'projects', projectSlug, 'graphify-out');
+  return join(hermesRoot, 'projects', safeProjectSlug(projectSlug), 'graphify-out');
 }
 
 function legacyHermesGraphifyDir(hermesRoot: string, projectSlug: string): string {
-  return join(hermesRoot, 'projects', projectSlug, '.graphify');
+  return join(hermesRoot, 'projects', safeProjectSlug(projectSlug), '.graphify');
 }
 
 export function graphifyOutputDir(hermesRoot: string, projectSlug: string): string {
   const root = projectRoot(projectSlug);
-  // 0.15.x canonical: <projectRoot>/.graphify/
-  const preferred = root ? join(root, '.graphify') : legacyHermesGraphifyDir(hermesRoot, projectSlug);
-  // 0.15.x in hermes mirror: hermes/projects/<slug>/.graphify/  (post migrate-state target)
-  const hermesMirror = legacyHermesGraphifyDir(hermesRoot, projectSlug);
-  // 0.8.x legacy: <projectRoot>/graphify-out/
-  const legacyProj = root ? join(root, 'graphify-out') : '';
-  // 0.8.x mirror: hermes/projects/<slug>/graphify-out/
-  const legacyHermes = legacyGraphifyOutDir(hermesRoot, projectSlug);
-  const candidates = [preferred, hermesMirror, legacyProj, legacyHermes].filter(Boolean) as string[];
+  const canonical = join(projectRuntimeDir(hermesRoot, projectSlug), 'graphify');
+  const legacyTargetGraphify = root ? join(root, '.graphify') : '';
+  const legacyTargetOut = root ? join(root, 'graphify-out') : '';
+  const candidates = [canonical, legacyHermesGraphifyDir(hermesRoot, projectSlug), legacyGraphifyOutDir(hermesRoot, projectSlug), legacyTargetGraphify, legacyTargetOut].filter(Boolean) as string[];
   for (const c of candidates) {
     if (existsSync(join(c, 'graph.json')) || existsSync(join(c, 'GRAPH_TREE.html')) || existsSync(join(c, 'GRAPH_REPORT.md'))) return c;
   }
-  return preferred;
+  return canonical;
 }
 
 function graphifyOutPath(hermesRoot: string, projectSlug: string): string {
@@ -156,15 +160,9 @@ function resolveWorkspacePath(hermesRoot: string, inputPath: string): string {
   const workspaceRoot = resolve(hermesRoot, '..');
   const target = isAbsolute(inputPath) ? resolve(inputPath) : resolve(workspaceRoot, inputPath);
   if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error('path must be an existing directory');
-  // Accept if under traditional sibling workspace (legacy behaviour)
-  if (isInsideRoot(target, workspaceRoot)) return target;
-  // Accept if target equals or is inside any registered project root (multi-project)
-  const known = listKnownProjects();
-  for (const p of known) {
-    const root = projectRoot(p.slug);
-    if (root && isInsideRoot(target, resolve(root))) return target;
-  }
-  throw new Error('path must be inside workspace root or a registered project root');
+  const hermes = resolve(hermesRoot);
+  if (isInsideRoot(target, hermes)) throw new Error('refusing to import Hermes internal path as external project');
+  return target;
 }
 
 function countFiles(dir: string, limit = 101): number {
@@ -320,18 +318,19 @@ export function resolveGraphifyIgnore(
   return { source: 'default', stack: 'default', presetUsed: existsSync(fallback) ? fallback : null, projectIgnore: false };
 }
 
-// Optional helper: write the resolved preset to <projectPath>/.graphifyignore.
-// Opt-in only; never overwrites an existing file.
+// Optional helper: write the resolved preset to Hermes runtime, never to target app.
 export function autoWriteGraphifyIgnore(
   hermesRoot: string,
   projectPath: string,
   profileStack?: string | null,
+  projectSlug = 'unknown',
 ): { written: boolean; path: string; resolution: GraphifyIgnoreResolution; reason?: string } {
-  const target = join(projectPath, '.graphifyignore');
+  const target = join(projectRuntimeDir(hermesRoot, projectSlug), 'graphify', 'ignore.generated');
   const resolution = resolveGraphifyIgnore(hermesRoot, projectPath, profileStack);
-  if (resolution.projectIgnore) return { written: false, path: target, resolution, reason: 'already_exists' };
+  if (resolution.projectIgnore) return { written: false, path: join(projectPath, '.graphifyignore'), resolution, reason: 'project_file_exists_read_only' };
   if (!resolution.presetUsed) return { written: false, path: target, resolution, reason: 'no_preset_available' };
   try {
+    mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, readFileSync(resolution.presetUsed, 'utf8'), 'utf8');
     return { written: true, path: target, resolution };
   } catch (err) {
@@ -341,8 +340,8 @@ export function autoWriteGraphifyIgnore(
 
 function requireGraphifyIgnore(
   projectPath: string,
-  opts?: { hermesRoot?: string; profileStack?: string | null; autoWrite?: boolean },
-): { graphifyIgnore: boolean; estimatedFiles: number; warning?: string; resolution?: GraphifyIgnoreResolution; autoWritten?: boolean } {
+  opts?: { hermesRoot?: string; projectSlug?: string; profileStack?: string | null; autoWrite?: boolean },
+): { graphifyIgnore: boolean; estimatedFiles: number; warning?: string; resolution?: GraphifyIgnoreResolution; autoWritten?: boolean; ignorePath?: string } {
   let graphifyIgnore = existsSync(join(projectPath, '.graphifyignore'));
   const estimatedFiles = countFiles(projectPath);
   let resolution: GraphifyIgnoreResolution | undefined;
@@ -352,13 +351,13 @@ function requireGraphifyIgnore(
   if (!graphifyIgnore && opts?.hermesRoot) {
     resolution = resolveGraphifyIgnore(opts.hermesRoot, projectPath, opts.profileStack);
     if (opts.autoWrite && resolution.presetUsed) {
-      const result = autoWriteGraphifyIgnore(opts.hermesRoot, projectPath, opts.profileStack);
+      const result = autoWriteGraphifyIgnore(opts.hermesRoot, projectPath, opts.profileStack, opts.projectSlug);
       autoWritten = result.written;
       if (result.written) graphifyIgnore = true;
     }
   }
   if (!graphifyIgnore && estimatedFiles > 100) {
-    throw new Error('.graphifyignore required before scanning projects with more than 100 files. Set autoWriteGraphifyIgnore=true or add config/graphify-presets/<stack>.gitignore.');
+    throw new Error('Graphify ignore profile required before scanning projects with more than 100 files. Use autoWriteGraphifyIgnore=true to generate projects/<slug>/runtime/graphify/ignore.generated or add a project-owned .graphifyignore manually.');
   }
   return {
     graphifyIgnore,
@@ -366,6 +365,7 @@ function requireGraphifyIgnore(
     warning: graphifyIgnore ? undefined : '.graphifyignore not found; scan allowed because project is small',
     resolution,
     autoWritten,
+    ignorePath: resolution?.projectIgnore ? join(projectPath, '.graphifyignore') : (opts?.hermesRoot && opts?.projectSlug ? join(projectRuntimeDir(opts.hermesRoot, opts.projectSlug), 'graphify', 'ignore.generated') : undefined),
   };
 }
 
@@ -471,23 +471,25 @@ export async function runGraphifyBuild(
   projectSlug: string,
   timeoutMs = 600000,
   buildOpts?: { autoWriteGraphifyIgnore?: boolean; profileStack?: string | null; extraIgnore?: string[] },
-): Promise<{ slug: string; nodes: number; edges: number; treeHtml: boolean; root: string; graphifyIgnore: boolean; estimatedFiles: number; warning?: string; stack?: string; ignoreSource?: string; autoWritten?: boolean; extraIgnoreApplied?: number }> {
+): Promise<{ slug: string; nodes: number; edges: number; treeHtml: boolean; root: string; sourceRoot: string; runtimePath: string; graphifyIgnore: boolean; estimatedFiles: number; warning?: string; stack?: string; ignoreSource?: string; autoWritten?: boolean; extraIgnoreApplied?: number }> {
   const resolvedProjectPath = resolveWorkspacePath(hermesRoot, projectPath);
-  // Graphify 0.15.x writes to <resolvedProjectPath>/.graphify/ regardless of cwd.
-  const outDir = join(resolvedProjectPath, '.graphify');
-  // Tier 2.4: layer profile.extraIgnore[] into the project's .graphifyignore before build.
-  // `graphify update` reads .graphifyignore (gitignore syntax) but has no --exclude flag,
-  // so file-based overlay is the correct seam (cf. semgrep :include, Linguist .gitattributes).
-  const extraIgnoreApplied = applyExtraIgnore(resolvedProjectPath, buildOpts?.extraIgnore ?? []);
+  const runtimeGraphifyDir = join(projectRuntimeDir(hermesRoot, projectSlug), 'graphify');
+  const stagingRoot = join(projectRuntimeDir(hermesRoot, projectSlug), 'graphify-staging');
+  rmSync(stagingRoot, { recursive: true, force: true });
+  copySourceSnapshot(resolvedProjectPath, stagingRoot);
   const preflight = requireGraphifyIgnore(resolvedProjectPath, {
     hermesRoot,
+    projectSlug,
     profileStack: buildOpts?.profileStack ?? null,
     autoWrite: buildOpts?.autoWriteGraphifyIgnore === true,
   });
+  const ignore = writeStagingGraphifyIgnore(hermesRoot, resolvedProjectPath, stagingRoot, projectSlug, buildOpts?.profileStack ?? null, buildOpts?.extraIgnore ?? []);
+  const extraIgnoreApplied = ignore.extraIgnoreApplied;
+  const outDir = join(stagingRoot, '.graphify');
   mkdirSync(outDir, { recursive: true });
   const { stdout } = await runGraphify(
-    ['update', resolvedProjectPath],
-    { timeout: timeoutMs, cwd: resolvedProjectPath, maxBuffer: 10 * 1024 * 1024 },
+    ['update', stagingRoot],
+    { timeout: timeoutMs, cwd: stagingRoot, maxBuffer: 10 * 1024 * 1024 },
   );
   const nodesMatch = stdout.match(/(\d+)\s+nodes/);
   const edgesMatch = stdout.match(/(\d+)\s+edges/);
@@ -506,19 +508,24 @@ export async function runGraphifyBuild(
   const treeHtmlPath = join(outDir, 'GRAPH_TREE.html');
   try {
     await runGraphify(
-      ['tree', '--graph', graphPath, '--output', treeHtmlPath, '--root', resolvedProjectPath, '--label', projectSlug],
-      { timeout: 60000, cwd: resolvedProjectPath },
+      ['tree', '--graph', graphPath, '--output', treeHtmlPath, '--root', stagingRoot, '--label', projectSlug],
+      { timeout: 60000, cwd: stagingRoot },
     );
   } catch (e) {
     // tree generation optional; ignore error
   }
+  const stagingIgnoreExists = existsSync(join(stagingRoot, '.graphifyignore'));
+  copyGraphifyArtifacts(outDir, runtimeGraphifyDir);
+  rmSync(stagingRoot, { recursive: true, force: true });
   return {
     slug: projectSlug,
     nodes,
     edges,
     treeHtml: existsSync(treeHtmlPath),
     root: resolvedProjectPath,
-    graphifyIgnore: preflight.graphifyIgnore,
+    sourceRoot: resolvedProjectPath,
+    runtimePath: runtimeGraphifyDir,
+    graphifyIgnore: preflight.graphifyIgnore || stagingIgnoreExists,
     estimatedFiles: preflight.estimatedFiles,
     warning: preflight.warning,
     stack: preflight.resolution?.stack,
@@ -531,32 +538,46 @@ export async function runGraphifyBuild(
 // Tier 2.4: idempotently merge profile.extraIgnore[] into <projectPath>/.graphifyignore.
 // Patterns are appended under a clearly marked Hermes block so user-authored rules are
 // preserved; existing patterns inside the block are deduped on each run.
-function applyExtraIgnore(projectPath: string, extra: string[]): number {
-  if (!extra || extra.length === 0) return 0;
-  const ignorePath = join(projectPath, '.graphifyignore');
-  const beginMarker = '# >>> hermes:extraIgnore (managed; edit project-profiles.json) >>>';
-  const endMarker = '# <<< hermes:extraIgnore <<<';
-  const existing = existsSync(ignorePath) ? readFileSync(ignorePath, 'utf8') : '';
-  // Strip any prior managed block by splitting on markers (regex-free, robust to CRLF).
-  let stripped = existing;
-  const beginIdx = existing.indexOf(beginMarker);
-  if (beginIdx !== -1) {
-    const endIdx = existing.indexOf(endMarker, beginIdx);
-    if (endIdx !== -1) {
-      const before = existing.slice(0, beginIdx).replace(/\s+$/, '');
-      const after = existing.slice(endIdx + endMarker.length).replace(/^\s+/, '');
-      stripped = before + (before && after ? '\n' : '') + after;
-    }
+function copySourceSnapshot(source: string, dest: string): void {
+  const excluded = new Set(['node_modules', '.git', 'vendor', 'dist', 'build', '.graphify', 'graphify-out']);
+  mkdirSync(dest, { recursive: true });
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    if (excluded.has(entry.name)) continue;
+    const from = join(source, entry.name);
+    const to = join(dest, entry.name);
+    if (entry.isDirectory()) copySourceSnapshot(from, to);
+    else if (entry.isFile()) copyFileSync(from, to);
   }
-  const cleanPatterns = Array.from(new Set(extra.map((p) => p.trim()).filter(Boolean)));
-  if (cleanPatterns.length === 0) {
-    if (stripped !== existing) writeFileSync(ignorePath, stripped.endsWith('\n') ? stripped : stripped + '\n', 'utf8');
-    return 0;
+}
+
+function copyGraphifyArtifacts(fromDir: string, toDir: string): void {
+  if (!existsSync(fromDir)) return;
+  rmSync(toDir, { recursive: true, force: true });
+  mkdirSync(toDir, { recursive: true });
+  for (const entry of readdirSync(fromDir, { withFileTypes: true })) {
+    const from = join(fromDir, entry.name);
+    const to = join(toDir, entry.name);
+    if (entry.isDirectory()) copyGraphifyArtifacts(from, to);
+    else if (entry.isFile()) copyFileSync(from, to);
   }
-  const block = [beginMarker, ...cleanPatterns, endMarker].join('\n');
-  const head = stripped === '' ? '' : (stripped.endsWith('\n') ? stripped : stripped + '\n');
-  writeFileSync(ignorePath, head + block + '\n', 'utf8');
-  return cleanPatterns.length;
+}
+
+function writeStagingGraphifyIgnore(hermesRoot: string, sourcePath: string, stagingPath: string, projectSlug: string, profileStack?: string | null, extra: string[] = []): GraphifyIgnoreResolution & { path: string; extraIgnoreApplied: number } {
+  const resolution = resolveGraphifyIgnore(hermesRoot, sourcePath, profileStack);
+  const parts: string[] = [];
+  if (resolution.projectIgnore) parts.push(readFileSync(join(sourcePath, '.graphifyignore'), 'utf8'));
+  else if (resolution.presetUsed) parts.push(readFileSync(resolution.presetUsed, 'utf8'));
+  const cleanExtra = Array.from(new Set(extra.map((p) => p.trim()).filter(Boolean)));
+  if (cleanExtra.length) parts.push(['# >>> hermes:extraIgnore >>>', ...cleanExtra, '# <<< hermes:extraIgnore <<<'].join('\n'));
+  const content = parts.filter(Boolean).join('\n').trim() + '\n';
+  const stagingIgnore = join(stagingPath, '.graphifyignore');
+  if (content.trim()) {
+    writeFileSync(stagingIgnore, content, 'utf8');
+    const generated = join(projectRuntimeDir(hermesRoot, projectSlug), 'graphify', 'ignore.generated');
+    mkdirSync(dirname(generated), { recursive: true });
+    writeFileSync(generated, content, 'utf8');
+  }
+  return { ...resolution, path: stagingIgnore, extraIgnoreApplied: cleanExtra.length };
 }
 
 export interface GraphifyNotesResult {

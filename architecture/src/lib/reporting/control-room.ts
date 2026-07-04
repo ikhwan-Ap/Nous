@@ -40,6 +40,15 @@ export function validateProjectSlug(slug: string): string {
   return normalized;
 }
 
+export function isValidProjectSlug(slug: string): boolean {
+  try {
+    validateProjectSlug(slug);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface TopicImportInput {
   topic: string;
   label?: string;
@@ -164,12 +173,41 @@ export function projectsRoot(hermesRoot: string): string {
   return resolve(process.env.HERMES_PROJECTS_ROOT || resolve(hermesRoot, '..', '..'));
 }
 
+export function projectRuntimeDir(hermesRoot: string, projectSlug: string): string {
+  return join(hermesRoot, 'projects', validateProjectSlug(projectSlug), 'runtime');
+}
+
+export function projectRuntimeProfilePath(hermesRoot: string, projectSlug: string): string {
+  return join(projectRuntimeDir(hermesRoot, projectSlug), 'profile.json');
+}
+
+export function writeProjectRuntimeProfile(hermesRoot: string, input: { slug: string; name: string; root: string; stack: ProjectStackInfo }): string {
+  const slug = validateProjectSlug(input.slug);
+  const file = projectRuntimeProfilePath(hermesRoot, slug);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({
+    slug,
+    name: input.name,
+    root: input.root.replace(/\\/g, '/'),
+    rootMode: 'external-readonly',
+    stack: input.stack.stack,
+    languages: input.stack.languages,
+    frameworks: input.stack.frameworks,
+    markers: input.stack.markers,
+    updatedAt: new Date().toISOString(),
+  }, null, 2) + '\n', 'utf8');
+  return file;
+}
+
 function resolveImportPath(hermesRoot: string, inputPath: string): string {
   const root = projectsRoot(hermesRoot);
-  const target = isAbsolute(inputPath) ? resolve(inputPath) : resolve(root, inputPath);
-  const rel = relative(root, target);
-  if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('path must be inside projects root');
+  const legacyRoot = resolve(hermesRoot, '..');
+  const target = isAbsolute(inputPath)
+    ? resolve(inputPath)
+    : (existsSync(resolve(root, inputPath)) ? resolve(root, inputPath) : resolve(legacyRoot, inputPath));
   if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error('path must be an existing directory');
+  const hermes = resolve(hermesRoot);
+  if (relative(hermes, target).startsWith('..') === false) throw new Error('refusing to import Hermes internal path as external project');
   return target;
 }
 
@@ -336,19 +374,24 @@ function appendUniqueAuditEvents(file: string, events: Array<Record<string, unkn
   return written;
 }
 
-export function refreshAuditAggregate(hermesRoot: string): { path: string; events: number } {
+export function refreshAuditAggregate(hermesRoot: string): { path: string; events: number; skipped: string[] } {
   const projectsDir = join(hermesRoot, 'projects');
   const aggregate = auditLedgerPath(hermesRoot);
   const events: Array<Record<string, unknown>> = [];
+  const skipped: string[] = [];
   if (existsSync(projectsDir)) {
     for (const entry of readdirSync(projectsDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
+      if (!isValidProjectSlug(entry.name)) {
+        skipped.push(entry.name);
+        continue;
+      }
       events.push(...parseAuditLedger(projectRuntimeAuditLedgerPath(hermesRoot, entry.name)));
     }
   }
   events.sort((a, b) => String(a.ts || '').localeCompare(String(b.ts || '')));
   writeAuditLedger(aggregate, events);
-  return { path: aggregate, events: events.length };
+  return { path: aggregate, events: events.length, skipped };
 }
 
 export function migrateLegacyAuditLedger(hermesRoot: string, fallbackProjectSlug = 'global'): { sourcePath: string; aggregatePath: string; read: number; written: number; projects: Record<string, number> } {

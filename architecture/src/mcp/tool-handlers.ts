@@ -1066,14 +1066,18 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         throw new Error('batch_audit requires pmApproved=true and explicit includePaths/patterns/roles; expensive PM-gated rare mode.');
       }
       const asyncComposer = args.async === true || args.dispatch === true;
-      if (asyncComposer && (requestedMode === 'batch_audit' || requestedMode === 'file_review')) {
+      const targetCountForDispatch = Array.isArray(args.targets) ? args.targets.length : (Array.isArray(args.includePaths) ? args.includePaths.length : 0);
+      const roleCountForDispatch = Array.isArray(args.roles) && args.roles.length ? args.roles.length : (requestedMode === 'file_review' ? 3 : 5);
+      const estimatedRoleCalls = targetCountForDispatch * roleCountForDispatch;
+      const autoDispatch = args.__composerJobSync !== true && (requestedMode === 'file_review' || requestedMode === 'batch_audit') && estimatedRoleCalls > 10;
+      if ((asyncComposer || autoDispatch) && (requestedMode === 'batch_audit' || requestedMode === 'file_review')) {
         const projectSlug = projectSlugFromArgs(args);
         return dispatchComposerJob({
           hermesRoot: ctx.hermesRoot,
           projectSlug,
           mode: requestedMode,
           question,
-          run: () => Promise.resolve(createToolHandlers(ctx).parallel_composer_chain({ ...args, async: false, dispatch: false })) as Promise<unknown>,
+          run: () => Promise.resolve(createToolHandlers(ctx).parallel_composer_chain({ ...args, async: false, dispatch: false, __composerJobSync: true })) as Promise<unknown>,
         });
       }
 
@@ -1200,6 +1204,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           batches: result.batches.length,
           severityCounts: result.severityCounts,
           finalJudge: result.finalJudge,
+          artifactPath: result.artifactPath,
+          fullArtifactPath: result.artifactPath,
           findings: result.findings.slice(0, 100),
           pipelineNotes: result.pipelineNotes.slice(0, 100),
           normalizedReport: result.normalizedReport,
@@ -1238,7 +1244,11 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           maxFileChars: typeof args.maxFileChars === 'number' ? args.maxFileChars : 6000,
           maxContextChars: typeof args.maxContextChars === 'number' ? args.maxContextChars : 16000,
           evidenceMode: args.evidenceMode === 'project_evidence' ? 'project_evidence' : 'packet_only',
-          persistAggregate: args.persistAggregate === true,
+          judgeMode: ['heuristic', 'llm', 'hybrid', 'both'].includes(String(args.judgeMode))
+            ? String(args.judgeMode) as 'heuristic' | 'llm' | 'hybrid' | 'both'
+            : 'heuristic',
+          judge: args.judge !== false,
+          persistAggregate: args.persistAggregate !== false,
           autoWireExecutor: args.autoWireExecutor === true,
           allowedFiles: safeFilesList(args.allowedFiles),
         });
@@ -1261,14 +1271,23 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           hermesRoot: ctx.hermesRoot,
           commands: requestedCommands,
         }) : undefined;
+        const fileReviewExecutorReady = result.aggregate.executorReady
+          && result.tasks.length > 0
+          && result.tasks.every(t => t.judge.verdict === 'pass')
+          && result.tasks.every(t => !t.judge.skipped && !t.judge.degraded)
+          && result.tasks.every(t => t.roles.every(r => r.findings.length === 0));
+        const fileReviewAggregate = { ...result.aggregate, executorReady: fileReviewExecutorReady };
         return {
           mode: 'file_review',
           question: result.question,
           totalTasks: result.tasks.length,
           totalElapsedMs: result.totalElapsedMs,
           summary: result.summary,
-          aggregate: result.aggregate,
+          aggregate: fileReviewAggregate,
           scheduler: result.scheduler,
+          artifactPath: result.artifactPath,
+          fullArtifactPath: result.artifactPath,
+          persistence: result.persistence,
           tasks: result.tasks.map(t => ({
             target: t.target,
             verdict: t.judge.verdict,
@@ -1277,6 +1296,11 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
             conflicts: t.judge.conflicts,
             blockers: t.judge.blockers,
             allowedFiles: t.judge.allowedFiles,
+            judgeMode: t.judge.judgeMode,
+            judgeEngine: t.judge.mode,
+            judgeSkipped: t.judge.skipped,
+            judgeDegraded: t.judge.degraded,
+            judgeFallbackUsed: t.judge.fallbackUsed,
             roleCount: t.roles.length,
             findings: t.roles.flatMap(r => r.findings.map(f => ({ ...f, role: r.role, target: t.target }))).slice(0, 50),
             roles: t.roles.map(r => ({
@@ -1289,17 +1313,18 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
               parseError: r.parseError,
               summary: r.summary,
               findings: r.findings,
+              coverage: r.coverage,
             })),
           })),
-          executorReady: result.aggregate.executorReady,
-          executorPack: result.aggregate.executorReady ? {
-            allowedFiles: result.aggregate.allowedFiles,
+          executorReady: fileReviewAggregate.executorReady,
+          executorPack: fileReviewAggregate.executorReady ? {
+            allowedFiles: fileReviewAggregate.allowedFiles,
             tasks: result.tasks.map(t => ({ target: t.target, verdict: t.judge.verdict, blockers: t.judge.blockers })),
           } : undefined,
           executorResult: fileReviewExecutorResult,
           note: fileReviewExecutorResult
             ? 'One-gate file_review completed and executor_pool follow-up ran.'
-            : (result.aggregate.executorReady ? 'Aggregate clean. Pass executor=true + commands/allowedFiles to run executor_pool from this gate.' : 'Some tasks need review. Check tasks array for details.'),
+            : (fileReviewAggregate.executorReady ? 'Aggregate clean. Pass executor=true + commands/allowedFiles to run executor_pool from this gate.' : 'Some tasks need review. Check tasks array for details.'),
         };
       }
 

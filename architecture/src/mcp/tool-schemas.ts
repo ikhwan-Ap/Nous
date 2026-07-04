@@ -390,7 +390,7 @@ export const TOOLS = [
         evidenceWorkerTools: { type: 'array', items: { type: 'string', enum: ['opencode', 'claude-code'] }, description: 'Allowed read-only evidence worker tools.' },
         evidenceWorkerCount: { type: 'number', description: 'Max read-only evidence workers per role (1-3).' },
         evidenceWorkerTimeoutMs: { type: 'number', description: 'Read-only evidence worker timeout per role. Default 45000ms.' },
-        judgeMode: { type: 'string', enum: ['heuristic', 'llm', 'both'], description: 'batch_audit only: judge mode for project forensics. Default both.' },
+        judgeMode: { type: 'string', enum: ['heuristic', 'llm', 'hybrid', 'both'], description: 'Judge mode. file_review defaults heuristic; batch_audit defaults both.' },
         batchSize: { type: 'number', description: 'batch_audit only: files per batch. Default 12.' },
         maxBatches: { type: 'number', description: 'batch_audit only: max file batches. Default 8.' },
         prepareExecutorPack: { type: 'boolean', description: 'batch_audit only: prepare executor task pack from confirmed findings. Does not execute.' },

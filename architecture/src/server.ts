@@ -23,7 +23,7 @@ import { reconcileHighRisk } from './lib/tools/reconcile.js';
 import { searchSourcesForTopic, searchSources } from './lib/search/search.js';
 import { getRegistryIndex } from './lib/search/registry-index.js';
 import { storeFeedback } from './lib/conversation/memory.js';
-import { backupStatus, buildProjectImportFromPath, controlRoomHealth, detectProjectStack, detectProjectStackAt, importProject, listProjects as listControlRoomProjects, projectsRoot, readAuditEvents, riskLogs, sessions as listControlRoomSessions, tokenMetrics, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, ingestAuditEventToMemory, learningLoopStatus } from './lib/reporting/control-room.js';
+import { backupStatus, buildProjectImportFromPath, controlRoomHealth, detectProjectStack, detectProjectStackAt, importProject, listProjects as listControlRoomProjects, projectsRoot, readAuditEvents, riskLogs, sessions as listControlRoomSessions, tokenMetrics, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, ingestAuditEventToMemory, learningLoopStatus, writeProjectRuntimeProfile } from './lib/reporting/control-room.js';
 import { acknowledgeAlertById, acknowledgeAlertsBulk, createAlert, listAlerts, type AlertSeverity } from './lib/reporting/alerts.js';
 import { getWorkspaceSession, initWorkspaceSession, switchProject as switchWorkspaceProject, type WorkspaceState, type EventSource } from './lib/conversation/workspace-state.js';
 import { checkGraphifyStatus, generateGraphifyNotes, graphifyOutputDir, runGraphifyBuild, runGraphifyQuery } from './lib/integrations/graphify.js';
@@ -659,29 +659,12 @@ function resolveProjectRootSafe(slug: string): string {
   return join(HERMES_REPO_ROOT, '..', slug);
 }
 
-function upsertProjectProfile(input: { slug?: string; name?: string; root?: string; stack?: { stack?: string; languages?: string[]; frameworks?: string[]; markers?: string[] } }): void {
-  if (!input.slug || !input.root || !existsSync(input.root)) return;
-  const configPath = join(HERMES_REPO_ROOT, 'config', 'project-profiles.json');
-  const current = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown> : {};
-  const previous = (current[input.slug] && typeof current[input.slug] === 'object') ? current[input.slug] as Record<string, unknown> : {};
-  current[input.slug] = {
-    ...previous,
-    label: String(previous.label || input.name || input.slug),
-    root: input.root.replace(/\\/g, '/'),
-    stack: input.stack?.stack || previous.stack || 'unknown',
-    graphifyPath: previous.graphifyPath ?? null,
-    smokeChecklist: previous.smokeChecklist ?? null,
-    runtimeProbe: previous.runtimeProbe ?? null,
-    gates: Array.isArray(previous.gates) ? previous.gates : [],
-    keywords: Array.isArray(previous.keywords) ? previous.keywords : [input.slug],
-  };
-  writeFileSync(configPath, JSON.stringify(current, null, 2) + '\n', 'utf8');
-}
-
 async function importProjectAndPersistProfile(databaseUrl: string, input: Parameters<typeof importProject>[1]) {
   const result = await importProject(databaseUrl, input);
-  const importMeta = input as Parameters<typeof importProject>[1] & { root?: string; stack?: { stack?: string; languages?: string[]; frameworks?: string[]; markers?: string[] } };
-  upsertProjectProfile({ slug: result.slug, name: result.name, root: importMeta.root, stack: importMeta.stack });
+  const importMeta = input as Parameters<typeof importProject>[1] & { root?: string; stack?: { stack: string; languages: string[]; frameworks: string[]; markers: string[]; rootExists?: boolean } };
+  if (importMeta.root && existsSync(importMeta.root) && importMeta.stack) {
+    writeProjectRuntimeProfile(HERMES_REPO_ROOT, { slug: result.slug, name: result.name, root: importMeta.root, stack: { ...importMeta.stack, rootExists: importMeta.stack.rootExists ?? true } });
+  }
   return result;
 }
 
@@ -703,7 +686,10 @@ async function listProjectsWithProfiles(databaseUrl: string, hermesRoot: string)
     });
   }
   for (const project of dbProjects as Array<Record<string, unknown>>) {
-    bySlug.set(String(project.slug), { ...bySlug.get(String(project.slug)), ...project });
+    const existing = bySlug.get(String(project.slug));
+    const merged = { ...existing, ...project };
+    if (existing && existing.rootExists === true) merged.rootExists = true;
+    bySlug.set(String(project.slug), merged);
   }
   return [...bySlug.values()].sort((a, b) => String(a.name || a.label || a.slug).localeCompare(String(b.name || b.label || b.slug)));
 }

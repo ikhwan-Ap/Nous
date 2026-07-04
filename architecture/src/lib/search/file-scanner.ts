@@ -30,6 +30,10 @@ export interface ScanScopeResult {
     patterns: string[];
     includeExtensions: string[];
   };
+  limits: {
+    maxFileChars: number;
+    maxFiles: number;
+  };
   files: string[];
   skipped: Array<{ path: string; reason: string }>;
   diagnostics: string[];
@@ -86,7 +90,8 @@ function hasExtension(file: string, extensions: string[]): boolean {
 function buildFileBlock(cwd: string, file: string, maxFileChars: number): string {
   try {
     const content = readFileSync(join(cwd, file), 'utf8');
-    return [`### ${file}`, content.slice(0, maxFileChars)].join('\n');
+    const truncated = content.length > maxFileChars;
+    return [`### ${file}`, content.slice(0, maxFileChars), truncated ? `[truncated: ${content.length - maxFileChars} chars omitted]` : ''].filter(Boolean).join('\n');
   } catch {
     return `### ${file}\n[unreadable]`;
   }
@@ -106,6 +111,8 @@ export function resolveScanScope(cwd: string, opts: ScanOptions): ScanScopeResul
   const requestedExcludePaths = (opts.excludePaths || []).map(norm).filter(Boolean);
   const requestedPatterns = (opts.patterns || []).map(norm).filter(Boolean);
   const extensions = opts.includeExtensions?.length ? opts.includeExtensions : DEFAULT_EXTENSIONS;
+  const maxFileChars = opts.maxFileChars || 6000;
+  const maxFiles = opts.maxFiles || 100;
   const diagnostics: string[] = [];
   const skipped: Array<{ path: string; reason: string }> = [];
 
@@ -114,6 +121,7 @@ export function resolveScanScope(cwd: string, opts: ScanOptions): ScanScopeResul
       cwd,
       requested: { targets: requestedTargets, includePaths: requestedIncludePaths, excludePaths: requestedExcludePaths, patterns: requestedPatterns, includeExtensions: extensions },
       normalized: { includePaths: [], excludePaths: [], patterns: requestedPatterns, includeExtensions: extensions },
+      limits: { maxFileChars, maxFiles },
       files: [],
       skipped,
       diagnostics: [`cwd not found: ${cwd}`],
@@ -160,7 +168,7 @@ export function resolveScanScope(cwd: string, opts: ScanOptions): ScanScopeResul
     }
   }
 
-  const selected = [...new Set(files)].slice(0, opts.maxFiles || 100);
+  const selected = [...new Set(files)].slice(0, maxFiles);
   if (files.length > selected.length) diagnostics.push(`truncated files from ${files.length} to ${selected.length}`);
   if (!selected.length) diagnostics.push('no files matched scan scope');
 
@@ -168,6 +176,7 @@ export function resolveScanScope(cwd: string, opts: ScanOptions): ScanScopeResul
     cwd,
     requested: { targets: requestedTargets, includePaths: requestedIncludePaths, excludePaths: requestedExcludePaths, patterns: requestedPatterns, includeExtensions: extensions },
     normalized: { includePaths, excludePaths, patterns, includeExtensions: extensions },
+    limits: { maxFileChars, maxFiles },
     files: selected,
     skipped,
     diagnostics,

@@ -60,6 +60,7 @@ test('task_swarm: runs real implementation across repo files with windowed concu
     for (const task of result.tasks) {
       assert.equal(task.roles.length, 2);
       assert.ok(task.roles.every((role) => role.status === 'ok'));
+      assert.ok(task.roles.every((role) => role.coverage?.filesSeen.includes(task.target)));
       assert.ok(task.judge.verdict);
       assert.deepEqual(task.judge.allowedFiles, [task.target]);
     }
@@ -89,7 +90,7 @@ test('task_swarm: drops unsafe targets and reports aggregate readiness', async (
 
     assert.equal(result.tasks.length, 1);
     assert.equal(result.tasks[0].target, 'src/Component1.ts');
-    assert.equal(result.aggregate.executorReady, true);
+    assert.equal(result.aggregate.executorReady, false);
     assert.deepEqual(result.aggregate.allowedFiles, ['src/Component1.ts']);
   } finally {
     rmSync(repo, { recursive: true, force: true });
@@ -154,6 +155,7 @@ test('task_swarm: malformed findings JSON sets parseError and needs review', asy
 
     assert.equal(result.tasks[0].roles[0].parseError, 'invalid findings JSON');
     assert.equal(result.tasks[0].judge.verdict, 'needs_review');
+    assert.equal(result.aggregate.executorReady, false);
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
@@ -184,7 +186,7 @@ test('task_swarm: persists aggregate artifact when requested', async () => {
 
     assert.ok(result.artifactPath);
     assert.ok(existsSync(result.artifactPath || ''));
-    assert.equal(result.artifactPath, join(repo, 'projects', 'test-project', 'runtime', 'evidence', 'task-swarm', 'test-run.json'));
+    assert.equal(result.artifactPath, join(repo, 'projects', 'test-project', 'runtime', 'evidence', 'composer', 'file-review', 'test-run.json'));
     assert.match(readFileSync(result.artifactPath || '', 'utf8'), /Review and persist/);
     assert.deepEqual(result.persistence, { ok: false, error: 'no_database_url' });
   } finally {
@@ -279,6 +281,32 @@ test('task_swarm: spreads file_review work across configured model slots', async
   }
 });
 
+test('task_swarm: passes abort signal into LLM calls', async () => {
+  const repo = fakeRepo();
+  let signalSeen = false;
+  const llm = {
+    chatWithMeta: async (_prompt: string, _context: string, role: string, options?: { signal?: AbortSignal }) => {
+      signalSeen = options?.signal instanceof AbortSignal;
+      return { content: JSON.stringify({ findings: [{ severity: 'info', issue: `ok ${role}`, recommendation: '', confidence: 90 }] }), model: `model-${role}`, elapsedMs: 1, status: 'ok' };
+    },
+    chat: async () => JSON.stringify({ findings: [] }),
+    modelFor: (role: string) => `model-${role}`,
+    escalationFor: () => null,
+    hasConfig: () => true,
+  };
+
+  try {
+    await runTaskSwarm(
+      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { question: 'Review with abort signal', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only' },
+    );
+
+    assert.equal(signalSeen, true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test('task_swarm: dynamic scheduler expands default concurrency to model/provider capacity', async () => {
   const repo = fakeRepo();
   mkdirSync(join(repo, 'config'), { recursive: true });
@@ -313,6 +341,160 @@ test('task_swarm: dynamic scheduler expands default concurrency to model/provide
     assert.equal(result.scheduler.concurrencyWindow, 8);
     assert.equal(maxActive, 8);
     assert.equal(result.tasks.length, 12);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('task_swarm: judge=false skips per-task judge', async () => {
+  const repo = fakeRepo();
+  let calls = 0;
+  const llm = {
+    chat: async () => {
+      calls += 1;
+      return JSON.stringify({ findings: [{ severity: 'info', issue: 'role finding', recommendation: '', confidence: 90 }] });
+    },
+    modelFor: (role: string) => `model-${role}`,
+    escalationFor: () => null,
+    hasConfig: () => true,
+  };
+
+  try {
+    const result = await runTaskSwarm(
+      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { question: 'Review without judge', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only', judge: false },
+    );
+
+    assert.equal(calls, 1);
+    assert.equal(result.tasks[0].judge.verdict, 'pass');
+    assert.equal(result.tasks[0].judge.confidence, 100);
+    assert.equal(result.tasks[0].judge.synthesis, 'skipped');
+    assert.equal(result.tasks[0].judge.mode, 'skipped');
+    assert.equal(result.tasks[0].judge.skipped, true);
+    assert.equal(result.aggregate.executorReady, false);
+    assert.equal(result.aggregate.judgeHealth.skippedTasks, 1);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('task_swarm: judgeMode=llm uses LLM judge response', async () => {
+  const repo = fakeRepo();
+  const prompts: string[] = [];
+  const llm = {
+    chat: async (prompt: string) => {
+      prompts.push(prompt);
+      if (prompt.includes('Judge the supplied multi-role audit evidence')) {
+        return JSON.stringify({ verdict: 'needs_review', confidence: 87, reasons: ['llm conflict found'], summary: 'LLM judge ran' });
+      }
+      return JSON.stringify({ findings: [{ severity: 'info', issue: 'role finding', recommendation: '', confidence: 90 }] });
+    },
+    modelFor: (role: string) => `model-${role}`,
+    escalationFor: () => null,
+    hasConfig: () => true,
+  };
+
+  try {
+    const result = await runTaskSwarm(
+      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { question: 'Review with LLM judge', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only', judgeMode: 'llm' },
+    );
+
+    assert.equal(prompts.filter((prompt) => prompt.includes('Judge the supplied multi-role audit evidence')).length, 1);
+    assert.equal(result.tasks[0].judge.verdict, 'needs_review');
+    assert.equal(result.tasks[0].judge.confidence, 87);
+    assert.equal(result.tasks[0].judge.mode, 'llm');
+    assert.equal(result.tasks[0].judge.degraded, false);
+    assert.equal(result.tasks[0].judge.fallbackUsed, false);
+    assert.equal(result.aggregate.judgeHealth.llmJudgedTasks, 1);
+    assert.match(result.tasks[0].judge.synthesis, /llm conflict found/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('task_swarm: hybrid skips LLM judge without trigger, both aliases hybrid with critical trigger', async () => {
+  const repo = fakeRepo();
+  let judgeCalls = 0;
+  const llm = {
+    chat: async (prompt: string) => {
+      if (prompt.includes('Judge the supplied multi-role audit evidence')) {
+        judgeCalls += 1;
+        return JSON.stringify({ verdict: 'failed', confidence: 91, reasons: ['critical confirmed'], summary: 'LLM judge ran' });
+      }
+      return JSON.stringify({ findings: [{ severity: prompt.includes('critical case') ? 'critical' : 'info', issue: 'role finding', recommendation: '', confidence: 90 }] });
+    },
+    modelFor: (role: string) => `model-${role}`,
+    escalationFor: () => null,
+    hasConfig: () => true,
+  };
+
+  try {
+    const hybrid = await runTaskSwarm(
+      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { question: 'Review normal case', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only', judgeMode: 'hybrid' },
+    );
+    assert.equal(judgeCalls, 0);
+    assert.match(hybrid.tasks[0].judge.synthesis, /^Heuristic:/);
+
+    const both = await runTaskSwarm(
+      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { question: 'Review critical case', targets: ['src/Component2.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only', judgeMode: 'both' },
+    );
+    assert.equal(judgeCalls, 1);
+    assert.equal(both.tasks[0].judge.verdict, 'failed');
+    assert.equal(both.tasks[0].judge.confidence, 91);
+    assert.equal(both.tasks[0].judge.judgeMode, 'hybrid');
+    assert.equal(both.tasks[0].judge.mode, 'llm');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('task_swarm: LLM judge parse failure is explicit degraded fallback', async () => {
+  const repo = fakeRepo();
+  const llm = {
+    chat: async (prompt: string) => {
+      if (prompt.includes('Judge the supplied multi-role audit evidence')) return 'not-json';
+      return JSON.stringify({ findings: [{ severity: 'info', issue: 'role finding', recommendation: '', confidence: 90 }] });
+    },
+    modelFor: (role: string) => `model-${role}`,
+    escalationFor: () => null,
+    hasConfig: () => true,
+  };
+
+  try {
+    const result = await runTaskSwarm(
+      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { question: 'Review with bad LLM judge', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only', judgeMode: 'llm' },
+    );
+
+    assert.equal(result.tasks[0].judge.mode, 'heuristic');
+    assert.equal(result.tasks[0].judge.degraded, true);
+    assert.equal(result.tasks[0].judge.fallbackUsed, true);
+    assert.match(result.tasks[0].judge.synthesis, /llm_judge_parse_failed/);
+    assert.equal(result.aggregate.executorReady, false);
+    assert.equal(result.aggregate.judgeHealth.degradedTasks, 1);
+    assert.equal(result.aggregate.judgeHealth.fallbackTasks, 1);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('task_swarm: maxFileChars reports effective requested scan cap', async () => {
+  const repo = fakeRepo();
+  const llm = {
+    ...mockLlm,
+    chat: async () => JSON.stringify({ findings: [{ severity: 'info', issue: 'cap check', recommendation: '', confidence: 90 }] }),
+  };
+
+  try {
+    const result = await runTaskSwarm(
+      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { question: 'Review cap', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only', maxFileChars: 8000 },
+    );
+
+    assert.equal(result.tasks[0].roles[0].coverage?.limits.maxFileChars, 8000);
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
