@@ -99,6 +99,7 @@ test('searchSourcesForTopic excludes hermes own-root noise for project topic', (
   }, 'project');
   assert.ok(!sources.some((source) => source.label === 'hermes_root'));
   assert.ok(!sources.some((source) => source.label === 'hermes_drafts'));
+  assert.ok(!sources.some((source) => source.label === 'project_hermes_workspace'));
   assert.ok(sources.some((source) => source.label === 'hermes_governance'));
 });
 
@@ -202,7 +203,7 @@ test('searchSourcesForTopic returns no internal sources for general_tech', () =>
 
 test('project_hermes_promoted_evidence excludes raw registry cases and includes promoted evidence', () => {
   const root = mkdtempSync(join(tmpdir(), 'hermes-search-evidence-'));
-  const registryRoot = join(root, 'my-monorepo', 'Hermes', '.registry');
+  const registryRoot = join(root, 'hermes', 'projects', 'my-monorepo', 'runtime', 'evidence', 'composer', '.registry');
   mkdirSync(join(registryRoot, 'R004'), { recursive: true });
   mkdirSync(join(registryRoot, 'R013', 'evidence'), { recursive: true });
   writeFileSync(join(registryRoot, 'R004', '01_reviewer.md'), 'unique-route-boundary raw blocked draft', 'utf8');
@@ -217,4 +218,19 @@ test('project_hermes_promoted_evidence excludes raw registry cases and includes 
   const paths = hits.map((hit) => hit.path.replace(/\\/g, '/'));
   assert.ok(paths.some((path) => path.includes('R013/evidence/01_audit.md')), `expected promoted evidence. got: ${paths.join(', ')}`);
   assert.ok(!paths.some((path) => path.includes('R004/01_reviewer.md')), `raw registry case leaked: ${paths.join(', ')}`);
+});
+
+test('project_hermes_promoted_evidence ignores legacy Hermes registry', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-search-legacy-evidence-'));
+  const legacyRoot = join(root, 'my-monorepo', 'Hermes', '.registry', 'R013', 'evidence');
+  mkdirSync(legacyRoot, { recursive: true });
+  writeFileSync(join(legacyRoot, '01_audit.md'), 'legacy-route-boundary promoted audit evidence', 'utf8');
+  const sources = searchSourcesForTopic({
+    hermesRoot: join(root, 'hermes'),
+    monorepoRoot: join(root, 'my-monorepo'),
+    hermesMappingRoot: join(root, 'hermes-mapping', 'mapping'),
+    projectSlug: 'my-monorepo',
+  }, 'project').filter((source) => source.label === 'project_hermes_promoted_evidence');
+  const hits = searchSources('legacy-route-boundary', sources, 10);
+  assert.equal(hits.length, 0);
 });
