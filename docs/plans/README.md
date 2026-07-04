@@ -2,10 +2,14 @@
 
 Status folders:
 
-- `achieved/` — implemented or achieved for MVP; only follow-up polish remains.
+- `achieved/` — canonical folder for implemented/completed/archived plans. Use this, not `archive/` or `achieve/`.
 - `partial/` — integrated partially; important gaps still open.
 - `reference/` — roadmap, comparison, quickstart, manual test, or stale/superseded reference.
 - root `docs/plans/*.md` — active plans that still need PM decision or execution.
+
+Folder cleanup note:
+
+- `archive/` and `achieve/` are deprecated/non-canonical; keep completed/stale plans in `achieved/` only.
 
 Current active root plans:
 
