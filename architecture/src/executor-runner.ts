@@ -43,6 +43,7 @@ type RunnerInput = {
   workerCount?: number;
   workerTools?: string[];
   resultPath?: string;
+  statusPath?: string;
 };
 
 async function main(): Promise<void> {
@@ -61,8 +62,14 @@ async function main(): Promise<void> {
   const startedAt = new Date().toISOString();
   const startedMs = Date.now();
 
+  const writeStatus = (payload: Record<string, unknown>): void => {
+    if (!input.statusPath) return;
+    try { writeFileSync(input.statusPath, JSON.stringify(payload, null, 2), 'utf8'); } catch { /* */ }
+  };
+
   // Mark running (best-effort)
   try { await persistExecutorJobRunning(jobId); } catch { /* */ }
+  writeStatus({ jobId, status: 'running', projectSlug: input.projectSlug, task: (input.task ?? '').slice(0, 4000), allowedFiles: input.allowedFiles, createdAt: startedAt, updatedAt: startedAt, startedAt, resultPath });
 
   let exitCode = 0;
   try {
@@ -91,12 +98,13 @@ async function main(): Promise<void> {
       task: (input.task ?? '').slice(0, 80),
       allowedFiles: input.allowedFiles,
       result,
-      workerJudgeVerdict: result.judge?.verdict ?? null,
+      workerJudgeVerdict: result.workerJudge?.verdict ?? null,
       startedAt,
       finishedAt,
       durationMs: Date.now() - startedMs,
     };
     writeFileSync(resultPath, JSON.stringify(payload, null, 2));
+    writeStatus({ jobId, status: result.status === 'executed' ? 'finished' : 'failed', projectSlug: input.projectSlug, task: (input.task ?? '').slice(0, 4000), allowedFiles: input.allowedFiles, createdAt: startedAt, updatedAt: finishedAt, startedAt, finishedAt, result, resultPath });
     try { await persistExecutorJobFinished(jobId, input.projectSlug, result as any); } catch { /* */ }
     console.info(`[executor-runner] job ${jobId} finished status=${result.status}`);
   } catch (err) {
@@ -111,6 +119,7 @@ async function main(): Promise<void> {
       finishedAt: new Date().toISOString(),
     };
     try { writeFileSync(resultPath, JSON.stringify(errorPayload, null, 2)); } catch { /* */ }
+    writeStatus({ jobId, status: 'failed', projectSlug: input.projectSlug, task: (input.task ?? '').slice(0, 4000), allowedFiles: input.allowedFiles, createdAt: startedAt, updatedAt: errorPayload.finishedAt, startedAt, finishedAt: errorPayload.finishedAt, error: reason, resultPath });
     try { await persistExecutorJobFailed(jobId, reason); } catch { /* */ }
     console.error(`[executor-runner] job ${jobId} failed: ${reason.slice(0, 200)}`);
   } finally {

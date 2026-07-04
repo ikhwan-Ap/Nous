@@ -1,58 +1,124 @@
+import { spawn } from 'child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs';
-import { join } from 'path';
+import { dirname, join, resolve } from 'path';
+import { fileURLToPath } from 'url';
 import { runExecutorPool, type ExecutorPoolInput, type ExecutorPoolResult } from './executor-pool.js';
+import { persistExecutorJobQueued } from './executor-persistence.js';
 
 type ExecutorDispatchInput = ExecutorPoolInput & { hermesRoot: string };
 
 type StoredJob = {
   jobId: string;
   status: 'queued' | 'running' | 'finished' | 'failed';
+  projectSlug: string;
+  task: string;
+  allowedFiles: string[];
   createdAt: string;
   updatedAt: string;
+  startedAt?: string;
+  finishedAt?: string;
   result?: ExecutorPoolResult;
   error?: string;
+  resultPath?: string;
 };
 
-function jobsDir(hermesRoot: string): string {
-  const dir = join(hermesRoot, '.hermes', 'executor-jobs');
+function safeSlug(projectSlug: string): string {
+  return (projectSlug || '_hermes').replace(/[^a-z0-9_-]/gi, '_');
+}
+
+function jobsDir(hermesRoot: string, projectSlug: string): string {
+  const dir = join(hermesRoot, 'projects', safeSlug(projectSlug), 'runtime', 'evidence', 'executor-jobs');
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   return dir;
 }
 
-function jobPath(hermesRoot: string, jobId: string): string {
-  return join(jobsDir(hermesRoot), `${jobId}.json`);
+function legacyJobsDir(hermesRoot: string): string {
+  return join(hermesRoot, '.hermes', 'executor-jobs');
+}
+
+function projectDirs(hermesRoot: string): string[] {
+  const dir = join(hermesRoot, 'projects');
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+}
+
+function jobPath(hermesRoot: string, projectSlug: string, jobId: string): string {
+  return join(jobsDir(hermesRoot, projectSlug), `${jobId}.json`);
 }
 
 function save(hermesRoot: string, job: StoredJob): void {
-  writeFileSync(jobPath(hermesRoot, job.jobId), JSON.stringify(job, null, 2), 'utf8');
+  writeFileSync(jobPath(hermesRoot, job.projectSlug, job.jobId), JSON.stringify(job, null, 2), 'utf8');
 }
 
-export async function dispatchExecutorJob(input: ExecutorDispatchInput): Promise<{ jobId: string; status: StoredJob['status'] }> {
-  const jobId = `exec-${Date.now()}`;
-  const started: StoredJob = { jobId, status: 'running', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-  save(input.hermesRoot, started);
-  try {
-    const result = await runExecutorPool(input);
-    const status: StoredJob['status'] = result.status === 'executed' ? 'finished' : 'failed';
-    save(input.hermesRoot, { ...started, status, updatedAt: new Date().toISOString(), result });
-    return { jobId, status };
-  } catch (err) {
-    save(input.hermesRoot, { ...started, status: 'failed', updatedAt: new Date().toISOString(), error: err instanceof Error ? err.message : String(err) });
-    return { jobId, status: 'failed' };
-  }
+function codeRoot(): string {
+  return resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
+}
+
+export async function dispatchExecutorJob(input: ExecutorDispatchInput): Promise<{ jobId: string; status: StoredJob['status']; statusTool: string }> {
+  const projectSlug = safeSlug(input.projectSlug || 'hermes');
+  const jobId = `exec-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const now = new Date().toISOString();
+  const dir = jobsDir(input.hermesRoot, projectSlug);
+  const statusPath = join(dir, `${jobId}.json`);
+  const inputPath = join(dir, `${jobId}.input.json`);
+  const resultPath = join(dir, `${jobId}.result.json`);
+  const job: StoredJob = {
+    jobId,
+    status: 'queued',
+    projectSlug,
+    task: (input.task || '').slice(0, 4000),
+    allowedFiles: input.allowedFiles,
+    createdAt: now,
+    updatedAt: now,
+    resultPath,
+  };
+  save(input.hermesRoot, job);
+  persistExecutorJobQueued({
+    jobId,
+    projectSlug,
+    task: input.task || '',
+    pmApproved: input.pmApproved,
+    approvalScope: input.approvalScope,
+    allowedFiles: input.allowedFiles,
+  }).catch(() => undefined);
+
+  writeFileSync(inputPath, JSON.stringify({ ...input, projectSlug, runId: input.runId || jobId, statusPath, resultPath }, null, 2), 'utf8');
+
+  const root = codeRoot();
+  const runner = join(root, 'architecture', 'src', 'executor-runner.ts');
+  const child = spawn(process.execPath, ['--import', 'tsx', runner, jobId, inputPath], {
+    cwd: root,
+    detached: true,
+    stdio: 'ignore',
+    env: { ...process.env, HERMES_ROOT: input.hermesRoot },
+    windowsHide: true,
+  });
+  child.unref();
+
+  return { jobId, status: 'queued', statusTool: 'executor_status' };
 }
 
 export function getExecutorJobStatus(jobId: string, hermesRoot: string): StoredJob | { jobId: string; status: 'missing' } {
-  const path = jobPath(hermesRoot, jobId);
-  if (!existsSync(path)) return { jobId, status: 'missing' };
-  return JSON.parse(readFileSync(path, 'utf8')) as StoredJob;
+  for (const projectSlug of projectDirs(hermesRoot)) {
+    const path = join(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'executor-jobs', `${jobId}.json`);
+    if (existsSync(path)) return JSON.parse(readFileSync(path, 'utf8')) as StoredJob;
+  }
+  const legacy = join(legacyJobsDir(hermesRoot), `${jobId}.json`);
+  if (existsSync(legacy)) return JSON.parse(readFileSync(legacy, 'utf8')) as StoredJob;
+  return { jobId, status: 'missing' };
 }
 
 export function listExecutorJobs(hermesRoot: string, limit = 20): StoredJob[] {
-  const dir = jobsDir(hermesRoot);
-  return (existsSync(dir) ? readdirSync(dir) : [])
-    .filter(f => f.endsWith('.json'))
-    .map(f => JSON.parse(readFileSync(join(dir, f), 'utf8')) as StoredJob)
+  const runtimeJobs = projectDirs(hermesRoot).flatMap((projectSlug) => {
+    const dir = join(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'executor-jobs');
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir).filter((f) => f.endsWith('.json') && !f.endsWith('.input.json') && !f.endsWith('.result.json')).map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')) as StoredJob);
+  });
+  const legacyDir = legacyJobsDir(hermesRoot);
+  const legacyJobs = existsSync(legacyDir)
+    ? readdirSync(legacyDir).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(legacyDir, f), 'utf8')) as StoredJob)
+    : [];
+  return [...runtimeJobs, ...legacyJobs]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, limit);
 }
