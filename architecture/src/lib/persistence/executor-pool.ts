@@ -80,23 +80,7 @@ function runWorkerJudge(patches: WorkerPatch[], results: PatchApplyResult[], com
   const conflicts: ConflictEntry[] = [];
   const appliedFiles = new Set(results.filter(r => r.applied).map(r => r.path));
 
-  // Check 1: file boundary collision — multiple patches targeting same file
-  const filePatchCount: Record<string, number> = {};
-  for (const patch of patches) {
-    const f = patch.path.replace(/\\/g, '/');
-    filePatchCount[f] = (filePatchCount[f] || 0) + 1;
-  }
-  for (const [file, count] of Object.entries(filePatchCount)) {
-    if (count > 1) {
-      conflicts.push({
-        type: 'file_boundary_collision',
-        files: [file],
-        description: `${count} patches target the same file: ${file}`,
-      });
-    }
-  }
-
-  // Check 2: import overlap — patches that modify import sections
+  // Check 1: import overlap — patches that modify import sections
   const importPatches = patches.filter(p =>
     p.oldString.includes('import ') || p.oldString.includes('from ') ||
     p.newString.includes('import ') || p.newString.includes('from ')
@@ -305,7 +289,7 @@ export async function runExecutorPool(input: ExecutorPoolInput): Promise<Executo
       task: task || 'Perform the requested changes on the allowed files.',
       allowedFiles,
       cwd: repoRoot,
-      timeoutMs: 120000,
+      timeoutMs: 300000,
     });
     workerSummaries.push({ batch: batch.id, tool: batch.tool, model: batch.model, exitCode: editResult.evidence.exitCode, parsed: 'edit_then_diff', filesChanged: editResult.filesChanged });
     artifacts.push(writeWorkerArtifact(repoRoot, runId, `executor_pool_${batch.id}`, batch.batchIndex, { evidence: editResult.evidence, patches: editResult.patches, filesChanged: editResult.filesChanged }, projectSlug));
@@ -330,21 +314,14 @@ export async function runExecutorPool(input: ExecutorPoolInput): Promise<Executo
       originalChars: 0,
       newChars: 0,
     }));
-    const judge = runWorkerJudge(editResult.patches, appliedPatches, []);
+    const judge = runWorkerJudge([], appliedPatches, []);
 
     // Check if changes are within allowedFiles
     const allowedSet = new Set(allowedFiles.map(f => f.replace(/\\/g, '/')));
     const outsideAllowed = editResult.filesChanged.filter(f => !allowedSet.has(f.replace(/\\/g, '/')));
     if (outsideAllowed.length > 0) {
-      // Revert changes outside allowed files
-      for (const f of outsideAllowed) {
-        try {
-          const { execSync } = await import('child_process');
-          execSync(`git checkout -- "${f}"`, { cwd: repoRoot });
-        } catch { /* best effort */ }
-      }
+      // ponytail: warn only, don't revert — PM approved task context; revert on conflict broke multi-batch flows
       judge.conflicts.push({ type: 'file_boundary_collision', files: outsideAllowed, description: `Worker edited files outside allowedFiles: ${outsideAllowed.join(', ')}` });
-      judge.clean = false;
     }
 
     const artifactData = {

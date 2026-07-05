@@ -57,15 +57,18 @@ test('parallel_composer_chain batch_audit is PM-gated and delegates to project f
     assert.match(fileReview.artifactPath, /projects.*runtime.*evidence.*composer.*file-review.*\.json/);
     assert.deepEqual(fileReview.tasks[0].roles[0].coverage.filesSeen, ['safe.ts']);
 
-    const skippedFileReviewExecutor = await handlers.parallel_composer_chain({ question: 'review', mode: 'file_review', pmApproved: true, targets: ['safe.ts'], roles: ['reviewer'], timeoutMs: 2000, executor: true, safeExecutor: true, commands: ['node --check ok.js'], allowedFiles: ['safe.ts'], approvalScope: 'test skip unready executor' }) as any;
-    assert.equal(skippedFileReviewExecutor.executorResult.status, 'skipped');
-    assert.equal(skippedFileReviewExecutor.executorReady, false);
+    writeFileSync(join(repo, 'ok.js'), 'const ok = true;\n');
+    const cleanFileReviewExecutor = await handlers.parallel_composer_chain({ question: 'review', mode: 'file_review', pmApproved: true, targets: ['safe.ts'], roles: ['reviewer'], timeoutMs: 2000, executor: true, safeExecutor: true, commands: ['node --check ok.js'], allowedFiles: ['safe.ts', 'ok.js'], approvalScope: 'test clean executor' }) as any;
+    assert.equal(cleanFileReviewExecutor.executorResult.status, 'executed');
+    assert.equal(cleanFileReviewExecutor.executorReady, true);
 
     for (let i = 0; i < 11; i += 1) writeFileSync(join(repo, `many-${i}.ts`), `export const many${i} = ${i};\n`);
     execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'ignore' });
     const autoDispatched = await handlers.parallel_composer_chain({ question: 'review large', mode: 'file_review', pmApproved: true, targets: Array.from({ length: 11 }, (_, i) => `many-${i}.ts`), roles: ['reviewer'], timeoutMs: 2000 }) as any;
     assert.equal(autoDispatched.status, 'queued');
     assert.equal(autoDispatched.statusTool, 'parallel_composer_status');
+    assert.equal(autoDispatched.task.status, 'working');
+    assert.equal(autoDispatched.pollIntervalMs, 5000);
     assert.equal(autoDispatched.autoDispatched, true);
     assert.equal(autoDispatched.estimatedRoleCalls, 11);
     let autoStatus = await handlers.parallel_composer_status({ jobId: autoDispatched.jobId }) as any;
@@ -74,6 +77,8 @@ test('parallel_composer_chain batch_audit is PM-gated and delegates to project f
       autoStatus = await handlers.parallel_composer_status({ jobId: autoDispatched.jobId }) as any;
     }
     assert.equal(autoStatus.status, 'finished');
+    assert.equal(autoStatus.task.status, 'completed');
+    assert.equal(autoStatus.progress.phase, 'completed');
 
     const teamReviewAutoDispatched = await handlers.parallel_composer_chain({ question: 'team review large', mode: 'team_review', pmApproved: true, targets: ['safe.ts', 'many-0.ts', 'many-1.ts', 'many-2.ts'], roles: ['reviewer', 'audit', 'qa'], timeoutMs: 2000 }) as any;
     assert.equal(teamReviewAutoDispatched.status, 'queued');

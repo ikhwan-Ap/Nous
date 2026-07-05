@@ -56,6 +56,7 @@ import { DEFAULTS } from './lib/core/runtime-config.js';
 import { SERVER_INFO as MCP_SERVER_INFO, TOOLS as MCP_TOOLS } from './mcp/tool-schemas.js';
 import { createToolHandlers } from './mcp/tool-handlers.js';
 import type { McpHandlerContext } from './mcp/handler-context.js';
+import { isTerminalTaskStatus, jobNotifications, maybeJobTarget, type JobStatusNotificationTarget } from './mcp/job-notifications.js';
 
 // Self-contained flow config (mirrors telegram-assistant flowBriefs) for action_gate.
 const PROJECT_REL = `projects/${process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG}`;
@@ -127,6 +128,43 @@ type JsonRpcResponse = { jsonrpc: '2.0'; id: number | string | null; result?: un
 
 function ok(id: number | string | null, result: unknown): JsonRpcResponse { return { jsonrpc: '2.0', id, result }; }
 function err(id: number | string | null, code: number, message: string): JsonRpcResponse { return { jsonrpc: '2.0', id, error: { code, message } }; }
+
+function notify(method: string, params: Record<string, unknown>): void {
+  try { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n'); } catch { /* best-effort */ }
+}
+
+function watchJobProgress(target: JobStatusNotificationTarget): void {
+  const intervalMs = Math.max(1_000, Math.min(60_000, target.pollIntervalMs || target.task?.pollInterval || 5_000));
+  let lastStatus = target.task?.status || 'working';
+  let lastMessage = target.task?.statusMessage || '';
+  for (const msg of jobNotifications(target)) notify(msg.method, msg.params);
+  if (isTerminalTaskStatus(lastStatus)) return;
+
+  const startedAt = Date.now();
+  const maxWatchMs = Number(process.env.HERMES_MCP_JOB_WATCH_MAX_MS || 30 * 60_000);
+  const timer = setInterval(async () => {
+    try {
+      const latest = target.statusTool === 'executor_status'
+        ? await _toolHandlers.executor_status({ jobId: target.jobId })
+        : await _toolHandlers.parallel_composer_status({ jobId: target.jobId });
+      const next = maybeJobTarget({ ...(latest as Record<string, unknown>), jobId: target.jobId, statusTool: target.statusTool }) || (latest as JobStatusNotificationTarget);
+      const nextStatus = next.task?.status || lastStatus;
+      const nextMessage = next.task?.statusMessage || '';
+      if (nextStatus !== lastStatus || nextMessage !== lastMessage) {
+        const taskMessage = jobNotifications({ ...next, jobId: target.jobId, statusTool: target.statusTool }).find((msg) => msg.method === 'notifications/tasks/status');
+        if (taskMessage) notify(taskMessage.method, taskMessage.params);
+        lastStatus = nextStatus;
+        lastMessage = nextMessage;
+      }
+      const progressMessage = jobNotifications({ ...next, jobId: target.jobId, statusTool: target.statusTool }).find((msg) => msg.method === 'notifications/progress');
+      if (progressMessage) notify(progressMessage.method, progressMessage.params);
+      if (isTerminalTaskStatus(nextStatus) || Date.now() - startedAt > maxWatchMs) clearInterval(timer);
+    } catch {
+      clearInterval(timer);
+    }
+  }, intervalMs);
+  timer.unref?.();
+}
 
 async function handleToolCall(name: string, args: Record<string, unknown>): Promise<unknown> {
   switch (name) {
@@ -281,6 +319,8 @@ async function dispatch(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
       }
       await hooks.emit('pre_tool', { toolName: name, args, hermesRoot: HERMES_ROOT });
       const result = await handleToolCall(name, args);
+      const watchTarget = maybeJobTarget(result);
+      if (watchTarget) setTimeout(() => watchJobProgress(watchTarget), 0).unref?.();
       await hooks.emit('post_tool', { toolName: name, result, hermesRoot: HERMES_ROOT });
       // G-004: Tool output budget guard
       const resultText = JSON.stringify(result, null, 2);

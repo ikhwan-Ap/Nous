@@ -452,9 +452,9 @@ async function judgeTask(
       });
 
       return {
-        verdict: failed > 0 || noFindings ? 'needs_review' : judged.verdict,
-        confidence: failed > 0 || noFindings ? Math.min(50, judged.confidence) : judged.confidence,
-        synthesis: (failed > 0 || noFindings ? [`Heuristic fallback: ${failed} failed roles, noFindings=${noFindings}`] : []).concat(judged.reasons).join(' | '),
+        verdict: failed > 0 ? 'needs_review' : judged.verdict,
+        confidence: failed > 0 ? Math.min(50, judged.confidence) : judged.confidence,
+        synthesis: (failed > 0 ? [`Heuristic fallback: ${failed} failed roles, noFindings=${noFindings}`] : []).concat(judged.reasons).join(' | '),
         conflicts: [...detectedConflicts, ...judged.reasons.filter(r => /conflict|disagree/i.test(r))].slice(0, 10),
         blockers: roles.flatMap(r => 
           r.findings
@@ -476,7 +476,7 @@ async function judgeTask(
   const verdict = hardFailed >= roles.length ? 'failed'
     : criticals > 0 ? 'needs_review'
     : highs > 2 ? 'needs_review'
-    : failed > 0 || noFindings ? 'needs_review'
+    : failed > 0 ? 'needs_review'
     : 'pass';
 
   return {

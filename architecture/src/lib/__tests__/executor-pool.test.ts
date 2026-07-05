@@ -97,6 +97,8 @@ test('executor dispatch: returns queued immediately and finishes in detached run
 
   assert.equal(dispatched.status, 'queued');
   assert.equal(dispatched.statusTool, 'executor_status');
+  assert.equal(dispatched.task.status, 'working');
+  assert.equal(dispatched.pollIntervalMs, 5000);
   assert.ok(Date.now() - started < 1000);
 
   let status = getExecutorJobStatus(dispatched.jobId, hermesRoot) as any;
@@ -106,6 +108,8 @@ test('executor dispatch: returns queued immediately and finishes in detached run
   }
 
   assert.equal(status.status, 'finished');
+  assert.equal(status.task.status, 'completed');
+  assert.equal(status.progress.phase, 'completed');
   assert.equal(status.result.status, 'executed');
   assert.equal(readFileSync(join(repoRoot, 'src', 'a.ts'), 'utf8'), 'const value = 2;\n');
   assert.match(status.resultPath, /projects.*dispatch-test.*runtime.*evidence.*executor-jobs.*result\.json/);

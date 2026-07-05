@@ -2,8 +2,9 @@ import { spawn } from 'child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
-import { runExecutorPool, type ExecutorPoolInput, type ExecutorPoolResult } from './executor-pool.js';
+import { type ExecutorPoolInput, type ExecutorPoolResult } from './executor-pool.js';
 import { persistExecutorJobQueued } from './executor-persistence.js';
+import { DEFAULT_JOB_POLL_INTERVAL_MS, enrichJobProgress, type HermesJobProgress } from './job-progress.js';
 
 type ExecutorDispatchInput = ExecutorPoolInput & { hermesRoot: string };
 
@@ -20,6 +21,7 @@ type StoredJob = {
   result?: ExecutorPoolResult;
   error?: string;
   resultPath?: string;
+  progress?: Partial<HermesJobProgress>;
 };
 
 function safeSlug(projectSlug: string): string {
@@ -54,7 +56,7 @@ function codeRoot(): string {
   return resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 }
 
-export async function dispatchExecutorJob(input: ExecutorDispatchInput): Promise<{ jobId: string; status: StoredJob['status']; statusTool: string }> {
+export async function dispatchExecutorJob(input: ExecutorDispatchInput): Promise<{ jobId: string; status: StoredJob['status']; statusTool: string; pollIntervalMs: number; task: ReturnType<typeof enrichJobProgress>['task'] }> {
   const projectSlug = safeSlug(input.projectSlug || 'hermes');
   const jobId = `exec-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const now = new Date().toISOString();
@@ -71,6 +73,7 @@ export async function dispatchExecutorJob(input: ExecutorDispatchInput): Promise
     createdAt: now,
     updatedAt: now,
     resultPath,
+    progress: { phase: 'queued', progress: 0, message: 'Executor job queued.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS },
   };
   save(input.hermesRoot, job);
   persistExecutorJobQueued({
@@ -82,7 +85,7 @@ export async function dispatchExecutorJob(input: ExecutorDispatchInput): Promise
     allowedFiles: input.allowedFiles,
   }).catch(() => undefined);
 
-  writeFileSync(inputPath, JSON.stringify({ ...input, projectSlug, runId: input.runId || jobId, statusPath, resultPath }, null, 2), 'utf8');
+  writeFileSync(inputPath, JSON.stringify({ ...input, projectSlug, runId: input.runId || jobId, statusPath, resultPath, createdAt: now }, null, 2), 'utf8');
 
   const root = codeRoot();
   const runner = join(root, 'architecture', 'src', 'executor-runner.ts');
@@ -95,20 +98,21 @@ export async function dispatchExecutorJob(input: ExecutorDispatchInput): Promise
   });
   child.unref();
 
-  return { jobId, status: 'queued', statusTool: 'executor_status' };
+  const enriched = enrichJobProgress(job);
+  return { jobId, status: 'queued', statusTool: 'executor_status', pollIntervalMs: enriched.pollIntervalMs, task: enriched.task };
 }
 
-export function getExecutorJobStatus(jobId: string, hermesRoot: string): StoredJob | { jobId: string; status: 'missing' } {
+export function getExecutorJobStatus(jobId: string, hermesRoot: string): ReturnType<typeof enrichJobProgress> {
   for (const projectSlug of projectDirs(hermesRoot)) {
     const path = join(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'executor-jobs', `${jobId}.json`);
-    if (existsSync(path)) return JSON.parse(readFileSync(path, 'utf8')) as StoredJob;
+    if (existsSync(path)) return enrichJobProgress(JSON.parse(readFileSync(path, 'utf8')) as StoredJob);
   }
   const legacy = join(legacyJobsDir(hermesRoot), `${jobId}.json`);
-  if (existsSync(legacy)) return JSON.parse(readFileSync(legacy, 'utf8')) as StoredJob;
-  return { jobId, status: 'missing' };
+  if (existsSync(legacy)) return enrichJobProgress(JSON.parse(readFileSync(legacy, 'utf8')) as StoredJob);
+  return enrichJobProgress({ jobId, status: 'missing' });
 }
 
-export function listExecutorJobs(hermesRoot: string, limit = 20): StoredJob[] {
+export function listExecutorJobs(hermesRoot: string, limit = 20): Array<ReturnType<typeof enrichJobProgress>> {
   const runtimeJobs = projectDirs(hermesRoot).flatMap((projectSlug) => {
     const dir = join(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'executor-jobs');
     if (!existsSync(dir)) return [];
@@ -120,5 +124,6 @@ export function listExecutorJobs(hermesRoot: string, limit = 20): StoredJob[] {
     : [];
   return [...runtimeJobs, ...legacyJobs]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, limit);
+    .slice(0, limit)
+    .map((job) => enrichJobProgress(job));
 }

@@ -377,7 +377,7 @@ export const TOOLS = [
         projectSlug: { type: 'string', description: 'Project slug for multiproject routing. Default: HERMES_PROJECT_SLUG env or "hermes".' },
         executor: { type: 'boolean', description: 'One-gate orchestration flag: after composer/judge, call executor_pool for validation or bounded execution. Requires pmApproved + approvalScope. Alias for executor lane, not an LLM role.' },
         judge: { type: 'boolean', description: 'Enable/force judge behavior where the selected mode supports it. file_review has per-file judge; batch_audit has batch/consolidation judge.' },
-        commands: { type: 'array', items: { type: 'string' }, description: 'Validation commands for executor_pool when executor=true/safeExecutor=true. Allowlisted: npm test ..., npm run typecheck, npm run lint, npm run build, npx tsc --noEmit.' },
+        commands: { type: 'array', items: { type: 'string' }, description: 'Validation commands for executor_pool when executor=true/safeExecutor=true. Allowlisted: npm test ..., npm run typecheck/type-check, npm run lint, npm run build, npm --prefix <path> run type-check, npx tsc --noEmit.' },
         applyPatches: { type: 'boolean', description: 'Allow bounded executor to apply patches. Default false. Requires pmApproved + approvalScope + allowedFiles.' },
         safeExecutor: { type: 'boolean', description: 'Enable safe executor mode (allowlisted commands only). Default false.' },
         allowedFiles: { type: 'array', items: { type: 'string' }, description: 'File paths executor may modify. Max 50 entries. Required if executor=true/applyPatches=true; can default from file_review/batch_audit executorPack.' },

@@ -13,6 +13,7 @@
 import { resolve, join, normalize, isAbsolute } from 'path';
 import type { McpHandlerContext, McpToolArgs, McpToolHandler } from './handler-context.js';
 import type { SubjectProject } from '../lib/tools/project-context-router.js';
+import { projectRoot } from '../lib/core/domain.js';
 import {
   classifyProjectContext,
   formatProjectContextFooter,
@@ -79,6 +80,10 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
   function resolveProjectCwd(projectSlug: string): string {
     if (projectSlug === ctx.projectSlug) return ctx.monorepoRoot;
+    // Check runtime profile first (supports external paths)
+    const profileRoot = projectRoot(projectSlug);
+    if (profileRoot && existsSync(profileRoot)) return profileRoot;
+    // Fallback: sibling or projects subfolder
     const candidates = [
       resolve(ctx.hermesRoot, '..', projectSlug),
       resolve(ctx.hermesRoot, 'projects', projectSlug),
@@ -872,12 +877,13 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const role = (typeof args.role === 'string' ? args.role : 'planner') as ContextPackRole;
       const caseId = typeof args.caseId === 'string' ? args.caseId.trim() : undefined;
       const dbUrl = process.env.HERMES_DATABASE_URL || '';
+      const projectSlug = projectSlugFromArgs(args);
       const result = await runComposerChain({
         llm: ctx.llm,
         artifactRegistry: ctx.artifactRegistry,
         hermesRoot: ctx.hermesRoot,
-        monorepoRoot: ctx.monorepoRoot,
-        projectSlug: ctx.projectSlug,
+        monorepoRoot: resolveProjectCwd(projectSlug),
+        projectSlug,
         databaseUrl: dbUrl,
       }, {
         question,
@@ -979,6 +985,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const slug = typeof args.projectSlug === 'string' && args.projectSlug.trim()
         ? args.projectSlug.trim().slice(0, 80)
         : ctx.projectSlug;
+      const targetRepoRoot = resolveProjectCwd(slug);
       return runExecutorPool({
         task,
         patches,
@@ -987,7 +994,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         approvalScope,
         safeExecutor: safeExec,
         commands,
-        repoRoot: ctx.monorepoRoot,
+        repoRoot: targetRepoRoot,
         hermesRoot: ctx.hermesRoot,
         projectSlug: slug,
         externalWorkers: args.externalWorkers === true,
@@ -1016,6 +1023,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const slug = typeof args.projectSlug === 'string' && args.projectSlug.trim()
         ? args.projectSlug.trim().slice(0, 80)
         : ctx.projectSlug;
+      const targetRepoRoot = resolveProjectCwd(slug);
       if (!pmApproved) return { error: 'pmApproved must be true for executor_dispatch.' };
       if (!approvalScope.trim()) return { error: 'approvalScope is required.' };
       if (!allowedFiles.length) return { error: 'allowedFiles is required (max 50).' };
@@ -1027,7 +1035,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         approvalScope,
         safeExecutor: safeExec,
         commands,
-        repoRoot: ctx.monorepoRoot,
+        repoRoot: targetRepoRoot,
         hermesRoot: ctx.hermesRoot,
         projectSlug: slug,
         externalWorkers: args.externalWorkers === true,
@@ -1061,6 +1069,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const question = String(args.question ?? '').trim();
       if (!question) throw new Error('question is required');
       const pmApproved = args.pmApproved === true;
+      const projectSlug = projectSlugFromArgs(args);
       const requestedMode = typeof args.mode === 'string' ? args.mode : 'team_review';
       if (requestedMode === 'batch_audit' && !pmApproved) {
         throw new Error('batch_audit requires pmApproved=true and explicit includePaths/patterns/roles; expensive PM-gated rare mode.');
@@ -1074,7 +1083,6 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const heavyReviewMode = ['team_review', 'execution', 'file_review', 'batch_audit'].includes(requestedMode);
       const autoDispatch = args.__composerJobSync !== true && heavyReviewMode && estimatedRoleCalls > 10;
       if ((asyncComposer || autoDispatch) && heavyReviewMode) {
-        const projectSlug = projectSlugFromArgs(args);
         return {
           ...dispatchComposerJob({
             hermesRoot: ctx.hermesRoot,
@@ -1422,8 +1430,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           llm: ctx.llm,
           artifactRegistry: ctx.artifactRegistry,
           hermesRoot: ctx.hermesRoot,
-          monorepoRoot: ctx.monorepoRoot,
-          projectSlug: ctx.projectSlug,
+          monorepoRoot: resolveProjectCwd(projectSlug),
+          projectSlug,
           databaseUrl: dbUrl,
         }, {
           question,

@@ -57,6 +57,8 @@ const SAFE_COMMANDS = [
   /^npm run build/,
   /^npm run lint/,
   /^npm run typecheck/,
+  /^npm run type-check/,
+  /^npm --prefix [\w./-]+ run type-check/,
   /^npm test/,
   /^node --check /,
   /^git status/,
