@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createToolHandlers } from '../../mcp/tool-handlers.js';
+import { runProjectForensicsScan } from '../analysis/project-forensics.js';
 
 test('parallel_composer_chain batch_audit is PM-gated and delegates to project forensics', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hermes-batch-audit-'));
@@ -107,6 +108,58 @@ test('parallel_composer_chain batch_audit is PM-gated and delegates to project f
     const executed = await handlers.parallel_composer_chain({ question: 'audit', mode: 'batch_audit', pmApproved: true, includePaths: ['.'], patterns: ['ok'], roles: ['reviewer'], judgeMode: 'heuristic', maxBatches: 1, batchSize: 1, executor: true, safeExecutor: true, commands: ['node --check ok.js'], allowedFiles: ['ok.js'], approvalScope: 'test one-gate validation' }) as any;
     assert.equal(executed.executorResult.status, 'executed');
     assert.equal(executed.executorResult.workerJudge.commands[0].allowed, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('batch_audit spreads first role models across providers', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-batch-spread-'));
+  try {
+    const repo = join(root, 'repo');
+    mkdirSync(repo);
+    mkdirSync(join(root, 'config'));
+    writeFileSync(join(repo, 'safe.ts'), 'export const value = 1;\n');
+    writeFileSync(join(root, 'config', 'hermes-llm.json'), JSON.stringify({
+      parallel: {
+        roles: {
+          reviewer: ['clinepass/reviewer', 'cx/reviewer'],
+          audit: ['clinepass/audit', 'ag/audit'],
+          qa: ['clinepass/qa', 'groq/qa'],
+        },
+      },
+    }));
+
+    const overrides = new Map<string, string>();
+    const seen: Record<string, string[]> = { reviewer: [], audit: [], qa: [] };
+    const llm = {
+      chat: async () => '{"findings":[],"pipelineNotes":[]}',
+      chatWithMeta: async (_prompt: string, _context: string, role: string) => {
+        seen[role].push(overrides.get(role) || role);
+        return { content: '{"findings":[],"pipelineNotes":[]}', model: overrides.get(role) || role, elapsedMs: 1, status: 'ok' as const };
+      },
+      modelFor: (role: string) => `clinepass/${role}`,
+      hasConfig: () => true,
+      overrideModel: (role: string, model: string) => { overrides.set(role, model); },
+      clearOverride: (role: string) => { overrides.delete(role); },
+    };
+
+    await runProjectForensicsScan({
+      question: 'audit',
+      projectSlug: 'test-project',
+      hermesRoot: root,
+      monorepoRoot: repo,
+      llm: llm as any,
+      targets: ['safe.ts'],
+      roles: ['reviewer', 'audit', 'qa'],
+      judgeMode: 'heuristic',
+      maxBatches: 1,
+      batchSize: 1,
+    });
+
+    assert.equal(seen.reviewer[0], 'clinepass/reviewer');
+    assert.equal(seen.audit[0], 'ag/audit');
+    assert.equal(seen.qa[0], 'groq/qa');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

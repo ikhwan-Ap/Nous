@@ -85,6 +85,8 @@ Single-role, one LLM call. Use `caseId` to continue multi-step chains.
 
 **Async rule:** If `targets × roles > 10` → use `dispatch=true`, poll `parallel_composer_status`.
 
+**Provider/model routing:** For broad source review, prefer `batch_audit` over large `team_review`. Keep roles provider-diverse; do not stack reviewer/audit/qa on the same provider when a mixed pool exists. `team_review` is role-parallel, not 20-model voting. `batch_audit` is file-batch × role parallel, with judge/consolidation; poll status for results.
+
 ### Key params to know
 
 | Param | Why important |

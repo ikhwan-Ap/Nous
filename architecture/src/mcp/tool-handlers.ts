@@ -1389,20 +1389,19 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const modelMapping: Record<string, string> = {};
       const modelFallbacks: Record<string, string[]> = {};
       const usedModels = new Set<string>();
+      const usedProviders = new Set<string>();
+      const providerKey = (model: string) => model.split('/')[0] || model;
       for (let i = 0; i < roles.length; i++) {
         const role = roles[i];
         const roleModels = parallelConfig[role] || [];
-        let picked = 'Op/deepseek-v4-flash';
-        for (const candidate of roleModels) {
-          if (!usedModels.has(candidate)) {
-            picked = candidate;
-            break;
-          }
-        }
-        if (usedModels.has(picked)) {
-          picked = roleModels[i % roleModels.length] || 'Op/deepseek-v4-flash';
-        }
+        const availableModels = roleModels.filter((candidate) => !usedModels.has(candidate));
+        let picked = availableModels.find((candidate) => !usedProviders.has(providerKey(candidate)))
+          || availableModels[0]
+          || roleModels.find((candidate) => !usedProviders.has(providerKey(candidate)))
+          || roleModels[i % roleModels.length]
+          || 'Op/deepseek-v4-flash';
         usedModels.add(picked);
+        usedProviders.add(providerKey(picked));
         modelMapping[role] = picked;
         modelFallbacks[role] = roleModels.filter((candidate) => candidate !== picked);
       }

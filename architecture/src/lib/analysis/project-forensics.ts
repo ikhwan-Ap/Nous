@@ -95,6 +95,32 @@ function readRoleModels(hermesRoot: string, role: ProjectScanRole, primary: stri
   }
 }
 
+function providerKey(model: string): string {
+  return model.split('/')[0] || model;
+}
+
+function spreadRoleModelQueues(roleModels: Array<{ role: ProjectScanRole; models: string[] }>): Record<ProjectScanRole, string[]> {
+  const usedModels = new Set<string>();
+  const usedProviders = new Set<string>();
+  const queues: Partial<Record<ProjectScanRole, string[]>> = {};
+  for (const entry of roleModels) {
+    const uniqueModels = Array.from(new Set(entry.models.filter(Boolean)));
+    const availableModels = uniqueModels.filter((model) => !usedModels.has(model));
+    const picked = availableModels.find((model) => !usedProviders.has(providerKey(model)))
+      || availableModels[0]
+      || uniqueModels.find((model) => !usedProviders.has(providerKey(model)))
+      || uniqueModels[0];
+    if (!picked) {
+      queues[entry.role] = [];
+      continue;
+    }
+    usedModels.add(picked);
+    usedProviders.add(providerKey(picked));
+    queues[entry.role] = [picked, ...uniqueModels.filter((model) => model !== picked)];
+  }
+  return queues as Record<ProjectScanRole, string[]>;
+}
+
 function clamp(n: unknown, fallback: number, min: number, max: number): number {
   const v = Number(n);
   if (!Number.isFinite(v)) return fallback;
@@ -293,10 +319,14 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
       evidence,
     ].join('\n\n'), Math.floor(maxContextChars / 3));
 
+    const roleModelQueues = spreadRoleModelQueues(roles.map((role) => ({
+      role,
+      models: readRoleModels(input.hermesRoot, role, input.llm.modelFor(role)),
+    })));
     const results = await Promise.all(roles.map(async (role): Promise<{ role: ProjectScanRole; status: string; model?: string; elapsedMs?: number; summary: string }> => {
       const prompt = (roleOverrides[role] || defaultRolePrompt(role)) + '\n\n' + input.question;
       const started = Date.now();
-      const models = readRoleModels(input.hermesRoot, role, input.llm.modelFor(role));
+      const models = roleModelQueues[role] || readRoleModels(input.hermesRoot, role, input.llm.modelFor(role));
       let last: { status?: string; model?: string; elapsedMs?: number; error?: string } = {};
       for (const model of models) {
         const llm = input.llm as LlmModelOverride;
