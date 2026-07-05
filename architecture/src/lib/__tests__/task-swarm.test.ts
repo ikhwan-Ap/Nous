@@ -481,6 +481,26 @@ test('task_swarm: LLM judge parse failure is explicit degraded fallback', async 
   }
 });
 
+test('task_swarm: clean no-finding role output passes heuristic judge', async () => {
+  const repo = fakeRepo();
+  const llm = {
+    ...mockLlm,
+    chat: async () => JSON.stringify({ findings: [] }),
+  };
+
+  try {
+    const result = await runTaskSwarm(
+      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { question: 'Review clean file', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only' },
+    );
+
+    assert.equal(result.tasks[0].judge.verdict, 'pass');
+    assert.equal(result.aggregate.executorReady, true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test('task_swarm: maxFileChars reports effective requested scan cap', async () => {
   const repo = fakeRepo();
   const llm = {

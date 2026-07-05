@@ -1,4 +1,4 @@
-# AGENTS.md — Nous Workspace
+# AGENTS.md — Nous Workspace (Read's By Nous)
 
 You are inside Nous workspace. MCP server `hermes-governance` exposes deterministic governance tools to assist your work. ALWAYS prefer these tools over guessing. You are an ASSISTANT (router + aggregator), not autonomous executor. Do not filter or modify data between roles.
 
@@ -51,7 +51,7 @@ Before proposing domain actions (create/update/delete/migrate/cutover/change):
 
 **Full reference:** `docs/mcp/COMPOSER_EXECUTOR_REFERENCE.md`
 
-There is NO `delegate_task` or `new_task`. All analysis → composer tools. All execution → `executor_pool`.
+There is NO `delegate_task` or `new_task`. All analysis → composer tools. All execution → executor tools. Use `executor_dispatch` for long/batch jobs; use `executor_pool` sync only for tiny mechanical changes.
 
 ### Quick routing
 
@@ -63,7 +63,8 @@ There is NO `delegate_task` or `new_task`. All analysis → composer tools. All 
 | Per-file granular review | `parallel_composer_chain(mode="file_review")` |
 | Project-wide forensics | `parallel_composer_chain(mode="batch_audit")` |
 | Multi-role planning | `parallel_composer_chain(mode="execution")` |
-| Physical write/commands | `executor_pool` or `parallel_composer_chain(..., executor=true)` |
+| Tiny physical write/commands | `executor_pool` or `parallel_composer_chain(..., executor=true)` |
+| Long/batch physical write/commands | `executor_dispatch` then poll `executor_status` |
 
 ### `composer_chain`
 
@@ -115,6 +116,23 @@ For mechanical tasks only. Requires `pmApproved`, `approvalScope`, `allowedFiles
 ```
 
 Do NOT use for analysis.
+
+### Async executor / progress
+
+For >2 files, external workers, builds, tests, or anything likely >30s:
+
+1. Call `executor_dispatch` with `pmApproved=true`, `approvalScope`, `allowedFiles`.
+2. Record returned `jobId` in the active plan/workspace.
+3. Poll `executor_status(jobId)` every 30-60s or when PM asks status.
+4. Do not start another executor for overlapping files while the job is `queued/running`.
+5. Treat `progress`, `task`, and `pollIntervalMs` as the status contract. MCP notifications (`notifications/progress`, `notifications/tasks/status`) are best-effort only; polling is source of truth.
+
+Executor safety posture:
+
+- Block only: secret-like diff, destructive deletion, registry blocked paths.
+- Warn only: dirty repo, outside `allowedFiles`, multi-hunk same file, import overlap.
+- Never auto-revert worker changes.
+- Validate once at end, not per file.
 
 ## 6. Roles
 
@@ -214,6 +232,103 @@ executor_pool, executor_dispatch, executor_status, executor_list
 repo_status, repo_diff_stat, repo_diff_files, repo_diff_hunks
 repo_show_commit, repo_recent_commits, repo_read_file, repo_search
 feedback_rules
+```
+
+## 15. Nous Workspace (Agent-Owned)
+
+**Location:** `projects/<slug>/nous-workspace/`
+
+This is YOUR workspace. Not PM's. Local only, do not commit.
+
+### Structure
+
+```
+projects/<slug>/nous-workspace/
+├── WORKSPACE.md    ← your state: active plans, blocked, notes
+├── plans/          ← plans YOU write (from PM brief or your initiative)
+└── achieved/       ← done plans, YOU move here
+```
+
+### Strict Rules
+
+1. **Every task → MD first.** No work without paper trail.
+   - PM says "audit X" → create `plans/AUDIT_X.md` first
+   - PM says "plan and execute Y" → create plan, then work
+
+2. **Update as you work.** Not just session end.
+   - Composer dispatch → note case ID in plan
+   - Composer returns → synthesize result into plan
+   - Executor done → update plan status
+   - Blocked → note in WORKSPACE.md
+
+3. **Achieve yourself.** Don't wait PM.
+   - Task complete → move `plans/X.md` → `achieved/X.md`
+   - Update WORKSPACE.md
+
+4. **Session start → read WORKSPACE.md.**
+   - Know what's active before starting new work
+   - Check blocked items
+
+5. **Multi-agent.**
+   - This workspace = yours (Nous)
+   - Other agents have their own workspace
+   - Claim task → write in WORKSPACE.md
+   - Don't touch other agent's plans
+
+6. **Composer/executor results = internal.**
+   - Raw JSON in `runtime/evidence/` = your reference
+   - YOU synthesize into readable plan updates
+   - PM reads your plan MD, not raw JSON
+
+### Data Sources for External Projects
+
+External project source code lives outside Hermes repo. To get file paths/content:
+
+| Need | Method |
+|------|--------|
+| File list | Query graphify manifest: `projects/<slug>/.graphify/manifest.json` → keys = relative paths |
+| Browse dirs | `GET /api/browse-dirs?path=<relative-from-workspaceRoot>` (workspaceRoot = `D:\App\laragon\www`) |
+| Source root | `<workspaceRoot>/<path>` (e.g. `D:\App\laragon\www\JS-Project\my-monorepo`) |
+| Read file | Direct filesystem read: `<sourceRoot>/<relative-path>` |
+| Project metadata | DB table `projects` + `project_topic_sources` (query via `HERMES_DATABASE_URL`) |
+| Filter patterns | PowerShell: `(manifest.json).PSObject.Properties.Name \| Where-Object { $_ -match "pattern" }` |
+
+**How to find source root:**
+1. Check `WORKSPACE.md` first — if already discovered, use cached value
+2. If not cached: `Get-ChildItem "<workspaceRoot>/<path>" -ErrorAction SilentlyContinue`
+3. Or browse API: `GET /api/browse-dirs?path=<relative-from-workspaceRoot>` (needs auth token)
+4. Filesystem direct read: `D:\App\laragon\www\<path>` (workspaceRoot may vary)
+
+**WARNING:** Graphify manifest may be STALE (pre-refactor). Always verify against live filesystem.
+Use `Get-ChildItem -Recurse -Filter "*Pattern*"` on source root for accurate file list.
+
+**After discovering paths → write to WORKSPACE.md:**
+```markdown
+## Source Root
+`D:\App\laragon\www\JS-Project\<slug>`
+
+## Discovered Paths
+- [date]: [what was found]
+```
+This avoids re-querying every session.
+
+### Plan Template
+
+```markdown
+# [TASK_NAME]
+
+## Brief
+[What PM asked / what you're doing]
+
+## Status
+- [ ] Phase 1: ...
+- [ ] Phase 2: ...
+
+## Composer Cases
+- R00x: [question] → [verdict]
+
+## Conclusion
+[Your synthesis when done]
 ```
 
 ---

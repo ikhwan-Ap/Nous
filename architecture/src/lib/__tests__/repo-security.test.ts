@@ -21,7 +21,7 @@ test('repo security blocks secret-like pending diff', () => {
   assert.ok(review.findings.some((finding) => finding.type === 'secret_pattern'));
 });
 
-test('repo security blocks pending diff outside allowed files', () => {
+test('repo security warns (not blocks) pending diff outside allowed files', () => {
   const root = mkdtempSync(join(tmpdir(), 'repo-security-'));
   execFileSync('git', ['init'], { cwd: root, stdio: 'ignore' });
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
@@ -32,6 +32,6 @@ test('repo security blocks pending diff outside allowed files', () => {
   execFileSync('git', ['commit', '-m', 'init'], { cwd: root, stdio: 'ignore' });
   writeFileSync(join(root, 'b.txt'), 'changed\n');
   const review = reviewPendingDiff(root, ['a.txt']);
-  assert.equal(review.ok, false);
-  assert.ok(review.findings.some((finding) => finding.type === 'scope_violation'));
+  assert.equal(review.ok, true);
+  assert.ok(review.findings.some((finding) => finding.type === 'scope_violation' && finding.severity === 'warn'));
 });

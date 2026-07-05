@@ -67,3 +67,11 @@ test('worker contract: blocks project-scoped command on wrong project', () => {
   const result = runSafeExecutorCommands(['admin:type-check'], root, true, 'hermes');
   assert.equal(result[0]?.stderrTail, 'command_not_allowed_for_project:hermes');
 });
+
+test('worker contract: allows npm type-check scripts', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-worker-command-'));
+  const direct = runSafeExecutorCommands(['npm run type-check'], root, true, 'my-monorepo');
+  const scoped = runSafeExecutorCommands(['npm --prefix apps/admin run type-check'], root, true, 'my-monorepo');
+  assert.equal(direct[0]?.allowed, true);
+  assert.equal(scoped[0]?.allowed, true);
+});

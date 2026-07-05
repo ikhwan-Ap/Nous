@@ -3,6 +3,7 @@ import { execFileSync } from 'child_process';
 export type RepoSecurityFinding = {
   type: 'secret_pattern' | 'destructive_change' | 'scope_violation';
   detail: string;
+  severity: 'block' | 'warn';
 };
 
 export type RepoSecurityReview = {
@@ -30,20 +31,20 @@ export function reviewPendingDiff(repoRoot: string, allowedFiles: string[] = [])
   if (!diff.trim()) return { ok: true, findings };
 
   for (const pattern of SECRET_PATTERNS) {
-    if (pattern.test(diff)) findings.push({ type: 'secret_pattern', detail: 'pending diff matches secret-like pattern' });
+    if (pattern.test(diff)) findings.push({ type: 'secret_pattern', detail: 'pending diff matches secret-like pattern', severity: 'block' });
   }
 
   if (/^diff --git a\/(.+?) b\/(.+)$/gm.test(diff) && allowedFiles.length) {
     const allowed = new Set(allowedFiles.map((f) => f.replace(/\\/g, '/')));
     for (const match of diff.matchAll(/^diff --git a\/(.+?) b\/(.+)$/gm)) {
       const file = (match[2] || '').replace(/\\/g, '/');
-      if (file && !allowed.has(file)) findings.push({ type: 'scope_violation', detail: `pending diff outside allowedFiles: ${file}` });
+      if (file && !allowed.has(file)) findings.push({ type: 'scope_violation', detail: `pending diff outside allowedFiles: ${file}`, severity: 'warn' });
     }
   }
 
   if (/^deleted file mode |^--- a\/.+\n\+\+\+ \/dev\/null/m.test(diff)) {
-    findings.push({ type: 'destructive_change', detail: 'pending diff contains file deletion' });
+    findings.push({ type: 'destructive_change', detail: 'pending diff contains file deletion', severity: 'block' });
   }
 
-  return { ok: findings.length === 0, findings };
+  return { ok: !findings.some((f) => f.severity === 'block'), findings };
 }

@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import { DEFAULT_JOB_POLL_INTERVAL_MS, RUNNING_PROGRESS, enrichJobProgress, type HermesJobProgress } from './job-progress.js';
 
 export type ComposerJobStatus = 'queued' | 'running' | 'finished' | 'failed';
 
@@ -15,6 +16,7 @@ export type ComposerJob = {
   finishedAt?: string;
   result?: unknown;
   error?: string;
+  progress?: Partial<HermesJobProgress>;
 };
 
 function safeSlug(projectSlug: string): string {
@@ -47,7 +49,7 @@ export function dispatchComposerJob(input: {
   mode: string;
   question: string;
   run: () => Promise<unknown>;
-}): { jobId: string; status: ComposerJobStatus; statusTool: string } {
+}): { jobId: string; status: ComposerJobStatus; statusTool: string; pollIntervalMs: number; task: ReturnType<typeof enrichJobProgress>['task'] } {
   const projectSlug = safeSlug(input.projectSlug);
   const jobId = `composer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const now = new Date().toISOString();
@@ -59,34 +61,37 @@ export function dispatchComposerJob(input: {
     question: input.question.slice(0, 4000),
     createdAt: now,
     updatedAt: now,
+    progress: { phase: 'queued', progress: 0, message: 'Composer job queued.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS },
   };
   saveJob(input.hermesRoot, job);
 
   setTimeout(async () => {
     const startedAt = new Date().toISOString();
-    saveJob(input.hermesRoot, { ...job, status: 'running', startedAt, updatedAt: startedAt });
+    saveJob(input.hermesRoot, { ...job, status: 'running', startedAt, updatedAt: startedAt, progress: { phase: 'in_process', progress: RUNNING_PROGRESS, message: 'Composer job running.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS } });
     try {
       const result = await input.run();
       const finishedAt = new Date().toISOString();
-      saveJob(input.hermesRoot, { ...job, status: 'finished', startedAt, finishedAt, updatedAt: finishedAt, result });
+      saveJob(input.hermesRoot, { ...job, status: 'finished', startedAt, finishedAt, updatedAt: finishedAt, result, progress: { phase: 'completed', progress: 1, message: 'Composer job completed.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS } });
     } catch (err) {
       const finishedAt = new Date().toISOString();
-      saveJob(input.hermesRoot, { ...job, status: 'failed', startedAt, finishedAt, updatedAt: finishedAt, error: err instanceof Error ? err.message : String(err) });
+      const error = err instanceof Error ? err.message : String(err);
+      saveJob(input.hermesRoot, { ...job, status: 'failed', startedAt, finishedAt, updatedAt: finishedAt, error, progress: { phase: 'failed', progress: 1, message: `Composer job failed: ${error}`, pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS } });
     }
   }, 0).unref?.();
 
-  return { jobId, status: 'queued', statusTool: 'parallel_composer_status' };
+  const enriched = enrichJobProgress(job);
+  return { jobId, status: 'queued', statusTool: 'parallel_composer_status', pollIntervalMs: enriched.pollIntervalMs, task: enriched.task };
 }
 
-export function getComposerJobStatus(hermesRoot: string, jobId: string): ComposerJob | { jobId: string; status: 'missing' } {
+export function getComposerJobStatus(hermesRoot: string, jobId: string): ReturnType<typeof enrichJobProgress> {
   for (const projectSlug of projectDirs(hermesRoot)) {
     const path = join(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'composer-jobs', `${jobId}.json`);
-    if (existsSync(path)) return JSON.parse(readFileSync(path, 'utf8')) as ComposerJob;
+    if (existsSync(path)) return enrichJobProgress(JSON.parse(readFileSync(path, 'utf8')) as ComposerJob);
   }
-  return { jobId, status: 'missing' };
+  return enrichJobProgress({ jobId, status: 'missing' });
 }
 
-export function listComposerJobs(hermesRoot: string, limit = 20): ComposerJob[] {
+export function listComposerJobs(hermesRoot: string, limit = 20): Array<ReturnType<typeof enrichJobProgress>> {
   return projectDirs(hermesRoot)
     .flatMap((projectSlug) => {
       const dir = join(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'composer-jobs');
@@ -96,5 +101,6 @@ export function listComposerJobs(hermesRoot: string, limit = 20): ComposerJob[] 
         .map((file) => JSON.parse(readFileSync(join(dir, file), 'utf8')) as ComposerJob);
     })
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, limit);
+    .slice(0, limit)
+    .map((job) => enrichJobProgress(job));
 }

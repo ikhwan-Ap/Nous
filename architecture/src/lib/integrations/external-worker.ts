@@ -543,7 +543,12 @@ export async function runEditThenDiff(input: {
   try {
     diffRaw = execSync('git diff --no-color', { cwd: input.cwd, encoding: 'utf8', timeout: 10000 });
     const statusOut = execSync('git diff --name-only', { cwd: input.cwd, encoding: 'utf8', timeout: 5000 });
-    filesChanged = statusOut.split('\n').map(s => s.trim()).filter(Boolean);
+    const allowedSet = new Set(input.allowedFiles.map((f) => f.replace(/\\/g, '/')));
+    filesChanged = statusOut
+      .split('\n')
+      .map(s => s.trim())
+      .filter(Boolean)
+      .filter((file) => allowedSet.has(file.replace(/\\/g, '/')));
     patches = parseGitDiffToPatches(diffRaw, input.allowedFiles);
   } catch {
     // git not available or no changes

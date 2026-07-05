@@ -1,10 +1,10 @@
 # Composer & Executor Reference
 
-Complete reference for `composer_chain`, `parallel_composer_chain`, and `executor_pool`.
+Complete reference for `composer_chain`, `parallel_composer_chain`, `executor_pool`, and `executor_dispatch/status`.
 
 Source of truth: `architecture/src/mcp/tool-schemas.ts` + `architecture/src/mcp/tool-handlers.ts`.
 
-There is NO `delegate_task` or `new_task`. All analysis goes through composer tools. All execution goes through `executor_pool`.
+There is NO `delegate_task` or `new_task`. All analysis goes through composer tools. Execution goes through executor tools: `executor_pool` for tiny sync work, `executor_dispatch` for long/batch work.
 
 ---
 
@@ -392,7 +392,86 @@ npx tsc --noEmit
 
 ---
 
-## 9. Recovery
+## 9. `executor_dispatch` / `executor_status` — Async execution
+
+Use when:
+
+- More than 2 files
+- External workers
+- Build/test commands likely >30s
+- Any job that may exceed MCP/client sync timeout
+
+### Dispatch contract
+
+`executor_dispatch` accepts the same core args as `executor_pool` and returns immediately:
+
+```json
+{
+  "jobId": "exec-...",
+  "status": "queued",
+  "statusTool": "executor_status",
+  "pollIntervalMs": 5000,
+  "task": {
+    "taskId": "exec-...",
+    "status": "working",
+    "statusMessage": "Executor job queued.",
+    "pollInterval": 5000
+  }
+}
+```
+
+### Status contract
+
+Poll with:
+
+```json
+{"jobId":"exec-..."}
+```
+
+`executor_status` returns the stored job plus:
+
+- `progress.phase`
+- `progress.progress` (0..1)
+- `progress.message`
+- `progress.elapsedMs`
+- `progress.filesChanged` (capped)
+- `task` MCP-compatible view
+- `pollIntervalMs`
+
+### Notifications
+
+MCP server emits best-effort JSON-RPC notifications for dispatched executor/composer jobs:
+
+- `notifications/progress`
+- `notifications/tasks/status`
+
+Rules:
+
+- Notifications are optional; polling is source of truth.
+- Notification failure must never fail the job.
+- Watch duration is capped by `HERMES_MCP_JOB_WATCH_MAX_MS` (default 30 minutes).
+
+### Example: async external worker
+
+```json
+{
+  "task": "refactor table components",
+  "patches": [],
+  "allowedFiles": ["src/a.ts", "src/b.ts", "src/c.ts"],
+  "pmApproved": true,
+  "approvalScope": "refactor table components",
+  "externalWorkers": true,
+  "workerCount": 1,
+  "workerTools": ["opencode"],
+  "projectSlug": "my-monorepo"
+}
+```
+
+After dispatch, poll every `pollIntervalMs` or 30-60s.
+
+---
+
+## 10. Recovery
 
 | Problem | Solution |
 |---------|----------|
@@ -404,7 +483,7 @@ npx tsc --noEmit
 
 ---
 
-## 10. Judge Behavior
+## 11. Judge Behavior
 
 | Judge | Where | Notes |
 |-------|-------|-------|
