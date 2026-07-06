@@ -83,10 +83,36 @@ export function dispatchComposerJob(input: {
   return { jobId, status: 'queued', statusTool: 'parallel_composer_status', pollIntervalMs: enriched.pollIntervalMs, task: enriched.task };
 }
 
-export function getComposerJobStatus(hermesRoot: string, jobId: string): ReturnType<typeof enrichJobProgress> {
+function compactComposerResult(result: unknown): unknown {
+  if (!result || typeof result !== 'object') return result;
+  const r = result as Record<string, unknown>;
+  if (r.mode === 'batch_audit') {
+    return {
+      mode: r.mode,
+      projectSlug: r.projectSlug,
+      filesMatched: r.filesMatched,
+      roles: r.roles,
+      severityCounts: r.severityCounts,
+      finalJudge: r.finalJudge,
+      artifactPath: r.artifactPath,
+      topFindings: Array.isArray(r.findings) ? r.findings.slice(0, 10) : undefined,
+      pipelineFailures: Array.isArray(r.pipelineNotes) ? r.pipelineNotes.slice(0, 10) : undefined,
+      modelStats: r.modelStats,
+    };
+  }
+  if (Array.isArray(r.tasks)) return { mode: r.mode, tasks: r.tasks.length, artifactPath: r.artifactPath, executorReady: r.executorReady, executorResult: r.executorResult };
+  return r;
+}
+
+export function getComposerJobStatus(hermesRoot: string, jobId: string, opts: { verbose?: boolean } = {}): ReturnType<typeof enrichJobProgress> & { resultSummary?: unknown } {
   for (const projectSlug of projectDirs(hermesRoot)) {
     const path = join(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'composer-jobs', `${jobId}.json`);
-    if (existsSync(path)) return enrichJobProgress(JSON.parse(readFileSync(path, 'utf8')) as ComposerJob);
+    if (existsSync(path)) {
+      const enriched = enrichJobProgress(JSON.parse(readFileSync(path, 'utf8')) as ComposerJob);
+      if (opts.verbose) return enriched;
+      const { result, ...rest } = enriched as ReturnType<typeof enrichJobProgress> & { result?: unknown };
+      return { ...rest, resultSummary: compactComposerResult(result) };
+    }
   }
   return enrichJobProgress({ jobId, status: 'missing' });
 }

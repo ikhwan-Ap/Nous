@@ -9,6 +9,7 @@ export type LlmConfig = {
   defaultModel: string;
   models: Record<string, string>;
   limits: Record<string, { maxInputTokens: number; maxOutputTokens: number; temperature: number }>;
+  modelMetadata?: Record<string, { maxInputTokens?: number; maxOutputTokens?: number; temperature?: number; providerBucket?: string; avoidWhenContextOver?: number }>;
   routing: Record<string, string>;
   escalation?: Record<string, string | null>;
 };
@@ -337,7 +338,9 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
   }
 
   function temperatureFor(model: string, fallback: number): number {
-    if (model.includes('kimi-k2.7-code')) return 1;
+    const metadataTemperature = config?.modelMetadata?.[model]?.temperature;
+    if (typeof metadataTemperature === 'number') return metadataTemperature;
+    if (model.includes('kimi-k2.7-code') || model === 'vps/vps-kimi') return 1;
     return fallback;
   }
 

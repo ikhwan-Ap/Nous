@@ -407,6 +407,7 @@ export const TOOLS = [
       properties: {
         jobId: { type: 'string', description: 'Composer job ID returned by parallel_composer_chain async dispatch.' },
         limit: { type: 'number', description: 'List limit when jobId is omitted. Default 20.' },
+        verbose: { type: 'boolean', description: 'Return full raw job result. Default false returns compact resultSummary.' },
       },
     },
   },
