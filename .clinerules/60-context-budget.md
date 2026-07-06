@@ -2,6 +2,15 @@
 
 Manage LLM context and compression for governance work.
 
+**Hard limit: 100K tokens.** CLI has no auto-compress — session ends when full.
+
+## CLI vs VSCode
+
+| Client | Auto-compress conversation | Workaround |
+|--------|---------------------------|------------|
+| VSCode | ✅ Yes | None needed |
+| CLI | ❌ No | Keep sessions short, dispatch to composer, start fresh when heavy |
+
 ## Rules
 
 - Before heavy LLM work: `governance_health_check()` → check compression cache.
