@@ -1,29 +1,42 @@
 # Context Safety
 
-Prevent context window overflow and token waste.
+Keep Cline context small. Prefer targeted evidence over broad scans.
 
-## Rules
+## Hard Limits
 
 - Do not read full files larger than 1000 lines.
-- For large files, use search first (`rg`, `grep`, `ripgrep`), then read only relevant line ranges.
-- Never run commands that print entire files.
-- Keep terminal output under 120 lines. If output may be large, narrow the query first.
-- If expected output exceeds 120 lines, use `| head`, `| Select-Object -First`, or `--max-count` to limit.
-- Never auto-attach large files to context unless explicitly asked.
-- Prefer `git diff --stat`, `git status --short`, `rg`, and line-range reads over full file scans.
-- If context exceeds 10k tokens of tool output, stop and summarize before continuing.
+- For large files: search first, then read only relevant ranges.
+- Keep terminal output under 120 lines.
+- If output may be large, narrow it with `rg`, `git diff --stat`, `Select-Object -First`, or equivalent.
+- Never run commands that print entire large files.
+- If tool output exceeds ~10k tokens, stop, summarize, then continue with narrower reads.
 
-## Large File Workflow
+## Search-First Workflow
 
-For files over 1000 lines:
-1. Use `rg` to locate symbol, route, function, class, or keyword.
-2. Read only the relevant range, usually 80 lines around the match.
-3. Edit only the scoped region.
-4. Run targeted verification (typecheck, test, build) — not full suite unless needed.
+1. Locate symbol/route/file with `rg`, `search_files`, or file listing.
+2. Read only the needed block, usually 40-120 lines.
+3. Edit only scoped regions.
+4. Verify with the smallest relevant command.
+
+## Project Evidence Priority
+
+Use current evidence in this order:
+
+1. Live repo/code/diff.
+2. Decisions/memory already available in workspace.
+3. Docs/MD.
+4. General knowledge only for non-project questions.
+
+Do not conclude current state from old docs when repo evidence is available.
 
 ## Route/API Extraction
 
-- Do not scan entire large server files with custom one-liner scripts.
-- Use `rg` with targeted patterns to extract routes, handlers, or endpoints.
 - Work one route group at a time.
-- Avoid touching unrelated auth, session, or core routes unless explicitly asked.
+- Use targeted route/handler patterns.
+- Avoid touching unrelated auth/session/core routes unless asked.
+
+## Large Analysis
+
+- One heavy analysis pass per topic per session.
+- Freeze the context used for parallel/async work; do not mutate assumptions mid-run.
+- Prefer concise artifacts/diffs over pasted raw logs.

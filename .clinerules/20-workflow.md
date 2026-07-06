@@ -1,44 +1,60 @@
 # Workflow
 
-Standard working order for any codebase.
+Cline workflow for this repo. Keep it realistic: use MCP for Hermes/project governance, native Cline tools for normal file edits.
 
-## Before Editing
+## General Order
 
-1. Understand the task scope. Ask if unclear.
-2. Search for relevant files and code (`rg`, `glob`, `grep`).
-3. Read only the relevant section, not the entire file.
-4. Check for existing uncommitted changes (`git status --short`).
-5. Do not overwrite unrelated changes.
+1. Understand scope.
+2. Search before reading broad code.
+3. Read only relevant sections.
+4. Check `git status --short` before editing when possible.
+5. Edit the smallest set of files.
+6. Verify with the smallest relevant command.
+7. Report changed files and validation.
+
+## Project / Governance Questions
+
+For Hermes/SmartPOS/project-specific answers:
+
+- Prefer live repo evidence over docs/memory.
+- Use `detect_signal` first unless PM says not to use MCP for the task.
+- Use `classify_project_context` for project-specific questions.
+- Use `project_brief` for task/status summaries before `task_index`.
+- Use `quiet_decision_lookup` for DEC/C references.
+- Use `reconcile_high_risk` for RBAC/tenant/stock/payment claims.
+- Use `retrieval_failure_message` instead of guessing when evidence is missing.
+- Use posture footer only for high-risk answers or when PM asks.
+
+## Composer vs Executor
+
+- Analysis/planning/review → composer tools.
+- Physical changes/commands → native Cline tools or executor, based on PM instruction.
+- Do not invent tools like `delegate_task`/`new_task`.
+- For one-perspective analysis: `composer_chain`.
+- For multi-role review: `parallel_composer_chain`.
+- For per-file review: `parallel_composer_chain(mode="file_review")`.
+- For broad forensics: `parallel_composer_chain(mode="batch_audit")`, PM-gated.
+- Do not treat composer `executor` role as file editing. It is planning only.
 
 ## Editing
 
 - Prefer editing existing files over creating new ones.
-- Follow existing code style, naming conventions, and patterns.
-- Do not add comments unless asked.
-- Do not add dependencies unless the project already uses them.
-- Make small, focused changes. One concern per edit.
+- Follow existing style and naming.
+- No new deps unless already installed and clearly needed.
+- No comments unless requested or needed to prevent misuse.
+- Avoid abstractions for one implementation.
+- Keep changes scoped to the user request.
 
-## After Editing
+## Verification
 
-- Run typecheck if available (`npm run typecheck`, `npx tsc --noEmit`, etc.).
-- Run relevant tests if available.
-- Run build if UI or bundle was affected.
-- Report what changed and why. Do not explain unless asked.
+- Docs/rules-only change: verify with `git diff -- .clinerules`.
+- TS/runtime change: run targeted typecheck/test if available.
+- UI/bundle change: run build if relevant.
+- External worker/executor output: validate once at the end, not per file.
 
-## Commits
+## Reporting
 
-- Only commit when explicitly asked.
-- Group related changes into one commit.
-- Use conventional commit style if the repo already uses it.
-- Stage only intended files. Never stage secrets or generated output.
-
-## Destructive Actions
-
-These require explicit approval:
-- Deleting files or directories
-- Dropping database tables or columns
-- Rotating or invalidating credentials
-- Rewriting git history
-- Force-pushing branches
-- Modifying CI/CD pipelines
-- Changing firewall, proxy, or server configs
+- Be concise.
+- Say what changed, where, and verification result.
+- Do not paste raw huge logs.
+- Do not claim SmartPOS execution; separate Hermes framework vs SmartPOS product status.
