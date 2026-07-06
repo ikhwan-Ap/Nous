@@ -70,6 +70,7 @@ export type ProjectScanResult = {
   findings: ProjectScanFinding[];
   pipelineNotes: ProjectScanPipelineNote[];
   severityCounts: Record<string, number>;
+  modelStats?: Record<string, { attempted: number; succeeded: number; skipped: number; errors: number }>;
   finalJudge: { verdict: 'pass' | 'needs_review' | 'failed'; score: number; confidence?: number; votes?: ComposerJudgePoolResult['votes']; consensus?: boolean; judges?: ComposerJudgePoolResult['judges']; reasons: string[]; mode?: string; degraded?: boolean };
   normalizedReport?: NormalizedAuditReport;
   consolidatedReport?: ConsolidatedAuditReport;
@@ -84,19 +85,37 @@ const DEFAULT_EXCLUDES = ['node_modules/', '.next/', 'dist/', 'build/', 'coverag
 const DEFAULT_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.md', '.json'];
 
 type LlmModelOverride = LlmClient & { overrideModel?: (role: string, model: string) => void; clearOverride?: (role: string) => void };
+type ModelMetadata = { maxInputTokens?: number; maxOutputTokens?: number; temperature?: number; providerBucket?: string; avoidWhenContextOver?: number };
 
-function readRoleModels(hermesRoot: string, role: ProjectScanRole, primary: string): string[] {
+function readLlmConfig(hermesRoot: string): { parallel?: { roles?: Record<string, string[]> }; modelMetadata?: Record<string, ModelMetadata> } {
   try {
-    const raw = JSON.parse(readFileSync(join(hermesRoot, 'config', 'hermes-llm.json'), 'utf8')) as { parallel?: { roles?: Record<string, string[]> } };
-    const pool = raw.parallel?.roles?.[role] || [];
-    return Array.from(new Set([primary, ...pool].filter(Boolean))).slice(0, 4);
+    return JSON.parse(readFileSync(join(hermesRoot, 'config', 'hermes-llm.json'), 'utf8')) as { parallel?: { roles?: Record<string, string[]> }; modelMetadata?: Record<string, ModelMetadata> };
   } catch {
-    return [primary].filter(Boolean);
+    return {};
   }
 }
 
+function readRoleModels(hermesRoot: string, role: ProjectScanRole, primary: string): string[] {
+  const raw = readLlmConfig(hermesRoot);
+  const pool = raw.parallel?.roles?.[role] || [];
+  return Array.from(new Set([primary, ...pool].filter(Boolean))).slice(0, 6);
+}
+
 function providerKey(model: string): string {
+  if (model.startsWith('vps/kiro-vps')) return 'vps/kiro-vps';
+  if (model.startsWith('vps/vps-')) return 'vps/vps';
   return model.split('/')[0] || model;
+}
+
+function estimatedTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}
+
+function capacitySkipReason(model: string, contextTokens: number, metadata: Record<string, ModelMetadata> = {}): string | null {
+  const meta = metadata[model];
+  const limit = meta?.avoidWhenContextOver ?? meta?.maxInputTokens;
+  if (limit && contextTokens > Math.floor(limit * 0.9)) return `capacity_skip model=${model} contextTokens=${contextTokens} limit=${limit}`;
+  return null;
 }
 
 function spreadRoleModelQueues(roleModels: Array<{ role: ProjectScanRole; models: string[] }>): Record<ProjectScanRole, string[]> {
@@ -283,6 +302,14 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
   const timeoutMs = clamp(input.timeoutMs, 60000, 5000, 180000);
   const roleOverrides = input.rolePrompts || {};
   const judgeMode = input.judgeMode || 'both';
+  const llmConfig = readLlmConfig(input.hermesRoot);
+  const modelMetadata = llmConfig.modelMetadata || {};
+  const modelStats: NonNullable<ProjectScanResult['modelStats']> = {};
+  const noteModel = (model: string, field: 'attempted' | 'succeeded' | 'skipped' | 'errors') => {
+    const stat = modelStats[model] || { attempted: 0, succeeded: 0, skipped: 0, errors: 0 };
+    stat[field] += 1;
+    modelStats[model] = stat;
+  };
 
   const cwd = input.monorepoRoot;
   if (!existsSync(cwd)) throw new Error(`project root not found: ${cwd}`);
@@ -308,6 +335,8 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
       maxFileChars,
       maxFiles: batchFiles.length,
     }).evidence;
+    const hasTruncatedEvidence = evidence.includes('[truncated:') || evidence.includes('[unreadable]');
+    if (hasTruncatedEvidence) pipelineNotes.push({ batch: index, role: 'audit', type: 'truncated_file', message: 'Batch evidence contains truncated or unreadable file content; confirmed findings will be downgraded to unverified.' });
     const batchContext = trimContextByTokens([
       `## Batch ${index} — Project: ${input.projectSlug}`,
       `Scope: ${includePaths.join(', ')}`,
@@ -328,20 +357,35 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
       const started = Date.now();
       const models = roleModelQueues[role] || readRoleModels(input.hermesRoot, role, input.llm.modelFor(role));
       let last: { status?: string; model?: string; elapsedMs?: number; error?: string } = {};
+      const contextTokens = estimatedTokens(batchContext);
       for (const model of models) {
         const llm = input.llm as LlmModelOverride;
+        const skipReason = capacitySkipReason(model, contextTokens, modelMetadata);
+        if (skipReason) {
+          noteModel(model, 'skipped');
+          pipelineNotes.push({ batch: index, role, type: 'capacity_skip', message: skipReason.slice(0, 500) });
+          last = { status: 'capacity_skip', model, elapsedMs: Date.now() - started, error: skipReason };
+          continue;
+        }
+        noteModel(model, 'attempted');
         try {
           llm.overrideModel?.(role, model);
           const res = input.llm.chatWithMeta
             ? await input.llm.chatWithMeta(prompt, batchContext, role as LlmRole, { timeoutMs, maxRetries: 2 })
             : { content: await input.llm.chat(prompt, batchContext, role as LlmRole), model: input.llm.modelFor(role), elapsedMs: Date.now() - started, status: 'ok' as const };
           last = { status: res.status, model: res.model, elapsedMs: res.elapsedMs, error: res.error };
-          if (!res.content) continue;
+          if (!res.content) {
+            noteModel(model, 'errors');
+            continue;
+          }
+          noteModel(model, 'succeeded');
           const summary = res.content;
-          findings.push(...extractFindings(index, role, summary));
+          const roleFindings = extractFindings(index, role, summary).map((finding) => hasTruncatedEvidence && finding.sourceStatus === 'confirmed' ? { ...finding, sourceStatus: 'unverified' as const, confidence: Math.min(finding.confidence || 70, 70) } : finding);
+          findings.push(...roleFindings);
           pipelineNotes.push(...extractPipelineNotes(index, role, summary));
           return { role, status: 'ok', model: res.model, elapsedMs: res.elapsedMs, summary: summary.slice(0, 6000) };
         } catch (err) {
+          noteModel(model, 'errors');
           last = { status: 'error', model, elapsedMs: Date.now() - started, error: err instanceof Error ? err.message : 'unknown error' };
         } finally {
           (input.llm as LlmModelOverride).clearOverride?.(role);
@@ -386,7 +430,7 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
     judges: batches.flatMap((b) => b.judge.judges || []),
     reasons: (zeroMatch ? ['no files matched scan scope'] : batches.flatMap((b, bi) => b.judge.reasons.map((r) => `batch ${bi + 1}: ${r}`))).slice(0, 20),
     mode: judgeMode,
-    degraded: zeroMatch || batches.some((b) => b.judge.degraded),
+    degraded: zeroMatch || pipelineNotes.some((n) => n.type === 'truncated_file' || n.type === 'capacity_skip') || batches.some((b) => b.judge.degraded),
   };
 
   const baseResult = {
@@ -400,6 +444,7 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
     findings: findings.slice(0, 300),
     pipelineNotes: pipelineNotes.slice(0, 300),
     severityCounts,
+    modelStats,
     finalJudge,
   };
   const normalizedReport = normalizeAuditReport(baseResult);

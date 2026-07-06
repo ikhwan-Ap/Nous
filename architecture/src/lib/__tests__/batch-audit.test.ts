@@ -101,13 +101,90 @@ test('parallel_composer_chain batch_audit is PM-gated and delegates to project f
       asyncStatus = await handlers.parallel_composer_status({ jobId: dispatched.jobId }) as any;
     }
     assert.equal(asyncStatus.status, 'finished');
-    assert.equal(asyncStatus.result.mode, 'file_review');
+    assert.equal(asyncStatus.resultSummary.mode, 'file_review');
+    assert.equal(asyncStatus.result, undefined);
+    const asyncStatusVerbose = await handlers.parallel_composer_status({ jobId: dispatched.jobId, verbose: true }) as any;
+    assert.equal(asyncStatusVerbose.result.mode, 'file_review');
 
     writeFileSync(join(repo, 'ok.js'), 'const ok = true;\n');
     execFileSync('git', ['add', 'ok.js'], { cwd: repo, stdio: 'ignore' });
     const executed = await handlers.parallel_composer_chain({ question: 'audit', mode: 'batch_audit', pmApproved: true, includePaths: ['.'], patterns: ['ok'], roles: ['reviewer'], judgeMode: 'heuristic', maxBatches: 1, batchSize: 1, executor: true, safeExecutor: true, commands: ['node --check ok.js'], allowedFiles: ['ok.js'], approvalScope: 'test one-gate validation' }) as any;
     assert.equal(executed.executorResult.status, 'executed');
     assert.equal(executed.executorResult.workerJudge.commands[0].allowed, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('parallel_composer_chain rejects invalid projectSlug', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-slug-'));
+  try {
+    const repo = join(root, 'repo');
+    mkdirSync(repo);
+    const handlers = createToolHandlers({
+      hermesRoot: root,
+      monorepoRoot: repo,
+      projectSlug: 'test-project',
+      llmRoles: ['reviewer'],
+      llm: { chat: async () => '{}', modelFor: () => 'test-model', hasConfig: () => true } as any,
+      artifactRegistry: { createCase: () => 'case-1', registerArtifact: () => undefined } as any,
+      flowBriefs: {},
+      flowFromText: () => null,
+      flowAliases: {},
+    });
+    await assert.rejects(async () => handlers.parallel_composer_chain({ question: 'review', mode: 'team_review', pmApproved: true, projectSlug: '../bad', targets: ['safe.ts'], roles: ['reviewer'] }), /invalid projectSlug/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('batch_audit capacity skip and truncation downgrade confirmed findings', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-batch-capacity-'));
+  try {
+    const repo = join(root, 'repo');
+    mkdirSync(repo);
+    mkdirSync(join(root, 'config'));
+    writeFileSync(join(repo, 'large.ts'), 'export const value = `' + 'x'.repeat(5000) + '`;\n');
+    writeFileSync(join(root, 'config', 'hermes-llm.json'), JSON.stringify({
+      parallel: { roles: { reviewer: ['tiny-model', 'ok-model'] } },
+      modelMetadata: { 'tiny-model': { maxInputTokens: 10 }, 'ok-model': { maxInputTokens: 50000 } },
+    }));
+
+    const overrides = new Map<string, string>();
+    const llm = {
+      chat: async () => '{"findings":[],"pipelineNotes":[]}',
+      chatWithMeta: async (_prompt: string, _context: string, role: string) => ({
+        content: '{"findings":[{"id":"f1","status":"confirmed","severity":"high","file":"large.ts","lines":"1","title":"visible issue","evidence":"truncated evidence","risk":"risk","recommendedFix":"fix","standardizationPattern":null,"confidence":95}],"pipelineNotes":[]}',
+        model: overrides.get(role) || role,
+        elapsedMs: 1,
+        status: 'ok' as const,
+      }),
+      modelFor: () => 'tiny-model',
+      hasConfig: () => true,
+      overrideModel: (role: string, model: string) => { overrides.set(role, model); },
+      clearOverride: (role: string) => { overrides.delete(role); },
+    };
+
+    const result = await runProjectForensicsScan({
+      question: 'audit',
+      projectSlug: 'test-project',
+      hermesRoot: root,
+      monorepoRoot: repo,
+      llm: llm as any,
+      targets: ['large.ts'],
+      roles: ['reviewer'],
+      judgeMode: 'heuristic',
+      maxBatches: 1,
+      batchSize: 1,
+      maxFileChars: 100,
+    });
+
+    assert.equal(result.modelStats?.['tiny-model'].skipped, 1);
+    assert.equal(result.modelStats?.['ok-model'].succeeded, 1);
+    assert.equal(result.pipelineNotes.some((n) => n.type === 'capacity_skip'), true);
+    assert.equal(result.pipelineNotes.some((n) => n.type === 'truncated_file'), true);
+    assert.equal(result.findings[0].sourceStatus, 'unverified');
+    assert.equal(result.finalJudge.degraded, true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -160,6 +237,58 @@ test('batch_audit spreads first role models across providers', async () => {
     assert.equal(seen.reviewer[0], 'clinepass/reviewer');
     assert.equal(seen.audit[0], 'ag/audit');
     assert.equal(seen.qa[0], 'groq/qa');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('batch_audit treats vps-vps and kiro-vps as separate provider buckets', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-vps-spread-'));
+  try {
+    const repo = join(root, 'repo');
+    mkdirSync(repo);
+    mkdirSync(join(root, 'config'));
+    writeFileSync(join(repo, 'safe.ts'), 'export const value = 1;\n');
+    writeFileSync(join(root, 'config', 'hermes-llm.json'), JSON.stringify({
+      parallel: {
+        roles: {
+          reviewer: ['vps/vps-glm', 'cx/reviewer'],
+          audit: ['vps/vps-kimi', 'vps/kiro-vps.claude-sonnet-4.5-thinking'],
+          qa: ['vps/vps-qwen-flash', 'TT/qa'],
+        },
+      },
+    }));
+
+    const overrides = new Map<string, string>();
+    const seen: Record<string, string[]> = { reviewer: [], audit: [], qa: [] };
+    const llm = {
+      chat: async () => '{"findings":[],"pipelineNotes":[]}',
+      chatWithMeta: async (_prompt: string, _context: string, role: string) => {
+        seen[role].push(overrides.get(role) || role);
+        return { content: '{"findings":[],"pipelineNotes":[]}', model: overrides.get(role) || role, elapsedMs: 1, status: 'ok' as const };
+      },
+      modelFor: (role: string) => `vps/vps-${role}`,
+      hasConfig: () => true,
+      overrideModel: (role: string, model: string) => { overrides.set(role, model); },
+      clearOverride: (role: string) => { overrides.delete(role); },
+    };
+
+    await runProjectForensicsScan({
+      question: 'audit',
+      projectSlug: 'test-project',
+      hermesRoot: root,
+      monorepoRoot: repo,
+      llm: llm as any,
+      targets: ['safe.ts'],
+      roles: ['reviewer', 'audit', 'qa'],
+      judgeMode: 'heuristic',
+      maxBatches: 1,
+      batchSize: 1,
+    });
+
+    assert.equal(seen.reviewer[0], 'vps/vps-reviewer');
+    assert.equal(seen.audit[0], 'vps/kiro-vps.claude-sonnet-4.5-thinking');
+    assert.equal(seen.qa[0], 'TT/qa');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

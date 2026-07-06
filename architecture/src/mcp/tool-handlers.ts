@@ -75,7 +75,9 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
   function projectSlugFromArgs(args: McpToolArgs): string {
     const slug = typeof args.projectSlug === 'string' ? args.projectSlug.trim() : '';
-    return slug || ctx.projectSlug;
+    const projectSlug = slug || ctx.projectSlug;
+    if (!/^[a-zA-Z0-9_-]+$/.test(projectSlug)) throw new Error('invalid projectSlug');
+    return projectSlug;
   }
 
   function resolveProjectCwd(projectSlug: string): string {
@@ -1057,7 +1059,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
     parallel_composer_status: async (args: McpToolArgs) => {
       const jobId = String(args.jobId ?? '').trim();
-      if (jobId) return getComposerJobStatus(ctx.hermesRoot, jobId);
+      if (jobId) return getComposerJobStatus(ctx.hermesRoot, jobId, { verbose: args.verbose === true });
       const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
       return { jobs: listComposerJobs(ctx.hermesRoot, limit) };
     },
@@ -1390,7 +1392,11 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const modelFallbacks: Record<string, string[]> = {};
       const usedModels = new Set<string>();
       const usedProviders = new Set<string>();
-      const providerKey = (model: string) => model.split('/')[0] || model;
+      const providerKey = (model: string) => {
+        if (model.startsWith('vps/kiro-vps')) return 'vps/kiro-vps';
+        if (model.startsWith('vps/vps-')) return 'vps/vps';
+        return model.split('/')[0] || model;
+      };
       for (let i = 0; i < roles.length; i++) {
         const role = roles[i];
         const roleModels = parallelConfig[role] || [];

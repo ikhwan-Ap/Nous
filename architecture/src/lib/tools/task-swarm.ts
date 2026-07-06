@@ -181,6 +181,8 @@ function roleModelSlot(role: TaskSwarmRole, taskIndex: number, roleIndex: number
 }
 
 function providerKey(model: string): string {
+  if (model.startsWith('vps/kiro-vps')) return 'vps/kiro-vps';
+  if (model.startsWith('vps/vps-')) return 'vps/vps';
   return model.includes('/') ? model.split('/')[0] : model;
 }
 
