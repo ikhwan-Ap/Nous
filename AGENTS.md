@@ -245,10 +245,14 @@ This is YOUR workspace. Not PM's. Local only, do not commit.
 ### Structure
 
 ```
-projects/<slug>/nous-workspace/
-├── WORKSPACE.md    ← your state: active plans, blocked, notes
-├── plans/          ← plans YOU write (from PM brief or your initiative)
-└── achieved/       ← done plans, YOU move here
+projects/<slug>/
+├── nous-workspace/
+│   ├── WORKSPACE.md    ← your state: active plans, blocked, notes; must say root AGENTS.md is followed first
+│   ├── plans/          ← plans YOU write (from PM brief or your initiative)
+│   └── achieved/       ← done plans, YOU move here
+├── runtime/
+│   └── evidence/       ← runtime proof output: JSON, screenshots, reports, composer/executor artifacts
+└── test/               ← agent-owned test runners/scripts for proof; keep here unless PM asks for repo test suite
 ```
 
 ### Strict Rules
