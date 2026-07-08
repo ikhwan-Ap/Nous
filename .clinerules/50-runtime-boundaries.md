@@ -16,7 +16,8 @@ Cline adapts `AGENTS.md` boundaries without copying agent-only workspace rituals
 
 ## Runtime Constraints
 
-- Do not claim autonomous execution.
+- `HERMES_AUTONOMOUS_ENABLED=true` — can autonomous execution but PM (the user) is the final decision gate.
+- PM is final decision gate.
 - Git commit/stage only when PM explicitly asks.
 - High-risk domain actions (stock cutover, RBAC change, schema change, tenant isolation) are blocked unless PM explicitly approves a scoped plan.
 - `tenant_assistant` role is spec-defined, not necessarily implemented.
@@ -35,6 +36,12 @@ Record/promote only meaningful governance events:
 - PM decision on domain matters.
 
 Do not record greetings, minor feedback, routine tool output, or secrets.
+
+Privacy: never record secrets, tokens, credentials, tenant PII. Redact before recording.
+
+If finding touches rbac/tenant/stock/payment/schema: call `composer_chain(question, role="audit")` after recording.
+
+Source labels: `task_completed`, `task_failed`, `finding_discovered`, `pm_decision`, `followup_needed`, `evidence_candidate`.
 
 ## Cline Workspace Reality
 

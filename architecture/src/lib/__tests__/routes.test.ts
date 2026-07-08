@@ -19,6 +19,7 @@ import { routeArtifacts } from '../../routes/artifact-routes.js';
 import { routeCompose } from '../../routes/compose-routes.js';
 import { routeBrowseDirs } from '../../routes/browse-dirs-routes.js';
 import { routeProjectImport } from '../../routes/project-import-routes.js';
+import { routeBrowser } from '../../routes/browser-routes.js';
 
 class MockResponse {
   statusCode = 0;
@@ -56,6 +57,46 @@ function mockRequest(method: string, url: string, body?: unknown) {
   });
   return req as never;
 }
+
+test('routes: browser status and CDP target guard preserve responses', async () => {
+  const ctx = { allowedOrigins: [], databaseUrl: '', hermesRoot: process.cwd(), projectSlug: 'hermes', maxBodyBytes: 4096 };
+
+  const statusRes = new MockResponse();
+  const statusHandled = await routeBrowser(mockRequest('GET', '/api/browser/status'), statusRes as never, ctx);
+  assert.equal(statusHandled, true);
+  assert.equal(statusRes.statusCode, 200);
+  assert.match(statusRes.body, /"connected":false|"connected":true/);
+
+  const connectRes = new MockResponse();
+  const connectHandled = await routeBrowser(mockRequest('POST', '/api/browser/connect', {
+    pmApproved: true,
+    wsEndpoint: 'http://example.com:9222',
+  }), connectRes as never, ctx);
+  assert.equal(connectHandled, true);
+  assert.equal(connectRes.statusCode, 400);
+  assert.match(connectRes.body, /BROWSER_CDP_TARGET_BLOCKED/);
+
+  const portRes = new MockResponse();
+  const portHandled = await routeBrowser(mockRequest('POST', '/api/browser/connect', {
+    pmApproved: true,
+    port: 70000,
+  }), portRes as never, ctx);
+  assert.equal(portHandled, true);
+  assert.equal(portRes.statusCode, 400);
+  assert.match(portRes.body, /port must be an integer/);
+
+  const screenshotRes = new MockResponse();
+  const screenshotHandled = await routeBrowser(mockRequest('POST', '/api/browser/screenshot', {}), screenshotRes as never, ctx);
+  assert.equal(screenshotHandled, true);
+  assert.equal(screenshotRes.statusCode, 403);
+  assert.match(screenshotRes.body, /PM_APPROVAL_REQUIRED/);
+
+  const selectModeRes = new MockResponse();
+  const selectModeHandled = await routeBrowser(mockRequest('POST', '/api/browser/select-mode', {}), selectModeRes as never, ctx);
+  assert.equal(selectModeHandled, true);
+  assert.equal(selectModeRes.statusCode, 403);
+  assert.match(selectModeRes.body, /PM_APPROVAL_REQUIRED/);
+});
 
 test('routes: executor pool list, get, and run handlers preserve responses', async () => {
   const listRes = new MockResponse();

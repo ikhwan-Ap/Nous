@@ -1,21 +1,22 @@
-import { svelte } from '@sveltejs/vite-plugin-svelte'
-import { defineConfig } from 'vite'
-import { fileURLToPath } from 'url'
-import { dirname, resolve } from 'path'
-
-const __dirname = dirname(fileURLToPath(import.meta.url))
+import path from "path"
+import react from "@vitejs/plugin-react"
+import { defineConfig } from "vite"
 
 export default defineConfig({
-  plugins: [svelte()],
+  base: './',
+  plugins: [react()],
   resolve: {
     alias: {
-      $lib: resolve(__dirname, './src/lib')
-    }
+      "@": path.resolve(__dirname, "./src"),
+    },
   },
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://127.0.0.1:8731'
-    }
-  }
+      '/api': {
+        target: 'http://127.0.0.1:8731',
+        changeOrigin: true,
+      },
+    },
+  },
 })

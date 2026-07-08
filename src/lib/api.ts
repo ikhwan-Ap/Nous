@@ -1,15 +1,15 @@
 // Hermes Dashboard API Client
-// Uses fetch with Bearer token auth + projectSlug injection
+// Ported from Svelte lib/api.ts — uses Zustand authStore instead of Svelte stores
 
-import { get } from 'svelte/store';
-import { token, activeProject } from './stores';
+import { config } from '@/config';
+import { useAuthStore } from '@/stores/authStore';
 
 export function getAuthToken(): string {
-  return get(token) || '';
+  return useAuthStore.getState().token || '';
 }
 
 export function getCurrentProject(): string {
-  return get(activeProject) || 'my-monorepo';
+  return useAuthStore.getState().activeProject || 'hermes';
 }
 
 export function withProjectSlug(url: string, slug?: string): string {
@@ -22,22 +22,24 @@ export function authHeaders(extra?: Record<string, string>): Record<string, stri
   const t = getAuthToken();
   return {
     'Authorization': `Bearer ${t}`,
-    ...extra
+    ...extra,
   };
 }
 
 export async function fetchWithAuth<T>(url: string, options: RequestInit = {}): Promise<T> {
   const t = getAuthToken();
-  if (!t) throw new Error('unauthorized - click Key button');
+  if (!t) throw new Error('Missing API token. Use the Token button in the header.');
 
   const headers = {
     'Content-Type': 'application/json',
-    ...authHeaders(options.headers as Record<string, string>)
+    ...authHeaders(options.headers as Record<string, string>),
   };
 
-  const res = await fetch(url, {
+  const fullUrl = url.startsWith('http') ? url : `${config.api.baseUrl}${url}`;
+
+  const res = await fetch(fullUrl, {
     ...options,
-    headers
+    headers,
   });
 
   if (res.status === 401) {
@@ -47,7 +49,10 @@ export async function fetchWithAuth<T>(url: string, options: RequestInit = {}): 
   const data = await res.json().catch(() => ({}));
 
   if (!res.ok) {
-    const msg = (data.error && (data.error.message || data.error)) || data.error || `${url} ${res.status}`;
+    const msg =
+      (data.error && (data.error.message || data.error)) ||
+      data.error ||
+      `${url} ${res.status}`;
     throw new Error(msg);
   }
 
@@ -55,12 +60,26 @@ export async function fetchWithAuth<T>(url: string, options: RequestInit = {}): 
 }
 
 export async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, options || { headers: authHeaders() });
+  const fullUrl = url.startsWith('http') ? url : `${config.api.baseUrl}${url}`;
+  const res = await fetch(fullUrl, {
+    ...options,
+    headers: {
+      ...(options?.headers || {}),
+      ...authHeaders(),
+    },
+  });
+
   if (res.status === 401) throw new Error('unauthorized');
+
   const data = await res.json().catch(() => ({}));
+
   if (!res.ok) {
-    const msg = (data.error && (data.error.message || data.error)) || data.error || `${url} ${res.status}`;
+    const msg =
+      (data.error && (data.error.message || data.error)) ||
+      data.error ||
+      `${url} ${res.status}`;
     throw new Error(msg);
   }
+
   return data as T;
 }
