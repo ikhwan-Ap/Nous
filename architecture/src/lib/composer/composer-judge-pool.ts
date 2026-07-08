@@ -1,4 +1,5 @@
 import type { LlmClient } from '../core/llm.js';
+import { existsSync, readFileSync } from 'fs';
 
 export type ComposerJudgeVote = 'pass' | 'needs_review' | 'failed';
 
@@ -43,6 +44,34 @@ function heuristicJudge(input: { question: string; context: string; fallbackConf
   };
 }
 
+function contextWithArtifacts(context: string, artifactPaths?: string[]): string {
+  const artifacts: string[] = [];
+  const warnings: string[] = [];
+  for (const path of (artifactPaths || []).filter((p) => typeof p === 'string' && p.trim()).slice(0, 12)) {
+    if (!existsSync(path)) {
+      warnings.push(`missing artifact: ${path}`);
+      continue;
+    }
+    try {
+      const content = readFileSync(path, 'utf8');
+      if (!content.trim()) {
+        warnings.push(`empty artifact: ${path}`);
+        continue;
+      }
+      artifacts.push([`## Artifact: ${path}`, content.slice(0, 20_000)].join('\n'));
+    } catch (err) {
+      warnings.push(`unreadable artifact: ${path} (${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+  if (!artifacts.length && !warnings.length) return context;
+  return [
+    context,
+    warnings.length ? `## Artifact Read Warnings\n${warnings.map((w) => `- ${w}`).join('\n')}` : '',
+    artifacts.length ? '## Full Role Artifacts' : '',
+    ...artifacts,
+  ].filter(Boolean).join('\n\n').slice(0, 120_000);
+}
+
 function isLlmClient(value: unknown): value is Pick<LlmClient, 'chat' | 'chatWithMeta'> {
   return !!value && typeof value === 'object' && typeof (value as { chat?: unknown }).chat === 'function';
 }
@@ -81,9 +110,11 @@ export async function runComposerJudgePool(input: {
   llm?: unknown;
   question: string;
   context: string;
+  artifactPaths?: string[];
   fallbackConfidence?: number;
   timeoutMs?: number;
 }): Promise<ComposerJudgePoolResult> {
+  const judgeContext = contextWithArtifacts(input.context, input.artifactPaths);
   if (isLlmClient(input.llm)) {
     const prompt = [
       'Judge the supplied multi-role audit evidence.',
@@ -98,8 +129,8 @@ export async function runComposerJudgePool(input: {
     try {
       const role = 'reviewer';
       const content = input.llm.chatWithMeta
-        ? (await input.llm.chatWithMeta(prompt, input.context, role, { timeoutMs: input.timeoutMs, maxRetries: 0 })).content
-        : await input.llm.chat(prompt, input.context, role, { timeoutMs: input.timeoutMs, maxRetries: 0 });
+        ? (await input.llm.chatWithMeta(prompt, judgeContext, role, { timeoutMs: input.timeoutMs, maxRetries: 0 })).content
+        : await input.llm.chat(prompt, judgeContext, role, { timeoutMs: input.timeoutMs, maxRetries: 0 });
       const parsed = content ? parseJudgeResponse(content) : null;
       if (parsed) {
         return {
@@ -114,11 +145,11 @@ export async function runComposerJudgePool(input: {
           fallbackUsed: false,
         };
       }
-      return heuristicJudge(input, 'llm_judge_parse_failed');
+      return heuristicJudge({ ...input, context: judgeContext }, 'llm_judge_parse_failed');
     } catch (err) {
-      return heuristicJudge(input, `llm_judge_call_failed: ${err instanceof Error ? err.message : String(err)}`);
+      return heuristicJudge({ ...input, context: judgeContext }, `llm_judge_call_failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  return heuristicJudge(input, 'llm_client_unavailable');
+  return heuristicJudge({ ...input, context: judgeContext }, 'llm_client_unavailable');
 }

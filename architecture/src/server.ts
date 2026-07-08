@@ -63,6 +63,9 @@ import { routeArtifacts } from './routes/artifact-routes.js';
 import { routeCompose } from './routes/compose-routes.js';
 import { routeBrowseDirs } from './routes/browse-dirs-routes.js';
 import { routeProjectImport } from './routes/project-import-routes.js';
+import { ensureHermesEventsTable, initAggregatorQueue, initEvidenceLogger } from './lib/events/index.js';
+import { ensureBrowserSelectionsTable } from './lib/browser/index.js';
+import { ensureBrowserTasksTable } from './lib/browser-tasks/index.js';
 
 const env: ServerEnv = parseServerEnv(process.env);
 
@@ -559,6 +562,17 @@ function constantTimeEqual(a: string, b: string): boolean {
 }
 
 function authorized(req: import('http').IncomingMessage): boolean {
+  // Skip auth for localhost in development (local API calls don't need Bearer token)
+  const remoteAddr = req.socket.remoteAddress || '';
+  const isLocalhost = remoteAddr === '127.0.0.1' || 
+                      remoteAddr === '::1' || 
+                      remoteAddr === '::ffff:127.0.0.1' ||
+                      remoteAddr.startsWith('127.') ||
+                      remoteAddr === 'localhost';
+  if (isLocalhost && process.env.NODE_ENV === 'development') {
+    return true;
+  }
+  
   if (!API_TOKEN) return false;
   const header = req.headers['authorization'];
   if (!header) return false;
@@ -987,6 +1001,17 @@ const server = createServer((req, res) => {
 
 const port = Number(env.HERMES_V2_PORT) || Number(DEFAULTS.V2_PORT);
 server.listen(port, env.HERMES_V2_BIND, () => {
+  void ensureHermesEventsTable(env.HERMES_DATABASE_URL).then((result) => {
+    if (!result.ok && process.env.HERMES_DEBUG) console.error('Hermes events schema init failed', result.error);
+  });
+  void ensureBrowserSelectionsTable(env.HERMES_DATABASE_URL).then((result) => {
+    if (!result.ok && process.env.HERMES_DEBUG) console.error('Browser selections schema init failed', result.error);
+  });
+  void ensureBrowserTasksTable(env.HERMES_DATABASE_URL).then((result) => {
+    if (!result.ok && process.env.HERMES_DEBUG) console.error('Browser tasks schema init failed', result.error);
+  });
+  initEvidenceLogger(HERMES_REPO_ROOT, env.HERMES_PROJECT_SLUG || 'hermes');
+  initAggregatorQueue();
   const rt = runtimeStateSummary();
   console.log(JSON.stringify({
     status: 'HERMES_V2_SERVER_RUNNING',

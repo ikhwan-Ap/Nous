@@ -350,11 +350,15 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
     const startTime = Date.now();
     const model = callOptions.modelOverride || modelForWithOverride(role);
     const limit = config.limits[role] || { maxInputTokens: 8000, maxOutputTokens: 1000, temperature: 0.5 };
-    const contextTruncated = context.slice(0, Math.min(limit.maxInputTokens * 2, 100_000));
+    const modelMeta = config.modelMetadata?.[model];
+    const effectiveMaxInput = Math.min(limit.maxInputTokens, modelMeta?.maxInputTokens ?? limit.maxInputTokens);
+    const effectiveMaxOutput = Math.min(limit.maxOutputTokens, modelMeta?.maxOutputTokens ?? limit.maxOutputTokens);
+    const outputBudgetChars = Math.max(500, effectiveMaxOutput * 4);
+    const contextTruncated = context.slice(0, Math.min(effectiveMaxInput * 2, 100_000));
     const sanitizedQuestion = userQuestion.trim().slice(0, 4000);
     const messages = [
       { role: 'system', content: systemPrompt(role, options.projectSlug) },
-      { role: 'user', content: `Context:\n${contextTruncated}\n\n---\nPertanyaan:\n${sanitizedQuestion}\n---` },
+      { role: 'user', content: `Context:\n${contextTruncated}\n\n---\nPertanyaan:\n${sanitizedQuestion}\n---\n\nResponse budget: keep answer under ${outputBudgetChars} characters. Be concise.` },
     ];
 
     const roleKey = String(role).toUpperCase().replace(/[^A-Z0-9]+/g, '_');
@@ -395,7 +399,7 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
           res = await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-            body: JSON.stringify({ model, messages, max_tokens: limit.maxOutputTokens, temperature: temperatureFor(model, limit.temperature), stream: false }),
+            body: JSON.stringify({ model, messages, max_tokens: effectiveMaxOutput, temperature: temperatureFor(model, limit.temperature), stream: false }),
             signal: ctrl.signal,
           });
         } catch (err) {
@@ -445,12 +449,15 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
               }
             }
             if (content) {
+              const overBudget = content.length > outputBudgetChars;
+              if (overBudget) console.warn(`[LLM] Output over budget: chars=${content.length}, budget=${outputBudgetChars}, model=${model}, role=${role}`);
               return { 
                 content: `[LLM: ${model} via ${providerName} (${role})]\n` + content, 
                 model, 
                 elapsedMs,
                 provider: providerName,
                 status: 'ok',
+                finishReason: overBudget ? 'over_output_budget' : undefined,
               };
             }
           }
@@ -463,13 +470,15 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
               console.warn(`[LLM] Truncated by upstream! finish_reason=length, model=${model}, provider=${providerName}, role=${role}`);
             }
             if (answer) {
+              const overBudget = answer.length > outputBudgetChars;
+              if (overBudget) console.warn(`[LLM] Output over budget: chars=${answer.length}, budget=${outputBudgetChars}, model=${model}, role=${role}`);
               return { 
                 content: `[LLM: ${model} via ${providerName} (${role})]\n` + answer, 
                 model, 
                 elapsedMs,
                 provider: providerName,
                 status: 'ok',
-                finishReason,
+                finishReason: overBudget && finishReason !== 'length' ? 'over_output_budget' : finishReason,
               };
             }
             lastError = `no parsable content${finishReason ? ` (finish_reason=${finishReason})` : ''}`;

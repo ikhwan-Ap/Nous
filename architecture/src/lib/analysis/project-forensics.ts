@@ -1,7 +1,7 @@
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
-import { trimContextByTokens } from '../context/tokenizer.js';
+import { prioritizedTrim } from '../context/tokenizer.js';
 import { consolidateReports, normalizeAuditReport, type ConsolidatedAuditReport, type NormalizedAuditReport } from './audit-normalizer.js';
 import { buildExecutorTaskPack, buildPatchPlan, type ExecutorTaskPack, type PatchPlan } from './audit-patch-planner.js';
 import { judgeConsolidatedAudit, type ConsolidationJudgeResult } from './audit-consolidation-judge.js';
@@ -9,6 +9,7 @@ import { runComposerJudgePool, type ComposerJudgePoolResult } from '../composer/
 import { scanProjectFiles, resolveScanScope, type ScanScopeResult } from '../search/file-scanner.js';
 import { runExecutorPool, type ExecutorPoolInput } from '../persistence/executor-pool.js';
 import type { LlmClient, LlmRole } from '../core/llm.js';
+import { readRoleModels, providerKey, estimatedTokens, capacitySkipReason, loadHermesLlmConfig, type ModelMetadata } from '../core/provider-limits.js';
 
 export type ProjectScanRole = 'architect' | 'planner' | 'qa' | 'reviewer' | 'audit';
 
@@ -85,38 +86,6 @@ const DEFAULT_EXCLUDES = ['node_modules/', '.next/', 'dist/', 'build/', 'coverag
 const DEFAULT_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.md', '.json'];
 
 type LlmModelOverride = LlmClient & { overrideModel?: (role: string, model: string) => void; clearOverride?: (role: string) => void };
-type ModelMetadata = { maxInputTokens?: number; maxOutputTokens?: number; temperature?: number; providerBucket?: string; avoidWhenContextOver?: number };
-
-function readLlmConfig(hermesRoot: string): { parallel?: { roles?: Record<string, string[]> }; modelMetadata?: Record<string, ModelMetadata> } {
-  try {
-    return JSON.parse(readFileSync(join(hermesRoot, 'config', 'hermes-llm.json'), 'utf8')) as { parallel?: { roles?: Record<string, string[]> }; modelMetadata?: Record<string, ModelMetadata> };
-  } catch {
-    return {};
-  }
-}
-
-function readRoleModels(hermesRoot: string, role: ProjectScanRole, primary: string): string[] {
-  const raw = readLlmConfig(hermesRoot);
-  const pool = raw.parallel?.roles?.[role] || [];
-  return Array.from(new Set([primary, ...pool].filter(Boolean))).slice(0, 6);
-}
-
-function providerKey(model: string): string {
-  if (model.startsWith('vps/kiro-vps')) return 'vps/kiro-vps';
-  if (model.startsWith('vps/vps-')) return 'vps/vps';
-  return model.split('/')[0] || model;
-}
-
-function estimatedTokens(text: string): number {
-  return Math.ceil(text.length / 4);
-}
-
-function capacitySkipReason(model: string, contextTokens: number, metadata: Record<string, ModelMetadata> = {}): string | null {
-  const meta = metadata[model];
-  const limit = meta?.avoidWhenContextOver ?? meta?.maxInputTokens;
-  if (limit && contextTokens > Math.floor(limit * 0.9)) return `capacity_skip model=${model} contextTokens=${contextTokens} limit=${limit}`;
-  return null;
-}
 
 function spreadRoleModelQueues(roleModels: Array<{ role: ProjectScanRole; models: string[] }>): Record<ProjectScanRole, string[]> {
   const usedModels = new Set<string>();
@@ -182,6 +151,7 @@ function judgeBatch(results: Array<{ role: string; summary: string; status: stri
 
 async function composerJudgeBatch(input: {
   hermesRoot: string;
+  projectSlug: string;
   llm: LlmClient;
   question: string;
   context: string;
@@ -208,11 +178,27 @@ async function composerJudgeBatch(input: {
     'Detect hallucinated paths, role conflicts, invalid severity, and missing evidence.',
     'Return final verdict: PASS, FAIL, or NEEDS_PM_REVIEW. Include confidence 0-100 and 1-3 reasons.',
   ].join('\n');
+  const projectSlug = input.projectSlug.replace(/[^a-z0-9_-]/gi, '_');
+  const safeBatch = input.files.join('_').replace(/[^a-z0-9_.-]/gi, '_').slice(0, 80);
+  const judgeInputDir = join(input.hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'composer', 'judge-inputs', `batch_audit_${Date.now()}_${safeBatch}`);
+  const artifactPaths: string[] = [];
+  try {
+    mkdirSync(judgeInputDir, { recursive: true });
+    for (const r of input.results) {
+      const filePath = join(judgeInputDir, `${r.role}.md`);
+      writeFileSync(filePath, [`# ${r.role} batch output`, `Status: ${r.status}`, '', r.summary].join('\n'), 'utf8');
+      artifactPaths.push(filePath);
+    }
+  } catch {
+    // Non-fatal: judge falls back to context string.
+  }
+
   const judged = await runComposerJudgePool({
     hermesRoot: input.hermesRoot,
     llm: input.llm,
     question: input.question,
     context: input.context + '\n\n' + judgeContext,
+    artifactPaths: artifactPaths.length ? artifactPaths : undefined,
     fallbackConfidence: input.heuristic.score,
     timeoutMs: input.timeoutMs,
   });
@@ -302,8 +288,7 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
   const timeoutMs = clamp(input.timeoutMs, 60000, 5000, 180000);
   const roleOverrides = input.rolePrompts || {};
   const judgeMode = input.judgeMode || 'both';
-  const llmConfig = readLlmConfig(input.hermesRoot);
-  const modelMetadata = llmConfig.modelMetadata || {};
+  const modelMetadata = loadHermesLlmConfig(input.hermesRoot).modelMetadata || {};
   const modelStats: NonNullable<ProjectScanResult['modelStats']> = {};
   const noteModel = (model: string, field: 'attempted' | 'succeeded' | 'skipped' | 'errors') => {
     const stat = modelStats[model] || { attempted: 0, succeeded: 0, skipped: 0, errors: 0 };
@@ -337,7 +322,7 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
     }).evidence;
     const hasTruncatedEvidence = evidence.includes('[truncated:') || evidence.includes('[unreadable]');
     if (hasTruncatedEvidence) pipelineNotes.push({ batch: index, role: 'audit', type: 'truncated_file', message: 'Batch evidence contains truncated or unreadable file content; confirmed findings will be downgraded to unverified.' });
-    const batchContext = trimContextByTokens([
+    const batchContext = prioritizedTrim([
       `## Batch ${index} — Project: ${input.projectSlug}`,
       `Scope: ${includePaths.join(', ')}`,
       `Files (${batchFiles.length}):`,
@@ -346,8 +331,7 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
       input.question,
       `## Evidence`,
       evidence,
-    ].join('\n\n'), Math.floor(maxContextChars / 3));
-
+    ].join('\n\n'), Math.floor(maxContextChars / 4), input.question);
     const roleModelQueues = spreadRoleModelQueues(roles.map((role) => ({
       role,
       models: readRoleModels(input.hermesRoot, role, input.llm.modelFor(role)),
@@ -399,7 +383,7 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
     const heuristic = judgeBatch(results.map((r) => ({ role: r.role, status: r.status === 'ok' ? 'ok' : r.status, summary: r.summary })));
     const judge = judgeMode === 'heuristic'
       ? heuristic
-      : await composerJudgeBatch({ hermesRoot: input.hermesRoot, llm: input.llm, question: input.question, context: batchContext, files: batchFiles, results, heuristic, timeoutMs });
+      : await composerJudgeBatch({ hermesRoot: input.hermesRoot, projectSlug: input.projectSlug, llm: input.llm, question: input.question, context: batchContext, files: batchFiles, results, heuristic, timeoutMs });
     const finalJudgeForBatch: ProjectScanResult['batches'][number]['judge'] = judgeMode === 'both' && judge.mode === 'composer_judge_pool' ? { ...judge, mode: 'composer_judge_pool+heuristic' } : judge;
     if (results.some((r) => r.status !== 'ok') && finalJudgeForBatch.judges?.length) {
       for (const vote of finalJudgeForBatch.judges) {

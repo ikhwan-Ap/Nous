@@ -338,8 +338,8 @@ test('task_swarm: dynamic scheduler expands default concurrency to model/provide
     );
 
     assert.equal(result.scheduler.explicitOverride, false);
-    assert.equal(result.scheduler.concurrencyWindow, 8);
-    assert.equal(maxActive, 8);
+    assert.equal(result.scheduler.concurrencyWindow, 6);
+    assert.equal(maxActive, 6);
     assert.equal(result.tasks.length, 12);
   } finally {
     rmSync(repo, { recursive: true, force: true });
@@ -511,10 +511,10 @@ test('task_swarm: maxFileChars reports effective requested scan cap', async () =
   try {
     const result = await runTaskSwarm(
       { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
-      { question: 'Review cap', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only', maxFileChars: 8000 },
+      { question: 'Review cap', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only', maxFileChars: 80_000 },
     );
 
-    assert.equal(result.tasks[0].roles[0].coverage?.limits.maxFileChars, 8000);
+    assert.equal(result.tasks[0].roles[0].coverage?.limits.maxFileChars, 80_000);
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

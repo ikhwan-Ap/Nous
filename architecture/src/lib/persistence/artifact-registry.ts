@@ -21,6 +21,8 @@ export type RoleOutput = {
   createdAt: string;
   caseId: string;
   question: string;
+  summaryForAggregator?: string;
+  detailPath?: string;
 };
 
 export type CaseManifest = {
@@ -171,6 +173,14 @@ export class ArtifactRegistry {
     if (!manifest) throw new Error('Case not found: ' + output.caseId);
 
     const existing = manifest.artifacts.findIndex(a => a.role === output.role);
+    const artifactIndex = existing >= 0 ? existing + 1 : manifest.artifacts.length + 1;
+    const caseDir = this.caseDir(output.caseId);
+    const prefix = String(artifactIndex).padStart(2, '0') + '_' + output.role;
+    const jsonPath = join(caseDir, prefix + '.json');
+    const mdPath = join(caseDir, prefix + '.md');
+    output.artifactPath = mdPath;
+    output.detailPath = output.detailPath || caseDir;
+
     if (existing >= 0) manifest.artifacts[existing] = output;
     else manifest.artifacts.push(output);
 
@@ -178,16 +188,9 @@ export class ArtifactRegistry {
     manifest.status = output.requiresPmApproval ? 'awaiting_pm' : 'in_progress';
     if (!output.needsNextRole) manifest.status = 'complete';
 
-    this.saveCase(manifest);
-
-    // Save artifact files
-    const caseDir = this.caseDir(output.caseId);
-    const prefix = String(manifest.artifacts.length).padStart(2, '0') + '_' + output.role;
-    const jsonPath = join(caseDir, prefix + '.json');
-    const mdPath = join(caseDir, prefix + '.md');
-
     saveJson(jsonPath, output);
     writeFileSync(mdPath, this.toMarkdown(output), 'utf8');
+    this.saveCase(manifest);
   }
 
   private toMarkdown(output: RoleOutput): string {

@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { type ExecutorPoolInput, type ExecutorPoolResult } from './executor-pool.js';
 import { persistExecutorJobQueued } from './executor-persistence.js';
+import { emitHermesEvent } from '../events/index.js';
 import { DEFAULT_JOB_POLL_INTERVAL_MS, enrichJobProgress, type HermesJobProgress } from './job-progress.js';
 
 type ExecutorDispatchInput = ExecutorPoolInput & { hermesRoot: string };
@@ -84,6 +85,24 @@ export async function dispatchExecutorJob(input: ExecutorDispatchInput): Promise
     approvalScope: input.approvalScope,
     allowedFiles: input.allowedFiles,
   }).catch(() => undefined);
+
+  void emitHermesEvent({
+    eventType: 'executor:queued',
+    source: 'executor-pool',
+    subjectType: 'executor_job',
+    subjectId: jobId,
+    payload: {
+      jobId,
+      task: (input.task || '').slice(0, 200),
+      projectSlug,
+      allowedFilesCount: input.allowedFiles.length,
+      pmApproved: input.pmApproved,
+      approvalScope: input.approvalScope,
+      externalWorkers: input.externalWorkers === true,
+    },
+  }, { ensureSchema: true }).catch((err) => {
+    if (process.env.HERMES_DEBUG) console.error('executor:queued emit failed', err);
+  });
 
   writeFileSync(inputPath, JSON.stringify({ ...input, projectSlug, runId: input.runId || jobId, statusPath, resultPath, createdAt: now }, null, 2), 'utf8');
 

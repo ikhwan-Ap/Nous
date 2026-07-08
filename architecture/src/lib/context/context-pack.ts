@@ -11,6 +11,7 @@ import { redactSecrets, looksLikeSecretPath, sanitizePromptInjection } from '../
 import { HIGH_RISK_ZONES, tagUnknownSensitive, comprehensiveRiskAssessment, type UnknownSensitiveTag } from '../analysis/risk-heuristic.js';
 import { createContextSections, type TrimmedContext } from './context-builder.js';
 import { loadAllSkills, selectSkillsForTask, UNIVERSAL_FINDINGS_SCHEMA, type SkillDef } from '../commands/skill-loader.js';
+import { resolveEffectiveBudget as resolveBudget } from '../core/provider-limits.js';
 
 export type ContextPackRole = 'architect' | 'planner' | 'executor' | 'reviewer' | 'qa' | 'audit' | 'compressor' | 'composer' | 'general';
 
@@ -47,6 +48,7 @@ export type ContextPackInput = {
   projectSlug: string;
   userInput: string;
   role?: ContextPackRole;
+  modelId?: string;
   topic?: SearchTopic;
   pmActivated?: string[];
   pmApproved?: boolean;
@@ -65,6 +67,8 @@ const DEFAULT_BUDGETS: Record<ContextPackRole, ContextPackBudget> = {
   composer: { maxInputTokens: 20000, maxContextChars: 60000 },
   general: { maxInputTokens: 8000, maxContextChars: 24000 },
 };
+
+type ModelMetadata = { maxInputTokens?: number; maxOutputTokens?: number; temperature?: number; providerBucket?: string; avoidWhenContextOver?: number };
 
 const FORBIDDEN_ACTIONS_BASE = [
   'autonomous_execution',
@@ -117,7 +121,8 @@ function loadWorkspacePolicy(hermesRoot: string): { path: string; content: strin
 
 export function buildContextPack(input: ContextPackInput): ContextPack {
   const role: ContextPackRole = input.role ?? 'planner';
-  const budget = DEFAULT_BUDGETS[role] ?? DEFAULT_BUDGETS.planner;
+  const roleBudget = DEFAULT_BUDGETS[role] ?? DEFAULT_BUDGETS.planner;
+  const budget = resolveBudget(roleBudget.maxInputTokens, roleBudget.maxContextChars, input.modelId, input.hermesRoot);
   const monorepoRoot = input.monorepoRoot ?? join(input.hermesRoot, '..', input.projectSlug);
   const hermesMappingRoot = input.hermesMappingRoot ?? join(input.hermesRoot, '..', 'hermes-mapping', 'mapping');
 

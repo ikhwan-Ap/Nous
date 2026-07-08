@@ -26,7 +26,7 @@ export const TOOLS = [
       type: 'object',
       properties: {
         question: { type: 'string' },
-        evidenceHits: { type: 'array' },
+        evidenceHits: { type: 'array', items: { type: 'object' } },
       },
       required: ['question'],
     },
@@ -390,6 +390,7 @@ export const TOOLS = [
         evidenceWorkerTools: { type: 'array', items: { type: 'string', enum: ['opencode', 'claude-code'] }, description: 'Allowed read-only evidence worker tools.' },
         evidenceWorkerCount: { type: 'number', description: 'Max read-only evidence workers per role (1-3).' },
         evidenceWorkerTimeoutMs: { type: 'number', description: 'Read-only evidence worker timeout per role. Default 45000ms.' },
+        allowMcpHeavy: { type: 'boolean', description: 'Run heavy composer in-process instead of redirecting to v2 HTTP server. Use when v2 server not running.' },
         judgeMode: { type: 'string', enum: ['heuristic', 'llm', 'hybrid', 'both'], description: 'Judge mode. file_review defaults heuristic; batch_audit defaults both.' },
         batchSize: { type: 'number', description: 'batch_audit only: files per batch. Default 12.' },
         maxBatches: { type: 'number', description: 'batch_audit only: max file batches. Default 8.' },
@@ -566,5 +567,139 @@ export const TOOLS = [
       },
       required: ['reason'],
     },
+  },
+  {
+    name: 'get_pending_notifications',
+    description: 'Get pending aggregator notifications (composer:complete, executor:complete, executor:failed). Returns + clears queue. In-memory, max 100.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', description: 'Max notifications to return. Default 100, max 500.' },
+        clear: { type: 'boolean', description: 'Clear returned notifications. Default true.' },
+      },
+    },
+  },
+  // Browser Tools (Phase 1)
+  {
+    name: 'browser_connect',
+    description: 'Attach to Chrome via CDP (default ws://127.0.0.1:9222). Start Chrome with --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host: { type: 'string', description: 'CDP host. Default 127.0.0.1.' },
+        port: { type: 'number', description: 'CDP port. Default 9222.' },
+        wsEndpoint: { type: 'string', description: 'Override full ws:// endpoint.' },
+      },
+    },
+  },
+  {
+    name: 'browser_disconnect',
+    description: 'Disconnect from Chrome CDP session.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'browser_status',
+    description: 'Get browser session info: connected, connectedAt, current URL.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'browser_get_selected',
+    description: 'Read latest unconsumed element selection (summary + evidence_paths + source candidates). Atomically marks as consumed by caller.',
+    inputSchema: {
+      type: 'object',
+      properties: { sessionId: { type: 'string', description: 'Consumer session ID. Default auto-generated.' } },
+    },
+  },
+  {
+    name: 'browser_get_selection_by_id',
+    description: 'Read a specific browser selection by ID. Does not consume.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+  },
+  {
+    name: 'browser_get_evidence_by_task',
+    description: 'Query all browser selections + evidence paths linked to a task_id.',
+    inputSchema: { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'] },
+  },
+  {
+    name: 'browser_get_evidence_by_job',
+    description: 'Query all browser selections + evidence paths linked to a job_id.',
+    inputSchema: { type: 'object', properties: { jobId: { type: 'string' } }, required: ['jobId'] },
+  },
+  {
+    name: 'browser_screenshot',
+    description: 'Capture viewport or element screenshot. Returns file path.',
+    inputSchema: {
+      type: 'object',
+      properties: { selector: { type: 'string', description: 'Optional CSS selector to crop to element.' } },
+    },
+  },
+  {
+    name: 'browser_navigate',
+    description: 'Navigate to URL. Default allowlist: localhost only.',
+    inputSchema: { type: 'object', properties: { url: { type: 'string' }, pmApproved: { type: 'boolean', description: 'PM explicit approval required.' } }, required: ['url', 'pmApproved'] },
+  },
+  {
+    name: 'browser_click',
+    description: 'Click element by CSS selector. Write-locked (1 agent at a time).',
+    inputSchema: { type: 'object', properties: { selector: { type: 'string' }, pmApproved: { type: 'boolean', description: 'PM explicit approval required.' } }, required: ['selector', 'pmApproved'] },
+  },
+  {
+    name: 'browser_type',
+    description: 'Type text into element by CSS selector. Sensitive inputs masked in logs.',
+    inputSchema: {
+      type: 'object',
+      properties: { selector: { type: 'string' }, text: { type: 'string' }, pmApproved: { type: 'boolean', description: 'PM explicit approval required.' } },
+      required: ['selector', 'text', 'pmApproved'],
+    },
+  },
+  {
+    name: 'browser_read',
+    description: 'Read page text (max 10000 chars), URL, title.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'task_create',
+    description: 'Create a browser/control-layer task from a browser selection.',
+    inputSchema: { type: 'object', properties: { selectionId: { type: 'string' }, instruction: { type: 'string' }, priority: { type: 'string', enum: ['low', 'normal', 'high'] }, createdBy: { type: 'string' }, aggregatorCaseId: { type: 'string' }, executorJobId: { type: 'string' } }, required: ['selectionId', 'instruction'] },
+  },
+  {
+    name: 'task_claim',
+    description: 'Atomically claim a task with agent/session lock and TTL.',
+    inputSchema: { type: 'object', properties: { taskId: { type: 'string' }, agentId: { type: 'string' }, agentName: { type: 'string' }, sessionId: { type: 'string' }, lockTtlMs: { type: 'number' } }, required: ['taskId', 'agentId', 'agentName', 'sessionId'] },
+  },
+  {
+    name: 'task_release',
+    description: 'Release task lock held by session.',
+    inputSchema: { type: 'object', properties: { taskId: { type: 'string' }, sessionId: { type: 'string' } }, required: ['taskId', 'sessionId'] },
+  },
+  {
+    name: 'task_update_status',
+    description: 'Update task status/current step. Owner sessionId required. Terminal status releases lock.',
+    inputSchema: { type: 'object', properties: { taskId: { type: 'string' }, status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'problem', 'blocked', 'cancelled'] }, sessionId: { type: 'string' }, currentStep: { type: 'string' }, stepIndex: { type: 'number' }, stepTotal: { type: 'number' } }, required: ['taskId', 'status', 'sessionId'] },
+  },
+  {
+    name: 'task_heartbeat',
+    description: 'Extend lock expiry for the current owner session.',
+    inputSchema: { type: 'object', properties: { taskId: { type: 'string' }, sessionId: { type: 'string' } }, required: ['taskId', 'sessionId'] },
+  },
+  {
+    name: 'task_get',
+    description: 'Read one task by ID.',
+    inputSchema: { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'] },
+  },
+  {
+    name: 'task_list',
+    description: 'List tasks, optional status filter.',
+    inputSchema: { type: 'object', properties: { status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'problem', 'blocked', 'cancelled'] }, limit: { type: 'number' } } },
+  },
+  {
+    name: 'task_append_activity',
+    description: 'Append agent activity event to hermes_events with task_id populated.',
+    inputSchema: { type: 'object', properties: { taskId: { type: 'string' }, agentId: { type: 'string' }, agentName: { type: 'string' }, type: { type: 'string', enum: ['thinking', 'tool_call', 'status', 'finding', 'done', 'problem'] }, message: { type: 'string' }, toolName: { type: 'string' }, toolInputSummary: { type: 'string' }, toolOutputSummary: { type: 'string' }, artifactPath: { type: 'string' } }, required: ['taskId', 'type', 'message'] },
+  },
+  {
+    name: 'task_reconcile_stale_locks',
+    description: 'Reset expired claimed task locks to pending/unclaimed.',
+    inputSchema: { type: 'object', properties: {} },
   },
 ];

@@ -2,6 +2,18 @@
 
 **Full reference:** `docs/mcp/MCP_TOOL_ROUTING_GUIDE.md`
 
+## ⚠️ CRITICAL: Direct MCP Calls Only
+
+**NO Task tool / sub-agent delegation for MCP operations.**
+
+- ❌ DO NOT spawn sub-agents to call these tools
+- ✅ CALL DIRECTLY in your conversation context
+- ✅ ALL MCP calls must share same conversation thread
+
+**Why:** Sub-agents create separate contexts → tool call ID conflicts → "No tool call found" errors with 9router/stateless proxies.
+
+---
+
 Available `hermes-governance` MCP tools:
 
 ## Signal & Classification
