@@ -4,6 +4,7 @@ import { captureEvidence, buildSummary } from './evidence.js';
 import { insertSelection, updateSelectionEvidence, writeEvidenceFile } from './store.js';
 import { emitHermesEvent } from '../events/emit.js';
 import { browserError, BrowserToolFailure } from './errors.js';
+import { isUrlAllowed } from './url-policy.js';
 import type { BrowserConnectOptions, BrowserEvidencePaths, BrowserSelection, BrowserSelectionInput, BrowserToolError } from './types.js';
 
 interface ActiveSession {
@@ -163,6 +164,7 @@ export async function takeScreenshot(opts: { hermesRoot: string; projectSlug: st
 }
 
 export async function navigateBrowser(url: string): Promise<{ ok: true; url: string; title: string } | { ok: false; error: BrowserToolError }> {
+  if (!isUrlAllowed(url)) return { ok: false, error: browserError('BROWSER_URL_BLOCKED', 'Only localhost browser navigation is allowed by default', 'navigateBrowser') };
   if (!activeSession) return { ok: false, error: browserError('BROWSER_NOT_CONNECTED', 'No active browser session', 'navigateBrowser') };
   try {
     return await withBrowserWriteLock('navigateBrowser', async () => {

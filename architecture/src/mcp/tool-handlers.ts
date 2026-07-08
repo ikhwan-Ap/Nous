@@ -63,6 +63,35 @@ import { dispatchComposerJob, getComposerJobStatus, listComposerJobs } from '../
 import { runProjectForensicsScan, type ProjectScanRole } from '../lib/analysis/project-forensics.js';
 import { hooks } from '../lib/commands/hooks.js';
 
+import { getPendingNotifications, clearPendingNotifications } from '../lib/events/subscribers/aggregator-queue.js';
+import {
+  connectBrowser,
+  disconnectBrowser,
+  browserStatus,
+  takeScreenshot,
+  navigateBrowser,
+  clickElement,
+  typeIntoElement,
+  readPageContent,
+} from '../lib/browser/engine.js';
+import {
+  getLatestUnconsumedSelection,
+  getSelectionById,
+  getSelectionsByTask,
+  getSelectionsByJob,
+} from '../lib/browser/store.js';
+import {
+  createTask,
+  claimTask,
+  releaseTask,
+  updateTaskStatus,
+  heartbeat,
+  listTasks,
+  getTask,
+  reconcileStaleLocks,
+} from '../lib/browser-tasks/store.js';
+import { appendActivityEvent } from '../lib/browser-tasks/activity.js';
+
 import { aggregateResults } from '../lib/composer/aggregator.js';
 import { resolveConflicts } from '../lib/composer/conflict-resolver.js';
 import { existsSync, readFileSync } from 'fs';
@@ -1586,6 +1615,147 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           : 'Conflict detected. PM review required.',
       };
     },
+
+    // ── Event / Browser / Control Layer handlers ──
+
+    get_pending_notifications: (args) => {
+      const limit = typeof args.limit === 'number' ? args.limit : 100;
+      const clear = args.clear !== false;
+      return getPendingNotifications({ limit, clear });
+    },
+
+    browser_connect: async (args) => {
+      const host = typeof args.host === 'string' ? args.host : '127.0.0.1';
+      const port = typeof args.port === 'number' ? args.port : 9222;
+      const wsEndpoint = typeof args.wsEndpoint === 'string' ? args.wsEndpoint : undefined;
+      return connectBrowser({ host, port, wsEndpoint, hermesRoot: ctx.hermesRoot, projectSlug: ctx.projectSlug });
+    },
+
+    browser_disconnect: async () => disconnectBrowser(),
+
+    browser_status: () => browserStatus(),
+
+    browser_get_selected: async (args) => {
+      const sessionId = typeof args.sessionId === 'string' ? args.sessionId : 'mcp-default';
+      return getLatestUnconsumedSelection(sessionId);
+    },
+
+    browser_get_selection_by_id: async (args) => {
+      const id = typeof args.id === 'string' ? args.id : '';
+      if (!id) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'id is required', where: 'browser_get_selection_by_id' } };
+      return getSelectionById(id);
+    },
+
+    browser_get_evidence_by_task: async (args) => {
+      const taskId = typeof args.taskId === 'string' ? args.taskId : '';
+      if (!taskId) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'taskId is required', where: 'browser_get_evidence_by_task' } };
+      return getSelectionsByTask(taskId);
+    },
+
+    browser_get_evidence_by_job: async (args) => {
+      const jobId = typeof args.jobId === 'string' ? args.jobId : '';
+      if (!jobId) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'jobId is required', where: 'browser_get_evidence_by_job' } };
+      return getSelectionsByJob(jobId);
+    },
+
+    browser_screenshot: async (args) => {
+      const selector = typeof args.selector === 'string' ? args.selector : undefined;
+      return takeScreenshot({ hermesRoot: ctx.hermesRoot, projectSlug: ctx.projectSlug, selector });
+    },
+
+    browser_navigate: async (args) => {
+      const url = typeof args.url === 'string' ? args.url : '';
+      const pmApproved = args.pmApproved === true;
+      if (!pmApproved) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'pmApproved must be true for browser_navigate', where: 'browser_navigate' } };
+      if (!url) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'url is required', where: 'browser_navigate' } };
+      return navigateBrowser(url);
+    },
+
+    browser_click: async (args) => {
+      const selector = typeof args.selector === 'string' ? args.selector : '';
+      const pmApproved = args.pmApproved === true;
+      if (!pmApproved) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'pmApproved must be true for browser_click', where: 'browser_click' } };
+      if (!selector) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'selector is required', where: 'browser_click' } };
+      return clickElement(selector);
+    },
+
+    browser_type: async (args) => {
+      const selector = typeof args.selector === 'string' ? args.selector : '';
+      const text = typeof args.text === 'string' ? args.text : '';
+      const pmApproved = args.pmApproved === true;
+      if (!pmApproved) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'pmApproved must be true for browser_type', where: 'browser_type' } };
+      if (!selector) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'selector is required', where: 'browser_type' } };
+      return typeIntoElement(selector, text);
+    },
+
+    browser_read: async () => readPageContent(),
+
+    task_create: async (args) => {
+      const selectionId = typeof args.selectionId === 'string' ? args.selectionId : '';
+      const instruction = typeof args.instruction === 'string' ? args.instruction : '';
+      const createdBy = typeof args.createdBy === 'string' ? args.createdBy : '';
+      const priority = typeof args.priority === 'string' ? (args.priority as 'low' | 'normal' | 'high') : 'normal';
+      const aggregatorCaseId = typeof args.aggregatorCaseId === 'string' ? args.aggregatorCaseId : undefined;
+      const executorJobId = typeof args.executorJobId === 'string' ? args.executorJobId : undefined;
+      return createTask({ selectionId, instruction, createdBy, priority, aggregatorCaseId, executorJobId });
+    },
+
+    task_claim: async (args) => {
+      const taskId = typeof args.taskId === 'string' ? args.taskId : '';
+      const agentId = typeof args.agentId === 'string' ? args.agentId : '';
+      const agentName = typeof args.agentName === 'string' ? args.agentName : '';
+      const sessionId = typeof args.sessionId === 'string' ? args.sessionId : '';
+      const lockTtlMs = typeof args.lockTtlMs === 'number' ? args.lockTtlMs : undefined;
+      return claimTask({ taskId, agentId, agentName, sessionId, lockTtlMs });
+    },
+
+    task_release: async (args) => {
+      const taskId = typeof args.taskId === 'string' ? args.taskId : '';
+      const sessionId = typeof args.sessionId === 'string' ? args.sessionId : '';
+      return releaseTask(taskId, sessionId);
+    },
+
+    task_update_status: async (args) => {
+      const taskId = typeof args.taskId === 'string' ? args.taskId : '';
+      const sessionId = typeof args.sessionId === 'string' ? args.sessionId : '';
+      const status = typeof args.status === 'string' ? (args.status as 'pending' | 'in_progress' | 'done' | 'problem' | 'blocked' | 'cancelled') : 'pending';
+      const currentStep = typeof args.currentStep === 'string' ? args.currentStep : undefined;
+      const stepIndex = typeof args.stepIndex === 'number' ? args.stepIndex : undefined;
+      const stepTotal = typeof args.stepTotal === 'number' ? args.stepTotal : undefined;
+      return updateTaskStatus({ taskId, sessionId, status, currentStep, stepIndex, stepTotal });
+    },
+
+    task_heartbeat: async (args) => {
+      const taskId = typeof args.taskId === 'string' ? args.taskId : '';
+      const sessionId = typeof args.sessionId === 'string' ? args.sessionId : '';
+      return heartbeat(taskId, sessionId);
+    },
+
+    task_get: async (args) => {
+      const taskId = typeof args.taskId === 'string' ? args.taskId : '';
+      return getTask(taskId);
+    },
+
+    task_list: async (args) => {
+      const status = typeof args.status === 'string' ? (args.status as 'pending' | 'in_progress' | 'done' | 'problem' | 'blocked' | 'cancelled') : undefined;
+      const limit = typeof args.limit === 'number' ? args.limit : 20;
+      return listTasks({ status, limit });
+    },
+
+    task_append_activity: async (args) => {
+      const taskId = typeof args.taskId === 'string' ? args.taskId : '';
+      const agentId = typeof args.agentId === 'string' ? args.agentId : undefined;
+      const agentName = typeof args.agentName === 'string' ? args.agentName : undefined;
+      const type = typeof args.type === 'string' ? (args.type as 'thinking' | 'tool_call' | 'status' | 'finding' | 'done' | 'problem') : 'status';
+      const message = typeof args.message === 'string' ? args.message : '';
+      const toolName = typeof args.toolName === 'string' ? args.toolName : undefined;
+      const toolInputSummary = typeof args.toolInputSummary === 'string' ? args.toolInputSummary : undefined;
+      const toolOutputSummary = typeof args.toolOutputSummary === 'string' ? args.toolOutputSummary : undefined;
+      const artifactPath = typeof args.artifactPath === 'string' ? args.artifactPath : undefined;
+      return appendActivityEvent({ taskId, agentId, agentName, type, message, toolName, toolInputSummary, toolOutputSummary, artifactPath });
+    },
+
+    task_reconcile_stale_locks: async () => reconcileStaleLocks(),
 
   };
 }
