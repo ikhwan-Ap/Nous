@@ -59,6 +59,12 @@ export function elapsedMs(job: ProgressJobLike, now = Date.now()): number {
   return Math.max(0, (Number.isFinite(end) ? end : now) - start);
 }
 
+function estimatedRunningProgress(job: ProgressJobLike, now = Date.now()): number {
+  const elapsed = elapsedMs(job, now);
+  if (elapsed <= 0) return IN_PROCESS_PROGRESS;
+  return Math.min(0.9, Math.max(IN_PROCESS_PROGRESS, elapsed / (elapsed + 60_000)));
+}
+
 export function defaultProgressForStatus(job: ProgressJobLike, now = Date.now()): HermesJobProgress {
   const base = {
     elapsedMs: elapsedMs(job, now),
@@ -70,7 +76,7 @@ export function defaultProgressForStatus(job: ProgressJobLike, now = Date.now())
   }
 
   if (job.status === 'running') {
-    return { ...base, phase: 'in_process', progress: RUNNING_PROGRESS, message: 'Job running.' };
+    return { ...base, phase: 'in_process', progress: estimatedRunningProgress(job, now), message: 'Job running; progress estimated from elapsed time.' };
   }
 
   if (job.status === 'finished') {

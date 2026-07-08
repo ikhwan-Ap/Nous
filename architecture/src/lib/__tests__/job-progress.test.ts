@@ -47,3 +47,21 @@ test('job progress preserves explicit progress message and phase', () => {
   assert.equal(job.pollIntervalMs, 12000);
   assert.equal(job.task.statusMessage, 'Worker editing files.');
 });
+
+test('job progress estimates running composer progress from elapsed time', () => {
+  const job = enrichJobProgress({
+    jobId: 'composer-test',
+    status: 'running',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    startedAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    progress: {
+      phase: 'in_process',
+      message: 'Composer job running; progress estimated from elapsed time.',
+    },
+  }, Date.parse('2026-01-01T00:01:00.000Z'));
+
+  assert.ok(job.progress.progress > 0.2);
+  assert.ok(job.progress.progress < 0.9);
+  assert.match(job.progress.message, /estimated/);
+});

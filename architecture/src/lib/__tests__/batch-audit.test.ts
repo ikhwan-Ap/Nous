@@ -138,6 +138,46 @@ test('parallel_composer_chain rejects invalid projectSlug', async () => {
   }
 });
 
+test('parallel_composer_chain dispatched team_review honors timeoutMs up to 180s', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-timeout-'));
+  try {
+    const repo = join(root, 'repo');
+    mkdirSync(repo);
+    writeFileSync(join(repo, 'safe.ts'), 'export const value = 1;\n');
+    const handlers = createToolHandlers({
+      hermesRoot: root,
+      monorepoRoot: repo,
+      projectSlug: 'test-project',
+      llmRoles: ['reviewer'],
+      llm: { chat: async () => '{"findings":[]}', modelFor: () => 'test-model', hasConfig: () => true } as any,
+      artifactRegistry: { createCase: () => 'case-1', registerArtifact: () => undefined } as any,
+      flowBriefs: {},
+      flowFromText: () => null,
+      flowAliases: {},
+    });
+    const dispatched = await handlers.parallel_composer_chain({
+      question: 'review',
+      mode: 'team_review',
+      pmApproved: true,
+      targets: ['safe.ts'],
+      roles: ['reviewer'],
+      timeoutMs: 90_000,
+      dispatch: true,
+    }) as any;
+    assert.equal(dispatched.status, 'queued');
+    let status = await handlers.parallel_composer_status({ jobId: dispatched.jobId }) as any;
+    for (let i = 0; i < 40 && status.status !== 'finished' && status.status !== 'failed'; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      status = await handlers.parallel_composer_status({ jobId: dispatched.jobId }) as any;
+    }
+    assert.equal(status.status, 'finished');
+    assert.equal(status.resultSummary.execution.timeoutMs, 90_000);
+    assert.ok(status.resultSummary.execution.globalTimeoutMs > 55_000, 'global timeout should exceed sync 55s cap');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('batch_audit capacity skip and truncation downgrade confirmed findings', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hermes-batch-capacity-'));
   try {

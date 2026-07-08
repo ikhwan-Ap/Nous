@@ -37,8 +37,8 @@ export async function routeBrowseDirs(req: IncomingMessage, res: ServerResponse,
       .sort();
     const parent = rel && rel !== '.' ? relative(workspaceRoot, resolve(resolved, '..')) : null;
     json(req, res, ctx, 200, {
-      current: rel || '.',
-      parent: parent && !parent.startsWith('..') ? parent : null,
+      current: (rel || '.').replace(/\\/g, '/'),
+      parent: parent && !parent.startsWith('..') ? parent.replace(/\\/g, '/') : null,
       entries,
       workspaceRoot,
     });

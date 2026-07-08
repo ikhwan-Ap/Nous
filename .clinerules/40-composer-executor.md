@@ -4,6 +4,33 @@ Mirror `AGENTS.md` routing. Analysis is composer. Execution is executor/native C
 
 **Full reference:** `docs/mcp/COMPOSER_EXECUTOR_REFERENCE.md`
 
+## CRITICAL: NO SUB-AGENT DELEGATION FOR MCP TOOLS
+
+When calling Hermes MCP tools (`detect_signal`, `composer_chain`, `parallel_composer_chain`, `executor_pool`, etc.):
+
+- ❌ **DO NOT** use Task tool or spawn sub-agents
+- ❌ **DO NOT** delegate to external workers for MCP operations
+- ✅ **CALL MCP tools DIRECTLY** in your own conversation context
+- ✅ **ALL MCP calls in a session MUST share the same conversation thread**
+
+**Why:** Sub-agents create separate conversation contexts → tool call IDs don't transfer → "No tool call found" errors when using 9router/stateless proxies.
+
+**Example (WRONG):**
+```
+User: "Run batch audit for SmartPOS"
+Agent: "Let me delegate to Task tool..."
+  → Task spawns sub-agent
+  → Sub-agent calls parallel_composer_chain
+  → Tool call ID conflict ❌
+```
+
+**Example (CORRECT):**
+```
+User: "Run batch audit for SmartPOS"
+Agent directly calls: parallel_composer_chain({...})
+  → Single conversation context
+  → Tool calls preserved ✅
+```
 
 ## Core Rule
 

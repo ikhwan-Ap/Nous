@@ -20,6 +20,7 @@ import { actionGate } from '../tools/action-gate.js';
 import { hooks } from '../commands/hooks.js';
 import { reviewPendingDiff } from '../security/repo-security.js';
 import { planExternalWorkerBatches, runExternalWorkerBatch, runEditThenDiff, summarizeExternalWorkerEvidence, type ExternalWorkerTool, type ExternalWorkerRunner } from '../integrations/external-worker.js';
+import { emitHermesEvent } from '../events/index.js';
 
 export type { WorkerPatch } from '../integrations/worker-contract.js';
 
@@ -136,6 +137,18 @@ function runWorkerJudge(patches: WorkerPatch[], results: PatchApplyResult[], com
   return { verdict, conflicts, clean, summary, appliedPatches: results.filter(r => r.applied), rejectedPatches, commands };
 }
 
+function emitExecutorEvent(eventType: 'executor:started' | 'executor:complete' | 'executor:failed', jobId: string, projectSlug: string, payload: Record<string, unknown>): void {
+  void emitHermesEvent({
+    eventType,
+    source: 'executor-pool',
+    subjectType: 'executor_job',
+    subjectId: jobId,
+    payload: { jobId, projectSlug, ...payload },
+  }, { ensureSchema: true }).catch((err) => {
+    if (process.env.HERMES_DEBUG) console.error(`executor:${eventType} emit failed`, err);
+  });
+}
+
 /**
  * Executor Pool main entry — external-worker or direct-patch mechanical execution.
  *
@@ -148,6 +161,26 @@ function runWorkerJudge(patches: WorkerPatch[], results: PatchApplyResult[], com
  * 5. Return result — if conflicts, report to PM (never auto-fix)
  */
 export async function runExecutorPool(input: ExecutorPoolInput): Promise<ExecutorPoolResult> {
+  const startedMs = Date.now();
+  const jobId = input.runId || `pool_${startedMs}`;
+  const projectSlug = input.projectSlug || 'default';
+  emitExecutorEvent('executor:started', jobId, projectSlug, { task: (input.task || '').slice(0, 200), allowedFilesCount: input.allowedFiles.length, externalWorkers: input.externalWorkers === true });
+  try {
+    const result = await runExecutorPoolInner(input);
+    const durationMs = Date.now() - startedMs;
+    if (result.status === 'error') {
+      emitExecutorEvent('executor:failed', jobId, projectSlug, { status: result.status, reason: result.reason, durationMs });
+    } else {
+      emitExecutorEvent('executor:complete', jobId, projectSlug, { status: result.status, patchesApplied: result.patchesApplied.filter(r => r.applied).length, judgeVerdict: result.judge.verdict, durationMs });
+    }
+    return result;
+  } catch (err) {
+    emitExecutorEvent('executor:failed', jobId, projectSlug, { status: 'failed', reason: err instanceof Error ? err.message : String(err), durationMs: Date.now() - startedMs });
+    throw err;
+  }
+}
+
+async function runExecutorPoolInner(input: ExecutorPoolInput): Promise<ExecutorPoolResult> {
   const {
     task = '',
     patches,

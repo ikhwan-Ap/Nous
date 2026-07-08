@@ -5,7 +5,7 @@ import { recallMemory, trustTier } from '../conversation/memory.js';
 import { searchSourcesForTopic, searchSources, buildContext } from '../search/search.js';
 import { getRegistryIndex } from '../search/registry-index.js';
 import { type ArtifactRegistry, type RoleOutput } from '../persistence/artifact-registry.js';
-import { trimContextByTokens } from '../context/tokenizer.js';
+import { prioritizedTrim } from '../context/tokenizer.js';
 import { scanProjectFiles } from '../search/file-scanner.js';
 import { checkGraphifyStatus, graphifyEvidenceSnippet, runGraphifyQuery } from '../integrations/graphify.js';
 import { planExternalWorkerBatches, runReadOnlyEvidenceWorker, summarizeExternalWorkerEvidence, type ExternalWorkerTool } from '../integrations/external-worker.js';
@@ -87,6 +87,14 @@ function clampInt(value: unknown, fallback: number, min: number, max: number): n
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function summaryForAggregator(text: string, maxChars = 600): string {
+  const compact = text.replace(/\s+/g, ' ').trim();
+  if (compact.length <= maxChars) return compact;
+  const cut = compact.slice(0, maxChars);
+  const sentence = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('; '), cut.lastIndexOf(' - '));
+  return (sentence > 200 ? cut.slice(0, sentence + 1) : cut).trimEnd() + ' [...see artifact]';
 }
 
 function failureResult(
@@ -328,6 +336,7 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
       createdAt: new Date().toISOString(),
       caseId,
       question: options.question,
+      summaryForAggregator: summaryForAggregator(route.reason || 'Blocked'),
     };
     registry.registerArtifact(blockedOutput);
     return {
@@ -363,9 +372,9 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
   if (workerEvidence.text) context = `${context}\n\n${workerEvidence.text}`;
 
   if (options.maxContextChars && options.maxContextChars > 0) {
-    context = trimContextByTokens(context, Math.floor(options.maxContextChars / 3));
+    context = prioritizedTrim(context, Math.floor(options.maxContextChars / 4), options.question);
   }
-  
+   
   // Use chatWithMeta to get timing and model info (fallback to regular chat if not available)
   let llmResult: { content: string | null; model: string; elapsedMs: number };
   if (deps.llm.chatWithMeta) {
@@ -393,6 +402,7 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
       createdAt: new Date().toISOString(),
       caseId,
       question: options.question,
+      summaryForAggregator: 'LLM timeout or no response',
     };
     registry.registerArtifact(timeoutOutput);
     return {
@@ -425,6 +435,7 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
     createdAt: new Date().toISOString(),
     caseId,
     question: options.question,
+    summaryForAggregator: summaryForAggregator(answer),
   };
   registry.registerArtifact(output);
 
@@ -751,7 +762,7 @@ export async function runParallelComposerChain(
           const workerEvidence = await gatherReadOnlyWorkerEvidence(options.question, role, context, deps, options, caseId);
           if (workerEvidence.text) context = `${context}\n\n${workerEvidence.text}`;
           if (options.maxContextChars && options.maxContextChars > 0) {
-            context = trimContextByTokens(context, Math.floor(options.maxContextChars / 3));
+            context = prioritizedTrim(context, Math.floor(options.maxContextChars / 4), options.question);
           }
 
           // Apply timeout ONLY to LLM call, not context building
@@ -801,8 +812,9 @@ export async function runParallelComposerChain(
               trustLabel: route.verdict === 'needs_pm_review' ? 'draft' : 'candidate',
               createdAt: new Date().toISOString(),
               caseId,
-              question: options.question,
-            };
+                question: options.question,
+                summaryForAggregator: summaryForAggregator(llmResult.content || ''),
+              };
             deps.artifactRegistry.registerArtifact(output);
 
             const suggestion = suggestNext(role, ctxPack.evidence.hits.length, context.length);
@@ -912,6 +924,7 @@ export async function runParallelComposerChain(
         createdAt: new Date().toISOString(),
         caseId,
         question: options.question,
+        summaryForAggregator: summaryForAggregator(result.reasoning || `Parallel role ${result.role} failed with status ${result.status}`),
       };
       try {
         deps.artifactRegistry.registerArtifact(failureOutput);

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { DEFAULT_JOB_POLL_INTERVAL_MS, RUNNING_PROGRESS, enrichJobProgress, type HermesJobProgress } from './job-progress.js';
+import { DEFAULT_JOB_POLL_INTERVAL_MS, enrichJobProgress, type HermesJobProgress } from './job-progress.js';
 
 export type ComposerJobStatus = 'queued' | 'running' | 'finished' | 'failed';
 
@@ -67,7 +67,7 @@ export function dispatchComposerJob(input: {
 
   setTimeout(async () => {
     const startedAt = new Date().toISOString();
-    saveJob(input.hermesRoot, { ...job, status: 'running', startedAt, updatedAt: startedAt, progress: { phase: 'in_process', progress: RUNNING_PROGRESS, message: 'Composer job running.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS } });
+    saveJob(input.hermesRoot, { ...job, status: 'running', startedAt, updatedAt: startedAt, progress: { phase: 'in_process', message: 'Composer job running; progress estimated from elapsed time.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS } });
     try {
       const result = await input.run();
       const finishedAt = new Date().toISOString();

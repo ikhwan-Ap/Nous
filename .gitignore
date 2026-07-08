@@ -121,6 +121,7 @@ backup-pre-*.sql
 docs/plans/backup-*.sql
 config/*.bak-*
 .cline/
+.cursor/
 
 # === Generated audit / research artifacts (local, not source) ===
 topic/adjustment-topic/

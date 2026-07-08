@@ -1358,8 +1358,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const evidenceMode = ['packet_only', 'project_evidence', 'hybrid'].includes(evidenceModeRaw)
         ? evidenceModeRaw as 'packet_only' | 'project_evidence' | 'hybrid'
         : 'packet_only';
-      // Default 25s per-role. Total parallel = stagger + timeoutMs. Must stay under MCP 60s limit.
-      const timeoutMs = clampNumber(args.timeoutMs, 25_000, 5_000, 55_000);
+      // Default 25s per-role; honor explicit caller timeout up to 180s for slow model pools.
+      const timeoutMs = clampNumber(args.timeoutMs, 25_000, 5_000, 180_000);
       const staggerMs = clampNumber(args.staggerMs, 0, 0, 5_000);
       const maxRetries = clampNumber(args.maxRetries, 0, 0, 1);
       const enableFallback = args.enableFallback !== false;
@@ -1428,7 +1428,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       }
 
       const chainStartMs = Date.now();
-      const globalTimeoutMs = 55_000;
+      const globalTimeoutMs = Math.min(180_000, timeoutMs + Math.max(10_000, staggerMs * Math.max(0, roles.length - 1)));
       let globalTimeout: ReturnType<typeof setTimeout> | undefined;
       const chainResults = await Promise.race([
         runParallelComposerChain({
@@ -1464,7 +1464,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           if (globalTimeout) clearTimeout(globalTimeout);
         }),
         new Promise<never>((_, reject) => {
-          globalTimeout = setTimeout(() => reject(new Error(`parallel_composer_chain global timeout after ${(Date.now() - chainStartMs) / 1000}s (limit 55s). Reduce roles or increase LLM speed.`)), globalTimeoutMs);
+          globalTimeout = setTimeout(() => reject(new Error(`parallel_composer_chain global timeout after ${(Date.now() - chainStartMs) / 1000}s (limit ${globalTimeoutMs}ms). Reduce roles or increase LLM speed.`)), globalTimeoutMs);
         }),
       ]);
 
@@ -1505,7 +1505,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           roles,
           modelMapping,
           modelFallbacks,
-          execution: { evidenceMode, timeoutMs, staggerMs, maxRetries, enableFallback, maxContextChars, sharedContext: Boolean(sharedContext), sharedContextChars: sharedContext?.length ?? 0 },
+          execution: { evidenceMode, timeoutMs, globalTimeoutMs, staggerMs, maxRetries, enableFallback, maxContextChars, sharedContext: Boolean(sharedContext), sharedContextChars: sharedContext?.length ?? 0 },
           quality: qualityMetrics,
           aggregated: aggregated.merged,
           resolution,
@@ -1551,7 +1551,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         roles,
         modelMapping,
         modelFallbacks,
-        execution: { evidenceMode, timeoutMs, staggerMs, maxRetries, enableFallback, maxContextChars, sharedContext: Boolean(sharedContext), sharedContextChars: sharedContext?.length ?? 0 },
+        execution: { evidenceMode, timeoutMs, globalTimeoutMs, staggerMs, maxRetries, enableFallback, maxContextChars, sharedContext: Boolean(sharedContext), sharedContextChars: sharedContext?.length ?? 0 },
         results: chainResults.map(r => ({
           role: r.role,
           status: r.status,

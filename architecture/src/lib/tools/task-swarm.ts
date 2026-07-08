@@ -168,7 +168,7 @@ function readRoleModels(hermesRoot: string, role: TaskSwarmRole, primary: string
   try {
     const raw = JSON.parse(readFileSync(join(hermesRoot, 'config', 'hermes-llm.json'), 'utf8')) as { parallel?: { roles?: Record<string, string[]> } };
     const pool = raw.parallel?.roles?.[role] || [];
-    return Array.from(new Set([primary, ...pool].filter(Boolean))).slice(0, 16);
+    return Array.from(new Set([primary, ...pool].filter(Boolean))).slice(0, MAX_TASK_SWARM_ROLE_MODELS);
   } catch {
     return [primary].filter(Boolean);
   }
@@ -186,8 +186,12 @@ function providerKey(model: string): string {
   return model.includes('/') ? model.split('/')[0] : model;
 }
 
+const MAX_TASK_SWARM_FILE_CHARS = 80_000;
+const MAX_TASK_SWARM_CONTEXT_CHARS = 120_000;
+const MAX_TASK_SWARM_ROLE_MODELS = 6;
+
 function taskContextBudget(requested: number): number {
-  return Math.min(requested, 4000);
+  return clamp(requested, 16_000, 1_000, MAX_TASK_SWARM_CONTEXT_CHARS);
 }
 
 function computeSchedulerWindow(deps: TaskSwarmDeps, targets: string[], roles: TaskSwarmRole[], opts: TaskSwarmOptions): TaskSwarmResult['scheduler'] {
@@ -264,7 +268,7 @@ async function runTaskRoles(
   opts: TaskSwarmOptions,
   shared: SharedSwarmContext,
 ): Promise<RoleResult[]> {
-  const maxFileChars = clamp(opts.maxFileChars, 6000, 1000, 16000);
+  const maxFileChars = clamp(opts.maxFileChars, 6000, 1000, MAX_TASK_SWARM_FILE_CHARS);
   const maxContextChars = opts.maxContextChars || 16000;
   const timeoutMs = opts.timeoutMs || 30000;
   const staggerMs = opts.staggerMs ?? 0;

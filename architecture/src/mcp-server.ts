@@ -109,6 +109,18 @@ const ARTIFACT_REGISTRY: ArtifactRegistry = createArtifactRegistry(HERMES_ROOT, 
 import { registerBuiltinHooks } from './lib/commands/hook-builtins.js';
 registerBuiltinHooks();
 
+import { initAggregatorQueue, initEvidenceLogger } from './lib/events/index.js';
+import { ensureBrowserSelectionsTable } from './lib/browser/index.js';
+import { ensureBrowserTasksTable } from './lib/browser-tasks/index.js';
+initEvidenceLogger(HERMES_ROOT, PROJECT_SLUG);
+initAggregatorQueue();
+void ensureBrowserSelectionsTable().then((result) => {
+  if (!result.ok && process.env.HERMES_DEBUG) console.error('Browser selections schema init failed', result.error);
+});
+void ensureBrowserTasksTable().then((result) => {
+  if (!result.ok && process.env.HERMES_DEBUG) console.error('Browser tasks schema init failed', result.error);
+});
+
 // R2B.0 — Explicit handler context (replaces implicit server-local globals)
 const MCP_HANDLER_CTX: McpHandlerContext = {
   hermesRoot: HERMES_ROOT,
@@ -189,6 +201,8 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       return _toolHandlers.mission_boundary_check(args);
     case 'runtime_state':
       return _toolHandlers.runtime_state(args);
+    case 'get_pending_notifications':
+      return _toolHandlers.get_pending_notifications(args);
     // Stage G
     case 'quiet_decision_lookup':
       return _toolHandlers.quiet_decision_lookup(args);
@@ -251,6 +265,48 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
 
     case 'request_context_compaction':
       return _toolHandlers.request_context_compaction(args);
+    case 'browser_connect':
+      return _toolHandlers.browser_connect(args);
+    case 'browser_disconnect':
+      return _toolHandlers.browser_disconnect(args);
+    case 'browser_status':
+      return _toolHandlers.browser_status(args);
+    case 'browser_get_selected':
+      return _toolHandlers.browser_get_selected(args);
+    case 'browser_get_selection_by_id':
+      return _toolHandlers.browser_get_selection_by_id(args);
+    case 'browser_get_evidence_by_task':
+      return _toolHandlers.browser_get_evidence_by_task(args);
+    case 'browser_get_evidence_by_job':
+      return _toolHandlers.browser_get_evidence_by_job(args);
+    case 'browser_screenshot':
+      return _toolHandlers.browser_screenshot(args);
+    case 'browser_navigate':
+      return _toolHandlers.browser_navigate(args);
+    case 'browser_click':
+      return _toolHandlers.browser_click(args);
+    case 'browser_type':
+      return _toolHandlers.browser_type(args);
+    case 'browser_read':
+      return _toolHandlers.browser_read(args);
+    case 'task_create':
+      return _toolHandlers.task_create(args);
+    case 'task_claim':
+      return _toolHandlers.task_claim(args);
+    case 'task_release':
+      return _toolHandlers.task_release(args);
+    case 'task_update_status':
+      return _toolHandlers.task_update_status(args);
+    case 'task_heartbeat':
+      return _toolHandlers.task_heartbeat(args);
+    case 'task_get':
+      return _toolHandlers.task_get(args);
+    case 'task_list':
+      return _toolHandlers.task_list(args);
+    case 'task_append_activity':
+      return _toolHandlers.task_append_activity(args);
+    case 'task_reconcile_stale_locks':
+      return _toolHandlers.task_reconcile_stale_locks(args);
     default:
       throw new Error(`unknown tool: ${name}`);
   }
@@ -272,7 +328,7 @@ function questionFromArgs(args: Record<string, unknown>): string {
 }
 
 function enforceSignalToolPolicy(name: string, args: Record<string, unknown>): { allowed: true } | { allowed: false; reason: string; signal: ReturnType<typeof detectSignal> } {
-  if (name === 'detect_signal' || name === 'request_context_compaction' || name === 'executor_status' || name === 'executor_list') return { allowed: true };
+  if (name === 'detect_signal' || name === 'request_context_compaction' || name === 'executor_status' || name === 'executor_list' || name === 'get_pending_notifications' || name === 'browser_status' || name === 'browser_get_evidence_by_task' || name === 'browser_get_evidence_by_job' || name === 'task_get' || name === 'task_list') return { allowed: true };
   // G-005: PM override bypasses signal-tier heuristic gate
   if (args.pmApproved === true) return { allowed: true };
   const question = questionFromArgs(args) || name;

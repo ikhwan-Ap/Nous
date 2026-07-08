@@ -60,7 +60,7 @@
   }
 
   function confirmSelection() {
-    const parts = selected.split('/');
+    const parts = selected.split(/[\\/]/);
     const folderName = parts[parts.length - 1] || '';
     const slug = folderName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
     onSelect(selected, slug, folderName);
