@@ -149,3 +149,19 @@ export async function getPendingEvents(opts: { databaseUrl?: string; limit?: num
   }, databaseUrl);
   return result.ok ? { ok: true, events: result.value } : { ok: false, error: result.error };
 }
+
+export async function getEventsByTask(taskId: string, opts: { databaseUrl?: string; limit?: number } = {}): Promise<PendingEventsResult> {
+  const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
+  const databaseUrl = opts.databaseUrl || process.env.HERMES_DATABASE_URL || '';
+  const result = await withHermesEventClient(async (client) => {
+    const selected = await client.query(
+      `SELECT * FROM hermes_events
+       WHERE task_id = $1
+       ORDER BY created_at DESC, id DESC
+       LIMIT $2`,
+      [taskId, limit],
+    );
+    return selected.rows.map(normalizeStoredHermesEvent);
+  }, databaseUrl);
+  return result.ok ? { ok: true, events: result.value } : { ok: false, error: result.error };
+}

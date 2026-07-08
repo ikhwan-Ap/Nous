@@ -59,6 +59,8 @@ import { routeDashboard } from './routes/dashboard-routes.js';
 import { routeExternalWorker } from './routes/external-worker-routes.js';
 import { routeGovernanceData } from './routes/governance-data-routes.js';
 import { routeControlRoom } from './routes/control-room-routes.js';
+import { routeBrowser } from './routes/browser-routes.js';
+import { routeBrowserTasks } from './routes/browser-tasks-routes.js';
 import { routeArtifacts } from './routes/artifact-routes.js';
 import { routeCompose } from './routes/compose-routes.js';
 import { routeBrowseDirs } from './routes/browse-dirs-routes.js';
@@ -653,7 +655,7 @@ function emptyTokenMetrics(projectSlug: string | undefined, days: number) {
   return { projectSlug, days, summary: { totalInput: 0, totalOutput: 0, totalCalls: 0, avgLatency: 0, byRole: {} }, safety: { executorCalls: 0, errors: 0, timeouts: 0 }, schemaReady: false, migrationRequired: 'architecture/db/migrations/2026-06-08_workspace_sessions_llm_metrics.sql' };
 }
 
-const PROTECTED_PREFIXES = ['/v1/', '/api/ask', '/api/chat', '/chat/completions', '/api/models', '/models', '/api/memory', '/api/analytics', '/api/compose', '/api/advisor', '/api/external-workers', '/api/external-workers/models', '/api/external-workers/discovery-cache-clear', '/api/external-workers/wiring-update', '/api/9router', '/api/mysterium', '/api/handoff', '/api/llm-metrics', '/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/reconcile', '/api/feedback', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/scanners', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n'];
+const PROTECTED_PREFIXES = ['/v1/', '/api/ask', '/api/chat', '/chat/completions', '/api/models', '/models', '/api/memory', '/api/analytics', '/api/compose', '/api/advisor', '/api/external-workers', '/api/external-workers/models', '/api/external-workers/discovery-cache-clear', '/api/external-workers/wiring-update', '/api/9router', '/api/mysterium', '/api/handoff', '/api/llm-metrics', '/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/browser', '/api/browser-tasks', '/api/reconcile', '/api/feedback', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/scanners', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n'];
 
 function requiresProtection(url: string): boolean {
   return PROTECTED_PREFIXES.some((prefix) => url.startsWith(prefix));
@@ -826,6 +828,8 @@ const server = createServer((req, res) => {
     controlRoomDbUnavailable,
     emptyTokenMetrics,
   })) return;
+  if (await routeBrowser(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.HERMES_DATABASE_URL, hermesRoot: env.HERMES_ROOT, projectSlug: activeProjectSlug, maxBodyBytes: MAX_BODY_BYTES })) return;
+  if (await routeBrowserTasks(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.HERMES_DATABASE_URL, maxBodyBytes: MAX_BODY_BYTES })) return;
   if (await routeCompose(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     activeProjectSlug,

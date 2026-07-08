@@ -181,6 +181,23 @@ export async function getLatestUnconsumedSelection(
   }
 }
 
+export async function getLatestSelection(
+  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+): Promise<{ ok: true; selection: BrowserSelection | null } | { ok: false; error: ReturnType<typeof browserError> }> {
+  const pool = getPool(databaseUrl);
+  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'HERMES_DATABASE_URL not set', 'getLatestSelection') };
+  let client: any = null;
+  try {
+    client = await pool.connect();
+    const result = await client.query(`SELECT * FROM browser_selections ORDER BY created_at DESC LIMIT 1`);
+    return { ok: true, selection: result.rows?.[0] ? normalizeSelectionRow(result.rows[0]) : null };
+  } catch (err) {
+    return { ok: false, error: browserError('BROWSER_SELECTION_STORE_FAILED', err instanceof Error ? err.message : String(err), 'getLatestSelection') };
+  } finally {
+    client?.release?.();
+  }
+}
+
 export async function getSelectionById(
   id: string,
   databaseUrl = process.env.HERMES_DATABASE_URL || '',
@@ -194,6 +211,26 @@ export async function getSelectionById(
     return { ok: true, selection: result.rows?.[0] ? normalizeSelectionRow(result.rows[0]) : null };
   } catch (err) {
     return { ok: false, error: browserError('BROWSER_SELECTION_STORE_FAILED', err instanceof Error ? err.message : String(err), 'getSelectionById') };
+  } finally {
+    client?.release?.();
+  }
+}
+
+export async function attachSelectionToTask(
+  id: string,
+  taskId: string,
+  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+): Promise<{ ok: true; selection: BrowserSelection } | { ok: false; error: ReturnType<typeof browserError> }> {
+  const pool = getPool(databaseUrl);
+  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'HERMES_DATABASE_URL not set', 'attachSelectionToTask') };
+  let client: any = null;
+  try {
+    client = await pool.connect();
+    const result = await client.query(`UPDATE browser_selections SET task_id = $2 WHERE id = $1 RETURNING *`, [id, taskId]);
+    if (!result.rows?.[0]) return { ok: false, error: browserError('BROWSER_SELECTION_NOT_FOUND', `Selection ${id} not found`, 'attachSelectionToTask') };
+    return { ok: true, selection: normalizeSelectionRow(result.rows[0]) };
+  } catch (err) {
+    return { ok: false, error: browserError('BROWSER_SELECTION_STORE_FAILED', err instanceof Error ? err.message : String(err), 'attachSelectionToTask') };
   } finally {
     client?.release?.();
   }

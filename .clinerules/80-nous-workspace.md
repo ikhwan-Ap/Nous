@@ -7,12 +7,12 @@ Agent-owned workspace. Local only, do not commit.
 ```
 projects/<slug>/
 ├── nous-workspace/
-│   ├── WORKSPACE.md    ← state: active plans, blocked, notes
+│   ├── WORKSPACE.md    ← state: active plans, blocked, notes; must say root AGENTS.md is followed first
 │   ├── plans/          ← plans written from PM brief or own initiative
 │   └── achieved/       ← done plans, moved here on completion
 ├── runtime/
-│   └── evidence/       ← runtime proof: JSON, reports, composer/executor artifacts
-└── test/               ← agent-owned test runners/scripts for proof
+│   └── evidence/       ← runtime proof: JSON, screenshots, reports, composer/executor artifacts
+└── test/               ← agent-owned test runners/scripts for proof; keep here unless PM asks for repo test suite
 ```
 
 ## Strict Rules
@@ -48,21 +48,35 @@ projects/<slug>/
 
 ## Data Sources for External Projects
 
+External project source code lives outside Hermes repo. To get file paths/content:
+
 | Need | Method |
 |------|--------|
-| File list | `projects/<slug>/.graphify/manifest.json` → keys = relative paths |
-| Browse dirs | `GET /api/browse-dirs?path=<relative-from-workspaceRoot>` |
+| File list | Query graphify manifest: `projects/<slug>/.graphify/manifest.json` → keys = relative paths |
+| Browse dirs | `GET /api/browse-dirs?path=<relative-from-workspaceRoot>` (workspaceRoot = `D:\App\laragon\www`) |
 | Source root | `<workspaceRoot>/<path>` (e.g. `D:\App\laragon\www\JS-Project\my-monorepo`) |
-| Read file | Direct filesystem: `<sourceRoot>/<relative-path>` |
-| Project metadata | DB table `projects` + `project_topic_sources` |
+| Read file | Direct filesystem read: `<sourceRoot>/<relative-path>` |
+| Project metadata | DB table `projects` + `project_topic_sources` (query via `HERMES_DATABASE_URL`) |
+| Filter patterns | PowerShell: `(manifest.json).PSObject.Properties.Name \| Where-Object { $_ -match "pattern" }` |
 
-**Finding source root:**
-1. Check `WORKSPACE.md` first (cached value).
-2. `Get-ChildItem "<workspaceRoot>/<path>" -ErrorAction SilentlyContinue`.
-3. Browse API: `GET /api/browse-dirs?path=<relative>`.
-4. Direct: `D:\App\laragon\www\<path>`.
+**How to find source root:**
+1. Check `WORKSPACE.md` first — if already discovered, use cached value
+2. If not cached: `Get-ChildItem "<workspaceRoot>/<path>" -ErrorAction SilentlyContinue`
+3. Or browse API: `GET /api/browse-dirs?path=<relative-from-workspaceRoot>` (needs auth token)
+4. Filesystem direct read: `D:\App\laragon\www\<path>` (workspaceRoot may vary)
 
-**WARNING:** Graphify manifest may be STALE. Verify against live filesystem.
+**WARNING:** Graphify manifest may be STALE (pre-refactor). Always verify against live filesystem.
+Use `Get-ChildItem -Recurse -Filter "*Pattern*"` on source root for accurate file list.
+
+**After discovering paths → write to WORKSPACE.md:**
+```markdown
+## Source Root
+`D:\App\laragon\www\JS-Project\<slug>`
+
+## Discovered Paths
+- [date]: [what was found]
+```
+This avoids re-querying every session.
 
 ## Plan Template
 
