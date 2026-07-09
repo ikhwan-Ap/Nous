@@ -1,32 +1,56 @@
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { ClipboardList, PanelLeft, PanelRight, Columns2 } from 'lucide-react';
+import { Bell, PanelLeft, PanelRight, Columns2 } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { ChatWindow } from '@/components/chat/ChatWindow';
 import { BrowserView } from '@/components/chat/BrowserView';
-import { WorkQueueRail } from '@/components/chat/WorkQueueRail';
+import { TaskCardBar } from '@/components/chat/TaskCardBar';
+import { fetchWithAuth } from '@/lib/api';
+import { toast } from 'sonner';
 
 type LayoutMode = 'chat-only' | 'browser-only' | 'split';
+type TaskStatus = 'pending' | 'in_progress' | 'done' | 'problem' | 'blocked' | 'cancelled';
+interface BrowserTask { id: string; instruction: string; status: TaskStatus; updatedAt: string; }
+interface TasksResponse { tasks: BrowserTask[]; count: number; }
+
+const terminalStatuses = new Set<TaskStatus>(['done', 'problem', 'blocked', 'cancelled']);
 
 export function ChatPage() {
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('split');
+  const [lastSeenTaskCount, setLastSeenTaskCount] = useState(0);
+
+  const notifQuery = useQuery({
+    queryKey: ['browser-tasks-notif'],
+    queryFn: () => fetchWithAuth<TasksResponse>('/api/browser-tasks?limit=50'),
+    refetchInterval: 10_000,
+  });
+
+  const recentlyDone = (notifQuery.data?.tasks || []).filter(
+    (t) => terminalStatuses.has(t.status) && Date.now() - new Date(t.updatedAt).getTime() < 60_000
+  );
+
+  useEffect(() => {
+    if (recentlyDone.length > lastSeenTaskCount) {
+      const newOnes = recentlyDone.slice(lastSeenTaskCount);
+      newOnes.forEach((t) => toast.success(`Task done: ${t.instruction.slice(0, 60)}`));
+      setLastSeenTaskCount(recentlyDone.length);
+    } else if (recentlyDone.length < lastSeenTaskCount) {
+      setLastSeenTaskCount(recentlyDone.length);
+    }
+  }, [recentlyDone.length]);
 
   return (
-    <div className="space-y-4">
-      {/* Layout Controls */}
-      <motion.div
-        initial={{ opacity: 0, y: -10 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="flex items-center justify-between bg-card rounded-xl border border-border px-4 py-2"
-      >
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Tampilan:</span>
-          <div className="flex items-center gap-1 bg-muted rounded-lg p-0.5">
+    <div className="flex flex-col h-full gap-2">
+      {/* Top bar: layout switch + notif */}
+      <div className="flex items-center justify-between bg-card rounded-lg border border-border px-3 py-1.5 flex-shrink-0">
+        <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-0.5 bg-muted rounded-md p-0.5">
             <Button
-              variant={layoutMode === 'chat-only' ? 'default' : 'ghost'}
+              variant="ghost"
               size="sm"
-              className={`h-7 px-2.5 text-xs gap-1.5 ${
+              className={`h-6 px-2 text-xs gap-1.5 ${
                 layoutMode === 'chat-only' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
               }`}
               onClick={() => setLayoutMode('chat-only')}
@@ -35,9 +59,9 @@ export function ChatPage() {
               Chat
             </Button>
             <Button
-              variant={layoutMode === 'split' ? 'default' : 'ghost'}
+              variant="ghost"
               size="sm"
-              className={`h-7 px-2.5 text-xs gap-1.5 ${
+              className={`h-6 px-2 text-xs gap-1.5 ${
                 layoutMode === 'split' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
               }`}
               onClick={() => setLayoutMode('split')}
@@ -46,64 +70,74 @@ export function ChatPage() {
               Split
             </Button>
             <Button
-              variant={layoutMode === 'browser-only' ? 'default' : 'ghost'}
+              variant="ghost"
               size="sm"
-              className={`h-7 px-2.5 text-xs gap-1.5 ${
+              className={`h-6 px-2 text-xs gap-1.5 ${
                 layoutMode === 'browser-only' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
               }`}
               onClick={() => setLayoutMode('browser-only')}
             >
               <PanelRight className="w-3.5 h-3.5" />
-              Browser
+              Full Browser
             </Button>
           </div>
         </div>
-        <div className="hidden items-center gap-2 sm:flex">
-          <p className="text-xs text-muted-foreground">
-            Chat untuk percakapan. Browser tools ada di panel Chrome CDP.
-          </p>
-          <Button asChild variant="outline" size="sm" className="h-7 gap-1.5 text-xs">
-            <Link to="/tasks">
-              <ClipboardList className="h-3.5 w-3.5" /> Tasks
-            </Link>
-          </Button>
+
+        {recentlyDone.length > 0 && (
+          <Badge variant="outline" className="gap-1.5 text-xs h-6 border-emerald-500/40 text-emerald-600">
+            <Bell className="h-3 w-3" />
+            {recentlyDone.length} done
+          </Badge>
+        )}
+      </div>
+
+      {/* Task strip — hidden in full browser mode */}
+      {layoutMode !== 'browser-only' && (
+        <div className="flex-shrink-0">
+          <TaskCardBar />
         </div>
-      </motion.div>
+      )}
 
       {/* Content */}
-      <div
-        className={`grid gap-4 ${
-          layoutMode === 'split'
-            ? 'grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_22rem]'
-            : 'grid-cols-1 xl:grid-cols-[minmax(0,1fr)_22rem]'
-        }`}
-      >
-        {(layoutMode === 'chat-only' || layoutMode === 'split') && (
-          <motion.div
-            initial={{ opacity: 0, x: -20 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.3 }}
-          >
-            <ChatWindow />
-          </motion.div>
-        )}
-        {(layoutMode === 'browser-only' || layoutMode === 'split') && (
-          <motion.div
-            initial={{ opacity: 0, x: 20 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.3, delay: 0.1 }}
-          >
-            <BrowserView />
-          </motion.div>
-        )}
+      {layoutMode === 'browser-only' ? (
         <motion.div
-          initial={{ opacity: 0, x: 20 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ duration: 0.3, delay: 0.15 }}
+          initial={{ opacity: 0, scale: 0.98 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.2 }}
+          className="flex-1 min-h-0"
         >
-          <WorkQueueRail />
+          <BrowserView />
         </motion.div>
-      </div>
+      ) : (
+        <div
+          className={`grid gap-2 flex-1 min-h-0 ${
+            layoutMode === 'split'
+              ? 'grid-cols-1 xl:grid-cols-2'
+              : 'grid-cols-1'
+          }`}
+        >
+          {(layoutMode === 'chat-only' || layoutMode === 'split') && (
+            <motion.div
+              initial={{ opacity: 0, x: -10 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.2 }}
+              className="min-h-0"
+            >
+              <ChatWindow />
+            </motion.div>
+          )}
+          {layoutMode === 'split' && (
+            <motion.div
+              initial={{ opacity: 0, x: 10 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.2, delay: 0.05 }}
+              className="min-h-0"
+            >
+              <BrowserView />
+            </motion.div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

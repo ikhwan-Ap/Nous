@@ -65,6 +65,7 @@ import { routeArtifacts } from './routes/artifact-routes.js';
 import { routeCompose } from './routes/compose-routes.js';
 import { routeBrowseDirs } from './routes/browse-dirs-routes.js';
 import { routeProjectImport } from './routes/project-import-routes.js';
+import { routeEvents } from './routes/events-routes.js';
 import { ensureHermesEventsTable, initAggregatorQueue, initEvidenceLogger } from './lib/events/index.js';
 import { ensureBrowserSelectionsTable } from './lib/browser/index.js';
 import { ensureBrowserTasksTable } from './lib/browser-tasks/index.js';
@@ -784,6 +785,7 @@ const server = createServer((req, res) => {
       knownProjects: listKnownProjects().map(p => typeof p === 'string' ? p : p.slug),
     }),
   })) return;
+  if (await routeEvents(req, res, { allowedOrigins: ALLOWED_ORIGINS })) return;
   if (await routeGovernanceData(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     maxBodyBytes: MAX_BODY_BYTES,

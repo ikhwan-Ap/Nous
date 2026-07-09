@@ -36,7 +36,6 @@ Precedence: live repo/code > decisions/memory > docs/MD > general LLM.
 - Do not conclude current state from old memory/MD when repo evidence is available.
 - Optionally call `critique_answer(question, answer)` to self-validate.
 - If critique verdict is `discuss_further`, prefer `retrieval_failure_message`.
-- Use `posture_footer(question)` only when answer needs explicit posture framing: high-risk or PM asks.
 
 ## Task / Status Handling
 

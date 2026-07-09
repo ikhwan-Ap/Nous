@@ -4,8 +4,8 @@ import { classifyProjectContext, formatProjectContextFooter, projectContextRetri
 
 test('router: "RBAC restaurant mencakup apa?" -> smartpos / smartpos_curated, no LLM general', () => {
   const ctx = classifyProjectContext({ question: 'RBAC restaurant mencakup apa?' });
-  assert.equal(ctx.subjectProject, 'smartpos');
-  assert.equal(ctx.knowledgeSource, 'smartpos_curated');
+  assert.equal(ctx.subjectProject, 'my-monorepo');
+  assert.equal(ctx.knowledgeSource, 'project_curated');
   assert.notEqual(ctx.llmRole, 'general_allowed');
 });
 
@@ -17,7 +17,7 @@ test('router: "kenapa Hermes dump raw snippet?" -> hermes / hermes_runtime_memor
 
 test('router: "cek frontend tenant branch isolation" -> smartpos / repo_tree_required or code_required', () => {
   const ctx = classifyProjectContext({ question: 'cek frontend tenant branch isolation' });
-  assert.equal(ctx.subjectProject, 'smartpos');
+  assert.equal(ctx.subjectProject, 'my-monorepo');
   assert.ok(['repo_tree_required', 'code_required'].includes(ctx.evidenceRequirement), `expected repo/code requirement, got ${ctx.evidenceRequirement}`);
 });
 
@@ -28,14 +28,14 @@ test('router: "apa itu documentation drift?" -> general unless linked to SmartPO
 
 test('router: "SmartPOS laundry flow sekarang gimana?" -> smartpos / smartpos_curated', () => {
   const ctx = classifyProjectContext({ question: 'SmartPOS laundry flow sekarang gimana?' });
-  assert.equal(ctx.subjectProject, 'smartpos');
-  assert.equal(ctx.knowledgeSource, 'smartpos_curated');
+  assert.equal(ctx.subjectProject, 'my-monorepo');
+  assert.equal(ctx.knowledgeSource, 'project_curated');
 });
 
 test('router: manual override pins subject and boosts confidence', () => {
   const ctx = classifyProjectContext({ question: 'apa itu pos', manualOverride: 'smartpos' });
-  assert.equal(ctx.subjectProject, 'smartpos');
-  assert.equal(ctx.manualOverride, 'smartpos');
+  assert.equal(ctx.subjectProject, 'my-monorepo');
+  assert.equal(ctx.manualOverride, 'my-monorepo');
   assert.ok(ctx.confidence >= 80);
 });
 
@@ -49,8 +49,8 @@ test('router: unknown subject yields needs_evidence answer mode (no LLM)', () =>
 test('router footer carries subject/knowledgeSource/evidenceReq/confidence/LLM role', () => {
   const ctx = classifyProjectContext({ question: 'SmartPOS laundry flow sekarang gimana?' });
   const footer = formatProjectContextFooter(ctx);
-  assert.match(footer, /subjectProject\s*:\s*smartpos/);
-  assert.match(footer, /knowledgeSource\s*:\s*smartpos_curated/);
+  assert.match(footer, /subjectProject\s*:\s*my-monorepo/);
+  assert.match(footer, /knowledgeSource\s*:\s*project_curated/);
   assert.match(footer, /evidenceReq\s*:/);
   assert.match(footer, /confidence\s*:\s*\d+%/);
   assert.match(footer, /LLM role\s*:/);

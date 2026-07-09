@@ -6,7 +6,7 @@ import type { SearchHit } from '../search/search.js';
 
 function mission(over: Partial<MissionClassification> = {}): MissionClassification {
   return {
-    category: 'smartpos_analysis',
+    category: 'project_analysis',
     verdict: 'ALLOW_READ_ONLY',
     responsePosture: 'answer',
     postureReason: 'plain',

@@ -11,7 +11,6 @@
  *   task_index()
  *   registry_lookup(path)
  *   retrieval_failure_message(ctx)
- *   posture_footer(ctx)
  *
  * Tested via stdin/stdout JSON lines (one request per line, one response per line).
  */
@@ -112,6 +111,8 @@ registerBuiltinHooks();
 import { initAggregatorQueue, initEvidenceLogger } from './lib/events/index.js';
 import { ensureBrowserSelectionsTable } from './lib/browser/index.js';
 import { ensureBrowserTasksTable } from './lib/browser-tasks/index.js';
+import { batchExpireArtifacts } from './lib/persistence/artifact-retention.js';
+
 initEvidenceLogger(HERMES_ROOT, PROJECT_SLUG);
 initAggregatorQueue();
 void ensureBrowserSelectionsTable().then((result) => {
@@ -120,6 +121,12 @@ void ensureBrowserSelectionsTable().then((result) => {
 void ensureBrowserTasksTable().then((result) => {
   if (!result.ok && process.env.HERMES_DEBUG) console.error('Browser tasks schema init failed', result.error);
 });
+// Auto-cleanup expired artifacts on startup
+void batchExpireArtifacts().then((result) => {
+  if (result.ok && result.expiredCount && result.expiredCount > 0) {
+    console.info(`[mcp-server] startup: expired ${result.expiredCount} stale artifacts`);
+  }
+}).catch(() => { /* non-blocking */ });
 
 // R2B.0 — Explicit handler context (replaces implicit server-local globals)
 const MCP_HANDLER_CTX: McpHandlerContext = {
@@ -192,8 +199,6 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       return _toolHandlers.registry_lookup(args);
     case 'retrieval_failure_message':
       return _toolHandlers.retrieval_failure_message(args);
-    case 'posture_footer':
-      return _toolHandlers.posture_footer(args);
     // Stage F
     case 'action_gate':
       return _toolHandlers.action_gate(args);

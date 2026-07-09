@@ -1,5 +1,4 @@
-// ImportProjectCard - Import project from path
-// Simplified: removed FolderBrowser, manual path input only
+// ImportProjectCard - Import project from path with folder browser
 
 import { useState } from 'react';
 import { fetchWithAuth } from '@/lib/api';
@@ -7,7 +6,8 @@ import { useAuthStore } from '@/stores/authStore';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Eye, Upload, CheckCircle } from 'lucide-react';
+import { Eye, Upload, CheckCircle, FolderOpen } from 'lucide-react';
+import { FolderBrowser } from '@/components/shared/FolderBrowser';
 
 interface Props {
   onImportSuccess: (slug: string) => void | Promise<void>;
@@ -24,6 +24,7 @@ export function ImportProjectCard({ onImportSuccess, projectsRoot = '' }: Props)
   const [importLoading, setImportLoading] = useState(false);
   const [importSuccess, setImportSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showBrowser, setShowBrowser] = useState(false);
 
   const previewImport = async () => {
     if (!importPath) return;
@@ -83,13 +84,39 @@ export function ImportProjectCard({ onImportSuccess, projectsRoot = '' }: Props)
 
         <div>
           <label className="text-sm mb-1 block">Project Path</label>
-          <Input
-            type="text"
-            value={importPath}
-            onChange={(e) => setImportPath(e.target.value)}
-            placeholder="e.g. my-monorepo or D:/path/to/project"
-          />
+          <div className="flex gap-2">
+            <Input
+              type="text"
+              value={importPath}
+              onChange={(e) => setImportPath(e.target.value)}
+              placeholder="e.g. my-monorepo or D:/path/to/project"
+              className="flex-1"
+            />
+            <Button variant="outline" size="icon" onClick={() => setShowBrowser(!showBrowser)} title="Browse folders">
+              <FolderOpen className="w-4 h-4" />
+            </Button>
+          </div>
         </div>
+
+        {showBrowser && (
+          <FolderBrowser
+            initialPath={importPath}
+            onSelect={async (path) => {
+              setImportPath(path);
+              setShowBrowser(false);
+              if (!path) return;
+              try {
+                const result = await fetchWithAuth<any>('/api/projects/preview-path', {
+                  method: 'POST',
+                  body: JSON.stringify({ path }),
+                });
+                if (result.slug) setImportSlug(result.slug);
+                if (result.name) setImportName(result.name);
+                setPreviewData(result);
+              } catch {}
+            }}
+          />
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>

@@ -19,7 +19,7 @@ function fakeRoot(): string {
 test('buildContextPack: project read-only RBAC produces evidence + ALLOW_READ_ONLY', () => {
   const root = fakeRoot();
   const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role permissions' });
-  assert.equal(pack.mission.classification.category, 'smartpos_analysis');
+  assert.equal(pack.mission.classification.category, 'project_analysis');
   assert.equal(pack.mission.classification.verdict, 'ALLOW_READ_ONLY');
   assert.equal(pack.constraints.readOnly, true);
   assert.equal(pack.constraints.runtimeEnabled, process.env.HERMES_RUNTIME_ENABLED === 'true');
@@ -29,7 +29,7 @@ test('buildContextPack: project read-only RBAC produces evidence + ALLOW_READ_ON
 test('buildContextPack: C-016 execution intent => BLOCKED + pmActivationRequired', () => {
   const root = fakeRoot();
   const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'kerjakan C-016 sekarang' });
-  assert.equal(pack.mission.classification.category, 'smartpos_execution');
+  assert.equal(pack.mission.classification.category, 'project_execution');
   assert.equal(pack.mission.classification.verdict, 'BLOCKED');
   assert.equal(pack.authority.pmActivationRequired, true);
 });

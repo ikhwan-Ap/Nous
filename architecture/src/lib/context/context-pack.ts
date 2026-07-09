@@ -142,9 +142,9 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
 
   const mission = classifyMission(userInput, { projectSlug: input.projectSlug, pmActivated: input.pmActivated, pmApproved: input.pmApproved });
   const scope = classifyProjectDomain(userInput, input.projectSlug);
-  const ownership = resolveOwnership(userInput, mission.category === 'smartpos_analysis' ? 'project' : 'general');
+  const ownership = resolveOwnership(userInput, mission.category === 'project_analysis' ? 'project' : 'general');
 
-  const topic: SearchTopic = input.topic ?? (mission.category === 'hermes_framework' ? 'hermes_meta' : (mission.category === 'smartpos_analysis' || mission.category === 'smartpos_execution' ? 'project' : 'general_tech'));
+  const topic: SearchTopic = input.topic ?? (mission.category === 'hermes_framework' ? 'hermes_meta' : (mission.category === 'project_analysis' || mission.category === 'project_execution' ? 'project' : 'general_tech'));
   
   // T1: Timeout guard for file I/O — if searchSourcesForTopic hangs, abort gracefully.
   const sources = searchSourcesForTopic({ hermesRoot: input.hermesRoot, monorepoRoot, hermesMappingRoot, projectSlug: input.projectSlug }, topic);

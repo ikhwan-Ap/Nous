@@ -71,7 +71,7 @@ Single-role, one LLM call. Use `caseId` to continue multi-step chains.
 | `file_review` | Per-file granular review, PR-style | YES if all pass |
 | `batch_audit` | Project-wide scan/forensics, PM-gated | YES if pass |
 
-Async rule: if `targets × roles > 10`, use `dispatch=true`, then poll `parallel_composer_status`.
+Async rule: if `targets × roles > 10`, use `dispatch=true`, then poll `parallel_composer_status` (DB + filesystem status; polling is source of truth).
 
 Provider/model routing:
 - Broad source review → prefer `batch_audit` over large `team_review`.

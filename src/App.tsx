@@ -20,6 +20,8 @@ import { MemoryGraphPage } from '@/pages/memory-graph';
 import { ChatPage } from '@/pages/ChatPage';
 import { TasksPage } from '@/pages/tasks';
 import { useAppStore } from '@/stores/appStore';
+import { useEventStream } from '@/hooks/useEventStream';
+import { Toaster } from '@/components/ui/sonner';
 
 function ThemeSync() {
   const theme = useAppStore((s) => s.theme);
@@ -32,6 +34,8 @@ function ThemeSync() {
 }
 
 function App() {
+  useEventStream();
+
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeSync />
@@ -57,6 +61,7 @@ function App() {
           </Route>
         </Routes>
       </BrowserRouter>
+      <Toaster richColors position="bottom-right" />
     </QueryClientProvider>
   );
 }

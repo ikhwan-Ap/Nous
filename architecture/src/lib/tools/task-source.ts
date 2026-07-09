@@ -4,27 +4,26 @@ import { join } from 'path';
 /**
  * Stage B/C — Task source resolver + ownership/validity judge.
  *
- * Reads three layers and produces a single normalized task list:
- *   1. Hermes-meta : projects/<slug>/../TASK_LEDGER.md (built into Hermes repo).
- *   2. SmartPOS    : <monorepo>/final_agent/tasks/<dir>/status.txt (+ siblings).
- *   3. SmartPOS    : <monorepo>/tasks/T0xx/...
+ * Reads layers and produces a single normalized task list:
+ *   1. Hermes-meta : TASK_LEDGER.md (built into Hermes repo).
+ *   2. Project     : task dirs from profile.json taskSources config.
  *
  * Read-only. No source mutation. Recommends, never executes.
  */
 
-export type TaskOwner = 'hermes_meta' | 'smartpos' | 'pm_decision';
+export type TaskOwner = 'hermes_meta' | 'project' | 'pm_decision';
 export type TaskStatus = 'completed' | 'in_progress' | 'planned' | 'cancelled' | 'unknown';
 export type TaskValidity = 'real' | 'dangling' | 'duplicate' | 'unknown';
 export type RecommendedAction = 'analyze_only' | 'verify_with_code' | 'wait_pm' | 'update_status' | 'archive_superseded';
 
 export type TaskRecord = {
-  id: string;            // e.g. T-016, T016-pos-total-calculator, T-P2-01-tenant-lifecycle
+  id: string;
   title: string;
-  rawStatus: string;     // verbatim status text
+  rawStatus: string;
   status: TaskStatus;
   owner: TaskOwner;
-  source: string;        // file or dir path
-  layer: 'hermes' | 'smartpos';
+  source: string;
+  layer: 'hermes' | 'project';
   validity: TaskValidity;
   willHermesDoIt: boolean;
   recommended: RecommendedAction;
@@ -33,12 +32,12 @@ export type TaskRecord = {
 
 export type TaskIndex = {
   hermes: TaskRecord[];
-  smartpos: TaskRecord[];
+  project: TaskRecord[];
   duplicates: Array<{ id: string; layers: string[] }>;
-  loadedFrom: { hermesRoot: string | null; smartposTasks: string | null; smartposRootTasks: string | null };
+  loadedFrom: { hermesRoot: string | null; projectTaskSources: string[] };
 };
 
-const EMPTY_INDEX: TaskIndex = { hermes: [], smartpos: [], duplicates: [], loadedFrom: { hermesRoot: null, smartposTasks: null, smartposRootTasks: null } };
+const EMPTY_INDEX: TaskIndex = { hermes: [], project: [], duplicates: [], loadedFrom: { hermesRoot: null, projectTaskSources: [] } };
 
 function normalizeStatus(raw: string): TaskStatus {
   const t = (raw || '').trim().toUpperCase();
@@ -98,7 +97,7 @@ function listTaskDirs(root: string): string[] {
     });
 }
 
-function parseSmartposTaskDir(dir: string, source: string): TaskRecord {
+function parseProjectTaskDir(dir: string, source: string): TaskRecord {
   const id = dir.split(/[\\/]/).pop() ?? 'unknown';
   const statusFile = join(dir, 'status.txt');
   let raw = '';
@@ -111,7 +110,6 @@ function parseSmartposTaskDir(dir: string, source: string): TaskRecord {
   }
   const hasSpec = existsSync(join(dir, 'spec.md')) || existsSync(join(dir, 'impl.md')) || existsSync(join(dir, 'qa.md'));
   if (validity === 'real' && !hasSpec && !raw) validity = 'dangling';
-  // Title heuristic: first line of spec/impl/qa or fallback id
   let title = id.replace(/-/g, ' ');
   for (const f of ['spec.md', 'impl.md', 'qa.md', 'CONTEXT.md']) {
     const p = join(dir, f);
@@ -121,7 +119,7 @@ function parseSmartposTaskDir(dir: string, source: string): TaskRecord {
     }
   }
   const status = normalizeStatus(raw);
-  const willHermesDoIt = false; // SmartPOS task — Hermes never auto-executes; only analyzes.
+  const willHermesDoIt = false;
   let recommended: RecommendedAction = 'analyze_only';
   if (status === 'in_progress') recommended = 'verify_with_code';
   else if (status === 'planned') recommended = 'wait_pm';
@@ -132,9 +130,9 @@ function parseSmartposTaskDir(dir: string, source: string): TaskRecord {
     title,
     rawStatus: raw,
     status,
-    owner: 'smartpos',
+    owner: 'project',
     source,
-    layer: 'smartpos',
+    layer: 'project',
     validity,
     willHermesDoIt,
     recommended,
@@ -159,6 +157,18 @@ export type TaskIndexOptions = {
   monorepoRoot: string;
 };
 
+type TaskSourceConfig = { type: string; path: string };
+
+function loadTaskSources(hermesRoot: string, projectSlug: string): TaskSourceConfig[] {
+  const profilePath = join(hermesRoot, 'projects', projectSlug, 'runtime', 'profile.json');
+  if (!existsSync(profilePath)) return [];
+  try {
+    const profile = JSON.parse(readFileSync(profilePath, 'utf8'));
+    if (Array.isArray(profile.taskSources)) return profile.taskSources;
+  } catch { /* ignore */ }
+  return [];
+}
+
 let cached: { key: string; index: TaskIndex; ts: number } | null = null;
 
 export function getTaskIndex(opts: TaskIndexOptions): TaskIndex {
@@ -166,37 +176,63 @@ export function getTaskIndex(opts: TaskIndexOptions): TaskIndex {
   const now = Date.now();
   if (cached && cached.key === key && now - cached.ts < 30_000) return cached.index;
   const hermes = parseHermesTaskLedger(opts.hermesRoot);
-  const smartposTasksDir = join(opts.monorepoRoot, 'final_agent', 'tasks');
-  const smartposRootTasksDir = join(opts.monorepoRoot, 'tasks');
-  const smartpos: TaskRecord[] = [];
-  if (existsSync(smartposTasksDir)) {
-    for (const dir of listTaskDirs(smartposTasksDir)) {
-      const rel = `final_agent/tasks/${dir.split(/[\\/]/).pop()}`;
-      smartpos.push(parseSmartposTaskDir(dir, rel));
+  const projectTasks: TaskRecord[] = [];
+  const loadedSources: string[] = [];
+
+  const projectsDir = join(opts.hermesRoot, 'projects');
+  if (existsSync(projectsDir)) {
+    for (const entry of readdirSync(projectsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === 'hermes') continue;
+      const profilePath = join(projectsDir, entry.name, 'runtime', 'profile.json');
+      if (!existsSync(profilePath)) continue;
+      let profile: { root?: string; taskSources?: TaskSourceConfig[] };
+      try { profile = JSON.parse(readFileSync(profilePath, 'utf8')); } catch { continue; }
+      const root = profile.root || opts.monorepoRoot;
+      for (const src of (profile.taskSources || [])) {
+        if (src.type === 'dir') {
+          const taskDir = join(root, src.path);
+          if (!existsSync(taskDir)) continue;
+          loadedSources.push(taskDir);
+          for (const dir of listTaskDirs(taskDir)) {
+            const rel = `${src.path}/${dir.split(/[\\/]/).pop()}`;
+            projectTasks.push(parseProjectTaskDir(dir, rel));
+          }
+        } else if (src.type === 'ledger') {
+          const ledgerFile = join(root, src.path);
+          if (!existsSync(ledgerFile)) continue;
+          loadedSources.push(ledgerFile);
+        }
+      }
     }
   }
-  if (existsSync(smartposRootTasksDir)) {
-    for (const dir of listTaskDirs(smartposRootTasksDir)) {
-      const rel = `tasks/${dir.split(/[\\/]/).pop()}`;
-      smartpos.push(parseSmartposTaskDir(dir, rel));
+
+  if (!projectTasks.length) {
+    const fallbackDirs = [join(opts.monorepoRoot, 'final_agent', 'tasks'), join(opts.monorepoRoot, 'tasks')];
+    for (const taskDir of fallbackDirs) {
+      if (!existsSync(taskDir)) continue;
+      loadedSources.push(taskDir);
+      for (const dir of listTaskDirs(taskDir)) {
+        const rel = `${taskDir.split(/[\\/]/).pop()}/${dir.split(/[\\/]/).pop()}`;
+        projectTasks.push(parseProjectTaskDir(dir, rel));
+      }
     }
   }
-  const duplicates = detectDuplicates([...hermes, ...smartpos]);
-  for (const r of [...hermes, ...smartpos]) {
+
+  const duplicates = detectDuplicates([...hermes, ...projectTasks]);
+  for (const r of [...hermes, ...projectTasks]) {
     const baseId = r.id.toUpperCase().replace(/-/g, '');
     if (duplicates.find((d) => d.id === baseId)) {
       r.validity = r.validity === 'real' ? 'duplicate' : r.validity;
-      r.reasons.push('ID collides across hermes/smartpos layers — disambiguate before action.');
+      r.reasons.push('ID collides across hermes/project layers — disambiguate before action.');
     }
   }
   const index: TaskIndex = {
     hermes,
-    smartpos,
+    project: projectTasks,
     duplicates,
     loadedFrom: {
       hermesRoot: existsSync(join(opts.hermesRoot, 'TASK_LEDGER.md')) ? opts.hermesRoot : null,
-      smartposTasks: existsSync(smartposTasksDir) ? smartposTasksDir : null,
-      smartposRootTasks: existsSync(smartposRootTasksDir) ? smartposRootTasksDir : null,
+      projectTaskSources: loadedSources,
     },
   };
   cached = { key, index, ts: now };
@@ -205,18 +241,18 @@ export function getTaskIndex(opts: TaskIndexOptions): TaskIndex {
 
 export function summarizeTaskIndex(index: TaskIndex): {
   hermes: Record<TaskStatus, number>;
-  smartpos: Record<TaskStatus, number>;
-  smartposActive: TaskRecord[];
-  smartposDangling: TaskRecord[];
+  project: Record<TaskStatus, number>;
+  projectActive: TaskRecord[];
+  projectDangling: TaskRecord[];
 } {
   const empty: Record<TaskStatus, number> = { completed: 0, in_progress: 0, planned: 0, cancelled: 0, unknown: 0 };
   const hermes = { ...empty };
-  const smartpos = { ...empty };
+  const project = { ...empty };
   for (const r of index.hermes) hermes[r.status] += 1;
-  for (const r of index.smartpos) smartpos[r.status] += 1;
-  const smartposActive = index.smartpos.filter((r) => r.status === 'in_progress' || r.status === 'planned');
-  const smartposDangling = index.smartpos.filter((r) => r.validity === 'dangling');
-  return { hermes, smartpos, smartposActive, smartposDangling };
+  for (const r of index.project) project[r.status] += 1;
+  const projectActive = index.project.filter((r) => r.status === 'in_progress' || r.status === 'planned');
+  const projectDangling = index.project.filter((r) => r.validity === 'dangling');
+  return { hermes, project, projectActive, projectDangling };
 }
 
 export function isTaskQuery(text: string): boolean {
@@ -237,17 +273,17 @@ export function formatTaskAnswer(input: { question: string; index: TaskIndex; co
     for (const r of hermesActive) lines.push(`- ${r.id} ${r.title} [${r.status}] (${r.source})`);
   }
   lines.push('');
-  lines.push('SmartPOS (produk Anda):');
-  lines.push(`- completed=${summary.smartpos.completed}, in_progress=${summary.smartpos.in_progress}, planned=${summary.smartpos.planned}, cancelled=${summary.smartpos.cancelled}, unknown=${summary.smartpos.unknown}`);
-  if (summary.smartposActive.length) {
-    lines.push('SmartPOS active (top):');
-    for (const r of summary.smartposActive.slice(0, limit)) {
+  lines.push('Project:');
+  lines.push(`- completed=${summary.project.completed}, in_progress=${summary.project.in_progress}, planned=${summary.project.planned}, cancelled=${summary.project.cancelled}, unknown=${summary.project.unknown}`);
+  if (summary.projectActive.length) {
+    lines.push('Project active (top):');
+    for (const r of summary.projectActive.slice(0, limit)) {
       lines.push(`- ${r.id} [${r.status}] → recommend: ${r.recommended} (${r.source})`);
     }
   }
-  if (summary.smartposDangling.length) {
+  if (summary.projectDangling.length) {
     lines.push('');
-    lines.push(`SmartPOS dangling (no status.txt/spec): ${summary.smartposDangling.length} task — perlu update_status.`);
+    lines.push(`Project dangling (no status.txt/spec): ${summary.projectDangling.length} task — perlu update_status.`);
   }
   if (index.duplicates.length) {
     lines.push('');
@@ -258,7 +294,7 @@ export function formatTaskAnswer(input: { question: string; index: TaskIndex; co
   lines.push('Catatan posture: Hermes adalah asisten. Tidak ada eksekusi tanpa persetujuan PM.');
   if (!compact) {
     lines.push('');
-    lines.push(`Sumber: TASK_LEDGER (${index.hermes.length} entri Hermes); final_agent/tasks (${index.smartpos.length} dir SmartPOS).`);
+    lines.push(`Sumber: TASK_LEDGER (${index.hermes.length} entri Hermes); project tasks (${index.project.length} dir).`);
   }
   return lines.join('\n');
 }
@@ -276,7 +312,7 @@ export type ProjectBrief = {
 };
 
 export function buildProjectBrief(index: TaskIndex, limit = 5): ProjectBrief {
-  const allActive = [...index.hermes, ...index.smartpos].filter(
+  const allActive = [...index.hermes, ...index.project].filter(
     (r) => r.status === 'in_progress' || r.status === 'planned'
   );
   

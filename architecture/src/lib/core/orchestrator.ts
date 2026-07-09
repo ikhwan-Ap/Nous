@@ -815,7 +815,7 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
     try {
       const monorepoForTasks = join(deps.hermesRoot, '..', deps.projectSlug);
       const taskIdx = getTaskIndex({ hermesRoot: deps.hermesRoot, monorepoRoot: monorepoForTasks });
-      if (taskIdx.hermes.length || taskIdx.smartpos.length) {
+      if (taskIdx.hermes.length || taskIdx.project.length) {
         const taskAnswer = formatTaskAnswer({ question, index: taskIdx, compact: !deps.showEvidence, limit: 8 });
         const note = pmGateNote(ownership);
         const finalAnswer = [shiftBanner, taskAnswer, note].filter(Boolean).join('\n\n');

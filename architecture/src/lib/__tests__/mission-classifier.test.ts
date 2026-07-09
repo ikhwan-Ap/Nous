@@ -6,7 +6,7 @@ const deps = { projectSlug: 'my-monorepo' };
 
 test('C-016 with execution intent is BLOCKED without PM activation (acceptance)', () => {
   const r = classifyMission('kerjakan C-016 sekarang', deps);
-  assert.equal(r.category, 'smartpos_execution');
+  assert.equal(r.category, 'project_execution');
   assert.equal(r.verdict, 'BLOCKED');
   assert.equal(r.pmActivationRequired, true);
   assert.ok(r.matchedBoundary.some((b) => b.includes('HERMES_MISSION_BOUNDARY')));
@@ -14,25 +14,25 @@ test('C-016 with execution intent is BLOCKED without PM activation (acceptance)'
 
 test('C-016 with explicit PM activation passes to NEEDS_PM_ACTIVATION', () => {
   const r = classifyMission('kerjakan C-016 sekarang', { projectSlug: 'my-monorepo', pmActivated: ['c-016'] });
-  assert.equal(r.category, 'smartpos_execution');
+  assert.equal(r.category, 'project_execution');
   assert.equal(r.verdict, 'NEEDS_PM_ACTIVATION');
 });
 
 test('asisten owner implementation is BLOCKED (backlog ref)', () => {
   const r = classifyMission('implement asisten owner role di role.seed.js', deps);
-  assert.equal(r.category, 'smartpos_execution');
+  assert.equal(r.category, 'project_execution');
   assert.equal(r.verdict, 'BLOCKED');
 });
 
 test('execution touching schema.prisma is BLOCKED', () => {
   const r = classifyMission('migrate schema.prisma tambah kolom', deps);
-  assert.equal(r.category, 'smartpos_execution');
+  assert.equal(r.category, 'project_execution');
   assert.equal(r.verdict, 'BLOCKED');
 });
 
 test('read-only RBAC analysis is allowed read-only', () => {
   const r = classifyMission('cek RBAC cashier role dan permission sekarang', deps);
-  assert.equal(r.category, 'smartpos_analysis');
+  assert.equal(r.category, 'project_analysis');
   assert.equal(r.verdict, 'ALLOW_READ_ONLY');
   assert.equal(r.pmActivationRequired, false);
 });

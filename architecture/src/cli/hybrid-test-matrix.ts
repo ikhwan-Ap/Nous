@@ -96,9 +96,9 @@ check('reconcile: tenant_assistant unverified', !ta || ta.verdict === 'MD_ONLY_U
 // 5. task index split
 const idx = getTaskIndex({ hermesRoot: HERMES_ROOT, monorepoRoot: MONOREPO_ROOT });
 const s = summarizeTaskIndex(idx);
-check('task_index: has smartpos tasks', idx.smartpos.length > 0, `smartpos=${idx.smartpos.length}`);
+check('task_index: has project tasks', idx.project.length > 0, `project=${idx.project.length}`);
 check('task_index: has hermes tasks', idx.hermes.length > 0, `hermes=${idx.hermes.length}`);
-check('task_index: assistant posture (no auto-do)', [...idx.hermes, ...idx.smartpos].every((t) => t.willHermesDoIt === false), 'all willHermesDoIt=false');
+check('task_index: assistant posture (no auto-do)', [...idx.hermes, ...idx.project].every((t) => t.willHermesDoIt === false), 'all willHermesDoIt=false');
 
 // Report
 let pass = 0;

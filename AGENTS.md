@@ -31,13 +31,12 @@ Precedence: **live repo/code > decisions/memory > docs/MD > general LLM**
 | RBAC/tenant/stock/payment | `reconcile_high_risk(question)` |
 | DEC-xxx / C-xxx decisions | `quiet_decision_lookup(question)` |
 | Structure/coverage | `code_index_summary`, `registry_overview`, `list_briefs` |
+| Project context/decisions/briefs/plans | `governance_memory_search(query)` — hybrid: files + DB `assistant_knowledge` + `nous-workspace/plans/*.md` |
 | Blocked paths | `registry_lookup(path)` — if `blocked=true`, do not surface |
 
 Do NOT conclude from old memory/MD if the question is about current state — use repo tools first.
 
 Optionally call `critique_answer(question, answer)` to self-validate; if verdict is `discuss_further`, prefer `retrieval_failure_message`.
-
-Use `posture_footer(question)` only when answer needs explicit posture framing (high-risk, PM asks). Not every response.
 
 ## 4. Safety Gates
 
@@ -110,7 +109,7 @@ Single-role, one LLM call. Use `caseId` to continue multi-step chains.
 | `file_review` | Per-file granular review, PR-style | YES (if all pass) |
 | `batch_audit` | Project-wide scan, forensics (requires `pmApproved`) | YES (if pass) |
 
-**Async rule:** If `targets × roles > 10` → use `dispatch=true`, poll `parallel_composer_status`.
+**Async rule:** If `targets × roles > 10` → use `dispatch=true`, poll `parallel_composer_status` (DB + filesystem status; polling is source of truth).
 
 **Provider/model routing:** For broad source review, prefer `batch_audit` over large `team_review`. Keep roles provider-diverse; do not stack reviewer/audit/qa on the same provider when a mixed pool exists. `team_review` is role-parallel, not 20-model voting. `batch_audit` is file-batch × role parallel, with judge/consolidation; poll status for results.
 
@@ -126,6 +125,8 @@ Single-role, one LLM call. Use `caseId` to continue multi-step chains.
 | `evidenceMode` | packet_only (fast) vs project_evidence (full) |
 | `prepareExecutorPack` | batch_audit: get executor pack WITHOUT executing |
 | `dispatch` | Return jobId immediately for heavy work |
+
+PASS/high-quality parallel composer output may auto-promote to evidence. Use `promote_to_evidence(caseId)` only when manual promotion is still needed.
 
 ### Executor one-gate
 
@@ -249,7 +250,7 @@ Manual choice wins over heuristics.
 ```
 detect_signal, classify_project_context, reconcile_high_risk
 project_brief, task_index, registry_lookup, list_briefs
-retrieval_failure_message, posture_footer
+retrieval_failure_message
 action_gate, mission_boundary_check, runtime_state
 quiet_decision_lookup, code_index_summary, registry_overview
 governance_memory_search, critique_answer, record_answer_learning

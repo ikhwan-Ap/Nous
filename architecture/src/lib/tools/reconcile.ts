@@ -1,5 +1,7 @@
 import type { SearchHit } from '../search/search.js';
 import { getCodeIndex, type CodeIndex } from '../search/code-index.js';
+import { existsSync, readFileSync } from 'fs';
+import { join } from 'path';
 
 /**
  * Stage 3 — MD <-> Code reconciliation for HIGH-RISK domains.
@@ -9,7 +11,7 @@ import { getCodeIndex, type CodeIndex } from '../search/code-index.js';
  * index. Produces a per-claim verdict so chat/dashboard can surface a status
  * badge instead of letting users trust MD blindly.
  *
- * Read-only. Best-effort. No SmartPOS source mutation.
+ * Read-only. Best-effort. No source mutation.
  */
 
 export type ReconcileVerdict = 'CONFIRMED_BY_CODE' | 'MD_ONLY_UNVERIFIED' | 'CONFLICT_MD_VS_CODE' | 'STALE' | 'NEEDS_EVIDENCE';
@@ -17,31 +19,46 @@ export type ReconcileVerdict = 'CONFIRMED_BY_CODE' | 'MD_ONLY_UNVERIFIED' | 'CON
 export type ReconcileClaim = {
   kind: 'role_slug' | 'permission' | 'scope_role' | 'schema_model';
   value: string;
-  fromMd: string[]; // source paths
+  fromMd: string[];
   verdict: ReconcileVerdict;
   reason: string;
 };
 
 export type ReconcileSummary = {
-  domain: HighRiskDomain | 'general';
+  domain: string;
   applies: boolean;
   claims: ReconcileClaim[];
   status: 'all_confirmed' | 'mixed' | 'unverified' | 'has_conflict' | 'no_claims';
   oneLine: string;
 };
 
-export type HighRiskDomain = 'rbac' | 'tenant' | 'stock' | 'payment';
+export type HighRiskDomain = string;
 
-const HIGH_RISK_HINTS: Record<HighRiskDomain, RegExp> = {
+const DEFAULT_HIGH_RISK_HINTS: Record<string, RegExp> = {
   rbac: /\b(rbac|role|permission|scope|moduleaccess|cashier|owner|admin|kitchen|viewer|staff|superadmin)\b/i,
   tenant: /\b(tenant|branch|x-tenant-id|x-branch-id|isolation)\b/i,
   stock: /\b(stock|inventory|product\.stock|stockbalance|stockmovement)\b/i,
   payment: /\b(payment|refund|billing|invoice|gateway|paymentmethod)\b/i,
 };
 
-export function classifyHighRisk(question: string): HighRiskDomain | null {
-  for (const dom of ['rbac', 'tenant', 'payment', 'stock'] as HighRiskDomain[]) {
-    if (HIGH_RISK_HINTS[dom].test(question)) return dom;
+function loadHighRiskDomains(hermesRoot: string, projectSlug: string): Record<string, RegExp> {
+  const profilePath = join(hermesRoot, 'projects', projectSlug, 'runtime', 'profile.json');
+  if (!existsSync(profilePath)) return DEFAULT_HIGH_RISK_HINTS;
+  try {
+    const profile = JSON.parse(readFileSync(profilePath, 'utf8'));
+    if (!profile.highRiskDomains || typeof profile.highRiskDomains !== 'object') return DEFAULT_HIGH_RISK_HINTS;
+    const result: Record<string, RegExp> = {};
+    for (const [domain, pattern] of Object.entries(profile.highRiskDomains)) {
+      try { result[domain] = new RegExp(String(pattern), 'i'); } catch { /* skip invalid */ }
+    }
+    return Object.keys(result).length ? result : DEFAULT_HIGH_RISK_HINTS;
+  } catch { return DEFAULT_HIGH_RISK_HINTS; }
+}
+
+export function classifyHighRisk(question: string, hermesRoot?: string, projectSlug?: string): HighRiskDomain | null {
+  const hints = (hermesRoot && projectSlug) ? loadHighRiskDomains(hermesRoot, projectSlug) : DEFAULT_HIGH_RISK_HINTS;
+  for (const dom of Object.keys(hints)) {
+    if (hints[dom].test(question)) return dom;
   }
   return null;
 }
@@ -86,8 +103,10 @@ export function reconcileHighRisk(input: {
   question: string;
   hits: SearchHit[];
   monorepoRoot: string;
+  hermesRoot?: string;
+  projectSlug?: string;
 }): ReconcileSummary {
-  const domain = classifyHighRisk(input.question);
+  const domain = classifyHighRisk(input.question, input.hermesRoot, input.projectSlug);
   if (!domain) return { domain: 'general', applies: false, claims: [], status: 'no_claims', oneLine: '' };
   const code: CodeIndex = getCodeIndex(input.monorepoRoot);
   if (!code.symbols.length) return { domain, applies: true, claims: [], status: 'no_claims', oneLine: 'Status: kode index belum tersedia — verifikasi tertunda.' };

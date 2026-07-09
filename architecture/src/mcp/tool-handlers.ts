@@ -16,7 +16,6 @@ import type { SubjectProject } from '../lib/tools/project-context-router.js';
 import { projectRoot } from '../lib/core/domain.js';
 import {
   classifyProjectContext,
-  formatProjectContextFooter,
   projectContextRetrievalFailureMessage,
 } from '../lib/tools/project-context-router.js';
 import {
@@ -119,7 +118,9 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       resolve(ctx.hermesRoot, '..', projectSlug),
       resolve(ctx.hermesRoot, 'projects', projectSlug),
     ];
-    return candidates.find((p) => existsSync(p)) || candidates[0];
+    const found = candidates.find((p) => existsSync(p));
+    if (!found) throw new Error(`project root not found for slug: ${projectSlug}`);
+    return found;
   }
 
   function sanitizeRepoPath(raw: string): string {
@@ -238,13 +239,6 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       return { message: projectContextRetrievalFailureMessage(c), context: c };
     },
 
-    posture_footer: (args: McpToolArgs) => {
-      const question = String(args.question ?? '').trim();
-      const manualOverride = args.manualOverride as SubjectProject | undefined;
-      const c = classifyProjectContext({ question, manualOverride: manualOverride ?? null });
-      return { footer: formatProjectContextFooter(c), context: c };
-    },
-
     // R2B.1 — Safety / gate
     action_gate: (args: McpToolArgs) => {
       const action = String(args.action ?? '').trim();
@@ -360,7 +354,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
     // ── R2B.4 — Context / Memory / LLM handlers ──
 
-    governance_memory_search: (args: McpToolArgs) => {
+    governance_memory_search: async (args: McpToolArgs) => {
       const query = String(args.query ?? '').trim();
       if (!query) throw new Error('query is required');
       const limit = Math.max(1, Math.min(20, Number(args.limit ?? 8)));
@@ -371,13 +365,37 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         projectSlug: ctx.projectSlug,
       }, 'project');
       const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
-      const all = searchSources(query, sources, limit * 2, idx);
-      const authoritative = all.filter((h) => h.trust !== 'unverified').slice(0, limit);
+      const fileHits = searchSources(query, sources, limit * 2, idx);
+      const authoritative = fileHits.filter((h) => h.trust !== 'unverified').slice(0, limit);
+
+      // Hybrid: also search DB assistant_knowledge
+      let dbHits: Array<{ path: string; trust: string; score: number; snippet: string; source: 'db' }> = [];
+      const dbUrl = process.env.HERMES_DATABASE_URL;
+      if (dbUrl) {
+        try {
+          const { searchKnowledge } = await import('../lib/conversation/memory.js');
+          const dbResults = await searchKnowledge({ databaseUrl: dbUrl, projectSlug: ctx.projectSlug }, query, Math.min(limit, 10));
+          dbHits = dbResults.map((r) => ({
+            path: `db:assistant_knowledge:${r.id}`,
+            trust: r.trust_label || 'unverified',
+            score: Number(r.confidence) / 100,
+            snippet: `Q: ${r.question}\nA: ${r.answer?.slice(0, 400) || ''}`,
+            source: 'db' as const,
+          }));
+        } catch { /* non-blocking */ }
+      }
+
+      // Merge: file hits first, then DB hits (dedupe by similar question)
+      const allHits = [...authoritative.map(h => ({ ...h, source: 'file' as const })), ...dbHits];
+      const merged = allHits.slice(0, limit);
+
       return {
         query,
         confidence: aggregateConfidence(authoritative),
-        hits: authoritative.map((h) => ({ path: h.path, trust: h.trust, score: h.score, snippet: h.snippet.slice(0, 600) })),
+        hits: merged.map((h) => ({ path: h.path, trust: h.trust, score: h.score, snippet: h.snippet.slice(0, 600), source: (h as any).source || 'file' })),
         previewContext: buildContext(authoritative, 4000, { meta: false }),
+        dbSearched: Boolean(dbUrl),
+        dbHitCount: dbHits.length,
       };
     },
 
@@ -816,7 +834,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
         normalizedHits = searchSources(question, sources, 12, idx);
       }
-      return reconcileHighRisk({ question, hits: normalizedHits, monorepoRoot: ctx.monorepoRoot });
+      return reconcileHighRisk({ question, hits: normalizedHits, monorepoRoot: ctx.monorepoRoot, hermesRoot: ctx.hermesRoot, projectSlug: ctx.projectSlug });
     },
 
     task_index: (args: McpToolArgs) => {
@@ -829,9 +847,9 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
       const summaryBlock = {
         hermes: summary.hermes,
-        smartpos: summary.smartpos,
-        smartposActiveCount: summary.smartposActive.length,
-        smartposDanglingCount: summary.smartposDangling.length,
+        project: summary.project,
+        projectActiveCount: summary.projectActive.length,
+        projectDanglingCount: summary.projectDangling.length,
         hermesActiveCount: idx.hermes.filter((r) => r.status === 'in_progress' || r.status === 'planned').length,
         duplicatesCount: idx.duplicates.length,
       };
@@ -843,14 +861,14 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const slim = (r: any) => ({ id: r.id, title: r.title, status: r.status, rawStatus: r.rawStatus, owner: r.owner, layer: r.layer, recommended: r.recommended });
       if (mode === 'full') {
         const perLayerLimit = Math.max(1, Math.floor(limit / 2));
-        const hermesList = (layer === 'smartpos' ? [] : idx.hermes).filter(passStatus).filter(passQ).slice(0, perLayerLimit).map(slim);
-        const smartposList = (layer === 'hermes' ? [] : idx.smartpos).filter(passStatus).filter(passQ).slice(0, perLayerLimit).map(slim);
-        return { mode: 'full', summary: summaryBlock, hermes: hermesList, smartpos: smartposList, duplicates: idx.duplicates, filters: { status: statusFilter || null, layer, q: q || null, limit }, truncated: { hermes: idx.hermes.length > hermesList.length, smartpos: idx.smartpos.length > smartposList.length } };
+        const hermesList = (layer === 'project' ? [] : idx.hermes).filter(passStatus).filter(passQ).slice(0, perLayerLimit).map(slim);
+        const projectList = (layer === 'hermes' ? [] : idx.project).filter(passStatus).filter(passQ).slice(0, perLayerLimit).map(slim);
+        return { mode: 'full', summary: summaryBlock, hermes: hermesList, project: projectList, duplicates: idx.duplicates, filters: { status: statusFilter || null, layer, q: q || null, limit }, truncated: { hermes: idx.hermes.length > hermesList.length, project: idx.project.length > projectList.length } };
       }
       const perLayerLimit = Math.max(1, Math.floor(limit / 2));
-      const hermesActive = (layer === 'smartpos' ? [] : idx.hermes).filter((r) => r.status === 'in_progress' || r.status === 'planned').filter(passQ).slice(0, perLayerLimit).map(slim);
-      const smartposActive = (layer === 'hermes' ? [] : summary.smartposActive).filter(passQ).slice(0, perLayerLimit).map(slim);
-      return { mode: 'active', summary: summaryBlock, hermesActive, smartposActive, hint: q ? null : 'Hasil disaring ke task aktif (in_progress + planned). Pakai mode=full untuk semua, atau q="kata" untuk filter.' };
+      const hermesActive = (layer === 'project' ? [] : idx.hermes).filter((r) => r.status === 'in_progress' || r.status === 'planned').filter(passQ).slice(0, perLayerLimit).map(slim);
+      const projectActive = (layer === 'hermes' ? [] : summary.projectActive).filter(passQ).slice(0, perLayerLimit).map(slim);
+      return { mode: 'active', summary: summaryBlock, hermesActive, projectActive, hint: q ? null : 'Hasil disaring ke task aktif (in_progress + planned). Pakai mode=full untuk semua, atau q="kata" untuk filter.' };
     },
 
     quiet_decision_lookup: async (args: McpToolArgs) => {
@@ -1088,9 +1106,9 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
     parallel_composer_status: async (args: McpToolArgs) => {
       const jobId = String(args.jobId ?? '').trim();
-      if (jobId) return getComposerJobStatus(ctx.hermesRoot, jobId, { verbose: args.verbose === true });
+      if (jobId) return await getComposerJobStatus(ctx.hermesRoot, jobId, { verbose: args.verbose === true });
       const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
-      return { jobs: listComposerJobs(ctx.hermesRoot, limit) };
+      return { jobs: await listComposerJobs(ctx.hermesRoot, limit) };
     },
 
 
@@ -1114,14 +1132,21 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const heavyReviewMode = ['team_review', 'execution', 'file_review', 'batch_audit'].includes(requestedMode);
       const autoDispatch = args.__composerJobSync !== true && heavyReviewMode && estimatedRoleCalls > 10;
       if ((asyncComposer || autoDispatch) && heavyReviewMode) {
+        // Create caseId before dispatch for bidirectional lineage
+        const dispatchCaseId = ctx.artifactRegistry.createCase(question, projectSlug);
+        const dispatchResult = dispatchComposerJob({
+          hermesRoot: ctx.hermesRoot,
+          projectSlug,
+          mode: requestedMode,
+          question,
+          caseId: dispatchCaseId,
+          run: () => Promise.resolve(createToolHandlers(ctx).parallel_composer_chain({ ...args, async: false, dispatch: false, __composerJobSync: true, allowMcpHeavy: true, caseId: dispatchCaseId })) as Promise<unknown>,
+        });
+        // Link jobId back to case manifest
+        ctx.artifactRegistry.linkJobId?.(dispatchCaseId, dispatchResult.jobId);
         return {
-          ...dispatchComposerJob({
-            hermesRoot: ctx.hermesRoot,
-            projectSlug,
-            mode: requestedMode,
-            question,
-            run: () => Promise.resolve(createToolHandlers(ctx).parallel_composer_chain({ ...args, async: false, dispatch: false, __composerJobSync: true })) as Promise<unknown>,
-          }),
+          ...dispatchResult,
+          caseId: dispatchCaseId,
           autoDispatched: autoDispatch,
           dispatchReason: autoDispatch ? `estimatedRoleCalls=${estimatedRoleCalls} exceeds sync threshold 10` : 'explicit async/dispatch requested',
           estimatedRoleCalls,
@@ -1169,7 +1194,10 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         try {
           response = await fetch(endpoint, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              ...(process.env.HERMES_V2_API_TOKEN ? { Authorization: `Bearer ${process.env.HERMES_V2_API_TOKEN}` } : {}),
+            },
             body: JSON.stringify(body),
             signal: ctrl.signal,
           });
@@ -1574,6 +1602,16 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       };
       ctx.artifactRegistry.registerArtifact(aggregateArtifact);
 
+      // Auto-promote when verdict=PASS, all roles agree, quality acceptable
+      let autoPromoted = false;
+      if (resolution.resolved && !resolution.requiresPmDecision && aggregated.merged.verdict === 'PASS' && qualityMetrics.averageScore >= 70) {
+        try {
+          const memoryDeps = dbUrl ? { databaseUrl: dbUrl, projectSlug } : undefined;
+          const promoResult = await ctx.artifactRegistry.promoteToEvidence(caseId, memoryDeps);
+          if (promoResult) autoPromoted = true;
+        } catch { /* non-blocking */ }
+      }
+
       return {
         caseId,
         mode,
@@ -1607,12 +1645,15 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         durability: {
           artifactCase: true,
           aggregateArtifact: true,
-          promotable: true,
-          promotionTool: `promote_to_evidence(caseId=${caseId})`,
+          promotable: !autoPromoted,
+          autoPromoted,
+          promotionTool: autoPromoted ? null : `promote_to_evidence(caseId=${caseId})`,
         },
-        nextAction: resolution.resolved
-          ? 'PM approve: all roles agree. promote_to_evidence(caseId) if ready.'
-          : 'Conflict detected. PM review required.',
+        nextAction: autoPromoted
+          ? 'Auto-promoted to evidence + assistant_knowledge. No further action needed.'
+          : resolution.resolved
+            ? 'PM approve: all roles agree. promote_to_evidence(caseId) if ready.'
+            : 'Conflict detected. PM review required.',
       };
     },
 

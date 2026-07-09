@@ -14,7 +14,7 @@ export const TOOLS = [
       properties: {
         task: { type: 'string', description: 'Mechanical task for external workers. Max 4000 chars.' },
         question: { type: 'string' },
-        manualOverride: { type: 'string', enum: ['smartpos', 'hermes', 'general', 'unknown'] },
+        manualOverride: { type: 'string', description: 'Project slug override' },
       },
       required: ['question'],
     },
@@ -39,7 +39,7 @@ export const TOOLS = [
       properties: {
         mode: { type: 'string', enum: ['summary', 'active', 'full'] },
         status: { type: 'string', enum: ['in_progress', 'planned', 'completed', 'cancelled', 'unknown'] },
-        layer: { type: 'string', enum: ['hermes', 'smartpos', 'all'] },
+        layer: { type: 'string', enum: ['hermes', 'project', 'all'], description: 'Filter by layer: hermes (framework tasks), project (external project tasks), or all' },
         q: { type: 'string', description: 'Filter substring id/title/rawStatus.' },
         limit: { type: 'number', description: 'Default 20, max 100.' },
       },
@@ -61,19 +61,7 @@ export const TOOLS = [
       type: 'object',
       properties: {
         question: { type: 'string' },
-        manualOverride: { type: 'string', enum: ['smartpos', 'hermes', 'general', 'unknown'] },
-      },
-      required: ['question'],
-    },
-  },
-  {
-    name: 'posture_footer',
-    description: 'Footer subjectProject/knowledgeSource/confidence/llmRole untuk jawaban high-risk.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        question: { type: 'string' },
-        manualOverride: { type: 'string', enum: ['smartpos', 'hermes', 'general', 'unknown'] },
+        manualOverride: { type: 'string', description: 'Project slug override' },
       },
       required: ['question'],
     },
@@ -117,7 +105,7 @@ export const TOOLS = [
   },
   {
     name: 'code_index_summary',
-    description: 'SmartPOS code index agregat: roles/scopes/permissions/models/file count.',
+    description: 'Project code index agregat: roles/scopes/permissions/models/file count.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -127,7 +115,7 @@ export const TOOLS = [
   },
   {
     name: 'list_briefs',
-    description: 'Daftar 10 curated business flow briefs SmartPOS.',
+    description: 'Daftar 10 curated business flow briefs for active project.',
     inputSchema: { type: 'object', properties: {} },
   },
   // Stage H — governance memory (read-only)

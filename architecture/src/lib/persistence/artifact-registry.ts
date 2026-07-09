@@ -36,6 +36,7 @@ export type CaseManifest = {
   updatedAt: string;
   promotedAt?: string;
   evidencePath?: string;
+  jobId?: string;
 };
 
 export type RegistryIndex = {
@@ -327,6 +328,13 @@ export class ArtifactRegistry {
     if (!manifest) return null;
     const artifact = manifest.artifacts.find(a => a.role === role);
     return artifact?.artifactPath || null;
+  }
+
+  linkJobId(caseId: string, jobId: string): void {
+    const manifest = this.getCase(caseId);
+    if (!manifest) return;
+    manifest.jobId = jobId;
+    this.saveCase(manifest);
   }
 }
 
