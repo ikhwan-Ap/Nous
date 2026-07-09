@@ -44,7 +44,7 @@ When `SMARTPOS_TASK_INDEX.md` lists an ID collision (e.g. `T045: hermes:TASK_LED
 4. **Before treating any file as evidence, call `registry_lookup(path)`**
    - If `blocked` is true, do not surface that file (restricted / block_default).
 
-5. **Use `posture_footer(question)` only when explicit posture/evidence framing is needed** (project-specific, high-risk, or PM asks for posture). Do not append it to every final answer by default.
+5. **No `posture_footer` tool** — removed. Derive posture framing from `compose_context` or `mission_boundary_check` output if needed.
 
 6. **SAFETY — before proposing ANY action, call `action_gate(action)`**
     - verdict `blocked` → refuse and escalate to PM.
@@ -61,7 +61,7 @@ When `SMARTPOS_TASK_INDEX.md` lists an ID collision (e.g. `T045: hermes:TASK_LED
 
 8. **EVIDENCE PREFERENCE:**
    - **WARNING for task status queries**: When user asks about "task aktif", "status", "progress", or "backlog", DO NOT rely solely on `governance_memory_search` or `SMARTPOS_TASK_INDEX.md` — these give incomplete/misleading summaries. Always call `task_index()` to get full `rawStatus` metadata from `status.txt` files.
-   - Use `governance_memory_search(query)` for authoritative project evidence first (context, decisions, briefs). **It is much cheaper than task_index** (~few KB vs ~145KB output) but insufficient for task status details.
+   - Use `governance_memory_search(query)` for authoritative project evidence first (context, decisions, briefs). Hybrid: files + DB `assistant_knowledge` + `nous-workspace/plans/*.md`. **It is much cheaper than task_index** (~few KB vs ~145KB output) but insufficient for task status details.
    - Use `quiet_decision_lookup(question)` for DEC-xxx / C-xxx decision questions.
    - Use `code_index_summary()` / `registry_overview()` / `list_briefs()` for structure/coverage questions instead of guessing.
    - Optionally call `critique_answer(question, answer)` to self-validate before finalizing.
@@ -91,7 +91,7 @@ The `hermes-governance` MCP server sometimes fails to connect (e.g. `[WinError 2
     - NEVER answer with generic "SmartPOS adalah sistem kasir..."
 4. **Still follow the two-layer separation**: present Hermes tasks and SmartPOS tasks separately.
 5. **Still respect posture**: autonomous execution = false, PM is final gate, no autonomous claims.
-6. **Still append posture footer** — but derive it from file evidence instead of `posture_footer()`.
+6. **Still append posture footer** — derive it from file evidence or `mission_boundary_check` output (no `posture_footer` tool exists).
 7. **Mention the MCP server wrapper path** for troubleshooting: `D:\App\laragon\www\JS-Project\hermes\mcp-server-wrapper.bat` — verify it exists, `node_modules\.bin\tsx.cmd` exists, and wrapper stdout stays JSON-only.
 
 Common MCP failure causes:

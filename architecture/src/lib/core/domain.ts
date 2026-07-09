@@ -15,27 +15,27 @@ export type DomainClassification = {
   scopeOptions?: ScopeOption[];
 };
 
-export const HERMES_META_SLUG = '_hermes';
+export const HERMES_META_SLUG = 'hermes';
 
 export type ProjectGate = { name: string; status: string; level: 'g' | 'r' | 'a'; dynamic?: 'runtime' | 'writeAccess' };
 
 export type ProjectProfile = {
   label: string;
   keywords: RegExp[];
+  aliases?: string[];
   root?: string;
   stack?: string;
   graphifyPath?: string | null;
   smokeChecklist?: string | null;
   runtimeProbe?: string | null;
   gates?: ProjectGate[];
-  // Tier 2.4: extra .graphifyignore-style patterns layered on top of the base preset.
-  // Wired into the native `graphify update --exclude <pattern>` repeatable flag.
   extraIgnore?: string[];
 };
 
 type ProjectProfileConfig = {
   label?: string;
   keywords?: string[];
+  aliases?: string[];
   root?: string;
   stack?: string;
   graphifyPath?: string | null;
@@ -58,17 +58,7 @@ function hermesRepoRoot(): string {
   return join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 }
 
-const DEFAULT_PROJECT_PROFILES: Record<string, ProjectProfile> = {
-  'my-monorepo': {
-    label: 'SmartPOS / my-monorepo',
-    keywords: [
-      /\b(smartpos|my-monorepo|pos|kasir|cashier|cashiersession|tenant|branch|rbac|permission|role|moduleaccess)\b/i,
-      /\b(stock|inventory|payment|billing|subscription|plan|addon|invoice|restaurant|laundry|kds|serviceorder|table|tablesession)\b/i,
-      /\b(superadmin|owner|admin|viewer|staff|kitchen|scopeassignment|sidebar|topbar|notification|telegram)\b/i,
-      /\b(prisma|schema\.prisma|role\.seed|permissions\.json|backend|admin panel|frontend|api route)\b/i,
-    ],
-  },
-};
+const DEFAULT_PROJECT_PROFILES: Record<string, ProjectProfile> = {};
 
 function capitalizeSlug(slug: string): string {
   return slug
@@ -84,6 +74,11 @@ function capitalizeSlug(slug: string): string {
 //   { "<slug>": { "root": "/abs/path" } }
 // label auto = capitalize(slug); keywords = previous default (if any) or [];
 // stack stays optional and resolves at Graphify build time via detectStack(projectPath).
+function parseKeywords(raw: unknown): RegExp[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((k) => { try { return new RegExp(String(k), 'i'); } catch { return null; } }).filter((r): r is RegExp => r !== null);
+}
+
 function mergeRuntimeProfiles(root: string, overlay: Record<string, ProjectProfile>): Record<string, ProjectProfile> {
   const projectsDir = join(root, 'projects');
   if (!existsSync(projectsDir)) return overlay;
@@ -92,12 +87,15 @@ function mergeRuntimeProfiles(root: string, overlay: Record<string, ProjectProfi
     const file = join(projectsDir, entry.name, 'runtime', 'profile.json');
     if (!existsSync(file)) continue;
     try {
-      const profile = JSON.parse(readFileSync(file, 'utf8')) as { slug?: string; name?: string; root?: string; stack?: string };
+      const profile = JSON.parse(readFileSync(file, 'utf8')) as { slug?: string; name?: string; aliases?: string[]; root?: string; stack?: string; keywords?: string[] };
       if (!profile.slug || !profile.root || !isValidAbsPath(profile.root)) continue;
       const previous = overlay[profile.slug];
+      const keywords = parseKeywords(profile.keywords);
+      const aliases = Array.isArray(profile.aliases) ? profile.aliases.map(String) : [];
       overlay[profile.slug] = {
         label: profile.name || previous?.label || capitalizeSlug(profile.slug),
-        keywords: previous?.keywords ?? [],
+        keywords: keywords.length ? keywords : (previous?.keywords ?? []),
+        aliases: aliases.length ? aliases : (previous?.aliases ?? []),
         root: profile.root,
         stack: profile.stack || previous?.stack,
         graphifyPath: previous?.graphifyPath ?? null,
@@ -148,7 +146,19 @@ export function listKnownProjects(): Array<{ slug: string; label: string }> {
 }
 
 export function isKnownProject(slug: string): boolean {
-  return slug === HERMES_META_SLUG || Object.prototype.hasOwnProperty.call(loadProjectProfiles(), slug);
+  if (slug === HERMES_META_SLUG) return true;
+  if (Object.prototype.hasOwnProperty.call(loadProjectProfiles(), slug)) return true;
+  return resolveProjectAlias(slug) !== null;
+}
+
+export function resolveProjectAlias(slug: string): string | null {
+  const profiles = loadProjectProfiles();
+  const normalized = slug.toLowerCase().trim();
+  for (const [realSlug, profile] of Object.entries(profiles)) {
+    if (realSlug.toLowerCase() === normalized) return realSlug;
+    if (profile.aliases?.some((a) => a.toLowerCase().trim() === normalized)) return realSlug;
+  }
+  return null;
 }
 
 export function isHermesMetaSlug(slug: string): boolean {
@@ -212,13 +222,16 @@ function countHits(patterns: RegExp[], text: string): number {
 }
 
 export function scopeOptionsFor(projectSlug: string): ScopeOption[] {
-  const projectId = projectSlug === HERMES_META_SLUG ? 'my-monorepo' : projectSlug;
-  return [
+  const projects = listKnownProjects().filter(p => p.slug !== HERMES_META_SLUG);
+  const options: ScopeOption[] = [
     { id: 'hermes_meta', label: 'Hermes Runtime' },
-    { id: `project:${projectId}`, label: `Project: ${projectId}` },
-    { id: 'general_tech', label: 'General Tech' },
-    { id: 'off_topic', label: 'Out of topic' },
   ];
+  for (const p of projects.slice(0, 5)) {
+    options.push({ id: `project:${p.slug}`, label: `Project: ${p.label}` });
+  }
+  options.push({ id: 'general_tech', label: 'General Tech' });
+  options.push({ id: 'off_topic', label: 'Out of topic' });
+  return options;
 }
 
 const GENERAL_OVERRIDE_RE = /\b(di luar|diluar|outside|selain)\s+(smartpos|my-?monorepo|project|projek|proyek)\b/i;
@@ -237,7 +250,7 @@ function isDefinitionalQuestion(question: string): boolean {
 }
 
 export function classifyProjectDomain(question: string, projectSlug: string): DomainClassification {
-  const profile = loadProjectProfiles()[projectSlug === HERMES_META_SLUG ? 'my-monorepo' : projectSlug];
+  const profile = loadProjectProfiles()[projectSlug];
   const reasons: string[] = [];
 
   const generalOverride = GENERAL_OVERRIDE_RE.test(question) || INDUSTRY_GENERAL_RE.test(question);

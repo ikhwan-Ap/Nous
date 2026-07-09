@@ -535,6 +535,38 @@ export async function memoryStats(deps: MemoryDeps, options: { limit?: number; t
   });
 }
 
+export type KnowledgeSearchResult = {
+  id: string;
+  question: string;
+  answer: string;
+  topic: string;
+  domain: string | null;
+  confidence: number;
+  trust_label: string;
+  status: string;
+  created_at: string;
+};
+
+export async function searchKnowledge(deps: MemoryDeps, query: string, limit = 10): Promise<KnowledgeSearchResult[]> {
+  if (!deps.databaseUrl || !query.trim()) return [];
+  return withClient(deps.databaseUrl, async (client) => {
+    const pid = await projectId(client, deps.projectSlug);
+    const searchTerms = query.toLowerCase().split(/\s+/).filter(t => t.length > 2).slice(0, 5);
+    if (searchTerms.length === 0) return [];
+    const likePatterns = searchTerms.map(t => `%${t}%`);
+    const conditions = likePatterns.map((_, i) => `(LOWER(question) LIKE $${i + 2} OR LOWER(answer) LIKE $${i + 2})`).join(' OR ');
+    const rows = await client.query<KnowledgeSearchResult>(
+      `SELECT id, question, answer, topic, domain, confidence::int, trust_label, status, created_at
+       FROM assistant_knowledge
+       WHERE project_id = $1 AND status = 'active' AND (${conditions})
+       ORDER BY confidence DESC, reused_count DESC, created_at DESC
+       LIMIT ${Math.min(limit, 20)}`,
+      [pid, ...likePatterns],
+    );
+    return rows.rows;
+  });
+}
+
 export type MemoryAnalytics = {
   generatedAt: string;
   projectSlug: string;

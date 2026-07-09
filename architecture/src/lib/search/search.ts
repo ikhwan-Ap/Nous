@@ -62,6 +62,7 @@ export function defaultSearchSources(opts: SearchOptions): SearchSource[] {
     { label: 'hermes_project_lifecycle_final_decisions', trust: 'governance', root: join(opts.hermesRoot, 'FINAL_DECISIONS.md'), snippetChars: 1600, priority: 55, domain: 'project' },
     { label: 'hermes_project_mission_boundary', trust: 'governance', root: join(opts.hermesRoot, 'docs', 'governance', 'HERMES_MISSION_BOUNDARY.md'), snippetChars: 1800, priority: 60, domain: 'project' },
     { label: 'hermes_project_state_overview', trust: 'reference', root: join(opts.hermesRoot, 'docs', 'guides', 'HERMES_STATE_OVERVIEW.md'), snippetChars: 1800, priority: 58, domain: 'project' },
+    { label: 'nous_workspace_plans', trust: 'reference', root: join(opts.hermesRoot, 'projects', opts.projectSlug, 'nous-workspace', 'plans'), extensions: ['.md'], snippetChars: 2000, priority: 155, domain: 'project' },
     { label: 'hermes_project_drafts', trust: 'reference', root: join(opts.hermesRoot, 'drafts'), maxDepth: 0, snippetChars: 2200, priority: 150, domain: 'project' },
     { label: 'project_hermes_promoted_evidence', trust: 'governance', root: join(opts.hermesRoot, 'projects', opts.projectSlug, 'runtime', 'evidence', 'composer', '.registry'), extensions: ['.md', '.json'], maxDepth: 4, snippetChars: 2200, priority: 90, domain: 'project' },
     { label: 'hermes_drafts', trust: 'reference', root: join(opts.hermesRoot, 'drafts'), domain: 'hermes' },

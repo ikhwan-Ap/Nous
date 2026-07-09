@@ -579,7 +579,7 @@ async function runAdvisorLoopInner(opts: AdvisorLoopOptions): Promise<AdvisorRun
     ? /:\d+|line\s+\d+|L\d+/i.test(lastOutcome.answer)
     : true;
 
-  const isExecutionIntent = mission.category === 'smartpos_execution' || pack.authority.pmActivationRequired;
+  const isExecutionIntent = mission.category === 'project_execution' || pack.authority.pmActivationRequired;
   const policyViolated = isExecutionIntent
     ? pack.authority.policyGates.filter((p) => p.startsWith('P-'))
     : [];
@@ -590,7 +590,7 @@ async function runAdvisorLoopInner(opts: AdvisorLoopOptions): Promise<AdvisorRun
     evidenceConfidence: pack.evidence.confidenceBase,
     authorityConflict: false,
     policyViolated,
-    writeIntent: mission.category === 'smartpos_execution',
+    writeIntent: mission.category === 'project_execution',
     pmActivated: pmApproved || !pack.authority.pmActivationRequired,
     retryCount,
   };

@@ -59,17 +59,17 @@ HTTP adapters live under `architecture/scripts/hermes/routes/*`. Core behavior s
 
 ## MCP tool inventory
 
-42 tools registered (2026-07-02). Source: `hermes-mcp-server.ts` schema.
+62 tools registered (2026-07-09). Source: `mcp/tool-schemas.ts`.
 
 Categories:
 - Signal/routing: detect_signal, classify_project_context
 - Safety: action_gate, mission_boundary_check, runtime_state, registry_lookup
-- Evidence: governance_memory_search, reconcile_high_risk, quiet_decision_lookup, repo_*
+- Evidence: governance_memory_search (hybrid: files + DB + plans), reconcile_high_risk, quiet_decision_lookup, repo_*
 - Composer: compose_context, synthesize_with_role, composer_chain, parallel_composer_chain
 - Executor: executor_pool, executor_dispatch, executor_status, executor_list
 - Task/project: task_index, project_brief, list_briefs, code_index_summary, registry_overview
 - Lifecycle: pm_approve_next_role, promote_to_evidence, record_answer_learning, feedback_rules
-- Utility: posture_footer, retrieval_failure_message, critique_answer, llm_models, governance_health_check, request_context_compaction, repo_diff_*
+- Utility: retrieval_failure_message, critique_answer, llm_models, governance_health_check, request_context_compaction, get_pending_notifications
 
 ## Key extracted modules (2026-07-02)
 

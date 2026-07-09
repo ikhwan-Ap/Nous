@@ -3,6 +3,8 @@
  */
 
 import { randomUUID } from 'crypto';
+import { basename, join } from 'path';
+import { copyFileSync, existsSync, mkdirSync } from 'fs';
 import {
   getPool,
   withClient,
@@ -110,6 +112,8 @@ export async function registerAdvisorArtifacts(
   advisorJobId: string,
   projectSlug: string,
   stages: Array<{ role: string; artifactPath: string | null; patchResults?: unknown[] }>,
+  hermesRoot?: string,
+  caseId?: string,
 ): Promise<PersistResult & { count?: number }> {
   const pool = await getPool();
   if (!pool) return { ok: false, error: 'no_database_url' };
@@ -123,22 +127,41 @@ export async function registerAdvisorArtifacts(
     const executorJob = await client.query('SELECT id FROM executor_jobs WHERE id = $1', [advisorJobId]);
     const hasExecutorJob = Boolean(executorJob.rows[0]);
 
+    // Normalize advisor artifacts to runtime/evidence/advisor/{jobId}/
+    const slug = (projectSlug || 'hermes').replace(/[^a-z0-9_-]/gi, '_');
+    const advisorDir = hermesRoot ? join(hermesRoot, 'projects', slug, 'runtime', 'evidence', 'advisor', advisorJobId) : null;
+    if (advisorDir && !existsSync(advisorDir)) mkdirSync(advisorDir, { recursive: true });
+
     for (const stage of stages) {
       if (!stage.artifactPath) continue;
       const artifactId = `art_${randomUUID()}`;
-      const digest = computeFileDigest(stage.artifactPath);
-      const sizeBytes = getFileSizeBytes(stage.artifactPath);
+      // Normalize: copy to advisor/{jobId}/{role}_{basename} if hermesRoot provided
+      let normalizedPath = stage.artifactPath;
+      if (advisorDir) {
+        const destName = `${stage.role}_${basename(stage.artifactPath)}`;
+        const destPath = join(advisorDir, destName);
+        try {
+          if (existsSync(stage.artifactPath)) {
+            copyFileSync(stage.artifactPath, destPath);
+            normalizedPath = destPath;
+          }
+        } catch { /* non-blocking, keep original path */ }
+      }
+      const digest = computeFileDigest(normalizedPath);
+      const sizeBytes = getFileSizeBytes(normalizedPath);
       const retentionUntil = computeRetentionUntil('advisor');
 
       const jobType = hasExecutorJob ? 'executor_jobs' : 'advisor_jobs';
+      const meta: Record<string, unknown> = { role: stage.role, advisor_job_id: advisorJobId };
+      if (caseId) meta.case_id = caseId;
       await client.query(
         `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata)
          VALUES ($1, $2, $3, $4, $9, 'advisor', 'generated', $5, $6, $7, $8, $10::jsonb)`,
-        [artifactId, projectId, projectSlug, advisorJobId, stage.artifactPath, digest, sizeBytes, retentionUntil, jobType, JSON.stringify({ role: stage.role, advisor_job_id: advisorJobId })],
+        [artifactId, projectId, projectSlug, advisorJobId, normalizedPath, digest, sizeBytes, retentionUntil, jobType, JSON.stringify(meta)],
       );
       await client.query(
         `INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata) VALUES ($1, $2, $3, $4, 'generated', $5::jsonb)`,
-        [`artevt_${randomUUID()}`, artifactId, advisorJobId, jobType, JSON.stringify({ path: stage.artifactPath, digest, size_bytes: sizeBytes, role: stage.role })],
+        [`artevt_${randomUUID()}`, artifactId, advisorJobId, jobType, JSON.stringify({ path: normalizedPath, digest, size_bytes: sizeBytes, role: stage.role, case_id: caseId || null })],
       );
       count++;
     }

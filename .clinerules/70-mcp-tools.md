@@ -31,19 +31,18 @@ Available `hermes-governance` MCP tools:
 - `list_briefs` — list available briefs
 - `quiet_decision_lookup` — DEC-xxx/C-xxx decisions
 - `code_index_summary` — structure/coverage
-- `governance_memory_search` — search governance memory
+- `governance_memory_search` — hybrid search: curated files + DB `assistant_knowledge` + `nous-workspace/plans/*.md`
 
 ## Validation & Quality
 
 - `retrieval_failure_message` — when evidence missing
-- `posture_footer` — high-risk answer framing
 - `critique_answer` — self-validate answer
 - `record_answer_learning` — record learning from answer
 
 ## Safety & Runtime
 
-- `action_gate` — gate domain actions
-- `mission_boundary_check` — boundary check
+- `action_gate` — command/action safety verdict (`allowed_read_only` / `needs_pm_review` / `blocked`)
+- `mission_boundary_check` — classify mission intent/category/posture; not an executor gate
 - `runtime_state` — current runtime state
 - `governance_health_check` — context/compression health
 - `request_context_compaction` — request compaction
@@ -55,9 +54,9 @@ Available `hermes-governance` MCP tools:
 - `llm_models` — available models
 - `composer_chain` — single-role chain
 - `parallel_composer_chain` — multi-role/file/batch
-- `parallel_composer_status` — poll async composer
+- `parallel_composer_status` — poll async composer from DB + filesystem status
 - `pm_approve_next_role` — approve role progression
-- `promote_to_evidence` — promote finding to evidence
+- `promote_to_evidence` — promote chain output to evidence; PASS/high-quality parallel composer may auto-promote
 - `executor_pool` — sync mechanical executor
 - `executor_dispatch` — async executor job
 - `executor_status` — poll executor job

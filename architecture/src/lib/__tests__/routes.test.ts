@@ -20,6 +20,8 @@ import { routeCompose } from '../../routes/compose-routes.js';
 import { routeBrowseDirs } from '../../routes/browse-dirs-routes.js';
 import { routeProjectImport } from '../../routes/project-import-routes.js';
 import { routeBrowser } from '../../routes/browser-routes.js';
+import { routeEvents } from '../../routes/events-routes.js';
+import { hermesBus } from '../events/bus.js';
 
 class MockResponse {
   statusCode = 0;
@@ -31,8 +33,13 @@ class MockResponse {
     this.headers = headers;
   }
 
+  write(chunk = '') {
+    this.body += String(chunk);
+    return true;
+  }
+
   end(body = '') {
-    this.body = String(body);
+    this.body += String(body);
   }
 }
 
@@ -57,6 +64,29 @@ function mockRequest(method: string, url: string, body?: unknown) {
   });
   return req as never;
 }
+
+test('routes: events stream emits composer and executor SSE payloads', async () => {
+  const req = mockRequest('GET', '/api/events/stream') as Readable;
+  const res = new MockResponse();
+  const handled = await routeEvents(req as never, res as never, { allowedOrigins: [] });
+
+  assert.equal(handled, true);
+  assert.equal(res.statusCode, 200);
+  assert.match(res.headers['Content-Type'], /text\/event-stream/);
+
+  hermesBus.broadcast({
+    eventType: 'executor:complete',
+    source: 'executor-pool',
+    subjectType: 'executor_job',
+    subjectId: 'job-1',
+    payload: { jobId: 'job-1', status: 'finished' },
+  });
+
+  assert.match(res.body, /data: /);
+  assert.match(res.body, /executor:complete/);
+  assert.match(res.body, /job-1/);
+  req.destroy();
+});
 
 test('routes: browser status and CDP target guard preserve responses', async () => {
   const ctx = { allowedOrigins: [], databaseUrl: '', hermesRoot: process.cwd(), projectSlug: 'hermes', maxBodyBytes: 4096 };

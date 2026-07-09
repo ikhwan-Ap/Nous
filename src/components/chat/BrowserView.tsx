@@ -1,11 +1,10 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
-import { AlertTriangle, Camera, FileText, Globe, Loader2, MousePointerClick, Plus, RefreshCw, Wifi } from 'lucide-react';
+import { AlertTriangle, Camera, FileText, Globe, Loader2, MousePointerClick, RefreshCw, Wifi } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
 import { fetchWithAuth } from '@/lib/api';
 
 type BrowserStatus = { ok: true; connected: boolean; connectedAt: string | null; url: string | null };
@@ -51,7 +50,6 @@ export function BrowserView() {
   const [pageText, setPageText] = useState<BrowserRead | null>(null);
   const [screenshotPath, setScreenshotPath] = useState('');
   const [selection, setSelection] = useState<BrowserSelection | null>(null);
-  const [instruction, setInstruction] = useState('');
 
   const refreshStatus = () => queryClient.invalidateQueries({ queryKey: ['browser-status'] });
 
@@ -94,19 +92,6 @@ export function BrowserView() {
     onError: (err) => toast.error(err instanceof Error ? err.message : 'Selection lookup failed'),
   });
 
-  const taskMutation = useMutation({
-    mutationFn: () => fetchWithAuth<{ task: { id: string } }>('/api/browser/tasks', {
-      method: 'POST',
-      body: JSON.stringify({ selectionId: selection?.id, instruction, createdBy: 'PM', priority: 'normal', pmApproved: true }),
-    }),
-    onSuccess: (data) => {
-      toast.success(`Task created: ${data.task.id}`);
-      setInstruction('');
-      queryClient.invalidateQueries({ queryKey: ['browser-tasks-list'] });
-    },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Task creation failed'),
-  });
-
   const status = statusQuery.data;
   const busy = connectMutation.isPending || navigateMutation.isPending || readMutation.isPending || screenshotMutation.isPending || selectModeMutation.isPending;
   const selectingDashboard = isDashboardUrl(status?.url);
@@ -116,7 +101,7 @@ export function BrowserView() {
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.5, delay: 0.1 }}
-      className="bg-card rounded-xl border border-border overflow-hidden flex flex-col h-[calc(100vh-8rem)]"
+      className="bg-card rounded-xl border border-border overflow-hidden flex flex-col h-full"
     >
       <div className="bg-muted border-b border-border px-3 py-3 space-y-3">
         <div className="flex items-center justify-between gap-3">
@@ -226,32 +211,15 @@ export function BrowserView() {
           </div>
         )}
 
-        <div className="rounded-xl border border-border bg-card p-4 space-y-3">
-          <div>
-            <h3 className="text-sm font-semibold text-foreground">Selection to task</h3>
-            <p className="text-sm text-muted-foreground">
-              Click Select mode here, choose an element in the controlled Chrome page, then fetch the latest selection.
-            </p>
-          </div>
-          {selection ? (
-            <div className="rounded-lg border border-border bg-muted p-3 text-xs text-muted-foreground space-y-1">
+        {selection && (
+          <div className="rounded-xl border border-border bg-card p-4">
+            <h3 className="text-sm font-semibold text-foreground">Latest selection</h3>
+            <div className="mt-2 rounded-lg border border-border bg-muted p-3 text-xs text-muted-foreground space-y-1">
               <p><span className="font-medium text-foreground">#{selection.id}</span> {selection.selector}</p>
               <p className="truncate">{selection.textContent || selection.pageTitle || selection.pageUrl || 'Selection captured'}</p>
             </div>
-          ) : (
-            <p className="rounded-lg border border-dashed border-border p-3 text-sm text-muted-foreground">No selection loaded.</p>
-          )}
-          <Textarea
-            value={instruction}
-            onChange={(event) => setInstruction(event.target.value)}
-            placeholder="Instruction for agent..."
-            className="min-h-20"
-          />
-          <Button onClick={() => taskMutation.mutate()} disabled={!selection || !instruction.trim() || taskMutation.isPending}>
-            {taskMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-            Create browser task
-          </Button>
-        </div>
+          </div>
+        )}
       </div>
     </motion.div>
   );

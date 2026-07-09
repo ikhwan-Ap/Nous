@@ -17,25 +17,27 @@ export type PersistResult = { ok: true } | { ok: false; error: string };
 
 type Pool = { connect(): Promise<any>; end(): Promise<void> };
 let _pool: Pool | null = null;
+let _poolPromise: Promise<Pool | null> | null = null;
 
-function getPool(): Pool | null {
+async function getPool(): Promise<Pool | null> {
   const databaseUrl = process.env.HERMES_DATABASE_URL || '';
   if (!databaseUrl) return null;
   if (_pool) return _pool;
-  // lazy-import pg to avoid hard dependency
-  import('pg').then(({ Pool }) => {
+  if (_poolPromise) return _poolPromise;
+  _poolPromise = import('pg').then(({ Pool }) => {
     _pool = new Pool({ connectionString: databaseUrl, max: 2, idleTimeoutMillis: 30_000 }) as unknown as Pool;
+    return _pool;
   }).catch((err) => {
     console.error('[advisor-persistence] pg import failed:', err);
+    _poolPromise = null;
+    return null;
   });
-  return _pool;
+  return _poolPromise;
 }
 
 async function withClient<T>(fn: (client: any) => Promise<T>): Promise<PersistResult> {
-  const pool = getPool();
+  const pool = await getPool();
   if (!pool) return { ok: false, error: 'no_database_url' };
-  // Race import in case getPool hasn't resolved yet
-  if (!pool) return { ok: false, error: 'pool_not_ready' };
   let client: any = null;
   try {
     client = await (pool as any).connect();
@@ -75,13 +77,14 @@ export async function persistJobQueued(opts: {
   pipeline: AdvisorStageConfig[];
   pmApproved: boolean;
   runMode: 'sequential' | 'parallel';
+  caseId?: string;
 }): Promise<PersistResult> {
   return withClient(async (client) => {
     const projectId = await resolveProjectId(client, opts.projectSlug);
     await client.query(
-      `INSERT INTO advisor_jobs (id, project_id, project_slug, question, pipeline, status, pm_approved, run_mode)
-       VALUES ($1, $2, $3, $4, $5::jsonb, 'queued', $6, $7)
-       ON CONFLICT (id) DO UPDATE SET status='queued', question=EXCLUDED.question`,
+      `INSERT INTO advisor_jobs (id, project_id, project_slug, question, pipeline, status, pm_approved, run_mode, case_id)
+       VALUES ($1, $2, $3, $4, $5::jsonb, 'queued', $6, $7, $8)
+       ON CONFLICT (id) DO UPDATE SET status='queued', question=EXCLUDED.question, case_id=EXCLUDED.case_id`,
       [
         opts.jobId,
         projectId,
@@ -90,9 +93,10 @@ export async function persistJobQueued(opts: {
         JSON.stringify(opts.pipeline.map(s => ({ role: s.role, timeoutMs: s.timeoutMs, required: s.required }))),
         opts.pmApproved,
         opts.runMode,
+        opts.caseId || null,
       ],
     );
-    console.info(`[advisor-persistence] job ${opts.jobId} queued (project=${opts.projectSlug})`);
+    console.info(`[advisor-persistence] job ${opts.jobId} queued (project=${opts.projectSlug}${opts.caseId ? ` case=${opts.caseId}` : ''})`);
   });
 }
 
@@ -187,7 +191,7 @@ export async function persistStage(opts: {
  * Persist all stages from a completed run (batch, used by legacy wrapper).
  */
 export async function persistAllStages(jobId: string, projectSlug: string, stages: AdvisorStageOutcome[]): Promise<PersistResult> {
-  const pool = getPool();
+  const pool = await getPool();
   if (!pool) return { ok: false, error: 'no_database_url' };
   let client: any = null;
   try {
@@ -247,7 +251,7 @@ export async function closePersistencePool(): Promise<void> {
 }
 
 export async function getPersistedAdvisorJob(jobId: string): Promise<any | null> {
-  const pool = getPool();
+  const pool = await getPool();
   if (!pool) return null;
   let client: any = null;
   try {
@@ -264,7 +268,7 @@ export async function getPersistedAdvisorJob(jobId: string): Promise<any | null>
 }
 
 export async function listPersistedAdvisorJobs(limit = 20): Promise<any[]> {
-  const pool = getPool();
+  const pool = await getPool();
   if (!pool) return [];
   let client: any = null;
   try {

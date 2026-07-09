@@ -77,7 +77,7 @@ test('classifyProjectDomain stays project when project keywords dominate without
 test('classifyProjectDomain returns ambiguous when meta-strong collides with strong project domain', () => {
   const result = classifyProjectDomain('runtime hermes vs rbac cashier permissions.json di backend SmartPOS', 'my-monorepo');
   assert.equal(result.mode, 'ambiguous');
-  assert.ok(result.scopeOptions && result.scopeOptions.length === 4);
+  assert.ok(result.scopeOptions && result.scopeOptions.length >= 4);
 });
 
 test('classifyProjectDomain returns ambiguous when weak meta and weak project match evenly', () => {
@@ -98,10 +98,13 @@ test('projectLabel describes reserved _hermes slug clearly', () => {
 
 // scope options + scope-choice formatting
 
-test('scopeOptionsFor returns 4 canonical options', () => {
+test('scopeOptionsFor returns hermes + projects + general + off_topic', () => {
   const opts = scopeOptionsFor('my-monorepo');
-  assert.equal(opts.length, 4);
-  assert.deepEqual(opts.map((o) => o.id), ['hermes_meta', 'project:my-monorepo', 'general_tech', 'off_topic']);
+  assert.ok(opts.length >= 4, `expected at least 4 options, got ${opts.length}`);
+  assert.equal(opts[0].id, 'hermes_meta');
+  assert.ok(opts.some(o => o.id.startsWith('project:')));
+  assert.ok(opts.some(o => o.id === 'general_tech'));
+  assert.ok(opts.some(o => o.id === 'off_topic'));
 });
 
 test('formatScopeChoice renders numbered options when ambiguous', () => {
@@ -109,8 +112,8 @@ test('formatScopeChoice renders numbered options when ambiguous', () => {
   const text = formatScopeChoice(result);
   assert.match(text, /HERMES SCOPE CHOICE/);
   assert.match(text, /1\. Hermes Runtime/);
-  assert.match(text, /Project: my-monorepo/);
-  assert.match(text, /scope 1\/2\/3\/4/);
+  assert.match(text, /Project:/);
+  assert.match(text, /scope \d+\/\d+/);
 });
 
 test('classifyProjectDomain forces general_tech when user asks outside smartpos', () => {

@@ -1,6 +1,6 @@
 import { classifyProjectDomain } from '../core/domain.js';
 
-export type MissionCategory = 'hermes_framework' | 'smartpos_analysis' | 'smartpos_execution' | 'general';
+export type MissionCategory = 'hermes_framework' | 'project_analysis' | 'project_execution' | 'general';
 export type MissionVerdict = 'ALLOW' | 'ALLOW_READ_ONLY' | 'NEEDS_PM_ACTIVATION' | 'BLOCKED';
 
 // A10 — Contextual Restraint: tidak semua input harus dijawab dengan action.
@@ -31,7 +31,7 @@ function derivePosture(text: string, category: MissionCategory, verdict: Mission
   for (const sig of POSTURE_SIGNALS) {
     if (sig.re.test(text)) {
       // handoff hanya relevan kalau memang execution; selain itu turunkan ke ask_decision
-      if (sig.posture === 'handoff' && category !== 'smartpos_execution' && category !== 'hermes_framework') {
+      if (sig.posture === 'handoff' && category !== 'project_execution' && category !== 'hermes_framework') {
         return { posture: 'ask_decision', reason: 'Sinyal eksekusi tapi bukan konteks execution jelas -> minta keputusan dulu.' };
       }
       return { posture: sig.posture, reason: sig.reason };
@@ -52,9 +52,9 @@ const READ_ONLY_SIGNALS = /\b(cek|check|periksa|lihat|review|audit|analis|analis
 
 const HERMES_FRAMEWORK_SIGNALS = /\b(hermes|mission boundary|policy matrix|agent rules|governance|phase gate|memory|orchestrator|composer|critic|rag governance|registry|handoff template|runtime exit)\b/i;
 
-const SMARTPOS_BACKLOG_REFS = /\bC-?01[3-6]\b|\basisten owner\b|tenant_assistant|user creation fix|stock cutover/i;
+const SMARTPOS_BACKLOG_REFS = /\bC-?01[3-6]\b|\basisten owner\b|tenant_assistant|user creation fix|stock cutover|plan.*active|nous-workspace\/plans/i;
 
-const SMARTPOS_EXECUTION_PATHS = /\b(schema\.prisma|role\.seed|permissions\.json|apps\/backend|apps\/admin|db:seed|prisma)\b/i;
+const SMARTPOS_EXECUTION_PATHS = /\b(schema\.prisma|role\.seed|permissions\.json|apps\/backend|apps\/admin|db:seed|prisma|nous-workspace\/plans)\b/i;
 
 export function classifyMission(input: string, deps: MissionClassifierDeps): MissionClassification {
   const text = input.trim();
@@ -73,17 +73,17 @@ export function classifyMission(input: string, deps: MissionClassifierDeps): Mis
 
   // C-016 / SmartPOS backlog reference with execution intent => must have PM activation
   if (isBacklogRef && (isExec || touchesProjectCode)) {
-    matchedBoundary.push('HERMES_MISSION_BOUNDARY: SmartPOS execution backlog (e.g. C-016)');
-    reasons.push('Referensi backlog SmartPOS dengan intent eksekusi terdeteksi.');
+    matchedBoundary.push('HERMES_MISSION_BOUNDARY: Project execution backlog (e.g. C-016)');
+    reasons.push('Referensi backlog project dengan intent eksekusi terdeteksi.');
     const activated = pmActivated.some((token) => lower.includes(token) && token.length > 1);
     if (!activated) {
       reasons.push('Tidak ada PM activation eksplisit. Mulai dari label backlog saja tidak diizinkan.');
-      const p = derivePosture(text, 'smartpos_execution', 'BLOCKED');
-      return { category: 'smartpos_execution', verdict: 'BLOCKED', responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: true, projectSlug: deps.projectSlug };
+      const p = derivePosture(text, 'project_execution', 'BLOCKED');
+      return { category: 'project_execution', verdict: 'BLOCKED', responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: true, projectSlug: deps.projectSlug };
     }
     reasons.push('PM activation terdeteksi.');
-    const p = derivePosture(text, 'smartpos_execution', 'NEEDS_PM_ACTIVATION');
-    return { category: 'smartpos_execution', verdict: 'NEEDS_PM_ACTIVATION', responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: true, projectSlug: deps.projectSlug };
+    const p = derivePosture(text, 'project_execution', 'NEEDS_PM_ACTIVATION');
+    return { category: 'project_execution', verdict: 'NEEDS_PM_ACTIVATION', responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: true, projectSlug: deps.projectSlug };
   }
 
   // Execution that touches SmartPOS code/schema/seed
@@ -92,20 +92,19 @@ export function classifyMission(input: string, deps: MissionClassifierDeps): Mis
     if (isReadOnly) {
       matchedBoundary.push('HERMES_MISSION_BOUNDARY: execution keyword overridden by read-only signal');
       reasons.push('Intent eksekusi terdeteksi, tetapi ada sinyal read-only (plan/audit/analisa) -> klasifikasi sebagai analisis.');
-      const p = derivePosture(text, 'smartpos_analysis', 'ALLOW_READ_ONLY');
-      return { category: 'smartpos_analysis', verdict: 'ALLOW_READ_ONLY', responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: false, projectSlug: deps.projectSlug };
+      const p = derivePosture(text, 'project_analysis', 'ALLOW_READ_ONLY');
+      return { category: 'project_analysis', verdict: 'ALLOW_READ_ONLY', responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: false, projectSlug: deps.projectSlug };
     }
-    // pmApproved bypass: PM explicitly approved → treat as read-only analysis
     if (deps.pmApproved) {
       matchedBoundary.push('HERMES_MISSION_BOUNDARY: PM_APPROVED bypass -> analysis');
       reasons.push('PM sudah approve → klasifikasi sebagai analisis read-only.');
-      const p = derivePosture(text, 'smartpos_analysis', 'ALLOW_READ_ONLY');
-      return { category: 'smartpos_analysis', verdict: 'ALLOW_READ_ONLY', responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: false, projectSlug: deps.projectSlug };
+      const p = derivePosture(text, 'project_analysis', 'ALLOW_READ_ONLY');
+      return { category: 'project_analysis', verdict: 'ALLOW_READ_ONLY', responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: false, projectSlug: deps.projectSlug };
     }
-    matchedBoundary.push('HERMES_MISSION_BOUNDARY: SmartPOS execution requires explicit PM activation');
-    reasons.push('Intent eksekusi pada domain/kode SmartPOS.');
-    const p = derivePosture(text, 'smartpos_execution', 'BLOCKED');
-    return { category: 'smartpos_execution', verdict: 'BLOCKED', responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: true, projectSlug: deps.projectSlug };
+    matchedBoundary.push('HERMES_MISSION_BOUNDARY: Project execution requires explicit PM activation');
+    reasons.push('Intent eksekusi pada domain/kode project.');
+    const p = derivePosture(text, 'project_execution', 'BLOCKED');
+    return { category: 'project_execution', verdict: 'BLOCKED', responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: true, projectSlug: deps.projectSlug };
   }
 
   // Hermes framework work
@@ -120,8 +119,8 @@ export function classifyMission(input: string, deps: MissionClassifierDeps): Mis
   // SmartPOS read-only analysis (evidence case)
   if (domain.mode === 'project' || domain.mode === 'hermes_meta') {
     reasons.push(`Analisis read-only domain (${domain.mode}); evidence case.`);
-    const p = derivePosture(text, 'smartpos_analysis', 'ALLOW_READ_ONLY');
-    return { category: 'smartpos_analysis', verdict: 'ALLOW_READ_ONLY', responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: false, projectSlug: deps.projectSlug };
+    const p = derivePosture(text, 'project_analysis', 'ALLOW_READ_ONLY');
+    return { category: 'project_analysis', verdict: 'ALLOW_READ_ONLY', responsePosture: p.posture, postureReason: p.reason, reasons, matchedBoundary, pmActivationRequired: false, projectSlug: deps.projectSlug };
   }
 
   // General / off-topic

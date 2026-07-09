@@ -1,8 +1,9 @@
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { generateNonce, INJECTED_SELECT_UI_SCRIPT } from './inject.js';
 import { captureEvidence, buildSummary } from './evidence.js';
-import { insertSelection, updateSelectionEvidence, writeEvidenceFile } from './store.js';
+import { attachSelectionToTask, insertSelection, updateSelectionEvidence, writeEvidenceFile } from './store.js';
 import { emitHermesEvent } from '../events/emit.js';
+import { createTask } from '../browser-tasks/store.js';
 import { browserError, BrowserToolFailure } from './errors.js';
 import { isUrlAllowed } from './url-policy.js';
 import type { BrowserConnectOptions, BrowserEvidencePaths, BrowserSelection, BrowserSelectionInput, BrowserToolError } from './types.js';
@@ -95,6 +96,7 @@ async function handleSelectionCallback(
     pageUrl?: string;
     pageTitle?: string;
     viewport?: Record<string, unknown>;
+    instruction?: string;
   },
   hermesRoot: string,
   projectSlug: string,
@@ -135,6 +137,21 @@ async function handleSelectionCallback(
   }).catch((err) => {
     console.error('browser selection event emit failed', err instanceof Error ? err.message : String(err));
   });
+
+  const instruction = (payload.instruction || '').trim();
+  if (instruction) {
+    const taskResult = await createTask({
+      selectionId: selection.id,
+      instruction,
+      createdBy: 'browser-bubble',
+      priority: 'normal',
+    });
+    if (taskResult.ok) {
+      await attachSelectionToTask(selection.id, taskResult.task.id).catch((err) => {
+        console.error('attach selection to task failed', err instanceof Error ? err.message : String(err));
+      });
+    }
+  }
 }
 
 export async function disconnectBrowser(): Promise<{ ok: true } | { ok: false; error: BrowserToolError }> {
