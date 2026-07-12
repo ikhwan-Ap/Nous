@@ -154,6 +154,7 @@ function TaskRow({
     queryFn: () => fetchWithAuth<ActivityResponse>(`/api/browser-tasks/${task.id}/activity?limit=100`),
     enabled: expanded,
     refetchInterval: expanded ? 10_000 : false,
+    refetchIntervalInBackground: false,
   });
   const actionMutation = useMutation({
     mutationFn: (payload: ActionPayload) =>
@@ -178,11 +179,11 @@ function TaskRow({
 
   return (
     <Card className="mb-2">
-      <button onClick={onToggle} className="flex w-full items-center gap-3 p-3 text-left">
+      <button onClick={onToggle} className="flex w-full items-center gap-3 p-3 text-left" aria-expanded={expanded}>
         {expanded ? (
-          <ChevronDown className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
+          <ChevronDown className="h-4 w-4 flex-shrink-0 text-muted-foreground" aria-hidden="true" />
         ) : (
-          <ChevronRight className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
+          <ChevronRight className="h-4 w-4 flex-shrink-0 text-muted-foreground" aria-hidden="true" />
         )}
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium">{task.instruction}</p>
@@ -360,6 +361,7 @@ export function TasksPage() {
   const [filter, setFilter] = useState<'all' | TaskStatus>('all');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState('');
+  const [agentConfigOpen, setAgentConfigOpen] = useState(false);
   const [agentId, setAgentId] = useState('nous-dashboard');
   const [agentName, setAgentName] = useState('Nous Dashboard');
   const [sessionId, setSessionId] = useState('');
@@ -426,20 +428,29 @@ export function TasksPage() {
       </div>
 
       <Card>
-        <CardContent className="grid grid-cols-1 gap-3 p-3 md:grid-cols-3">
-          <div>
-            <p className="mb-1 text-xs font-semibold text-muted-foreground">Agent ID</p>
-            <Input value={agentId} onChange={(e) => setAgentId(e.target.value)} className="h-9" />
-          </div>
-          <div>
-            <p className="mb-1 text-xs font-semibold text-muted-foreground">Agent Name</p>
-            <Input value={agentName} onChange={(e) => setAgentName(e.target.value)} className="h-9" />
-          </div>
-          <div>
-            <p className="mb-1 text-xs font-semibold text-muted-foreground">Owner Session ID</p>
-            <Input value={sessionId} onChange={(e) => setSessionId(e.target.value)} placeholder="required for actions" className="h-9" />
-          </div>
-        </CardContent>
+        <button
+          onClick={() => setAgentConfigOpen(!agentConfigOpen)}
+          className="flex w-full items-center justify-between p-3 text-left"
+        >
+          <span className="text-sm font-medium text-muted-foreground">Agent Config (for manual actions)</span>
+          {agentConfigOpen ? <ChevronDown className="h-4 w-4 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
+        </button>
+        {agentConfigOpen && (
+          <CardContent className="grid grid-cols-1 gap-3 border-t pt-3 md:grid-cols-3">
+            <div>
+              <p className="mb-1 text-xs font-semibold text-muted-foreground">Agent ID</p>
+              <Input value={agentId} onChange={(e) => setAgentId(e.target.value)} className="h-9" />
+            </div>
+            <div>
+              <p className="mb-1 text-xs font-semibold text-muted-foreground">Agent Name</p>
+              <Input value={agentName} onChange={(e) => setAgentName(e.target.value)} className="h-9" />
+            </div>
+            <div>
+              <p className="mb-1 text-xs font-semibold text-muted-foreground">Owner Session ID</p>
+              <Input value={sessionId} onChange={(e) => setSessionId(e.target.value)} placeholder="required for actions" className="h-9" />
+            </div>
+          </CardContent>
+        )}
       </Card>
 
       <div className="flex flex-wrap gap-1">

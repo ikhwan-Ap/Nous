@@ -6,7 +6,7 @@ import { searchSourcesForTopic, searchSources, buildContext } from '../search/se
 import { getRegistryIndex } from '../search/registry-index.js';
 import { type ArtifactRegistry, type RoleOutput } from '../persistence/artifact-registry.js';
 import { prioritizedTrim } from '../context/tokenizer.js';
-import { scanProjectFiles } from '../search/file-scanner.js';
+import { scanProjectFiles, type ContextCompleteness } from '../search/file-scanner.js';
 import { checkGraphifyStatus, graphifyEvidenceSnippet, runGraphifyQuery } from '../integrations/graphify.js';
 import { planExternalWorkerBatches, runReadOnlyEvidenceWorker, summarizeExternalWorkerEvidence, type ExternalWorkerTool } from '../integrations/external-worker.js';
 import { join } from 'path';
@@ -49,6 +49,7 @@ export type ChainResult = {
   fallbackUsed?: boolean;
   actualModel?: string;
   executorResult?: { patchesApplied: number; status: string };
+  contextCompleteness?: ContextCompleteness;
 };
 
 export type ChainDeps = {
@@ -67,20 +68,28 @@ export type ParallelRunOptions = {
   enableFallback?: boolean;
 };
 
-function appendScannedEvidence(context: string, deps: ChainDeps, options: ChainOptions): string {
+function appendScannedEvidence(context: string, deps: ChainDeps, options: ChainOptions): { context: string; completeness?: ContextCompleteness } {
   const hasScanParams = (options.targets && options.targets.length > 0) ||
     (options.includePaths && options.includePaths.length > 0) ||
     (options.patterns && options.patterns.length > 0);
-  if (!hasScanParams) return context;
+  if (!hasScanParams) return { context };
+  const cumulativeBudgetChars = options.maxContextChars
+    ? Math.max(6000, Math.floor(options.maxContextChars * 0.7))
+    : 42000;
   const scanResult = scanProjectFiles(deps.monorepoRoot, {
-    includePaths: options.targets || options.includePaths,
+    targets: options.targets,
+    includePaths: options.includePaths,
     patterns: options.patterns,
     includeExtensions: options.includeExtensions,
     excludePaths: options.excludePaths,
-    maxFileChars: options.maxFileChars || 6000,
+    maxFileChars: options.maxFileChars || cumulativeBudgetChars,
+    cumulativeBudgetChars,
+    question: options.question,
   });
-  if (scanResult.files.length === 0) return context;
-  return `${context}\n\n## Scanned Files Evidence\n\n${scanResult.evidence}`;
+  const coverage = scanResult.completeness;
+  const coverageBlock = `## Evidence Coverage\n${coverage.requestedFiles} requested; ${coverage.fullFiles} full; ${coverage.summarizedFiles} summarized; ${coverage.truncatedFiles} truncated; ${coverage.omittedFiles} omitted`;
+  if (scanResult.files.length === 0) return { context: `${context}\n\n${coverageBlock}`, completeness: coverage };
+  return { context: `${context}\n\n${coverageBlock}\n\n## Scanned Files Evidence\n\n${scanResult.evidence}`, completeness: coverage };
 }
 
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
@@ -363,7 +372,8 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
     context = await buildRichContext(options.question, role, deps, ctxPack);
   }
 
-  context = appendScannedEvidence(context, deps, options);
+  const scanned = appendScannedEvidence(context, deps, options);
+  context = scanned.context;
 
   const graphEvidence = await graphifyEvidence(options.question, deps);
   if (graphEvidence) context = `${context}\n\n${graphEvidence}`;
@@ -375,15 +385,17 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
     context = prioritizedTrim(context, Math.floor(options.maxContextChars / 4), options.question);
   }
    
-  // Use chatWithMeta to get timing and model info (fallback to regular chat if not available)
-  let llmResult: { content: string | null; model: string; elapsedMs: number };
-  if (deps.llm.chatWithMeta) {
-    llmResult = await deps.llm.chatWithMeta(options.question, context, role);
-  } else {
-    const start = Date.now();
-    const content = await deps.llm.chat(options.question, context, role);
-    llmResult = { content, model: deps.llm.modelFor(role), elapsedMs: Date.now() - start };
-  }
+  const singleRoleTimeoutMs = clampInt(Number(process.env.HERMES_COMPOSER_SINGLE_TIMEOUT_MS), 60_000, 5_000, 180_000);
+  const singleRoleCtrl = new AbortController();
+  const singleRoleStart = Date.now();
+  const llmPromise = deps.llm.chatWithMeta
+    ? deps.llm.chatWithMeta(options.question, context, role, { signal: singleRoleCtrl.signal, timeoutMs: singleRoleTimeoutMs, maxRetries: 1 })
+    : deps.llm.chat(options.question, context, role).then(content => ({ content, model: deps.llm.modelFor(role), elapsedMs: Date.now() - singleRoleStart }));
+  const llmResult = await withTimeout(llmPromise, singleRoleTimeoutMs, () => {
+    singleRoleCtrl.abort();
+    return { content: null, model: deps.llm.modelFor(role), elapsedMs: Date.now() - singleRoleStart };
+  });
+
   const latencyMs = llmResult.elapsedMs;
   const answer = llmResult.content;
   const actualModel = llmResult.model;
@@ -448,6 +460,7 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
     output,
     elapsedMs: latencyMs,
     actualModel,
+    contextCompleteness: scanned.completeness,
     ...suggestion,
   };
 
@@ -716,7 +729,7 @@ export async function runParallelComposerChain(
     const attemptedModels: string[] = [];
     const startTime = Date.now();
 
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    for (let attempt = 0; attempt <= 0; attempt++) {
       for (const model of modelsToTry) {
         let originalModel: string | null = null;
         try {
@@ -758,7 +771,8 @@ export async function runParallelComposerChain(
           } else {
             context = await buildRichContext(options.question, role, deps, ctxPack);
           }
-          context = appendScannedEvidence(context, deps, options);
+          const scanned = appendScannedEvidence(context, deps, options);
+          context = scanned.context;
           const workerEvidence = await gatherReadOnlyWorkerEvidence(options.question, role, context, deps, options, caseId);
           if (workerEvidence.text) context = `${context}\n\n${workerEvidence.text}`;
           if (options.maxContextChars && options.maxContextChars > 0) {
@@ -828,6 +842,7 @@ export async function runParallelComposerChain(
               actualModel: llmResult.model,
               attemptedModels,
               fallbackUsed: modelsToTry.indexOf(model) > 0,
+              contextCompleteness: scanned.completeness,
               ...suggestion,
             };
           } else {

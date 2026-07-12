@@ -67,7 +67,7 @@ import { routeBrowseDirs } from './routes/browse-dirs-routes.js';
 import { routeProjectImport } from './routes/project-import-routes.js';
 import { routeEvents } from './routes/events-routes.js';
 import { ensureHermesEventsTable, initAggregatorQueue, initEvidenceLogger } from './lib/events/index.js';
-import { ensureBrowserSelectionsTable } from './lib/browser/index.js';
+import { ensureBrowserSelectionsTable, cleanupOldSelections } from './lib/browser/index.js';
 import { ensureBrowserTasksTable } from './lib/browser-tasks/index.js';
 
 const env: ServerEnv = parseServerEnv(process.env);
@@ -1012,6 +1012,10 @@ server.listen(port, env.HERMES_V2_BIND, () => {
   });
   void ensureBrowserSelectionsTable(env.HERMES_DATABASE_URL).then((result) => {
     if (!result.ok && process.env.HERMES_DEBUG) console.error('Browser selections schema init failed', result.error);
+    // Cleanup old selections on startup (7-day retention)
+    void cleanupOldSelections(HERMES_REPO_ROOT, env.HERMES_PROJECT_SLUG || 'hermes', 7, env.HERMES_DATABASE_URL).then((cleanup) => {
+      if (cleanup.ok && cleanup.deleted > 0) console.log(`Browser selection cleanup: ${cleanup.deleted} old entries removed`);
+    });
   });
   void ensureBrowserTasksTable(env.HERMES_DATABASE_URL).then((result) => {
     if (!result.ok && process.env.HERMES_DEBUG) console.error('Browser tasks schema init failed', result.error);

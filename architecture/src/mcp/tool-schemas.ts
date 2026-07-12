@@ -401,6 +401,17 @@ export const TOOLS = [
     },
   },
   {
+    name: 'cancel_composer_job',
+    description: 'Cancel a running or queued composer job by jobId. Terminal status becomes cancelled.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        jobId: { type: 'string', description: 'Composer job ID to cancel.' },
+      },
+      required: ['jobId'],
+    },
+  },
+  {
     name: 'pm_approve_next_role',
     description: 'PM menyetujui langkah composer. Buka gate awaiting_pm → in_progress.',
     inputSchema: {

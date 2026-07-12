@@ -1,4 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'http';
+import { existsSync, createReadStream, statSync } from 'fs';
+import { resolve, extname } from 'path';
 import { corsHeaders } from '../lib/http/cors.js';
 import { readJson } from '../lib/http/json.js';
 import { HttpError } from '../lib/http/errors.js';
@@ -167,6 +169,34 @@ export async function routeBrowser(req: IncomingMessage, res: ServerResponse, ct
         }
       }
       json(res, req, ctx, result.ok ? 200 : 400, result);
+      return true;
+    }
+
+    // Static evidence file serving: /api/browser/evidence/<selectionId>/<filename>
+    const evidenceMatch = pathname.match(/^\/api\/browser\/evidence\/([^/]+)\/([^/]+)$/);
+    if (req.method === 'GET' && evidenceMatch) {
+      const [, selectionId, filename] = evidenceMatch;
+      const safeId = selectionId.replace(/[^a-zA-Z0-9_-]/g, '');
+      const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '');
+      if (!safeId || !safeName || safeName.includes('..') || safeId.includes('..')) {
+        json(res, req, ctx, 400, { error: { code: 'INVALID_PATH', message: 'Invalid evidence path' } });
+        return true;
+      }
+      const filePath = resolve(ctx.hermesRoot, 'projects', ctx.projectSlug, 'runtime', 'evidence', 'browser', safeId, safeName);
+      if (!existsSync(filePath)) {
+        json(res, req, ctx, 404, { error: { code: 'FILE_NOT_FOUND', message: 'Evidence file not found' } });
+        return true;
+      }
+      const stat = statSync(filePath);
+      if (!stat.isFile() || stat.size > 52_428_800) {
+        json(res, req, ctx, 400, { error: { code: 'INVALID_FILE', message: 'Not a valid evidence file' } });
+        return true;
+      }
+      const ext = extname(safeName).toLowerCase();
+      const mimeTypes: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.json': 'application/json', '.txt': 'text/plain' };
+      const contentType = mimeTypes[ext] || 'application/octet-stream';
+      res.writeHead(200, corsHeaders(req, ctx.allowedOrigins, { 'Content-Type': contentType, 'Content-Length': stat.size.toString(), 'Cache-Control': 'private, max-age=3600' }));
+      createReadStream(filePath).on('error', () => { if (!res.writableEnded) res.end(); }).pipe(res);
       return true;
     }
   } catch (err) {

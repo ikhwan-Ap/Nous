@@ -36,7 +36,7 @@ export async function routeAdvisor(req: IncomingMessage, res: ServerResponse, ct
       return true;
     }
     try {
-      const body = await readJson(req, ctx.maxBodyBytes ?? 1024 * 1024) as { input?: unknown; role?: unknown; roles?: unknown; mode?: unknown; parallel?: unknown; source?: unknown; timeoutMs?: unknown; pmApproved?: unknown; approvalScope?: unknown; strictWorkerJson?: unknown; artifactOnly?: unknown; safeExecutor?: unknown; applyPatches?: unknown; allowedFiles?: unknown; autoLoop?: unknown; maxLoops?: unknown; forcedCommands?: unknown; modelOverrides?: unknown; externalWorkers?: unknown };
+      const body = await readJson(req, ctx.maxBodyBytes ?? 1024 * 1024) as { input?: unknown; role?: unknown; roles?: unknown; mode?: unknown; parallel?: unknown; source?: unknown; timeoutMs?: unknown; pmApproved?: unknown; approvalScope?: unknown; strictWorkerJson?: unknown; artifactOnly?: unknown; safeExecutor?: unknown; applyPatches?: unknown; allowedFiles?: unknown; autoLoop?: unknown; maxLoops?: unknown; forcedCommands?: unknown; modelOverrides?: unknown; externalWorkers?: unknown; caseId?: unknown };
       if (typeof body.input !== 'string' || !body.input.trim()) throw new HttpError(400, 'input must be a non-empty string');
       if (body.input.length > (ctx.maxMessageChars ?? 20_000)) throw new HttpError(413, 'input too large');
       const resolved = await ctx.resolveSession(req, body, { autoInit: true });
@@ -59,6 +59,7 @@ export async function routeAdvisor(req: IncomingMessage, res: ServerResponse, ct
       const autoLoop = body.autoLoop === false ? false : scopedPmApproval;
       const forcedCommands = Array.isArray(body.forcedCommands) ? body.forcedCommands.filter((c): c is string => typeof c === 'string' && c.length > 0).slice(0, 5) : [];
       const externalWorkers = body.externalWorkers === true;
+      const caseId = typeof body.caseId === 'string' && body.caseId.trim() ? body.caseId.trim().slice(0, 50) : undefined;
       const requestedModelOverrides = body.modelOverrides && typeof body.modelOverrides === 'object' && !Array.isArray(body.modelOverrides)
         ? Object.fromEntries(Object.entries(body.modelOverrides as Record<string, unknown>)
           .filter(([roleKey, model]) => roles.includes(roleKey) && typeof model === 'string' && model.trim().length > 0 && model.length <= 160)
@@ -66,7 +67,7 @@ export async function routeAdvisor(req: IncomingMessage, res: ServerResponse, ct
         : {};
       const id = `adv_${Date.now()}_${randomUUID().slice(0, 8)}`;
       const now = new Date().toISOString();
-      const job: any = { id, status: 'accepted', input, mode, roles, parallel, createdAt: now, updatedAt: now, projectSlug: resolved.projectSlug, source: String(body.source || resolved.source || 'http'), pmApproved, approvalScope, strictWorkerJson, artifactOnly, safeExecutor, applyPatches, allowedFiles, autoLoop, maxLoops, forcedCommands, externalWorkers, requestedModelOverrides, stages: [], runtime: ctx.runtimeStateSummary() };
+      const job: any = { id, status: 'accepted', input, mode, roles, parallel, createdAt: now, updatedAt: now, projectSlug: resolved.projectSlug, source: String(body.source || resolved.source || 'http'), pmApproved, approvalScope, strictWorkerJson, artifactOnly, safeExecutor, applyPatches, allowedFiles, autoLoop, maxLoops, forcedCommands, externalWorkers, caseId, requestedModelOverrides, stages: [], runtime: ctx.runtimeStateSummary() };
       ctx.advisorJobs.set(id, job);
       ctx.enqueueAdvisorJob(job, role, timeoutMs);
       json(req, res, ctx, 202, {
@@ -89,6 +90,7 @@ export async function routeAdvisor(req: IncomingMessage, res: ServerResponse, ct
         autoLoop,
         maxLoops,
         externalWorkers,
+        caseId: caseId ?? null,
         modelOverrides: requestedModelOverrides,
         note: pmApproved ? 'Hermes v2 advisor accepted with bounded autonomous loop: project-scoped artifacts, allowedFiles-only patches, and per-project write lock.' : 'Hermes v2 direct advisor job accepted. No executor unlock.',
       });

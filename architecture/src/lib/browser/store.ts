@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, writeFileSync, rmSync, readdirSync, statSync as fsStatSync } from 'fs';
 import { join, resolve } from 'path';
 import { stripSensitiveQueryParams } from './url-policy.js';
 import { browserError } from './errors.js';
@@ -272,6 +272,48 @@ export async function getSelectionsByJob(
   }
 }
 
+export async function cleanupOldSelections(
+  hermesRoot: string,
+  projectSlug: string,
+  maxAgeDays = 7,
+  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+): Promise<{ ok: true; deleted: number } | { ok: false; error: string }> {
+  const pool = getPool(databaseUrl);
+  if (!pool) return { ok: false, error: 'no_database_url' };
+  let client: any = null;
+  try {
+    client = await pool.connect();
+    const result = await client.query(
+      `DELETE FROM browser_selections WHERE created_at < NOW() - INTERVAL '1 day' * $1 RETURNING id`,
+      [maxAgeDays],
+    );
+    const deletedIds: string[] = (result.rows ?? []).map((r: any) => String(r.id));
+    const evidenceDir = resolve(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'browser');
+    for (const id of deletedIds) {
+      const dir = join(evidenceDir, id);
+      if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+    }
+    // Also clean orphan evidence dirs older than maxAgeDays
+    if (existsSync(evidenceDir)) {
+      const now = Date.now();
+      const maxAgeMs = maxAgeDays * 86400000;
+      for (const entry of readdirSync(evidenceDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const dirPath = join(evidenceDir, entry.name);
+        try {
+          const { mtimeMs } = fsStatSync(dirPath);
+          if (now - mtimeMs > maxAgeMs) rmSync(dirPath, { recursive: true, force: true });
+        } catch { /* skip */ }
+      }
+    }
+    return { ok: true, deleted: deletedIds.length };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    client?.release?.();
+  }
+}
+
 export function writeEvidenceFile(
   hermesRoot: string,
   projectSlug: string,
@@ -279,9 +321,14 @@ export function writeEvidenceFile(
   filename: string,
   data: Buffer | string,
 ): string {
-  const dir = resolve(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'browser', selectionId);
+  const safeId = selectionId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '');
+  if (!safeId || !safeName || safeId.includes('..') || safeName.includes('..')) {
+    throw new Error('Invalid selectionId or filename');
+  }
+  const dir = resolve(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'browser', safeId);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  const filePath = join(dir, filename);
+  const filePath = join(dir, safeName);
   writeFileSync(filePath, data);
   return filePath;
 }

@@ -30,6 +30,7 @@ export type AdvisorJobState = {
   maxLoops?: number;
   forcedCommands?: string[];
   externalWorkers?: boolean;
+  caseId?: string;
   requestedModelOverrides?: Record<string, string>;
   summary?: string;
   route?: Record<string, unknown>;
@@ -259,6 +260,7 @@ export class AdvisorJobManager {
           maxLoops: job.maxLoops,
           forcedCommands: job.forcedCommands,
           externalWorkers: job.externalWorkers,
+          caseId: job.caseId,
           runId: job.id,
         });
         job.verdict = result.verdict;

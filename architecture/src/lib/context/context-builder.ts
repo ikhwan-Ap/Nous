@@ -3,7 +3,7 @@
 // Never cuts mid-function. Summarizes and marks omitted sections.
 
 export interface ContextSection {
-  type: 'authority' | 'repo_map' | 'symbol_outline' | 'snippet' | 'full_file';
+  type: 'authority' | 'repo_map' | 'symbol_outline' | 'snippet' | 'full_file' | 'explicit_target';
   source: string;
   content: string;
   tokens: number;
@@ -191,9 +191,21 @@ export function createContextSections(
   repoRoot: string,
   codeHits: Array<{ path: string; snippet: string }>,
   otherHits: Array<{ path: string; snippet: string }>,
-  budget: Budget
+  budget: Budget,
+  explicitTargets: Array<{ path: string; content: string; full?: boolean }> = [],
 ): TrimmedContext {
   const sections: ContextSection[] = [];
+
+  for (const target of explicitTargets) {
+    sections.push({
+      type: target.full === false ? 'explicit_target' : 'full_file',
+      source: target.path,
+      content: `--- ${target.path} (explicit target) ---\n${target.content}`,
+      tokens: estimateTokens(target.content),
+      priority: 0,
+      canSummarize: true,
+    });
+  }
 
   // 1. Authority docs (priority 1)
   for (const doc of authorityDocs) {
