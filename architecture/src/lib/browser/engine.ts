@@ -84,6 +84,27 @@ export async function connectBrowser(opts: BrowserConnectOptions): Promise<{ ok:
   }
 
   activeSession = { browser, context, page, nonce, connectedAt: new Date() };
+
+  // Listen for new pages in the context and inject select UI
+  context.on('page', async (newPage) => {
+    try {
+      await newPage.addInitScript(INJECTED_SELECT_UI_SCRIPT);
+      await newPage.evaluate(INJECTED_SELECT_UI_SCRIPT);
+      await newPage.evaluate((n) => { (window as any).__hermesNonce = n; (window as any).__hermesSetNonce?.(n); }, nonce);
+      try {
+        await newPage.exposeFunction('__hermesSelectCallback', async (payload: any) => {
+          if (payload?.token !== nonce) return;
+          await handleSelectionCallback(payload, opts.hermesRoot, opts.projectSlug ?? 'hermes');
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!/already|exists|registered|exposed/i.test(message)) console.error('new page exposeFunction failed', message);
+      }
+    } catch (err) {
+      console.error('inject on new page failed', err instanceof Error ? err.message : String(err));
+    }
+  });
+
   return { ok: true, session: { connectedAt: activeSession.connectedAt.toISOString() } };
 }
 
@@ -232,5 +253,15 @@ export async function readPageContent(): Promise<{ ok: true; text: string; url: 
 
 export function browserStatus(): { ok: true; connected: boolean; connectedAt: string | null; url: string | null } {
   if (!activeSession) return { ok: true, connected: false, connectedAt: null, url: null };
-  return { ok: true, connected: true, connectedAt: activeSession.connectedAt.toISOString(), url: activeSession.page.url() };
+  try {
+    const url = activeSession.page.url();
+    if (!activeSession.browser.isConnected()) {
+      activeSession = null;
+      return { ok: true, connected: false, connectedAt: null, url: null };
+    }
+    return { ok: true, connected: true, connectedAt: activeSession.connectedAt.toISOString(), url };
+  } catch {
+    activeSession = null;
+    return { ok: true, connected: false, connectedAt: null, url: null };
+  }
 }

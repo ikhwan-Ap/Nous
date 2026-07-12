@@ -1,5 +1,5 @@
 // ============================================
-// NEXADASHBOARD - TYPE DEFINITIONS
+// HERMES DASHBOARD - TYPE DEFINITIONS
 // ============================================
 
 // ---- DASHBOARD TYPES ----

@@ -53,7 +53,7 @@ interface BrowserTask {
   updatedAt: string;
 }
 
-const taskActionStatuses = new Set(['pending', 'problem', 'blocked']);
+const taskActionStatuses: Set<BrowserTask['status']> = new Set(['pending', 'problem', 'blocked']);
 const riskSeverities = new Set(['critical', 'error', 'high', 'warning']);
 
 function severityClass(severity?: string) {
@@ -99,7 +99,7 @@ export function DashboardPage() {
 
   const tasksQuery = useQuery({
     queryKey: ['browser-tasks', activeProject],
-    queryFn: () => fetchWithAuth<{ tasks: BrowserTask[] }>('/api/browser-tasks?limit=20'),
+    queryFn: () => fetchWithAuth<{ tasks: BrowserTask[] }>(withProjectSlug('/api/browser-tasks?limit=20', activeProject)),
     enabled: !!activeProject,
   });
 
@@ -138,9 +138,9 @@ export function DashboardPage() {
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiCard label="Health Risk" value={healthRisk} icon={<ShieldAlert className="h-4 w-4" />} className={healthRisk === 'OK' ? 'border-green-200' : 'border-yellow-300'} />
-        <KpiCard label="PM Action Items" value={actionTasks.length + alerts.length + riskyEvents.length} icon={<AlertCircle className="h-4 w-4" />} />
+        <KpiCard label="Needs Action" value={actionTasks.length} icon={<AlertCircle className="h-4 w-4" />} className={actionTasks.length > 0 ? 'border-amber-300 bg-amber-50/50 dark:bg-amber-950/20' : ''} />
         <KpiCard label="Active Tasks" value={countByStatus(tasks, 'in_progress')} icon={<Bot className="h-4 w-4" />} />
+        <KpiCard label="System Health" value={healthRisk} icon={<ShieldAlert className="h-4 w-4" />} className={healthRisk === 'OK' ? '' : 'border-yellow-300'} />
         <KpiCard label="Projects" value={projects.length} icon={<FolderGit2 className="h-4 w-4" />} />
       </div>
 

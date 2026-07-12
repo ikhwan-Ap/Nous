@@ -1,4 +1,4 @@
-export type HermesJobStatus = 'queued' | 'running' | 'finished' | 'failed' | 'missing';
+export type HermesJobStatus = 'queued' | 'running' | 'finished' | 'failed' | 'cancelled' | 'missing';
 
 export type HermesJobPhase =
   | 'queued'
@@ -23,6 +23,7 @@ export type HermesJobProgress = {
   stdoutTail?: string;
   stderrTail?: string;
   filesChanged?: string[];
+  workUnits?: { completed: number; total: number; currentLabel?: string };
 };
 
 export type HermesTaskStatus = 'working' | 'completed' | 'failed' | 'cancelled' | 'input_required';
@@ -62,6 +63,10 @@ export function elapsedMs(job: ProgressJobLike, now = Date.now()): number {
 function estimatedRunningProgress(job: ProgressJobLike, now = Date.now()): number {
   const elapsed = elapsedMs(job, now);
   if (elapsed <= 0) return IN_PROCESS_PROGRESS;
+  if (job.progress?.workUnits && job.progress.workUnits.total > 0) {
+    const ratio = job.progress.workUnits.completed / job.progress.workUnits.total;
+    return clampProgress(Math.max(0.05, Math.min(0.95, ratio)));
+  }
   return Math.min(0.9, Math.max(IN_PROCESS_PROGRESS, elapsed / (elapsed + 60_000)));
 }
 
@@ -87,6 +92,10 @@ export function defaultProgressForStatus(job: ProgressJobLike, now = Date.now())
     return { ...base, phase: 'failed', progress: 1, message: job.error ? `Job failed: ${job.error}` : 'Job failed.' };
   }
 
+  if (job.status === 'cancelled') {
+    return { ...base, phase: 'failed', progress: 1, message: 'Job cancelled.' };
+  }
+
   return { ...base, phase: 'failed', progress: 1, message: 'Job not found.' };
 }
 
@@ -106,6 +115,7 @@ export function normalizeProgress(job: ProgressJobLike, now = Date.now()): Herme
 
 export function taskStatusFromJob(status: HermesJobStatus): HermesTaskStatus {
   if (status === 'finished') return 'completed';
+  if (status === 'cancelled') return 'cancelled';
   if (status === 'failed' || status === 'missing') return 'failed';
   return 'working';
 }

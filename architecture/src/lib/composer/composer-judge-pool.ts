@@ -1,5 +1,6 @@
 import type { LlmClient } from '../core/llm.js';
 import { existsSync, readFileSync } from 'fs';
+import type { ContextCompleteness } from '../search/file-scanner.js';
 
 export type ComposerJudgeVote = 'pass' | 'needs_review' | 'failed';
 
@@ -14,6 +15,7 @@ export type ComposerJudgePoolResult = {
   degraded: boolean;
   fallbackUsed: boolean;
   error?: string;
+  coverage?: string;
 };
 
 type ParsedJudge = { verdict: ComposerJudgeVote; confidence: number; reasons: string[]; summary: string };
@@ -105,6 +107,11 @@ function parseJudgeResponse(content: string): ParsedJudge | null {
   }
 }
 
+function formatCoverage(completeness?: ContextCompleteness): string {
+  if (!completeness) return '';
+  return `Evidence Coverage: ${completeness.requestedFiles} requested; ${completeness.fullFiles} full; ${completeness.summarizedFiles} summarized; ${completeness.truncatedFiles} truncated; ${completeness.omittedFiles} omitted. Complete=${completeness.complete}`;
+}
+
 export async function runComposerJudgePool(input: {
   hermesRoot?: string;
   llm?: unknown;
@@ -113,8 +120,17 @@ export async function runComposerJudgePool(input: {
   artifactPaths?: string[];
   fallbackConfidence?: number;
   timeoutMs?: number;
+  completeness?: ContextCompleteness;
 }): Promise<ComposerJudgePoolResult> {
   const judgeContext = contextWithArtifacts(input.context, input.artifactPaths);
+  const coverage = formatCoverage(input.completeness);
+
+  if (input.completeness && !input.completeness.complete) {
+    const blockReason = `Evidence incomplete: ${input.completeness.omittedFiles} omitted file(s). PASS blocked.`;
+    const result = heuristicJudge({ ...input, context: judgeContext }, blockReason);
+    return { ...result, coverage };
+  }
+
   if (isLlmClient(input.llm)) {
     const prompt = [
       'Judge the supplied multi-role audit evidence.',
@@ -123,6 +139,7 @@ export async function runComposerJudgePool(input: {
       'Use pass only when evidence is complete, consistent, and no blocker exists.',
       'Use needs_review for conflicts, missing evidence, uncertainty, or non-critical blockers.',
       'Use failed for hard failures, critical blockers, or unusable role output.',
+      coverage ? `\n${coverage}` : '',
       '',
       input.question,
     ].join('\n');

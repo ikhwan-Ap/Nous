@@ -58,7 +58,7 @@ import { getCodeIndex } from '../lib/search/code-index.js';
 import { runComposerChain, runParallelComposerChain, evaluateQuality, type QualityEvaluation, type QualityCriteria } from '../lib/composer/composer-chain.js';
 import { runExecutorPool, type WorkerPatch } from '../lib/persistence/executor-pool.js';
 import { dispatchExecutorJob, getExecutorJobStatus, listExecutorJobs } from '../lib/persistence/executor-dispatch.js';
-import { dispatchComposerJob, getComposerJobStatus, listComposerJobs } from '../lib/persistence/composer-dispatch.js';
+import { dispatchComposerJob, getComposerJobStatus, listComposerJobs, cancelComposerJob } from '../lib/persistence/composer-dispatch.js';
 import { runProjectForensicsScan, type ProjectScanRole } from '../lib/analysis/project-forensics.js';
 import { hooks } from '../lib/commands/hooks.js';
 
@@ -960,6 +960,14 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         canGoToExecution: result.canGoToExecution,
         requiresPmApproval: result.requiresPmApproval,
         pmNote: result.pmNote,
+        contextCompleteness: result.contextCompleteness ? {
+          complete: result.contextCompleteness.complete,
+          requestedFiles: result.contextCompleteness.requestedFiles,
+          fullFiles: result.contextCompleteness.fullFiles,
+          summarizedFiles: result.contextCompleteness.summarizedFiles,
+          truncatedFiles: result.contextCompleteness.truncatedFiles,
+          omittedFiles: result.contextCompleteness.omittedFiles,
+        } : undefined,
         nextAction: result.suggestedNext.length
           ? 'PM decide: ' + result.suggestedNext.map(r => 'composer_chain(role=' + r + ', caseId=' + result.caseId + ')').join(' | ')
           : 'No further role needed. promote_to_evidence(caseId) if ready.',
@@ -1111,6 +1119,11 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       return { jobs: await listComposerJobs(ctx.hermesRoot, limit) };
     },
 
+    cancel_composer_job: async (args: McpToolArgs) => {
+      const jobId = String(args.jobId ?? '').trim();
+      if (!jobId) throw new Error('jobId is required');
+      return cancelComposerJob(ctx.hermesRoot, jobId);
+    },
 
     // ── R2B.5c — parallel_composer_chain ──
     parallel_composer_chain: async (args: McpToolArgs) => {
@@ -1466,7 +1479,11 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         usedModels.add(picked);
         usedProviders.add(providerKey(picked));
         modelMapping[role] = picked;
-        modelFallbacks[role] = roleModels.filter((candidate) => candidate !== picked);
+        const fallbackCandidates = roleModels.filter((candidate) => candidate !== picked);
+        const pickedProvider = providerKey(picked);
+        const diverseFallback = fallbackCandidates.find((candidate) => providerKey(candidate) !== pickedProvider);
+        const remainingFallback = fallbackCandidates.find((candidate) => candidate !== diverseFallback);
+        modelFallbacks[role] = [diverseFallback, remainingFallback].filter((candidate): candidate is string => Boolean(candidate));
       }
 
       const dbUrl = process.env.HERMES_DATABASE_URL || '';
@@ -1485,7 +1502,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       }
 
       const chainStartMs = Date.now();
-      const globalTimeoutMs = Math.min(180_000, timeoutMs + Math.max(10_000, staggerMs * Math.max(0, roles.length - 1)));
+      const maxAttemptsPerRole = enableFallback ? 1 + Math.max(0, ...Object.values(modelFallbacks).map(models => models.length)) : 1;
+      const globalTimeoutMs = Math.min(180_000, (timeoutMs * maxAttemptsPerRole) + (staggerMs * Math.max(0, roles.length - 1)) + 10_000);
       let globalTimeout: ReturnType<typeof setTimeout> | undefined;
       const chainResults = await Promise.race([
         runParallelComposerChain({
@@ -1548,6 +1566,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
       const aggregated = aggregateResults(caseId, mode, chainResults);
       const resolution = resolveConflicts(aggregated);
+      const contextCompleteness = chainResults.map(r => r.contextCompleteness).find(Boolean);
+      const evidenceComplete = contextCompleteness?.complete !== false;
 
       const aggregateArtifact: RoleOutput = {
         role: 'judge',
@@ -1604,7 +1624,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
       // Auto-promote when verdict=PASS, all roles agree, quality acceptable
       let autoPromoted = false;
-      if (resolution.resolved && !resolution.requiresPmDecision && aggregated.merged.verdict === 'PASS' && qualityMetrics.averageScore >= 70) {
+      if (evidenceComplete && resolution.resolved && !resolution.requiresPmDecision && aggregated.merged.verdict === 'PASS' && qualityMetrics.averageScore >= 70) {
         try {
           const memoryDeps = dbUrl ? { databaseUrl: dbUrl, projectSlug } : undefined;
           const promoResult = await ctx.artifactRegistry.promoteToEvidence(caseId, memoryDeps);
@@ -1619,6 +1639,14 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         modelMapping,
         modelFallbacks,
         execution: { evidenceMode, timeoutMs, globalTimeoutMs, staggerMs, maxRetries, enableFallback, maxContextChars, sharedContext: Boolean(sharedContext), sharedContextChars: sharedContext?.length ?? 0 },
+        contextCompleteness: contextCompleteness ? {
+          complete: contextCompleteness.complete,
+          requestedFiles: contextCompleteness.requestedFiles,
+          fullFiles: contextCompleteness.fullFiles,
+          summarizedFiles: contextCompleteness.summarizedFiles,
+          truncatedFiles: contextCompleteness.truncatedFiles,
+          omittedFiles: contextCompleteness.omittedFiles,
+        } : undefined,
         results: chainResults.map(r => ({
           role: r.role,
           status: r.status,

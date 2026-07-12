@@ -111,6 +111,7 @@ export type AdvisorLoopOptions = {
   externalWorkerTools?: ExternalWorkerTool[];
   externalWorkerMaxBatches?: number;
   externalWorkerRunner?: ExternalWorkerAsyncRunner;
+  caseId?: string;
   timeoutMs?: number;
 };
 
@@ -617,13 +618,16 @@ export async function runAdvisorLoop(opts: AdvisorLoopOptions): Promise<AdvisorR
   
   await hooks.emit('session_start', { sessionId: jobId });
   
-  // 1. QUEUED — persist before pipeline starts so crash mid-run still has a record
-  void persistJobQueued({
+  // 1. QUEUED — persist SYNC before pipeline starts (fixes race: poll before DB insert)
+  const queueResult = await persistJobQueued({
     jobId, projectSlug, question: opts.pack.mission.input, pipeline,
     pmApproved: Boolean(opts.pmApproved), runMode: opts.parallel ? 'parallel' : 'sequential',
-  }).then((r) => { if (!r.ok) console.warn('[advisor-loop] persistJobQueued failed:', r.error); });
-  // 2. RUNNING — transition after dispatch
-  void persistJobRunning(jobId).then((r) => { if (!r.ok) console.warn('[advisor-loop] persistJobRunning failed:', r.error); });
+    caseId: opts.caseId,
+  });
+  if (!queueResult.ok) console.warn('[advisor-loop] persistJobQueued failed:', queueResult.error);
+  // 2. RUNNING — transition after queued persisted
+  const runResult = await persistJobRunning(jobId);
+  if (!runResult.ok) console.warn('[advisor-loop] persistJobRunning failed:', runResult.error);
   try {
     const result = await runAdvisorLoopInner(opts);
     // 3. FINISHED — persist verdict + all stages

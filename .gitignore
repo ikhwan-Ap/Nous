@@ -123,6 +123,13 @@ config/*.bak-*
 .cline/
 .cursor/
 
+# Claude Code local settings (may contain test credentials in permission rules)
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
+# Dev utility scripts with hardcoded local creds
+architecture/count_db.mjs
+
 # === Generated audit / research artifacts (local, not source) ===
 topic/adjustment-topic/
 

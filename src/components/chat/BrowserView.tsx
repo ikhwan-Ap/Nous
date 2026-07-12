@@ -208,16 +208,44 @@ export function BrowserView() {
           <div className="rounded-xl border border-border bg-card p-4">
             <h3 className="text-sm font-semibold text-foreground">Screenshot captured</h3>
             <p className="text-xs text-muted-foreground break-all mt-1">{screenshotPath}</p>
+            {screenshotPath.includes('evidence/browser/') && (
+              <img
+                src={`/api/browser/evidence/${screenshotPath.split('evidence/browser/')[1]?.replace(/\\/g, '/')}`}
+                alt="Screenshot"
+                className="mt-2 rounded-lg border border-border max-h-64 w-full object-contain"
+              />
+            )}
           </div>
         )}
 
         {selection && (
-          <div className="rounded-xl border border-border bg-card p-4">
+          <div className="rounded-xl border border-border bg-card p-4 space-y-3">
             <h3 className="text-sm font-semibold text-foreground">Latest selection</h3>
-            <div className="mt-2 rounded-lg border border-border bg-muted p-3 text-xs text-muted-foreground space-y-1">
+            <div className="rounded-lg border border-border bg-muted p-3 text-xs text-muted-foreground space-y-1">
               <p><span className="font-medium text-foreground">#{selection.id}</span> {selection.selector}</p>
               <p className="truncate">{selection.textContent || selection.pageTitle || selection.pageUrl || 'Selection captured'}</p>
             </div>
+            {selection.evidencePaths && Object.keys(selection.evidencePaths).length > 0 && (
+              <div className="space-y-2">
+                {Object.entries(selection.evidencePaths)
+                  .filter(([, p]) => typeof p === 'string' && /\.(png|jpg|jpeg)$/i.test(p))
+                  .map(([key, p]) => (
+                    <img
+                      key={key}
+                      src={`/api/browser/evidence/${selection.id}/${(p as string).split('/').pop()}`}
+                      alt={key}
+                      className="rounded-lg border border-border max-h-48 w-full object-contain"
+                    />
+                  ))}
+                {Object.entries(selection.evidencePaths)
+                  .filter(([, p]) => typeof p === 'string' && !/\.(png|jpg|jpeg)$/i.test(p))
+                  .map(([key, p]) => (
+                    <p key={key} className="text-[11px] text-muted-foreground truncate">
+                      <span className="font-medium">{key}:</span> {p as string}
+                    </p>
+                  ))}
+              </div>
+            )}
           </div>
         )}
       </div>

@@ -15,6 +15,17 @@
  * Tested via stdin/stdout JSON lines (one request per line, one response per line).
  */
 
+// ── Instance marker: never terminate another process from an unverified PID file ──
+import { writeFileSync as pidWrite, unlinkSync as pidUnlink } from 'fs';
+import { tmpdir } from 'os';
+import { join as pidJoin } from 'path';
+const PID_FILE = pidJoin(tmpdir(), `hermes-mcp-${process.pid}.pid`);
+try {
+  pidWrite(PID_FILE, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), argv: process.argv }));
+  process.on('exit', () => { try { pidUnlink(PID_FILE); } catch { /* ignore */ } });
+} catch { /* non-fatal */ }
+// ── End instance marker ──
+
 import './lib/server/mcp-redirect-stdout.js'; // FIRST: redirect console.log/info to stderr
 
 // ── Fix: CWD is my-monorepo (not hermes dir) when launched via Cline MCP.

@@ -36,6 +36,7 @@ export interface NavItem {
   label: string;
   icon: LucideIcon;
   path: string;
+  badge?: 'task-count' | 'browser-status'; // dynamic badge type
 }
 
 export interface NavGroup {
@@ -57,8 +58,8 @@ export const navGroups: NavGroup[] = [
     id: 'control-layer',
     label: 'Control Layer',
     items: [
-      { id: 'tasks', label: 'Tasks', icon: ListTodo, path: '/tasks' },
-      { id: 'chat', label: 'Chat + Browser', icon: MessageSquare, path: '/chat' },
+      { id: 'tasks', label: 'Tasks', icon: ListTodo, path: '/tasks', badge: 'task-count' },
+      { id: 'chat', label: 'Chat + Browser', icon: MessageSquare, path: '/chat', badge: 'browser-status' },
     ],
   },
   {

@@ -6,7 +6,7 @@ import { consolidateReports, normalizeAuditReport, type ConsolidatedAuditReport,
 import { buildExecutorTaskPack, buildPatchPlan, type ExecutorTaskPack, type PatchPlan } from './audit-patch-planner.js';
 import { judgeConsolidatedAudit, type ConsolidationJudgeResult } from './audit-consolidation-judge.js';
 import { runComposerJudgePool, type ComposerJudgePoolResult } from '../composer/composer-judge-pool.js';
-import { scanProjectFiles, resolveScanScope, type ScanScopeResult } from '../search/file-scanner.js';
+import { scanProjectFiles, resolveScanScope, type ScanScopeResult, type ContextCompleteness } from '../search/file-scanner.js';
 import { runExecutorPool, type ExecutorPoolInput } from '../persistence/executor-pool.js';
 import type { LlmClient, LlmRole } from '../core/llm.js';
 import { readRoleModels, providerKey, estimatedTokens, capacitySkipReason, loadHermesLlmConfig, type ModelMetadata } from '../core/provider-limits.js';
@@ -159,6 +159,7 @@ async function composerJudgeBatch(input: {
   results: Array<{ role: ProjectScanRole; status: string; summary: string }>;
   heuristic: ReturnType<typeof judgeBatch>;
   timeoutMs: number;
+  completeness?: ContextCompleteness;
 }): Promise<ProjectScanResult['batches'][number]['judge']> {
   const judgeContext = [
     '=== PROJECT FORENSICS BATCH ===',
@@ -193,14 +194,14 @@ async function composerJudgeBatch(input: {
     // Non-fatal: judge falls back to context string.
   }
 
-  const judged = await runComposerJudgePool({
+const judged = await runComposerJudgePool({
     hermesRoot: input.hermesRoot,
     llm: input.llm,
     question: input.question,
-    context: input.context + '\n\n' + judgeContext,
-    artifactPaths: artifactPaths.length ? artifactPaths : undefined,
-    fallbackConfidence: input.heuristic.score,
+    context: input.context,
+    fallbackConfidence: 50,
     timeoutMs: input.timeoutMs,
+    completeness: input.completeness,
   });
   return {
     verdict: judged.verdict,
@@ -315,12 +316,16 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
   for (let i = 0; i < selected.length; i += batchSize) {
     const index = Math.floor(i / batchSize) + 1;
     const batchFiles = selected.slice(i, i + batchSize);
-    const evidence = scanProjectFiles(cwd, {
-      includePaths: batchFiles,
+    const batchScan = scanProjectFiles(cwd, {
+      targets: batchFiles,
       maxFileChars,
       maxFiles: batchFiles.length,
-    }).evidence;
-    const hasTruncatedEvidence = evidence.includes('[truncated:') || evidence.includes('[unreadable]');
+      cumulativeBudgetChars: maxContextChars,
+      question: input.question,
+    });
+    const evidence = batchScan.evidence;
+    const batchCompleteness = batchScan.completeness;
+    const hasTruncatedEvidence = batchCompleteness.truncatedFiles > 0 || batchCompleteness.omittedFiles > 0;
     if (hasTruncatedEvidence) pipelineNotes.push({ batch: index, role: 'audit', type: 'truncated_file', message: 'Batch evidence contains truncated or unreadable file content; confirmed findings will be downgraded to unverified.' });
     const batchContext = prioritizedTrim([
       `## Batch ${index} — Project: ${input.projectSlug}`,
@@ -383,7 +388,7 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
     const heuristic = judgeBatch(results.map((r) => ({ role: r.role, status: r.status === 'ok' ? 'ok' : r.status, summary: r.summary })));
     const judge = judgeMode === 'heuristic'
       ? heuristic
-      : await composerJudgeBatch({ hermesRoot: input.hermesRoot, projectSlug: input.projectSlug, llm: input.llm, question: input.question, context: batchContext, files: batchFiles, results, heuristic, timeoutMs });
+      : await composerJudgeBatch({ hermesRoot: input.hermesRoot, projectSlug: input.projectSlug, llm: input.llm, question: input.question, context: batchContext, files: batchFiles, results, heuristic, timeoutMs, completeness: batchCompleteness });
     const finalJudgeForBatch: ProjectScanResult['batches'][number]['judge'] = judgeMode === 'both' && judge.mode === 'composer_judge_pool' ? { ...judge, mode: 'composer_judge_pool+heuristic' } : judge;
     if (results.some((r) => r.status !== 'ok') && finalJudgeForBatch.judges?.length) {
       for (const vote of finalJudgeForBatch.judges) {

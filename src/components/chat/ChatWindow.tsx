@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Send,
@@ -48,7 +48,7 @@ function MessageBubble({ message, index }: { message: ChatMessage; index: number
     <motion.div
       initial={{ opacity: 0, y: 10, scale: 0.95 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      transition={{ duration: 0.3, delay: index * 0.03 }}
+      transition={{ duration: 0.3, delay: Math.min(index * 0.03, 0.3) }}
       className={`flex gap-3 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}
     >
       {/* Avatar */}
@@ -82,7 +82,7 @@ function MessageBubble({ message, index }: { message: ChatMessage; index: number
           {isBrowser && message.metadata && 'url' in message.metadata && (
             <div className="mb-2 p-2 bg-muted rounded-lg border border-border">
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Globe className="w-3 h-3" />
+                <Globe className="w-3 h-3" aria-hidden="true" />
                 <span className="truncate">{isBrowserMeta(message.metadata) ? message.metadata.url : ''}</span>
                 <span
                   className={`ml-auto w-2 h-2 rounded-full ${
@@ -92,6 +92,8 @@ function MessageBubble({ message, index }: { message: ChatMessage; index: number
                       ? 'bg-red-500'
                       : 'bg-amber-500 animate-pulse'
                   }`}
+                  role="status"
+                  aria-label={isBrowserMeta(message.metadata) ? message.metadata.status : 'loading'}
                 />
               </div>
             </div>
@@ -142,11 +144,16 @@ export function ChatWindow() {
     }
   }, [messages, isTyping, userScrolledUp]);
 
-  const handleScroll = () => {
-    if (!scrollRef.current) return;
+  // ponytail: basic throttle via ref; upgrade to lodash.throttle if scroll perf degrades
+  const scrollThrottleRef = useRef(false);
+  const handleScroll = useCallback(() => {
+    if (!scrollRef.current || scrollThrottleRef.current) return;
+    scrollThrottleRef.current = true;
     const { scrollTop, scrollHeight, clientHeight } = scrollRef.current;
-    setUserScrolledUp(scrollHeight - scrollTop - clientHeight > 50);
-  };
+    const newScrolledUp = scrollHeight - scrollTop - clientHeight > 50;
+    if (newScrolledUp !== userScrolledUp) setUserScrolledUp(newScrolledUp);
+    setTimeout(() => { scrollThrottleRef.current = false; }, 100);
+  }, [userScrolledUp]);
 
   const jumpLatest = () => {
     setUserScrolledUp(false);
@@ -186,21 +193,18 @@ export function ChatWindow() {
               <Bot className="w-4 h-4 text-white" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold text-foreground">Hermes Assistant</h3>
+              <h3 className="text-sm font-semibold text-foreground">Hermes</h3>
               <div className="flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse" />
-                <span className="text-[10px] text-muted-foreground">Online</span>
+                <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full" />
+                <span className="text-[10px] text-muted-foreground">
+                  {sessionId ? `Session aktif` : 'Session baru'}
+                </span>
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="rounded-full bg-muted px-2 py-1 text-[10px] font-medium text-muted-foreground">
-              {sessionId ? sessionId.slice(0, 12) : 'No session'}
-            </span>
-            <Button size="sm" variant="outline" onClick={newSession} disabled={isTyping}>
-              New
-            </Button>
-          </div>
+          <Button size="sm" variant="outline" onClick={newSession} disabled={isTyping}>
+            Reset
+          </Button>
         </div>
 
         {/* Messages Area */}

@@ -275,9 +275,11 @@ async function runTaskRoles(
 
   // Scan target file
   const scanResult = scanProjectFiles(deps.monorepoRoot, {
-    includePaths: [target],
+    targets: [target],
     maxFileChars,
     maxFiles: 1,
+    cumulativeBudgetChars: maxContextChars,
+    question,
   });
 
   const targetContext = `# Target File\n\n${scanResult.evidence}`;
