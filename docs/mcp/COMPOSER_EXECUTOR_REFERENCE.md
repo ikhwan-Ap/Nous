@@ -85,7 +85,7 @@ The main orchestration tool. Runs multiple roles in parallel, aggregates results
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `timeoutMs` | number | 45000 | Per-role timeout (5000-180000) |
-| `staggerMs` | number | 0 | Delay between role dispatches. Use 2000-5000 to avoid rate-limits |
+| `staggerMs` | number | 2000 (multi-role) / 0 (single) | Delay between role dispatches. Default 2000ms for multi-role to avoid rate-limit stampede; explicit `0` allowed. Use 2000-5000 in production fan-out. |
 | `maxRetries` | number | 0 | Retry per role (0-3) |
 | `enableFallback` | boolean | true | Try fallback models on timeout/error |
 

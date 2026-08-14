@@ -1,3 +1,5 @@
+import type { LifecycleEventEnvelope } from '../lifecycle/contracts.js';
+
 export const HERMES_EVENT_PAYLOAD_MAX_BYTES = 10 * 1024;
 
 export type HermesEventType =
@@ -45,6 +47,10 @@ export interface HermesEventInput<TPayload extends Record<string, unknown> = Rec
   createdAt?: Date;
 }
 
+export type PersistableHermesEvent<TPayload extends Record<string, unknown> = Record<string, unknown>> =
+  | HermesEventInput<TPayload>
+  | LifecycleEventEnvelope;
+
 export interface StoredHermesEvent<TPayload = unknown> {
   id: string;
   eventType: string;
@@ -56,11 +62,22 @@ export interface StoredHermesEvent<TPayload = unknown> {
   payload: TPayload;
   createdAt: string;
   consumedAt: string | null;
+  idempotencyKey: string | null;
+  hostEventId: string | null;
+  projectId: string | null;
+  runId: string | null;
+  eventClass: string | null;
+  causationId: string | null;
+  correlationId: string | null;
+  generation: number;
+  trustLevel: string | null;
+  receivedAt: string | null;
 }
 
 export type EventPersistResult =
-  | { ok: true; eventId: string; event: HermesEventInput }
-  | { ok: false; error: string };
+  | { ok: true; status: 'success'; eventId: string; event: PersistableHermesEvent }
+  | { ok: true; status: 'deduped'; eventId: string }
+  | { ok: false; status: 'degraded' | 'failed'; error: string };
 
 export type PendingEventsResult =
   | { ok: true; events: StoredHermesEvent[] }
@@ -87,4 +104,8 @@ const HERMES_EVENT_TYPE_SET = new Set<string>(HERMES_EVENT_TYPES);
 
 export function isHermesEventType(value: string): value is HermesEventType {
   return HERMES_EVENT_TYPE_SET.has(value);
+}
+
+export function isLifecycleEvent(event: PersistableHermesEvent): event is LifecycleEventEnvelope {
+  return 'schemaVersion' in event || 'idempotencyKey' in event;
 }

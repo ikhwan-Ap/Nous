@@ -5,7 +5,91 @@
 
 export const SERVER_INFO = { name: 'hermes-governance', version: '0.1.0' };
 
-export const TOOLS = [
+/** Soft-deprecate inventory (D-01 / D-10). Keep registered; default agents must prefer replacements. */
+export const SOFT_DEPRECATED_TOOLS = new Set<string>([
+  'executor_list',
+  'feedback_rules',
+  'browser_connect',
+  'browser_disconnect',
+  'browser_status',
+  'browser_get_selected',
+  'browser_get_selection_by_id',
+  'browser_get_evidence_by_task',
+  'browser_get_evidence_by_job',
+  'browser_screenshot',
+  'browser_navigate',
+  'browser_click',
+  'browser_type',
+  'browser_read',
+  'task_create',
+  'task_claim',
+  'task_release',
+  'task_update_status',
+  'task_heartbeat',
+  'task_get',
+  'task_list',
+  'task_append_activity',
+  'task_reconcile_stale_locks',
+]);
+
+const PREFER_JOB_STATUS = new Set([
+  'executor_list',
+  'executor_status',
+  'parallel_composer_status',
+  'task_get',
+  'task_list',
+]);
+
+/** Anti-halu Core — never soft-deprecate. */
+export const ANTI_HALU_CORE_TOOLS = ['critique_answer', 'retrieval_failure_message'] as const;
+
+type HermesToolDef = {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  _meta?: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
+};
+
+function withHermesRoutingMeta(tool: HermesToolDef): HermesToolDef {
+  const softDeprecated = SOFT_DEPRECATED_TOOLS.has(tool.name);
+  const preferJobStatus = PREFER_JOB_STATUS.has(tool.name);
+  if (!softDeprecated && !preferJobStatus) return tool;
+
+  const preferTool = preferJobStatus ? 'job_status' : softDeprecated && tool.name === 'feedback_rules' ? null : undefined;
+  const meta: Record<string, unknown> = {
+    ...(tool._meta ?? {}),
+    ...(softDeprecated
+      ? {
+          'hermes/softDeprecated': true,
+          'hermes/audience': tool.name === 'feedback_rules' ? 'pm_only' : 'power_user',
+        }
+      : {}),
+    ...(preferTool ? { 'hermes/preferTool': preferTool } : {}),
+    ...(preferJobStatus && !softDeprecated
+      ? { 'hermes/audience': 'power_user', 'hermes/preferTool': 'job_status' }
+      : {}),
+  };
+
+  let description = tool.description;
+  if (softDeprecated && !description.startsWith('[SOFT-DEPRECATED')) {
+    const hint =
+      tool.name === 'feedback_rules'
+        ? '[SOFT-DEPRECATED for default agents — PM-only] '
+        : tool.name.startsWith('browser_')
+          ? '[SOFT-DEPRECATED for default agents — use only when PM asks for browser evidence] '
+          : tool.name.startsWith('task_')
+            ? '[SOFT-DEPRECATED for default agents — prefer job_status for job polling] '
+            : '[SOFT-DEPRECATED for default agents — prefer job_status mode=list] ';
+    description = hint + description;
+  } else if (preferJobStatus && !softDeprecated && !description.includes('prefer job_status')) {
+    description = `${description} Prefer job_status for default agents.`;
+  }
+
+  return { ...tool, description, _meta: meta };
+}
+
+const TOOL_DEFS: HermesToolDef[] = [
   {
     name: 'classify_project_context',
     description: 'Classify question -> subjectProject/knowledgeSource/llmRole. No LLM. Use first.',
@@ -121,12 +205,18 @@ export const TOOLS = [
   // Stage H — governance memory (read-only)
   {
     name: 'governance_memory_search',
-    description: 'Cari di curated/clean summary/drafts/TASK_LEDGER/ACTIVE_STATE/FINAL_DECISIONS. No LLM.',
+    description:
+      'Cari di curated/clean summary/drafts/TASK_LEDGER/ACTIVE_STATE/FINAL_DECISIONS (+ DB assistant_knowledge). No LLM. includeMemoryTurns default false — memory hybrid turns are continuity only, not PASS proof.',
     inputSchema: {
       type: 'object',
       properties: {
         query: { type: 'string' },
         limit: { type: 'number' },
+        includeMemoryTurns: {
+          type: 'boolean',
+          description:
+            'When true, also search memory_records kind=turn (continuity only). Default false — do not treat memory turns as evidence/PASS.',
+        },
       },
       required: ['query'],
     },
@@ -147,7 +237,8 @@ export const TOOLS = [
   },
   {
     name: 'synthesize_with_role',
-    description: 'Hermes role model (architect/planner/audit/reviewer/rag/general/light) untuk deep reasoning. Read-only.',
+    description:
+      'MEDIUM single-perspective only; not a worker substitute. Hard-blocked for HEAVY/CRITICAL/MECHANICAL (returns worker_first refusal, no LLM). Use for one-shot Q&A after compose_context. Multi-file review, audits, or “selesaikan fitur” → composer_chain / parallel_composer_chain / executor_*. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -183,7 +274,8 @@ export const TOOLS = [
   },
   {
     name: 'compose_context',
-    description: 'Composer: context pack + routing plan (complexity/primaryRole/escalateTo/verdict). Untuk task kompleks lalu lanjut synthesize_with_role.',
+    description:
+      'Context pack + routing plan (complexity/primaryRole/escalateTo/verdict). Allowed on HEAVY+ as pack builder, but incomplete without composer/executor — synthesize_with_role is hard-blocked when avoidDirectLlm. MEDIUM: may continue with synthesize_with_role.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -302,7 +394,8 @@ export const TOOLS = [
   },
   {
     name: 'detect_signal',
-    description: 'Deteksi signal tier (LIGHT/MEDIUM/HEAVY/CRITICAL) untuk routing optimal. Panggil SEBELUM memutuskan tool apa yang akan dipakai. Return: tier, handler recommendation, reason, estimated tokens.',
+    description:
+      'Preflight routing. Panggil SEBELUM tool lain. Honor lane + oneLiner + preferredTools + avoidDirectLlm. lane=chat|analyze|execute (agent-facing); tier remains internal (LIGHT/MEDIUM/HEAVY/CRITICAL/MECHANICAL). Worker-first: analyze/execute (avoidDirectLlm=true) → composer/executor only — not synthesize_with_role alone.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -354,10 +447,10 @@ export const TOOLS = [
         includeExtensions: { type: 'array', items: { type: 'string' }, description: 'File extensions to include.' },
         excludePaths: { type: 'array', items: { type: 'string' }, description: 'Paths to exclude.' },
         maxFileChars: { type: 'number', description: 'Max chars to read per file.' },
-        async: { type: 'boolean', description: 'Return immediately with composer jobId for long file_review/batch_audit; poll parallel_composer_status.' },
+        async: { type: 'boolean', description: 'Return immediately with composer jobId for long file_review/batch_audit; poll job_status (default).' },
         dispatch: { type: 'boolean', description: 'Alias for async composer job dispatch.' },
         timeoutMs: { type: 'number', description: 'Per-role hard timeout in ms. Default 45000, min 5000, max 180000.' },
-        staggerMs: { type: 'number', description: 'Delay antar role in ms. Default 0.' },
+        staggerMs: { type: 'number', description: 'Delay antar role in ms. Default 2000 when multiple roles (anti-stampede); 0 when single role. Explicit 0 allowed.' },
         maxRetries: { type: 'number', description: 'Retry loops per role after model list exhausted. Default 0, max 3.' },
         enableFallback: { type: 'boolean', description: 'Try configured fallback models when primary times out/errors. Default true.' },
         maxContextChars: { type: 'number', description: 'Cap context passed to each role. Default 8000 for packet_only, 24000 otherwise.' },
@@ -390,7 +483,7 @@ export const TOOLS = [
   },
   {
     name: 'parallel_composer_status',
-    description: 'Poll/list async parallel_composer_chain jobs dispatched with async=true or dispatch=true.',
+    description: 'POWER USER / legacy — prefer job_status for default agent/aggregator poll. Poll/list async parallel_composer_chain jobs dispatched with async=true or dispatch=true.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -412,6 +505,23 @@ export const TOOLS = [
     },
   },
   {
+    name: 'job_status',
+    description:
+      'job_status/v1 — Default agent/aggregator poller for composer/executor jobs (D-02/D-15). Fields: status queued|running|succeeded|failed|cancelled|not_found (finished→succeeded, missing→not_found); percent; phase; message; terminal; stopPolling; pollIntervalMs; lane; task; optional errorCode (not_found|cancel_unsupported|already_terminal). Stop when terminal or stopPolling. Do not retry not_found forever; percent on not_found is not completion. Soft-deprecate direct executor_list for default agents.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        jobId: { type: 'string', description: 'Composer or executor job ID. Omit for list mode.' },
+        kind: { type: 'string', enum: ['auto', 'composer', 'executor'], description: 'Lane hint. Default auto (exec-/executor ids prefer executor; else try composer then executor).' },
+        mode: { type: 'string', enum: ['status', 'list'], description: 'Default status when jobId present, else list.' },
+        action: { type: 'string', enum: ['status', 'cancel'], description: 'Composer cancel supported; executor returns errorCode=cancel_unsupported + stopPolling.' },
+        limit: { type: 'number', description: 'List limit when mode=list. Default 20.' },
+        verbose: { type: 'boolean', description: 'Pass through to composer status for full raw result.' },
+        includeNotifications: { type: 'boolean', description: 'Attach pending notifications field when true.' },
+      },
+    },
+  },
+  {
     name: 'pm_approve_next_role',
     description: 'PM menyetujui langkah composer. Buka gate awaiting_pm → in_progress.',
     inputSchema: {
@@ -424,14 +534,189 @@ export const TOOLS = [
   },
   {
     name: 'promote_to_evidence',
-    description: 'Promote composer chain output ke project evidence registry.',
+    description:
+      'Promote composer/case output to project evidence registry (MCP path; D-05). Dual promote: composer/case → this tool (caseId); DB executor/advisor artifact rows → HTTP artifact promote (not this tool). Promote ≠ forever-true — revalidate for current-state claims (repo_* / evidence_inspect when available).',
     inputSchema: {
       type: 'object',
       properties: {
-        caseId: { type: 'string', description: 'Case ID dari composer_chain.' },
+        caseId: { type: 'string', description: 'Case ID dari composer_chain / parallel_composer_chain.' },
       },
       required: ['caseId'],
     },
+  },
+  {
+    name: 'evidence_inspect',
+    description:
+      'evidence_inspect/v1 — Read-only evidence freshness gate (D-03). Classify path/caseId/artifactId under projects/. Default claimClass=current_state → maySupportClaim=false until live repo_* (Agent D). historical/planning may set maySupportClaim for promoted fresh|stale_risk only. Always mustRevalidate=true. Does not live-verify. Promote ≠ forever-true. Dual promote: composer → promote_to_evidence(caseId); DB executor/advisor → HTTP promoteToKnowledge. Layering: repo_* live > graphify_query structure > evidence_inspect > memory_*.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        caseId: { type: 'string', description: 'Composer case id (e.g. R001).' },
+        path: { type: 'string', description: 'Relative or absolute evidence/artifact path under projects/.' },
+        artifactId: { type: 'string', description: 'DB artifact_registry id if resolvable (soft-fail without DB).' },
+        projectSlug: { type: 'string', description: 'Optional project scope hint.' },
+        claimClass: {
+          type: 'string',
+          enum: ['current_state', 'historical', 'planning'],
+          description:
+            'Claim orientation. Default current_state → maySupportClaim=false (inspect never proves now). historical|planning may return true for promoted evidence as supporting context only.',
+        },
+      },
+    },
+  },
+  {
+    name: 'graphify_status',
+    description:
+      'graphify_status/v1 — Read-only Graphify structure-scan status for projectSlug (exists?, lastBuiltAt, paths to graph.json / GRAPH_REPORT.md / GRAPH_TREE.html, freshness fresh|stale_risk|missing). Soft-fail with nextStep if not built (Dashboard → Build Graphify or POST /api/projects/build-graphify). Code structure sidecar only — NOT PASS proof; NEVER write to memory_*. Layering: repo_* live > graphify_query structure > evidence_inspect > memory_*.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectSlug: { type: 'string', description: 'Project slug. Default = active MCP project.' },
+      },
+    },
+    _meta: { 'hermes/category': 'structure' },
+  },
+  {
+    name: 'graphify_query',
+    description:
+      'graphify_query/v1 — Query projects/<slug>/runtime/graphify/graph.json for folder contents / nodes by path, prefix, or keyword. Returns capped nodes+edges summary with mayTreatAsPassProof=false and freshness fresh|stale_risk|missing. Soft-fail (empty + nextStep) if graph not built — do not invent nodes. Structure scan only; NEVER write to memory_* / promote. Layering: repo_* live > graphify_query structure > evidence_inspect > memory_*.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectSlug: { type: 'string', description: 'Project slug. Default = active MCP project.' },
+        path: { type: 'string', description: 'Exact path or node id match.' },
+        prefix: { type: 'string', description: 'Path/id prefix filter.' },
+        folder: { type: 'string', description: 'Folder contents: nodes under this path prefix (including the folder itself).' },
+        keyword: { type: 'string', description: 'Substring match across node fields (label/id/path/kind).' },
+        limit: { type: 'number', description: 'Max nodes (and related edges) to return. Default 40, max 100.' },
+      },
+    },
+    _meta: { 'hermes/category': 'structure' },
+  },
+  {
+    name: 'project_ensure',
+    description:
+      'project_ensure/v1 — Bootstrap a project so agents do not mkdir/guess manually (D-09). Upserts projects (+ project_topic_sources) with soft-fail db:skipped when no DB; ALWAYS creates idempotent FS tree under projects/<slug>/ (nous-workspace, runtime/evidence/*, test). Seeds WORKSPACE.md from template only when missing; never deletes plans/evidence. Returns playbook: paths, nextTools, doNot. New project → call this first, then classify_project_context / project_brief.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string', description: 'Project slug (1–80 chars [a-zA-Z0-9_-], alphanumeric start).' },
+        displayName: { type: 'string', description: 'Human display name for projects.name / WORKSPACE title. Default = slug.' },
+        sourceRoot: { type: 'string', description: 'Optional external source root path recorded in WORKSPACE.md when seeding.' },
+        manualOverride: { type: 'string', description: 'Optional scope override hint (smartpos|hermes|general|…) recorded when seeding WORKSPACE.md.' },
+      },
+      required: ['slug'],
+    },
+  },
+
+  // Phase 4 — Chronalyn-Hermes memory hybrid (Postgres; continuity only — never PASS proof)
+  {
+    name: 'memory_retain',
+    description:
+      'memory_retain/v1 — Retain a normal-turn memory record (kind=turn). Optional recordClass/title; else heuristic (DEC-/keputusan→decision; brief/status/lanjut→briefing; else continuity). Continuity only; NOT live PASS. Soft-fail db:skipped without HERMES_DATABASE_URL.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        content: { type: 'string', description: 'Turn content to retain (required).' },
+        projectSlug: { type: 'string', description: 'Project slug. Default = active MCP project.' },
+        sessionId: { type: 'string', description: 'Optional session/thread id for continuity grouping.' },
+        recordClass: {
+          type: 'string',
+          enum: ['briefing', 'decision', 'continuity', 'unknown'],
+          description: 'Optional explicit class. Default = heuristic from content.',
+        },
+        title: { type: 'string', description: 'Optional short title for PM-readable summary.' },
+        metadata: { type: 'object', description: 'Optional opaque metadata (no secrets).' },
+      },
+      required: ['content'],
+    },
+    _meta: { 'hermes/category': 'memory' },
+  },
+  {
+    name: 'memory_checkpoint',
+    description:
+      'memory_checkpoint/v1 — Deliberate checkpoint (kind=checkpoint). MUST include evidence pointer (path|caseId|artifactId) that evidence_inspect can resolve. Optional recordClass/title. Stores pointer only — cannot claim live PASS. Soft-fail without DB.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        content: { type: 'string', description: 'Checkpoint summary (required).' },
+        path: { type: 'string', description: 'Evidence path under projects/ (alias: evidencePath).' },
+        evidencePath: { type: 'string', description: 'Alias for path.' },
+        caseId: { type: 'string', description: 'Composer/case id evidence pointer.' },
+        artifactId: { type: 'string', description: 'artifact_registry id evidence pointer.' },
+        projectSlug: { type: 'string' },
+        sessionId: { type: 'string' },
+        recordClass: {
+          type: 'string',
+          enum: ['briefing', 'decision', 'continuity', 'unknown'],
+          description: 'Optional explicit class. Default = heuristic from content.',
+        },
+        title: { type: 'string', description: 'Optional short title for PM-readable summary.' },
+        metadata: { type: 'object' },
+      },
+      required: ['content'],
+    },
+    _meta: { 'hermes/category': 'memory' },
+  },
+  {
+    name: 'memory_recall',
+    description:
+      'memory_recall/v1 — Recall PM-readable hits (kind, recordClass, isNewDecision, evidenceRefSummary, summary≤240, mayTreatAsPassProof=false). Does NOT merge evidence blobs. Soft-fail without DB.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional content ILIKE filter.' },
+        projectSlug: { type: 'string' },
+        kind: { type: 'string', enum: ['turn', 'checkpoint', 'any'], description: 'Filter by kind. Default any.' },
+        sessionId: { type: 'string' },
+        limit: { type: 'number', description: 'Max hits 1–50. Default 10.' },
+        includeForgotten: { type: 'boolean', description: 'Include soft-forgotten rows. Default false.' },
+      },
+    },
+    _meta: { 'hermes/category': 'memory' },
+  },
+  {
+    name: 'memory_status',
+    description:
+      'memory_status/v1 — Counts + outbox lag + lastDecisions[] + lastBriefings[] for “apa sebelumnya”. Continuity only; mayTreatAsPassProof=false. Soft-fail without DB.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectSlug: { type: 'string' },
+        lastN: { type: 'number', description: 'Latest N decisions/briefings. Default 5, max 20.' },
+      },
+    },
+    _meta: { 'hermes/category': 'memory' },
+  },
+  {
+    name: 'memory_forget_plan',
+    description:
+      'memory_forget_plan/v1 — Plan soft-forget candidates (recordIds and/or olderThanDays). Default DISABLED via HERMES_MEMORY_FORGET_ENABLED; safe reject when off. Does not mutate.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectSlug: { type: 'string' },
+        recordIds: { type: 'array', items: { type: 'string' }, description: 'Explicit record ids to forget.' },
+        olderThanDays: { type: 'number', description: 'Select records older than N days.' },
+        kind: { type: 'string', enum: ['turn', 'checkpoint', 'any'] },
+      },
+    },
+    _meta: { 'hermes/category': 'memory' },
+  },
+  {
+    name: 'memory_forget_apply',
+    description:
+      'memory_forget_apply/v1 — Soft-forget (set forgotten_at) for planned selectors. Default DISABLED via HERMES_MEMORY_FORGET_ENABLED; safe reject when off. Not hard-delete.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectSlug: { type: 'string' },
+        recordIds: { type: 'array', items: { type: 'string' } },
+        olderThanDays: { type: 'number' },
+        kind: { type: 'string', enum: ['turn', 'checkpoint', 'any'] },
+      },
+    },
+    _meta: { 'hermes/category': 'memory' },
   },
 
   {
@@ -517,7 +802,7 @@ export const TOOLS = [
   // ASYNC EXECUTOR lane — non-blocking dispatch for long-running jobs
   {
     name: 'executor_dispatch',
-    description: 'Fire-and-forget async executor. Spawns detached child process, returns jobId immediately. Poll executor_status for result. Use for long-running commands (Playwright, builds). Same args as executor_pool.',
+    description: 'Fire-and-forget async executor. Spawns detached child process, returns jobId immediately. Poll job_status for result. Use for long-running commands (Playwright, builds). Same args as executor_pool.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -538,7 +823,7 @@ export const TOOLS = [
   },
   {
     name: 'executor_status',
-    description: 'Poll status/result of a dispatched executor job. Returns status (queued/running/finished/failed) + result when done.',
+    description: 'POWER USER / legacy — prefer job_status for default agent/aggregator poll. Poll status/result of a dispatched executor job. Returns status (queued/running/finished/failed) + result when done.',
     inputSchema: {
       type: 'object',
       properties: { jobId: { type: 'string', description: 'Job ID from executor_dispatch.' } },
@@ -547,7 +832,7 @@ export const TOOLS = [
   },
   {
     name: 'executor_list',
-    description: 'List recent executor jobs (dispatched + pool). Shows status, verdict, timestamps.',
+    description: 'POWER USER / legacy — prefer job_status (mode=list) for default agent/aggregator poll. List recent executor jobs (dispatched + pool). Shows status, verdict, timestamps.',
     inputSchema: {
       type: 'object',
       properties: { limit: { type: 'number', description: 'Max results. Default 20.' } },
@@ -702,3 +987,9 @@ export const TOOLS = [
     inputSchema: { type: 'object', properties: {} },
   },
 ];
+
+/** Registered MCP tools (soft-deprecate metadata applied). Count must stay synced in AGENTS/clinerules/routing. */
+export const TOOLS: HermesToolDef[] = TOOL_DEFS.map(withHermesRoutingMeta);
+
+/** Live registered tool count — single truth for docs sync. */
+export const REGISTERED_TOOL_COUNT = TOOLS.length;

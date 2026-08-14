@@ -108,6 +108,40 @@ check(conflictAggregated.merged.verdict === 'MIXED', 'Conflict detected: MIXED')
 const resolution = resolveConflicts(conflictAggregated);
 check(resolution.verdict === 'NEEDS_PM_REVIEW', 'Conflict resolution: NEEDS_PM_REVIEW');
 check(resolution.requiresPmDecision === true, 'PM decision required: true');
+check(resolution.verdict !== 'PASS', 'Conflict resolution never silent PASS');
+
+// Test 2b: Majority complete with conflicts still never PASS (F-LLM-02)
+console.log('\nTest 2b: Majority complete with conflicts never PASS');
+const majorityConflictResults = [
+  mockChainResult('architect', 'complete', JSON.stringify({
+    verdict: 'PASS', blockers: [], non_blockers: ['ok'], next_action: 'Continue', confidence: 90, evidence: ['A'],
+  })),
+  mockChainResult('planner', 'complete', JSON.stringify({
+    verdict: 'PASS', blockers: [], non_blockers: ['ok'], next_action: 'Continue', confidence: 85, evidence: ['B'],
+  })),
+  mockChainResult('reviewer', 'blocked', JSON.stringify({
+    verdict: 'BLOCKED', blockers: ['Security issue'], non_blockers: [], next_action: 'Fix', confidence: 70, evidence: ['C'],
+  })),
+];
+const majorityAggregated = aggregateResults('TEST-002b', 'team_review', majorityConflictResults);
+check(majorityAggregated.merged.verdict === 'MIXED', 'Majority conflict aggregate: MIXED');
+const majorityResolution = resolveConflicts(majorityAggregated);
+check(majorityResolution.verdict !== 'PASS', 'Majority complete with conflicts is not PASS');
+check(majorityResolution.verdict === 'NEEDS_PM_REVIEW', 'Majority complete with conflicts → NEEDS_PM_REVIEW');
+
+// Test 2c: Timeout excluded from clean PASS (F-LLM-03)
+console.log('\nTest 2c: Timeout does not yield clean PASS');
+const timeoutAgg = aggregateResults('TEST-002c', 'team_review', [
+  mockChainResult('architect', 'complete', JSON.stringify({
+    verdict: 'PASS', blockers: [], non_blockers: ['ok'], next_action: 'Continue', confidence: 90, evidence: ['A'],
+  })),
+  mockChainResult('reviewer', 'timeout', JSON.stringify({
+    verdict: 'PASS', blockers: [], non_blockers: ['partial'], next_action: 'Continue', confidence: 40, evidence: ['B'],
+  })),
+]);
+check(timeoutAgg.merged.verdict !== 'PASS', 'Timeout aggregate is not PASS');
+check(timeoutAgg.merged.degraded === true, 'Timeout aggregate marked degraded');
+check(timeoutAgg.merged.verdict === 'PASS_WITH_GAPS', 'Timeout aggregate: PASS_WITH_GAPS');
 
 // Test 3: Shared context
 console.log('\nTest 3: Shared context');

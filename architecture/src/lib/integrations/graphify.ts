@@ -587,6 +587,320 @@ export interface GraphifyNotesResult {
   counts: { modules: number; routes: number; components: number; services: number; callflows: number };
 }
 
+/** MCP contracts — structure scan/query only; never PASS proof; never write memory_*. */
+export const GRAPHIFY_STATUS_CONTRACT = 'graphify_status/v1' as const;
+export const GRAPHIFY_QUERY_CONTRACT = 'graphify_query/v1' as const;
+
+export type GraphifyMcpFreshness = 'fresh' | 'stale_risk' | 'missing';
+
+const GRAPHIFY_BUILD_NEXT_STEP =
+  'No graph built yet. Run Dashboard → Build Graphify for this projectSlug, or POST /api/projects/build-graphify with { path, projectSlug }. Do not invent graph nodes or write graph output into memory_*.';
+
+const DEFAULT_QUERY_LIMIT = 40;
+const MAX_QUERY_LIMIT = 100;
+
+function toMcpFreshness(f: 'fresh' | 'stale' | 'missing'): GraphifyMcpFreshness {
+  if (f === 'stale') return 'stale_risk';
+  return f;
+}
+
+function graphArtifactPaths(outDir: string): {
+  graphPath: string;
+  reportPath: string;
+  treePath: string;
+  graphExists: boolean;
+  reportExists: boolean;
+  treeExists: boolean;
+} {
+  const graphPath = join(outDir, 'graph.json');
+  const reportPath = join(outDir, 'GRAPH_REPORT.md');
+  const treePath = join(outDir, 'GRAPH_TREE.html');
+  return {
+    graphPath,
+    reportPath,
+    treePath,
+    graphExists: existsSync(graphPath),
+    reportExists: existsSync(reportPath),
+    treeExists: existsSync(treePath),
+  };
+}
+
+export type GraphifyStatusMcpResult = {
+  ok: true;
+  contract: typeof GRAPHIFY_STATUS_CONTRACT;
+  projectSlug: string;
+  exists: boolean;
+  lastBuiltAt: string | null;
+  ageHours: number | null;
+  freshness: GraphifyMcpFreshness;
+  lifecycleStale?: boolean;
+  lifecycleReason?: string | null;
+  nodes: number | null;
+  edges: number | null;
+  outDir: string;
+  paths: {
+    graphPath: string;
+    reportPath: string;
+    treePath: string;
+    reportExists: boolean;
+    treeExists: boolean;
+  };
+  mayTreatAsPassProof: false;
+  nextStep?: string;
+  notes: string[];
+};
+
+/** Read-only MCP status — no CLI required; soft-fail when graph missing. */
+export function mcpGraphifyStatus(hermesRoot: string, projectSlug: string): GraphifyStatusMcpResult {
+  const slug = safeProjectSlug(projectSlug || '_hermes');
+  const outDir = graphifyOutputDir(hermesRoot, slug);
+  const paths = graphArtifactPaths(outDir);
+  const freshnessRaw = readGraphifyFreshness(outDir);
+  const freshness = toMcpFreshness(freshnessRaw.freshness);
+  const notes: string[] = [
+    'Graphify = code structure scan (FS sidecar). Layering: repo_* live > graphify_query structure > evidence_inspect > memory_*.',
+    'Never treat as PASS / current-state proof. Never auto-retain into memory_*.',
+  ];
+  let nodes: number | null = null;
+  let edges: number | null = null;
+  if (paths.graphExists) {
+    try {
+      const graph = JSON.parse(readFileSync(paths.graphPath, 'utf8')) as { nodes?: unknown[]; links?: unknown[] };
+      if (Array.isArray(graph.nodes)) nodes = graph.nodes.length;
+      if (Array.isArray(graph.links)) edges = graph.links.length;
+    } catch {
+      notes.push('graph.json present but unreadable JSON');
+    }
+  }
+  if (!paths.graphExists) {
+    notes.push(GRAPHIFY_BUILD_NEXT_STEP);
+  } else if (freshness === 'stale_risk') {
+    notes.push('Graph is stale_risk (age or lifecycle). Rebuild via Dashboard Build Graphify before relying on structure.');
+  }
+  return {
+    ok: true,
+    contract: GRAPHIFY_STATUS_CONTRACT,
+    projectSlug: slug,
+    exists: paths.graphExists,
+    lastBuiltAt: freshnessRaw.builtAt,
+    ageHours: freshnessRaw.ageHours === null ? null : Math.round(freshnessRaw.ageHours * 10) / 10,
+    freshness,
+    lifecycleStale: freshnessRaw.lifecycleStale,
+    lifecycleReason: freshnessRaw.lifecycleReason ?? null,
+    nodes,
+    edges,
+    outDir,
+    paths: {
+      graphPath: paths.graphPath,
+      reportPath: paths.reportPath,
+      treePath: paths.treePath,
+      reportExists: paths.reportExists,
+      treeExists: paths.treeExists,
+    },
+    mayTreatAsPassProof: false,
+    ...(paths.graphExists ? {} : { nextStep: GRAPHIFY_BUILD_NEXT_STEP }),
+    notes,
+  };
+}
+
+export type GraphifyQueryMcpInput = {
+  projectSlug: string;
+  path?: string;
+  prefix?: string;
+  keyword?: string;
+  folder?: string;
+  limit?: number;
+};
+
+export type GraphifyQueryNodeSummary = {
+  id: string;
+  label?: string;
+  path?: string;
+  kind?: string;
+};
+
+export type GraphifyQueryEdgeSummary = {
+  source: string;
+  target: string;
+  label?: string;
+};
+
+export type GraphifyQueryMcpResult = {
+  ok: true;
+  contract: typeof GRAPHIFY_QUERY_CONTRACT;
+  projectSlug: string;
+  exists: boolean;
+  freshness: GraphifyMcpFreshness;
+  lastBuiltAt: string | null;
+  graphPath: string | null;
+  query: { path?: string; prefix?: string; keyword?: string; folder?: string; limit: number };
+  matched: number;
+  truncated: boolean;
+  nodes: GraphifyQueryNodeSummary[];
+  edges: GraphifyQueryEdgeSummary[];
+  mayTreatAsPassProof: false;
+  nextStep?: string;
+  notes: string[];
+};
+
+function nodeStringField(node: Record<string, unknown>, key: string): string | undefined {
+  const v = node[key];
+  return typeof v === 'string' && v.trim() ? v.trim() : undefined;
+}
+
+function summarizeNode(node: Record<string, unknown>): GraphifyQueryNodeSummary {
+  const id = nodeStringField(node, 'id') || nodeStringField(node, 'path') || nodeStringField(node, 'label') || 'unknown';
+  const label = nodeStringField(node, 'label');
+  const path = nodeStringField(node, 'path') || nodeStringField(node, 'file') || nodeStringField(node, 'source');
+  const kind = nodeStringField(node, 'kind') || nodeStringField(node, 'type') || nodeStringField(node, 'group');
+  return {
+    id,
+    ...(label ? { label } : {}),
+    ...(path ? { path } : {}),
+    ...(kind ? { kind } : {}),
+  };
+}
+
+function nodeHaystack(node: Record<string, unknown>): string {
+  return Object.values(node)
+    .filter((v) => typeof v === 'string' || typeof v === 'number')
+    .join(' ')
+    .toLowerCase();
+}
+
+function normalizePathish(p: string): string {
+  return p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+/** Deterministic graph.json query — soft-fail if missing; never invents nodes. */
+export function mcpGraphifyQuery(hermesRoot: string, input: GraphifyQueryMcpInput): GraphifyQueryMcpResult {
+  const slug = safeProjectSlug(input.projectSlug || '_hermes');
+  const limitRaw = typeof input.limit === 'number' && Number.isFinite(input.limit) ? Math.floor(input.limit) : DEFAULT_QUERY_LIMIT;
+  const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, limitRaw));
+  const pathQ = typeof input.path === 'string' ? input.path.trim() : '';
+  const prefixQ = typeof input.prefix === 'string' ? input.prefix.trim() : '';
+  const keywordQ = typeof input.keyword === 'string' ? input.keyword.trim() : '';
+  const folderQ = typeof input.folder === 'string' ? input.folder.trim() : '';
+  const query = {
+    ...(pathQ ? { path: pathQ } : {}),
+    ...(prefixQ ? { prefix: prefixQ } : {}),
+    ...(keywordQ ? { keyword: keywordQ } : {}),
+    ...(folderQ ? { folder: folderQ } : {}),
+    limit,
+  };
+  const notes: string[] = [
+    'mayTreatAsPassProof=false — structure hint only; revalidate current-state with repo_*.',
+    'Do not write this result into memory_* / promote_to_evidence.',
+  ];
+  const status = mcpGraphifyStatus(hermesRoot, slug);
+  if (!status.exists) {
+    return {
+      ok: true,
+      contract: GRAPHIFY_QUERY_CONTRACT,
+      projectSlug: slug,
+      exists: false,
+      freshness: 'missing',
+      lastBuiltAt: null,
+      graphPath: status.paths.graphPath,
+      query,
+      matched: 0,
+      truncated: false,
+      nodes: [],
+      edges: [],
+      mayTreatAsPassProof: false,
+      nextStep: GRAPHIFY_BUILD_NEXT_STEP,
+      notes: [...notes, GRAPHIFY_BUILD_NEXT_STEP],
+    };
+  }
+
+  let rawNodes: Array<Record<string, unknown>> = [];
+  let rawLinks: Array<Record<string, unknown>> = [];
+  try {
+    const graph = JSON.parse(readFileSync(status.paths.graphPath, 'utf8')) as {
+      nodes?: Array<Record<string, unknown>>;
+      links?: Array<Record<string, unknown>>;
+    };
+    rawNodes = Array.isArray(graph.nodes) ? graph.nodes : [];
+    rawLinks = Array.isArray(graph.links) ? graph.links : [];
+  } catch {
+    return {
+      ok: true,
+      contract: GRAPHIFY_QUERY_CONTRACT,
+      projectSlug: slug,
+      exists: false,
+      freshness: 'missing',
+      lastBuiltAt: status.lastBuiltAt,
+      graphPath: status.paths.graphPath,
+      query,
+      matched: 0,
+      truncated: false,
+      nodes: [],
+      edges: [],
+      mayTreatAsPassProof: false,
+      nextStep: GRAPHIFY_BUILD_NEXT_STEP,
+      notes: [...notes, 'graph.json unreadable — rebuild Graphify; do not invent nodes.'],
+    };
+  }
+
+  const pathNorm = pathQ ? normalizePathish(pathQ) : '';
+  const prefixNorm = prefixQ ? normalizePathish(prefixQ) : '';
+  const folderNorm = folderQ ? normalizePathish(folderQ) : '';
+  const keywordNorm = keywordQ.toLowerCase();
+
+  const matchedNodes = rawNodes.filter((node) => {
+    const summary = summarizeNode(node);
+    const nodePath = summary.path ? normalizePathish(summary.path) : '';
+    const idNorm = normalizePathish(summary.id);
+    if (pathNorm && nodePath !== pathNorm && idNorm !== pathNorm) return false;
+    if (prefixNorm && !(nodePath.startsWith(prefixNorm) || idNorm.startsWith(prefixNorm))) return false;
+    if (folderNorm) {
+      const under =
+        nodePath === folderNorm ||
+        nodePath.startsWith(folderNorm + '/') ||
+        idNorm === folderNorm ||
+        idNorm.startsWith(folderNorm + '/');
+      if (!under) return false;
+    }
+    if (keywordNorm && !nodeHaystack(node).includes(keywordNorm)) return false;
+    return true;
+  });
+
+  const truncated = matchedNodes.length > limit;
+  const capped = matchedNodes.slice(0, limit).map(summarizeNode);
+  const idSet = new Set(capped.map((n) => n.id));
+  const edges: GraphifyQueryEdgeSummary[] = [];
+  for (const link of rawLinks) {
+    const source = typeof link.source === 'string' ? link.source : typeof link.from === 'string' ? link.from : '';
+    const target = typeof link.target === 'string' ? link.target : typeof link.to === 'string' ? link.to : '';
+    if (!source || !target) continue;
+    if (!idSet.has(source) && !idSet.has(target)) continue;
+    const label = typeof link.label === 'string' ? link.label : typeof link.type === 'string' ? link.type : undefined;
+    edges.push({ source, target, ...(label ? { label } : {}) });
+    if (edges.length >= limit) break;
+  }
+
+  if (status.freshness === 'stale_risk') {
+    notes.push('freshness=stale_risk — confirm critical paths with repo_read_file / repo_status.');
+  }
+
+  return {
+    ok: true,
+    contract: GRAPHIFY_QUERY_CONTRACT,
+    projectSlug: slug,
+    exists: true,
+    freshness: status.freshness,
+    lastBuiltAt: status.lastBuiltAt,
+    graphPath: status.paths.graphPath,
+    query,
+    matched: matchedNodes.length,
+    truncated,
+    nodes: capped,
+    edges,
+    mayTreatAsPassProof: false,
+    notes,
+  };
+}
+
 export function generateGraphifyNotes(
   hermesRoot: string,
   projectSlug: string,

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -67,11 +67,14 @@ test('parallel_composer_chain batch_audit is PM-gated and delegates to project f
     execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'ignore' });
     const autoDispatched = await handlers.parallel_composer_chain({ question: 'review large', mode: 'file_review', pmApproved: true, targets: Array.from({ length: 11 }, (_, i) => `many-${i}.ts`), roles: ['reviewer'], timeoutMs: 2000 }) as any;
     assert.equal(autoDispatched.status, 'queued');
-    assert.equal(autoDispatched.statusTool, 'parallel_composer_status');
+    assert.equal(autoDispatched.statusTool, 'job_status');
     assert.equal(autoDispatched.task.status, 'working');
     assert.equal(autoDispatched.pollIntervalMs, 5000);
     assert.equal(autoDispatched.autoDispatched, true);
     assert.equal(autoDispatched.estimatedRoleCalls, 11);
+    assert.equal(autoDispatched.contextLock?.frozen, true);
+    assert.ok(autoDispatched.contextLock?.snapshotPath);
+    assert.equal(autoDispatched.contextLock?.warning, null);
     let autoStatus = await handlers.parallel_composer_status({ jobId: autoDispatched.jobId }) as any;
     for (let i = 0; i < 40 && autoStatus.status !== 'finished' && autoStatus.status !== 'failed'; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -86,17 +89,29 @@ test('parallel_composer_chain batch_audit is PM-gated and delegates to project f
     assert.equal(teamReviewAutoDispatched.autoDispatched, true);
     assert.equal(teamReviewAutoDispatched.estimatedRoleCalls, 12);
     let teamReviewStatus = await handlers.parallel_composer_status({ jobId: teamReviewAutoDispatched.jobId }) as any;
-    for (let i = 0; i < 40 && teamReviewStatus.status !== 'finished' && teamReviewStatus.status !== 'failed'; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    for (let i = 0; i < 120 && teamReviewStatus.status !== 'finished' && teamReviewStatus.status !== 'failed'; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
       teamReviewStatus = await handlers.parallel_composer_status({ jobId: teamReviewAutoDispatched.jobId }) as any;
     }
     assert.equal(teamReviewStatus.status, 'finished');
+    assert.equal(teamReviewAutoDispatched.contextLock?.frozen, true);
+    assert.ok(teamReviewAutoDispatched.contextLock?.snapshotPath);
+    assert.equal(teamReviewAutoDispatched.contextLock?.warning, null);
 
     const dispatched = await handlers.parallel_composer_chain({ question: 'review async', mode: 'file_review', pmApproved: true, async: true, targets: ['safe.ts'], roles: ['reviewer'], timeoutMs: 2000 }) as any;
     assert.equal(dispatched.status, 'queued');
-    assert.equal(dispatched.statusTool, 'parallel_composer_status');
+    assert.equal(dispatched.statusTool, 'job_status');
+    assert.equal(dispatched.contextLock?.frozen, true);
+    assert.ok(dispatched.contextLock?.snapshotPath);
+    assert.equal(dispatched.contextLock?.warning, null);
+    // Snapshot must carry structured scan.fileBlocks for file_review consume
+    assert.ok(existsSync(dispatched.contextLock.snapshotPath));
+    const snapJson = JSON.parse(readFileSync(dispatched.contextLock.snapshotPath, 'utf8'));
+    assert.equal(snapJson.version, 1);
+    assert.ok(Array.isArray(snapJson.scan?.fileBlocks));
+    assert.ok(snapJson.scan.fileBlocks.some((b: any) => String(b.path).includes('safe.ts')));
     let asyncStatus = await handlers.parallel_composer_status({ jobId: dispatched.jobId }) as any;
-    for (let i = 0; i < 20 && asyncStatus.status !== 'finished' && asyncStatus.status !== 'failed'; i += 1) {
+    for (let i = 0; i < 40 && asyncStatus.status !== 'finished' && asyncStatus.status !== 'failed'; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 50));
       asyncStatus = await handlers.parallel_composer_status({ jobId: dispatched.jobId }) as any;
     }
@@ -105,6 +120,38 @@ test('parallel_composer_chain batch_audit is PM-gated and delegates to project f
     assert.equal(asyncStatus.result, undefined);
     const asyncStatusVerbose = await handlers.parallel_composer_status({ jobId: dispatched.jobId, verbose: true }) as any;
     assert.equal(asyncStatusVerbose.result.mode, 'file_review');
+    assert.equal(asyncStatusVerbose.result.contextLock?.frozen, true);
+    assert.equal(asyncStatusVerbose.result.liveEvidenceAppended, false);
+
+    const batchAsync = await handlers.parallel_composer_chain({
+      question: 'audit async freeze',
+      mode: 'batch_audit',
+      pmApproved: true,
+      async: true,
+      includePaths: ['.'],
+      patterns: ['safe'],
+      roles: ['reviewer'],
+      judgeMode: 'heuristic',
+      maxBatches: 1,
+      batchSize: 1,
+      timeoutMs: 2000,
+    }) as any;
+    assert.equal(batchAsync.status, 'queued');
+    assert.equal(batchAsync.contextLock?.frozen, true);
+    assert.ok(batchAsync.contextLock?.snapshotPath);
+    assert.equal(batchAsync.contextLock?.warning, null);
+    const batchSnap = JSON.parse(readFileSync(batchAsync.contextLock.snapshotPath, 'utf8'));
+    assert.ok(Array.isArray(batchSnap.scan?.fileBlocks));
+    let batchStatus = await handlers.parallel_composer_status({ jobId: batchAsync.jobId }) as any;
+    for (let i = 0; i < 40 && batchStatus.status !== 'finished' && batchStatus.status !== 'failed'; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      batchStatus = await handlers.parallel_composer_status({ jobId: batchAsync.jobId }) as any;
+    }
+    assert.equal(batchStatus.status, 'finished');
+    const batchVerbose = await handlers.parallel_composer_status({ jobId: batchAsync.jobId, verbose: true }) as any;
+    assert.equal(batchVerbose.result.mode, 'batch_audit');
+    assert.equal(batchVerbose.result.contextLock?.frozen, true);
+    assert.equal(batchVerbose.result.liveEvidenceAppended, false);
 
     writeFileSync(join(repo, 'ok.js'), 'const ok = true;\n');
     execFileSync('git', ['add', 'ok.js'], { cwd: repo, stdio: 'ignore' });
@@ -225,6 +272,9 @@ test('batch_audit capacity skip and truncation downgrade confirmed findings', as
     assert.equal(result.pipelineNotes.some((n) => n.type === 'truncated_file'), true);
     assert.equal(result.findings[0].sourceStatus, 'unverified');
     assert.equal(result.finalJudge.degraded, true);
+    // F-LLM-01/09: degraded aggregate must not remain a clean pass
+    assert.notEqual(result.finalJudge.verdict, 'pass');
+    assert.equal(result.finalJudge.verdict, 'needs_review');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

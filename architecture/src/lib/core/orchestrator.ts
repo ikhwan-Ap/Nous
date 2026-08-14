@@ -746,9 +746,11 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
   const earlyChallengeSignal = detectChallenge(question);
   const detailRequest = userRequestedDetail(question);
   const lifecycleStatusQuestion = isLifecycleStatusQuestion(question);
-  // Project Context Router v2: if subject is project-specific (smartpos/hermes), block the LLM-general path
+  // Project Context Router v2: if subject is a known project slug (or hermes), block the LLM-general path
   // entirely so we never invent answers when project evidence should be used. Falls through to project search.
-  const projectSpecific = projectContext.subjectProject === 'smartpos' || projectContext.subjectProject === 'hermes';
+  // Note: SmartPOS override resolves to my-monorepo via resolveProjectAlias — never compare literal "smartpos".
+  const projectSpecific =
+    projectContext.subjectProject !== 'general' && projectContext.subjectProject !== 'unknown';
   const isGeneralPath = !projectSpecific && (effectiveScope.mode === 'off_topic' || effectiveScope.mode === 'general_tech');
   if (isGeneralPath) {
     if (!earlyChallengeSignal && !detailRequest && !lifecycleStatusQuestion) {

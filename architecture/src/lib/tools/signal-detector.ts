@@ -15,6 +15,9 @@ export type SignalDetectionInput = {
   projectSlug?: string;
 };
 
+/** Agent-facing routing lane (derived from tier; does not replace SignalTier). */
+export type SignalLane = 'chat' | 'analyze' | 'execute';
+
 export type SignalDetectionResult = {
   tier: SignalTier;
   handler: 'nous_direct' | 'nous_composer_single' | 'executor_pool' | 'composer_chain' | 'composer_chain_pm_gate' | 'cache_return';
@@ -24,6 +27,14 @@ export type SignalDetectionResult = {
   reason: string;
   matchedRules: SignalRuleMatch[];
   timestamp: number;
+  /** Worker-first routing hints (additive; does not remove existing fields). */
+  preferredTools: string[];
+  /** True for HEAVY/CRITICAL/MECHANICAL — do not use synthesize_with_role / compose_context alone. */
+  avoidDirectLlm: boolean;
+  /** Agent-facing lane: LIGHT|MEDIUM|CACHED → chat; HEAVY|CRITICAL → analyze; MECHANICAL → execute. */
+  lane: SignalLane;
+  /** Short agent instruction for the lane (honor preferredTools / avoidDirectLlm). */
+  oneLiner: string;
 };
 
 export function detectSignal(input: SignalDetectionInput): SignalDetectionResult {
@@ -40,6 +51,7 @@ export function detectSignal(input: SignalDetectionInput): SignalDetectionResult
       reason: 'Cache hit — reuse previous result',
       matchedRules: [],
       timestamp: now,
+      ...routingHintsFor('SIGNAL_CACHED'),
     };
   }
 
@@ -55,6 +67,81 @@ export function detectSignal(input: SignalDetectionInput): SignalDetectionResult
     reason: buildReason(tier, matchedRules, inputSize),
     matchedRules,
     timestamp: now,
+    ...routingHintsFor(tier),
+  };
+}
+
+/** Map internal SignalTier → agent-facing lane (additive label only). */
+export function laneFor(tier: SignalTier): SignalLane {
+  if (tier === 'SIGNAL_MECHANICAL') return 'execute';
+  if (tier === 'SIGNAL_HEAVY' || tier === 'SIGNAL_CRITICAL') return 'analyze';
+  return 'chat'; // LIGHT, MEDIUM, CACHED
+}
+
+function oneLinerFor(lane: SignalLane, tier: SignalTier): string {
+  switch (lane) {
+    case 'chat':
+      return 'Lane chat: answer direct or compose_context + synthesize_with_role once; escalate multi-file/audit/feature work.';
+    case 'analyze':
+      return tier === 'SIGNAL_CRITICAL'
+        ? 'Lane analyze: run action_gate + mission_boundary_check first, then parallel_composer_chain / composer_chain; do not synthesize_with_role.'
+        : 'Lane analyze: use parallel_composer_chain or composer_chain; do not synthesize_with_role.';
+    case 'execute':
+      return 'Lane execute: executor_pool / executor_dispatch only (pmApproved + allowedFiles); poll job_status; do not synthesize_with_role.';
+  }
+}
+
+function routingHintsFor(
+  tier: SignalTier,
+): Pick<SignalDetectionResult, 'preferredTools' | 'avoidDirectLlm' | 'lane' | 'oneLiner'> {
+  const lane = laneFor(tier);
+  const oneLiner = oneLinerFor(lane, tier);
+  switch (tier) {
+    case 'SIGNAL_LIGHT':
+      return { preferredTools: [], avoidDirectLlm: false, lane, oneLiner };
+    case 'SIGNAL_MEDIUM':
+      return { preferredTools: ['compose_context', 'synthesize_with_role'], avoidDirectLlm: false, lane, oneLiner };
+    case 'SIGNAL_MECHANICAL':
+      return { preferredTools: ['executor_pool', 'executor_dispatch', 'job_status'], avoidDirectLlm: true, lane, oneLiner };
+    case 'SIGNAL_HEAVY':
+      return { preferredTools: ['composer_chain', 'parallel_composer_chain', 'job_status'], avoidDirectLlm: true, lane, oneLiner };
+    case 'SIGNAL_CRITICAL':
+      return {
+        preferredTools: ['action_gate', 'mission_boundary_check', 'parallel_composer_chain', 'job_status'],
+        avoidDirectLlm: true,
+        lane,
+        oneLiner,
+      };
+    case 'SIGNAL_CACHED':
+      return { preferredTools: [], avoidDirectLlm: false, lane, oneLiner };
+  }
+}
+
+/** HEAVY / CRITICAL / MECHANICAL → workers only; synthesize_with_role must refuse. */
+export function isWorkerFirstTier(tier: SignalTier): boolean {
+  return tier === 'SIGNAL_HEAVY' || tier === 'SIGNAL_CRITICAL' || tier === 'SIGNAL_MECHANICAL';
+}
+
+export type SynthesizeWorkerFirstRefusal = {
+  ok: false;
+  blocked: true;
+  reason: 'worker_first';
+  avoidDirectLlm: true;
+  preferredTools: string[];
+  signalTier: SignalTier;
+  message: string;
+};
+
+/** Structured refusal for synthesize_with_role when signal is worker-first. */
+export function synthesizeWorkerFirstRefusal(signal: SignalDetectionResult): SynthesizeWorkerFirstRefusal {
+  return {
+    ok: false,
+    blocked: true,
+    reason: 'worker_first',
+    avoidDirectLlm: true,
+    preferredTools: signal.preferredTools,
+    signalTier: signal.tier,
+    message: 'Use composer/executor workers; synthesize_with_role is MEDIUM-only.',
   };
 }
 

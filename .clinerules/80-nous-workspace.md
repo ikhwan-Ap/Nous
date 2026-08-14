@@ -7,13 +7,17 @@ Agent-owned workspace. Local only, do not commit.
 ```
 projects/<slug>/
 ├── nous-workspace/
-│   ├── WORKSPACE.md    ← state: active plans, blocked, notes; must say root AGENTS.md is followed first
-│   ├── plans/          ← plans written from PM brief or own initiative
-│   └── achieved/       ← done plans, moved here on completion
+│   ├── WORKSPACE.md       ← state: active plans, blocked, notes; must say root AGENTS.md is followed first
+│   ├── INDEX_EVIDENCE.md  ← hermes: human map of evidence/smoke/graphify (see MCP_LAYER_FOLDERS.md)
+│   ├── plans/             ← plans written from PM brief or own initiative
+│   └── achieved/          ← done plans, moved here on completion
 ├── runtime/
-│   └── evidence/       ← runtime proof: JSON, screenshots, reports, composer/executor artifacts
-└── test/               ← agent-owned test runners/scripts for proof; keep here unless PM asks for repo test suite
+│   ├── evidence/          ← proof: audits, smoke/, composer/executor/jobs
+│   └── graphify/          ← code graph ONLY (not memory dumps)
+└── test/                  ← agent-owned test runners/scripts for proof; keep here unless PM asks for repo test suite
 ```
+
+Hermes index: `projects/hermes/nous-workspace/INDEX_EVIDENCE.md`. Skill: `skills/governance/hermes-workspace/SKILL.md`.
 
 ## Strict Rules
 
@@ -52,7 +56,7 @@ External project source code lives outside Hermes repo. To get file paths/conten
 
 | Need | Method |
 |------|--------|
-| File list | Query graphify manifest: `projects/<slug>/.graphify/manifest.json` → keys = relative paths |
+| File list | Prefer live FS / `repo_*`. Graphify (structure only): `projects/<slug>/runtime/graphify/graph.json` (legacy `.graphify/` read fallback; may be stale) |
 | Browse dirs | `GET /api/browse-dirs?path=<relative-from-workspaceRoot>` (workspaceRoot = `D:\App\laragon\www`) |
 | Source root | `<workspaceRoot>/<path>` (e.g. `D:\App\laragon\www\JS-Project\my-monorepo`) |
 | Read file | Direct filesystem read: `<sourceRoot>/<relative-path>` |

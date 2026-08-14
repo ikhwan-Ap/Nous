@@ -1,11 +1,13 @@
 import pg from 'pg';
-import type { EventPersistResult, HermesEventInput, PendingEventsResult, StoredHermesEvent } from './types.js';
+import { validateEventEnvelope } from '../lifecycle/contracts.js';
+import type { EventPersistResult, HermesEventInput, PendingEventsResult, PersistableHermesEvent, StoredHermesEvent } from './types.js';
 import { enforcePayloadCap, redactPayload } from './redact.js';
-import { isHermesEventType } from './types.js';
+import { isHermesEventType, isLifecycleEvent } from './types.js';
 
 const { Pool } = pg;
 
-type PoolLike = { connect(): Promise<any>; end?(): Promise<void> };
+type QueryClient = { query(sql: string, params?: unknown[]): Promise<{ rows: any[] }>; release?(): void };
+type PoolLike = { connect(): Promise<QueryClient>; end?(): Promise<void>; on?(event: 'error', listener: (error: Error) => void): void };
 
 let sharedPool: PoolLike | null = null;
 let sharedPoolUrl: string | null = null;
@@ -13,27 +15,65 @@ let sharedPoolUrl: string | null = null;
 export const HERMES_EVENTS_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS hermes_events (
   id BIGSERIAL PRIMARY KEY,
+  idempotency_key VARCHAR(200),
+  host_event_id VARCHAR(160),
+  project_id TEXT,
   event_type VARCHAR(80) NOT NULL,
+  event_class VARCHAR(40),
   source VARCHAR(80) NOT NULL,
   subject_type VARCHAR(40),
-  subject_id VARCHAR(120),
-  task_id UUID,
-  session_id VARCHAR(100),
+  subject_id VARCHAR(160),
+  task_id TEXT,
+  run_id VARCHAR(160),
+  session_id VARCHAR(160),
+  causation_id VARCHAR(160),
+  correlation_id VARCHAR(160),
+  generation INTEGER NOT NULL DEFAULT 0,
+  trust_level VARCHAR(20),
   payload JSONB NOT NULL,
+  occurred_at TIMESTAMPTZ DEFAULT NOW(),
+  received_at TIMESTAMPTZ DEFAULT NOW(),
   created_at TIMESTAMPTZ DEFAULT NOW(),
   consumed_at TIMESTAMPTZ
 );
+ALTER TABLE hermes_events
+  ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(200),
+  ADD COLUMN IF NOT EXISTS host_event_id VARCHAR(160),
+  ADD COLUMN IF NOT EXISTS project_id TEXT,
+  ADD COLUMN IF NOT EXISTS event_class VARCHAR(40),
+  ADD COLUMN IF NOT EXISTS run_id VARCHAR(160),
+  ADD COLUMN IF NOT EXISTS causation_id VARCHAR(160),
+  ADD COLUMN IF NOT EXISTS correlation_id VARCHAR(160),
+  ADD COLUMN IF NOT EXISTS generation INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS trust_level VARCHAR(20),
+  ADD COLUMN IF NOT EXISTS occurred_at TIMESTAMPTZ DEFAULT NOW(),
+  ADD COLUMN IF NOT EXISTS received_at TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE hermes_events ALTER COLUMN task_id TYPE TEXT USING task_id::text;
+ALTER TABLE hermes_events ALTER COLUMN subject_id TYPE VARCHAR(160);
+ALTER TABLE hermes_events ALTER COLUMN session_id TYPE VARCHAR(160);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_hermes_events_idempotency ON hermes_events (idempotency_key) WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_events_unconsumed ON hermes_events (created_at) WHERE consumed_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_events_type_created ON hermes_events (event_type, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_subject ON hermes_events (subject_type, subject_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_task ON hermes_events (task_id, created_at DESC) WHERE task_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_events_correlation ON hermes_events (correlation_id) WHERE correlation_id IS NOT NULL;
 `;
 
-function getPool(databaseUrl = process.env.HERMES_DATABASE_URL || ''): PoolLike | null {
+export function createHermesEventPool(
+  databaseUrl: string,
+  create: (options: Record<string, unknown>) => PoolLike = (options) => new Pool(options) as unknown as PoolLike,
+): PoolLike | null {
+  if (!databaseUrl) return null;
+  const pool = create({ connectionString: databaseUrl, max: 4, idleTimeoutMillis: 30_000, allowExitOnIdle: true });
+  pool.on?.('error', () => undefined);
+  return pool;
+}
+
+function getPool(databaseUrl: string): PoolLike | null {
   if (!databaseUrl) return null;
   if (sharedPool && sharedPoolUrl === databaseUrl) return sharedPool;
   if (sharedPool?.end) sharedPool.end().catch(() => undefined);
-  sharedPool = new Pool({ connectionString: databaseUrl, max: 4, idleTimeoutMillis: 30_000 }) as unknown as PoolLike;
+  sharedPool = createHermesEventPool(databaseUrl);
   sharedPoolUrl = databaseUrl;
   return sharedPool;
 }
@@ -46,26 +86,34 @@ export async function closeHermesEventPool(): Promise<void> {
 }
 
 export async function withHermesEventClient<T>(
-  fn: (client: any) => Promise<T>,
+  fn: (client: QueryClient) => Promise<T>,
   databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  injectedClient?: QueryClient,
 ): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+  if (injectedClient) {
+    try {
+      return { ok: true, value: await fn(injectedClient) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
   const pool = getPool(databaseUrl);
   if (!pool) return { ok: false, error: 'no_database_url' };
-  let client: any = null;
+  let client: QueryClient | null = null;
   try {
     client = await pool.connect();
     return { ok: true, value: await fn(client) };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   } finally {
-    if (client) client.release?.();
+    client?.release?.();
   }
 }
 
-export async function ensureHermesEventsTable(databaseUrl = process.env.HERMES_DATABASE_URL || ''): Promise<{ ok: true } | { ok: false; error: string }> {
-  const result = await withHermesEventClient(async (client) => {
-    await client.query(HERMES_EVENTS_SCHEMA_SQL);
-  }, databaseUrl);
+export async function ensureHermesEventsTable(databaseUrl = process.env.HERMES_DATABASE_URL || '', client?: QueryClient): Promise<{ ok: true } | { ok: false; error: string }> {
+  const result = await withHermesEventClient(async (current) => {
+    await current.query(HERMES_EVENTS_SCHEMA_SQL);
+  }, databaseUrl, client);
   return result.ok ? { ok: true } : { ok: false, error: result.error };
 }
 
@@ -81,48 +129,111 @@ export function normalizeStoredHermesEvent(row: Record<string, unknown>): Stored
     payload: row.payload,
     createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
     consumedAt: row.consumed_at ? (row.consumed_at instanceof Date ? row.consumed_at.toISOString() : String(row.consumed_at)) : null,
+    idempotencyKey: row.idempotency_key ? String(row.idempotency_key) : null,
+    hostEventId: row.host_event_id ? String(row.host_event_id) : null,
+    projectId: row.project_id ? String(row.project_id) : null,
+    runId: row.run_id ? String(row.run_id) : null,
+    eventClass: row.event_class ? String(row.event_class) : null,
+    causationId: row.causation_id ? String(row.causation_id) : null,
+    correlationId: row.correlation_id ? String(row.correlation_id) : null,
+    generation: Number(row.generation ?? 0),
+    trustLevel: row.trust_level ? String(row.trust_level) : null,
+    receivedAt: row.received_at ? (row.received_at instanceof Date ? row.received_at.toISOString() : String(row.received_at)) : null,
   };
 }
 
-export async function appendHermesEvent<TPayload extends Record<string, unknown>>(
-  event: HermesEventInput<TPayload>,
-  opts: { databaseUrl?: string; ensureSchema?: boolean } = {},
+type AppendOptions = { databaseUrl?: string; ensureSchema?: boolean; client?: QueryClient };
+
+export async function appendHermesEvent(
+  event: PersistableHermesEvent,
+  opts: AppendOptions = {},
 ): Promise<EventPersistResult> {
-  if (!isHermesEventType(event.eventType)) return { ok: false, error: `event_type_not_allowed:${event.eventType}` };
+  const lifecycle = isLifecycleEvent(event);
+  if (lifecycle) {
+    const validation = validateEventEnvelope(event);
+    if (!validation.ok) return { ok: false, status: 'failed', error: validation.errors.map((item) => item.code).join(',') };
+  } else if (!isHermesEventType(event.eventType)) {
+    return { ok: false, status: 'failed', error: `event_type_not_allowed:${event.eventType}` };
+  }
+
   const redactedPayload = redactPayload(event.payload);
   const capped = enforcePayloadCap(redactedPayload);
-  if (!capped.ok) return { ok: false, error: capped.error };
-  const databaseUrl = opts.databaseUrl || process.env.HERMES_DATABASE_URL || '';
+  if (!capped.ok) return { ok: false, status: 'failed', error: capped.error };
+  const databaseUrl = opts.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '';
   if (opts.ensureSchema) {
-    const ensured = await ensureHermesEventsTable(databaseUrl);
-    if (!ensured.ok) return ensured;
+    const ensured = await ensureHermesEventsTable(databaseUrl, opts.client);
+    if (!ensured.ok) return { ok: false, status: 'degraded', error: ensured.error };
   }
+
+  const fields = lifecycle ? {
+    idempotencyKey: event.idempotencyKey,
+    hostEventId: event.hostEventId,
+    projectId: event.projectId,
+    eventType: event.type,
+    eventClass: event.eventClass,
+    source: event.source,
+    subjectType: event.subject.type,
+    subjectId: event.subject.id,
+    taskId: event.taskId ?? null,
+    runId: event.runId ?? null,
+    sessionId: event.sessionId,
+    causationId: event.causationId ?? null,
+    correlationId: event.correlationId,
+    generation: event.generation,
+    trustLevel: event.trustLevel,
+    occurredAt: event.occurredAt,
+    receivedAt: event.receivedAt,
+  } : {
+    idempotencyKey: null,
+    hostEventId: null,
+    projectId: null,
+    eventType: event.eventType,
+    eventClass: null,
+    source: event.source,
+    subjectType: event.subjectType ?? null,
+    subjectId: event.subjectId ?? null,
+    taskId: event.taskId ?? null,
+    runId: null,
+    sessionId: event.sessionId ?? null,
+    causationId: null,
+    correlationId: null,
+    generation: 0,
+    trustLevel: null,
+    occurredAt: event.createdAt?.toISOString() ?? null,
+    receivedAt: null,
+  };
+
   const result = await withHermesEventClient(async (client) => {
+    const params = [
+      fields.idempotencyKey, fields.hostEventId, fields.projectId, fields.eventType, fields.eventClass,
+      fields.source, fields.subjectType, fields.subjectId, fields.taskId, fields.runId, fields.sessionId,
+      fields.causationId, fields.correlationId, fields.generation, fields.trustLevel,
+      JSON.stringify(capped.payload), fields.occurredAt, fields.receivedAt,
+    ];
     const inserted = await client.query(
-      `INSERT INTO hermes_events (event_type, source, subject_type, subject_id, task_id, session_id, payload, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, COALESCE($8::timestamptz, NOW()))
+      `INSERT INTO hermes_events (
+         idempotency_key, host_event_id, project_id, event_type, event_class, source, subject_type, subject_id,
+         task_id, run_id, session_id, causation_id, correlation_id, generation, trust_level, payload, occurred_at, received_at, created_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,COALESCE($17::timestamptz,NOW()),COALESCE($18::timestamptz,NOW()),COALESCE($18::timestamptz,NOW()))
+       ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
        RETURNING id`,
-      [
-        event.eventType,
-        event.source,
-        event.subjectType ?? null,
-        event.subjectId ?? null,
-        event.taskId ?? null,
-        event.sessionId ?? null,
-        JSON.stringify(capped.payload),
-        event.createdAt?.toISOString() ?? null,
-      ],
+      params,
     );
-    return String(inserted.rows[0]?.id);
-  }, databaseUrl);
-  if (!result.ok) return { ok: false, error: result.error };
-  return { ok: true, eventId: result.value, event: { ...event, payload: capped.payload } };
+    if (inserted.rows[0]?.id) return { id: String(inserted.rows[0].id), status: 'success' as const };
+    if (!fields.idempotencyKey) throw new Error('insert_returned_no_id');
+    const existing = await client.query('SELECT id FROM hermes_events WHERE idempotency_key = $1', [fields.idempotencyKey]);
+    if (!existing.rows[0]?.id) throw new Error('deduped_event_not_found');
+    return { id: String(existing.rows[0].id), status: 'deduped' as const };
+  }, databaseUrl, opts.client);
+  if (!result.ok) return { ok: false, status: 'degraded', error: result.error };
+  if (result.value.status === 'deduped') return { ok: true, status: 'deduped', eventId: result.value.id };
+  return { ok: true, status: 'success', eventId: result.value.id, event: { ...event, payload: capped.payload } as PersistableHermesEvent };
 }
 
 export async function getPendingEvents(opts: { databaseUrl?: string; limit?: number; sessionId?: string; markConsumed?: boolean } = {}): Promise<PendingEventsResult> {
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
   const markConsumed = opts.markConsumed ?? true;
-  const databaseUrl = opts.databaseUrl || process.env.HERMES_DATABASE_URL || '';
+  const databaseUrl = opts.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '';
   const result = await withHermesEventClient(async (client) => {
     await client.query('BEGIN');
     try {
@@ -154,7 +265,7 @@ export async function getEventsAfterId(afterId: string, opts: { databaseUrl?: st
   if (!/^\d+$/.test(afterId)) return { ok: false, error: 'invalid_event_id' };
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
   const eventTypes = (opts.eventTypes || []).filter(isHermesEventType);
-  const databaseUrl = opts.databaseUrl || process.env.HERMES_DATABASE_URL || '';
+  const databaseUrl = opts.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '';
   const result = await withHermesEventClient(async (client) => {
     const params: unknown[] = [afterId, limit];
     const typeClause = eventTypes.length ? 'AND event_type = ANY($3::varchar[])' : '';
@@ -173,7 +284,7 @@ export async function getEventsAfterId(afterId: string, opts: { databaseUrl?: st
 
 export async function getEventsByTask(taskId: string, opts: { databaseUrl?: string; limit?: number } = {}): Promise<PendingEventsResult> {
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
-  const databaseUrl = opts.databaseUrl || process.env.HERMES_DATABASE_URL || '';
+  const databaseUrl = opts.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '';
   const result = await withHermesEventClient(async (client) => {
     const selected = await client.query(
       `SELECT * FROM hermes_events

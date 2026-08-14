@@ -5,7 +5,8 @@ import { recallMemory, trustTier } from '../conversation/memory.js';
 import { searchSourcesForTopic, searchSources, buildContext } from '../search/search.js';
 import { getRegistryIndex } from '../search/registry-index.js';
 import { type ArtifactRegistry, type RoleOutput } from '../persistence/artifact-registry.js';
-import { prioritizedTrim } from '../context/tokenizer.js';
+import { prioritizedTrimDetailed } from '../context/tokenizer.js';
+import { deriveContextIntegrity } from '../context/context-integrity.js';
 import { scanProjectFiles, type ContextCompleteness } from '../search/file-scanner.js';
 import { checkGraphifyStatus, graphifyEvidenceSnippet, runGraphifyQuery } from '../integrations/graphify.js';
 import { planExternalWorkerBatches, runReadOnlyEvidenceWorker, summarizeExternalWorkerEvidence, type ExternalWorkerTool } from '../integrations/external-worker.js';
@@ -16,6 +17,8 @@ export type ChainOptions = {
   role: ContextPackRole;
   caseId?: string;
   context?: string;
+  /** When true with non-empty context, skip live pack rebuild / file re-scan / re-trim. */
+  frozenContext?: boolean;
   evidenceMode?: 'packet_only' | 'project_evidence' | 'hybrid';
   maxContextChars?: number;
   targets?: string[];
@@ -50,6 +53,14 @@ export type ChainResult = {
   actualModel?: string;
   executorResult?: { patchesApplied: number; status: string };
   contextCompleteness?: ContextCompleteness;
+  /** True when file evidence or pack budget clipped context for this role. */
+  contextTruncated?: boolean;
+  /** Alias honesty flag — truncated/compacted context is degraded evidence. */
+  degraded?: boolean;
+  clippedPaths?: string[];
+  contextIntegrityReasons?: string[];
+  /** Live evidence appended after frozen pack — forces degraded / blocks auto-promote. */
+  liveEvidenceAppended?: boolean;
 };
 
 export type ChainDeps = {
@@ -182,8 +193,12 @@ async function buildRichContext(question: string, role: ContextPackRole, deps: C
   return context;
 }
 
-async function gatherReadOnlyWorkerEvidence(question: string, role: ContextPackRole, context: string, deps: ChainDeps, options: ChainOptions, caseId: string): Promise<{ text: string; summary: string; count: number }> {
+async function gatherReadOnlyWorkerEvidence(question: string, role: ContextPackRole, context: string, deps: ChainDeps, options: ChainOptions, caseId: string): Promise<{ text: string; summary: string; count: number; skippedForFreeze?: boolean }> {
   if (!options.evidenceWorkers) return { text: '', summary: '', count: 0 };
+  // PRODUCTION honesty: under frozenContext, do not live-append worker evidence.
+  if (options.frozenContext === true) {
+    return { text: '', summary: 'skipped_under_frozen_context', count: 0, skippedForFreeze: true };
+  }
   const batches = planExternalWorkerBatches({
     hermesRoot: deps.hermesRoot,
     role,
@@ -381,10 +396,14 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
   const workerEvidence = await gatherReadOnlyWorkerEvidence(options.question, role, context, deps, options, caseId);
   if (workerEvidence.text) context = `${context}\n\n${workerEvidence.text}`;
 
+  let packTrimmed = false;
   if (options.maxContextChars && options.maxContextChars > 0) {
-    context = prioritizedTrim(context, Math.floor(options.maxContextChars / 4), options.question);
+    const trimmed = prioritizedTrimDetailed(context, Math.floor(options.maxContextChars / 4), options.question);
+    context = trimmed.text;
+    packTrimmed = trimmed.truncated;
   }
-   
+  const integrity = deriveContextIntegrity(scanned.completeness, { packTrimmed });
+
   const singleRoleTimeoutMs = clampInt(Number(process.env.HERMES_COMPOSER_SINGLE_TIMEOUT_MS), 60_000, 5_000, 180_000);
   const singleRoleCtrl = new AbortController();
   const singleRoleStart = Date.now();
@@ -399,6 +418,11 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
   const latencyMs = llmResult.elapsedMs;
   const answer = llmResult.content;
   const actualModel = llmResult.model;
+  const llmTruncated = Boolean(
+    (llmResult as LlmResponse).contextTruncated === true || (llmResult as LlmResponse).degraded === true,
+  );
+  const contextTruncated = integrity.contextTruncated || llmTruncated;
+  const degraded = integrity.degraded || llmTruncated;
 
   if (!answer) {
     const timeoutOutput: RoleOutput = {
@@ -440,7 +464,7 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
     requiresPmApproval: role === 'planner',
     pmApprovalReason: role === 'planner' ? 'Planner output needs PM approval before execution.' : undefined,
     artifactPath: '',
-    artifactJson: JSON.stringify({ question: options.question, role, route_verdict: route.verdict, contextLength: context.length, latencyMs, evidenceMode, actualModel, evidenceWorkers: { enabled: Boolean(options.evidenceWorkers), count: workerEvidence.count, summary: workerEvidence.summary } }),
+    artifactJson: JSON.stringify({ question: options.question, role, route_verdict: route.verdict, contextLength: context.length, latencyMs, evidenceMode, actualModel, evidenceWorkers: { enabled: Boolean(options.evidenceWorkers), count: workerEvidence.count, summary: workerEvidence.summary }, contextTruncated, degraded, clippedPaths: integrity.clippedPaths }),
     summary: answer,
     evidenceLinks: ctxPack.evidence.hits.map(h => h.path),
     trustLabel: route.verdict === 'needs_pm_review' ? 'draft' : 'candidate',
@@ -461,6 +485,13 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
     elapsedMs: latencyMs,
     actualModel,
     contextCompleteness: scanned.completeness,
+    contextTruncated,
+    degraded,
+    clippedPaths: integrity.clippedPaths,
+    contextIntegrityReasons: [
+      ...integrity.reasons,
+      ...(llmTruncated ? ['llm_input_context_sliced'] : []),
+    ],
     ...suggestion,
   };
 
@@ -671,15 +702,20 @@ export function makeFinalDecision(
     }
   }
   
-  // Override with aggregated verdict if available
+  // Override with aggregated verdict if available — never let quality alone wash gaps/conflicts into PASS.
   if (aggregatedVerdict === 'FAIL') {
     verdict = 'FAIL';
     confidence = Math.min(confidence, aggregatedConfidence || 0);
     reasoning += ' Aggregated verdict: FAIL.';
-  } else if (aggregatedVerdict === 'NEEDS_PM_REVIEW') {
+  } else if (
+    aggregatedVerdict === 'NEEDS_PM_REVIEW'
+    || aggregatedVerdict === 'PASS_WITH_GAPS'
+    || aggregatedVerdict === 'MIXED'
+    || aggregatedVerdict === 'BLOCKED'
+  ) {
     if (verdict === 'PASS') {
       verdict = 'NEEDS_PM_REVIEW';
-      reasoning += ' Aggregated verdict: NEEDS_PM_REVIEW.';
+      reasoning += ` Aggregated verdict: ${aggregatedVerdict} (clean PASS forbidden).`;
     }
   }
   
@@ -703,22 +739,42 @@ export async function runParallelComposerChain(
   modelFallbacks?: Record<string, string[]>,
   runOptions: ParallelRunOptions = {}
 ): Promise<ChainResult[]> {
-  const STAGGER_DELAY_MS = clampInt(runOptions.staggerMs, 0, 0, 30_000);
+  const multiRoleDefaultStagger = roles.length > 1 ? 2000 : 0;
+  const STAGGER_DELAY_MS = typeof runOptions.staggerMs === 'number'
+    ? clampInt(runOptions.staggerMs, 0, 0, 30_000)
+    : multiRoleDefaultStagger;
   const MAX_RETRIES = clampInt(runOptions.maxRetries, 0, 0, 3);
   const ROLE_TIMEOUT_MS = clampInt(runOptions.timeoutMs, 45_000, 5_000, 180_000);
   const fallbackEnabled = runOptions.enableFallback !== false;
   const caseId = options.caseId || deps.artifactRegistry.createCase(options.question, deps.projectSlug);
 
-  // A1-FIX: Build context pack ONCE, share across all roles (saves token/compute per role)
-  const sharedCtxPack = buildContextPack({
-    hermesRoot: deps.hermesRoot,
-    monorepoRoot: deps.monorepoRoot,
-    hermesMappingRoot: join(deps.hermesRoot, '..', 'hermes-mapping', 'mapping'),
-    projectSlug: deps.projectSlug,
-    userInput: options.question,
-    role: 'planner', // base role for shared context; role-specific budget applied later if needed
-  });
-  const sharedRoute = routeTask({ userInput: options.question, mission: sharedCtxPack.mission.classification, evidence: sharedCtxPack.evidence.hits, memoryHit: false });
+  // When frozen snapshot drives LLM context, skip live pack rebuild for routing too (use minimal stub).
+  const useFrozenPack = options.frozenContext === true
+    && typeof options.context === 'string'
+    && Boolean(options.context.trim());
+  const sharedCtxPack = useFrozenPack
+    ? null
+    : buildContextPack({
+      hermesRoot: deps.hermesRoot,
+      monorepoRoot: deps.monorepoRoot,
+      hermesMappingRoot: join(deps.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+      projectSlug: deps.projectSlug,
+      userInput: options.question,
+      role: 'planner', // base role for shared context; role-specific budget applied later if needed
+    });
+  const sharedRoute = useFrozenPack
+    ? {
+        complexity: 'medium' as const,
+        primaryRole: 'planner',
+        maxIterations: 1,
+        contextBudget: 24_000,
+        skipIfConfidence: 0,
+        verdict: 'auto_answer' as const,
+        reason: 'frozen_context_snapshot',
+        shouldCompress: false,
+        mode: 'team_review' as const,
+      }
+    : routeTask({ userInput: options.question, mission: sharedCtxPack!.mission.classification, evidence: sharedCtxPack!.evidence.hits, memoryHit: false });
 
   async function runOneRole(role: ContextPackRole, delayMs: number): Promise<ChainResult> {
     if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
@@ -737,7 +793,7 @@ export async function runParallelComposerChain(
           deps.llm.overrideModel?.(role, model);
           attemptedModels.push(model);
 
-          // A1-FIX: Use shared context pack and route (built once above)
+          // A1-FIX: Use shared context pack and route (built once above) — or frozen snapshot path
           const ctxPack = sharedCtxPack;
           const route = sharedRoute;
 
@@ -761,23 +817,36 @@ export async function runParallelComposerChain(
             return { ...blockedResult, attemptedModels, fallbackUsed: false };
           }
 
-          // Build context
+          // Build context — frozen snapshot wins: no live rebuild / re-scan / re-trim
           const evidenceMode = options.evidenceMode || 'project_evidence';
+          const useFrozen = useFrozenPack;
           let context: string;
-          if (typeof options.context === 'string' && options.context.trim()) {
-            context = options.context.trim();
-          } else if (evidenceMode === 'packet_only') {
-            context = ['## Case Packet', options.question.trim()].join('\n');
+          let scanned: { context: string; completeness?: ContextCompleteness };
+          let packTrimmed = false;
+          if (useFrozen) {
+            context = options.context!.trim();
+            scanned = { context };
           } else {
-            context = await buildRichContext(options.question, role, deps, ctxPack);
+            if (typeof options.context === 'string' && options.context.trim()) {
+              context = options.context.trim();
+            } else if (evidenceMode === 'packet_only') {
+              context = ['## Case Packet', options.question.trim()].join('\n');
+            } else {
+              context = await buildRichContext(options.question, role, deps, ctxPack!);
+            }
+            scanned = appendScannedEvidence(context, deps, options);
+            context = scanned.context;
+            if (options.maxContextChars && options.maxContextChars > 0) {
+              const trimmed = prioritizedTrimDetailed(context, Math.floor(options.maxContextChars / 4), options.question);
+              context = trimmed.text;
+              packTrimmed = trimmed.truncated;
+            }
           }
-          const scanned = appendScannedEvidence(context, deps, options);
-          context = scanned.context;
           const workerEvidence = await gatherReadOnlyWorkerEvidence(options.question, role, context, deps, options, caseId);
-          if (workerEvidence.text) context = `${context}\n\n${workerEvidence.text}`;
-          if (options.maxContextChars && options.maxContextChars > 0) {
-            context = prioritizedTrim(context, Math.floor(options.maxContextChars / 4), options.question);
-          }
+          const liveEvidenceAppended = Boolean(workerEvidence.text) && options.frozenContext === true;
+          // Defense: even if freeze skip failed, never silently append under frozen.
+          if (workerEvidence.text && !options.frozenContext) context = `${context}\n\n${workerEvidence.text}`;
+          const integrity = deriveContextIntegrity(scanned.completeness, { packTrimmed });
 
           // Apply timeout ONLY to LLM call, not context building
           const llmStartTime = Date.now();
@@ -804,6 +873,10 @@ export async function runParallelComposerChain(
           if (result.content) {
             // LLM returned output — process it
             const llmResult = result;
+            const llmTruncated = Boolean(llmResult.contextTruncated === true || llmResult.degraded === true);
+            const contextTruncated = integrity.contextTruncated || llmTruncated || liveEvidenceAppended;
+            const degraded = integrity.degraded || llmTruncated || liveEvidenceAppended;
+            const evidenceHits = ctxPack?.evidence?.hits || [];
             const output: RoleOutput = {
               role,
               status: 'complete',
@@ -819,10 +892,14 @@ export async function runParallelComposerChain(
                 latencyMs: llmResult.elapsedMs, 
                 evidenceMode,
                 actualModel: llmResult.model,
-                evidenceWorkers: { enabled: Boolean(options.evidenceWorkers), count: workerEvidence.count, summary: workerEvidence.summary },
+                evidenceWorkers: { enabled: Boolean(options.evidenceWorkers) && !options.frozenContext, count: workerEvidence.count, summary: workerEvidence.summary, skippedForFreeze: workerEvidence.skippedForFreeze === true },
+                contextTruncated,
+                degraded,
+                liveEvidenceAppended,
+                clippedPaths: integrity.clippedPaths,
               }),
               summary: llmResult.content || '',
-              evidenceLinks: ctxPack.evidence.hits.map(h => h.path),
+              evidenceLinks: evidenceHits.map(h => h.path),
               trustLabel: route.verdict === 'needs_pm_review' ? 'draft' : 'candidate',
               createdAt: new Date().toISOString(),
               caseId,
@@ -831,7 +908,7 @@ export async function runParallelComposerChain(
               };
             deps.artifactRegistry.registerArtifact(output);
 
-            const suggestion = suggestNext(role, ctxPack.evidence.hits.length, context.length);
+            const suggestion = suggestNext(role, evidenceHits.length, context.length);
 
             return {
               caseId,
@@ -843,6 +920,16 @@ export async function runParallelComposerChain(
               attemptedModels,
               fallbackUsed: modelsToTry.indexOf(model) > 0,
               contextCompleteness: scanned.completeness,
+              contextTruncated,
+              degraded,
+              liveEvidenceAppended,
+              clippedPaths: integrity.clippedPaths,
+              contextIntegrityReasons: [
+                ...integrity.reasons,
+                ...(llmTruncated ? ['llm_input_context_sliced'] : []),
+                ...(liveEvidenceAppended ? ['live_evidence_appended_under_freeze'] : []),
+                ...(workerEvidence.skippedForFreeze ? ['evidence_workers_skipped_under_frozen_context'] : []),
+              ],
               ...suggestion,
             };
           } else {

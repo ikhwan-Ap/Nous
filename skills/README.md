@@ -20,6 +20,11 @@ roles:
 Skill instructions here.
 ```
 
+## Workspace layers + memory
+
+- `skills/governance/hermes-workspace/SKILL.md` — folder map (nous-workspace / evidence / graphify / Postgres memory), tools, do-nots. Pair with `docs/mcp/MCP_LAYER_FOLDERS.md` + `projects/<slug>/nous-workspace/INDEX_EVIDENCE.md` (hermes).
+- `skills/governance/hermes-memory/SKILL.md` — retain vs checkpoint, evidence_inspect before truth, auto-hook (`HERMES_MEMORY_AUTO_HOOK`) vs manual. Never treat recall as PASS; never dump memory into `runtime/graphify/`.
+
 ## Rules
 
 - Keep skills project-agnostic; no SmartPOS-only facts.

@@ -2,6 +2,8 @@
 // Priority order: authority > repo map > symbol outline > snippets > full files
 // Never cuts mid-function. Summarizes and marks omitted sections.
 
+import { countTokens } from './tokenizer.js';
+
 export interface ContextSection {
   type: 'authority' | 'repo_map' | 'symbol_outline' | 'snippet' | 'full_file' | 'explicit_target';
   source: string;
@@ -24,13 +26,10 @@ export interface Budget {
   maxContextChars: number;
 }
 
+/** BPE via js-tiktoken when available; heuristic fallback inside countTokens. */
 export function estimateTokens(text: string): number {
   if (!text) return 0;
-  const bytes = Buffer.byteLength(text, 'utf8');
-  const words = text.match(/[\p{L}\p{N}_]+/gu)?.length ?? 0;
-  const punctuation = text.match(/[{}()[\];:,.<>/=+*|&!?-]/g)?.length ?? 0;
-  const structural = text.match(/\n|\t/g)?.length ?? 0;
-  return Math.max(1, Math.ceil(Math.max(bytes / 4, words * 1.25 + punctuation * 0.35 + structural * 0.5)));
+  return Math.max(1, countTokens(text));
 }
 
 export function buildStructuredContext(sections: ContextSection[], budget: Budget): TrimmedContext {

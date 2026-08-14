@@ -174,9 +174,11 @@ function watchJobProgress(target: JobStatusNotificationTarget): void {
   const maxWatchMs = Number(process.env.HERMES_MCP_JOB_WATCH_MAX_MS || 30 * 60_000);
   const timer = setInterval(async () => {
     try {
-      const latest = target.statusTool === 'executor_status'
-        ? await _toolHandlers.executor_status({ jobId: target.jobId })
-        : await _toolHandlers.parallel_composer_status({ jobId: target.jobId });
+      const latest = target.statusTool === 'job_status'
+        ? await _toolHandlers.job_status({ jobId: target.jobId, kind: 'auto' })
+        : target.statusTool === 'executor_status'
+          ? await _toolHandlers.executor_status({ jobId: target.jobId })
+          : await _toolHandlers.parallel_composer_status({ jobId: target.jobId });
       const next = maybeJobTarget({ ...(latest as Record<string, unknown>), jobId: target.jobId, statusTool: target.statusTool }) || (latest as JobStatusNotificationTarget);
       const nextStatus = next.task?.status || lastStatus;
       const nextMessage = next.task?.statusMessage || '';
@@ -262,10 +264,34 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       return _toolHandlers.parallel_composer_chain(args);
     case 'parallel_composer_status':
       return _toolHandlers.parallel_composer_status(args);
+    case 'cancel_composer_job':
+      return _toolHandlers.cancel_composer_job(args);
+    case 'job_status':
+      return _toolHandlers.job_status(args);
     case 'pm_approve_next_role':
       return _toolHandlers.pm_approve_next_role(args);
     case 'promote_to_evidence':
       return _toolHandlers.promote_to_evidence(args);
+    case 'evidence_inspect':
+      return _toolHandlers.evidence_inspect(args);
+    case 'graphify_status':
+      return _toolHandlers.graphify_status(args);
+    case 'graphify_query':
+      return _toolHandlers.graphify_query(args);
+    case 'project_ensure':
+      return _toolHandlers.project_ensure(args);
+    case 'memory_retain':
+      return _toolHandlers.memory_retain(args);
+    case 'memory_checkpoint':
+      return _toolHandlers.memory_checkpoint(args);
+    case 'memory_recall':
+      return _toolHandlers.memory_recall(args);
+    case 'memory_status':
+      return _toolHandlers.memory_status(args);
+    case 'memory_forget_plan':
+      return _toolHandlers.memory_forget_plan(args);
+    case 'memory_forget_apply':
+      return _toolHandlers.memory_forget_apply(args);
     case 'feedback_rules':
       return _toolHandlers.feedback_rules(args);
     case 'governance_health_check':
@@ -344,7 +370,7 @@ function questionFromArgs(args: Record<string, unknown>): string {
 }
 
 function enforceSignalToolPolicy(name: string, args: Record<string, unknown>): { allowed: true } | { allowed: false; reason: string; signal: ReturnType<typeof detectSignal> } {
-  if (name === 'detect_signal' || name === 'request_context_compaction' || name === 'executor_status' || name === 'executor_list' || name === 'get_pending_notifications' || name === 'browser_status' || name === 'browser_get_evidence_by_task' || name === 'browser_get_evidence_by_job' || name === 'task_get' || name === 'task_list') return { allowed: true };
+  if (name === 'detect_signal' || name === 'request_context_compaction' || name === 'executor_status' || name === 'executor_list' || name === 'job_status' || name === 'evidence_inspect' || name === 'graphify_status' || name === 'graphify_query' || name === 'project_ensure' || name === 'parallel_composer_status' || name === 'cancel_composer_job' || name === 'get_pending_notifications' || name === 'browser_status' || name === 'browser_get_evidence_by_task' || name === 'browser_get_evidence_by_job' || name === 'task_get' || name === 'task_list') return { allowed: true };
   // G-005: PM override bypasses signal-tier heuristic gate
   if (args.pmApproved === true) return { allowed: true };
   const question = questionFromArgs(args) || name;

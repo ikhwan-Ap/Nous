@@ -34,9 +34,10 @@ test('job notifications builds MCP task/progress envelopes', () => {
 });
 
 test('job notification target detection is limited to known status tools', () => {
-  assert.equal(maybeJobTarget({ jobId: 'a', statusTool: 'executor_status' })?.jobId, 'a');
-  assert.equal(maybeJobTarget({ jobId: 'b', statusTool: 'parallel_composer_status' })?.jobId, 'b');
-  assert.equal(maybeJobTarget({ jobId: 'c', statusTool: 'unknown' }), null);
+  assert.equal(maybeJobTarget({ jobId: 'a', statusTool: 'job_status' })?.jobId, 'a');
+  assert.equal(maybeJobTarget({ jobId: 'b', statusTool: 'executor_status' })?.jobId, 'b');
+  assert.equal(maybeJobTarget({ jobId: 'c', statusTool: 'parallel_composer_status' })?.jobId, 'c');
+  assert.equal(maybeJobTarget({ jobId: 'd', statusTool: 'unknown' }), null);
   assert.equal(maybeJobTarget({ statusTool: 'executor_status' }), null);
 });
 
