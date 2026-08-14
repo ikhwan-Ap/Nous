@@ -1,4 +1,4 @@
-# MCP Tools Reference
+﻿# MCP Tools Reference
 
 **Full reference:** `docs/mcp/MCP_TOOL_ROUTING_GUIDE.md`
 
@@ -20,6 +20,7 @@ Available `hermes-governance` MCP tools:
 
 - `detect_signal` — preflight signal routing
 - `classify_project_context` — determine subject project and answer mode
+- `project_ensure` — **new project first** (`project_ensure/v1`): upsert DB (soft-fail) + idempotent FS scaffold + playbook (`nextTools` / `doNot`); never mkdir/guess manually
 
 ## Evidence & Lookup
 
@@ -31,7 +32,18 @@ Available `hermes-governance` MCP tools:
 - `list_briefs` — list available briefs
 - `quiet_decision_lookup` — DEC-xxx/C-xxx decisions
 - `code_index_summary` — structure/coverage
-- `governance_memory_search` — hybrid search: curated files + DB `assistant_knowledge` + `nous-workspace/plans/*.md`
+- `governance_memory_search` — hybrid search: curated files + DB `assistant_knowledge` + `nous-workspace/plans/*.md`; `includeMemoryTurns` default false
+- `evidence_inspect` — read-only freshness gate for caseId/path/artifactId (promote ≠ forever-true; follow recommendedCheckOrder)
+- `graphify_status` — Graphify structure-scan status (`graphify_status/v1`; exists/lastBuiltAt/paths/freshness; soft-fail if not built)
+- `graphify_query` — query `graph.json` by path/prefix/folder/keyword (`graphify_query/v1`; `mayTreatAsPassProof=false`; never write `memory_*`)
+
+## Memory hybrid (Phase 4 — continuity only, never PASS proof)
+
+- `memory_retain` — normal turn → Postgres `memory_records` kind=turn
+- `memory_checkpoint` — deliberate checkpoint; **requires** resolving evidence pointer (path|caseId|artifactId); rejects if missing
+- `memory_recall` — concise hits + refs; `mayTreatAsPassProof=false`; does not merge evidence blobs
+- `memory_status` — counts + outbox lag
+- `memory_forget_plan` / `memory_forget_apply` — default **disabled** (`HERMES_MEMORY_FORGET_ENABLED`); safe reject when off
 
 ## Validation & Quality
 
@@ -54,13 +66,16 @@ Available `hermes-governance` MCP tools:
 - `llm_models` — available models
 - `composer_chain` — single-role chain
 - `parallel_composer_chain` — multi-role/file/batch
-- `parallel_composer_status` — poll async composer from DB + filesystem status
+- `parallel_composer_status` — poll async composer from DB + filesystem status (power user)
+- `cancel_composer_job` — cancel queued/running composer job
+- `job_status` — **default** agent poller (`job_status/v1`; composer+executor status/list/cancel)
 - `pm_approve_next_role` — approve role progression
-- `promote_to_evidence` — promote chain output to evidence; PASS/high-quality parallel composer may auto-promote
+- `promote_to_evidence` — promote composer case to evidence (not DB executor/advisor rows — those use HTTP promoteToKnowledge)
+- `evidence_inspect` — `evidence_inspect/v1` freshness gate; default current_state → maySupportClaim=false
 - `executor_pool` — sync mechanical executor
 - `executor_dispatch` — async executor job
-- `executor_status` — poll executor job
-- `executor_list` — list executor jobs
+- `executor_status` — poll executor job (power user; prefer `job_status`)
+- `executor_list` — list executor jobs (soft-deprecate for default agents; prefer `job_status` mode=list)
 
 ## Repo Tools
 
@@ -75,4 +90,18 @@ Available `hermes-governance` MCP tools:
 
 ## Meta
 
-- `feedback_rules` — feedback/rules management
+- `feedback_rules` — feedback/rules management (**PM-only**; soft-deprecate for default agents)
+- `get_pending_notifications` — pending job/event notifications
+
+## Soft-deprecate (keep registered; schema `_meta` + routing; default agents do not use)
+
+- `browser_*` (12) — peripheral UI proof; only when PM asks for browser evidence
+- `task_*` (9) — niche lock/control; prefer `job_status` for job polling
+- Direct `executor_list` — prefer `job_status` list mode
+- `feedback_rules` — PM-gated; not default-agent routing
+
+**Registered count:** 74 (`REGISTERED_TOOL_COUNT` in `tool-schemas.ts`). Soft-deprecate set size: **23**.
+**Never soft-deprecate:** `critique_answer`, `retrieval_failure_message`.
+**Happy path:** `docs/mcp/MCP_HAPPY_PATH.md` · migrate ops: `docs/mcp/MCP_MEMORY_MIGRATION_OPS.md`.
+**Layering:** `repo_*` live > `graphify_query` structure > `evidence_inspect` > `memory_*`.
+**Memory:** continuity only — live claims need `repo_*` / `evidence_inspect`. Graphify ≠ PASS proof; do not auto-retain graph into `memory_*`.

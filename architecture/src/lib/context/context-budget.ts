@@ -1,6 +1,11 @@
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { type SharedContext } from './context-builder.js';
+import {
+  countTokens,
+  getTokenBackend,
+  prioritizedTrimDetailed,
+  type TokenBackend,
+} from './tokenizer.js';
 
 export type BudgetMode = 'light' | 'team_review' | 'execution';
 
@@ -85,10 +90,10 @@ export function suggestBudgetAction(result: BudgetCheckResult): string {
 }
 
 export function estimateContextSize(text: string): number {
-  // Rough estimate: 1 token ≈ 4 characters for English, 1-2 for other languages
-  const bytes = Buffer.byteLength(text, 'utf8');
-  return Math.ceil(bytes / 4);
+  return countTokens(text);
 }
+
+export const AUTO_COMPACT_TOKEN_THRESHOLD = 50_000;
 
 // Tool output budget guard (G-004)
 export const TOOL_OUTPUT_LIMITS = {
@@ -232,48 +237,90 @@ export type CompactionResult = {
   compactedTokens: number;
   preserved: string[];
   summary: string;
+  /** Compacted text when compaction ran; original when not. */
+  text: string;
+  /** True whenever content was dropped/shortened — never silent. */
+  contextTruncated: boolean;
+  degraded: boolean;
+  tokenBackend: TokenBackend;
+  droppedSections?: string[];
+  reasons: string[];
 };
 
+/**
+ * Priority-aware compaction. Does not silently drop the middle:
+ * always sets contextTruncated/degraded when anything is omitted,
+ * and records dropped section titles + reasons.
+ */
 export function requestContextCompaction(
   currentContext: string,
   request: CompactionRequest,
 ): CompactionResult {
-  const originalTokens = estimateContextSize(currentContext);
-  
-  // Simple compaction: keep first 1000 chars + last 1000 chars, middle summarized
-  const maxKeep = 2000;
-  if (currentContext.length <= maxKeep) {
+  const raw = String(currentContext || '');
+  const originalTokens = estimateContextSize(raw);
+  const preserve = request.preserve || [];
+  const tokenBackend = getTokenBackend();
+  const targetRatio = typeof request.targetRatio === 'number' && request.targetRatio > 0 && request.targetRatio < 1
+    ? request.targetRatio
+    : 0.6;
+  const targetTokens = Math.max(256, Math.floor(originalTokens * targetRatio));
+
+  if (raw.length <= 2000 || originalTokens <= targetTokens) {
     return {
       compacted: false,
       originalTokens,
       compactedTokens: originalTokens,
-      preserved: request.preserve || [],
+      preserved: preserve,
       summary: 'Context already within budget.',
+      text: raw,
+      contextTruncated: false,
+      degraded: false,
+      tokenBackend,
+      reasons: [],
     };
   }
-  
-  const head = currentContext.slice(0, 1000);
-  const tail = currentContext.slice(-1000);
-  const middle = currentContext.slice(1000, -1000);
-  
-  const compacted = [
-    head,
+
+  const preserveHint = preserve.join(' ');
+  const trimmed = prioritizedTrimDetailed(raw, targetTokens, preserveHint || request.reason);
+
+  // Explicit omission banner so hosts never treat compacted text as complete evidence.
+  const omittedNote = [
     '',
-    `## [COMPACTED] ${middle.length.toLocaleString()} chars omitted`,
+    '## [COMPACTED — contextTruncated]',
     `Reason: ${request.reason}`,
+    `Original tokens: ${originalTokens.toLocaleString()} → ${trimmed.keptTokens.toLocaleString()} (backend=${trimmed.tokenBackend})`,
+    trimmed.droppedSections?.length
+      ? `Dropped/partial sections: ${trimmed.droppedSections.join(', ')}`
+      : 'Some content shortened or omitted under token budget.',
+    'Do not treat this pack as complete. Re-run with smaller targets or higher maxContextChars after PM approve.',
     '',
-    tail,
   ].join('\n');
-  
+
+  const text = trimmed.truncated ? `${trimmed.text}\n${omittedNote}` : trimmed.text;
+  const compactedTokens = estimateContextSize(text);
+  const contextTruncated = trimmed.truncated || text.length < raw.length;
+  const reasons = [
+    ...(trimmed.reasons || []),
+    ...(contextTruncated ? [`compaction ratio target ${targetRatio}`] : []),
+  ];
+
   return {
-    compacted: true,
+    compacted: contextTruncated,
     originalTokens,
-    compactedTokens: estimateContextSize(compacted),
-    preserved: request.preserve || [],
-    summary: `Compacted from ${originalTokens.toLocaleString()} to ${estimateContextSize(compacted).toLocaleString()} tokens`,
+    compactedTokens,
+    preserved: preserve,
+    summary: contextTruncated
+      ? `Compacted from ${originalTokens.toLocaleString()} to ${compactedTokens.toLocaleString()} tokens (contextTruncated=true)`
+      : 'Context already within budget.',
+    text,
+    contextTruncated,
+    degraded: contextTruncated,
+    tokenBackend,
+    droppedSections: trimmed.droppedSections,
+    reasons,
   };
 }
 
 export function shouldAutoCompact(context: string): boolean {
-  return estimateContextSize(context) > 50_000;
+  return estimateContextSize(context) > AUTO_COMPACT_TOKEN_THRESHOLD;
 }

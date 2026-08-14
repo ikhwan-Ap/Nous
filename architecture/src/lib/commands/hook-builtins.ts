@@ -1,6 +1,7 @@
 import { hooks } from './hooks.js';
 import { recordCriticFeedback } from '../composer/feedback-loop.js';
 import { validateChangedFilesAgainstSkills } from '../validation/skill-pr-validation.js';
+import { createMemoryPostToolHandler, isMemoryAutoHookEnabled } from './memory-hook.js';
 
 // ponytail: hermesRoot passed via payload when available; fallback to env
 function resolveHermesRoot(payload: { hermesRoot?: string }): string {
@@ -16,9 +17,22 @@ export function registerBuiltinHooks() {
     console.log(`[Hook] pre_tool: ${payload.toolName}`);
   });
 
-  hooks.register('post_tool', async (payload: { toolName: string; result: any }) => {
+  hooks.register('post_tool', async (payload: { toolName: string; result: any; hermesRoot?: string }) => {
     console.log(`[Hook] post_tool: ${payload.toolName}`);
   });
+
+  // Selective memory auto-hook (fail-closed: HERMES_MEMORY_AUTO_HOOK default false)
+  hooks.register(
+    'post_tool',
+    createMemoryPostToolHandler({
+      defaultProjectSlug: process.env.HERMES_PROJECT_SLUG || 'hermes',
+    }),
+  );
+
+  // Startup visibility (does not enable the hook)
+  if (isMemoryAutoHookEnabled()) {
+    console.log('[Hook] memory_auto: HERMES_MEMORY_AUTO_HOOK=on (selective retain/checkpoint)');
+  }
 
   hooks.register('pre_executor', async (payload: { commands: string[]; patches: any[] }) => {
     console.log(`[Hook] pre_executor: ${payload.commands.length} commands, ${payload.patches.length} patches`);

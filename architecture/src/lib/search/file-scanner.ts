@@ -190,7 +190,9 @@ function buildCompleteness(manifest: EvidenceManifestEntry[]): ContextCompletene
   const summarizedFiles = manifest.filter((e) => e.status === 'summary').length;
   const truncatedFiles = manifest.filter((e) => e.status === 'truncated').length;
   const omittedFiles = manifest.filter((e) => e.status === 'omitted' || e.status === 'unreadable' || e.status === 'not_found').length;
-  return { complete: omittedFiles === 0, requestedFiles, fullFiles, summarizedFiles, truncatedFiles, omittedFiles, entries: manifest };
+  // Truncated/summarized evidence is incomplete — never report complete:true for silent PASS.
+  const complete = truncatedFiles === 0 && summarizedFiles === 0 && omittedFiles === 0;
+  return { complete, requestedFiles, fullFiles, summarizedFiles, truncatedFiles, omittedFiles, entries: manifest };
 }
 
 function emptyCompleteness(): ContextCompleteness {
@@ -289,7 +291,14 @@ export function resolveScanScope(cwd: string, opts: ScanOptions): ScanScopeResul
   };
 }
 
-export function scanProjectFiles(cwd: string, opts: ScanOptions): { files: string[]; evidence: string; scope: ScanScopeResult; manifest: EvidenceManifestEntry[]; completeness: ContextCompleteness } {
+export function scanProjectFiles(cwd: string, opts: ScanOptions): {
+  files: string[];
+  evidence: string;
+  scope: ScanScopeResult;
+  manifest: EvidenceManifestEntry[];
+  completeness: ContextCompleteness;
+  fileBlocks: Array<{ path: string; content: string; status: EvidenceManifestEntry['status'] }>;
+} {
   const scope = resolveScanScope(cwd, opts);
   const maxFileChars = opts.maxFileChars || 6000;
   const cumulativeBudget = opts.cumulativeBudgetChars || scope.files.length * maxFileChars;
@@ -305,23 +314,27 @@ export function scanProjectFiles(cwd: string, opts: ScanOptions): { files: strin
 
   let budgetRemaining = cumulativeBudget;
   const blocks: string[] = [];
+  const fileBlocks: Array<{ path: string; content: string; status: EvidenceManifestEntry['status'] }> = [];
 
   for (const file of ordered) {
     const requestedBy: EvidenceManifestEntry['requestedBy'] = explicitSet.has(norm(file)) ? 'target' : 'search';
     const result = buildFileBlockAdaptive(cwd, file, maxFileChars, budgetRemaining, question);
     blocks.push(result.content);
     budgetRemaining -= result.includedChars;
-    manifest.push({ ...result.manifest, path: file, requestedBy });
+    const entry = { ...result.manifest, path: file, requestedBy };
+    manifest.push(entry);
+    fileBlocks.push({ path: file, content: result.content, status: result.status });
   }
 
   for (const skip of scope.skipped) {
     if (skip.reason === 'not_found' && explicitSet.has(norm(skip.path))) {
       manifest.push({ path: skip.path, requestedBy: 'target', status: 'not_found', reason: 'file does not exist' });
+      fileBlocks.push({ path: skip.path, content: `### ${skip.path}\n[not_found]`, status: 'not_found' });
     }
   }
 
   const evidence = blocks.join('\n\n---\n\n');
   const completeness = buildCompleteness(manifest);
 
-  return { files: scope.files, evidence, scope: { ...scope, manifest, completeness }, manifest, completeness };
+  return { files: scope.files, evidence, scope: { ...scope, manifest, completeness }, manifest, completeness, fileBlocks };
 }

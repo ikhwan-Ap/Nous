@@ -123,9 +123,11 @@ function loadProjectProfiles(): Record<string, ProjectProfile> {
         : [];
       if (!keywords.length && !value.label && !value.root) continue;
       const previous = DEFAULT_PROJECT_PROFILES[slug];
+      const aliases = Array.isArray(value.aliases) ? value.aliases.map(String) : [];
       overlay[slug] = {
         label: value.label || previous?.label || capitalizeSlug(slug),
         keywords: keywords.length ? keywords : (previous?.keywords ?? []),
+        aliases: aliases.length ? aliases : (previous?.aliases ?? []),
         root: value.root || previous?.root,
         stack: value.stack || previous?.stack,
         graphifyPath: value.graphifyPath ?? previous?.graphifyPath ?? null,

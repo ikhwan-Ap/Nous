@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { join, normalize } from 'path';
 import { scanProjectFiles } from '../search/file-scanner.js';
 import { buildContextPack, type ContextPackRole } from '../context/context-pack.js';
-import { trimContextByTokens } from '../context/tokenizer.js';
+import { trimContextByTokensDetailed } from '../context/tokenizer.js';
 import { runComposerJudgePool } from '../composer/composer-judge-pool.js';
 import { runExecutorPool } from '../persistence/executor-pool.js';
 import { clamp } from '../core/utils.js';
@@ -40,6 +40,24 @@ export type TaskSwarmOptions = {
   persistAggregate?: boolean;
   autoWireExecutor?: boolean;
   allowedFiles?: string[];
+  /** When set with frozenScan/frozenContext, skip live pack rebuild / file re-scan. */
+  frozenContext?: boolean;
+  /** Frozen project pack text (optional; used when evidenceMode=project_evidence). */
+  frozenProjectContext?: string;
+  /** Structured frozen scan from async dispatch snapshot. */
+  frozenScan?: {
+    files: string[];
+    evidence: string;
+    completeness: {
+      complete: boolean;
+      requestedFiles: number;
+      fullFiles: number;
+      summarizedFiles: number;
+      truncatedFiles: number;
+      omittedFiles: number;
+    };
+    fileBlocks: Array<{ path: string; content: string; status: string }>;
+  };
 };
 
 export type TaskSwarmDeps = {
@@ -70,6 +88,9 @@ export type RoleResult = {
     filesSeen: string[];
     diagnostics: string[];
     limits: { maxFileChars: number; maxFiles: number };
+    complete?: boolean;
+    truncatedFiles?: number;
+    contextTruncated?: boolean;
   };
 };
 
@@ -129,10 +150,19 @@ export type TaskSwarmResult = {
   artifactPath?: string;
   persistence?: { ok: boolean; error?: string; artifactId?: string };
   executorResult?: { patchesApplied: number; status: string };
+  /** True when this run consumed a frozen dispatch snapshot for file evidence. */
+  frozenContext?: boolean;
+  /** True when any target fell back to live re-scan despite freeze request. */
+  liveEvidenceAppended?: boolean;
+  contextTruncated?: boolean;
+  degraded?: boolean;
 };
 
 type SharedSwarmContext = {
   projectContext?: string;
+  frozenScan?: TaskSwarmOptions['frozenScan'];
+  frozenContext?: boolean;
+  liveEvidenceAppended?: boolean;
 };
 
 async function withAbortableTimeout<T>(run: (signal: AbortSignal) => Promise<T>, timeoutMs: number): Promise<T> {
@@ -271,16 +301,76 @@ async function runTaskRoles(
   const maxFileChars = clamp(opts.maxFileChars, 6000, 1000, MAX_TASK_SWARM_FILE_CHARS);
   const maxContextChars = opts.maxContextChars || 16000;
   const timeoutMs = opts.timeoutMs || 30000;
-  const staggerMs = opts.staggerMs ?? 0;
+  const staggerMs = opts.staggerMs ?? (roles.length > 1 ? 2000 : 0);
 
-  // Scan target file
-  const scanResult = scanProjectFiles(deps.monorepoRoot, {
-    targets: [target],
-    maxFileChars,
-    maxFiles: 1,
-    cumulativeBudgetChars: maxContextChars,
-    question,
-  });
+  // Scan target file — prefer frozen dispatch snapshot (no live re-scan).
+  let scanResult: ReturnType<typeof scanProjectFiles>;
+  let usedFrozenBlock = false;
+  if (shared.frozenContext && shared.frozenScan) {
+    const want = target.replace(/\\/g, '/').replace(/^\.\//, '');
+    const block = shared.frozenScan.fileBlocks.find(
+      (b) => b.path.replace(/\\/g, '/').replace(/^\.\//, '') === want,
+    );
+    if (block) {
+      usedFrozenBlock = true;
+      const status = (['full', 'summary', 'truncated', 'omitted', 'unreadable', 'not_found'].includes(block.status)
+        ? block.status
+        : 'full') as 'full' | 'summary' | 'truncated' | 'omitted' | 'unreadable' | 'not_found';
+      const incomplete = status !== 'full';
+      scanResult = {
+        files: [target],
+        evidence: block.content,
+        scope: {
+          cwd: deps.monorepoRoot,
+          requested: { targets: [target], includePaths: [], excludePaths: [], patterns: [], includeExtensions: [] },
+          normalized: { includePaths: [], excludePaths: [], patterns: [], includeExtensions: [] },
+          limits: { maxFileChars, maxFiles: 1 },
+          files: [target],
+          skipped: [],
+          diagnostics: ['frozen_dispatch_snapshot'],
+          manifest: [{ path: target, requestedBy: 'target', status }],
+          completeness: {
+            complete: !incomplete,
+            requestedFiles: 1,
+            fullFiles: status === 'full' ? 1 : 0,
+            summarizedFiles: status === 'summary' ? 1 : 0,
+            truncatedFiles: status === 'truncated' ? 1 : 0,
+            omittedFiles: (status === 'omitted' || status === 'unreadable' || status === 'not_found') ? 1 : 0,
+            entries: [{ path: target, requestedBy: 'target', status }],
+          },
+        },
+        manifest: [{ path: target, requestedBy: 'target', status }],
+        completeness: {
+          complete: !incomplete,
+          requestedFiles: 1,
+          fullFiles: status === 'full' ? 1 : 0,
+          summarizedFiles: status === 'summary' ? 1 : 0,
+          truncatedFiles: status === 'truncated' ? 1 : 0,
+          omittedFiles: (status === 'omitted' || status === 'unreadable' || status === 'not_found') ? 1 : 0,
+          entries: [{ path: target, requestedBy: 'target', status }],
+        },
+        fileBlocks: [{ path: target, content: block.content, status }],
+      };
+    } else {
+      shared.liveEvidenceAppended = true;
+      scanResult = scanProjectFiles(deps.monorepoRoot, {
+        targets: [target],
+        maxFileChars,
+        maxFiles: 1,
+        cumulativeBudgetChars: maxContextChars,
+        question,
+      });
+    }
+  } else {
+    scanResult = scanProjectFiles(deps.monorepoRoot, {
+      targets: [target],
+      maxFileChars,
+      maxFiles: 1,
+      cumulativeBudgetChars: maxContextChars,
+      question,
+    });
+  }
+  void usedFrozenBlock;
 
   const targetContext = `# Target File\n\n${scanResult.evidence}`;
   let rawContext = targetContext;
@@ -294,6 +384,7 @@ async function runTaskRoles(
     qa: 'Focus on tests, regressions, edge cases, and verification.',
   };
 
+  const scanIncomplete = scanResult.completeness.complete === false;
   const rolePromises = roles.map(async (role, idx): Promise<RoleResult> => {
     // Stagger role starts
     if (idx > 0 && staggerMs > 0) {
@@ -310,11 +401,15 @@ async function runTaskRoles(
     for (const model of slot.models) {
       attemptedModels.push(model);
       try {
-        const context = trimContextByTokens(rawContext, Math.floor(taskContextBudget(maxContextChars) / 3));
+        const trimmed = trimContextByTokensDetailed(rawContext, Math.floor(taskContextBudget(maxContextChars) / 3));
+        const context = trimmed.text;
         const response = await withAbortableTimeout(async (signal) => deps.llm.chatWithMeta
           ? deps.llm.chatWithMeta(prompt, context, role as LlmRole, { modelOverride: model, timeoutMs, maxRetries: 0, signal })
           : { content: await deps.llm.chat(prompt, context, role as LlmRole, { timeoutMs, maxRetries: 0, signal }), model }, timeoutMs);
         const summary = response.content;
+        const contextTruncated = scanIncomplete || trimmed.truncated
+          || response.contextTruncated === true
+          || response.degraded === true;
 
         if (!summary) {
           lastError = 'no content';
@@ -338,6 +433,9 @@ async function runTaskRoles(
             filesSeen: scanResult.files,
             diagnostics: scanResult.scope.diagnostics,
             limits: scanResult.scope.limits,
+            complete: !contextTruncated,
+            truncatedFiles: scanResult.completeness.truncatedFiles + scanResult.completeness.summarizedFiles,
+            contextTruncated,
           },
         };
       } catch (err) {
@@ -362,6 +460,9 @@ async function runTaskRoles(
         filesSeen: scanResult.files,
         diagnostics: scanResult.scope.diagnostics,
         limits: scanResult.scope.limits,
+        complete: !scanIncomplete,
+        truncatedFiles: scanResult.completeness.truncatedFiles + scanResult.completeness.summarizedFiles,
+        contextTruncated: scanIncomplete,
       },
     };
   });
@@ -519,22 +620,30 @@ async function runTask(
   
   // Run all roles in parallel for this task
   const roleResults = await runTaskRoles(target, taskIndex, roles, question, deps, opts, shared);
+  const contextTruncated = roleResults.some(r => r.coverage?.contextTruncated === true || r.coverage?.complete === false);
   
   const judge = opts.judge === false
     ? {
-      verdict: 'pass' as const,
-      confidence: 100,
-      synthesis: 'skipped',
+      verdict: (contextTruncated ? 'needs_review' : 'pass') as 'pass' | 'needs_review',
+      confidence: contextTruncated ? 40 : 100,
+      synthesis: contextTruncated ? 'skipped_with_truncated_context' : 'skipped',
       conflicts: [],
-      blockers: [],
+      blockers: contextTruncated ? ['context_truncated'] : [],
       allowedFiles: [target],
       mode: 'skipped' as const,
       judgeMode: normalizeJudgeMode(opts.judgeMode),
       skipped: true,
-      degraded: false,
+      degraded: contextTruncated,
       fallbackUsed: false,
     }
     : await judgeTask(target, roleResults, question, deps, opts.timeoutMs || 30000, opts.judgeMode || 'heuristic');
+
+  if (contextTruncated && judge.verdict === 'pass') {
+    judge.verdict = 'needs_review';
+    judge.degraded = true;
+    judge.blockers = [...new Set([...judge.blockers, 'context_truncated'])];
+    judge.synthesis = `${judge.synthesis} [contextTruncated]`.trim();
+  }
   
   return {
     target,
@@ -605,16 +714,24 @@ export async function runTaskSwarm(
   
   const scheduler = computeSchedulerWindow(deps, targets, roles, opts);
   const concurrencyWindow = scheduler.concurrencyWindow;
-  const shared: SharedSwarmContext = {};
+  const shared: SharedSwarmContext = {
+    frozenContext: opts.frozenContext === true && Boolean(opts.frozenScan),
+    frozenScan: opts.frozenScan,
+    liveEvidenceAppended: false,
+  };
   if (opts.evidenceMode === 'project_evidence') {
-    const pack = buildContextPack({
-      hermesRoot: deps.hermesRoot,
-      monorepoRoot: deps.monorepoRoot,
-      projectSlug: deps.projectSlug,
-      userInput: opts.question,
-      role: 'reviewer',
-    });
-    shared.projectContext = pack.context.trimmed?.context || '';
+    if (opts.frozenContext && typeof opts.frozenProjectContext === 'string' && opts.frozenProjectContext.trim()) {
+      shared.projectContext = opts.frozenProjectContext.trim();
+    } else {
+      const pack = buildContextPack({
+        hermesRoot: deps.hermesRoot,
+        monorepoRoot: deps.monorepoRoot,
+        projectSlug: deps.projectSlug,
+        userInput: opts.question,
+        role: 'reviewer',
+      });
+      shared.projectContext = pack.context.trimmed?.context || '';
+    }
   }
   
   const tasks: TaskResult[] = [];
@@ -646,6 +763,10 @@ export async function runTaskSwarm(
     heuristicJudgedTasks: tasks.filter(t => t.judge.mode === 'heuristic').length,
     findingTasks: tasks.filter(t => t.roles.some(r => r.findings.length > 0)).length,
   };
+  const liveEvidenceAppended = shared.liveEvidenceAppended === true;
+  const contextTruncated = liveEvidenceAppended
+    || tasks.some(t => t.roles.some(r => r.coverage?.contextTruncated === true || r.coverage?.complete === false))
+    || (opts.frozenScan?.completeness.complete === false);
   const aggregate = {
     conflicts,
     blockerTargets,
@@ -656,7 +777,9 @@ export async function runTaskSwarm(
       && blockerTargets.length === 0
       && judgeHealth.skippedTasks === 0
       && judgeHealth.degradedTasks === 0
-      && judgeHealth.findingTasks === 0,
+      && judgeHealth.findingTasks === 0
+      && !liveEvidenceAppended
+      && !contextTruncated,
     judgeHealth,
   };
   
@@ -667,6 +790,10 @@ export async function runTaskSwarm(
     summary,
     aggregate,
     scheduler,
+    frozenContext: shared.frozenContext === true,
+    liveEvidenceAppended,
+    contextTruncated,
+    degraded: contextTruncated || liveEvidenceAppended,
   };
 
   // Auto-wire to executor if all pass + no conflicts + allowedFiles provided

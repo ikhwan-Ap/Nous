@@ -48,6 +48,8 @@ test('file-scanner: marks truncated file evidence', () => {
   try {
     const result = scanProjectFiles(repo, { targets: ['src/index.ts'], maxFileChars: 6 });
     assert.match(result.evidence, /\[truncated: \d+ chars omitted\]/);
+    assert.equal(result.completeness.complete, false);
+    assert.ok(result.completeness.truncatedFiles + result.completeness.summarizedFiles > 0);
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

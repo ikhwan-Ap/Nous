@@ -36,6 +36,21 @@ export type ProjectScanInput = {
   judgeConsolidation?: boolean;
   autoWireExecutor?: boolean;
   allowedFiles?: string[];
+  /** When true with frozenScan, skip live resolveScanScope / scanProjectFiles for batch evidence. */
+  frozenContext?: boolean;
+  frozenScan?: {
+    files: string[];
+    evidence: string;
+    completeness: {
+      complete: boolean;
+      requestedFiles: number;
+      fullFiles: number;
+      summarizedFiles: number;
+      truncatedFiles: number;
+      omittedFiles: number;
+    };
+    fileBlocks: Array<{ path: string; content: string; status: string }>;
+  };
 };
 
 export type ProjectScanFinding = {
@@ -72,7 +87,7 @@ export type ProjectScanResult = {
   pipelineNotes: ProjectScanPipelineNote[];
   severityCounts: Record<string, number>;
   modelStats?: Record<string, { attempted: number; succeeded: number; skipped: number; errors: number }>;
-  finalJudge: { verdict: 'pass' | 'needs_review' | 'failed'; score: number; confidence?: number; votes?: ComposerJudgePoolResult['votes']; consensus?: boolean; judges?: ComposerJudgePoolResult['judges']; reasons: string[]; mode?: string; degraded?: boolean };
+  finalJudge: { verdict: 'pass' | 'needs_review' | 'failed'; score: number; confidence?: number; votes?: ComposerJudgePoolResult['votes']; consensus?: boolean; judges?: ComposerJudgePoolResult['judges']; reasons: string[]; mode?: string; degraded?: boolean; contextTruncated?: boolean };
   normalizedReport?: NormalizedAuditReport;
   consolidatedReport?: ConsolidatedAuditReport;
   consolidationJudge?: ConsolidationJudgeResult;
@@ -80,12 +95,34 @@ export type ProjectScanResult = {
   executorTaskPack?: ExecutorTaskPack;
   executorResult?: { patchesApplied: number; status: string };
   artifactPath?: string;
+  frozenContext?: boolean;
+  liveEvidenceAppended?: boolean;
 };
 
 const DEFAULT_EXCLUDES = ['node_modules/', '.next/', 'dist/', 'build/', 'coverage/', '.git/'];
 const DEFAULT_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.md', '.json'];
 
 type LlmModelOverride = LlmClient & { overrideModel?: (role: string, model: string) => void; clearOverride?: (role: string) => void };
+
+function sliceFrozenBatchEvidence(
+  scan: NonNullable<ProjectScanInput['frozenScan']>,
+  paths: string[],
+): { evidence: string; missing: string[]; found: string[] } {
+  const found: string[] = [];
+  const missing: string[] = [];
+  const blocks: string[] = [];
+  for (const path of paths) {
+    const want = path.replace(/\\/g, '/').replace(/^\.\//, '');
+    const block = scan.fileBlocks.find((b) => b.path.replace(/\\/g, '/').replace(/^\.\//, '') === want);
+    if (block) {
+      found.push(path);
+      blocks.push(block.content);
+    } else {
+      missing.push(path);
+    }
+  }
+  return { evidence: blocks.join('\n\n---\n\n'), missing, found };
+}
 
 function spreadRoleModelQueues(roleModels: Array<{ role: ProjectScanRole; models: string[] }>): Record<ProjectScanRole, string[]> {
   const usedModels = new Set<string>();
@@ -300,15 +337,50 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
   const cwd = input.monorepoRoot;
   if (!existsSync(cwd)) throw new Error(`project root not found: ${cwd}`);
 
-  const scopeResult = resolveScanScope(cwd, {
-    targets,
-    includePaths,
-    excludePaths,
-    patterns,
-    includeExtensions: extensions,
-    maxFiles: batchSize * maxBatches,
-  });
-  const selected = scopeResult.files;
+  const useFrozen = input.frozenContext === true && Boolean(input.frozenScan?.fileBlocks?.length);
+  let liveEvidenceAppended = false;
+  let scopeResult: ScanScopeResult;
+  let selected: string[];
+
+  if (useFrozen && input.frozenScan) {
+    selected = input.frozenScan.files.slice(0, batchSize * maxBatches);
+    scopeResult = {
+      cwd,
+      requested: { targets, includePaths, excludePaths, patterns, includeExtensions: extensions },
+      normalized: { includePaths, excludePaths, patterns, includeExtensions: extensions },
+      limits: { maxFileChars, maxFiles: batchSize * maxBatches },
+      files: selected,
+      skipped: [],
+      diagnostics: ['frozen_dispatch_snapshot'],
+      manifest: input.frozenScan.fileBlocks.map((b) => ({
+        path: b.path,
+        requestedBy: 'target' as const,
+        status: (['full', 'summary', 'truncated', 'omitted', 'unreadable', 'not_found'].includes(b.status)
+          ? b.status
+          : 'full') as 'full' | 'summary' | 'truncated' | 'omitted' | 'unreadable' | 'not_found',
+      })),
+      completeness: {
+        complete: input.frozenScan.completeness.complete,
+        requestedFiles: input.frozenScan.completeness.requestedFiles,
+        fullFiles: input.frozenScan.completeness.fullFiles,
+        summarizedFiles: input.frozenScan.completeness.summarizedFiles,
+        truncatedFiles: input.frozenScan.completeness.truncatedFiles,
+        omittedFiles: input.frozenScan.completeness.omittedFiles,
+        entries: [],
+      },
+    };
+  } else {
+    scopeResult = resolveScanScope(cwd, {
+      targets,
+      includePaths,
+      excludePaths,
+      patterns,
+      includeExtensions: extensions,
+      maxFiles: batchSize * maxBatches,
+    });
+    selected = scopeResult.files;
+  }
+
   const batches: ProjectScanResult['batches'] = [];
   const findings: ProjectScanFinding[] = [];
   const pipelineNotes: ProjectScanPipelineNote[] = [];
@@ -316,15 +388,64 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
   for (let i = 0; i < selected.length; i += batchSize) {
     const index = Math.floor(i / batchSize) + 1;
     const batchFiles = selected.slice(i, i + batchSize);
-    const batchScan = scanProjectFiles(cwd, {
-      targets: batchFiles,
-      maxFileChars,
-      maxFiles: batchFiles.length,
-      cumulativeBudgetChars: maxContextChars,
-      question: input.question,
-    });
-    const evidence = batchScan.evidence;
-    const batchCompleteness = batchScan.completeness;
+    let evidence: string;
+    let batchCompleteness: ContextCompleteness;
+    if (useFrozen && input.frozenScan) {
+      const sliced = sliceFrozenBatchEvidence(input.frozenScan, batchFiles);
+      if (sliced.missing.length) {
+        liveEvidenceAppended = true;
+        const live = scanProjectFiles(cwd, {
+          targets: sliced.missing,
+          maxFileChars,
+          maxFiles: sliced.missing.length,
+          cumulativeBudgetChars: maxContextChars,
+          question: input.question,
+        });
+        evidence = [sliced.evidence, live.evidence].filter(Boolean).join('\n\n---\n\n');
+        batchCompleteness = {
+          complete: false,
+          requestedFiles: batchFiles.length,
+          fullFiles: 0,
+          summarizedFiles: 0,
+          truncatedFiles: 0,
+          omittedFiles: 0,
+          entries: [],
+        };
+        pipelineNotes.push({
+          batch: index,
+          role: 'audit',
+          type: 'live_evidence_appended',
+          message: `Frozen snapshot missing ${sliced.missing.length} file(s); live re-scan appended (liveEvidenceAppended).`,
+        });
+      } else {
+        evidence = sliced.evidence;
+        const statuses = batchFiles.map((f) => {
+          const block = input.frozenScan!.fileBlocks.find(
+            (b) => b.path.replace(/\\/g, '/') === f.replace(/\\/g, '/'),
+          );
+          return block?.status || 'full';
+        });
+        batchCompleteness = {
+          complete: statuses.every((s) => s === 'full'),
+          requestedFiles: batchFiles.length,
+          fullFiles: statuses.filter((s) => s === 'full').length,
+          summarizedFiles: statuses.filter((s) => s === 'summary').length,
+          truncatedFiles: statuses.filter((s) => s === 'truncated').length,
+          omittedFiles: statuses.filter((s) => s === 'omitted' || s === 'unreadable' || s === 'not_found').length,
+          entries: [],
+        };
+      }
+    } else {
+      const batchScan = scanProjectFiles(cwd, {
+        targets: batchFiles,
+        maxFileChars,
+        maxFiles: batchFiles.length,
+        cumulativeBudgetChars: maxContextChars,
+        question: input.question,
+      });
+      evidence = batchScan.evidence;
+      batchCompleteness = batchScan.completeness;
+    }
     const hasTruncatedEvidence = batchCompleteness.truncatedFiles > 0 || batchCompleteness.omittedFiles > 0;
     if (hasTruncatedEvidence) pipelineNotes.push({ batch: index, role: 'audit', type: 'truncated_file', message: 'Batch evidence contains truncated or unreadable file content; confirmed findings will be downgraded to unverified.' });
     const batchContext = prioritizedTrim([
@@ -410,16 +531,36 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
     return acc;
   }, { pass: 0, needs_review: 0, failed: 0 });
   const zeroMatch = selected.length === 0;
+  const degraded = zeroMatch
+    || liveEvidenceAppended
+    || pipelineNotes.some((n) => n.type === 'truncated_file' || n.type === 'capacity_skip' || n.type === 'live_evidence_appended')
+    || batches.some((b) => b.judge.degraded)
+    || (useFrozen && input.frozenScan?.completeness.complete === false);
+  // F-LLM-01 / F-LLM-09: degraded or heuristic theater must not surface as clean pass.
+  let finalVerdict: ProjectScanResult['finalJudge']['verdict'] = zeroMatch
+    ? 'needs_review'
+    : (batches.some((b) => b.judge.verdict === 'failed')
+      ? 'failed'
+      : (avgScore < 70 || findings.some((f) => f.severity === 'critical' || f.severity === 'high')
+        ? 'needs_review'
+        : 'pass'));
+  if (degraded && finalVerdict === 'pass') {
+    finalVerdict = 'needs_review';
+  }
   const finalJudge = {
-    verdict: (zeroMatch ? 'needs_review' : (batches.some((b) => b.judge.verdict === 'failed') ? 'failed' : (avgScore < 70 || findings.some((f) => f.severity === 'critical' || f.severity === 'high') ? 'needs_review' : 'pass'))) as ProjectScanResult['finalJudge']['verdict'],
+    verdict: finalVerdict,
     score: zeroMatch ? 0 : avgScore,
     confidence: zeroMatch ? 0 : avgScore,
     votes: finalVotes.pass || finalVotes.needs_review || finalVotes.failed ? finalVotes : undefined,
     consensus: batches.length ? batches.every((b) => b.judge.consensus !== false) : false,
     judges: batches.flatMap((b) => b.judge.judges || []),
-    reasons: (zeroMatch ? ['no files matched scan scope'] : batches.flatMap((b, bi) => b.judge.reasons.map((r) => `batch ${bi + 1}: ${r}`))).slice(0, 20),
+    reasons: [
+      ...(zeroMatch ? ['no files matched scan scope'] : batches.flatMap((b, bi) => b.judge.reasons.map((r) => `batch ${bi + 1}: ${r}`))),
+      ...(degraded && finalVerdict !== 'pass' ? ['degraded_aggregate: clean pass forbidden'] : []),
+    ].slice(0, 20),
     mode: judgeMode,
-    degraded: zeroMatch || pipelineNotes.some((n) => n.type === 'truncated_file' || n.type === 'capacity_skip') || batches.some((b) => b.judge.degraded),
+    degraded,
+    contextTruncated: degraded,
   };
 
   const baseResult = {
@@ -476,6 +617,8 @@ export async function runProjectForensicsScan(input: ProjectScanInput): Promise<
     patchPlan,
     executorTaskPack,
     executorResult,
+    frozenContext: useFrozen,
+    liveEvidenceAppended,
   };
   result.artifactPath = writeBatchAuditArtifact(input.hermesRoot, input.projectSlug, result);
   return result;

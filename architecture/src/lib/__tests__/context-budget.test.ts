@@ -1,4 +1,5 @@
 import { checkToolOutputBudget, storeToolOutputArtifact, TOOL_OUTPUT_LIMITS, requestContextCompaction, shouldAutoCompact } from '../context/context-budget.js';
+import { __resetTokenizerForTests } from '../context/tokenizer.js';
 import { strict as assert } from 'assert';
 import { existsSync, readFileSync } from 'fs';
 
@@ -50,21 +51,31 @@ assert.strictEqual(artifactJson.source, 'my_tool', 'Artifact file should include
 assert.strictEqual(artifactJson.content, testOutput, 'Artifact file should contain full output');
 console.log('✅ Artifact generation correct\n');
 
-// Test 5: Context compaction request
+// Test 5: Context compaction request (honest flags)
 console.log('Test 5: Context compaction request');
-const compaction = requestContextCompaction('a'.repeat(100_000), { reason: 'Context too large' });
+const compaction = requestContextCompaction(
+  [
+    '## Authority\nkeep this authority block',
+    '## Noise\n' + Array.from({ length: 400 }, (_, i) => `noise line ${i} with varied tokens abc def`).join('\n'),
+  ].join('\n\n'),
+  { reason: 'Context too large', targetRatio: 0.15, preserve: ['Authority'] },
+);
 assert.strictEqual(compaction.compacted, true, 'Large context should be compacted');
+assert.strictEqual(compaction.contextTruncated, true, 'Compaction must set contextTruncated');
+assert.strictEqual(compaction.degraded, true, 'Compaction must set degraded');
 assert.ok(compaction.summary.includes('Compacted'), 'Summary should mention compaction');
+assert.ok(compaction.summary.includes('contextTruncated'), 'Summary should mention honesty flag');
 assert.ok(compaction.originalTokens > compaction.compactedTokens, 'Should reduce token count');
-console.log('✅ Context compaction works\n');
+console.log('✅ Context compaction works with honesty flags\n');
 
-// Test 6: Should auto compact
+// Test 6: Should auto compact (heuristic path for speed; threshold is token-based)
 console.log('Test 6: Auto-compact detection');
-// estimateContextSize divides by 4, so need > 200_000 chars to get > 50_000 tokens
-const largeContext = 'a'.repeat(200_001);
+__resetTokenizerForTests({ forceHeuristic: true });
+const largeContext = 'x'.repeat((50_000 + 1) * 4);
 assert.strictEqual(shouldAutoCompact(largeContext), true, 'Large context should trigger auto-compact');
 const smallContext = 'a'.repeat(1000);
 assert.strictEqual(shouldAutoCompact(smallContext), false, 'Small context should not trigger auto-compact');
+__resetTokenizerForTests();
 console.log('✅ Auto-compact detection works\n');
 
 console.log('🎉 All context budget tests passed!');

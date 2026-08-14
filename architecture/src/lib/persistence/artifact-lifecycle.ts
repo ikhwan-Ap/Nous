@@ -3,8 +3,15 @@
  */
 
 import { randomUUID } from 'crypto';
-import { basename, join } from 'path';
-import { copyFileSync, existsSync, mkdirSync } from 'fs';
+import { basename, isAbsolute, join, relative, resolve } from 'path';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+} from 'fs';
 import {
   getPool,
   withClient,
@@ -14,6 +21,101 @@ import {
   computeRetentionUntil,
   type PersistResult,
 } from './executor-persistence-internal.js';
+
+// ── Plan lifecycle ──────────────────────────────────────────────
+
+function planMovementPaths(
+  hermesRoot: string,
+  projectSlug: string,
+  planPath: string,
+): { source: string; destination: string } | null {
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(projectSlug)) return null;
+  const plansRoot = resolve(
+    hermesRoot,
+    'projects',
+    projectSlug,
+    'nous-workspace',
+    'plans',
+  );
+  const source = isAbsolute(planPath)
+    ? resolve(planPath)
+    : resolve(hermesRoot, planPath);
+  const rel = relative(plansRoot, source);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel.includes('/') || rel.includes('\\')) {
+    return null;
+  }
+  return {
+    source,
+    destination: resolve(
+      hermesRoot,
+      'projects',
+      projectSlug,
+      'nous-workspace',
+      'achieved',
+      rel,
+    ),
+  };
+}
+
+export function movePlanToAchieved(
+  hermesRoot: string,
+  projectSlug: string,
+  planPath: string,
+):
+  | { ok: true; status: 'moved' | 'already_moved'; destination: string }
+  | { ok: false; error: string } {
+  const paths = planMovementPaths(hermesRoot, projectSlug, planPath);
+  if (!paths) return { ok: false, error: 'plan_path_outside_active_workspace' };
+  if (!existsSync(paths.source)) {
+    return existsSync(paths.destination)
+      ? { ok: true, status: 'already_moved', destination: paths.destination }
+      : { ok: false, error: 'active_plan_missing' };
+  }
+  if (existsSync(paths.destination)) {
+    try {
+      if (readFileSync(paths.source).equals(readFileSync(paths.destination))) {
+        unlinkSync(paths.source);
+        return { ok: true, status: 'already_moved', destination: paths.destination };
+      }
+    } catch {
+      return { ok: false, error: 'achievement_destination_unreadable' };
+    }
+    return { ok: false, error: 'achievement_destination_conflict' };
+  }
+  mkdirSync(resolve(paths.destination, '..'), { recursive: true });
+  try {
+    renameSync(paths.source, paths.destination);
+    return { ok: true, status: 'moved', destination: paths.destination };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export function rollbackAchievedPlan(
+  hermesRoot: string,
+  projectSlug: string,
+  planPath: string,
+): { ok: true } | { ok: false; error: string } {
+  const paths = planMovementPaths(hermesRoot, projectSlug, planPath);
+  if (!paths) return { ok: false, error: 'plan_path_outside_active_workspace' };
+  if (existsSync(paths.source)) return { ok: true };
+  if (!existsSync(paths.destination)) {
+    return { ok: false, error: 'achieved_plan_missing' };
+  }
+  mkdirSync(resolve(paths.source, '..'), { recursive: true });
+  try {
+    renameSync(paths.destination, paths.source);
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
 
 // ── Artifact lifecycle ──────────────────────────────────────────
 

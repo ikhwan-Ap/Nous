@@ -96,7 +96,7 @@ test('executor dispatch: returns queued immediately and finishes in detached run
   });
 
   assert.equal(dispatched.status, 'queued');
-  assert.equal(dispatched.statusTool, 'executor_status');
+  assert.equal(dispatched.statusTool, 'job_status');
   assert.equal(dispatched.task.status, 'working');
   assert.equal(dispatched.pollIntervalMs, 5000);
   assert.ok(Date.now() - started < 1000);

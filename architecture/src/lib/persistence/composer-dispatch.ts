@@ -163,7 +163,7 @@ export function dispatchComposerJob(input: {
   }, 0).unref?.();
 
   const enriched = enrichJobProgress(job);
-  return { jobId, status: 'queued', statusTool: 'parallel_composer_status', pollIntervalMs: enriched.pollIntervalMs, task: enriched.task };
+  return { jobId, status: 'queued', statusTool: 'job_status', pollIntervalMs: enriched.pollIntervalMs, task: enriched.task };
 }
 
 function compactComposerResult(result: unknown): unknown {

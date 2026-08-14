@@ -4,15 +4,15 @@ Mirror `AGENTS.md` for Hermes/SmartPOS governance. No extra routing opinions.
 
 ## Preflight
 
-Call `detect_signal(question)` FIRST before any other tool, unless PM explicitly says not to use MCP.
+Call `detect_signal(question)` FIRST before any other tool, unless PM explicitly says not to use MCP. Honor `lane` + `oneLiner` + `preferredTools` + `avoidDirectLlm`.
 
-| Signal | Action |
-|--------|--------|
-| `LIGHT` | Answer directly (greetings, <50 char simple questions) |
-| `MEDIUM` | `compose_context` + `synthesize_with_role` (1x LLM) |
-| `HEAVY` | `composer_chain` (single-role) or `parallel_composer_chain` (multi-role) |
-| `CRITICAL` | `action_gate` + `mission_boundary_check` first, then `parallel_composer_chain` with PM gate |
-| `MECHANICAL` | `executor_pool` (PM-gated). If analysis needed → HEAVY first, then executor separately |
+| Lane | Action |
+|------|--------|
+| `chat` | Answer direct or `compose_context` + `synthesize_with_role` (1x). Escalate multi-file/audit/feature. |
+| `analyze` | `composer_chain` / `parallel_composer_chain` only; gates if in preferredTools. Never synthesize alone. |
+| `execute` | `executor_pool` / `executor_dispatch` (PM-gated). Analysis first → analyze, then execute. |
+
+*Internal:* LIGHT|MEDIUM → chat; HEAVY|CRITICAL → analyze; MECHANICAL → execute.
 
 ## Project Classification
 

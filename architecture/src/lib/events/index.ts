@@ -3,6 +3,7 @@ export type {
   HermesEventSource,
   HermesEventSubjectType,
   HermesEventInput,
+  PersistableHermesEvent,
   StoredHermesEvent,
   EventPersistResult,
   PendingEventsResult,
@@ -16,6 +17,7 @@ export {
   ensureHermesEventsTable,
   withHermesEventClient,
   closeHermesEventPool,
+  createHermesEventPool,
   HERMES_EVENTS_SCHEMA_SQL,
   normalizeStoredHermesEvent,
 } from './store.js';

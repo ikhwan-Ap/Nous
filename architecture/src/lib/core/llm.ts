@@ -73,7 +73,46 @@ export type LlmResponse = {
   status?: 'ok' | 'timeout' | 'aborted' | 'no_config' | 'no_content' | 'error';
   error?: string;
   finishReason?: string;
+  /** True when input context was sliced below model/input budget before send. */
+  contextTruncated?: boolean;
+  /** True when response must not be treated as clean PASS fuel (e.g. context sliced). */
+  degraded?: boolean;
+  contextOriginalChars?: number;
+  contextKeptChars?: number;
 };
+
+/** Slice context for provider send; never silent — callers must honor truncated/degraded flags. */
+export function prepareLlmContext(
+  context: string,
+  maxInputTokens: number,
+  hardCapChars = 100_000,
+): {
+  text: string;
+  contextTruncated: boolean;
+  degraded: boolean;
+  contextOriginalChars: number;
+  contextKeptChars: number;
+} {
+  const maxChars = Math.min(Math.max(0, maxInputTokens) * 2, hardCapChars);
+  const original = String(context || '');
+  if (!maxChars || original.length <= maxChars) {
+    return {
+      text: original,
+      contextTruncated: false,
+      degraded: false,
+      contextOriginalChars: original.length,
+      contextKeptChars: original.length,
+    };
+  }
+  const text = original.slice(0, maxChars);
+  return {
+    text,
+    contextTruncated: true,
+    degraded: true,
+    contextOriginalChars: original.length,
+    contextKeptChars: text.length,
+  };
+}
 
 export type LlmCallOptions = {
   signal?: AbortSignal;
@@ -354,12 +393,23 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
     const effectiveMaxInput = Math.min(limit.maxInputTokens, modelMeta?.maxInputTokens ?? limit.maxInputTokens);
     const effectiveMaxOutput = Math.min(limit.maxOutputTokens, modelMeta?.maxOutputTokens ?? limit.maxOutputTokens);
     const outputBudgetChars = Math.max(500, effectiveMaxOutput * 4);
-    const contextTruncated = context.slice(0, Math.min(effectiveMaxInput * 2, 100_000));
+    const prepared = prepareLlmContext(context, effectiveMaxInput);
     const sanitizedQuestion = userQuestion.trim().slice(0, 4000);
     const messages = [
       { role: 'system', content: systemPrompt(role, options.projectSlug) },
-      { role: 'user', content: `Context:\n${contextTruncated}\n\n---\nPertanyaan:\n${sanitizedQuestion}\n---\n\nResponse budget: keep answer under ${outputBudgetChars} characters. Be concise.` },
+      { role: 'user', content: `Context:\n${prepared.text}\n\n---\nPertanyaan:\n${sanitizedQuestion}\n---\n\nResponse budget: keep answer under ${outputBudgetChars} characters. Be concise.` },
     ];
+
+    const attachContextFlags = <T extends LlmResponse>(resp: T): T => {
+      if (!prepared.contextTruncated) return resp;
+      return {
+        ...resp,
+        contextTruncated: true,
+        degraded: true,
+        contextOriginalChars: prepared.contextOriginalChars,
+        contextKeptChars: prepared.contextKeptChars,
+      };
+    };
 
     const roleKey = String(role).toUpperCase().replace(/[^A-Z0-9]+/g, '_');
     const roleTimeout = Number(process.env[`HERMES_LLM_TIMEOUT_MS_${roleKey}`]);
@@ -378,13 +428,13 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
       const url = provider.baseUrl.replace(/\/+$/, '') + '/chat/completions';
       for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
         if (callOptions.signal?.aborted) {
-          return { content: null, model, elapsedMs: Date.now() - startTime, provider: lastProvider || undefined, status: 'aborted', error: 'aborted before request' };
+          return attachContextFlags({ content: null, model, elapsedMs: Date.now() - startTime, provider: lastProvider || undefined, status: 'aborted', error: 'aborted before request' });
         }
         if (attempt > 0) {
           // Exponential backoff: 2s, 4s, 8s (longer for rate limits)
           const backoff = Math.min(RETRY_DELAY_MS * Math.pow(2, attempt), 15_000);
           if (await abortableDelay(backoff, callOptions.signal)) {
-            return { content: null, model, elapsedMs: Date.now() - startTime, provider: lastProvider || undefined, status: 'aborted', error: 'aborted during retry delay' };
+            return attachContextFlags({ content: null, model, elapsedMs: Date.now() - startTime, provider: lastProvider || undefined, status: 'aborted', error: 'aborted during retry delay' });
           }
         }
         let res: Response | null = null;
@@ -404,7 +454,7 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
           });
         } catch (err) {
           if (callOptions.signal?.aborted) {
-            return { content: null, model, elapsedMs: Date.now() - startTime, provider: lastProvider || undefined, status: 'aborted', error: 'aborted by caller' };
+            return attachContextFlags({ content: null, model, elapsedMs: Date.now() - startTime, provider: lastProvider || undefined, status: 'aborted', error: 'aborted by caller' });
           }
           lastError = (err as Error)?.message || 'fetch error';
           continue;
@@ -421,7 +471,7 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
             if (retryAfter) {
               const waitMs = Math.min(Number(retryAfter) * 1000, 30_000);
               if (await abortableDelay(waitMs, callOptions.signal)) {
-                return { content: null, model, elapsedMs: Date.now() - startTime, provider: lastProvider || undefined, status: 'aborted', error: 'aborted during retry-after delay' };
+                return attachContextFlags({ content: null, model, elapsedMs: Date.now() - startTime, provider: lastProvider || undefined, status: 'aborted', error: 'aborted during retry-after delay' });
               }
             }
             continue;
@@ -451,14 +501,14 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
             if (content) {
               const overBudget = content.length > outputBudgetChars;
               if (overBudget) console.warn(`[LLM] Output over budget: chars=${content.length}, budget=${outputBudgetChars}, model=${model}, role=${role}`);
-              return { 
-                content: `[LLM: ${model} via ${providerName} (${role})]\n` + content, 
+              return attachContextFlags({
+                content: `[LLM: ${model} via ${providerName} (${role})]\n` + content,
                 model, 
                 elapsedMs,
                 provider: providerName,
                 status: 'ok',
                 finishReason: overBudget ? 'over_output_budget' : undefined,
-              };
+              });
             }
           }
           try {
@@ -472,14 +522,14 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
             if (answer) {
               const overBudget = answer.length > outputBudgetChars;
               if (overBudget) console.warn(`[LLM] Output over budget: chars=${answer.length}, budget=${outputBudgetChars}, model=${model}, role=${role}`);
-              return { 
-                content: `[LLM: ${model} via ${providerName} (${role})]\n` + answer, 
+              return attachContextFlags({
+                content: `[LLM: ${model} via ${providerName} (${role})]\n` + answer,
                 model, 
                 elapsedMs,
                 provider: providerName,
                 status: 'ok',
                 finishReason: overBudget && finishReason !== 'length' ? 'over_output_budget' : finishReason,
-              };
+              });
             }
             lastError = `no parsable content${finishReason ? ` (finish_reason=${finishReason})` : ''}`;
           } catch (err) {
@@ -492,7 +542,7 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
     }
     
     const elapsedMs = Date.now() - startTime;
-    return { content: null, model, elapsedMs, provider: lastProvider || undefined, status: lastError ? 'no_content' : 'error', error: lastError || 'No provider returned content' };
+    return attachContextFlags({ content: null, model, elapsedMs, provider: lastProvider || undefined, status: lastError ? 'no_content' : 'error', error: lastError || 'No provider returned content' });
   }
 
   const modelOverrides: Map<string, string> = new Map();

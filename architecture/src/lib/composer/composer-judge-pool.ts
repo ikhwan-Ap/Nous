@@ -126,9 +126,9 @@ export async function runComposerJudgePool(input: {
   const coverage = formatCoverage(input.completeness);
 
   if (input.completeness && !input.completeness.complete) {
-    const blockReason = `Evidence incomplete: ${input.completeness.omittedFiles} omitted file(s). PASS blocked.`;
+    const blockReason = `Evidence incomplete: truncated=${input.completeness.truncatedFiles}, summarized=${input.completeness.summarizedFiles}, omitted=${input.completeness.omittedFiles}. PASS blocked.`;
     const result = heuristicJudge({ ...input, context: judgeContext }, blockReason);
-    return { ...result, coverage };
+    return { ...result, coverage, degraded: true, verdict: result.verdict === 'pass' ? 'needs_review' : result.verdict };
   }
 
   if (isLlmClient(input.llm)) {

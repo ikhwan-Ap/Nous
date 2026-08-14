@@ -47,11 +47,25 @@ import { buildContextPack, buildContextPackAsync, summarizeContextPack, type Con
 import { routeTask } from '../lib/tools/task-router.js';
 import { getTaskIndex, summarizeTaskIndex, buildProjectBrief, formatProjectBrief } from '../lib/tools/task-source.js';
 import type { LlmRole } from '../lib/core/llm.js';
-import { countTokens, trimContextByTokens } from '../lib/context/tokenizer.js';
+import { countTokens, trimContextByTokens, trimContextByTokensDetailed } from '../lib/context/tokenizer.js';
 import { getCacheStats } from '../lib/context/compression-cache.js';
 import { requestContextCompaction } from '../lib/context/context-budget.js';
+import {
+  buildDispatchContextLock,
+  buildInProcessFrozenLock,
+  buildAsyncFrozenLock,
+  computeContextIntentDigest,
+  freezeContextAtDispatch,
+  loadContextSnapshot,
+  modeConsumesAsyncFreeze,
+  pinContextPack,
+  type ContextLockInfo,
+  type ContextSnapshotScanV1,
+  type ContextSnapshotV1,
+} from '../lib/context/context-lock.js';
+import { scanProjectFiles } from '../lib/search/file-scanner.js';
 import { reconcileHighRisk } from '../lib/tools/reconcile.js';
-import { detectSignal } from '../lib/tools/signal-detector.js';
+import { detectSignal, isWorkerFirstTier, synthesizeWorkerFirstRefusal } from '../lib/tools/signal-detector.js';
 import { buildPmPersona } from '../lib/conversation/pm-persona.js';
 import { quietMatchFor } from '../lib/conversation/quiet-assistant.js';
 import { getCodeIndex } from '../lib/search/code-index.js';
@@ -59,6 +73,25 @@ import { runComposerChain, runParallelComposerChain, evaluateQuality, type Quali
 import { runExecutorPool, type WorkerPatch } from '../lib/persistence/executor-pool.js';
 import { dispatchExecutorJob, getExecutorJobStatus, listExecutorJobs } from '../lib/persistence/executor-dispatch.js';
 import { dispatchComposerJob, getComposerJobStatus, listComposerJobs, cancelComposerJob } from '../lib/persistence/composer-dispatch.js';
+import {
+  mapAgentJobStatus,
+  mergeAndSortJobs,
+  normalizeAgentJobStatus,
+  resolveJobLaneHint,
+  type JobKindHint,
+} from '../lib/persistence/job-status-facade.js';
+import { inspectEvidence } from '../lib/persistence/evidence-inspect.js';
+import { ensureProject } from '../lib/persistence/project-ensure.js';
+import { mcpGraphifyQuery, mcpGraphifyStatus } from '../lib/integrations/graphify.js';
+import {
+  memoryRetain,
+  memoryCheckpoint,
+  memoryRecall,
+  memoryStatus,
+  memoryForgetPlan,
+  memoryForgetApply,
+} from '../lib/persistence/memory-hybrid.js';
+import { getArtifactDetail } from '../lib/persistence/artifact-query.js';
 import { runProjectForensicsScan, type ProjectScanRole } from '../lib/analysis/project-forensics.js';
 import { hooks } from '../lib/commands/hooks.js';
 
@@ -92,7 +125,7 @@ import {
 import { appendActivityEvent } from '../lib/browser-tasks/activity.js';
 
 import { aggregateResults } from '../lib/composer/aggregator.js';
-import { resolveConflicts } from '../lib/composer/conflict-resolver.js';
+import { resolveConflicts, shouldAutoPromoteParallelAggregate } from '../lib/composer/conflict-resolver.js';
 import { existsSync, readFileSync } from 'fs';
 import type { RoleOutput } from '../lib/persistence/artifact-registry.js';
 import { DEFAULTS } from '../lib/core/runtime-config.js';
@@ -358,6 +391,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const query = String(args.query ?? '').trim();
       if (!query) throw new Error('query is required');
       const limit = Math.max(1, Math.min(20, Number(args.limit ?? 8)));
+      /** Default false — memory hybrid turns are continuity only, not evidence/PASS. */
+      const includeMemoryTurns = args.includeMemoryTurns === true;
       const sources = searchSourcesForTopic({
         hermesRoot: ctx.hermesRoot,
         monorepoRoot: ctx.monorepoRoot,
@@ -385,8 +420,36 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         } catch { /* non-blocking */ }
       }
 
-      // Merge: file hits first, then DB hits (dedupe by similar question)
-      const allHits = [...authoritative.map(h => ({ ...h, source: 'file' as const })), ...dbHits];
+      // Optional: memory_records turns (continuity only — never treat as PASS)
+      let memoryTurnHits: Array<{ path: string; trust: string; score: number; snippet: string; source: 'memory_turn' }> = [];
+      if (includeMemoryTurns) {
+        try {
+          const recall = await memoryRecall(
+            { query, projectSlug: ctx.projectSlug, kind: 'turn', limit: Math.min(limit, 8) },
+            {
+              hermesRoot: ctx.hermesRoot,
+              defaultProjectSlug: ctx.projectSlug,
+              artifactRegistry: ctx.artifactRegistry,
+            },
+          );
+          if (recall.ok) {
+            memoryTurnHits = recall.hits.map((h) => ({
+              path: `memory_turn:${h.id}`,
+              trust: 'continuity',
+              score: h.score,
+              snippet: `[continuity only — not PASS] ${h.contentPreview}`,
+              source: 'memory_turn' as const,
+            }));
+          }
+        } catch { /* non-blocking */ }
+      }
+
+      // Merge: file hits first, then DB hits, then optional memory turns
+      const allHits = [
+        ...authoritative.map((h) => ({ ...h, source: 'file' as const })),
+        ...dbHits,
+        ...memoryTurnHits,
+      ];
       const merged = allHits.slice(0, limit);
 
       return {
@@ -396,6 +459,11 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         previewContext: buildContext(authoritative, 4000, { meta: false }),
         dbSearched: Boolean(dbUrl),
         dbHitCount: dbHits.length,
+        includeMemoryTurns,
+        memoryTurnHitCount: memoryTurnHits.length,
+        notes: includeMemoryTurns
+          ? ['includeMemoryTurns=true: memory turns are continuity only — not live PASS / current-state proof.']
+          : ['includeMemoryTurns=false (default): memory hybrid turns excluded from search.'],
       };
     },
 
@@ -429,6 +497,16 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const role = String(args.role ?? '').trim();
       if (!question || !role) throw new Error('question and role are required');
       if (!ctx.llmRoles.includes(role as any)) throw new Error(`role must be one of ${ctx.llmRoles.join(', ')}`);
+      // Worker-first hard-block: HEAVY/CRITICAL/MECHANICAL must use composer/executor — no LLM.
+      const synthSignal = detectSignal({
+        question,
+        inputSize: question.length,
+        projectSlug: ctx.projectSlug,
+        sessionToken: 'mcp',
+      });
+      if (isWorkerFirstTier(synthSignal.tier) || synthSignal.avoidDirectLlm) {
+        return synthesizeWorkerFirstRefusal(synthSignal);
+      }
       if (!ctx.llm.hasConfig()) throw new Error('Hermes LLM config (config/hermes-llm.json) not loaded');
       if (isSmallTalk(question)) {
         return {
@@ -629,7 +707,21 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       });
       await hooks.emit('compose_context', { question, role, hermesRoot: ctx.hermesRoot, projectSlug: ctx.projectSlug, pack });
       const route = routeTask({ userInput: question, mission: pack.mission.classification, evidence: pack.evidence.hits, memoryHit: false });
+      const signal = detectSignal({
+        question,
+        inputSize: question.length,
+        mission: pack.mission.classification,
+        route,
+        projectSlug: ctx.projectSlug,
+        sessionToken: 'mcp',
+      });
       const suggestedModel = route.primaryRole ? ctx.llm.modelFor(route.primaryRole as any) : null;
+      const workerFirstNote =
+        'Worker-first: pack OK for HEAVY/CRITICAL/MECHANICAL, but incomplete without composer/executor. synthesize_with_role is hard-blocked — escalate to composer_chain / parallel_composer_chain / executor_* (poll job_status).';
+      const mediumNote =
+        process.env.HERMES_P003_OPEN === 'true'
+          ? 'Read-only routing plan. P-003 OPEN — execution allowed with review gate. MEDIUM single Q&A may use synthesize_with_role; escalate multi-file/audit/feature work to composer/executor.'
+          : 'Read-only routing plan. Execution stays BLOCKED (P-003). MEDIUM single-perspective: pass `context` to synthesize_with_role. Multi-file review, audits, or “selesaikan fitur” → escalate to composer_chain / parallel_composer_chain / executor_*.';
       return {
         summary: summarizeContextPack(pack),
         mission: pack.mission.classification,
@@ -650,9 +742,12 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         context: pack.context.trimmed?.context ?? '',
         contextSource: 'compose_context',
         contextLength: pack.context.trimmed?.context?.length ?? 0,
-        note: process.env.HERMES_P003_OPEN === 'true'
-          ? 'Read-only routing plan. P-003 OPEN — execution allowed with review gate. Full pipeline active: architect -> planner -> executor -> reviewer -> audit.'
-          : 'Read-only routing plan. Execution stays BLOCKED (P-003); call synthesize_with_role(role) for the actual answer. When context is needed, pass `context` from this response to synthesize_with_role.',
+        signalTier: signal.tier,
+        preferredTools: signal.preferredTools,
+        avoidDirectLlm: signal.avoidDirectLlm,
+        lane: signal.lane,
+        oneLiner: signal.oneLiner,
+        note: signal.avoidDirectLlm ? workerFirstNote : mediumNote,
       };
     },
 
@@ -784,6 +879,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         `runtime=mcp`,
       ].join('\n');
       const result = requestContextCompaction(activeContext, { reason, targetRatio, preserve });
+      const contextTruncated = result.contextTruncated === true;
+      const degraded = result.degraded === true || contextTruncated;
       return {
         requested: true,
         reason,
@@ -791,8 +888,10 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         preserve,
         status: result.compacted ? 'compacted' : 'accepted',
         result,
+        contextTruncated,
+        degraded,
         note: result.compacted
-          ? 'MCP-local context payload compacted. Host agent/runtime must apply returned summary to active model context.'
+          ? 'MCP-local context payload compacted (contextTruncated/degraded). Host agent must apply returned text and must NOT treat as complete evidence.'
           : 'Compaction request accepted. Current MCP-local payload already within budget; host agent/runtime may still compact outer conversation context.',
       };
     },
@@ -957,20 +1056,27 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         suggestedNext: result.suggestedNext,
         reasoning: result.reasoning,
         evidenceGaps: result.evidenceGaps,
-        canGoToExecution: result.canGoToExecution,
-        requiresPmApproval: result.requiresPmApproval,
-        pmNote: result.pmNote,
+        canGoToExecution: result.canGoToExecution && !result.contextTruncated,
+        requiresPmApproval: result.requiresPmApproval || Boolean(result.contextTruncated),
+        pmNote: result.contextTruncated
+          ? `Context truncated/degraded. Do not trust as clean PASS. ${result.pmNote}`
+          : result.pmNote,
+        contextTruncated: result.contextTruncated === true,
+        degraded: result.degraded === true || result.contextTruncated === true,
+        clippedPaths: result.clippedPaths || [],
         contextCompleteness: result.contextCompleteness ? {
-          complete: result.contextCompleteness.complete,
+          complete: result.contextCompleteness.complete && !result.contextTruncated,
           requestedFiles: result.contextCompleteness.requestedFiles,
           fullFiles: result.contextCompleteness.fullFiles,
           summarizedFiles: result.contextCompleteness.summarizedFiles,
           truncatedFiles: result.contextCompleteness.truncatedFiles,
           omittedFiles: result.contextCompleteness.omittedFiles,
         } : undefined,
-        nextAction: result.suggestedNext.length
-          ? 'PM decide: ' + result.suggestedNext.map(r => 'composer_chain(role=' + r + ', caseId=' + result.caseId + ')').join(' | ')
-          : 'No further role needed. promote_to_evidence(caseId) if ready.',
+        nextAction: result.contextTruncated
+          ? 'Context truncated. Re-run with smaller targets or higher maxFileChars after PM approve. Do not promote as clean PASS.'
+          : result.suggestedNext.length
+            ? 'PM decide: ' + result.suggestedNext.map(r => 'composer_chain(role=' + r + ', caseId=' + result.caseId + ')').join(' | ')
+            : 'No further role needed. promote_to_evidence(caseId) if ready.',
       };
     },
 
@@ -1023,6 +1129,173 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           ? 'Evidence disimpan ke Hermes v2 memory. RecallMemory dan compose_context akan membaca di sesi berikutnya.'
           : 'Evidence disalin ke project evidence registry. Hermes v2 memory tidak bisa di-inject (databaseUrl missing).',
       };
+    },
+
+    evidence_inspect: async (args: McpToolArgs) => {
+      const caseId = typeof args.caseId === 'string' ? args.caseId.trim() : undefined;
+      const path = typeof args.path === 'string' ? args.path.trim() : undefined;
+      const artifactId = typeof args.artifactId === 'string' ? args.artifactId.trim() : undefined;
+      const projectSlug = typeof args.projectSlug === 'string' ? args.projectSlug.trim() : undefined;
+      const claimClass =
+        args.claimClass === 'historical' || args.claimClass === 'planning'
+          ? args.claimClass
+          : 'current_state';
+      return inspectEvidence(
+        { caseId, path, artifactId, projectSlug, claimClass },
+        {
+          hermesRoot: ctx.hermesRoot,
+          artifactRegistry: ctx.artifactRegistry,
+          lookupArtifact: async (id) => {
+            try {
+              return await getArtifactDetail(id);
+            } catch {
+              return null;
+            }
+          },
+        },
+      );
+    },
+
+    graphify_status: async (args: McpToolArgs) => {
+      const projectSlug =
+        typeof args.projectSlug === 'string' && args.projectSlug.trim()
+          ? args.projectSlug.trim()
+          : ctx.projectSlug;
+      return mcpGraphifyStatus(ctx.hermesRoot, projectSlug);
+    },
+
+    graphify_query: async (args: McpToolArgs) => {
+      const projectSlug =
+        typeof args.projectSlug === 'string' && args.projectSlug.trim()
+          ? args.projectSlug.trim()
+          : ctx.projectSlug;
+      const path = typeof args.path === 'string' ? args.path : undefined;
+      const prefix = typeof args.prefix === 'string' ? args.prefix : undefined;
+      const folder = typeof args.folder === 'string' ? args.folder : undefined;
+      const keyword = typeof args.keyword === 'string' ? args.keyword : undefined;
+      const limit = typeof args.limit === 'number' ? args.limit : undefined;
+      return mcpGraphifyQuery(ctx.hermesRoot, { projectSlug, path, prefix, folder, keyword, limit });
+    },
+
+    project_ensure: async (args: McpToolArgs) => {
+      const slug = typeof args.slug === 'string' ? args.slug : '';
+      const displayName = typeof args.displayName === 'string' ? args.displayName : undefined;
+      const sourceRoot = typeof args.sourceRoot === 'string' ? args.sourceRoot : undefined;
+      const manualOverride = typeof args.manualOverride === 'string' ? args.manualOverride : undefined;
+      return ensureProject(
+        { slug, displayName, sourceRoot, manualOverride },
+        { hermesRoot: ctx.hermesRoot },
+      );
+    },
+
+    memory_retain: async (args: McpToolArgs) => {
+      const content = typeof args.content === 'string' ? args.content : '';
+      const projectSlug = typeof args.projectSlug === 'string' ? args.projectSlug : undefined;
+      const sessionId = typeof args.sessionId === 'string' ? args.sessionId : undefined;
+      const recordClass =
+        args.recordClass === 'briefing' ||
+        args.recordClass === 'decision' ||
+        args.recordClass === 'continuity' ||
+        args.recordClass === 'unknown'
+          ? args.recordClass
+          : undefined;
+      const title = typeof args.title === 'string' ? args.title : undefined;
+      const metadata =
+        args.metadata && typeof args.metadata === 'object' && !Array.isArray(args.metadata)
+          ? (args.metadata as Record<string, unknown>)
+          : undefined;
+      return memoryRetain(
+        { content, projectSlug, sessionId, recordClass, title, metadata },
+        { hermesRoot: ctx.hermesRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
+      );
+    },
+
+    memory_checkpoint: async (args: McpToolArgs) => {
+      const content = typeof args.content === 'string' ? args.content : '';
+      const projectSlug = typeof args.projectSlug === 'string' ? args.projectSlug : undefined;
+      const sessionId = typeof args.sessionId === 'string' ? args.sessionId : undefined;
+      const path = typeof args.path === 'string' ? args.path : undefined;
+      const evidencePath = typeof args.evidencePath === 'string' ? args.evidencePath : undefined;
+      const caseId = typeof args.caseId === 'string' ? args.caseId : undefined;
+      const artifactId = typeof args.artifactId === 'string' ? args.artifactId : undefined;
+      const recordClass =
+        args.recordClass === 'briefing' ||
+        args.recordClass === 'decision' ||
+        args.recordClass === 'continuity' ||
+        args.recordClass === 'unknown'
+          ? args.recordClass
+          : undefined;
+      const title = typeof args.title === 'string' ? args.title : undefined;
+      const metadata =
+        args.metadata && typeof args.metadata === 'object' && !Array.isArray(args.metadata)
+          ? (args.metadata as Record<string, unknown>)
+          : undefined;
+      return memoryCheckpoint(
+        { content, projectSlug, sessionId, path, evidencePath, caseId, artifactId, recordClass, title, metadata },
+        {
+          hermesRoot: ctx.hermesRoot,
+          defaultProjectSlug: ctx.projectSlug,
+          artifactRegistry: ctx.artifactRegistry,
+          lookupArtifact: async (id) => {
+            try {
+              return await getArtifactDetail(id);
+            } catch {
+              return null;
+            }
+          },
+        },
+      );
+    },
+
+    memory_recall: async (args: McpToolArgs) => {
+      const query = typeof args.query === 'string' ? args.query : undefined;
+      const projectSlug = typeof args.projectSlug === 'string' ? args.projectSlug : undefined;
+      const sessionId = typeof args.sessionId === 'string' ? args.sessionId : undefined;
+      const kind =
+        args.kind === 'turn' || args.kind === 'checkpoint' || args.kind === 'any' ? args.kind : undefined;
+      const limit = typeof args.limit === 'number' ? args.limit : undefined;
+      const includeForgotten = args.includeForgotten === true;
+      return memoryRecall(
+        { query, projectSlug, sessionId, kind, limit, includeForgotten },
+        { hermesRoot: ctx.hermesRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
+      );
+    },
+
+    memory_status: async (args: McpToolArgs) => {
+      const projectSlug = typeof args.projectSlug === 'string' ? args.projectSlug : undefined;
+      const lastN = typeof args.lastN === 'number' ? args.lastN : undefined;
+      return memoryStatus(
+        { projectSlug, lastN },
+        { hermesRoot: ctx.hermesRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
+      );
+    },
+
+    memory_forget_plan: async (args: McpToolArgs) => {
+      const projectSlug = typeof args.projectSlug === 'string' ? args.projectSlug : undefined;
+      const recordIds = Array.isArray(args.recordIds)
+        ? args.recordIds.filter((v): v is string => typeof v === 'string')
+        : undefined;
+      const olderThanDays = typeof args.olderThanDays === 'number' ? args.olderThanDays : undefined;
+      const kind =
+        args.kind === 'turn' || args.kind === 'checkpoint' || args.kind === 'any' ? args.kind : undefined;
+      return memoryForgetPlan(
+        { projectSlug, recordIds, olderThanDays, kind },
+        { hermesRoot: ctx.hermesRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
+      );
+    },
+
+    memory_forget_apply: async (args: McpToolArgs) => {
+      const projectSlug = typeof args.projectSlug === 'string' ? args.projectSlug : undefined;
+      const recordIds = Array.isArray(args.recordIds)
+        ? args.recordIds.filter((v): v is string => typeof v === 'string')
+        : undefined;
+      const olderThanDays = typeof args.olderThanDays === 'number' ? args.olderThanDays : undefined;
+      const kind =
+        args.kind === 'turn' || args.kind === 'checkpoint' || args.kind === 'any' ? args.kind : undefined;
+      return memoryForgetApply(
+        { projectSlug, recordIds, olderThanDays, kind },
+        { hermesRoot: ctx.hermesRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
+      );
     },
 
     executor_pool: (args: McpToolArgs) => {
@@ -1125,6 +1398,97 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       return cancelComposerJob(ctx.hermesRoot, jobId);
     },
 
+    job_status: async (args: McpToolArgs) => {
+      const jobId = String(args.jobId ?? '').trim();
+      const kind = (typeof args.kind === 'string' ? args.kind : 'auto') as JobKindHint;
+      const action = typeof args.action === 'string' ? args.action : 'status';
+      const mode = typeof args.mode === 'string' ? args.mode : (jobId ? 'status' : 'list');
+      const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
+      const verbose = args.verbose === true;
+      const includeNotifications = args.includeNotifications === true;
+
+      const withNotifications = <T extends Record<string, unknown>>(payload: T): T & { notifications?: unknown } => {
+        if (!includeNotifications) return payload;
+        // Do not clear by default — status polls should not drain the queue.
+        const pending = getPendingNotifications({
+          limit: 100,
+          clear: false,
+        });
+        return { ...payload, notifications: pending.notifications };
+      };
+
+      if (action === 'cancel') {
+        if (!jobId) throw new Error('jobId is required for cancel');
+        const laneHint = resolveJobLaneHint(jobId, kind);
+        if (kind === 'executor' || laneHint === 'executor') {
+          return withNotifications({
+            ok: false,
+            errorCode: 'cancel_unsupported' as const,
+            status: 'failed' as const,
+            message: 'executor cancel not supported yet',
+            terminal: true,
+            stopPolling: true,
+            percent: null,
+            phase: null,
+            pollIntervalMs: 5000,
+            lane: 'executor' as const,
+            jobId,
+            task: null,
+          });
+        }
+        const cancelled = cancelComposerJob(ctx.hermesRoot, jobId);
+        const status = mapAgentJobStatus(cancelled.status);
+        const terminal = status === 'succeeded' || status === 'failed' || status === 'cancelled' || status === 'not_found';
+        const errorCode =
+          status === 'not_found'
+            ? ('not_found' as const)
+            : cancelled.ok === false
+              ? ('already_terminal' as const)
+              : undefined;
+        return withNotifications({
+          ok: cancelled.ok,
+          ...(errorCode ? { errorCode } : {}),
+          status,
+          percent: terminal ? 100 : null,
+          phase: null,
+          message: cancelled.message,
+          terminal,
+          stopPolling: terminal,
+          pollIntervalMs: 5000,
+          lane: 'composer' as const,
+          jobId,
+          task: null,
+        });
+      }
+
+      if (mode === 'list' || !jobId) {
+        const [composerJobs, executorJobs] = await Promise.all([
+          listComposerJobs(ctx.hermesRoot, limit),
+          Promise.resolve(listExecutorJobs(ctx.hermesRoot, limit)),
+        ]);
+        const jobs = mergeAndSortJobs(composerJobs, executorJobs, limit);
+        return withNotifications({ jobs, mode: 'list' as const, limit });
+      }
+
+      const laneHint = resolveJobLaneHint(jobId, kind);
+      if (laneHint === 'executor') {
+        return withNotifications(normalizeAgentJobStatus(getExecutorJobStatus(jobId, ctx.hermesRoot), 'executor'));
+      }
+      if (laneHint === 'composer') {
+        return withNotifications(normalizeAgentJobStatus(
+          await getComposerJobStatus(ctx.hermesRoot, jobId, { verbose }),
+          'composer',
+        ));
+      }
+
+      // auto: composer first, then executor if missing
+      const composer = await getComposerJobStatus(ctx.hermesRoot, jobId, { verbose });
+      if (composer.status !== 'missing') {
+        return withNotifications(normalizeAgentJobStatus(composer, 'composer'));
+      }
+      return withNotifications(normalizeAgentJobStatus(getExecutorJobStatus(jobId, ctx.hermesRoot), 'executor'));
+    },
+
     // ── R2B.5c — parallel_composer_chain ──
     parallel_composer_chain: async (args: McpToolArgs) => {
 
@@ -1147,13 +1511,141 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       if ((asyncComposer || autoDispatch) && heavyReviewMode) {
         // Create caseId before dispatch for bidirectional lineage
         const dispatchCaseId = ctx.artifactRegistry.createCase(question, projectSlug);
+        const intentDigest = computeContextIntentDigest({
+          question,
+          mode: requestedMode,
+          projectSlug,
+          targets: args.targets,
+          includePaths: args.includePaths,
+          patterns: args.patterns,
+          roles: args.roles,
+          evidenceMode: args.evidenceMode,
+          maxContextChars: args.maxContextChars,
+        });
+        // F-LLM-07: freeze pack(+scan) snapshot at dispatch — runner must load it.
+        // Consumable: team_review / execution / file_review / batch_audit.
+        const consumableFreeze = modeConsumesAsyncFreeze(requestedMode);
+        let contextLock: ContextLockInfo = buildDispatchContextLock(intentDigest);
+        let freezeSnapshotPath: string | undefined;
+        let freezeContextTruncated: boolean | undefined;
+        if (consumableFreeze) {
+          try {
+            // file_review defaults packet_only for swarm; still freeze target file scans for pin.
+            // batch_audit / team_review / execution default project_evidence unless packet_only.
+            const evidenceModeFreeze = (args.evidenceMode === 'packet_only' || args.evidenceMode === 'hybrid' || args.evidenceMode === 'project_evidence')
+              ? args.evidenceMode
+              : (requestedMode === 'file_review' ? 'packet_only' : 'project_evidence');
+            const maxContextCharsFreeze = typeof args.maxContextChars === 'number'
+              ? Math.max(1_000, Math.min(60_000, Math.floor(args.maxContextChars)))
+              : (evidenceModeFreeze === 'packet_only' ? 8_000 : 24_000);
+            let freezeText = '';
+            let freezeTruncated = false;
+            if (evidenceModeFreeze === 'packet_only') {
+              freezeText = ['## Case Packet', question.trim()].join('\n');
+            } else {
+              const sharedPack = buildContextPack({
+                ...contextPackOpts(),
+                projectSlug,
+                monorepoRoot: resolveProjectCwd(projectSlug),
+                userInput: question,
+                role: 'general',
+              });
+              const trimmedShared = trimContextByTokensDetailed(
+                sharedPack.context.trimmed?.context || '',
+                Math.floor(maxContextCharsFreeze / 3),
+              );
+              freezeText = trimmedShared.text;
+              freezeTruncated = trimmedShared.truncated;
+            }
+            const targetsFreeze = Array.isArray(args.targets) ? args.targets.map(String) : undefined;
+            const includePathsFreeze = Array.isArray(args.includePaths) ? args.includePaths.map(String) : undefined;
+            const patternsFreeze = Array.isArray(args.patterns) ? args.patterns.map(String) : undefined;
+            const hasScan = Boolean(
+              (targetsFreeze && targetsFreeze.length)
+              || (includePathsFreeze && includePathsFreeze.length)
+              || (patternsFreeze && patternsFreeze.length),
+            );
+            let freezeScan: ContextSnapshotScanV1 | undefined;
+            // Always scan when targets/paths present — including packet_only file_review —
+            // so per-file / per-batch runners can slice frozen blocks without live re-scan.
+            if (hasScan) {
+              const cumulativeBudgetChars = Math.max(6000, Math.floor(maxContextCharsFreeze * 0.7));
+              const maxFilesFreeze = requestedMode === 'batch_audit'
+                ? Math.max(1, (typeof args.batchSize === 'number' ? args.batchSize : 12) * (typeof args.maxBatches === 'number' ? args.maxBatches : 8))
+                : undefined;
+              const scanResult = scanProjectFiles(resolveProjectCwd(projectSlug), {
+                targets: targetsFreeze,
+                includePaths: includePathsFreeze,
+                patterns: patternsFreeze,
+                includeExtensions: Array.isArray(args.includeExtensions) ? args.includeExtensions.map(String) : undefined,
+                excludePaths: Array.isArray(args.excludePaths) ? args.excludePaths.map(String) : undefined,
+                maxFileChars: typeof args.maxFileChars === 'number' ? args.maxFileChars : (requestedMode === 'file_review' ? 6000 : cumulativeBudgetChars),
+                maxFiles: maxFilesFreeze,
+                cumulativeBudgetChars,
+                question,
+              });
+              const coverage = scanResult.completeness;
+              if (!coverage.complete) freezeTruncated = true;
+              const coverageBlock = `## Evidence Coverage\n${coverage.requestedFiles} requested; ${coverage.fullFiles} full; ${coverage.summarizedFiles} summarized; ${coverage.truncatedFiles} truncated; ${coverage.omittedFiles} omitted`;
+              freezeText = scanResult.files.length === 0
+                ? `${freezeText}\n\n${coverageBlock}`
+                : `${freezeText}\n\n${coverageBlock}\n\n## Scanned Files Evidence\n\n${scanResult.evidence}`;
+              freezeScan = {
+                files: scanResult.files,
+                evidence: scanResult.evidence,
+                completeness: {
+                  complete: coverage.complete,
+                  requestedFiles: coverage.requestedFiles,
+                  fullFiles: coverage.fullFiles,
+                  summarizedFiles: coverage.summarizedFiles,
+                  truncatedFiles: coverage.truncatedFiles,
+                  omittedFiles: coverage.omittedFiles,
+                },
+                fileBlocks: scanResult.fileBlocks,
+              };
+            }
+            const frozen = freezeContextAtDispatch({
+              hermesRoot: ctx.hermesRoot,
+              projectSlug,
+              caseId: dispatchCaseId,
+              intentDigest,
+              context: freezeText,
+              contextTruncated: freezeTruncated,
+              evidenceMode: evidenceModeFreeze,
+              mode: requestedMode,
+              question,
+              scan: freezeScan,
+            });
+            contextLock = frozen.contextLock;
+            if (frozen.ok) {
+              freezeSnapshotPath = frozen.snapshotPath;
+              freezeContextTruncated = freezeTruncated || undefined;
+            }
+          } catch (freezeErr) {
+            const msg = freezeErr instanceof Error ? freezeErr.message : String(freezeErr);
+            contextLock = buildDispatchContextLock(intentDigest, `Async context freeze failed: ${msg}. Job will rebuild at start (frozen=false).`);
+          }
+        } else {
+          contextLock = buildDispatchContextLock(
+            intentDigest,
+            `Mode ${requestedMode} async dispatch does not consume a shared pack snapshot (architectural). Intent digest recorded only. frozen=false.`,
+          );
+        }
         const dispatchResult = dispatchComposerJob({
           hermesRoot: ctx.hermesRoot,
           projectSlug,
           mode: requestedMode,
           question,
           caseId: dispatchCaseId,
-          run: () => Promise.resolve(createToolHandlers(ctx).parallel_composer_chain({ ...args, async: false, dispatch: false, __composerJobSync: true, allowMcpHeavy: true, caseId: dispatchCaseId })) as Promise<unknown>,
+          run: () => Promise.resolve(createToolHandlers(ctx).parallel_composer_chain({
+            ...args,
+            async: false,
+            dispatch: false,
+            __composerJobSync: true,
+            allowMcpHeavy: true,
+            caseId: dispatchCaseId,
+            ...(freezeSnapshotPath ? { __frozenContextSnapshotPath: freezeSnapshotPath } : {}),
+          })) as Promise<unknown>,
         });
         // Link jobId back to case manifest
         ctx.artifactRegistry.linkJobId?.(dispatchCaseId, dispatchResult.jobId);
@@ -1163,6 +1655,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           autoDispatched: autoDispatch,
           dispatchReason: autoDispatch ? `estimatedRoleCalls=${estimatedRoleCalls} exceeds sync threshold 10` : 'explicit async/dispatch requested',
           estimatedRoleCalls,
+          contextLock,
+          ...(freezeContextTruncated ? { contextTruncated: true, degraded: true } : {}),
         };
       }
 
@@ -1240,6 +1734,27 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         if (!patterns.length && !explicitFileScope) throw new Error('batch_audit requires patterns for broad scans; explicit file targets may omit patterns.');
         if (!roles.length) throw new Error('batch_audit requires roles.');
         const projectSlug = projectSlugFromArgs(args);
+        const snapshotPathArg = typeof args.__frozenContextSnapshotPath === 'string'
+          ? args.__frozenContextSnapshotPath.trim()
+          : '';
+        let frozenSnap: ContextSnapshotV1 | null = null;
+        let freezeLoadFailed = false;
+        if (snapshotPathArg) {
+          frozenSnap = loadContextSnapshot(snapshotPathArg);
+          if (!frozenSnap) freezeLoadFailed = true;
+        }
+        const usedFrozen = Boolean(frozenSnap?.scan?.fileBlocks?.length);
+        const intentDigest = computeContextIntentDigest({
+          question,
+          mode: 'batch_audit',
+          projectSlug,
+          targets: args.targets,
+          includePaths: args.includePaths,
+          patterns: args.patterns,
+          roles,
+          evidenceMode: args.evidenceMode,
+          maxContextChars: args.maxContextChars,
+        });
         const result = await runProjectForensicsScan({
           question,
           projectSlug,
@@ -1260,7 +1775,34 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
           prepareExecutorPack: args.prepareExecutorPack === true || args.executor === true,
           judgeConsolidation: args.judgeConsolidation === true || args.judge === true,
+          frozenContext: usedFrozen,
+          frozenScan: usedFrozen && frozenSnap?.scan ? frozenSnap.scan : undefined,
         });
+        const liveAppended = result.liveEvidenceAppended === true;
+        const contextTruncated = result.finalJudge.contextTruncated === true
+          || result.finalJudge.degraded === true
+          || liveAppended
+          || freezeLoadFailed
+          || (frozenSnap?.contextTruncated === true);
+        const contextLock: ContextLockInfo = usedFrozen && frozenSnap && snapshotPathArg
+          ? buildAsyncFrozenLock({
+            intentDigest,
+            digest: frozenSnap.digest,
+            snapshotPath: snapshotPathArg,
+            contextTruncated: frozenSnap.contextTruncated === true || contextTruncated,
+            liveEvidenceAppended: liveAppended,
+          })
+          : freezeLoadFailed
+            ? buildDispatchContextLock(
+              intentDigest,
+              `Frozen snapshot was required but failed to load (${snapshotPathArg}). Rebuilt live — treat as degraded, not frozen.`,
+            )
+            : buildDispatchContextLock(
+              intentDigest,
+              snapshotPathArg
+                ? 'Frozen snapshot loaded but lacked structured scan.fileBlocks; batch_audit rebuilt live (frozen=false).'
+                : undefined,
+            );
         const requestedCommands = Array.isArray(args.commands) ? args.commands.map(String).filter(Boolean).slice(0, 5) : [];
         const requestedAllowedFiles = safeFilesList(args.allowedFiles);
         const packAllowedFiles = Array.from(new Set((result.executorTaskPack?.tasks || []).flatMap(t => t.files))).slice(0, 50);
@@ -1268,6 +1810,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         const shouldRunExecutor = args.executor === true || args.applyPatches === true || (args.safeExecutor === true && requestedCommands.length > 0);
         const batchExecutorReady = result.finalJudge.verdict === 'pass'
           && result.finalJudge.degraded !== true
+          && !liveAppended
+          && !contextTruncated
           && effectiveAllowedFiles.length > 0;
         const batchExecutorResult = shouldRunExecutor && !batchExecutorReady
           ? { status: 'skipped', reason: `judge_not_ready:${result.finalJudge.verdict}`, patchesApplied: 0 }
@@ -1297,6 +1841,10 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           batches: result.batches.length,
           severityCounts: result.severityCounts,
           finalJudge: result.finalJudge,
+          contextLock,
+          contextTruncated,
+          degraded: result.finalJudge.degraded === true || contextTruncated || liveAppended,
+          liveEvidenceAppended: liveAppended,
           artifactPath: result.artifactPath,
           fullArtifactPath: result.artifactPath,
           findings: result.findings.slice(0, 100),
@@ -1309,7 +1857,9 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           executorResult: batchExecutorResult,
           note: batchExecutorResult
             ? 'One-gate batch_audit completed and executor_pool follow-up ran.'
-            : (result.executorTaskPack ? 'Executor pack prepared; pass executor=true + allowedFiles + approvalScope to run executor_pool from this gate.' : 'Read-only batch audit complete. Prepare executor pack only with PM approval.'),
+            : (result.finalJudge.degraded || liveAppended
+              ? 'Batch audit degraded (truncated/capacity/liveEvidenceAppended). Do not treat finalJudge.verdict as clean PASS; re-run with smaller batches or higher maxFileChars.'
+              : (result.executorTaskPack ? 'Executor pack prepared; pass executor=true + allowedFiles + approvalScope to run executor_pool from this gate.' : 'Read-only batch audit complete. Prepare executor pack only with PM approval.')),
         };
       }
 
@@ -1322,6 +1872,34 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           : ['reviewer', 'audit', 'qa'];
         const { runTaskSwarm } = await import('../lib/tools/task-swarm.js');
         const projectSlug = projectSlugFromArgs(args);
+        const snapshotPathArg = typeof args.__frozenContextSnapshotPath === 'string'
+          ? args.__frozenContextSnapshotPath.trim()
+          : '';
+        let frozenSnap: ContextSnapshotV1 | null = null;
+        let freezeLoadFailed = false;
+        if (snapshotPathArg) {
+          frozenSnap = loadContextSnapshot(snapshotPathArg);
+          if (!frozenSnap) freezeLoadFailed = true;
+        }
+        const usedFrozen = Boolean(frozenSnap?.scan?.fileBlocks?.length);
+        const intentDigest = computeContextIntentDigest({
+          question,
+          mode: 'file_review',
+          projectSlug,
+          targets: args.targets,
+          includePaths: args.includePaths,
+          patterns: args.patterns,
+          roles,
+          evidenceMode: args.evidenceMode,
+          maxContextChars: args.maxContextChars,
+        });
+        // Extract project pack portion from frozen context (before scanned evidence section).
+        let frozenProjectContext: string | undefined;
+        if (usedFrozen && frozenSnap && args.evidenceMode === 'project_evidence') {
+          const marker = '\n\n## Scanned Files Evidence\n\n';
+          const idx = frozenSnap.context.indexOf(marker);
+          frozenProjectContext = idx >= 0 ? frozenSnap.context.slice(0, idx).trim() : frozenSnap.context;
+        }
         const result = await runTaskSwarm({
           hermesRoot: ctx.hermesRoot,
           monorepoRoot: resolveProjectCwd(projectSlug),
@@ -1333,7 +1911,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           roles,
           concurrencyWindow: typeof args.concurrencyWindow === 'number' ? args.concurrencyWindow : undefined,
           timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : 30000,
-          staggerMs: typeof args.staggerMs === 'number' ? args.staggerMs : 0,
+          staggerMs: typeof args.staggerMs === 'number' ? args.staggerMs : (roles.length > 1 ? 2000 : 0),
           maxFileChars: typeof args.maxFileChars === 'number' ? args.maxFileChars : 6000,
           maxContextChars: typeof args.maxContextChars === 'number' ? args.maxContextChars : 16000,
           evidenceMode: args.evidenceMode === 'project_evidence' ? 'project_evidence' : 'packet_only',
@@ -1344,7 +1922,35 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           persistAggregate: args.persistAggregate !== false,
           autoWireExecutor: args.autoWireExecutor === true,
           allowedFiles: safeFilesList(args.allowedFiles),
+          frozenContext: usedFrozen,
+          frozenProjectContext,
+          frozenScan: usedFrozen && frozenSnap?.scan ? frozenSnap.scan : undefined,
         });
+        const liveAppended = result.liveEvidenceAppended === true;
+        const contextTruncated = result.contextTruncated === true
+          || result.degraded === true
+          || liveAppended
+          || freezeLoadFailed
+          || (frozenSnap?.contextTruncated === true);
+        const contextLock: ContextLockInfo = usedFrozen && frozenSnap && snapshotPathArg
+          ? buildAsyncFrozenLock({
+            intentDigest,
+            digest: frozenSnap.digest,
+            snapshotPath: snapshotPathArg,
+            contextTruncated: frozenSnap.contextTruncated === true || contextTruncated,
+            liveEvidenceAppended: liveAppended,
+          })
+          : freezeLoadFailed
+            ? buildDispatchContextLock(
+              intentDigest,
+              `Frozen snapshot was required but failed to load (${snapshotPathArg}). Rebuilt live — treat as degraded, not frozen.`,
+            )
+            : buildDispatchContextLock(
+              intentDigest,
+              snapshotPathArg
+                ? 'Frozen snapshot loaded but lacked structured scan.fileBlocks; file_review rebuilt live (frozen=false).'
+                : undefined,
+            );
         const requestedCommands = Array.isArray(args.commands) ? args.commands.map(String).filter(Boolean).slice(0, 5) : [];
         const requestedAllowedFiles = safeFilesList(args.allowedFiles);
         const effectiveAllowedFiles = requestedAllowedFiles.length ? requestedAllowedFiles : result.aggregate.allowedFiles.slice(0, 50);
@@ -1353,7 +1959,9 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           && result.tasks.length > 0
           && result.tasks.every(t => t.judge.verdict === 'pass')
           && result.tasks.every(t => !t.judge.skipped && !t.judge.degraded)
-          && result.tasks.every(t => t.roles.every(r => r.findings.length === 0));
+          && result.tasks.every(t => t.roles.every(r => r.findings.length === 0))
+          && !liveAppended
+          && !contextTruncated;
         const fileReviewExecutorResult = shouldRunExecutor && !fileReviewExecutorReady
           ? { status: 'skipped', reason: 'judge_not_ready', patchesApplied: 0 }
           : shouldRunExecutor ? await runExecutorPool({
@@ -1380,6 +1988,10 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           summary: result.summary,
           aggregate: fileReviewAggregate,
           scheduler: result.scheduler,
+          contextLock,
+          contextTruncated,
+          degraded: result.degraded === true || contextTruncated || liveAppended,
+          liveEvidenceAppended: liveAppended,
           artifactPath: result.artifactPath,
           fullArtifactPath: result.artifactPath,
           persistence: result.persistence,
@@ -1430,7 +2042,6 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         : 'packet_only';
       // Default 25s per-role; honor explicit caller timeout up to 180s for slow model pools.
       const timeoutMs = clampNumber(args.timeoutMs, 25_000, 5_000, 180_000);
-      const staggerMs = clampNumber(args.staggerMs, 0, 0, 5_000);
       const maxRetries = clampNumber(args.maxRetries, 0, 0, 1);
       const enableFallback = args.enableFallback !== false;
       const maxContextChars = clampNumber(args.maxContextChars, evidenceMode === 'packet_only' ? 8_000 : 24_000, 1_000, 60_000);
@@ -1445,6 +2056,10 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           : ['architect', 'planner', 'reviewer', 'audit'];
       }
       if (!roles.length) roles = ['reviewer', 'audit', 'qa'];
+      // F-LLM-06: multi-role default stagger 2000ms; explicit 0 still allowed.
+      const staggerMs = typeof args.staggerMs === 'number'
+        ? clampNumber(args.staggerMs, 0, 0, 5_000)
+        : (roles.length > 1 ? 2000 : 0);
 
       // Read parallel model mapping from config
       const configPath = join(ctx.hermesRoot, 'config', 'hermes-llm.json');
@@ -1487,18 +2102,68 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       }
 
       const dbUrl = process.env.HERMES_DATABASE_URL || '';
-      const caseId = ctx.artifactRegistry.createCase(question, ctx.projectSlug);
+      const caseId = typeof args.caseId === 'string' && args.caseId.trim()
+        ? args.caseId.trim()
+        : ctx.artifactRegistry.createCase(question, ctx.projectSlug);
+      const intentDigest = computeContextIntentDigest({
+        question,
+        mode,
+        projectSlug,
+        targets: args.targets,
+        includePaths: args.includePaths,
+        patterns: args.patterns,
+        roles,
+        evidenceMode,
+        maxContextChars,
+      });
 
       let sharedContext: string | undefined;
-      if (evidenceMode !== 'packet_only') {
-        try {
-          const sharedPack = buildContextPack({
-            ...contextPackOpts(),
-            userInput: question,
-            role: 'general',
-          });
-          sharedContext = trimContextByTokens(sharedPack.context.trimmed?.context || '', Math.floor(maxContextChars / 3));
-        } catch { /* fall back to per-role context */ }
+      let sharedContextTrimmed = false;
+      let packDigest: string | undefined;
+      let usedFrozenSnapshot = false;
+      let frozenSnapshotPath: string | undefined;
+      let freezeLoadFailed = false;
+      const snapshotPathArg = typeof args.__frozenContextSnapshotPath === 'string'
+        ? args.__frozenContextSnapshotPath.trim()
+        : '';
+      if (snapshotPathArg) {
+        const snap = loadContextSnapshot(snapshotPathArg);
+        if (snap) {
+          const pinned = pinContextPack(caseId, snap.context);
+          sharedContext = pinned.context;
+          packDigest = pinned.digest;
+          sharedContextTrimmed = snap.contextTruncated === true;
+          usedFrozenSnapshot = true;
+          frozenSnapshotPath = snapshotPathArg;
+        } else {
+          freezeLoadFailed = true;
+        }
+      }
+      if (!usedFrozenSnapshot) {
+        if (evidenceMode !== 'packet_only') {
+          try {
+            const sharedPack = buildContextPack({
+              ...contextPackOpts(),
+              userInput: question,
+              role: 'general',
+            });
+            const trimmedShared = trimContextByTokensDetailed(
+              sharedPack.context.trimmed?.context || '',
+              Math.floor(maxContextChars / 3),
+            );
+            const pinned = pinContextPack(caseId, trimmedShared.text);
+            sharedContext = pinned.context;
+            packDigest = pinned.digest;
+            sharedContextTrimmed = trimmedShared.truncated || freezeLoadFailed;
+          } catch { /* fall back to per-role context */ }
+        } else {
+          // Packet-only: pin the question packet so roles cannot diverge mid-run.
+          const packet = ['## Case Packet', question.trim()].join('\n');
+          const pinned = pinContextPack(caseId, packet);
+          sharedContext = pinned.context;
+          packDigest = pinned.digest;
+          if (freezeLoadFailed) sharedContextTrimmed = true;
+        }
       }
 
       const chainStartMs = Date.now();
@@ -1520,6 +2185,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           evidenceMode,
           maxContextChars,
           context: sharedContext,
+          frozenContext: usedFrozenSnapshot,
           targets: Array.isArray(args.targets) ? args.targets.map(String) : undefined,
           includePaths: Array.isArray(args.includePaths) ? args.includePaths.map(String) : undefined,
           patterns: Array.isArray(args.patterns) ? args.patterns.map(String) : undefined,
@@ -1567,7 +2233,18 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const aggregated = aggregateResults(caseId, mode, chainResults);
       const resolution = resolveConflicts(aggregated);
       const contextCompleteness = chainResults.map(r => r.contextCompleteness).find(Boolean);
-      const evidenceComplete = contextCompleteness?.complete !== false;
+      const liveEvidenceAppended = chainResults.some(r => r.liveEvidenceAppended === true);
+      const contextTruncated = sharedContextTrimmed
+        || aggregated.merged.contextTruncated === true
+        || chainResults.some(r => r.contextTruncated === true || r.degraded === true)
+        || liveEvidenceAppended
+        || (contextCompleteness ? contextCompleteness.complete === false : false);
+      const clippedPaths = [...new Set([
+        ...(aggregated.merged.clippedPaths || []),
+        ...chainResults.flatMap(r => r.clippedPaths || []),
+      ])];
+      // Missing completeness (no scan) is OK; incomplete/truncated scan is not.
+      const evidenceComplete = contextCompleteness ? contextCompleteness.complete === true && !contextTruncated : !contextTruncated;
 
       const aggregateArtifact: RoleOutput = {
         role: 'judge',
@@ -1586,6 +2263,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           quality: qualityMetrics,
           aggregated: aggregated.merged,
           resolution,
+          contextTruncated,
+          clippedPaths,
           roleStatuses: chainResults.map(r => ({
             role: r.role,
             status: r.status,
@@ -1593,6 +2272,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
             attemptedModels: r.attemptedModels ?? [],
             elapsedMs: r.elapsedMs ?? null,
             fallbackUsed: r.fallbackUsed ?? false,
+            contextTruncated: r.contextTruncated === true,
+            degraded: r.degraded === true,
           })),
         }),
         summary: [
@@ -1600,12 +2281,14 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           `Verdict: ${aggregated.merged.verdict}`,
           `Confidence: ${aggregated.merged.confidence}`,
           `Resolution: ${resolution.verdict}`,
+          `Context truncated: ${contextTruncated ? 'yes' : 'no'}`,
           `PM decision required: ${resolution.requiresPmDecision ? 'yes' : 'no'}`,
           '',
           '## Role Statuses',
           ...chainResults.map(r => {
             const elapsed = r.elapsedMs ? ` [${(r.elapsedMs / 1000).toFixed(1)}s]` : '';
-            return `- ${r.role}: ${r.status}${elapsed}${r.actualModel ? ` (${r.actualModel})` : ''} — ${r.reasoning || r.output?.summary?.slice(0, 160) || 'no summary'}`;
+            const trunc = r.contextTruncated ? ' [contextTruncated]' : '';
+            return `- ${r.role}: ${r.status}${elapsed}${trunc}${r.actualModel ? ` (${r.actualModel})` : ''} — ${r.reasoning || r.output?.summary?.slice(0, 160) || 'no summary'}`;
           }),
           '',
           '## Blockers',
@@ -1622,9 +2305,19 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       };
       ctx.artifactRegistry.registerArtifact(aggregateArtifact);
 
-      // Auto-promote when verdict=PASS, all roles agree, quality acceptable
+      // Auto-promote only on clean PASS — never when degraded, truncated, conflicts, or timeout/error roles (F-LLM-05).
       let autoPromoted = false;
-      if (evidenceComplete && resolution.resolved && !resolution.requiresPmDecision && aggregated.merged.verdict === 'PASS' && qualityMetrics.averageScore >= 70) {
+      if (shouldAutoPromoteParallelAggregate({
+        evidenceComplete,
+        resolution,
+        aggregatedVerdict: aggregated.merged.verdict,
+        averageScore: qualityMetrics.averageScore,
+        conflicts: aggregated.merged.conflicts,
+        roleStatuses: chainResults.map(r => r.status),
+        degraded: aggregated.merged.degraded === true || contextTruncated || liveEvidenceAppended,
+        contextTruncated,
+        liveEvidenceAppended,
+      })) {
         try {
           const memoryDeps = dbUrl ? { databaseUrl: dbUrl, projectSlug } : undefined;
           const promoResult = await ctx.artifactRegistry.promoteToEvidence(caseId, memoryDeps);
@@ -1639,8 +2332,28 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         modelMapping,
         modelFallbacks,
         execution: { evidenceMode, timeoutMs, globalTimeoutMs, staggerMs, maxRetries, enableFallback, maxContextChars, sharedContext: Boolean(sharedContext), sharedContextChars: sharedContext?.length ?? 0 },
+        contextLock: usedFrozenSnapshot && packDigest && frozenSnapshotPath
+          ? buildAsyncFrozenLock({
+            intentDigest,
+            digest: packDigest,
+            snapshotPath: frozenSnapshotPath,
+            contextTruncated: sharedContextTrimmed || liveEvidenceAppended,
+            liveEvidenceAppended,
+          })
+          : freezeLoadFailed
+            ? buildDispatchContextLock(
+              intentDigest,
+              `Frozen snapshot was required but failed to load (${snapshotPathArg}). Rebuilt live — treat as degraded, not frozen.`,
+            )
+            : packDigest
+              ? buildInProcessFrozenLock({ intentDigest, digest: packDigest })
+              : buildDispatchContextLock(intentDigest),
+        contextTruncated,
+        degraded: aggregated.merged.degraded === true || contextTruncated || liveEvidenceAppended,
+        liveEvidenceAppended,
+        clippedPaths,
         contextCompleteness: contextCompleteness ? {
-          complete: contextCompleteness.complete,
+          complete: contextCompleteness.complete && !contextTruncated,
           requestedFiles: contextCompleteness.requestedFiles,
           fullFiles: contextCompleteness.fullFiles,
           summarizedFiles: contextCompleteness.summarizedFiles,
@@ -1652,6 +2365,9 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           status: r.status,
           summary: r.output?.summary?.slice(0, 400) || null,
           confidence: r.output?.summary ? 'see evidence' : 'N/A',
+          contextTruncated: r.contextTruncated === true,
+          degraded: r.degraded === true || r.contextTruncated === true,
+          clippedPaths: r.clippedPaths || [],
         })),
         quality: {
           evaluations: Object.fromEntries(qualityEvaluations),
@@ -1663,6 +2379,9 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           confidence: aggregated.merged.confidence,
           blockers: aggregated.merged.blockers,
           conflicts: aggregated.merged.conflicts,
+          degraded: aggregated.merged.degraded,
+          contextTruncated,
+          clippedPaths,
         },
         resolution: {
           resolved: resolution.resolved,
@@ -1673,15 +2392,20 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         durability: {
           artifactCase: true,
           aggregateArtifact: true,
-          promotable: !autoPromoted,
+          promotable: !autoPromoted && !contextTruncated,
           autoPromoted,
           promotionTool: autoPromoted ? null : `promote_to_evidence(caseId=${caseId})`,
+          autoPromoteBlockedReason: contextTruncated
+            ? 'contextTruncated'
+            : (aggregated.merged.degraded ? 'degraded' : null),
         },
         nextAction: autoPromoted
           ? 'Auto-promoted to evidence + assistant_knowledge. No further action needed.'
-          : resolution.resolved
+          : contextTruncated
+            ? 'Context truncated. Do not trust verdict. Re-run with smaller targets or higher maxFileChars after PM approve.'
+          : resolution.resolved && resolution.verdict === 'PASS'
             ? 'PM approve: all roles agree. promote_to_evidence(caseId) if ready.'
-            : 'Conflict detected. PM review required.',
+            : 'Gaps/conflicts detected. PM review required.',
       };
     },
 

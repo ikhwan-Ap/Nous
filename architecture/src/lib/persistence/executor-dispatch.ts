@@ -118,7 +118,7 @@ export async function dispatchExecutorJob(input: ExecutorDispatchInput): Promise
   child.unref();
 
   const enriched = enrichJobProgress(job);
-  return { jobId, status: 'queued', statusTool: 'executor_status', pollIntervalMs: enriched.pollIntervalMs, task: enriched.task };
+  return { jobId, status: 'queued', statusTool: 'job_status', pollIntervalMs: enriched.pollIntervalMs, task: enriched.task };
 }
 
 export function getExecutorJobStatus(jobId: string, hermesRoot: string): ReturnType<typeof enrichJobProgress> {
