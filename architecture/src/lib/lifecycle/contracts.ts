@@ -1,4 +1,9 @@
-import { TOOLS } from '../../mcp/tool-schemas.js';
+import {
+  ANTI_HALU_CORE_TOOLS,
+  SOFT_DEPRECATED_TOOLS,
+  TOOLS,
+} from '../../mcp/tool-schemas.js';
+import { containsBareSecret } from '../security/redaction.js';
 
 export const LIFECYCLE_CONTRACT_VERSION = '1' as const;
 
@@ -9,11 +14,45 @@ const ok = (): ContractResult => ({ ok: true });
 const fail = (errors: ContractError[]): ContractResult => ({ ok: false, errors });
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 const DIGEST_RE = /^[0-9a-f]{32,128}$/i;
-// Normalized (lowercase, separators stripped) so snake_case/camelCase host adapter spellings all collapse to one form.
-const RAW_KEYS = new Set(['transcript', 'tooloutput', 'stdout', 'stderr', 'rawoutput', 'prompttext', 'toolresponse', 'toolresult', 'lastassistantmessage']);
+// Normalized (lowercase, separators stripped) so snake_case/camelCase host adapter spellings collapse.
+const RAW_KEY_PREFIXES = [
+  'transcript',
+  'tooloutput',
+  'stdout',
+  'stderr',
+  'rawoutput',
+  'prompttext',
+  'toolresponse',
+  'toolresult',
+  'lastassistantmessage',
+] as const;
+const RAW_KEY_EXACT = new Set([
+  'sourcecode',
+  'filecontent',
+  'assistantmessage',
+  'prompt',
+  'logs',
+  'diff',
+]);
+const RAW_KEY_BODY_SUFFIXES = [
+  'body',
+  'content',
+  'excerpt',
+  'output',
+  'outputs',
+  'raw',
+  'tail',
+  'text',
+  's',
+] as const;
 const normalizeKey = (key: string): string => key.toLowerCase().replace(/[^a-z0-9]/g, '');
 const PAYLOAD_MAX_BYTES = 10 * 1024;
-const CYCLE_SENTINEL = Symbol('lifecycle-contract-cycle');
+const PAYLOAD_MAX_DEPTH = 100;
+const POINTER_URI_MAX_CHARS = 2048;
+const ORCHESTRATION_PROMPT_MAX_BYTES = 32 * 1024;
+const ORCHESTRATION_TASK_MAX_COUNT = 100;
+export const PAYLOAD_CYCLE = Symbol('lifecycle-contract-cycle');
+export const PAYLOAD_TOO_DEEP = Symbol('lifecycle-contract-depth');
 
 export const PLAN_STATES = ['proposed', 'approved', 'active', 'blocked', 'verified', 'achieved', 'stale', 'superseded'] as const;
 export type PlanState = (typeof PLAN_STATES)[number];
@@ -50,22 +89,52 @@ function validTime(value: unknown): boolean {
   return typeof value === 'string' && value.length > 0 && Number.isFinite(Date.parse(value));
 }
 
+function rawKey(key: string): boolean {
+  const normalized = normalizeKey(key);
+  if (RAW_KEY_EXACT.has(normalized)) return true;
+  return RAW_KEY_PREFIXES.some((prefix) => {
+    if (!normalized.startsWith(prefix)) return false;
+    const suffix = normalized.slice(prefix.length);
+    return suffix === '' || RAW_KEY_BODY_SUFFIXES.some((body) => suffix.startsWith(body));
+  });
+}
+
 // Bounded, cycle-safe traversal: untrusted host payloads may be circular and must fail closed, never throw/hang.
-function findRawKey(value: unknown, seen = new WeakSet<object>()): string | typeof CYCLE_SENTINEL | null {
+export function findForbiddenPayloadKey(value: unknown):
+  | string
+  | typeof PAYLOAD_CYCLE
+  | typeof PAYLOAD_TOO_DEEP
+  | null {
   if (!value || typeof value !== 'object') return null;
-  if (seen.has(value as object)) return CYCLE_SENTINEL;
-  seen.add(value as object);
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const found = findRawKey(item, seen);
-      if (found) return found;
+  const active = new WeakSet<object>();
+  const done = new WeakSet<object>();
+  const stack: Array<{ value: object; depth: number; exit: boolean }> = [
+    { value: value as object, depth: 0, exit: false },
+  ];
+
+  while (stack.length) {
+    const current = stack.pop()!;
+    if (current.exit) {
+      active.delete(current.value);
+      done.add(current.value);
+      continue;
     }
-    return null;
-  }
-  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
-    if (RAW_KEYS.has(normalizeKey(key))) return key;
-    const found = findRawKey(nested, seen);
-    if (found) return found;
+    if (current.depth > PAYLOAD_MAX_DEPTH) return PAYLOAD_TOO_DEEP;
+    if (active.has(current.value)) return PAYLOAD_CYCLE;
+    if (done.has(current.value)) continue;
+    active.add(current.value);
+    stack.push({ ...current, exit: true });
+
+    const entries: Array<[string | null, unknown]> = Array.isArray(current.value)
+      ? current.value.map((item) => [null, item])
+      : Object.entries(current.value as Record<string, unknown>);
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const [key, nested] = entries[index];
+      if (key && rawKey(key)) return key;
+      if (nested && typeof nested === 'object') {
+        stack.push({ value: nested as object, depth: current.depth + 1, exit: false });
+      }
+    }
   }
   return null;
 }
@@ -89,9 +158,16 @@ export type EvidencePointer = {
 
 export function validatePointer(pointer: EvidencePointer): ContractResult {
   const errors: ContractError[] = [];
-  const match = /^([a-z-]+):\/\/(.+)$/.exec(pointer.uri);
+  const uri = typeof pointer?.uri === 'string' ? pointer.uri : '';
+  const match = /^([a-z-]+):\/\/(.+)$/.exec(uri);
   if (!match || !(POINTER_SCHEMES as readonly string[]).includes(match[1])) {
     errors.push({ code: 'LCE_POINTER_SCHEME_UNKNOWN', field: 'uri', message: 'unknown or empty pointer URI' });
+  }
+  if (uri.length > POINTER_URI_MAX_CHARS) {
+    errors.push({ code: 'LCE_POINTER_URI_TOO_LONG', field: 'uri', message: 'pointer URI exceeds 2048 characters' });
+  }
+  if (uri && containsBareSecret(uri)) {
+    errors.push({ code: 'LCE_POINTER_SECRET_FORBIDDEN', field: 'uri', message: 'pointer URI cannot contain secret material' });
   }
   if (!(POINTER_TRUST as readonly string[]).includes(pointer.trust)) {
     errors.push({ code: 'LCE_POINTER_TRUST_UNKNOWN', field: 'trust', message: 'unknown pointer trust class' });
@@ -240,9 +316,11 @@ export function validateEventEnvelope(envelope: LifecycleEventEnvelope): Contrac
   if (!envelope.payload || typeof envelope.payload !== 'object' || Array.isArray(envelope.payload)) {
     errors.push({ code: 'LCE_PAYLOAD_INVALID', field: 'payload', message: 'event payload must be a non-null object' });
   } else {
-    const rawKey = findRawKey(envelope.payload);
-    if (rawKey === CYCLE_SENTINEL) {
+    const rawKey = findForbiddenPayloadKey(envelope.payload);
+    if (rawKey === PAYLOAD_CYCLE) {
       errors.push({ code: 'LCE_PAYLOAD_CIRCULAR', field: 'payload', message: 'event payload contains circular references' });
+    } else if (rawKey === PAYLOAD_TOO_DEEP) {
+      errors.push({ code: 'LCE_PAYLOAD_TOO_DEEP', field: 'payload', message: 'event payload exceeds maximum nesting depth' });
     } else if (rawKey) {
       errors.push({ code: 'LCE_PAYLOAD_RAW_FORBIDDEN', field: rawKey, message: 'raw prompt/transcript/output content is forbidden in lifecycle events' });
     }
@@ -302,6 +380,9 @@ function hasCycle(tasks: OrchestrationTask[]): boolean {
 }
 
 export function validateOrchestrationPlan(plan: OrchestrationPlan): ContractResult {
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
+    return fail([{ code: 'LCE_PLAN_INVALID', message: 'orchestration plan must be an object' }]);
+  }
   const errors: ContractError[] = [];
   if (plan.schemaVersion !== LIFECYCLE_CONTRACT_VERSION) errors.push({ code: 'LCE_SCHEMA_VERSION_UNKNOWN', field: 'schemaVersion', message: 'unsupported orchestration schema version' });
   pushId(errors, 'planId', plan.planId);
@@ -309,19 +390,62 @@ export function validateOrchestrationPlan(plan: OrchestrationPlan): ContractResu
   if (!plan.isolation || typeof plan.isolation !== 'object' || plan.isolation.owner !== 'host') {
     errors.push({ code: 'LCE_ISOLATION_OWNER_INVALID', field: 'isolation.owner', message: 'the host must own worktree isolation' });
   }
+  if (!['none', 'worktree'].includes(plan.isolation?.mode)) {
+    errors.push({ code: 'LCE_ISOLATION_MODE_INVALID', field: 'isolation.mode', message: 'unknown isolation mode' });
+  }
+  if (
+    !plan.reviewPolicy
+    || typeof plan.reviewPolicy !== 'object'
+    || typeof plan.reviewPolicy.requireReview !== 'boolean'
+    || !['heuristic', 'llm', 'hybrid'].includes(plan.reviewPolicy.judgeMode)
+  ) {
+    errors.push({ code: 'LCE_REVIEW_POLICY_INVALID', field: 'reviewPolicy', message: 'invalid orchestration review policy' });
+  }
+  if (!Array.isArray(plan.capabilityRequirements) || plan.capabilityRequirements.some((capability) => typeof capability !== 'string' || !capability.trim())) {
+    errors.push({ code: 'LCE_CAPABILITY_INVALID', field: 'capabilityRequirements', message: 'capability requirements must be non-empty strings' });
+  }
   if (!Array.isArray(plan.stopConditions) || !plan.stopConditions.length) {
     errors.push({ code: 'LCE_STOP_CONDITIONS_REQUIRED', field: 'stopConditions', message: 'at least one stop condition is required' });
+  } else if (plan.stopConditions.some((condition) => typeof condition !== 'string' || !condition.trim())) {
+    errors.push({ code: 'LCE_STOP_CONDITIONS_INVALID', field: 'stopConditions', message: 'stop conditions must be non-empty strings' });
+  }
+  const tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
+  if (!Array.isArray(plan.tasks)) {
+    errors.push({ code: 'LCE_PLAN_TASKS_INVALID', field: 'tasks', message: 'plan tasks must be an array' });
+  } else if (tasks.length === 0) {
+    errors.push({ code: 'LCE_PLAN_TASKS_EMPTY', field: 'tasks', message: 'at least one orchestration task is required' });
+  } else if (tasks.length > ORCHESTRATION_TASK_MAX_COUNT) {
+    errors.push({ code: 'LCE_PLAN_TASKS_TOO_MANY', field: 'tasks', message: 'orchestration task DAG exceeds 100 tasks' });
+    return fail(errors);
   }
   const ids = new Set<string>();
-  for (const task of plan.tasks) {
+  const validTasks: OrchestrationTask[] = [];
+  for (const task of tasks) {
+    if (!task || typeof task !== 'object' || Array.isArray(task)) {
+      errors.push({ code: 'LCE_PLAN_TASK_INVALID', field: 'tasks', message: 'plan task must be an object' });
+      continue;
+    }
+    validTasks.push(task);
     pushId(errors, 'taskId', task.taskId);
     if (ids.has(task.taskId)) errors.push({ code: 'LCE_PLAN_DUPLICATE_TASK', field: 'taskId', message: `duplicate task ${task.taskId}` });
     ids.add(task.taskId);
-    if (!task.prompt.trim()) errors.push({ code: 'LCE_TASK_PROMPT_EMPTY', field: task.taskId, message: 'task prompt is required' });
-    if (!task.outputSchemaVersion) errors.push({ code: 'LCE_OUTPUT_SCHEMA_REQUIRED', field: task.taskId, message: 'task output schema is required' });
+    if (typeof task.role !== 'string' || !task.role.trim()) errors.push({ code: 'LCE_TASK_ROLE_INVALID', field: task.taskId, message: 'task role is required' });
+    if (typeof task.prompt !== 'string' || !task.prompt.trim()) errors.push({ code: 'LCE_TASK_PROMPT_EMPTY', field: task.taskId, message: 'task prompt is required' });
+    else if (Buffer.byteLength(task.prompt, 'utf8') > ORCHESTRATION_PROMPT_MAX_BYTES) errors.push({ code: 'LCE_TASK_PROMPT_TOO_LARGE', field: task.taskId, message: 'task prompt exceeds 32 KiB' });
+    if (typeof task.outputSchemaVersion !== 'string' || !task.outputSchemaVersion.trim()) errors.push({ code: 'LCE_OUTPUT_SCHEMA_REQUIRED', field: task.taskId, message: 'task output schema is required' });
+    if (!Array.isArray(task.dependsOn)) errors.push({ code: 'LCE_TASK_DEPENDENCIES_INVALID', field: task.taskId, message: 'task dependencies must be an array' });
+    if (!Array.isArray(task.capabilityRequirements) || task.capabilityRequirements.some((capability) => typeof capability !== 'string' || !capability.trim())) {
+      errors.push({ code: 'LCE_CAPABILITY_INVALID', field: task.taskId, message: 'capability requirements must be non-empty strings' });
+    }
   }
-  for (const task of plan.tasks) for (const dependency of task.dependsOn) if (!ids.has(dependency)) errors.push({ code: 'LCE_PLAN_DEPENDENCY_UNKNOWN', field: task.taskId, message: `unknown dependency ${dependency}` });
-  if (hasCycle(plan.tasks)) errors.push({ code: 'LCE_PLAN_CYCLE', message: 'task DAG contains a cycle' });
+  for (const task of validTasks) {
+    for (const dependency of Array.isArray(task.dependsOn) ? task.dependsOn : []) {
+      if (!ids.has(dependency)) {
+        errors.push({ code: 'LCE_PLAN_DEPENDENCY_UNKNOWN', field: task.taskId, message: `unknown dependency ${dependency}` });
+      }
+    }
+  }
+  if (hasCycle(validTasks.filter((task) => Array.isArray(task.dependsOn)))) errors.push({ code: 'LCE_PLAN_CYCLE', message: 'task DAG contains a cycle' });
   return errors.length ? fail(errors) : ok();
 }
 
@@ -334,17 +458,50 @@ export type OrchestrationResult = {
 };
 
 export function validateOrchestrationResult(result: OrchestrationResult, plan?: OrchestrationPlan): ContractResult {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    return fail([{ code: 'LCE_RESULT_INVALID', message: 'orchestration result must be an object' }]);
+  }
   const errors: ContractError[] = [];
   if (result.schemaVersion !== LIFECYCLE_CONTRACT_VERSION) errors.push({ code: 'LCE_SCHEMA_VERSION_UNKNOWN', field: 'schemaVersion', message: 'unsupported result schema version' });
   pushId(errors, 'runId', result.runId);
-  const expected = plan ? new Set(plan.tasks.map((task) => task.taskId)) : null;
+  if (plan && result.planId !== plan.planId) {
+    errors.push({ code: 'LCE_RESULT_PLAN_MISMATCH', field: 'planId', message: 'result belongs to a different plan' });
+  }
+  if (plan && result.planVersion !== plan.planVersion) {
+    errors.push({ code: 'LCE_RESULT_PLAN_VERSION_MISMATCH', field: 'planVersion', message: 'result belongs to a different plan version' });
+  }
+  const expected = plan && Array.isArray(plan.tasks)
+    ? new Set(plan.tasks.map((task) => task.taskId))
+    : null;
   const seen = new Set<string>();
+  if (!Array.isArray(result.results)) {
+    errors.push({ code: 'LCE_RESULTS_INVALID', field: 'results', message: 'results must be an array' });
+    return fail(errors);
+  }
+  if (result.results.length === 0) {
+    errors.push({ code: 'LCE_RESULTS_EMPTY', field: 'results', message: 'at least one task result is required' });
+  }
   for (const taskResult of result.results) {
+    if (!taskResult || typeof taskResult !== 'object' || Array.isArray(taskResult)) {
+      errors.push({ code: 'LCE_RESULT_INVALID', field: 'results', message: 'task result must be an object' });
+      continue;
+    }
     if (seen.has(taskResult.taskId)) errors.push({ code: 'LCE_RESULT_DUPLICATE_TASK', field: taskResult.taskId, message: 'duplicate task result' });
     seen.add(taskResult.taskId);
     if (expected && !expected.has(taskResult.taskId)) errors.push({ code: 'LCE_RESULT_TASK_UNKNOWN', field: taskResult.taskId, message: 'result task is not in the plan' });
     if (!['succeeded', 'failed', 'blocked', 'cancelled'].includes(taskResult.status)) errors.push({ code: 'LCE_RESULT_STATUS_UNKNOWN', field: taskResult.taskId, message: 'unknown task result status' });
+    if (!taskResult.output || typeof taskResult.output !== 'object' || Array.isArray(taskResult.output)) {
+      errors.push({ code: 'LCE_RESULT_OUTPUT_INVALID', field: taskResult.taskId, message: 'task result output must be an object' });
+    }
+    if (!Array.isArray(taskResult.evidence)) {
+      errors.push({ code: 'LCE_RESULT_EVIDENCE_INVALID', field: taskResult.taskId, message: 'task result evidence must be an array' });
+      continue;
+    }
     for (const pointer of taskResult.evidence) {
+      if (!pointer || typeof pointer !== 'object' || Array.isArray(pointer)) {
+        errors.push({ code: 'LCE_POINTER_INVALID', field: taskResult.taskId, message: 'evidence pointer must be an object' });
+        continue;
+      }
       const pointerResult = validatePointer(pointer);
       if (!pointerResult.ok) errors.push(...pointerResult.errors);
     }
@@ -469,4 +626,62 @@ export function buildCapabilityDispositionLedger(options: { injectedToolNames?: 
   }
   for (const mappedName of Object.keys(MAPPING)) if (!TOOLS.some((tool) => tool.name === mappedName)) throw new Error(`LCE_LEDGER_SOURCE_MISSING: ${mappedName}`);
   return { version: LIFECYCLE_CONTRACT_VERSION, generatedFrom: 'architecture/src/mcp/tool-schemas.ts:TOOLS', sourceCount: TOOLS.length, rows };
+}
+
+export const AUDIENCE_CLASSES = ['default', 'power_user', 'pm_only', 'host_native'] as const;
+export type AudienceClass = (typeof AUDIENCE_CLASSES)[number];
+export type ToolAudienceMetadata = {
+  tool: string;
+  audience: AudienceClass;
+  replacementTool: string;
+  replacementMode:
+    | 'public_control'
+    | 'power_user_gate'
+    | 'core_internal'
+    | 'host_native_capability'
+    | 'lifecycle_hook'
+    | 'worker_job'
+    | 'facade_mode'
+    | 'host_adapter'
+    | 'removed';
+  removalWindow: 'one_release_after_parity' | 'not_scheduled' | 'n_a';
+  softDeprecated: boolean;
+  antiHaluCore: boolean;
+};
+
+const REPLACEMENT_MODES: Record<Disposition, ToolAudienceMetadata['replacementMode']> = {
+  PUBLIC_CONTROL: 'public_control',
+  POWER_USER: 'power_user_gate',
+  CORE_INTERNAL: 'core_internal',
+  HOST_NATIVE: 'host_native_capability',
+  HOOK_EVENT: 'lifecycle_hook',
+  WORKER_JOB: 'worker_job',
+  MODE_MERGED: 'facade_mode',
+  OPTIONAL_ADAPTER: 'host_adapter',
+  REMOVED: 'removed',
+};
+
+function audienceForRow(row: LedgerRow): AudienceClass {
+  if (row.disposition === 'HOST_NATIVE') return 'host_native';
+  if (row.disposition === 'POWER_USER') return 'pm_only';
+  if (row.disposition === 'WORKER_JOB' || row.disposition === 'OPTIONAL_ADAPTER') return 'power_user';
+  return 'default';
+}
+
+export function buildToolAudienceMetadata(
+  options: { injectedToolNames?: string[] } = {},
+): ToolAudienceMetadata[] {
+  return buildCapabilityDispositionLedger(options).rows.map((row) => ({
+    tool: row.tool,
+    audience: audienceForRow(row),
+    replacementTool: row.replacement,
+    replacementMode: REPLACEMENT_MODES[row.disposition],
+    removalWindow: row.compatibility === 'one_release_alias'
+      ? 'one_release_after_parity'
+      : row.compatibility === 'hidden_power_user'
+        ? 'not_scheduled'
+        : 'n_a',
+    softDeprecated: SOFT_DEPRECATED_TOOLS.has(row.tool),
+    antiHaluCore: (ANTI_HALU_CORE_TOOLS as readonly string[]).includes(row.tool),
+  }));
 }

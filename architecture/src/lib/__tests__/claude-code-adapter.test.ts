@@ -32,6 +32,42 @@ test('maps the ratified Claude hook subset to valid lifecycle envelopes', () => 
   assert.deepEqual(fixtures.flatMap((fixture) => mapped(fixture).map((event) => event.type)), expected);
 });
 
+test('captures optional model and bounded tool duration without raw host data', () => {
+  const session = mapped({
+    ...common,
+    hook_event_name: 'SessionStart',
+    source: 'startup',
+    model: 'claude-opus-5',
+  })[0];
+  assert.equal(session.payload.model, 'claude-opus-5');
+
+  const tool = mapped({
+    ...common,
+    hook_event_name: 'PostToolUse',
+    prompt_id: 'prompt-1',
+    tool_name: 'Read',
+    tool_use_id: 'tool-duration',
+    duration_ms: 321,
+    tool_response: { output: 'private' },
+  })[0];
+  assert.equal(tool.payload.durationMs, 321);
+  assert.doesNotMatch(JSON.stringify(tool.payload), /private|tool_response/i);
+});
+
+test('ignores invalid optional duration instead of persisting unbounded values', () => {
+  for (const duration_ms of [-1, Number.POSITIVE_INFINITY, '321']) {
+    const event = mapped({
+      ...common,
+      hook_event_name: 'PostToolUse',
+      prompt_id: 'prompt-1',
+      tool_name: 'Read',
+      tool_use_id: `tool-duration-${String(duration_ms)}`,
+      duration_ms: duration_ms as unknown as number,
+    })[0];
+    assert.equal('durationMs' in event.payload, false);
+  }
+});
+
 test('Edit and Write completion emit bounded file fingerprints without content', () => {
   const events = mapped(
     { ...common, hook_event_name: 'PostToolUse', prompt_id: 'prompt-1', tool_name: 'Edit', tool_use_id: 'tool-2', tool_input: { file_path: 'src/a.ts', new_string: 'private source' }, tool_response: { filePath: 'src/a.ts', output: 'secret-tool-body' } },

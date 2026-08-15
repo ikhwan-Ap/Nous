@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createArtifactRegistry } from '../persistence/artifact-registry.js';
@@ -229,6 +229,195 @@ test('path under projects resolves and plan_md inferred', async () => {
   }
 });
 
+test('persisted_artifact locations are not promoted by location alone', async () => {
+  const root = tempHermesRoot();
+  try {
+    const registry = createArtifactRegistry(root, root);
+
+    // Raw generated artifact under runtime/evidence must stay historical_only.
+    const evidenceDir = join(root, 'projects', 'hermes', 'runtime', 'evidence', 'tool-outputs');
+    mkdirSync(evidenceDir, { recursive: true });
+    writeFileSync(join(evidenceDir, 'fresh.json'), '{}');
+    const evidence = await inspectEvidence(
+      { path: 'projects/hermes/runtime/evidence/tool-outputs/fresh.json', claimClass: 'historical' },
+      { hermesRoot: root, artifactRegistry: registry },
+    );
+    assert.equal(evidence.exists, true);
+    assert.equal(evidence.sourceType, 'persisted_artifact');
+    assert.equal(evidence.freshness, 'historical_only');
+    assert.equal(evidence.maySupportClaim, false);
+
+    // Non-evidence workspace paths stay historical_only.
+    const planDir = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+    mkdirSync(planDir, { recursive: true });
+    writeFileSync(join(planDir, 'PLAN.md'), '# plan\n');
+    const plan = await inspectEvidence(
+      { path: 'projects/hermes/nous-workspace/plans/PLAN.md', claimClass: 'historical' },
+      { hermesRoot: root, artifactRegistry: registry },
+    );
+    assert.equal(plan.sourceType, 'plan_md');
+    assert.equal(plan.freshness, 'historical_only');
+    assert.equal(plan.maySupportClaim, false);
+
+    // Generated/non-evidence location elsewhere under projects stays unknown.
+    const otherDir = join(root, 'projects', 'hermes', 'scratch');
+    mkdirSync(otherDir, { recursive: true });
+    writeFileSync(join(otherDir, 'note.txt'), 'scratch');
+    const other = await inspectEvidence(
+      { path: 'projects/hermes/scratch/note.txt', claimClass: 'historical' },
+      { hermesRoot: root, artifactRegistry: registry },
+    );
+    assert.equal(other.sourceType, 'unknown');
+    assert.equal(other.freshness, 'historical_only');
+    assert.equal(other.maySupportClaim, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('raw generated advisor draft under runtime/evidence is not promoted by location', async () => {
+  const root = tempHermesRoot();
+  try {
+    const registry = createArtifactRegistry(root, root);
+    const advisorDir = join(root, 'projects', 'hermes', 'runtime', 'evidence', 'advisor', 'job-1');
+    mkdirSync(advisorDir, { recursive: true });
+    writeFileSync(join(advisorDir, 'architect_draft.md'), '# raw draft\n', 'utf8');
+
+    const result = await inspectEvidence(
+      { path: 'projects/hermes/runtime/evidence/advisor/job-1/architect_draft.md', claimClass: 'historical' },
+      { hermesRoot: root, artifactRegistry: registry },
+    );
+    assert.equal(result.exists, true);
+    assert.equal(result.sourceType, 'persisted_artifact');
+    assert.equal(result.freshness, 'historical_only');
+    assert.equal(result.maySupportClaim, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('draft composer case evidence directory is not promoted by location', async () => {
+  const root = tempHermesRoot();
+  try {
+    const registry = createArtifactRegistry(root, root);
+    const caseId = registry.createCase('draft evidence dir', 'hermes');
+    const evidenceDir = join(root, 'projects', 'hermes', 'runtime', 'evidence', 'composer', '.registry', caseId, 'evidence');
+    // createCase pre-creates the evidence directory even though the case is a draft.
+    assert.equal(existsSync(evidenceDir), true);
+
+    const result = await inspectEvidence(
+      { path: `projects/hermes/runtime/evidence/composer/.registry/${caseId}/evidence`, claimClass: 'historical' },
+      { hermesRoot: root, artifactRegistry: registry },
+    );
+    assert.equal(result.exists, true);
+    assert.equal(result.freshness, 'historical_only');
+    assert.equal(result.maySupportClaim, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('arbitrary file in draft composer evidence directory is not promoted', async () => {
+  const root = tempHermesRoot();
+  try {
+    const registry = createArtifactRegistry(root, root);
+    const caseId = registry.createCase('draft evidence file', 'hermes');
+    const evidenceDir = join(root, 'projects', 'hermes', 'runtime', 'evidence', 'composer', '.registry', caseId, 'evidence');
+    writeFileSync(join(evidenceDir, 'draft.md'), '# draft\n', 'utf8');
+
+    const result = await inspectEvidence(
+      { path: `projects/hermes/runtime/evidence/composer/.registry/${caseId}/evidence/draft.md`, claimClass: 'historical' },
+      { hermesRoot: root, artifactRegistry: registry },
+    );
+    assert.equal(result.exists, true);
+    assert.equal(result.freshness, 'historical_only');
+    assert.equal(result.maySupportClaim, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('forged evidence marker without an authoritative promoted case is historical only', async () => {
+  const root = tempHermesRoot();
+  try {
+    const marker = join(
+      root,
+      'projects',
+      'hermes',
+      'runtime',
+      'evidence',
+      'composer',
+      '.registry',
+      'R999',
+      'evidence',
+      'manifest.json',
+    );
+    mkdirSync(join(marker, '..'), { recursive: true });
+    writeFileSync(marker, 'not even json', 'utf8');
+
+    const result = await inspectEvidence(
+      {
+        path: 'projects/hermes/runtime/evidence/composer/.registry/R999/evidence/manifest.json',
+        claimClass: 'historical',
+      },
+      {
+        hermesRoot: root,
+        artifactRegistry: { getCase: () => null },
+        now: new Date(),
+      },
+    );
+
+    assert.equal(result.exists, true);
+    assert.equal(result.sourceType, 'composer_artifact');
+    assert.equal(result.freshness, 'historical_only');
+    assert.equal(result.maySupportClaim, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('genuine promoteToEvidence marker path remains fresh and eligible', async () => {
+  const root = tempHermesRoot();
+  try {
+    const registry = createArtifactRegistry(root, root);
+    const caseId = registry.createCase('promote path evidence', 'hermes');
+    const manifest = registry.getCase(caseId)!;
+    manifest.status = 'complete';
+    manifest.artifacts.push({
+      role: 'architect',
+      status: 'complete',
+      needsNextRole: false,
+      requiresPmApproval: false,
+      artifactPath: join(root, 'projects', 'hermes', 'runtime', 'evidence', 'composer', '.registry', caseId, '01_architect.md'),
+      artifactJson: '{}',
+      summary: 'ok',
+      evidenceLinks: [],
+      trustLabel: 'candidate',
+      createdAt: new Date().toISOString(),
+      caseId,
+      question: 'promote path evidence',
+    });
+    const caseDir = join(root, 'projects', 'hermes', 'runtime', 'evidence', 'composer', '.registry', caseId);
+    writeFileSync(join(caseDir, 'manifest.json'), JSON.stringify({ ...manifest, status: 'complete' }, null, 2));
+    const promoted = await registry.promoteToEvidence(caseId);
+    assert.ok(promoted);
+
+    const result = await inspectEvidence(
+      {
+        path: `projects/hermes/runtime/evidence/composer/.registry/${caseId}/evidence/manifest.json`,
+        claimClass: 'historical',
+      },
+      { hermesRoot: root, artifactRegistry: registry, now: new Date() },
+    );
+    assert.equal(result.exists, true);
+    assert.equal(result.sourceType, 'evidence');
+    assert.equal(result.freshness, 'fresh');
+    assert.equal(result.maySupportClaim, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('path outside projects is missing', async () => {
   const root = tempHermesRoot();
   try {
@@ -336,6 +525,7 @@ test('missing caseId falls through to resolvable path (promote+path)', async () 
       { hermesRoot: root, artifactRegistry: registry },
     );
     assert.equal(result.exists, true);
+    // A raw persisted_artifact fallback is NOT promoted by location alone.
     assert.equal(result.freshness, 'historical_only');
     assert.equal(result.caseId, 'R_MISSING');
     assert.equal(result.path, 'projects/hermes/runtime/evidence/promote-fallback.json');

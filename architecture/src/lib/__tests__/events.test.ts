@@ -34,6 +34,15 @@ test('redactPayload redacts secret keys recursively', () => {
   assert.equal(payload.nested.safe, 'ok');
 });
 
+test('redactPayload redacts bare secret values without key hints', () => {
+  const payload = redactPayload({
+    summary: 'used ghp_AbCdEf0123456789AbCdEf0123456789AbCd',
+    endpoint: 'postgres://user:s3cretpass@localhost/db',
+  });
+  assert.equal(JSON.stringify(payload).includes('ghp_'), false);
+  assert.equal(JSON.stringify(payload).includes('s3cretpass'), false);
+});
+
 test('enforcePayloadCap rejects oversized payloads', () => {
   const result = enforcePayloadCap({ message: 'x'.repeat(20) }, 10);
   assert.equal(result.ok, false);

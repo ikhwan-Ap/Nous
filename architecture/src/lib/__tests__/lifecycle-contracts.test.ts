@@ -9,6 +9,7 @@ import {
   LIFECYCLE_CONTRACT_VERSION,
   PLAN_STATES,
   buildCapabilityDispositionLedger,
+  buildToolAudienceMetadata,
   validateDependencyFingerprint,
   validateEventEnvelope,
   validateLifecyclePlan,
@@ -182,6 +183,65 @@ test('orchestration contract rejects cycles and non-host worktree ownership', ()
   assert.ok(resultCodes.includes('LCE_ISOLATION_OWNER_INVALID'));
 });
 
+test('orchestration result must belong to the supplied plan version', () => {
+  const plan = validOrchestrationPlan();
+  const result = {
+    schemaVersion: LIFECYCLE_CONTRACT_VERSION,
+    planId: 'different-plan',
+    planVersion: 'v2',
+    runId: 'run-1',
+    results: [
+      { taskId: 'task-1', status: 'succeeded', output: { summary: 'ok' }, evidence: [] },
+    ],
+  };
+
+  const resultCodes = codes(validateOrchestrationResult(result, plan));
+  assert.ok(resultCodes.includes('LCE_RESULT_PLAN_MISMATCH'));
+  assert.ok(resultCodes.includes('LCE_RESULT_PLAN_VERSION_MISMATCH'));
+});
+
+test('orchestration results fail closed on malformed host output', () => {
+  const plan = validOrchestrationPlan();
+  const result = {
+    schemaVersion: LIFECYCLE_CONTRACT_VERSION,
+    planId: plan.planId,
+    planVersion: plan.planVersion,
+    runId: 'run-1',
+    results: [
+      {
+        taskId: 'task-1',
+        status: 'succeeded',
+        output: 'raw text' as unknown as Record<string, unknown>,
+        evidence: undefined as unknown as [],
+      },
+    ],
+  };
+
+  assert.doesNotThrow(() => validateOrchestrationResult(result, plan));
+  const resultCodes = codes(validateOrchestrationResult(result, plan));
+  assert.ok(resultCodes.includes('LCE_RESULT_OUTPUT_INVALID'));
+  assert.ok(resultCodes.includes('LCE_RESULT_EVIDENCE_INVALID'));
+});
+
+test('orchestration results reject null and empty submissions', () => {
+  assert.doesNotThrow(() =>
+    validateOrchestrationResult(null as unknown as Parameters<typeof validateOrchestrationResult>[0]),
+  );
+  assert.ok(codes(
+    validateOrchestrationResult(null as unknown as Parameters<typeof validateOrchestrationResult>[0]),
+  ).includes('LCE_RESULT_INVALID'));
+
+  const plan = validOrchestrationPlan();
+  const empty = {
+    schemaVersion: LIFECYCLE_CONTRACT_VERSION,
+    planId: plan.planId,
+    planVersion: plan.planVersion,
+    runId: 'run-1',
+    results: [],
+  };
+  assert.ok(codes(validateOrchestrationResult(empty, plan)).includes('LCE_RESULTS_EMPTY'));
+});
+
 test('orchestration results reject duplicate and unknown task ids with plan context', () => {
   const plan = validOrchestrationPlan();
   const result = {
@@ -243,18 +303,148 @@ test('anti-hallucination tools remain mandatory behind answer_guard', () => {
   }
 });
 
+test('tool audience metadata derives complete runtime-inert compatibility hints', () => {
+  const before = JSON.stringify(TOOLS);
+  const rows = buildToolAudienceMetadata();
+  assert.equal(rows.length, TOOLS.length);
+  assert.equal(new Set(rows.map((row) => row.tool)).size, TOOLS.length);
+  assert.deepEqual(
+    Object.fromEntries(
+      ['default', 'power_user', 'pm_only', 'host_native'].map((audience) => [
+        audience,
+        rows.filter((row) => row.audience === audience).length,
+      ]),
+    ),
+    {
+      default: 48,
+      power_user: 10,
+      pm_only: 4,
+      host_native: 12,
+    },
+  );
+  assert.equal(JSON.stringify(TOOLS), before);
+});
+
+test('tool audience metadata preserves anti-halu and compatibility boundaries', () => {
+  const rows = buildToolAudienceMetadata();
+  const byName = (name: string) =>
+    rows.find((row) => row.tool === name);
+
+  for (const name of ['critique_answer', 'retrieval_failure_message']) {
+    assert.deepEqual(byName(name), {
+      tool: name,
+      audience: 'default',
+      replacementTool: 'answer_guard',
+      replacementMode: 'facade_mode',
+      removalWindow: 'one_release_after_parity',
+      softDeprecated: false,
+      antiHaluCore: true,
+    });
+  }
+  assert.deepEqual(byName('feedback_rules'), {
+    tool: 'feedback_rules',
+    audience: 'pm_only',
+    replacementTool: 'pm_policy_operation',
+    replacementMode: 'power_user_gate',
+    removalWindow: 'not_scheduled',
+    softDeprecated: true,
+    antiHaluCore: false,
+  });
+  assert.equal(byName('browser_screenshot')?.audience, 'host_native');
+  assert.equal(byName('executor_pool')?.audience, 'power_user');
+  assert.equal(byName('task_reconcile_stale_locks')?.replacementMode, 'worker_job');
+  assert.throws(
+    () => buildToolAudienceMetadata({ injectedToolNames: ['unmapped_tool'] }),
+    /LCE_LEDGER_TOOL_UNKNOWN/,
+  );
+});
+
 // ---- Blockers found during review: RED tests first ----
 
-test('raw key ban catches snake_case adapter forms and camelCase spellings', () => {
-  for (const key of ['tool_response', 'tool_result', 'tool_output', 'last_assistant_message']) {
-    const envelope = validEnvelope();
-    envelope.payload = { [key]: 'raw' };
-    assert.ok(codes(validateEventEnvelope(envelope)).includes('LCE_PAYLOAD_RAW_FORBIDDEN'), key);
-  }
-  for (const key of ['rawOutput', 'promptText', 'toolOutput']) {
+test('raw key ban catches channel variants without rejecting metadata', () => {
+  for (const key of [
+    'tool_response',
+    'tool_result',
+    'tool_output',
+    'last_assistant_message',
+    'stdoutTail',
+    'stderr_excerpt',
+    'toolOutputs',
+    'transcriptExcerpt',
+    'sourceCode',
+    'fileContent',
+    'assistantMessage',
+    'prompt',
+    'logs',
+    'diff',
+  ]) {
     const envelope = validEnvelope();
     envelope.payload = { nested: { [key]: 'raw' } };
     assert.ok(codes(validateEventEnvelope(envelope)).includes('LCE_PAYLOAD_RAW_FORBIDDEN'), key);
+  }
+
+  for (const key of [
+    'promptId',
+    'prompt_id',
+    'promptTokens',
+    'toolName',
+    'diffStat',
+    'diffUri',
+    'difference',
+    'logsPointer',
+    'sourceCodeDigest',
+    'fileContentHash',
+  ]) {
+    const envelope = validEnvelope();
+    envelope.payload = { [key]: 'metadata' };
+    assert.deepEqual(validateEventEnvelope(envelope), { ok: true }, key);
+  }
+});
+
+test('deep payloads fail closed without escaping the validator', () => {
+  let nested: unknown = 'leaf';
+  for (let depth = 0; depth < 4_000; depth += 1) nested = [nested];
+  const envelope = validEnvelope();
+  envelope.payload = { nested };
+
+  assert.doesNotThrow(() => validateEventEnvelope(envelope));
+  assert.ok(codes(validateEventEnvelope(envelope)).includes('LCE_PAYLOAD_TOO_DEEP'));
+});
+
+test('shared payload references are valid while real cycles fail closed', () => {
+  const shared = { checks: 3 };
+  const envelope = validEnvelope();
+  envelope.payload = { first: shared, second: shared };
+  assert.deepEqual(validateEventEnvelope(envelope), { ok: true });
+
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+  envelope.payload = circular;
+  assert.ok(codes(validateEventEnvelope(envelope)).includes('LCE_PAYLOAD_CIRCULAR'));
+});
+
+test('evidence pointer URI is bounded and cannot carry secret values', () => {
+  const base = {
+    trust: 'evidence' as const,
+    freshness: 'current' as const,
+    durable: true,
+    maySupportCurrentState: true,
+  };
+  assert.ok(codes(validatePointer({
+    ...base,
+    uri: `artifact://${'x'.repeat(2049)}`,
+  })).includes('LCE_POINTER_URI_TOO_LONG'));
+  assert.ok(codes(validatePointer({
+    ...base,
+    uri: 'artifact://report?token=ghp_AbCdEf0123456789AbCdEf0123456789AbCd',
+  })).includes('LCE_POINTER_SECRET_FORBIDDEN'));
+
+  for (const uri of [
+    'artifact://hermes/reports/access-key-rotation-report.md',
+    'case://R001/token-usage-summary',
+    'artifact://hermes/runtime/evidence/authorization-matrix.json',
+  ]) {
+    assert.deepEqual(validatePointer({ ...base, uri }), { ok: true }, uri);
   }
 });
 
@@ -273,6 +463,16 @@ test('validators return ContractResult on malformed input rather than throw', ()
 
   const noStopConditions = { ...validOrchestrationPlan(), stopConditions: undefined as unknown as string[] };
   assert.equal(validateOrchestrationPlan(noStopConditions).ok, false);
+
+  const malformedTasks = {
+    ...validOrchestrationPlan(),
+    tasks: [
+      null,
+      { taskId: 'partial' },
+    ] as unknown as OrchestrationPlan['tasks'],
+  };
+  assert.doesNotThrow(() => validateOrchestrationPlan(malformedTasks));
+  assert.ok(codes(validateOrchestrationPlan(malformedTasks)).includes('LCE_PLAN_TASK_INVALID'));
 });
 
 test('unknown schema versions and vocabulary are rejected across validator types', () => {

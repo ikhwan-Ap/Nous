@@ -54,9 +54,20 @@ test('normalizeEvidencePointer + presence helpers', () => {
   assert.equal(evidencePointerPresent({ path: 'projects/x/a.json' }), true);
   assert.equal(evidencePointerPresent({ caseId: 'R001' }), true);
   assert.equal(evidencePointerPresent({ artifactId: 'art_1' }), true);
+  assert.equal(evidencePointerPresent({ gitRevision: 'a'.repeat(40) }), true);
 
   const ref = normalizeEvidencePointer({ evidencePath: ' projects/hermes/x ', caseId: ' R001 ' });
   assert.deepEqual(ref, { path: 'projects/hermes/x', caseId: 'R001' });
+});
+
+test('normalizeEvidencePointer accepts validated full git revision and rejects invalid forms', () => {
+  const full = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+  assert.deepEqual(normalizeEvidencePointer({ gitRevision: full }), { gitRevision: full });
+  // Invalid forms fail closed: no partial/invalid revision is persisted.
+  assert.equal(normalizeEvidencePointer({ gitRevision: 'a1b2c3d4e5f6' }), null);
+  assert.equal(normalizeEvidencePointer({ gitRevision: 'a1b2c3d4e5f6g' }), null);
+  assert.equal(normalizeEvidencePointer({ gitRevision: `;rm -rf /` }), null);
+  assert.equal(normalizeEvidencePointer({ gitRevision: '' }), null);
 });
 
 test('checkpointPointerResolves rejects missing', () => {
@@ -379,6 +390,60 @@ test('memoryCheckpoint rejects missing evidence pointer', async () => {
   assert.equal(result.ok, false);
   if (result.ok) return;
   assert.equal(result.contract, MEMORY_CHECKPOINT_CONTRACT);
+  assert.match(result.error, /evidence pointer required/i);
+  assert.equal(store.records.length, 0);
+});
+
+test('memoryCheckpoint accepts a validated full git revision via injected resolver', async () => {
+  const store = { records: [] as any[], outbox: [] as any[] };
+  const full = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+  const result = await memoryCheckpoint(
+    { content: 'git verified snapshot', gitRevision: full },
+    baseDeps(store, {
+      resolveGitRevision: async (revision) => {
+        assert.equal(revision, full);
+        return { ok: true, revision: full };
+      },
+      inspectEvidence: async () => {
+        throw new Error('must_not_inspect_evidence_for_git');
+      },
+    }),
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.record.evidenceRef?.gitRevision, full);
+  assert.equal(result.record.trustTier, 'checkpoint_pointer');
+  assert.equal(result.record.metadata.claimsLivePass, false);
+});
+
+test('memoryCheckpoint fails closed when git revision resolver rejects', async () => {
+  const store = { records: [] as any[], outbox: [] as any[] };
+  const full = 'b'.repeat(40);
+  const result = await memoryCheckpoint(
+    { content: 'git verified snapshot', gitRevision: full },
+    baseDeps(store, {
+      resolveGitRevision: async () => ({ ok: false, error: 'git_revision_not_found' }),
+    }),
+  );
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.match(result.error, /does not resolve/i);
+  assert.equal(store.records.length, 0);
+});
+
+test('memoryCheckpoint rejects a short git revision before invoking resolver', async () => {
+  const store = { records: [] as any[], outbox: [] as any[] };
+  const result = await memoryCheckpoint(
+    { content: 'git verified snapshot', gitRevision: 'a1b2c3d4e5f6' },
+    baseDeps(store, {
+      resolveGitRevision: async () => {
+        throw new Error('must_not_resolve_invalid_revision');
+      },
+    }),
+  );
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  // Invalid revision is normalized to null before the resolver is invoked.
   assert.match(result.error, /evidence pointer required/i);
   assert.equal(store.records.length, 0);
 });

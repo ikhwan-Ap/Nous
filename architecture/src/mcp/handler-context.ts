@@ -11,6 +11,7 @@
 import type { ActionGateFlowConfig } from '../lib/tools/action-gate.js';
 import type { LlmClient, LlmRole } from '../lib/core/llm.js';
 import type { ArtifactRegistry } from '../lib/persistence/artifact-registry.js';
+import type { recallDecisionAuthority } from '../lib/lifecycle/decision-invalidation-worker.js';
 
 export type McpToolArgs = Record<string, unknown>;
 export type McpToolHandler = (args: McpToolArgs) => Promise<unknown> | unknown;
@@ -27,4 +28,6 @@ export type McpHandlerContext = {
   flowBriefs: ActionGateFlowConfig;
   flowFromText: (text: string) => string | null;
   flowAliases: McpFlowAliases;
+  /** Injected only by tests; production reads the project-scoped authority store. */
+  recallDecisionAuthority?: typeof recallDecisionAuthority;
 };

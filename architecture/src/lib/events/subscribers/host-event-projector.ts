@@ -21,7 +21,7 @@ type ProjectedPlan = {
 type ProjectedTask = {
   planId: string;
   planVersion: string;
-  status: 'pending' | 'started' | 'blocked' | 'completed' | 'failed';
+  status: 'pending' | 'started' | 'blocked' | 'completed' | 'failed' | 'cancelled';
   lastEventId: string;
   lastGeneration: number;
 };
@@ -107,7 +107,7 @@ function validStoredProjection(
       !record
       || typeof record.planId !== 'string'
       || typeof record.planVersion !== 'string'
-      || !['pending', 'started', 'blocked', 'completed', 'failed'].includes(String(record.status))
+      || !['pending', 'started', 'blocked', 'completed', 'failed', 'cancelled'].includes(String(record.status))
       || !validEventId(record.lastEventId)
       || compareEventIds(record.lastEventId, state.lastEventId as string) > 0
       || !Number.isSafeInteger(record.lastGeneration)
@@ -154,7 +154,7 @@ function applyEvent(state: LifecycleProjectionState, event: StoredHermesEvent): 
     const payload = asRecord(event.payload);
     const status = payload?.status;
     const taskId = event.taskId ?? event.subjectId;
-    const allowed = ['pending', 'started', 'blocked', 'completed', 'failed'];
+    const allowed = ['pending', 'started', 'blocked', 'completed', 'failed', 'cancelled'];
     if (!taskId || typeof payload?.planId !== 'string' || typeof payload.planVersion !== 'string' || typeof status !== 'string' || !allowed.includes(status)) {
       return { applied: false, error: 'invalid_lifecycle_task' };
     }

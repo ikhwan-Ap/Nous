@@ -65,6 +65,10 @@ import { hooks } from './lib/commands/hooks.js';
 import { DEFAULTS } from './lib/core/runtime-config.js';
 import { SERVER_INFO as MCP_SERVER_INFO, TOOLS as MCP_TOOLS } from './mcp/tool-schemas.js';
 import { createToolHandlers } from './mcp/tool-handlers.js';
+import {
+  createToolRegistry,
+  dispatchRegisteredTool,
+} from './mcp/tool-registry.js';
 import type { McpHandlerContext } from './mcp/handler-context.js';
 import { isTerminalTaskStatus, jobNotifications, maybeJobTarget, type JobStatusNotificationTarget } from './mcp/job-notifications.js';
 
@@ -151,7 +155,10 @@ const MCP_HANDLER_CTX: McpHandlerContext = {
   flowFromText,
   flowAliases: FLOW_ALIASES,
 };
-const _toolHandlers = createToolHandlers(MCP_HANDLER_CTX);
+const _toolHandlers = createToolRegistry(
+  MCP_TOOLS,
+  createToolHandlers(MCP_HANDLER_CTX),
+);
 
 type JsonRpcRequest = { jsonrpc?: '2.0'; id?: number | string | null; method: string; params?: any };
 type JsonRpcResponse = { jsonrpc: '2.0'; id: number | string | null; result?: unknown; error?: { code: number; message: string; data?: unknown } };
@@ -199,159 +206,7 @@ function watchJobProgress(target: JobStatusNotificationTarget): void {
 }
 
 async function handleToolCall(name: string, args: Record<string, unknown>): Promise<unknown> {
-  switch (name) {
-    case 'detect_signal':
-      return _toolHandlers.detect_signal(args);
-    case 'classify_project_context':
-      return _toolHandlers.classify_project_context(args);
-    case 'reconcile_high_risk':
-      return _toolHandlers.reconcile_high_risk(args);
-    case 'task_index':
-      return _toolHandlers.task_index(args);
-    case 'registry_lookup':
-      return _toolHandlers.registry_lookup(args);
-    case 'retrieval_failure_message':
-      return _toolHandlers.retrieval_failure_message(args);
-    // Stage F
-    case 'action_gate':
-      return _toolHandlers.action_gate(args);
-    case 'mission_boundary_check':
-      return _toolHandlers.mission_boundary_check(args);
-    case 'runtime_state':
-      return _toolHandlers.runtime_state(args);
-    case 'get_pending_notifications':
-      return _toolHandlers.get_pending_notifications(args);
-    // Stage G
-    case 'quiet_decision_lookup':
-      return _toolHandlers.quiet_decision_lookup(args);
-    case 'code_index_summary':
-      return _toolHandlers.code_index_summary(args);
-    case 'registry_overview':
-      return _toolHandlers.registry_overview(args);
-    case 'list_briefs':
-      return _toolHandlers.list_briefs(args);
-    // Stage H
-    case 'governance_memory_search':
-      return _toolHandlers.governance_memory_search(args);
-    // Stage I
-    case 'critique_answer':
-      return _toolHandlers.critique_answer(args);
-    case 'synthesize_with_role':
-      return _toolHandlers.synthesize_with_role(args);
-    case 'record_answer_learning':
-      return _toolHandlers.record_answer_learning(args);
-    case 'llm_models':
-      return _toolHandlers.llm_models(args);
-    case 'compose_context':
-      return _toolHandlers.compose_context(args);
-    case 'project_brief':
-      return _toolHandlers.project_brief(args);
-    // ========================================
-    // TOPIC-0 Phase 3: Repo Tool Handlers
-    // ========================================
-    case 'repo_status':
-    case 'repo_diff_stat':
-    case 'repo_diff_files':
-    case 'repo_diff_hunks':
-    case 'repo_show_commit':
-    case 'repo_recent_commits':
-    case 'repo_read_file':
-    case 'repo_search':
-      return await _toolHandlers[name]!(args);
-    case 'composer_chain':
-      return _toolHandlers.composer_chain(args);
-    case 'parallel_composer_chain':
-      return _toolHandlers.parallel_composer_chain(args);
-    case 'parallel_composer_status':
-      return _toolHandlers.parallel_composer_status(args);
-    case 'cancel_composer_job':
-      return _toolHandlers.cancel_composer_job(args);
-    case 'job_status':
-      return _toolHandlers.job_status(args);
-    case 'pm_approve_next_role':
-      return _toolHandlers.pm_approve_next_role(args);
-    case 'promote_to_evidence':
-      return _toolHandlers.promote_to_evidence(args);
-    case 'evidence_inspect':
-      return _toolHandlers.evidence_inspect(args);
-    case 'graphify_status':
-      return _toolHandlers.graphify_status(args);
-    case 'graphify_query':
-      return _toolHandlers.graphify_query(args);
-    case 'project_ensure':
-      return _toolHandlers.project_ensure(args);
-    case 'memory_retain':
-      return _toolHandlers.memory_retain(args);
-    case 'memory_checkpoint':
-      return _toolHandlers.memory_checkpoint(args);
-    case 'memory_recall':
-      return _toolHandlers.memory_recall(args);
-    case 'memory_status':
-      return _toolHandlers.memory_status(args);
-    case 'memory_forget_plan':
-      return _toolHandlers.memory_forget_plan(args);
-    case 'memory_forget_apply':
-      return _toolHandlers.memory_forget_apply(args);
-    case 'feedback_rules':
-      return _toolHandlers.feedback_rules(args);
-    case 'governance_health_check':
-      return _toolHandlers.governance_health_check(args);
-    case 'executor_pool':
-      return _toolHandlers.executor_pool(args);
-    case 'executor_dispatch':
-      return _toolHandlers.executor_dispatch(args);
-    case 'executor_status':
-      return _toolHandlers.executor_status(args);
-    case 'executor_list':
-      return _toolHandlers.executor_list(args);
-
-    case 'request_context_compaction':
-      return _toolHandlers.request_context_compaction(args);
-    case 'browser_connect':
-      return _toolHandlers.browser_connect(args);
-    case 'browser_disconnect':
-      return _toolHandlers.browser_disconnect(args);
-    case 'browser_status':
-      return _toolHandlers.browser_status(args);
-    case 'browser_get_selected':
-      return _toolHandlers.browser_get_selected(args);
-    case 'browser_get_selection_by_id':
-      return _toolHandlers.browser_get_selection_by_id(args);
-    case 'browser_get_evidence_by_task':
-      return _toolHandlers.browser_get_evidence_by_task(args);
-    case 'browser_get_evidence_by_job':
-      return _toolHandlers.browser_get_evidence_by_job(args);
-    case 'browser_screenshot':
-      return _toolHandlers.browser_screenshot(args);
-    case 'browser_navigate':
-      return _toolHandlers.browser_navigate(args);
-    case 'browser_click':
-      return _toolHandlers.browser_click(args);
-    case 'browser_type':
-      return _toolHandlers.browser_type(args);
-    case 'browser_read':
-      return _toolHandlers.browser_read(args);
-    case 'task_create':
-      return _toolHandlers.task_create(args);
-    case 'task_claim':
-      return _toolHandlers.task_claim(args);
-    case 'task_release':
-      return _toolHandlers.task_release(args);
-    case 'task_update_status':
-      return _toolHandlers.task_update_status(args);
-    case 'task_heartbeat':
-      return _toolHandlers.task_heartbeat(args);
-    case 'task_get':
-      return _toolHandlers.task_get(args);
-    case 'task_list':
-      return _toolHandlers.task_list(args);
-    case 'task_append_activity':
-      return _toolHandlers.task_append_activity(args);
-    case 'task_reconcile_stale_locks':
-      return _toolHandlers.task_reconcile_stale_locks(args);
-    default:
-      throw new Error(`unknown tool: ${name}`);
-  }
+  return dispatchRegisteredTool(_toolHandlers, name, args);
 }
 
 function asMcpContent(result: unknown): { content: Array<{ type: 'text'; text: string }>; isError?: boolean } {

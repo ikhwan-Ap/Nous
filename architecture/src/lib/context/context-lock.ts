@@ -59,6 +59,90 @@ export type ContextLockInfo = {
   liveEvidenceAppended?: boolean;
 };
 
+/** Ratified dependency kinds a resume capsule must cover. Mirrors FINGERPRINT_KINDS in lifecycle/contracts.ts. */
+export const RESUME_DEPENDENCY_KINDS = [
+  'plan_version',
+  'decision_authority',
+  'git_head',
+  'worktree',
+  'files',
+  'evidence',
+  'graphify',
+  'capsule_digest',
+] as const;
+export type ResumeDependencyKind = (typeof RESUME_DEPENDENCY_KINDS)[number];
+
+/**
+ * `capsule_digest` is the capsule-integrity coverage marker, satisfied by
+ * recomputing the adjacent `ContextSnapshotV1.resumeDigest`. It is never a live
+ * probe and never a dependency entry — a capsule cannot fingerprint itself
+ * without a recursive hash definition.
+ */
+export const RESUME_CAPSULE_INTEGRITY_KIND = 'capsule_digest' as const;
+
+/** Kinds carried as real fingerprints and resolved by injected probes. */
+export const RESUME_OBSERVABLE_KINDS = RESUME_DEPENDENCY_KINDS.filter(
+  (kind) => kind !== RESUME_CAPSULE_INTEGRITY_KIND,
+) as readonly Exclude<ResumeDependencyKind, typeof RESUME_CAPSULE_INTEGRITY_KIND>[];
+export type ResumeObservableKind = (typeof RESUME_OBSERVABLE_KINDS)[number];
+
+export const RESUME_CAPSULE_VERSION = 1 as const;
+
+/**
+ * Structurally identical to `DependencyFingerprint` in lifecycle/contracts.ts,
+ * narrowed to the ratified kind union. Declared locally so the context layer
+ * carries no import edge into the lifecycle layer.
+ */
+export type ResumeDependency = {
+  /** Externally observable kinds only; `capsule_digest` is never a dependency entry. */
+  kind: ResumeObservableKind;
+  /** Opaque identity of the dependency (plan@version, ref name, pointer URI, graph node id). */
+  ref: string;
+  /** Full sha256 hex of the pinned value — never a truncated pack digest. */
+  digest: string;
+  observedAt: string;
+};
+
+/**
+ * Nested resume capsule, carried inside the snapshot it describes.
+ *
+ * `coverage` declares which ratified dependency kinds this capsule claims to
+ * pin; a clean PASS requires every ratified kind covered, fingerprinted, and
+ * probed. The outer snapshot `digest` covers pack text only, so capsule bytes
+ * are authenticated separately via `ContextSnapshotV1.resumeDigest`.
+ */
+export type ResumeCapsuleV1 = {
+  capsuleVersion: typeof RESUME_CAPSULE_VERSION;
+  coverage: ResumeDependencyKind[];
+  dependencies: ResumeDependency[];
+};
+
+/** Full sha256 for dependency fingerprints (pack digests stay 16-hex prefixes for display). */
+export function computeResumeDigest(value: string): string {
+  return createHash('sha256').update(String(value ?? '')).digest('hex');
+}
+
+/**
+ * Canonical sha256 over the whole nested capsule, stable across key insertion
+ * order and element order. This authenticates capsule bytes: swapping a
+ * dependency to a different valid sha256 changes this digest even when a probe
+ * agrees with the forged value.
+ *
+ * Not recursive: the capsule never contains its own digest. `capsule_digest`
+ * appears only in `coverage` as the integrity marker, and the result is stored
+ * adjacently as `ContextSnapshotV1.resumeDigest`.
+ */
+export function computeResumeCapsuleDigest(capsule: ResumeCapsuleV1): string {
+  const canonical = JSON.stringify({
+    capsuleVersion: capsule.capsuleVersion,
+    coverage: [...(capsule.coverage ?? [])].map(String).sort(),
+    dependencies: [...(capsule.dependencies ?? [])]
+      .map((item) => [String(item?.kind), String(item?.ref), String(item?.digest).toLowerCase(), String(item?.observedAt)])
+      .sort((left, right) => (left.join('\u0000') < right.join('\u0000') ? -1 : 1)),
+  });
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
 export type ContextSnapshotV1 = {
   version: 1;
   caseId: string;
@@ -75,6 +159,13 @@ export type ContextSnapshotV1 = {
   residualRisk?: string;
   /** Optional structured scan for per-file / per-batch slice (file_review / batch_audit). */
   scan?: ContextSnapshotScanV1;
+  /** Optional verified-resume capsule; only written when the caller can supply honest fingerprints. */
+  resume?: ResumeCapsuleV1;
+  /**
+   * Full sha256 authenticating `resume` bytes. Written whenever a capsule is
+   * written; a capsule present without it (or with a mismatch) is unverifiable.
+   */
+  resumeDigest?: string;
 };
 
 const ASYNC_FREEZE_RESIDUAL_RISK =
@@ -180,6 +271,11 @@ export function writeContextSnapshot(
     packPolicy: 'async_dispatch_snapshot',
     residualRisk: snapshot.residualRisk || ASYNC_FREEZE_RESIDUAL_RISK,
     ...(snapshot.scan ? { scan: snapshot.scan } : {}),
+    // Capsule bytes are authenticated by an adjacent digest computed here, so a
+    // later edit to any dependency fingerprint cannot pass verification.
+    ...(snapshot.resume
+      ? { resume: snapshot.resume, resumeDigest: computeResumeCapsuleDigest(snapshot.resume) }
+      : {}),
   };
   const snapshotPath = contextSnapshotPath(hermesRoot, projectSlug, snapshot.caseId);
   writeFileSync(snapshotPath, JSON.stringify(full, null, 2), 'utf8');
@@ -273,6 +369,12 @@ export function freezeContextAtDispatch(input: {
   mode?: string;
   question?: string;
   scan?: ContextSnapshotScanV1;
+  /**
+   * Optional resume capsule. Only callers that can observe real plan/decision/
+   * evidence/repo fingerprints supply this; the composer dispatch path has no
+   * such authority and correctly omits it rather than fabricating coverage.
+   */
+  resume?: ResumeCapsuleV1;
 }): { ok: true; contextLock: ContextLockInfo; snapshot: ContextSnapshotV1; snapshotPath: string }
   | { ok: false; contextLock: ContextLockInfo; error: string } {
   try {
@@ -294,6 +396,7 @@ export function freezeContextAtDispatch(input: {
       mode: input.mode,
       question: input.question,
       scan: input.scan,
+      resume: input.resume,
     });
     pinContextPack(input.caseId, text);
     return {

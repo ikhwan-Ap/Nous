@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,10 +23,17 @@ import {
   movePlanToAchieved,
   rollbackAchievedPlan,
 } from '../persistence/artifact-lifecycle.js';
+import {
+  STALE_MS,
+} from '../persistence/evidence-inspect.js';
+import type {
+  MemoryCheckpointInput,
+} from '../persistence/memory-hybrid.js';
 import type {
   DependencyFingerprint,
   EvidencePointer,
   LifecyclePlan,
+  LifecycleEventEnvelope,
 } from '../lifecycle/contracts.js';
 
 const roots: string[] = [];
@@ -307,8 +316,8 @@ test('production achievement adapter rejects pointer schemes it cannot resolve',
   });
   assert.deepEqual(await worker.inspectPointer({
     ...pointer,
-    uri: 'git://deadbeef',
-  }), { ok: false, error: 'unsupported_achievement_pointer:git' });
+    uri: 'omni-rewind://run-1/0',
+  }), { ok: false, error: 'unsupported_achievement_pointer:omni-rewind' });
 });
 
 test('achievement gate requires a verified current plan and matching dependencies', async () => {
@@ -461,4 +470,507 @@ test('event failure compensates the plan move and replay keeps stable keys', asy
   assert.equal(replay.ok, true);
   assert.deepEqual(replayKeys, keys);
   assert.equal(replayCalls.length, 1);
+});
+
+// ── Defect 1: fail closed for every non-closed approval state ─────────────
+
+test('rejected approval status fails closed with plan_has_open_approvals', async () => {
+  const rejected = input();
+  rejected.plan.acceptanceCriteria[0].approvalStatus = 'rejected';
+  assert.deepEqual(await evaluateAchievement(rejected, deps([])), {
+    ok: false,
+    error: 'plan_has_open_approvals',
+  });
+});
+
+test('pending approval status still fails closed', async () => {
+  const pending = input();
+  pending.plan.acceptanceCriteria[0].approvalStatus = 'pending';
+  assert.deepEqual(await evaluateAchievement(pending, deps([])), {
+    ok: false,
+    error: 'plan_has_open_approvals',
+  });
+});
+
+// ── Defect 2: bounded git revision inspection + real nous:// evidence ────
+
+test('production achievement adapter resolves git pointers via injected revision resolver', async () => {
+  const resolved = await createAchievementWorkerDeps({
+    hermesRoot: workspaceRoot(),
+    artifactRegistry: { getCase: () => null },
+    resolveGitRevision: async (revision) => {
+      if (revision !== 'a1b2c3d4e5f6') return { ok: false, error: 'git_revision_not_found' };
+      return { ok: true, revision: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2' };
+    },
+  }).inspectPointer({
+    ...pointer,
+    uri: 'git://a1b2c3d4e5f6',
+  });
+  assert.equal(resolved.ok, true);
+  if (!resolved.ok) return;
+  assert.equal(resolved.mustRevalidate, true);
+  assert.equal(
+    resolved.checkpointRef.gitRevision,
+    'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2',
+  );
+});
+
+test('production achievement adapter validates git revision syntax without invoking git', async () => {
+  let invoked = false;
+  const worker = createAchievementWorkerDeps({
+    hermesRoot: workspaceRoot(),
+    artifactRegistry: { getCase: () => null },
+    resolveGitRevision: async () => {
+      invoked = true;
+      return { ok: true, revision: 'a'.repeat(40) };
+    },
+  });
+  assert.deepEqual(await worker.inspectPointer({
+    ...pointer,
+    uri: 'git://;rm -rf /',
+  }), { ok: false, error: 'invalid_git_revision:format' });
+  assert.equal(invoked, false);
+});
+
+test('nous:// pointer rejects a forged promotion marker without an authoritative case', async () => {
+  const root = workspaceRoot();
+  const evidenceDir = join(
+    root,
+    'projects',
+    'hermes',
+    'runtime',
+    'evidence',
+    'composer',
+    '.registry',
+    'R001',
+    'evidence',
+  );
+  mkdirSync(evidenceDir, { recursive: true });
+  writeFileSync(join(evidenceDir, 'manifest.json'), '{"status":"promoted"}\n', 'utf8');
+
+  const worker = createAchievementWorkerDeps({
+    hermesRoot: root,
+    artifactRegistry: { getCase: () => null },
+  });
+
+  assert.deepEqual(await worker.inspectPointer({
+    ...pointer,
+    uri: 'nous://hermes/evidence/composer/.registry/R001/evidence/manifest.json',
+  }), {
+    ok: false,
+    error: 'evidence_not_current:nous://hermes/evidence/composer/.registry/R001/evidence/manifest.json',
+  });
+});
+
+test('nous:// pointer rejects raw generated advisor draft under runtime/evidence', async () => {
+  const root = workspaceRoot();
+  const advisorDir = join(root, 'projects', 'hermes', 'runtime', 'evidence', 'advisor', 'job-1');
+  mkdirSync(advisorDir, { recursive: true });
+  writeFileSync(join(advisorDir, 'architect_draft.md'), '# raw advisor draft\n', 'utf8');
+
+  const worker = createAchievementWorkerDeps({
+    hermesRoot: root,
+    artifactRegistry: { getCase: () => null },
+  });
+
+  const result = await worker.inspectPointer({
+    ...pointer,
+    uri: 'nous://hermes/evidence/advisor/job-1/architect_draft.md',
+  });
+  assert.deepEqual(result, {
+    ok: false,
+    error: 'evidence_not_current:nous://hermes/evidence/advisor/job-1/architect_draft.md',
+  });
+});
+
+test('nous:// pointer rejects draft composer case evidence directory and arbitrary files in it', async () => {
+  const root = workspaceRoot();
+  const { createArtifactRegistry } = await import('../persistence/artifact-registry.js');
+  const registry = createArtifactRegistry(root, root);
+  const caseId = registry.createCase('draft achievement evidence', 'hermes');
+  const evidenceDir = join(root, 'projects', 'hermes', 'runtime', 'evidence', 'composer', '.registry', caseId, 'evidence');
+  // createCase pre-creates the draft evidence directory.
+  assert.equal(existsSync(evidenceDir), true);
+  writeFileSync(join(evidenceDir, 'draft.md'), '# draft\n', 'utf8');
+
+  const worker = createAchievementWorkerDeps({
+    hermesRoot: root,
+    artifactRegistry: registry,
+  });
+
+  const bareDir = await worker.inspectPointer({
+    ...pointer,
+    uri: `nous://hermes/evidence/composer/.registry/${caseId}/evidence`,
+  });
+  assert.equal(bareDir.ok, false);
+  if (!bareDir.ok) {
+    assert.match(bareDir.error, /evidence_not_current/);
+  }
+
+  const arbitrary = await worker.inspectPointer({
+    ...pointer,
+    uri: `nous://hermes/evidence/composer/.registry/${caseId}/evidence/draft.md`,
+  });
+  assert.equal(arbitrary.ok, false);
+  if (!arbitrary.ok) {
+    assert.match(arbitrary.error, /evidence_not_current/);
+  }
+});
+
+test('nous:// pointer rejects stale and missing runtime evidence through the real inspector', async () => {
+  const root = workspaceRoot();
+  const evidenceDir = join(root, 'projects', 'hermes', 'runtime', 'evidence', 'lifecycle');
+  mkdirSync(evidenceDir, { recursive: true });
+  const staleFile = join(evidenceDir, 'stale.md');
+  writeFileSync(staleFile, '# Stale evidence\n', 'utf8');
+  const staleTime = new Date(Date.now() - STALE_MS - 60_000);
+  utimesSync(staleFile, staleTime, staleTime);
+
+  const worker = createAchievementWorkerDeps({
+    hermesRoot: root,
+    artifactRegistry: { getCase: () => null },
+  });
+
+  const stale = await worker.inspectPointer({
+    ...pointer,
+    uri: 'nous://hermes/evidence/lifecycle/stale.md',
+  });
+  assert.deepEqual(stale, {
+    ok: false,
+    error: 'evidence_not_current:nous://hermes/evidence/lifecycle/stale.md',
+  });
+
+  const missing = await worker.inspectPointer({
+    ...pointer,
+    uri: 'nous://hermes/evidence/lifecycle/missing.md',
+  });
+  assert.deepEqual(missing, {
+    ok: false,
+    error: 'evidence_not_current:nous://hermes/evidence/lifecycle/missing.md',
+  });
+});
+
+// ── Defect 3: idempotency identity bound to canonicalized dependency snapshot ─
+
+test('achievement identity binds to canonicalized dependency snapshot', async () => {
+  const capture = (): { keys: string[]; deps: AchievementDeps } => {
+    const keys: string[] = [];
+    const captureDeps: AchievementDeps = {
+      inspectPointer: async (value) => ({
+        ok: true,
+        pointer: value,
+        checkpointRef: { artifactId: 'task-2-report' },
+        mustRevalidate: true,
+      }),
+      checkpoint: async (request) => {
+        keys.push(request.idempotencyKey);
+        return { ok: true, checkpointId: 'mem-1', deduped: false, mustRevalidate: true };
+      },
+      movePlan: async () => ({ ok: true, status: 'moved' }),
+      rollbackPlanMove: async () => ({ ok: true }),
+      appendEvent: async (event) => {
+        keys.push(event.idempotencyKey);
+        return { ok: true, eventId: 'event-1', deduped: false };
+      },
+      now: () => new Date(now),
+    };
+    return { keys, deps: captureDeps };
+  };
+
+  const base = capture();
+  await achieveLifecyclePlan(input(), base.deps);
+
+  const reordered = input();
+  reordered.currentDependencies = [
+    reordered.currentDependencies[1],
+    reordered.currentDependencies[0],
+  ];
+  const reorderedRun = capture();
+  await achieveLifecyclePlan(reordered, reorderedRun.deps);
+
+  const changed = input();
+  changed.expectedDependencies[1].digest = 'b'.repeat(64);
+  changed.currentDependencies[1].digest = 'b'.repeat(64);
+  const changedRun = capture();
+  await achieveLifecyclePlan(changed, changedRun.deps);
+
+  assert.equal(base.keys.length, 2);
+  assert.deepEqual(base.keys, reorderedRun.keys);
+  assert.notDeepEqual(base.keys, changedRun.keys);
+});
+
+// ── Defect 4: preflight achieved envelope before any side effect ──────────
+
+test('oversize achieved envelope fails at validation phase before checkpoint/move/event', async () => {
+  const calls: string[] = [];
+  const oversize = input();
+  for (let i = 0; i < 120; i += 1) {
+    oversize.plan.acceptanceCriteria.push({
+      acceptanceId: `acc-oversize-${i}`,
+      requirementId: 'req-1',
+      required: false,
+      closureClass: 'deterministic',
+      status: 'verified',
+      approvalStatus: 'not_required',
+      blockers: [],
+      evidence: [],
+    });
+  }
+  const result = await achieveLifecyclePlan(oversize, deps(calls));
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.phase, 'validation');
+  assert.match(result.error, /LCE_PAYLOAD_TOO_LARGE/);
+  assert.deepEqual(calls, []);
+});
+
+test('final envelope is constructed after checkpoint, validated before move, and appended unmodified', async () => {
+  const appended: LifecycleEventEnvelope[] = [];
+  const keys: string[] = [];
+  const result = await achieveLifecyclePlan(input(), deps([], {
+    checkpoint: async (request) => {
+      keys.push(request.idempotencyKey);
+      return { ok: true, checkpointId: 'mem-1', deduped: false, mustRevalidate: true };
+    },
+    appendEvent: async (event) => {
+      appended.push(event);
+      return { ok: true, eventId: 'event-1', deduped: false };
+    },
+  }));
+  assert.equal(result.ok, true);
+  assert.equal(appended.length, 1);
+  const envelope = appended[0];
+  assert.equal(envelope.schemaVersion, '1');
+  assert.equal(envelope.eventClass, 'ACTION_EVENT');
+  assert.equal(envelope.type, 'lifecycle:plan:upserted');
+  assert.equal((envelope.payload.plan as LifecyclePlan).state, 'achieved');
+  assert.deepEqual(envelope.payload.checkpoint, { id: 'mem-1' });
+  assert.equal(envelope.occurredAt, envelope.receivedAt);
+  // The digest identity must appear in both persisted keys.
+  assert.match(keys[0], /^achievement-checkpoint:/);
+  assert.match(envelope.idempotencyKey, /^achievement-event:/);
+});
+
+test('oversized final envelope after checkpoint fails before movement and event', async () => {
+  const calls: string[] = [];
+  const longCheckpointId = 'x'.repeat(11 * 1024);
+  const result = await achieveLifecyclePlan(input(), deps(calls, {
+    checkpoint: async () => ({
+      ok: true,
+      checkpointId: longCheckpointId,
+      deduped: false,
+      mustRevalidate: true,
+    }),
+  }));
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.phase, 'checkpoint');
+  assert.match(result.error, /LCE_PAYLOAD_TOO_LARGE/);
+  assert.equal(result.checkpointId, longCheckpointId);
+  assert.deepEqual(calls, []);
+});
+
+// ── Defect 2b: git-only evidence reaches production checkpoint boundary ──
+
+test('git-only evidence plan reaches production checkpoint with exact resolved revision', async () => {
+  const root = workspaceRoot();
+  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+  mkdirSync(plans, { recursive: true });
+  const planPath = join(plans, 'GIT_ONLY_PLAN.md');
+  writeFileSync(planPath, '# Git-only plan\n', 'utf8');
+
+  const gitPointer: EvidencePointer = {
+    uri: 'git://a1b2c3d4e5f6',
+    trust: 'evidence',
+    freshness: 'current',
+    durable: true,
+    maySupportCurrentState: true,
+  };
+  const fullHash = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+  const gitPlan: LifecyclePlan = {
+    schemaVersion: '1',
+    planId: 'nous-lifecycle-git',
+    planVersion: 'v1',
+    state: 'verified',
+    requirements: [{ requirementId: 'req-1', title: 'Git evidence' }],
+    acceptanceCriteria: [{
+      acceptanceId: 'acc-git',
+      requirementId: 'req-1',
+      required: true,
+      closureClass: 'deterministic',
+      status: 'verified',
+      approvalStatus: 'not_required',
+      blockers: [],
+      evidence: [gitPointer],
+    }],
+  };
+  const depsForGit = [
+    fingerprint('plan_version', 'nous-lifecycle-git@v1'),
+    fingerprint('evidence', gitPointer.uri),
+  ];
+  const checkpointInputs: MemoryCheckpointInput[] = [];
+  const worker = createAchievementWorkerDeps({
+    hermesRoot: root,
+    artifactRegistry: { getCase: () => null },
+    resolveGitRevision: async (revision) => {
+      assert.equal(revision, 'a1b2c3d4e5f6');
+      return { ok: true, revision: fullHash };
+    },
+    memoryCheckpoint: async (request) => {
+      checkpointInputs.push(request);
+      return {
+        ok: true,
+        record: { id: 'mem-git' },
+        deduped: false,
+        evidenceInspect: { mustRevalidate: true },
+      } as never;
+    },
+    appendHermesEvent: async (event) => {
+      return { ok: true, status: 'success', eventId: 'event-git', event };
+    },
+    now: () => new Date(now),
+  });
+
+  const result = await achieveLifecyclePlan({
+    projectId: 'hermes',
+    projectSlug: 'hermes',
+    sessionId: 'session-git',
+    generation: 2,
+    currentPlanVersion: 'v1',
+    plan: gitPlan,
+    expectedDependencies: depsForGit,
+    currentDependencies: structuredClone(depsForGit),
+    planPath,
+  }, worker);
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(checkpointInputs.length, 1);
+  assert.equal(checkpointInputs[0].gitRevision, fullHash);
+  assert.equal(checkpointInputs[0].path, undefined);
+  assert.equal(checkpointInputs[0].caseId, undefined);
+  assert.equal(checkpointInputs[0].artifactId, undefined);
+  assert.equal(existsSync(planPath), false);
+});
+
+test('production wiring uses native resolver for git-only checkpoint when no resolver is injected', async () => {
+  // Isolated git repo so the native read-only resolver can validate a real commit.
+  // No memoryCheckpoint or resolveGitRevision is injected — the default
+  // production wiring must connect the native git resolver through to the
+  // real memoryCheckpoint.
+  const root = workspaceRoot();
+  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+  mkdirSync(plans, { recursive: true });
+  const planPath = join(plans, 'GIT_NATIVE_PLAN.md');
+  writeFileSync(planPath, '# Native git plan\n', 'utf8');
+
+  execFileSync('git', ['init', '--quiet'], { cwd: root, stdio: 'ignore' });
+  execFileSync('git', ['-C', root, 'config', 'user.email', 'test@example.com'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', root, 'config', 'user.name', 'Test'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', root, 'add', 'projects/hermes/nous-workspace/plans/GIT_NATIVE_PLAN.md'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', root, 'commit', '--quiet', '-m', 'init'], { stdio: 'ignore' });
+  const fullHash = execFileSync(
+    'git',
+    ['-C', root, 'rev-parse', 'HEAD'],
+    { encoding: 'utf8' },
+  ).trim();
+
+  const gitPointer: EvidencePointer = {
+    uri: `git://${fullHash.slice(0, 12)}`,
+    trust: 'evidence',
+    freshness: 'current',
+    durable: true,
+    maySupportCurrentState: true,
+  };
+  const gitPlan: LifecyclePlan = {
+    schemaVersion: '1',
+    planId: 'nous-lifecycle-native-git',
+    planVersion: 'v1',
+    state: 'verified',
+    requirements: [{ requirementId: 'req-1', title: 'Native git' }],
+    acceptanceCriteria: [{
+      acceptanceId: 'acc-native-git',
+      requirementId: 'req-1',
+      required: true,
+      closureClass: 'deterministic',
+      status: 'verified',
+      approvalStatus: 'not_required',
+      blockers: [],
+      evidence: [gitPointer],
+    }],
+  };
+  const dependencies = [
+    fingerprint('plan_version', 'nous-lifecycle-native-git@v1'),
+    fingerprint('evidence', gitPointer.uri),
+  ];
+
+  // Inject only a null pool so memoryCheckpoint's DB path soft-fails;
+  // do NOT inject memoryCheckpoint or resolveGitRevision.
+  const worker = createAchievementWorkerDeps({
+    hermesRoot: root,
+    artifactRegistry: { getCase: () => null },
+    memory: {
+      getPool: async () => null,
+      resolveProjectId: async () => 'proj-uuid-1',
+    },
+    appendHermesEvent: async (event) => ({
+      ok: true,
+      status: 'success',
+      eventId: 'event-native-git',
+      event,
+    }),
+    now: () => new Date(now),
+  });
+
+  const result = await achieveLifecyclePlan({
+    projectId: 'hermes',
+    projectSlug: 'hermes',
+    sessionId: 'session-native-git',
+    generation: 2,
+    currentPlanVersion: 'v1',
+    plan: gitPlan,
+    expectedDependencies: dependencies,
+    currentDependencies: structuredClone(dependencies),
+    planPath,
+  }, worker);
+
+  // With defective wiring (deps.resolveGitRevision instead of resolveGitRev)
+  // this would fail with "missing git revision resolver".  With correct wiring
+  // it fails only because no DB pool is available — proving the native
+  // resolver was found and the git revision was accepted.
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.phase, 'checkpoint');
+  assert.doesNotMatch(result.error, /resolver/);
+  assert.match(result.error, /db: skipped/);
+});
+
+// Deterministic identity helper sanity: keys are stable across identical replays.
+test('achievement keys are deterministic across replays', async () => {
+  const run = async (): Promise<string[]> => {
+    const keys: string[] = [];
+    const replayDeps: AchievementDeps = {
+      inspectPointer: async (value) => ({
+        ok: true,
+        pointer: value,
+        checkpointRef: { artifactId: 'task-2-report' },
+        mustRevalidate: true,
+      }),
+      checkpoint: async (request) => {
+        keys.push(request.idempotencyKey);
+        return { ok: true, checkpointId: 'mem-1', deduped: true, mustRevalidate: true };
+      },
+      movePlan: async () => ({ ok: true, status: 'already_moved' }),
+      rollbackPlanMove: async () => ({ ok: true }),
+      appendEvent: async (event) => {
+        keys.push(event.idempotencyKey);
+        return { ok: true, eventId: 'event-1', deduped: true };
+      },
+      now: () => new Date(now),
+    };
+    const result = await achieveLifecyclePlan(input(), replayDeps);
+    assert.equal(result.ok, true);
+    return keys;
+  };
+  assert.deepEqual(await run(), await run());
 });

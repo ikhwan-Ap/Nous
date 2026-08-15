@@ -220,6 +220,12 @@ export function applySupersession(input: {
     { decisionId: input.replacement.decisionId, supersedesDecisionId: supersedesId },
   );
   if (cycle) return { ok: false, error: `decision_cycle:${cycle.join('->')}` };
+  if (predecessor.state === 'superseded' || predecessor.supersededByDecisionId) {
+    return {
+      ok: false,
+      error: `predecessor_already_superseded:${predecessor.decisionId}:${predecessor.supersededByDecisionId ?? 'unknown'}`,
+    };
+  }
 
   const replacement: StoredDecisionAuthority = {
     decisionId: input.replacement.decisionId,
@@ -255,7 +261,7 @@ export type AuthorityChainResolution =
       predecessorChain: StoredDecisionAuthority[];
       supersedingDecision: StoredDecisionAuthority | null;
     }
-  | { ok: false; error: 'unknown_decision' };
+  | { ok: false; error: string };
 
 /**
  * Recall resolution: returns the requested decision plus the active authority
@@ -273,11 +279,20 @@ export function resolveAuthorityChain(
   // Walk forward through supersededBy links to the current authority.
   const visited = new Set<string>();
   let current = requested;
-  while (current.supersededByDecisionId && !visited.has(current.decisionId)) {
+  while (current.supersededByDecisionId) {
+    if (visited.has(current.decisionId)) {
+      return { ok: false, error: `authority_chain_cycle:${current.decisionId}` };
+    }
     visited.add(current.decisionId);
-    const next = byId.get(current.supersededByDecisionId);
-    if (!next) break;
+    const successorId = current.supersededByDecisionId;
+    const next = byId.get(successorId);
+    if (!next) {
+      return { ok: false, error: `broken_authority_chain:${current.decisionId}:${successorId}` };
+    }
     current = next;
+  }
+  if (current.state !== 'active') {
+    return { ok: false, error: `authority_chain_has_no_active_decision:${current.decisionId}` };
   }
 
   // Walk backward from the active authority to build the auditable chain.
@@ -294,9 +309,9 @@ export function resolveAuthorityChain(
   return {
     ok: true,
     decision: requested,
-    isActive: requested.state === 'active',
+    isActive: requested.decisionId === current.decisionId,
     activeAuthority: current,
     predecessorChain,
-    supersedingDecision: requested.state === 'superseded' ? current : null,
+    supersedingDecision: requested.decisionId === current.decisionId ? null : current,
   };
 }
