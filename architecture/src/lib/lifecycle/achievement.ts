@@ -15,8 +15,10 @@ import {
   type MemoryHybridDeps,
   type MemoryCheckpointInput,
 } from '../persistence/memory-hybrid.js';
+import { resolveGitRevision as nativeResolveGitRevision } from '../security/repo-tools.js';
 import {
   validateDependencyFingerprint,
+  validateEventEnvelope,
   validateLifecyclePlan,
   type DependencyFingerprint,
   type EvidencePointer,
@@ -89,6 +91,9 @@ export type AchievementWorkerDeps = {
   artifactRegistry: EvidenceInspectDeps['artifactRegistry'];
   lookupArtifact?: EvidenceInspectDeps['lookupArtifact'];
   inspectEvidence?: typeof inspectEvidence;
+  resolveGitRevision?: (revision: string) => Promise<
+    { ok: true; revision: string } | { ok: false; error: string }
+  >;
   memoryCheckpoint?: (
     input: MemoryCheckpointInput,
     deps: MemoryHybridDeps,
@@ -136,8 +141,27 @@ export function createAchievementWorkerDeps(
   const inspect = deps.inspectEvidence ?? inspectEvidence;
   const checkpoint = deps.memoryCheckpoint ?? memoryCheckpoint;
   const append = deps.appendHermesEvent ?? appendHermesEvent;
+  const resolveGitRev = deps.resolveGitRevision ?? (async (revision: string) => {
+    const result = nativeResolveGitRevision(deps.hermesRoot, revision);
+    if (!result.ok) return result;
+    return { ok: true, revision: result.revision };
+  });
   return {
     inspectPointer: async (pointer) => {
+      const gitMatch = /^git:\/\/([0-9a-fA-F]{7,64})$/.exec(pointer.uri);
+      if (gitMatch) {
+        const resolved = await resolveGitRev(gitMatch[1]);
+        if (!resolved.ok) return resolved;
+        return {
+          ok: true,
+          pointer,
+          checkpointRef: { gitRevision: resolved.revision },
+          mustRevalidate: true,
+        };
+      }
+      if (pointer.uri.startsWith('git://')) {
+        return { ok: false, error: 'invalid_git_revision:format' };
+      }
       const parsed = pointerInput(pointer);
       if (!parsed) {
         const scheme = pointer.uri.split('://', 1)[0] || 'unknown';
@@ -184,6 +208,7 @@ export function createAchievementWorkerDeps(
         artifactRegistry: deps.artifactRegistry,
         lookupArtifact: deps.lookupArtifact,
         inspectEvidence: inspect,
+        resolveGitRevision: resolveGitRev,
         now: deps.now,
         ...deps.memory,
       });
@@ -219,8 +244,19 @@ type AchievementGate = {
 };
 
 function achievementIdentity(input: AchievementInput): string {
+  // Bind identity to the validated current dependency snapshot so changed
+  // dependencies produce a new checkpoint/event key. Canonicalize by sorting
+  // on (kind, ref) so reordered input arrays preserve identity.
+  const canonical = [...input.currentDependencies]
+    .sort((a, b) => {
+      const ka = `${a.kind}:${a.ref}`;
+      const kb = `${b.kind}:${b.ref}`;
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    })
+    .map((d) => `${d.kind}:${d.ref}:${d.digest}`)
+    .join('\0');
   return createHash('sha256')
-    .update(`${input.projectId}\0${input.plan.planId}\0${input.plan.planVersion}`)
+    .update(`${input.projectId}\0${input.plan.planId}\0${input.plan.planVersion}\0${canonical}`)
     .digest('hex');
 }
 
@@ -289,7 +325,7 @@ export async function evaluateAchievement(
     (criterion) => criterion.blockers.length > 0,
   )) return { ok: false, error: 'plan_has_open_blockers' };
   if (input.plan.acceptanceCriteria.some(
-    (criterion) => criterion.approvalStatus === 'pending',
+    (criterion) => criterion.approvalStatus !== 'approved' && criterion.approvalStatus !== 'not_required',
   )) return { ok: false, error: 'plan_has_open_approvals' };
 
   const dependencyError = validateDependencies(input);
@@ -342,6 +378,44 @@ export async function achieveLifecyclePlan(
   if (!gate.ok) return { ...gate, phase: 'validation' };
 
   const identity = achievementIdentity(input);
+  const achievedPlan: LifecyclePlan = {
+    ...structuredClone(input.plan),
+    state: 'achieved',
+  };
+  const time = (deps.now ?? (() => new Date()))().toISOString();
+  // Preflight the payload size before any side effect.  Use a placeholder
+  // checkpoint id that is the maximum plausible length so the size check is
+  // conservative.  The real checkpoint id is inserted for the final envelope.
+  const preflightEnvelope: LifecycleEventEnvelope = {
+    schemaVersion: '1',
+    idempotencyKey: `achievement-event:${identity}`,
+    projectId: input.projectId,
+    sessionId: input.sessionId,
+    hostEventId: `achievement:${identity}`,
+    eventClass: 'ACTION_EVENT',
+    source: 'nous-worker',
+    type: 'lifecycle:plan:upserted',
+    subject: { type: 'lifecycle_plan', id: input.plan.planId },
+    generation: input.generation,
+    trustLevel: 'canonical',
+    correlationId: input.plan.planId,
+    occurredAt: time,
+    receivedAt: time,
+    payload: {
+      plan: achievedPlan,
+      checkpoint: { id: 'x'.repeat(80) },
+    },
+  };
+
+  const preflightValidation = validateEventEnvelope(preflightEnvelope);
+  if (!preflightValidation.ok) {
+    return {
+      ok: false,
+      phase: 'validation',
+      error: preflightValidation.errors.map((item) => item.code).join(','),
+    };
+  }
+
   const checkpoint = await deps.checkpoint({
     idempotencyKey: `achievement-checkpoint:${identity}`,
     projectSlug: input.projectSlug,
@@ -372,6 +446,25 @@ export async function achieveLifecyclePlan(
     };
   }
 
+  // Construct the exact final envelope with the real checkpoint ID and
+  // re-validate before any irreversible side effect (movePlan).
+  const finalEnvelope: LifecycleEventEnvelope = {
+    ...preflightEnvelope,
+    payload: {
+      plan: achievedPlan,
+      checkpoint: { id: checkpoint.checkpointId },
+    },
+  };
+  const finalValidation = validateEventEnvelope(finalEnvelope);
+  if (!finalValidation.ok) {
+    return {
+      ok: false,
+      phase: 'checkpoint',
+      error: finalValidation.errors.map((item) => item.code).join(','),
+      checkpointId: checkpoint.checkpointId,
+    };
+  }
+
   const moved = await deps.movePlan({
     projectSlug: input.projectSlug,
     planPath: input.planPath,
@@ -385,31 +478,8 @@ export async function achieveLifecyclePlan(
     };
   }
 
-  const achievedPlan: LifecyclePlan = {
-    ...structuredClone(input.plan),
-    state: 'achieved',
-  };
-  const time = (deps.now ?? (() => new Date()))().toISOString();
-  const event = await deps.appendEvent({
-    schemaVersion: '1',
-    idempotencyKey: `achievement-event:${identity}`,
-    projectId: input.projectId,
-    sessionId: input.sessionId,
-    hostEventId: `achievement:${identity}`,
-    eventClass: 'ACTION_EVENT',
-    source: 'nous-worker',
-    type: 'lifecycle:plan:upserted',
-    subject: { type: 'lifecycle_plan', id: input.plan.planId },
-    generation: input.generation,
-    trustLevel: 'canonical',
-    correlationId: input.plan.planId,
-    occurredAt: time,
-    receivedAt: time,
-    payload: {
-      plan: achievedPlan,
-      checkpoint: { id: checkpoint.checkpointId },
-    },
-  });
+  // Append the exact validated envelope unmodified.
+  const event = await deps.appendEvent(finalEnvelope);
   if (!event.ok) {
     const rollback = await deps.rollbackPlanMove({
       projectSlug: input.projectSlug,

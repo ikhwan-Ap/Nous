@@ -1,6 +1,6 @@
-import { execFileSync, execSync } from 'child_process';
-import { existsSync, readFileSync } from 'fs';
-import { join as pathJoin } from 'path';
+import { execFileSync } from 'child_process';
+import { existsSync, readFileSync, realpathSync, statSync } from 'fs';
+import { isAbsolute, relative, resolve, sep } from 'path';
 
 export type RepoStatus = {
   branch: string;
@@ -59,15 +59,7 @@ function gitRepoRoot(cwd: string): string | null {
 }
 
 function resolveRepo(cwd: string): string | null {
-  const root = gitRepoRoot(cwd);
-  if (root) return root;
-  // Try to find .git in parent
-  try {
-    const parent = execSync('git rev-parse --show-toplevel', { cwd, encoding: 'utf8', timeout: 5000 }).trim();
-    return parent;
-  } catch {
-    return null;
-  }
+  return gitRepoRoot(cwd);
 }
 
 export function repoListFiles(cwd: string, includePaths: string[] = ['.']): string[] {
@@ -261,18 +253,87 @@ export function repoRecentCommits(cwd: string, limit = 10): RepoCommit[] | null 
   return commits;
 }
 
-export function repoReadFile(cwd: string, path: string): string | null {
+/**
+ * Bounded, read-only git revision inspection. No shell interpolation: the
+ * revision is validated first and passed as a single argv element, never
+ * through a shell string. No network access is used.
+ */
+export function resolveGitRevision(
+  cwd: string,
+  revision: string,
+): { ok: true; revision: string } | { ok: false; error: string } {
+  if (!/^[0-9a-f]{7,64}$/i.test(revision)) {
+    return { ok: false, error: 'invalid_git_revision:format' };
+  }
+  const repoRoot = resolveRepo(cwd);
+  if (!repoRoot) return { ok: false, error: 'git_repository_not_found' };
+  const output = git(repoRoot, ['rev-parse', '--verify', '--quiet', `${revision}^{commit}`], 8000);
+  if (!output) return { ok: false, error: 'git_revision_not_found' };
+  const resolved = output.trim();
+  if (!/^[0-9a-f]{40}$/i.test(resolved)) {
+    return { ok: false, error: 'git_revision_resolution_failed' };
+  }
+  return { ok: true, revision: resolved };
+}
+
+function resolveRepoFile(cwd: string, path: string): string | null {
   const repoRoot = resolveRepo(cwd);
   if (!repoRoot) return null;
 
-  const fullPath = pathJoin(repoRoot, path);
+  const fullPath = resolve(repoRoot, path);
+  const rel = relative(repoRoot, fullPath);
+  if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) return null;
   if (!existsSync(fullPath)) return null;
 
   try {
-    return readFileSync(fullPath, 'utf8');
+    const canonicalRoot = realpathSync(repoRoot);
+    const canonicalPath = realpathSync(fullPath);
+    const canonicalRel = relative(canonicalRoot, canonicalPath);
+    return isAbsolute(canonicalRel)
+      || canonicalRel === '..'
+      || canonicalRel.startsWith(`..${sep}`)
+      ? null
+      : canonicalPath;
   } catch {
     return null;
   }
+}
+
+export function repoFileSize(cwd: string, path: string): number | null {
+  const resolved = resolveRepoFile(cwd, path);
+  if (!resolved) return null;
+  try {
+    const info = statSync(resolved);
+    return info.isFile() ? info.size : null;
+  } catch {
+    return null;
+  }
+}
+
+export function repoReadFileBytes(cwd: string, path: string, maxBytes?: number): Buffer | null {
+  const resolved = resolveRepoFile(cwd, path);
+  if (!resolved) return null;
+  try {
+    if (maxBytes !== undefined) {
+      const info = statSync(resolved);
+      if (!info.isFile() || info.size > maxBytes) return null;
+    }
+    return readFileSync(resolved);
+  } catch {
+    return null;
+  }
+}
+
+export function repoReadFile(cwd: string, path: string, maxBytes?: number): string | null {
+  return repoReadFileBytes(cwd, path, maxBytes)?.toString('utf8') ?? null;
+}
+
+/** Current repository commit, resolved shell-free from symbolic HEAD. */
+export function repoHead(cwd: string): string | null {
+  const repoRoot = resolveRepo(cwd);
+  if (!repoRoot) return null;
+  const output = git(repoRoot, ['rev-parse', '--verify', '--quiet', 'HEAD'], 8000)?.trim();
+  return output && /^[0-9a-f]{40}$/i.test(output) ? output : null;
 }
 
 export function repoSearch(cwd: string, query: string): Array<{ path: string; line: number; content: string }> | null {
@@ -280,7 +341,12 @@ export function repoSearch(cwd: string, query: string): Array<{ path: string; li
   if (!repoRoot) return null;
 
   try {
-    const output = execSync(`git grep -n -i "${query.replace(/"/g, '\\"')}"`, { cwd: repoRoot, encoding: 'utf8', timeout: 10000 });
+    const output = execFileSync('git', ['grep', '-n', '-i', '-e', query], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      timeout: 10000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
     const results: Array<{ path: string; line: number; content: string }> = [];
     for (const line of output.split('\n')) {
       if (!line) continue;

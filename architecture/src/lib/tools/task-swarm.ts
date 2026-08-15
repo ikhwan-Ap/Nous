@@ -408,8 +408,8 @@ async function runTaskRoles(
           : { content: await deps.llm.chat(prompt, context, role as LlmRole, { timeoutMs, maxRetries: 0, signal }), model }, timeoutMs);
         const summary = response.content;
         const contextTruncated = scanIncomplete || trimmed.truncated
-          || response.contextTruncated === true
-          || response.degraded === true;
+          || ('contextTruncated' in response && response.contextTruncated === true)
+          || ('degraded' in response && response.degraded === true);
 
         if (!summary) {
           lastError = 'no content';

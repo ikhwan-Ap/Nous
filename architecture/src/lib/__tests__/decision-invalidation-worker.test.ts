@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { createToolHandlers } from '../../mcp/tool-handlers.js';
 import type { StoredHermesEvent } from '../events/types.js';
 import {
   DECISION_EVENT_CLASS,
@@ -10,11 +11,17 @@ import {
   planDecisionInvalidation,
   projectDecisionInvalidationEvents,
   projectPendingDecisionInvalidations,
+  recallActiveDecisionAuthorities,
+  recallDecisionAuthority,
   type DecisionAuthorityRow,
   type DecisionDependencyEdgeRow,
   type RatifiedDecisionEventInput,
 } from '../lifecycle/decision-invalidation-worker.js';
-import type { DecisionDependencyEdge } from '../lifecycle/invalidation.js';
+import {
+  resolveAuthorityChain,
+  type DecisionDependencyEdge,
+  type StoredDecisionAuthority,
+} from '../lifecycle/invalidation.js';
 
 const PROJECT_ID = 'hermes';
 
@@ -162,6 +169,40 @@ test('supersession applies correctly', () => {
   assert.equal(plan.writes.invalidated.length, 1); // plan-alpha reachable from DEC-001
   assert.equal(plan.writes.invalidated[0].dependentId, 'plan-alpha');
   assert.equal(plan.writes.invalidated[0].state, 'stale_requires_revalidation');
+});
+
+test('already-superseded predecessor rejects branching without replacing its successor', () => {
+  const authorities: DecisionAuthorityRow[] = [
+    {
+      projectId: PROJECT_ID,
+      decisionId: 'DEC-001',
+      eventId: '1',
+      idempotencyKey: decisionIdempotencyKey(PROJECT_ID, 'DEC-001'),
+      state: 'superseded',
+      supersedesDecisionId: null,
+      supersededByDecisionId: 'DEC-002',
+      rationale: 'Original decision',
+    },
+    {
+      projectId: PROJECT_ID,
+      decisionId: 'DEC-002',
+      eventId: '2',
+      idempotencyKey: decisionIdempotencyKey(PROJECT_ID, 'DEC-002'),
+      state: 'active',
+      supersedesDecisionId: 'DEC-001',
+      supersededByDecisionId: null,
+      rationale: 'Committed successor',
+    },
+  ];
+
+  const plan = planDecisionInvalidation(
+    planInput('3', ratifiedPayload('DEC-003', { supersedesId: 'DEC-001' })),
+    { authorities, edges: [] },
+  );
+
+  assert.deepEqual(plan, { ok: false, error: 'predecessor_already_superseded:DEC-001:DEC-002' });
+  assert.equal(authorities[0].supersededByDecisionId, 'DEC-002');
+  assert.equal(authorities[1].state, 'active');
 });
 
 test('unknown predecessor fails closed', () => {
@@ -384,6 +425,283 @@ test('projectPendingDecisionInvalidations uses worker-owned cursor, not consumed
   assert.equal(sqls.some((s) => /UPDATE hermes_events SET consumed_at/.test(s)), false, 'must NOT write consumed_at');
   assert.ok(sqls.some((s) => /INSERT INTO decision_invalidation_cursor/.test(s)), 'must advance worker-owned cursor');
   assert.ok(sqls.some((s) => /SELECT pg_advisory_xact_lock/.test(s)), 'must acquire advisory lock');
+});
+
+test('authority chain fails closed when a superseded successor is missing', () => {
+  const stale: StoredDecisionAuthority = {
+    decisionId: 'DEC-001',
+    eventId: '1',
+    state: 'superseded',
+    supersedesDecisionId: null,
+    supersededByDecisionId: 'DEC-MISSING',
+    rationale: 'Stale authority',
+  };
+
+  assert.deepEqual(
+    resolveAuthorityChain([stale], stale.decisionId),
+    { ok: false, error: 'broken_authority_chain:DEC-001:DEC-MISSING' },
+  );
+});
+
+test('authority chain fails closed on a successor cycle', () => {
+  const first: StoredDecisionAuthority = {
+    decisionId: 'DEC-001',
+    eventId: '1',
+    state: 'superseded',
+    supersedesDecisionId: null,
+    supersededByDecisionId: 'DEC-002',
+    rationale: 'First',
+  };
+  const second: StoredDecisionAuthority = {
+    decisionId: 'DEC-002',
+    eventId: '2',
+    state: 'superseded',
+    supersedesDecisionId: 'DEC-001',
+    supersededByDecisionId: 'DEC-001',
+    rationale: 'Second',
+  };
+
+  assert.deepEqual(
+    resolveAuthorityChain([first, second], first.decisionId),
+    { ok: false, error: 'authority_chain_cycle:DEC-001' },
+  );
+});
+
+test('authority chain does not report a row with a successor as current', () => {
+  const inconsistent: StoredDecisionAuthority = {
+    decisionId: 'DEC-001',
+    eventId: '1',
+    state: 'active',
+    supersedesDecisionId: null,
+    supersededByDecisionId: 'DEC-002',
+    rationale: 'Incorrect active flag',
+  };
+  const current: StoredDecisionAuthority = {
+    decisionId: 'DEC-002',
+    eventId: '2',
+    state: 'active',
+    supersedesDecisionId: 'DEC-001',
+    supersededByDecisionId: null,
+    rationale: 'Current',
+  };
+
+  const result = resolveAuthorityChain([inconsistent, current], inconsistent.decisionId);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.isActive, false);
+  assert.equal(result.activeAuthority.decisionId, 'DEC-002');
+  assert.equal(result.supersedingDecision?.decisionId, 'DEC-002');
+});
+
+test('authority recall returns active successor and auditable predecessor chain within project', async () => {
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const client = {
+    async query(sql: string, params: unknown[] = []) {
+      calls.push({ sql, params });
+      return {
+        rows: [
+          {
+            project_id: PROJECT_ID,
+            decision_id: 'DEC-001',
+            event_id: '1',
+            idempotency_key: decisionIdempotencyKey(PROJECT_ID, 'DEC-001'),
+            state: 'superseded',
+            supersedes_decision_id: null,
+            superseded_by_decision_id: 'DEC-002',
+            rationale: 'Original rationale',
+          },
+          {
+            project_id: PROJECT_ID,
+            decision_id: 'DEC-002',
+            event_id: '2',
+            idempotency_key: decisionIdempotencyKey(PROJECT_ID, 'DEC-002'),
+            state: 'superseded',
+            supersedes_decision_id: 'DEC-001',
+            superseded_by_decision_id: 'DEC-003',
+            rationale: 'Intermediate rationale',
+          },
+          {
+            project_id: PROJECT_ID,
+            decision_id: 'DEC-003',
+            event_id: '3',
+            idempotency_key: decisionIdempotencyKey(PROJECT_ID, 'DEC-003'),
+            state: 'active',
+            supersedes_decision_id: 'DEC-002',
+            superseded_by_decision_id: null,
+            rationale: 'Current rationale',
+          },
+        ],
+      };
+    },
+  };
+
+  const result = await recallDecisionAuthority({
+    projectId: PROJECT_ID,
+    decisionId: 'DEC-001',
+    client,
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.requested.decisionId, 'DEC-001');
+  assert.equal(result.isActive, false);
+  assert.equal(result.activeAuthority.decisionId, 'DEC-003');
+  assert.equal(result.supersedingDecision?.decisionId, 'DEC-003');
+  assert.deepEqual(
+    result.predecessorChain.map((decision) => [decision.decisionId, decision.rationale]),
+    [
+      ['DEC-002', 'Intermediate rationale'],
+      ['DEC-001', 'Original rationale'],
+    ],
+  );
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].sql, /WHERE project_id = \$1/);
+  assert.deepEqual(calls[0].params, [PROJECT_ID]);
+});
+
+test('active authority recall is project-scoped and excludes superseded rows in SQL', async () => {
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const client = {
+    async query(sql: string, params: unknown[] = []) {
+      calls.push({ sql, params });
+      return {
+        rows: [{
+          project_id: PROJECT_ID,
+          decision_id: 'DEC-003',
+          event_id: '3',
+          idempotency_key: decisionIdempotencyKey(PROJECT_ID, 'DEC-003'),
+          state: 'active',
+          supersedes_decision_id: 'DEC-002',
+          superseded_by_decision_id: null,
+          rationale: 'Current rationale',
+        }],
+      };
+    },
+  };
+
+  const result = await recallActiveDecisionAuthorities({ projectId: PROJECT_ID, client });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.authorities.map((item) => item.decisionId), ['DEC-003']);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].sql, /project_id = \$1/);
+  assert.match(calls[0].sql, /state = 'active'/);
+  assert.match(calls[0].sql, /superseded_by_decision_id IS NULL/);
+  assert.deepEqual(calls[0].params, [PROJECT_ID]);
+});
+
+test('quiet decision lookup serves current authority and exposes requested superseded chain', async () => {
+  const requested: DecisionAuthorityRow = {
+    projectId: PROJECT_ID,
+    decisionId: 'DEC-001',
+    eventId: '1',
+    idempotencyKey: decisionIdempotencyKey(PROJECT_ID, 'DEC-001'),
+    state: 'superseded',
+    supersedesDecisionId: null,
+    supersededByDecisionId: 'DEC-002',
+    rationale: 'Original rationale',
+  };
+  const active: DecisionAuthorityRow = {
+    projectId: PROJECT_ID,
+    decisionId: 'DEC-002',
+    eventId: '2',
+    idempotencyKey: decisionIdempotencyKey(PROJECT_ID, 'DEC-002'),
+    state: 'active',
+    supersedesDecisionId: 'DEC-001',
+    supersededByDecisionId: null,
+    rationale: 'Current rationale',
+  };
+  const authorityCalls: Array<{ projectId: string; decisionId: string }> = [];
+  const handlers = createToolHandlers({
+    hermesRoot: process.cwd(),
+    monorepoRoot: process.cwd(),
+    projectSlug: PROJECT_ID,
+    llm: { hasConfig: () => false, modelFor: () => 'test', chat: async () => '' },
+    llmRoles: [],
+    artifactRegistry: {},
+    flowBriefs: {},
+    flowFromText: () => null,
+    flowAliases: {},
+    recallDecisionAuthority: async (input: { projectId: string; decisionId: string }) => {
+      authorityCalls.push(input);
+      return {
+        ok: true,
+        requested,
+        isActive: false,
+        activeAuthority: active,
+        predecessorChain: [requested],
+        supersedingDecision: active,
+      };
+    },
+  } as any);
+
+  const result = await handlers.quiet_decision_lookup({ question: 'apa keputusan DEC-001?' }) as any;
+
+  assert.deepEqual(authorityCalls, [{ projectId: PROJECT_ID, decisionId: 'DEC-001' }]);
+  assert.equal(result.match.id, 'DEC-002');
+  assert.equal(result.match.requestedId, 'DEC-001');
+  assert.equal(result.match.isActive, false);
+  assert.equal(result.match.status, 'active');
+  assert.equal(result.match.rationale, 'Current rationale');
+  assert.deepEqual(
+    result.match.predecessorChain.map((decision: any) => [decision.decisionId, decision.rationale]),
+    [['DEC-001', 'Original rationale']],
+  );
+});
+
+test('quiet decision lookup fails closed when ratified authority recall fails', async () => {
+  const handlers = createToolHandlers({
+    hermesRoot: process.cwd(),
+    monorepoRoot: process.cwd(),
+    projectSlug: PROJECT_ID,
+    llm: { hasConfig: () => false, modelFor: () => 'test', chat: async () => '' },
+    llmRoles: [],
+    artifactRegistry: {},
+    flowBriefs: {},
+    flowFromText: () => null,
+    flowAliases: {},
+    recallDecisionAuthority: async () => ({
+      ok: false,
+      error: 'authority_chain_cycle:DEC-001',
+    }),
+  } as any);
+
+  const result = await handlers.quiet_decision_lookup({
+    question: 'apa keputusan DEC-001?',
+  }) as any;
+
+  assert.equal(result.match, null);
+  assert.equal(result.error, 'authority_chain_cycle:DEC-001');
+  assert.equal(result.currentAuthorityVerified, false);
+});
+
+test('quiet decision lookup extracts numeric DEC id without sentence suffixes', async () => {
+  const authorityCalls: string[] = [];
+  const handlers = createToolHandlers({
+    hermesRoot: process.cwd(),
+    monorepoRoot: process.cwd(),
+    projectSlug: PROJECT_ID,
+    llm: { hasConfig: () => false, modelFor: () => 'test', chat: async () => '' },
+    llmRoles: [],
+    artifactRegistry: {},
+    flowBriefs: {},
+    flowFromText: () => null,
+    flowAliases: {},
+    recallDecisionAuthority: async (input: { decisionId: string }) => {
+      authorityCalls.push(input.decisionId);
+      return { ok: false, error: 'unknown_decision' };
+    },
+  } as any);
+
+  for (const question of [
+    'apa keputusan DEC-001.',
+    'DEC-001: apa isinya?',
+    'jelaskan DEC-001-nya',
+  ]) {
+    await handlers.quiet_decision_lookup({ question });
+  }
+
+  assert.deepEqual(authorityCalls, ['DEC-001', 'DEC-001', 'DEC-001']);
 });
 
 test('schema SQL matches migration file', () => {

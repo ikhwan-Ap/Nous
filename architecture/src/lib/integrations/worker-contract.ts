@@ -4,9 +4,9 @@
  * Shared by executor-pool.ts (EXECUTOR lane) and composer-chain planner/executor-alias role.
  * All functions are pure/deterministic — no LLM, no evidence lookup.
  */
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
-import { join, dirname, normalize, isAbsolute, resolve } from 'path';
-import { execSync } from 'child_process';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from 'fs';
+import { join, dirname, normalize, isAbsolute, relative, resolve, sep } from 'path';
+import { execFileSync } from 'child_process';
 
 export type WorkerPatch = {
   path: string;
@@ -50,25 +50,138 @@ export type CommandResult = {
   allowed: boolean;
 };
 
-/** Allowlisted commands for safe executor mode. */
-const SAFE_COMMANDS = [
-  /^npx tsc --noEmit/,
-  /^npx tsc -p /,
-  /^npm run build/,
-  /^npm run lint/,
-  /^npm run typecheck/,
-  /^npm run type-check/,
-  /^npm --prefix [\w./-]+ run type-check/,
-  /^npm test/,
-  /^node --check /,
-  /^git status/,
-  /^git diff --stat/,
-  /^git diff --name-only/,
-];
+type SafeCommand = {
+  executable: 'git' | 'node' | 'npm' | 'npx';
+  args: string[];
+  pathArg?: string;
+};
 
-function isCommandAllowed(command: string): boolean {
-  const trimmed = command.trim();
-  return SAFE_COMMANDS.some(pattern => pattern.test(trimmed));
+const NPM_SCRIPTS = new Set(['build', 'lint', 'typecheck', 'type-check']);
+const GIT_STATUS_FLAGS = new Set(['--short', '--branch', '--porcelain', '--porcelain=v1']);
+
+function safeRelativePath(value: string): boolean {
+  if (!/^[A-Za-z0-9_./-]+$/.test(value) || isAbsolute(value)) return false;
+  return !value.split('/').some((part) => part === '..');
+}
+
+function safeGitRevision(value: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9_./@~^:+-]*$/.test(value);
+}
+
+function parseSafeExecutorCommand(command: string): SafeCommand | null {
+  const parts = command.trim().split(/\s+/);
+  if (parts.join(' ') !== command.trim()) return null;
+
+  if (parts[0] === 'npm') {
+    if (parts.length === 2 && parts[1] === 'test') {
+      return { executable: 'npm', args: ['test'] };
+    }
+    if (
+      parts.length === 3
+      && parts[1] === 'run'
+      && NPM_SCRIPTS.has(parts[2])
+    ) return { executable: 'npm', args: parts.slice(1) };
+    if (
+      parts.length === 5
+      && parts[1] === '--prefix'
+      && safeRelativePath(parts[2])
+      && parts[3] === 'run'
+      && parts[4] === 'type-check'
+    ) {
+      return {
+        executable: 'npm',
+        args: parts.slice(1),
+        pathArg: parts[2],
+      };
+    }
+    return null;
+  }
+
+  if (parts[0] === 'npx' && parts[1] === 'tsc') {
+    if (parts.length === 3 && parts[2] === '--noEmit') {
+      return { executable: 'npx', args: parts.slice(1) };
+    }
+    if (
+      parts.length === 4
+      && parts[2] === '-p'
+      && safeRelativePath(parts[3])
+    ) {
+      return {
+        executable: 'npx',
+        args: parts.slice(1),
+        pathArg: parts[3],
+      };
+    }
+    return null;
+  }
+
+  if (
+    parts[0] === 'node'
+    && parts.length === 3
+    && parts[1] === '--check'
+    && safeRelativePath(parts[2])
+  ) {
+    return { executable: 'node', args: parts.slice(1), pathArg: parts[2] };
+  }
+
+  if (parts[0] === 'git' && parts[1] === 'status') {
+    const flags = parts.slice(2);
+    if (flags.length <= 3 && flags.every((flag) => GIT_STATUS_FLAGS.has(flag))) {
+      return { executable: 'git', args: parts.slice(1) };
+    }
+    return null;
+  }
+
+  if (
+    parts[0] === 'git'
+    && parts[1] === 'diff'
+    && (parts[2] === '--stat' || parts[2] === '--name-only')
+    && (parts.length === 3 || (parts.length === 4 && safeGitRevision(parts[3])))
+  ) return { executable: 'git', args: parts.slice(1) };
+
+  return null;
+}
+
+export function isSafeExecutorCommand(command: string): boolean {
+  return parseSafeExecutorCommand(command) !== null;
+}
+
+function pathArgInsideRepo(repoRoot: string, pathArg: string | undefined): boolean {
+  if (!pathArg) return true;
+  const target = resolve(repoRoot, pathArg);
+  const rel = relative(repoRoot, target);
+  if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) return false;
+  if (!existsSync(target)) return true;
+  try {
+    const canonicalRoot = realpathSync(repoRoot);
+    const canonicalTarget = realpathSync(target);
+    const canonicalRel = relative(canonicalRoot, canonicalTarget);
+    return !isAbsolute(canonicalRel)
+      && canonicalRel !== '..'
+      && !canonicalRel.startsWith(`..${sep}`);
+  } catch {
+    return false;
+  }
+}
+
+function shellFreeInvocation(command: SafeCommand): {
+  executable: string;
+  args: string[];
+} | null {
+  if (command.executable !== 'npm' && command.executable !== 'npx') {
+    return command;
+  }
+  if (process.platform !== 'win32') return command;
+  const cli = join(
+    dirname(process.execPath),
+    'node_modules',
+    'npm',
+    'bin',
+    command.executable === 'npm' ? 'npm-cli.js' : 'npx-cli.js',
+  );
+  return existsSync(cli)
+    ? { executable: process.execPath, args: [cli, ...command.args] }
+    : null;
 }
 
 export function parseWorkerContract(raw: unknown, role?: string): ContractParseResult {
@@ -239,8 +352,11 @@ export function runSafeExecutorCommands(
   }
 
   return commands.map(cmd => {
-    const allowed = isCommandAllowed(cmd);
-    if (!allowed) {
+    const parsed = parseSafeExecutorCommand(cmd);
+    const invocation = parsed && pathArgInsideRepo(repoRoot, parsed.pathArg)
+      ? shellFreeInvocation(parsed)
+      : null;
+    if (!invocation) {
       return {
         command: cmd,
         exitCode: -1,
@@ -251,11 +367,11 @@ export function runSafeExecutorCommands(
       };
     }
     try {
-      const stdout = execSync(cmd, {
+      const stdout = execFileSync(invocation.executable, invocation.args, {
         cwd: repoRoot,
         encoding: 'utf8',
         timeout: 60_000,
-        stdio: ['pipe', 'pipe', 'pipe'],
+        stdio: ['ignore', 'pipe', 'pipe'],
       });
       return { command: cmd, exitCode: 0, stdout: stdout.slice(0, 4000), stderr: '', allowed: true };
     } catch (err: any) {

@@ -92,6 +92,7 @@ import {
   memoryForgetApply,
 } from '../lib/persistence/memory-hybrid.js';
 import { getArtifactDetail } from '../lib/persistence/artifact-query.js';
+import { recallDecisionAuthority } from '../lib/lifecycle/decision-invalidation-worker.js';
 import { runProjectForensicsScan, type ProjectScanRole } from '../lib/analysis/project-forensics.js';
 import { hooks } from '../lib/commands/hooks.js';
 
@@ -973,11 +974,49 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
     quiet_decision_lookup: async (args: McpToolArgs) => {
       const question = String(args.question ?? '').trim();
       if (!question) throw new Error('question is required');
+      const decisionId = question.match(/\bDEC-\d{3}\b/i)?.[0]?.toUpperCase();
+      if (decisionId) {
+        const authority = await (ctx.recallDecisionAuthority ?? recallDecisionAuthority)({
+          projectId: ctx.projectSlug,
+          decisionId,
+        });
+        if (authority.ok) {
+          const current = authority.activeAuthority;
+          return {
+            match: {
+              id: current.decisionId,
+              requestedId: authority.requested.decisionId,
+              source: 'decision_authority_store',
+              status: current.state,
+              isActive: authority.isActive,
+              rationale: current.rationale,
+              text: authority.isActive
+                ? `${current.decisionId} — active. ${current.rationale}`
+                : `${authority.requested.decisionId} was superseded by ${current.decisionId}. Current rationale: ${current.rationale}`,
+              predecessorChain: authority.predecessorChain,
+              supersedingDecision: authority.supersedingDecision,
+            },
+          };
+        }
+        return {
+          match: null,
+          error: authority.error,
+          currentAuthorityVerified: false,
+        };
+      }
       try {
         const persona = buildPmPersona(ctx.hermesRoot);
         const quiet = quietMatchFor(question, persona);
         if (!quiet) return { match: null };
-        return { match: { id: quiet.decision.id, source: quiet.decision.source, status: quiet.decision.status ?? null, text: quiet.text } };
+        return {
+          match: {
+            id: quiet.decision.id,
+            source: quiet.decision.source,
+            status: quiet.decision.status ?? null,
+            text: quiet.text,
+            currentAuthorityVerified: false,
+          },
+        };
       } catch (e) {
         return { match: null, error: (e as Error)?.message };
       }

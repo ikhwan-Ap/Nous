@@ -13,11 +13,13 @@ export type ClaudeHookInput = {
   cwd?: string;
   permission_mode?: string;
   effort?: string;
+  model?: string;
   source?: string;
   reason?: string;
   trigger?: string;
   tool_name?: string;
   tool_use_id?: string;
+  duration_ms?: number;
   tool_input?: Record<string, unknown>;
   tool_response?: unknown;
   agent_id?: string;
@@ -102,6 +104,9 @@ export function mapClaudeCodeHook(input: ClaudeHookInput, options: AdapterOption
           payload: {
             source: id(input.source, 'unknown'),
             cwd: id(input.cwd, ''),
+            ...(typeof input.model === 'string' && input.model
+              ? { model: id(input.model, 'unknown') }
+              : {}),
             ...(typeof input.permission_mode === 'string' ? { permissionMode: input.permission_mode } : {}),
           },
         })] };
@@ -114,7 +119,13 @@ export function mapClaudeCodeHook(input: ClaudeHookInput, options: AdapterOption
           hostIdentity: input.tool_use_id,
           subjectType: 'tool_use',
           subjectId: input.tool_use_id,
-          payload: { toolName: input.tool_name, outcome: 'success' },
+          payload: {
+            toolName: input.tool_name,
+            outcome: 'success',
+            ...(Number.isSafeInteger(input.duration_ms) && input.duration_ms! >= 0
+              ? { durationMs: input.duration_ms }
+              : {}),
+          },
         })];
         if ((input.tool_name === 'Edit' || input.tool_name === 'Write') && options.changedFile) {
           events.push(envelope(input, options, {

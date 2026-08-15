@@ -25,6 +25,20 @@ test('redactSecrets keeps benign assignments (id/name/path)', () => {
   assert.match(r.redacted, /name=cashier/);
 });
 
+test('redactSecrets removes bare token formats and credential URLs', () => {
+  for (const secret of [
+    'sk-ant-api03-AbCdEf0123456789XyZ',
+    'ghp_AbCdEf0123456789AbCdEf0123456789AbCd',
+    'AKIAIOSFODNN7EXAMPLE',
+    'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghijklmnop',
+    'postgres://user:s3cretpass@localhost/db',
+  ]) {
+    const result = redactSecrets(`before ${secret} after`);
+    assert.ok(result.hits > 0, secret);
+    assert.equal(result.redacted.includes(secret), false, secret);
+  }
+});
+
 test('looksLikeSecretPath flags env and key files', () => {
   assert.equal(looksLikeSecretPath('.env'), true);
   assert.equal(looksLikeSecretPath('config/.env.production'), true);

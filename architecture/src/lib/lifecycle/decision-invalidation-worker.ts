@@ -24,6 +24,7 @@
 import {
   applySupersession,
   parseRatifiedDecisionPayload,
+  resolveAuthorityChain,
   STALE_REQUIRES_REVALIDATION,
   type DecisionDependencyEdge,
   type DecisionDependentKind,
@@ -349,6 +350,70 @@ export type DecisionInvalidationBatchResult =
       lastEventId: string;
     }
   | { ok: false; error: string };
+
+export type DecisionAuthorityRecallResult =
+  | {
+      ok: true;
+      requested: StoredDecisionAuthority;
+      isActive: boolean;
+      activeAuthority: StoredDecisionAuthority;
+      predecessorChain: StoredDecisionAuthority[];
+      supersedingDecision: StoredDecisionAuthority | null;
+    }
+  | { ok: false; error: string };
+
+/** Read every currently active, ratified authority for one project. */
+export async function recallActiveDecisionAuthorities(opts: {
+  projectId: string;
+  databaseUrl?: string;
+  client?: QueryClient;
+}): Promise<{ ok: true; authorities: DecisionAuthorityRow[] } | { ok: false; error: string }> {
+  if (!opts.projectId) return { ok: false, error: 'missing_project_id' };
+  const result = await withHermesEventClient(async (client) => {
+    const rows = await client.query(
+      `SELECT * FROM decision_authority_store
+       WHERE project_id = $1
+         AND state = 'active'
+         AND superseded_by_decision_id IS NULL
+       ORDER BY decision_id ASC`,
+      [opts.projectId],
+    );
+    return rows.rows.map((row) => normalizeDecisionAuthorityRow(row));
+  }, opts.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '', opts.client);
+  return result.ok ? { ok: true, authorities: result.value } : result;
+}
+
+export async function recallDecisionAuthority(opts: {
+  projectId: string;
+  decisionId: string;
+  databaseUrl?: string;
+  client?: QueryClient;
+}): Promise<DecisionAuthorityRecallResult> {
+  if (!opts.projectId) return { ok: false, error: 'missing_project_id' };
+  if (!opts.decisionId) return { ok: false, error: 'missing_decision_id' };
+
+  const result = await withHermesEventClient(async (client) => {
+    const rows = await client.query(
+      'SELECT * FROM decision_authority_store WHERE project_id = $1',
+      [opts.projectId],
+    );
+    return resolveAuthorityChain(
+      rows.rows.map((row) => authorityFromRow(normalizeDecisionAuthorityRow(row))),
+      opts.decisionId,
+    );
+  }, opts.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '', opts.client);
+
+  if (!result.ok) return { ok: false, error: result.error };
+  if (!result.value.ok) return result.value;
+  return {
+    ok: true,
+    requested: result.value.decision,
+    isActive: result.value.isActive,
+    activeAuthority: result.value.activeAuthority,
+    predecessorChain: result.value.predecessorChain,
+    supersedingDecision: result.value.supersedingDecision,
+  };
+}
 
 async function loadStoredState(client: QueryClient, projectId: string): Promise<{
   authorities: DecisionAuthorityRow[];

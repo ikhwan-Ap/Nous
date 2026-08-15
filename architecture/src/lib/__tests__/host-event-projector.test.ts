@@ -166,6 +166,66 @@ test('out-of-order lower generation cannot replace newer plan state', () => {
   assert.equal(projected.lastGeneration, 2);
 });
 
+test('a delayed lower-generation run cannot replace newer task state', () => {
+  const newer = event({
+    id: '1',
+    eventType: 'lifecycle:task:updated',
+    subjectType: 'lifecycle_task',
+    subjectId: 'task-1',
+    taskId: 'task-1',
+    runId: 'run-2',
+    generation: 2,
+    payload: {
+      planId: 'plan-1',
+      planVersion: 'v1',
+      status: 'completed',
+    },
+  });
+  const delayed = event({
+    id: '2',
+    eventType: 'lifecycle:task:updated',
+    subjectType: 'lifecycle_task',
+    subjectId: 'task-1',
+    taskId: 'task-1',
+    runId: 'run-1',
+    generation: 1,
+    payload: {
+      planId: 'plan-1',
+      planVersion: 'v1',
+      status: 'failed',
+    },
+  });
+
+  const result = projectLifecycleEvents([newer, delayed]);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.state.tasks['task-1']?.status, 'completed');
+  assert.equal(result.state.tasks['task-1']?.lastGeneration, 2);
+});
+
+test('task projection preserves cancellation as a distinct host outcome', () => {
+  const result = projectLifecycleEvents([
+    event({
+      id: '1',
+      eventType: 'lifecycle:task:updated',
+      subjectType: 'lifecycle_task',
+      subjectId: 'task-1',
+      taskId: 'task-1',
+      runId: 'run-1',
+      generation: 1,
+      payload: {
+        planId: 'plan-1',
+        planVersion: 'v1',
+        status: 'cancelled',
+      },
+    }),
+  ]);
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.state.tasks['task-1']?.status, 'cancelled');
+});
+
 test('blocked or approval-required acceptance cannot project a verified plan', () => {
   const blocked = plan('verified');
   blocked.acceptanceCriteria[0].blockers = ['review-open'];

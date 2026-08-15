@@ -22,6 +22,8 @@ import {
   type EvidenceInspectResult,
 } from './evidence-inspect.js';
 
+export const GIT_REVISION_RE = /^[0-9a-f]{40}$/i;
+
 export const MEMORY_RETAIN_CONTRACT = 'memory_retain/v1' as const;
 export const MEMORY_CHECKPOINT_CONTRACT = 'memory_checkpoint/v1' as const;
 export const MEMORY_RECALL_CONTRACT = 'memory_recall/v1' as const;
@@ -45,6 +47,8 @@ export type EvidencePointer = {
   path?: string;
   caseId?: string;
   artifactId?: string;
+  /** Validated full (40-hex) commit hash. Set when checkpoint uses git-only evidence. */
+  gitRevision?: string;
 };
 
 export type MemoryRecordView = {
@@ -121,6 +125,8 @@ export type MemoryCheckpointInput = {
   evidencePath?: string;
   caseId?: string;
   artifactId?: string;
+  /** Validated full (40-hex) git commit hash for git-only evidence checkpoints. */
+  gitRevision?: string;
   recordClass?: MemoryRecordClass;
   title?: string;
   metadata?: Record<string, unknown>;
@@ -156,6 +162,10 @@ export type MemoryHybridDeps = {
   getPool?: typeof getPool;
   resolveProjectId?: typeof resolveProjectId;
   inspectEvidence?: typeof inspectEvidence;
+  /** Optional injected local read-only git revision resolver for git-only checkpoints. */
+  resolveGitRevision?: (revision: string) => Promise<
+    { ok: true; revision: string } | { ok: false; error: string }
+  >;
   artifactRegistry?: EvidenceInspectDeps['artifactRegistry'];
   lookupArtifact?: EvidenceInspectDeps['lookupArtifact'];
   now?: () => Date;
@@ -202,15 +212,20 @@ export function normalizeEvidencePointer(input: {
   evidencePath?: string;
   caseId?: string;
   artifactId?: string;
+  gitRevision?: string;
 }): EvidencePointer | null {
   const path = (input.path || input.evidencePath || '').trim();
   const caseId = (input.caseId || '').trim();
   const artifactId = (input.artifactId || '').trim();
-  if (!path && !caseId && !artifactId) return null;
+  const gitRevision = (input.gitRevision || '').trim();
+  // Git revision must be a full 40-hex commit hash; short revisions fail closed.
+  if (gitRevision && !GIT_REVISION_RE.test(gitRevision)) return null;
+  if (!path && !caseId && !artifactId && !gitRevision) return null;
   const ref: EvidencePointer = {};
   if (path) ref.path = path.slice(0, 2000);
   if (caseId) ref.caseId = caseId.slice(0, 200);
   if (artifactId) ref.artifactId = artifactId.slice(0, 200);
+  if (gitRevision) ref.gitRevision = gitRevision;
   return ref;
 }
 
@@ -219,7 +234,8 @@ export function evidencePointerPresent(ref: EvidencePointer | null | undefined):
   return Boolean(
     (ref.path && ref.path.trim()) ||
       (ref.caseId && ref.caseId.trim()) ||
-      (ref.artifactId && ref.artifactId.trim()),
+      (ref.artifactId && ref.artifactId.trim()) ||
+      (ref.gitRevision && GIT_REVISION_RE.test(ref.gitRevision.trim())),
   );
 }
 
@@ -647,51 +663,112 @@ export async function memoryCheckpoint(
     return {
       ok: false,
       error:
-        'checkpoint REJECTED: evidence pointer required (path|caseId|artifactId). Checkpoint cannot claim live PASS.',
+        'checkpoint REJECTED: evidence pointer required (path|caseId|artifactId|gitRevision). Checkpoint cannot claim live PASS.',
       contract: MEMORY_CHECKPOINT_CONTRACT,
       db: { status: 'error', note: 'validation: evidence pointer missing' },
       reason: 'missing_evidence_pointer',
     };
   }
 
-  const inspectFn = deps.inspectEvidence ?? inspectEvidence;
-  const inspectDeps: EvidenceInspectDeps = {
-    hermesRoot: deps.hermesRoot,
-    artifactRegistry: deps.artifactRegistry ?? {
-      getCase: () => null,
-    },
-    lookupArtifact: deps.lookupArtifact,
-  };
-
-  const evidenceInspect = await inspectFn(
-    {
-      path: pointer!.path,
-      caseId: pointer!.caseId,
-      artifactId: pointer!.artifactId,
-      projectSlug: input.projectSlug?.trim() || deps.defaultProjectSlug,
-      // historical: we only need resolve/existence; never claim current_state PASS
-      claimClass: 'historical',
-    },
-    inspectDeps,
-  );
-
-  if (!checkpointPointerResolves(evidenceInspect)) {
-    return {
-      ok: false,
-      error:
-        'checkpoint REJECTED: evidence pointer does not resolve (evidence_inspect missing/exists=false). Cannot claim live PASS.',
-      contract: MEMORY_CHECKPOINT_CONTRACT,
-      db: { status: 'error', note: 'validation: evidence pointer unresolved' },
-      reason: 'evidence_pointer_unresolved',
-      evidenceInspect: {
-        exists: evidenceInspect.exists,
-        freshness: evidenceInspect.freshness,
-        path: evidenceInspect.path,
-        caseId: evidenceInspect.caseId,
-        artifactId: evidenceInspect.artifactId,
-        notes: evidenceInspect.notes,
+  let evidenceInspect: Pick<
+    EvidenceInspectResult,
+    'exists' | 'freshness' | 'maySupportClaim' | 'mustRevalidate' | 'path' | 'caseId' | 'artifactId' | 'notes'
+  >;
+  if (pointer!.gitRevision) {
+    // Git-only evidence: revalidate the full commit hash through the injected
+    // local read-only resolver. Do NOT synthesize a fake path/artifact.
+    const gitRevision = pointer!.gitRevision;
+    if (!deps.resolveGitRevision) {
+      return {
+        ok: false,
+        error:
+          'checkpoint REJECTED: git revision evidence requires a read-only revision resolver. Cannot claim live PASS.',
+        contract: MEMORY_CHECKPOINT_CONTRACT,
+        db: { status: 'error', note: 'validation: missing git revision resolver' },
+        reason: 'evidence_pointer_unresolved',
+        evidenceInspect: {
+          exists: true,
+          freshness: 'missing',
+          maySupportClaim: false,
+          mustRevalidate: true,
+          path: null,
+          caseId: null,
+          artifactId: null,
+          notes: ['gitRevision provided but no resolver available'],
+        },
+      };
+    }
+    const resolved = await deps.resolveGitRevision(gitRevision);
+    if (!resolved.ok) {
+      return {
+        ok: false,
+        error:
+          'checkpoint REJECTED: git revision does not resolve. Cannot claim live PASS.',
+        contract: MEMORY_CHECKPOINT_CONTRACT,
+        db: { status: 'error', note: 'validation: git revision unresolved' },
+        reason: 'evidence_pointer_unresolved',
+        evidenceInspect: {
+          exists: false,
+          freshness: 'missing',
+          maySupportClaim: false,
+          mustRevalidate: true,
+          path: null,
+          caseId: null,
+          artifactId: null,
+          notes: [`git revision not found: ${gitRevision}`],
+        },
+      };
+    }
+    evidenceInspect = {
+      exists: true,
+      freshness: 'fresh',
+      maySupportClaim: true,
+      mustRevalidate: true as const,
+      path: null,
+      caseId: null,
+      artifactId: null,
+      notes: [`git revision validated: ${resolved.revision}`],
+    } as Pick<EvidenceInspectResult, 'exists' | 'freshness' | 'maySupportClaim' | 'mustRevalidate' | 'path' | 'caseId' | 'artifactId' | 'notes'>;
+  } else {
+    const inspectFn = deps.inspectEvidence ?? inspectEvidence;
+    const inspectDeps: EvidenceInspectDeps = {
+      hermesRoot: deps.hermesRoot,
+      artifactRegistry: deps.artifactRegistry ?? {
+        getCase: () => null,
       },
+      lookupArtifact: deps.lookupArtifact,
     };
+
+    evidenceInspect = await inspectFn(
+      {
+        path: pointer!.path,
+        caseId: pointer!.caseId,
+        artifactId: pointer!.artifactId,
+        projectSlug: input.projectSlug?.trim() || deps.defaultProjectSlug,
+        // historical: we only need resolve/existence; never claim current_state PASS
+        claimClass: 'historical',
+      },
+      inspectDeps,
+    );
+
+    if (!checkpointPointerResolves(evidenceInspect)) {
+      return {
+        ok: false,
+        error:
+          'checkpoint REJECTED: evidence pointer does not resolve (evidence_inspect missing/exists=false). Cannot claim live PASS.',
+        contract: MEMORY_CHECKPOINT_CONTRACT,
+        db: { status: 'error', note: 'validation: evidence pointer unresolved' },
+        reason: 'evidence_pointer_unresolved',
+        evidenceInspect: {
+          exists: evidenceInspect.exists,
+          freshness: evidenceInspect.freshness,
+          path: evidenceInspect.path,
+          caseId: evidenceInspect.caseId,
+          artifactId: evidenceInspect.artifactId,
+          notes: evidenceInspect.notes,
+        },
+      };
+    }
   }
 
   const projectSlug = (input.projectSlug?.trim() || deps.defaultProjectSlug).slice(0, 80);

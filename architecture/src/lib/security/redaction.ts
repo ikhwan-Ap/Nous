@@ -5,12 +5,38 @@
 const SECRET_LINE_RE = /(?:^|\b)(?:api[_-]?key|secret|password|passwd|passphrase|token|bearer|authorization|private[_-]?key|client[_-]?secret|access[_-]?key|aws[_-]?secret|db[_-]?pass|connection[_-]?string)\b/i;
 const ASSIGNMENT_RE = /\b([A-Z0-9_]{3,})\s*[:=]\s*["']?[A-Za-z0-9_\-\/+.=]{12,}["']?/g;
 const PEM_RE = /-----BEGIN (?:RSA |OPENSSH |EC |DSA |PGP )?PRIVATE KEY-----[\s\S]*?-----END[^-]*-----/g;
+const BARE_SECRET_PATTERNS: Array<[RegExp, string]> = [
+  [/\bsk-(?:ant|live|proj)-[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_API_KEY]'],
+  [/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, '[REDACTED_GITHUB_TOKEN]'],
+  [/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED_AWS_ACCESS_KEY]'],
+  [/\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[REDACTED_JWT]'],
+  [/\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^\s/@:]+:[^\s/@]+@[^\s]+/gi, '[REDACTED_CREDENTIAL_URL]'],
+];
 const ENV_PATH_RE = /(?:^|[\/\\\s])\.env(?:\.[a-z0-9]+)?(?:[\/\\\s]|$)/i;
 
-export function redactSecrets(text: string): { redacted: string; hits: number } {
+function redactBareSecrets(text: string): { redacted: string; hits: number } {
   let hits = 0;
-  let out = text;
-  out = out.replace(PEM_RE, () => { hits += 1; return '[REDACTED_PRIVATE_KEY]'; });
+  let redacted = text.replace(PEM_RE, () => {
+    hits += 1;
+    return '[REDACTED_PRIVATE_KEY]';
+  });
+  for (const [pattern, replacement] of BARE_SECRET_PATTERNS) {
+    redacted = redacted.replace(pattern, () => {
+      hits += 1;
+      return replacement;
+    });
+  }
+  return { redacted, hits };
+}
+
+export function containsBareSecret(text: string): boolean {
+  return redactBareSecrets(text).hits > 0;
+}
+
+export function redactSecrets(text: string): { redacted: string; hits: number } {
+  const bare = redactBareSecrets(text);
+  let hits = bare.hits;
+  let out = bare.redacted;
   out = out.replace(ASSIGNMENT_RE, (m, key) => {
     if (/^(id|name|path|type|status|count|size|index|version)$/i.test(key)) return m;
     hits += 1;

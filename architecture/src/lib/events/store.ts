@@ -156,7 +156,18 @@ export async function appendHermesEvent(
     return { ok: false, status: 'failed', error: `event_type_not_allowed:${event.eventType}` };
   }
 
-  const redactedPayload = redactPayload(event.payload);
+  let redactedPayload: Record<string, unknown>;
+  try {
+    redactedPayload = redactPayload(event.payload);
+  } catch (error) {
+    return {
+      ok: false,
+      status: 'failed',
+      error: error instanceof Error && error.message === 'payload_too_deep'
+        ? error.message
+        : 'payload_redaction_failed',
+    };
+  }
   const capped = enforcePayloadCap(redactedPayload);
   if (!capped.ok) return { ok: false, status: 'failed', error: capped.error };
   const databaseUrl = opts.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '';

@@ -9,7 +9,7 @@
  */
 
 import { existsSync, statSync } from 'fs';
-import { isAbsolute, join, relative, resolve } from 'path';
+import { dirname, isAbsolute, join, relative, resolve } from 'path';
 import type { ArtifactRegistry, CaseManifest } from './artifact-registry.js';
 
 export type EvidenceSourceType =
@@ -44,6 +44,7 @@ export type EvidenceInspectInput = {
 export type DbArtifactLike = {
   id: string;
   path?: string | null;
+  digest?: string | null;
   lifecycleState?: string | null;
   promotedAt?: string | null;
   createdAt?: string | null;
@@ -171,9 +172,8 @@ export function inferSourceTypeFromPath(displayPath: string | null): EvidenceSou
   const p = displayPath.replace(/\\/g, '/').toLowerCase();
   if (p.includes('/nous-workspace/plans/') && p.endsWith('.md')) return 'plan_md';
   if (p.includes('/runtime/evidence/composer/') && p.includes('/.registry/')) {
-    if (/\/\.registry\/[^/]+\/evidence\//.test(p) || p.endsWith('/evidence') || p.includes('/evidence/manifest.json')) {
-      return 'evidence';
-    }
+    // Registry paths are hints only. inspectPath verifies promotion against
+    // the authoritative case manifest before returning sourceType=evidence.
     return 'composer_artifact';
   }
   if (p.includes('/runtime/evidence/')) return 'persisted_artifact';
@@ -388,23 +388,43 @@ function inspectPath(
     mtime = null;
   }
 
-  const sourceType = inferSourceTypeFromPath(resolved.display);
-  const isPromoted = sourceType === 'evidence';
+  const inferredSourceType = inferSourceTypeFromPath(resolved.display);
+  const marker = resolved.display
+    ?.replace(/\\/g, '/')
+    .match(/\/\.registry\/([^/]+)\/evidence\/manifest\.json$/i);
+  const caseId = marker?.[1] ?? null;
+  const manifest = caseId
+    ? deps.artifactRegistry.getCase(caseId)
+    : null;
+  const promotedAt = manifest?.promotedAt ?? null;
+  const promotedTime = parseIsoDate(promotedAt);
+  const evidencePath = manifest?.evidencePath
+    ? resolve(deps.hermesRoot, manifest.evidencePath)
+    : null;
+  const isPromoted = Boolean(
+    caseId
+    && manifest
+    && manifest.caseId === caseId
+    && manifest.status === 'promoted'
+    && promotedTime
+    && evidencePath === dirname(resolved.absolute),
+  );
+  const sourceType: EvidenceSourceType = isPromoted
+    ? 'evidence'
+    : inferredSourceType;
   const freshness = classifyFreshness({
     exists: true,
     isPromoted,
-    referenceTime: mtime,
+    referenceTime: isPromoted ? promotedTime : mtime,
     now,
   });
 
   const notes: string[] = [
-    `sourceType inferred from path (${sourceType})`,
+    `sourceType inferred from path (${inferredSourceType})`,
     'mustRevalidate=true; this tool does not live-verify.',
   ];
   if (!isPromoted) {
     notes.push('Non-promoted path classified historical_only (or unknown); supporting claim requires promote + live checks.');
-  } else if (!mtime) {
-    notes.push('Promoted path without reliable mtime → freshness stale_risk (no fake fresh).');
   }
 
   return baseResult(
@@ -414,11 +434,13 @@ function inspectPath(
       isPromoted,
       recommendedCheckOrder: recommendedCheckOrderFor(sourceType),
       exists: true,
-      promotedAt: null,
+      promotedAt: isPromoted ? promotedAt : null,
       path: resolved.display,
-      caseId: null,
+      caseId,
       artifactId: null,
-      trustLabel: null,
+      trustLabel: isPromoted && manifest
+        ? trustFromManifest(manifest)
+        : null,
       notes,
     },
     claimClass,

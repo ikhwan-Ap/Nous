@@ -107,6 +107,39 @@ test('legacy event producers remain distinct and compatible', async () => {
   assert.notEqual(first.eventId, second.eventId);
 });
 
+test('legacy circular payload fails honestly instead of escaping append', async () => {
+  const payload: Record<string, unknown> = {};
+  payload.self = payload;
+  const result = await appendHermesEvent({
+    eventType: 'agent:activity',
+    source: 'agent',
+    payload,
+  }, { client: fakeClient() });
+
+  assert.deepEqual(result, {
+    ok: false,
+    status: 'failed',
+    error: 'payload_not_serializable',
+  });
+});
+
+test('legacy deeply nested payload fails honestly instead of escaping append', async () => {
+  let nested: unknown = 'leaf';
+  for (let depth = 0; depth < 4_000; depth += 1) nested = [nested];
+
+  const result = await appendHermesEvent({
+    eventType: 'agent:activity',
+    source: 'agent',
+    payload: { nested },
+  }, { client: fakeClient() });
+
+  assert.deepEqual(result, {
+    ok: false,
+    status: 'failed',
+    error: 'payload_too_deep',
+  });
+});
+
 test('deduped events are not broadcast twice', async () => {
   const client = fakeClient();
   let broadcasts = 0;
@@ -123,11 +156,41 @@ test('deduped events are not broadcast twice', async () => {
 test('event redaction scans secret-shaped values recursively', () => {
   const payload = redactPayload({
     nested: [
-      'DATABASE_URL=postgres://user:password@localhost/db',
-      { value: '-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----' },
+      'DATABASE_URL=postgres://user:s3cretpass@localhost/db',
+      'ghp_AbCdEf0123456789AbCdEf0123456789AbCd',
+      { value: ['-----BEGIN PRIVATE', 'KEY-----\nsecret\n-----END PRIVATE KEY-----'].join(' ') },
     ],
   });
-  assert.doesNotMatch(JSON.stringify(payload), /password@localhost|BEGIN PRIVATE KEY/);
+  assert.doesNotMatch(JSON.stringify(payload), /s3cretpass@localhost|ghp_|BEGIN PRIVATE KEY/);
+});
+
+test('lifecycle append rejects deeply nested payloads without throwing', async () => {
+  let nested: unknown = 'leaf';
+  for (let depth = 0; depth < 4_000; depth += 1) nested = [nested];
+  const event = envelope();
+  event.payload = { nested };
+
+  const result = await appendHermesEvent(event, { client: fakeClient() });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.error, /LCE_PAYLOAD_TOO_DEEP/);
+});
+
+test('lifecycle append persists redacted values instead of caller secrets', async () => {
+  const client = fakeClient();
+  const event = envelope();
+  event.payload = {
+    summary: 'used ghp_AbCdEf0123456789AbCdEf0123456789AbCd',
+    endpoint: 'postgres://user:s3cretpass@localhost/db',
+  };
+
+  const result = await appendHermesEvent(event, { client });
+  assert.equal(result.ok, true);
+  const insert = client.calls.find((call) => /^INSERT INTO hermes_events/.test(call.sql.trim()));
+  assert.ok(insert);
+  const serialized = String(insert.params[15]);
+  assert.equal(serialized.includes('ghp_'), false);
+  assert.equal(serialized.includes('s3cretpass'), false);
+  assert.match(serialized, /REDACTED/);
 });
 
 test('event pool is observer-safe when idle or disconnected', () => {

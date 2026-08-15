@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { mkdtempSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { parseWorkerContract, needsJudgeFromContracts, writeWorkerArtifact, applyWorkerPatches, restorePatchBackups, runSafeExecutorCommands } from '../integrations/worker-contract.js';
+import { parseWorkerContract, needsJudgeFromContracts, writeWorkerArtifact, applyWorkerPatches, restorePatchBackups, runSafeExecutorCommands, isSafeExecutorCommand } from '../integrations/worker-contract.js';
 
 test('worker contract: parses fenced JSON and normalizes fields', () => {
   const parsed = parseWorkerContract('```json\n{"role":"executor","verdict":"pass","confidence":0.9,"files":["a.ts"],"patchIntent":["fix"],"commands":["git:diff-name-only"],"blockers":[],"needsJudge":false}\n```', 'executor');
@@ -74,4 +74,61 @@ test('worker contract: allows npm type-check scripts', () => {
   const scoped = runSafeExecutorCommands(['npm --prefix apps/admin run type-check'], root, true, 'my-monorepo');
   assert.equal(direct[0]?.allowed, true);
   assert.equal(scoped[0]?.allowed, true);
+});
+
+test('worker contract: command allowlist rejects shell and flag injection without executing it', () => {
+  assert.equal(isSafeExecutorCommand('npm test; node attacker.js'), false);
+  assert.equal(isSafeExecutorCommand('npm run lint && node attacker.js'), false);
+  assert.equal(isSafeExecutorCommand('git status | node attacker.js'), false);
+  assert.equal(isSafeExecutorCommand('node --check ok.js > stolen.txt'), false);
+  assert.equal(isSafeExecutorCommand('npm test\nnode attacker.js'), false);
+  assert.equal(isSafeExecutorCommand('npm test $(node attacker.js)'), false);
+  assert.equal(isSafeExecutorCommand('node --check %USERPROFILE%/attacker.js'), false);
+  assert.equal(isSafeExecutorCommand('npm run build --prefix /other/package'), false);
+  assert.equal(isSafeExecutorCommand('npm run lint --script-shell=/other/shell'), false);
+  assert.equal(isSafeExecutorCommand('git diff --stat --output=/other/file HEAD'), false);
+  assert.equal(isSafeExecutorCommand('npx tsc -p ../outside/tsconfig.json'), false);
+  assert.equal(isSafeExecutorCommand('node --check ../outside.js'), false);
+});
+
+test('worker contract: scoped npm prefix must stay relative and bounded', () => {
+  assert.equal(isSafeExecutorCommand('npm --prefix apps/admin run type-check'), true);
+  assert.equal(isSafeExecutorCommand('npm --prefix ../outside run type-check'), false);
+  assert.equal(isSafeExecutorCommand('npm --prefix /outside run type-check'), false);
+  assert.equal(isSafeExecutorCommand('npm --prefix C:/outside run type-check'), false);
+});
+
+test('worker contract: runtime rejects a relative prefix symlink escaping repo root', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hermes-worker-prefix-'));
+  const repo = join(root, 'repo');
+  const outside = join(root, 'outside');
+  try {
+    mkdirSync(repo);
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'package.json'), '{"scripts":{}}', 'utf8');
+    symlinkSync(outside, join(repo, 'linked-outside'), 'junction');
+
+    const [result] = runSafeExecutorCommands(
+      ['npm --prefix linked-outside run type-check'],
+      repo,
+      true,
+      'my-monorepo',
+    );
+    assert.equal(result.allowed, false);
+    assert.equal(result.exitCode, -1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('worker contract: command allowlist keeps exact supported forms', () => {
+  assert.equal(isSafeExecutorCommand('npm test'), true);
+  assert.equal(isSafeExecutorCommand('npm run typecheck'), true);
+  assert.equal(isSafeExecutorCommand('npm --prefix apps/admin run type-check'), true);
+  assert.equal(isSafeExecutorCommand('npx tsc --noEmit'), true);
+  assert.equal(isSafeExecutorCommand('npx tsc -p tsconfig.json'), true);
+  assert.equal(isSafeExecutorCommand('node --check ok.js'), true);
+  assert.equal(isSafeExecutorCommand('git status --short'), true);
+  assert.equal(isSafeExecutorCommand('git diff --stat HEAD'), true);
+  assert.equal(isSafeExecutorCommand('git diff --name-only HEAD~1'), true);
 });
