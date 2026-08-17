@@ -49,23 +49,31 @@ export type ArtifactListItem = {
   artifactType: string;
   lifecycleState: string;
   path: string;
-  url: string | null;
   digest: string | null;
   sizeBytes: number | null;
   projectSlug: string;
   jobId: string | null;
+  jobType: string | null;
   metadata: Record<string, unknown>;
   retentionUntil: string | null;
   createdAt: string;
   updatedAt: string;
-  promotedAt: string | null;
-  expiredAt: string | null;
 };
 
 export type ArtifactDetail = ArtifactListItem & {
+  /** API-compatible stable nulls: no `url`/`promoted_at` column exists. */
   url: string | null;
+  sourceCommit: string | null;
+  sourceBranch: string | null;
+  generatedBy: string | null;
+  promotedAt: string | null;
   events: Array<{
+    id: string;
     eventType: string;
+    fromState: string | null;
+    toState: string | null;
+    actor: string | null;
+    reason: string | null;
     metadata: Record<string, unknown>;
     createdAt: string;
   }>;
@@ -76,6 +84,7 @@ let _pool: Pool | null = null;
 let _poolPromise: Promise<Pool | null> | null = null;
 
 export async function getPool(): Promise<Pool | null> {
+  if (_testPool !== undefined) return _testPool;
   const databaseUrl = process.env.HERMES_DATABASE_URL || '';
   if (!databaseUrl) return null;
   if (_pool) return _pool;
@@ -89,6 +98,18 @@ export async function getPool(): Promise<Pool | null> {
     return null;
   });
   return _poolPromise;
+}
+
+/**
+ * Test-only pool seam. When set (even to null), getPool() short-circuits
+ * without touching HERMES_DATABASE_URL or importing pg. Not part of the
+ * public persistence API — imported directly from this internal module.
+ */
+let _testPool: Pool | null | undefined;
+export function __setPoolForTesting(pool: Pool | null | undefined): void {
+  _testPool = pool;
+  _pool = null;
+  _poolPromise = null;
 }
 
 export async function withClient<T>(fn: (client: any) => Promise<T>): Promise<PersistResult> {

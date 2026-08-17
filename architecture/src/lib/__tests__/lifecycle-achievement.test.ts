@@ -14,10 +14,13 @@ import { join } from 'node:path';
 import test, { after } from 'node:test';
 import {
   achieveLifecyclePlan,
+  achieveLifecyclePlanAtomic,
   createAchievementWorkerDeps,
   evaluateAchievement,
+  repairPendingWorkspaceProjections,
   type AchievementDeps,
   type AchievementInput,
+  type AtomicAchievementDeps,
 } from '../lifecycle/achievement.js';
 import {
   movePlanToAchieved,
@@ -973,4 +976,249 @@ test('achievement keys are deterministic across replays', async () => {
     return keys;
   };
   assert.deepEqual(await run(), await run());
+});
+
+type AchievementSqlCall = { sql: string; params: unknown[] };
+
+function projectedState(overrides: Partial<{ generation: number; state: LifecyclePlan['state'] }> = {}) {
+  const projectedPlan = plan();
+  projectedPlan.state = overrides.state ?? 'verified';
+  return {
+    schemaVersion: '1',
+    projectId: 'hermes',
+    lastEventId: '10',
+    plans: {
+      'nous-lifecycle@v1': {
+        plan: projectedPlan,
+        lastEventId: '10',
+        lastGeneration: overrides.generation ?? 2,
+      },
+    },
+    tasks: {},
+    hostSessions: {},
+  };
+}
+
+function atomicClient(
+  calls: AchievementSqlCall[],
+  projection = projectedState(),
+): { query(sql: string, params?: unknown[]): Promise<{ rows: any[]; rowCount?: number }> } {
+  const created = new Date(now);
+  return {
+    async query(sql, params = []) {
+      calls.push({ sql, params });
+      if (sql.includes('FROM lifecycle_projection_state')) {
+        return { rows: [{ state: projection, last_event_id: '10' }] };
+      }
+      if (sql.includes('INSERT INTO memory_records')) {
+        return { rows: [{ id: 'mem-atomic-1' }], rowCount: 1 };
+      }
+      if (sql.includes('SELECT * FROM memory_records')) {
+        return {
+          rows: [{
+            id: 'mem-atomic-1', project_slug: 'hermes', project_id: 'project-uuid',
+            kind: 'checkpoint', content: String(params[0] ?? ''),
+            evidence_ref: { artifactId: 'task-2-report' },
+            trust_tier: 'checkpoint_pointer', session_id: 'session-1',
+            metadata: {}, forgotten_at: null, created_at: created, updated_at: created,
+          }],
+        };
+      }
+      if (sql.includes('INSERT INTO hermes_events')) {
+        return { rows: [{ id: '11' }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    },
+  };
+}
+
+function atomicDeps(
+  root: string,
+  client: ReturnType<typeof atomicClient>,
+): AtomicAchievementDeps {
+  return {
+    hermesRoot: root,
+    artifactRegistry: { getCase: () => null },
+    inspectEvidence: async () => ({
+      ok: true,
+      contract: 'evidence_inspect/v1',
+      sourceType: 'evidence',
+      freshness: 'fresh',
+      claimClass: 'historical',
+      maySupportClaim: true,
+      mustRevalidate: true,
+      recommendedCheckOrder: ['repo_status'],
+      exists: true,
+      promotedAt: null,
+      path: null,
+      caseId: null,
+      artifactId: 'task-2-report',
+      trustLabel: 'promoted',
+      notes: [],
+      dualPromoteHint: '',
+    }),
+    memory: {
+      resolveProjectId: async () => 'project-uuid',
+    },
+    client,
+    now: () => new Date(now),
+  };
+}
+
+test('atomic achievement commits checkpoint, event, and projection intent on one client before movement', async () => {
+  const root = workspaceRoot();
+  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+  mkdirSync(plans, { recursive: true });
+  const planPath = join(plans, 'ATOMIC.md');
+  writeFileSync(planPath, '# Atomic plan\n', 'utf8');
+  const calls: AchievementSqlCall[] = [];
+  const client = atomicClient(calls);
+
+  const result = await achieveLifecyclePlanAtomic({ ...input(), planPath }, atomicDeps(root, client));
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.checkpointId, 'mem-atomic-1');
+  assert.equal(result.eventId, '11');
+  assert.equal(result.workspaceProjection, 'moved');
+  assert.equal(existsSync(planPath), false);
+  const sql = calls.map((call) => call.sql.trim());
+  const begin = sql.indexOf('BEGIN');
+  const lock = sql.findIndex((value) => value.includes('pg_advisory_xact_lock'));
+  const projection = sql.findIndex((value) => value.includes('FROM lifecycle_projection_state'));
+  const checkpoint = sql.findIndex((value) => value.includes('INSERT INTO memory_records'));
+  const event = sql.findIndex((value) => value.includes('INSERT INTO hermes_events'));
+  const pending = sql.findIndex((value) => value.includes('INSERT INTO workspace_projection_pending'));
+  const commit = sql.indexOf('COMMIT');
+  assert.ok(begin < lock && lock < projection && projection < checkpoint);
+  assert.ok(checkpoint < event && event < pending && pending < commit);
+  assert.equal(calls[lock].params[0], 'hermes\0nous-lifecycle');
+  assert.ok(sql.slice(commit + 1).some((value) => value.includes('UPDATE workspace_projection_pending')));
+});
+
+test('atomic achievement rolls back without inserts when locked projection generation changed', async () => {
+  const root = workspaceRoot();
+  const calls: AchievementSqlCall[] = [];
+  const client = atomicClient(calls, projectedState({ generation: 3 }));
+
+  const result = await achieveLifecyclePlanAtomic(input(), atomicDeps(root, client));
+
+  assert.deepEqual(result, { ok: false, phase: 'validation', error: 'generation_stale' });
+  const sql = calls.map((call) => call.sql);
+  assert.equal(sql.includes('ROLLBACK'), true);
+  assert.equal(sql.some((value) => value.includes('INSERT INTO memory_records')), false);
+  assert.equal(sql.some((value) => value.includes('INSERT INTO hermes_events')), false);
+  assert.equal(sql.some((value) => value.includes('INSERT INTO workspace_projection_pending')), false);
+});
+
+test('atomic achievement rolls back checkpoint and leaves workspace when event append fails', async () => {
+  const root = workspaceRoot();
+  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+  mkdirSync(plans, { recursive: true });
+  const planPath = join(plans, 'EVENT_FAIL.md');
+  writeFileSync(planPath, '# Event failure\n', 'utf8');
+  const calls: AchievementSqlCall[] = [];
+  const base = atomicClient(calls);
+  const client = {
+    async query(sql: string, params: unknown[] = []) {
+      if (sql.includes('INSERT INTO hermes_events')) {
+        calls.push({ sql, params });
+        throw new Error('password authentication failed at secret-host');
+      }
+      return base.query(sql, params);
+    },
+  };
+
+  const result = await achieveLifecyclePlanAtomic({ ...input(), planPath }, atomicDeps(root, client));
+
+  assert.deepEqual(result, { ok: false, phase: 'event', error: 'event_append_failed' });
+  assert.equal(calls.some(({ sql }) => sql.trim() === 'ROLLBACK'), true);
+  assert.equal(calls.some(({ sql }) => sql.trim() === 'COMMIT'), false);
+  assert.equal(calls.some(({ sql }) => sql.includes('INSERT INTO memory_records')), true);
+  assert.equal(calls.some(({ sql }) => sql.includes('INSERT INTO workspace_projection_pending')), false);
+  assert.equal(existsSync(planPath), true);
+  assert.equal(JSON.stringify(result).includes('secret-host'), false);
+});
+
+test('atomic achievement reports pending when moved projection acknowledgement fails', async () => {
+  const root = workspaceRoot();
+  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+  mkdirSync(plans, { recursive: true });
+  const planPath = join(plans, 'ACK_FAIL.md');
+  writeFileSync(planPath, '# Ack failure\n', 'utf8');
+  const calls: AchievementSqlCall[] = [];
+  const base = atomicClient(calls);
+  const client = {
+    async query(sql: string, params: unknown[] = []) {
+      if (sql.includes('UPDATE workspace_projection_pending') && sql.includes('moved_at')) {
+        calls.push({ sql, params });
+        throw new Error('secret acknowledgement failure');
+      }
+      return base.query(sql, params);
+    },
+  };
+
+  const result = await achieveLifecyclePlanAtomic({ ...input(), planPath }, atomicDeps(root, client));
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.workspaceProjection, 'pending');
+  assert.equal(result.projectionError, 'workspace_projection_ack_failed');
+  assert.equal(existsSync(planPath), false);
+  assert.equal(JSON.stringify(result).includes('secret acknowledgement'), false);
+});
+
+test('atomic achievement keeps committed authority pending when workspace movement fails', async () => {
+  const root = workspaceRoot();
+  const calls: AchievementSqlCall[] = [];
+  const client = atomicClient(calls);
+  const result = await achieveLifecyclePlanAtomic({
+    ...input(),
+    planPath: join(root, 'outside.md'),
+  }, atomicDeps(root, client));
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.workspaceProjection, 'pending');
+  assert.equal(result.projectionError, 'plan_path_outside_active_workspace');
+  const commit = calls.findIndex(({ sql }) => sql.trim() === 'COMMIT');
+  const failed = calls.findIndex(({ sql }) => sql.includes('attempts = attempts + 1'));
+  assert.ok(commit >= 0 && failed > commit);
+  assert.equal(calls.some(({ sql }) => sql.trim() === 'ROLLBACK'), false);
+});
+
+test('workspace projection repair replays open rows idempotently and records outcomes', async () => {
+  const root = workspaceRoot();
+  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+  mkdirSync(plans, { recursive: true });
+  const planPath = join(plans, 'REPAIR.md');
+  writeFileSync(planPath, '# Repair\n', 'utf8');
+  const calls: AchievementSqlCall[] = [];
+  const client = {
+    async query(sql: string, params: unknown[] = []) {
+      calls.push({ sql, params });
+      if (sql.trim() === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
+      if (sql.includes('FROM workspace_projection_pending')) {
+        return { rows: [{
+          idempotency_key: 'workspace-projection:key',
+          project_id: 'hermes', project_slug: 'hermes',
+          plan_id: 'nous-lifecycle', plan_version: 'v1', plan_path: planPath,
+          attempts: 0,
+        }] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const first = await repairPendingWorkspaceProjections({ hermesRoot: root, client });
+  const second = await repairPendingWorkspaceProjections({ hermesRoot: root, client });
+
+  assert.deepEqual(first, { ok: true, inspected: 1, repaired: 1, failed: 0 });
+  assert.deepEqual(second, { ok: true, inspected: 1, repaired: 1, failed: 0 });
+  assert.equal(existsSync(planPath), false);
+  assert.ok(calls.some(({ sql }) => sql.includes('moved_at = clock_timestamp()')));
+  const sql = calls.map(({ sql: statement }) => statement.trim());
+  const timeout = sql.indexOf("SET LOCAL lock_timeout = '5s'");
+  const lock = sql.findIndex((statement) => statement.includes('pg_advisory_xact_lock'));
+  assert.ok(timeout >= 0 && lock > timeout);
 });

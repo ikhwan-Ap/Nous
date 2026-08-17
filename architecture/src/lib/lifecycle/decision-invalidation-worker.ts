@@ -528,6 +528,7 @@ export async function projectPendingDecisionInvalidations(opts: {
   const result = await withHermesEventClient(async (client) => {
     await client.query('BEGIN');
     try {
+      await client.query("SET LOCAL lock_timeout = '5s'");
       await client.query("SELECT pg_advisory_xact_lock(hashtext('nous:decision-invalidation:v1'))");
 
       const cursorRows = await client.query(

@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import { appendHermesEvent } from '../events/store.js';
+import { isDeepStrictEqual } from 'node:util';
+import {
+  appendHermesEvent,
+  withHermesEventClient,
+} from '../events/store.js';
+import {
+  validStoredProjection,
+  type LifecycleProjectionState,
+} from '../events/subscribers/host-event-projector.js';
 import type { EventPersistResult } from '../events/types.js';
 import {
   movePlanToAchieved,
@@ -11,9 +19,11 @@ import {
   type EvidenceInspectResult,
 } from '../persistence/evidence-inspect.js';
 import {
+  insertValidatedMemoryCheckpointWithClient,
   memoryCheckpoint,
   type MemoryHybridDeps,
   type MemoryCheckpointInput,
+  type MemoryQueryClient,
 } from '../persistence/memory-hybrid.js';
 import { resolveGitRevision as nativeResolveGitRevision } from '../security/repo-tools.js';
 import {
@@ -352,6 +362,345 @@ export async function evaluateAchievement(
     return { ok: false, error: 'checkpoint_pointer_missing' };
   }
   return { ok: true, pointers, checkpointRef };
+}
+
+type AchievementQueryClient = MemoryQueryClient;
+
+export type AtomicAchievementDeps = AchievementWorkerDeps & {
+  databaseUrl?: string;
+  client?: AchievementQueryClient;
+};
+
+type AtomicAchievementResult =
+  | {
+      ok: true;
+      eventId: string;
+      checkpointId: string;
+      eventDeduped: boolean;
+      checkpointDeduped: boolean;
+      workspaceProjection: 'moved' | 'pending';
+      projectionError?: string;
+      mustRevalidate: true;
+    }
+  | {
+      ok: false;
+      phase: 'validation' | 'checkpoint' | 'event' | 'transaction';
+      error: string;
+    };
+
+function achievementCheckpointRequest(
+  input: AchievementInput,
+  identity: string,
+  gate: AchievementGate,
+): AchievementCheckpointRequest {
+  return {
+    idempotencyKey: `achievement-checkpoint:${identity}`,
+    projectSlug: input.projectSlug,
+    sessionId: input.sessionId,
+    content: `${input.plan.planId}@${input.plan.planVersion} verified snapshot; live revalidation required before achievement.`,
+    pointers: gate.pointers.map((pointer) => pointer.uri),
+    checkpointRef: gate.checkpointRef,
+    mustRevalidate: true,
+    metadata: {
+      planId: input.plan.planId,
+      planVersion: input.plan.planVersion,
+      dependencyFingerprints: input.currentDependencies.map((item) => ({
+        kind: item.kind,
+        ref: item.ref,
+        digest: item.digest,
+      })),
+      claimsLivePass: false,
+    },
+  };
+}
+
+function achievedEnvelope(
+  input: AchievementInput,
+  identity: string,
+  checkpointId: string,
+  time: string,
+): LifecycleEventEnvelope {
+  return {
+    schemaVersion: '1',
+    idempotencyKey: `achievement-event:${identity}`,
+    projectId: input.projectId,
+    sessionId: input.sessionId,
+    hostEventId: `achievement:${identity}`,
+    eventClass: 'ACTION_EVENT',
+    source: 'nous-worker',
+    type: 'lifecycle:plan:upserted',
+    subject: { type: 'lifecycle_plan', id: input.plan.planId },
+    generation: input.generation,
+    trustLevel: 'canonical',
+    correlationId: input.plan.planId,
+    occurredAt: time,
+    receivedAt: time,
+    payload: {
+      plan: { ...structuredClone(input.plan), state: 'achieved' },
+      checkpoint: { id: checkpointId },
+    },
+  };
+}
+
+function projectionValidationError(
+  input: AchievementInput,
+  row: Record<string, unknown> | undefined,
+): string | null {
+  if (!row) return 'lifecycle_projection_missing';
+  const state = row.state;
+  if (!validStoredProjection(state, input.projectId, row.last_event_id)) {
+    return 'corrupt_lifecycle_projection';
+  }
+  const projected = (state as LifecycleProjectionState)
+    .plans[`${input.plan.planId}@${input.plan.planVersion}`];
+  if (!projected) return 'plan_version_not_current';
+  if (projected.lastGeneration !== input.generation) return 'generation_stale';
+  if (projected.plan.state !== 'verified') return 'plan_not_verified';
+  if (!isDeepStrictEqual(projected.plan, input.plan)) return 'plan_snapshot_stale';
+  return null;
+}
+
+export async function achieveLifecyclePlanAtomic(
+  input: AchievementInput,
+  deps: AtomicAchievementDeps,
+): Promise<AtomicAchievementResult> {
+  const worker = createAchievementWorkerDeps(deps);
+  const gate = await evaluateAchievement(input, worker);
+  if (!gate.ok) return { ...gate, phase: 'validation' };
+
+  const identity = achievementIdentity(input);
+  const request = achievementCheckpointRequest(input, identity, gate);
+  const time = (deps.now ?? (() => new Date()))().toISOString();
+  const preflight = validateEventEnvelope(achievedEnvelope(
+    input,
+    identity,
+    'x'.repeat(80),
+    time,
+  ));
+  if (!preflight.ok) {
+    return {
+      ok: false,
+      phase: 'validation',
+      error: preflight.errors.map((item) => item.code).join(','),
+    };
+  }
+
+  const result = await withHermesEventClient(async (client) => {
+    await client.query('BEGIN');
+    try {
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtext('nous:lifecycle-achievement:v1'), hashtext($1))",
+        [`${input.projectId}\0${input.plan.planId}`],
+      );
+      const projection = await client.query(
+        `SELECT state, last_event_id::text AS last_event_id
+         FROM lifecycle_projection_state
+         WHERE project_id = $1
+         FOR UPDATE`,
+        [input.projectId],
+      );
+      const projectionError = projectionValidationError(input, projection.rows[0]);
+      if (projectionError) throw new Error(`achievement_validation:${projectionError}`);
+
+      const checkpoint = await insertValidatedMemoryCheckpointWithClient({
+        ...request,
+        ...request.checkpointRef,
+        evidenceFreshness: 'fresh',
+        recordClass: 'briefing',
+        metadata: {
+          ...request.metadata,
+          evidencePointers: request.pointers,
+          mustRevalidate: true,
+        },
+      }, {
+        hermesRoot: deps.hermesRoot,
+        defaultProjectSlug: input.projectSlug,
+        artifactRegistry: deps.artifactRegistry,
+        lookupArtifact: deps.lookupArtifact,
+        resolveProjectId: deps.memory?.resolveProjectId,
+        now: deps.now,
+      }, client);
+      if (!checkpoint.ok) {
+        throw new Error(`achievement_checkpoint:${checkpoint.error}`);
+      }
+
+      const envelope = achievedEnvelope(
+        input,
+        identity,
+        checkpoint.record.id,
+        time,
+      );
+      const finalValidation = validateEventEnvelope(envelope);
+      if (!finalValidation.ok) {
+        throw new Error(`achievement_checkpoint:${finalValidation.errors.map(
+          (item) => item.code,
+        ).join(',')}`);
+      }
+      const event = await appendHermesEvent(envelope, { client });
+      if (!event.ok) throw new Error(`achievement_event:${event.error}`);
+
+      await client.query(
+        `INSERT INTO workspace_projection_pending (
+           idempotency_key, project_id, project_slug, plan_id,
+           plan_version, plan_path, event_id
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7::bigint)
+         ON CONFLICT (idempotency_key) DO NOTHING`,
+        [
+          `workspace-projection:${identity}`,
+          input.projectId,
+          input.projectSlug,
+          input.plan.planId,
+          input.plan.planVersion,
+          input.planPath,
+          event.eventId,
+        ],
+      );
+      await client.query('COMMIT');
+      return {
+        checkpointId: checkpoint.record.id,
+        checkpointDeduped: checkpoint.deduped,
+        eventId: event.eventId,
+        eventDeduped: event.status === 'deduped',
+        projectionKey: `workspace-projection:${identity}`,
+      };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    }
+  }, deps.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '', deps.client);
+
+  if (!result.ok) {
+    if (result.error.startsWith('achievement_validation:')) {
+      return {
+        ok: false,
+        phase: 'validation',
+        error: result.error.slice('achievement_validation:'.length),
+      };
+    }
+    if (result.error.startsWith('achievement_checkpoint:')) {
+      return {
+        ok: false,
+        phase: 'checkpoint',
+        error: result.error.slice('achievement_checkpoint:'.length),
+      };
+    }
+    if (result.error.startsWith('achievement_event:')) {
+      return { ok: false, phase: 'event', error: 'event_append_failed' };
+    }
+    return { ok: false, phase: 'transaction', error: 'achievement_transaction_failed' };
+  }
+
+  const moved = await worker.movePlan({
+    projectSlug: input.projectSlug,
+    planPath: input.planPath,
+  });
+  if (moved.ok) {
+    const acknowledged = await withHermesEventClient(async (client) => {
+      await client.query(
+        `UPDATE workspace_projection_pending
+         SET moved_at = clock_timestamp(), last_error = NULL
+         WHERE idempotency_key = $1`,
+        [result.value.projectionKey],
+      );
+    }, deps.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '', deps.client);
+    return acknowledged.ok
+      ? {
+          ok: true,
+          ...result.value,
+          workspaceProjection: 'moved',
+          mustRevalidate: true,
+        }
+      : {
+          ok: true,
+          ...result.value,
+          workspaceProjection: 'pending',
+          projectionError: 'workspace_projection_ack_failed',
+          mustRevalidate: true,
+        };
+  }
+
+  await withHermesEventClient(async (client) => {
+    await client.query(
+      `UPDATE workspace_projection_pending
+       SET attempts = attempts + 1, last_error = $2
+       WHERE idempotency_key = $1`,
+      [result.value.projectionKey, moved.error],
+    );
+  }, deps.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '', deps.client);
+  return {
+    ok: true,
+    ...result.value,
+    workspaceProjection: 'pending',
+    projectionError: moved.error,
+    mustRevalidate: true,
+  };
+}
+
+export async function repairPendingWorkspaceProjections(
+  deps: {
+    hermesRoot: string;
+    databaseUrl?: string;
+    client?: AchievementQueryClient;
+    limit?: number;
+  },
+): Promise<
+  | { ok: true; inspected: number; repaired: number; failed: number }
+  | { ok: false; error: string }
+> {
+  const limit = Math.max(1, Math.min(deps.limit ?? 100, 500));
+  const result = await withHermesEventClient(async (client) => {
+    await client.query('BEGIN');
+    try {
+      await client.query("SET LOCAL lock_timeout = '5s'");
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtext('nous:workspace-projection:v1'))",
+      );
+      const selected = await client.query(
+        `SELECT idempotency_key, project_id, project_slug, plan_id,
+                plan_version, plan_path, attempts
+         FROM workspace_projection_pending
+         WHERE moved_at IS NULL AND attempts < 10
+         ORDER BY created_at ASC
+         LIMIT $1
+         FOR UPDATE SKIP LOCKED`,
+        [limit],
+      );
+      let repaired = 0;
+      let failed = 0;
+      for (const row of selected.rows) {
+        const moved = movePlanToAchieved(
+          deps.hermesRoot,
+          String(row.project_slug),
+          String(row.plan_path),
+        );
+        if (moved.ok) {
+          repaired += 1;
+          await client.query(
+            `UPDATE workspace_projection_pending
+             SET moved_at = clock_timestamp(), last_error = NULL
+             WHERE idempotency_key = $1`,
+            [row.idempotency_key],
+          );
+        } else {
+          failed += 1;
+          await client.query(
+            `UPDATE workspace_projection_pending
+             SET attempts = attempts + 1, last_error = $2
+             WHERE idempotency_key = $1`,
+            [row.idempotency_key, moved.error],
+          );
+        }
+      }
+      await client.query('COMMIT');
+      return { inspected: selected.rows.length, repaired, failed };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    }
+  }, deps.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '', deps.client);
+  return result.ok
+    ? { ok: true, ...result.value }
+    : { ok: false, error: 'workspace_projection_repair_failed' };
 }
 
 export async function achieveLifecyclePlan(

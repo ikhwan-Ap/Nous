@@ -10,6 +10,42 @@ import {
 } from './executor-persistence-internal.js';
 
 /**
+ * Column list for listArtifacts' SELECT. Stable, exported surface so tests can
+ * assert SELECT/DDL parity: every name here must exist on `artifact_registry`
+ * across the migration set.
+ */
+export const ARTIFACT_LIST_SELECT_COLUMNS = [
+  'id',
+  'project_slug',
+  'job_id',
+  'job_type',
+  'artifact_type',
+  'lifecycle_state',
+  'path',
+  'digest',
+  'size_bytes',
+  'retention_until',
+  'metadata',
+  'created_at',
+  'updated_at',
+] as const;
+
+export const ARTIFACT_EVENT_SELECT_COLUMNS = [
+  'id',
+  'event_type',
+  'metadata',
+  'created_at',
+] as const;
+
+/** Build the full artifact list SQL (stable export for SELECT/DDL parity tests). */
+export function buildArtifactListQuery(where: string, limitParam: string): string {
+  return `SELECT ${ARTIFACT_LIST_SELECT_COLUMNS.join(', ')}
+       FROM artifact_registry ${where}
+       ORDER BY created_at DESC
+       LIMIT ${limitParam}`;
+}
+
+/**
  * List artifacts with optional filters.
  */
 export async function resolveProjectIdForArtifact(artifactId: string, fallbackProjectSlug: string): Promise<string | null> {
@@ -66,10 +102,7 @@ export async function listArtifacts(opts: {
     params.push(limit);
 
     const { rows } = await client.query(
-      `SELECT id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata, url, promoted_at, expired_at, created_at, updated_at
-       FROM artifact_registry ${where}
-       ORDER BY created_at DESC
-       LIMIT $${idx}`,
+      buildArtifactListQuery(where, `$${idx}`),
       params,
     );
 
@@ -78,21 +111,67 @@ export async function listArtifacts(opts: {
       artifactType: row.artifact_type,
       lifecycleState: row.lifecycle_state,
       path: row.path ?? null,
-      url: row.url ?? null,
       digest: row.digest ?? null,
       sizeBytes: row.size_bytes ?? null,
       projectSlug: row.project_slug ?? null,
       jobId: row.job_id ?? null,
+      jobType: row.job_type ?? null,
       metadata: row.metadata ?? {},
       retentionUntil: row.retention_until ? toIso(row.retention_until) : null,
       createdAt: toIso(row.created_at) || '',
       updatedAt: toIso(row.updated_at) || '',
-      promotedAt: row.promoted_at ? toIso(row.promoted_at) : null,
-      expiredAt: row.expired_at ? toIso(row.expired_at) : null,
     }));
   } finally {
     client.release();
   }
+}
+
+function optionalMetadataString(
+  metadata: Record<string, unknown>,
+  snakeKey: string,
+  camelKey: string,
+): string | null {
+  const value = metadata[snakeKey] ?? metadata[camelKey];
+  return typeof value === 'string' && value.trim() ? value : null;
+}
+
+/** Map migration-backed rows to the stable frontend detail contract. */
+export function mapArtifactDetail(row: any, eventRows: any[]): ArtifactDetail {
+  const metadata = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+  return {
+    id: row.id,
+    artifactType: row.artifact_type,
+    lifecycleState: row.lifecycle_state,
+    path: row.path ?? null,
+    // API-compatible stable nulls: no url/promoted_at columns exist.
+    url: null,
+    sourceCommit: optionalMetadataString(metadata, 'source_commit', 'sourceCommit'),
+    sourceBranch: optionalMetadataString(metadata, 'source_branch', 'sourceBranch'),
+    generatedBy: optionalMetadataString(metadata, 'generated_by', 'generatedBy'),
+    digest: row.digest ?? null,
+    sizeBytes: row.size_bytes ?? null,
+    projectSlug: row.project_slug ?? null,
+    jobId: row.job_id ?? null,
+    jobType: row.job_type ?? null,
+    metadata,
+    retentionUntil: row.retention_until ? toIso(row.retention_until) : null,
+    createdAt: toIso(row.created_at) || '',
+    updatedAt: toIso(row.updated_at) || '',
+    promotedAt: null,
+    events: eventRows.map((event: any) => {
+      const eventMetadata = event.metadata && typeof event.metadata === 'object' ? event.metadata : {};
+      return {
+        id: event.id,
+        eventType: event.event_type,
+        fromState: optionalMetadataString(eventMetadata, 'from_state', 'fromState'),
+        toState: optionalMetadataString(eventMetadata, 'to_state', 'toState'),
+        actor: optionalMetadataString(eventMetadata, 'actor', 'actor'),
+        reason: optionalMetadataString(eventMetadata, 'reason', 'reason'),
+        metadata: eventMetadata,
+        createdAt: toIso(event.created_at) || '',
+      };
+    }),
+  };
 }
 
 /**
@@ -110,34 +189,12 @@ export async function getArtifactDetail(id: string): Promise<ArtifactDetail | nu
     if (!rows[0]) return null;
 
     const events = await client.query(
-      `SELECT id, event_type, metadata, created_at
+      `SELECT ${ARTIFACT_EVENT_SELECT_COLUMNS.join(', ')}
        FROM artifact_events WHERE artifact_id = $1 ORDER BY created_at ASC`,
       [id],
     );
 
-    const row = rows[0];
-    return {
-      id: row.id,
-      artifactType: row.artifact_type,
-      lifecycleState: row.lifecycle_state,
-      path: row.path ?? null,
-      url: row.url ?? null,
-      digest: row.digest ?? null,
-      sizeBytes: row.size_bytes ?? null,
-      projectSlug: row.project_slug ?? null,
-      jobId: row.job_id ?? null,
-      metadata: row.metadata ?? {},
-      retentionUntil: row.retention_until ? toIso(row.retention_until) : null,
-      createdAt: toIso(row.created_at) || '',
-      updatedAt: toIso(row.updated_at) || '',
-      promotedAt: row.promoted_at ? toIso(row.promoted_at) : null,
-      expiredAt: row.expired_at ? toIso(row.expired_at) : null,
-      events: events.rows.map((e: any) => ({
-        eventType: e.event_type,
-        metadata: e.metadata ?? {},
-        createdAt: toIso(e.created_at) || '',
-      })),
-    };
+    return mapArtifactDetail(rows[0], events.rows);
   } finally {
     client.release();
   }

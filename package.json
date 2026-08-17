@@ -22,6 +22,7 @@
     "registry:build": "tsx architecture/src/cli/registry-build.ts",
     "registry:seed": "tsx architecture/src/cli/registry-db-seed.ts",
     "hermes:mcp": "tsx architecture/src/mcp-server.ts",
+    "nous:worker": "tsx architecture/src/cli/lifecycle-worker.ts",
     "hermes:memory:hook-on": "node -e \"console.log(['Enable Hermes auto memory (fail-closed until set):','','1. Env (required): HERMES_MEMORY_AUTO_HOOK=true','   Also set HERMES_ROOT, HERMES_PROJECT_SLUG, HERMES_DATABASE_URL','','2. Cursor: MCP config → npm run hermes:mcp + env above;','   add rule/skill: skills/governance/hermes-memory/SKILL.md','','3. Claude Code: same MCP env; SessionStart → remind hermes-memory skill;','   optional PostToolUse note — MCP post_tool hook retains when env on.','','Docs: docs/mcp/MCP_MEMORY_HOOKS_IDE_ADAPTER_GUIDE.md § Enable auto memory'].join('\\n'))\"",
     "hermes:memory:hook-status": "node -e \"const v=(process.env.HERMES_MEMORY_AUTO_HOOK||'').toLowerCase(); const on=['1','true','yes','on'].includes(v); console.log('HERMES_MEMORY_AUTO_HOOK='+(process.env.HERMES_MEMORY_AUTO_HOOK||'(unset)')+' → '+(on?'ENABLED':'DISABLED (fail-closed)'));\"",
     "hermes:matrix": "tsx architecture/src/cli/hybrid-test-matrix.ts",
@@ -123,7 +124,7 @@
     "zustand": "^5.0.14"
   },
   "devDependencies": {
-    "@sentropic/graphify": "^0.15.0",
+    "@sentropic/graphify": "0.15.0",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^25.9.1",
     "@types/pg": "^8.20.0",

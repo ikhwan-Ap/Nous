@@ -169,6 +169,7 @@ test('handleMemoryPostTool when enabled retains promote_to_evidence (mock soft-f
           },
           notes: [],
           mayTreatAsPassProof: false,
+          deduped: false,
           db: { status: 'ok', note: 'ok' },
         };
       },

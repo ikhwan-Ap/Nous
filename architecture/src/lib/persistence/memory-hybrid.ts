@@ -15,6 +15,11 @@
  */
 
 import { createHash, randomUUID } from 'crypto';
+import { redactSecrets } from '../security/redaction.js';
+import {
+  resolveAuthorityChain,
+  type StoredDecisionAuthority,
+} from '../lifecycle/invalidation.js';
 import { getPool, resolveProjectId } from './executor-persistence-internal.js';
 import {
   inspectEvidence,
@@ -23,6 +28,13 @@ import {
 } from './evidence-inspect.js';
 
 export const GIT_REVISION_RE = /^[0-9a-f]{40}$/i;
+
+/**
+ * Caller-supplied idempotency keys (retain + checkpoint) must be stable retry
+ * identifiers — no spaces, no control chars, bounded length. Same rule as
+ * checkpoint keys; enforced before any DB write.
+ */
+export const MEMORY_IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
 
 export const MEMORY_RETAIN_CONTRACT = 'memory_retain/v1' as const;
 export const MEMORY_CHECKPOINT_CONTRACT = 'memory_checkpoint/v1' as const;
@@ -34,8 +46,30 @@ export const MEMORY_FORGET_APPLY_CONTRACT = 'memory_forget_apply/v1' as const;
 export const MEMORY_CONTINUITY_NOTES =
   'Memory is continuity only — not live PASS / current-state proof. Revalidate with repo_* / evidence_inspect (claimClass) before asserting now.';
 
+/** Length bound + secret redaction for any caller-supplied body we persist (recall re-surfaces it). */
+function boundedStorableContent(content: string): string {
+  return redactSecrets(content.slice(0, 50_000)).redacted;
+}
+
 export const MEMORY_SUMMARY_MAX_CHARS = 240;
 export const MEMORY_STATUS_LAST_N = 5;
+
+/**
+ * Supported decision-authority vocabulary. Single source for classification
+ * AND extraction so a mismatch (e.g. DEC-1000 classifying as decision while
+ * extracting zero IDs) cannot recur. Do not widen without ratification proof
+ * for the authority-store write path (invalidation worker writes whatever
+ * decisionId the ratified event carries).
+ */
+export const MEMORY_DECISION_AUTHORITY_ID_RE = /\b(DEC-\d{1,3}|C-\d{3})\b/i;
+
+/** Hard scan cap for recall overfetch/paging (bounded, deterministic). */
+export const MEMORY_RECALL_SCAN_CAP = 200;
+
+/** Bounds for the explicit historical decision-authority annotation. */
+export const DECISION_ANNOTATION_ACTIVE_RATIONALE_MAX = 400;
+export const DECISION_ANNOTATION_CHAIN_MAX = 8;
+export const DECISION_ANNOTATION_CHAIN_RATIONALE_MAX = 200;
 
 export type MemoryKind = 'turn' | 'checkpoint';
 export type MemoryRecordClass = 'briefing' | 'decision' | 'continuity' | 'unknown';
@@ -87,6 +121,27 @@ export type MemoryHitView = {
   /** Longer preview kept for back-compat (≤400 chars) */
   contentPreview: string;
   score: number;
+  /**
+   * Bounded structured supersession annotation. Present only on decision-class
+   * hits when recall is explicitly historical (includeSupersededDecisionAuthority=true).
+   */
+  decisionAuthority?: DecisionAuthorityAnnotation | null;
+};
+
+/** Auditable supersession metadata for an explicitly-recalled decision hit. */
+export type DecisionAuthorityAnnotation = {
+  requestedId: string;
+  isActive: boolean;
+  supersededByDecisionId: string | null;
+  activeAuthorityId: string;
+  activeRationale: string;
+  predecessorChain: Array<{
+    decisionId: string;
+    state: 'active' | 'superseded';
+    rationale: string;
+    supersedesDecisionId: string | null;
+    supersededByDecisionId: string | null;
+  }>;
 };
 
 export type MemoryClassification = {
@@ -112,6 +167,13 @@ export type MemoryRetainInput = {
   recordClass?: MemoryRecordClass;
   title?: string;
   metadata?: Record<string, unknown>;
+  /**
+   * Optional caller-supplied stable retry key (e.g. hook-delivery id) for
+   * exactly-once retains. When omitted, idempotency is derived from stable
+   * facts (projectSlug, kind, sessionId, content digest) so replays still
+   * dedupe. Validated against the same charset/range as checkpoint keys.
+   */
+  idempotencyKey?: string;
 };
 
 export type MemoryCheckpointInput = {
@@ -139,6 +201,13 @@ export type MemoryRecallInput = {
   sessionId?: string;
   limit?: number;
   includeForgotten?: boolean;
+  /**
+   * Explicit historical recall: superseded decision hits may be returned with a
+   * bounded structured supersession annotation (requestedId, isActive=false,
+   * supersededByDecisionId, active authority id/rationale, predecessor chain).
+   * Unknown decision IDs remain excluded.
+   */
+  includeSupersededDecisionAuthority?: boolean;
 };
 
 export type MemoryStatusInput = {
@@ -173,9 +242,9 @@ export type MemoryHybridDeps = {
   forgetEnabled?: boolean;
 };
 
-type Queryable = {
+export type MemoryQueryClient = {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number }>;
-  release: () => void;
+  release?: () => void;
 };
 
 const RECORD_CLASSES = new Set<MemoryRecordClass>(['briefing', 'decision', 'continuity', 'unknown']);
@@ -198,6 +267,22 @@ function dbError(contract: string, msg: string): MemoryDbFail {
     error: `db: error — ${msg}`,
     contract,
     db: { status: 'error', note: `db: error — ${msg}` },
+  };
+}
+
+/**
+ * Stable write-time rejection for decision-class content that carries no
+ * supported authority ID. Such rows would be unreadable through the
+ * active-only recall gate, so we fail closed instead of retaining
+ * permanently invisible decision continuity.
+ */
+function decisionAuthorityIdRequiredReject(contract: string): MemoryDbFail & { reason: string } {
+  return {
+    ok: false,
+    error: `decision authority ID required — content is decision-class but no supported authority ID (${MEMORY_DECISION_AUTHORITY_ID_RE.source}) was found.`,
+    contract,
+    db: { status: 'error', note: 'validation: decision-class content requires a supported authority ID' },
+    reason: 'decision_authority_id_required',
   };
 }
 
@@ -264,10 +349,10 @@ export function classifyMemoryRecordClass(
   if (fromArg) return { recordClass: fromArg, recordClassSource: 'explicit' };
 
   const text = typeof content === 'string' ? content : '';
-  // Decision: DEC-xxx, C-xxx (decision codes), keputusan/decide/decision
+  // Decision: DEC-{1,3}, C-{3} (supported authority vocabulary),
+  // keputusan/decide/decision keywords.
   if (
-    /\bDEC-\d+/i.test(text) ||
-    /\bC-\d{3}\b/i.test(text) ||
+    new RegExp(MEMORY_DECISION_AUTHORITY_ID_RE.source, 'i').test(text) ||
     /\bkeputusan\b/i.test(text) ||
     /\bdecid(e|ed|es|ing)\b/i.test(text) ||
     /\bdecision\b/i.test(text)
@@ -287,6 +372,11 @@ export function classifyMemoryRecordClass(
   if (!text.trim()) {
     return { recordClass: 'unknown', recordClassSource: 'heuristic' };
   }
+  // A supported authority ID alone is decision-shaped even without an
+  // explicit keyword, so extraction and classification cannot disagree.
+  if (new RegExp(MEMORY_DECISION_AUTHORITY_ID_RE.source, 'i').test(text)) {
+    return { recordClass: 'decision', recordClassSource: 'heuristic' };
+  }
   return { recordClass: 'continuity', recordClassSource: 'heuristic' };
 }
 
@@ -298,6 +388,50 @@ export function decisionContentFingerprint(text: string): string {
     .trim()
     .slice(0, 4000);
   return createHash('sha256').update(normalized).digest('hex').slice(0, 32);
+}
+
+/**
+ * Derive a stable idempotency key for a retain from stable facts only:
+ * projectSlug, kind ('turn'), sessionId (or empty), and a bounded digest of
+ * the storable (secret-redacted) content. Never uses timestamps, random, or
+ * volatile metadata, so replays of the same retain converge to one row while
+ * distinct content/sessions stay separate. The returned key fits the same
+ * charset/length rule as caller-supplied keys.
+ */
+export function deriveRetainIdempotencyKey(args: {
+  projectSlug: string;
+  sessionId: string | null;
+  content: string;
+}): string {
+  const projectSlug = (args.projectSlug || '').slice(0, 80);
+  const sessionId = (args.sessionId || '').slice(0, 200);
+  // Single composite digest keeps the key fixed-length (fits the ≤200-char
+  // idempotency key rule) regardless of slug/session sizes.
+  const digest = createHash('sha256')
+    .update(canonicalJson({ projectSlug, sessionId, content: args.content }))
+    .digest('hex');
+  return `retain:${digest}`;
+}
+
+/**
+ * Stable fingerprint of the retain request used for conflict detection.
+ * For explicit keys the caller promised "same operation", so caller metadata
+ * is part of the promise (matches checkpoint's idempotency_conflict check).
+ * For derived keys the content digest is already in the key, so volatile
+ * metadata (attempt counters etc.) is excluded — replays must dedupe, not conflict.
+ */
+export function retainRequestFingerprint(args: {
+  content: string;
+  evidenceRef: EvidencePointer | null;
+  metadata?: Record<string, unknown>;
+}): string {
+  return createHash('sha256')
+    .update(canonicalJson(
+      args.metadata
+        ? { content: args.content, evidenceRef: args.evidenceRef, metadata: args.metadata }
+        : { content: args.content, evidenceRef: args.evidenceRef },
+    ))
+    .digest('hex');
 }
 
 export function summarizeMemoryContent(content: string, title?: string | null, max = MEMORY_SUMMARY_MAX_CHARS): string {
@@ -315,6 +449,185 @@ export function formatEvidenceRefSummary(ref: EvidencePointer | null | undefined
   if (ref!.caseId) parts.push(`caseId=${ref!.caseId}`);
   if (ref!.artifactId) parts.push(`artifactId=${ref!.artifactId}`);
   return parts.join('; ') || null;
+}
+
+/**
+ * Extract unique decision authority IDs from content (DEC-xxx / C-xxx).
+ * Fails closed: non-string or malformed input yields [] and never throws.
+ */
+export function extractDecisionAuthorityIds(input: unknown): string[] {
+  const text = typeof input === 'string' ? input : '';
+  if (!text) return [];
+  const ids = new Set<string>();
+  // Same source as classification (single vocabulary), but a fresh global
+  // instance per call so lastIndex state can never hang or skip matches.
+  const re = new RegExp(MEMORY_DECISION_AUTHORITY_ID_RE.source, 'gi');
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    ids.add(match[1].toUpperCase());
+    if (match.index === re.lastIndex) re.lastIndex++;
+  }
+  return [...ids];
+}
+
+/** Bound + redact a rationale string for annotation output. */
+function boundedRationale(text: string, max: number): string {
+  return redactSecrets(String(text || '').slice(0, max)).redacted;
+}
+
+/** Convert a raw decision_authority_store row into the invalidation-core row shape. */
+function storedAuthorityFromRow(row: Record<string, unknown>): StoredDecisionAuthority {
+  return {
+    decisionId: String(row.decision_id),
+    eventId: String(row.event_id),
+    supersedesDecisionId: row.supersedes_decision_id ? String(row.supersedes_decision_id) : null,
+    supersededByDecisionId: row.superseded_by_decision_id ? String(row.superseded_by_decision_id) : null,
+    state: row.state === 'superseded' ? 'superseded' : 'active',
+    rationale: String(row.rationale ?? ''),
+  };
+}
+
+/**
+ * Read ALL decision_authority_store rows for one project (active + superseded).
+ * Callers must issue this exactly once per recall/status and pass the single
+ * snapshot into every page gate — never per-hit and never per-page. Fails
+ * closed on any error.
+ */
+export async function readProjectDecisionAuthorities(opts: {
+  projectId: string;
+  client: MemoryQueryClient;
+}): Promise<
+  | { ok: true; authorities: StoredDecisionAuthority[] }
+  | { ok: false; error: string }
+> {
+  if (!opts.projectId) return { ok: false, error: 'missing_project_id' };
+  try {
+    const result = await opts.client.query(
+      'SELECT * FROM decision_authority_store WHERE project_id = $1',
+      [opts.projectId],
+    );
+    const authorities = (result.rows ?? []).map(storedAuthorityFromRow);
+    return { ok: true, authorities };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Resolve one decision ID to its bounded, redacted supersession annotation (null = unresolvable). */
+function decisionAnnotationFor(
+  authorities: StoredDecisionAuthority[],
+  requestedId: string,
+): DecisionAuthorityAnnotation | null {
+  // Reuse the ratified invalidation core for forward-walk / cycle / broken-chain
+  // semantics; never keep a private duplicate of authority chain resolution.
+  const resolved = resolveAuthorityChain(authorities, requestedId);
+  if (!resolved.ok) return null;
+
+  const predecessorChain: DecisionAuthorityAnnotation['predecessorChain'] = resolved.predecessorChain
+    .slice(0, DECISION_ANNOTATION_CHAIN_MAX)
+    .map((entry) => ({
+      decisionId: entry.decisionId,
+      state: entry.state,
+      rationale: boundedRationale(entry.rationale, DECISION_ANNOTATION_CHAIN_RATIONALE_MAX),
+      supersedesDecisionId: entry.supersedesDecisionId,
+      supersededByDecisionId: entry.supersededByDecisionId,
+    }));
+
+  return {
+    requestedId: resolved.decision.decisionId,
+    isActive: resolved.isActive,
+    supersededByDecisionId: resolved.decision.supersededByDecisionId,
+    activeAuthorityId: resolved.activeAuthority.decisionId,
+    activeRationale: boundedRationale(
+      resolved.activeAuthority.rationale,
+      DECISION_ANNOTATION_ACTIVE_RATIONALE_MAX,
+    ),
+    predecessorChain,
+  };
+}
+
+type DecisionGateResult = {
+  rows: any[];
+  excluded: number;
+  annotations: Map<string, DecisionAuthorityAnnotation> | null;
+};
+
+/**
+ * Default generic recall/status gate: decision-class rows are kept only when every
+ * extracted DEC-N/C-N authority ID resolves to an active row (fail-closed).
+ * Explicit includeSupersededDecisionAuthority may keep superseded decision rows
+ * with a bounded annotation. Unknown IDs stay excluded in both modes.
+ *
+ * Returns only the number of excluded decision rows (and annotations); the
+ * caller aggregates counts across pages so each recall/status emits exactly
+ * one warning, not one per page.
+ */
+async function gateDecisionRows(opts: {
+  rows: any[];
+  authorities: StoredDecisionAuthority[] | null;
+  includeSupersededDecisionAuthority: boolean;
+}): Promise<DecisionGateResult> {
+  const decisionRows = opts.rows.filter((row) => {
+    const meta = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+    const resolved = resolveRecordClassification(String(row.content ?? ''), meta);
+    return resolved.recordClass === 'decision';
+  });
+  if (decisionRows.length === 0) {
+    return { rows: opts.rows, excluded: 0, annotations: null };
+  }
+
+  if (!opts.authorities) {
+    return {
+      rows: opts.rows.filter((row) => !decisionRows.includes(row)),
+      excluded: decisionRows.length,
+      annotations: null,
+    };
+  }
+
+  const byId = new Map(opts.authorities.map((a) => [a.decisionId, a]));
+  const annotations = opts.includeSupersededDecisionAuthority
+    ? new Map<string, DecisionAuthorityAnnotation>()
+    : null;
+  const kept: any[] = [];
+  let excluded = 0;
+
+  for (const row of opts.rows) {
+    const meta = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+    const resolved = resolveRecordClassification(String(row.content ?? ''), meta);
+    if (resolved.recordClass !== 'decision') {
+      kept.push(row);
+      continue;
+    }
+
+    const ids = extractDecisionAuthorityIds(String(row.content ?? ''));
+    const rowAnnotations: DecisionAuthorityAnnotation[] = [];
+    for (const id of ids) {
+      const annotation = decisionAnnotationFor(opts.authorities, id);
+      if (annotation) rowAnnotations.push(annotation);
+    }
+    const allResolved = ids.length > 0 && rowAnnotations.length === ids.length;
+    if (!allResolved) {
+      // Unknown ID (or broken/cyclic chain) stays excluded in both modes.
+      excluded++;
+      continue;
+    }
+
+    const allActive = ids.every((id) => {
+      const authority = byId.get(id);
+      return authority !== undefined
+        && authority.state === 'active'
+        && !authority.supersededByDecisionId;
+    });
+    if (!opts.includeSupersededDecisionAuthority && !allActive) {
+      excluded++;
+      continue;
+    }
+
+    kept.push(row);
+    if (annotations) annotations.set(String(row.id), rowAnnotations[0]);
+  }
+
+  return { rows: kept, excluded, annotations };
 }
 
 function clampLimit(n: unknown, def = 10, max = 50): number {
@@ -420,15 +733,15 @@ export function toMemoryHitView(
 async function withDbClient<T>(
   deps: MemoryHybridDeps,
   contract: string,
-  fn: (client: Queryable, poolNote: string) => Promise<T | MemoryDbFail>,
+  fn: (client: MemoryQueryClient, poolNote: string) => Promise<T | MemoryDbFail>,
 ): Promise<T | MemoryDbFail> {
   const poolFn = deps.getPool ?? getPool;
   const pool = await poolFn();
   if (!pool) return dbSkipped(contract);
 
-  let client: Queryable | null = null;
+  let client: MemoryQueryClient | null = null;
   try {
-    client = (await (pool as { connect: () => Promise<Queryable> }).connect()) as Queryable;
+    client = (await (pool as { connect: () => Promise<MemoryQueryClient> }).connect()) as MemoryQueryClient;
     if (!client) return dbError(contract, 'pool.connect returned null');
     return await fn(client, 'db: ok');
   } catch (err) {
@@ -437,7 +750,7 @@ async function withDbClient<T>(
   } finally {
     if (client) {
       try {
-        client.release();
+        client.release?.();
       } catch {
         /* ignore */
       }
@@ -446,7 +759,7 @@ async function withDbClient<T>(
 }
 
 async function countPriorDecisionFingerprints(
-  client: Queryable,
+  client: MemoryQueryClient,
   projectSlug: string,
   fingerprint: string,
 ): Promise<number> {
@@ -463,7 +776,7 @@ async function countPriorDecisionFingerprints(
 }
 
 async function buildClassificationForWrite(
-  client: Queryable,
+  client: MemoryQueryClient,
   projectSlug: string,
   content: string,
   input: { recordClass?: MemoryRecordClass; title?: string; metadata?: Record<string, unknown> },
@@ -485,7 +798,7 @@ async function buildClassificationForWrite(
 }
 
 async function insertRecordAndOutbox(
-  client: Queryable,
+  client: MemoryQueryClient,
   deps: MemoryHybridDeps,
   args: {
     projectSlug: string;
@@ -560,6 +873,85 @@ function classificationMeta(classification: MemoryClassification): Record<string
   };
 }
 
+export async function insertValidatedMemoryCheckpointWithClient(
+  input: MemoryCheckpointInput & {
+    projectSlug: string;
+    evidenceFreshness: string;
+  },
+  deps: MemoryHybridDeps,
+  client: MemoryQueryClient,
+): Promise<
+  | {
+      ok: true;
+      record: MemoryRecordView;
+      classification: MemoryClassification;
+      deduped: boolean;
+    }
+  | { ok: false; error: string; reason: 'invalid_checkpoint' | 'idempotency_conflict' | 'decision_authority_id_required' }
+> {
+  const content = typeof input.content === 'string' ? input.content.trim() : '';
+  const idempotencyKey = input.idempotencyKey?.trim() || null;
+  const evidenceRef = normalizeEvidencePointer(input);
+  if (
+    !content
+    || (idempotencyKey !== null && !/^[A-Za-z0-9_.:-]{1,200}$/.test(idempotencyKey))
+    || !evidencePointerPresent(evidenceRef)
+  ) return { ok: false, error: 'invalid checkpoint', reason: 'invalid_checkpoint' };
+
+  const projectSlug = input.projectSlug.trim().slice(0, 80);
+  const sessionId = input.sessionId?.trim()?.slice(0, 200) || null;
+  const metadata = input.metadata && typeof input.metadata === 'object' ? input.metadata : {};
+  const classification = await buildClassificationForWrite(
+    client,
+    projectSlug,
+    content,
+    input,
+  );
+  const storableContent = boundedStorableContent(content);
+  const requestFingerprint = createHash('sha256')
+    .update(canonicalJson({
+      content: storableContent,
+      evidenceRef,
+      metadata,
+    }))
+    .digest('hex');
+  if (
+    classification.recordClass === 'decision'
+    && extractDecisionAuthorityIds(content).length === 0
+  ) {
+    return {
+      ok: false,
+      error: 'invalid checkpoint: decision-class content requires a supported authority ID',
+      reason: 'decision_authority_id_required',
+    };
+  }
+  const { record, deduped } = await insertRecordAndOutbox(client, deps, {
+    projectSlug,
+    kind: 'checkpoint',
+    idempotencyKey,
+    content: storableContent,
+    evidenceRef,
+    trustTier: 'checkpoint_pointer',
+    sessionId,
+    metadata: {
+      ...metadata,
+      ...classificationMeta(classification),
+      source: 'memory_checkpoint',
+      inspectFreshness: input.evidenceFreshness,
+      claimsLivePass: false,
+      idempotencyFingerprint: requestFingerprint,
+    },
+  });
+  if (deduped && record.metadata.idempotencyFingerprint !== requestFingerprint) {
+    return {
+      ok: false,
+      error: 'checkpoint idempotency conflict',
+      reason: 'idempotency_conflict',
+    };
+  }
+  return { ok: true, record, classification, deduped };
+}
+
 export async function memoryRetain(
   input: MemoryRetainInput,
   deps: MemoryHybridDeps,
@@ -569,11 +961,13 @@ export async function memoryRetain(
       contract: typeof MEMORY_RETAIN_CONTRACT;
       record: MemoryRecordView;
       classification: MemoryClassification;
+      /** True when this retain replayed an existing idempotency key (no new row). */
+      deduped: boolean;
       notes: string[];
       mayTreatAsPassProof: false;
       db: { status: 'ok'; note: string };
     }
-  | MemoryDbFail
+  | (MemoryDbFail & { reason?: string })
 > {
   const content = typeof input.content === 'string' ? input.content.trim() : '';
   if (!content) {
@@ -582,6 +976,18 @@ export async function memoryRetain(
       error: 'content is required',
       contract: MEMORY_RETAIN_CONTRACT,
       db: { status: 'error', note: 'validation: content is required' },
+      reason: 'missing_content',
+    };
+  }
+
+  const idempotencyKey = input.idempotencyKey?.trim() || null;
+  if (idempotencyKey && !MEMORY_IDEMPOTENCY_KEY_RE.test(idempotencyKey)) {
+    return {
+      ok: false,
+      error: 'invalid idempotency key',
+      contract: MEMORY_RETAIN_CONTRACT,
+      db: { status: 'error', note: 'validation: invalid idempotency key' },
+      reason: 'invalid_idempotency_key',
     };
   }
 
@@ -591,10 +997,30 @@ export async function memoryRetain(
 
   return withDbClient(deps, MEMORY_RETAIN_CONTRACT, async (client) => {
     const classification = await buildClassificationForWrite(client, projectSlug, content, input);
-    const { record } = await insertRecordAndOutbox(client, deps, {
+    if (
+      classification.recordClass === 'decision'
+      && extractDecisionAuthorityIds(content).length === 0
+    ) {
+      return decisionAuthorityIdRequiredReject(MEMORY_RETAIN_CONTRACT);
+    }
+    const storableContent = boundedStorableContent(content);
+    // Replay idempotency from stable facts only — never timestamps, random ids,
+    // or volatile retry metadata. Explicit caller keys win when supplied.
+    const effectiveKey = idempotencyKey
+      ?? deriveRetainIdempotencyKey({ projectSlug, sessionId, content: storableContent });
+    // Conflict fingerprint: for explicit keys the caller's metadata is part of
+    // the exactly-once promise (same rule as checkpoint); for derived keys the
+    // content digest is already inside the key, so volatile metadata is excluded.
+    const requestFingerprint = retainRequestFingerprint(
+      idempotencyKey
+        ? { content: storableContent, evidenceRef: null, metadata }
+        : { content: storableContent, evidenceRef: null },
+    );
+    const { record, deduped } = await insertRecordAndOutbox(client, deps, {
       projectSlug,
       kind: 'turn',
-      content: content.slice(0, 50_000),
+      idempotencyKey: effectiveKey,
+      content: storableContent,
       evidenceRef: null,
       trustTier: 'continuity',
       sessionId,
@@ -602,16 +1028,40 @@ export async function memoryRetain(
         ...metadata,
         ...classificationMeta(classification),
         source: 'memory_retain',
+        idempotencyFingerprint: requestFingerprint,
       },
     });
+    if (deduped && idempotencyKey && record.metadata.idempotencyFingerprint !== requestFingerprint) {
+      return {
+        ok: false as const,
+        error: 'retain idempotency conflict',
+        contract: MEMORY_RETAIN_CONTRACT,
+        db: {
+          status: 'error' as const,
+          note: 'validation: idempotency key reused with changed input',
+        },
+        reason: 'idempotency_conflict',
+      };
+    }
     return {
       ok: true as const,
       contract: MEMORY_RETAIN_CONTRACT,
       record,
       classification,
-      notes: [MEMORY_CONTINUITY_NOTES, 'Turn retained; not evidence; not PASS proof.'],
+      deduped,
+      notes: [
+        MEMORY_CONTINUITY_NOTES,
+        deduped
+          ? 'Replay deduped — existing record returned; no duplicate row (idempotency key).'
+          : 'Turn retained; not evidence; not PASS proof.',
+      ],
       mayTreatAsPassProof: false as const,
-      db: { status: 'ok' as const, note: 'db: ok — turn + outbox(postgres/sent)' },
+      db: {
+        status: 'ok' as const,
+        note: deduped
+          ? 'db: ok — deduped (idempotent retain replay)'
+          : 'db: ok — turn + outbox(postgres/sent)',
+      },
     };
   });
 }
@@ -776,54 +1226,34 @@ export async function memoryCheckpoint(
   const metadata = input.metadata && typeof input.metadata === 'object' ? input.metadata : {};
 
   return withDbClient(deps, MEMORY_CHECKPOINT_CONTRACT, async (client) => {
-    const classification = await buildClassificationForWrite(client, projectSlug, content, input);
-    const checkpointMetadata = {
-      ...metadata,
-      ...classificationMeta(classification),
-      source: 'memory_checkpoint',
-      inspectFreshness: evidenceInspect.freshness,
-      // Explicit anti-halu stamp
-      claimsLivePass: false,
-    };
-    const requestFingerprint = createHash('sha256')
-      .update(canonicalJson({
-        content: content.slice(0, 50_000),
-        evidenceRef: pointer,
-        metadata,
-      }))
-      .digest('hex');
-    const { record, deduped } = await insertRecordAndOutbox(client, deps, {
+    const inserted = await insertValidatedMemoryCheckpointWithClient({
+      ...input,
+      idempotencyKey: idempotencyKey ?? '',
       projectSlug,
-      kind: 'checkpoint',
-      idempotencyKey,
-      content: content.slice(0, 50_000),
-      evidenceRef: pointer,
-      trustTier: 'checkpoint_pointer',
-      sessionId,
-      metadata: {
-        ...checkpointMetadata,
-        idempotencyFingerprint: requestFingerprint,
-      },
-    });
-    if (
-      deduped
-      && record.metadata.idempotencyFingerprint !== requestFingerprint
-    ) {
+      sessionId: sessionId ?? undefined,
+      evidenceFreshness: evidenceInspect.freshness,
+    }, deps, client);
+    if (!inserted.ok) {
       return {
         ok: false as const,
-        error: 'checkpoint idempotency conflict',
+        error: inserted.error,
         contract: MEMORY_CHECKPOINT_CONTRACT,
-        db: { status: 'error' as const, note: 'validation: idempotency key reused with changed input' },
-        reason: 'idempotency_conflict',
+        db: {
+          status: 'error' as const,
+          note: inserted.reason === 'idempotency_conflict'
+            ? 'validation: idempotency key reused with changed input'
+            : 'validation: invalid checkpoint',
+        },
+        reason: inserted.reason,
       };
     }
 
     return {
       ok: true as const,
       contract: MEMORY_CHECKPOINT_CONTRACT,
-      record,
-      classification,
-      deduped,
+      record: inserted.record,
+      classification: inserted.classification,
+      deduped: inserted.deduped,
       evidenceInspect: {
         exists: evidenceInspect.exists,
         freshness: evidenceInspect.freshness,
@@ -838,7 +1268,7 @@ export async function memoryCheckpoint(
         MEMORY_CONTINUITY_NOTES,
         'Checkpoint stores evidence pointer only — does not embed evidence blob; does not claim live PASS.',
         `Pointer freshness=${evidenceInspect.freshness}; maySupportClaim=${evidenceInspect.maySupportClaim} (historical support only).`,
-        `recordClass=${classification.recordClass}; isNewDecision=${classification.isNewDecision}.`,
+        `recordClass=${inserted.classification.recordClass}; isNewDecision=${inserted.classification.isNewDecision}.`,
       ],
       mayTreatAsPassProof: false as const,
       db: { status: 'ok' as const, note: 'db: ok — checkpoint + outbox(postgres/sent)' },
@@ -847,7 +1277,7 @@ export async function memoryCheckpoint(
 }
 
 async function loadPriorDecisionFingerprints(
-  client: Queryable,
+  client: MemoryQueryClient,
   projectSlug: string,
   excludeIds: string[] = [],
 ): Promise<Set<string>> {
@@ -930,37 +1360,105 @@ export async function memoryRecall(
   const kind = input.kind === 'turn' || input.kind === 'checkpoint' ? input.kind : 'any';
   const sessionId = input.sessionId?.trim()?.slice(0, 200) || null;
   const includeForgotten = input.includeForgotten === true;
+  const includeSupersededDecisionAuthority = input.includeSupersededDecisionAuthority === true;
 
   return withDbClient(deps, MEMORY_RECALL_CONTRACT, async (client) => {
-    const params: unknown[] = [projectSlug];
     const clauses = ['project_slug = $1'];
     if (!includeForgotten) clauses.push('forgotten_at IS NULL');
-    if (kind !== 'any') {
-      params.push(kind);
-      clauses.push(`kind = $${params.length}`);
-    }
-    if (sessionId) {
-      params.push(sessionId);
-      clauses.push(`session_id = $${params.length}`);
-    }
-    if (query) {
-      params.push(`%${query.replace(/[%_]/g, '\\$&')}%`);
-      clauses.push(`content ILIKE $${params.length} ESCAPE '\\'`);
-    }
-    params.push(limit);
+    if (kind !== 'any') clauses.push(`kind = $2`);
+    if (sessionId) clauses.push(`session_id = $${kind !== 'any' ? 3 : 2}`);
+    if (query) clauses.push(`content ILIKE $${(kind !== 'any' ? 3 : 2) + (sessionId ? 1 : 0)} ESCAPE '\\'`);
+    const where = clauses.join(' AND ');
+    const paramCount = 1 + (kind !== 'any' ? 1 : 0) + (sessionId ? 1 : 0) + (query ? 1 : 0);
+    const baseParams = () => {
+      const params: unknown[] = [projectSlug];
+      if (kind !== 'any') params.push(kind);
+      if (sessionId) params.push(sessionId);
+      if (query) params.push(`%${query.replace(/[%_]/g, '\\$&')}%`);
+      return params;
+    };
 
-    const sql = `
-      SELECT * FROM memory_records
-      WHERE ${clauses.join(' AND ')}
-      ORDER BY created_at DESC
-      LIMIT $${params.length}
-    `;
-    const result = await client.query(sql, params);
-    const hitIds = result.rows.map((r: any) => String(r.id));
+    // Bounded deterministic overfetch/page: keep scanning (excluding gated
+    // decision rows) until we have `limit` eligible hits or the hard cap is hit.
+    const scanCap = Math.min(MEMORY_RECALL_SCAN_CAP, Math.max(limit * 8, limit + 16));
+    const collected: any[] = [];
+    const collectedIds = new Set<string>();
+    const collectedAnnotations = new Map<string, DecisionAuthorityAnnotation>();
+    let excludedDecisions = 0;
+    let offset = 0;
+    let hitScanCap = false;
+
+    // Single authority snapshot for the whole recall: read once, then feed the
+    // same snapshot into every page gate. This keeps one consistent gating
+    // authority across pages (no N+1, no cross-page drift) and lets us emit
+    // exactly one aggregated warning for the whole recall.
+    const authorityRead = await readProjectDecisionAuthorities({
+      projectId: projectSlug,
+      client,
+    });
+    const authorities: StoredDecisionAuthority[] | null = authorityRead.ok
+      ? authorityRead.authorities
+      : null;
+    const gateWarnings: string[] = authorityRead.ok
+      ? []
+      : [
+          `Excluded decision-class hit(s): decision authority lookup failed (${authorityRead.error}) — memory is continuity only, not current authority proof.`,
+        ];
+
+    while (collected.length < limit && offset < scanCap) {
+      const fetch = Math.min(Math.max(limit, limit * 2 - collected.length), scanCap - offset);
+      const params = [...baseParams(), fetch, offset];
+      const sql = `
+        SELECT * FROM memory_records
+        WHERE ${where}
+        ORDER BY created_at DESC, id DESC
+        LIMIT $${paramCount + 1}
+        OFFSET $${paramCount + 2}
+      `;
+      const page = (await client.query(sql, params)).rows ?? [];
+      if (page.length === 0) break;
+
+      // The pre-read authority snapshot is reused for every page — never per-page.
+      const gate = await gateDecisionRows({
+        rows: page,
+        authorities,
+        includeSupersededDecisionAuthority,
+      });
+      excludedDecisions += gate.excluded;
+      for (const row of gate.rows) {
+        const id = String(row.id);
+        if (collectedIds.has(id)) continue;
+        collectedIds.add(id);
+        collected.push(row);
+        if (collected.length >= limit) break;
+      }
+      if (gate.annotations) {
+        for (const [id, annotation] of gate.annotations) {
+          if (!collectedAnnotations.has(id)) collectedAnnotations.set(id, annotation);
+        }
+      }
+      offset += page.length;
+      if (offset >= scanCap && collected.length < limit) hitScanCap = true;
+    }
+
+    if (authorityRead.ok && excludedDecisions > 0) {
+      gateWarnings.push(
+        `Excluded ${excludedDecisions} decision-class hit(s): extracted authority ID(s) not resolvable as active — memory recall does not serve superseded/unknown decision continuity.`,
+      );
+    }
+
+    const rows = collected;
+    const hitIds = rows.map((r: any) => String(r.id));
     // Prior decisions outside this page (older) for accurate isNewDecision when metadata missing
     const priorOutside = await loadPriorDecisionFingerprints(client, projectSlug, hitIds);
     // Remove fingerprints that only appear inside the page — hitsFromRows rebuilds chronologically
-    const hitsRaw = hitsFromRows(result.rows, priorOutside);
+    let hitsRaw = hitsFromRows(rows, priorOutside);
+    if (collectedAnnotations.size > 0) {
+      hitsRaw = hitsRaw.map((h) => {
+        const annotation = collectedAnnotations.get(h.id);
+        return annotation ? { ...h, decisionAuthority: annotation } : h;
+      });
+    }
     const hits = hitsRaw.map((h, i) => ({ ...h, score: Math.max(0, 1 - i * 0.02) }));
 
     return {
@@ -973,6 +1471,13 @@ export async function memoryRecall(
         'Recall returns concise hits + refs only — evidence blobs are not merged.',
         'Default agents must NOT treat hits as PASS / completion proof.',
         'Use recordClass + lastDecisions/lastBriefings (memory_status) for “apa sebelumnya”.',
+        ...gateWarnings,
+        ...(hitScanCap
+          ? [`Recall scan cap (${scanCap} rows) reached before filling the requested limit of ${limit}; ${hits.length} eligible hit(s) returned.`]
+          : []),
+        ...(includeSupersededDecisionAuthority
+          ? ['includeSupersededDecisionAuthority=true: superseded decision hits are annotated with active authority + predecessor chain; treat as historical, not current.']
+          : []),
       ],
       mayTreatAsPassProof: false as const,
       db: { status: 'ok' as const, note: 'db: ok' },
@@ -1059,11 +1564,26 @@ export async function memoryStatus(
       projectSlug,
       recentRes.rows.map((r: any) => String(r.id)),
     );
-    const recentHits = hitsFromRows(recentRes.rows, prior);
 
-    const lastDecisions = recentHits
-      .filter((h) => h.recordClass === 'decision')
-      .slice(0, lastN);
+    // Gate lastDecisions through the same active-only authority check used by
+    // recall; briefings are non-decision and are never dropped here. The
+    // authority snapshot is read once for the whole status call and reused.
+    const authorityRead = await readProjectDecisionAuthorities({
+      projectId: projectSlug,
+      client,
+    });
+    const authorities: StoredDecisionAuthority[] | null = authorityRead.ok
+      ? authorityRead.authorities
+      : null;
+    const gate = await gateDecisionRows({
+      rows: recentRes.rows,
+      authorities,
+      includeSupersededDecisionAuthority: false,
+    });
+    const recentHits = hitsFromRows(gate.rows, prior);
+
+    const eligibleDecisions = recentHits.filter((h) => h.recordClass === 'decision');
+    const lastDecisions = eligibleDecisions.slice(0, lastN);
     const lastBriefings = recentHits
       .filter((h) => h.recordClass === 'briefing')
       .slice(0, lastN);
@@ -1092,6 +1612,18 @@ export async function memoryStatus(
         MEMORY_CONTINUITY_NOTES,
         'Outbox lag is for fan-out observability; V1 target=postgres.',
         'lastDecisions/lastBriefings are continuity snapshots — not PASS proof.',
+        ...(authorityRead.ok && gate.excluded > 0
+          ? [`Excluded ${gate.excluded} decision-class hit(s): extracted authority ID(s) not resolvable as active — memory recall does not serve superseded/unknown decision continuity.`]
+          : []),
+        ...(!authorityRead.ok
+          ? [`Excluded decision-class hit(s): decision authority lookup failed (${authorityRead.error}) — lastDecisions are continuity only, not current authority proof.`]
+          : []),
+        ...(authorityRead.ok && gate.excluded > 0
+          ? [`lastDecisions underfilled: ${eligibleDecisions.length} eligible decision hit(s) after authority gating in the recent window.`]
+          : []),
+        ...(!authorityRead.ok
+          ? [`lastDecisions underfilled: authority lookup failed — ${authorityRead.error}`]
+          : []),
       ],
       mayTreatAsPassProof: false as const,
       db: { status: 'ok' as const, note: 'db: ok' },
@@ -1112,7 +1644,7 @@ function forgetDisabledReject(contract: string): MemoryDbFail & { reason: string
 }
 
 async function selectForgetCandidates(
-  client: Queryable,
+  client: MemoryQueryClient,
   input: MemoryForgetInput,
   projectSlug: string,
 ): Promise<Array<{ id: string; kind: MemoryKind; createdAt: string }>> {

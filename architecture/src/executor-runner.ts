@@ -9,7 +9,7 @@
  * Input JSON shape = ExecutorDispatchInput + { resultPath }.
  * Writes result JSON to resultPath + persists to executor_jobs (best-effort).
  */
-import { readFileSync, writeFileSync, existsSync, unlinkSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, rmdirSync, unlinkSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -20,8 +20,10 @@ const HERMES_ROOT = process.env.HERMES_ROOT || resolve(__dirname, '..', '..', '.
 process.env.HERMES_ROOT = HERMES_ROOT;
 dotenv.config({ path: resolve(HERMES_ROOT, '.env'), quiet: true });
 
+import { writeExecutorJobStatus } from './lib/persistence/executor-dispatch.js';
 import { runExecutorPool, type WorkerPatch } from './lib/persistence/executor-pool.js';
 import { DEFAULT_JOB_POLL_INTERVAL_MS, EXTERNAL_WORKER_PROGRESS, IN_PROCESS_PROGRESS } from './lib/persistence/job-progress.js';
+import { digestLabel, projectDurableExecutorResult, taskDigestLabel } from './lib/persistence/durable-executor-result.js';
 import {
   persistExecutorJobRunning,
   persistExecutorJobFinished,
@@ -67,7 +69,7 @@ async function main(): Promise<void> {
 
   const writeStatus = (payload: Record<string, unknown>): void => {
     if (!input.statusPath) return;
-    try { writeFileSync(input.statusPath, JSON.stringify(payload, null, 2), 'utf8'); } catch { /* */ }
+    try { writeExecutorJobStatus(input.statusPath, payload); } catch { /* */ }
   };
 
   // Mark running (best-effort)
@@ -76,7 +78,7 @@ async function main(): Promise<void> {
     jobId,
     status: 'running',
     projectSlug: input.projectSlug,
-    task: (input.task ?? '').slice(0, 4000),
+    taskDigest: taskDigestLabel(input.task ?? ''),
     allowedFiles: input.allowedFiles,
     createdAt,
     updatedAt: startedAt,
@@ -111,14 +113,15 @@ async function main(): Promise<void> {
 
     const finishedAt = new Date().toISOString();
     const terminalStatus = result.status === 'error' || result.status === 'blocked' ? 'failed' : 'finished';
+    const durableResult = projectDurableExecutorResult(result);
     const payload = {
       jobId,
       status: result.status,
       projectSlug: input.projectSlug,
-      task: (input.task ?? '').slice(0, 80),
+      taskDigest: taskDigestLabel(input.task ?? ''),
       allowedFiles: input.allowedFiles,
-      result,
-      workerJudgeVerdict: result.workerJudge?.verdict ?? null,
+      result: durableResult,
+      workerJudgeVerdict: durableResult.workerJudge?.verdict ?? null,
       startedAt,
       finishedAt,
       durationMs: Date.now() - startedMs,
@@ -128,13 +131,13 @@ async function main(): Promise<void> {
       jobId,
       status: terminalStatus,
       projectSlug: input.projectSlug,
-      task: (input.task ?? '').slice(0, 4000),
+      taskDigest: taskDigestLabel(input.task ?? ''),
       allowedFiles: input.allowedFiles,
       createdAt,
       updatedAt: finishedAt,
       startedAt,
       finishedAt,
-      result,
+      result: durableResult,
       resultPath,
       progress: {
         phase: terminalStatus === 'finished' ? 'completed' : 'failed',
@@ -146,7 +149,7 @@ async function main(): Promise<void> {
       },
     });
     try {
-      if (terminalStatus === 'finished') await persistExecutorJobFinished(jobId, input.projectSlug, result as any);
+      if (terminalStatus === 'finished') await persistExecutorJobFinished(jobId, input.projectSlug, durableResult);
       else await persistExecutorJobFailed(jobId, result.reason || `Executor ended with status: ${result.status}`);
     } catch { /* */ }
     console.info(`[executor-runner] job ${jobId} finished status=${result.status}`);
@@ -157,7 +160,8 @@ async function main(): Promise<void> {
       jobId,
       status: 'failed',
       projectSlug: input.projectSlug,
-      error: reason,
+      errorCode: 'executor_failed',
+      errorDigest: digestLabel(reason),
       startedAt,
       finishedAt: new Date().toISOString(),
     };
@@ -166,20 +170,22 @@ async function main(): Promise<void> {
       jobId,
       status: 'failed',
       projectSlug: input.projectSlug,
-      task: (input.task ?? '').slice(0, 4000),
+      taskDigest: taskDigestLabel(input.task ?? ''),
       allowedFiles: input.allowedFiles,
       createdAt,
       updatedAt: errorPayload.finishedAt,
       startedAt,
       finishedAt: errorPayload.finishedAt,
-      error: reason,
+      errorCode: errorPayload.errorCode,
+      errorDigest: errorPayload.errorDigest,
       resultPath,
-      progress: { phase: 'failed', progress: 1, message: `Executor job failed: ${reason}`, pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS },
+      progress: { phase: 'failed', progress: 1, message: 'Executor job failed.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS },
     });
     try { await persistExecutorJobFailed(jobId, reason); } catch { /* */ }
-    console.error(`[executor-runner] job ${jobId} failed: ${reason.slice(0, 200)}`);
+    console.error(`[executor-runner] job ${jobId} failed errorCode=executor_failed`);
   } finally {
     try { unlinkSync(inputPath); } catch { /* best-effort cleanup */ }
+    try { rmdirSync(dirname(inputPath)); } catch { /* best-effort cleanup */ }
   }
   process.exit(exitCode);
 }

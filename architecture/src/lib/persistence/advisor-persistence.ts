@@ -10,6 +10,7 @@
  */
 
 import type { AdvisorRunResult, AdvisorStageOutcome, AdvisorStageConfig } from './advisor-loop.js';
+import { digestLabel, projectDurableAdvisorStage } from './durable-executor-result.js';
 
 export type JobStatus = 'queued' | 'running' | 'finished' | 'failed';
 
@@ -89,7 +90,7 @@ export async function persistJobQueued(opts: {
         opts.jobId,
         projectId,
         opts.projectSlug,
-        opts.question.slice(0, 4000),
+        digestLabel(opts.question),
         JSON.stringify(opts.pipeline.map(s => ({ role: s.role, timeoutMs: s.timeoutMs, required: s.required }))),
         opts.pmApproved,
         opts.runMode,
@@ -121,7 +122,7 @@ export async function persistJobFinished(jobId: string, result: AdvisorRunResult
     await client.query(
       `UPDATE advisor_jobs SET status='finished', verdict=$2, reason=$3, blocked_by_mission=$4,
        total_duration_ms=$5, finished_at=now() WHERE id=$1`,
-      [jobId, result.verdict, (result.reason ?? '').slice(0, 1000), result.blockedByMission, totalDuration],
+      [jobId, result.verdict, digestLabel(result.reason ?? ''), result.blockedByMission, totalDuration],
     );
     console.info(`[advisor-persistence] job ${jobId} finished verdict=${result.verdict}`);
   });
@@ -134,9 +135,9 @@ export async function persistJobFailed(jobId: string, reason: string): Promise<P
   return withClient(async (client) => {
     await client.query(
       `UPDATE advisor_jobs SET status='failed', reason=$2, finished_at=now() WHERE id=$1`,
-      [jobId, reason.slice(0, 1000)],
+      [jobId, digestLabel(reason)],
     );
-    console.error(`[advisor-persistence] job ${jobId} failed: ${reason.slice(0, 200)}`);
+    console.error(`[advisor-persistence] job ${jobId} failed errorCode=advisor_failed`);
   });
 }
 
@@ -155,33 +156,15 @@ export async function persistStage(opts: {
     const projectId = await resolveProjectId(client, opts.projectSlug);
     const { outcome } = opts;
     const stageId = `stg_${opts.jobId}_${opts.stageIndex}_${outcome.role}`;
-    const durationMs = outcome.status === 'skipped' ? 0 : (outcome as Extract<AdvisorStageOutcome, { status: 'success' | 'timeout' | 'error' }>).durationMs;
-    const answerSummary = outcome.status === 'success'
-      ? ((outcome as Extract<AdvisorStageOutcome, { status: 'success' }>).answer ?? '').slice(0, 2000)
-      : null;
-    const reason = outcome.status === 'error'
-      ? ((outcome as Extract<AdvisorStageOutcome, { status: 'error' }>).reason ?? '').slice(0, 500) || null
-      : null;
-    const parseError = outcome.status === 'success' && (outcome as Extract<AdvisorStageOutcome, { status: 'success' }>).parseError
-      ? ((outcome as Extract<AdvisorStageOutcome, { status: 'success' }>).parseError ?? '').slice(0, 500)
-      : null;
-    const artifactPath = outcome.status !== 'skipped'
-      ? ((outcome as Extract<AdvisorStageOutcome, { status: 'success' | 'timeout' | 'error' }>).artifactPath ?? null)
-      : null;
-    const executorResults = outcome.status === 'success' && (outcome as Extract<AdvisorStageOutcome, { status: 'success' }>).executorResults
-      ? JSON.stringify((outcome as Extract<AdvisorStageOutcome, { status: 'success' }>).executorResults)
-      : null;
-    const patchResults = outcome.status === 'success' && (outcome as Extract<AdvisorStageOutcome, { status: 'success' }>).patchResults
-      ? JSON.stringify((outcome as Extract<AdvisorStageOutcome, { status: 'success' }>).patchResults)
-      : null;
+    const durable = projectDurableAdvisorStage(outcome);
     await client.query(
       `INSERT INTO advisor_stages (id, job_id, project_id, stage_index, role, model, status, duration_ms, reason, parse_error, answer_summary, artifact_path, attempts, executor_results, patch_results)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, $15::jsonb)
        ON CONFLICT (id) DO NOTHING`,
       [
-        stageId, opts.jobId, projectId, opts.stageIndex, outcome.role, outcome.model, outcome.status,
-        durationMs, reason, parseError, answerSummary, artifactPath,
-        JSON.stringify(outcome.attempts || []), executorResults, patchResults,
+        stageId, opts.jobId, projectId, opts.stageIndex, durable.role, durable.model, durable.status,
+        durable.durationMs, durable.errorDigest, durable.parseDigest, durable.answerDigest, durable.artifactPath,
+        JSON.stringify(durable.attempts), JSON.stringify(durable.commands), JSON.stringify(durable.patches),
       ],
     );
   });
@@ -200,33 +183,15 @@ export async function persistAllStages(jobId: string, projectSlug: string, stage
     for (let i = 0; i < stages.length; i++) {
       const outcome = stages[i];
       const stageId = `stg_${jobId}_${i}_${outcome.role}`;
-      const durationMs = outcome.status === 'skipped' ? 0 : (outcome as Extract<AdvisorStageOutcome, { status: 'success' | 'timeout' | 'error' }>).durationMs;
-      const answerSummary = outcome.status === 'success'
-        ? ((outcome as Extract<AdvisorStageOutcome, { status: 'success' }>).answer ?? '').slice(0, 2000)
-        : null;
-      const reason = outcome.status === 'error'
-        ? ((outcome as Extract<AdvisorStageOutcome, { status: 'error' }>).reason ?? '').slice(0, 500) || null
-        : null;
-      const parseError = outcome.status === 'success' && (outcome as Extract<AdvisorStageOutcome, { status: 'success' }>).parseError
-        ? ((outcome as Extract<AdvisorStageOutcome, { status: 'success' }>).parseError ?? '').slice(0, 500)
-        : null;
-      const artifactPath = outcome.status !== 'skipped'
-        ? ((outcome as Extract<AdvisorStageOutcome, { status: 'success' | 'timeout' | 'error' }>).artifactPath ?? null)
-        : null;
-      const executorResults = outcome.status === 'success' && (outcome as Extract<AdvisorStageOutcome, { status: 'success' }>).executorResults
-        ? JSON.stringify((outcome as Extract<AdvisorStageOutcome, { status: 'success' }>).executorResults)
-        : null;
-      const patchResults = outcome.status === 'success' && (outcome as Extract<AdvisorStageOutcome, { status: 'success' }>).patchResults
-        ? JSON.stringify((outcome as Extract<AdvisorStageOutcome, { status: 'success' }>).patchResults)
-        : null;
+      const durable = projectDurableAdvisorStage(outcome);
       await client.query(
         `INSERT INTO advisor_stages (id, job_id, project_id, stage_index, role, model, status, duration_ms, reason, parse_error, answer_summary, artifact_path, attempts, executor_results, patch_results)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, $15::jsonb)
          ON CONFLICT (id) DO NOTHING`,
         [
-          stageId, jobId, projectId, i, outcome.role, outcome.model, outcome.status,
-          durationMs, reason, parseError, answerSummary, artifactPath,
-          JSON.stringify(outcome.attempts || []), executorResults, patchResults,
+          stageId, jobId, projectId, i, durable.role, durable.model, durable.status,
+          durable.durationMs, durable.errorDigest, durable.parseDigest, durable.answerDigest, durable.artifactPath,
+          JSON.stringify(durable.attempts), JSON.stringify(durable.commands), JSON.stringify(durable.patches),
         ],
       );
     }

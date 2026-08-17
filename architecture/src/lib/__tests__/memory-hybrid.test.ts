@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
+  DECISION_ANNOTATION_ACTIVE_RATIONALE_MAX,
+  DECISION_ANNOTATION_CHAIN_MAX,
+  DECISION_ANNOTATION_CHAIN_RATIONALE_MAX,
   MEMORY_CHECKPOINT_CONTRACT,
   MEMORY_CONTINUITY_NOTES,
   MEMORY_FORGET_APPLY_CONTRACT,
@@ -15,6 +18,7 @@ import {
   classifyMemoryRecordClass,
   decisionContentFingerprint,
   evidencePointerPresent,
+  extractDecisionAuthorityIds,
   formatEvidenceRefSummary,
   isMemoryForgetEnabled,
   memoryCheckpoint,
@@ -30,9 +34,26 @@ import {
   type MemoryRecordView,
 } from '../persistence/memory-hybrid.js';
 
+function authorityRow(decisionId: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    project_id: 'hermes',
+    decision_id: decisionId,
+    event_id: '1',
+    idempotency_key: `decision-ratified:hermes:${decisionId}`,
+    state: 'active',
+    supersedes_decision_id: null,
+    superseded_by_decision_id: null,
+    rationale: `Rationale for ${decisionId}`,
+    ...overrides,
+  };
+}
+
 /** Resolve from this file so tests pass whether cwd is repo root or architecture/. */
 const MIGRATION = fileURLToPath(
   new URL('../../../db/migrations/2026-08-06_memory_hybrid.sql', import.meta.url),
+);
+const ACHIEVEMENT_MIGRATION = fileURLToPath(
+  new URL('../../../db/migrations/2026-08-16_atomic_achievement.sql', import.meta.url),
 );
 
 test('migration file present with memory_records + memory_outbox', () => {
@@ -46,6 +67,20 @@ test('migration file present with memory_records + memory_outbox', () => {
   assert.match(sql, /idempotency_key TEXT/);
   assert.match(sql, /idx_memory_records_idempotency/);
   assert.match(sql, /queued.*sent.*failed/s);
+});
+
+test('atomic achievement migration accepts git-only checkpoints and records workspace projection intent', () => {
+  assert.ok(existsSync(ACHIEVEMENT_MIGRATION), `missing ${ACHIEVEMENT_MIGRATION}`);
+  const sql = readFileSync(ACHIEVEMENT_MIGRATION, 'utf8');
+  assert.match(sql, /FROM pg_constraint/);
+  assert.match(sql, /pg_get_constraintdef/);
+  assert.match(sql, /ALTER TABLE memory_records DROP CONSTRAINT/);
+  assert.match(sql, /ADD CONSTRAINT memory_records_evidence_check/);
+  assert.match(sql, /evidence_ref->>'gitRevision'.*\^\[0-9A-Fa-f\]\{40\}\$/s);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS workspace_projection_pending/);
+  assert.match(sql, /idempotency_key TEXT PRIMARY KEY/);
+  assert.match(sql, /moved_at TIMESTAMPTZ/);
+  assert.match(sql, /idx_workspace_projection_pending_open/);
 });
 
 test('normalizeEvidencePointer + presence helpers', () => {
@@ -97,6 +132,16 @@ test('classifyMemoryRecordClass heuristic + explicit', () => {
   assert.equal(classifyMemoryRecordClass('').recordClass, 'unknown');
   assert.equal(classifyMemoryRecordClass('anything', 'decision').recordClass, 'decision');
   assert.equal(classifyMemoryRecordClass('DEC-1', 'briefing').recordClassSource, 'explicit');
+});
+
+test('extractDecisionAuthorityIds fails closed on malformed input and extracts unique ids', () => {
+  assert.deepEqual(extractDecisionAuthorityIds(null), []);
+  assert.deepEqual(extractDecisionAuthorityIds({}), []);
+  assert.deepEqual(extractDecisionAuthorityIds('DEC-001 and DEC-002'), ['DEC-001', 'DEC-002']);
+  assert.deepEqual(extractDecisionAuthorityIds('DEC-001 DEC-002 DEC-001'), ['DEC-001', 'DEC-002']);
+  assert.deepEqual(extractDecisionAuthorityIds('C-001, C-002'), ['C-001', 'C-002']);
+  assert.deepEqual(extractDecisionAuthorityIds('DEC-12345'), []);
+  assert.deepEqual(extractDecisionAuthorityIds('DEC-001;DEC-002'), ['DEC-001', 'DEC-002']);
 });
 
 test('decisionContentFingerprint stable + summary/evidence helpers', () => {
@@ -153,12 +198,20 @@ test('toMemoryHitView shape — mayTreatAsPassProof always false', () => {
 function mockPool(store: {
   records: any[];
   outbox: any[];
+  authorities?: any[];
+  authorityLookups?: { count: number };
 }) {
   return {
     connect: async () => ({
       query: async (sql: string, params: unknown[] = []) => {
         const s = sql.replace(/\s+/g, ' ').trim();
 
+        if (s.includes('FROM decision_authority_store')) {
+          if (store.authorityLookups) store.authorityLookups.count += 1;
+          return {
+            rows: (store.authorities ?? []).filter((a) => a.project_id === params[0]),
+          };
+        }
         if (s.startsWith('SELECT id FROM projects')) {
           return { rows: [{ id: 'proj-uuid-1' }] };
         }
@@ -236,10 +289,13 @@ function mockPool(store: {
             rows = rows.filter((r) => String(r.content).toLowerCase().includes(q));
           }
           rows = [...rows].sort(
-            (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+            (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+              || String(a.id).localeCompare(String(b.id)),
           );
-          const lim = typeof params[params.length - 1] === 'number' ? (params[params.length - 1] as number) : rows.length;
-          return { rows: rows.slice(0, lim) };
+          const numeric = params.filter((p) => typeof p === 'number') as number[];
+          const offset = numeric.length >= 2 ? numeric[numeric.length - 1] : 0;
+          const lim = numeric.length >= 2 ? numeric[numeric.length - 2] : (numeric.length === 1 ? numeric[0] : rows.length);
+          return { rows: rows.slice(offset, offset + lim) };
         }
         if (s.includes('COUNT(*) FILTER') && s.includes('FROM memory_records')) {
           const active = store.records.filter((r) => r.project_slug === params[0] && !r.forgotten_at);
@@ -382,6 +438,40 @@ test('memoryRetain decision class + isNewDecision de-dupe', async () => {
   if (!dup.ok) return;
   assert.equal(dup.classification.recordClass, 'decision');
   assert.equal(dup.classification.isNewDecision, false);
+});
+
+test('memoryRetain rejects explicit decision-class content without a supported authority ID', async () => {
+  const store = { records: [] as any[], outbox: [] as any[] };
+  const result = await memoryRetain(
+    { content: 'we decided to freeze file_review workers', recordClass: 'decision' },
+    baseDeps(store),
+  );
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.reason, 'decision_authority_id_required');
+  assert.match(result.error, /authority ID required/i);
+  assert.equal(store.records.length, 0);
+  assert.equal(store.outbox.length, 0);
+});
+
+test('memoryRetain rejects heuristically classified decision content without an authority ID', async () => {
+  const store = { records: [] as any[], outbox: [] as any[] };
+  const result = await memoryRetain({ content: 'keputusan PM: lanjut audit' }, baseDeps(store));
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.reason, 'decision_authority_id_required');
+  assert.equal(store.records.length, 0);
+});
+
+test('DEC-1000 aligns classification with extraction: not decision, retained as continuity', async () => {
+  assert.equal(classifyMemoryRecordClass('DEC-1000 approved').recordClass, 'continuity');
+  assert.deepEqual(extractDecisionAuthorityIds('DEC-1000'), []);
+  const store = { records: [] as any[], outbox: [] as any[] };
+  const result = await memoryRetain({ content: 'DEC-1000 approved' }, baseDeps(store));
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.classification.recordClass, 'continuity');
+  assert.equal(store.records.length, 1);
 });
 
 test('memoryCheckpoint rejects missing evidence pointer', async () => {
@@ -557,6 +647,18 @@ test('memoryCheckpoint rejects changed content behind a reused idempotency key',
 
 test('memoryRecall returns PM-readable hit shape with mayTreatAsPassProof=false', async () => {
   const store = {
+    authorities: [
+      {
+        project_id: 'hermes',
+        decision_id: 'DEC-300',
+        event_id: '1',
+        idempotency_key: 'decision-ratified:hermes:DEC-300',
+        state: 'active',
+        supersedes_decision_id: null,
+        superseded_by_decision_id: null,
+        rationale: 'Classify memory hits',
+      },
+    ],
     records: [
       {
         id: 'mem_1',
@@ -621,8 +723,513 @@ test('memoryRecall returns PM-readable hit shape with mayTreatAsPassProof=false'
   assert.equal(decision!.mayTreatAsPassProof, false);
 });
 
+test('memoryRecall keeps decision hits only when every extracted authority resolves active (multi-ID fail-closed)', async () => {
+  const store = {
+    authorities: [
+      authorityRow('DEC-510'),
+      authorityRow('DEC-511'),
+    ],
+    records: [
+      {
+        id: 'mem_multi_active',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-510 and DEC-511 both active',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+      {
+        id: 'mem_multi_mixed',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-512 is superseded by DEC-513',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+      {
+        id: 'mem_unknown',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-599 unknown authority',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+    ],
+    outbox: [],
+  };
+  const result = await memoryRecall({ limit: 10 }, baseDeps(store));
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const keptIds = result.hits.map((h) => h.id);
+  assert.ok(keptIds.includes('mem_multi_active'));
+  assert.ok(!keptIds.includes('mem_multi_mixed'));
+  assert.ok(!keptIds.includes('mem_unknown'));
+  assert.ok(result.notes.some((n) => /excluded.*decision/i.test(n)));
+});
+
+test('memoryRecall excludes unknown/superseded decision hits and keeps non-decision hits', async () => {
+  const store = {
+    authorities: [
+      authorityRow('DEC-601', { state: 'superseded', superseded_by_decision_id: 'DEC-602' }),
+      authorityRow('DEC-602', { supersedes_decision_id: 'DEC-601' }),
+    ],
+    records: [
+      {
+        id: 'mem_superseded',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-601 old decision',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+      {
+        id: 'mem_plain',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'plain continuity note',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'continuity', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+    ],
+    outbox: [],
+  };
+  const result = await memoryRecall({ limit: 10 }, baseDeps(store));
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.hits.map((h) => h.id), ['mem_plain']);
+  assert.ok(result.notes.some((n) => /excluded.*decision/i.test(n)));
+});
+
+test('explicit includeSupersededDecisionAuthority annotates superseded decision hits with auditable metadata', async () => {
+  const store = {
+    authorities: [
+      authorityRow('DEC-701', { state: 'superseded', superseded_by_decision_id: 'DEC-702', supersedes_decision_id: 'DEC-700' }),
+      authorityRow('DEC-700', { state: 'superseded', superseded_by_decision_id: 'DEC-701' }),
+      authorityRow('DEC-702', { supersedes_decision_id: 'DEC-701' }),
+    ],
+    records: [
+      {
+        id: 'mem_sup_annotated',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-701 old decision',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+    ],
+    outbox: [],
+  };
+  const result = await memoryRecall(
+    { limit: 10, includeSupersededDecisionAuthority: true },
+    baseDeps(store),
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.hits.map((h) => h.id), ['mem_sup_annotated']);
+  const annotation = result.hits[0].decisionAuthority;
+  assert.ok(annotation);
+  assert.equal(annotation?.requestedId, 'DEC-701');
+  assert.equal(annotation?.isActive, false);
+  assert.equal(annotation?.supersededByDecisionId, 'DEC-702');
+  assert.equal(annotation?.activeAuthorityId, 'DEC-702');
+  assert.equal(annotation?.activeRationale, 'Rationale for DEC-702');
+  assert.deepEqual(
+    annotation?.predecessorChain.map((d) => [d.decisionId, d.state]),
+    [['DEC-701', 'superseded'], ['DEC-700', 'superseded']],
+  );
+  assert.ok(result.notes.some((n) => /includeSupersededDecisionAuthority=true/.test(n)));
+});
+
+test('explicit historical recall still excludes unknown IDs even when a sibling ID resolves', async () => {
+  const store = {
+    authorities: [
+      authorityRow('DEC-901', { state: 'superseded', superseded_by_decision_id: 'DEC-903' }),
+      authorityRow('DEC-903', { supersedes_decision_id: 'DEC-901' }),
+    ],
+    records: [
+      {
+        id: 'mem_mixed_unknown',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-901 and DEC-902 mixed',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+      {
+        id: 'mem_mixed_plain',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'plain note',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'continuity', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+    ],
+    outbox: [],
+  };
+  const result = await memoryRecall(
+    { limit: 10, includeSupersededDecisionAuthority: true },
+    baseDeps(store),
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.hits.map((h) => h.id), ['mem_mixed_plain']);
+  assert.ok(result.notes.some((n) => /excluded.*decision/i.test(n)));
+});
+
+test('memoryRecall degrades honestly when authority lookup fails: non-decision hits + warning, decision hits excluded', async () => {
+  const store = {
+    authorities: undefined,
+    records: [
+      {
+        id: 'mem_d_unknown',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-801 decision',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+      {
+        id: 'mem_p_ok',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'plain note',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'continuity', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+    ],
+    outbox: [],
+  };
+  const deps = baseDeps(store);
+  const pool = deps.getPool;
+  deps.getPool = async () => {
+    const client = await (await (pool as NonNullable<typeof pool>)())!.connect();
+    return {
+      connect: async () => ({
+        query: async (sql: string, params: unknown[] = []) => {
+          if (sql.includes('FROM decision_authority_store')) {
+            throw new Error('authority_store_down');
+          }
+          return (client as any).query(sql, params);
+        },
+        release: () => (client as any).release?.(),
+      }),
+      end: async () => {},
+      on: () => undefined,
+    };
+  };
+  const result = await memoryRecall({ limit: 10 }, deps);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.hits.map((h) => h.id), ['mem_p_ok']);
+  assert.ok(result.notes.some((n) => /authority lookup failed/i.test(n)));
+  assert.ok(result.notes.some((n) => /excluded.*decision/i.test(n)));
+});
+
+test('memoryRecall fills the requested limit past excluded decision rows (overfetch beyond SQL window)', async () => {
+  const authorities = [authorityRow('DEC-555', { state: 'superseded', superseded_by_decision_id: 'DEC-556' }), authorityRow('DEC-556', { supersedes_decision_id: 'DEC-555' })];
+  const records = [
+    {
+      id: 'mem_newest_excluded',
+      project_id: 'p',
+      project_slug: 'hermes',
+      kind: 'turn',
+      content: 'DEC-555 superseded decision (newest)',
+      evidence_ref: null,
+      verification_level: 'informational',
+      trust_tier: 'continuity',
+      session_id: null,
+      metadata: { recordClass: 'decision', isNewDecision: false },
+      forgotten_at: null,
+      created_at: '2026-08-06T11:05:00.000Z',
+      updated_at: '2026-08-06T11:05:00.000Z',
+    },
+    {
+      id: 'mem_eligible_1',
+      project_id: 'p',
+      project_slug: 'hermes',
+      kind: 'turn',
+      content: 'plain continuity one',
+      evidence_ref: null,
+      verification_level: 'informational',
+      trust_tier: 'continuity',
+      session_id: null,
+      metadata: { recordClass: 'continuity', isNewDecision: false },
+      forgotten_at: null,
+      created_at: '2026-08-06T11:04:00.000Z',
+      updated_at: '2026-08-06T11:04:00.000Z',
+    },
+    {
+      id: 'mem_eligible_2',
+      project_id: 'p',
+      project_slug: 'hermes',
+      kind: 'turn',
+      content: 'plain continuity two',
+      evidence_ref: null,
+      verification_level: 'informational',
+      trust_tier: 'continuity',
+      session_id: null,
+      metadata: { recordClass: 'continuity', isNewDecision: false },
+      forgotten_at: null,
+      created_at: '2026-08-06T11:03:00.000Z',
+      updated_at: '2026-08-06T11:03:00.000Z',
+    },
+  ];
+  const store = { authorities, records, outbox: [] };
+  const result = await memoryRecall({ limit: 2 }, baseDeps(store));
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.hitCount, 2);
+  assert.deepEqual(result.hits.map((h) => h.id), ['mem_eligible_1', 'mem_eligible_2']);
+});
+
+test('memoryRecall returns an honest note when the hard scan cap prevents filling the requested limit', async () => {
+  const authorities = [authorityRow('DEC-557', { state: 'superseded', superseded_by_decision_id: 'DEC-558' }), authorityRow('DEC-558', { supersedes_decision_id: 'DEC-557' })];
+  // 90 excluded decision rows + 1 eligible row. With limit=10 the bounded
+  // scan cap is max(limit*8, limit+16)=80 < 91, so the cap is the limiter.
+  const records: any[] = [];
+  for (let i = 0; i < 90; i++) {
+    records.push({
+      id: `mem_excluded_${i}`,
+      project_id: 'p',
+      project_slug: 'hermes',
+      kind: 'turn',
+      content: 'DEC-557 superseded decision',
+      evidence_ref: null,
+      verification_level: 'informational',
+      trust_tier: 'continuity',
+      session_id: null,
+      metadata: { recordClass: 'decision', isNewDecision: false },
+      forgotten_at: null,
+      created_at: new Date(Date.UTC(2026, 7, 6, 12, 0, 0) - (90 - i) * 1000).toISOString(),
+      updated_at: new Date(Date.UTC(2026, 7, 6, 12, 0, 0) - (90 - i) * 1000).toISOString(),
+    });
+  }
+  records.push({
+    id: 'mem_only_eligible',
+    project_id: 'p',
+    project_slug: 'hermes',
+    kind: 'turn',
+    content: 'the only eligible note',
+    evidence_ref: null,
+    verification_level: 'informational',
+    trust_tier: 'continuity',
+    session_id: null,
+    metadata: { recordClass: 'continuity', isNewDecision: false },
+    forgotten_at: null,
+    created_at: '2026-08-06T10:00:00.000Z',
+    updated_at: '2026-08-06T10:00:00.000Z',
+  });
+  const store = { authorities, records, outbox: [] };
+  const result = await memoryRecall({ limit: 10 }, baseDeps(store));
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.ok(result.hits.length < 10);
+  assert.ok(result.notes.some((n) => /scan cap/i.test(n)));
+});
+
+test('memoryRecall lookups decision authority once per project (batched, no N+1)', async () => {
+  const lookups = { count: 0 };
+  const store = {
+    authorities: [
+      authorityRow('DEC-521'),
+      authorityRow('DEC-522'),
+      authorityRow('DEC-523'),
+    ],
+    authorityLookups: lookups,
+    records: [
+      {
+        id: 'mem_n1_1',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-521 decision one',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+      {
+        id: 'mem_n1_2',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-522 decision two',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+      {
+        id: 'mem_n1_3',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-523 decision three',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+    ],
+    outbox: [],
+  };
+  const result = await memoryRecall({ limit: 10 }, baseDeps(store));
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(lookups.count, 1);
+  assert.equal(result.hitCount, 3);
+});
+
+test('decision authority annotations are bounded and secret-redacted', async () => {
+  const store = {
+    authorities: [
+      authorityRow('DEC-949', { state: 'superseded', superseded_by_decision_id: 'DEC-950' }),
+      authorityRow('DEC-950', {
+        state: 'superseded',
+        superseded_by_decision_id: 'DEC-951',
+        supersedes_decision_id: 'DEC-949',
+        rationale: 'Superseded rationale ' + 's'.repeat(600),
+      }),
+      authorityRow('DEC-951', {
+        supersedes_decision_id: 'DEC-950',
+        rationale: 'Active rationale with sk-ant-abcdefghijklmnopqrstuvwxyz secret ' + 'a'.repeat(800),
+      }),
+    ],
+    records: [
+      {
+        id: 'mem_bounded_annotation',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-950 old decision',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+    ],
+    outbox: [],
+  };
+  const result = await memoryRecall(
+    { limit: 10, includeSupersededDecisionAuthority: true },
+    baseDeps(store),
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const annotation = result.hits[0].decisionAuthority;
+  assert.ok(annotation);
+  assert.equal(annotation?.requestedId, 'DEC-950');
+  assert.equal(annotation?.isActive, false);
+  assert.equal(annotation?.activeAuthorityId, 'DEC-951');
+  assert.ok((annotation?.activeRationale.length ?? 0) <= DECISION_ANNOTATION_ACTIVE_RATIONALE_MAX);
+  assert.match(annotation?.activeRationale ?? '', /REDACTED/);
+  assert.ok(!(annotation?.activeRationale ?? '').includes('sk-ant-'));
+  assert.ok((annotation?.predecessorChain.length ?? 0) <= DECISION_ANNOTATION_CHAIN_MAX);
+  for (const entry of annotation?.predecessorChain ?? []) {
+    assert.ok(entry.rationale.length <= DECISION_ANNOTATION_CHAIN_RATIONALE_MAX);
+  }
+});
+
 test('memoryStatus returns counts + lastDecisions + lastBriefings', async () => {
   const store = {
+    authorities: [
+      {
+        project_id: 'hermes',
+        decision_id: 'DEC-400',
+        event_id: '1',
+        idempotency_key: 'decision-ratified:hermes:DEC-400',
+        state: 'active',
+        supersedes_decision_id: null,
+        superseded_by_decision_id: null,
+        rationale: 'Last decision',
+      },
+    ],
     records: [
       {
         id: 'mem_t',
@@ -691,6 +1298,251 @@ test('memoryStatus returns counts + lastDecisions + lastBriefings', async () => 
   assert.equal(result.lastDecisions[0].mayTreatAsPassProof, false);
   assert.equal(result.lastBriefings.length, 1);
   assert.equal(result.lastBriefings[0].recordClass, 'briefing');
+});
+
+test('memoryStatus gates lastDecisions through the same active-only authority check (superseded/unknown excluded)', async () => {
+  const store = {
+    authorities: [
+      authorityRow('DEC-800'),
+      authorityRow('DEC-801', { state: 'superseded', superseded_by_decision_id: 'DEC-802' }),
+      authorityRow('DEC-802', { supersedes_decision_id: 'DEC-801' }),
+    ],
+    records: [
+      {
+        id: 'mem_superseded_decision',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-801 superseded decision',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+      {
+        id: 'mem_unknown_decision',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-899 unknown decision',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:01:00.000Z',
+        updated_at: '2026-08-06T11:01:00.000Z',
+      },
+      {
+        id: 'mem_active_decision',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-800 active decision',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:02:00.000Z',
+        updated_at: '2026-08-06T11:02:00.000Z',
+      },
+      {
+        id: 'mem_brief',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'brief status: lanjut',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'briefing', isNewDecision: false, title: 'Brief' },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:03:00.000Z',
+        updated_at: '2026-08-06T11:03:00.000Z',
+      },
+    ],
+    outbox: [],
+  };
+  const result = await memoryStatus({}, baseDeps(store));
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.lastDecisions.map((h) => h.id), ['mem_active_decision']);
+  assert.deepEqual(result.lastBriefings.map((h) => h.id), ['mem_brief']);
+  assert.ok(result.notes.some((n) => /excluded.*decision/i.test(n)));
+});
+
+test('memoryRecall across multiple decision pages issues exactly one authority lookup and dedupes gate warnings', async () => {
+  const lookups = { count: 0 };
+  let pageQueries = 0;
+  // 79 unknown decision rows (excluded) followed by one eligible continuity row.
+  // limit=10 makes the bounded scan (scanCap=max(80,26)=80) page through four
+  // 20-row pages of excluded decision rows before the eligible row lands on the
+  // final page and the cap note fires with collected < limit.
+  const records: any[] = [];
+  for (let i = 0; i < 79; i++) {
+    records.push({
+      id: `mem_multi_excluded_${i}`,
+      project_id: 'p',
+      project_slug: 'hermes',
+      kind: 'turn',
+      content: 'DEC-777 unknown decision',
+      evidence_ref: null,
+      verification_level: 'informational',
+      trust_tier: 'continuity',
+      session_id: null,
+      metadata: { recordClass: 'decision', isNewDecision: false },
+      forgotten_at: null,
+      created_at: new Date(Date.UTC(2026, 7, 6, 12, 0, 0) - (79 - i) * 1000).toISOString(),
+      updated_at: new Date(Date.UTC(2026, 7, 6, 12, 0, 0) - (79 - i) * 1000).toISOString(),
+    });
+  }
+  records.push({
+    id: 'mem_multi_eligible',
+    project_id: 'p',
+    project_slug: 'hermes',
+    kind: 'turn',
+    content: 'the only eligible note',
+    evidence_ref: null,
+    verification_level: 'informational',
+    trust_tier: 'continuity',
+    session_id: null,
+    metadata: { recordClass: 'continuity', isNewDecision: false },
+    forgotten_at: null,
+    created_at: '2026-08-06T10:00:00.000Z',
+    updated_at: '2026-08-06T10:00:00.000Z',
+  });
+  const store = { authorities: [], authorityLookups: lookups, records, outbox: [] };
+  const deps = baseDeps(store);
+  const pool = deps.getPool;
+  deps.getPool = async () => {
+    const client = await (await (pool as NonNullable<typeof pool>)())!.connect();
+    return {
+      connect: async () => ({
+        query: async (sql: string, params: unknown[] = []) => {
+          const s = sql.replace(/\s+/g, ' ').trim();
+          if (s.includes('FROM memory_records') && s.includes('ORDER BY created_at DESC')) pageQueries += 1;
+          return (client as any).query(sql, params);
+        },
+        release: () => (client as any).release?.(),
+      }),
+      end: async () => {},
+      on: () => undefined,
+    };
+  };
+  const result = await memoryRecall({ limit: 10 }, deps);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(lookups.count, 1);
+  assert.ok(pageQueries > 1, `expected multiple recall pages, got ${pageQueries}`);
+  const warnings = result.notes.filter((n) => /excluded.*decision/i.test(n));
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(result.hits.map((h) => h.id), ['mem_multi_eligible']);
+  assert.ok(result.notes.some((n) => /scan cap/i.test(n)));
+});
+
+test('memoryStatus notes honest lastDecisions underfill when decision rows were excluded', async () => {
+  const store = {
+    authorities: [
+      authorityRow('DEC-801', { state: 'superseded', superseded_by_decision_id: 'DEC-802' }),
+      authorityRow('DEC-802', { supersedes_decision_id: 'DEC-801' }),
+    ],
+    records: [
+      {
+        id: 'mem_superseded_only',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-801 superseded decision',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+    ],
+    outbox: [],
+  };
+  const result = await memoryStatus({}, baseDeps(store));
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.lastDecisions, []);
+  assert.ok(result.notes.some((n) => /excluded.*decision/i.test(n)));
+  assert.ok(result.notes.some((n) => /lastDecisions underfilled/i.test(n)));
+});
+
+test('memoryStatus degrades honestly when authority lookup fails (lastDecisions empty, briefings kept)', async () => {
+  const store = {
+    authorities: undefined,
+    records: [
+      {
+        id: 'mem_s_d_unknown',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'DEC-810 decision',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'decision', isNewDecision: false },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:00:00.000Z',
+        updated_at: '2026-08-06T11:00:00.000Z',
+      },
+      {
+        id: 'mem_s_brief',
+        project_id: 'p',
+        project_slug: 'hermes',
+        kind: 'turn',
+        content: 'brief status: lanjut',
+        evidence_ref: null,
+        verification_level: 'informational',
+        trust_tier: 'continuity',
+        session_id: null,
+        metadata: { recordClass: 'briefing', isNewDecision: false, title: 'Brief' },
+        forgotten_at: null,
+        created_at: '2026-08-06T11:01:00.000Z',
+        updated_at: '2026-08-06T11:01:00.000Z',
+      },
+    ],
+    outbox: [],
+  };
+  const deps = baseDeps(store);
+  const pool = deps.getPool;
+  deps.getPool = async () => {
+    const client = await (await (pool as NonNullable<typeof pool>)())!.connect();
+    return {
+      connect: async () => ({
+        query: async (sql: string, params: unknown[] = []) => {
+          if (sql.includes('FROM decision_authority_store')) {
+            throw new Error('authority_store_down');
+          }
+          return (client as any).query(sql, params);
+        },
+        release: () => (client as any).release?.(),
+      }),
+      end: async () => {},
+      on: () => undefined,
+    };
+  };
+  const result = await memoryStatus({}, deps);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.lastDecisions, []);
+  assert.deepEqual(result.lastBriefings.map((h) => h.id), ['mem_s_brief']);
+  assert.ok(result.notes.some((n) => /authority lookup failed/i.test(n)));
+  assert.ok(result.notes.some((n) => /excluded.*decision/i.test(n)));
 });
 
 test('memoryForgetPlan/Apply safely reject when disabled', async () => {
