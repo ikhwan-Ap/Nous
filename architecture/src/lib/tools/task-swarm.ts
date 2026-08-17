@@ -18,6 +18,7 @@ import { buildContextPack, type ContextPackRole } from '../context/context-pack.
 import { trimContextByTokensDetailed } from '../context/tokenizer.js';
 import { runComposerJudgePool } from '../composer/composer-judge-pool.js';
 import { runExecutorPool } from '../persistence/executor-pool.js';
+import { digestLabel } from '../persistence/durable-executor-result.js';
 import { clamp } from '../core/utils.js';
 
 export type TaskSwarmRole = 'reviewer' | 'audit' | 'qa';
@@ -660,7 +661,24 @@ function writeTaskSwarmArtifact(deps: TaskSwarmDeps, opts: TaskSwarmOptions, res
   const dir = join(deps.hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'composer', 'file-review');
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${runId}.json`);
-  writeFileSync(file, JSON.stringify(result, null, 2));
+  writeFileSync(file, JSON.stringify({
+    schemaVersion: '1',
+    questionDigest: digestLabel(result.question),
+    summary: result.summary,
+    aggregate: {
+      conflictCount: result.aggregate.conflicts.length,
+      blockerTargetCount: result.aggregate.blockerTargets.length,
+      allowedFileCount: result.aggregate.allowedFiles.length,
+      executorReady: result.aggregate.executorReady,
+      judgeHealth: result.aggregate.judgeHealth,
+    },
+    scheduler: result.scheduler,
+    totalElapsedMs: result.totalElapsedMs,
+    frozenContext: result.frozenContext === true,
+    liveEvidenceAppended: result.liveEvidenceAppended === true,
+    contextTruncated: result.contextTruncated === true,
+    degraded: result.degraded === true,
+  }, null, 2));
   return file;
 }
 
@@ -680,12 +698,19 @@ async function persistTaskSwarmArtifact(deps: TaskSwarmDeps, opts: TaskSwarmOpti
       `INSERT INTO advisor_jobs (id, project_id, project_slug, question, pipeline, status, verdict, reason, pm_approved, run_mode, total_duration_ms, started_at, finished_at)
        VALUES ($1, $2, $3, $4, $5::jsonb, 'finished', $6, $7, false, 'parallel', $8, now(), now())
        ON CONFLICT (id) DO UPDATE SET status='finished', verdict=EXCLUDED.verdict, reason=EXCLUDED.reason, total_duration_ms=EXCLUDED.total_duration_ms, finished_at=now()`,
-      [jobId, projectId, deps.projectSlug, opts.question.slice(0, 4000), JSON.stringify([{ role: 'task_swarm', targets: result.summary.totalTasks }]), result.aggregate.executorReady ? 'pass' : 'needs_review', JSON.stringify(result.summary), result.totalElapsedMs],
+      [jobId, projectId, deps.projectSlug, digestLabel(opts.question), JSON.stringify([{ role: 'task_swarm', targets: result.summary.totalTasks }]), result.aggregate.executorReady ? 'pass' : 'needs_review', digestLabel(JSON.stringify(result.summary)), result.totalElapsedMs],
     );
     await client.query(
       `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata)
        VALUES ($1, $2, $3, $4, 'advisor_jobs', 'advisor', 'generated', $5, $6, $7, $8, $9::jsonb)`,
-      [artifactId, projectId, deps.projectSlug, jobId, result.artifactPath, computeFileDigest(result.artifactPath), getFileSizeBytes(result.artifactPath), computeRetentionUntil('advisor'), JSON.stringify({ source: 'task_swarm', aggregate: result.aggregate })],
+      [artifactId, projectId, deps.projectSlug, jobId, result.artifactPath, computeFileDigest(result.artifactPath), getFileSizeBytes(result.artifactPath), computeRetentionUntil('advisor'), JSON.stringify({
+        source: 'task_swarm',
+        conflictCount: result.aggregate.conflicts.length,
+        blockerTargetCount: result.aggregate.blockerTargets.length,
+        allowedFileCount: result.aggregate.allowedFiles.length,
+        executorReady: result.aggregate.executorReady,
+        judgeHealth: result.aggregate.judgeHealth,
+      })],
     );
     await client.query(
       `INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata) VALUES ($1, $2, $3, 'advisor_jobs', 'generated', $4::jsonb)`,

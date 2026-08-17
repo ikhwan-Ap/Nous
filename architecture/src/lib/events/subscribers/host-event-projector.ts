@@ -67,7 +67,7 @@ function validEventId(value: unknown): value is string {
   return typeof value === 'string' && /^\d+$/.test(value);
 }
 
-function validStoredProjection(
+export function validStoredProjection(
   value: unknown,
   projectId: string,
   relationalCursor: unknown,
@@ -127,12 +127,18 @@ function validStoredProjection(
   return true;
 }
 
+const WORKER_OWNED_LIFECYCLE_EVENTS = new Set([
+  'lifecycle:decision:ratified',
+  'lifecycle:evidence:verified',
+]);
+
 function applyEvent(state: LifecycleProjectionState, event: StoredHermesEvent): { applied: boolean; error?: string } {
   if (compareEventIds(event.id, state.lastEventId) <= 0) return { applied: false };
   if (
     event.eventType.startsWith('lifecycle:')
     && event.eventType !== 'lifecycle:plan:upserted'
     && event.eventType !== 'lifecycle:task:updated'
+    && !WORKER_OWNED_LIFECYCLE_EVENTS.has(event.eventType)
   ) return { applied: false, error: 'unsupported_lifecycle_event' };
 
   state.lastEventId = event.id;
@@ -217,6 +223,7 @@ export async function rebuildLifecycleProjection(
   const result = await withHermesEventClient(async (client) => {
     await client.query('BEGIN');
     try {
+      await client.query("SET LOCAL lock_timeout = '5s'");
       await client.query("SELECT pg_advisory_xact_lock(hashtext('nous:lifecycle-projector:v1'))");
       const selected = await client.query(
         `SELECT e.* FROM hermes_events e
@@ -265,6 +272,7 @@ export async function projectPendingLifecycleEvents(opts: {
   const result = await withHermesEventClient(async (client) => {
     await client.query('BEGIN');
     try {
+      await client.query("SET LOCAL lock_timeout = '5s'");
       await client.query("SELECT pg_advisory_xact_lock(hashtext('nous:lifecycle-projector:v1'))");
       const selected = await client.query(
         `SELECT e.* FROM hermes_events e

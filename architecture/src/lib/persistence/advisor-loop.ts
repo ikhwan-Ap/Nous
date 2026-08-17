@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { WORKER_JSON_CONTRACT_PROMPT, parseWorkerContract, writeWorkerArtifact, summarizeContract, runSafeExecutorCommands, applyWorkerPatches, restorePatchBackups, needsJudgeFromContracts, type PatchApplyResult, type WorkerContract } from '../integrations/worker-contract.js';
 import { planExternalWorkerBatches, runExternalWorkerBatchAsync, summarizeExternalWorkerEvidence, type ExternalWorkerAsyncRunner, type ExternalWorkerTool } from '../integrations/external-worker.js';
+import { digestLabel, projectDurableExternalWorkerEvidence } from './durable-executor-result.js';
 
 export type AdvisorStageRole = 'architect' | 'planner' | 'reviewer' | 'qa' | 'audit' | 'executor' | 'composer' | 'general';
 
@@ -212,7 +213,12 @@ async function runExternalWorkerStage(stage: AdvisorStageConfig, question: strin
       ? runSafeExecutorCommands(parsed.contract.commands || [], repoRoot, Boolean(opts.safeExecutor), opts.pack.repo.project || 'default')
       : [];
     const artifactPath = opts.artifactOnly && opts.runId
-      ? writeWorkerArtifact(root, opts.runId, `${stage.role}_${batch.id}`, index, { status: 'external-worker', evidence, patchResults, executorResults }, opts.pack.repo.project)
+      ? writeWorkerArtifact(root, opts.runId, `${stage.role}_${batch.id}`, index, {
+          status: 'external-worker',
+          evidence: projectDurableExternalWorkerEvidence(evidence),
+          patchCount: patchResults.length,
+          commandCount: executorResults.length,
+        }, opts.pack.repo.project)
       : undefined;
     if (!parsed.ok) {
       if (evidence.exitCode !== 0) {
@@ -358,7 +364,16 @@ async function runStage(stage: AdvisorStageConfig, llm: LlmClient, question: str
       ? runSafeExecutorCommands(parsed.contract.commands || [], repoRoot, Boolean(opts?.safeExecutor && canExecute), opts?.pack.repo.project || 'default')
       : [];
     const artifactPath = opts?.artifactOnly && opts.runId
-      ? writeWorkerArtifact(process.env.HERMES_ROOT || process.cwd(), opts.runId, stage.role, hops, { status: 'success', role: stage.role, model, durationMs, raw: result.answer, parsed, patchResults, executorResults }, opts.pack.repo.project)
+      ? writeWorkerArtifact(process.env.HERMES_ROOT || process.cwd(), opts.runId, stage.role, hops, {
+          status: 'success',
+          role: stage.role,
+          model,
+          durationMs,
+          answerDigest: digestLabel(result.answer),
+          parseStatus: parsed?.ok === true ? 'ok' : parsed ? 'error' : 'not_requested',
+          patchCount: patchResults.length,
+          commandCount: executorResults.length,
+        }, opts.pack.repo.project)
       : undefined;
     const answer = opts?.artifactOnly && parsed?.ok ? summarizeContract(parsed.contract) : result.answer;
     return { status: 'success', role: stage.role, model, answer, durationMs, contract: parsed?.ok ? parsed.contract : undefined, parseError: parsed && !parsed.ok ? parsed.reason : undefined, artifactPath, executorResults, patchResults };
@@ -367,7 +382,7 @@ async function runStage(stage: AdvisorStageConfig, llm: LlmClient, question: str
     const reason = err instanceof Error ? err.message : String(err);
     record('error', 0);
     const artifactPath = opts?.artifactOnly && opts.runId
-      ? writeWorkerArtifact(process.env.HERMES_ROOT || process.cwd(), opts.runId, stage.role, hops, { status: 'error', role: stage.role, model, durationMs, reason }, opts.pack.repo.project)
+      ? writeWorkerArtifact(process.env.HERMES_ROOT || process.cwd(), opts.runId, stage.role, hops, { status: 'error', role: stage.role, model, durationMs, errorCode: 'advisor_stage_failed', errorDigest: digestLabel(reason) }, opts.pack.repo.project)
       : undefined;
     return { status: 'error', role: stage.role, model, durationMs, reason, artifactPath };
   }
@@ -471,7 +486,15 @@ async function runAdvisorLoopInner(opts: AdvisorLoopOptions): Promise<AdvisorRun
     });
     if (opts.runId) {
       try {
-        writeWorkerArtifact(process.env.HERMES_ROOT || process.cwd(), opts.runId, 'executor', 99, { status: 'forced-commands', commands: forced, results: forcedResults }, pack.repo.project);
+        writeWorkerArtifact(process.env.HERMES_ROOT || process.cwd(), opts.runId, 'executor', 99, {
+          status: 'forced-commands',
+          commandDigests: forced.map(digestLabel),
+          results: forcedResults.map((result) => ({
+            commandDigest: digestLabel(String(result.command ?? '')),
+            exitCode: result.exitCode,
+            allowed: result.allowed,
+          })),
+        }, pack.repo.project);
       } catch {
         // best-effort artifact only
       }

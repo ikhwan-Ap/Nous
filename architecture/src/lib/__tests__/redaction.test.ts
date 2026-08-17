@@ -39,6 +39,25 @@ test('redactSecrets removes bare token formats and credential URLs', () => {
   }
 });
 
+test('redactSecrets redacts slack webhook URLs', () => {
+  const hook = 'https://hooks.slack.com/services/T00000000/B00000000/SyntheticNotARealToken00';
+  const r = redactSecrets(`post to ${hook} now`);
+  assert.ok(r.hits > 0);
+  assert.equal(r.redacted.includes(hook), false);
+  assert.match(r.redacted, /REDACTED_SLACK_WEBHOOK/);
+});
+
+test('redactSecrets keeps non-secret MODEL assignment intact', () => {
+  const r = redactSecrets('MODEL = synthetic-model-2026');
+  assert.match(r.redacted, /synthetic-model-2026/);
+});
+
+test('redactSecrets still redacts db_password lines and secret assignments', () => {
+  const r = redactSecrets('db_password: synthetic0password0value');
+  assert.equal(r.redacted.includes('synthetic0password0value'), false);
+  assert.ok(r.hits > 0);
+});
+
 test('looksLikeSecretPath flags env and key files', () => {
   assert.equal(looksLikeSecretPath('.env'), true);
   assert.equal(looksLikeSecretPath('config/.env.production'), true);

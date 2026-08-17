@@ -1,11 +1,22 @@
 import { spawn } from 'child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'fs';
 import { dirname, join, resolve } from 'path';
+import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { type ExecutorPoolInput, type ExecutorPoolResult } from './executor-pool.js';
 import { persistExecutorJobQueued } from './executor-persistence.js';
 import { emitHermesEvent } from '../events/index.js';
 import { DEFAULT_JOB_POLL_INTERVAL_MS, enrichJobProgress, type HermesJobProgress } from './job-progress.js';
+import { digestLabel, taskDigestLabel } from './durable-executor-result.js';
 
 type ExecutorDispatchInput = ExecutorPoolInput & { hermesRoot: string };
 
@@ -13,7 +24,7 @@ type StoredJob = {
   jobId: string;
   status: 'queued' | 'running' | 'finished' | 'failed';
   projectSlug: string;
-  task: string;
+  taskDigest: string;
   allowedFiles: string[];
   createdAt: string;
   updatedAt: string;
@@ -27,6 +38,12 @@ type StoredJob = {
 
 function safeSlug(projectSlug: string): string {
   return (projectSlug || '_hermes').replace(/[^a-z0-9_-]/gi, '_');
+}
+
+// jobId is interpolated into a filesystem path; anything outside this charset
+// (separators, `..`, NUL) could escape the jobs directory.
+function isSafeJobId(jobId: string): boolean {
+  return /^[A-Za-z0-9_.:-]{1,160}$/.test(jobId);
 }
 
 function jobsDir(hermesRoot: string, projectSlug: string): string {
@@ -49,8 +66,35 @@ function jobPath(hermesRoot: string, projectSlug: string, jobId: string): string
   return join(jobsDir(hermesRoot, projectSlug), `${jobId}.json`);
 }
 
+export function writeExecutorJobStatus(
+  path: string,
+  payload: Record<string, unknown>,
+): void {
+  const temporary = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify(payload, null, 2), 'utf8');
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        renameSync(temporary, path);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (attempt >= 9 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) {
+          throw error;
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+    }
+  } finally {
+    try { unlinkSync(temporary); } catch { /* already published or never written */ }
+  }
+}
+
 function save(hermesRoot: string, job: StoredJob): void {
-  writeFileSync(jobPath(hermesRoot, job.projectSlug, job.jobId), JSON.stringify(job, null, 2), 'utf8');
+  writeExecutorJobStatus(
+    jobPath(hermesRoot, job.projectSlug, job.jobId),
+    job,
+  );
 }
 
 function codeRoot(): string {
@@ -63,13 +107,13 @@ export async function dispatchExecutorJob(input: ExecutorDispatchInput): Promise
   const now = new Date().toISOString();
   const dir = jobsDir(input.hermesRoot, projectSlug);
   const statusPath = join(dir, `${jobId}.json`);
-  const inputPath = join(dir, `${jobId}.input.json`);
+  const inputPath = join(mkdtempSync(join(tmpdir(), 'nous-executor-')), 'input.json');
   const resultPath = join(dir, `${jobId}.result.json`);
   const job: StoredJob = {
     jobId,
     status: 'queued',
     projectSlug,
-    task: (input.task || '').slice(0, 4000),
+    taskDigest: taskDigestLabel(input.task || ''),
     allowedFiles: input.allowedFiles,
     createdAt: now,
     updatedAt: now,
@@ -93,11 +137,11 @@ export async function dispatchExecutorJob(input: ExecutorDispatchInput): Promise
     subjectId: jobId,
     payload: {
       jobId,
-      task: (input.task || '').slice(0, 200),
+      taskDigest: taskDigestLabel(input.task || ''),
       projectSlug,
       allowedFilesCount: input.allowedFiles.length,
       pmApproved: input.pmApproved,
-      approvalScope: input.approvalScope,
+      approvalScopeDigest: digestLabel(input.approvalScope),
       externalWorkers: input.externalWorkers === true,
     },
   }, { ensureSchema: true }).catch((err) => {
@@ -122,6 +166,7 @@ export async function dispatchExecutorJob(input: ExecutorDispatchInput): Promise
 }
 
 export function getExecutorJobStatus(jobId: string, hermesRoot: string): ReturnType<typeof enrichJobProgress> {
+  if (!isSafeJobId(jobId)) return enrichJobProgress({ jobId, status: 'missing' });
   for (const projectSlug of projectDirs(hermesRoot)) {
     const path = join(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'executor-jobs', `${jobId}.json`);
     if (existsSync(path)) return enrichJobProgress(JSON.parse(readFileSync(path, 'utf8')) as StoredJob);

@@ -187,7 +187,9 @@ test('task_swarm: persists aggregate artifact when requested', async () => {
     assert.ok(result.artifactPath);
     assert.ok(existsSync(result.artifactPath || ''));
     assert.equal(result.artifactPath, join(repo, 'projects', 'test-project', 'runtime', 'evidence', 'composer', 'file-review', 'test-run.json'));
-    assert.match(readFileSync(result.artifactPath || '', 'utf8'), /Review and persist/);
+    const artifact = readFileSync(result.artifactPath || '', 'utf8');
+    assert.equal(artifact.includes('Review and persist'), false);
+    assert.match(artifact, /"questionDigest": "sha256:[a-f0-9]{64}"/);
     assert.deepEqual(result.persistence, { ok: false, error: 'no_database_url' });
   } finally {
     if (oldDatabaseUrl === undefined) delete process.env.HERMES_DATABASE_URL;

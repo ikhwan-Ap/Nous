@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from 'crypto';
+import { digestLabel, projectDurableExecutorResult, taskDigestLabel } from './durable-executor-result.js';
 import {
   getPool,
   withClient,
@@ -40,9 +41,9 @@ export async function persistExecutorJobQueued(opts: {
         opts.jobId,
         projectId,
         opts.projectSlug,
-        opts.task.slice(0, 4000),
+        taskDigestLabel(opts.task),
         opts.pmApproved,
-        opts.approvalScope ?? null,
+        opts.approvalScope ? digestLabel(opts.approvalScope) : null,
         JSON.stringify(opts.allowedFiles),
       ],
     );
@@ -77,14 +78,15 @@ export async function persistExecutorJobFinished(
   try {
     client = await (pool as any).connect();
     const projectId = await resolveProjectId(client, projectSlug);
+    const durableResult = projectDurableExecutorResult(result);
     await client.query('BEGIN');
 
     await client.query(
       `UPDATE executor_jobs SET status='finished', result=$2::jsonb, worker_judge=$3::jsonb, updated_at=now(), finished_at=now() WHERE id=$1`,
       [
         jobId,
-        JSON.stringify(result),
-        JSON.stringify(result.workerJudge ?? result.judge ?? {}),
+        JSON.stringify(durableResult),
+        JSON.stringify(durableResult.workerJudge ?? durableResult.judge),
       ],
     );
 
@@ -124,10 +126,10 @@ export async function persistExecutorJobFinished(
 export async function persistExecutorJobFailed(jobId: string, reason: string): Promise<PersistResult> {
   return withClient(async (client) => {
     await client.query(
-      `UPDATE executor_jobs SET status='failed', updated_at=now(), finished_at=now() WHERE id=$1`,
-      [jobId],
+      `UPDATE executor_jobs SET status='failed', result=$2::jsonb, updated_at=now(), finished_at=now() WHERE id=$1`,
+      [jobId, JSON.stringify({ schemaVersion: '1', status: 'failed', errorCode: 'executor_failed', errorDigest: taskDigestLabel(reason) })],
     );
-    console.error(`[executor-persistence] job ${jobId} failed: ${reason.slice(0, 200)}`);
+    console.error(`[executor-persistence] job ${jobId} failed errorCode=executor_failed`);
   });
 }
 

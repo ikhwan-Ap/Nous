@@ -1,6 +1,7 @@
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
+import { projectDurableComposerResult } from '../persistence/durable-executor-result.js';
 import { prioritizedTrim } from '../context/tokenizer.js';
 import { consolidateReports, normalizeAuditReport, type ConsolidatedAuditReport, type NormalizedAuditReport } from './audit-normalizer.js';
 import { buildExecutorTaskPack, buildPatchPlan, type ExecutorTaskPack, type PatchPlan } from './audit-patch-planner.js';
@@ -216,22 +217,7 @@ async function composerJudgeBatch(input: {
     'Detect hallucinated paths, role conflicts, invalid severity, and missing evidence.',
     'Return final verdict: PASS, FAIL, or NEEDS_PM_REVIEW. Include confidence 0-100 and 1-3 reasons.',
   ].join('\n');
-  const projectSlug = input.projectSlug.replace(/[^a-z0-9_-]/gi, '_');
-  const safeBatch = input.files.join('_').replace(/[^a-z0-9_.-]/gi, '_').slice(0, 80);
-  const judgeInputDir = join(input.hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'composer', 'judge-inputs', `batch_audit_${Date.now()}_${safeBatch}`);
-  const artifactPaths: string[] = [];
-  try {
-    mkdirSync(judgeInputDir, { recursive: true });
-    for (const r of input.results) {
-      const filePath = join(judgeInputDir, `${r.role}.md`);
-      writeFileSync(filePath, [`# ${r.role} batch output`, `Status: ${r.status}`, '', r.summary].join('\n'), 'utf8');
-      artifactPaths.push(filePath);
-    }
-  } catch {
-    // Non-fatal: judge falls back to context string.
-  }
-
-const judged = await runComposerJudgePool({
+  const judged = await runComposerJudgePool({
     hermesRoot: input.hermesRoot,
     llm: input.llm,
     question: input.question,
@@ -279,7 +265,7 @@ function writeBatchAuditArtifact(hermesRoot: string, projectSlug: string, result
   const dir = join(hermesRoot, 'projects', safeSlug, 'runtime', 'evidence', 'composer', 'batch-audit');
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `batch_audit_${Date.now()}_${randomUUID().slice(0, 8)}.json`);
-  writeFileSync(file, JSON.stringify(result, null, 2), 'utf8');
+  writeFileSync(file, JSON.stringify(projectDurableComposerResult(result), null, 2), 'utf8');
   return file;
 }
 

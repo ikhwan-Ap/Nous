@@ -1,0 +1,458 @@
+/**
+ * Milestone worker (continuity memory projection).
+ *
+ * Consumes durable lifecycle events from the immutable hermes_events ledger
+ * and stores BOUNDED continuity memory ONLY when projected lifecycle state
+ * changes meaningfully: started | blocked | resumed | completed | decision
+ * ratified | evidence verified | session ended with progress. NEVER on reads,
+ * polls, grep, routine tool calls, or unchanged status.
+ *
+ * Design (mirrors decision-invalidation-worker.ts):
+ *  - LLM-free, deterministic, idempotent. Replay of the same event is inert.
+ *  - Worker-owned per-project cursor (`milestone_projection_cursor`) is the
+ *    only position; hermes_events.consumed_at is NEVER touched.
+ *  - Milestone rows reuse the EXISTING memory_records table (same
+ *    idempotency_key unique index that memory_retain uses). No new memory
+ *    table. The worker writes directly via withHermesEventClient (worker-
+ *    scoped HERMES_WORKER_DATABASE_URL only) — it does NOT call memoryRetain,
+ *    which uses the shared HERMES_DATABASE_URL pool and would violate worker
+ *    isolation. The idempotency_key ON CONFLICT DO NOTHING pattern is the
+ *    same machinery.
+ *  - Idempotency key = milestone:<projectId>:<eventId>:<transitionKind> —
+ *    derived from event identity, NEVER timestamps or randomness.
+ *  - Summary ≤500 chars; larger bodies become truncated pointers, never
+ *    inline. Raw prompt/transcript/stdout/stderr bodies are rejected (no
+ *    write). Secret-bearing content is redacted via existing redactSecrets.
+ *
+ * Anti-halu: memory is continuity only, never PASS proof.
+ */
+
+import { randomUUID } from 'node:crypto';
+import { normalizeStoredHermesEvent, withHermesEventClient } from '../events/store.js';
+import type { StoredHermesEvent } from '../events/types.js';
+import { findForbiddenPayloadKey } from '../lifecycle/contracts.js';
+import { redactSecrets } from '../security/redaction.js';
+
+export const MILESTONE_SUMMARY_MAX_CHARS = 500;
+
+export const MILESTONE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS milestone_projection_cursor (
+  project_id TEXT PRIMARY KEY,
+  last_event_id BIGINT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+`;
+
+/** Event types that COULD produce a milestone (noise filtering happens in classify). */
+export const MILESTONE_MEANINGFUL_EVENT_TYPES = [
+  'lifecycle:task:updated',
+  'lifecycle:decision:ratified',
+  'host:session:ended',
+  'lifecycle:evidence:verified',
+] as const;
+
+export type MilestoneTransitionKind =
+  | 'started'
+  | 'blocked'
+  | 'resumed'
+  | 'completed'
+  | 'decision_ratified'
+  | 'evidence_verified'
+  | 'session_ended_with_progress';
+
+export type MilestoneWrite = {
+  projectId: string;
+  eventId: string;
+  taskId: string | null;
+  sessionId: string | null;
+  transitionKind: MilestoneTransitionKind;
+  /** The raw task status from the payload (null for non-task transitions). */
+  taskStatus: string | null;
+  /** Bounded, secret-redacted summary (≤500 chars). */
+  content: string;
+  /** True when the original body exceeded 500 chars and was truncated to a pointer. */
+  isPointer: boolean;
+  /** Stable replay key derived from event identity + transition. */
+  idempotencyKey: string;
+};
+
+export type MilestonePlan =
+  | { ok: true; deduped: boolean; write: MilestoneWrite | null }
+  | { ok: false; error: string };
+
+export type MilestoneBatchResult =
+  | {
+      ok: true;
+      eventsProcessed: number;
+      milestonesWritten: number;
+      deduped: number;
+      lastEventId: string;
+    }
+  | { ok: false; error: string };
+
+const EVENT_ID_RE = /^\d+$/;
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function compareEventIds(left: string, right: string): number {
+  const a = BigInt(left);
+  const b = BigInt(right);
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Derive a stable idempotency key from event identity — NEVER timestamps or
+ * randomness. Same (projectId, eventId, transitionKind) always converges to
+ * one key, so replays are inert.
+ */
+export function milestoneIdempotencyKey(
+  projectId: string,
+  eventId: string,
+  transitionKind: MilestoneTransitionKind,
+): string {
+  return `milestone:${projectId}:${eventId}:${transitionKind}`;
+}
+
+/**
+ * Classify whether an event represents a meaningful lifecycle transition.
+ * Returns the raw transition kind, or null for noise (routine tool calls,
+ * polls, reads, pending/failed/cancelled statuses).
+ *
+ * Note: `started` may be upgraded to `resumed` by planMilestone when the
+ * prior task status was `blocked`.
+ */
+export function classifyMilestoneEvent(event: {
+  eventType: string;
+  payload: unknown;
+}): MilestoneTransitionKind | null {
+  if (event.eventType === 'lifecycle:decision:ratified') return 'decision_ratified';
+  if (event.eventType === 'lifecycle:evidence:verified') return 'evidence_verified';
+  if (event.eventType === 'host:session:ended') return 'session_ended_with_progress';
+
+  if (event.eventType === 'lifecycle:task:updated') {
+    const payload = asRecord(event.payload);
+    const status = payload?.status;
+    if (status === 'started') return 'started';
+    if (status === 'blocked') return 'blocked';
+    if (status === 'completed') return 'completed';
+    // pending / failed / cancelled / unknown = noise
+    return null;
+  }
+
+  // All other event types (executor:*, agent:*, composer:*, etc.) = noise
+  return null;
+}
+
+/**
+ * Build a bounded, secret-redacted summary for a milestone write.
+ * Bodies larger than 500 chars are truncated to a pointer; the full body is
+ * never stored inline.
+ */
+function buildMilestoneContent(
+  event: StoredHermesEvent,
+  transitionKind: MilestoneTransitionKind,
+): { content: string; isPointer: boolean } {
+  const payload = asRecord(event.payload) ?? {};
+  const taskId = event.taskId ?? event.subjectId ?? 'unknown';
+
+  let body: string;
+  switch (transitionKind) {
+    case 'decision_ratified': {
+      const decisionId = String(payload?.decisionId ?? event.subjectId ?? 'unknown');
+      const rationale = String(payload?.rationale ?? '');
+      body = `Decision ${decisionId} ratified: ${rationale}`;
+      break;
+    }
+    case 'evidence_verified': {
+      const evidenceId = String(payload?.evidenceId ?? event.subjectId ?? taskId);
+      body = `Evidence ${evidenceId} verified`;
+      break;
+    }
+    case 'session_ended_with_progress': {
+      body = `Session ${event.sessionId ?? 'unknown'} ended with progress`;
+      break;
+    }
+    default: {
+      body = `Task ${taskId} transitioned to ${transitionKind}`;
+      break;
+    }
+  }
+
+  // Redact secrets via existing machinery (same as boundedStorableContent).
+  const { redacted } = redactSecrets(body);
+
+  if (redacted.length <= MILESTONE_SUMMARY_MAX_CHARS) {
+    return { content: redacted, isPointer: false };
+  }
+  // Oversized: truncate to pointer, never inline the full body.
+  const pointer = `${redacted.slice(0, MILESTONE_SUMMARY_MAX_CHARS - 1).trimEnd()}…`;
+  return { content: pointer, isPointer: true };
+}
+
+/**
+ * Pure, replay-idempotent plan for one lifecycle event against the current
+ * task-status state. Noise events (routine tool calls, unchanged status,
+ * raw prompt/transcript bodies) produce no write. Replays of an already-seen
+ * event return `deduped: true` with no write.
+ */
+export function planMilestone(
+  event: StoredHermesEvent,
+  state: {
+    taskStatuses: Map<string, string>;
+    seenEventIds: Set<string>;
+    seenKeys: Set<string>;
+  },
+): MilestonePlan {
+  if (!event.projectId) return { ok: false, error: 'missing_project_id' };
+  if (!EVENT_ID_RE.test(event.id)) return { ok: false, error: 'invalid_event_id' };
+
+  // Replay dedup by ledger event identity FIRST — before classification, so a
+  // replayed event is never mistaken for "unchanged status" noise (its own
+  // write already updated the task status) and never double-counts.
+  if (state.seenEventIds.has(event.id)) {
+    return { ok: true, deduped: true, write: null };
+  }
+
+  const rawKind = classifyMilestoneEvent(event);
+  if (!rawKind) return { ok: true, deduped: false, write: null };
+
+  // Reject raw prompt/transcript/stdout/stderr bodies (defensive — these
+  // should not produce continuity memory).
+  if (findForbiddenPayloadKey(event.payload) !== null) {
+    return { ok: true, deduped: false, write: null };
+  }
+
+  let transitionKind = rawKind;
+  let taskStatus: string | null = null;
+  const taskId = event.taskId ?? event.subjectId;
+
+  if (rawKind === 'started' || rawKind === 'blocked' || rawKind === 'completed') {
+    const payload = asRecord(event.payload);
+    const status = payload?.status;
+    taskStatus = typeof status === 'string' ? status : null;
+
+    const prior = taskId ? state.taskStatuses.get(taskId) : undefined;
+    // Unchanged status = no meaningful transition → no write.
+    if (prior === taskStatus) {
+      return { ok: true, deduped: false, write: null };
+    }
+    // State-aware mapping: blocked → started = resumed.
+    if (rawKind === 'started' && prior === 'blocked') {
+      transitionKind = 'resumed';
+    }
+  }
+
+  const idempotencyKey = milestoneIdempotencyKey(event.projectId, event.id, transitionKind);
+
+  // Replay dedup: same event identity already produced a milestone.
+  if (state.seenKeys.has(idempotencyKey)) {
+    return { ok: true, deduped: true, write: null };
+  }
+
+  const { content, isPointer } = buildMilestoneContent(event, transitionKind);
+
+  const write: MilestoneWrite = {
+    projectId: event.projectId,
+    eventId: event.id,
+    taskId,
+    sessionId: event.sessionId,
+    transitionKind,
+    taskStatus,
+    content,
+    isPointer,
+    idempotencyKey,
+  };
+
+  return { ok: true, deduped: false, write };
+}
+
+/**
+ * Project a batch of stored lifecycle events (already ordered by ledger id)
+ * into planned milestone writes. Pure and replay-safe: applies each event to
+ * the running in-memory state so that a batch containing both a `blocked`
+ * and its `started` (resumed) converges. Noise events advance the cursor
+ * without producing writes.
+ */
+export function projectMilestoneEvents(
+  events: StoredHermesEvent[],
+  initial: { taskStatuses: Map<string, string> },
+): {
+  writes: MilestoneWrite[];
+  applied: number;
+  deduped: number;
+  lastEventId: string;
+  state: { taskStatuses: Map<string, string> };
+} {
+  const taskStatuses = new Map(initial.taskStatuses);
+  const seenEventIds = new Set<string>();
+  const seenKeys = new Set<string>();
+  const writes: MilestoneWrite[] = [];
+  let applied = 0;
+  let deduped = 0;
+  let lastEventId = '0';
+
+  for (const event of [...events].sort((left, right) => compareEventIds(left.id, right.id))) {
+    const plan = planMilestone(event, { taskStatuses, seenEventIds, seenKeys });
+    if (!plan.ok) throw new Error(plan.error);
+
+    if (plan.deduped) {
+      deduped++;
+      lastEventId = event.id;
+      continue;
+    }
+
+    if (plan.write) {
+      writes.push(plan.write);
+      seenKeys.add(plan.write.idempotencyKey);
+      if (plan.write.taskStatus && plan.write.taskId) {
+        taskStatuses.set(plan.write.taskId, plan.write.taskStatus);
+      }
+      applied++;
+    }
+    // Track every processed event id so replays within the batch dedupe by
+    // identity even when the write is suppressed as noise/unchanged-status.
+    seenEventIds.add(event.id);
+
+    // Cursor advances past ALL processed events (including noise), so they
+    // are never re-selected on the next run.
+    lastEventId = event.id;
+  }
+
+  return { writes, applied, deduped, lastEventId, state: { taskStatuses } };
+}
+
+type QueryClient = { query(sql: string, params?: unknown[]): Promise<{ rows: any[] }>; release?(): void };
+
+/**
+ * Consume the next batch of lifecycle events for a project using the
+ * worker-owned cursor. Serializes workers with an advisory lock, advances
+ * the cursor only after memory writes commit, and never touches
+ * hermes_events.consumed_at. Writes milestone rows to the existing
+ * memory_records table via idempotency_key ON CONFLICT DO NOTHING.
+ */
+export async function projectPendingMilestones(opts: {
+  projectId: string;
+  databaseUrl?: string;
+  limit?: number;
+  client?: QueryClient;
+}): Promise<MilestoneBatchResult> {
+  const projectId = opts.projectId;
+  if (!projectId) return { ok: false, error: 'missing_project_id' };
+  const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
+  const databaseUrl = opts.databaseUrl ?? process.env.HERMES_WORKER_DATABASE_URL ?? '';
+
+  const result = await withHermesEventClient(async (client) => {
+    await client.query('BEGIN');
+    try {
+      await client.query("SET LOCAL lock_timeout = '5s'");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('nous:milestone:v1'))");
+
+      const cursorRows = await client.query(
+        'SELECT last_event_id::text AS last_event_id FROM milestone_projection_cursor WHERE project_id = $1 FOR UPDATE',
+        [projectId],
+      );
+      const cursor = cursorRows.rows[0]?.last_event_id ?? '0';
+
+      const selected = await client.query(
+        `SELECT e.* FROM hermes_events e
+         WHERE e.project_id = $1
+           AND e.event_type = ANY($2::varchar[])
+           AND e.id > $3::bigint
+         ORDER BY e.id ASC
+         LIMIT $4
+         FOR UPDATE OF e`,
+        [projectId, [...MILESTONE_MEANINGFUL_EVENT_TYPES], cursor, limit],
+      );
+      const events = selected.rows.map(normalizeStoredHermesEvent);
+      if (events.length === 0) {
+        await client.query('COMMIT');
+        return { eventsProcessed: 0, milestonesWritten: 0, deduped: 0, lastEventId: cursor };
+      }
+
+      for (const event of events) {
+        if (event.projectId !== projectId) throw new Error('mixed_project_ids');
+      }
+
+      const projected = projectMilestoneEvents(events, { taskStatuses: new Map() });
+
+      let milestonesWritten = 0;
+      for (const write of projected.writes) {
+        const id = `mem_${randomUUID().replace(/-/g, '')}`;
+        const inserted = await client.query(
+          `INSERT INTO memory_records (
+             id, idempotency_key, project_id, project_slug, kind, content, evidence_ref,
+             verification_level, trust_tier, session_id, metadata, created_at, updated_at
+           ) VALUES ($1,$2,NULL,$3,'turn',$4,NULL,'informational','continuity',$5,$6::jsonb,NOW(),NOW())
+           ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+           RETURNING id`,
+          [
+            id,
+            write.idempotencyKey,
+            projectId,
+            write.content,
+            write.sessionId,
+            JSON.stringify({
+              source: 'milestone_worker',
+              transitionKind: write.transitionKind,
+              eventId: write.eventId,
+              taskId: write.taskId,
+              taskStatus: write.taskStatus,
+              isPointer: write.isPointer,
+              recordClass: 'continuity',
+              claimsLivePass: false,
+            }),
+          ],
+        );
+        let recordId = inserted.rows[0]?.id ? String(inserted.rows[0].id) : '';
+        if (!recordId) {
+          // Deduped by idempotency_key — existing row, no new write.
+          const existing = await client.query(
+            'SELECT id FROM memory_records WHERE idempotency_key = $1',
+            [write.idempotencyKey],
+          );
+          recordId = existing.rows[0]?.id ? String(existing.rows[0].id) : '';
+        } else {
+          // New row: acknowledge outbox as sent (matches memory-hybrid pattern).
+          const outboxId = `mob_${randomUUID().replace(/-/g, '')}`;
+          await client.query(
+            `INSERT INTO memory_outbox (
+               id, record_id, target, status, attempts, last_error, created_at, updated_at, sent_at
+             ) VALUES ($1,$2,'postgres','sent',1,NULL,NOW(),NOW(),NOW())`,
+            [outboxId, recordId],
+          );
+          milestonesWritten++;
+        }
+      }
+
+      if (projected.lastEventId !== '0') {
+        await client.query(
+          `INSERT INTO milestone_projection_cursor (project_id, last_event_id, updated_at)
+           VALUES ($1, $2::bigint, NOW())
+           ON CONFLICT (project_id) DO UPDATE SET
+             last_event_id = EXCLUDED.last_event_id,
+             updated_at = NOW()`,
+          [projectId, projected.lastEventId],
+        );
+      }
+
+      await client.query('COMMIT');
+      return {
+        eventsProcessed: events.length,
+        milestonesWritten,
+        deduped: projected.deduped,
+        lastEventId: projected.lastEventId,
+      };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    }
+  }, databaseUrl, opts.client);
+
+  return result.ok
+    ? { ok: true, ...result.value }
+    : { ok: false, error: result.error };
+}

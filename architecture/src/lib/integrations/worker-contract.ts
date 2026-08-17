@@ -7,6 +7,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from 'fs';
 import { join, dirname, normalize, isAbsolute, relative, resolve, sep } from 'path';
 import { execFileSync } from 'child_process';
+import { createHash } from 'crypto';
 
 export type WorkerPatch = {
   path: string;
@@ -38,7 +39,10 @@ export type PatchApplyResult = {
   reason?: string;
   originalChars?: number;
   newChars?: number;
-  backupContent?: string;
+  /** On-disk scratch copy of the pre-edit body. Pointer only — the body itself must never be persisted. */
+  backupPath?: string;
+  /** sha256 of the pre-edit body; safe to store in executor_jobs.result. */
+  backupDigest?: string;
 };
 
 export type CommandResult = {
@@ -241,6 +245,25 @@ export function needsJudgeFromContracts(contracts: WorkerContract[], minConfiden
   return false;
 }
 
+function sha256(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+/** Store the pre-edit body in job-scoped scratch and return its path. */
+function writePatchBackup(
+  repoRoot: string,
+  runId: string,
+  projectSlug: string,
+  normalizedPath: string,
+  content: string,
+): string {
+  const dir = join(repoRoot, '.hermes', 'advisor-runs', projectSlug, runId.replace(/[\\/]/g, '-'), 'patch-backups');
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  const backupPath = join(dir, `${sha256(normalizedPath).slice(0, 16)}.bak`);
+  writeFileSync(backupPath, content, 'utf8');
+  return backupPath;
+}
+
 export function applyWorkerPatches(
   patches: WorkerPatch[],
   repoRoot: string,
@@ -315,13 +338,18 @@ export function applyWorkerPatches(
       }
 
       const newContent = content.replace(patch.oldString, patch.newString);
+      // The pre-edit body may contain credentials, so it goes to job-scoped scratch on disk;
+      // only the pointer + digest travel in the result that gets persisted to executor_jobs.result.
+      const backupPath = writePatchBackup(repoRoot, runId, projectSlug, normalizedPath, content);
       writeFileSync(absPath, newContent, 'utf8');
       results.push({
         path: normalizedPath,
         applied: true,
         originalChars,
         newChars: newContent.length,
-        backupContent: content,
+        backupPath,
+        backupDigest: sha256(content),
+        reason: `backup:${backupPath}`,
       });
     } catch (err) {
       results.push({
@@ -414,10 +442,12 @@ export function summarizeContract(contract: WorkerContract): string {
 
 export function restorePatchBackups(results: PatchApplyResult[], repoRoot: string): PatchApplyResult[] {
   return results.map((result) => {
-    if (!result.applied || result.backupContent === undefined) return { ...result, applied: false, reason: result.reason || 'no backup' };
+    if (!result.applied || !result.backupPath || !existsSync(result.backupPath)) return { ...result, applied: false, reason: 'no backup' };
     const target = resolve(repoRoot, result.path);
     if (!normalize(target).startsWith(normalize(repoRoot))) return { ...result, applied: false, reason: 'Path traversal detected: escapes repo root.' };
-    writeFileSync(target, result.backupContent, 'utf8');
+    const backup = readFileSync(result.backupPath, 'utf8');
+    if (result.backupDigest && sha256(backup) !== result.backupDigest) return { ...result, applied: false, reason: 'backup digest mismatch' };
+    writeFileSync(target, backup, 'utf8');
     return { ...result, applied: true };
   });
 }

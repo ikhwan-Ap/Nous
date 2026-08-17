@@ -1,0 +1,379 @@
+/**
+ * Payload janitor - reference-safe filesystem payload deletion lane.
+ *
+ * This is the follow-up lane the retention worker hands off to
+ * (payload_status='pending_deletion'): it consumes artifact_registry rows
+ * that are BOTH lifecycle_state='expired' AND flagged pending_deletion, and
+ * deletes ONLY the filesystem payload bytes. The registry row, digest, and
+ * every prior artifact_events history row are DURABLE - never deleted here.
+ *
+ * Safety rules:
+ *  - Worker-scoped database URL only: HERMES_WORKER_DATABASE_URL, never
+ *    HERMES_DATABASE_URL. Empty URL fails closed BEFORE any query.
+ *  - Fail CLOSED on reference authority: every required reference table is
+ *    probed with to_regclass() under the advisory lock. A missing table
+ *    counts the candidates payloadsSkippedUnverified and performs NO
+ *    unlink - a missing authority is never read as "unreferenced".
+ *  - Reference recheck immediately before unlink: the exact
+ *    ARTIFACT_REFERENCED_SQL probe used by the retention worker re-runs for
+ *    every candidate in the same transaction as the decision to unlink.
+ *  - Containment: the payload path must resolve inside the REGISTERED
+ *    project's projects/<slug>/runtime/evidence root, using the project
+ *    slug binding primitive from project-ensure.ts. Realpath containment
+ *    rejects symlink/reparse-point escapes.
+ *  - Absent payload is honest already_absent and still records a terminal
+ *    deterministic event so the row does not rescan forever.
+ *  - Out-of-root payloads (notably patch_backup under .hermes/advisor-runs)
+ *    are NEVER unlinked. A distinct payload_deletion_skipped terminal
+ *    (id artevt_payload:<id>:skipped_not_contained, payload_status
+ *    skipped_not_contained) is recorded so the row leaves the candidate
+ *    set without any payload_deleted claim. Containment is not widened.
+ *  - Stable errors only: no raw driver messages, paths, URLs, or tokens can
+ *    surface in the result (including the top-level ok:false error).
+ *  - Replay over a completed row produces zero new effects (the terminal
+ *    event NOT EXISTS guards — deleted AND skipped_not_contained — make
+ *    the row leave the candidate set).
+ *
+ * Concurrency ceiling (ponytail: no cross-resource atomicity exists):
+ *   DB state and filesystem unlink() cannot share one transaction. Writers of
+ *   the reference tables (decision-invalidation-worker.ts,
+ *   host-event-projector.ts, orchestration submissions, milestone worker)
+ *   take their OWN advisory locks and commit independently; none of them
+ *   takes this janitor's lock. We therefore cannot guarantee that a brand-new
+ *   reference committed in the window after our in-transaction recheck but
+ *   before unlinkSync() is seen. The protocol below is the narrowest
+ *   defensible one - advisory-lock serialized janitors, in-transaction
+ *   reference recheck, then immediate unlink + deterministic terminal event
+ *   in the same transaction - but the residual TOCTOU ceiling is REAL and
+ *   documented: a reference created by another writer in that sub-second
+ *   window is not observed. Callers must not claim atomic safety across DB
+ *   and filesystem. This is accepted for MVP payload deletion because the
+ *   retention worker already keeps the registry row durable and a
+ *   reference-after-delete degrades to a missing artifact pointer, never to
+ *   loss of registry history.
+ */
+
+import { existsSync, realpathSync, unlinkSync } from 'node:fs';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { normalizeProjectSlug } from '../persistence/project-ensure.js';
+import { withHermesEventClient } from '../events/store.js';
+import {
+  ARTIFACT_REFERENCE_TABLES,
+  ARTIFACT_REFERENCED_SQL,
+  missingTableCode,
+} from './retention-worker.js';
+
+/** Artifact-authority presence only — memory-path tables are not this lane's gate. */
+const ARTIFACT_PRESENCE_SQL = `
+SELECT
+${ARTIFACT_REFERENCE_TABLES.map((t) => `  to_regclass('public.${t}') AS ${t}`).join(',\n')}
+`;
+
+export const PAYLOAD_DELETED_EVENT_TYPE = 'payload_deleted';
+/**
+ * Honest non-deleted terminal for payloads this evidence-root janitor must
+ * never unlink (e.g. patch_backup bytes under .hermes/advisor-runs). The
+ * row leaves the candidate set WITHOUT any payload_deleted claim, so it is
+ * not rescanned forever and no false deletion is asserted.
+ */
+export const PAYLOAD_DELETION_SKIPPED_EVENT_TYPE = 'payload_deletion_skipped';
+export const PAYLOAD_JANITOR_LOCK_NAME = 'nous:payload_janitor:v1';
+
+export type PayloadJanitorResult =
+  | {
+      ok: true;
+      scanned: number;
+      payloadsDeleted: number;
+      payloadsAlreadyAbsent: number;
+      payloadsSkippedReferenced: number;
+      payloadsSkippedUnverified: number;
+      /** Candidates whose payload lives outside the evidence root; terminal
+       *  skipped_not_contained recorded, bytes never touched. */
+      payloadsSkippedNotContained: number;
+      /** Stable codes only. */
+      errors: string[];
+    }
+  | { ok: false; error: string };
+
+type QueryClient = { query(sql: string, params?: unknown[]): Promise<{ rows: any[] }>; release?(): void };
+
+type CandidateRow = {
+  id: string;
+  path: string;
+  job_id: string | null;
+  job_type: string | null;
+};
+
+const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
+
+/**
+ * Candidates: registry row expired + an artifact_events row marked
+ * pending_deletion, and NOT already carrying ANY deterministic terminal
+ * event (deleted OR skipped_not_contained). Scan lane (no cursor): a
+ * reference can appear after a skipped candidate, so the WHERE guard
+ * re-evaluates every run — but a terminal non-deleted disposition also
+ * removes the row, so out-of-root payloads are not rescanned forever.
+ */
+const CANDIDATE_SQL = `
+SELECT id, path, job_id, job_type FROM artifact_registry
+WHERE project_slug = $1
+  AND lifecycle_state = 'expired'
+  AND EXISTS (
+    SELECT 1 FROM artifact_events pending
+    WHERE pending.artifact_id = artifact_registry.id
+      AND pending.metadata->>'payload_status' = 'pending_deletion'
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM artifact_events done
+    WHERE done.artifact_id = artifact_registry.id
+      AND done.id = 'artevt_payload:' || artifact_registry.id || ':deleted'
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM artifact_events skipped
+    WHERE skipped.artifact_id = artifact_registry.id
+      AND skipped.id = 'artevt_payload:' || artifact_registry.id || ':skipped_not_contained'
+  )
+ORDER BY created_at ASC
+LIMIT $2
+`;
+
+function terminalEventId(artifactId: string): string {
+  return `artevt_payload:${artifactId}:deleted`;
+}
+
+function skippedEventId(artifactId: string): string {
+  return `artevt_payload:${artifactId}:skipped_not_contained`;
+}
+
+const TERMINAL_EVENT_SQL = `
+INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata)
+VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+ON CONFLICT (id) DO NOTHING
+`;
+
+/** Stable, secret-free error code for the janitor lane. */
+function janitorErrorCode(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  for (const table of ARTIFACT_REFERENCE_TABLES) {
+    if (msg.includes('"' + table + '"')) return missingTableCode(table);
+  }
+  return 'payload_janitor_error';
+}
+
+/** Deepest existing ancestor of path and its realpath; null when none. */
+function existingAncestorReal(path: string): { real: string } | null {
+  let current = path;
+  for (;;) {
+    try {
+      return { real: realpathSync(current) };
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return null;
+      current = parent;
+    }
+  }
+}
+
+function insideRoot(rootReal: string, targetReal: string): boolean {
+  const rel = relative(rootReal, targetReal);
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep));
+}
+
+/**
+ * Containment: the payload path must resolve under the REGISTERED project's
+ * projects/<slug>/runtime/evidence root (project-ensure binding primitive).
+ * Lexical check first, then realpath check for symlink/reparse-point escape.
+ * A missing file is checked via its deepest existing ancestor so a symlink
+ * escape in the parent chain is still rejected.
+ */
+function containedPayloadPath(
+  hermesRoot: string,
+  projectId: string,
+  rawPath: string,
+): { ok: true; absolute: string } | { ok: false; error: string } {
+  if (!rawPath) return { ok: false, error: 'payload_path_not_contained' };
+  let slug: string;
+  try {
+    slug = normalizeProjectSlug(projectId);
+  } catch {
+    return { ok: false, error: 'invalid_project_slug' };
+  }
+  const evidenceRootAbs = resolve(hermesRoot, 'projects', slug, 'runtime', 'evidence');
+  const targetAbs = isAbsolute(rawPath) ? resolve(rawPath) : resolve(hermesRoot, rawPath);
+  const lexicalRel = relative(evidenceRootAbs, targetAbs);
+  if (lexicalRel === '' || isAbsolute(lexicalRel) || lexicalRel === '..' || lexicalRel.startsWith('..' + sep)) {
+    return { ok: false, error: 'payload_path_not_contained' };
+  }
+  const evidenceAnchor = existingAncestorReal(evidenceRootAbs);
+  const targetAnchor = existingAncestorReal(targetAbs);
+  if (!evidenceAnchor || !targetAnchor) {
+    return { ok: false, error: 'payload_path_not_contained' };
+  }
+  if (!insideRoot(evidenceAnchor.real, targetAnchor.real)) {
+    return { ok: false, error: 'payload_path_not_contained' };
+  }
+  if (existsSync(targetAbs)) {
+    try {
+      const targetReal = realpathSync(targetAbs);
+      if (!insideRoot(evidenceAnchor.real, targetReal)) {
+        return { ok: false, error: 'payload_path_not_contained' };
+      }
+    } catch {
+      return { ok: false, error: 'payload_path_not_contained' };
+    }
+  }
+  return { ok: true, absolute: targetAbs };
+}
+
+/**
+ * Delete payload bytes for one project. Bounded by limit (default 100,
+ * max 500). Worker-scoped database URL only.
+ */
+export async function projectPendingPayloadDeletion(opts: {
+  projectId: string;
+  hermesRoot: string;
+  databaseUrl?: string;
+  limit?: number;
+  client?: QueryClient;
+}): Promise<PayloadJanitorResult> {
+  const projectId = opts.projectId;
+  if (!projectId || !ID_RE.test(projectId)) return { ok: false, error: 'missing_project_id' };
+  const hermesRoot = opts.hermesRoot;
+  if (!hermesRoot) return { ok: false, error: 'invalid_worker_input' };
+  const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
+  const databaseUrl = opts.databaseUrl ?? process.env.HERMES_WORKER_DATABASE_URL ?? '';
+
+  const result = await withHermesEventClient(async (client) => {
+    let scanned = 0;
+    let payloadsDeleted = 0;
+    let payloadsAlreadyAbsent = 0;
+    let payloadsSkippedReferenced = 0;
+    let payloadsSkippedUnverified = 0;
+    let payloadsSkippedNotContained = 0;
+    const errors: string[] = [];
+
+    await client.query('BEGIN');
+    try {
+      await client.query("SET LOCAL lock_timeout = '5s'");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('" + PAYLOAD_JANITOR_LOCK_NAME + "'))");
+
+      let presence: Record<string, unknown> = {};
+      let presenceOk = true;
+      try {
+        const probe = await client.query(ARTIFACT_PRESENCE_SQL);
+        presence = (probe.rows[0] ?? {}) as Record<string, unknown>;
+      } catch (err) {
+        presenceOk = false;
+        errors.push(janitorErrorCode(err));
+      }
+      const missing = presenceOk
+        ? ARTIFACT_REFERENCE_TABLES.filter((table) => presence[table] == null)
+        : [...ARTIFACT_REFERENCE_TABLES];
+      for (const table of missing) errors.push(missingTableCode(table));
+
+      let rows: any[] = [];
+      let selectable = true;
+      try {
+        const selected = await client.query(CANDIDATE_SQL, [projectId, limit]);
+        rows = selected.rows ?? [];
+      } catch (err) {
+        selectable = false;
+        errors.push(janitorErrorCode(err));
+      }
+      const unverified = !selectable || missing.length > 0;
+
+      if (unverified) {
+        scanned += rows.length;
+        payloadsSkippedUnverified += rows.length;
+      } else {
+        for (const raw of rows) {
+          const row = raw as CandidateRow;
+          const id = String(row.id);
+          const jobId = row.job_id ? String(row.job_id) : '';
+          const jobType = row.job_type ? String(row.job_type) : 'executor_jobs';
+          const path = row.path ? String(row.path) : '';
+          scanned++;
+          try {
+            const ref = await client.query(ARTIFACT_REFERENCED_SQL, [id, jobId, path, projectId]);
+            if (ref.rows && ref.rows.length > 0) {
+              payloadsSkippedReferenced++;
+              continue;
+            }
+            const contained = containedPayloadPath(hermesRoot, projectId, path);
+            if (!contained.ok) {
+              errors.push(contained.error);
+              // Honest non-deleted terminal: this janitor must never unlink
+              // outside the evidence root (patch_backup lives under
+              // .hermes/advisor-runs). Record the disposition so the row
+              // leaves the candidate set without any payload_deleted claim;
+              // registry row and prior history stay durable.
+              payloadsSkippedNotContained++;
+              await client.query(TERMINAL_EVENT_SQL, [
+                skippedEventId(id),
+                id,
+                jobId,
+                jobType,
+                PAYLOAD_DELETION_SKIPPED_EVENT_TYPE,
+                JSON.stringify({ reason: 'retention_payload_janitor', payload_status: 'skipped_not_contained' }),
+              ]);
+              continue;
+            }
+            // Immediate unlink after the in-transaction recheck. See module
+            // header ponytail: note for the exact residual TOCTOU ceiling.
+            let payloadStatus: 'deleted' | 'already_absent';
+            try {
+              unlinkSync(contained.absolute);
+              payloadStatus = 'deleted';
+              payloadsDeleted++;
+            } catch (unlinkErr) {
+              const code = (unlinkErr as NodeJS.ErrnoException).code;
+              if (code === 'ENOENT') {
+                payloadStatus = 'already_absent';
+                payloadsAlreadyAbsent++;
+              } else {
+                errors.push('payload_unlink_error');
+                continue;
+              }
+            }
+            await client.query(TERMINAL_EVENT_SQL, [
+              terminalEventId(id),
+              id,
+              jobId,
+              jobType,
+              PAYLOAD_DELETED_EVENT_TYPE,
+              JSON.stringify({ reason: 'retention_payload_janitor', payload_status: payloadStatus }),
+            ]);
+          } catch (err) {
+            errors.push(janitorErrorCode(err));
+          }
+        }
+      }
+
+      await client.query('COMMIT');
+      return {
+        scanned,
+        payloadsDeleted,
+        payloadsAlreadyAbsent,
+        payloadsSkippedReferenced,
+        payloadsSkippedUnverified,
+        payloadsSkippedNotContained,
+        errors: [...new Set(errors)],
+      };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    }
+  }, databaseUrl, opts.client);
+
+  return result.ok
+    ? { ok: true, ...result.value }
+    : { ok: false, error: sanitizeTopLevelError(result.error) };
+}
+
+/** Keep known closed codes; never surface a raw driver/host/url message. */
+function sanitizeTopLevelError(code: string): string {
+  if (code === 'no_database_url' || code === 'missing_project_id' || code === 'invalid_worker_input') {
+    return code;
+  }
+  return janitorErrorCode(new Error(code));
+}

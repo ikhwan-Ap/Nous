@@ -143,6 +143,19 @@ test('out-of-order SessionStart cannot reopen an ended host session', () => {
   assert.equal(result.state.lastEventId, '2');
 });
 
+test('worker-owned lifecycle events advance the projection cursor without mutating projected state', () => {
+  const result = projectLifecycleEvents([
+    event({ id: '1', eventType: 'lifecycle:decision:ratified', eventClass: 'DECISION_EVENT' }),
+    event({ id: '2', eventType: 'lifecycle:evidence:verified', eventClass: 'ACTION_EVENT' }),
+  ]);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.applied, 0);
+  assert.equal(result.state.lastEventId, '2');
+  assert.deepEqual(result.state.plans, {});
+  assert.deepEqual(result.state.tasks, {});
+});
+
 test('unknown lifecycle events fail closed without advancing the cursor', () => {
   const initial = emptyLifecycleProjection('hermes');
   const result = projectLifecycleEvents([
@@ -284,6 +297,7 @@ function transactionClient(
       calls.push({ sql, params });
       const normalized = sql.trim();
       if (normalized === 'BEGIN' || normalized === 'COMMIT' || normalized === 'ROLLBACK') return { rows: [] };
+      if (normalized === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
       if (/^SELECT pg_advisory_xact_lock/.test(normalized)) return { rows: [] };
       if (/^SELECT e\.\* FROM hermes_events/.test(normalized)) {
         return { rows: /WHERE e\.project_id = \$1/.test(normalized) ? rebuildRows : rows };
@@ -326,11 +340,12 @@ test('projector serializes workers before selecting the next ledger batch', asyn
   const result = await projectPendingLifecycleEvents({ client });
   assert.equal(result.ok, true);
   const sql = client.calls.map((call) => call.sql.trim());
+  const timeout = sql.indexOf("SET LOCAL lock_timeout = '5s'");
   const lock = sql.findIndex((item) => /^SELECT pg_advisory_xact_lock/.test(item));
   const select = sql.findIndex((item) => /^SELECT e\.\* FROM hermes_events/.test(item));
-  assert.ok(lock >= 0);
-  assert.ok(select >= 0);
-  assert.ok(lock < select);
+  assert.ok(timeout >= 0);
+  assert.ok(lock > timeout);
+  assert.ok(select > lock);
 });
 
 test('projector never skips ledger rows locked by independent consumers', async () => {

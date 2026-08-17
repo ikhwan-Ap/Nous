@@ -21,6 +21,7 @@ import { hooks } from '../commands/hooks.js';
 import { reviewPendingDiff } from '../security/repo-security.js';
 import { planExternalWorkerBatches, runExternalWorkerBatch, runEditThenDiff, summarizeExternalWorkerEvidence, type ExternalWorkerTool, type ExternalWorkerRunner } from '../integrations/external-worker.js';
 import { emitHermesEvent } from '../events/index.js';
+import { digestLabel, projectDurableExecutorResult, projectDurableExternalWorkerEvidence, taskDigestLabel } from './durable-executor-result.js';
 
 export type { WorkerPatch } from '../integrations/worker-contract.js';
 
@@ -164,18 +165,28 @@ export async function runExecutorPool(input: ExecutorPoolInput): Promise<Executo
   const startedMs = Date.now();
   const jobId = input.runId || `pool_${startedMs}`;
   const projectSlug = input.projectSlug || 'default';
-  emitExecutorEvent('executor:started', jobId, projectSlug, { task: (input.task || '').slice(0, 200), allowedFilesCount: input.allowedFiles.length, externalWorkers: input.externalWorkers === true });
+  emitExecutorEvent('executor:started', jobId, projectSlug, { taskDigest: taskDigestLabel(input.task || ''), allowedFilesCount: input.allowedFiles.length, externalWorkers: input.externalWorkers === true });
   try {
     const result = await runExecutorPoolInner(input);
     const durationMs = Date.now() - startedMs;
     if (result.status === 'error') {
-      emitExecutorEvent('executor:failed', jobId, projectSlug, { status: result.status, reason: result.reason, durationMs });
+      emitExecutorEvent('executor:failed', jobId, projectSlug, {
+        status: result.status,
+        errorCode: 'executor_failed',
+        errorDigest: digestLabel(result.reason ?? ''),
+        durationMs,
+      });
     } else {
       emitExecutorEvent('executor:complete', jobId, projectSlug, { status: result.status, patchesApplied: result.patchesApplied.filter(r => r.applied).length, judgeVerdict: result.judge.verdict, durationMs });
     }
     return result;
   } catch (err) {
-    emitExecutorEvent('executor:failed', jobId, projectSlug, { status: 'failed', reason: err instanceof Error ? err.message : String(err), durationMs: Date.now() - startedMs });
+    emitExecutorEvent('executor:failed', jobId, projectSlug, {
+      status: 'failed',
+      errorCode: 'executor_failed',
+      errorDigest: digestLabel(err instanceof Error ? err.message : String(err)),
+      durationMs: Date.now() - startedMs,
+    });
     throw err;
   }
 }
@@ -325,7 +336,11 @@ async function runExecutorPoolInner(input: ExecutorPoolInput): Promise<ExecutorP
       timeoutMs: 300000,
     });
     workerSummaries.push({ batch: batch.id, tool: batch.tool, model: batch.model, exitCode: editResult.evidence.exitCode, parsed: 'edit_then_diff', filesChanged: editResult.filesChanged });
-    artifacts.push(writeWorkerArtifact(repoRoot, runId, `executor_pool_${batch.id}`, batch.batchIndex, { evidence: editResult.evidence, patches: editResult.patches, filesChanged: editResult.filesChanged }, projectSlug));
+    artifacts.push(writeWorkerArtifact(repoRoot, runId, `executor_pool_${batch.id}`, batch.batchIndex, {
+      evidence: projectDurableExternalWorkerEvidence(editResult.evidence),
+      patchCount: editResult.patches.length,
+      filesChanged: editResult.filesChanged,
+    }, projectSlug));
 
     if (editResult.patches.length === 0 && editResult.filesChanged.length === 0) {
       return {
@@ -357,15 +372,16 @@ async function runExecutorPoolInner(input: ExecutorPoolInput): Promise<ExecutorP
       judge.conflicts.push({ type: 'file_boundary_collision', files: outsideAllowed, description: `Worker edited files outside allowedFiles: ${outsideAllowed.join(', ')}` });
     }
 
-    const artifactData = {
-      runId,
-      mode: 'edit_then_diff',
-      filesChanged: editResult.filesChanged,
-      patchCount: editResult.patches.length,
+    const artifactData = projectDurableExecutorResult({
+      status: judge.clean ? 'executed' : 'needs_pm_review',
+      patchesApplied: appliedPatches,
+      commandsRun: [],
       judge,
+      workerJudge: judge,
       gate,
-      timestamp: new Date().toISOString(),
-    };
+      artifacts: [],
+      workers: [batch.id],
+    });
     artifacts.push(writeWorkerArtifact(repoRoot, runId, 'executor_pool', 1, artifactData, projectSlug));
 
     return {
@@ -393,17 +409,18 @@ async function runExecutorPoolInner(input: ExecutorPoolInput): Promise<ExecutorP
   const judge = runWorkerJudge(effectivePatches, patchResults, commandResults);
 
   // Step 5/6: Write summary artifact
-  const artifactData = {
-    runId,
-    mode: externalWorkers ? 'external_workers' : 'direct_patches',
-    patches: effectivePatches.length,
-    applied: patchResults.filter(r => r.applied).length,
-    failed: patchResults.filter(r => !r.applied).length,
-    workers: workerSummaries,
+  const artifactData = projectDurableExecutorResult({
+    status: judge.clean
+      ? (patchResults.some(r => r.applied) || commandResults.some((r: any) => r.allowed && r.exitCode === 0) ? 'executed' : 'error')
+      : 'needs_pm_review',
+    patchesApplied: patchResults,
+    commandsRun: commandResults,
     judge,
+    workerJudge: judge,
     gate,
-    timestamp: new Date().toISOString(),
-  };
+    artifacts: [],
+    workers: workerSummaries,
+  });
   const artifactPath = writeWorkerArtifact(repoRoot, runId, 'executor_pool', 1, artifactData, projectSlug);
   artifacts.push(artifactPath);
 
