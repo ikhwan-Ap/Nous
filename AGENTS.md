@@ -65,5 +65,4 @@ You are inside the Nous workspace. MCP server `hermes-governance` exposes determ
 - `docs/product/NOUS_LIVING_PRD.md` -- product intent and boundaries
 - `docs/product/NOUS_DEFINITION_OF_DONE.md` -- acceptance contract
 - `docs/architecture/HERMES_LIVING_ARCHITECTURE.md` -- current architecture
-- `docs/governance/HERMES_MISSION_BOUNDARY.md` -- mission scope boundary
 - `docs/plans/contracts/` -- versioned host/lifecycle/artifact/Omni contracts
