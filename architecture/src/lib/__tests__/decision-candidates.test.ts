@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { detectDecisionCandidate, resolveDecisionCandidate } from '../persistence/decision-candidates.js';
+import { createHash } from 'node:crypto';
+import { detectDecisionCandidate, projectDecisionCandidateForStorage, projectLegacyRuleCandidate, resolveDecisionCandidate } from '../persistence/decision-candidates.js';
 
 test('detectDecisionCandidate extracts PM workflow preference candidate', () => {
   const result = detectDecisionCandidate({
@@ -14,9 +15,67 @@ test('detectDecisionCandidate extracts PM workflow preference candidate', () => 
   assert.equal(result.candidate?.resolution.kind, 'new');
 });
 
+test('detectDecisionCandidate projects bounded redacted text without durable quote', () => {
+  const text = `jangan persist raw candidate prompt API_TOKEN=abcdefghijklmnop ${'detail '.repeat(200)}`;
+  const result = detectDecisionCandidate({ text, sourceKind: 'chat' });
+
+  assert.equal(result.detected, true);
+  assert.ok(result.candidate);
+  assert.equal(result.candidate.content, result.candidate.summary);
+  assert.ok(result.candidate.summary.length <= 500);
+  assert.doesNotMatch(result.candidate.summary, /abcdefghijklmnop/);
+  assert.equal(result.candidate.sourceRefs[0]?.quote, undefined);
+  assert.equal(result.candidate.metadata.sourceByteLength, Buffer.byteLength(text.trim()));
+  assert.equal(result.candidate.metadata.sourceDigest, createHash('sha256').update(text.trim()).digest('hex'));
+  assert.equal(result.candidate.metadata.redactionHits, 1);
+});
+
 test('detectDecisionCandidate ignores weak temporary signal', () => {
   const result = detectDecisionCandidate({ text: 'mungkin coba workaround sementara aja' });
   assert.equal(result.detected, false);
+});
+
+test('projectLegacyRuleCandidate stores bounded redacted projection instead of raw file body', () => {
+  const raw = `# Browser policy\n\nNever persist browser output.\nAPI_TOKEN=abcdefghijklmnop\n${'detail '.repeat(200)}`;
+  const candidate = projectLegacyRuleCandidate('browser-policy.md', raw);
+
+  assert.equal(candidate.content, candidate.summary);
+  assert.ok(candidate.summary.length <= 500);
+  assert.doesNotMatch(candidate.summary, /abcdefghijklmnop/);
+  assert.equal(candidate.sourceRefs[0]?.path, undefined);
+  assert.equal(candidate.sourceRefs[0]?.quote, undefined);
+  assert.equal(candidate.metadata.sourcePath, 'config/rules/browser-policy.md');
+  assert.deepEqual(candidate.metadata, {
+    legacyRuleFile: 'browser-policy.md',
+    sourcePath: 'config/rules/browser-policy.md',
+    sourceByteLength: Buffer.byteLength(raw),
+    sourceDigest: createHash('sha256').update(raw).digest('hex'),
+    redactionHits: 1,
+  });
+});
+
+test('projectDecisionCandidateForStorage bounds and redacts edited durable fields', () => {
+  const candidate = detectDecisionCandidate({ text: 'jangan persist raw candidate values across durable storage boundaries' }).candidate!;
+  const projected = projectDecisionCandidateForStorage({
+    ...candidate,
+    title: `API_TOKEN=abcdefghijklmnop ${'title '.repeat(40)}`,
+    summary: `password=abcdefghijklmnop ${'summary '.repeat(100)}`,
+    content: `secret=abcdefghijklmnop ${'content '.repeat(100)}`,
+    proposedAction: `authorization=abcdefghijklmnop ${'action '.repeat(100)}`,
+    sourceRefs: [{ kind: 'file', path: 'C:\\Users\\person\\private.md', quote: 'raw private quote' }],
+  });
+
+  assert.ok(projected.title.length <= 120);
+  assert.ok(projected.summary.length <= 500);
+  assert.equal(projected.content, projected.summary);
+  assert.ok(projected.proposedAction.length <= 240);
+  assert.doesNotMatch(JSON.stringify(projected), /abcdefghijklmnop|raw private quote|C:\\\\Users/);
+  assert.deepEqual(projected.sourceRefs, [{ kind: 'file' }]);
+});
+
+test('projectLegacyRuleCandidate rejects unsafe file names', () => {
+  assert.throws(() => projectLegacyRuleCandidate('../outside.md', '# rule'), /invalid legacy rule filename/);
+  assert.throws(() => projectLegacyRuleCandidate('nested/rule.md', '# rule'), /invalid legacy rule filename/);
 });
 
 test('resolveDecisionCandidate detects duplicate in same scope/type only', () => {

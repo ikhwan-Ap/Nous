@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { getPool, resolveProjectId, toIso } from './executor-persistence-internal.js';
 import { loadFeedbackState } from '../composer/feedback-loop.js';
+import { redactSecrets } from '../security/redaction.js';
 
 export type CandidateType = 'rule' | 'decision_note' | 'workflow_preference' | 'evidence_note' | 'supersession';
 export type CandidateScope = 'global' | 'workspace' | 'project';
@@ -55,7 +56,6 @@ type CandidateInput = {
   text: string;
   sourceKind?: SourceRef['kind'];
   sourceId?: string;
-  sourcePath?: string;
   scope?: CandidateScope;
   projectSlug?: string;
   type?: CandidateType;
@@ -129,6 +129,8 @@ export function detectDecisionCandidate(input: CandidateInput): { detected: bool
   const type = inferType(text, input.type);
   const now = new Date().toISOString();
   const id = `dc_${fingerprint([scope, input.projectSlug ?? '', type, text])}`;
+  const { redacted, hits } = redactSecrets(text);
+  const summary = redacted.replace(/\s+/g, ' ').trim().slice(0, 500);
   return {
     detected: true,
     reason: 'candidate_signal_detected',
@@ -137,20 +139,26 @@ export function detectDecisionCandidate(input: CandidateInput): { detected: bool
       type,
       scope,
       projectSlug: scope === 'project' ? input.projectSlug ?? null : null,
-      title: text.split(/[.!?\n]/)[0].trim().slice(0, 120) || `${type} candidate`,
-      summary: text.slice(0, 500),
-      content: text,
-      proposedAction: inferAction(type, text),
+      title: summary.split(/[.!?\n]/)[0].trim().slice(0, 120) || `${type} candidate`,
+      summary,
+      content: summary,
+      proposedAction: inferAction(type, summary),
       status: 'draft',
       health: 'active',
       resolution: { kind: 'new', targetIds: [], why: 'No resolver run yet.', newestApprovedWins: true, shouldSurfacePriorContext: true },
-      sourceRefs: [{ kind: input.sourceKind ?? 'chat', id: input.sourceId, path: input.sourcePath, quote: text.slice(0, 500), createdAt: now }],
+      sourceRefs: [{ kind: input.sourceKind ?? 'chat', id: input.sourceId, createdAt: now }],
       relatedRuleIds: [],
       relatedDecisionIds: [],
       supersedesIds: [],
       supersededById: null,
       confidence: STRONG_SIGNALS.test(text) ? 0.85 : 0.55,
-      metadata: { detector: 'phase6', signal: STRONG_SIGNALS.test(text) ? 'strong' : 'inferred' },
+      metadata: {
+        detector: 'phase6',
+        signal: STRONG_SIGNALS.test(text) ? 'strong' : 'inferred',
+        sourceByteLength: Buffer.byteLength(text),
+        sourceDigest: createHash('sha256').update(text).digest('hex'),
+        redactionHits: hits,
+      },
     },
   };
 }
@@ -208,18 +216,37 @@ export async function getDecisionCandidate(id: string): Promise<DecisionCandidat
   }
 }
 
+export function projectDecisionCandidateForStorage(candidate: Omit<DecisionCandidate, 'createdAt' | 'updatedAt' | 'approvedAt'>): Omit<DecisionCandidate, 'createdAt' | 'updatedAt' | 'approvedAt'> {
+  const title = redactSecrets(candidate.title).redacted.replace(/\s+/g, ' ').trim().slice(0, 120);
+  const summary = redactSecrets(candidate.summary || candidate.content).redacted.replace(/\s+/g, ' ').trim().slice(0, 500);
+  const proposedAction = redactSecrets(candidate.proposedAction).redacted.replace(/\s+/g, ' ').trim().slice(0, 240);
+  return {
+    ...candidate,
+    title,
+    summary,
+    content: summary,
+    proposedAction,
+    sourceRefs: candidate.sourceRefs.map(({ kind, id, createdAt }) => ({
+      kind,
+      ...(id ? { id } : {}),
+      ...(createdAt ? { createdAt } : {}),
+    })),
+  };
+}
+
 export async function saveDecisionCandidate(candidate: Omit<DecisionCandidate, 'createdAt' | 'updatedAt' | 'approvedAt'>): Promise<DecisionCandidate> {
+  const stored = projectDecisionCandidateForStorage(candidate);
   const pool = await getPool();
   if (!pool) throw new Error('HERMES_DATABASE_URL not set');
   const client = await (pool as any).connect();
   try {
-    const projectId = candidate.scope === 'project' && candidate.projectSlug ? await resolveProjectId(client, candidate.projectSlug) : null;
+    const projectId = stored.scope === 'project' && stored.projectSlug ? await resolveProjectId(client, stored.projectSlug) : null;
     const { rows } = await client.query(
       `INSERT INTO decision_candidates (id, type, scope, project_id, project_slug, title, summary, content, proposed_action, status, health, resolution_kind, resolution_target_ids, resolution_previous_summary, resolution_why, newest_approved_wins, surface_prior_context, source_refs, related_rule_ids, related_decision_ids, supersedes_ids, superseded_by_id, confidence, metadata, idempotency_key)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
        ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title, summary=EXCLUDED.summary, content=EXCLUDED.content, proposed_action=EXCLUDED.proposed_action, status=EXCLUDED.status, health=EXCLUDED.health, resolution_kind=EXCLUDED.resolution_kind, resolution_target_ids=EXCLUDED.resolution_target_ids, resolution_previous_summary=EXCLUDED.resolution_previous_summary, resolution_why=EXCLUDED.resolution_why, source_refs=EXCLUDED.source_refs, confidence=EXCLUDED.confidence, metadata=EXCLUDED.metadata, updated_at=now()
        RETURNING *`,
-      [candidate.id, candidate.type, candidate.scope, projectId, candidate.projectSlug, candidate.title, candidate.summary, candidate.content, candidate.proposedAction, candidate.status, candidate.health, candidate.resolution.kind, JSON.stringify(candidate.resolution.targetIds), candidate.resolution.previousSummary ?? null, candidate.resolution.why, candidate.resolution.newestApprovedWins, candidate.resolution.shouldSurfacePriorContext, JSON.stringify(candidate.sourceRefs), JSON.stringify(candidate.relatedRuleIds), JSON.stringify(candidate.relatedDecisionIds), JSON.stringify(candidate.supersedesIds), candidate.supersededById, candidate.confidence, JSON.stringify(candidate.metadata), candidate.id],
+      [stored.id, stored.type, stored.scope, projectId, stored.projectSlug, stored.title, stored.summary, stored.content, stored.proposedAction, stored.status, stored.health, stored.resolution.kind, JSON.stringify(stored.resolution.targetIds), stored.resolution.previousSummary ?? null, stored.resolution.why, stored.resolution.newestApprovedWins, stored.resolution.shouldSurfacePriorContext, JSON.stringify(stored.sourceRefs), JSON.stringify(stored.relatedRuleIds), JSON.stringify(stored.relatedDecisionIds), JSON.stringify(stored.supersedesIds), stored.supersededById, stored.confidence, JSON.stringify(stored.metadata), stored.id],
     );
     return rowToCandidate(rows[0]);
   } finally {
@@ -269,14 +296,18 @@ export async function updateDecisionCandidateStatus(id: string, action: 'approve
   }
 }
 
-export async function editDecisionCandidate(id: string, patch: { title?: string; summary?: string; content?: string; proposedAction?: string }): Promise<DecisionCandidate> {
+export async function editDecisionCandidate(id: string, patch: { title?: string; summary?: string; proposedAction?: string }): Promise<DecisionCandidate> {
+  const title = patch.title === undefined ? null : redactSecrets(patch.title).redacted.replace(/\s+/g, ' ').trim().slice(0, 120);
+  const summaryInput = patch.summary;
+  const summary = summaryInput === undefined ? null : redactSecrets(summaryInput).redacted.replace(/\s+/g, ' ').trim().slice(0, 500);
+  const proposedAction = patch.proposedAction === undefined ? null : redactSecrets(patch.proposedAction).redacted.replace(/\s+/g, ' ').trim().slice(0, 240);
   const pool = await getPool();
   if (!pool) throw new Error('HERMES_DATABASE_URL not set');
   const client = await (pool as any).connect();
   try {
     const { rows } = await client.query(
-      `UPDATE decision_candidates SET title=COALESCE($2,title), summary=COALESCE($3,summary), content=COALESCE($4,content), proposed_action=COALESCE($5,proposed_action), updated_at=now() WHERE id=$1 RETURNING *`,
-      [id, patch.title ?? null, patch.summary ?? null, patch.content ?? null, patch.proposedAction ?? null],
+      `UPDATE decision_candidates SET title=COALESCE($2,title), summary=COALESCE($3,summary), content=COALESCE($3,content), proposed_action=COALESCE($4,proposed_action), updated_at=now() WHERE id=$1 RETURNING *`,
+      [id, title, summary, proposedAction],
     );
     if (!rows[0]) throw new Error('candidate not found');
     return rowToCandidate(rows[0]);
@@ -302,6 +333,38 @@ export async function linkDecisionCandidateArtifact(candidateId: string, artifac
   } finally {
     client.release();
   }
+}
+
+export function projectLegacyRuleCandidate(file: string, raw: string): Omit<DecisionCandidate, 'createdAt' | 'updatedAt' | 'approvedAt'> {
+  if (!/^[A-Za-z0-9._-]+\.md$/.test(file)) throw new Error('invalid legacy rule filename');
+  const { redacted, hits } = redactSecrets(raw);
+  const summary = redacted.replace(/\s+/g, ' ').trim().slice(0, 500);
+  return {
+    id: `dc_${fingerprint(['legacy-rule-file', file])}`,
+    type: 'rule',
+    scope: 'workspace',
+    projectSlug: null,
+    title: file.replace(/\.md$/, ''),
+    summary,
+    content: summary,
+    proposedAction: 'Preserve approved legacy rule file.',
+    status: 'approved',
+    health: 'active',
+    resolution: { kind: 'new', targetIds: [], why: 'Migrated from config/rules legacy file.', newestApprovedWins: true, shouldSurfacePriorContext: true },
+    sourceRefs: [{ kind: 'file' }],
+    relatedRuleIds: [],
+    relatedDecisionIds: [],
+    supersedesIds: [],
+    supersededById: null,
+    confidence: 0.8,
+    metadata: {
+      legacyRuleFile: file,
+      sourcePath: `config/rules/${file}`,
+      sourceByteLength: Buffer.byteLength(raw),
+      sourceDigest: createHash('sha256').update(raw).digest('hex'),
+      redactionHits: hits,
+    },
+  };
 }
 
 export async function migrateLegacyFeedbackCandidates(hermesRoot: string, projectSlug: string): Promise<{ migrated: number; skipped: number }> {
@@ -335,26 +398,7 @@ export async function migrateLegacyFeedbackCandidates(hermesRoot: string, projec
     for (const file of readdirSync(rulesDir).filter((name) => name.endsWith('.md'))) {
       const path = join(rulesDir, file);
       const raw = readFileSync(path, 'utf8');
-      items.push({
-        id: `dc_${fingerprint(['legacy-rule-file', file])}`,
-        type: 'rule',
-        scope: 'workspace',
-        projectSlug: null,
-        title: file.replace(/\.md$/, ''),
-        summary: raw.slice(0, 500),
-        content: raw,
-        proposedAction: 'Preserve approved legacy rule file.',
-        status: 'approved',
-        health: 'active',
-        resolution: { kind: 'new', targetIds: [], why: 'Migrated from config/rules legacy file.', newestApprovedWins: true, shouldSurfacePriorContext: true },
-        sourceRefs: [{ kind: 'file', path }],
-        relatedRuleIds: [],
-        relatedDecisionIds: [],
-        supersedesIds: [],
-        supersededById: null,
-        confidence: 0.8,
-        metadata: { legacyRuleFile: file },
-      });
+      items.push(projectLegacyRuleCandidate(file, raw));
     }
   }
   let migrated = 0;
