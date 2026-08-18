@@ -146,5 +146,5 @@ Do not run `omni init`, trust project-local Omni signals without validation, acc
 - Executable contract: `architecture/src/lib/lifecycle/contracts.ts` (`OmniExperimentRecord`, `validateOmniExperimentRecord`)
 - Storage authority: `HERMES_LIFECYCLE_CONTRACT_V1.md`
 - Artifact pointers: `NOUS_ARTIFACT_POINTER_V1.md` (rewind pointer schema)
-- Master plan Task 7: `C:\Users\Ikhwan Jr\.claude\plans\snug-booping-sundae.md`
+- Master plan Task 7: approved operator-owned Nous stable-MVP master plan (outside Git)
 - Upstream Omni: `https://github.com/fajarhide/omni` (audit v0.7.4 before pinning)
