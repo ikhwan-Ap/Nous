@@ -6,7 +6,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'http';
 import { corsHeaders } from '../lib/http/cors.js';
-import { hermesBus, type HermesBusEvent } from '../lib/events/bus.js';
+import { nousBus, type NousBusEvent } from '../lib/events/bus.js';
 import { enforcePayloadCap, redactPayload } from '../lib/events/redact.js';
 import { getEventsAfterId } from '../lib/events/store.js';
 
@@ -54,7 +54,7 @@ export async function routeEvents(req: IncomingMessage, res: ServerResponse, ctx
   let replayed = 0;
 
   if (lastEventId && /^\d+$/.test(lastEventId)) {
-    const dbUrl = process.env.HERMES_DATABASE_URL || '';
+    const dbUrl = process.env.NOUS_DATABASE_URL || '';
     if (dbUrl) {
       try {
         const result = await getEventsAfterId(lastEventId, {
@@ -72,12 +72,12 @@ export async function routeEvents(req: IncomingMessage, res: ServerResponse, ctx
     }
   }
 
-  const listener = (event: HermesBusEvent): void => {
+  const listener = (event: NousBusEvent): void => {
     if (!SSE_EVENT_TYPES.has(event.eventType)) return;
     res.write(formatSseEvent(event.id ?? null, event.eventType, event.source, event.subjectType ?? null, event.subjectId ?? null, event.payload as Record<string, unknown>, event.createdAt ?? new Date().toISOString()));
   };
 
-  hermesBus.onEvent('*', listener);
+  nousBus.onEvent('*', listener);
 
   const heartbeat = setInterval(() => {
     try { res.write(': heartbeat\n\n'); } catch { /* client gone */ }
@@ -85,7 +85,7 @@ export async function routeEvents(req: IncomingMessage, res: ServerResponse, ctx
 
   const cleanup = (): void => {
     clearInterval(heartbeat);
-    hermesBus.off('*', listener);
+    nousBus.off('*', listener);
     try { res.end(); } catch { /* already closed */ }
   };
 

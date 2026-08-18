@@ -4,14 +4,16 @@ import { join } from 'path';
 /**
  * Stage B/C — Task source resolver + ownership/validity judge.
  *
- * Reads layers and produces a single normalized task list:
- *   1. Hermes-meta : TASK_LEDGER.md (built into Hermes repo).
- *   2. Project     : task dirs from profile.json taskSources config.
+ * Reads project task sources and produces a single normalized task list:
+ *   Project: task dirs from profile.json taskSources (+ fallback final_agent/tasks, tasks/).
+ *
+ * Nous root count is always 0 — the root ledger was removed; Nous tasks
+ * now live in the project/lifecycle layer, not a root markdown file.
  *
  * Read-only. No source mutation. Recommends, never executes.
  */
 
-export type TaskOwner = 'hermes_meta' | 'project' | 'pm_decision';
+export type TaskOwner = 'nous_meta' | 'project' | 'pm_decision';
 export type TaskStatus = 'completed' | 'in_progress' | 'planned' | 'cancelled' | 'unknown';
 export type TaskValidity = 'real' | 'dangling' | 'duplicate' | 'unknown';
 export type RecommendedAction = 'analyze_only' | 'verify_with_code' | 'wait_pm' | 'update_status' | 'archive_superseded';
@@ -23,21 +25,21 @@ export type TaskRecord = {
   status: TaskStatus;
   owner: TaskOwner;
   source: string;
-  layer: 'hermes' | 'project';
+  layer: 'nous' | 'project';
   validity: TaskValidity;
-  willHermesDoIt: boolean;
+  willNousDoIt: boolean;
   recommended: RecommendedAction;
   reasons: string[];
 };
 
 export type TaskIndex = {
-  hermes: TaskRecord[];
+  nous: TaskRecord[];
   project: TaskRecord[];
   duplicates: Array<{ id: string; layers: string[] }>;
-  loadedFrom: { hermesRoot: string | null; projectTaskSources: string[] };
+  loadedFrom: { nousRoot: string | null; projectTaskSources: string[] };
 };
 
-const EMPTY_INDEX: TaskIndex = { hermes: [], project: [], duplicates: [], loadedFrom: { hermesRoot: null, projectTaskSources: [] } };
+const EMPTY_INDEX: TaskIndex = { nous: [], project: [], duplicates: [], loadedFrom: { nousRoot: null, projectTaskSources: [] } };
 
 function normalizeStatus(raw: string): TaskStatus {
   const t = (raw || '').trim().toUpperCase();
@@ -47,36 +49,6 @@ function normalizeStatus(raw: string): TaskStatus {
   if (/^BACKLOG\b|^PLANNED\b|^TODO\b/.test(t)) return 'planned';
   if (/^SUPERSEDED\b|^CANCELLED\b/.test(t)) return 'cancelled';
   return 'unknown';
-}
-
-function parseHermesTaskLedger(hermesRoot: string): TaskRecord[] {
-  const file = join(hermesRoot, 'TASK_LEDGER.md');
-  if (!existsSync(file)) return [];
-  let text = '';
-  try { text = readFileSync(file, 'utf8'); } catch { return []; }
-  const out: TaskRecord[] = [];
-  // Match table rows like: | T-001 | Aktifkan ... | verified | medium | opencode | ...
-  const rowRe = /^\|\s*(T-?\d{3,}|MY-T-\d+|TG-A-\d+|C-?\d{3}|MVP[-_]?\d+)\s*\|\s*([^|]+)\|\s*([^|]+)\|/gim;
-  let m: RegExpExecArray | null;
-  while ((m = rowRe.exec(text))) {
-    const id = m[1].toUpperCase().replace(/^T(\d)/, 'T-$1');
-    const title = m[2].trim();
-    const raw = m[3].trim();
-    out.push({
-      id,
-      title,
-      rawStatus: raw,
-      status: normalizeStatus(raw.toUpperCase().split(/\s+/)[0] || raw),
-      owner: 'hermes_meta',
-      source: 'TASK_LEDGER.md',
-      layer: 'hermes',
-      validity: 'real',
-      willHermesDoIt: false, // default — Hermes is asisten, eksekusi butuh PM
-      recommended: 'analyze_only',
-      reasons: ['Hermes framework task; Hermes may analyze or update via PM-approved actions only.'],
-    });
-  }
-  return out;
 }
 
 function readFirstLine(file: string): string {
@@ -119,7 +91,7 @@ function parseProjectTaskDir(dir: string, source: string): TaskRecord {
     }
   }
   const status = normalizeStatus(raw);
-  const willHermesDoIt = false;
+  const willNousDoIt = false;
   let recommended: RecommendedAction = 'analyze_only';
   if (status === 'in_progress') recommended = 'verify_with_code';
   else if (status === 'planned') recommended = 'wait_pm';
@@ -134,7 +106,7 @@ function parseProjectTaskDir(dir: string, source: string): TaskRecord {
     source,
     layer: 'project',
     validity,
-    willHermesDoIt,
+    willNousDoIt,
     recommended,
     reasons: [validity === 'dangling' ? 'No status.txt or spec/impl/qa found.' : `Status from ${source}/status.txt.`],
   };
@@ -153,14 +125,14 @@ function detectDuplicates(records: TaskRecord[]): Array<{ id: string; layers: st
 }
 
 export type TaskIndexOptions = {
-  hermesRoot: string;
+  nousRoot: string;
   monorepoRoot: string;
 };
 
 type TaskSourceConfig = { type: string; path: string };
 
-function loadTaskSources(hermesRoot: string, projectSlug: string): TaskSourceConfig[] {
-  const profilePath = join(hermesRoot, 'projects', projectSlug, 'runtime', 'profile.json');
+function loadTaskSources(nousRoot: string, projectSlug: string): TaskSourceConfig[] {
+  const profilePath = join(nousRoot, 'projects', projectSlug, 'runtime', 'profile.json');
   if (!existsSync(profilePath)) return [];
   try {
     const profile = JSON.parse(readFileSync(profilePath, 'utf8'));
@@ -172,17 +144,17 @@ function loadTaskSources(hermesRoot: string, projectSlug: string): TaskSourceCon
 let cached: { key: string; index: TaskIndex; ts: number } | null = null;
 
 export function getTaskIndex(opts: TaskIndexOptions): TaskIndex {
-  const key = `${opts.hermesRoot}|${opts.monorepoRoot}`;
+  const key = `${opts.nousRoot}|${opts.monorepoRoot}`;
   const now = Date.now();
   if (cached && cached.key === key && now - cached.ts < 30_000) return cached.index;
-  const hermes = parseHermesTaskLedger(opts.hermesRoot);
+  const nous: TaskRecord[] = [];
   const projectTasks: TaskRecord[] = [];
   const loadedSources: string[] = [];
 
-  const projectsDir = join(opts.hermesRoot, 'projects');
+  const projectsDir = join(opts.nousRoot, 'projects');
   if (existsSync(projectsDir)) {
     for (const entry of readdirSync(projectsDir, { withFileTypes: true })) {
-      if (!entry.isDirectory() || entry.name === 'hermes') continue;
+      if (!entry.isDirectory() || entry.name === 'nous') continue;
       const profilePath = join(projectsDir, entry.name, 'runtime', 'profile.json');
       if (!existsSync(profilePath)) continue;
       let profile: { root?: string; taskSources?: TaskSourceConfig[] };
@@ -218,20 +190,20 @@ export function getTaskIndex(opts: TaskIndexOptions): TaskIndex {
     }
   }
 
-  const duplicates = detectDuplicates([...hermes, ...projectTasks]);
-  for (const r of [...hermes, ...projectTasks]) {
+  const duplicates = detectDuplicates([...nous, ...projectTasks]);
+  for (const r of [...nous, ...projectTasks]) {
     const baseId = r.id.toUpperCase().replace(/-/g, '');
     if (duplicates.find((d) => d.id === baseId)) {
       r.validity = r.validity === 'real' ? 'duplicate' : r.validity;
-      r.reasons.push('ID collides across hermes/project layers — disambiguate before action.');
+      r.reasons.push('ID collides across nous/project layers — disambiguate before action.');
     }
   }
   const index: TaskIndex = {
-    hermes,
+    nous,
     project: projectTasks,
     duplicates,
     loadedFrom: {
-      hermesRoot: existsSync(join(opts.hermesRoot, 'TASK_LEDGER.md')) ? opts.hermesRoot : null,
+      nousRoot: null,
       projectTaskSources: loadedSources,
     },
   };
@@ -240,19 +212,19 @@ export function getTaskIndex(opts: TaskIndexOptions): TaskIndex {
 }
 
 export function summarizeTaskIndex(index: TaskIndex): {
-  hermes: Record<TaskStatus, number>;
+  nous: Record<TaskStatus, number>;
   project: Record<TaskStatus, number>;
   projectActive: TaskRecord[];
   projectDangling: TaskRecord[];
 } {
   const empty: Record<TaskStatus, number> = { completed: 0, in_progress: 0, planned: 0, cancelled: 0, unknown: 0 };
-  const hermes = { ...empty };
+  const nous = { ...empty };
   const project = { ...empty };
-  for (const r of index.hermes) hermes[r.status] += 1;
+  for (const r of index.nous) nous[r.status] += 1;
   for (const r of index.project) project[r.status] += 1;
   const projectActive = index.project.filter((r) => r.status === 'in_progress' || r.status === 'planned');
   const projectDangling = index.project.filter((r) => r.validity === 'dangling');
-  return { hermes, project, projectActive, projectDangling };
+  return { nous, project, projectActive, projectDangling };
 }
 
 export function isTaskQuery(text: string): boolean {
@@ -265,12 +237,12 @@ export function formatTaskAnswer(input: { question: string; index: TaskIndex; co
   const lines: string[] = [];
   lines.push('Mapping task aktif (multi-layer):');
   lines.push('');
-  lines.push('Hermes (membangun framework):');
-  lines.push(`- completed=${summary.hermes.completed}, in_progress=${summary.hermes.in_progress}, planned=${summary.hermes.planned}, cancelled=${summary.hermes.cancelled}, unknown=${summary.hermes.unknown}`);
-  const hermesActive = index.hermes.filter((r) => r.status === 'in_progress' || r.status === 'planned').slice(0, limit);
-  if (hermesActive.length) {
-    lines.push('Hermes active (top):');
-    for (const r of hermesActive) lines.push(`- ${r.id} ${r.title} [${r.status}] (${r.source})`);
+  lines.push('Nous (membangun framework):');
+  lines.push(`- completed=${summary.nous.completed}, in_progress=${summary.nous.in_progress}, planned=${summary.nous.planned}, cancelled=${summary.nous.cancelled}, unknown=${summary.nous.unknown}`);
+  const nousActive = index.nous.filter((r) => r.status === 'in_progress' || r.status === 'planned').slice(0, limit);
+  if (nousActive.length) {
+    lines.push('Nous active (top):');
+    for (const r of nousActive) lines.push(`- ${r.id} ${r.title} [${r.status}] (${r.source})`);
   }
   lines.push('');
   lines.push('Project:');
@@ -291,10 +263,10 @@ export function formatTaskAnswer(input: { question: string; index: TaskIndex; co
     for (const d of index.duplicates.slice(0, 5)) lines.push(`- ${d.id}: ${d.layers.join(' vs ')}`);
   }
   lines.push('');
-  lines.push('Catatan posture: Hermes adalah asisten. Tidak ada eksekusi tanpa persetujuan PM.');
+  lines.push('Catatan posture: Nous adalah asisten. Tidak ada eksekusi tanpa persetujuan PM.');
   if (!compact) {
     lines.push('');
-    lines.push(`Sumber: TASK_LEDGER (${index.hermes.length} entri Hermes); project tasks (${index.project.length} dir).`);
+    lines.push(`Sumber: project tasks (${index.project.length} dir). Nous root ledger: 0 (removed — Nous tasks live in project/lifecycle layer).`);
   }
   return lines.join('\n');
 }
@@ -312,7 +284,7 @@ export type ProjectBrief = {
 };
 
 export function buildProjectBrief(index: TaskIndex, limit = 5): ProjectBrief {
-  const allActive = [...index.hermes, ...index.project].filter(
+  const allActive = [...index.nous, ...index.project].filter(
     (r) => r.status === 'in_progress' || r.status === 'planned'
   );
   

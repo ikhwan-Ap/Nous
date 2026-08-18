@@ -49,7 +49,6 @@ export const OMNI_REAL_SAMPLE_SPECS: OmniSampleSpec[] = [
   'ownership',
   'reconcile',
   'critic',
-  'decision-rationale',
   'escalation-tier',
   'gate',
   'intent',
@@ -57,7 +56,9 @@ export const OMNI_REAL_SAMPLE_SPECS: OmniSampleSpec[] = [
   'mission-classifier',
   'policy-matrix',
   'redaction',
+  'domain',
   'risk-heuristic',
+  'runtime-config',
   'runtime-state',
   'signal-policy',
   'tokenizer',
@@ -77,7 +78,7 @@ export type RawTestResult = {
 
 export type RawTestRunner = (
   spec: OmniSampleSpec,
-  input: { hermesRoot: string; timeoutMs: number },
+  input: { nousRoot: string; timeoutMs: number },
 ) => RawTestResult;
 
 export type OmniSampleRunReport =
@@ -159,7 +160,7 @@ export function validateOmniSampleSpecs(
 }
 
 export const spawnRawTest: RawTestRunner = (spec, input) => {
-  const testPath = resolve(input.hermesRoot, spec.testFile);
+  const testPath = resolve(input.nousRoot, spec.testFile);
   if (!existsSync(testPath)) {
     return {
       status: 2,
@@ -169,13 +170,13 @@ export const spawnRawTest: RawTestRunner = (spec, input) => {
       terminalState: 'failed',
     };
   }
-  const tsxCli = resolve(input.hermesRoot, 'node_modules/tsx/dist/cli.mjs');
+  const tsxCli = resolve(input.nousRoot, 'node_modules/tsx/dist/cli.mjs');
   const started = Date.now();
   const result = spawnSync(
     process.execPath,
     [tsxCli, '--test', spec.testFile],
     {
-      cwd: input.hermesRoot,
+      cwd: input.nousRoot,
       env: process.env,
       shell: false,
       encoding: 'utf8',
@@ -224,7 +225,7 @@ export function runOmniSampleWithCleanup<T>(
 
 export function runOmniSample(input: {
   specs: OmniSampleSpec[];
-  hermesRoot: string;
+  nousRoot: string;
   omniBinary: string;
   tempRoot: string;
   rawRunner?: RawTestRunner;
@@ -243,12 +244,14 @@ export function runOmniSample(input: {
 
   for (const spec of input.specs) {
     const raw = rawRunner(spec, {
-      hermesRoot: input.hermesRoot,
+      nousRoot: input.nousRoot,
       timeoutMs,
     });
     const command = `node tsx --test ${spec.testFile}`;
     const result = runOmniExperiment({
       runId: spec.runId,
+      taskId: `real-sample-${spec.runId}`,
+      attemptId: '1',
       commandClass: 'test_runner_output',
       command,
       rawStdout: raw.stdout,
@@ -256,7 +259,7 @@ export function runOmniSample(input: {
       exitCode: raw.status,
       terminalState: raw.terminalState,
       rawDurationMs: raw.durationMs,
-      cwd: input.hermesRoot,
+      cwd: input.nousRoot,
       tempRoot: input.tempRoot,
       runner: omniRunner,
       omniBinary: input.omniBinary,
@@ -337,10 +340,10 @@ export function runOmniSample(input: {
 }
 
 async function main(): Promise<void> {
-  const hermesRoot = resolve(process.cwd());
+  const nousRoot = resolve(process.cwd());
   const evidenceRoot = join(
-    hermesRoot,
-    'projects/hermes/runtime/evidence/lifecycle-mvp/omni',
+    nousRoot,
+    'projects/nous/runtime/evidence/lifecycle-mvp/omni',
   );
   const omniBinary = join(
     evidenceRoot,
@@ -358,7 +361,7 @@ async function main(): Promise<void> {
     tempRoot,
     () => runOmniSample({
       specs: OMNI_REAL_SAMPLE_SPECS,
-      hermesRoot,
+      nousRoot,
       omniBinary,
       tempRoot,
     }),

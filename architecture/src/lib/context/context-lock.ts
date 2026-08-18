@@ -42,7 +42,7 @@ export type ContextLockInfo = {
   intentDigest?: string;
   /** sha256 hex prefix of pinned pack text when frozen. */
   digest?: string;
-  /** Absolute or hermes-relative path to frozen pack JSON (async freeze). */
+  /** Absolute or nous-relative path to frozen pack JSON (async freeze). */
   snapshotPath?: string;
   scope?: 'dispatch' | 'in_process_job' | 'async_dispatch_snapshot';
   packPolicy?: string;
@@ -232,22 +232,22 @@ export function clearPinnedContextPacks(): void {
 }
 
 function safeSlug(projectSlug: string): string {
-  return (projectSlug || '_hermes').replace(/[^a-z0-9_-]/gi, '_');
+  return (projectSlug || '_nous').replace(/[^a-z0-9_-]/gi, '_');
 }
 
-export function contextSnapshotsDir(hermesRoot: string, projectSlug: string): string {
-  const dir = join(hermesRoot, 'projects', safeSlug(projectSlug), 'runtime', 'evidence', 'context-snapshots');
+export function contextSnapshotsDir(nousRoot: string, projectSlug: string): string {
+  const dir = join(nousRoot, 'projects', safeSlug(projectSlug), 'runtime', 'evidence', 'context-snapshots');
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   return dir;
 }
 
-export function contextSnapshotPath(hermesRoot: string, projectSlug: string, caseId: string): string {
+export function contextSnapshotPath(nousRoot: string, projectSlug: string, caseId: string): string {
   const safeCase = String(caseId || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-  return join(contextSnapshotsDir(hermesRoot, projectSlug), `${safeCase}.json`);
+  return join(contextSnapshotsDir(nousRoot, projectSlug), `${safeCase}.json`);
 }
 
 export function writeContextSnapshot(
-  hermesRoot: string,
+  nousRoot: string,
   projectSlug: string,
   snapshot: Omit<ContextSnapshotV1, 'version' | 'digest' | 'createdAt' | 'packPolicy'> & {
     digest?: string;
@@ -277,7 +277,7 @@ export function writeContextSnapshot(
       ? { resume: snapshot.resume, resumeDigest: computeResumeCapsuleDigest(snapshot.resume) }
       : {}),
   };
-  const snapshotPath = contextSnapshotPath(hermesRoot, projectSlug, snapshot.caseId);
+  const snapshotPath = contextSnapshotPath(nousRoot, projectSlug, snapshot.caseId);
   writeFileSync(snapshotPath, JSON.stringify(full, null, 2), 'utf8');
   return { snapshotPath, digest, snapshot: full };
 }
@@ -359,7 +359,7 @@ export function buildAsyncFrozenLock(opts: {
  * Returns frozen:true only when write+pin succeed. Never fakes frozen:true on failure.
  */
 export function freezeContextAtDispatch(input: {
-  hermesRoot: string;
+  nousRoot: string;
   projectSlug: string;
   caseId: string;
   intentDigest: string;
@@ -386,7 +386,7 @@ export function freezeContextAtDispatch(input: {
         contextLock: buildDispatchContextLock(input.intentDigest, 'Async context freeze failed: empty context pack.'),
       };
     }
-    const written = writeContextSnapshot(input.hermesRoot, input.projectSlug, {
+    const written = writeContextSnapshot(input.nousRoot, input.projectSlug, {
       caseId: input.caseId,
       projectSlug: input.projectSlug,
       intentDigest: input.intentDigest,

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Rotate Hermes local logs and archive old audit ledger snapshots.
+    Rotate Nous local logs and archive old audit ledger snapshots.
 #>
 
 [CmdletBinding()]
@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $maxBytes = $MaxSizeMb * 1MB
 $targets = @(
-    (Join-Path $repoRoot 'hermes-server.log'),
+    (Join-Path $repoRoot 'nous-server.log'),
     (Join-Path $repoRoot 'cloudflared.out'),
     (Join-Path $repoRoot 'cloudflared.err'),
     (Join-Path $repoRoot 'audit\ledger.jsonl')

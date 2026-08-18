@@ -239,6 +239,28 @@ test('planning-only orchestrate returns a detached exact-field plan', () => {
   assert.equal('nested' in result.plan.reviewPolicy, false);
 });
 
+test('planning-only orchestrate rejects task capabilities the plan never declares', () => {
+  const invalid = input();
+  invalid.tasks[0].capabilityRequirements = ['read', 'test', 'shell'];
+
+  const result = orchestratePlan(invalid);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    const undeclared = result.errors.filter(
+      (error) => error.code === 'LCE_TASK_CAPABILITY_UNDECLARED',
+    );
+    assert.ok(undeclared.length >= 1);
+    assert.deepEqual(
+      undeclared.map((error) => error.field),
+      ['implement'],
+    );
+  }
+
+  const union = input();
+  union.capabilityRequirements = ['read', 'test', 'shell'];
+  assert.equal(orchestratePlan(union).ok, true);
+});
+
 test('planning-only orchestrate measures the prompt ceiling in UTF-8 bytes', () => {
   const invalid = input();
   invalid.tasks[0].prompt = 'é'.repeat(17_000);

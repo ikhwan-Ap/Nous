@@ -26,11 +26,11 @@ export type DashboardEvidenceSummary = {
   preview: string;
 };
 
-function resolveProjectRootSafe(slug: string, hermesRepoRoot: string): string {
+function resolveProjectRootSafe(slug: string, nousRepoRoot: string): string {
   const root = projectRoot(slug);
   if (root) return root;
-  if (slug === DEFAULTS.PROJECT_SLUG) return join(hermesRepoRoot, '..', DEFAULTS.PROJECT_SLUG);
-  return join(hermesRepoRoot, '..', slug);
+  if (slug === DEFAULTS.PROJECT_SLUG) return join(nousRepoRoot, '..', DEFAULTS.PROJECT_SLUG);
+  return join(nousRepoRoot, '..', slug);
 }
 
 function readJsonFileSafe(path: string): unknown | null {
@@ -64,9 +64,9 @@ function inferPlanStatus(content: string): string {
   return 'unknown';
 }
 
-export function smokeSummaryPayload(slug: string, hermesRepoRoot: string) {
+export function smokeSummaryPayload(slug: string, nousRepoRoot: string) {
   const profile = projectProfile(slug);
-  const repo = resolveProjectRootSafe(slug, hermesRepoRoot);
+  const repo = resolveProjectRootSafe(slug, nousRepoRoot);
   const runtimeRel = profile?.runtimeProbe ?? null;
   const runtimePath = runtimeRel ? join(repo, runtimeRel) : null;
   const juryPath = latestReportFile(join(repo, 'scripts', 'reports'), 'smoke-jury-');
@@ -91,8 +91,8 @@ export function smokeSummaryPayload(slug: string, hermesRepoRoot: string) {
   };
 }
 
-export function dashboardPlansPayload(hermesRepoRoot: string) {
-  const plansDir = join(hermesRepoRoot, 'docs', 'plans');
+export function dashboardPlansPayload(nousRepoRoot: string) {
+  const plansDir = join(nousRepoRoot, 'docs', 'plans');
   if (!existsSync(plansDir)) {
     return { generatedAt: new Date().toISOString(), root: plansDir, exists: false, count: 0, plans: [] as DashboardPlanSummary[] };
   }
@@ -143,8 +143,8 @@ function collectEvidenceFiles(dir: string, depth = 0): string[] {
   return out;
 }
 
-export function dashboardEvidencePayload(hermesRepoRoot: string) {
-  const evidenceDir = join(hermesRepoRoot, 'projects', 'hermes', 'runtime', 'evidence');
+export function dashboardEvidencePayload(nousRepoRoot: string) {
+  const evidenceDir = join(nousRepoRoot, 'projects', 'nous', 'runtime', 'evidence');
   if (!existsSync(evidenceDir)) {
     return { generatedAt: new Date().toISOString(), root: evidenceDir, exists: false, count: 0, items: [] as DashboardEvidenceSummary[] };
   }
@@ -167,7 +167,7 @@ export function dashboardEvidencePayload(hermesRepoRoot: string) {
       return {
         id: name,
         name,
-        relativePath: `projects/hermes/runtime/evidence/${name}`,
+        relativePath: `projects/nous/runtime/evidence/${name}`,
         ext,
         sizeBytes: stat.size,
         updatedAt: stat.mtime.toISOString(),
@@ -207,7 +207,7 @@ export function dashboardSettingsPayload(input: DashboardSettingsInput) {
     knownProjects: input.knownProjects,
     notes: [
       'Read-only settings projection.',
-      'Tokens never leave the server. Rotate via .env (HERMES_V2_API_TOKEN).',
+      'Tokens never leave the server. Rotate via .env (NOUS_V2_API_TOKEN).',
       'PM gate still required for every write/run action.',
     ],
   };

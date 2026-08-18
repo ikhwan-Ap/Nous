@@ -257,7 +257,7 @@ function writePatchBackup(
   normalizedPath: string,
   content: string,
 ): string {
-  const dir = join(repoRoot, '.hermes', 'advisor-runs', projectSlug, runId.replace(/[\\/]/g, '-'), 'patch-backups');
+  const dir = join(repoRoot, '.nous', 'advisor-runs', projectSlug, runId.replace(/[\\/]/g, '-'), 'patch-backups');
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   const backupPath = join(dir, `${sha256(normalizedPath).slice(0, 16)}.bak`);
   writeFileSync(backupPath, content, 'utf8');
@@ -270,7 +270,7 @@ export function applyWorkerPatches(
   allowedFiles: string[],
   safeExecutor: boolean,
   runId = 'run',
-  projectSlug = 'hermes',
+  projectSlug = 'nous',
 ): PatchApplyResult[] {
   const results: PatchApplyResult[] = [];
   const allowedSet = new Set(allowedFiles.map(f => f.replace(/\\/g, '/')));
@@ -293,10 +293,12 @@ export function applyWorkerPatches(
       ? normalizedPath
       : resolve(repoRoot, normalizedPath);
 
-    // Safety: prevent path traversal outside repoRoot
+    // Safety: prevent path traversal outside repoRoot.
+    // Append sep so sibling-prefix dirs (root-evil) never match root containment.
     const resolvedAbs = normalize(absPath);
     const resolvedRoot = normalize(repoRoot);
-    if (!resolvedAbs.startsWith(resolvedRoot)) {
+    const rootPrefix = resolvedRoot.endsWith(sep) ? resolvedRoot : resolvedRoot + sep;
+    if (!resolvedAbs.startsWith(rootPrefix) && resolvedAbs !== resolvedRoot) {
       results.push({
         path: normalizedPath,
         applied: false,
@@ -390,7 +392,7 @@ export function runSafeExecutorCommands(
         exitCode: -1,
         stdout: '',
         stderr: `Command not in allowlist: ${cmd}`,
-        stderrTail: projectSlug === 'hermes' ? 'command_not_allowed_for_project:hermes' : `command_not_allowed:${cmd}`,
+        stderrTail: projectSlug === 'nous' ? 'command_not_allowed_for_project:nous' : `command_not_allowed:${cmd}`,
         allowed: false,
       };
     }
@@ -423,7 +425,7 @@ export function writeWorkerArtifact(
   projectSlug: string,
 ): string {
   const safeRunId = runId.replace(/[\\/]/g, '-');
-  const artifactDir = join(repoRoot, '.hermes', 'advisor-runs', projectSlug, safeRunId, `executor-${workerId}`);
+  const artifactDir = join(repoRoot, '.nous', 'advisor-runs', projectSlug, safeRunId, `executor-${workerId}`);
   if (!existsSync(artifactDir)) mkdirSync(artifactDir, { recursive: true });
   const artifactPath = join(artifactDir, `${type}-result.json`);
   writeFileSync(artifactPath, JSON.stringify(data, null, 2), 'utf8');

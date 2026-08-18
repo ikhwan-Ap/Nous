@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Bell, PanelLeft, PanelRight, Columns2 } from 'lucide-react';
+import { Bell, PanelLeft, Columns2 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -18,7 +18,10 @@ interface TasksResponse { tasks: BrowserTask[]; count: number; }
 const terminalStatuses = new Set<TaskStatus>(['done', 'problem', 'blocked', 'cancelled']);
 
 export function ChatPage() {
-  const [layoutMode, setLayoutMode] = useState<LayoutMode>('split');
+  // Default to chat-only: embedded browser control is not implemented yet
+  // (BrowserView renders an unavailable panel until the backend exposes a
+  // verified controlled session + explicit target + scope-limited approval).
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>('chat-only');
   const [lastSeenTaskCount, setLastSeenTaskCount] = useState(0);
 
   const notifQuery = useQuery({
@@ -77,8 +80,8 @@ export function ChatPage() {
               }`}
               onClick={() => setLayoutMode('browser-only')}
             >
-              <PanelRight className="w-3.5 h-3.5" />
-              Full Browser
+              <Columns2 className="w-3.5 h-3.5" />
+              Browser Panel
             </Button>
           </div>
         </div>

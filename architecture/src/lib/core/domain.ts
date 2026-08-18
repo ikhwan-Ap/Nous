@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
-export type DomainMode = 'hermes_meta' | 'project' | 'general_tech' | 'off_topic' | 'ambiguous';
+export type DomainMode = 'nous_meta' | 'project' | 'general_tech' | 'off_topic' | 'ambiguous';
 
 export type ScopeOption = { id: string; label: string };
 
@@ -15,7 +15,7 @@ export type DomainClassification = {
   scopeOptions?: ScopeOption[];
 };
 
-export const HERMES_META_SLUG = 'hermes';
+export const NOUS_META_SLUG = 'nous';
 
 export type ProjectGate = { name: string; status: string; level: 'g' | 'r' | 'a'; dynamic?: 'runtime' | 'writeAccess' };
 
@@ -52,8 +52,8 @@ function isValidAbsPath(p: string | undefined | null): p is string {
   return existsSync(p);
 }
 
-function hermesRepoRoot(): string {
-  if (isValidAbsPath(process.env.HERMES_ROOT)) return process.env.HERMES_ROOT;
+function nousRepoRoot(): string {
+  if (isValidAbsPath(process.env.NOUS_ROOT)) return process.env.NOUS_ROOT;
   // domain.ts lives at <repo>/architecture/src/lib/core/domain.ts → up 4
   return join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 }
@@ -110,7 +110,7 @@ function mergeRuntimeProfiles(root: string, overlay: Record<string, ProjectProfi
 }
 
 function loadProjectProfiles(): Record<string, ProjectProfile> {
-  const root = hermesRepoRoot();
+  const root = nousRepoRoot();
   const configPath = join(root, 'config', 'project-profiles.json');
   if (!existsSync(configPath)) return mergeRuntimeProfiles(root, { ...DEFAULT_PROJECT_PROFILES });
   try {
@@ -148,7 +148,7 @@ export function listKnownProjects(): Array<{ slug: string; label: string }> {
 }
 
 export function isKnownProject(slug: string): boolean {
-  if (slug === HERMES_META_SLUG) return true;
+  if (slug === NOUS_META_SLUG) return true;
   if (Object.prototype.hasOwnProperty.call(loadProjectProfiles(), slug)) return true;
   return resolveProjectAlias(slug) !== null;
 }
@@ -163,25 +163,25 @@ export function resolveProjectAlias(slug: string): string | null {
   return null;
 }
 
-export function isHermesMetaSlug(slug: string): boolean {
-  return slug === HERMES_META_SLUG;
+export function isNousMetaSlug(slug: string): boolean {
+  return slug === NOUS_META_SLUG;
 }
 
 export function projectLabel(slug: string): string {
-  if (slug === HERMES_META_SLUG) return 'Hermes (own runtime/governance)';
+  if (slug === NOUS_META_SLUG) return 'Nous (own runtime/governance)';
   return loadProjectProfiles()[slug]?.label ?? slug;
 }
 
 export function projectProfile(slug: string): ProjectProfile | null {
   const profiles = loadProjectProfiles();
-  if (slug === HERMES_META_SLUG) return profiles[HERMES_META_SLUG] ?? { label: 'Hermes (own runtime/governance)', keywords: [], root: hermesRepoRoot(), stack: 'typescript-node' };
+  if (slug === NOUS_META_SLUG) return profiles[NOUS_META_SLUG] ?? { label: 'Nous (own runtime/governance)', keywords: [], root: nousRepoRoot(), stack: 'typescript-node' };
   return profiles[slug] ?? null;
 }
 
 export function projectRoot(slug: string): string | null {
   const profile = projectProfile(slug);
   if (profile?.root && isValidAbsPath(profile.root)) return profile.root;
-  if (slug === HERMES_META_SLUG) return hermesRepoRoot();
+  if (slug === NOUS_META_SLUG) return nousRepoRoot();
   return null;
 }
 
@@ -192,15 +192,15 @@ export function resolveProjectFile(slug: string, relPath: string | null | undefi
   return join(root, relPath);
 }
 
-const HERMES_META_STRONG = [
+const NOUS_META_STRONG = [
   /\b(project isolation|isolasi project|topic lock|topic shift|conversation scope|conversation topic|scope button)\b/i,
   /\b(multi[- ]?project|multi[- ]?projek|project switch|switch project|ganti project|pindah project)\b/i,
-  /\b(hermes runtime|runtime hermes|phase gate|phase 4|ownership gate|agent pool|agent ledger|agent governance)\b/i,
+  /\b(nous runtime|runtime nous|phase gate|phase 4|ownership gate|agent pool|agent ledger|agent governance)\b/i,
   /\b(dec-\d+|p-0\d{2}|p-1\d{2}|final_decisions|governance mutation)\b/i,
 ];
 
-const HERMES_META_WEAK = [
-  /\bhermes\b/i,
+const NOUS_META_WEAK = [
+  /\bnous\b/i,
   /\bruntime\b/i,
   /\bgovernance\b/i,
   /\bphase\b/i,
@@ -224,9 +224,9 @@ function countHits(patterns: RegExp[], text: string): number {
 }
 
 export function scopeOptionsFor(projectSlug: string): ScopeOption[] {
-  const projects = listKnownProjects().filter(p => p.slug !== HERMES_META_SLUG);
+  const projects = listKnownProjects().filter(p => p.slug !== NOUS_META_SLUG);
   const options: ScopeOption[] = [
-    { id: 'hermes_meta', label: 'Hermes Runtime' },
+    { id: 'nous_meta', label: 'Nous Runtime' },
   ];
   for (const p of projects.slice(0, 5)) {
     options.push({ id: `project:${p.slug}`, label: `Project: ${p.label}` });
@@ -239,8 +239,8 @@ export function scopeOptionsFor(projectSlug: string): ScopeOption[] {
 const GENERAL_OVERRIDE_RE = /\b(di luar|diluar|outside|selain)\s+(smartpos|my-?monorepo|project|projek|proyek)\b/i;
 const INDUSTRY_GENERAL_RE = /\b(secara umum|pada umumnya|umumnya|general(?:ly)?|best practice|praktik terbaik|teori|konsep umum|industri|standar industri)\b/i;
 const DEFINITIONAL_RE = /^\s*(apa itu|apa sih|apa yang dimaksud|apa maksud|jelaskan(?:\s+konsep)?|definisi|pengertian|what is|what are|explain the concept|how does\b.*\bwork)\b/i;
-// Pertanyaan tentang state internal Hermes/project (task aktif, progress, blocker, mission, dst).
-// Jika tidak ada override eksplisit ke "general", anggap project-scoped — TASK_LEDGER/ACTIVE_STATE punya jawabannya.
+// Pertanyaan tentang state internal Nous/project (task aktif, progress, blocker, mission, dst).
+// Jika tidak ada override eksplisit ke "general", anggap project-scoped — project/lifecycle state punya jawabannya.
 const PROJECT_STATE_RE = /\b(task|tasks|tugas|kerjaan|pekerjaan|backlog|sprint|mission|misi|progress|status|aktif|active|blocked|blocker|hambatan|in[- ]progress|todo|to[- ]do|next action|prioritas|priority|done|verified|planned|approval queue|risk register)\b/i;
 const PROJECT_STATE_VERB_RE = /\b(mapping|petakan|petakan|listing|list|daftar|tampilkan|show|cek|periksa|review|audit|kasih|berikan|jelaskan)\b/i;
 
@@ -261,44 +261,44 @@ export function classifyProjectDomain(question: string, projectSlug: string): Do
     return { projectSlug, mode: 'general_tech', confidence: 70, reasons };
   }
 
-  if (isDefinitionalQuestion(question) && countHits(HERMES_META_STRONG, question) === 0) {
+  if (isDefinitionalQuestion(question) && countHits(NOUS_META_STRONG, question) === 0) {
     reasons.push('Definitional/conceptual question ("apa itu ...") without active-project signal; answer as general knowledge, not project authority.');
     return { projectSlug, mode: 'general_tech', confidence: 65, reasons };
   }
 
-  const metaStrong = countHits(HERMES_META_STRONG, question);
-  const metaWeak = countHits(HERMES_META_WEAK, question);
+  const metaStrong = countHits(NOUS_META_STRONG, question);
+  const metaWeak = countHits(NOUS_META_WEAK, question);
   const projectHits = profile ? profile.keywords.filter((re) => re.test(question)).length : 0;
   const generalHits = countHits(GENERAL_TECH, question);
   const offTopicHits = countHits(OFF_TOPIC, question);
 
   if (metaStrong > 0) {
-    reasons.push(`Matched Hermes-meta strong signals (${metaStrong}).`);
+    reasons.push(`Matched Nous-meta strong signals (${metaStrong}).`);
     if (projectHits >= 2 && metaStrong < projectHits) {
       reasons.push(`But strong project domain signals (${projectHits}) collide; needs scope choice.`);
       return { projectSlug, mode: 'ambiguous', confidence: 40, reasons, scopeOptions: scopeOptionsFor(projectSlug) };
     }
-    return { projectSlug: HERMES_META_SLUG, mode: 'hermes_meta', confidence: Math.min(95, 65 + metaStrong * 12), reasons };
+    return { projectSlug: NOUS_META_SLUG, mode: 'nous_meta', confidence: Math.min(95, 65 + metaStrong * 12), reasons };
   }
 
   if (projectHits > 0 && metaWeak > 0 && projectHits === metaWeak) {
-    reasons.push(`Both Hermes-meta (${metaWeak}) and project (${projectHits}) weak signals matched evenly; ambiguous.`);
+    reasons.push(`Both Nous-meta (${metaWeak}) and project (${projectHits}) weak signals matched evenly; ambiguous.`);
     return { projectSlug, mode: 'ambiguous', confidence: 40, reasons, scopeOptions: scopeOptionsFor(projectSlug) };
   }
 
   if (projectHits > 0) {
     reasons.push(`Matched ${profile?.label ?? projectSlug} domain keywords (${projectHits}).`);
-    return { projectSlug: projectSlug === HERMES_META_SLUG ? 'my-monorepo' : projectSlug, mode: 'project', confidence: Math.min(95, 60 + projectHits * 15), reasons };
+    return { projectSlug: projectSlug === NOUS_META_SLUG ? 'my-monorepo' : projectSlug, mode: 'project', confidence: Math.min(95, 60 + projectHits * 15), reasons };
   }
 
-  if (projectSlug !== HERMES_META_SLUG && metaStrong === 0 && metaWeak === 0 && PROJECT_STACK_TERMS.test(question) && !generalOverride) {
+  if (projectSlug !== NOUS_META_SLUG && metaStrong === 0 && metaWeak === 0 && PROJECT_STACK_TERMS.test(question) && !generalOverride) {
     reasons.push(`Matched project stack/code signals for '${projectSlug}'.`);
     return { projectSlug, mode: 'project', confidence: 68, reasons };
   }
 
   if (metaWeak > 0 && generalHits === 0) {
-    reasons.push(`Matched Hermes-meta weak signals (${metaWeak}) without project/general domain.`);
-    return { projectSlug: HERMES_META_SLUG, mode: 'hermes_meta', confidence: Math.min(80, 55 + metaWeak * 10), reasons };
+    reasons.push(`Matched Nous-meta weak signals (${metaWeak}) without project/general domain.`);
+    return { projectSlug: NOUS_META_SLUG, mode: 'nous_meta', confidence: Math.min(80, 55 + metaWeak * 10), reasons };
   }
 
   if (generalHits > 0 && offTopicHits === 0) {
@@ -311,10 +311,10 @@ export function classifyProjectDomain(question: string, projectSlug: string): Do
   else reasons.push(`No ${profile.label} domain keywords matched.`);
 
   // Project-state intent (task/status/progress/blocker mapping) without off-topic words:
-  // route to project so TASK_LEDGER/ACTIVE_STATE can answer, instead of falling to general/off-topic.
+  // route to project so project/lifecycle state can answer, instead of falling to general/off-topic.
   if (offTopicHits === 0 && generalHits === 0 && PROJECT_STATE_RE.test(question) && PROJECT_STATE_VERB_RE.test(question)) {
     reasons.push('Project-state question (task/status/progress) without general/off-topic signal; routed to project lifecycle evidence.');
-    return { projectSlug: projectSlug === HERMES_META_SLUG ? 'my-monorepo' : projectSlug, mode: 'project', confidence: 62, reasons };
+    return { projectSlug: projectSlug === NOUS_META_SLUG ? 'my-monorepo' : projectSlug, mode: 'project', confidence: 62, reasons };
   }
 
   return { projectSlug, mode: 'off_topic', confidence: offTopicHits > 0 ? 80 : 55, reasons };
@@ -322,7 +322,7 @@ export function classifyProjectDomain(question: string, projectSlug: string): Do
 
 function modeLabel(mode: DomainMode): string {
   switch (mode) {
-    case 'hermes_meta': return 'HERMES_META';
+    case 'nous_meta': return 'NOUS_META';
     case 'project': return 'PROJECT';
     case 'general_tech': return 'GENERAL_TECH';
     case 'ambiguous': return 'AMBIGUOUS';
@@ -337,7 +337,7 @@ export function formatProjectScopeHeader(input: DomainClassification): string {
 export function formatScopeChoice(input: DomainClassification): string {
   const options = input.scopeOptions ?? scopeOptionsFor(input.projectSlug);
   return [
-    'HERMES SCOPE CHOICE',
+    'NOUS SCOPE CHOICE',
     '----------------------------',
     formatProjectScopeHeader(input),
     'Mode       : analysis_only_read_only',
@@ -352,7 +352,7 @@ export function formatScopeChoice(input: DomainClassification): string {
 
 export function formatOffTopicRefusal(input: DomainClassification): string {
   return [
-    'HERMES DOMAIN GUARD',
+    'NOUS DOMAIN GUARD',
     '----------------------------',
     formatProjectScopeHeader(input),
     'Mode       : analysis_only_read_only',

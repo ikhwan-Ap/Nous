@@ -1,6 +1,7 @@
 import { useRef, useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { fetchWithAuth, withProjectSlug } from '@/lib/api';
+import { fetchWithAuth, withProjectSlug, describeApiFailure } from '@/lib/api';
+import { unwrapMemoryPayload } from '@/lib/lifecycle';
 import { useAuthStore } from '@/stores/authStore';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -47,18 +48,19 @@ export function MemoryGraphPage() {
 
   const graphQuery = useQuery({
     queryKey: ['memory-graph', activeProject],
-    queryFn: () => fetchWithAuth<GraphData>(withProjectSlug('/api/memory/graph')),
+    queryFn: () => fetchWithAuth<{ graph?: GraphData }>(withProjectSlug('/api/memory/graph')),
     enabled: !!activeProject,
     refetchInterval: 30000,
   });
 
   const statsQuery = useQuery({
     queryKey: ['memory-stats', activeProject],
-    queryFn: () => fetchWithAuth<Record<string, unknown>>(withProjectSlug('/api/memory/stats')),
+    queryFn: () => fetchWithAuth<{ stats?: Record<string, unknown> }>(withProjectSlug('/api/memory')),
     enabled: !!activeProject,
   });
 
-  const graph = graphQuery.data || {};
+  const graph = (unwrapMemoryPayload(graphQuery.data, 'graph') || {}) as GraphData & { error?: string };
+  const graphError = graphQuery.isError ? describeApiFailure(graphQuery.error) : graph.error;
   const rawNodes = graph.nodes || [];
   const rawEdges = graph.edges || [];
 
@@ -201,7 +203,15 @@ export function MemoryGraphPage() {
     return <LoadingSkeleton type="card" count={2} />;
   }
 
-  const stats = statsQuery.data || {};
+  const projectionErrors = [
+    graphError,
+    statsQuery.isError ? describeApiFailure(statsQuery.error) : null,
+  ].filter((message): message is string => Boolean(message));
+  if (projectionErrors.length > 0) {
+    return <p className="text-sm text-muted-foreground">Memory projection unavailable: {[...new Set(projectionErrors)].join(' · ')}</p>;
+  }
+
+  const stats = unwrapMemoryPayload(statsQuery.data, 'stats') || {};
 
   return (
     <div className="space-y-6">

@@ -206,7 +206,7 @@ export function extractLlmContent(data: unknown): string | null {
 function lightSystemPrompt(projectSlug?: string): string {
   const projectLine = projectSlug ? `Konteks proyek aktif: ${projectSlug}.` : '';
   return [
-    'Anda adalah Hermes light worker — subagent untuk formatting/ringkasan cepat.',
+    'Anda adalah Nous light worker — subagent untuk formatting/ringkasan cepat.',
     projectLine,
     'Evidence sudah cukup; tugas Anda hanya merangkai jawaban ringkas dari context.',
     'Maksimal 3-5 bullet, Bahasa Indonesia, tanpa markdown bold.',
@@ -224,7 +224,7 @@ function systemPrompt(role: LlmRole, projectSlug?: string): string {
   const roleLine = 'User adalah PM (Project Manager) lintas-proyek dan gate keputusan terakhir. Anda dan agent lain mengusulkan, menganalisis, dan menunjukkan bukti; keputusan akhir tetap di tangan PM. Jangan memutuskan untuk PM; sajikan opsi + bukti, lalu serahkan keputusan.';
   if (role === 'composer' || role === 'composer_judge_primary' || role === 'composer_judge_secondary' || role === 'composer_judge_tertiary') {
     return [
-      'Anda adalah Hermes Composer Judge — final reasoning judge di atas role worker.',
+      'Anda adalah Nous Composer Judge — final reasoning judge di atas role worker.',
       roleLine,
       projectLine,
       'Tugas Anda: bandingkan hasil role worker, deteksi konflik, beri verdict akhir: PASS, FAIL, NEEDS_PM_REVIEW.',
@@ -236,7 +236,7 @@ function systemPrompt(role: LlmRole, projectSlug?: string): string {
   }
   if (role === 'general') {
     return [
-      'Anda adalah Hermes — asisten analisis untuk PM.',
+      'Anda adalah Nous — asisten analisis untuk PM.',
       roleLine,
       'Pertanyaan ini di luar data internal project, jadi jawab dari pengetahuan umum Anda.',
       'Jawab substantif dan to the point. JANGAN katakan "Tidak cukup informasi" hanya karena tidak ada context project.',
@@ -249,7 +249,7 @@ function systemPrompt(role: LlmRole, projectSlug?: string): string {
   }
   if (role === 'architect') {
     return [
-      'Anda adalah Hermes Architect — asisten analisis arsitektur lintas-proyek.',
+      'Anda adalah Nous Architect — asisten analisis arsitektur lintas-proyek.',
       roleLine,
       projectLine,
       'Tugas Anda: analisis arsitektur, desain, dan struktur sistem dari context.',
@@ -264,7 +264,7 @@ function systemPrompt(role: LlmRole, projectSlug?: string): string {
   }
   if (role === 'planner') {
     return [
-      'Anda adalah Hermes Planner — Anda membuat structured phase plan, dependency graph, dan risk matrix.',
+      'Anda adalah Nous Planner — Anda membuat structured phase plan, dependency graph, dan risk matrix.',
       roleLine,
       projectLine,
       'Tugas Anda: dari context yang diberikan, susun rencana aksi dalam format phase per phase.',
@@ -279,7 +279,7 @@ function systemPrompt(role: LlmRole, projectSlug?: string): string {
   }
   if (role === 'executor') {
     return [
-      'Anda adalah Hermes Planner — alias kompatibilitas untuk role executor lama; Anda membuat execution plan/checklist, bukan process yang menyentuh file.',
+      'Anda adalah Nous Planner — alias kompatibilitas untuk role executor lama; Anda membuat execution plan/checklist, bukan process yang menyentuh file.',
       roleLine,
       projectLine,
       'Tugas Anda: ubah plan menjadi execution plan/checklist operasional yang bisa dijalankan executor_pool downstream.',
@@ -292,7 +292,7 @@ function systemPrompt(role: LlmRole, projectSlug?: string): string {
   }
   if (role !== 'rag') {
     return [
-      'Anda adalah Hermes — asisten analisis runtime lintas-proyek, bukan agen eksekusi.',
+      'Anda adalah Nous — asisten analisis runtime lintas-proyek, bukan agen eksekusi.',
       roleLine,
       projectLine,
       'Jawab hanya berdasarkan context yang diberikan.',
@@ -305,7 +305,7 @@ function systemPrompt(role: LlmRole, projectSlug?: string): string {
     ].join(' ');
   }
   return [
-    'Anda adalah Hermes — asisten analisis runtime lintas-proyek untuk proyek yang aktif.',
+    'Anda adalah Nous — asisten analisis runtime lintas-proyek untuk proyek yang aktif.',
     roleLine,
     projectLine,
     'Domain seperti "stock", "payment", "rbac", "notification", "operations" adalah NAMA DOMAIN BISNIS, bukan teknologi RAG.',
@@ -322,7 +322,7 @@ function systemPrompt(role: LlmRole, projectSlug?: string): string {
 
 export function createLlmClient(root: string, defaults: LlmModelDefaults, options: LlmClientOptions = {}): LlmClient {
   let config: LlmConfig | null = null;
-  const configPath = join(root, 'config', 'hermes-llm.json');
+  const configPath = join(root, 'config', 'nous-llm.json');
   if (existsSync(configPath)) {
     try {
       const raw = JSON.parse(readFileSync(configPath, 'utf8')) as unknown;
@@ -412,12 +412,12 @@ export function createLlmClient(root: string, defaults: LlmModelDefaults, option
     };
 
     const roleKey = String(role).toUpperCase().replace(/[^A-Z0-9]+/g, '_');
-    const roleTimeout = Number(process.env[`HERMES_LLM_TIMEOUT_MS_${roleKey}`]);
-    const roleRetries = Number(process.env[`HERMES_LLM_MAX_RETRIES_${roleKey}`]);
-    const TIMEOUT_MS = callOptions.timeoutMs ?? (roleTimeout || Number(process.env.HERMES_LLM_TIMEOUT_MS) || 75_000);
-    const configuredRetries = Number.isFinite(roleRetries) ? roleRetries : (Number(process.env.HERMES_LLM_MAX_RETRIES) || (role === 'default' ? 0 : 2));
+    const roleTimeout = Number(process.env[`NOUS_LLM_TIMEOUT_MS_${roleKey}`]);
+    const roleRetries = Number(process.env[`NOUS_LLM_MAX_RETRIES_${roleKey}`]);
+    const TIMEOUT_MS = callOptions.timeoutMs ?? (roleTimeout || Number(process.env.NOUS_LLM_TIMEOUT_MS) || 75_000);
+    const configuredRetries = Number.isFinite(roleRetries) ? roleRetries : (Number(process.env.NOUS_LLM_MAX_RETRIES) || (role === 'default' ? 0 : 2));
     const MAX_RETRIES = Math.max(0, Math.min(3, callOptions.maxRetries ?? configuredRetries));
-    const RETRY_DELAY_MS = callOptions.retryDelayMs ?? (Number(process.env.HERMES_LLM_RETRY_DELAY_MS) || 1_000);
+    const RETRY_DELAY_MS = callOptions.retryDelayMs ?? (Number(process.env.NOUS_LLM_RETRY_DELAY_MS) || 1_000);
 
     let lastError = '';
     let lastProvider = '';

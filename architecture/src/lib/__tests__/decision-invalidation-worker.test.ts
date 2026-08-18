@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { createToolHandlers } from '../../mcp/tool-handlers.js';
-import type { StoredHermesEvent } from '../events/types.js';
+import type { StoredNousEvent } from '../events/types.js';
 import {
   DECISION_EVENT_CLASS,
   DECISION_INVALIDATION_SCHEMA_SQL,
@@ -23,9 +23,9 @@ import {
   type StoredDecisionAuthority,
 } from '../lifecycle/invalidation.js';
 
-const PROJECT_ID = 'hermes';
+const PROJECT_ID = 'nous';
 
-function event(id: string, payload: unknown, overrides: Partial<StoredHermesEvent> = {}): StoredHermesEvent {
+function event(id: string, payload: unknown, overrides: Partial<StoredNousEvent> = {}): StoredNousEvent {
   return {
     id,
     eventType: DECISION_RATIFIED_EVENT_TYPE,
@@ -364,13 +364,14 @@ test('projectPendingDecisionInvalidations uses worker-owned cursor, not consumed
       calls.push({ sql, params });
       const trimmed = sql.trim();
       if (trimmed === 'BEGIN' || trimmed === 'COMMIT' || trimmed === 'ROLLBACK') return { rows: [] };
+      if (trimmed === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
       if (/^SELECT pg_advisory_xact_lock/.test(trimmed)) return { rows: [] };
       // Cursor query
       if (/FROM decision_invalidation_cursor/.test(trimmed)) {
         return { rows: [{ last_event_id: '0' }] };
       }
       // Event select
-      if (/FROM hermes_events/.test(trimmed)) {
+      if (/FROM nous_events/.test(trimmed)) {
         if (/e\.id > \$4::bigint/.test(trimmed)) {
           return { rows: [{
             id: '1',
@@ -422,9 +423,12 @@ test('projectPendingDecisionInvalidations uses worker-owned cursor, not consumed
   // Verify worker uses its own cursor, never consumed_at
   const sqls = calls.map((c) => c.sql.trim());
   assert.ok(sqls.some((s) => /SELECT .*FROM decision_invalidation_cursor/.test(s)), 'must read worker-owned cursor');
-  assert.equal(sqls.some((s) => /UPDATE hermes_events SET consumed_at/.test(s)), false, 'must NOT write consumed_at');
+  assert.equal(sqls.some((s) => /UPDATE nous_events SET consumed_at/.test(s)), false, 'must NOT write consumed_at');
   assert.ok(sqls.some((s) => /INSERT INTO decision_invalidation_cursor/.test(s)), 'must advance worker-owned cursor');
-  assert.ok(sqls.some((s) => /SELECT pg_advisory_xact_lock/.test(s)), 'must acquire advisory lock');
+  const timeout = sqls.indexOf("SET LOCAL lock_timeout = '5s'");
+  const lock = sqls.findIndex((sql) => /SELECT pg_advisory_xact_lock/.test(sql));
+  assert.ok(timeout >= 0, 'must bound lock wait');
+  assert.ok(lock > timeout, 'must set lock timeout before advisory lock');
 });
 
 test('authority chain fails closed when a superseded successor is missing', () => {
@@ -613,15 +617,12 @@ test('quiet decision lookup serves current authority and exposes requested super
   };
   const authorityCalls: Array<{ projectId: string; decisionId: string }> = [];
   const handlers = createToolHandlers({
-    hermesRoot: process.cwd(),
+    nousRoot: process.cwd(),
     monorepoRoot: process.cwd(),
     projectSlug: PROJECT_ID,
     llm: { hasConfig: () => false, modelFor: () => 'test', chat: async () => '' },
     llmRoles: [],
     artifactRegistry: {},
-    flowBriefs: {},
-    flowFromText: () => null,
-    flowAliases: {},
     recallDecisionAuthority: async (input: { projectId: string; decisionId: string }) => {
       authorityCalls.push(input);
       return {
@@ -651,15 +652,12 @@ test('quiet decision lookup serves current authority and exposes requested super
 
 test('quiet decision lookup fails closed when ratified authority recall fails', async () => {
   const handlers = createToolHandlers({
-    hermesRoot: process.cwd(),
+    nousRoot: process.cwd(),
     monorepoRoot: process.cwd(),
     projectSlug: PROJECT_ID,
     llm: { hasConfig: () => false, modelFor: () => 'test', chat: async () => '' },
     llmRoles: [],
     artifactRegistry: {},
-    flowBriefs: {},
-    flowFromText: () => null,
-    flowAliases: {},
     recallDecisionAuthority: async () => ({
       ok: false,
       error: 'authority_chain_cycle:DEC-001',
@@ -678,15 +676,12 @@ test('quiet decision lookup fails closed when ratified authority recall fails', 
 test('quiet decision lookup extracts numeric DEC id without sentence suffixes', async () => {
   const authorityCalls: string[] = [];
   const handlers = createToolHandlers({
-    hermesRoot: process.cwd(),
+    nousRoot: process.cwd(),
     monorepoRoot: process.cwd(),
     projectSlug: PROJECT_ID,
     llm: { hasConfig: () => false, modelFor: () => 'test', chat: async () => '' },
     llmRoles: [],
     artifactRegistry: {},
-    flowBriefs: {},
-    flowFromText: () => null,
-    flowAliases: {},
     recallDecisionAuthority: async (input: { decisionId: string }) => {
       authorityCalls.push(input.decisionId);
       return { ok: false, error: 'unknown_decision' };

@@ -8,7 +8,7 @@ import { readJson } from '../lib/http/json.js';
 export interface GovernanceDataRouteContext {
   allowedOrigins: string[];
   maxBodyBytes: number;
-  hermesRoot: string;
+  nousRoot: string;
   databaseUrl: string;
   activeProjectSlug: string;
   defaultProjectSlug: string;
@@ -19,18 +19,18 @@ export interface GovernanceDataRouteContext {
   listControlRoomSessions: (databaseUrl: string, projectSlug?: string) => Promise<Array<{ sessionToken: string; redactedToken: string; activeProject: string; eventSource: string; expiresAt: string }>>;
   tokenMetrics: (databaseUrl: string, projectSlug: string | undefined, days: number) => Promise<unknown>;
   validateAuditEvent: (body: unknown) => any;
-  writeAuditEvent: (hermesRoot: string, event: any) => { accepted: boolean; event: { ts: string } };
+  writeAuditEvent: (nousRoot: string, event: any) => { accepted: boolean; event: { ts: string } };
   ingestAuditEventToMemory: (databaseUrl: string, projectSlug: string, event: any) => Promise<unknown>;
-  readAuditEvents: (hermesRoot: string, limit: number, projectSlug?: string) => unknown[];
-  resolveProjectRoot: (hermesRoot: string, slug: string) => string;
-  buildMdIndex: (input: { hermesRoot: string; projectSlug: string; projectRoot: string; write: boolean }) => unknown;
-  recordImplementationEvent: (hermesRoot: string, input: any) => unknown;
-  readImplementationEvents: (hermesRoot: string, slug: string, limit: number) => unknown[];
+  readAuditEvents: (nousRoot: string, limit: number, projectSlug?: string) => unknown[];
+  resolveProjectRoot: (nousRoot: string, slug: string) => string;
+  buildMdIndex: (input: { nousRoot: string; projectSlug: string; projectRoot: string; write: boolean }) => unknown;
+  recordImplementationEvent: (nousRoot: string, input: any) => unknown;
+  readImplementationEvents: (nousRoot: string, slug: string, limit: number) => unknown[];
   riskLogs: (databaseUrl: string, projectSlug?: string, limit?: number) => Promise<unknown>;
   storeFeedback: (deps: { databaseUrl: string; projectSlug: string }, input: any) => Promise<unknown>;
   getCodeIndex: (root: string) => any;
   searchSourcesForTopic: (input: any, topic: any) => any[];
-  getRegistryIndex: (hermesRoot: string, projectSlug: string) => any;
+  getRegistryIndex: (nousRoot: string, projectSlug: string) => any;
   searchSources: (question: string, sources: any[], limit: number, index: any) => any[];
   reconcileHighRisk: (input: any) => unknown;
   sanitizePromptInjection: (input: string) => { sanitized: string };
@@ -51,7 +51,7 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
   const path = req.url || '';
 
   if (req.method === 'GET' && (path === '/api/reconcile' || path.startsWith('/api/reconcile?'))) {
-    const monorepoRoot = join(ctx.hermesRoot, '..', ctx.activeProjectSlug);
+    const monorepoRoot = join(ctx.nousRoot, '..', ctx.activeProjectSlug);
     const code = ctx.getCodeIndex(monorepoRoot);
     const byKind: Record<string, number> = {};
     for (const [kind, set] of code.byKind) byKind[kind] = set.size;
@@ -63,7 +63,7 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
       roleSlugs: [...(code.byKind.get('role_slug') ?? [])].sort(),
       scopeRoles: [...(code.byKind.get('scope_role') ?? [])].sort(),
       highRiskDomains: ['rbac', 'tenant', 'stock', 'payment'],
-      note: 'Code = source of truth. MD claims reconciled per-query in chat/api responses (field: hermes.reconcile).',
+      note: 'Code = source of truth. MD claims reconciled per-query in chat/api responses (field: nous.reconcile).',
     });
     return true;
   }
@@ -77,10 +77,10 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
       const body = await readJson(req, ctx.maxBodyBytes) as { question?: unknown };
       if (typeof body.question !== 'string' || !body.question.trim()) throw new HttpError(400, 'question must be a non-empty string');
       const question = ctx.sanitizePromptInjection(body.question).sanitized;
-      const sources = ctx.searchSourcesForTopic({ hermesRoot: ctx.hermesRoot, monorepoRoot: join(ctx.hermesRoot, '..', ctx.activeProjectSlug), hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'), projectSlug: ctx.activeProjectSlug }, 'project');
-      const idx = ctx.getRegistryIndex(ctx.hermesRoot, ctx.activeProjectSlug);
+      const sources = ctx.searchSourcesForTopic({ nousRoot: ctx.nousRoot, monorepoRoot: join(ctx.nousRoot, '..', ctx.activeProjectSlug), nousMappingRoot: join(ctx.nousRoot, '..', 'nous-mapping', 'mapping'), projectSlug: ctx.activeProjectSlug }, 'project');
+      const idx = ctx.getRegistryIndex(ctx.nousRoot, ctx.activeProjectSlug);
       const hits = ctx.searchSources(question, sources, 12, idx);
-      const summary = ctx.reconcileHighRisk({ question, hits, monorepoRoot: join(ctx.hermesRoot, '..', ctx.activeProjectSlug) });
+      const summary = ctx.reconcileHighRisk({ question, hits, monorepoRoot: join(ctx.nousRoot, '..', ctx.activeProjectSlug) });
       json(req, res, ctx, 200, { project: ctx.activeProjectSlug, reconcile: summary });
     } catch (err) { routeError(req, res, ctx, err); }
     return true;
@@ -118,8 +118,8 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
   if (req.method === 'POST' && path === '/api/audit/events') {
     try {
       const event = ctx.validateAuditEvent(await readJson(req, ctx.maxBodyBytes));
-      const written = ctx.writeAuditEvent(ctx.hermesRoot, event);
-      await ctx.ingestAuditEventToMemory(ctx.databaseUrl, event.projectSlug || ctx.activeProjectSlug, event).catch((err) => { if (process.env.HERMES_DEBUG) console.warn('Hermes learning-loop ingest failed', err instanceof Error ? err.message : String(err)); });
+      const written = ctx.writeAuditEvent(ctx.nousRoot, event);
+      await ctx.ingestAuditEventToMemory(ctx.databaseUrl, event.projectSlug || ctx.activeProjectSlug, event).catch((err) => { if (process.env.NOUS_DEBUG) console.warn('Nous learning-loop ingest failed', err instanceof Error ? err.message : String(err)); });
       json(req, res, ctx, 200, { accepted: written.accepted, ts: written.event.ts });
     } catch (err) { routeError(req, res, ctx, err, 400); }
     return true;
@@ -129,7 +129,7 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
     const url = new URL(path, 'http://localhost');
     const limit = Number(url.searchParams.get('limit') || '50');
     const projectSlug = url.searchParams.get('projectSlug') || undefined;
-    json(req, res, ctx, 200, { events: ctx.readAuditEvents(ctx.hermesRoot, limit, projectSlug), projectSlug: projectSlug || null });
+    json(req, res, ctx, 200, { events: ctx.readAuditEvents(ctx.nousRoot, limit, projectSlug), projectSlug: projectSlug || null });
     return true;
   }
 
@@ -151,11 +151,11 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
     try {
       const url = new URL(path, 'http://localhost');
       const slug = url.searchParams.get('projectSlug') || ctx.activeProjectSlug;
-      const projectRoot = ctx.resolveProjectRoot(ctx.hermesRoot, slug);
-      const cachedPath = join(ctx.hermesRoot, 'Hermes', 'registry', `md-index.${slug}.json`);
+      const projectRoot = ctx.resolveProjectRoot(ctx.nousRoot, slug);
+      const cachedPath = join(ctx.nousRoot, 'Nous', 'registry', `md-index.${slug}.json`);
       const index = url.searchParams.get('refresh') !== '1' && existsSync(cachedPath)
         ? JSON.parse(readFileSync(cachedPath, 'utf8'))
-        : ctx.buildMdIndex({ hermesRoot: ctx.hermesRoot, projectSlug: slug, projectRoot, write: true });
+        : ctx.buildMdIndex({ nousRoot: ctx.nousRoot, projectSlug: slug, projectRoot, write: true });
       json(req, res, ctx, 200, index);
     } catch (err) { routeError(req, res, ctx, err); }
     return true;
@@ -168,7 +168,7 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
       const kind = (typeof body.kind === 'string' && ['implementation', 'milestone', 'fix', 'audit', 'decision'].includes(body.kind) ? body.kind : 'implementation') as 'implementation' | 'milestone' | 'fix' | 'audit' | 'decision';
       const title = typeof body.title === 'string' ? body.title.trim().slice(0, 240) : '';
       if (!title) throw new HttpError(400, 'title required');
-      const event = ctx.recordImplementationEvent(ctx.hermesRoot, {
+      const event = ctx.recordImplementationEvent(ctx.nousRoot, {
         projectSlug: slug,
         kind,
         title,
@@ -188,7 +188,7 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
       const url = new URL(path, 'http://localhost');
       const slug = url.searchParams.get('projectSlug') || ctx.activeProjectSlug;
       const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') || '50')));
-      const events = ctx.readImplementationEvents(ctx.hermesRoot, slug, limit);
+      const events = ctx.readImplementationEvents(ctx.nousRoot, slug, limit);
       json(req, res, ctx, 200, { projectSlug: slug, count: events.length, events });
     } catch (err) { routeError(req, res, ctx, err); }
     return true;
@@ -211,7 +211,7 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
           alerts: await q(`SELECT COUNT(*) FROM alerts a JOIN projects p ON p.id=a.project_id WHERE p.slug=$1`),
         };
       });
-      json(req, res, ctx, 200, { projectSlug: slug, db: counts, file: { auditEvents: ctx.readAuditEvents(ctx.hermesRoot, 500, slug).length } });
+      json(req, res, ctx, 200, { projectSlug: slug, db: counts, file: { auditEvents: ctx.readAuditEvents(ctx.nousRoot, 500, slug).length } });
     } catch (err) { routeError(req, res, ctx, err, 503); }
     return true;
   }

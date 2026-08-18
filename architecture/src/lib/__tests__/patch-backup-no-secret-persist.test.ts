@@ -10,7 +10,7 @@ const SECRET = 'sk-ant-SYNTHETIC0000TESTONLY000000';
 const ORIGINAL = `const cfg = {\n  apiKey: '${SECRET}',\n};\nconst value = 1;\n`;
 
 test('patch results carry a backup pointer, never the pre-edit file body', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-patch-backup-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-patch-backup-'));
   try {
     mkdirSync(join(root, 'src'), { recursive: true });
     writeFileSync(join(root, 'src', 'a.ts'), ORIGINAL, 'utf8');

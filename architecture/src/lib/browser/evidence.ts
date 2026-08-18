@@ -1,68 +1,62 @@
-import { writeEvidenceFile } from './store.js';
+import { createHash } from 'node:crypto';
 import { browserError } from './errors.js';
-import type { BrowserEvidencePaths } from './types.js';
-import type { Page } from 'playwright-core';
 
-export interface EvidenceCaptureResult {
-  evidencePaths: BrowserEvidencePaths;
-  pageText: string;
+/** Digest-only evidence capture — no raw data persisted by default. */
+export interface EvidentiaryDigest {
+  textDigest: string;
+  domDigest: string;
+  textLength: number;
+  domLength: number;
+  nodeCount: number;
+  /** Opaque relative evidence pointer (only set with explicit approval). */
+  evidencePointer?: string;
+  /** Only set with explicit evidence:write approval. */
+  screenshotDigest?: string;
 }
 
-export async function captureEvidence(
-  page: Page,
-  hermesRoot: string,
-  projectSlug: string,
-  selectionId: string,
-  selector?: string,
-): Promise<EvidenceCaptureResult> {
-  const evidencePaths: BrowserEvidencePaths = {};
-  const errors: string[] = [];
-  const pageText: string[] = [];
+/**
+ * Capture evidentiary digest — hashes raw content in memory, emits counts/digests only.
+ * No raw page text, DOM, a11y, or screenshot is written to disk by default.
+ *
+ * ponytail: screenshot only captured as digest; full screenshot write requires
+ * separate explicit evidence:write approval call. Upgrade when evidence retention policy is finalized.
+ */
+export async function captureEvidentiaryDigest(
+  page: { evaluate: (fn: Function) => Promise<string>; screenshot: () => Promise<Buffer>; context: () => { newCDPSession: (page: unknown) => Promise<{ send: (method: string) => Promise<{ nodes?: unknown[] }> }> }; url: () => string },
+  pageUrl: string,
+): Promise<EvidentiaryDigest> {
+  let text = '';
+  let dom = '';
+  let nodeCount = 0;
 
   try {
-    const buf = await page.screenshot({ type: 'png' });
-    evidencePaths.page_screenshot = writeEvidenceFile(hermesRoot, projectSlug, selectionId, 'page.png', buf);
-  } catch (err) {
-    errors.push(`page_screenshot: ${err instanceof Error ? err.message : String(err)}`);
-  }
+    text = await page.evaluate(() => {
+      try { return (document.body as HTMLElement)?.innerText?.slice(0, 5000) ?? ''; } catch { return ''; }
+    });
+  } catch { /* non-blocking */ }
 
   try {
-    const buf = selector
-      ? await page.locator(selector).screenshot({ type: 'png' })
-      : await page.screenshot({ type: 'png' });
-    evidencePaths.element_screenshot = writeEvidenceFile(hermesRoot, projectSlug, selectionId, 'element.png', buf);
-  } catch (err) {
-    errors.push(`element_screenshot: ${err instanceof Error ? err.message : String(err)}`);
-  }
+    dom = await page.evaluate(() => {
+      try { return document.documentElement.outerHTML.slice(0, 12000); } catch { return ''; }
+    });
+  } catch { /* non-blocking */ }
 
   try {
     const cdp = await page.context().newCDPSession(page);
     const a11y = await cdp.send('Accessibility.getFullAXTree');
-    const allNodes = Array.isArray(a11y?.nodes) ? a11y.nodes : [];
-    const trimmed = allNodes.slice(0, 250);
-    evidencePaths.a11y_tree = writeEvidenceFile(hermesRoot, projectSlug, selectionId, 'a11y.json', JSON.stringify({ node_count: allNodes.length, trimmed: true, nodes: trimmed }, null, 2));
-  } catch (err) {
-    errors.push(`a11y_tree: ${err instanceof Error ? err.message : String(err)}`);
-  }
+    nodeCount = Array.isArray(a11y?.nodes) ? a11y.nodes.length : 0;
+  } catch { /* non-blocking */ }
 
-  try {
-    const text = await page.evaluate(() => document.body?.innerText?.slice(0, 5000) ?? '');
-    pageText.push(text);
-    evidencePaths.page_text = writeEvidenceFile(hermesRoot, projectSlug, selectionId, 'page-text.txt', text);
-  } catch (err) {
-    errors.push(`page_text: ${err instanceof Error ? err.message : String(err)}`);
-  }
+  const textDigest = createHash('sha256').update(text, 'utf8').digest('hex');
+  const domDigest = createHash('sha256').update(dom, 'utf8').digest('hex');
 
-  try {
-    const dom = await page.evaluate(() => document.documentElement.outerHTML.slice(0, 12000));
-    evidencePaths.dom_snapshot = writeEvidenceFile(hermesRoot, projectSlug, selectionId, 'dom-snapshot.html', dom);
-  } catch (err) {
-    errors.push(`dom_snapshot: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  if (errors.length) evidencePaths.errors = errors;
-
-  return { evidencePaths, pageText: pageText.join('\n') };
+  return {
+    textDigest,
+    domDigest,
+    textLength: text.length,
+    domLength: dom.length,
+    nodeCount,
+  };
 }
 
 export function buildSummary(selector: string, pageUrl: string | null, pageTitle: string | null): string {

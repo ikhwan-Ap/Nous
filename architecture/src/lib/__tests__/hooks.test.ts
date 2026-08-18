@@ -7,7 +7,7 @@ import { createHookRegistry, hooks } from '../commands/hooks.js';
 import { createToolHandlers } from '../../mcp/tool-handlers.js';
 
 function fakeRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-hooks-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-hooks-'));
   mkdirSync(join(root, 'projects', 'my-monorepo', 'business_flow_briefs'), { recursive: true });
   writeFileSync(join(root, 'projects', 'my-monorepo', 'business_flow_briefs', 'rbac.md'), '# RBAC\nRole cashier permission policy.\n');
   writeFileSync(join(root, 'TASK_LEDGER.md'), '## Project Tasks\n');
@@ -17,15 +17,12 @@ function fakeRoot(): string {
 
 function handlers(root: string) {
   return createToolHandlers({
-    hermesRoot: root,
+    nousRoot: root,
     monorepoRoot: root,
     projectSlug: 'my-monorepo',
     llmRoles: ['planner', 'reviewer'],
     llm: { chat: async () => 'ok', modelFor: (role: string) => `mock-${role}`, hasConfig: () => true } as any,
     artifactRegistry: { createCase: () => 'case-1', registerArtifact: () => undefined } as any,
-    flowBriefs: {},
-    flowFromText: () => null,
-    flowAliases: {},
   });
 }
 

@@ -57,7 +57,7 @@ class HttpError extends Error {
 }
 
 export interface AdvisorJobManagerDeps {
-  hermesRoot: string;
+  nousRoot: string;
   llmModels: {
     default: string;
     rag: string;
@@ -110,7 +110,7 @@ export class AdvisorJobManager {
   concurrencyConfig(): { maxActiveBatches: number; maxQueueDepth: number } {
     let configured: { maxActiveBatches?: unknown; maxQueueDepth?: unknown } = {};
     try {
-      const configPath = join(this.deps.hermesRoot, 'config', 'hermes-llm.json');
+      const configPath = join(this.deps.nousRoot, 'config', 'nous-llm.json');
       if (existsSync(configPath)) {
         const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as { parallel?: { maxActiveBatches?: unknown; maxQueueDepth?: unknown } };
         configured = parsed.parallel || {};
@@ -118,8 +118,8 @@ export class AdvisorJobManager {
     } catch {
       configured = {};
     }
-    const maxActiveBatches = Math.max(1, Math.min(3, Number(process.env.HERMES_ADVISOR_MAX_ACTIVE_BATCHES || configured.maxActiveBatches) || 2));
-    const maxQueueDepth = Math.max(0, Math.min(50, Number(process.env.HERMES_ADVISOR_MAX_QUEUE_DEPTH || configured.maxQueueDepth) || 20));
+    const maxActiveBatches = Math.max(1, Math.min(3, Number(process.env.NOUS_ADVISOR_MAX_ACTIVE_BATCHES || configured.maxActiveBatches) || 2));
+    const maxQueueDepth = Math.max(0, Math.min(50, Number(process.env.NOUS_ADVISOR_MAX_QUEUE_DEPTH || configured.maxQueueDepth) || 20));
     return { maxActiveBatches, maxQueueDepth };
   }
 
@@ -145,7 +145,7 @@ export class AdvisorJobManager {
 
   private appendJobLog(event: Record<string, unknown>): void {
     try {
-      const dir = join(this.deps.hermesRoot, 'projects', 'hermes', 'runtime', 'evidence', 'advisor-runs');
+      const dir = join(this.deps.nousRoot, 'projects', 'nous', 'runtime', 'evidence', 'advisor-runs');
       mkdirSync(dir, { recursive: true });
       appendFileSync(join(dir, 'job-log.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n', 'utf8');
     } catch {
@@ -199,7 +199,7 @@ export class AdvisorJobManager {
 
   private roleModelOverrides(roles: string[], slotIndex: number): Record<string, string> {
     try {
-      const configPath = join(this.deps.hermesRoot, 'config', 'hermes-llm.json');
+      const configPath = join(this.deps.nousRoot, 'config', 'nous-llm.json');
       if (!existsSync(configPath)) return {};
       const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as { parallel?: { roles?: Record<string, string[]> } };
       const pools = parsed.parallel?.roles || {};
@@ -227,14 +227,14 @@ export class AdvisorJobManager {
         job.startedAt = new Date().toISOString();
         job.updatedAt = job.startedAt;
         job.concurrency = this.queueSnapshot();
-        const pack = buildContextPack({ hermesRoot: this.deps.hermesRoot, projectSlug: job.projectSlug, userInput: job.input, role, pmApproved: job.pmApproved, approvalScope: job.approvalScope ?? undefined });
+        const pack = buildContextPack({ nousRoot: this.deps.nousRoot, projectSlug: job.projectSlug, userInput: job.input, role, pmApproved: job.pmApproved, approvalScope: job.approvalScope ?? undefined });
         const route = routeTask({ userInput: job.input, mission: pack.mission.classification, evidence: pack.evidence.hits, memoryHit: false });
         job.summary = summarizeContextPack(pack);
         job.route = { complexity: route.complexity, primaryRole: route.primaryRole, escalateTo: route.escalateTo, maxIterations: route.maxIterations, verdict: route.verdict, reason: route.reason };
         job.authority = pack.authority;
         job.runtime = runtimeStateSummary();
         const pipeline = job.roles.map((r) => ({ role: r as AdvisorStageRole, timeoutMs, required: true, fallback: 'escalate' as const }));
-        const jobLlm = createLlmClient(this.deps.hermesRoot, this.deps.llmModels, { projectSlug: job.projectSlug });
+        const jobLlm = createLlmClient(this.deps.nousRoot, this.deps.llmModels, { projectSlug: job.projectSlug });
         const modelOverrides = Object.keys(job.requestedModelOverrides || {}).length
           ? job.requestedModelOverrides || {}
           : this.roleModelOverrides(job.roles, slotIndex);

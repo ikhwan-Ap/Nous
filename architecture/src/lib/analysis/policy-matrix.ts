@@ -44,7 +44,7 @@ export const phase4Policies: PolicyEntry[] = [
   { id: 'P-009', area: 'Stock cutover / final migration', riskLevel: 'high', precondition: 'Divergence report + reader audit', evidence: 'L4', approval: 'PM', triggers: [/stock|stok|inventory|cutover|dual.?write|product\.stock|stockbalance/i] },
   { id: 'P-010', area: 'Final Decisions mutation', riskLevel: 'critical', precondition: 'Agent tidak boleh mutate', evidence: 'N/A', approval: 'PM_ONLY', triggers: [/final_decisions|final decisions|adr|decision log/i] },
   { id: 'P-011', area: 'Phase gate promotion', riskLevel: 'high', precondition: 'Critical items=2 and score >85%', evidence: 'L4', approval: 'PM', triggers: [/phase gate|promote|promotion|phase\s*4|phase\s*5|enable runtime/i] },
-  { id: 'P-012', area: 'Hermes core governance file mutation', riskLevel: 'critical', precondition: 'Agent forbidden by default', evidence: 'N/A', approval: 'PM_ONLY', triggers: [/agent_rules|governance|risk policy|policy matrix|hermes core|mission boundary/i] },
+  { id: 'P-012', area: 'Nous core governance file mutation', riskLevel: 'critical', precondition: 'Agent forbidden by default', evidence: 'N/A', approval: 'PM_ONLY', triggers: [/agent_rules|governance|risk policy|policy matrix|nous core|mission boundary/i] },
   { id: 'P-013', area: 'Autonomous regression sandbox rule', riskLevel: 'high', precondition: 'Read-only / local / test database only', evidence: 'L3', approval: 'PM', triggers: [/regression|sandbox|test database|local.*test|runtime sample/i] },
 ];
 
@@ -166,8 +166,23 @@ export function formatPolicyAnswer(action: string, evaluation: PolicyEvaluation)
   return lines.join('\n').slice(0, 3900);
 }
 
-export function formatPolicySources(action: string, evaluation: PolicyEvaluation): string {
+/**
+ * Normalize an explicitly supplied project slug for citation rendering.
+ * Pure helper — no process.env, no DEFAULTS import. Invalid/absent slugs return null.
+ */
+export function normalizedProjectSlug(projectSlug: string | undefined | null): string | null {
+  if (!projectSlug) return null;
+  const slug = projectSlug.trim();
+  // Conservative slug shape: letters/digits plus dash/underscore/dot; rejects
+  // separators, traversal, and empty strings. This is a citation label, not an
+  // authorization boundary, but keeping it strict prevents misleading output.
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(slug)) return null;
+  return slug;
+}
+
+export function formatPolicySources(action: string, evaluation: PolicyEvaluation, projectSlug?: string): string {
   const trimmed = action.trim();
+  const slug = normalizedProjectSlug(projectSlug);
   const lines: string[] = [
     'PHASE 4 POLICY SOURCES',
     '----------------------------',
@@ -191,10 +206,16 @@ export function formatPolicySources(action: string, evaluation: PolicyEvaluation
   lines.push('Source documents:');
     lines.push('- docs/blueprints/PHASE_4_RISK_POLICY_MATRIX_DRAFT.md');
     lines.push('- docs/blueprints/P002_ACTIVATION_GATE.md');
-    lines.push('- docs/governance/HERMES_MISSION_BOUNDARY.md');
-  if (evaluation.matchedPolicies.some((p) => p.id === 'P-009')) lines.push('- projects/my-monorepo/STOCK_DIVERGENCE_REPORT_PLAN.md');
-  if (evaluation.matchedPolicies.some((p) => p.id === 'P-005' || p.id === 'P-004')) lines.push('- projects/my-monorepo/business_flow_briefs/rbac-permission.md');
-  if (evaluation.matchedPolicies.some((p) => p.id === 'P-008')) lines.push('- projects/my-monorepo/business_flow_briefs/notification.md');
+    lines.push('- docs/governance/NOUS_MISSION_BOUNDARY.md');
+  if (slug) {
+    // Project-specific citations are emitted only when a caller explicitly
+    // supplies a validated active project slug — never from a compiled default.
+    if (evaluation.matchedPolicies.some((p) => p.id === 'P-009')) lines.push(`- projects/${slug}/STOCK_DIVERGENCE_REPORT_PLAN.md`);
+    if (evaluation.matchedPolicies.some((p) => p.id === 'P-005' || p.id === 'P-004')) lines.push(`- projects/${slug}/business_flow_briefs/rbac-permission.md`);
+    if (evaluation.matchedPolicies.some((p) => p.id === 'P-008')) lines.push(`- projects/${slug}/business_flow_briefs/notification.md`);
+  } else {
+    lines.push('Project-specific citations omitted: no active project binding');
+  }
   return lines.join('\n').slice(0, 3900);
 }
 

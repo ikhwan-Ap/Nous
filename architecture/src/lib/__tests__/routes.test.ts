@@ -21,7 +21,7 @@ import { routeBrowseDirs } from '../../routes/browse-dirs-routes.js';
 import { routeProjectImport } from '../../routes/project-import-routes.js';
 import { routeBrowser } from '../../routes/browser-routes.js';
 import { routeEvents } from '../../routes/events-routes.js';
-import { hermesBus } from '../events/bus.js';
+import { nousBus } from '../events/bus.js';
 
 class MockResponse {
   statusCode = 0;
@@ -74,7 +74,7 @@ test('routes: events stream emits composer and executor SSE payloads', async () 
   assert.equal(res.statusCode, 200);
   assert.match(res.headers['Content-Type'], /text\/event-stream/);
 
-  hermesBus.broadcast({
+  nousBus.broadcast({
     eventType: 'executor:complete',
     source: 'executor-pool',
     subjectType: 'executor_job',
@@ -88,44 +88,43 @@ test('routes: events stream emits composer and executor SSE payloads', async () 
   req.destroy();
 });
 
-test('routes: browser status and CDP target guard preserve responses', async () => {
-  const ctx = { allowedOrigins: [], databaseUrl: '', hermesRoot: process.cwd(), projectSlug: 'hermes', maxBodyBytes: 4096 };
+test('routes: browser status and connect reject legacy attach args', async () => {
+  const ctx = { allowedOrigins: [], databaseUrl: '', nousRoot: process.cwd(), projectSlug: 'nous', maxBodyBytes: 4096 };
 
   const statusRes = new MockResponse();
   const statusHandled = await routeBrowser(mockRequest('GET', '/api/browser/status'), statusRes as never, ctx);
   assert.equal(statusHandled, true);
   assert.equal(statusRes.statusCode, 200);
-  assert.match(statusRes.body, /"connected":false|"connected":true/);
+  assert.match(statusRes.body, /"sessions"/);
 
   const connectRes = new MockResponse();
   const connectHandled = await routeBrowser(mockRequest('POST', '/api/browser/connect', {
-    pmApproved: true,
+    controlledMarker: 'testmarkr123456',
     wsEndpoint: 'http://example.com:9222',
   }), connectRes as never, ctx);
   assert.equal(connectHandled, true);
   assert.equal(connectRes.statusCode, 400);
-  assert.match(connectRes.body, /BROWSER_CDP_TARGET_BLOCKED/);
+  assert.match(connectRes.body, /BROWSER_INVALID_ARGUMENT/);
 
   const portRes = new MockResponse();
   const portHandled = await routeBrowser(mockRequest('POST', '/api/browser/connect', {
-    pmApproved: true,
     port: 70000,
   }), portRes as never, ctx);
   assert.equal(portHandled, true);
   assert.equal(portRes.statusCode, 400);
-  assert.match(portRes.body, /port must be an integer/);
+  assert.match(portRes.body, /BROWSER_INVALID_ARGUMENT/);
 
   const screenshotRes = new MockResponse();
   const screenshotHandled = await routeBrowser(mockRequest('POST', '/api/browser/screenshot', {}), screenshotRes as never, ctx);
   assert.equal(screenshotHandled, true);
-  assert.equal(screenshotRes.statusCode, 403);
-  assert.match(screenshotRes.body, /PM_APPROVAL_REQUIRED/);
+  assert.equal(screenshotRes.statusCode, 410);
+  assert.match(screenshotRes.body, /FEATURE_REMOVED/);
 
   const selectModeRes = new MockResponse();
   const selectModeHandled = await routeBrowser(mockRequest('POST', '/api/browser/select-mode', {}), selectModeRes as never, ctx);
   assert.equal(selectModeHandled, true);
-  assert.equal(selectModeRes.statusCode, 403);
-  assert.match(selectModeRes.body, /PM_APPROVAL_REQUIRED/);
+  assert.equal(selectModeRes.statusCode, 400);
+  assert.match(selectModeRes.body, /sessionId/);
 });
 
 test('routes: executor pool list, get, and run handlers preserve responses', async () => {
@@ -163,14 +162,14 @@ test('routes: executor pool list, get, and run handlers preserve responses', asy
   }), runRes as never, {
     allowedOrigins: [],
     maxBodyBytes: 4096,
-    hermesRoot: 'repo',
+    nousRoot: 'repo',
     databaseUrl: 'db',
     listPersistedExecutorJobs: async () => [],
     getPersistedExecutorJob: async () => null,
     composeRateLimited: () => false,
     resolveSession: async (_req, _body, opts) => {
       assert.deepEqual(opts, { autoInit: true });
-      return { projectSlug: 'hermes' };
+      return { projectSlug: 'nous' };
     },
     sanitizePromptInjection: (input) => ({ sanitized: input.replace('<secret>', '[redacted]') }),
     randomId: () => 'exec_test',
@@ -191,7 +190,7 @@ test('routes: executor pool list, get, and run handlers preserve responses', asy
   assert.equal(runInput.patches.length, 1);
   assert.deepEqual(runInput.workerTools, ['opencode']);
   assert.equal(persistInput.jobId, 'exec_test');
-  assert.equal(persistInput.projectSlug, 'hermes');
+  assert.equal(persistInput.projectSlug, 'nous');
 
   const rateRes = new MockResponse();
   const rateHandled = await routeExecutor(mockRequest('POST', '/api/executor-pool/run', { task: 'x' }), rateRes as never, {
@@ -199,11 +198,11 @@ test('routes: executor pool list, get, and run handlers preserve responses', asy
     listPersistedExecutorJobs: async () => [],
     getPersistedExecutorJob: async () => null,
     composeRateLimited: () => true,
-    resolveSession: async () => ({ projectSlug: 'hermes' }),
+    resolveSession: async () => ({ projectSlug: 'nous' }),
     sanitizePromptInjection: (input) => ({ sanitized: input }),
     runExecutorPool: (() => { throw new Error('should not run'); }) as never,
     persistExecutorPoolRun: async () => ({}),
-    hermesRoot: 'repo',
+    nousRoot: 'repo',
   });
   assert.equal(rateHandled, true);
   assert.equal(rateRes.statusCode, 429);
@@ -212,11 +211,11 @@ test('routes: executor pool list, get, and run handlers preserve responses', asy
 test('routes: chat models and ask handlers preserve responses', async () => {
   const ctx = {
     allowedOrigins: [],
-    hermesRoot: 'root',
+    nousRoot: 'root',
     databaseUrl: '',
     activeProjectSlug: 'app',
     maxMessageChars: 1000,
-    openaiModelId: 'hermes-test',
+    openaiModelId: 'nous-test',
     streamChunkSize: 100,
     streamDelayMs: 0,
     composeRateLimited: () => false,
@@ -226,8 +225,8 @@ test('routes: chat models and ask handlers preserve responses', async () => {
     meteredLlm: (llm: any) => llm,
     llm: {},
     detectProjectStack: () => ({ stack: 'nodejs-generic', languages: [], frameworks: [], markers: [] }),
-    answerWithHermesV2: async () => ({ memoryHit: false, llmUsed: false, iterations: 0, confidence: 100, sourceType: 'test', awareness: 'GENERAL_KNOWLEDGE', posture: 'answer', hits: [] }),
-    runHermes: async () => ({ answer: 'ok', memoryHit: false, llmUsed: false, iterations: 0, confidence: 100, sourceType: 'test', awareness: 'GENERAL_KNOWLEDGE', posture: 'answer', hits: [] }),
+    answerWithNousV2: async () => ({ memoryHit: false, llmUsed: false, iterations: 0, confidence: 100, sourceType: 'test', awareness: 'GENERAL_KNOWLEDGE', posture: 'answer', hits: [] }),
+    runNous: async () => ({ answer: 'ok', memoryHit: false, llmUsed: false, iterations: 0, confidence: 100, sourceType: 'test', awareness: 'GENERAL_KNOWLEDGE', posture: 'answer', hits: [] }),
     presentAnswer: (result: any) => ({ answer: result.answer || 'ok', footer: null, debug: false }),
     maybeAdvisorEnrich: async () => null,
     chunkText: (text: string) => [text],
@@ -238,7 +237,7 @@ test('routes: chat models and ask handlers preserve responses', async () => {
   const modelsHandled = await routeChat(mockRequest('GET', '/api/models'), modelsRes as never, ctx);
   assert.equal(modelsHandled, true);
   assert.equal(modelsRes.statusCode, 200);
-  assert.match(modelsRes.body, /hermes-test/);
+  assert.match(modelsRes.body, /nous-test/);
 
   const askRes = new MockResponse();
   const askHandled = await routeChat(mockRequest('POST', '/api/ask', { question: 'hi' }), askRes as never, ctx);
@@ -281,7 +280,7 @@ test('routes: advisor list and get handlers preserve responses', async () => {
     listPersistedAdvisorJobs: async () => [],
     getPersistedAdvisorJob: async () => null,
     composeRateLimited: () => false,
-    resolveSession: async () => ({ projectSlug: 'hermes', source: 'test' }),
+    resolveSession: async () => ({ projectSlug: 'nous', source: 'test' }),
     sanitizePromptInjection: (input: string) => ({ sanitized: input }),
     advisorRolesFromBody: () => ({ mode: 'custom' as const, roles: ['reviewer'] }),
     enqueueAdvisorJob: () => { enqueued = true; },
@@ -297,8 +296,8 @@ test('routes: project intel graphify status and scanners preserve responses', as
   const baseCtx = {
     allowedOrigins: [],
     maxBodyBytes: 1024,
-    hermesRoot: 'root',
-    hermesRepoRoot: 'repo',
+    nousRoot: 'root',
+    nousRepoRoot: 'repo',
     databaseUrl: '',
     activeProjectSlug: 'app',
     composeRateLimited: () => false,
@@ -371,12 +370,12 @@ test('routes: 9router read and validation handlers preserve responses', async ()
 });
 
 test('routes: governance health and project handlers preserve responses', async () => {
-  let activeProjectSlug = 'hermes';
+  let activeProjectSlug = 'nous';
   const ctx = {
     allowedOrigins: [],
     databaseUrl: 'postgres://local',
-    hermesRoot: 'root',
-    defaultProjectSlug: 'hermes',
+    nousRoot: 'root',
+    defaultProjectSlug: 'nous',
     maxBodyBytes: 1024,
     getActiveProjectSlug: () => activeProjectSlug,
     setActiveProjectSlug: (slug: string) => { activeProjectSlug = slug; },
@@ -386,9 +385,9 @@ test('routes: governance health and project handlers preserve responses', async 
     runtimeMode: () => 'READ_ONLY',
     llmHasConfig: () => false,
     projectLabel: (slug: string) => slug.toUpperCase(),
-    listKnownProjects: () => [{ slug: 'hermes' }, { slug: 'smartpos' }],
-    isKnownProject: (slug: string) => ['hermes', 'smartpos'].includes(slug),
-    resolveSession: async () => ({ sessionToken: 's', projectSlug: 'hermes', source: 'test', reason: 'test', session: null }),
+    listKnownProjects: () => [{ slug: 'nous' }, { slug: 'sample-project' }],
+    isKnownProject: (slug: string) => ['nous', 'sample-project'].includes(slug),
+    resolveSession: async () => ({ sessionToken: 's', projectSlug: 'nous', source: 'test', reason: 'test', session: null }),
     switchWorkspaceProject: async (_token: string, slug: string) => ({ activeProject: slug, activeBranch: null, eventSource: 'test' }),
     extractSessionToken: () => 's',
     memoryStats: async () => ({ count: 1 }),
@@ -404,23 +403,19 @@ test('routes: governance health and project handlers preserve responses', async 
   assert.match(healthRes.body, /NOT_ENABLED/);
 
   const switchRes = new MockResponse();
-  const switchHandled = await routeGovernance(mockRequest('POST', '/api/project', { slug: 'smartpos', confirm: true }), switchRes as never, ctx);
+  const switchHandled = await routeGovernance(mockRequest('POST', '/api/project', { slug: 'sample-project', confirm: true }), switchRes as never, ctx);
   assert.equal(switchHandled, true);
   assert.equal(switchRes.statusCode, 200);
-  assert.equal(activeProjectSlug, 'smartpos');
+  assert.equal(activeProjectSlug, 'sample-project');
 });
 
 test('routes: dashboard smoke, shell, static, and settings handlers preserve responses', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'hermes-dashboard-'));
-  writeFileSync(join(dir, 'index.html'), '<html>dash</html>');
-  writeFileSync(join(dir, 'dashboard.css'), 'body{}');
   const ctx = {
     allowedOrigins: [],
     maxBodyBytes: 1024,
-    activeProjectSlug: 'hermes',
-    defaultProjectSlug: 'hermes',
+    activeProjectSlug: 'nous',
+    defaultProjectSlug: 'nous',
     landingHtml: () => '<html>landing</html>',
-    dashboardDir: dir,
     smokeSummaryPayload: (slug: string) => ({ slug, ok: true }),
     smokeChecklistSummary: (slug: string) => ({ slug, checklist: [] }),
     smokeChecklistV2Payload: (slug: string) => ({ slug, sections: [] }),
@@ -438,23 +433,27 @@ test('routes: dashboard smoke, shell, static, and settings handlers preserve res
   assert.equal(landingRes.statusCode, 200);
   assert.match(landingRes.body, /landing/);
 
+  // Legacy static /dashboard paths NOT handled
   const dashboardRes = new MockResponse();
   const dashboardHandled = await routeDashboard(mockRequest('GET', '/dashboard'), dashboardRes as never, ctx);
-  assert.equal(dashboardHandled, true);
-  assert.equal(dashboardRes.statusCode, 200);
-  assert.match(dashboardRes.body, /dash/);
+  assert.equal(dashboardHandled, false);
+  assert.equal(dashboardRes.statusCode, 0);
+
+  const dashboardSlashRes = new MockResponse();
+  const dashboardSlashHandled = await routeDashboard(mockRequest('GET', '/dashboard/'), dashboardSlashRes as never, ctx);
+  assert.equal(dashboardSlashHandled, false);
+  assert.equal(dashboardSlashRes.statusCode, 0);
 
   const staticRes = new MockResponse();
   const staticHandled = await routeDashboard(mockRequest('GET', '/dashboard/dashboard.css'), staticRes as never, ctx);
-  assert.equal(staticHandled, true);
-  assert.equal(staticRes.statusCode, 200);
-  assert.match(staticRes.body, /body/);
+  assert.equal(staticHandled, false);
+  assert.equal(staticRes.statusCode, 0);
 
   const summaryRes = new MockResponse();
-  const summaryHandled = await routeDashboard(mockRequest('GET', '/api/smoke/summary?projectSlug=smartpos'), summaryRes as never, ctx);
+  const summaryHandled = await routeDashboard(mockRequest('GET', '/api/smoke/summary?projectSlug=sample-project'), summaryRes as never, ctx);
   assert.equal(summaryHandled, true);
   assert.equal(summaryRes.statusCode, 200);
-  assert.match(summaryRes.body, /smartpos/);
+  assert.match(summaryRes.body, /sample-project/);
 
   const toggleRes = new MockResponse();
   const toggleHandled = await routeDashboard(mockRequest('POST', '/api/smoke/checklist/toggle', { sectionId: 's', groupLabel: 'g', itemIndex: 0, checked: true }), toggleRes as never, ctx);
@@ -467,7 +466,6 @@ test('routes: dashboard smoke, shell, static, and settings handlers preserve res
   assert.equal(settingsHandled, true);
   assert.equal(settingsRes.statusCode, 200);
   assert.match(settingsRes.body, /runtime/);
-  rmSync(dir, { recursive: true, force: true });
 });
 
 test('routes: external-worker status and preview handlers preserve responses', async () => {
@@ -475,7 +473,7 @@ test('routes: external-worker status and preview handlers preserve responses', a
     allowedOrigins: [],
     maxBodyBytes: 1024,
     maxMessageChars: 1000,
-    hermesRoot: 'root',
+    nousRoot: 'root',
     externalWorkerStatusPayload: () => ({ enabled: true }),
     sanitizeExternalWorkerRole: (value: unknown) => typeof value === 'string' ? value : 'executor',
     sanitizeExternalWorkerTools: () => ['opencode' as const],
@@ -505,15 +503,15 @@ test('routes: governance data sessions and audit handlers preserve responses', a
   const ctx = {
     allowedOrigins: [],
     maxBodyBytes: 1024,
-    hermesRoot: 'root',
+    nousRoot: 'root',
     databaseUrl: 'postgres://local',
-    activeProjectSlug: 'hermes',
-    defaultProjectSlug: 'hermes',
+    activeProjectSlug: 'nous',
+    defaultProjectSlug: 'nous',
     composeRateLimited: () => false,
     controlRoomDbUnavailable: () => false,
     emptyTokenMetrics: () => ({ total: 0 }),
     wantsDebug: () => false,
-    listControlRoomSessions: async () => [{ sessionToken: 'secret', redactedToken: 'redacted', activeProject: 'hermes', eventSource: 'test', expiresAt: 'later' }],
+    listControlRoomSessions: async () => [{ sessionToken: 'secret', redactedToken: 'redacted', activeProject: 'nous', eventSource: 'test', expiresAt: 'later' }],
     tokenMetrics: async () => ({ total: 1 }),
     validateAuditEvent: (body: any) => body,
     writeAuditEvent: (_root: string, event: any) => ({ accepted: true, event: { ...event, ts: 'now' } }),
@@ -540,7 +538,7 @@ test('routes: governance data sessions and audit handlers preserve responses', a
   assert.match(sessionsRes.body, /redacted/);
 
   const auditRes = new MockResponse();
-  const auditHandled = await routeGovernanceData(mockRequest('POST', '/api/audit/events', { projectSlug: 'hermes' }), auditRes as never, ctx);
+  const auditHandled = await routeGovernanceData(mockRequest('POST', '/api/audit/events', { projectSlug: 'nous' }), auditRes as never, ctx);
   assert.equal(auditHandled, true);
   assert.equal(auditRes.statusCode, 200);
   assert.match(auditRes.body, /accepted/);
@@ -549,9 +547,9 @@ test('routes: governance data sessions and audit handlers preserve responses', a
 test('routes: control-room health and learning-loop handlers preserve responses', async () => {
   const ctx = {
     allowedOrigins: [],
-    hermesRoot: 'root',
+    nousRoot: 'root',
     databaseUrl: 'postgres://local',
-    activeProjectSlug: 'hermes',
+    activeProjectSlug: 'nous',
     n8nBaseUrl: 'http://127.0.0.1:1',
     n8nApiKey: '',
     n8nStatusCache: { at: 0, ttlMs: 10_000, value: null },
@@ -569,7 +567,7 @@ test('routes: control-room health and learning-loop handlers preserve responses'
   assert.match(healthRes.body, /backup/);
 
   const learningRes = new MockResponse();
-  const learningHandled = await routeControlRoom(mockRequest('GET', '/api/control-room/learning-loop?projectSlug=hermes'), learningRes as never, ctx);
+  const learningHandled = await routeControlRoom(mockRequest('GET', '/api/control-room/learning-loop?projectSlug=nous'), learningRes as never, ctx);
   assert.equal(learningHandled, true);
   assert.equal(learningRes.statusCode, 200);
   assert.match(learningRes.body, /ok/);
@@ -579,14 +577,14 @@ test('routes: project import handlers preserve list and preview responses', asyn
   const ctx = {
     allowedOrigins: [],
     maxBodyBytes: 1024,
-    hermesRoot: 'root',
+    nousRoot: 'root',
     databaseUrl: 'postgres://local',
-    activeProjectSlug: 'hermes',
+    activeProjectSlug: 'nous',
     composeRateLimited: () => false,
     controlRoomDbUnavailable: () => false,
     projectLabel: (slug: string) => slug,
     detectProjectStack: () => ({ stack: 'nodejs' }),
-    listControlRoomProjects: async () => [{ slug: 'hermes' }],
+    listControlRoomProjects: async () => [{ slug: 'nous' }],
     validateProjectImport: (body: any) => body,
     validateProjectPathImport: (body: any) => body,
     buildProjectImportFromPath: () => ({ slug: 'app', root: 'root/app', stack: { stack: 'nodejs' }, topics: [] }),
@@ -599,7 +597,7 @@ test('routes: project import handlers preserve list and preview responses', asyn
   const listHandled = await routeProjectImport(mockRequest('GET', '/api/projects'), listRes as never, ctx);
   assert.equal(listHandled, true);
   assert.equal(listRes.statusCode, 200);
-  assert.match(listRes.body, /hermes/);
+  assert.match(listRes.body, /nous/);
 
   const previewRes = new MockResponse();
   const previewHandled = await routeProjectImport(mockRequest('POST', '/api/projects/preview-path', { root: 'root/app' }), previewRes as never, ctx);
@@ -609,13 +607,13 @@ test('routes: project import handlers preserve list and preview responses', asyn
 });
 
 test('routes: browse dirs handler preserves folder picker response', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-browse-routes-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-browse-routes-'));
   try {
-    const hermesRoot = join(root, 'hermes');
-    mkdirSync(hermesRoot);
+    const nousRoot = join(root, 'nous');
+    mkdirSync(nousRoot);
     mkdirSync(join(root, 'app'));
     const res = new MockResponse();
-    const handled = await routeBrowseDirs(mockRequest('GET', '/api/browse-dirs'), res as never, { allowedOrigins: [], hermesRoot });
+    const handled = await routeBrowseDirs(mockRequest('GET', '/api/browse-dirs'), res as never, { allowedOrigins: [], nousRoot });
     assert.equal(handled, true);
     assert.equal(res.statusCode, 200);
     assert.match(res.body, /app/);
@@ -627,7 +625,6 @@ test('routes: browse dirs handler preserves folder picker response', async () =>
 test('routes: compose handler preserves context response', async () => {
   const pack = {
     mission: { classification: { responsePosture: 'answer' } },
-    pmPersona: { patterns: [] },
     authority: { ok: true },
     evidence: { hits: [] },
   };
@@ -635,8 +632,8 @@ test('routes: compose handler preserves context response', async () => {
   const composeRes = new MockResponse();
   const handled = await routeCompose(mockRequest('POST', '/api/compose', { input: 'hi' }), composeRes as never, {
     allowedOrigins: [],
-    activeProjectSlug: 'hermes',
-    hermesRoot: 'root',
+    activeProjectSlug: 'nous',
+    nousRoot: 'root',
     maxMessageChars: 1000,
     maxBodyBytes: 1024,
     composeRateLimited: () => false,
@@ -652,21 +649,23 @@ test('routes: compose handler preserves context response', async () => {
   assert.match(composeRes.body, /evidenceCount/);
 });
 
-test('routes: artifacts list get and promote handlers preserve responses', async () => {
+test('routes: artifacts list and get handlers preserve responses', async () => {
+  let filters: Record<string, unknown> | undefined;
   const ctx = {
     allowedOrigins: [],
-    activeProjectSlug: 'hermes',
-    listArtifacts: async () => [{ id: 'artifact-1' }],
+    activeProjectSlug: 'nous',
+    listArtifacts: async (input: Record<string, unknown>) => {
+      filters = input;
+      return [{ id: 'artifact-1' }];
+    },
     getArtifactDetail: async (id: string) => ({ id }),
-    canPromoteToKnowledge: async () => ({ promotable: true }),
-    promoteToKnowledge: async () => ({ ok: true, knowledgeId: 'knowledge-1' }),
-    resolveProjectIdForArtifact: async () => 'project-1',
   };
 
   const listRes = new MockResponse();
-  const listHandled = await routeArtifacts(mockRequest('GET', '/api/artifacts?project=hermes'), listRes as never, ctx);
+  const listHandled = await routeArtifacts(mockRequest('GET', '/api/artifacts?projectSlug=nous'), listRes as never, ctx);
   assert.equal(listHandled, true);
   assert.equal(listRes.statusCode, 200);
+  assert.equal(filters?.projectSlug, 'nous');
   assert.match(listRes.body, /artifact-1/);
 
   const getRes = new MockResponse();
@@ -674,19 +673,45 @@ test('routes: artifacts list get and promote handlers preserve responses', async
   assert.equal(getHandled, true);
   assert.equal(getRes.statusCode, 200);
   assert.match(getRes.body, /artifact-1/);
+});
 
-  const promoteRes = new MockResponse();
-  const promoteHandled = await routeArtifacts(mockRequest('POST', '/api/artifacts/artifact-1/promote'), promoteRes as never, ctx);
-  assert.equal(promoteHandled, true);
-  assert.equal(promoteRes.statusCode, 200);
-  assert.match(promoteRes.body, /knowledge-1/);
+test('routes: obsolete POST /api/artifacts/:id/promote is not handled', async () => {
+  let canPromoteCalls = 0;
+  let promoteCalls = 0;
+  let resolveProjectCalls = 0;
+  const ctx = {
+    allowedOrigins: [],
+    activeProjectSlug: 'nous',
+    listArtifacts: async () => [],
+    getArtifactDetail: async () => null,
+    canPromoteToKnowledge: async () => {
+      canPromoteCalls++;
+      return { promotable: true };
+    },
+    promoteToKnowledge: async () => {
+      promoteCalls++;
+      return { ok: true, knowledgeId: 'knowledge-1' };
+    },
+    resolveProjectIdForArtifact: async () => {
+      resolveProjectCalls++;
+      return 'project-1';
+    },
+  };
+
+  const res = new MockResponse();
+  const handled = await routeArtifacts(mockRequest('POST', '/api/artifacts/artifact-1/promote'), res as never, ctx);
+  assert.equal(handled, false);
+  assert.equal(res.statusCode, 0);
+  assert.equal(canPromoteCalls, 0);
+  assert.equal(promoteCalls, 0);
+  assert.equal(resolveProjectCalls, 0);
 });
 
 test('routes: alerts list and create handlers preserve responses', async () => {
   const listRes = new MockResponse();
   const listHandled = await routeAlerts(mockRequest('GET', '/api/alerts?limit=1'), listRes as never, {
     databaseUrl: 'postgres://local',
-    activeProjectSlug: 'hermes',
+    activeProjectSlug: 'nous',
     maxBodyBytes: 1024,
     allowedOrigins: [],
     listAlerts: async () => [{ id: 'alert-1' } as never],
@@ -701,7 +726,7 @@ test('routes: alerts list and create handlers preserve responses', async () => {
   const createRes = new MockResponse();
   const createHandled = await routeAlerts(mockRequest('POST', '/api/alerts', { source: 'smoke', summary: 'ok' }), createRes as never, {
     databaseUrl: 'postgres://local',
-    activeProjectSlug: 'hermes',
+    activeProjectSlug: 'nous',
     maxBodyBytes: 1024,
     allowedOrigins: [],
     listAlerts: async () => [],

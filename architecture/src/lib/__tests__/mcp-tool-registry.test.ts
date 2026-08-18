@@ -10,9 +10,9 @@ import { TOOLS } from '../../mcp/tool-schemas.js';
 
 function fakeContext(): McpHandlerContext {
   return {
-    hermesRoot: '.',
+    nousRoot: '.',
     monorepoRoot: '.',
-    projectSlug: 'hermes',
+    projectSlug: 'nous',
     llm: {
       chat: async () => null,
       modelFor: () => 'test-model',
@@ -20,9 +20,6 @@ function fakeContext(): McpHandlerContext {
     } as McpHandlerContext['llm'],
     llmRoles: [],
     artifactRegistry: {} as McpHandlerContext['artifactRegistry'],
-    flowBriefs: {},
-    flowFromText: () => null,
-    flowAliases: {},
   };
 }
 
@@ -31,7 +28,7 @@ test('registered MCP schemas and handlers have exact one-to-one coverage', () =>
   const registry = createToolRegistry(TOOLS, handlers);
   const schemaNames = TOOLS.map((tool) => tool.name).sort();
 
-  assert.equal(schemaNames.length, 74);
+  assert.equal(schemaNames.length, 73);
   assert.equal(new Set(schemaNames).size, schemaNames.length);
   assert.deepEqual(Object.keys(registry).sort(), schemaNames);
 });

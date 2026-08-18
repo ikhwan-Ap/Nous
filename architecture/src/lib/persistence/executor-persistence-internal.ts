@@ -85,7 +85,7 @@ let _poolPromise: Promise<Pool | null> | null = null;
 
 export async function getPool(): Promise<Pool | null> {
   if (_testPool !== undefined) return _testPool;
-  const databaseUrl = process.env.HERMES_DATABASE_URL || '';
+  const databaseUrl = process.env.NOUS_DATABASE_URL || '';
   if (!databaseUrl) return null;
   if (_pool) return _pool;
   if (_poolPromise) return _poolPromise;
@@ -102,7 +102,7 @@ export async function getPool(): Promise<Pool | null> {
 
 /**
  * Test-only pool seam. When set (even to null), getPool() short-circuits
- * without touching HERMES_DATABASE_URL or importing pg. Not part of the
+ * without touching NOUS_DATABASE_URL or importing pg. Not part of the
  * public persistence API — imported directly from this internal module.
  */
 let _testPool: Pool | null | undefined;
@@ -137,7 +137,7 @@ export async function resolveProjectId(client: any, projectSlug: string): Promis
   if (found.rows[0]?.id) return found.rows[0].id;
   const created = await client.query(
     'INSERT INTO projects (slug, name, type, lifecycle_stage) VALUES ($1, $1, $2, $3) RETURNING id',
-    [projectSlug, 'hermes_v2', 'runtime_assistant'],
+    [projectSlug, 'nous_v2', 'runtime_assistant'],
   );
   return created.rows[0]?.id ?? null;
 }

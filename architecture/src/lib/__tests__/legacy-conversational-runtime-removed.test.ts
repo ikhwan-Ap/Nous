@@ -40,7 +40,7 @@ const BANNED_PRODUCTION = [
   'TelegramEnv',
   'TELEGRAM_DRY_RUN',
   'TELEGRAM_ALLOWED_CHAT_ID',
-  'HERMES_TELEGRAM_DRY_RUN',
+  'NOUS_TELEGRAM_DRY_RUN',
   "'telegram'",
   'from Telegram',
 ];

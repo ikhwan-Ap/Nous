@@ -193,7 +193,7 @@ export function ChatWindow() {
               <Bot className="w-4 h-4 text-white" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold text-foreground">Hermes</h3>
+              <h3 className="text-sm font-semibold text-foreground">Nous</h3>
               <div className="flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full" />
                 <span className="text-[10px] text-muted-foreground">
@@ -260,7 +260,7 @@ export function ChatWindow() {
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Tanya Hermes..."
+              placeholder="Tanya Nous..."
               className="flex-1 min-h-[40px] max-h-32 resize-none bg-muted border-border focus:bg-card text-sm"
               rows={1}
             />

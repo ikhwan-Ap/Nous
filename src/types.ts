@@ -1,4 +1,4 @@
-// Hermes Dashboard API Types
+// Nous Dashboard API Types
 
 export interface Project {
   slug: string;

@@ -5,8 +5,8 @@ import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 
 const __filename = fileURLToPath(import.meta.url);
-const REPO_ROOT = process.env.HERMES_ROOT && process.env.HERMES_ROOT.length > 0
-  ? process.env.HERMES_ROOT
+const REPO_ROOT = process.env.NOUS_ROOT && process.env.NOUS_ROOT.length > 0
+  ? process.env.NOUS_ROOT
   : join(__filename, '..', '..', '..', '..');
 
 type Severity = 'high' | 'medium' | 'low';
@@ -72,7 +72,7 @@ function scanSecrets(files: string[]): Finding[] {
       lines.forEach((line, idx) => {
         if (!pattern.regex.test(line)) return;
         if (rel.endsWith('.env.example')) return;
-        if (rel === 'docs/audits/AUDIT_HERMES_2026-06-08_21-11.md' && pattern.id === 'OPENAI_KEY') return;
+        if (rel === 'docs/audits/AUDIT_NOUS_2026-06-08_21-11.md' && pattern.id === 'OPENAI_KEY') return;
         if (rel.startsWith('architecture/src/cli/security-audit.ts')) return;
         if (rel.includes('/__tests__/') && /MIIabc123|REDACTED|abcdef0123456789xyz|fake|placeholder|example/i.test(line)) return;
         if (rel.startsWith('docs/') && line.includes('sk-d855') === false && pattern.id === 'OPENAI_KEY' && /example|placeholder|fake/i.test(line)) return;
@@ -135,7 +135,7 @@ function checkEnvFiles(): Finding[] {
 
 function checkNousConfig(): Finding[] {
   const findings: Finding[] = [];
-  const configPath = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'hermes', 'config.yaml') : '';
+  const configPath = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'nous', 'config.yaml') : '';
   if (!configPath || !existsSync(configPath)) return findings;
   const content = readFileSync(configPath, 'utf8');
   const lines = content.split(/\r?\n/);
@@ -218,9 +218,9 @@ function main(): void {
     console.log(JSON.stringify(result, null, 2));
   } else {
     if (result.findings.length === 0) {
-      console.log('Hermes security audit: clean.');
+      console.log('Nous security audit: clean.');
     } else {
-      console.log(`Hermes security audit: ${result.findings.length} finding(s)`);
+      console.log(`Nous security audit: ${result.findings.length} finding(s)`);
       for (const f of result.findings) {
         const where = f.file ? ` ${f.file}${f.line ? `:${f.line}` : ''}` : '';
         console.log(`  [${f.severity.toUpperCase()}] ${f.id}${where} - ${f.message}`);

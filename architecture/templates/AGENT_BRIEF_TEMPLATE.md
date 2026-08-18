@@ -1,4 +1,4 @@
-# Hermes Agent Brief
+# Nous Agent Brief
 
 ## Project
 {{project_name}}

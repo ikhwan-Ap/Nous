@@ -1,4 +1,6 @@
-export type HermesAwareness = 'KNOWS' | 'PARTIALLY' | 'DOESNT_KNOW' | 'GENERAL_KNOWLEDGE' | 'MEMORY_HIT' | 'CHALLENGE' | 'NEEDS_CLARIFICATION' | 'SMALL_TALK';
+import type { CriticReport } from '../composer/critic.js';
+
+export type NousAwareness = 'KNOWS' | 'PARTIALLY' | 'DOESNT_KNOW' | 'GENERAL_KNOWLEDGE' | 'MEMORY_HIT' | 'CHALLENGE' | 'NEEDS_CLARIFICATION' | 'SMALL_TALK';
 
 export function deriveAwareness(input: {
   memoryHit: boolean;
@@ -6,13 +8,37 @@ export function deriveAwareness(input: {
   llmUsed: boolean;
   hitCount: number;
   confidence: number;
-}): HermesAwareness {
+}): NousAwareness {
   if (input.challengeSignal) return 'CHALLENGE';
   if (input.memoryHit) return 'MEMORY_HIT';
   if (input.hitCount >= 3 && input.confidence >= 70) return 'KNOWS';
   if (input.hitCount > 0) return 'PARTIALLY';
   if (input.llmUsed) return 'GENERAL_KNOWLEDGE';
   return 'DOESNT_KNOW';
+}
+
+/**
+ * Loop-break gate. The deterministic critic's `usable` verdict is NOT an
+ * acceptance-authoritative PASS — it means "no deterministic objection found".
+ * Never break the LLM retry loop on a report carrying a provable contradiction;
+ * give the model a chance to correct it.
+ */
+export function shouldBreakLlmLoop(critic: CriticReport): boolean {
+  if (critic.contradictionDetected) return false;
+  return critic.verdict === 'usable' || critic.confidence >= 70;
+}
+
+/**
+ * Knowledge-persistence gate (critic-level). Block caching as authoritative
+ * fact when a deterministic contradiction is present, even if confidence is
+ * otherwise high. Answer-quality heuristics (low-information, raw-leak,
+ * unsafe-absence) are applied by the caller alongside this gate.
+ */
+export function shouldPersistKnowledge(critic: CriticReport): boolean {
+  if (critic.verdict === 'discuss_further') return false;
+  if (critic.contradictionDetected) return false;
+  if (critic.confidence < 50) return false;
+  return true;
 }
 
 export function cleanLlmAnswer(raw: string): string {

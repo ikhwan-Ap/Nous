@@ -8,8 +8,8 @@
  * every prior artifact_events history row are DURABLE - never deleted here.
  *
  * Safety rules:
- *  - Worker-scoped database URL only: HERMES_WORKER_DATABASE_URL, never
- *    HERMES_DATABASE_URL. Empty URL fails closed BEFORE any query.
+ *  - Worker-scoped database URL only: NOUS_WORKER_DATABASE_URL, never
+ *    NOUS_DATABASE_URL. Empty URL fails closed BEFORE any query.
  *  - Fail CLOSED on reference authority: every required reference table is
  *    probed with to_regclass() under the advisory lock. A missing table
  *    counts the candidates payloadsSkippedUnverified and performs NO
@@ -23,7 +23,7 @@
  *    rejects symlink/reparse-point escapes.
  *  - Absent payload is honest already_absent and still records a terminal
  *    deterministic event so the row does not rescan forever.
- *  - Out-of-root payloads (notably patch_backup under .hermes/advisor-runs)
+ *  - Out-of-root payloads (notably patch_backup under .nous/advisor-runs)
  *    are NEVER unlinked. A distinct payload_deletion_skipped terminal
  *    (id artevt_payload:<id>:skipped_not_contained, payload_status
  *    skipped_not_contained) is recorded so the row leaves the candidate
@@ -56,7 +56,7 @@
 import { existsSync, realpathSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { normalizeProjectSlug } from '../persistence/project-ensure.js';
-import { withHermesEventClient } from '../events/store.js';
+import { withNousEventClient } from '../events/store.js';
 import {
   ARTIFACT_REFERENCE_TABLES,
   ARTIFACT_REFERENCED_SQL,
@@ -72,7 +72,7 @@ ${ARTIFACT_REFERENCE_TABLES.map((t) => `  to_regclass('public.${t}') AS ${t}`).j
 export const PAYLOAD_DELETED_EVENT_TYPE = 'payload_deleted';
 /**
  * Honest non-deleted terminal for payloads this evidence-root janitor must
- * never unlink (e.g. patch_backup bytes under .hermes/advisor-runs). The
+ * never unlink (e.g. patch_backup bytes under .nous/advisor-runs). The
  * row leaves the candidate set WITHOUT any payload_deleted claim, so it is
  * not rescanned forever and no false deletion is asserted.
  */
@@ -187,7 +187,7 @@ function insideRoot(rootReal: string, targetReal: string): boolean {
  * escape in the parent chain is still rejected.
  */
 function containedPayloadPath(
-  hermesRoot: string,
+  nousRoot: string,
   projectId: string,
   rawPath: string,
 ): { ok: true; absolute: string } | { ok: false; error: string } {
@@ -198,8 +198,8 @@ function containedPayloadPath(
   } catch {
     return { ok: false, error: 'invalid_project_slug' };
   }
-  const evidenceRootAbs = resolve(hermesRoot, 'projects', slug, 'runtime', 'evidence');
-  const targetAbs = isAbsolute(rawPath) ? resolve(rawPath) : resolve(hermesRoot, rawPath);
+  const evidenceRootAbs = resolve(nousRoot, 'projects', slug, 'runtime', 'evidence');
+  const targetAbs = isAbsolute(rawPath) ? resolve(rawPath) : resolve(nousRoot, rawPath);
   const lexicalRel = relative(evidenceRootAbs, targetAbs);
   if (lexicalRel === '' || isAbsolute(lexicalRel) || lexicalRel === '..' || lexicalRel.startsWith('..' + sep)) {
     return { ok: false, error: 'payload_path_not_contained' };
@@ -231,19 +231,19 @@ function containedPayloadPath(
  */
 export async function projectPendingPayloadDeletion(opts: {
   projectId: string;
-  hermesRoot: string;
+  nousRoot: string;
   databaseUrl?: string;
   limit?: number;
   client?: QueryClient;
 }): Promise<PayloadJanitorResult> {
   const projectId = opts.projectId;
   if (!projectId || !ID_RE.test(projectId)) return { ok: false, error: 'missing_project_id' };
-  const hermesRoot = opts.hermesRoot;
-  if (!hermesRoot) return { ok: false, error: 'invalid_worker_input' };
+  const nousRoot = opts.nousRoot;
+  if (!nousRoot) return { ok: false, error: 'invalid_worker_input' };
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
-  const databaseUrl = opts.databaseUrl ?? process.env.HERMES_WORKER_DATABASE_URL ?? '';
+  const databaseUrl = opts.databaseUrl ?? process.env.NOUS_WORKER_DATABASE_URL ?? '';
 
-  const result = await withHermesEventClient(async (client) => {
+  const result = await withNousEventClient(async (client) => {
     let scanned = 0;
     let payloadsDeleted = 0;
     let payloadsAlreadyAbsent = 0;
@@ -299,12 +299,12 @@ export async function projectPendingPayloadDeletion(opts: {
               payloadsSkippedReferenced++;
               continue;
             }
-            const contained = containedPayloadPath(hermesRoot, projectId, path);
+            const contained = containedPayloadPath(nousRoot, projectId, path);
             if (!contained.ok) {
               errors.push(contained.error);
               // Honest non-deleted terminal: this janitor must never unlink
               // outside the evidence root (patch_backup lives under
-              // .hermes/advisor-runs). Record the disposition so the row
+              // .nous/advisor-runs). Record the disposition so the row
               // leaves the candidate set without any payload_deleted claim;
               // registry row and prior history stay durable.
               payloadsSkippedNotContained++;

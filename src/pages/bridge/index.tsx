@@ -1,4 +1,4 @@
-// Bridge Page - Hermes v2 integration status and flow
+// Bridge Page - Nous v2 integration status and flow
 // Chunk 1: Imports, queries, KPIs, verdicts
 
 import { useQuery } from '@tanstack/react-query';
@@ -95,13 +95,13 @@ export function BridgePage() {
   // Verdicts
   const verdicts = [
     {
-      label: 'Apakah Hermes v2 jalan?',
+      label: 'Apakah Nous v2 jalan?',
       value: composerLive ? 'YA' : 'TIDAK / belum kebaca',
       ok: composerLive,
       warn: false,
       note: composerLive
         ? 'Endpoint /api/health OK dan LLM aktif.'
-        : 'Cek server :8731, token, atau HERMES_DATABASE_URL.',
+        : 'Cek server :8731, token, atau NOUS_DATABASE_URL.',
     },
     {
       label: 'Apakah flow composer terpakai?',
@@ -109,7 +109,7 @@ export function BridgePage() {
       ok: runtimeUsed,
       warn: !runtimeUsed,
       note: runtimeUsed
-        ? 'Ada LLM/token metrics dari Hermes v2.'
+        ? 'Ada LLM/token metrics dari Nous v2.'
         : 'Belum ada call tercatat sejak server hidup atau metrics kosong.',
     },
     {
@@ -207,7 +207,7 @@ export function BridgePage() {
         <CardHeader>
           <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-3">
             <div>
-              <CardTitle>Flow Nous ⇄ Hermes v2</CardTitle>
+              <CardTitle>Flow Nous ⇄ Nous v2</CardTitle>
               <p className="text-xs text-muted-foreground mt-1">
                 Diagram = arsitektur target. Verdict di atas = bukti live dari endpoint.
               </p>
@@ -254,7 +254,7 @@ export function BridgePage() {
       <div className="grid gap-4 md:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Kapan Hermes dapat data?</CardTitle>
+            <CardTitle className="text-base">Kapan Nous dapat data?</CardTitle>
           </CardHeader>
           <CardContent>
             <ul className="list-disc list-inside text-sm space-y-1">

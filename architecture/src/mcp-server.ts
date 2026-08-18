@@ -1,9 +1,9 @@
 #!/usr/bin/env tsx
 /**
- * Hermes MCP Server — exposes Hermes governance + evidence to Nous hermes-agent.
+ * Nous MCP Server — exposes Nous governance + evidence to Nous nous-agent.
  *
  * Read-only. Stdio transport (line-delimited JSON-RPC 2.0, MCP-compatible).
- * No SmartPOS source mutation. PM final gate. HERMES_AUTONOMOUS_ENABLED stays false.
+ * No SmartPOS source mutation. PM final gate. NOUS_AUTONOMOUS_ENABLED stays false.
  *
  * Tools exposed:
  *   classify_project_context(question, manualOverride?)
@@ -19,7 +19,7 @@
 import { writeFileSync as pidWrite, unlinkSync as pidUnlink } from 'fs';
 import { tmpdir } from 'os';
 import { join as pidJoin } from 'path';
-const PID_FILE = pidJoin(tmpdir(), `hermes-mcp-${process.pid}.pid`);
+const PID_FILE = pidJoin(tmpdir(), `nous-mcp-${process.pid}.pid`);
 try {
   pidWrite(PID_FILE, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), argv: process.argv }));
   process.on('exit', () => { try { pidUnlink(PID_FILE); } catch { /* ignore */ } });
@@ -28,19 +28,19 @@ try {
 
 import './lib/server/mcp-redirect-stdout.js'; // FIRST: redirect console.log/info to stderr
 
-// ── Fix: CWD is my-monorepo (not hermes dir) when launched via Cline MCP.
-//    dotenv/config alone loads .env from CWD → misses hermes/.env.
-//    HERMES_ROOT not set → llm.ts config path resolves to wrong directory.
+// ── Fix: CWD is my-monorepo (not nous dir) when launched via Cline MCP.
+//    dotenv/config alone loads .env from CWD → misses nous/.env.
+//    NOUS_ROOT not set → llm.ts config path resolves to wrong directory.
 import { resolve, dirname, join as pathJoin } from 'path';
 import { fileURLToPath } from 'url';
 import { existsSync, readFileSync } from 'fs';
 import dotenv from 'dotenv';
 
-const __HERMES_MCP_DIR = dirname(fileURLToPath(import.meta.url)); // hermes/architecture/src
-const __HERMES_REPO_ROOT = resolve(__HERMES_MCP_DIR, '..', '..'); // hermes/
-const __ENV_HERMES_ROOT = process.env.HERMES_ROOT ? resolve(process.env.HERMES_ROOT) : '';
+const __NOUS_MCP_DIR = dirname(fileURLToPath(import.meta.url)); // nous/architecture/src
+const __NOUS_REPO_ROOT = resolve(__NOUS_MCP_DIR, '..', '..'); // nous/
+const __ENV_NOUS_ROOT = process.env.NOUS_ROOT ? resolve(process.env.NOUS_ROOT) : '';
 function hasValidLlmConfig(root: string): boolean {
-  const path = pathJoin(root, 'config', 'hermes-llm.json');
+  const path = pathJoin(root, 'config', 'nous-llm.json');
   if (!existsSync(path)) return false;
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
@@ -49,109 +49,108 @@ function hasValidLlmConfig(root: string): boolean {
     return false;
   }
 }
-const HERMES_ROOT = __ENV_HERMES_ROOT && hasValidLlmConfig(__ENV_HERMES_ROOT)
-  ? __ENV_HERMES_ROOT
-  : __HERMES_REPO_ROOT;
-process.env.HERMES_ROOT = HERMES_ROOT;
-dotenv.config({ path: resolve(HERMES_ROOT, '.env'), quiet: true });
-import { join } from 'path';
-import type { ActionGateFlowConfig } from './lib/tools/action-gate.js';
+const NOUS_ROOT = __ENV_NOUS_ROOT && hasValidLlmConfig(__ENV_NOUS_ROOT)
+  ? __ENV_NOUS_ROOT
+  : __NOUS_REPO_ROOT;
+process.env.NOUS_ROOT = NOUS_ROOT;
+dotenv.config({ path: resolve(NOUS_ROOT, '.env'), quiet: true });
 import { classifyMission } from './lib/tools/mission-classifier.js';
-import { createLlmClient } from './lib/core/llm.js';
 import { routeTask } from './lib/tools/task-router.js';
-import { createArtifactRegistry, type ArtifactRegistry } from './lib/persistence/artifact-registry.js';
 import { detectSignal, deriveToolPolicy, formatPolicyRefusal } from './lib/tools/signal-detector.js';
-import { hooks } from './lib/commands/hooks.js';
-import { DEFAULTS } from './lib/core/runtime-config.js';
-import { SERVER_INFO as MCP_SERVER_INFO, TOOLS as MCP_TOOLS } from './mcp/tool-schemas.js';
-import { createToolHandlers } from './mcp/tool-handlers.js';
+import { hooks, isHookVeto } from './lib/commands/hooks.js';
+import { SERVER_INFO as MCP_SERVER_INFO } from './mcp/tool-schemas.js';
+import { dispatchRegisteredTool } from './mcp/tool-registry.js';
 import {
-  createToolRegistry,
-  dispatchRegisteredTool,
-} from './mcp/tool-registry.js';
-import type { McpHandlerContext } from './mcp/handler-context.js';
+  compatibilityAliasCallRecord,
+  decorateCompatibilitySchemas,
+  isNeutralFacadeTool,
+} from './mcp/facades/surface.js';
+import { parseNeutralFacadeAudience } from './mcp/facades/catalog.js';
+import {
+  authorizeNeutralFacadeCall,
+  parseNeutralApprovedOperations,
+} from './mcp/facades/policy.js';
+import {
+  createAppendSubmissionEventsAtomically,
+  createResolveActiveSubmission,
+} from './lib/persistence/orchestration-submissions.js';
 import { isTerminalTaskStatus, jobNotifications, maybeJobTarget, type JobStatusNotificationTarget } from './mcp/job-notifications.js';
-
-// Self-contained flow config (mirrors telegram-assistant flowBriefs) for action_gate.
-const PROJECT_REL = `projects/${process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG}`;
-const FLOW_BRIEFS: ActionGateFlowConfig = {
-  rbac: { label: 'RBAC / Permission', file: `${PROJECT_REL}/business_flow_briefs/rbac-permission.md` },
-  multi_tenant: { label: 'Multi-tenant / Context Card', file: `${PROJECT_REL}/business_flow_briefs/multi-tenant-context-card.md` },
-  stock: { label: 'Stock / Inventory', file: `${PROJECT_REL}/business_flow_briefs/stock-inventory.md` },
-  payment: { label: 'Payment / Financial / Billing', file: `${PROJECT_REL}/business_flow_briefs/payment-financial-billing.md` },
-  pos: { label: 'POS / Cashier Session', file: `${PROJECT_REL}/business_flow_briefs/pos-cashier-session.md` },
-  restaurant: { label: 'Restaurant Flow', file: `${PROJECT_REL}/business_flow_briefs/restaurant-flow.md` },
-  laundry: { label: 'Laundry Flow', file: `${PROJECT_REL}/business_flow_briefs/laundry-flow.md` },
-  sidebar: { label: 'Sidebar / Module Boundary', file: `${PROJECT_REL}/business_flow_briefs/sidebar-module-boundary.md` },
-  owner_package: { label: 'Owner Package / Entitlement', file: `${PROJECT_REL}/business_flow_briefs/owner-package-entitlement.md` },
-  notification: { label: 'Notification', file: `${PROJECT_REL}/business_flow_briefs/notification.md` },
-};
-const FLOW_ALIASES: Record<string, RegExp> = {
-  rbac: /rbac|permission|role|kasir.*role|cashier.*role|delete role|hapus role/i,
-  multi_tenant: /multi.?tenant|multi.?branch|context card|tenant.*branch|branch.*tenant/i,
-  stock: /stock|stok|inventory|product\.stock|stockbalance/i,
-  payment: /payment|financial|billing|fee payer|tax|pkp|gateway|invoice/i,
-  pos: /\bpos\b|cashier|kasir|cashier session|sesi kasir/i,
-  restaurant: /restaurant|resto|kds|table|meja/i,
-  laundry: /laundry|kiloan|cucian/i,
-  sidebar: /sidebar|module boundary|module|menu|boundary/i,
-  owner_package: /owner package|entitlement|commercial package|package|addon|add-on/i,
-  notification: /notification|notifikasi|telegram|whatsapp|wa/i,
-};
-function flowFromText(text: string): string | null {
-  return Object.keys(FLOW_ALIASES).find((k) => FLOW_ALIASES[k].test(text)) || null;
-}
-
-const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
-const MONOREPO_ROOT = join(HERMES_ROOT, '..', PROJECT_SLUG);
-
-// Hermes multi-model LLM client (8 roles via 9router) — lets Nous tap any Hermes model on demand.
-const HERMES_LLM = createLlmClient(HERMES_ROOT, {
-  default: process.env.HERMES_LLM_MODEL_DEFAULT || DEFAULTS.LLM_MODEL_DEFAULT,
-  rag: process.env.HERMES_LLM_MODEL_RAG || DEFAULTS.LLM_MODEL_RAG,
-  audit: process.env.HERMES_LLM_MODEL_AUDIT || DEFAULTS.LLM_MODEL_AUDIT,
-  reviewer: process.env.HERMES_LLM_MODEL_REVIEWER || DEFAULTS.LLM_MODEL_REVIEWER,
-  planner: process.env.HERMES_LLM_MODEL_PLANNER || DEFAULTS.LLM_MODEL_PLANNER,
-  executor: process.env.HERMES_LLM_MODEL_EXECUTOR || DEFAULTS.LLM_MODEL_EXECUTOR,
-  architect: process.env.HERMES_LLM_MODEL_ARCHITECT || DEFAULTS.LLM_MODEL_ARCHITECT,
-}, { projectSlug: PROJECT_SLUG });
-const HERMES_LLM_ROLES = ['architect', 'planner', 'audit', 'reviewer', 'rag', 'general', 'light', 'executor'];
-
-const ARTIFACT_REGISTRY: ArtifactRegistry = createArtifactRegistry(HERMES_ROOT, MONOREPO_ROOT);
+import {
+  bootstrapWorkspace,
+  lookupRuntimeProfileRegistration,
+  resolveGitRootDefault,
+} from './lib/persistence/workspace-bootstrap.js';
+import { buildProjectRuntime, type McpProjectRuntime } from './mcp/mcp-runtime.js';
 
 // Bootstrap hook system — MUST run before any tool handler calls
 import { registerBuiltinHooks } from './lib/commands/hook-builtins.js';
-registerBuiltinHooks();
-
 import { initAggregatorQueue, initEvidenceLogger } from './lib/events/index.js';
 import { ensureBrowserSelectionsTable } from './lib/browser/index.js';
 import { ensureBrowserTasksTable } from './lib/browser-tasks/index.js';
-
-initEvidenceLogger(HERMES_ROOT, PROJECT_SLUG);
+registerBuiltinHooks();
 initAggregatorQueue();
+
+const databaseUrl = process.env.NOUS_DATABASE_URL || '';
+const configuredSurface = process.env.NOUS_MCP_SURFACE;
+const compatibilityAudience = process.env.NOUS_MCP_COMPATIBILITY_AUDIENCE;
+const neutralAudience = parseNeutralFacadeAudience(
+  process.env.NOUS_MCP_NEUTRAL_AUDIENCE,
+);
+const neutralApprovedOperations = parseNeutralApprovedOperations(
+  process.env.NOUS_MCP_NEUTRAL_APPROVED_OPERATIONS,
+);
+
+// ── Task #308 startup bootstrap: resolve cwd → canonical git root →
+//    bounded slug → registration lookup → ensure/profile. Fails before ready
+//    on invalid/missing/out-of-scope/conflicting roots. Runs exactly once,
+//    BEFORE any project-bound runtime/handler/resource is constructed. ──
+const workspaceBootstrap = await bootstrapWorkspace({
+  cwd: process.cwd(),
+  nousRoot: NOUS_ROOT,
+  explicitSlug: process.env.NOUS_PROJECT_SLUG || undefined,
+  allowedWorkspaceRoots: process.env.NOUS_PROJECTS_ROOT
+    ? [process.env.NOUS_PROJECTS_ROOT]
+    : undefined,
+  deps: {
+    resolveGitRoot: resolveGitRootDefault,
+    // Production lookup uses the runtime profile mapping (the same store
+    // domain.ts reads for later projectRoot resolution); the pool seam stays
+    // reserved for Task #309+. No DB touch in this slice.
+    lookupRegistration: (args) => lookupRuntimeProfileRegistration(args),
+  },
+});
+if (!workspaceBootstrap.ok) {
+  process.stderr.write(`nous-mcp fatal: workspace_bootstrap: ${workspaceBootstrap.error}\n`);
+  process.exit(1);
+}
+
+const PROJECT_SLUG = workspaceBootstrap.slug;
+const MONOREPO_ROOT = workspaceBootstrap.sourceRoot;
+
+initEvidenceLogger(NOUS_ROOT, PROJECT_SLUG);
 void ensureBrowserSelectionsTable().then((result) => {
-  if (!result.ok && process.env.HERMES_DEBUG) console.error('Browser selections schema init failed', result.error);
+  if (!result.ok && process.env.NOUS_DEBUG) console.error('Browser selections schema init failed', result.error);
 });
 void ensureBrowserTasksTable().then((result) => {
-  if (!result.ok && process.env.HERMES_DEBUG) console.error('Browser tasks schema init failed', result.error);
+  if (!result.ok && process.env.NOUS_DEBUG) console.error('Browser tasks schema init failed', result.error);
 });
 
-// R2B.0 — Explicit handler context (replaces implicit server-local globals)
-const MCP_HANDLER_CTX: McpHandlerContext = {
-  hermesRoot: HERMES_ROOT,
-  monorepoRoot: MONOREPO_ROOT,
+const MCP_RUNTIME: McpProjectRuntime = buildProjectRuntime({
+  nousRoot: NOUS_ROOT,
   projectSlug: PROJECT_SLUG,
-  llm: HERMES_LLM,
-  llmRoles: HERMES_LLM_ROLES,
-  artifactRegistry: ARTIFACT_REGISTRY,
-  flowBriefs: FLOW_BRIEFS,
-  flowFromText,
-  flowAliases: FLOW_ALIASES,
-};
-const _toolHandlers = createToolRegistry(
-  MCP_TOOLS,
-  createToolHandlers(MCP_HANDLER_CTX),
-);
+  monorepoRoot: MONOREPO_ROOT,
+  configuredSurface,
+  compatibilityAudience,
+  neutralAudience,
+  submitDeps: databaseUrl
+    ? {
+        resolveActiveSubmission: createResolveActiveSubmission({ databaseUrl }),
+        appendEventsAtomically: createAppendSubmissionEventsAtomically({ databaseUrl }),
+      }
+    : undefined,
+});
+const MCP_TOOLS = MCP_RUNTIME.tools;
+const _toolHandlers = MCP_RUNTIME.registry;
 
 type JsonRpcRequest = { jsonrpc?: '2.0'; id?: number | string | null; method: string; params?: any };
 type JsonRpcResponse = { jsonrpc: '2.0'; id: number | string | null; result?: unknown; error?: { code: number; message: string; data?: unknown } };
@@ -171,7 +170,7 @@ function watchJobProgress(target: JobStatusNotificationTarget): void {
   if (isTerminalTaskStatus(lastStatus)) return;
 
   const startedAt = Date.now();
-  const maxWatchMs = Number(process.env.HERMES_MCP_JOB_WATCH_MAX_MS || 30 * 60_000);
+  const maxWatchMs = Number(process.env.NOUS_MCP_JOB_WATCH_MAX_MS || 30 * 60_000);
   const timer = setInterval(async () => {
     try {
       const latest = target.statusTool === 'job_status'
@@ -217,7 +216,15 @@ function questionFromArgs(args: Record<string, unknown>): string {
   return raw.trim();
 }
 
-function enforceSignalToolPolicy(name: string, args: Record<string, unknown>): { allowed: true } | { allowed: false; reason: string; signal: ReturnType<typeof detectSignal> } {
+function enforceSignalToolPolicy(name: string, args: Record<string, unknown>): { allowed: true } | { allowed: false; reason: string; signal?: ReturnType<typeof detectSignal> } {
+  if (isNeutralFacadeTool(name)) {
+    return authorizeNeutralFacadeCall(
+      name,
+      args,
+      neutralAudience,
+      neutralApprovedOperations,
+    );
+  }
   if (name === 'detect_signal' || name === 'request_context_compaction' || name === 'executor_status' || name === 'executor_list' || name === 'job_status' || name === 'evidence_inspect' || name === 'graphify_status' || name === 'graphify_query' || name === 'project_ensure' || name === 'parallel_composer_status' || name === 'cancel_composer_job' || name === 'get_pending_notifications' || name === 'browser_status' || name === 'browser_get_evidence_by_task' || name === 'browser_get_evidence_by_job' || name === 'task_get' || name === 'task_list') return { allowed: true };
   // G-005: PM override bypasses signal-tier heuristic gate
   if (args.pmApproved === true) return { allowed: true };
@@ -247,12 +254,14 @@ async function dispatch(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
     return null; // notification, no response
   }
   if (method === 'tools/list') {
-    return ok(id, { tools: MCP_TOOLS });
+    return ok(id, { tools: decorateCompatibilitySchemas(MCP_TOOLS) });
   }
   if (method === 'tools/call') {
     const name = String((req.params?.name ?? ''));
     const args = (req.params?.arguments ?? {}) as Record<string, unknown>;
     try {
+      const aliasCall = compatibilityAliasCallRecord(name);
+      if (aliasCall) process.stderr.write(`${JSON.stringify(aliasCall)}\n`);
       const policy = enforceSignalToolPolicy(name, args);
       if (!policy.allowed) {
         return ok(id, {
@@ -263,11 +272,19 @@ async function dispatch(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
           isError: true,
         });
       }
-      await hooks.emit('pre_tool', { toolName: name, args, hermesRoot: HERMES_ROOT });
+      try {
+        await hooks.emit('pre_tool', { toolName: name, args, nousRoot: NOUS_ROOT });
+      } catch (e) {
+        if (!isHookVeto(e)) throw e;
+        return ok(id, {
+          content: [{ type: 'text', text: JSON.stringify({ blocked: true, reason: e.reason, by: 'pre_tool_hook' }, null, 2) }],
+          isError: true,
+        });
+      }
       const result = await handleToolCall(name, args);
       const watchTarget = maybeJobTarget(result);
       if (watchTarget) setTimeout(() => watchJobProgress(watchTarget), 0).unref?.();
-      await hooks.emit('post_tool', { toolName: name, result, hermesRoot: HERMES_ROOT });
+      await hooks.emit('post_tool', { toolName: name, result, nousRoot: NOUS_ROOT });
       // G-004: Tool output budget guard
       const resultText = JSON.stringify(result, null, 2);
       const { checkToolOutputBudget } = await import('./lib/context/context-budget.js');
@@ -370,7 +387,7 @@ async function main() {
     if (pending === 0) chain.then(() => process.exit(0));
   });
   // Announce on stderr so Nous can show the agent picked us up; stdout is reserved for JSON-RPC.
-  process.stderr.write(`hermes-mcp ready (project=${PROJECT_SLUG}, root=${HERMES_ROOT})\n`);
+  process.stderr.write(`nous-mcp ready (project=${PROJECT_SLUG}, root=${NOUS_ROOT})\n`);
 }
 
-main().catch((e) => { process.stderr.write('hermes-mcp fatal: ' + (e?.message ?? String(e)) + '\n'); process.exit(1); });
+main().catch((e) => { process.stderr.write('nous-mcp fatal: ' + (e?.message ?? String(e)) + '\n'); process.exit(1); });

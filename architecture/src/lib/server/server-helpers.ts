@@ -1,6 +1,6 @@
 /**
  * Generic HTTP server helper utilities.
- * Extracted from hermes-v2-server.ts to reduce file size and improve reusability.
+ * Extracted from nous-v2-server.ts to reduce file size and improve reusability.
  */
 
 import type { IncomingMessage } from 'http';
@@ -14,7 +14,7 @@ export class HttpError extends Error {
 
 const MAX_BODY_BYTES = 262144; // 256KB default
 const MAX_MESSAGE_CHARS = 16000;
-const TRUST_PROXY = process.env.HERMES_V2_TRUST_PROXY === 'true';
+const TRUST_PROXY = process.env.NOUS_V2_TRUST_PROXY === 'true';
 
 export async function readJson(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
   const contentType = (req.headers['content-type'] || '').toString().toLowerCase();
@@ -91,8 +91,8 @@ export function constantTimeEqual(a: string, b: string): boolean {
   }
 }
 
-export function authorized(req: IncomingMessage, hermesSecret?: string): boolean {
-  const secret = hermesSecret || process.env.HERMES_SECRET;
+export function authorized(req: IncomingMessage, nousSecret?: string): boolean {
+  const secret = nousSecret || process.env.NOUS_SECRET;
   if (!secret) return true; // No auth configured
   
   const auth = req.headers.authorization;
@@ -168,7 +168,7 @@ export function chunkText(text: string, size: number): string[] {
 }
 
 export function requiresProtection(url: string): boolean {
-  const publicPaths = ['/', '/v1/models', '/v1/chat/completions', '/health', '/dashboard'];
+  const publicPaths = ['/', '/v1/models', '/v1/chat/completions', '/health'];
   return !publicPaths.some(p => url === p || url.startsWith(p + '/'));
 }
 

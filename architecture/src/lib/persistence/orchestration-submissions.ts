@@ -9,7 +9,7 @@ import {
   type HostDispatchReceipt,
 } from '../orchestration/host-dispatch-receipt.js';
 import type { SubmitResultDependencies } from '../orchestration/submit-result.js';
-import { appendHermesEvent, withHermesEventClient } from '../events/store.js';
+import { appendNousEvent, withNousEventClient } from '../events/store.js';
 
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 
@@ -363,7 +363,7 @@ async function withCoordinatorLease(
   opts: { databaseUrl?: string; client?: QueryClient },
   action: (client: QueryClient, current: Record<string, unknown>) => Promise<CoordinatorLeaseResult>,
 ): Promise<CoordinatorLeaseResult> {
-  const result = await withHermesEventClient(async (client) => {
+  const result = await withNousEventClient(async (client) => {
     await client.query('BEGIN');
     try {
       await client.query(
@@ -527,7 +527,7 @@ export async function registerActiveSubmission(
     };
   }
 
-  const result = await withHermesEventClient(async (client) => {
+  const result = await withNousEventClient(async (client) => {
     await client.query('BEGIN');
     try {
       await client.query(
@@ -661,7 +661,7 @@ export function createAppendSubmissionEventsAtomically(
       || input.events.length === 0
     ) return { ok: false, status: 'failed', error: 'invalid_submission_batch' };
 
-    const result = await withHermesEventClient(async (client) => {
+    const result = await withNousEventClient(async (client) => {
       await client.query('BEGIN');
       try {
         await client.query(
@@ -691,7 +691,7 @@ export function createAppendSubmissionEventsAtomically(
         const eventIds: string[] = [];
         let deduped = false;
         for (const event of input.events) {
-          const appended = await appendHermesEvent(event, {
+          const appended = await appendNousEvent(event, {
             databaseUrl: opts.databaseUrl,
             client,
           });
@@ -747,7 +747,7 @@ export function createResolveActiveSubmission(
     if (!ID_RE.test(projectId) || !ID_RE.test(planId)) {
       throw new Error('invalid_submission_identity');
     }
-    const result = await withHermesEventClient(async (client) => {
+    const result = await withNousEventClient(async (client) => {
       const selected = await client.query(
         `SELECT project_id, plan_id, plan_version, run_id, generation, status,
                 lease_epoch,

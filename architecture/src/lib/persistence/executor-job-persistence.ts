@@ -248,9 +248,9 @@ export async function persistExecutorPoolRun(input: {
   result: { status: string; artifacts?: string[]; workerJudge?: unknown; judge?: unknown } & Record<string, unknown>;
 }): Promise<{ persisted: boolean; reason?: string }> {
   // If caller passes explicit databaseUrl, set it temporarily
-  const prevUrl = process.env.HERMES_DATABASE_URL;
+  const prevUrl = process.env.NOUS_DATABASE_URL;
   if (input.databaseUrl && !prevUrl) {
-    process.env.HERMES_DATABASE_URL = input.databaseUrl;
+    process.env.NOUS_DATABASE_URL = input.databaseUrl;
   }
 
   const queued = await persistExecutorJobQueued({
@@ -262,19 +262,19 @@ export async function persistExecutorPoolRun(input: {
     allowedFiles: input.allowedFiles,
   });
   if (!queued.ok) {
-    if (prevUrl === undefined && input.databaseUrl) process.env.HERMES_DATABASE_URL = prevUrl ?? '';
+    if (prevUrl === undefined && input.databaseUrl) process.env.NOUS_DATABASE_URL = prevUrl ?? '';
     return { persisted: false, reason: queued.error };
   }
 
   const running = await persistExecutorJobRunning(input.jobId);
   if (!running.ok) {
-    if (prevUrl === undefined && input.databaseUrl) process.env.HERMES_DATABASE_URL = prevUrl ?? '';
+    if (prevUrl === undefined && input.databaseUrl) process.env.NOUS_DATABASE_URL = prevUrl ?? '';
     return { persisted: false, reason: running.error };
   }
 
   const res = await persistExecutorJobFinished(input.jobId, input.projectSlug, input.result);
   if (prevUrl === undefined && input.databaseUrl) {
-    process.env.HERMES_DATABASE_URL = prevUrl ?? '';
+    process.env.NOUS_DATABASE_URL = prevUrl ?? '';
   }
 
   return res.ok

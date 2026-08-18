@@ -19,7 +19,7 @@ import {
 } from '../security/repo-tools.js';
 
 function tempRepo(): { root: string; repo: string } {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-repo-tools-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-repo-tools-'));
   const repo = join(root, 'repo');
   mkdirSync(repo);
   execFileSync('git', ['init', '--quiet'], { cwd: repo });

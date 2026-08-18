@@ -1,5 +1,5 @@
 -- Rebuildable Nous lifecycle operational projection.
--- Source of truth remains the immutable hermes_events ledger.
+-- Source of truth remains the immutable nous_events ledger.
 
 CREATE TABLE IF NOT EXISTS lifecycle_projection_state (
   project_id TEXT PRIMARY KEY,

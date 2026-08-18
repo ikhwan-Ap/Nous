@@ -10,24 +10,24 @@ import { join, resolve } from 'path';
 import { getTaskIndex, summarizeTaskIndex } from '../lib/tools/task-source.js';
 import { DEFAULTS } from '../lib/core/runtime-config.js';
 
-const HERMES_ROOT = process.env.HERMES_ROOT || resolve(process.cwd());
-const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
-const MONOREPO_ROOT = join(HERMES_ROOT, '..', PROJECT_SLUG);
+const NOUS_ROOT = process.env.NOUS_ROOT || resolve(process.cwd());
+const PROJECT_SLUG = process.env.NOUS_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
+const MONOREPO_ROOT = join(NOUS_ROOT, '..', PROJECT_SLUG);
 
 function main() {
-  const idx = getTaskIndex({ hermesRoot: HERMES_ROOT, monorepoRoot: MONOREPO_ROOT });
+  const idx = getTaskIndex({ nousRoot: NOUS_ROOT, monorepoRoot: MONOREPO_ROOT });
   const s = summarizeTaskIndex(idx);
   const lines: string[] = [];
   lines.push('# Project Task Index (generated)');
   lines.push('');
   lines.push(`Generated: ${new Date().toISOString()}`);
-  lines.push(`Hermes tasks: ${idx.hermes.length} | Project tasks: ${idx.project.length} | ID collisions: ${idx.duplicates.length}`);
+  lines.push(`Nous tasks: ${idx.nous.length} | Project tasks: ${idx.project.length} | ID collisions: ${idx.duplicates.length}`);
   lines.push('');
   lines.push('## Status summary');
   lines.push('');
   lines.push('| Layer | completed | in_progress | planned | cancelled | unknown |');
   lines.push('|---|---:|---:|---:|---:|---:|');
-  lines.push(`| Hermes | ${s.hermes.completed} | ${s.hermes.in_progress} | ${s.hermes.planned} | ${s.hermes.cancelled} | ${s.hermes.unknown} |`);
+  lines.push(`| Nous | ${s.nous.completed} | ${s.nous.in_progress} | ${s.nous.planned} | ${s.nous.cancelled} | ${s.nous.unknown} |`);
   lines.push(`| Project | ${s.project.completed} | ${s.project.in_progress} | ${s.project.planned} | ${s.project.cancelled} | ${s.project.unknown} |`);
   lines.push('');
   lines.push('## Project active (in_progress + planned)');
@@ -56,12 +56,12 @@ function main() {
   }
   lines.push('## Posture');
   lines.push('');
-  lines.push('Hermes = asisten. Mapping/analisis read-only. Tidak ada eksekusi tanpa persetujuan PM.');
+  lines.push('Nous = asisten. Mapping/analisis read-only. Tidak ada eksekusi tanpa persetujuan PM.');
 
-  const out = join(HERMES_ROOT, 'projects', PROJECT_SLUG, 'PROJECT_TASK_INDEX.md');
+  const out = join(NOUS_ROOT, 'projects', PROJECT_SLUG, 'PROJECT_TASK_INDEX.md');
   writeFileSync(out, lines.join('\n') + '\n');
   console.log(`Wrote ${out}`);
-  console.log(`Hermes=${idx.hermes.length} Project=${idx.project.length} active=${s.projectActive.length} dangling=${s.projectDangling.length} dup=${idx.duplicates.length}`);
+  console.log(`Nous=${idx.nous.length} Project=${idx.project.length} active=${s.projectActive.length} dangling=${s.projectDangling.length} dup=${idx.duplicates.length}`);
 }
 
 main();

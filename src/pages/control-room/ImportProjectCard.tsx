@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { fetchWithAuth } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
+import { switchProjectWithConfirm } from '@/lib/lifecycle';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -57,8 +58,12 @@ export function ImportProjectCard({ onImportSuccess, projectsRoot = '' }: Props)
         body: JSON.stringify({ path: importPath, slug: importSlug || undefined, name: importName || undefined }),
       });
       const slug = result.slug || importSlug;
-      if (slug) setActiveProject(slug);
-      window.dispatchEvent(new CustomEvent('hermes:projects-changed', { detail: { slug } }));
+      if (slug) {
+        const confirmed = await switchProjectWithConfirm(slug, (url, body) =>
+          fetchWithAuth<unknown>(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
+        if (confirmed.ok) setActiveProject(confirmed.slug);
+      }
+      window.dispatchEvent(new CustomEvent('nous:projects-changed', { detail: { slug } }));
       setImportSuccess(true);
       setImportSlug('');
       setImportPath('');
@@ -89,7 +94,7 @@ export function ImportProjectCard({ onImportSuccess, projectsRoot = '' }: Props)
               type="text"
               value={importPath}
               onChange={(e) => setImportPath(e.target.value)}
-              placeholder="e.g. my-monorepo or D:/path/to/project"
+              placeholder="e.g. sample-project or D:/path/to/project"
               className="flex-1"
             />
             <Button variant="outline" size="icon" onClick={() => setShowBrowser(!showBrowser)} title="Browse folders">

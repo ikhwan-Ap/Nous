@@ -6,7 +6,7 @@ import { projectsRoot } from '../lib/reporting/control-room.js';
 
 export interface BrowseDirsRouteContext {
   allowedOrigins: string[];
-  hermesRoot: string;
+  nousRoot: string;
 }
 
 function json(req: IncomingMessage, res: ServerResponse, ctx: BrowseDirsRouteContext, status: number, payload: unknown) {
@@ -19,7 +19,7 @@ export async function routeBrowseDirs(req: IncomingMessage, res: ServerResponse,
   try {
     const url = new URL(req.url, 'http://localhost');
     const requestedPath = url.searchParams.get('path') || '';
-    const workspaceRoot = projectsRoot(ctx.hermesRoot);
+    const workspaceRoot = projectsRoot(ctx.nousRoot);
     const target = requestedPath ? resolve(workspaceRoot, requestedPath) : workspaceRoot;
     const resolved = resolve(target);
     const rel = relative(workspaceRoot, resolved);

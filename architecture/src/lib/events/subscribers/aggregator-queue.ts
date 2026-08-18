@@ -1,11 +1,11 @@
-import { hermesBus, type HermesBusEvent } from '../bus.js';
+import { nousBus, type NousBusEvent } from '../bus.js';
 import { enforcePayloadCap, redactPayload } from '../redact.js';
 
 export interface AggregatorNotification {
   id: string | null;
-  eventType: HermesBusEvent['eventType'];
-  source: HermesBusEvent['source'];
-  subjectType: HermesBusEvent['subjectType'] | null;
+  eventType: NousBusEvent['eventType'];
+  source: NousBusEvent['source'];
+  subjectType: NousBusEvent['subjectType'] | null;
   subjectId: string | null;
   taskId: string | null;
   sessionId: string | null;
@@ -20,7 +20,7 @@ let initialized = false;
 let maxNotifications = DEFAULT_MAX_NOTIFICATIONS;
 let pendingNotifications: AggregatorNotification[] = [];
 
-function toNotification(event: HermesBusEvent): AggregatorNotification {
+function toNotification(event: NousBusEvent): AggregatorNotification {
   const capped = enforcePayloadCap(redactPayload(event.payload as Record<string, unknown>));
   return {
     id: event.id ?? null,
@@ -35,7 +35,7 @@ function toNotification(event: HermesBusEvent): AggregatorNotification {
   };
 }
 
-function enqueueNotification(event: HermesBusEvent): void {
+function enqueueNotification(event: NousBusEvent): void {
   pendingNotifications.push(toNotification(event));
   if (pendingNotifications.length > maxNotifications) {
     pendingNotifications = pendingNotifications.slice(-maxNotifications);
@@ -47,13 +47,13 @@ export function initAggregatorQueue(opts: { maxNotifications?: number } = {}): (
   initialized = true;
   maxNotifications = Math.max(1, Math.min(opts.maxNotifications ?? DEFAULT_MAX_NOTIFICATIONS, 500));
 
-  const listener = (event: HermesBusEvent): void => {
+  const listener = (event: NousBusEvent): void => {
     if (NOTIFICATION_EVENTS.has(event.eventType)) enqueueNotification(event);
   };
 
-  hermesBus.onEvent('*', listener);
+  nousBus.onEvent('*', listener);
   return () => {
-    hermesBus.off('*', listener);
+    nousBus.off('*', listener);
     pendingNotifications = [];
     initialized = false;
     maxNotifications = DEFAULT_MAX_NOTIFICATIONS;

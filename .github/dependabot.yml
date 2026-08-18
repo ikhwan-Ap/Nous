@@ -4,7 +4,7 @@
 # Docs: https://docs.github.com/code-security/dependabot/dependabot-version-updates
 version: 2
 updates:
-  # Root npm workspace (Hermes v2 runtime + dashboard build deps)
+  # Root npm workspace (Nous v2 runtime + dashboard build deps)
   - package-ecosystem: "npm"
     directory: "/"
     schedule:

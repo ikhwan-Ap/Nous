@@ -83,8 +83,8 @@ export type ProjectEnsureResult = {
 };
 
 export type ProjectEnsureDeps = {
-  hermesRoot: string;
-  /** Inject for tests; default uses HERMES_DATABASE_URL via getPool. */
+  nousRoot: string;
+  /** Inject for tests; default uses NOUS_DATABASE_URL via getPool. */
   upsertDb?: (args: {
     slug: string;
     displayName: string;
@@ -175,7 +175,7 @@ export async function upsertProjectDb(args: {
   if (!pool) {
     return {
       status: 'skipped',
-      note: 'db: skipped — HERMES_DATABASE_URL not set or pool unavailable; filesystem scaffold still applied',
+      note: 'db: skipped — NOUS_DATABASE_URL not set or pool unavailable; filesystem scaffold still applied',
     };
   }
 
@@ -251,7 +251,7 @@ export async function ensureProject(
       ? input.manualOverride.trim().slice(0, 80)
       : undefined;
 
-  const absRoot = join(deps.hermesRoot, 'projects', slug);
+  const absRoot = join(deps.nousRoot, 'projects', slug);
   const notes: string[] = [];
   let created = false;
 

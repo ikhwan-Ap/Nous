@@ -1,6 +1,5 @@
 import 'dotenv/config';
 import { createServer } from 'http';
-import { timingSafeEqual } from 'crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
 import { join, extname, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
@@ -8,9 +7,9 @@ import { spawnSync } from 'child_process';
 import { z } from 'zod';
 import { parseServerEnv, type ServerEnv, DEFAULTS, localDashboardUrl, bindDisplayLabel, localOriginRegex, DEFAULT_MODEL_ALIAS_MAP } from './lib/core/runtime-config.js';
 import { createLlmClient, type LlmClient, type LlmRole } from './lib/core/llm.js';
-import { answerWithHermesV2 } from './lib/core/orchestrator.js';
+import { answerWithNousV2 } from './lib/core/orchestrator.js';
 import { memoryStats, memoryAnalytics, memoryGraph } from './lib/conversation/memory.js';
-import { listKnownProjects, isKnownProject, projectLabel, projectRoot, projectProfile, resolveProjectFile, HERMES_META_SLUG } from './lib/core/domain.js';
+import { listKnownProjects, isKnownProject, projectLabel, projectRoot, projectProfile, resolveProjectFile, NOUS_META_SLUG } from './lib/core/domain.js';
 import { runtimeStateSummary, runtimeLabel, runtimeMode, isRuntimeEnabled } from './lib/core/runtime-state.js';
 import { buildContextPack, summarizeContextPack, type ContextPackRole } from './lib/context/context-pack.js';
 import { runAdvisorLoop } from './lib/persistence/advisor-loop.js';
@@ -18,6 +17,7 @@ import { buildHandoffProposal, validateHandoff, executionReadiness } from './lib
 import { getLlmMetricsSummary, recordLlmMetricPersist } from './lib/server/llm-metrics.js';
 import { routeTask } from './lib/tools/task-router.js';
 import { sanitizePromptInjection } from './lib/security/redaction.js';
+import { isAuthorized as checkAuth } from './lib/security/auth.js';
 import { getCodeIndex } from './lib/search/code-index.js';
 import { reconcileHighRisk } from './lib/tools/reconcile.js';
 import { searchSourcesForTopic, searchSources } from './lib/search/search.js';
@@ -30,11 +30,11 @@ import { checkGraphifyStatus, generateGraphifyNotes, graphifyOutputDir, runGraph
 import { listScannerReports, readScannerDetail } from './lib/search/scanners.js';
 import { buildMdIndex, resolveProjectRoot } from './lib/search/md-index.js';
 import { recordImplementationEvent, readImplementationEvents } from './lib/reporting/impl-events.js';
-import { inferExternalWorkerCraftRole, inferExternalWorkerLane, loadHermesLlmRuntimeConfig, planExternalWorkerBatches, type ExternalWorkerRole, type ExternalWorkerTool } from './lib/integrations/external-worker.js';
+import { inferExternalWorkerCraftRole, inferExternalWorkerLane, loadNousLlmRuntimeConfig, planExternalWorkerBatches, type ExternalWorkerRole, type ExternalWorkerTool } from './lib/integrations/external-worker.js';
 import { assignProxiesToKeys, assignProxyToSingleKey } from './lib/integrations/nine-router.js';
 import { modelDiscoverySnapshot, getAllRoles, clearDiscoveryCache } from './lib/integrations/model-discovery.js';
 import { runExecutorPool } from './lib/persistence/executor-pool.js';
-import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail, promoteToKnowledge, canPromoteToKnowledge, resolveProjectIdForArtifact } from './lib/persistence/executor-persistence.js';
+import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail } from './lib/persistence/executor-persistence.js';
 import { getPersistedAdvisorJob, listPersistedAdvisorJobs } from './lib/persistence/advisor-persistence.js';
 import { smokeChecklistSummary, smokeChecklistV2Payload, toggleSmokeChecklistItem, updateSmokeChecklistNotes, updateSmokeChecklistSignoff } from './lib/reporting/smoke-checklist.js';
 import { smokeSummaryPayload, dashboardPlansPayload, dashboardEvidencePayload, dashboardSettingsPayload } from './lib/reporting/dashboard-payloads.js';
@@ -57,22 +57,25 @@ import { routeCompose } from './routes/compose-routes.js';
 import { routeBrowseDirs } from './routes/browse-dirs-routes.js';
 import { routeProjectImport } from './routes/project-import-routes.js';
 import { routeEvents } from './routes/events-routes.js';
-import { ensureHermesEventsTable, initAggregatorQueue, initEvidenceLogger } from './lib/events/index.js';
+import { routeLifecycle } from './routes/lifecycle-routes.js';
+import { readLifecycleOverview } from './lib/lifecycle/overview.js';
+import { ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger } from './lib/events/index.js';
 import { ensureBrowserSelectionsTable, cleanupOldSelections } from './lib/browser/index.js';
-import { ensureBrowserTasksTable } from './lib/browser-tasks/index.js';
+import { ensureBrowserTasksTable, reconcileStaleLocks } from './lib/browser-tasks/index.js';
+import { drainAllBrowsersForShutdown } from './lib/browser/engine.js';
 
 const env: ServerEnv = parseServerEnv(process.env);
 
-let activeProjectSlug = env.HERMES_PROJECT_SLUG;
+let activeProjectSlug = env.NOUS_PROJECT_SLUG;
 const n8nStatusCache = { at: 0, ttlMs: 10_000, value: null as null | object };
 
-const llm = createLlmClient(env.HERMES_ROOT, {
-  default: env.HERMES_LLM_MODEL_DEFAULT,
-  rag: env.HERMES_LLM_MODEL_RAG,
-  audit: env.HERMES_LLM_MODEL_AUDIT,
-  reviewer: env.HERMES_LLM_MODEL_REVIEWER,
-  planner: env.HERMES_LLM_MODEL_PLANNER,
-  executor: env.HERMES_LLM_MODEL_EXECUTOR,
+const llm = createLlmClient(env.NOUS_ROOT, {
+  default: env.NOUS_LLM_MODEL_DEFAULT,
+  rag: env.NOUS_LLM_MODEL_RAG,
+  audit: env.NOUS_LLM_MODEL_AUDIT,
+  reviewer: env.NOUS_LLM_MODEL_REVIEWER,
+  planner: env.NOUS_LLM_MODEL_PLANNER,
+  executor: env.NOUS_LLM_MODEL_EXECUTOR,
 }, { projectSlug: activeProjectSlug });
 
 function meteredLlm(base: LlmClient, opts: { projectId?: string | null; sessionId?: string | null; provider: string }): LlmClient {
@@ -93,7 +96,7 @@ function meteredLlm(base: LlmClient, opts: { projectId?: string | null; sessionI
           status: answer ? 'ok' : 'error',
           escalationHops: 0,
           at: new Date().toISOString(),
-        }, { databaseUrl: env.HERMES_DATABASE_URL, projectId: opts.projectId || undefined, sessionId: opts.sessionId || undefined });
+        }, { databaseUrl: env.NOUS_DATABASE_URL, projectId: opts.projectId || undefined, sessionId: opts.sessionId || undefined });
         return answer;
       } catch (err) {
         recordLlmMetricPersist({
@@ -106,7 +109,7 @@ function meteredLlm(base: LlmClient, opts: { projectId?: string | null; sessionI
           status: 'error',
           escalationHops: 0,
           at: new Date().toISOString(),
-        }, { databaseUrl: env.HERMES_DATABASE_URL, projectId: opts.projectId || undefined, sessionId: opts.sessionId || undefined });
+        }, { databaseUrl: env.NOUS_DATABASE_URL, projectId: opts.projectId || undefined, sessionId: opts.sessionId || undefined });
         throw err;
       }
     },
@@ -118,18 +121,17 @@ function meteredLlm(base: LlmClient, opts: { projectId?: string | null; sessionI
 
 function landingHtml(): string {
   return [
-    '<!doctype html><html><head><meta charset="utf-8"><title>Hermes v2 Backend</title>',
+    '<!doctype html><html><head><meta charset="utf-8"><title>Nous v2 Backend</title>',
     '<style>body{font-family:system-ui;background:#0b0f14;color:#d8e0e8;margin:40px;line-height:1.5}code{background:#151b23;padding:2px 6px;border-radius:6px}</style>',
     '</head><body>',
-    '<h1>Hermes v2 Backend</h1>',
+    '<h1>Nous v2 Backend</h1>',
     '<p><b>Status:</b> RUNTIME ' + runtimeLabel() + (isRuntimeEnabled() ? ' &#8212; actions evaluated against policy matrix; PM gate still required for writes; no autonomous execution.' : ' &#8212; analysis-only assistant (read-only). No autonomous action, no production write, no auto-fix.') + '</p>',
     '<p>Use an external OpenAI-compatible UI.</p>',
     '<ul>',
-    '<li>Base URL: <code>http://' + (env.HERMES_V2_BIND === '0.0.0.0' ? 'localhost' : env.HERMES_V2_BIND) + ':' + port + '/v1</code></li>',
-    '<li>Model: <code>hermes-v2</code></li>',
+    '<li>Base URL: <code>http://' + (env.NOUS_V2_BIND === '0.0.0.0' ? 'localhost' : env.NOUS_V2_BIND) + ':' + port + '/v1</code></li>',
+    '<li>Model: <code>nous-v2</code></li>',
     '<li>Auth: <code>Authorization: Bearer &lt;HE...i>',
     '</ul>',
-    '<p><a href="/dashboard" style="color:#7dd3fc">Open Hermes Analytics Dashboard</a></p>',
     '<p>Recommended UI: n8n, NextChat, LobeChat, Chatbot UI, or Open WebUI.</p>',
     '</body></html>',
   ].join('');
@@ -137,14 +139,13 @@ function landingHtml(): string {
 
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DASHBOARD_DIR = join(__dirname, 'dashboard');
 function isValidAbsPath(p: string | undefined): p is string {
   if (!p) return false;
   // reject corrupted Windows paths like "D:Applaragon..." (drive letter without separator)
   if (/^[A-Za-z]:[^\\/]/.test(p)) return false;
   return existsSync(p);
 }
-const HERMES_REPO_ROOT = isValidAbsPath(env.HERMES_ROOT) ? env.HERMES_ROOT : join(__dirname, '..', '..', '..');
+const NOUS_REPO_ROOT = isValidAbsPath(env.NOUS_ROOT) ? env.NOUS_ROOT : join(__dirname, '..', '..', '..');
 
 
 class HttpError extends Error {
@@ -153,9 +154,9 @@ class HttpError extends Error {
   }
 }
 
-const MAX_BODY_BYTES = Math.max(1024, Number(env.HERMES_V2_MAX_BODY_BYTES) || 262144);
-const MAX_MESSAGE_CHARS = Math.max(256, Number(env.HERMES_V2_MAX_MESSAGE_CHARS) || 16000);
-const TRUST_PROXY = env.HERMES_V2_TRUST_PROXY === 'true';
+const MAX_BODY_BYTES = Math.max(1024, Number(env.NOUS_V2_MAX_BODY_BYTES) || 262144);
+const MAX_MESSAGE_CHARS = Math.max(256, Number(env.NOUS_V2_MAX_MESSAGE_CHARS) || 16000);
+const TRUST_PROXY = env.NOUS_V2_TRUST_PROXY === 'true';
 
 async function readJson(req: import('http').IncomingMessage): Promise<unknown> {
   const contentType = (req.headers['content-type'] || '').toString().toLowerCase();
@@ -195,7 +196,7 @@ async function readJson(req: import('http').IncomingMessage): Promise<unknown> {
   });
 }
 
-const OPENAI_MODEL_ID = 'hermes-v2';
+const OPENAI_MODEL_ID = 'nous-v2';
 
 type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string | Array<{ type?: string; text?: string }> };
 
@@ -236,10 +237,10 @@ function lastUserMessage(messages: ChatMessage[] | undefined): string {
   return '';
 }
 
-async function runHermes(question: string, messages?: ChatMessage[], projectSlugOverride?: string, llmOverride?: LlmClient) {
-  return answerWithHermesV2(question, {
-    hermesRoot: env.HERMES_ROOT,
-    databaseUrl: env.HERMES_DATABASE_URL,
+async function runNous(question: string, messages?: ChatMessage[], projectSlugOverride?: string, llmOverride?: LlmClient) {
+  return answerWithNousV2(question, {
+    nousRoot: env.NOUS_ROOT,
+    databaseUrl: env.NOUS_DATABASE_URL,
     projectSlug: projectSlugOverride || activeProjectSlug,
     llm: llmOverride || llm,
     messages,
@@ -256,7 +257,7 @@ type ResolvedSession = {
 };
 
 function extractSessionToken(req: import('http').IncomingMessage, body?: { sessionId?: unknown } | null): string | null {
-  const headerToken = String(req.headers['x-hermes-session'] || '').trim();
+  const headerToken = String(req.headers['x-nous-session'] || '').trim();
   if (headerToken) return headerToken;
   if (body && typeof body.sessionId === 'string' && body.sessionId.trim()) return body.sessionId.trim();
   if (body && body.sessionId && typeof body.sessionId === 'object') return null;
@@ -266,7 +267,7 @@ function extractSessionToken(req: import('http').IncomingMessage, body?: { sessi
 function inferEventSource(req: import('http').IncomingMessage, body?: { source?: unknown } | null): EventSource {
   const bodySource = body && typeof body.source === 'string' ? body.source.toLowerCase() : '';
   if (bodySource === 'n8n' || bodySource === 'openwebui' || bodySource === 'cli') return bodySource as EventSource;
-  const headerSource = String(req.headers['x-hermes-source'] || '').toLowerCase();
+  const headerSource = String(req.headers['x-nous-source'] || '').toLowerCase();
   if (headerSource === 'n8n' || headerSource === 'openwebui' || headerSource === 'cli') return headerSource as EventSource;
   const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
   if (userAgent.includes('n8n')) return 'n8n';
@@ -283,7 +284,7 @@ async function resolveSession(
   const explicitSlug = body && typeof body.projectSlug === 'string' ? body.projectSlug.trim() : '';
   const token = extractSessionToken(req, body);
 
-  if (!env.HERMES_DATABASE_URL) {
+  if (!env.NOUS_DATABASE_URL) {
     if (explicitSlug && explicitSlug !== activeProjectSlug) {
       throw new HttpError(503, 'project scope override requested but workspace DB is unavailable');
     }
@@ -292,7 +293,7 @@ async function resolveSession(
 
   if (token) {
     try {
-      const session = await getWorkspaceSession(token, env.HERMES_DATABASE_URL);
+      const session = await getWorkspaceSession(token, env.NOUS_DATABASE_URL);
       if (session) {
         // Cross-project guard
         if (explicitSlug && explicitSlug !== session.activeProject) {
@@ -306,7 +307,7 @@ async function resolveSession(
       // Token provided but expired/not-found â†’ ignore and fall through to auto-init
     } catch (err) {
       if (err instanceof HttpError) throw err;
-      if (process.env.HERMES_DEBUG) console.warn('Hermes resolveSession: token lookup failed', err instanceof Error ? err.message : String(err));
+      if (process.env.NOUS_DEBUG) console.warn('Nous resolveSession: token lookup failed', err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -314,15 +315,15 @@ async function resolveSession(
   if (options.autoInit !== false) {
     try {
       const session = await initWorkspaceSession({
-        databaseUrl: env.HERMES_DATABASE_URL,
+        databaseUrl: env.NOUS_DATABASE_URL,
         source,
         projectSlug: explicitSlug || activeProjectSlug,
-        hermesRoot: env.HERMES_ROOT,
+        nousRoot: env.NOUS_ROOT,
       });
       // sessionId here is the DB id; we expose session_token via separate endpoint if needed.
       return { sessionToken: session.sessionId, projectSlug: session.activeProject, source, session, reason: 'auto_init' };
     } catch (err) {
-      if (process.env.HERMES_DEBUG) console.warn('Hermes resolveSession: auto-init failed', err instanceof Error ? err.message : String(err));
+      if (process.env.NOUS_DEBUG) console.warn('Nous resolveSession: auto-init failed', err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -335,11 +336,11 @@ async function resolveSession(
 
 function wantsDebug(req: import('http').IncomingMessage): boolean {
   const url = new URL(req.url || '/', 'http://localhost');
-  const header = String(req.headers['x-hermes-debug'] || '').toLowerCase();
+  const header = String(req.headers['x-nous-debug'] || '').toLowerCase();
   return url.searchParams.get('debug') === '1' || header === '1' || header === 'true';
 }
 
-function riskBadge(result: Awaited<ReturnType<typeof runHermes>>): string | null {
+function riskBadge(result: Awaited<ReturnType<typeof runNous>>): string | null {
   const reconcileLine = result.reconcile?.oneLine || '';
   const ownershipFlag = result.ownership?.pmGateRequired ? 'Gate: PM review required' : '';
   if (/blocked|needs_pm|CONFLICT|STALE|MD_ONLY_UNVERIFIED/i.test(reconcileLine) || ownershipFlag) {
@@ -355,7 +356,7 @@ function splitFooter(answer: string): { body: string; footer: string | null } {
   return { body: answer.slice(0, match.index).trimEnd(), footer: answer.slice(match.index + 2).trim() };
 }
 
-function presentAnswer(result: Awaited<ReturnType<typeof runHermes>>, req: import('http').IncomingMessage, opts: { source?: string; wantsDetail?: boolean } = {}): { answer: string; footer: string | null; debug: boolean } {
+function presentAnswer(result: Awaited<ReturnType<typeof runNous>>, req: import('http').IncomingMessage, opts: { source?: string; wantsDetail?: boolean } = {}): { answer: string; footer: string | null; debug: boolean } {
   const { body, footer } = splitFooter(result.answer);
   const debug = wantsDebug(req);
   const source = opts.source || 'unknown';
@@ -371,13 +372,13 @@ function presentAnswer(result: Awaited<ReturnType<typeof runHermes>>, req: impor
 }
 
 // Phase 4: optional multi-stage advisor enrichment for high-complexity chat questions.
-// Default OFF (HERMES_ADVISOR_IN_CHAT) to keep latency/cost predictable; PM opt-in only.
-const ADVISOR_IN_CHAT = (process.env.HERMES_ADVISOR_IN_CHAT ?? 'false').toLowerCase() === 'true';
+// Default OFF (NOUS_ADVISOR_IN_CHAT) to keep latency/cost predictable; PM opt-in only.
+const ADVISOR_IN_CHAT = (process.env.NOUS_ADVISOR_IN_CHAT ?? 'false').toLowerCase() === 'true';
 
 async function maybeAdvisorEnrich(question: string): Promise<{ verdict: string; reason: string; stages: Array<{ role: string; status: string }> } | null> {
   if (!ADVISOR_IN_CHAT) return null;
   try {
-    const pack = buildContextPack({ hermesRoot: env.HERMES_ROOT, projectSlug: activeProjectSlug, userInput: question, role: 'planner' });
+    const pack = buildContextPack({ nousRoot: env.NOUS_ROOT, projectSlug: activeProjectSlug, userInput: question, role: 'planner' });
     const route = routeTask({ userInput: question, mission: pack.mission.classification, evidence: pack.evidence.hits, memoryHit: false });
     if (route.complexity !== 'high' && route.complexity !== 'execution') return null;
     const advisor = await runAdvisorLoop({ pack, llm, route });
@@ -388,16 +389,16 @@ async function maybeAdvisorEnrich(question: string): Promise<{ verdict: string; 
 }
 
 const advisorJobManager = new AdvisorJobManager({
-  hermesRoot: env.HERMES_ROOT,
+  nousRoot: env.NOUS_ROOT,
   llmModels: {
-    default: env.HERMES_LLM_MODEL_DEFAULT,
-    rag: env.HERMES_LLM_MODEL_RAG,
-    audit: env.HERMES_LLM_MODEL_AUDIT,
-    reviewer: env.HERMES_LLM_MODEL_REVIEWER,
-    planner: env.HERMES_LLM_MODEL_PLANNER,
-    executor: env.HERMES_LLM_MODEL_EXECUTOR,
+    default: env.NOUS_LLM_MODEL_DEFAULT,
+    rag: env.NOUS_LLM_MODEL_RAG,
+    audit: env.NOUS_LLM_MODEL_AUDIT,
+    reviewer: env.NOUS_LLM_MODEL_REVIEWER,
+    planner: env.NOUS_LLM_MODEL_PLANNER,
+    executor: env.NOUS_LLM_MODEL_EXECUTOR,
   },
-}, Number(process.env.HERMES_ADVISOR_JOB_TTL_MS) || undefined);
+}, Number(process.env.NOUS_ADVISOR_JOB_TTL_MS) || undefined);
 advisorJobManager.start();
 
 const advisorJobs = advisorJobManager.getAllJobs();
@@ -457,7 +458,7 @@ function local9RouterAutoLimitPayload(): Record<string, unknown> {
 }
 
 function externalWorkerStatusPayload(): Record<string, unknown> {
-  const config = loadHermesLlmRuntimeConfig(env.HERMES_ROOT);
+  const config = loadNousLlmRuntimeConfig(env.NOUS_ROOT);
   const configuredRoles = Object.keys(config.models || {});
   const parallelRoles = Object.keys(config.parallel?.roles || {});
   const roles = [...new Set([...configuredRoles, ...parallelRoles])].sort();
@@ -469,7 +470,7 @@ function externalWorkerStatusPayload(): Record<string, unknown> {
   }]));
   const modelAliases = Object.fromEntries(Object.entries(config.models || {}).map(([role, model]) => [role, { model }]));
   const roleRouting = roles.map((role) => {
-    const lineup = planExternalWorkerBatches({ hermesRoot: env.HERMES_ROOT, role, task: '', maxBatches: config.parallel?.maxActiveBatches || 2 });
+    const lineup = planExternalWorkerBatches({ nousRoot: env.NOUS_ROOT, role, task: '', maxBatches: config.parallel?.maxActiveBatches || 2 });
     return {
       role,
       model: config.models?.[role] || null,
@@ -480,8 +481,8 @@ function externalWorkerStatusPayload(): Record<string, unknown> {
   });
   return {
     generatedAt: new Date().toISOString(),
-    configPath: 'config/hermes-llm.json',
-    configFound: existsSync(join(env.HERMES_ROOT, 'config', 'hermes-llm.json')),
+    configPath: 'config/nous-llm.json',
+    configFound: existsSync(join(env.NOUS_ROOT, 'config', 'nous-llm.json')),
     readOnly: true,
     note: 'Dashboard shows sanitized runtime config and preview only. No API keys returned. No config writes yet.',
     concurrency: advisorQueueSnapshot(),
@@ -516,7 +517,7 @@ function sanitizeExternalWorkerTools(value: unknown): ExternalWorkerTool[] | und
   return tools.length ? tools : undefined;
 }
 
-const ALLOWED_ORIGINS = env.HERMES_V2_ALLOWED_ORIGIN
+const ALLOWED_ORIGINS = env.NOUS_V2_ALLOWED_ORIGIN
   .split(',')
   .map((origin) => origin.trim())
   .filter((origin) => origin.length > 0);
@@ -543,35 +544,16 @@ function corsHeaders(req: import('http').IncomingMessage, extra: Record<string, 
   return headers;
 }
 
-const API_TOKEN = env.HERMES_V2_API_TOKEN.trim();
-const RATE_LIMIT = Math.max(0, Number(env.HERMES_V2_RATE_LIMIT_PER_MINUTE) || 0);
-const COMPOSE_RATE_LIMIT = Math.max(0, Number(process.env.HERMES_V2_COMPOSE_RATE_LIMIT_PER_MINUTE) || 20);
-const STREAM_CHUNK_SIZE = Math.max(8, Number(env.HERMES_V2_STREAM_CHUNK_SIZE) || 80);
-const STREAM_DELAY_MS = Math.max(0, Number(env.HERMES_V2_STREAM_DELAY_MS) || 0);
-
-function constantTimeEqual(a: string, b: string): boolean {
-  const left = Buffer.from(a);
-  const right = Buffer.from(b);
-  return left.length === right.length && timingSafeEqual(left, right);
-}
+const API_TOKEN = env.NOUS_V2_API_TOKEN.trim();
+const RATE_LIMIT = Math.max(0, Number(env.NOUS_V2_RATE_LIMIT_PER_MINUTE) || 0);
+const COMPOSE_RATE_LIMIT = Math.max(0, Number(process.env.NOUS_V2_COMPOSE_RATE_LIMIT_PER_MINUTE) || 20);
+const STREAM_CHUNK_SIZE = Math.max(8, Number(env.NOUS_V2_STREAM_CHUNK_SIZE) || 80);
+const STREAM_DELAY_MS = Math.max(0, Number(env.NOUS_V2_STREAM_DELAY_MS) || 0);
 
 function authorized(req: import('http').IncomingMessage): boolean {
-  // Skip auth for localhost in development (local API calls don't need Bearer token)
-  const remoteAddr = req.socket.remoteAddress || '';
-  const isLocalhost = remoteAddr === '127.0.0.1' || 
-                      remoteAddr === '::1' || 
-                      remoteAddr === '::ffff:127.0.0.1' ||
-                      remoteAddr.startsWith('127.') ||
-                      remoteAddr === 'localhost';
-  if (isLocalhost && process.env.NODE_ENV === 'development') {
-    return true;
-  }
-  
-  if (!API_TOKEN) return false;
   const header = req.headers['authorization'];
-  if (!header) return false;
-  const token = Array.isArray(header) ? header[0] : header;
-  return constantTimeEqual(token, `Bearer ${API_TOKEN}`) || constantTimeEqual(token, API_TOKEN);
+  const authValue = Array.isArray(header) ? header[0] : (typeof header === 'string' ? header : null);
+  return checkAuth(authValue, API_TOKEN);
 }
 
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -640,14 +622,14 @@ function isMissingRelationError(err: unknown): boolean {
 
 function controlRoomDbUnavailable(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  return isMissingRelationError(err) || /HERMES_DATABASE_URL is required|connection|ECONNREFUSED|password authentication failed/i.test(msg);
+  return isMissingRelationError(err) || /NOUS_DATABASE_URL is required|connection|ECONNREFUSED|password authentication failed/i.test(msg);
 }
 
 function emptyTokenMetrics(projectSlug: string | undefined, days: number) {
   return { projectSlug, days, summary: { totalInput: 0, totalOutput: 0, totalCalls: 0, avgLatency: 0, byRole: {} }, safety: { executorCalls: 0, errors: 0, timeouts: 0 }, schemaReady: false, migrationRequired: 'architecture/db/migrations/2026-06-08_workspace_sessions_llm_metrics.sql' };
 }
 
-const PROTECTED_PREFIXES = ['/v1/', '/api/ask', '/api/chat', '/chat/completions', '/api/models', '/models', '/api/memory', '/api/analytics', '/api/compose', '/api/advisor', '/api/external-workers', '/api/external-workers/models', '/api/external-workers/discovery-cache-clear', '/api/external-workers/wiring-update', '/api/9router', '/api/handoff', '/api/llm-metrics', '/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/browser', '/api/browser-tasks', '/api/reconcile', '/api/feedback', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/scanners', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n'];
+const PROTECTED_PREFIXES = ['/v1/', '/api/ask', '/api/chat', '/chat/completions', '/api/models', '/models', '/api/memory', '/api/analytics', '/api/compose', '/api/advisor', '/api/external-workers', '/api/external-workers/models', '/api/external-workers/discovery-cache-clear', '/api/external-workers/wiring-update', '/api/9router', '/api/handoff', '/api/llm-metrics', '/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/browser', '/api/browser-tasks', '/api/reconcile', '/api/feedback', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/scanners', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n', '/api/lifecycle'];
 
 function requiresProtection(url: string): boolean {
   return PROTECTED_PREFIXES.some((prefix) => url.startsWith(prefix));
@@ -656,28 +638,28 @@ function requiresProtection(url: string): boolean {
 function smartposRepoRoot(): string {
   const root = projectRoot(DEFAULTS.PROJECT_SLUG);
   if (root) return root;
-  return join(HERMES_REPO_ROOT, '..', DEFAULTS.PROJECT_SLUG);
+  return join(NOUS_REPO_ROOT, '..', DEFAULTS.PROJECT_SLUG);
 }
 
 function resolveProjectRootSafe(slug: string): string {
   const root = projectRoot(slug);
   if (root) return root;
   if (slug === DEFAULTS.PROJECT_SLUG) return smartposRepoRoot();
-  if (slug === HERMES_META_SLUG) return HERMES_REPO_ROOT;
-  return join(HERMES_REPO_ROOT, '..', slug);
+  if (slug === NOUS_META_SLUG) return NOUS_REPO_ROOT;
+  return join(NOUS_REPO_ROOT, '..', slug);
 }
 
 async function importProjectAndPersistProfile(databaseUrl: string, input: Parameters<typeof importProject>[1]) {
   const result = await importProject(databaseUrl, input);
   const importMeta = input as Parameters<typeof importProject>[1] & { root?: string; stack?: { stack: string; languages: string[]; frameworks: string[]; markers: string[]; rootExists?: boolean } };
   if (importMeta.root && existsSync(importMeta.root) && importMeta.stack) {
-    writeProjectRuntimeProfile(HERMES_REPO_ROOT, { slug: result.slug, name: result.name, root: importMeta.root, stack: { ...importMeta.stack, rootExists: importMeta.stack.rootExists ?? true } });
+    writeProjectRuntimeProfile(NOUS_REPO_ROOT, { slug: result.slug, name: result.name, root: importMeta.root, stack: { ...importMeta.stack, rootExists: importMeta.stack.rootExists ?? true } });
   }
   return result;
 }
 
-async function listProjectsWithProfiles(databaseUrl: string, hermesRoot: string) {
-  const dbProjects = await listControlRoomProjects(databaseUrl, hermesRoot).catch((err) => {
+async function listProjectsWithProfiles(databaseUrl: string, nousRoot: string) {
+  const dbProjects = await listControlRoomProjects(databaseUrl, nousRoot).catch((err) => {
     if (controlRoomDbUnavailable(err)) return [];
     throw err;
   });
@@ -689,7 +671,7 @@ async function listProjectsWithProfiles(databaseUrl: string, hermesRoot: string)
       name: project.label,
       label: project.label,
       topicCount: 0,
-      ...(detectProjectStackAtRoot(root || (project.slug === HERMES_META_SLUG ? HERMES_REPO_ROOT : ''))),
+      ...(detectProjectStackAtRoot(root || (project.slug === NOUS_META_SLUG ? NOUS_REPO_ROOT : ''))),
       rootExists: !!root,
     });
   }
@@ -716,7 +698,7 @@ const server = createServer((req, res) => {
   }
   if (requiresProtection(req.url)) {
     if (!authorized(req)) {
-      res.writeHead(401, corsHeaders(req, { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer realm="hermes-v2"' }));
+      res.writeHead(401, corsHeaders(req, { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer realm="nous-v2"' }));
       res.end(JSON.stringify({ error: { message: 'unauthorized', type: 'invalid_request_error' } }));
       return;
     }
@@ -728,8 +710,8 @@ const server = createServer((req, res) => {
   }
   if (await routeGovernance(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
-    databaseUrl: env.HERMES_DATABASE_URL,
-    hermesRoot: env.HERMES_ROOT,
+    databaseUrl: env.NOUS_DATABASE_URL,
+    nousRoot: env.NOUS_ROOT,
     defaultProjectSlug: DEFAULTS.PROJECT_SLUG,
     maxBodyBytes: MAX_BODY_BYTES,
     getActiveProjectSlug: () => activeProjectSlug,
@@ -756,18 +738,17 @@ const server = createServer((req, res) => {
     activeProjectSlug,
     defaultProjectSlug: DEFAULTS.PROJECT_SLUG,
     landingHtml,
-    dashboardDir: DASHBOARD_DIR,
-    smokeSummaryPayload: (slug: string) => smokeSummaryPayload(slug, HERMES_REPO_ROOT),
+    smokeSummaryPayload: (slug: string) => smokeSummaryPayload(slug, NOUS_REPO_ROOT),
     smokeChecklistSummary,
     smokeChecklistV2Payload,
     toggleSmokeChecklistItem,
     updateSmokeChecklistNotes,
     updateSmokeChecklistSignoff,
-    dashboardPlansPayload: () => dashboardPlansPayload(HERMES_REPO_ROOT),
-    dashboardEvidencePayload: () => dashboardEvidencePayload(HERMES_REPO_ROOT),
+    dashboardPlansPayload: () => dashboardPlansPayload(NOUS_REPO_ROOT),
+    dashboardEvidencePayload: () => dashboardEvidencePayload(NOUS_REPO_ROOT),
     dashboardSettingsPayload: () => dashboardSettingsPayload({
-      bind: env.HERMES_V2_BIND,
-      port: env.HERMES_V2_PORT || DEFAULTS.V2_PORT,
+      bind: env.NOUS_V2_BIND,
+      port: env.NOUS_V2_PORT || DEFAULTS.V2_PORT,
       maxBodyBytes: MAX_BODY_BYTES,
       maxMessageChars: MAX_MESSAGE_CHARS,
       trustProxy: TRUST_PROXY,
@@ -777,11 +758,17 @@ const server = createServer((req, res) => {
     }),
   })) return;
   if (await routeEvents(req, res, { allowedOrigins: ALLOWED_ORIGINS })) return;
+  if (await routeLifecycle(req, res, {
+    allowedOrigins: ALLOWED_ORIGINS,
+    activeProjectSlug,
+    isKnownProject,
+    readOverview: (input) => readLifecycleOverview(input, { databaseUrl: env.NOUS_DATABASE_URL }),
+  })) return;
   if (await routeGovernanceData(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     maxBodyBytes: MAX_BODY_BYTES,
-    hermesRoot: env.HERMES_ROOT,
-    databaseUrl: env.HERMES_DATABASE_URL,
+    nousRoot: env.NOUS_ROOT,
+    databaseUrl: env.NOUS_DATABASE_URL,
     activeProjectSlug,
     defaultProjectSlug: DEFAULTS.PROJECT_SLUG,
     composeRateLimited,
@@ -809,8 +796,8 @@ const server = createServer((req, res) => {
   })) return;
   if (await routeControlRoom(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
-    hermesRoot: env.HERMES_ROOT,
-    databaseUrl: env.HERMES_DATABASE_URL,
+    nousRoot: env.NOUS_ROOT,
+    databaseUrl: env.NOUS_DATABASE_URL,
     activeProjectSlug,
     n8nBaseUrl: env.N8N_BASE_URL,
     n8nApiKey: env.N8N_API_KEY,
@@ -821,12 +808,12 @@ const server = createServer((req, res) => {
     controlRoomDbUnavailable,
     emptyTokenMetrics,
   })) return;
-  if (await routeBrowser(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.HERMES_DATABASE_URL, hermesRoot: env.HERMES_ROOT, projectSlug: activeProjectSlug, maxBodyBytes: MAX_BODY_BYTES })) return;
-  if (await routeBrowserTasks(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.HERMES_DATABASE_URL, maxBodyBytes: MAX_BODY_BYTES })) return;
+  if (await routeBrowser(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.NOUS_DATABASE_URL, nousRoot: env.NOUS_ROOT, projectSlug: activeProjectSlug, maxBodyBytes: MAX_BODY_BYTES })) return;
+  if (await routeBrowserTasks(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.NOUS_DATABASE_URL, maxBodyBytes: MAX_BODY_BYTES, projectSlug: activeProjectSlug })) return;
   if (await routeCompose(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     activeProjectSlug,
-    hermesRoot: env.HERMES_ROOT,
+    nousRoot: env.NOUS_ROOT,
     maxMessageChars: MAX_MESSAGE_CHARS,
     maxBodyBytes: MAX_BODY_BYTES,
     composeRateLimited,
@@ -843,8 +830,8 @@ const server = createServer((req, res) => {
     getPersistedExecutorJob,
     allowedOrigins: ALLOWED_ORIGINS,
     maxBodyBytes: MAX_BODY_BYTES,
-    hermesRoot: env.HERMES_ROOT,
-    databaseUrl: env.HERMES_DATABASE_URL,
+    nousRoot: env.NOUS_ROOT,
+    databaseUrl: env.NOUS_DATABASE_URL,
     composeRateLimited,
     resolveSession,
     sanitizePromptInjection,
@@ -856,15 +843,12 @@ const server = createServer((req, res) => {
     activeProjectSlug,
     listArtifacts,
     getArtifactDetail,
-    canPromoteToKnowledge,
-    promoteToKnowledge,
-    resolveProjectIdForArtifact,
   })) return;
   if (await routeExternalWorker(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     maxBodyBytes: MAX_BODY_BYTES,
     maxMessageChars: MAX_MESSAGE_CHARS,
-    hermesRoot: env.HERMES_ROOT,
+    nousRoot: env.NOUS_ROOT,
     externalWorkerStatusPayload,
     sanitizeExternalWorkerRole,
     sanitizeExternalWorkerTools,
@@ -894,8 +878,8 @@ const server = createServer((req, res) => {
 
   if (await routeChat(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
-    hermesRoot: env.HERMES_ROOT,
-    databaseUrl: env.HERMES_DATABASE_URL,
+    nousRoot: env.NOUS_ROOT,
+    databaseUrl: env.NOUS_DATABASE_URL,
     activeProjectSlug,
     maxMessageChars: MAX_MESSAGE_CHARS,
     openaiModelId: OPENAI_MODEL_ID,
@@ -908,8 +892,8 @@ const server = createServer((req, res) => {
     meteredLlm,
     llm,
     detectProjectStack,
-    answerWithHermesV2,
-    runHermes,
+    answerWithNousV2,
+    runNous,
     presentAnswer,
     maybeAdvisorEnrich,
     chunkText,
@@ -919,8 +903,8 @@ const server = createServer((req, res) => {
   if (await routeProjectImport(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     maxBodyBytes: MAX_BODY_BYTES,
-    hermesRoot: env.HERMES_ROOT,
-    databaseUrl: env.HERMES_DATABASE_URL,
+    nousRoot: env.NOUS_ROOT,
+    databaseUrl: env.NOUS_DATABASE_URL,
     activeProjectSlug,
     composeRateLimited,
     controlRoomDbUnavailable,
@@ -937,14 +921,14 @@ const server = createServer((req, res) => {
   })) return;
   if (await routeBrowseDirs(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
-    hermesRoot: env.HERMES_ROOT,
+    nousRoot: env.NOUS_ROOT,
   })) return;
   if (await routeProjectIntel(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     maxBodyBytes: MAX_BODY_BYTES,
-    hermesRoot: env.HERMES_ROOT,
-    hermesRepoRoot: HERMES_REPO_ROOT,
-    databaseUrl: env.HERMES_DATABASE_URL,
+    nousRoot: env.NOUS_ROOT,
+    nousRepoRoot: NOUS_REPO_ROOT,
+    databaseUrl: env.NOUS_DATABASE_URL,
     activeProjectSlug,
     composeRateLimited,
     projectRoot,
@@ -965,7 +949,7 @@ const server = createServer((req, res) => {
 
   // â”€â”€ Alerts routes (extracted to routes/alerts-routes.ts) â”€â”€
   if (await routeAlerts(req, res, {
-    databaseUrl: env.HERMES_DATABASE_URL,
+    databaseUrl: env.NOUS_DATABASE_URL,
     activeProjectSlug,
     maxBodyBytes: MAX_BODY_BYTES,
     allowedOrigins: ALLOWED_ORIGINS,
@@ -974,9 +958,9 @@ const server = createServer((req, res) => {
     acknowledgeAlertById,
     acknowledgeAlertsBulk,
     resolveProjectId: async (slug) => {
-      if (!env.HERMES_DATABASE_URL) return null;
+      if (!env.NOUS_DATABASE_URL) return null;
       const { withClient } = await import('./lib/conversation/workspace-state.js');
-      return withClient(env.HERMES_DATABASE_URL, async (client) => {
+      return withClient(env.NOUS_DATABASE_URL, async (client) => {
         const r = await client.query(`SELECT id FROM projects WHERE slug = $1`, [slug]);
         return (r.rows[0]?.id as string | undefined) ?? null;
       });
@@ -986,7 +970,7 @@ const server = createServer((req, res) => {
   res.end('not found');
   })().catch((err) => {
     const message = err instanceof Error ? err.message : String(err);
-    if (process.env.HERMES_DEBUG) console.error('Hermes HTTP handler failed', err);
+    if (process.env.NOUS_DEBUG) console.error('Nous HTTP handler failed', err);
     if (!res.headersSent) {
       res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
       res.end(JSON.stringify({ error: { message } }));
@@ -996,27 +980,33 @@ const server = createServer((req, res) => {
   });
 });
 
-const port = Number(env.HERMES_V2_PORT) || Number(DEFAULTS.V2_PORT);
-server.listen(port, env.HERMES_V2_BIND, () => {
-  void ensureHermesEventsTable(env.HERMES_DATABASE_URL).then((result) => {
-    if (!result.ok && process.env.HERMES_DEBUG) console.error('Hermes events schema init failed', result.error);
+const port = Number(env.NOUS_V2_PORT) || Number(DEFAULTS.V2_PORT);
+server.listen(port, env.NOUS_V2_BIND, () => {
+  void ensureNousEventsTable(env.NOUS_DATABASE_URL).then((result) => {
+    if (!result.ok && process.env.NOUS_DEBUG) console.error('Nous events schema init failed', result.error);
   });
-  void ensureBrowserSelectionsTable(env.HERMES_DATABASE_URL).then((result) => {
-    if (!result.ok && process.env.HERMES_DEBUG) console.error('Browser selections schema init failed', result.error);
+  void ensureBrowserSelectionsTable(env.NOUS_DATABASE_URL).then((result) => {
+    if (!result.ok && process.env.NOUS_DEBUG) console.error('Browser selections schema init failed', result.error);
     // Cleanup old selections on startup (7-day retention)
-    void cleanupOldSelections(HERMES_REPO_ROOT, env.HERMES_PROJECT_SLUG || 'hermes', 7, env.HERMES_DATABASE_URL).then((cleanup) => {
+    void cleanupOldSelections(NOUS_REPO_ROOT, env.NOUS_PROJECT_SLUG || 'nous', 7, env.NOUS_DATABASE_URL).then((cleanup) => {
       if (cleanup.ok && cleanup.deleted > 0) console.log(`Browser selection cleanup: ${cleanup.deleted} old entries removed`);
     });
   });
-  void ensureBrowserTasksTable(env.HERMES_DATABASE_URL).then((result) => {
-    if (!result.ok && process.env.HERMES_DEBUG) console.error('Browser tasks schema init failed', result.error);
+  void ensureBrowserTasksTable(env.NOUS_DATABASE_URL).then((result) => {
+    if (!result.ok && process.env.NOUS_DEBUG) console.error('Browser tasks schema init failed', result.error);
   });
-  initEvidenceLogger(HERMES_REPO_ROOT, env.HERMES_PROJECT_SLUG || 'hermes');
+  // Startup stale-lock reconciliation (bounded, startup-only)
+  void ensureBrowserTasksTable(env.NOUS_DATABASE_URL).then(() => {
+    void reconcileStaleLocks(env.NOUS_DATABASE_URL).then((r) => {
+      if (r.ok && r.resetCount > 0) console.log(`browser-tasks: reconciled ${r.resetCount} stale lock(s)`);
+    }).catch(() => {});
+  });
+  initEvidenceLogger(NOUS_REPO_ROOT, env.NOUS_PROJECT_SLUG || 'nous');
   initAggregatorQueue();
   const rt = runtimeStateSummary();
   console.log(JSON.stringify({
-    status: 'HERMES_V2_SERVER_RUNNING',
-    bind: env.HERMES_V2_BIND,
+    status: 'NOUS_V2_SERVER_RUNNING',
+    bind: env.NOUS_V2_BIND,
     port,
     llm: llm.hasConfig(),
     runtime: rt.runtime,
@@ -1033,3 +1023,16 @@ server.listen(port, env.HERMES_V2_BIND, () => {
     openaiCompatible: '/v1/chat/completions',
   }, null, 2));
 });
+
+// Graceful shutdown: drain browser sessions on SIGINT/SIGTERM. Idempotent.
+let _shutdownOnce = false;
+async function _gracefulShutdown(signal: string) {
+  if (_shutdownOnce) return;
+  _shutdownOnce = true;
+  console.log(`Nous received ${signal}, draining browser sessions...`);
+  try { await drainAllBrowsersForShutdown(); } catch { /* non-blocking */ }
+  server.close(() => { process.exit(0); });
+  setTimeout(() => { process.exit(0); }, 5000).unref();
+}
+process.once('SIGINT', () => { void _gracefulShutdown('SIGINT'); });
+process.once('SIGTERM', () => { void _gracefulShutdown('SIGTERM'); });

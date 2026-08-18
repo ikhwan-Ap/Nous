@@ -18,7 +18,7 @@ Intent → ratified plan → bounded task capsules → host-native execution
 Host (Claude Code)
   │ hooks (fast observers, dedicated database URL)
   ▼
-Lifecycle events → hermes_events (PostgreSQL, idempotent, immutable)
+Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   │
   ├─► Workers (serial, advisory-locked, one cursor per authority):
   │     projection    → lifecycle_projection_state (plans, tasks, main-resume)
@@ -58,22 +58,22 @@ Lifecycle events → hermes_events (PostgreSQL, idempotent, immutable)
 
 - PostgreSQL is the **only** Nous lifecycle persistence authority. No SQLite, file, or foreign store competes.
 - Three deliberately non-interchangeable connection strings in `.env.example`:
-  - `HERMES_DATABASE_URL` — developer/server DB (events, projection, memory, artifacts). Shared pool via `pg` (`lib/events/store.ts`, `lib/persistence/executor-persistence-internal.ts`).
-  - `HERMES_WORKER_DATABASE_URL` — mandatory explicit for `npm run nous:worker`. Workers **never** fall back to the developer URL. Fail-closed: absent = refused start.
-  - `HERMES_HOOK_DATABASE_URL` — activation-gated. Hooks **never** read developer or worker DBs. Absent = hook delivery degrades silently, zero side effect on host.
+  - `NOUS_DATABASE_URL` — developer/server DB (events, projection, memory, artifacts). Shared pool via `pg` (`lib/events/store.ts`, `lib/persistence/executor-persistence-internal.ts`).
+  - `NOUS_WORKER_DATABASE_URL` — mandatory explicit for `npm run nous:worker`. Workers **never** fall back to the developer URL. Fail-closed: absent = refused start.
+  - `NOUS_HOOK_DATABASE_URL` — activation-gated. Hooks **never** read developer or worker DBs. Absent = hook delivery degrades silently, zero side effect on host.
 - SQLite appearances are always non-authoritative:
   - 9Router adapter opens the external 9Router app's own `db/data.sqlite` for model-import reads via `better-sqlite3`.
   - Omni shadow scratch databases are ephemeral/internal SQLite; Nous never queries them; only validated metadata reaches PostgreSQL.
 
 ## 12 neutral MCP contracts
 
-The default public surface is exactly 12 logical contracts. Source: `architecture/src/mcp/facades/catalog.ts`. The 74 legacy tools remain callable through explicit compatibility opt-in (`HERMES_MCP_SURFACE=legacy`) but carry dispositions and replacement gates defined in `architecture/src/lib/lifecycle/contracts.ts`.
+The default public surface is exactly 12 logical contracts. Source: `architecture/src/mcp/facades/catalog.ts`. The 74 legacy tools remain callable through explicit compatibility opt-in (`NOUS_MCP_SURFACE=legacy`) but carry dispositions and replacement gates defined in `architecture/src/lib/lifecycle/contracts.ts`.
 
 | Contract | Audience | Delegates to (legacy tools) |
 |---|---|---|
 | `route_request` | Diagnostic | detect_signal, classify_project_context, reconcile_high_risk |
 | `authorize_action` | Default agent | action_gate, mission_boundary_check, runtime_state |
-| `workspace` | Default agent | project_brief, task_index, list_briefs, project_ensure |
+| `workspace` | Default agent | project_brief, task_index, project_ensure |
 | `authority` | Default agent | quiet_decision_lookup, governance_memory_search |
 | `answer_guard` | Default agent | critique_answer, retrieval_failure_message |
 | `repo` | Default agent | repo_status, repo_diff_*, repo_read_file, repo_search |
@@ -84,7 +84,7 @@ The default public surface is exactly 12 logical contracts. Source: `architectur
 | `submit_result` | Host adapter | Accepts bounded structured results from trusted host |
 | `job_status` | Default agent | Composer/executor task lifecycle and progress |
 
-Caller arguments **cannot** select trust, audience, or approval. The surface is selected at startup via `HERMES_MCP_SURFACE` (defaults to neutral).
+Caller arguments **cannot** select trust, audience, or approval. The surface is selected at startup via `NOUS_MCP_SURFACE` (defaults to neutral).
 
 ## Orchestrate: validation-only
 
@@ -121,7 +121,7 @@ The PRD reserves a Tauri/React shell as a local control room that consumes the s
 
 ## Legacy compatibility
 
-The legacy 74-tool MCP surface remains callable through `HERMES_MCP_SURFACE=legacy`. Every legacy tool has one disposition (`PUBLIC_CONTROL`, `POWER_USER`, `CORE_INTERNAL`, `HOST_NATIVE`, `HOOK_EVENT`, `WORKER_JOB`, `MODE_MERGED`, `OPTIONAL_ADAPTER`, `REMOVED`) and one replacement or removal gate in the capability disposition ledger (`contracts.ts`, `buildCapabilityDispositionLedger`). Soft-deprecated tools carry audience tags and description prefixes. Compatibility alias calls emit `mcp_compatibility_alias_call` events for observability. Neutral is the default and recommended surface.
+The legacy compatibility MCP surface remains callable through `NOUS_MCP_SURFACE=legacy`. Every legacy tool has one disposition (`PUBLIC_CONTROL`, `POWER_USER`, `CORE_INTERNAL`, `HOST_NATIVE`, `HOOK_EVENT`, `WORKER_JOB`, `MODE_MERGED`, `OPTIONAL_ADAPTER`, `REMOVED`) and one replacement or removal gate in the capability disposition ledger (`contracts.ts`, `buildCapabilityDispositionLedger`). Soft-deprecated tools carry audience tags and description prefixes. Compatibility alias calls emit `mcp_compatibility_alias_call` events for observability. Neutral is the default and recommended surface.
 
 ## Graphify: code structure only
 
@@ -144,7 +144,7 @@ Evidence is stored as **pointers** (`nous://`, `case://`, `artifact://`, `git://
 ## Local acceptance
 
 - Entry: `scripts/acceptance/run-acceptance.ts` — orchestrator that applies `architecture/db/migrations/` in filename order, then runs integration suites.
-- Guard: `scripts/acceptance/guard.ts` — requires `HERMES_ACCEPTANCE_DATABASE_URL` to resolve to exactly `localhost:55433/nous_acceptance` and to differ from `HERMES_DATABASE_URL` and `HERMES_WORKER_DATABASE_URL`. A missing migration file is a hard abort.
+- Guard: `scripts/acceptance/guard.ts` — requires `NOUS_ACCEPTANCE_DATABASE_URL` to resolve to exactly `localhost:55433/nous_acceptance` and to differ from `NOUS_DATABASE_URL` and `NOUS_WORKER_DATABASE_URL`. A missing migration file is a hard abort.
 - Disposable PG: `scripts/acceptance/local-pg.ts` — loopback port 55433, creates and destroys a temp data directory.
 - Suites (9): memory-hybrid, lifecycle-event-persistence, orchestration-submissions, host-event-projector, decision-invalidation-worker, lifecycle-achievement, milestone-worker, main-resume-delivery, Graphify publication/reconciliation.
 - Full: `npm test` = `tsx --test architecture/src/lib/__tests__/*.test.ts` (~125 test files).

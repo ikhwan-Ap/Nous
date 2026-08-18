@@ -6,13 +6,14 @@ import {
 import { containsBareSecret } from '../security/redaction.js';
 
 export const LIFECYCLE_CONTRACT_VERSION = '1' as const;
+export const OMNI_EXPERIMENT_CONTRACT_VERSION = '2' as const;
 
 export type ContractError = { code: string; field?: string; message: string };
 export type ContractResult = { ok: true } | { ok: false; errors: ContractError[] };
 
 const ok = (): ContractResult => ({ ok: true });
 const fail = (errors: ContractError[]): ContractResult => ({ ok: false, errors });
-const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
+export const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 const DIGEST_RE = /^[0-9a-f]{32,128}$/i;
 // Normalized (lowercase, separators stripped) so snake_case/camelCase host adapter spellings collapse.
 const RAW_KEY_PREFIXES = [
@@ -25,25 +26,40 @@ const RAW_KEY_PREFIXES = [
   'toolresponse',
   'toolresult',
   'lastassistantmessage',
-] as const;
-const RAW_KEY_EXACT = new Set([
   'sourcecode',
   'filecontent',
   'assistantmessage',
   'prompt',
+  'diff',
+  'log',
+] as const;
+const RAW_KEY_EXACT = new Set([
+  'transcripts',
+  'tooloutputs',
+  'toolresponses',
+  'toolresults',
+  'rawoutputs',
+  'sourcecode',
+  'sourcecodes',
+  'filecontent',
+  'filecontents',
+  'assistantmessage',
+  'assistantmessages',
+  'lastassistantmessages',
+  'prompt',
+  'prompts',
   'logs',
   'diff',
+  'diffs',
 ]);
 const RAW_KEY_BODY_SUFFIXES = [
   'body',
   'content',
   'excerpt',
   'output',
-  'outputs',
   'raw',
   'tail',
   'text',
-  's',
 ] as const;
 const normalizeKey = (key: string): string => key.toLowerCase().replace(/[^a-z0-9]/g, '');
 const PAYLOAD_MAX_BYTES = 10 * 1024;
@@ -74,6 +90,10 @@ export type Disposition = (typeof DISPOSITIONS)[number];
 
 export const FACADE_NAMES = ['route_request', 'authorize_action', 'workspace', 'authority', 'answer_guard', 'repo', 'graph', 'evidence', 'memory', 'orchestrate', 'submit_result', 'job_status'] as const;
 export type FacadeName = (typeof FACADE_NAMES)[number];
+
+/** Single source of truth: validator and published orchestrate schema. */
+export const ISOLATION_MODES = ['none', 'worktree'] as const;
+export type IsolationMode = (typeof ISOLATION_MODES)[number];
 
 function pushId(errors: ContractError[], field: string, value: unknown, required = true): void {
   if (value === null || value === undefined || value === '') {
@@ -358,7 +378,7 @@ export type OrchestrationPlan = {
   planVersion: string;
   capabilityRequirements: string[];
   tasks: OrchestrationTask[];
-  isolation: { owner: 'host' | 'orchestrator'; mode: 'none' | 'worktree' };
+  isolation: { owner: 'host' | 'orchestrator'; mode: IsolationMode };
   reviewPolicy: { requireReview: boolean; judgeMode: 'heuristic' | 'llm' | 'hybrid' };
   stopConditions: string[];
 };
@@ -390,7 +410,7 @@ export function validateOrchestrationPlan(plan: OrchestrationPlan): ContractResu
   if (!plan.isolation || typeof plan.isolation !== 'object' || plan.isolation.owner !== 'host') {
     errors.push({ code: 'LCE_ISOLATION_OWNER_INVALID', field: 'isolation.owner', message: 'the host must own worktree isolation' });
   }
-  if (!['none', 'worktree'].includes(plan.isolation?.mode)) {
+  if (!(ISOLATION_MODES as readonly string[]).includes(plan.isolation?.mode)) {
     errors.push({ code: 'LCE_ISOLATION_MODE_INVALID', field: 'isolation.mode', message: 'unknown isolation mode' });
   }
   if (
@@ -436,6 +456,14 @@ export function validateOrchestrationPlan(plan: OrchestrationPlan): ContractResu
     if (!Array.isArray(task.dependsOn)) errors.push({ code: 'LCE_TASK_DEPENDENCIES_INVALID', field: task.taskId, message: 'task dependencies must be an array' });
     if (!Array.isArray(task.capabilityRequirements) || task.capabilityRequirements.some((capability) => typeof capability !== 'string' || !capability.trim())) {
       errors.push({ code: 'LCE_CAPABILITY_INVALID', field: task.taskId, message: 'capability requirements must be non-empty strings' });
+    }
+    if (Array.isArray(task.capabilityRequirements) && Array.isArray(plan.capabilityRequirements)) {
+      const declared = new Set(plan.capabilityRequirements);
+      for (const capability of task.capabilityRequirements) {
+        if (!declared.has(capability)) {
+          errors.push({ code: 'LCE_TASK_CAPABILITY_UNDECLARED', field: task.taskId, message: `task requires capability '${capability}' the plan never declares` });
+        }
+      }
     }
   }
   for (const task of validTasks) {
@@ -512,6 +540,8 @@ export function validateOrchestrationResult(result: OrchestrationResult, plan?: 
 export type OmniExperimentRecord = {
   schemaVersion: string;
   runId: string;
+  taskId?: string;
+  attemptId?: string;
   commandClass: string;
   commandDigest: string;
   rawDigest: string;
@@ -529,14 +559,66 @@ export type OmniExperimentRecord = {
   rewindPointer: EvidencePointer | null;
 };
 
-export function validateOmniExperimentRecord(record: OmniExperimentRecord): ContractResult {
-  const errors: ContractError[] = [];
-  if (record.schemaVersion !== LIFECYCLE_CONTRACT_VERSION) errors.push({ code: 'LCE_SCHEMA_VERSION_UNKNOWN', field: 'schemaVersion', message: 'unsupported Omni record schema version' });
+export type OmniExperimentRecordV2 = {
+  schemaVersion: typeof OMNI_EXPERIMENT_CONTRACT_VERSION;
+  runId: string;
+  taskId: string;
+  attemptId: string;
+  commandClass: string;
+  commandDigest: string;
+  rawDigest: string;
+  exitCode: number;
+  terminalState: string;
+  bytesBefore: number;
+  bytesAfter: number;
+  tokensBeforeEstimate: number;
+  tokensAfterEstimate: number;
+  latencyMs: number;
+  signalPreserved: boolean;
+  storage: string;
+  durablePersistence: string;
+  rawRetention: string;
+  rewindPointer: EvidencePointer | null;
+};
+
+type OmniRecordLike = {
+  schemaVersion: string;
+  runId: unknown;
+  taskId?: unknown;
+  attemptId?: unknown;
+  commandClass: unknown;
+  commandDigest: unknown;
+  rawDigest: unknown;
+  exitCode: unknown;
+  terminalState: unknown;
+  bytesBefore: unknown;
+  bytesAfter: unknown;
+  tokensBeforeEstimate: unknown;
+  tokensAfterEstimate: unknown;
+  latencyMs: unknown;
+  signalPreserved: unknown;
+  storage: unknown;
+  durablePersistence: unknown;
+  rawRetention: unknown;
+  rewindPointer: EvidencePointer | null;
+};
+
+function validateOmniRecordShared(record: OmniRecordLike, errors: ContractError[]): void {
   if (record.commandClass !== 'test_runner_output') errors.push({ code: 'LCE_OMNI_COMMAND_CLASS_UNKNOWN', field: 'commandClass', message: 'command class is not ratified for MVP' });
-  if (!DIGEST_RE.test(record.commandDigest) || !DIGEST_RE.test(record.rawDigest)) errors.push({ code: 'LCE_FINGERPRINT_DIGEST_INVALID', message: 'Omni digests must be hexadecimal' });
-  if (!['succeeded', 'failed', 'killed', 'timeout', 'oom'].includes(record.terminalState)) errors.push({ code: 'LCE_OMNI_TERMINAL_STATE_UNKNOWN', field: 'terminalState', message: 'unknown terminal state' });
-  for (const [field, value] of Object.entries({ bytesBefore: record.bytesBefore, bytesAfter: record.bytesAfter, tokensBeforeEstimate: record.tokensBeforeEstimate, tokensAfterEstimate: record.tokensAfterEstimate, latencyMs: record.latencyMs })) {
-    if (!Number.isFinite(value) || value < 0) errors.push({ code: 'LCE_OMNI_METRIC_INVALID', field, message: 'Omni metrics must be finite and non-negative' });
+  if (typeof record.commandDigest !== 'string' || typeof record.rawDigest !== 'string' || !DIGEST_RE.test(record.commandDigest) || !DIGEST_RE.test(record.rawDigest)) {
+    errors.push({ code: 'LCE_FINGERPRINT_DIGEST_INVALID', message: 'Omni digests must be hexadecimal' });
+  }
+  if (!['succeeded', 'failed', 'killed', 'timeout', 'oom'].includes(record.terminalState as string)) {
+    errors.push({ code: 'LCE_OMNI_TERMINAL_STATE_UNKNOWN', field: 'terminalState', message: 'unknown terminal state' });
+  }
+  for (const [field, value] of Object.entries({
+    bytesBefore: record.bytesBefore,
+    bytesAfter: record.bytesAfter,
+    tokensBeforeEstimate: record.tokensBeforeEstimate,
+    tokensAfterEstimate: record.tokensAfterEstimate,
+    latencyMs: record.latencyMs,
+  })) {
+    if (!Number.isFinite(value) || (value as number) < 0) errors.push({ code: 'LCE_OMNI_METRIC_INVALID', field, message: 'Omni metrics must be finite and non-negative' });
   }
   if (record.storage !== 'ephemeral_sqlite' || record.durablePersistence !== 'validated_postgres_metadata' || record.rawRetention !== 'delete_after_gate') {
     errors.push({ code: 'LCE_OMNI_STORAGE_BOUNDARY_INVALID', message: 'Omni hybrid storage boundary is fixed for MVP' });
@@ -545,6 +627,35 @@ export function validateOmniExperimentRecord(record: OmniExperimentRecord): Cont
     const pointerResult = validatePointer(record.rewindPointer);
     if (!pointerResult.ok) errors.push(...pointerResult.errors);
   }
+}
+
+function validateOmniIdentities(record: OmniRecordLike, fields: ReadonlyArray<'runId' | 'taskId' | 'attemptId'>, errors: ContractError[]): void {
+  for (const field of fields) {
+    const value = record[field];
+    if (typeof value !== 'string' || !ID_RE.test(value)) {
+      errors.push({ code: 'LCE_OMNI_IDENTITY_INVALID', field, message: 'Omni identity must match [A-Za-z0-9_.:-]{1,160}' });
+    }
+  }
+}
+
+/**
+ * Omni experiment record validator with explicit V1/V2 compatibility.
+ * V1 records (schemaVersion '1') must remain parseable/auditable: `runId`
+ * required, `taskId`/`attemptId` optional. V2 records (schemaVersion '2')
+ * require all three identities. Unknown versions are rejected.
+ */
+export function validateOmniExperimentRecord(record: OmniExperimentRecord): ContractResult {
+  const errors: ContractError[] = [];
+  const schema = record?.schemaVersion;
+  if (schema === LIFECYCLE_CONTRACT_VERSION) {
+    validateOmniIdentities(record as OmniRecordLike, ['runId'], errors);
+  } else if (schema === OMNI_EXPERIMENT_CONTRACT_VERSION) {
+    validateOmniIdentities(record as OmniRecordLike, ['runId', 'taskId', 'attemptId'], errors);
+  } else {
+    errors.push({ code: 'LCE_SCHEMA_VERSION_UNKNOWN', field: 'schemaVersion', message: 'unsupported Omni record schema version' });
+    return fail(errors);
+  }
+  validateOmniRecordShared(record as OmniRecordLike, errors);
   return errors.length ? fail(errors) : ok();
 }
 
@@ -563,7 +674,7 @@ const row = (disposition: Disposition, replacement: string, owner: LedgerRow['ow
 const MAPPING: Record<string, Omit<LedgerRow, 'tool'>> = {
   detect_signal: merged('route_request'), classify_project_context: merged('route_request'), reconcile_high_risk: merged('route_request'),
   action_gate: merged('authorize_action'), mission_boundary_check: merged('authorize_action'), runtime_state: merged('authorize_action'),
-  project_brief: merged('workspace'), task_index: merged('workspace'), list_briefs: merged('workspace'), project_ensure: merged('workspace'),
+  project_brief: merged('workspace'), task_index: merged('workspace'), project_ensure: merged('workspace'),
   quiet_decision_lookup: merged('authority'), governance_memory_search: merged('authority'),
   critique_answer: merged('answer_guard'), retrieval_failure_message: merged('answer_guard'),
   repo_status: merged('repo'), repo_diff_stat: merged('repo'), repo_diff_files: merged('repo'), repo_diff_hunks: merged('repo'), repo_show_commit: merged('repo'), repo_recent_commits: merged('repo'), repo_read_file: merged('repo'), repo_search: merged('repo'),
@@ -684,4 +795,24 @@ export function buildToolAudienceMetadata(
     softDeprecated: SOFT_DEPRECATED_TOOLS.has(row.tool),
     antiHaluCore: (ANTI_HALU_CORE_TOOLS as readonly string[]).includes(row.tool),
   }));
+}
+
+export function filterToolSchemasByAudience(
+  audience?: string,
+): typeof TOOLS {
+  if (!audience || audience === 'all') return TOOLS;
+  if (!(AUDIENCE_CLASSES as readonly string[]).includes(audience)) {
+    return TOOLS;
+  }
+  const byTool = new Map(
+    buildToolAudienceMetadata().map((row) => [row.tool, row.audience]),
+  );
+  if (audience === 'pm_only') return TOOLS;
+  return TOOLS.filter((tool) => {
+    const toolAudience = byTool.get(tool.name);
+    if (audience === 'power_user') {
+      return toolAudience === 'default' || toolAudience === 'power_user';
+    }
+    return toolAudience === audience;
+  });
 }

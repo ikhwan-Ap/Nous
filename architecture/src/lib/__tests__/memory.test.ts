@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fingerprint, questionTokens, classifyDomain, scanPriorWork, formatMemoryStats, shouldRecallEntry, trustTier, type MemoryStats } from '../conversation/memory.js';
+import { fingerprint, questionTokens, classifyDomain, formatMemoryStats, shouldRecallEntry, trustTier, type MemoryStats } from '../conversation/memory.js';
 
 // trust tier guard
 
@@ -117,23 +117,6 @@ test('classifyDomain falls back to general', () => {
   assert.equal(classifyDomain('random text tanpa keyword'), 'general');
 });
 
-// scanPriorWork
-
-test('scanPriorWork finds matching lines in known ledger files', () => {
-  const hits = scanPriorWork('D:/App/laragon/www/JS-Project/hermes', 'stock inventory');
-  assert.ok(Array.isArray(hits));
-});
-
-test('scanPriorWork returns empty for nonsense query', () => {
-  const hits = scanPriorWork('D:/App/laragon/www/JS-Project/hermes', 'xyzzyplugh');
-  assert.equal(hits.length, 0);
-});
-
-test('scanPriorWork returns empty when root does not exist', () => {
-  const hits = scanPriorWork('/nonexistent/path', 'stock inventory');
-  assert.equal(hits.length, 0);
-});
-
 // formatMemoryStats
 
 test('formatMemoryStats shows offline message for null stats', () => {
@@ -189,7 +172,7 @@ test('shouldRecallEntry allows same conversation topic', () => {
 });
 
 test('shouldRecallEntry blocks different conversation topic', () => {
-  assert.equal(shouldRecallEntry({ candidateConversationTopic: 'project', candidateConfidence: 95, currentConversationTopic: 'hermes_meta' }), false);
+  assert.equal(shouldRecallEntry({ candidateConversationTopic: 'project', candidateConfidence: 95, currentConversationTopic: 'nous_meta' }), false);
 });
 
 test('shouldRecallEntry allows unknown fallback only at high confidence', () => {
@@ -198,5 +181,5 @@ test('shouldRecallEntry allows unknown fallback only at high confidence', () => 
 });
 
 test('shouldRecallEntry can disable unknown fallback for topic shift turn', () => {
-  assert.equal(shouldRecallEntry({ candidateConversationTopic: 'unknown', candidateConfidence: 95, currentConversationTopic: 'hermes_meta', allowUnknownFallback: false }), false);
+  assert.equal(shouldRecallEntry({ candidateConversationTopic: 'unknown', candidateConfidence: 95, currentConversationTopic: 'nous_meta', allowUnknownFallback: false }), false);
 });

@@ -26,7 +26,7 @@ export function recordLlmMetricPersist(
   opts: { databaseUrl?: string; projectId?: string; sessionId?: string; missionId?: string } = {},
 ): void {
   recordLlmMetric(record);
-  const databaseUrl = opts.databaseUrl || process.env.HERMES_DATABASE_URL || '';
+  const databaseUrl = opts.databaseUrl || process.env.NOUS_DATABASE_URL || '';
   if (!databaseUrl) return;
   void (async () => {
     try {
@@ -45,7 +45,7 @@ export function recordLlmMetricPersist(
         escalationHops: record.escalationHops,
       }, databaseUrl);
     } catch (err) {
-      if (process.env.HERMES_DEBUG) console.warn('Hermes recordLlmMetricPersist failed', err instanceof Error ? err.message : String(err));
+      if (process.env.NOUS_DEBUG) console.warn('Nous recordLlmMetricPersist failed', err instanceof Error ? err.message : String(err));
     }
   })();
 }

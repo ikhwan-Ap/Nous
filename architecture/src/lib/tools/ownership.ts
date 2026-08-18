@@ -34,7 +34,7 @@ const POLICY_MATRIX: PolicyDef[] = [
   { id: 'P-001', area: 'Bulk MD metadata/safety ingestion', risk: 'critical', approval: 'PM', keywords: /\b(bulk md|ingest|ingestion|corpus|1k md|markdown ingest)\b/i },
   { id: 'P-003', area: 'Autonomous action / auto-fix', risk: 'critical', approval: 'PM (no auto-fix)', keywords: /\b(auto-?fix|autonomous|auto execute|auto-?patch|self-?heal)\b/i },
   { id: 'P-010', area: 'Final Decisions mutation', risk: 'critical', approval: 'PM only', blockedByDefault: true, keywords: /\b(final[_ ]?decision|final_decisions|dec-0\d{2})\b/i },
-  { id: 'P-012', area: 'Hermes core governance file mutation', risk: 'critical', approval: 'PM only', blockedByDefault: true, keywords: /\b(agent_rules|governance file|hermes core|risk_register|data_governance)\b/i },
+  { id: 'P-012', area: 'Nous core governance file mutation', risk: 'critical', approval: 'PM only', blockedByDefault: true, keywords: /\b(agent_rules|governance file|nous core|risk_register|data_governance)\b/i },
   { id: 'P-011', area: 'Phase gate promotion', risk: 'high', approval: 'PM', keywords: /\b(phase gate|gate promotion|promote phase|phase_gate)\b/i },
 ];
 
@@ -76,8 +76,8 @@ function ownerRolesForDomain(matchedPolicies: PolicyDef[], domain: string): stri
     if (policy.id === 'P-007') { roles.add('Backend (billing)'); roles.add('PM (platform)'); }
     if (policy.id === 'P-008') { roles.add('Backend (notification)'); }
     if (policy.id === 'P-009') { roles.add('Backend (inventory)'); roles.add('PM'); }
-    if (policy.id === 'P-001' || policy.id === 'P-002') { roles.add('Hermes (data steward)'); roles.add('PM'); }
-    if (policy.id === 'P-003') { roles.add('Hermes (read-only)'); roles.add('PM'); }
+    if (policy.id === 'P-001' || policy.id === 'P-002') { roles.add('Nous (data steward)'); roles.add('PM'); }
+    if (policy.id === 'P-003') { roles.add('Nous (read-only)'); roles.add('PM'); }
   }
   if (!roles.size) roles.add('Unassigned (no policy owner matched; PM to route)');
   return [...roles];

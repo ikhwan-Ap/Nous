@@ -10,7 +10,7 @@ export interface CacheManager {
   getStats(): Promise<{ totalEntries: number; totalSaved: number; avgCompression: number }>;
 }
 
-export class HermesCacheManager implements CacheManager {
+export class NousCacheManager implements CacheManager {
   private cache: CompressionCache;
   private threshold: number = 10000; // Compress kalau input > 10K chars
 

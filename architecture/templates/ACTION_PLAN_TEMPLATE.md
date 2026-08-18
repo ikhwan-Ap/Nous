@@ -1,4 +1,4 @@
-# Hermes Action Plan
+# Nous Action Plan
 
 ## Action ID
 {{action_id}}

@@ -7,11 +7,11 @@ import type { ContextPackRole } from '../lib/context/context-pack.js';
 export interface ComposeRouteContext {
   allowedOrigins: string[];
   activeProjectSlug: string;
-  hermesRoot: string;
+  nousRoot: string;
   maxMessageChars: number;
   maxBodyBytes: number;
   composeRateLimited: (req: IncomingMessage) => boolean;
-  buildContextPack: (input: { hermesRoot: string; projectSlug: string; userInput: string; role: ContextPackRole }) => any;
+  buildContextPack: (input: { nousRoot: string; projectSlug: string; userInput: string; role: ContextPackRole }) => any;
   summarizeContextPack: (pack: any) => unknown;
   routeTask: (input: { userInput: string; mission: any; evidence: any[]; memoryHit: boolean }) => any;
   runAdvisorLoop: (input: { pack: any; llm: any; route: any }) => Promise<any>;
@@ -35,7 +35,7 @@ export async function routeCompose(req: IncomingMessage, res: ServerResponse, ct
     if (typeof body.input !== 'string' || !body.input.trim()) throw new HttpError(400, 'input must be a non-empty string');
     if (body.input.length > ctx.maxMessageChars) throw new HttpError(413, 'input too large');
     const role = (typeof body.role === 'string' ? body.role : 'planner') as ContextPackRole;
-    const pack = ctx.buildContextPack({ hermesRoot: ctx.hermesRoot, projectSlug: ctx.activeProjectSlug, userInput: body.input, role });
+    const pack = ctx.buildContextPack({ nousRoot: ctx.nousRoot, projectSlug: ctx.activeProjectSlug, userInput: body.input, role });
     const route = ctx.routeTask({ userInput: body.input, mission: pack.mission.classification, evidence: pack.evidence.hits, memoryHit: false });
     const advisor = body.runAdvisor === true ? await ctx.runAdvisorLoop({ pack, llm: ctx.llm, route }) : null;
     json(req, res, ctx, 200, {

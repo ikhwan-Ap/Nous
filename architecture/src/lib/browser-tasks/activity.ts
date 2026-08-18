@@ -1,11 +1,11 @@
-import { emitHermesEvent } from '../events/emit.js';
+import { emitNousEvent } from '../events/emit.js';
 import type { ActivityEventInput } from './types.js';
 
 export async function appendActivityEvent(
   input: ActivityEventInput,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true } | { ok: false; error: { code: string; message: string; where: string } }> {
-  const result = await emitHermesEvent({
+  const result = await emitNousEvent({
     eventType: 'agent:activity',
     source: 'agent',
     subjectType: 'browser_task',

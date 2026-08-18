@@ -41,8 +41,8 @@ const DEFAULT_HIGH_RISK_HINTS: Record<string, RegExp> = {
   payment: /\b(payment|refund|billing|invoice|gateway|paymentmethod)\b/i,
 };
 
-function loadHighRiskDomains(hermesRoot: string, projectSlug: string): Record<string, RegExp> {
-  const profilePath = join(hermesRoot, 'projects', projectSlug, 'runtime', 'profile.json');
+function loadHighRiskDomains(nousRoot: string, projectSlug: string): Record<string, RegExp> {
+  const profilePath = join(nousRoot, 'projects', projectSlug, 'runtime', 'profile.json');
   if (!existsSync(profilePath)) return DEFAULT_HIGH_RISK_HINTS;
   try {
     const profile = JSON.parse(readFileSync(profilePath, 'utf8'));
@@ -55,8 +55,8 @@ function loadHighRiskDomains(hermesRoot: string, projectSlug: string): Record<st
   } catch { return DEFAULT_HIGH_RISK_HINTS; }
 }
 
-export function classifyHighRisk(question: string, hermesRoot?: string, projectSlug?: string): HighRiskDomain | null {
-  const hints = (hermesRoot && projectSlug) ? loadHighRiskDomains(hermesRoot, projectSlug) : DEFAULT_HIGH_RISK_HINTS;
+export function classifyHighRisk(question: string, nousRoot?: string, projectSlug?: string): HighRiskDomain | null {
+  const hints = (nousRoot && projectSlug) ? loadHighRiskDomains(nousRoot, projectSlug) : DEFAULT_HIGH_RISK_HINTS;
   for (const dom of Object.keys(hints)) {
     if (hints[dom].test(question)) return dom;
   }
@@ -103,10 +103,10 @@ export function reconcileHighRisk(input: {
   question: string;
   hits: SearchHit[];
   monorepoRoot: string;
-  hermesRoot?: string;
+  nousRoot?: string;
   projectSlug?: string;
 }): ReconcileSummary {
-  const domain = classifyHighRisk(input.question, input.hermesRoot, input.projectSlug);
+  const domain = classifyHighRisk(input.question, input.nousRoot, input.projectSlug);
   if (!domain) return { domain: 'general', applies: false, claims: [], status: 'no_claims', oneLine: '' };
   const code: CodeIndex = getCodeIndex(input.monorepoRoot);
   if (!code.symbols.length) return { domain, applies: true, claims: [], status: 'no_claims', oneLine: 'Status: kode index belum tersedia — verifikasi tertunda.' };

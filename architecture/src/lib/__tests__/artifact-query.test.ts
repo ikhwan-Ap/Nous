@@ -120,12 +120,12 @@ test('artifact detail mapper preserves frontend API keys without phantom columns
   const detail = mapArtifactDetail(
     {
       id: 'art_1',
-      project_slug: 'hermes',
+      project_slug: 'nous',
       job_id: 'job_1',
       job_type: 'executor_jobs',
       artifact_type: 'executor',
       lifecycle_state: 'promoted',
-      path: 'projects/hermes/runtime/evidence/a.json',
+      path: 'projects/nous/runtime/evidence/a.json',
       digest: 'a'.repeat(64),
       size_bytes: 42,
       retention_until: null,
@@ -180,7 +180,7 @@ test('artifact detail mapper returns stable nulls for absent optional metadata',
   const detail = mapArtifactDetail(
     {
       id: 'art_2',
-      project_slug: 'hermes',
+      project_slug: 'nous',
       job_id: null,
       job_type: null,
       artifact_type: 'manual',

@@ -8,7 +8,7 @@ import { createToolHandlers } from '../../mcp/tool-handlers.js';
 import { runProjectForensicsScan } from '../analysis/project-forensics.js';
 
 test('parallel_composer_chain batch_audit is PM-gated and delegates to project forensics', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-batch-audit-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-batch-audit-'));
   try {
     const repo = join(root, 'repo');
     mkdirSync(repo);
@@ -17,7 +17,7 @@ test('parallel_composer_chain batch_audit is PM-gated and delegates to project f
     execFileSync('git', ['add', 'safe.ts'], { cwd: repo, stdio: 'ignore' });
 
     const handlers = createToolHandlers({
-      hermesRoot: root,
+      nousRoot: root,
       monorepoRoot: repo,
       projectSlug: 'test-project',
       llmRoles: ['reviewer'],
@@ -27,9 +27,6 @@ test('parallel_composer_chain batch_audit is PM-gated and delegates to project f
         hasConfig: () => true,
       } as any,
       artifactRegistry: { createCase: () => 'case-1', registerArtifact: () => undefined } as any,
-      flowBriefs: {},
-      flowFromText: () => null,
-      flowAliases: {},
     });
 
     await assert.rejects(async () => handlers.parallel_composer_chain({ question: 'audit', mode: 'batch_audit', includePaths: ['.'], patterns: ['safe'], roles: ['reviewer'] }), /pmApproved=true/);
@@ -164,20 +161,17 @@ test('parallel_composer_chain batch_audit is PM-gated and delegates to project f
 });
 
 test('parallel_composer_chain rejects invalid projectSlug', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-slug-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-slug-'));
   try {
     const repo = join(root, 'repo');
     mkdirSync(repo);
     const handlers = createToolHandlers({
-      hermesRoot: root,
+      nousRoot: root,
       monorepoRoot: repo,
       projectSlug: 'test-project',
       llmRoles: ['reviewer'],
       llm: { chat: async () => '{}', modelFor: () => 'test-model', hasConfig: () => true } as any,
       artifactRegistry: { createCase: () => 'case-1', registerArtifact: () => undefined } as any,
-      flowBriefs: {},
-      flowFromText: () => null,
-      flowAliases: {},
     });
     await assert.rejects(async () => handlers.parallel_composer_chain({ question: 'review', mode: 'team_review', pmApproved: true, projectSlug: '../bad', targets: ['safe.ts'], roles: ['reviewer'] }), /invalid projectSlug/);
   } finally {
@@ -186,21 +180,18 @@ test('parallel_composer_chain rejects invalid projectSlug', async () => {
 });
 
 test('parallel_composer_chain dispatched team_review honors timeoutMs up to 180s', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-timeout-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-timeout-'));
   try {
     const repo = join(root, 'repo');
     mkdirSync(repo);
     writeFileSync(join(repo, 'safe.ts'), 'export const value = 1;\n');
     const handlers = createToolHandlers({
-      hermesRoot: root,
+      nousRoot: root,
       monorepoRoot: repo,
       projectSlug: 'test-project',
       llmRoles: ['reviewer'],
       llm: { chat: async () => '{"findings":[]}', modelFor: () => 'test-model', hasConfig: () => true } as any,
       artifactRegistry: { createCase: () => 'case-1', registerArtifact: () => undefined } as any,
-      flowBriefs: {},
-      flowFromText: () => null,
-      flowAliases: {},
     });
     const dispatched = await handlers.parallel_composer_chain({
       question: 'review',
@@ -226,13 +217,13 @@ test('parallel_composer_chain dispatched team_review honors timeoutMs up to 180s
 });
 
 test('batch_audit capacity skip and truncation downgrade confirmed findings', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-batch-capacity-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-batch-capacity-'));
   try {
     const repo = join(root, 'repo');
     mkdirSync(repo);
     mkdirSync(join(root, 'config'));
     writeFileSync(join(repo, 'large.ts'), 'export const value = `' + 'x'.repeat(5000) + '`;\n');
-    writeFileSync(join(root, 'config', 'hermes-llm.json'), JSON.stringify({
+    writeFileSync(join(root, 'config', 'nous-llm.json'), JSON.stringify({
       parallel: { roles: { reviewer: ['tiny-model', 'ok-model'] } },
       modelMetadata: { 'tiny-model': { maxInputTokens: 10 }, 'ok-model': { maxInputTokens: 50000 } },
     }));
@@ -255,7 +246,7 @@ test('batch_audit capacity skip and truncation downgrade confirmed findings', as
     const result = await runProjectForensicsScan({
       question: 'audit',
       projectSlug: 'test-project',
-      hermesRoot: root,
+      nousRoot: root,
       monorepoRoot: repo,
       llm: llm as any,
       targets: ['large.ts'],
@@ -281,13 +272,13 @@ test('batch_audit capacity skip and truncation downgrade confirmed findings', as
 });
 
 test('batch_audit spreads first role models across providers', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-batch-spread-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-batch-spread-'));
   try {
     const repo = join(root, 'repo');
     mkdirSync(repo);
     mkdirSync(join(root, 'config'));
     writeFileSync(join(repo, 'safe.ts'), 'export const value = 1;\n');
-    writeFileSync(join(root, 'config', 'hermes-llm.json'), JSON.stringify({
+    writeFileSync(join(root, 'config', 'nous-llm.json'), JSON.stringify({
       parallel: {
         roles: {
           reviewer: ['clinepass/reviewer', 'cx/reviewer'],
@@ -314,7 +305,7 @@ test('batch_audit spreads first role models across providers', async () => {
     await runProjectForensicsScan({
       question: 'audit',
       projectSlug: 'test-project',
-      hermesRoot: root,
+      nousRoot: root,
       monorepoRoot: repo,
       llm: llm as any,
       targets: ['safe.ts'],
@@ -333,13 +324,13 @@ test('batch_audit spreads first role models across providers', async () => {
 });
 
 test('batch_audit treats vps-vps and kiro-vps as separate provider buckets', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-vps-spread-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-vps-spread-'));
   try {
     const repo = join(root, 'repo');
     mkdirSync(repo);
     mkdirSync(join(root, 'config'));
     writeFileSync(join(repo, 'safe.ts'), 'export const value = 1;\n');
-    writeFileSync(join(root, 'config', 'hermes-llm.json'), JSON.stringify({
+    writeFileSync(join(root, 'config', 'nous-llm.json'), JSON.stringify({
       parallel: {
         roles: {
           reviewer: ['vps/vps-glm', 'cx/reviewer'],
@@ -366,7 +357,7 @@ test('batch_audit treats vps-vps and kiro-vps as separate provider buckets', asy
     await runProjectForensicsScan({
       question: 'audit',
       projectSlug: 'test-project',
-      hermesRoot: root,
+      nousRoot: root,
       monorepoRoot: repo,
       llm: llm as any,
       targets: ['safe.ts'],

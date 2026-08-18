@@ -35,8 +35,6 @@ export {
   expireArtifact,
   registerPatchBackups,
   registerAdvisorArtifacts,
-  promoteToKnowledge,
-  canPromoteToKnowledge,
 } from './artifact-lifecycle.js';
 
 // Artifact query

@@ -7,7 +7,7 @@ import { buildContextPack, summarizeContextPack, type ContextPackRole } from '..
 import { routeTask } from '../tools/task-router.js';
 
 function fakeRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-compose-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-compose-'));
   mkdirSync(join(root, 'projects', 'my-monorepo', 'business_flow_briefs'), { recursive: true });
   writeFileSync(
     join(root, 'projects', 'my-monorepo', 'business_flow_briefs', 'rbac.md'),
@@ -19,7 +19,7 @@ function fakeRoot(): string {
 }
 
 function composeContext(root: string, question: string, role: ContextPackRole = 'planner') {
-  const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: question, role });
+  const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: question, role });
   const route = routeTask({
     userInput: question,
     mission: pack.mission.classification,

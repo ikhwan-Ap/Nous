@@ -93,15 +93,15 @@ function input(): AchievementInput {
     fingerprint('evidence', pointer.uri),
   ];
   return {
-    projectId: 'hermes',
-    projectSlug: 'hermes',
+    projectId: 'nous',
+    projectSlug: 'nous',
     sessionId: 'session-1',
     generation: 2,
     currentPlanVersion: 'v1',
     plan: plan(),
     expectedDependencies: dependencies,
     currentDependencies: structuredClone(dependencies),
-    planPath: 'projects/hermes/nous-workspace/plans/NOUS_LIFECYCLE_MVP.md',
+    planPath: 'projects/nous/nous-workspace/plans/NOUS_LIFECYCLE_MVP.md',
   };
 }
 
@@ -144,71 +144,71 @@ function deps(
 
 test('bounded plan movement is idempotent and reversible inside one project workspace', () => {
   const root = workspaceRoot();
-  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+  const plans = join(root, 'projects', 'nous', 'nous-workspace', 'plans');
   mkdirSync(plans, { recursive: true });
   const source = join(plans, 'PLAN.md');
   writeFileSync(source, '# Plan\n', 'utf8');
 
-  const moved = movePlanToAchieved(root, 'hermes', source);
+  const moved = movePlanToAchieved(root, 'nous', source);
   assert.equal(moved.ok, true);
   if (!moved.ok) return;
   assert.equal(moved.status, 'moved');
   assert.equal(existsSync(source), false);
   assert.equal(readFileSync(moved.destination, 'utf8'), '# Plan\n');
 
-  const replay = movePlanToAchieved(root, 'hermes', source);
+  const replay = movePlanToAchieved(root, 'nous', source);
   assert.deepEqual(replay, {
     ok: true,
     status: 'already_moved',
     destination: moved.destination,
   });
 
-  assert.deepEqual(rollbackAchievedPlan(root, 'hermes', source), { ok: true });
+  assert.deepEqual(rollbackAchievedPlan(root, 'nous', source), { ok: true });
   assert.equal(readFileSync(source, 'utf8'), '# Plan\n');
   assert.equal(existsSync(moved.destination), false);
 
   const relative = movePlanToAchieved(
     root,
-    'hermes',
-    'projects/hermes/nous-workspace/plans/PLAN.md',
+    'nous',
+    'projects/nous/nous-workspace/plans/PLAN.md',
   );
   assert.equal(relative.ok, true);
   if (!relative.ok) return;
   writeFileSync(source, '# Plan\n', 'utf8');
-  const duplicate = movePlanToAchieved(root, 'hermes', source);
+  const duplicate = movePlanToAchieved(root, 'nous', source);
   assert.equal(duplicate.ok, true);
   assert.equal(existsSync(source), false);
 });
 
 test('bounded plan movement rejects traversal and conflicting destinations', () => {
   const root = workspaceRoot();
-  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
-  const achieved = join(root, 'projects', 'hermes', 'nous-workspace', 'achieved');
+  const plans = join(root, 'projects', 'nous', 'nous-workspace', 'plans');
+  const achieved = join(root, 'projects', 'nous', 'nous-workspace', 'achieved');
   mkdirSync(plans, { recursive: true });
   mkdirSync(achieved, { recursive: true });
   const source = join(plans, 'PLAN.md');
   writeFileSync(source, 'source', 'utf8');
   writeFileSync(join(achieved, 'PLAN.md'), 'different', 'utf8');
 
-  assert.deepEqual(movePlanToAchieved(root, 'hermes', source), {
+  assert.deepEqual(movePlanToAchieved(root, 'nous', source), {
     ok: false,
     error: 'achievement_destination_conflict',
   });
   assert.deepEqual(
-    movePlanToAchieved(root, 'hermes', join(root, 'outside.md')),
+    movePlanToAchieved(root, 'nous', join(root, 'outside.md')),
     { ok: false, error: 'plan_path_outside_active_workspace' },
   );
 });
 
 test('production achievement adapter delegates to existing boundary primitives', async () => {
   const root = workspaceRoot();
-  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+  const plans = join(root, 'projects', 'nous', 'nous-workspace', 'plans');
   mkdirSync(plans, { recursive: true });
   const source = join(plans, 'PLAN.md');
   writeFileSync(source, '# Plan\n', 'utf8');
   const calls: string[] = [];
   const worker = createAchievementWorkerDeps({
-    hermesRoot: root,
+    nousRoot: root,
     artifactRegistry: { getCase: () => null },
     inspectEvidence: async () => ({
       ok: true,
@@ -237,7 +237,7 @@ test('production achievement adapter delegates to existing boundary primitives',
         evidenceInspect: { mustRevalidate: true },
       } as never;
     },
-    appendHermesEvent: async (event) => {
+    appendNousEvent: async (event) => {
       calls.push(`event:${event.type}`);
       return { ok: true, status: 'success', eventId: 'event-1', event };
     },
@@ -259,7 +259,7 @@ test('production achievement adapter delegates to existing boundary primitives',
 test('production achievement adapter maps frozen pointer URI forms exactly', async () => {
   const inspected: Array<Record<string, unknown>> = [];
   const worker = createAchievementWorkerDeps({
-    hermesRoot: workspaceRoot(),
+    nousRoot: workspaceRoot(),
     artifactRegistry: { getCase: () => null },
     inspectEvidence: async (request) => {
       inspected.push(request);
@@ -273,7 +273,7 @@ test('production achievement adapter maps frozen pointer URI forms exactly', asy
     memoryCheckpoint: async () => {
       throw new Error('must_not_checkpoint');
     },
-    appendHermesEvent: async () => {
+    appendNousEvent: async () => {
       throw new Error('must_not_append');
     },
   });
@@ -288,7 +288,7 @@ test('production achievement adapter maps frozen pointer URI forms exactly', asy
   });
   const nous = await worker.inspectPointer({
     ...pointer,
-    uri: 'nous://hermes/evidence/lifecycle/task-2.md',
+    uri: 'nous://nous/evidence/lifecycle/task-2.md',
   });
   assert.equal(artifact.ok, true);
   assert.equal(composerCase.ok, true);
@@ -297,7 +297,7 @@ test('production achievement adapter maps frozen pointer URI forms exactly', asy
     { artifactId: 'art-1', claimClass: 'historical' },
     { caseId: 'R004', claimClass: 'historical' },
     {
-      path: 'projects/hermes/runtime/evidence/lifecycle/task-2.md',
+      path: 'projects/nous/runtime/evidence/lifecycle/task-2.md',
       claimClass: 'historical',
     },
   ]);
@@ -305,7 +305,7 @@ test('production achievement adapter maps frozen pointer URI forms exactly', asy
 
 test('production achievement adapter rejects pointer schemes it cannot resolve', async () => {
   const worker = createAchievementWorkerDeps({
-    hermesRoot: workspaceRoot(),
+    nousRoot: workspaceRoot(),
     artifactRegistry: { getCase: () => null },
     inspectEvidence: async () => {
       throw new Error('must_not_inspect');
@@ -313,7 +313,7 @@ test('production achievement adapter rejects pointer schemes it cannot resolve',
     memoryCheckpoint: async () => {
       throw new Error('must_not_checkpoint');
     },
-    appendHermesEvent: async () => {
+    appendNousEvent: async () => {
       throw new Error('must_not_append');
     },
   });
@@ -499,7 +499,7 @@ test('pending approval status still fails closed', async () => {
 
 test('production achievement adapter resolves git pointers via injected revision resolver', async () => {
   const resolved = await createAchievementWorkerDeps({
-    hermesRoot: workspaceRoot(),
+    nousRoot: workspaceRoot(),
     artifactRegistry: { getCase: () => null },
     resolveGitRevision: async (revision) => {
       if (revision !== 'a1b2c3d4e5f6') return { ok: false, error: 'git_revision_not_found' };
@@ -521,7 +521,7 @@ test('production achievement adapter resolves git pointers via injected revision
 test('production achievement adapter validates git revision syntax without invoking git', async () => {
   let invoked = false;
   const worker = createAchievementWorkerDeps({
-    hermesRoot: workspaceRoot(),
+    nousRoot: workspaceRoot(),
     artifactRegistry: { getCase: () => null },
     resolveGitRevision: async () => {
       invoked = true;
@@ -540,7 +540,7 @@ test('nous:// pointer rejects a forged promotion marker without an authoritative
   const evidenceDir = join(
     root,
     'projects',
-    'hermes',
+    'nous',
     'runtime',
     'evidence',
     'composer',
@@ -552,37 +552,37 @@ test('nous:// pointer rejects a forged promotion marker without an authoritative
   writeFileSync(join(evidenceDir, 'manifest.json'), '{"status":"promoted"}\n', 'utf8');
 
   const worker = createAchievementWorkerDeps({
-    hermesRoot: root,
+    nousRoot: root,
     artifactRegistry: { getCase: () => null },
   });
 
   assert.deepEqual(await worker.inspectPointer({
     ...pointer,
-    uri: 'nous://hermes/evidence/composer/.registry/R001/evidence/manifest.json',
+    uri: 'nous://nous/evidence/composer/.registry/R001/evidence/manifest.json',
   }), {
     ok: false,
-    error: 'evidence_not_current:nous://hermes/evidence/composer/.registry/R001/evidence/manifest.json',
+    error: 'evidence_not_current:nous://nous/evidence/composer/.registry/R001/evidence/manifest.json',
   });
 });
 
 test('nous:// pointer rejects raw generated advisor draft under runtime/evidence', async () => {
   const root = workspaceRoot();
-  const advisorDir = join(root, 'projects', 'hermes', 'runtime', 'evidence', 'advisor', 'job-1');
+  const advisorDir = join(root, 'projects', 'nous', 'runtime', 'evidence', 'advisor', 'job-1');
   mkdirSync(advisorDir, { recursive: true });
   writeFileSync(join(advisorDir, 'architect_draft.md'), '# raw advisor draft\n', 'utf8');
 
   const worker = createAchievementWorkerDeps({
-    hermesRoot: root,
+    nousRoot: root,
     artifactRegistry: { getCase: () => null },
   });
 
   const result = await worker.inspectPointer({
     ...pointer,
-    uri: 'nous://hermes/evidence/advisor/job-1/architect_draft.md',
+    uri: 'nous://nous/evidence/advisor/job-1/architect_draft.md',
   });
   assert.deepEqual(result, {
     ok: false,
-    error: 'evidence_not_current:nous://hermes/evidence/advisor/job-1/architect_draft.md',
+    error: 'evidence_not_current:nous://nous/evidence/advisor/job-1/architect_draft.md',
   });
 });
 
@@ -590,20 +590,20 @@ test('nous:// pointer rejects draft composer case evidence directory and arbitra
   const root = workspaceRoot();
   const { createArtifactRegistry } = await import('../persistence/artifact-registry.js');
   const registry = createArtifactRegistry(root, root);
-  const caseId = registry.createCase('draft achievement evidence', 'hermes');
-  const evidenceDir = join(root, 'projects', 'hermes', 'runtime', 'evidence', 'composer', '.registry', caseId, 'evidence');
+  const caseId = registry.createCase('draft achievement evidence', 'nous');
+  const evidenceDir = join(root, 'projects', 'nous', 'runtime', 'evidence', 'composer', '.registry', caseId, 'evidence');
   // createCase pre-creates the draft evidence directory.
   assert.equal(existsSync(evidenceDir), true);
   writeFileSync(join(evidenceDir, 'draft.md'), '# draft\n', 'utf8');
 
   const worker = createAchievementWorkerDeps({
-    hermesRoot: root,
+    nousRoot: root,
     artifactRegistry: registry,
   });
 
   const bareDir = await worker.inspectPointer({
     ...pointer,
-    uri: `nous://hermes/evidence/composer/.registry/${caseId}/evidence`,
+    uri: `nous://nous/evidence/composer/.registry/${caseId}/evidence`,
   });
   assert.equal(bareDir.ok, false);
   if (!bareDir.ok) {
@@ -612,7 +612,7 @@ test('nous:// pointer rejects draft composer case evidence directory and arbitra
 
   const arbitrary = await worker.inspectPointer({
     ...pointer,
-    uri: `nous://hermes/evidence/composer/.registry/${caseId}/evidence/draft.md`,
+    uri: `nous://nous/evidence/composer/.registry/${caseId}/evidence/draft.md`,
   });
   assert.equal(arbitrary.ok, false);
   if (!arbitrary.ok) {
@@ -622,7 +622,7 @@ test('nous:// pointer rejects draft composer case evidence directory and arbitra
 
 test('nous:// pointer rejects stale and missing runtime evidence through the real inspector', async () => {
   const root = workspaceRoot();
-  const evidenceDir = join(root, 'projects', 'hermes', 'runtime', 'evidence', 'lifecycle');
+  const evidenceDir = join(root, 'projects', 'nous', 'runtime', 'evidence', 'lifecycle');
   mkdirSync(evidenceDir, { recursive: true });
   const staleFile = join(evidenceDir, 'stale.md');
   writeFileSync(staleFile, '# Stale evidence\n', 'utf8');
@@ -630,26 +630,26 @@ test('nous:// pointer rejects stale and missing runtime evidence through the rea
   utimesSync(staleFile, staleTime, staleTime);
 
   const worker = createAchievementWorkerDeps({
-    hermesRoot: root,
+    nousRoot: root,
     artifactRegistry: { getCase: () => null },
   });
 
   const stale = await worker.inspectPointer({
     ...pointer,
-    uri: 'nous://hermes/evidence/lifecycle/stale.md',
+    uri: 'nous://nous/evidence/lifecycle/stale.md',
   });
   assert.deepEqual(stale, {
     ok: false,
-    error: 'evidence_not_current:nous://hermes/evidence/lifecycle/stale.md',
+    error: 'evidence_not_current:nous://nous/evidence/lifecycle/stale.md',
   });
 
   const missing = await worker.inspectPointer({
     ...pointer,
-    uri: 'nous://hermes/evidence/lifecycle/missing.md',
+    uri: 'nous://nous/evidence/lifecycle/missing.md',
   });
   assert.deepEqual(missing, {
     ok: false,
-    error: 'evidence_not_current:nous://hermes/evidence/lifecycle/missing.md',
+    error: 'evidence_not_current:nous://nous/evidence/lifecycle/missing.md',
   });
 });
 
@@ -777,7 +777,7 @@ test('oversized final envelope after checkpoint fails before movement and event'
 
 test('git-only evidence plan reaches production checkpoint with exact resolved revision', async () => {
   const root = workspaceRoot();
-  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+  const plans = join(root, 'projects', 'nous', 'nous-workspace', 'plans');
   mkdirSync(plans, { recursive: true });
   const planPath = join(plans, 'GIT_ONLY_PLAN.md');
   writeFileSync(planPath, '# Git-only plan\n', 'utf8');
@@ -813,7 +813,7 @@ test('git-only evidence plan reaches production checkpoint with exact resolved r
   ];
   const checkpointInputs: MemoryCheckpointInput[] = [];
   const worker = createAchievementWorkerDeps({
-    hermesRoot: root,
+    nousRoot: root,
     artifactRegistry: { getCase: () => null },
     resolveGitRevision: async (revision) => {
       assert.equal(revision, 'a1b2c3d4e5f6');
@@ -828,15 +828,15 @@ test('git-only evidence plan reaches production checkpoint with exact resolved r
         evidenceInspect: { mustRevalidate: true },
       } as never;
     },
-    appendHermesEvent: async (event) => {
+    appendNousEvent: async (event) => {
       return { ok: true, status: 'success', eventId: 'event-git', event };
     },
     now: () => new Date(now),
   });
 
   const result = await achieveLifecyclePlan({
-    projectId: 'hermes',
-    projectSlug: 'hermes',
+    projectId: 'nous',
+    projectSlug: 'nous',
     sessionId: 'session-git',
     generation: 2,
     currentPlanVersion: 'v1',
@@ -862,7 +862,7 @@ test('production wiring uses native resolver for git-only checkpoint when no res
   // production wiring must connect the native git resolver through to the
   // real memoryCheckpoint.
   const root = workspaceRoot();
-  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+  const plans = join(root, 'projects', 'nous', 'nous-workspace', 'plans');
   mkdirSync(plans, { recursive: true });
   const planPath = join(plans, 'GIT_NATIVE_PLAN.md');
   writeFileSync(planPath, '# Native git plan\n', 'utf8');
@@ -870,7 +870,7 @@ test('production wiring uses native resolver for git-only checkpoint when no res
   execFileSync('git', ['init', '--quiet'], { cwd: root, stdio: 'ignore' });
   execFileSync('git', ['-C', root, 'config', 'user.email', 'test@example.com'], { stdio: 'ignore' });
   execFileSync('git', ['-C', root, 'config', 'user.name', 'Test'], { stdio: 'ignore' });
-  execFileSync('git', ['-C', root, 'add', 'projects/hermes/nous-workspace/plans/GIT_NATIVE_PLAN.md'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', root, 'add', 'projects/nous/nous-workspace/plans/GIT_NATIVE_PLAN.md'], { stdio: 'ignore' });
   execFileSync('git', ['-C', root, 'commit', '--quiet', '-m', 'init'], { stdio: 'ignore' });
   const fullHash = execFileSync(
     'git',
@@ -910,13 +910,13 @@ test('production wiring uses native resolver for git-only checkpoint when no res
   // Inject only a null pool so memoryCheckpoint's DB path soft-fails;
   // do NOT inject memoryCheckpoint or resolveGitRevision.
   const worker = createAchievementWorkerDeps({
-    hermesRoot: root,
+    nousRoot: root,
     artifactRegistry: { getCase: () => null },
     memory: {
       getPool: async () => null,
       resolveProjectId: async () => 'proj-uuid-1',
     },
-    appendHermesEvent: async (event) => ({
+    appendNousEvent: async (event) => ({
       ok: true,
       status: 'success',
       eventId: 'event-native-git',
@@ -926,8 +926,8 @@ test('production wiring uses native resolver for git-only checkpoint when no res
   });
 
   const result = await achieveLifecyclePlan({
-    projectId: 'hermes',
-    projectSlug: 'hermes',
+    projectId: 'nous',
+    projectSlug: 'nous',
     sessionId: 'session-native-git',
     generation: 2,
     currentPlanVersion: 'v1',
@@ -985,7 +985,7 @@ function projectedState(overrides: Partial<{ generation: number; state: Lifecycl
   projectedPlan.state = overrides.state ?? 'verified';
   return {
     schemaVersion: '1',
-    projectId: 'hermes',
+    projectId: 'nous',
     lastEventId: '10',
     plans: {
       'nous-lifecycle@v1': {
@@ -1016,7 +1016,7 @@ function atomicClient(
       if (sql.includes('SELECT * FROM memory_records')) {
         return {
           rows: [{
-            id: 'mem-atomic-1', project_slug: 'hermes', project_id: 'project-uuid',
+            id: 'mem-atomic-1', project_slug: 'nous', project_id: 'project-uuid',
             kind: 'checkpoint', content: String(params[0] ?? ''),
             evidence_ref: { artifactId: 'task-2-report' },
             trust_tier: 'checkpoint_pointer', session_id: 'session-1',
@@ -1024,7 +1024,7 @@ function atomicClient(
           }],
         };
       }
-      if (sql.includes('INSERT INTO hermes_events')) {
+      if (sql.includes('INSERT INTO nous_events')) {
         return { rows: [{ id: '11' }], rowCount: 1 };
       }
       return { rows: [], rowCount: 1 };
@@ -1037,7 +1037,7 @@ function atomicDeps(
   client: ReturnType<typeof atomicClient>,
 ): AtomicAchievementDeps {
   return {
-    hermesRoot: root,
+    nousRoot: root,
     artifactRegistry: { getCase: () => null },
     inspectEvidence: async () => ({
       ok: true,
@@ -1067,7 +1067,7 @@ function atomicDeps(
 
 test('atomic achievement commits checkpoint, event, and projection intent on one client before movement', async () => {
   const root = workspaceRoot();
-  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+  const plans = join(root, 'projects', 'nous', 'nous-workspace', 'plans');
   mkdirSync(plans, { recursive: true });
   const planPath = join(plans, 'ATOMIC.md');
   writeFileSync(planPath, '# Atomic plan\n', 'utf8');
@@ -1087,12 +1087,12 @@ test('atomic achievement commits checkpoint, event, and projection intent on one
   const lock = sql.findIndex((value) => value.includes('pg_advisory_xact_lock'));
   const projection = sql.findIndex((value) => value.includes('FROM lifecycle_projection_state'));
   const checkpoint = sql.findIndex((value) => value.includes('INSERT INTO memory_records'));
-  const event = sql.findIndex((value) => value.includes('INSERT INTO hermes_events'));
+  const event = sql.findIndex((value) => value.includes('INSERT INTO nous_events'));
   const pending = sql.findIndex((value) => value.includes('INSERT INTO workspace_projection_pending'));
   const commit = sql.indexOf('COMMIT');
   assert.ok(begin < lock && lock < projection && projection < checkpoint);
   assert.ok(checkpoint < event && event < pending && pending < commit);
-  assert.equal(calls[lock].params[0], 'hermes\0nous-lifecycle');
+  assert.equal(calls[lock].params[0], 'nous\0nous-lifecycle');
   assert.ok(sql.slice(commit + 1).some((value) => value.includes('UPDATE workspace_projection_pending')));
 });
 
@@ -1107,13 +1107,13 @@ test('atomic achievement rolls back without inserts when locked projection gener
   const sql = calls.map((call) => call.sql);
   assert.equal(sql.includes('ROLLBACK'), true);
   assert.equal(sql.some((value) => value.includes('INSERT INTO memory_records')), false);
-  assert.equal(sql.some((value) => value.includes('INSERT INTO hermes_events')), false);
+  assert.equal(sql.some((value) => value.includes('INSERT INTO nous_events')), false);
   assert.equal(sql.some((value) => value.includes('INSERT INTO workspace_projection_pending')), false);
 });
 
 test('atomic achievement rolls back checkpoint and leaves workspace when event append fails', async () => {
   const root = workspaceRoot();
-  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+  const plans = join(root, 'projects', 'nous', 'nous-workspace', 'plans');
   mkdirSync(plans, { recursive: true });
   const planPath = join(plans, 'EVENT_FAIL.md');
   writeFileSync(planPath, '# Event failure\n', 'utf8');
@@ -1121,7 +1121,7 @@ test('atomic achievement rolls back checkpoint and leaves workspace when event a
   const base = atomicClient(calls);
   const client = {
     async query(sql: string, params: unknown[] = []) {
-      if (sql.includes('INSERT INTO hermes_events')) {
+      if (sql.includes('INSERT INTO nous_events')) {
         calls.push({ sql, params });
         throw new Error('password authentication failed at secret-host');
       }
@@ -1142,7 +1142,7 @@ test('atomic achievement rolls back checkpoint and leaves workspace when event a
 
 test('atomic achievement reports pending when moved projection acknowledgement fails', async () => {
   const root = workspaceRoot();
-  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+  const plans = join(root, 'projects', 'nous', 'nous-workspace', 'plans');
   mkdirSync(plans, { recursive: true });
   const planPath = join(plans, 'ACK_FAIL.md');
   writeFileSync(planPath, '# Ack failure\n', 'utf8');
@@ -1189,7 +1189,7 @@ test('atomic achievement keeps committed authority pending when workspace moveme
 
 test('workspace projection repair replays open rows idempotently and records outcomes', async () => {
   const root = workspaceRoot();
-  const plans = join(root, 'projects', 'hermes', 'nous-workspace', 'plans');
+  const plans = join(root, 'projects', 'nous', 'nous-workspace', 'plans');
   mkdirSync(plans, { recursive: true });
   const planPath = join(plans, 'REPAIR.md');
   writeFileSync(planPath, '# Repair\n', 'utf8');
@@ -1201,7 +1201,7 @@ test('workspace projection repair replays open rows idempotently and records out
       if (sql.includes('FROM workspace_projection_pending')) {
         return { rows: [{
           idempotency_key: 'workspace-projection:key',
-          project_id: 'hermes', project_slug: 'hermes',
+          project_id: 'nous', project_slug: 'nous',
           plan_id: 'nous-lifecycle', plan_version: 'v1', plan_path: planPath,
           attempts: 0,
         }] };
@@ -1210,8 +1210,8 @@ test('workspace projection repair replays open rows idempotently and records out
     },
   };
 
-  const first = await repairPendingWorkspaceProjections({ hermesRoot: root, client });
-  const second = await repairPendingWorkspaceProjections({ hermesRoot: root, client });
+  const first = await repairPendingWorkspaceProjections({ nousRoot: root, client });
+  const second = await repairPendingWorkspaceProjections({ nousRoot: root, client });
 
   assert.deepEqual(first, { ok: true, inspected: 1, repaired: 1, failed: 0 });
   assert.deepEqual(second, { ok: true, inspected: 1, repaired: 1, failed: 0 });

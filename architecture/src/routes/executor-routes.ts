@@ -1,6 +1,6 @@
 /**
  * Executor pool read-only routes.
- * Extracted from hermes-v2-server.ts (Batch R1).
+ * Extracted from nous-v2-server.ts (Batch R1).
  */
 import type { IncomingMessage, ServerResponse } from 'http';
 import { corsHeaders } from '../lib/http/cors.js';

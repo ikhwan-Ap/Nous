@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, statSync } from 'fs';
 import { join } from 'path';
-import { hermesBus, type HermesBusEvent } from '../bus.js';
+import { nousBus, type NousBusEvent } from '../bus.js';
 import { redactPayload, enforcePayloadCap } from '../redact.js';
 
 let initialized = false;
@@ -21,14 +21,14 @@ function rotatedPathIfNeeded(dir: string, currentPath: string, maxSizeBytes: num
   return join(dir, `events-${ts}.jsonl`);
 }
 
-export function initEvidenceLogger(hermesRoot: string, projectSlug = 'hermes', opts: { maxSizeBytes?: number } = {}): () => void {
+export function initEvidenceLogger(nousRoot: string, projectSlug = 'nous', opts: { maxSizeBytes?: number } = {}): () => void {
   if (initialized) return () => undefined;
   initialized = true;
-  const dir = join(hermesRoot, 'projects', projectSlug.replace(/[^a-z0-9_-]/gi, '_'), 'runtime', 'evidence', 'events');
+  const dir = join(nousRoot, 'projects', projectSlug.replace(/[^a-z0-9_-]/gi, '_'), 'runtime', 'evidence', 'events');
   mkdirSync(dir, { recursive: true });
   const maxSizeBytes = opts.maxSizeBytes ?? 10 * 1024 * 1024;
 
-  const listener = (event: HermesBusEvent): void => {
+  const listener = (event: NousBusEvent): void => {
     try {
       const path = rotatedPathIfNeeded(dir, dailyLogPath(dir), maxSizeBytes);
       const capped = enforcePayloadCap(redactPayload(event.payload as Record<string, unknown>));
@@ -55,13 +55,13 @@ export function initEvidenceLogger(hermesRoot: string, projectSlug = 'hermes', o
       }) + '\n';
       appendFileSync(path, line, 'utf8');
     } catch (err) {
-      if (process.env.HERMES_DEBUG) console.error('evidence-logger write failed', err);
+      if (process.env.NOUS_DEBUG) console.error('evidence-logger write failed', err);
     }
   };
 
-  hermesBus.onEvent('*', listener);
+  nousBus.onEvent('*', listener);
   return () => {
-    hermesBus.off('*', listener);
+    nousBus.off('*', listener);
     initialized = false;
   };
 }

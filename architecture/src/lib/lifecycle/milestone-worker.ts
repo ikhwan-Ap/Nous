@@ -1,7 +1,7 @@
 /**
  * Milestone worker (continuity memory projection).
  *
- * Consumes durable lifecycle events from the immutable hermes_events ledger
+ * Consumes durable lifecycle events from the immutable nous_events ledger
  * and stores BOUNDED continuity memory ONLY when projected lifecycle state
  * changes meaningfully: started | blocked | resumed | completed | decision
  * ratified | evidence verified | session ended with progress. NEVER on reads,
@@ -10,12 +10,12 @@
  * Design (mirrors decision-invalidation-worker.ts):
  *  - LLM-free, deterministic, idempotent. Replay of the same event is inert.
  *  - Worker-owned per-project cursor (`milestone_projection_cursor`) is the
- *    only position; hermes_events.consumed_at is NEVER touched.
+ *    only position; nous_events.consumed_at is NEVER touched.
  *  - Milestone rows reuse the EXISTING memory_records table (same
  *    idempotency_key unique index that memory_retain uses). No new memory
- *    table. The worker writes directly via withHermesEventClient (worker-
- *    scoped HERMES_WORKER_DATABASE_URL only) — it does NOT call memoryRetain,
- *    which uses the shared HERMES_DATABASE_URL pool and would violate worker
+ *    table. The worker writes directly via withNousEventClient (worker-
+ *    scoped NOUS_WORKER_DATABASE_URL only) — it does NOT call memoryRetain,
+ *    which uses the shared NOUS_DATABASE_URL pool and would violate worker
  *    isolation. The idempotency_key ON CONFLICT DO NOTHING pattern is the
  *    same machinery.
  *  - Idempotency key = milestone:<projectId>:<eventId>:<transitionKind> —
@@ -28,8 +28,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { normalizeStoredHermesEvent, withHermesEventClient } from '../events/store.js';
-import type { StoredHermesEvent } from '../events/types.js';
+import { normalizeStoredNousEvent, withNousEventClient } from '../events/store.js';
+import type { StoredNousEvent } from '../events/types.js';
 import { findForbiddenPayloadKey } from '../lifecycle/contracts.js';
 import { redactSecrets } from '../security/redaction.js';
 
@@ -153,7 +153,7 @@ export function classifyMilestoneEvent(event: {
  * never stored inline.
  */
 function buildMilestoneContent(
-  event: StoredHermesEvent,
+  event: StoredNousEvent,
   transitionKind: MilestoneTransitionKind,
 ): { content: string; isPointer: boolean } {
   const payload = asRecord(event.payload) ?? {};
@@ -200,7 +200,7 @@ function buildMilestoneContent(
  * event return `deduped: true` with no write.
  */
 export function planMilestone(
-  event: StoredHermesEvent,
+  event: StoredNousEvent,
   state: {
     taskStatuses: Map<string, string>;
     seenEventIds: Set<string>;
@@ -278,7 +278,7 @@ export function planMilestone(
  * without producing writes.
  */
 export function projectMilestoneEvents(
-  events: StoredHermesEvent[],
+  events: StoredNousEvent[],
   initial: { taskStatuses: Map<string, string> },
 ): {
   writes: MilestoneWrite[];
@@ -331,7 +331,7 @@ type QueryClient = { query(sql: string, params?: unknown[]): Promise<{ rows: any
  * Consume the next batch of lifecycle events for a project using the
  * worker-owned cursor. Serializes workers with an advisory lock, advances
  * the cursor only after memory writes commit, and never touches
- * hermes_events.consumed_at. Writes milestone rows to the existing
+ * nous_events.consumed_at. Writes milestone rows to the existing
  * memory_records table via idempotency_key ON CONFLICT DO NOTHING.
  */
 export async function projectPendingMilestones(opts: {
@@ -343,9 +343,9 @@ export async function projectPendingMilestones(opts: {
   const projectId = opts.projectId;
   if (!projectId) return { ok: false, error: 'missing_project_id' };
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
-  const databaseUrl = opts.databaseUrl ?? process.env.HERMES_WORKER_DATABASE_URL ?? '';
+  const databaseUrl = opts.databaseUrl ?? process.env.NOUS_WORKER_DATABASE_URL ?? '';
 
-  const result = await withHermesEventClient(async (client) => {
+  const result = await withNousEventClient(async (client) => {
     await client.query('BEGIN');
     try {
       await client.query("SET LOCAL lock_timeout = '5s'");
@@ -358,7 +358,7 @@ export async function projectPendingMilestones(opts: {
       const cursor = cursorRows.rows[0]?.last_event_id ?? '0';
 
       const selected = await client.query(
-        `SELECT e.* FROM hermes_events e
+        `SELECT e.* FROM nous_events e
          WHERE e.project_id = $1
            AND e.event_type = ANY($2::varchar[])
            AND e.id > $3::bigint
@@ -367,7 +367,7 @@ export async function projectPendingMilestones(opts: {
          FOR UPDATE OF e`,
         [projectId, [...MILESTONE_MEANINGFUL_EVENT_TYPES], cursor, limit],
       );
-      const events = selected.rows.map(normalizeStoredHermesEvent);
+      const events = selected.rows.map(normalizeStoredNousEvent);
       if (events.length === 0) {
         await client.query('COMMIT');
         return { eventsProcessed: 0, milestonesWritten: 0, deduped: 0, lastEventId: cursor };

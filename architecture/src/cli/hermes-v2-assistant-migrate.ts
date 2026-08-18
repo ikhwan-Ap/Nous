@@ -5,12 +5,12 @@ import pg from 'pg';
 import { DEFAULTS } from '../lib/core/runtime-config.js';
 
 const { Client } = pg;
-const sqlPath = join(process.cwd(), 'architecture', 'db', 'hermes_v2_assistant.sql');
-const reportPath = join(process.cwd(), 'projects', DEFAULTS.PROJECT_SLUG, 'hermes_v2_assistant_migration_report.json');
+const sqlPath = join(process.cwd(), 'architecture', 'db', 'nous_v2_assistant.sql');
+const reportPath = join(process.cwd(), 'projects', DEFAULTS.PROJECT_SLUG, 'nous_v2_assistant_migration_report.json');
 
-if (!process.env.HERMES_DATABASE_URL) throw new Error('Missing HERMES_DATABASE_URL');
+if (!process.env.NOUS_DATABASE_URL) throw new Error('Missing NOUS_DATABASE_URL');
 
-const client = new Client({ connectionString: process.env.HERMES_DATABASE_URL });
+const client = new Client({ connectionString: process.env.NOUS_DATABASE_URL });
 await client.connect();
 
 try {
@@ -22,7 +22,7 @@ try {
     `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('assistant_knowledge', 'assistant_feedback') ORDER BY table_name`,
   );
   const report = {
-    status: tables.rows.length === 2 ? 'HERMES_V2_ASSISTANT_MIGRATION_PASS' : 'HERMES_V2_ASSISTANT_MIGRATION_FAIL',
+    status: tables.rows.length === 2 ? 'NOUS_V2_ASSISTANT_MIGRATION_PASS' : 'NOUS_V2_ASSISTANT_MIGRATION_FAIL',
     generatedAt: new Date().toISOString(),
     tables: tables.rows.map((row) => row.table_name),
   };

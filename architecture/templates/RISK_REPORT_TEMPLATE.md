@@ -1,4 +1,4 @@
-# Hermes Risk Report
+# Nous Risk Report
 
 ## Finding
 {{finding}}

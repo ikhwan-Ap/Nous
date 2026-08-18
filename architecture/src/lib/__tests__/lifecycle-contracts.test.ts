@@ -7,9 +7,11 @@ import {
   EVENT_SOURCES,
   FACADE_NAMES,
   LIFECYCLE_CONTRACT_VERSION,
+  OMNI_EXPERIMENT_CONTRACT_VERSION,
   PLAN_STATES,
   buildCapabilityDispositionLedger,
   buildToolAudienceMetadata,
+  filterToolSchemasByAudience,
   validateDependencyFingerprint,
   validateEventEnvelope,
   validateLifecyclePlan,
@@ -53,7 +55,7 @@ function validEnvelope(): LifecycleEventEnvelope {
   return {
     schemaVersion: LIFECYCLE_CONTRACT_VERSION,
     idempotencyKey: 'claude-code:session-1:event-1',
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     taskId: 'task-1',
     runId: 'run-1',
@@ -141,7 +143,7 @@ test('approval-class acceptance cannot close without explicit approval', () => {
 });
 
 test('pointer contract distinguishes durable evidence from ephemeral Omni rewind', () => {
-  assert.deepEqual(validatePointer({ uri: 'nous://hermes/report.md', trust: 'artifact', freshness: 'current', durable: true, maySupportCurrentState: false }), { ok: true });
+  assert.deepEqual(validatePointer({ uri: 'nous://nous/report.md', trust: 'artifact', freshness: 'current', durable: true, maySupportCurrentState: false }), { ok: true });
   const rewind = { uri: 'omni-rewind://run-1/0', trust: 'ephemeral' as const, freshness: 'current' as const, durable: true, maySupportCurrentState: false };
   assert.ok(codes(validatePointer(rewind)).includes('LCE_POINTER_EPHEMERAL_DURABLE'));
   assert.ok(codes(validatePointer({ ...rewind, durable: false, maySupportCurrentState: true })).includes('LCE_POINTER_CURRENT_STATE_FORBIDDEN'));
@@ -264,6 +266,8 @@ test('Omni contract locks hybrid storage and rejects invalid metrics', () => {
   const valid = {
     schemaVersion: LIFECYCLE_CONTRACT_VERSION,
     runId: 'run-1',
+    taskId: 'task-1',
+    attemptId: 'attempt-1',
     commandClass: 'test_runner_output',
     commandDigest: 'a'.repeat(64),
     rawDigest: 'b'.repeat(64),
@@ -284,9 +288,81 @@ test('Omni contract locks hybrid storage and rejects invalid metrics', () => {
   assert.ok(codes(validateOmniExperimentRecord({ ...valid, latencyMs: -1 })).includes('LCE_OMNI_METRIC_INVALID'));
 });
 
-test('74-tool disposition ledger is derived from current TOOLS with no gaps or duplicates', () => {
+test('Omni contract requires validated taskId and attemptId alongside runId', () => {
+  const valid = {
+    schemaVersion: OMNI_EXPERIMENT_CONTRACT_VERSION,
+    runId: 'run-1',
+    taskId: 'task-1',
+    attemptId: 'attempt-1',
+    commandClass: 'test_runner_output',
+    commandDigest: 'a'.repeat(64),
+    rawDigest: 'b'.repeat(64),
+    exitCode: 1,
+    terminalState: 'failed',
+    bytesBefore: 100,
+    bytesAfter: 50,
+    tokensBeforeEstimate: 25,
+    tokensAfterEstimate: 12,
+    latencyMs: 10,
+    signalPreserved: true,
+    storage: 'ephemeral_sqlite',
+    durablePersistence: 'validated_postgres_metadata',
+    rawRetention: 'delete_after_gate',
+    rewindPointer: null,
+  } as const;
+
+  for (const missing of ['runId', 'taskId', 'attemptId'] as const) {
+    const bad = { ...valid, [missing]: undefined } as never;
+    assert.ok(
+      codes(validateOmniExperimentRecord(bad)).includes('LCE_OMNI_IDENTITY_INVALID'),
+      missing,
+    );
+  }
+  for (const invalid of ['../escape', '', 'a'.repeat(161), 'bad/id']) {
+    assert.ok(
+      codes(validateOmniExperimentRecord({ ...valid, taskId: invalid }))
+        .includes('LCE_OMNI_IDENTITY_INVALID'),
+      invalid,
+    );
+  }
+  for (const invalid of [42, true, {}, [], null]) {
+    for (const field of ['runId', 'taskId', 'attemptId'] as const) {
+      assert.ok(
+        codes(validateOmniExperimentRecord({ ...valid, [field]: invalid } as never))
+          .includes('LCE_OMNI_IDENTITY_INVALID'),
+        `${field}:${String(invalid)}`,
+      );
+    }
+  }
+});
+
+test('V1 Omni records remain parseable with optional taskId/attemptId', () => {
+  const v1 = {
+    schemaVersion: LIFECYCLE_CONTRACT_VERSION,
+    runId: 'run-1',
+    commandClass: 'test_runner_output',
+    commandDigest: 'a'.repeat(64),
+    rawDigest: 'b'.repeat(64),
+    exitCode: 1,
+    terminalState: 'failed',
+    bytesBefore: 100,
+    bytesAfter: 50,
+    tokensBeforeEstimate: 25,
+    tokensAfterEstimate: 12,
+    latencyMs: 10,
+    signalPreserved: true,
+    storage: 'ephemeral_sqlite',
+    durablePersistence: 'validated_postgres_metadata',
+    rawRetention: 'delete_after_gate',
+    rewindPointer: null,
+  } as const;
+  assert.deepEqual(validateOmniExperimentRecord(v1), { ok: true });
+  assert.deepEqual(validateOmniExperimentRecord({ ...v1, taskId: 'task-1', attemptId: 'attempt-1' }), { ok: true });
+});
+
+test('compatibility disposition ledger is derived from current TOOLS with no gaps or duplicates', () => {
   const ledger = buildCapabilityDispositionLedger();
-  assert.equal(TOOLS.length, 74);
+  assert.equal(TOOLS.length, 73);
   assert.equal(ledger.sourceCount, TOOLS.length);
   assert.equal(ledger.rows.length, TOOLS.length);
   assert.equal(new Set(ledger.rows.map((row) => row.tool)).size, TOOLS.length);
@@ -316,7 +392,7 @@ test('tool audience metadata derives complete runtime-inert compatibility hints'
       ]),
     ),
     {
-      default: 48,
+      default: 47,
       power_user: 10,
       pm_only: 4,
       host_native: 12,
@@ -359,6 +435,26 @@ test('tool audience metadata preserves anti-halu and compatibility boundaries', 
   );
 });
 
+test('tool schema filtering uses ledger audience without mutating TOOLS', () => {
+  const before = JSON.stringify(TOOLS);
+  const names = (audience?: string) =>
+    filterToolSchemasByAudience(audience).map((tool) => tool.name);
+
+  assert.equal(filterToolSchemasByAudience(), TOOLS);
+  assert.equal(filterToolSchemasByAudience('all'), TOOLS);
+  assert.equal(names('default').length, 47);
+  assert.equal(names('power_user').length, 57);
+  assert.equal(names('pm_only').length, 73);
+  assert.equal(names('host_native').length, 12);
+  assert.equal(names('invalid').length, 73);
+  for (const name of ['critique_answer', 'retrieval_failure_message']) {
+    assert.equal(names('default').includes(name), true);
+  }
+  assert.equal(names('host_native').includes('browser_screenshot'), true);
+  assert.equal(names('default').includes('executor_list'), true);
+  assert.equal(JSON.stringify(TOOLS), before);
+});
+
 // ---- Blockers found during review: RED tests first ----
 
 test('raw key ban catches channel variants without rejecting metadata', () => {
@@ -372,11 +468,18 @@ test('raw key ban catches channel variants without rejecting metadata', () => {
     'toolOutputs',
     'transcriptExcerpt',
     'sourceCode',
+    'sourceCodeText',
     'fileContent',
     'assistantMessage',
+    'assistantMessages',
     'prompt',
-    'logs',
+    'prompts',
+    'promptBody',
     'diff',
+    'diffs',
+    'diffText',
+    'logs',
+    'logText',
   ]) {
     const envelope = validEnvelope();
     envelope.payload = { nested: { [key]: 'raw' } };
@@ -440,9 +543,9 @@ test('evidence pointer URI is bounded and cannot carry secret values', () => {
   })).includes('LCE_POINTER_SECRET_FORBIDDEN'));
 
   for (const uri of [
-    'artifact://hermes/reports/access-key-rotation-report.md',
+    'artifact://nous/reports/access-key-rotation-report.md',
     'case://R001/token-usage-summary',
-    'artifact://hermes/runtime/evidence/authorization-matrix.json',
+    'artifact://nous/runtime/evidence/authorization-matrix.json',
   ]) {
     assert.deepEqual(validatePointer({ ...base, uri }), { ok: true }, uri);
   }

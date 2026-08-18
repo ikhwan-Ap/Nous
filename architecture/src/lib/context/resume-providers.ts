@@ -49,7 +49,7 @@ export type ResumeProviderInput = {
   /** Opaque identity supplied by the host that owns the worktree; never inferred. */
   worktreeIdentity?: string;
   evidence?: ResumeEvidenceSource[];
-  graphify?: { hermesRoot: string; projectSlug: string };
+  graphify?: { nousRoot: string; projectSlug: string };
 };
 
 function canonical(value: unknown): string {
@@ -204,7 +204,7 @@ function fileDependencyForRef(input: ResumeProviderInput, ref: string): ResumeDe
     digest: content
       ? createHash('sha256').update(content).digest('hex')
       : createHash('sha256')
-          .update('\0hermes-resume-bound-exceeded\0')
+          .update('\0nous-resume-bound-exceeded\0')
           .update(canonical([size]))
           .digest('hex'),
     observedAt: timestamp,
@@ -212,13 +212,13 @@ function fileDependencyForRef(input: ResumeProviderInput, ref: string): ResumeDe
 }
 
 function canonicalEvidenceProject(
-  hermesRoot: string,
+  nousRoot: string,
   displayPath: string,
 ): string | null {
-  const resolved = resolveEvidencePath(hermesRoot, displayPath);
+  const resolved = resolveEvidencePath(nousRoot, displayPath);
   if (!resolved.absolute) return null;
   try {
-    const projectsRoot = realpathSync(resolve(hermesRoot, 'projects'));
+    const projectsRoot = realpathSync(resolve(nousRoot, 'projects'));
     const source = realpathSync(resolved.absolute);
     const sourceRel = relative(projectsRoot, source).replace(/\\/g, '/');
     return !sourceRel.startsWith('../')
@@ -230,21 +230,21 @@ function canonicalEvidenceProject(
 }
 
 function boundedEvidenceDigest(
-  hermesRoot: string,
+  nousRoot: string,
   displayPath: string,
   onBoundExceeded = false,
 ): string | null {
-  const resolved = resolveEvidencePath(hermesRoot, displayPath);
+  const resolved = resolveEvidencePath(nousRoot, displayPath);
   if (!resolved.absolute) return null;
   try {
-    const projectsRoot = realpathSync(resolve(hermesRoot, 'projects'));
+    const projectsRoot = realpathSync(resolve(nousRoot, 'projects'));
     const source = realpathSync(resolved.absolute);
     const sourceRel = relative(projectsRoot, source);
     if (
       isAbsolute(sourceRel)
       || sourceRel === '..'
       || sourceRel.startsWith(`..${sep}`)
-      || !isUnderProjectsRoot(hermesRoot, source)
+      || !isUnderProjectsRoot(nousRoot, source)
     ) return null;
 
     const paths: string[] = [];
@@ -333,7 +333,7 @@ async function evidenceDependency(
     ?.replace(/\\/g, '/')
     .match(/^projects\/([^/]+)\//)?.[1] ?? null;
   const canonicalProject = result.path
-    ? canonicalEvidenceProject(source.deps.hermesRoot, result.path)
+    ? canonicalEvidenceProject(source.deps.nousRoot, result.path)
     : null;
   const projectClaims = [caseProject, rowProject, pathProject, canonicalProject]
     .filter((claim): claim is string => Boolean(claim));
@@ -345,7 +345,7 @@ async function evidenceDependency(
     ? lookedUp.row.digest.toLowerCase()
     : null;
   const contentDigest = result.path
-    ? boundedEvidenceDigest(source.deps.hermesRoot, result.path, onBoundExceeded)
+    ? boundedEvidenceDigest(source.deps.nousRoot, result.path, onBoundExceeded)
     : null;
   // A registry digest authenticates metadata; resolvable bounded bytes remain mandatory.
   if (!contentDigest) return null;
@@ -403,7 +403,7 @@ async function evidenceDependencies(
 function graphifyDependency(input: ResumeProviderInput): ResumeDependency | null {
   const source = input.graphify;
   if (!source) return null;
-  const status = mcpGraphifyStatus(source.hermesRoot, source.projectSlug);
+  const status = mcpGraphifyStatus(source.nousRoot, source.projectSlug);
   if (!status.exists || status.freshness !== 'fresh') return null;
   try {
     const info = statSync(status.paths.graphPath);

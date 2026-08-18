@@ -167,8 +167,8 @@ function loadEntriesFile(file: string, kind: 'level' | 'sensitivity', byPathClas
   }
 }
 
-function loadIndex(hermesRoot: string, projectSlug: string): RegistryIndex {
-  const dir = join(hermesRoot, 'projects', projectSlug, 'registry_split', 'domains');
+function loadIndex(nousRoot: string, projectSlug: string): RegistryIndex {
+  const dir = join(nousRoot, 'projects', projectSlug, 'registry_split', 'domains');
   if (!existsSync(dir)) return EMPTY_INDEX;
   let files: string[] = [];
   try { files = readdirSync(dir).filter((f) => f.endsWith('.yaml') || f.endsWith('.yml')); } catch { return EMPTY_INDEX; }
@@ -195,7 +195,7 @@ function loadIndex(hermesRoot: string, projectSlug: string): RegistryIndex {
   }
   // 5.3: load sensitivity category metadata (aggregate only — no per-path data yet).
   const sensitivityCategories: RegistryIndex['sensitivityCategories'] = [];
-  const sensDir = join(hermesRoot, 'projects', projectSlug, 'registry_split', 'sensitivity');
+  const sensDir = join(nousRoot, 'projects', projectSlug, 'registry_split', 'sensitivity');
   if (existsSync(sensDir)) {
     let sensFiles: string[] = [];
     try { sensFiles = readdirSync(sensDir).filter((f) => f.endsWith('.yaml') || f.endsWith('.yml')); } catch { sensFiles = []; }
@@ -213,7 +213,7 @@ function loadIndex(hermesRoot: string, projectSlug: string): RegistryIndex {
   }
   // Stage 1: load per-path level + sensitivity classification from *.entries.yaml.
   const byPathClass = new Map<string, PathClassification>();
-  const levelDir = join(hermesRoot, 'projects', projectSlug, 'registry_split', 'levels');
+  const levelDir = join(nousRoot, 'projects', projectSlug, 'registry_split', 'levels');
   if (existsSync(levelDir)) {
     let levelFiles: string[] = [];
     try { levelFiles = readdirSync(levelDir).filter((f) => f.endsWith('.entries.yaml') || f.endsWith('.entries.yml')); } catch { levelFiles = []; }
@@ -227,13 +227,13 @@ function loadIndex(hermesRoot: string, projectSlug: string): RegistryIndex {
   return { byPath, domains: [...domains], domainMeta, hardBlocks: [...allHardBlocks], byPathClass, sensitivityCategories, loadedFrom: dir };
 }
 
-export function getRegistryIndex(hermesRoot: string, projectSlug: string): RegistryIndex {
-  const dir = join(hermesRoot, 'projects', projectSlug, 'registry_split', 'domains');
+export function getRegistryIndex(nousRoot: string, projectSlug: string): RegistryIndex {
+  const dir = join(nousRoot, 'projects', projectSlug, 'registry_split', 'domains');
   let mtime = 0;
   try { mtime = statSync(dir).mtimeMs; } catch { mtime = 0; }
-  if (cached && cached.root === hermesRoot && cached.slug === projectSlug && cached.mtime === mtime) return cached.index;
-  const index = loadIndex(hermesRoot, projectSlug);
-  cached = { root: hermesRoot, slug: projectSlug, index, mtime };
+  if (cached && cached.root === nousRoot && cached.slug === projectSlug && cached.mtime === mtime) return cached.index;
+  const index = loadIndex(nousRoot, projectSlug);
+  cached = { root: nousRoot, slug: projectSlug, index, mtime };
   return index;
 }
 

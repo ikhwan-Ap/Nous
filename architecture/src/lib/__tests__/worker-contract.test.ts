@@ -30,7 +30,7 @@ test('worker contract: hard judge triggers on conflicts and low confidence', () 
 });
 
 test('worker contract: writes artifact file under project slug evidence advisor-runs', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-worker-contract-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-worker-contract-'));
   const path = writeWorkerArtifact(root, 'run/1', 'executor', 0, { ok: true }, 'my-monorepo');
   assert.equal(existsSync(path), true);
   assert.match(path, /my-monorepo/);
@@ -38,7 +38,7 @@ test('worker contract: writes artifact file under project slug evidence advisor-
 });
 
 test('worker contract: applies patch only inside allowed files', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-worker-patch-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-worker-patch-'));
   mkdirSync(join(root, 'src'), { recursive: true });
   writeFileSync(join(root, 'src', 'a.ts'), 'const value = 1;\n', 'utf8');
   const results = applyWorkerPatches([
@@ -50,7 +50,7 @@ test('worker contract: applies patch only inside allowed files', () => {
 });
 
 test('worker contract: restores patch backup on verifier failure', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-worker-restore-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-worker-restore-'));
   mkdirSync(join(root, 'src'), { recursive: true });
   writeFileSync(join(root, 'src', 'a.ts'), 'const value = 1;\n', 'utf8');
   const results = applyWorkerPatches([
@@ -63,13 +63,13 @@ test('worker contract: restores patch backup on verifier failure', () => {
 });
 
 test('worker contract: blocks project-scoped command on wrong project', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-worker-command-'));
-  const result = runSafeExecutorCommands(['admin:type-check'], root, true, 'hermes');
-  assert.equal(result[0]?.stderrTail, 'command_not_allowed_for_project:hermes');
+  const root = mkdtempSync(join(tmpdir(), 'nous-worker-command-'));
+  const result = runSafeExecutorCommands(['admin:type-check'], root, true, 'nous');
+  assert.equal(result[0]?.stderrTail, 'command_not_allowed_for_project:nous');
 });
 
 test('worker contract: allows npm type-check scripts', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-worker-command-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-worker-command-'));
   const direct = runSafeExecutorCommands(['npm run type-check'], root, true, 'my-monorepo');
   const scoped = runSafeExecutorCommands(['npm --prefix apps/admin run type-check'], root, true, 'my-monorepo');
   assert.equal(direct[0]?.allowed, true);
@@ -99,7 +99,7 @@ test('worker contract: scoped npm prefix must stay relative and bounded', () => 
 });
 
 test('worker contract: runtime rejects a relative prefix symlink escaping repo root', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-worker-prefix-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-worker-prefix-'));
   const repo = join(root, 'repo');
   const outside = join(root, 'outside');
   try {
@@ -116,6 +116,29 @@ test('worker contract: runtime rejects a relative prefix symlink escaping repo r
     );
     assert.equal(result.allowed, false);
     assert.equal(result.exitCode, -1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('worker contract: applyWorkerPatches rejects sibling-prefix path traversal bypassing string startsWith', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nous-worker-sibling-'));
+  try {
+    const container = join(root, 'container');
+    const repoDir = join(container, 'root');
+    const evilDir = join(container, 'root-evil');
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(join(evilDir, 'src'), { recursive: true });
+    writeFileSync(join(evilDir, 'src', 'a.ts'), 'old content', 'utf8');
+
+    const results = applyWorkerPatches(
+      [{ path: '../root-evil/src/a.ts', oldString: 'old content', newString: 'new content' }],
+      repoDir,
+      ['../root-evil/src/a.ts'],
+      true,
+    );
+    assert.equal(results[0]?.applied, false);
+    assert.match(results[0]?.reason ?? '', /traversal|containment|escape/i);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

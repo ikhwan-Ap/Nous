@@ -116,7 +116,7 @@ function dependencies(
 test('submit_result resolves trusted plan and appends one bounded task event', async () => {
   const { deps, appended } = dependencies();
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: result(),
@@ -154,7 +154,7 @@ test('submit_result rejects a superseded plan version before appending', async (
     }),
   });
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: result(),
@@ -176,7 +176,7 @@ test('submit_result rejects a run that trusted authority does not bind', async (
   });
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: result(),
@@ -205,7 +205,7 @@ test('submit_result binds the server-resolved lease epoch and ignores caller-sha
     },
   });
   const input = {
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: result(),
@@ -227,7 +227,7 @@ test('submit_result uses trusted run generation for lifecycle events', async () 
   });
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: result(),
@@ -248,7 +248,7 @@ test('submit_result rejects an invalid trusted run generation', async () => {
   });
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: result(),
@@ -273,7 +273,7 @@ test('submit_result rejects a malformed authority plan without throwing', async 
   });
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: result(),
@@ -292,7 +292,7 @@ test('submit_result rejects a deeply nested payload without throwing', async () 
   const { deps, appended } = dependencies();
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: deep,
@@ -313,7 +313,7 @@ test('submit_result rejects malformed input before resolving authority', async (
   });
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: null as unknown as OrchestrationResult,
@@ -338,7 +338,7 @@ test('submit_result rejects empty submissions before resolving authority', async
   });
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: { ...result(), results: [] },
@@ -356,7 +356,7 @@ test('submit_result rejects forbidden raw output keys before appending', async (
   unsafe.results[0].output = { stdout: 'raw output must not persist' };
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: unsafe,
@@ -373,7 +373,7 @@ test('submit_result accepts shared output references without treating them as cy
   const { deps, appended } = dependencies();
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: safe,
@@ -392,7 +392,7 @@ test('submit_result redacts secret values before invoking the injected appender'
   const { deps, appended } = dependencies();
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: unsafe,
@@ -413,7 +413,7 @@ test('submit_result applies the payload bound before secret redaction', async ()
   const { deps, appended } = dependencies();
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: oversized,
@@ -433,7 +433,7 @@ test('submit_result rechecks the payload bound after secret redaction', async ()
   const { deps, appended } = dependencies();
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: expanding,
@@ -450,7 +450,7 @@ test('submit_result preserves host cancellation without manufacturing failure', 
   const { deps, appended } = dependencies();
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: cancelled,
@@ -469,7 +469,7 @@ test('submit_result reports replay as deduped without marking achievement', asyn
     },
   });
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: result(),
@@ -491,7 +491,7 @@ test('submit_result converts a thrown authority dependency into a stable failure
   });
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: result(),
@@ -541,7 +541,7 @@ test('submit_result exposes no partial event ids when a batch append throws', as
   });
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: twoResult,
@@ -587,7 +587,7 @@ test('submit_result exposes no partial event ids on a structured batch failure',
   });
 
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result: twoResult,

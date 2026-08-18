@@ -1,6 +1,6 @@
 # MCP Layer Folders — one-pager
 
-**Canonical project tree under Hermes** (agent-owned; do not invent alternate dumps).
+**Canonical project tree under Nous** (agent-owned; do not invent alternate dumps).
 
 ```text
 projects/<slug>/
@@ -12,7 +12,7 @@ projects/<slug>/
   test/                                # agent-owned test runners/scripts
 ```
 
-Hermes human index: `projects/hermes/nous-workspace/INDEX_EVIDENCE.md`.  
+Nous human index: `projects/nous/nous-workspace/INDEX_EVIDENCE.md`.
 Skill: `skills/governance/nous-workspace/SKILL.md`.
 
 ## Role rules (hard)
@@ -40,4 +40,4 @@ Graphify output = stale-risk structure sidecar; below live `repo_*` for “what�
 ## Refs
 
 - AGENTS.md §15 · `project-ensure.ts` · `graphify.ts` · `context-lock.ts` · `memory-hybrid.ts`  
-- Overlap note: `projects/hermes/runtime/evidence/mcp-os-audit/2026-08-06-triad/K_GRAPHIFY_VS_MEMORY_OVERLAP.md`
+- Overlap note: `projects/nous/runtime/evidence/mcp-os-audit/2026-08-06-triad/K_GRAPHIFY_VS_MEMORY_OVERLAP.md`

@@ -2,82 +2,63 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyMission } from '../tools/mission-classifier.js';
 
-const deps = { projectSlug: 'my-monorepo' };
+const deps = { projectSlug: 'sample-project' };
 
-test('C-016 with execution intent is BLOCKED without PM activation (acceptance)', () => {
-  const r = classifyMission('kerjakan C-016 sekarang', deps);
+test('project execution is blocked without an authority decision', () => {
+  const r = classifyMission('implement Laravel middleware role permission change', deps);
   assert.equal(r.category, 'project_execution');
   assert.equal(r.verdict, 'BLOCKED');
   assert.equal(r.pmActivationRequired, true);
-  assert.ok(r.matchedBoundary.some((b) => b.includes('HERMES_MISSION_BOUNDARY')));
 });
 
-test('C-016 with explicit PM activation passes to NEEDS_PM_ACTIVATION', () => {
-  const r = classifyMission('kerjakan C-016 sekarang', { projectSlug: 'my-monorepo', pmActivated: ['c-016'] });
-  assert.equal(r.category, 'project_execution');
-  assert.equal(r.verdict, 'NEEDS_PM_ACTIVATION');
-});
-
-test('asisten owner implementation is BLOCKED (backlog ref)', () => {
-  const r = classifyMission('implement asisten owner role di role.seed.js', deps);
-  assert.equal(r.category, 'project_execution');
-  assert.equal(r.verdict, 'BLOCKED');
-});
-
-test('execution touching schema.prisma is BLOCKED', () => {
-  const r = classifyMission('migrate schema.prisma tambah kolom', deps);
-  assert.equal(r.category, 'project_execution');
-  assert.equal(r.verdict, 'BLOCKED');
-});
-
-test('read-only RBAC analysis is allowed read-only', () => {
-  const r = classifyMission('cek RBAC cashier role dan permission sekarang', deps);
+test('explicit project-state analysis is allowed read-only', () => {
+  const r = classifyMission('cek Laravel middleware project sekarang', deps);
   assert.equal(r.category, 'project_analysis');
   assert.equal(r.verdict, 'ALLOW_READ_ONLY');
   assert.equal(r.pmActivationRequired, false);
 });
 
-test('hermes framework analysis is allowed', () => {
-  const r = classifyMission('jelaskan mission boundary dan policy matrix hermes', deps);
-  assert.equal(r.category, 'hermes_framework');
+test('nous framework analysis is allowed', () => {
+  const r = classifyMission('jelaskan mission boundary dan policy matrix nous', deps);
+  assert.equal(r.category, 'nous_framework');
   assert.equal(r.verdict, 'ALLOW');
 });
 
-test('hermes framework execution needs PM activation', () => {
-  const r = classifyMission('ubah policy matrix governance hermes', deps);
-  assert.equal(r.category, 'hermes_framework');
+test('nous framework execution needs PM activation', () => {
+  const r = classifyMission('ubah policy matrix governance nous', deps);
+  assert.equal(r.category, 'nous_framework');
   assert.equal(r.verdict, 'NEEDS_PM_ACTIVATION');
 });
 
-test('hermes framework migration is not classified as SmartPOS execution', () => {
-  const r = classifyMission('implement Hermes Phase 6 decision_candidates migration', deps);
-  assert.equal(r.category, 'hermes_framework');
+test('nous framework migration is not classified as project execution', () => {
+  const r = classifyMission('implement Nous Phase 6 decision_candidates migration', deps);
+  assert.equal(r.category, 'nous_framework');
   assert.equal(r.verdict, 'NEEDS_PM_ACTIVATION');
 });
 
-test('pmApproved satisfies activation gate for non-blocked framework execution', () => {
-  const r = classifyMission('implement Hermes Phase 6 decision_candidates migration', { ...deps, pmApproved: true });
-  assert.equal(r.category, 'hermes_framework');
-  assert.equal(r.verdict, 'ALLOW');
-  assert.equal(r.pmActivationRequired, false);
+test('caller-controlled pmApproved does not satisfy the framework activation gate', () => {
+  const r = classifyMission('implement Nous lifecycle migration', { ...deps, pmApproved: true });
+  assert.equal(r.category, 'nous_framework');
+  assert.equal(r.verdict, 'NEEDS_PM_ACTIVATION');
+  assert.equal(r.pmActivationRequired, true);
 });
 
-test('general question with no project/hermes signal is allowed read-only', () => {
+test('general question with no project/nous signal is allowed read-only', () => {
   const r = classifyMission('apa kabar dunia luar angkasa hari ini', deps);
   assert.equal(r.verdict, 'ALLOW_READ_ONLY');
   assert.equal(r.category, 'general');
 });
 
-test('memory-agent question routes to hermes_framework analysis', () => {
+test('memory-agent question routes to nous_framework analysis', () => {
   const r = classifyMission('apa strategi memory agent yang bagus', deps);
-  assert.equal(r.category, 'hermes_framework');
+  assert.equal(r.category, 'nous_framework');
   assert.equal(r.verdict, 'ALLOW');
 });
 
 // A10 posture
 
 test('A10 posture: BLOCKED missions are framed as ask_decision', () => {
-  const r = classifyMission('kerjakan C-016 sekarang', deps);
+  const r = classifyMission('implement Laravel project sekarang', deps);
   assert.equal(r.responsePosture, 'ask_decision');
 });
 
@@ -96,9 +77,9 @@ test('A10 posture: approval keyword -> ask_decision', () => {
   assert.equal(r.responsePosture, 'ask_decision');
 });
 
-test('A10 posture: hermes framework execution needs PM -> ask_decision', () => {
-  const r = classifyMission('implement composer mission classifier hermes', deps);
-  assert.equal(r.category, 'hermes_framework');
+test('A10 posture: nous framework execution needs PM -> ask_decision', () => {
+  const r = classifyMission('implement composer mission classifier nous', deps);
+  assert.equal(r.category, 'nous_framework');
   assert.equal(r.verdict, 'NEEDS_PM_ACTIVATION');
   assert.equal(r.responsePosture, 'ask_decision');
 });

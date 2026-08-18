@@ -1,5 +1,5 @@
 /**
- * Chronalyn-Hermes memory hybrid (Phase 4) — Postgres only.
+ * Chronalyn-Nous memory hybrid (Phase 4) — Postgres only.
  *
  * Policy:
  *   NORMAL TURN  -> memory_retain
@@ -225,7 +225,7 @@ export type MemoryForgetInput = {
 };
 
 export type MemoryHybridDeps = {
-  hermesRoot: string;
+  nousRoot: string;
   defaultProjectSlug: string;
   /** Inject for tests */
   getPool?: typeof getPool;
@@ -252,11 +252,11 @@ const RECORD_CLASSES = new Set<MemoryRecordClass>(['briefing', 'decision', 'cont
 function dbSkipped(contract: string): MemoryDbFail {
   return {
     ok: false,
-    error: 'db: skipped — HERMES_DATABASE_URL not set or pool unavailable',
+    error: 'db: skipped — NOUS_DATABASE_URL not set or pool unavailable',
     contract,
     db: {
       status: 'skipped',
-      note: 'db: skipped — HERMES_DATABASE_URL not set or pool unavailable; memory hybrid requires Postgres',
+      note: 'db: skipped — NOUS_DATABASE_URL not set or pool unavailable; memory hybrid requires Postgres',
     },
   };
 }
@@ -288,7 +288,7 @@ function decisionAuthorityIdRequiredReject(contract: string): MemoryDbFail & { r
 
 export function isMemoryForgetEnabled(env: NodeJS.ProcessEnv = process.env, override?: boolean): boolean {
   if (typeof override === 'boolean') return override;
-  const raw = (env.HERMES_MEMORY_FORGET_ENABLED || env.HERMES_MEMORY_FORGET || '').trim().toLowerCase();
+  const raw = (env.NOUS_MEMORY_FORGET_ENABLED || env.NOUS_MEMORY_FORGET || '').trim().toLowerCase();
   return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
 }
 
@@ -1182,7 +1182,7 @@ export async function memoryCheckpoint(
   } else {
     const inspectFn = deps.inspectEvidence ?? inspectEvidence;
     const inspectDeps: EvidenceInspectDeps = {
-      hermesRoot: deps.hermesRoot,
+      nousRoot: deps.nousRoot,
       artifactRegistry: deps.artifactRegistry ?? {
         getCase: () => null,
       },
@@ -1635,7 +1635,7 @@ function forgetDisabledReject(contract: string): MemoryDbFail & { reason: string
   return {
     ok: false,
     error:
-      'memory forget is disabled (set HERMES_MEMORY_FORGET_ENABLED=true to enable). Safe reject — no records changed.',
+      'memory forget is disabled (set NOUS_MEMORY_FORGET_ENABLED=true to enable). Safe reject — no records changed.',
     contract,
     db: { status: 'skipped', note: 'forget disabled by env/flag' },
     reason: 'forget_disabled',

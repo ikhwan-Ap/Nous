@@ -11,7 +11,7 @@ let pool: pg.Pool | null = null;
 let poolUrl = '';
 
 function getPool(databaseUrl: string): pg.Pool {
-  if (!databaseUrl) throw new Error('HERMES_DATABASE_URL is required');
+  if (!databaseUrl) throw new Error('NOUS_DATABASE_URL is required');
   if (pool && poolUrl === databaseUrl) return pool;
   if (pool) pool.end().catch(() => undefined);
   pool = new Pool({ connectionString: databaseUrl, max: 4, idleTimeoutMillis: 30_000 });
@@ -33,7 +33,7 @@ export async function closeControlRoomPool(): Promise<void> {
 
 export function validateProjectSlug(slug: string): string {
   const normalized = slug.trim().toLowerCase();
-  if (normalized === '_hermes') return normalized;
+  if (normalized === '_nous') return normalized;
   if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(normalized)) {
     throw new Error('slug must match ^[a-z0-9][a-z0-9_-]{1,63}$');
   }
@@ -86,8 +86,8 @@ function unique(values: string[]): string[] {
   return [...new Set(values)];
 }
 
-export function detectProjectStack(hermesRoot: string, projectSlug: string): ProjectStackInfo {
-  return detectProjectStackAt(join(hermesRoot, '..', projectSlug));
+export function detectProjectStack(nousRoot: string, projectSlug: string): ProjectStackInfo {
+  return detectProjectStackAt(join(nousRoot, '..', projectSlug));
 }
 
 export function detectProjectStackAt(root: string): ProjectStackInfo {
@@ -169,21 +169,21 @@ function slugFromPath(path: string): string {
   return validateProjectSlug(basename(path).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'project');
 }
 
-export function projectsRoot(hermesRoot: string): string {
-  return resolve(process.env.HERMES_PROJECTS_ROOT || resolve(hermesRoot, '..', '..'));
+export function projectsRoot(nousRoot: string): string {
+  return resolve(process.env.NOUS_PROJECTS_ROOT || resolve(nousRoot, '..', '..'));
 }
 
-export function projectRuntimeDir(hermesRoot: string, projectSlug: string): string {
-  return join(hermesRoot, 'projects', validateProjectSlug(projectSlug), 'runtime');
+export function projectRuntimeDir(nousRoot: string, projectSlug: string): string {
+  return join(nousRoot, 'projects', validateProjectSlug(projectSlug), 'runtime');
 }
 
-export function projectRuntimeProfilePath(hermesRoot: string, projectSlug: string): string {
-  return join(projectRuntimeDir(hermesRoot, projectSlug), 'profile.json');
+export function projectRuntimeProfilePath(nousRoot: string, projectSlug: string): string {
+  return join(projectRuntimeDir(nousRoot, projectSlug), 'profile.json');
 }
 
-export function writeProjectRuntimeProfile(hermesRoot: string, input: { slug: string; name: string; root: string; stack: ProjectStackInfo }): string {
+export function writeProjectRuntimeProfile(nousRoot: string, input: { slug: string; name: string; root: string; stack: ProjectStackInfo }): string {
   const slug = validateProjectSlug(input.slug);
-  const file = projectRuntimeProfilePath(hermesRoot, slug);
+  const file = projectRuntimeProfilePath(nousRoot, slug);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify({
     slug,
@@ -199,15 +199,15 @@ export function writeProjectRuntimeProfile(hermesRoot: string, input: { slug: st
   return file;
 }
 
-function resolveImportPath(hermesRoot: string, inputPath: string): string {
-  const root = projectsRoot(hermesRoot);
-  const legacyRoot = resolve(hermesRoot, '..');
+function resolveImportPath(nousRoot: string, inputPath: string): string {
+  const root = projectsRoot(nousRoot);
+  const legacyRoot = resolve(nousRoot, '..');
   const target = isAbsolute(inputPath)
     ? resolve(inputPath)
     : (existsSync(resolve(root, inputPath)) ? resolve(root, inputPath) : resolve(legacyRoot, inputPath));
   if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error('path must be an existing directory');
-  const hermes = resolve(hermesRoot);
-  if (relative(hermes, target).startsWith('..') === false) throw new Error('refusing to import Hermes internal path as external project');
+  const nous = resolve(nousRoot);
+  if (relative(nous, target).startsWith('..') === false) throw new Error('refusing to import Nous internal path as external project');
   return target;
 }
 
@@ -220,8 +220,8 @@ function topicFromStack(info: ProjectStackInfo): TopicImportInput[] {
   return [...byTopic.values()].slice(0, 20);
 }
 
-export function buildProjectImportFromPath(hermesRoot: string, input: ProjectPathImportInput): ProjectImportInput & { root: string; stack: ProjectStackInfo } {
-  const root = resolveImportPath(hermesRoot, input.path);
+export function buildProjectImportFromPath(nousRoot: string, input: ProjectPathImportInput): ProjectImportInput & { root: string; stack: ProjectStackInfo } {
+  const root = resolveImportPath(nousRoot, input.path);
   const stack = detectProjectStackAt(root);
   return {
     slug: input.slug || slugFromPath(root),
@@ -232,7 +232,7 @@ export function buildProjectImportFromPath(hermesRoot: string, input: ProjectPat
   };
 }
 
-export async function listProjects(databaseUrl: string, hermesRoot?: string): Promise<Array<{ slug: string; name: string; topicCount: number; stack?: string; languages?: string[]; frameworks?: string[]; markers?: string[]; rootExists?: boolean }>> {
+export async function listProjects(databaseUrl: string, nousRoot?: string): Promise<Array<{ slug: string; name: string; topicCount: number; stack?: string; languages?: string[]; frameworks?: string[]; markers?: string[]; rootExists?: boolean }>> {
   return withClient(databaseUrl, async (client) => {
     const res = await client.query<{ slug: string; name: string; topic_count: string }>(
       `SELECT p.slug, p.name, COUNT(t.id)::int as topic_count
@@ -242,7 +242,7 @@ export async function listProjects(databaseUrl: string, hermesRoot?: string): Pr
        ORDER BY p.name`,
     );
     return res.rows.map((row) => {
-      const stackInfo = hermesRoot ? detectProjectStack(hermesRoot, row.slug) : null;
+      const stackInfo = nousRoot ? detectProjectStack(nousRoot, row.slug) : null;
       return {
         slug: row.slug,
         name: row.name,
@@ -329,12 +329,12 @@ export function validateAuditEvent(input: unknown): AuditEventInput {
   return event;
 }
 
-export function auditLedgerPath(hermesRoot: string): string {
-  return join(hermesRoot, 'audit', 'ledger.jsonl');
+export function auditLedgerPath(nousRoot: string): string {
+  return join(nousRoot, 'audit', 'ledger.jsonl');
 }
 
-export function projectRuntimeAuditLedgerPath(hermesRoot: string, projectSlug: string): string {
-  return join(hermesRoot, 'projects', validateProjectSlug(projectSlug), 'runtime', 'audit', 'ledger.jsonl');
+export function projectRuntimeAuditLedgerPath(nousRoot: string, projectSlug: string): string {
+  return join(nousRoot, 'projects', validateProjectSlug(projectSlug), 'runtime', 'audit', 'ledger.jsonl');
 }
 
 function parseAuditLedger(file: string): Array<Record<string, unknown>> {
@@ -374,9 +374,9 @@ function appendUniqueAuditEvents(file: string, events: Array<Record<string, unkn
   return written;
 }
 
-export function refreshAuditAggregate(hermesRoot: string): { path: string; events: number; skipped: string[] } {
-  const projectsDir = join(hermesRoot, 'projects');
-  const aggregate = auditLedgerPath(hermesRoot);
+export function refreshAuditAggregate(nousRoot: string): { path: string; events: number; skipped: string[] } {
+  const projectsDir = join(nousRoot, 'projects');
+  const aggregate = auditLedgerPath(nousRoot);
   const events: Array<Record<string, unknown>> = [];
   const skipped: string[] = [];
   if (existsSync(projectsDir)) {
@@ -386,7 +386,7 @@ export function refreshAuditAggregate(hermesRoot: string): { path: string; event
         skipped.push(entry.name);
         continue;
       }
-      events.push(...parseAuditLedger(projectRuntimeAuditLedgerPath(hermesRoot, entry.name)));
+      events.push(...parseAuditLedger(projectRuntimeAuditLedgerPath(nousRoot, entry.name)));
     }
   }
   events.sort((a, b) => String(a.ts || '').localeCompare(String(b.ts || '')));
@@ -394,8 +394,8 @@ export function refreshAuditAggregate(hermesRoot: string): { path: string; event
   return { path: aggregate, events: events.length, skipped };
 }
 
-export function migrateLegacyAuditLedger(hermesRoot: string, fallbackProjectSlug = 'global'): { sourcePath: string; aggregatePath: string; read: number; written: number; projects: Record<string, number> } {
-  const sourcePath = auditLedgerPath(hermesRoot);
+export function migrateLegacyAuditLedger(nousRoot: string, fallbackProjectSlug = 'global'): { sourcePath: string; aggregatePath: string; read: number; written: number; projects: Record<string, number> } {
+  const sourcePath = auditLedgerPath(nousRoot);
   const legacy = parseAuditLedger(sourcePath).filter((event) => !event.malformed);
   const projects: Record<string, Array<Record<string, unknown>>> = {};
   for (const raw of legacy) {
@@ -407,30 +407,30 @@ export function migrateLegacyAuditLedger(hermesRoot: string, fallbackProjectSlug
   let written = 0;
   const projectCounts: Record<string, number> = {};
   for (const [projectSlug, events] of Object.entries(projects)) {
-    const count = appendUniqueAuditEvents(projectRuntimeAuditLedgerPath(hermesRoot, projectSlug), events);
+    const count = appendUniqueAuditEvents(projectRuntimeAuditLedgerPath(nousRoot, projectSlug), events);
     projectCounts[projectSlug] = count;
     written += count;
   }
-  const aggregate = refreshAuditAggregate(hermesRoot);
+  const aggregate = refreshAuditAggregate(nousRoot);
   return { sourcePath, aggregatePath: aggregate.path, read: legacy.length, written, projects: projectCounts };
 }
 
-export function writeAuditEvent(hermesRoot: string, event: AuditEventInput): { accepted: true; path: string; aggregatePath: string; event: AuditEventInput & { ts: string } } {
+export function writeAuditEvent(nousRoot: string, event: AuditEventInput): { accepted: true; path: string; aggregatePath: string; event: AuditEventInput & { ts: string } } {
   const projectSlug = event.projectSlug ? validateProjectSlug(event.projectSlug) : 'global';
-  const file = projectRuntimeAuditLedgerPath(hermesRoot, projectSlug);
+  const file = projectRuntimeAuditLedgerPath(nousRoot, projectSlug);
   mkdirSync(dirname(file), { recursive: true });
   const entry = { ts: new Date().toISOString(), ...event, projectSlug };
   appendFileSync(file, `${JSON.stringify(entry)}\n`, 'utf8');
-  refreshAuditAggregate(hermesRoot);
-  return { accepted: true, path: file, aggregatePath: auditLedgerPath(hermesRoot), event: entry };
+  refreshAuditAggregate(nousRoot);
+  return { accepted: true, path: file, aggregatePath: auditLedgerPath(nousRoot), event: entry };
 }
 
-export function readAuditEvents(hermesRoot: string, limit = 50, projectSlug?: string): Array<Record<string, unknown>> {
+export function readAuditEvents(nousRoot: string, limit = 50, projectSlug?: string): Array<Record<string, unknown>> {
   const safeLimit = Math.max(1, Math.min(500, limit));
-  const projectEvents = projectSlug ? parseAuditLedger(projectRuntimeAuditLedgerPath(hermesRoot, projectSlug)) : [];
+  const projectEvents = projectSlug ? parseAuditLedger(projectRuntimeAuditLedgerPath(nousRoot, projectSlug)) : [];
   const aggregateEvents = projectSlug && projectEvents.length
     ? projectEvents
-    : parseAuditLedger(auditLedgerPath(hermesRoot));
+    : parseAuditLedger(auditLedgerPath(nousRoot));
   const filtered = projectSlug
     ? aggregateEvents.filter((event) => !event.projectSlug || event.projectSlug === projectSlug)
     : aggregateEvents;
@@ -455,20 +455,20 @@ export async function riskLogs(databaseUrl: string, projectSlug?: string, limit 
   });
 }
 
-export function controlRoomHealth(hermesRoot: string, activeProject: string, databaseUrl: string): { status: string; activeProject: string; runtime: ReturnType<typeof runtimeStateSummary>; local: Record<string, boolean>; safe: boolean } {
+export function controlRoomHealth(nousRoot: string, activeProject: string, databaseUrl: string): { status: string; activeProject: string; runtime: ReturnType<typeof runtimeStateSummary>; local: Record<string, boolean>; safe: boolean } {
   const rt = runtimeStateSummary();
   const local = {
     databaseConfigured: Boolean(databaseUrl),
-    auditDirectory: existsSync(join(hermesRoot, 'audit')),
-    backupDirectory: existsSync(join(hermesRoot, 'backups', 'postgresql')),
-    n8nWorkflowDirectory: existsSync(join(hermesRoot, 'docs', 'guides', 'n8n')),
+    auditDirectory: existsSync(join(nousRoot, 'audit')),
+    backupDirectory: existsSync(join(nousRoot, 'backups', 'postgresql')),
+    n8nWorkflowDirectory: existsSync(join(nousRoot, 'docs', 'guides', 'n8n')),
   };
   const safe = rt.autonomousExecution === false && rt.writeAccess === false;
   return { status: safe ? 'ok' : 'blocked', activeProject, runtime: rt, local, safe };
 }
 
-export function backupStatus(hermesRoot: string): { exists: boolean; count: number; newest: string | null; newestAgeHours: number | null } {
-  const dir = join(hermesRoot, 'backups', 'postgresql');
+export function backupStatus(nousRoot: string): { exists: boolean; count: number; newest: string | null; newestAgeHours: number | null } {
+  const dir = join(nousRoot, 'backups', 'postgresql');
   if (!existsSync(dir)) return { exists: false, count: 0, newest: null, newestAgeHours: null };
   const files = readdirSorted(dir).filter((file) => file.endsWith('.sql') || file.endsWith('.sql.gz'));
   if (files.length === 0) return { exists: true, count: 0, newest: null, newestAgeHours: null };
@@ -487,14 +487,14 @@ function redactToken(token: string): string {
 }
 
 // ========================================
-// Learning Loop: Ingest audit events into Hermes memory
+// Learning Loop: Ingest audit events into Nous memory
 // ========================================
 // n8n posts audit events to /api/audit/events. Beforehand we only appended to
 // audit/ledger.jsonl (file). This bridge persists those events into memory
-// (assistant_feedback / assistant_knowledge) at low trust tiers so Hermes v2
+// (assistant_feedback / assistant_knowledge) at low trust tiers so Nous v2
 // stays aware of what n8n is doing without becoming canonical truth.
 //
-// Trust posture (sesuai HERMES_PM_QA_CLEAN_FULL_SUMMARY paragraf 20-21):
+// Trust posture (sesuai NOUS_PM_QA_CLEAN_FULL_SUMMARY paragraf 20-21):
 // - metadata_index (Tier 2) for ops_metrics
 // - llm_general    (Tier 1) for n8n PASS answer summaries
 // - feedback only  for tier decisions (BLOCKED / PM_REVIEW / DISCUSS)
@@ -509,7 +509,7 @@ export interface LearningLoopOutcome {
 }
 
 function isLearningLoopEnabled(): boolean {
-  const flag = (process.env.HERMES_LEARNING_LOOP_ENABLED || 'true').toLowerCase().trim();
+  const flag = (process.env.NOUS_LEARNING_LOOP_ENABLED || 'true').toLowerCase().trim();
   return flag !== 'false' && flag !== '0' && flag !== 'off';
 }
 
@@ -670,7 +670,7 @@ export async function ingestAuditEventToMemory(
 
 export async function learningLoopStatus(
   databaseUrl: string,
-  hermesRoot: string,
+  nousRoot: string,
   projectSlug?: string,
 ): Promise<{
   enabled: boolean;
@@ -687,7 +687,7 @@ export async function learningLoopStatus(
 
   let auditEventsLast24h = 0;
   try {
-    const events = readAuditEvents(hermesRoot, 500);
+    const events = readAuditEvents(nousRoot, 500);
     const cutoff = Date.now() - 24 * 3600 * 1000;
     for (const e of events) {
       const ts = typeof e.ts === 'string' ? Date.parse(e.ts) : NaN;

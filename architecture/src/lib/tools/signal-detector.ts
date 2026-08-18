@@ -61,7 +61,10 @@ export function detectSignal(input: SignalDetectionInput): SignalDetectionResult
   return {
     tier,
     handler: handlerFor(tier),
-    shouldCompress: tier === 'SIGNAL_HEAVY' || tier === 'SIGNAL_CRITICAL',
+    shouldCompress:
+      tier === 'SIGNAL_HEAVY'
+      || tier === 'SIGNAL_CRITICAL'
+      || inputSize >= 10_000,
     maxRoles: maxRolesFor(tier),
     estimatedTokens: estimateTokens(tier, inputSize),
     reason: buildReason(tier, matchedRules, inputSize),
@@ -166,11 +169,11 @@ function resolveTier(
   if (hasMechanicalRule) return 'SIGNAL_MECHANICAL';
 
   const hasHeavyRule = matchedRules.some((r) => r.rule.tier === 'SIGNAL_HEAVY');
-  if (hasHeavyRule || inputSize > 10000) return 'SIGNAL_HEAVY';
+  if (hasHeavyRule) return 'SIGNAL_HEAVY';
   if (route?.complexity === 'high') return 'SIGNAL_HEAVY';
 
   const hasMediumRule = matchedRules.some((r) => r.rule.tier === 'SIGNAL_MEDIUM');
-  if (hasMediumRule || inputSize > 1000) return 'SIGNAL_MEDIUM';
+  if (hasMediumRule) return 'SIGNAL_MEDIUM';
   if (route?.complexity === 'medium') return 'SIGNAL_MEDIUM';
 
   return 'SIGNAL_LIGHT';

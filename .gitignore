@@ -3,11 +3,11 @@
 !.env.example
 node_modules/
 data/telegram-sessions/
-config/hermes-llm.json
-data/hermes_gate_state.json
-config/hermes-llm.json.bak
+config/nous-llm.json
+data/nous_gate_state.json
+config/nous-llm.json.bak
 *.log
-hermes-server.log
+nous-server.log
 flowise-foreground.log
 flowise.log
 cloudflared.err
@@ -16,7 +16,7 @@ cloudflared.out
 .n8n-workflow-imported-v2
 
 # ── Runtime blocklist: local machine state (not source-of-truth) ──
-# Nous/Hermes runtime lives in %LOCALAPPDATA%\hermes; track sanitized configs only in runtime-config/.
+# Nous runtime state belongs outside the repository; only source-owned examples are tracked.
 
 # auth / secrets (local credentials, never source)
 config.yaml
@@ -65,7 +65,7 @@ channel_directory.json
 processes.json
 
 # runtime history
-.hermes_history
+.nous_history
 .update_check
 
 # skills meta
@@ -82,27 +82,27 @@ processes.json
 __pycache__/
 
 # === Runtime/log junk (added 2026-06-19) — regenerable, not source ===
-hermes-mcp.err
-hermes-mcp.out
+nous-mcp.err
+nous-mcp.out
 data/compression-cache/
-data/hermes_gate_state.json
-# malformed path-join bug dir (Windows HERMES_ROOT join without separator)
-ApplaragonwwwJS-Projecthermes/
+data/nous_gate_state.json
+# malformed path-join bug dir (Windows NOUS_ROOT join without separator)
+ApplaragonwwwJS-Projectnous/
 
 # === Artifact lifecycle (added 2026-06-21) ===
-# See projects/_hermes/business_flow_briefs/hermes-v2-artifact-lifecycle.md
-# Layer 1 — Hermes runtime spool (raw, regenerable, NEVER git)
+# See projects/_nous/business_flow_briefs/nous-v2-artifact-lifecycle.md
+# Layer 1 — Nous runtime spool (raw, regenerable, NEVER git)
 audit/ledger.jsonl
 config/project-profiles.json
 model-llm.txt
-Hermes/.registry/
-Hermes/evidence/
-Hermes/tmp/
-Hermes/registry/
-architecture/scripts/hermes/Hermes/
-architecture/scripts/hermes/data/
-.hermes/runs/
-.hermes/
+Nous/.registry/
+Nous/evidence/
+Nous/tmp/
+Nous/registry/
+architecture/scripts/nous/Nous/
+architecture/scripts/nous/data/
+.nous/runs/
+.nous/
 projects/
 # Local cache/control-state only; project-scoped runtime belongs in projects/<slug>/runtime/.
 data/
@@ -123,20 +123,25 @@ config/*.bak-*
 .cline/
 .cursor/
 
-# Claude Code local settings (may contain test credentials in permission rules)
+# Claude Code local settings and generated agent worktrees
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
+.claude/worktrees/
+
+# Agent/apply scratch and tool caches
+.superpowers/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.apply-backup-*/
+.git_disabled/
 
 # Dev utility scripts with hardcoded local creds
 architecture/count_db.mjs
 
-# === Generated audit / research artifacts (local, not source) ===
-topic/adjustment-topic/
-
 # === Build artifacts (Phase 1 — clean build artifact policy) ===
 dist/
 .vite/
-tmp/
 tmp_*.py
 # One-time migration runner (not source)
-architecture/scripts/hermes/run-migration.cjs
+architecture/scripts/nous/run-migration.cjs

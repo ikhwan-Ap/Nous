@@ -34,7 +34,7 @@ interface BrowserTask {
   updatedAt: string;
 }
 
-interface StoredHermesEvent {
+interface StoredNousEvent {
   id: string;
   eventType: string;
   payload: unknown;
@@ -47,7 +47,7 @@ interface TasksResponse {
 }
 
 interface ActivityResponse {
-  events: StoredHermesEvent[];
+  events: StoredNousEvent[];
   count: number;
 }
 
@@ -105,7 +105,7 @@ function TaskCard({
   onOpen,
 }: {
   task: BrowserTask;
-  latestEvent?: StoredHermesEvent;
+  latestEvent?: StoredNousEvent;
   onOpen: () => void;
 }) {
   const latestMessage = latestEvent ? payloadMessage(latestEvent.payload) : '';

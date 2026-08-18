@@ -1,6 +1,4 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { readFileSync } from 'fs';
-import { extname, join } from 'path';
 import { corsHeaders } from '../lib/http/cors.js';
 import { HttpError } from '../lib/http/errors.js';
 import { readJson } from '../lib/http/json.js';
@@ -20,32 +18,11 @@ export interface DashboardRouteContext {
   dashboardEvidencePayload: () => unknown;
   dashboardSettingsPayload: () => unknown;
   landingHtml?: () => string;
-  dashboardDir?: string;
 }
 
 function html(req: IncomingMessage, res: ServerResponse, ctx: DashboardRouteContext, status: number, body: string, contentType = 'text/html; charset=utf-8') {
   res.writeHead(status, corsHeaders(req, ctx.allowedOrigins, { 'Content-Type': contentType, 'Cache-Control': 'no-store' }));
   res.end(body);
-}
-
-function analyticsDashboardHtml(ctx: DashboardRouteContext): string {
-  try {
-    return readFileSync(join(ctx.dashboardDir ?? '', 'index.html'), 'utf8');
-  } catch {
-    return '<!doctype html><html><head><title>Hermes Dashboard</title></head><body style="background:#0a0e14;color:#e2e8f0;font-family:system-ui;padding:40px"><h1>Dashboard not found</h1><p style="color:#94a3b8">Missing dashboard/index.html. Rebuild dashboard assets.</p></body></html>';
-  }
-}
-
-function serveStatic(pathname: string, ctx: DashboardRouteContext): { body: string; contentType: string } | null {
-  const normalized = pathname.replace(/^\/dashboard\//, '').replace(/\.\./g, '');
-  const allowed = ['index.html', 'dashboard.css', 'dashboard.js', 'dashboard-memory-graph.js'];
-  if (!allowed.includes(normalized)) return null;
-  try {
-    const body = readFileSync(join(ctx.dashboardDir ?? '', normalized), 'utf8');
-    const ext = extname(normalized);
-    const mimes: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8' };
-    return { body, contentType: mimes[ext] || 'text/plain' };
-  } catch { return null; }
 }
 
 function json(req: IncomingMessage, res: ServerResponse, ctx: DashboardRouteContext, status: number, payload: unknown) {
@@ -69,18 +46,6 @@ export async function routeDashboard(req: IncomingMessage, res: ServerResponse, 
 
   if (req.method === 'GET' && (path === '/' || path === '/index.html') && ctx.landingHtml) {
     html(req, res, ctx, 200, ctx.landingHtml());
-    return true;
-  }
-
-  if (req.method === 'GET' && (path === '/dashboard' || path === '/dashboard.html' || path === '/dashboard/')) {
-    html(req, res, ctx, 200, analyticsDashboardHtml(ctx));
-    return true;
-  }
-
-  if (req.method === 'GET' && path.startsWith('/dashboard/')) {
-    const static_ = serveStatic(path.split('?')[0], ctx);
-    if (static_) html(req, res, ctx, 200, static_.body, static_.contentType);
-    else html(req, res, ctx, 404, 'not found', 'text/plain');
     return true;
   }
 

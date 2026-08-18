@@ -140,7 +140,7 @@ test('durable advisor-stage projection strips answer, errors, attempts, and exec
 test('durable composer projection keeps aggregate facts without answers, findings, or source excerpts', () => {
   const durable = projectDurableComposerResult({
     mode: 'batch_audit',
-    projectSlug: 'hermes',
+    projectSlug: 'nous',
     filesMatched: 2,
     roles: ['reviewer'],
     severityCounts: { high: 1 },

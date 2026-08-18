@@ -74,9 +74,9 @@ test('context-lock: dispatch honest frozen=false; in-process frozen=true', () =>
 
 test('context-lock: async freeze digest stable + worker loads snapshot', () => {
   clearPinnedContextPacks();
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'hermes-freeze-'));
+  const nousRoot = mkdtempSync(join(tmpdir(), 'nous-freeze-'));
   try {
-    const projectSlug = 'hermes';
+    const projectSlug = 'nous';
     const caseId = 'case-freeze-stable-1';
     const intentDigest = computeContextIntentDigest({
       question: 'review context lock',
@@ -87,7 +87,7 @@ test('context-lock: async freeze digest stable + worker loads snapshot', () => {
     });
     const packText = ['## Case Packet', 'review context lock', '## Evidence', 'stable-body-v1'].join('\n');
     const frozen = freezeContextAtDispatch({
-      hermesRoot,
+      nousRoot,
       projectSlug,
       caseId,
       intentDigest,
@@ -108,7 +108,7 @@ test('context-lock: async freeze digest stable + worker loads snapshot', () => {
 
     // Digest stability: rewrite same content → same digest
     const again = freezeContextAtDispatch({
-      hermesRoot,
+      nousRoot,
       projectSlug,
       caseId: 'case-freeze-stable-2',
       intentDigest,
@@ -138,17 +138,17 @@ test('context-lock: async freeze digest stable + worker loads snapshot', () => {
     assert.equal(refused.context, packText);
   } finally {
     clearPinnedContextPacks();
-    rmSync(hermesRoot, { recursive: true, force: true });
+    rmSync(nousRoot, { recursive: true, force: true });
   }
 });
 
 test('context-lock: async freeze propagates contextTruncated; refuses tampered snapshot', () => {
   clearPinnedContextPacks();
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'hermes-freeze-trunc-'));
+  const nousRoot = mkdtempSync(join(tmpdir(), 'nous-freeze-trunc-'));
   try {
-    const written = writeContextSnapshot(hermesRoot, 'hermes', {
+    const written = writeContextSnapshot(nousRoot, 'nous', {
       caseId: 'case-trunc-1',
-      projectSlug: 'hermes',
+      projectSlug: 'nous',
       intentDigest: 'intentdigest0001',
       context: 'truncated-pack-body',
       contextTruncated: true,
@@ -166,7 +166,7 @@ test('context-lock: async freeze propagates contextTruncated; refuses tampered s
     assert.equal(lock.warning, null);
 
     // Tamper file → load refuses (never fake frozen content)
-    const path = contextSnapshotPath(hermesRoot, 'hermes', 'case-trunc-1');
+    const path = contextSnapshotPath(nousRoot, 'nous', 'case-trunc-1');
     const raw = JSON.parse(readFileSync(path, 'utf8'));
     raw.context = 'TAMPERED';
     writeFileSync(path, JSON.stringify(raw), 'utf8');
@@ -174,8 +174,8 @@ test('context-lock: async freeze propagates contextTruncated; refuses tampered s
 
     // Empty freeze → honest frozen=false
     const empty = freezeContextAtDispatch({
-      hermesRoot,
-      projectSlug: 'hermes',
+      nousRoot,
+      projectSlug: 'nous',
       caseId: 'case-empty',
       intentDigest: 'intentdigest0001',
       context: '   ',
@@ -185,7 +185,7 @@ test('context-lock: async freeze propagates contextTruncated; refuses tampered s
     assert.match(String(empty.contextLock.warning), /failed|empty/i);
   } finally {
     clearPinnedContextPacks();
-    rmSync(hermesRoot, { recursive: true, force: true });
+    rmSync(nousRoot, { recursive: true, force: true });
   }
 });
 
@@ -196,7 +196,7 @@ test('context-lock: file_review/batch_audit consumable + scan sidecar slice', ()
   assert.equal(modeConsumesAsyncFreeze('team_review'), true);
   assert.equal(modeConsumesAsyncFreeze('unknown_mode'), false);
 
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'hermes-freeze-scan-'));
+  const nousRoot = mkdtempSync(join(tmpdir(), 'nous-freeze-scan-'));
   try {
     const scan = {
       files: ['a.ts', 'b.ts'],
@@ -208,8 +208,8 @@ test('context-lock: file_review/batch_audit consumable + scan sidecar slice', ()
       ],
     };
     const frozen = freezeContextAtDispatch({
-      hermesRoot,
-      projectSlug: 'hermes',
+      nousRoot,
+      projectSlug: 'nous',
       caseId: 'case-scan-1',
       intentDigest: 'intentdigestscan01',
       context: '## Case Packet\nscan freeze\n\n## Scanned Files Evidence\n\n' + scan.evidence,
@@ -238,6 +238,6 @@ test('context-lock: file_review/batch_audit consumable + scan sidecar slice', ()
     assert.match(String(liveLock.warning), /liveEvidenceAppended/i);
   } finally {
     clearPinnedContextPacks();
-    rmSync(hermesRoot, { recursive: true, force: true });
+    rmSync(nousRoot, { recursive: true, force: true });
   }
 });

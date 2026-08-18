@@ -215,7 +215,7 @@ const slowLlm = {
 const timeoutResults = await runParallelComposerChain({
   llm: slowLlm as any,
   artifactRegistry: { createCase: () => 'TEST-ABORT', registerArtifact: () => undefined } as any,
-  hermesRoot: process.cwd(),
+  nousRoot: process.cwd(),
   monorepoRoot: process.cwd(),
   projectSlug: 'test-project',
   databaseUrl: '',
@@ -251,7 +251,7 @@ const noContentLlm = {
 const noContentResults = await runParallelComposerChain({
   llm: noContentLlm as any,
   artifactRegistry: { createCase: () => 'TEST-NO-CONTENT', registerArtifact: () => undefined } as any,
-  hermesRoot: process.cwd(),
+  nousRoot: process.cwd(),
   monorepoRoot: process.cwd(),
   projectSlug: 'test-project',
   databaseUrl: '',
@@ -270,11 +270,11 @@ check(noContentResults[0]?.status === 'parse_error', 'No-content provider comple
 
 // Test 10: Parallel results become durable artifacts and promotable evidence
 console.log('\nTest 10: Parallel durable artifacts and evidence promotion');
-const durableRoot = mkdtempSync(join(tmpdir(), 'hermes-parallel-durable-test-'));
+const durableRoot = mkdtempSync(join(tmpdir(), 'nous-parallel-durable-test-'));
 try {
-  const hermesRoot = join(durableRoot, 'HermesRuntime');
+  const nousRoot = join(durableRoot, 'NousRuntime');
   const monorepoRoot = join(durableRoot, 'repo');
-  const registry = createArtifactRegistry(hermesRoot, monorepoRoot);
+  const registry = createArtifactRegistry(nousRoot, monorepoRoot);
   const caseId = registry.createCase('durable parallel regression', 'test-project');
   const durableLlm = {
     chat: async () => 'fallback durable answer',
@@ -291,7 +291,7 @@ try {
   const durableResults = await runParallelComposerChain({
     llm: durableLlm as any,
     artifactRegistry: registry,
-    hermesRoot,
+    nousRoot,
     monorepoRoot,
     projectSlug: 'test-project',
     databaseUrl: '',

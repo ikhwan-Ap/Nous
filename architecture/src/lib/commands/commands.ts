@@ -1,4 +1,4 @@
-export type GateType = 'READ_CONTEXT' | 'WRITE_TASK' | 'WRITE_DECISION' | 'WRITE_HERMES';
+export type GateType = 'READ_CONTEXT' | 'WRITE_TASK' | 'WRITE_DECISION' | 'WRITE_NOUS';
 
 export type CommandContext = {
   chatId: number | string | undefined;

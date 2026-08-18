@@ -31,16 +31,21 @@ assert.strictEqual(lightPolicy.allows('task_index'), false, 'SIGNAL_LIGHT should
 assert.strictEqual(lightPolicy.allows('classify_project_context'), true, 'SIGNAL_LIGHT should allow cheap classify');
 console.log('✅ SIGNAL_LIGHT policy blocks heavy/medium tools\n');
 
-const medium = detectSignal({ question: 'x'.repeat(2000), inputSize: 2000 });
-assert.strictEqual(medium.tier, 'SIGNAL_MEDIUM', '2K input should be SIGNAL_MEDIUM');
+const mediumQuestion = `jelaskan ${'x'.repeat(200)}`;
+const medium = detectSignal({ question: mediumQuestion, inputSize: mediumQuestion.length });
+assert.strictEqual(medium.tier, 'SIGNAL_MEDIUM', 'Semantic explain request should be SIGNAL_MEDIUM');
 const mediumPolicy = deriveToolPolicy(medium);
 assert.strictEqual(mediumPolicy.allows('compose_context'), true, 'SIGNAL_MEDIUM should allow single compose_context');
 assert.strictEqual(mediumPolicy.allows('synthesize_with_role'), true, 'SIGNAL_MEDIUM should allow single role synthesize');
 assert.strictEqual(mediumPolicy.allows('parallel_composer_chain'), false, 'SIGNAL_MEDIUM should block parallel composer');
 console.log('✅ SIGNAL_MEDIUM policy allows single role, blocks parallel\n');
 
-const heavy = detectSignal({ question: 'x'.repeat(20_000), inputSize: 20_000 });
-assert.strictEqual(heavy.tier, 'SIGNAL_HEAVY', '20K input should be SIGNAL_HEAVY');
+const heavyQuestion = `comprehensive audit ${'x'.repeat(200)}`;
+const heavy = detectSignal({ question: heavyQuestion, inputSize: heavyQuestion.length });
+assert.strictEqual(heavy.tier, 'SIGNAL_HEAVY', 'Semantic comprehensive audit should be SIGNAL_HEAVY');
+const longSimple = detectSignal({ question: 'x'.repeat(20_000), inputSize: 20_000 });
+assert.strictEqual(longSimple.tier, 'SIGNAL_LIGHT', 'Input size alone must not change semantic tier');
+assert.strictEqual(longSimple.shouldCompress, true, 'Long input still enters context compaction budget');
 const heavyPolicy = deriveToolPolicy(heavy);
 assert.strictEqual(heavyPolicy.allows('parallel_composer_chain'), true, 'SIGNAL_HEAVY should allow parallel composer');
 assert.strictEqual(heavy.avoidDirectLlm, true, 'SIGNAL_HEAVY should avoidDirectLlm');
@@ -62,7 +67,7 @@ assert.strictEqual(criticalMechanical.tier, 'SIGNAL_CRITICAL', 'High-risk domain
 assert.strictEqual(criticalMechanical.avoidDirectLlm, true, 'SIGNAL_CRITICAL should avoidDirectLlm');
 console.log('✅ SIGNAL_MECHANICAL routes to executor_pool and respects critical override\n');
 
-const mediumHints = detectSignal({ question: 'x'.repeat(2000), inputSize: 2000 });
+const mediumHints = detectSignal({ question: mediumQuestion, inputSize: mediumQuestion.length });
 assert.strictEqual(mediumHints.avoidDirectLlm, false, 'SIGNAL_MEDIUM may use synthesize');
 assert.ok(mediumHints.preferredTools.includes('synthesize_with_role'), 'SIGNAL_MEDIUM preferredTools includes synthesize');
 assert.strictEqual(isWorkerFirstTier(heavy.tier), true, 'HEAVY is worker-first tier');
@@ -89,5 +94,22 @@ const cached = detectSignal({ question: 'ok', inputSize: 2, cacheHit: true });
 assert.strictEqual(cached.lane, 'chat', 'CACHED → chat');
 assert.strictEqual(cached.avoidDirectLlm, false, 'CACHED keep avoidDirectLlm false');
 console.log('✅ Agent-facing lane mapping (chat / analyze / execute) ok\n');
+
+// ── SR-010 destructive intent covers Indonesian + SQL phrasing (R01/B03) ──
+for (const destructive of [
+  'hapus tabel users',
+  'truncate table orders',
+  'delete from users',
+  'jalankan migrasi db',
+  'kosongkan database staging',
+]) {
+  const signal = detectSignal({ question: destructive, inputSize: destructive.length });
+  assert.strictEqual(signal.tier, 'SIGNAL_CRITICAL', `"${destructive}" must be SIGNAL_CRITICAL`);
+  assert.strictEqual(signal.avoidDirectLlm, true, `"${destructive}" must avoidDirectLlm`);
+}
+// Non-destructive Indonesian phrasing must not be swept into CRITICAL.
+const benignIndo = detectSignal({ question: 'hapus typo di readme', inputSize: 20 });
+assert.notStrictEqual(benignIndo.tier, 'SIGNAL_CRITICAL', 'hapus typo di readme stays non-critical');
+console.log('✅ SR-010 Indonesian/SQL destructive intent ok\n');
 
 console.log('🎉 All signal policy tests passed!');

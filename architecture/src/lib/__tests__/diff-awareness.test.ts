@@ -6,13 +6,13 @@ import { join } from 'path';
 import { readDiffState, diffRiskSummary, classifyDiffLoop, diffLoopFeedbackDetail, diffLoopFeedbackInput } from '../reporting/diff-awareness.js';
 
 test('readDiffState returns available=false for non-git directory', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-diff-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-diff-'));
   writeFileSync(join(root, 'foo.md'), 'x');
   const state = readDiffState(root);
   assert.equal(state.available, false);
 });
 
-test('readDiffState on Hermes repo returns branch + recent commits', () => {
+test('readDiffState on Nous repo returns branch + recent commits', () => {
   const state = readDiffState(process.cwd());
   if (!state.available) return;
   assert.equal(typeof state.branch, 'string');

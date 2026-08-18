@@ -38,7 +38,7 @@ test('package does not expose removed product-intelligence commands', () => {
     'metadata:query',
     'metadata:load',
     'registry:build',
-    'hermes:matrix',
+    'nous:matrix',
     'rag:limited:eval',
     'rag:limited:answer',
   ]) {

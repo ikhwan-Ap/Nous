@@ -9,7 +9,7 @@ import type {
   TaskStatus,
 } from './types.js';
 import { DEFAULT_LOCK_TTL_MS } from './types.js';
-import { emitHermesEvent } from '../events/emit.js';
+import { emitNousEvent } from '../events/emit.js';
 
 const { Pool } = pg;
 
@@ -37,13 +37,15 @@ CREATE TABLE IF NOT EXISTS browser_tasks (
   step_total INT,
   created_by TEXT NOT NULL,
   created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
+  project_id UUID REFERENCES projects(id)
 );
 CREATE INDEX IF NOT EXISTS idx_browser_tasks_status ON browser_tasks (status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_browser_tasks_lock ON browser_tasks (lock_status) WHERE lock_status = 'claimed';
+CREATE INDEX IF NOT EXISTS idx_browser_tasks_project_id ON browser_tasks (project_id);
 `;
 
-function getPool(databaseUrl = process.env.HERMES_DATABASE_URL || ''): PoolLike | null {
+function getPool(databaseUrl = process.env.NOUS_DATABASE_URL || ''): PoolLike | null {
   if (!databaseUrl) return null;
   if (sharedPool && sharedPoolUrl === databaseUrl) return sharedPool;
   if (sharedPool?.end) sharedPool.end().catch(() => undefined);
@@ -59,7 +61,7 @@ export async function closeBrowserTaskPool(): Promise<void> {
   if (pool?.end) await pool.end();
 }
 
-export async function ensureBrowserTasksTable(databaseUrl = process.env.HERMES_DATABASE_URL || ''): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function ensureBrowserTasksTable(databaseUrl = process.env.NOUS_DATABASE_URL || ''): Promise<{ ok: true } | { ok: false; error: string }> {
   const pool = getPool(databaseUrl);
   if (!pool) return { ok: false, error: 'no_database_url' };
   let client: any = null;
@@ -94,8 +96,12 @@ function normalizeTaskRow(row: Record<string, unknown>): BrowserTask {
     createdBy: String(row.created_by),
     createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
     updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+    projectId: (row.project_id as string) ?? null,
   };
 }
+
+/** Subquery fragment for resolving project slug to UUID atomically in SQL. */
+const PROJECT_SLUG_SELECT = `(SELECT id FROM projects WHERE slug = `;
 
 function dbError(message: string, where: string, code = 'TASK_STORE_FAILED'): TaskStoreError {
   return { ok: false, error: { code, message, where } };
@@ -103,26 +109,27 @@ function dbError(message: string, where: string, code = 'TASK_STORE_FAILED'): Ta
 
 export async function createTask(
   input: CreateTaskInput,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; task: BrowserTask } | TaskStoreError> {
   if (!input.selectionId.trim()) return dbError('selectionId is required', 'createTask', 'TASK_INVALID_ARGUMENT');
   if (!input.instruction.trim()) return dbError('instruction is required', 'createTask', 'TASK_INVALID_ARGUMENT');
   if (!input.createdBy.trim()) return dbError('createdBy is required', 'createTask', 'TASK_INVALID_ARGUMENT');
+  if (!input.projectSlug) return dbError('projectSlug is required', 'createTask', 'TASK_INVALID_ARGUMENT');
   const pool = getPool(databaseUrl);
-  if (!pool) return dbError('HERMES_DATABASE_URL not set', 'createTask', 'TASK_DB_UNAVAILABLE');
+  if (!pool) return dbError('NOUS_DATABASE_URL not set', 'createTask', 'TASK_DB_UNAVAILABLE');
   const id = randomUUID();
   let client: any = null;
   try {
     client = await pool.connect();
     const result = await client.query(
-      `INSERT INTO browser_tasks (id, selection_id, instruction, status, priority, created_by, aggregator_case_id, executor_job_id)
-       VALUES ($1, $2, $3, 'pending', $4, $5, $6, $7)
+      `INSERT INTO browser_tasks (id, selection_id, instruction, status, priority, created_by, aggregator_case_id, executor_job_id, project_id)
+       VALUES ($1, $2, $3, 'pending', $4, $5, $6, $7, ${PROJECT_SLUG_SELECT}$8))
        RETURNING *`,
-      [id, input.selectionId, input.instruction, input.priority ?? 'normal', input.createdBy, input.aggregatorCaseId ?? null, input.executorJobId ?? null],
+      [id, input.selectionId, input.instruction, input.priority ?? 'normal', input.createdBy, input.aggregatorCaseId ?? null, input.executorJobId ?? null, input.projectSlug],
     );
     if (!result.rows?.[0]) return dbError('No row returned from INSERT', 'createTask');
     const task = normalizeTaskRow(result.rows[0]);
-    await emitHermesEvent({
+    await emitNousEvent({
       eventType: 'browser:task:created',
       source: 'dashboard',
       subjectType: 'browser_task',
@@ -142,10 +149,11 @@ export async function createTask(
 
 export async function claimTask(
   input: ClaimTaskInput,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; task: BrowserTask } | TaskStoreError> {
   const pool = getPool(databaseUrl);
-  if (!pool) return dbError('HERMES_DATABASE_URL not set', 'claimTask', 'TASK_DB_UNAVAILABLE');
+  if (!pool) return dbError('NOUS_DATABASE_URL not set', 'claimTask', 'TASK_DB_UNAVAILABLE');
+  if (!input.projectSlug) return dbError('projectSlug is required', 'claimTask', 'TASK_INVALID_ARGUMENT');
   const ttl = input.lockTtlMs ?? DEFAULT_LOCK_TTL_MS;
   const lockExpiresAt = new Date(Date.now() + ttl).toISOString();
   let client: any = null;
@@ -161,14 +169,15 @@ export async function claimTask(
            lock_expires_at = $4,
            updated_at = NOW()
        WHERE id = $5
+         AND project_id = ${PROJECT_SLUG_SELECT}$6)
          AND status = 'pending'
          AND (lock_status = 'unclaimed' OR lock_expires_at < NOW())
        RETURNING *`,
-      [input.agentId, input.agentName, input.sessionId, lockExpiresAt, input.taskId],
+      [input.agentId, input.agentName, input.sessionId, lockExpiresAt, input.taskId, input.projectSlug],
     );
     if (!result.rows?.[0]) return dbError('Task not found or already locked', 'claimTask', 'TASK_LOCK_CONTENTION');
     const task = normalizeTaskRow(result.rows[0]);
-    await emitHermesEvent({
+    await emitNousEvent({
       eventType: 'agent:task:claimed',
       source: 'agent',
       subjectType: 'browser_task',
@@ -189,10 +198,12 @@ export async function claimTask(
 export async function releaseTask(
   taskId: string,
   sessionId: string,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  projectSlug: string,
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; task: BrowserTask | null } | TaskStoreError> {
   const pool = getPool(databaseUrl);
-  if (!pool) return dbError('HERMES_DATABASE_URL not set', 'releaseTask', 'TASK_DB_UNAVAILABLE');
+  if (!pool) return dbError('NOUS_DATABASE_URL not set', 'releaseTask', 'TASK_DB_UNAVAILABLE');
+  if (!projectSlug) return dbError('projectSlug is required', 'releaseTask', 'TASK_INVALID_ARGUMENT');
   let client: any = null;
   try {
     client = await pool.connect();
@@ -202,9 +213,9 @@ export async function releaseTask(
            lock_expires_at = NULL,
            status = CASE WHEN status = 'in_progress' THEN 'pending' ELSE status END,
            updated_at = NOW()
-       WHERE id = $1 AND owner_session_id = $2
+       WHERE id = $1 AND owner_session_id = $2 AND project_id = ${PROJECT_SLUG_SELECT}$3)
        RETURNING *`,
-      [taskId, sessionId],
+      [taskId, sessionId, projectSlug],
     );
     return { ok: true, task: result.rows?.[0] ? normalizeTaskRow(result.rows[0]) : null };
   } catch (err) {
@@ -216,10 +227,11 @@ export async function releaseTask(
 
 export async function updateTaskStatus(
   input: UpdateTaskStatusInput,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; task: BrowserTask | null } | TaskStoreError> {
   const pool = getPool(databaseUrl);
-  if (!pool) return dbError('HERMES_DATABASE_URL not set', 'updateTaskStatus', 'TASK_DB_UNAVAILABLE');
+  if (!pool) return dbError('NOUS_DATABASE_URL not set', 'updateTaskStatus', 'TASK_DB_UNAVAILABLE');
+  if (!input.projectSlug) return dbError('projectSlug is required', 'updateTaskStatus', 'TASK_INVALID_ARGUMENT');
   const isTerminal = ['done', 'problem', 'blocked', 'cancelled'].includes(input.status);
   let client: any = null;
   try {
@@ -232,9 +244,9 @@ export async function updateTaskStatus(
            step_total = $4,
            ${isTerminal ? 'lock_status = \'released\', lock_expires_at = NULL, owner_session_id = NULL,' : ''}
            updated_at = NOW()
-       WHERE id = $5 AND owner_session_id = $6
+       WHERE id = $5 AND owner_session_id = $6 AND project_id = ${PROJECT_SLUG_SELECT}$7)
        RETURNING *`,
-      [input.status, input.currentStep ?? null, input.stepIndex ?? null, input.stepTotal ?? null, input.taskId, input.sessionId],
+      [input.status, input.currentStep ?? null, input.stepIndex ?? null, input.stepTotal ?? null, input.taskId, input.sessionId, input.projectSlug],
     );
     return { ok: true, task: result.rows?.[0] ? normalizeTaskRow(result.rows[0]) : null };
   } catch (err) {
@@ -247,10 +259,12 @@ export async function updateTaskStatus(
 export async function heartbeat(
   taskId: string,
   sessionId: string,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  projectSlug: string,
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; task: BrowserTask | null } | TaskStoreError> {
   const pool = getPool(databaseUrl);
-  if (!pool) return dbError('HERMES_DATABASE_URL not set', 'heartbeat', 'TASK_DB_UNAVAILABLE');
+  if (!pool) return dbError('NOUS_DATABASE_URL not set', 'heartbeat', 'TASK_DB_UNAVAILABLE');
+  if (!projectSlug) return dbError('projectSlug is required', 'heartbeat', 'TASK_INVALID_ARGUMENT');
   const ttl = DEFAULT_LOCK_TTL_MS;
   const lockExpiresAt = new Date(Date.now() + ttl).toISOString();
   let client: any = null;
@@ -261,10 +275,11 @@ export async function heartbeat(
        SET lock_expires_at = $1,
            updated_at = NOW()
        WHERE id = $2 AND owner_session_id = $3
+         AND project_id = ${PROJECT_SLUG_SELECT}$4)
          AND lock_status = 'claimed'
          AND lock_expires_at >= NOW()
        RETURNING *`,
-      [lockExpiresAt, taskId, sessionId],
+      [lockExpiresAt, taskId, sessionId, projectSlug],
     );
     return { ok: true, task: result.rows?.[0] ? normalizeTaskRow(result.rows[0]) : null };
   } catch (err) {
@@ -275,18 +290,19 @@ export async function heartbeat(
 }
 
 export async function listTasks(
-  filter?: { status?: TaskStatus; limit?: number },
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  filter?: { status?: TaskStatus; limit?: number; projectSlug?: string },
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; tasks: BrowserTask[] } | TaskStoreError> {
   const pool = getPool(databaseUrl);
-  if (!pool) return dbError('HERMES_DATABASE_URL not set', 'listTasks', 'TASK_DB_UNAVAILABLE');
+  if (!pool) return dbError('NOUS_DATABASE_URL not set', 'listTasks', 'TASK_DB_UNAVAILABLE');
+  if (!filter?.projectSlug) return dbError('projectSlug is required', 'listTasks', 'TASK_INVALID_ARGUMENT');
   let client: any = null;
   try {
     client = await pool.connect();
     const limit = Math.min(filter?.limit ?? 50, 200);
     const result = filter?.status
-      ? await client.query(`SELECT * FROM browser_tasks WHERE status = $1 ORDER BY updated_at DESC LIMIT $2`, [filter.status, limit])
-      : await client.query(`SELECT * FROM browser_tasks ORDER BY updated_at DESC LIMIT $1`, [limit]);
+      ? await client.query(`SELECT * FROM browser_tasks WHERE status = $1 AND project_id = ${PROJECT_SLUG_SELECT}$2) ORDER BY updated_at DESC LIMIT $3`, [filter.status, filter.projectSlug, limit])
+      : await client.query(`SELECT * FROM browser_tasks WHERE project_id = ${PROJECT_SLUG_SELECT}$1) ORDER BY updated_at DESC LIMIT $2`, [filter.projectSlug, limit]);
     return { ok: true, tasks: (result.rows ?? []).map(normalizeTaskRow) };
   } catch (err) {
     return dbError(err instanceof Error ? err.message : String(err), 'listTasks');
@@ -297,14 +313,19 @@ export async function listTasks(
 
 export async function getTask(
   taskId: string,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  projectSlug: string,
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; task: BrowserTask | null } | TaskStoreError> {
   const pool = getPool(databaseUrl);
-  if (!pool) return dbError('HERMES_DATABASE_URL not set', 'getTask', 'TASK_DB_UNAVAILABLE');
+  if (!pool) return dbError('NOUS_DATABASE_URL not set', 'getTask', 'TASK_DB_UNAVAILABLE');
+  if (!projectSlug) return dbError('projectSlug is required', 'getTask', 'TASK_INVALID_ARGUMENT');
   let client: any = null;
   try {
     client = await pool.connect();
-    const result = await client.query(`SELECT * FROM browser_tasks WHERE id = $1`, [taskId]);
+    const result = await client.query(
+      `SELECT * FROM browser_tasks WHERE id = $1 AND project_id = ${PROJECT_SLUG_SELECT}$2)`,
+      [taskId, projectSlug],
+    );
     return { ok: true, task: result.rows?.[0] ? normalizeTaskRow(result.rows[0]) : null };
   } catch (err) {
     return dbError(err instanceof Error ? err.message : String(err), 'getTask');
@@ -314,10 +335,10 @@ export async function getTask(
 }
 
 export async function reconcileStaleLocks(
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; resetCount: number } | TaskStoreError> {
   const pool = getPool(databaseUrl);
-  if (!pool) return dbError('HERMES_DATABASE_URL not set', 'reconcileStaleLocks', 'TASK_DB_UNAVAILABLE');
+  if (!pool) return dbError('NOUS_DATABASE_URL not set', 'reconcileStaleLocks', 'TASK_DB_UNAVAILABLE');
   let client: any = null;
   try {
     client = await pool.connect();

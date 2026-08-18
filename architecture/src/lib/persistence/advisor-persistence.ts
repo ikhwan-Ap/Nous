@@ -21,7 +21,7 @@ let _pool: Pool | null = null;
 let _poolPromise: Promise<Pool | null> | null = null;
 
 async function getPool(): Promise<Pool | null> {
-  const databaseUrl = process.env.HERMES_DATABASE_URL || '';
+  const databaseUrl = process.env.NOUS_DATABASE_URL || '';
   if (!databaseUrl) return null;
   if (_pool) return _pool;
   if (_poolPromise) return _poolPromise;
@@ -61,7 +61,7 @@ async function resolveProjectId(client: any, projectSlug: string): Promise<strin
   if (found.rows[0]?.id) return found.rows[0].id;
   const created = await client.query(
     'INSERT INTO projects (slug, name, type) VALUES ($1, $1, $2) RETURNING id',
-    [projectSlug, 'hermes_v2'],
+    [projectSlug, 'nous_v2'],
   );
   return created.rows[0]?.id ?? null;
 }
@@ -225,7 +225,7 @@ export async function getPersistedAdvisorJob(jobId: string): Promise<any | null>
     const stages = await client.query('SELECT * FROM advisor_stages WHERE job_id=$1 ORDER BY stage_index ASC', [jobId]);
     return job.rows[0] ? { ...job.rows[0], stages: stages.rows } : null;
   } catch (err) {
-    if (process.env.HERMES_DEBUG) console.warn('[advisor-persistence] get job failed:', err instanceof Error ? err.message : String(err));
+    if (process.env.NOUS_DEBUG) console.warn('[advisor-persistence] get job failed:', err instanceof Error ? err.message : String(err));
     return null;
   } finally {
     if (client) try { client.release(); } catch { /* */ }
@@ -241,7 +241,7 @@ export async function listPersistedAdvisorJobs(limit = 20): Promise<any[]> {
     const rows = await client.query('SELECT * FROM advisor_jobs ORDER BY created_at DESC LIMIT $1', [limit]);
     return rows.rows;
   } catch (err) {
-    if (process.env.HERMES_DEBUG) console.warn('[advisor-persistence] list jobs failed:', err instanceof Error ? err.message : String(err));
+    if (process.env.NOUS_DEBUG) console.warn('[advisor-persistence] list jobs failed:', err instanceof Error ? err.message : String(err));
     return [];
   } finally {
     if (client) try { client.release(); } catch { /* */ }

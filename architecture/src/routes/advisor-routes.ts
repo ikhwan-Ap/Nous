@@ -92,7 +92,7 @@ export async function routeAdvisor(req: IncomingMessage, res: ServerResponse, ct
         externalWorkers,
         caseId: caseId ?? null,
         modelOverrides: requestedModelOverrides,
-        note: pmApproved ? 'Hermes v2 advisor accepted with bounded autonomous loop: project-scoped artifacts, allowedFiles-only patches, and per-project write lock.' : 'Hermes v2 direct advisor job accepted. No executor unlock.',
+        note: pmApproved ? 'Nous v2 advisor accepted with bounded autonomous loop: project-scoped artifacts, allowedFiles-only patches, and per-project write lock.' : 'Nous v2 direct advisor job accepted. No executor unlock.',
       });
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
@@ -106,7 +106,7 @@ export async function routeAdvisor(req: IncomingMessage, res: ServerResponse, ct
     try {
       dbJobs = await ctx.listPersistedAdvisorJobs(50);
     } catch (err) {
-      if (process.env.HERMES_DEBUG) console.warn('advisor jobs DB list failed', err instanceof Error ? err.message : String(err));
+      if (process.env.NOUS_DEBUG) console.warn('advisor jobs DB list failed', err instanceof Error ? err.message : String(err));
     }
     const dbIds = new Set(dbJobs.map((job) => job.id));
     const memoryJobs = Array.from(ctx.advisorJobs.values())
@@ -147,7 +147,7 @@ export async function routeAdvisor(req: IncomingMessage, res: ServerResponse, ct
         return true;
       }
     } catch (err) {
-      if (process.env.HERMES_DEBUG) console.warn('advisor job DB detail failed', err instanceof Error ? err.message : String(err));
+      if (process.env.NOUS_DEBUG) console.warn('advisor job DB detail failed', err instanceof Error ? err.message : String(err));
     }
     const job = ctx.advisorJobs.get(id);
     if (!job) {

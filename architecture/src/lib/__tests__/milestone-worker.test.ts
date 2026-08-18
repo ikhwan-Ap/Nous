@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import type { StoredHermesEvent } from '../events/types.js';
+import type { StoredNousEvent } from '../events/types.js';
 import {
   MILESTONE_MEANINGFUL_EVENT_TYPES,
   MILESTONE_SCHEMA_SQL,
@@ -16,14 +16,14 @@ import {
 } from '../lifecycle/milestone-worker.js';
 import { MEMORY_IDEMPOTENCY_KEY_RE } from '../persistence/memory-hybrid.js';
 
-const PROJECT_ID = 'hermes';
+const PROJECT_ID = 'nous';
 
 function event(
   id: string,
   eventType: string,
   payload: unknown,
-  overrides: Partial<StoredHermesEvent> = {},
-): StoredHermesEvent {
+  overrides: Partial<StoredNousEvent> = {},
+): StoredNousEvent {
   return {
     id,
     eventType,
@@ -107,7 +107,7 @@ test('classifyMilestoneEvent returns session_ended_with_progress for host:sessio
 
 test('milestoneIdempotencyKey is stable from event identity and fits idempotency charset', () => {
   const key = milestoneIdempotencyKey(PROJECT_ID, '42', 'started');
-  assert.equal(key, 'milestone:hermes:42:started');
+  assert.equal(key, 'milestone:nous:42:started');
   assert.ok(MEMORY_IDEMPOTENCY_KEY_RE.test(key));
   // Same identity → same key (replay-safe)
   assert.equal(milestoneIdempotencyKey(PROJECT_ID, '42', 'started'), key);
@@ -130,7 +130,7 @@ test('meaningful task transition produces exactly one bounded memory write', () 
   assert.ok(plan.write);
   assert.equal(plan.write.transitionKind, 'started');
   assert.equal(plan.write.projectId, PROJECT_ID);
-  assert.equal(plan.write.idempotencyKey, 'milestone:hermes:1:started');
+  assert.equal(plan.write.idempotencyKey, 'milestone:nous:1:started');
   assert.ok(plan.write.content.length <= MILESTONE_SUMMARY_MAX_CHARS);
   assert.ok(plan.write.content.includes('task-1'));
 });
@@ -324,7 +324,7 @@ test('projectPendingMilestones uses worker-owned cursor, not consumed_at', async
       if (/FROM milestone_projection_cursor/.test(trimmed)) {
         return { rows: [{ last_event_id: '0' }] };
       }
-      if (/FROM hermes_events/.test(trimmed)) {
+      if (/FROM nous_events/.test(trimmed)) {
         return { rows: [{
           id: '1',
           event_type: 'lifecycle:task:updated',
@@ -368,7 +368,7 @@ test('projectPendingMilestones uses worker-owned cursor, not consumed_at', async
 
   const sqls = calls.map((c) => c.sql.trim());
   assert.ok(sqls.some((s) => /FROM milestone_projection_cursor/.test(s)), 'must read worker-owned cursor');
-  assert.equal(sqls.some((s) => /UPDATE hermes_events SET consumed_at/.test(s)), false, 'must NOT write consumed_at');
+  assert.equal(sqls.some((s) => /UPDATE nous_events SET consumed_at/.test(s)), false, 'must NOT write consumed_at');
   assert.ok(sqls.some((s) => /INSERT INTO milestone_projection_cursor/.test(s)), 'must advance worker-owned cursor');
   assert.ok(sqls.some((s) => /INSERT INTO memory_records/.test(s)), 'must write milestone to memory_records');
   const timeout = sqls.indexOf("SET LOCAL lock_timeout = '5s'");

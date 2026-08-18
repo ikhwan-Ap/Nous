@@ -41,7 +41,7 @@ export interface LiveModelResult {
 
 const COMBO_NAMES = new Set([
   'Executor', 'Planner', 'Reviewer', 'Auditor', 'Thinking-agent',
-  'ValueCombo', 'Xiaomi', 'Hermes-Nous', 'Kantor',
+  'ValueCombo', 'Xiaomi', 'Nous-Nous', 'Kantor',
 ]);
 
 export function isAliasOrCombo(modelId: string): boolean {
@@ -52,8 +52,8 @@ export function isAliasOrCombo(modelId: string): boolean {
   return false;
 }
 
-export function loadConfiguredModels(hermesRoot: string, role: string): ConfiguredModel[] {
-  const configPath = join(hermesRoot, 'config', 'hermes-llm.json');
+export function loadConfiguredModels(nousRoot: string, role: string): ConfiguredModel[] {
+  const configPath = join(nousRoot, 'config', 'nous-llm.json');
   if (!existsSync(configPath)) return [];
   const config: DiscoveryConfig = JSON.parse(readFileSync(configPath, 'utf8'));
   const out: ConfiguredModel[] = [];
@@ -104,8 +104,8 @@ export function reconcileModelAvailability(
   });
 }
 
-export function loadDiscoveryConfig(hermesRoot: string): DiscoveryConfig {
-  const configPath = join(hermesRoot, 'config', 'hermes-llm.json');
+export function loadDiscoveryConfig(nousRoot: string): DiscoveryConfig {
+  const configPath = join(nousRoot, 'config', 'nous-llm.json');
   if (!existsSync(configPath)) return {};
   return JSON.parse(readFileSync(configPath, 'utf8'));
 }
@@ -128,7 +128,7 @@ let discoveryCache: Map<string, { snapshot: ModelDiscoverySnapshot; fetchedAt: n
 const CACHE_TTL_MS = 45_000;
 
 export async function modelDiscoverySnapshot(
-  hermesRoot: string,
+  nousRoot: string,
   role: string,
 ): Promise<ModelDiscoverySnapshot> {
   const cached = discoveryCache.get(role);
@@ -136,8 +136,8 @@ export async function modelDiscoverySnapshot(
     return { ...cached.snapshot, cacheAgeSeconds: Math.round((Date.now() - cached.fetchedAt) / 1000) };
   }
 
-  const configured = loadConfiguredModels(hermesRoot, role);
-  const config = loadDiscoveryConfig(hermesRoot);
+  const configured = loadConfiguredModels(nousRoot, role);
+  const config = loadDiscoveryConfig(nousRoot);
   const liveSource = resolveLiveBaseUrl(config);
 
   let live: LiveModelResult;
@@ -164,8 +164,8 @@ export function clearDiscoveryCache(): void {
   discoveryCache = new Map();
 }
 
-export function getAllRoles(hermesRoot: string): string[] {
-  const config = loadDiscoveryConfig(hermesRoot);
+export function getAllRoles(nousRoot: string): string[] {
+  const config = loadDiscoveryConfig(nousRoot);
   const roles = new Set<string>();
   for (const role of Object.keys(config.models || {})) roles.add(role);
   for (const role of Object.keys(config.parallel?.roles || {})) roles.add(role);

@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events';
-import type { PersistableHermesEvent } from './types.js';
+import type { PersistableNousEvent } from './types.js';
 import { isLifecycleEvent } from './types.js';
 
-export type HermesBusEvent = {
+export type NousBusEvent = {
   id?: string;
   eventType: string;
   source: string;
@@ -24,21 +24,21 @@ export type HermesBusEvent = {
   receivedAt?: string;
 };
 
-type BroadcastInput = PersistableHermesEvent & { id?: string };
+type BroadcastInput = PersistableNousEvent & { id?: string };
 
-class HermesEventBus extends EventEmitter {
-  private static instance: HermesEventBus | null = null;
+class NousEventBus extends EventEmitter {
+  private static instance: NousEventBus | null = null;
 
-  static getInstance(): HermesEventBus {
+  static getInstance(): NousEventBus {
     if (!this.instance) {
-      this.instance = new HermesEventBus();
+      this.instance = new NousEventBus();
       this.instance.setMaxListeners(100);
     }
     return this.instance;
   }
 
   broadcast(event: BroadcastInput): void {
-    const normalized: HermesBusEvent = isLifecycleEvent(event)
+    const normalized: NousBusEvent = isLifecycleEvent(event)
       ? {
           id: event.id,
           eventType: event.type,
@@ -65,15 +65,15 @@ class HermesEventBus extends EventEmitter {
     this.emit('*', normalized);
   }
 
-  onEvent<T extends HermesBusEvent>(
+  onEvent<T extends NousBusEvent>(
     eventType: string,
     listener: (event: T) => void,
   ): () => void {
-    this.on(eventType, listener as (event: HermesBusEvent) => void);
-    return () => this.off(eventType, listener as (event: HermesBusEvent) => void);
+    this.on(eventType, listener as (event: NousBusEvent) => void);
+    return () => this.off(eventType, listener as (event: NousBusEvent) => void);
   }
 }
 
-export const hermesBus = HermesEventBus.getInstance();
+export const nousBus = NousEventBus.getInstance();
 
-export { HermesEventBus };
+export { NousEventBus };

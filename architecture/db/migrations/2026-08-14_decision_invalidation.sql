@@ -2,7 +2,7 @@
 -- Task 3: decision supersession and dependency invalidation.
 --
 -- Authority is derived ONLY from ratified decision events in the
--- immutable hermes_events ledger (event_class = 'DECISION_EVENT',
+-- immutable nous_events ledger (event_class = 'DECISION_EVENT',
 -- event_type = 'lifecycle:decision:ratified'). LLM extraction stays
 -- candidate-only and never writes these tables.
 --
@@ -12,8 +12,8 @@
 --   * decision_dependency_edges use (project_id, dependent_kind,
 --     dependent_id, decision_id) as the dedupe key.
 --   * decision_invalidation_cursor is a worker-owned per-project
---     cursor keyed on hermes_events.id. The shared
---     hermes_events.consumed_at column is NEVER consumed here.
+--     cursor keyed on nous_events.id. The shared
+--     nous_events.consumed_at column is NEVER consumed here.
 --
 -- History is immutable: superseded rows are marked, never deleted.
 -- ============================================================
@@ -65,7 +65,7 @@ CREATE INDEX IF NOT EXISTS idx_decision_dependency_edges_dependent
 
 -- Worker-owned cursor: exactly one per project, advances only after the
 -- authority/edge writes for a ledger batch commit. Replay below the cursor
--- is inert; hermes_events.consumed_at is untouched by this worker.
+-- is inert; nous_events.consumed_at is untouched by this worker.
 CREATE TABLE IF NOT EXISTS decision_invalidation_cursor (
   project_id TEXT PRIMARY KEY,
   last_event_id BIGINT NOT NULL DEFAULT 0,

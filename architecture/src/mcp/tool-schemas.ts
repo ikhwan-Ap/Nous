@@ -1,9 +1,9 @@
 /**
- * MCP Tool Schemas — extracted from hermes-mcp-server.ts (R2 split).
+ * MCP Tool Schemas — extracted from nous-mcp-server.ts (R2 split).
  * Pure data: no side effects, no imports from runtime modules.
  */
 
-export const SERVER_INFO = { name: 'hermes-governance', version: '0.1.0' };
+export const SERVER_INFO = { name: 'nous-governance', version: '0.1.0' };
 
 /** Soft-deprecate inventory (D-01 / D-10). Keep registered; default agents must prefer replacements. */
 export const SOFT_DEPRECATED_TOOLS = new Set<string>([
@@ -43,7 +43,7 @@ const PREFER_JOB_STATUS = new Set([
 /** Anti-halu Core — never soft-deprecate. */
 export const ANTI_HALU_CORE_TOOLS = ['critique_answer', 'retrieval_failure_message'] as const;
 
-type HermesToolDef = {
+type NousToolDef = {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
@@ -51,7 +51,7 @@ type HermesToolDef = {
   annotations?: Record<string, unknown>;
 };
 
-function withHermesRoutingMeta(tool: HermesToolDef): HermesToolDef {
+function withNousRoutingMeta(tool: NousToolDef): NousToolDef {
   const softDeprecated = SOFT_DEPRECATED_TOOLS.has(tool.name);
   const preferJobStatus = PREFER_JOB_STATUS.has(tool.name);
   if (!softDeprecated && !preferJobStatus) return tool;
@@ -61,13 +61,13 @@ function withHermesRoutingMeta(tool: HermesToolDef): HermesToolDef {
     ...(tool._meta ?? {}),
     ...(softDeprecated
       ? {
-          'hermes/softDeprecated': true,
-          'hermes/audience': tool.name === 'feedback_rules' ? 'pm_only' : 'power_user',
+          'nous/softDeprecated': true,
+          'nous/audience': tool.name === 'feedback_rules' ? 'pm_only' : 'power_user',
         }
       : {}),
-    ...(preferTool ? { 'hermes/preferTool': preferTool } : {}),
+    ...(preferTool ? { 'nous/preferTool': preferTool } : {}),
     ...(preferJobStatus && !softDeprecated
-      ? { 'hermes/audience': 'power_user', 'hermes/preferTool': 'job_status' }
+      ? { 'nous/audience': 'power_user', 'nous/preferTool': 'job_status' }
       : {}),
   };
 
@@ -89,7 +89,7 @@ function withHermesRoutingMeta(tool: HermesToolDef): HermesToolDef {
   return { ...tool, description, _meta: meta };
 }
 
-const TOOL_DEFS: HermesToolDef[] = [
+const TOOL_DEFS: NousToolDef[] = [
   {
     name: 'classify_project_context',
     description: 'Classify question -> subjectProject/knowledgeSource/llmRole. No LLM. Use first.',
@@ -123,7 +123,7 @@ const TOOL_DEFS: HermesToolDef[] = [
       properties: {
         mode: { type: 'string', enum: ['summary', 'active', 'full'] },
         status: { type: 'string', enum: ['in_progress', 'planned', 'completed', 'cancelled', 'unknown'] },
-        layer: { type: 'string', enum: ['hermes', 'project', 'all'], description: 'Filter by layer: hermes (framework tasks), project (external project tasks), or all' },
+        layer: { type: 'string', enum: ['nous', 'project', 'all'], description: 'Filter by layer: nous (framework tasks), project (external project tasks), or all' },
         q: { type: 'string', description: 'Filter substring id/title/rawStatus.' },
         limit: { type: 'number', description: 'Default 20, max 100.' },
       },
@@ -167,7 +167,7 @@ const TOOL_DEFS: HermesToolDef[] = [
       type: 'object',
       properties: {
         question: { type: 'string' },
-        pmApproved: { type: 'boolean', description: 'PM explicit approval. For Hermes framework execution, this marks the mission as activated.' },
+        pmApproved: { type: 'boolean', description: 'PM explicit approval. For Nous framework execution, this marks the mission as activated.' },
       },
       required: ['question'],
     },
@@ -197,16 +197,11 @@ const TOOL_DEFS: HermesToolDef[] = [
     description: 'Registry agregat: domain, level/sensitivity counts, hard_blocks.',
     inputSchema: { type: 'object', properties: {} },
   },
-  {
-    name: 'list_briefs',
-    description: 'Daftar 10 curated business flow briefs for active project.',
-    inputSchema: { type: 'object', properties: {} },
-  },
   // Stage H — governance memory (read-only)
   {
     name: 'governance_memory_search',
     description:
-      'Cari di curated/clean summary/drafts/TASK_LEDGER/ACTIVE_STATE/FINAL_DECISIONS (+ DB assistant_knowledge). No LLM. includeMemoryTurns default false — memory hybrid turns are continuity only, not PASS proof.',
+      'Cari di curated/clean summary/drafts (+ DB assistant_knowledge). Root governance ledger dihapus — keputusan/kondisi aktif ada di DB decision authority/lifecycle state, bukan md root. No LLM. includeMemoryTurns default false — memory hybrid turns are continuity only, not PASS proof.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -269,7 +264,7 @@ const TOOL_DEFS: HermesToolDef[] = [
   },
   {
     name: 'llm_models',
-    description: 'Map role -> 9router model dari config/hermes-llm.json.',
+    description: 'Map role -> 9router model dari config/nous-llm.json.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -305,7 +300,7 @@ const TOOL_DEFS: HermesToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        projectSlug: { type: 'string', description: 'Override project slug. Default: active project (HERMES_PROJECT_SLUG).' },
+        projectSlug: { type: 'string', description: 'Override project slug. Default: active project (NOUS_PROJECT_SLUG).' },
       },
     },
   },
@@ -454,8 +449,8 @@ const TOOL_DEFS: HermesToolDef[] = [
         maxRetries: { type: 'number', description: 'Retry loops per role after model list exhausted. Default 0, max 3.' },
         enableFallback: { type: 'boolean', description: 'Try configured fallback models when primary times out/errors. Default true.' },
         maxContextChars: { type: 'number', description: 'Cap context passed to each role. Default 8000 for packet_only, 24000 otherwise.' },
-        pmApproved: { type: 'boolean', description: 'PM explicit approval — bypass session identity check. Pass true when calling from external MCP client (Cline, VS Code extension) where PM session is not auto-detected. Use only when PM session identity is unavailable.' },
-        projectSlug: { type: 'string', description: 'Project slug for multiproject routing. Default: HERMES_PROJECT_SLUG env or "hermes".' },
+        pmApproved: { type: 'boolean', description: 'PM explicit approval — bypass session identity check. Pass true when calling from an external MCP client where PM session identity is not available.' },
+        projectSlug: { type: 'string', description: 'Project slug for multiproject routing. Default: NOUS_PROJECT_SLUG env or "nous".' },
         executor: { type: 'boolean', description: 'One-gate orchestration flag: after composer/judge, call executor_pool for validation or bounded execution. Requires pmApproved + approvalScope. Alias for executor lane, not an LLM role.' },
         judge: { type: 'boolean', description: 'Enable/force judge behavior where the selected mode supports it. file_review has per-file judge; batch_audit has batch/consolidation judge.' },
         commands: { type: 'array', items: { type: 'string' }, description: 'Validation commands for executor_pool when executor=true/safeExecutor=true. Allowlisted: npm test ..., npm run typecheck/type-check, npm run lint, npm run build, npm --prefix <path> run type-check, npx tsc --noEmit.' },
@@ -518,6 +513,7 @@ const TOOL_DEFS: HermesToolDef[] = [
         limit: { type: 'number', description: 'List limit when mode=list. Default 20.' },
         verbose: { type: 'boolean', description: 'Pass through to composer status for full raw result.' },
         includeNotifications: { type: 'boolean', description: 'Attach pending notifications field when true.' },
+        pmApproved: { type: 'boolean', description: 'Required by neutral facade policy for action=cancel.' },
       },
     },
   },
@@ -535,7 +531,7 @@ const TOOL_DEFS: HermesToolDef[] = [
   {
     name: 'promote_to_evidence',
     description:
-      'Promote composer/case output to project evidence registry (MCP path; D-05). Dual promote: composer/case → this tool (caseId); DB executor/advisor artifact rows → HTTP artifact promote (not this tool). Promote ≠ forever-true — revalidate for current-state claims (repo_* / evidence_inspect when available).',
+      'Promote composer/case output to the project evidence registry (MCP path; D-05). This tool accepts composer caseId only; DB executor/advisor artifacts remain read-only on the current HTTP surface. Promote ≠ forever-true — revalidate current-state claims with repo_* / evidence_inspect.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -547,7 +543,7 @@ const TOOL_DEFS: HermesToolDef[] = [
   {
     name: 'evidence_inspect',
     description:
-      'evidence_inspect/v1 — Read-only evidence freshness gate (D-03). Classify path/caseId/artifactId under projects/. Default claimClass=current_state → maySupportClaim=false until live repo_* (Agent D). historical/planning may set maySupportClaim for promoted fresh|stale_risk only. Always mustRevalidate=true. Does not live-verify. Promote ≠ forever-true. Dual promote: composer → promote_to_evidence(caseId); DB executor/advisor → HTTP promoteToKnowledge. Layering: repo_* live > graphify_query structure > evidence_inspect > memory_*.',
+      'evidence_inspect/v1 — Read-only evidence freshness gate (D-03). Classify path/caseId/artifactId under projects/. Default claimClass=current_state → maySupportClaim=false until live repo_* (Agent D). historical/planning may set maySupportClaim for promoted fresh|stale_risk only. Always mustRevalidate=true. Does not live-verify. Promote ≠ forever-true. Composer evidence promotion uses promote_to_evidence(caseId); DB artifact lifecycle is read-only on the current HTTP surface. Layering: repo_* live > graphify_query structure > evidence_inspect > memory_*.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -574,7 +570,7 @@ const TOOL_DEFS: HermesToolDef[] = [
         projectSlug: { type: 'string', description: 'Project slug. Default = active MCP project.' },
       },
     },
-    _meta: { 'hermes/category': 'structure' },
+    _meta: { 'nous/category': 'structure' },
   },
   {
     name: 'graphify_query',
@@ -591,7 +587,7 @@ const TOOL_DEFS: HermesToolDef[] = [
         limit: { type: 'number', description: 'Max nodes (and related edges) to return. Default 40, max 100.' },
       },
     },
-    _meta: { 'hermes/category': 'structure' },
+    _meta: { 'nous/category': 'structure' },
   },
   {
     name: 'project_ensure',
@@ -603,17 +599,17 @@ const TOOL_DEFS: HermesToolDef[] = [
         slug: { type: 'string', description: 'Project slug (1–80 chars [a-zA-Z0-9_-], alphanumeric start).' },
         displayName: { type: 'string', description: 'Human display name for projects.name / WORKSPACE title. Default = slug.' },
         sourceRoot: { type: 'string', description: 'Optional external source root path recorded in WORKSPACE.md when seeding.' },
-        manualOverride: { type: 'string', description: 'Optional scope override hint (smartpos|hermes|general|…) recorded when seeding WORKSPACE.md.' },
+        manualOverride: { type: 'string', description: 'Optional scope override hint (smartpos|nous|general|…) recorded when seeding WORKSPACE.md.' },
       },
       required: ['slug'],
     },
   },
 
-  // Phase 4 — Chronalyn-Hermes memory hybrid (Postgres; continuity only — never PASS proof)
+  // Phase 4 — Chronalyn-Nous memory hybrid (Postgres; continuity only — never PASS proof)
   {
     name: 'memory_retain',
     description:
-      'memory_retain/v1 — Retain a normal-turn memory record (kind=turn). Optional recordClass/title; else heuristic (DEC-/keputusan→decision; brief/status/lanjut→briefing; else continuity). Continuity only; NOT live PASS. Soft-fail db:skipped without HERMES_DATABASE_URL.',
+      'memory_retain/v1 — Retain a normal-turn memory record (kind=turn). Optional recordClass/title; else heuristic (DEC-/keputusan→decision; brief/status/lanjut→briefing; else continuity). Continuity only; NOT live PASS. Soft-fail db:skipped without NOUS_DATABASE_URL.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -630,7 +626,7 @@ const TOOL_DEFS: HermesToolDef[] = [
       },
       required: ['content'],
     },
-    _meta: { 'hermes/category': 'memory' },
+    _meta: { 'nous/category': 'memory' },
   },
   {
     name: 'memory_checkpoint',
@@ -656,7 +652,7 @@ const TOOL_DEFS: HermesToolDef[] = [
       },
       required: ['content'],
     },
-    _meta: { 'hermes/category': 'memory' },
+    _meta: { 'nous/category': 'memory' },
   },
   {
     name: 'memory_recall',
@@ -671,9 +667,14 @@ const TOOL_DEFS: HermesToolDef[] = [
         sessionId: { type: 'string' },
         limit: { type: 'number', description: 'Max hits 1–50. Default 10.' },
         includeForgotten: { type: 'boolean', description: 'Include soft-forgotten rows. Default false.' },
+        includeSupersededDecisionAuthority: {
+          type: 'boolean',
+          description:
+            'Explicit historical recall: return superseded decision hits with bounded supersession annotation (isActive=false, supersededByDecisionId, active authority id/rationale, predecessor chain). Unknown decision IDs stay excluded. Default false.',
+        },
       },
     },
-    _meta: { 'hermes/category': 'memory' },
+    _meta: { 'nous/category': 'memory' },
   },
   {
     name: 'memory_status',
@@ -686,12 +687,12 @@ const TOOL_DEFS: HermesToolDef[] = [
         lastN: { type: 'number', description: 'Latest N decisions/briefings. Default 5, max 20.' },
       },
     },
-    _meta: { 'hermes/category': 'memory' },
+    _meta: { 'nous/category': 'memory' },
   },
   {
     name: 'memory_forget_plan',
     description:
-      'memory_forget_plan/v1 — Plan soft-forget candidates (recordIds and/or olderThanDays). Default DISABLED via HERMES_MEMORY_FORGET_ENABLED; safe reject when off. Does not mutate.',
+      'memory_forget_plan/v1 — Plan soft-forget candidates (recordIds and/or olderThanDays). Default DISABLED via NOUS_MEMORY_FORGET_ENABLED; safe reject when off. Does not mutate.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -701,12 +702,12 @@ const TOOL_DEFS: HermesToolDef[] = [
         kind: { type: 'string', enum: ['turn', 'checkpoint', 'any'] },
       },
     },
-    _meta: { 'hermes/category': 'memory' },
+    _meta: { 'nous/category': 'memory' },
   },
   {
     name: 'memory_forget_apply',
     description:
-      'memory_forget_apply/v1 — Soft-forget (set forgotten_at) for planned selectors. Default DISABLED via HERMES_MEMORY_FORGET_ENABLED; safe reject when off. Not hard-delete.',
+      'memory_forget_apply/v1 — Soft-forget (set forgotten_at) for planned selectors. Default DISABLED via NOUS_MEMORY_FORGET_ENABLED; safe reject when off. Not hard-delete.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -716,7 +717,7 @@ const TOOL_DEFS: HermesToolDef[] = [
         kind: { type: 'string', enum: ['turn', 'checkpoint', 'any'] },
       },
     },
-    _meta: { 'hermes/category': 'memory' },
+    _meta: { 'nous/category': 'memory' },
   },
 
   {
@@ -864,20 +865,23 @@ const TOOL_DEFS: HermesToolDef[] = [
   // Browser Tools (Phase 1)
   {
     name: 'browser_connect',
-    description: 'Attach to Chrome via CDP (default ws://127.0.0.1:9222). Start Chrome with --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1.',
+    description: 'Launch a server-owned disposable headless Chromium CDP session. One target per session.',
     inputSchema: {
       type: 'object',
-      properties: {
-        host: { type: 'string', description: 'CDP host. Default 127.0.0.1.' },
-        port: { type: 'number', description: 'CDP port. Default 9222.' },
-        wsEndpoint: { type: 'string', description: 'Override full ws:// endpoint.' },
-      },
+      properties: {},
+      required: [],
     },
   },
   {
     name: 'browser_disconnect',
-    description: 'Disconnect from Chrome CDP session.',
-    inputSchema: { type: 'object', properties: {} },
+    description: 'Disconnect a Chrome CDP session by sessionId.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'Session ID to disconnect (required).' },
+      },
+      required: ['sessionId'],
+    },
   },
   {
     name: 'browser_status',
@@ -909,35 +913,72 @@ const TOOL_DEFS: HermesToolDef[] = [
   },
   {
     name: 'browser_screenshot',
-    description: 'Capture viewport or element screenshot. Returns file path.',
-    inputSchema: {
-      type: 'object',
-      properties: { selector: { type: 'string', description: 'Optional CSS selector to crop to element.' } },
-    },
+    description: '[REMOVED] Screenshot capture removed. Use browser_read for digest-based evidence.',
+    inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'browser_navigate',
     description: 'Navigate to URL. Default allowlist: localhost only.',
-    inputSchema: { type: 'object', properties: { url: { type: 'string' }, pmApproved: { type: 'boolean', description: 'PM explicit approval required.' } }, required: ['url', 'pmApproved'] },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string' },
+        sessionId: { type: 'string', description: 'Browser session ID from browser_connect' },
+        targetId: { type: 'string', description: 'Target tab ID from browser_connect' },
+        approvalId: { type: 'string', description: 'Mutation approval ID' },
+        approvalOrigin: { type: 'string', description: 'Approved origin (scheme://host:port)' },
+        approvalAction: { type: 'string', enum: ['navigate'], description: 'Must be "navigate"' },
+        approvalExpiresAt: { type: 'string', description: 'ISO 8601 expiry' },
+      },
+      required: ['url', 'sessionId', 'targetId', 'approvalId', 'approvalOrigin', 'approvalAction', 'approvalExpiresAt'],
+    },
   },
   {
     name: 'browser_click',
     description: 'Click element by CSS selector. Write-locked (1 agent at a time).',
-    inputSchema: { type: 'object', properties: { selector: { type: 'string' }, pmApproved: { type: 'boolean', description: 'PM explicit approval required.' } }, required: ['selector', 'pmApproved'] },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        selector: { type: 'string' },
+        sessionId: { type: 'string', description: 'Browser session ID' },
+        targetId: { type: 'string', description: 'Target tab ID' },
+        approvalId: { type: 'string', description: 'Mutation approval ID' },
+        approvalOrigin: { type: 'string', description: 'Approved origin' },
+        approvalAction: { type: 'string', enum: ['click'], description: 'Must be "click"' },
+        approvalExpiresAt: { type: 'string', description: 'ISO 8601 expiry' },
+      },
+      required: ['selector', 'sessionId', 'targetId', 'approvalId', 'approvalOrigin', 'approvalAction', 'approvalExpiresAt'],
+    },
   },
   {
     name: 'browser_type',
     description: 'Type text into element by CSS selector. Sensitive inputs masked in logs.',
     inputSchema: {
       type: 'object',
-      properties: { selector: { type: 'string' }, text: { type: 'string' }, pmApproved: { type: 'boolean', description: 'PM explicit approval required.' } },
-      required: ['selector', 'text', 'pmApproved'],
+      properties: {
+        selector: { type: 'string' },
+        text: { type: 'string' },
+        sessionId: { type: 'string', description: 'Browser session ID' },
+        targetId: { type: 'string', description: 'Target tab ID' },
+        approvalId: { type: 'string', description: 'Mutation approval ID' },
+        approvalOrigin: { type: 'string', description: 'Approved origin' },
+        approvalAction: { type: 'string', enum: ['fill'], description: 'Must be "fill"' },
+        approvalExpiresAt: { type: 'string', description: 'ISO 8601 expiry' },
+      },
+      required: ['selector', 'text', 'sessionId', 'targetId', 'approvalId', 'approvalOrigin', 'approvalAction', 'approvalExpiresAt'],
     },
   },
   {
     name: 'browser_read',
-    description: 'Read page text (max 10000 chars), URL, title.',
-    inputSchema: { type: 'object', properties: {} },
+    description: 'Read page text digest (SHA-256), URL, title. No raw page text returned.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'Browser session ID' },
+        targetId: { type: 'string', description: 'Target tab ID' },
+      },
+      required: ['sessionId', 'targetId'],
+    },
   },
   {
     name: 'task_create',
@@ -976,7 +1017,7 @@ const TOOL_DEFS: HermesToolDef[] = [
   },
   {
     name: 'task_append_activity',
-    description: 'Append agent activity event to hermes_events with task_id populated.',
+    description: 'Append agent activity event to nous_events with task_id populated.',
     inputSchema: { type: 'object', properties: { taskId: { type: 'string' }, agentId: { type: 'string' }, agentName: { type: 'string' }, type: { type: 'string', enum: ['thinking', 'tool_call', 'status', 'finding', 'done', 'problem'] }, message: { type: 'string' }, toolName: { type: 'string' }, toolInputSummary: { type: 'string' }, toolOutputSummary: { type: 'string' }, artifactPath: { type: 'string' } }, required: ['taskId', 'type', 'message'] },
   },
   {
@@ -987,7 +1028,7 @@ const TOOL_DEFS: HermesToolDef[] = [
 ];
 
 /** Registered MCP tools (soft-deprecate metadata applied). Count must stay synced in AGENTS/clinerules/routing. */
-export const TOOLS: HermesToolDef[] = TOOL_DEFS.map(withHermesRoutingMeta);
+export const TOOLS: NousToolDef[] = TOOL_DEFS.map(withNousRoutingMeta);
 
 /** Live registered tool count — single truth for docs sync. */
 export const REGISTERED_TOOL_COUNT = TOOLS.length;

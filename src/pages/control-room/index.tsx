@@ -51,7 +51,7 @@ export function ControlRoomPage() {
 
     try {
       const results = await Promise.allSettled([
-        fetchWithAuth<ControlRoomHealth>('/api/health'),
+        fetchWithAuth<ControlRoomHealth>('/api/control-room/health'),
         fetchWithAuth<ProjectListResponse>('/api/project'),
         fetchWithAuth<SessionsResponse>(withProjectSlug('/api/sessions', activeProject)),
         fetchWithAuth<TokenMetricsResponse>(withProjectSlug('/api/metrics/tokens?days=1', activeProject)),
@@ -112,7 +112,7 @@ export function ControlRoomPage() {
     <div className="space-y-6">
       {/* KPI Row */}
       <div className="grid gap-4 md:grid-cols-4 lg:grid-cols-8">
-        <KpiCard label="Safe" value={data?.health?.safe ? 'OK' : 'DEGRADED'} />
+        <KpiCard label="Safe" value={data?.health ? (data.health.safe ? 'OK' : 'DEGRADED') : 'unavailable'} />
         <KpiCard label="Projects" value={projectsList.length} />
         <KpiCard label="Sessions" value={sessionsList.length} />
         <KpiCard label="Token Calls" value={data?.metrics?.summary?.totalCalls ?? 0} />
@@ -157,7 +157,7 @@ export function ControlRoomPage() {
             </div>
             <div className="rounded bg-muted p-3">
               <div className="font-semibold">Global compatibility</div>
-              <div className="font-mono text-xs mt-1">audit/ledger.jsonl · Hermes/*</div>
+              <div className="font-mono text-xs mt-1">audit/ledger.jsonl · Nous/*</div>
               <p className="text-xs text-muted-foreground mt-1">
                 Generated aggregate / legacy area. Cleanup waits for PM backup approval.
               </p>
@@ -234,13 +234,13 @@ export function ControlRoomPage() {
                 </table>
               </div>
               {data.learning.status === 'db_disconnected' && (
-                <p className="text-xs text-yellow-600 mt-2">DB tidak terhubung — event hanya tercatat ke file ledger. Cek HERMES_DATABASE_URL.</p>
+                <p className="text-xs text-yellow-600 mt-2">DB tidak terhubung — event hanya tercatat ke file ledger. Cek NOUS_DATABASE_URL.</p>
               )}
               {data.learning.status === 'degraded' && (
                 <p className="text-xs text-yellow-600 mt-2">Sebagian event audit belum masuk memory. Cek log ingest.</p>
               )}
               {data.learning.status === 'disabled' && (
-                <p className="text-xs text-muted-foreground mt-2">Loop dimatikan via HERMES_LEARNING_LOOP_ENABLED=false.</p>
+                <p className="text-xs text-muted-foreground mt-2">Loop dimatikan via NOUS_LEARNING_LOOP_ENABLED=false.</p>
               )}
             </>
           ) : (
@@ -266,7 +266,7 @@ export function ControlRoomPage() {
                   </tbody>
                 </table>
               </div>
-              <h3 className="font-semibold text-sm mt-4 mb-2">Hermes Install (global, not project runtime)</h3>
+              <h3 className="font-semibold text-sm mt-4 mb-2">Nous Install (global, not project runtime)</h3>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <tbody>
@@ -301,7 +301,7 @@ export function ControlRoomPage() {
                   {projectsList.map((proj: any) => (
                     <tr key={proj.slug} className="border-b">
                       <td className="p-2">{proj.slug}</td>
-                      <td className="p-2">{proj.slug === '_hermes' ? 'Hermes Root / Global' : (proj.label || proj.name || proj.slug)}</td>
+                      <td className="p-2">{proj.slug === '_nous' ? 'Nous Root / Global' : (proj.label || proj.name || proj.slug)}</td>
                       <td className="p-2"><span className={`px-2 py-1 rounded text-xs ${proj.rootExists === false ? 'bg-yellow-500 text-white' : 'bg-green-500 text-white'}`}>{proj.rootExists === false ? 'missing' : 'ok'}</span></td>
                     </tr>
                   ))}

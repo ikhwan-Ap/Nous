@@ -11,9 +11,9 @@ import {
 } from '../tools/signal-detector.js';
 
 function fakeRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-synth-wf-'));
-  mkdirSync(join(root, 'projects', 'hermes', 'business_flow_briefs'), { recursive: true });
-  writeFileSync(join(root, 'projects', 'hermes', 'business_flow_briefs', 'rbac.md'), '# RBAC\nRole policy.\n');
+  const root = mkdtempSync(join(tmpdir(), 'nous-synth-wf-'));
+  mkdirSync(join(root, 'projects', 'nous', 'business_flow_briefs'), { recursive: true });
+  writeFileSync(join(root, 'projects', 'nous', 'business_flow_briefs', 'rbac.md'), '# RBAC\nRole policy.\n');
   writeFileSync(join(root, 'TASK_LEDGER.md'), '## Project Tasks\n');
   writeFileSync(join(root, 'FINAL_DECISIONS.md'), '## Decisions\n');
   return root;
@@ -23,9 +23,9 @@ function handlers(root: string, llmChat: () => Promise<string | null> = async ()
   let chatCalls = 0;
   return {
     handlers: createToolHandlers({
-      hermesRoot: root,
+      nousRoot: root,
       monorepoRoot: root,
-      projectSlug: 'hermes',
+      projectSlug: 'nous',
       llmRoles: ['planner', 'reviewer', 'architect', 'audit', 'light'],
       llm: {
         chat: async () => {
@@ -36,9 +36,6 @@ function handlers(root: string, llmChat: () => Promise<string | null> = async ()
         hasConfig: () => true,
       } as any,
       artifactRegistry: { createCase: () => 'case-1', registerArtifact: () => undefined } as any,
-      flowBriefs: {},
-      flowFromText: () => null,
-      flowAliases: {},
     }),
     getChatCalls: () => chatCalls,
   };

@@ -1,21 +1,21 @@
 export type RuntimeMode = 'analysis_only_read_only' | 'analysis_with_policy';
 
 export function isRuntimeEnabled(envValue?: string): boolean {
-  const raw = (envValue ?? process.env.HERMES_RUNTIME_ENABLED ?? '').trim().toLowerCase();
+  const raw = (envValue ?? process.env.NOUS_RUNTIME_ENABLED ?? '').trim().toLowerCase();
   return raw === 'true' || raw === '1' || raw === 'yes';
 }
 
 export function isAutonomousAllowed(envValue?: string): boolean {
   // P-003: even when runtime is enabled, autonomous execution stays off
   // unless explicitly + separately allowed. Default false.
-  const raw = (envValue ?? process.env.HERMES_AUTONOMOUS_ENABLED ?? '').trim().toLowerCase();
+  const raw = (envValue ?? process.env.NOUS_AUTONOMOUS_ENABLED ?? '').trim().toLowerCase();
   return raw === 'true' || raw === '1' || raw === 'yes';
 }
 
 export function isWriteAccessAllowed(envValue?: string): boolean {
   // A8: write access to project code. Requires runtime + autonomous + this flag.
   // Default false. PM-gated. High-risk actions still blocked per policy matrix.
-  const raw = (envValue ?? process.env.HERMES_WRITE_ACCESS_ENABLED ?? '').trim().toLowerCase();
+  const raw = (envValue ?? process.env.NOUS_WRITE_ACCESS_ENABLED ?? '').trim().toLowerCase();
   return raw === 'true' || raw === '1' || raw === 'yes';
 }
 
@@ -35,7 +35,7 @@ export function runtimeStateSummary(): {
   p003Open: boolean;
 } {
   const enabled = isRuntimeEnabled();
-  const p003Open = process.env.HERMES_P003_OPEN === 'true';
+  const p003Open = process.env.NOUS_P003_OPEN === 'true';
   // When P-003 is open, autonomous execution is allowed regardless of the autonomous flag
   const autonomous = enabled && (isAutonomousAllowed() || p003Open);
   return {

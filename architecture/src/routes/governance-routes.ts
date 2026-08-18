@@ -6,7 +6,7 @@ import { readJson } from '../lib/http/json.js';
 export interface GovernanceRouteContext {
   allowedOrigins: string[];
   databaseUrl: string;
-  hermesRoot: string;
+  nousRoot: string;
   defaultProjectSlug: string;
   maxBodyBytes: number;
   getActiveProjectSlug: () => string;
@@ -20,7 +20,7 @@ export interface GovernanceRouteContext {
   listKnownProjects: () => unknown[];
   isKnownProject: (slug: string) => boolean;
   resolveSession: (req: IncomingMessage, body: any, opts: { autoInit: boolean }) => Promise<any>;
-  switchWorkspaceProject: (token: string, slug: string, databaseUrl: string, hermesRoot: string) => Promise<any>;
+  switchWorkspaceProject: (token: string, slug: string, databaseUrl: string, nousRoot: string) => Promise<any>;
   extractSessionToken: (req: IncomingMessage, body?: { sessionId?: unknown } | null) => string | null;
   memoryStats: (deps: { databaseUrl: string; projectSlug: string }, options: { limit: number; topicFilter?: string }) => Promise<unknown>;
   memoryGraph: (deps: { databaseUrl: string; projectSlug: string }, options: { limit: number }) => Promise<unknown>;
@@ -133,8 +133,8 @@ export async function routeGovernance(req: IncomingMessage, res: ServerResponse,
       if (!ctx.isKnownProject(slug)) { json(req, res, ctx, 409, { error: `unknown project '${slug}'`, known: ctx.listKnownProjects() }); return true; }
       if (!ctx.databaseUrl) throw new HttpError(503, 'workspace DB unavailable; cannot persist session switch');
       const token = ctx.extractSessionToken(req, body);
-      if (!token) throw new HttpError(400, 'sessionId required (header X-Hermes-Session or body.sessionId)');
-      const updated = await ctx.switchWorkspaceProject(token, slug, ctx.databaseUrl, ctx.hermesRoot);
+      if (!token) throw new HttpError(400, 'sessionId required (header X-Nous-Session or body.sessionId)');
+      const updated = await ctx.switchWorkspaceProject(token, slug, ctx.databaseUrl, ctx.nousRoot);
       json(req, res, ctx, 200, {
         switched: true,
         sessionToken: token,

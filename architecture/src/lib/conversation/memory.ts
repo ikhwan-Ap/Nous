@@ -1,7 +1,5 @@
 import pg from 'pg';
 import { createHash } from 'crypto';
-import { existsSync, readFileSync } from 'fs';
-import { join } from 'path';
 
 const { Pool } = pg;
 
@@ -20,48 +18,6 @@ async function withClient<T>(databaseUrl: string, fn: (client: pg.PoolClient) =>
   const pool = getPool(databaseUrl);
   const client = await pool.connect();
   try { return await fn(client); } finally { client.release(); }
-}
-
-export type PriorWorkHit = {
-  source: string;
-  line: string;
-};
-
-const PRIOR_WORK_FILES = [
-  'TASK_LEDGER.md',
-  'PM_DECISION_QUEUE.md',
-  'FINAL_DECISIONS.md',
-  'AGENT_CONTROL_LEDGER.md',
-  'RISK_REGISTER.md',
-];
-
-function keywordsFrom(text: string): string[] {
-  const stop = new Set(['review', 'cek', 'audit', 'status', 'tolong', 'bantu', 'saya', 'yang', 'untuk', 'dari', 'apa', 'apakah', 'tentang', 'terkait', 'dong', 'mau', 'ingin', 'coba', 'gimana', 'bagaimana']);
-  return [...new Set(
-    text.toLowerCase().replace(/[^a-z0-9_\-/. ]+/g, ' ').split(/\s+/).filter((token) => token.length >= 4 && !stop.has(token)),
-  )].slice(0, 8);
-}
-
-export function scanPriorWork(hermesRoot: string, question: string): PriorWorkHit[] {
-  const keywords = keywordsFrom(question);
-  if (!keywords.length) return [];
-  const hits: PriorWorkHit[] = [];
-  for (const file of PRIOR_WORK_FILES) {
-    const full = join(hermesRoot, file);
-    if (!existsSync(full)) continue;
-    let content = '';
-    try { content = readFileSync(full, 'utf8'); } catch { continue; }
-    const lines = content.split(/\r?\n/);
-    for (const line of lines) {
-      const lower = line.toLowerCase();
-      const matchCount = keywords.filter((keyword) => lower.includes(keyword)).length;
-      if (matchCount >= 2 && line.trim().length > 12) {
-        hits.push({ source: file, line: line.trim().slice(0, 200) });
-        if (hits.length >= 12) return hits;
-      }
-    }
-  }
-  return hits;
 }
 
 export type MemoryDeps = {
@@ -120,7 +76,7 @@ function topicFrom(text: string): string {
   return classifyDomain(text);
 }
 
-export type ConversationTopic = 'hermes_meta' | 'project' | 'general_tech' | 'unknown';
+export type ConversationTopic = 'nous_meta' | 'project' | 'general_tech' | 'unknown';
 
 export function shouldRecallEntry(input: {
   candidateConversationTopic: string | null | undefined;
@@ -155,7 +111,7 @@ export function classifyDomain(text: string): string {
 async function projectId(client: pg.PoolClient, slug: string): Promise<string> {
   const row = await client.query<{ id: string }>('SELECT id FROM projects WHERE slug = $1 LIMIT 1', [slug]);
   if (row.rows[0]?.id) return row.rows[0].id;
-  const created = await client.query<{ id: string }>('INSERT INTO projects (slug, name, type, lifecycle_stage) VALUES ($1, $1, $2, $3) RETURNING id', [slug, 'hermes_v2', 'runtime_assistant']);
+  const created = await client.query<{ id: string }>('INSERT INTO projects (slug, name, type, lifecycle_stage) VALUES ($1, $1, $2, $3) RETURNING id', [slug, 'nous_v2', 'runtime_assistant']);
   if (!created.rows[0]?.id) throw new Error('Failed to insert project ' + slug);
   return created.rows[0].id;
 }
@@ -819,13 +775,13 @@ export async function memoryGraph(deps: MemoryDeps, options: { limit?: number } 
 
 export function formatMemoryStats(stats: MemoryStats | null, projectSlug: string) {
   if (!stats) return [
-    'HERMES MEMORY (offline)',
+    'NOUS MEMORY (offline)',
     '----------------------------',
     `Project   : ${projectSlug}`,
-    'Status    : DB unavailable. Pastikan HERMES_DATABASE_URL terisi.',
+    'Status    : DB unavailable. Pastikan NOUS_DATABASE_URL terisi.',
   ].join('\n');
   const lines = [
-    'HERMES MEMORY',
+    'NOUS MEMORY',
     '----------------------------',
     `Project       : ${projectSlug}`,
     `Knowledge     : total=${stats.totalKnowledge} active=${stats.activeKnowledge} superseded=${stats.supersededKnowledge} rejected=${stats.rejectedKnowledge}`,

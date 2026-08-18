@@ -9,10 +9,10 @@ import type { LlmClient } from '../core/llm.js';
 import type { TaskRoute } from '../tools/task-router.js';
 
 function fakeRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-advisor-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-advisor-'));
   mkdirSync(join(root, 'projects', 'my-monorepo', 'business_flow_briefs'), { recursive: true });
   mkdirSync(join(root, 'config'), { recursive: true });
-  writeFileSync(join(root, 'config', 'hermes-llm.json'), JSON.stringify({
+  writeFileSync(join(root, 'config', 'nous-llm.json'), JSON.stringify({
     models: { executor: 'AFR/qwen3-coder-plus', planner: 'mock-planner', reviewer: 'mock-reviewer' },
     parallel: { maxActiveBatches: 2, roles: { executor: ['AFR/qwen3-coder-plus', 'oc/mimo-v2.5-free'] } },
   }), 'utf8');
@@ -42,7 +42,7 @@ function fakeLlm(answer: string, opts: { delay?: number; fail?: boolean } = {}):
 
 test('advisor loop: BLOCKED when mission verdict is BLOCKED (C-016)', async () => {
   const root = fakeRoot();
-  const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'kerjakan C-016 sekarang' });
+  const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: 'kerjakan C-016 sekarang' });
   const result = await runAdvisorLoop({ pack, llm: fakeLlm('mock answer') });
   assert.equal(result.verdict, 'BLOCKED');
   assert.equal(result.blockedByMission, true);
@@ -51,7 +51,7 @@ test('advisor loop: BLOCKED when mission verdict is BLOCKED (C-016)', async () =
 
 test('advisor loop: DISCUSS_FURTHER when LLM unavailable on read-only mission', async () => {
   const root = fakeRoot();
-  const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role' });
+  const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role' });
   const result = await runAdvisorLoop({ pack, llm: noLlm });
   assert.equal(result.verdict, 'DISCUSS_FURTHER');
   assert.equal(result.stages.length, 0);
@@ -59,7 +59,7 @@ test('advisor loop: DISCUSS_FURTHER when LLM unavailable on read-only mission', 
 
 test('advisor loop: PASS for read-only analysis with LLM available', async () => {
   const root = fakeRoot();
-  const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role' });
+  const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role' });
   const result = await runAdvisorLoop({ pack, llm: fakeLlm('Jawaban analisis RBAC singkat.') });
   assert.equal(result.verdict, 'PASS');
   assert.ok(result.stages.length >= 1);
@@ -68,7 +68,7 @@ test('advisor loop: PASS for read-only analysis with LLM available', async () =>
 
 test('advisor loop: required stage timeout escalates to NEEDS_PM_APPROVAL', async () => {
   const root = fakeRoot();
-  const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role' });
+  const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role' });
   const slow = fakeLlm('lambat', { delay: 200 });
   const pipeline = [{ role: 'planner' as const, timeoutMs: 50, required: true, fallback: 'escalate' as const }];
   const result = await runAdvisorLoop({ pack, llm: slow, pipeline });
@@ -78,7 +78,7 @@ test('advisor loop: required stage timeout escalates to NEEDS_PM_APPROVAL', asyn
 
 test('advisor loop: required stage error escalates to NEEDS_PM_APPROVAL', async () => {
   const root = fakeRoot();
-  const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role' });
+  const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role' });
   const broken = fakeLlm('', { fail: true });
   const pipeline = [{ role: 'planner' as const, timeoutMs: 5_000, required: true, fallback: 'escalate' as const }];
   const result = await runAdvisorLoop({ pack, llm: broken, pipeline });
@@ -88,7 +88,7 @@ test('advisor loop: required stage error escalates to NEEDS_PM_APPROVAL', async 
 
 test('advisor loop: parallel mode collects all stages even after timeout on optional', async () => {
   const root = fakeRoot();
-  const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role' });
+  const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role' });
   const llm = fakeLlm('ok');
   const pipeline = [
     { role: 'planner' as const, timeoutMs: 5_000, required: true, fallback: 'escalate' as const },
@@ -102,7 +102,7 @@ test('advisor loop: parallel mode collects all stages even after timeout on opti
 
 test('advisor loop: route-driven escalation runs primaryRole then escalates on failure', async () => {
   const root = fakeRoot();
-  const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role' });
+  const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role' });
   const escalatingLlm: LlmClient = {
     chat: async (_q: string, _c: string, role?: string) => (role === 'planner' ? 'jawaban planner' : null),
     modelFor: (role: string) => 'mock-' + role,
@@ -118,7 +118,7 @@ test('advisor loop: route-driven escalation runs primaryRole then escalates on f
 
 test('advisor loop: route escalation exhausted without answer -> NEEDS_PM_APPROVAL', async () => {
   const root = fakeRoot();
-  const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role' });
+  const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: 'cek rbac cashier role' });
   const deadLlm: LlmClient = {
     chat: async () => null,
     modelFor: (role: string) => 'mock-' + role,
@@ -130,12 +130,12 @@ test('advisor loop: route escalation exhausted without answer -> NEEDS_PM_APPROV
   assert.equal(result.verdict, 'NEEDS_PM_APPROVAL');
 });
 
-test('advisor loop: PM-approved executor can use external worker batches from hermes-llm lineup', async () => {
+test('advisor loop: PM-approved executor can use external worker batches from nous-llm lineup', async () => {
   const root = fakeRoot();
-  const previousRoot = process.env.HERMES_ROOT;
-  process.env.HERMES_ROOT = root;
+  const previousRoot = process.env.NOUS_ROOT;
+  process.env.NOUS_ROOT = root;
   try {
-    const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'ubah file sesuai scope' });
+    const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: 'ubah file sesuai scope' });
     const llm = fakeLlm('planner ok');
     const pipeline = [{ role: 'executor' as const, timeoutMs: 5_000, required: true, fallback: 'escalate' as const }];
     const seenModels: string[] = [];
@@ -174,7 +174,7 @@ test('advisor loop: PM-approved executor can use external worker batches from he
     assert.equal(result.stages.length, 2);
     assert.equal(result.stages.every((s) => s.status === 'success' && s.role === 'executor'), true);
   } finally {
-    if (previousRoot === undefined) delete process.env.HERMES_ROOT;
-    else process.env.HERMES_ROOT = previousRoot;
+    if (previousRoot === undefined) delete process.env.NOUS_ROOT;
+    else process.env.NOUS_ROOT = previousRoot;
   }
 });

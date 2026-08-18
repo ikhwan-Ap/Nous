@@ -46,7 +46,7 @@ let pool: pg.Pool | null = null;
 let poolUrl = '';
 
 function getPool(databaseUrl: string): pg.Pool {
-  if (!databaseUrl) throw new Error('HERMES_DATABASE_URL is required');
+  if (!databaseUrl) throw new Error('NOUS_DATABASE_URL is required');
   if (pool && poolUrl === databaseUrl) return pool;
   if (pool) pool.end().catch(() => undefined);
   pool = new Pool({ connectionString: databaseUrl, max: 4, idleTimeoutMillis: 30_000 });

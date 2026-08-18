@@ -9,7 +9,7 @@ import { sanitizePromptInjection } from '../lib/security/redaction.js';
 
 export interface ChatRouteContext {
   allowedOrigins: string[];
-  hermesRoot: string;
+  nousRoot: string;
   databaseUrl: string;
   activeProjectSlug: string;
   maxMessageChars: number;
@@ -22,9 +22,9 @@ export interface ChatRouteContext {
   resolveSession: (req: IncomingMessage, body: any, opts: { autoInit: boolean }) => Promise<any>;
   meteredLlm: (llm: any, opts: any) => any;
   llm: any;
-  detectProjectStack: (hermesRoot: string, projectSlug: string) => { stack: string; languages: string[]; frameworks: string[]; markers: string[] };
-  answerWithHermesV2: (question: string, opts: any) => Promise<any>;
-  runHermes: (question: string, messages?: any[], projectSlugOverride?: string, llmOverride?: any) => Promise<any>;
+  detectProjectStack: (nousRoot: string, projectSlug: string) => { stack: string; languages: string[]; frameworks: string[]; markers: string[] };
+  answerWithNousV2: (question: string, opts: any) => Promise<any>;
+  runNous: (question: string, messages?: any[], projectSlugOverride?: string, llmOverride?: any) => Promise<any>;
   presentAnswer: (result: any, req: IncomingMessage, opts?: { source?: string; wantsDetail?: boolean }) => { answer: string; footer: string | null; debug: boolean };
   maybeAdvisorEnrich: (question: string) => Promise<unknown>;
   chunkText: (text: string, size: number) => string[];
@@ -53,7 +53,7 @@ export async function routeChat(req: IncomingMessage, res: ServerResponse, ctx: 
       if (body.input.length > ctx.maxMessageChars) throw new HttpError(413, 'input too large');
       const role = (typeof body.role === 'string' ? body.role : 'planner') as ContextPackRole;
       const allowedPaths = Array.isArray(body.allowedPaths) ? body.allowedPaths.filter((p): p is string => typeof p === 'string' && p.length > 0).slice(0, 64) : [];
-      const pack = buildContextPack({ hermesRoot: ctx.hermesRoot, projectSlug: ctx.activeProjectSlug, userInput: body.input, role });
+      const pack = buildContextPack({ nousRoot: ctx.nousRoot, projectSlug: ctx.activeProjectSlug, userInput: body.input, role });
       const proposal = buildHandoffProposal(pack, allowedPaths);
       json(req, res, ctx, 200, {
         mode: 'dry_run',
@@ -72,7 +72,7 @@ export async function routeChat(req: IncomingMessage, res: ServerResponse, ctx: 
   }
 
   if (req.method === 'GET' && (url === '/v1/models' || url === '/api/models' || url === '/models')) {
-    json(req, res, ctx, 200, { object: 'list', data: [{ id: ctx.openaiModelId, object: 'model', created: Math.floor(Date.now() / 1000), owned_by: 'hermes' }] });
+    json(req, res, ctx, 200, { object: 'list', data: [{ id: ctx.openaiModelId, object: 'model', created: Math.floor(Date.now() / 1000), owned_by: 'nous' }] });
     return true;
   }
 
@@ -91,10 +91,10 @@ export async function routeChat(req: IncomingMessage, res: ServerResponse, ctx: 
       const wantsDetail = /\b(detail|detailed|sumber|bukti|evidence|lengkap|rinci|panjang|mendalam|full|deep|analisa penuh|analisis penuh)\b/i.test(sanitized);
       const source = String(body.source || 'dashboard');
       const isDashboard = source === 'dashboard' || source === 'n8n' || source === 'chat';
-      const stackInfo = ctx.detectProjectStack(ctx.hermesRoot, sessionProjectSlug);
-      const requestLlm = ctx.meteredLlm(ctx.llm, { projectId: resolved.session?.projectId, sessionId: resolved.session?.sessionId, provider: `hermes-v2:${source}` });
-      const result = await ctx.answerWithHermesV2(sanitized, {
-        hermesRoot: ctx.hermesRoot,
+      const stackInfo = ctx.detectProjectStack(ctx.nousRoot, sessionProjectSlug);
+      const requestLlm = ctx.meteredLlm(ctx.llm, { projectId: resolved.session?.projectId, sessionId: resolved.session?.sessionId, provider: `nous-v2:${source}` });
+      const result = await ctx.answerWithNousV2(sanitized, {
+        nousRoot: ctx.nousRoot,
         databaseUrl: ctx.databaseUrl,
         projectSlug: sessionProjectSlug,
         llm: requestLlm,
@@ -108,7 +108,7 @@ export async function routeChat(req: IncomingMessage, res: ServerResponse, ctx: 
       const presented = ctx.presentAnswer(result, req, { source, wantsDetail });
       const advisorMeta = await ctx.maybeAdvisorEnrich(sanitized);
       const created = Math.floor(Date.now() / 1000);
-      const id = `chatcmpl-hermes-${created}`;
+      const id = `chatcmpl-nous-${created}`;
       if (body.stream) {
         res.writeHead(200, corsHeaders(req, ctx.allowedOrigins, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive' }));
         res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: ctx.openaiModelId, choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }] })}\n\n`);
@@ -128,7 +128,7 @@ export async function routeChat(req: IncomingMessage, res: ServerResponse, ctx: 
         model: ctx.openaiModelId,
         choices: [{ index: 0, message: { role: 'assistant', content: presented.answer }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
-        hermes: { memoryHit: result.memoryHit, llmUsed: result.llmUsed, iterations: result.iterations, confidence: result.confidence, sourceType: result.sourceType, awareness: result.awareness, posture: result.posture, route: result.route, advisor: advisorMeta, footer: presented.footer, debug: presented.debug, detailMode: wantsDetail, reconcile: result.reconcile ? { domain: result.reconcile.domain, status: result.reconcile.status, oneLine: result.reconcile.oneLine, claimCount: result.reconcile.claims.length } : null, project: sessionProjectSlug, stack: stackInfo.stack, languages: stackInfo.languages, frameworks: stackInfo.frameworks, stackMarkers: stackInfo.markers, sessionToken: resolved.sessionToken, sessionReason: resolved.reason, eventSource: resolved.source, scope: result.scope?.mode, topic: result.topic?.currentTopic, topicShifted: result.topic?.topicShifted ?? false, needsScopeChoice: result.needsScopeChoice ?? false, scopeOptions: result.needsScopeChoice ? result.topic?.scopeOptions : undefined },
+        nous: { memoryHit: result.memoryHit, llmUsed: result.llmUsed, iterations: result.iterations, confidence: result.confidence, sourceType: result.sourceType, awareness: result.awareness, posture: result.posture, route: result.route, advisor: advisorMeta, footer: presented.footer, debug: presented.debug, detailMode: wantsDetail, reconcile: result.reconcile ? { domain: result.reconcile.domain, status: result.reconcile.status, oneLine: result.reconcile.oneLine, claimCount: result.reconcile.claims.length } : null, project: sessionProjectSlug, stack: stackInfo.stack, languages: stackInfo.languages, frameworks: stackInfo.frameworks, stackMarkers: stackInfo.markers, sessionToken: resolved.sessionToken, sessionReason: resolved.reason, eventSource: resolved.source, scope: result.scope?.mode, topic: result.topic?.currentTopic, topicShifted: result.topic?.topicShifted ?? false, needsScopeChoice: result.needsScopeChoice ?? false, scopeOptions: result.needsScopeChoice ? result.topic?.scopeOptions : undefined },
       });
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
@@ -149,8 +149,8 @@ export async function routeChat(req: IncomingMessage, res: ServerResponse, ctx: 
         return true;
       }
       const resolved = await ctx.resolveSession(req, body, { autoInit: true });
-      const requestLlm = ctx.meteredLlm(ctx.llm, { projectId: resolved.session?.projectId, sessionId: resolved.session?.sessionId, provider: `hermes-v2:${resolved.source}` });
-      const result = await ctx.runHermes(sanitizePromptInjection(question).sanitized, undefined, resolved.projectSlug, requestLlm);
+      const requestLlm = ctx.meteredLlm(ctx.llm, { projectId: resolved.session?.projectId, sessionId: resolved.session?.sessionId, provider: `nous-v2:${resolved.source}` });
+      const result = await ctx.runNous(sanitizePromptInjection(question).sanitized, undefined, resolved.projectSlug, requestLlm);
       const presented = ctx.presentAnswer(result, req);
       const advisorMeta = await ctx.maybeAdvisorEnrich(question);
       json(req, res, ctx, 200, {

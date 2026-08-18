@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Tighten local permissions for Hermes secret files.
+    Tighten local permissions for Nous secret files.
 #>
 
 [CmdletBinding()]
@@ -14,7 +14,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 if (-not $Paths -or $Paths.Count -eq 0) {
     $Paths = @(
         (Join-Path $repoRoot '.env'),
-        (Join-Path $env:LOCALAPPDATA 'hermes\config.yaml')
+        (Join-Path $env:LOCALAPPDATA 'nous\config.yaml')
     )
 }
 

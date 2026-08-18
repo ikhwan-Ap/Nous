@@ -1,6 +1,6 @@
 /**
  * HTTP error class and error response helpers.
- * Extracted from hermes-v2-server.ts (Batch R1).
+ * Extracted from nous-v2-server.ts (Batch R1).
  */
 
 export class HttpError extends Error {

@@ -11,7 +11,7 @@ type WorkerCall = { lane: string; input: Record<string, unknown> };
 
 function deps(
   calls: WorkerCall[],
-  failures: Partial<Record<'projection' | 'invalidation' | 'workspace_projection' | 'milestone' | 'retention' | 'payload_janitor' | 'graphify_schedule', string>> = {},
+  failures: Partial<Record<'projection' | 'invalidation' | 'workspace_projection' | 'milestone' | 'retention' | 'payload_janitor' | 'graphify_schedule' | 'graphify_publication' | 'main_resume', string>> = {},
 ): LifecycleWorkerDeps {
   return {
     projectLifecycle: async (input) => {
@@ -96,6 +96,24 @@ function deps(
             lastEventId: '1',
           };
     },
+    projectGraphifyPublication: async (input) => {
+      calls.push({ lane: 'graphify_publication', input });
+      return failures.graphify_publication
+        ? { ok: false, error: failures.graphify_publication }
+        : {
+            ok: true,
+            status: 'published',
+            workUnits: 1,
+            cursorLastEventId: '1',
+            digest: 'a'.repeat(64),
+          };
+    },
+    projectMainResume: async (input) => {
+      calls.push({ lane: 'main_resume', input });
+      return failures.main_resume
+        ? { ok: false, error: failures.main_resume, workUnits: 0 }
+        : { ok: true, status: 'published', workUnits: 1 };
+    },
   };
 }
 
@@ -103,8 +121,8 @@ test('lifecycle worker fails closed without database authority before invoking l
   const calls: WorkerCall[] = [];
   assert.deepEqual(await runLifecycleWorkerOnce({
     databaseUrl: '',
-    hermesRoot: 'D:/repo',
-    projectId: 'hermes',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
     lane: 'all',
     limit: 100,
   }, deps(calls)), {
@@ -119,9 +137,9 @@ test('lifecycle worker runs mature lanes once in deterministic order with bounde
   const calls: WorkerCall[] = [];
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
-    projectId: 'hermes',
-    registeredProjectSlug: 'hermes',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
+    registeredProjectSlug: 'nous',
     lane: 'all',
     limit: 999,
   }, deps(calls));
@@ -136,9 +154,11 @@ test('lifecycle worker runs mature lanes once in deterministic order with bounde
     'retention',
     'payload_janitor',
     'graphify_schedule',
+    'graphify_publication',
+    'main_resume',
   ]);
   assert.equal(result.lanes.every((lane) => lane.status === 'ok'), true);
-  assert.equal(calls.length, 7);
+  assert.equal(calls.length, 9);
   assert.deepEqual(calls.slice(0, 6), [
     {
       lane: 'projection',
@@ -147,32 +167,32 @@ test('lifecycle worker runs mature lanes once in deterministic order with bounde
     {
       lane: 'invalidation',
       input: {
-        projectId: 'hermes', databaseUrl: 'postgres://isolated-test', limit: 500,
+        projectId: 'nous', databaseUrl: 'postgres://isolated-test', limit: 500,
       },
     },
     {
       lane: 'workspace_projection',
       input: {
-        hermesRoot: 'D:/repo', databaseUrl: 'postgres://isolated-test', limit: 500,
+        nousRoot: 'D:/repo', databaseUrl: 'postgres://isolated-test', limit: 500,
       },
     },
     {
       lane: 'milestone',
       input: {
-        projectId: 'hermes', databaseUrl: 'postgres://isolated-test', limit: 500,
+        projectId: 'nous', databaseUrl: 'postgres://isolated-test', limit: 500,
       },
     },
     {
       lane: 'retention',
       input: {
-        projectId: 'hermes', databaseUrl: 'postgres://isolated-test', limit: 500,
+        projectId: 'nous', databaseUrl: 'postgres://isolated-test', limit: 500,
       },
     },
     {
       lane: 'payload_janitor',
       input: {
-        projectId: 'hermes',
-        hermesRoot: 'D:/repo',
+        projectId: 'nous',
+        nousRoot: 'D:/repo',
         databaseUrl: 'postgres://isolated-test',
         limit: 500,
       },
@@ -180,12 +200,74 @@ test('lifecycle worker runs mature lanes once in deterministic order with bounde
   ]);
   const gCall = calls[6];
   assert.equal(gCall.lane, 'graphify_schedule');
-  assert.equal(gCall.input.lifecycleProjectId, 'hermes');
-  assert.equal(gCall.input.registeredProjectSlug, 'hermes');
-  assert.equal(gCall.input.hermesRoot, 'D:/repo');
+  assert.equal(gCall.input.lifecycleProjectId, 'nous');
+  assert.equal(gCall.input.registeredProjectSlug, 'nous');
+  assert.equal(gCall.input.nousRoot, 'D:/repo');
   assert.equal(gCall.input.databaseUrl, 'postgres://isolated-test');
   assert.equal(gCall.input.limit, 500);
   assert.equal(typeof gCall.input.sourceRoot, 'string');
+});
+
+test('lifecycle worker dispatches main_resume directly and includes it in all', async () => {
+  const directCalls: WorkerCall[] = [];
+  const direct = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'life-1',
+    registeredProjectSlug: 'nous',
+    lane: 'main_resume',
+    limit: 25,
+  }, deps(directCalls));
+  assert.deepEqual(direct, {
+    ok: true,
+    lanes: [{ lane: 'main_resume', status: 'ok', workUnits: 1 }],
+  });
+  assert.equal(directCalls.length, 1);
+  assert.equal(directCalls[0].lane, 'main_resume');
+  assert.equal(directCalls[0].input.projectId, 'life-1');
+  assert.equal(directCalls[0].input.registeredProjectSlug, 'nous');
+  assert.equal(directCalls[0].input.databaseUrl, 'postgres://isolated-test');
+
+  const allCalls: WorkerCall[] = [];
+  const all = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'life-1',
+    registeredProjectSlug: 'nous',
+    lane: 'all',
+    limit: 25,
+  }, deps(allCalls));
+  assert.equal(all.ok, true);
+  assert.deepEqual(allCalls.map((call) => call.lane), [
+    'projection',
+    'invalidation',
+    'workspace_projection',
+    'milestone',
+    'retention',
+    'payload_janitor',
+    'graphify_schedule',
+    'graphify_publication',
+    'main_resume',
+  ]);
+});
+
+test('lifecycle worker CLI accepts --lane main_resume only with lifecycle id and registered slug', async () => {
+  const calls: WorkerCall[] = [];
+  const success = await runLifecycleWorkerCli(['--lane', 'main_resume'], {
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_ID: 'life-1',
+    NOUS_PROJECT_SLUG: 'nous',
+  }, deps(calls));
+  assert.equal(success.exitCode, 0);
+  assert.equal(calls[0]?.lane, 'main_resume');
+
+  const missingId = await runLifecycleWorkerCli(['--lane', 'main_resume'], {
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_SLUG: 'nous',
+  }, deps([]));
+  assert.equal(missingId.exitCode, 1);
 });
 
 test('lifecycle worker reports partial workspace projection repair as lane failure', async () => {
@@ -198,8 +280,8 @@ test('lifecycle worker reports partial workspace projection repair as lane failu
 
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
-    projectId: 'hermes',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
     lane: 'workspace_projection',
     limit: 100,
   }, workerDeps);
@@ -219,9 +301,9 @@ test('lifecycle worker continues independent lanes but returns stable failure de
   const calls: WorkerCall[] = [];
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
-    projectId: 'hermes',
-    registeredProjectSlug: 'hermes',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
+    registeredProjectSlug: 'nous',
     lane: 'all',
     limit: 100,
   }, deps(calls, { invalidation: 'password failed at secret-host' }));
@@ -235,8 +317,10 @@ test('lifecycle worker continues independent lanes but returns stable failure de
     ['retention', 'ok'],
     ['payload_janitor', 'ok'],
     ['graphify_schedule', 'ok'],
+    ['graphify_publication', 'ok'],
+    ['main_resume', 'ok'],
   ]);
-  assert.equal(calls.length, 7);
+  assert.equal(calls.length, 9);
   assert.equal(JSON.stringify(result).includes('secret-host'), false);
   assert.equal(result.error, 'lifecycle_worker_failed');
 });
@@ -245,9 +329,9 @@ test('lifecycle worker runs milestone lane in deterministic order with bounded i
   const calls: WorkerCall[] = [];
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
-    projectId: 'hermes',
-    registeredProjectSlug: 'hermes',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
+    registeredProjectSlug: 'nous',
     lane: 'all',
     limit: 999,
   }, deps(calls));
@@ -262,15 +346,17 @@ test('lifecycle worker runs milestone lane in deterministic order with bounded i
     'retention',
     'payload_janitor',
     'graphify_schedule',
+    'graphify_publication',
+    'main_resume',
   ]);
   assert.equal(result.lanes.every((lane) => lane.status === 'ok'), true);
   assert.deepEqual(calls[3], {
     lane: 'milestone',
-    input: { projectId: 'hermes', databaseUrl: 'postgres://isolated-test', limit: 500 },
+    input: { projectId: 'nous', databaseUrl: 'postgres://isolated-test', limit: 500 },
   });
   assert.deepEqual(calls[4], {
     lane: 'retention',
-    input: { projectId: 'hermes', databaseUrl: 'postgres://isolated-test', limit: 500 },
+    input: { projectId: 'nous', databaseUrl: 'postgres://isolated-test', limit: 500 },
   });
 });
 
@@ -278,8 +364,8 @@ test('lifecycle worker dispatches retention lane alone with scanned work units',
   const calls: WorkerCall[] = [];
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
-    projectId: 'hermes',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
     lane: 'retention',
     limit: 25,
   }, deps(calls));
@@ -288,7 +374,7 @@ test('lifecycle worker dispatches retention lane alone with scanned work units',
   assert.deepEqual(result.lanes, [{ lane: 'retention', status: 'ok', workUnits: 2 }]);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].input, {
-    projectId: 'hermes',
+    projectId: 'nous',
     databaseUrl: 'postgres://isolated-test',
     limit: 25,
   });
@@ -298,8 +384,8 @@ test('lifecycle worker reports retention lane failure without leaking error deta
   const calls: WorkerCall[] = [];
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
-    projectId: 'hermes',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
     lane: 'retention',
     limit: 100,
   }, deps(calls, { retention: 'password failed at secret-host' }));
@@ -315,8 +401,8 @@ test('lifecycle worker dispatches milestone lane alone with correct work units',
   const calls: WorkerCall[] = [];
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
-    projectId: 'hermes',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
     lane: 'milestone',
     limit: 10,
   }, deps(calls));
@@ -328,7 +414,7 @@ test('lifecycle worker dispatches milestone lane alone with correct work units',
   // narrow `calls` to never[] (same TS-narrowing hazard as above).
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].input, {
-    projectId: 'hermes',
+    projectId: 'nous',
     databaseUrl: 'postgres://isolated-test',
     limit: 10,
   });
@@ -338,8 +424,8 @@ test('lifecycle worker reports milestone lane failure without leaking error deta
   const calls: WorkerCall[] = [];
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
-    projectId: 'hermes',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
     lane: 'milestone',
     limit: 100,
   }, deps(calls, { milestone: 'password failed at secret-host' }));
@@ -355,9 +441,9 @@ test('lifecycle worker reports milestone lane failure without leaking error deta
 test('lifecycle worker CLI accepts --lane milestone explicitly', async () => {
   const calls: WorkerCall[] = [];
   const output = await runLifecycleWorkerCli(['--lane', 'milestone'], {
-    HERMES_WORKER_DATABASE_URL: 'postgres://isolated-test',
-    HERMES_ROOT: 'D:/repo',
-    HERMES_PROJECT_SLUG: 'hermes',
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_SLUG: 'nous',
   }, deps(calls));
   assert.equal(output.exitCode, 0);
   assert.equal(output.stderr, '');
@@ -382,17 +468,17 @@ test('lifecycle worker executable loads project env only from main', () => {
   );
   assert.match(
     source,
-    /async function main[\s\S]*dotenv\.config\(\{\s*path: resolve\(process\.env\.HERMES_ROOT \?\? process\.cwd\(\), '\.env'\),\s*quiet: true,\s*\}\)/,
+    /async function main[\s\S]*dotenv\.config\(\{\s*path: resolve\(process\.env\.NOUS_ROOT \?\? process\.cwd\(\), '\.env'\),\s*quiet: true,\s*\}\)/,
   );
 });
 
-test('lifecycle worker CLI refuses developer HERMES_DATABASE_URL fallthrough', async () => {
+test('lifecycle worker CLI refuses developer NOUS_DATABASE_URL fallthrough', async () => {
   const calls: WorkerCall[] = [];
   // Only the shared developer variable is set: worker must fail closed, not inherit it.
   const fallthrough = await runLifecycleWorkerCli(['--lane', 'projection'], {
-    HERMES_DATABASE_URL: 'postgres://developer-db',
-    HERMES_ROOT: 'D:/repo',
-    HERMES_PROJECT_SLUG: 'hermes',
+    NOUS_DATABASE_URL: 'postgres://developer-db',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_SLUG: 'nous',
   }, deps(calls));
   assert.deepEqual(fallthrough, {
     exitCode: 1,
@@ -405,10 +491,10 @@ test('lifecycle worker CLI refuses developer HERMES_DATABASE_URL fallthrough', a
 
   // Explicit worker-scoped URL is the only accepted source.
   const explicit = await runLifecycleWorkerCli(['--lane', 'projection'], {
-    HERMES_WORKER_DATABASE_URL: 'postgres://isolated-worker-db',
-    HERMES_DATABASE_URL: 'postgres://developer-db',
-    HERMES_ROOT: 'D:/repo',
-    HERMES_PROJECT_SLUG: 'hermes',
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-worker-db',
+    NOUS_DATABASE_URL: 'postgres://developer-db',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_SLUG: 'nous',
   }, deps(calls));
   assert.equal(explicit.exitCode, 0);
   assert.equal(
@@ -420,12 +506,12 @@ test('lifecycle worker CLI refuses developer HERMES_DATABASE_URL fallthrough', a
 test('lifecycle worker CLI requires explicit project and repository scope', async () => {
   const calls: WorkerCall[] = [];
   const missingProject = await runLifecycleWorkerCli(['--lane', 'invalidation'], {
-    HERMES_WORKER_DATABASE_URL: 'postgres://isolated-test',
-    HERMES_ROOT: 'D:/repo',
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
   }, deps(calls));
   const missingRoot = await runLifecycleWorkerCli(['--lane', 'workspace_projection'], {
-    HERMES_WORKER_DATABASE_URL: 'postgres://isolated-test',
-    HERMES_PROJECT_SLUG: 'hermes',
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_PROJECT_SLUG: 'nous',
   }, deps(calls));
 
   // projectId may be absent for non-graphify lanes; they run slug-scoped.
@@ -444,9 +530,9 @@ test('lifecycle worker CLI accepts --lane retention explicitly', async () => {
   // exitCode 2 (invalid_arguments) while the lane was unbuilt. The lane is
   // now registered in LANES, so the same invocation must dispatch and exit 0.
   const output = await runLifecycleWorkerCli(['--lane', 'retention'], {
-    HERMES_WORKER_DATABASE_URL: 'postgres://isolated-test',
-    HERMES_ROOT: 'D:/repo',
-    HERMES_PROJECT_SLUG: 'hermes',
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_SLUG: 'nous',
   }, deps(calls));
   assert.equal(output.exitCode, 0);
   assert.equal(output.stderr, '');
@@ -462,9 +548,9 @@ test('lifecycle worker CLI accepts --lane retention explicitly', async () => {
 test('lifecycle worker CLI validates args and emits one bounded JSON result', async () => {
   const calls: WorkerCall[] = [];
   const invalid = await runLifecycleWorkerCli(['--lane', 'not-a-lane'], {
-    HERMES_WORKER_DATABASE_URL: 'postgres://isolated-test',
-    HERMES_ROOT: 'D:/repo',
-    HERMES_PROJECT_SLUG: 'hermes',
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_SLUG: 'nous',
   }, deps(calls));
   assert.deepEqual(invalid, {
     exitCode: 2,
@@ -478,9 +564,9 @@ test('lifecycle worker CLI validates args and emits one bounded JSON result', as
   const output = await runLifecycleWorkerCli([
     '--lane', 'projection', '--limit', '5',
   ], {
-    HERMES_WORKER_DATABASE_URL: 'postgres://isolated-test',
-    HERMES_ROOT: 'D:/repo',
-    HERMES_PROJECT_SLUG: 'hermes',
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_SLUG: 'nous',
   }, deps(successCalls));
   assert.equal(output.exitCode, 0);
   assert.equal(output.stderr, '');
@@ -496,9 +582,9 @@ test('lifecycle worker dispatches payload_janitor lane alone with terminal work 
   const calls: WorkerCall[] = [];
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
-    projectId: 'hermes',
-    registeredProjectSlug: 'hermes',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
+    registeredProjectSlug: 'nous',
     lane: 'payload_janitor',
     limit: 25,
   }, deps(calls));
@@ -508,8 +594,8 @@ test('lifecycle worker dispatches payload_janitor lane alone with terminal work 
   // length check, not deepEqual (TS-narrowing hazard).
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].input, {
-    projectId: 'hermes',
-    hermesRoot: 'D:/repo',
+    projectId: 'nous',
+    nousRoot: 'D:/repo',
     databaseUrl: 'postgres://isolated-test',
     limit: 25,
   });
@@ -519,9 +605,9 @@ test('lifecycle worker reports payload_janitor lane failure without leaking erro
   const calls: WorkerCall[] = [];
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
-    projectId: 'hermes',
-    registeredProjectSlug: 'hermes',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
+    registeredProjectSlug: 'nous',
     lane: 'payload_janitor',
     limit: 100,
   }, deps(calls, { payload_janitor: 'password failed at secret-host' }));
@@ -536,9 +622,9 @@ test('lifecycle worker reports payload_janitor lane failure without leaking erro
 test('lifecycle worker CLI accepts --lane payload_janitor explicitly', async () => {
   const calls: WorkerCall[] = [];
   const output = await runLifecycleWorkerCli(['--lane', 'payload_janitor'], {
-    HERMES_WORKER_DATABASE_URL: 'postgres://isolated-test',
-    HERMES_ROOT: 'D:/repo',
-    HERMES_PROJECT_SLUG: 'hermes',
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_SLUG: 'nous',
   }, deps(calls));
   assert.equal(output.exitCode, 0);
   assert.equal(output.stderr, '');
@@ -554,7 +640,7 @@ test('lifecycle worker dispatches graphify_schedule lane alone with distinct lif
   const calls: WorkerCall[] = [];
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
+    nousRoot: 'D:/repo',
     projectId: 'life-uuid-1111',
     registeredProjectSlug: 'my-app',
     lane: 'graphify_schedule',
@@ -566,7 +652,7 @@ test('lifecycle worker dispatches graphify_schedule lane alone with distinct lif
   assert.equal(calls.length, 1);
   assert.equal(calls[0].input.lifecycleProjectId, 'life-uuid-1111');
   assert.equal(calls[0].input.registeredProjectSlug, 'my-app');
-  assert.equal(calls[0].input.hermesRoot, 'D:/repo');
+  assert.equal(calls[0].input.nousRoot, 'D:/repo');
   assert.equal(calls[0].input.databaseUrl, 'postgres://isolated-test');
   assert.equal(calls[0].input.limit, 25);
   assert.equal(typeof calls[0].input.sourceRoot, 'string');
@@ -575,9 +661,9 @@ test('lifecycle worker dispatches graphify_schedule lane alone with distinct lif
 test('lifecycle worker CLI requires lifecycle id and registered slug for all lanes', async () => {
   const calls: WorkerCall[] = [];
   const output = await runLifecycleWorkerCli(['--lane', 'all'], {
-    HERMES_WORKER_DATABASE_URL: 'postgres://isolated-test',
-    HERMES_ROOT: 'D:/repo',
-    HERMES_PROJECT_SLUG: 'my-app',
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_SLUG: 'my-app',
   }, deps(calls));
   assert.equal(output.exitCode, 1);
   assert.equal(calls.length, 0);
@@ -587,7 +673,7 @@ test('payload janitor fails closed without a registered project slug', async () 
   const calls: WorkerCall[] = [];
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
+    nousRoot: 'D:/repo',
     projectId: 'life-uuid-1111',
     lane: 'payload_janitor',
     limit: 25,
@@ -596,17 +682,17 @@ test('payload janitor fails closed without a registered project slug', async () 
   assert.equal(calls.length, 0);
 });
 
-test('lifecycle worker CLI requires both HERMES_PROJECT_ID and HERMES_PROJECT_SLUG for graphify_schedule', async () => {
+test('lifecycle worker CLI requires both NOUS_PROJECT_ID and NOUS_PROJECT_SLUG for graphify_schedule', async () => {
   const calls: WorkerCall[] = [];
   const missingId = await runLifecycleWorkerCli(['--lane', 'graphify_schedule'], {
-    HERMES_WORKER_DATABASE_URL: 'postgres://isolated-test',
-    HERMES_ROOT: 'D:/repo',
-    HERMES_PROJECT_SLUG: 'my-app',
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_SLUG: 'my-app',
   }, deps(calls));
   const missingSlug = await runLifecycleWorkerCli(['--lane', 'graphify_schedule'], {
-    HERMES_WORKER_DATABASE_URL: 'postgres://isolated-test',
-    HERMES_ROOT: 'D:/repo',
-    HERMES_PROJECT_ID: 'life-uuid-1111',
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_ID: 'life-uuid-1111',
   }, deps(calls));
   assert.equal(missingId.exitCode, 1);
   assert.equal(missingSlug.exitCode, 1);
@@ -616,17 +702,17 @@ test('lifecycle worker CLI requires both HERMES_PROJECT_ID and HERMES_PROJECT_SL
 test('lifecycle worker CLI accepts graphify_schedule with distinct project id and slug', async () => {
   const calls: WorkerCall[] = [];
   const output = await runLifecycleWorkerCli(['--lane', 'graphify_schedule'], {
-    HERMES_WORKER_DATABASE_URL: 'postgres://isolated-test',
-    HERMES_ROOT: 'D:/repo',
-    HERMES_PROJECT_ID: 'life-uuid-1111',
-    HERMES_PROJECT_SLUG: 'my-app',
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_ID: 'life-uuid-1111',
+    NOUS_PROJECT_SLUG: 'my-app',
   }, deps(calls));
   assert.equal(output.exitCode, 0);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].lane, 'graphify_schedule');
   assert.equal(calls[0].input.lifecycleProjectId, 'life-uuid-1111');
   assert.equal(calls[0].input.registeredProjectSlug, 'my-app');
-  assert.equal(calls[0].input.hermesRoot, 'D:/repo');
+  assert.equal(calls[0].input.nousRoot, 'D:/repo');
   assert.equal(calls[0].input.databaseUrl, 'postgres://isolated-test');
   assert.equal(calls[0].input.limit, 100);
   assert.equal(typeof calls[0].input.sourceRoot, 'string');
@@ -641,7 +727,7 @@ test('prepare failure ok:false maps graphify_schedule lane to failed without sta
   };
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
+    nousRoot: 'D:/repo',
     projectId: 'life-1',
     registeredProjectSlug: 'slug',
     lane: 'graphify_schedule',
@@ -658,7 +744,7 @@ test('graphify lane requires registeredProjectSlug — no projectId fallback', a
   const calls: WorkerCall[] = [];
   const missing = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
+    nousRoot: 'D:/repo',
     projectId: 'life-uuid-1111',
     // registeredProjectSlug intentionally omitted
     lane: 'graphify_schedule',
@@ -671,7 +757,7 @@ test('graphify lane requires registeredProjectSlug — no projectId fallback', a
   // Empty slug also refused (must not fall back to projectId).
   const empty = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
+    nousRoot: 'D:/repo',
     projectId: 'life-uuid-1111',
     registeredProjectSlug: '',
     lane: 'graphify_schedule',
@@ -692,10 +778,10 @@ test('CLI prepare failure surfaces ok:false lane failed', async () => {
     return { ok: false, error: 'graphify_prepare_timeout_terminated' };
   };
   const output = await runLifecycleWorkerCli(['--lane', 'graphify_schedule'], {
-    HERMES_WORKER_DATABASE_URL: 'postgres://isolated-test',
-    HERMES_ROOT: 'D:/repo',
-    HERMES_PROJECT_ID: 'life-uuid-1111',
-    HERMES_PROJECT_SLUG: 'my-app',
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_ID: 'life-uuid-1111',
+    NOUS_PROJECT_SLUG: 'my-app',
   }, workerDeps);
   assert.equal(output.exitCode, 1);
   const parsed = JSON.parse(output.stdout) as { ok: boolean; lanes: Array<{ status: string }> };
@@ -707,9 +793,9 @@ test('payload_janitor lane remains registered and dispatchable after G2', async 
   const calls: WorkerCall[] = [];
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
-    projectId: 'hermes',
-    registeredProjectSlug: 'hermes',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
+    registeredProjectSlug: 'nous',
     lane: 'payload_janitor',
     limit: 5,
   }, deps(calls));
@@ -721,7 +807,7 @@ test('payload_janitor path-bound containment uses registered slug not lifecycle 
   const calls: WorkerCall[] = [];
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
+    nousRoot: 'D:/repo',
     projectId: 'life-uuid-1111',
     registeredProjectSlug: 'my-app',
     lane: 'payload_janitor',
@@ -739,7 +825,7 @@ test('payload_janitor path-bound containment uses registered slug not lifecycle 
   allDeps.projectGraphifySchedule = async () => ({ ok: false, error: 'missing_lifecycle_project_id' });
   await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
+    nousRoot: 'D:/repo',
     projectId: 'life-uuid-1111',
     registeredProjectSlug: 'my-app',
     lane: 'all',
@@ -758,7 +844,7 @@ test('lane=all fails closed before dispatch without lifecycle id', async () => {
   const calls: WorkerCall[] = [];
   const result = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
-    hermesRoot: 'D:/repo',
+    nousRoot: 'D:/repo',
     projectId: '',
     registeredProjectSlug: 'my-app',
     lane: 'all',
@@ -768,12 +854,39 @@ test('lane=all fails closed before dispatch without lifecycle id', async () => {
   assert.equal(calls.length, 0);
 });
 
+test('lifecycle worker thrown lane exception surfaces bounded errorCode distinct from returned failure', async () => {
+  const calls: WorkerCall[] = [];
+  const workerDeps = deps(calls);
+  // Simulate a thrown exception (e.g. DB driver crash) — not an ok:false return.
+  workerDeps.projectInvalidations = async () => {
+    throw new Error('password failed at secret-host: connection terminated unexpectedly');
+  };
+  const result = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
+    lane: 'invalidation',
+    limit: 25,
+  }, workerDeps);
+  assert.equal(result.ok, false);
+  // Must carry a stable diagnostic code distinguishing throw from ok:false return
+  assert.equal(result.error, 'lifecycle_worker_crashed');
+  // Lane-level result must surface stable code too
+  assert.equal(result.lanes[0]?.lane, 'invalidation');
+  assert.equal(result.lanes[0]?.status, 'failed');
+  assert.equal((result.lanes[0] as any).errorCode, 'lane_exception');
+  // No leaked driver message
+  assert.equal(JSON.stringify(result).includes('secret-host'), false);
+  assert.equal(JSON.stringify(result).includes('password'), false);
+  assert.equal(JSON.stringify(result).includes('connection terminated'), false);
+});
+
 test('CLI lane=all rejects slug-only identity before dispatch', async () => {
   const calls: WorkerCall[] = [];
   const output = await runLifecycleWorkerCli(['--lane', 'all'], {
-    HERMES_WORKER_DATABASE_URL: 'postgres://isolated-test',
-    HERMES_ROOT: 'D:/repo',
-    HERMES_PROJECT_SLUG: 'my-app',
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_SLUG: 'my-app',
   }, deps(calls));
   assert.deepEqual(output, {
     exitCode: 1,

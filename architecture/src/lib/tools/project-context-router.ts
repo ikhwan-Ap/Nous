@@ -4,32 +4,32 @@
  * Pure, deterministic classifier. No LLM call here. Used by the orchestrator
  * BEFORE retrieval to:
  *   - identify which project the user is talking about
- *   - decide where Hermes is allowed to look for evidence
+ *   - decide where Nous is allowed to look for evidence
  *   - decide whether docs alone are enough, or repo/code/git diff are required
  *   - decide answer mode (answer vs review vs needs_evidence vs blocked)
  *   - state explicit posture so chat footer never lies
  *
  * The router prefers a manual override (PM picked scope) over heuristics.
  *
- * Read-only. Hermes stays asisten; no autonomous execution.
+ * Read-only. Nous stays asisten; no autonomous execution.
  */
 
-import { listKnownProjects, projectProfile, resolveProjectAlias, HERMES_META_SLUG } from '../core/domain.js';
+import { listKnownProjects, projectProfile, resolveProjectAlias, NOUS_META_SLUG } from '../core/domain.js';
 
 export type SubjectProject = string;
 export type TaskTarget =
   | 'project_product'
   | 'project_code'
-  | 'hermes_runtime'
-  | 'hermes_docs'
+  | 'nous_runtime'
+  | 'nous_docs'
   | 'cross_project'
   | 'no_action';
 export type KnowledgeSource =
   | 'project_curated'
   | 'project_raw_metadata'
   | 'project_repo'
-  | 'hermes_framework'
-  | 'hermes_runtime_memory'
+  | 'nous_framework'
+  | 'nous_runtime_memory'
   | 'pm_memory'
   | 'llm_general';
 export type EvidenceRequirement =
@@ -59,7 +59,7 @@ export type ProjectContext = {
   reasons: string[];
 };
 
-const HERMES_HARD = /\b(hermes\s*(runtime|framework|self|own|core|brain|loop|critic|orchestrator|composer|registry|advisor)|hermes\b|telegram-assistant|hermes-v2|task[_\s]ledger|active[_\s]state|hermes_dashboard|policy[_\s]?matrix|phase\s*\d|dec-\d|p-0\d{2}|runtime\s*assistant|raw[_\s]?rag|answer\s*quality|retrieval\s*failure|dump\s*raw\s*snippet|context\s*engine|stage\s*\d)\b/i;
+const NOUS_HARD = /\b(nous\s*(runtime|framework|self|own|core|brain|loop|critic|orchestrator|composer|registry|advisor)|nous\b|telegram-assistant|nous-v2|task[_\s]ledger|active[_\s]state|nous_dashboard|policy[_\s]?matrix|phase\s*\d|dec-\d|p-0\d{2}|runtime\s*assistant|raw[_\s]?rag|answer\s*quality|retrieval\s*failure|dump\s*raw\s*snippet|context\s*engine|stage\s*\d)\b/i;
 const REPO_REQ = /\b(repo|repository|tree|file\s*tree|frontend|backend|admin|notification|app(s)?\b|src\b|directory|folder|file\b|component|page|route)\b/i;
 const CODE_REQ = /\b(code|kode|implement(?:ation|asi)?|function|class|module\s+(?:source|impl)|prisma|schema|seed\.js|middleware|guard|controller|service|repository|migration|impl\.md)\b/i;
 const GIT_DIFF_REQ = /\b(git\s+diff|diff|recent\s+changes|baru\s+saja|ubah(?:an)?|commit|branch\b|merge|pull\s+request|pr\b)\b/i;
@@ -97,16 +97,16 @@ export function classifyProjectContext(input: { question: string; manualOverride
     });
   }
 
-  const hermesHits = (q.match(HERMES_HARD) || []).length;
+  const nousHits = (q.match(NOUS_HARD) || []).length;
   const projectMatch = detectProjectByKeywords(q);
   const isGeneral = GENERAL_OVERRIDE.test(q);
   const isDefinitional = DEFINITIONAL.test(q);
 
   let subject: SubjectProject;
   if (isGeneral) { subject = 'general'; reasons.push('general/best-practice phrasing'); }
-  else if (projectMatch && hermesHits > 0 && projectMatch.hits === hermesHits) { subject = 'unknown'; reasons.push(`mixed ${projectMatch.slug}+hermes signals (equal)`); }
-  else if (projectMatch && projectMatch.hits >= hermesHits) { subject = projectMatch.slug; reasons.push(`${projectMatch.slug} signals: ${projectMatch.hits}`); }
-  else if (hermesHits > 0) { subject = HERMES_META_SLUG; reasons.push(`hermes signals: ${hermesHits}`); }
+  else if (projectMatch && nousHits > 0 && projectMatch.hits === nousHits) { subject = 'unknown'; reasons.push(`mixed ${projectMatch.slug}+nous signals (equal)`); }
+  else if (projectMatch && projectMatch.hits >= nousHits) { subject = projectMatch.slug; reasons.push(`${projectMatch.slug} signals: ${projectMatch.hits}`); }
+  else if (nousHits > 0) { subject = NOUS_META_SLUG; reasons.push(`nous signals: ${nousHits}`); }
   else if (isDefinitional) { subject = 'general'; reasons.push('definitional without project signal'); }
   else { subject = 'unknown'; reasons.push('no strong signal'); }
 
@@ -132,8 +132,8 @@ function finalize(args: { subject: SubjectProject; query: string; reasons: strin
   let llmRole: LlmRoleHint = 'general_allowed';
   let confidence = 50;
 
-  const isHermes = subject === HERMES_META_SLUG || subject === 'hermes';
-  const isProject = subject !== 'general' && subject !== 'unknown' && !isHermes;
+  const isNous = subject === NOUS_META_SLUG || subject === 'nous';
+  const isProject = subject !== 'general' && subject !== 'unknown' && !isNous;
 
   if (isProject) {
     confidence = 80;
@@ -166,26 +166,26 @@ function finalize(args: { subject: SubjectProject; query: string; reasons: strin
       llmRole = 'synthesis_only';
       reasons.push(`${subject} product question -> curated MD/metadata`);
     }
-  } else if (isHermes) {
+  } else if (isNous) {
     confidence = 80;
-    taskTarget = /\b(runtime|server|orchestrator|composer|critic|router|search|memory|advisor|policy|registry|sensitivity|raw\s*snippet|dump|hardcode)\b/i.test(query) ? 'hermes_runtime' : 'hermes_docs';
-    knowledgeSource = taskTarget === 'hermes_runtime' ? 'hermes_runtime_memory' : 'hermes_framework';
+    taskTarget = /\b(runtime|server|orchestrator|composer|critic|router|search|memory|advisor|policy|registry|sensitivity|raw\s*snippet|dump|hardcode)\b/i.test(query) ? 'nous_runtime' : 'nous_docs';
+    knowledgeSource = taskTarget === 'nous_runtime' ? 'nous_runtime_memory' : 'nous_framework';
     if (diffSignal) {
       evidenceRequirement = 'git_diff_required';
       answerMode = 'repo_context_check';
-      reasons.push('Hermes diff/recent-changes question -> git diff required');
+      reasons.push('Nous diff/recent-changes question -> git diff required');
     } else if (codeSignal) {
       evidenceRequirement = 'code_required';
       answerMode = 'repo_context_check';
-      reasons.push('Hermes code/impl question -> repo evidence required');
+      reasons.push('Nous code/impl question -> repo evidence required');
     } else if (repoSignal) {
       evidenceRequirement = 'repo_tree_required';
       answerMode = 'repo_context_check';
-      reasons.push('Hermes repo/tree question -> repo tree required');
+      reasons.push('Nous repo/tree question -> repo tree required');
     } else {
       evidenceRequirement = 'docs_ok';
       answerMode = 'answer';
-      reasons.push('Hermes question -> hermes framework / runtime memory');
+      reasons.push('Nous question -> nous framework / runtime memory');
     }
     llmRole = 'synthesis_only';
   } else if (subject === 'general') {

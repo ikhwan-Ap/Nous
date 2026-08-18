@@ -61,7 +61,7 @@ export const PIPELINE_PRESETS: Record<'low' | 'medium' | 'high' | 'critical', Ad
     ],
   };
   // 5.8: optional overlay from config/pipeline-presets.json. Invalid/missing -> built-in defaults (no redeploy needed to add a preset).
-  const root = process.env.HERMES_ROOT || process.cwd();
+  const root = process.env.NOUS_ROOT || process.cwd();
   const configPath = join(root, 'config', 'pipeline-presets.json');
   if (!existsSync(configPath)) return builtin;
   try {
@@ -105,7 +105,7 @@ export type AdvisorLoopOptions = {
   // whether the LLM emitted any `commands` in its worker contract. Fixes the
   // non-determinism where safe-command execution depended on LLM output.
   forcedCommands?: string[];
-  // External CLI executor lane: Hermes v2 keeps model lineup in config/hermes-llm.json,
+  // External CLI executor lane: Nous v2 keeps model lineup in config/nous-llm.json,
   // spawns CLI harnesses (OpenCode / Claude Code), then feeds parsed WorkerContract
   // back through the same patch/command/judge path.
   externalWorkers?: boolean;
@@ -162,8 +162,8 @@ function isPmApproved(opts: AdvisorLoopOptions): boolean {
 
 function modelPoolForRole(role: string): string[] {
   try {
-    const root = process.env.HERMES_ROOT || process.cwd();
-    const raw = JSON.parse(readFileSync(join(root, 'config', 'hermes-llm.json'), 'utf8')) as { parallel?: { roles?: Record<string, string[]> }, models?: Record<string, string> };
+    const root = process.env.NOUS_ROOT || process.cwd();
+    const raw = JSON.parse(readFileSync(join(root, 'config', 'nous-llm.json'), 'utf8')) as { parallel?: { roles?: Record<string, string[]> }, models?: Record<string, string> };
     const pool = raw.parallel?.roles?.[role] || raw.parallel?.roles?.[role === 'composer' ? 'composer_judge' : role] || [];
     const primary = raw.models?.[role];
     return [...new Set([primary, ...pool].filter((m): m is string => Boolean(m)))].slice(0, 3);
@@ -183,10 +183,10 @@ function externalWorkersEnabledForStage(stage: AdvisorStageConfig, opts: Advisor
 }
 
 async function runExternalWorkerStage(stage: AdvisorStageConfig, question: string, context: string, opts: AdvisorLoopOptions): Promise<AdvisorStageOutcome[]> {
-  const root = process.env.HERMES_ROOT || process.cwd();
+  const root = process.env.NOUS_ROOT || process.cwd();
   const repoRoot = opts.pack.workspace.activeRepoRoot || process.cwd();
   const batches = planExternalWorkerBatches({
-    hermesRoot: root,
+    nousRoot: root,
     role: stage.role,
     task: question,
     tools: opts.externalWorkerTools,
@@ -288,7 +288,7 @@ async function runStage(stage: AdvisorStageConfig, llm: LlmClient, question: str
   const start = Date.now();
   const model = llm.modelFor(stage.role as LlmRole);
   const inputTokensEst = Math.round(Math.min(context.length, 600000) / 4);
-  const databaseUrl = process.env.HERMES_DATABASE_URL || '';
+  const databaseUrl = process.env.NOUS_DATABASE_URL || '';
   const projectSlug = opts?.pack?.repo?.project;
   const missionId = opts?.runId ? `${projectSlug || 'default'}:${opts.runId}` : undefined;
   const record = (status: 'ok' | 'timeout' | 'error', outputLength: number) => {
@@ -342,14 +342,14 @@ async function runStage(stage: AdvisorStageConfig, llm: LlmClient, question: str
     if (result.kind === 'timeout') {
       record('timeout', 0);
       const artifactPath = opts?.artifactOnly && opts.runId
-        ? writeWorkerArtifact(process.env.HERMES_ROOT || process.cwd(), opts.runId, stage.role, hops, { status: 'timeout', role: stage.role, model, durationMs }, opts.pack.repo.project)
+        ? writeWorkerArtifact(process.env.NOUS_ROOT || process.cwd(), opts.runId, stage.role, hops, { status: 'timeout', role: stage.role, model, durationMs }, opts.pack.repo.project)
         : undefined;
       return { status: 'timeout', role: stage.role, model, durationMs, required: stage.required, artifactPath };
     }
     if (!result.answer) {
       record('error', 0);
       const artifactPath = opts?.artifactOnly && opts.runId
-        ? writeWorkerArtifact(process.env.HERMES_ROOT || process.cwd(), opts.runId, stage.role, hops, { status: 'error', role: stage.role, model, durationMs, reason: 'empty_response' }, opts.pack.repo.project)
+        ? writeWorkerArtifact(process.env.NOUS_ROOT || process.cwd(), opts.runId, stage.role, hops, { status: 'error', role: stage.role, model, durationMs, reason: 'empty_response' }, opts.pack.repo.project)
         : undefined;
       return { status: 'error', role: stage.role, model, durationMs, reason: 'empty_response', artifactPath };
     }
@@ -364,7 +364,7 @@ async function runStage(stage: AdvisorStageConfig, llm: LlmClient, question: str
       ? runSafeExecutorCommands(parsed.contract.commands || [], repoRoot, Boolean(opts?.safeExecutor && canExecute), opts?.pack.repo.project || 'default')
       : [];
     const artifactPath = opts?.artifactOnly && opts.runId
-      ? writeWorkerArtifact(process.env.HERMES_ROOT || process.cwd(), opts.runId, stage.role, hops, {
+      ? writeWorkerArtifact(process.env.NOUS_ROOT || process.cwd(), opts.runId, stage.role, hops, {
           status: 'success',
           role: stage.role,
           model,
@@ -382,7 +382,7 @@ async function runStage(stage: AdvisorStageConfig, llm: LlmClient, question: str
     const reason = err instanceof Error ? err.message : String(err);
     record('error', 0);
     const artifactPath = opts?.artifactOnly && opts.runId
-      ? writeWorkerArtifact(process.env.HERMES_ROOT || process.cwd(), opts.runId, stage.role, hops, { status: 'error', role: stage.role, model, durationMs, errorCode: 'advisor_stage_failed', errorDigest: digestLabel(reason) }, opts.pack.repo.project)
+      ? writeWorkerArtifact(process.env.NOUS_ROOT || process.cwd(), opts.runId, stage.role, hops, { status: 'error', role: stage.role, model, durationMs, errorCode: 'advisor_stage_failed', errorDigest: digestLabel(reason) }, opts.pack.repo.project)
       : undefined;
     return { status: 'error', role: stage.role, model, durationMs, reason, artifactPath };
   }
@@ -486,7 +486,7 @@ async function runAdvisorLoopInner(opts: AdvisorLoopOptions): Promise<AdvisorRun
     });
     if (opts.runId) {
       try {
-        writeWorkerArtifact(process.env.HERMES_ROOT || process.cwd(), opts.runId, 'executor', 99, {
+        writeWorkerArtifact(process.env.NOUS_ROOT || process.cwd(), opts.runId, 'executor', 99, {
           status: 'forced-commands',
           commandDigests: forced.map(digestLabel),
           results: forcedResults.map((result) => ({
@@ -564,7 +564,7 @@ async function runAdvisorLoopInner(opts: AdvisorLoopOptions): Promise<AdvisorRun
   // Persist token burn to DB
   try {
     const { persistTokenBurn } = await import('../conversation/workspace-state.js');
-    const dbUrl = process.env.HERMES_DATABASE_URL || '';
+    const dbUrl = process.env.NOUS_DATABASE_URL || '';
     if (dbUrl) {
       const totalInput = outcomes.reduce((sum, o) => sum + (o.status === 'success' ? Math.ceil(o.answer.length / 4) : 0), 0);
       const totalOutput = outcomes.reduce((sum, o) => sum + (o.status === 'success' ? o.answer.length : 0), 0);
@@ -637,7 +637,7 @@ export async function runAdvisorLoop(opts: AdvisorLoopOptions): Promise<AdvisorR
   const { hooks } = await import('../commands/hooks.js');
   const jobId = opts.runId || `adv_${Date.now()}`;
   const pipeline = opts.pipeline ?? (PIPELINE_PRESETS[opts.pack.mission.ownership.riskLevel] ?? PIPELINE_PRESETS.low);
-  const projectSlug = opts.pack.repo.project || 'hermes';
+  const projectSlug = opts.pack.repo.project || 'nous';
   
   await hooks.emit('session_start', { sessionId: jobId });
   

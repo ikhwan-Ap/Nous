@@ -6,7 +6,7 @@ export type ConsolidationJudgeResult = {
   reasons: string[];
 };
 
-export async function judgeConsolidatedAudit(input: { hermesRoot?: string; llm?: unknown; question?: string; timeoutMs?: number; report: ConsolidatedAuditReport }): Promise<ConsolidationJudgeResult> {
+export async function judgeConsolidatedAudit(input: { nousRoot?: string; llm?: unknown; question?: string; timeoutMs?: number; report: ConsolidatedAuditReport }): Promise<ConsolidationJudgeResult> {
   const highRisk = input.report.allFindings.filter(f => f.severity === 'critical' || f.severity === 'high').length;
   const verdict = input.report.pipelineFailures.length ? 'needs_review' : highRisk ? 'needs_review' : 'pass';
   return {

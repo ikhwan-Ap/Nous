@@ -40,7 +40,7 @@ import {
   projectPendingRetention,
 } from '../lifecycle/retention-worker.js';
 
-const PROJECT_ID = 'hermes';
+const PROJECT_ID = 'nous';
 
 type SqlCall = { sql: string; params: unknown[] };
 
@@ -378,7 +378,7 @@ test('missing decision_dependency_edges blocks artifact expiry (skip, not expire
 
 test('assistant_knowledge absence does NOT block artifact expiry (not a retention authority)', async () => {
   // assistant_knowledge is deliberately NOT probed: the real table (db/
-  // hermes_v2_assistant.sql) has status/topic/question — no source_artifact_id,
+  // nous_v2_assistant.sql) has status/topic/question — no source_artifact_id,
   // no lifecycle_state — so it cannot express a durable artifact reference,
   // and probing it would crash whenever the table exists. Promotion safety is
   // structural: retention candidates are lifecycle_state='generated' ONLY,
@@ -406,7 +406,7 @@ test('per-candidate errors are stable codes only; no secret/url/path can leak', 
   const client = fakeClient([
     {
       match: memSelectMatch,
-      respond: () => { throw new Error('token sk-live-SECRET refused postgres://u:p@db.internal/x at /var/lib/hermes'); },
+      respond: () => { throw new Error('token sk-live-SECRET refused postgres://u:p@db.internal/x at /var/lib/nous'); },
     },
   ]);
   const result = await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
@@ -414,7 +414,7 @@ test('per-candidate errors are stable codes only; no secret/url/path can leak', 
   if (!result.ok) return;
   assert.deepEqual(result.errors, ['retention_error'], 'stable code only, never the raw message');
   const blob = JSON.stringify(result);
-  for (const leak of ['sk-live-SECRET', 'postgres://', 'db.internal', '/var/lib/hermes']) {
+  for (const leak of ['sk-live-SECRET', 'postgres://', 'db.internal', '/var/lib/nous']) {
     assert.equal(blob.includes(leak), false, `result must not contain ${leak}`);
   }
 });

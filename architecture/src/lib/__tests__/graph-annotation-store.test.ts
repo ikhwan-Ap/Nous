@@ -10,7 +10,7 @@ import {
   type AnnotationUpsertItem,
 } from '../lifecycle/graph-annotation-store.js';
 
-const PROJECT_ID = 'hermes';
+const PROJECT_ID = 'nous';
 const OLD_DIGEST = 'a'.repeat(64);
 const NEW_DIGEST = 'b'.repeat(64);
 

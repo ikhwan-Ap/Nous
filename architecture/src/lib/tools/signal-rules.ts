@@ -78,7 +78,7 @@ export const SIGNAL_RULES: SignalRule[] = [
   {
     id: 'SR-010',
     tier: 'SIGNAL_CRITICAL',
-    pattern: /\b(deploy|production|migrate|migration|seed)\b|\b(reset|delete|hapus|drop)\s+(db|database|table|schema|data|cache|state|production|prod)\b/i,
+    pattern: /\b(deploy|production|migrate|migration|migrasi|seed)\b|\b(reset|delete|hapus|drop|truncate|kosongkan)\s+(from|db|database|table|tabel|schema|data|cache|state|production|prod)\b/i,
     description: 'Destructive / deployment action',
   },
   {
@@ -86,13 +86,6 @@ export const SIGNAL_RULES: SignalRule[] = [
     tier: 'SIGNAL_CRITICAL',
     pattern: /\b(schema\.prisma|db:seed|prisma migrate|cutover final)\b/i,
     description: 'Schema / DB mutation',
-  },
-  {
-    id: 'SR-012',
-    tier: 'SIGNAL_HEAVY',
-    pattern: /./,
-    sizeCondition: { min: 10000 },
-    description: 'Large input (>10K chars) auto-classified as heavy',
   },
   {
     id: 'SR-018',

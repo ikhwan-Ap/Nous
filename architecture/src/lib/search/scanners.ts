@@ -1,4 +1,4 @@
-// Tier 2.9: generic scanner-report surface for the Hermes v2 dashboard.
+// Tier 2.9: generic scanner-report surface for the Nous v2 dashboard.
 //
 // Reads pre-existing scan artifacts from <projectRoot>/scripts/reports/*.json
 // and normalises them to a single shape so the dashboard can list runs and

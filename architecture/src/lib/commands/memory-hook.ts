@@ -1,7 +1,7 @@
 /**
  * Selective post_tool memory auto-hook (fail-closed).
  *
- * Env: HERMES_MEMORY_AUTO_HOOK=true (default OFF).
+ * Env: NOUS_MEMORY_AUTO_HOOK=true (default OFF).
  * Whitelist terminal successes only → short continuity retain
  * or checkpoint when an evidence pointer is present.
  *
@@ -18,7 +18,7 @@ import {
   type MemoryRecordClass,
 } from '../persistence/memory-hybrid.js';
 
-export const MEMORY_AUTO_HOOK_ENV = 'HERMES_MEMORY_AUTO_HOOK' as const;
+export const MEMORY_AUTO_HOOK_ENV = 'NOUS_MEMORY_AUTO_HOOK' as const;
 /** Cap for auto-hook content (short continuity, not dumps). */
 export const MEMORY_HOOK_CONTENT_MAX = 500;
 
@@ -54,13 +54,13 @@ export type MemoryHookPlan =
 export type MemoryHookPostToolPayload = {
   toolName: string;
   result: unknown;
-  hermesRoot?: string;
+  nousRoot?: string;
   projectSlug?: string;
   sessionId?: string;
 };
 
 export type MemoryHookDeps = {
-  hermesRoot: string;
+  nousRoot: string;
   defaultProjectSlug: string;
   env?: NodeJS.ProcessEnv;
   /** Inject for tests — overrides env flag */
@@ -277,10 +277,10 @@ export async function handleMemoryPostTool(
     return { ran: false, plan };
   }
 
-  const projectSlug = (payload.projectSlug || deps.defaultProjectSlug || 'hermes').slice(0, 80);
+  const projectSlug = (payload.projectSlug || deps.defaultProjectSlug || 'nous').slice(0, 80);
   const sessionId = payload.sessionId || deps.sessionId;
   const hybridDeps: MemoryHybridDeps = {
-    hermesRoot: deps.hermesRoot || payload.hermesRoot || '',
+    nousRoot: deps.nousRoot || payload.nousRoot || '',
     defaultProjectSlug: projectSlug,
     now: deps.now,
   };
@@ -355,11 +355,11 @@ export async function handleMemoryPostTool(
 }
 
 /** Register-friendly wrapper used by hook-builtins. */
-export function createMemoryPostToolHandler(deps: Omit<MemoryHookDeps, 'hermesRoot'> & { hermesRoot?: string }) {
+export function createMemoryPostToolHandler(deps: Omit<MemoryHookDeps, 'nousRoot'> & { nousRoot?: string }) {
   return async (payload: MemoryHookPostToolPayload) => {
-    const hermesRoot = payload.hermesRoot || deps.hermesRoot || process.env.HERMES_ROOT || '';
+    const nousRoot = payload.nousRoot || deps.nousRoot || process.env.NOUS_ROOT || '';
     const defaultProjectSlug =
-      deps.defaultProjectSlug || process.env.HERMES_PROJECT_SLUG || 'hermes';
-    await handleMemoryPostTool(payload, { ...deps, hermesRoot, defaultProjectSlug });
+      deps.defaultProjectSlug || process.env.NOUS_PROJECT_SLUG || 'nous';
+    await handleMemoryPostTool(payload, { ...deps, nousRoot, defaultProjectSlug });
   };
 }

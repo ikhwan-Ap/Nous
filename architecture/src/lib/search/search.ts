@@ -12,9 +12,9 @@ export type SearchHit = {
   size: number;
 };
 
-export type SourceDomain = 'hermes' | 'project';
+export type SourceDomain = 'nous' | 'project';
 
-export type SearchTopic = 'hermes_meta' | 'project' | 'general_tech';
+export type SearchTopic = 'nous_meta' | 'project' | 'general_tech';
 
 export type SearchSource = {
   label: string;
@@ -29,19 +29,19 @@ export type SearchSource = {
 };
 
 export type SearchOptions = {
-  hermesRoot: string;
+  nousRoot: string;
   monorepoRoot: string;
-  hermesMappingRoot: string;
+  nousMappingRoot: string;
   projectSlug: string;
 };
 
 export function defaultSearchSources(opts: SearchOptions): SearchSource[] {
-  const projectDir = join(opts.hermesRoot, 'projects', opts.projectSlug);
+  const projectDir = join(opts.nousRoot, 'projects', opts.projectSlug);
   return [
     { label: 'curated_clean_summaries', trust: 'curated', root: join(projectDir, 'md_validation', 'clean_summaries'), snippetChars: 1600, priority: 180, domain: 'project' },
     { label: 'curated_briefs', trust: 'curated', root: join(projectDir, 'business_flow_briefs'), snippetChars: 2200, priority: 170, domain: 'project' },
     { label: 'domain_registry', trust: 'curated', root: join(projectDir, 'registry_split', 'domains'), extensions: ['.yaml', '.yml'], snippetChars: 1400, priority: 165, domain: 'project' },
-    { label: 'hermes_governance', trust: 'governance', root: opts.hermesMappingRoot, domain: 'hermes' },
+    { label: 'nous_governance', trust: 'governance', root: opts.nousMappingRoot, domain: 'nous' },
     { label: 'monorepo_locked_decisions', trust: 'canonical', root: join(opts.monorepoRoot, 'final_decision'), domain: 'project' },
     { label: 'monorepo_root_authority', trust: 'reference', root: opts.monorepoRoot, maxDepth: 0, domain: 'project' },
     { label: 'monorepo_architect_locks', trust: 'reference', root: join(opts.monorepoRoot, 'agent', 'architect', 'output'), domain: 'project' },
@@ -54,27 +54,20 @@ export function defaultSearchSources(opts: SearchOptions): SearchSource[] {
     { label: 'monorepo_final_agent_tasks', trust: 'reference', root: join(opts.monorepoRoot, 'final_agent', 'tasks'), domain: 'project', extensions: ['.md', '.txt'], priority: 72, snippetChars: 1200 },
     { label: 'monorepo_apps_docs', trust: 'reference', root: join(opts.monorepoRoot, 'apps'), domain: 'project' },
     { label: 'monorepo_agent_outputs', trust: 'unverified', root: join(opts.monorepoRoot, 'agent'), domain: 'project' },
-    { label: 'hermes_project_lifecycle_active', trust: 'reference', root: join(opts.hermesRoot, 'ACTIVE_STATE.md'), snippetChars: 1200, priority: 160, domain: 'project' },
-    { label: 'hermes_project_lifecycle_dashboard', trust: 'reference', root: join(opts.hermesRoot, 'HERMES_DASHBOARD.md'), snippetChars: 1200, priority: 158, domain: 'project' },
-    { label: 'hermes_project_lifecycle_tasks', trust: 'reference', root: join(opts.hermesRoot, 'TASK_LEDGER.md'), snippetChars: 1400, priority: 156, domain: 'project' },
-    { label: 'hermes_project_lifecycle_agent_control', trust: 'reference', root: join(opts.hermesRoot, 'AGENT_CONTROL_LEDGER.md'), snippetChars: 1100, priority: 58, domain: 'project' },
-    { label: 'hermes_project_lifecycle_decisions', trust: 'reference', root: join(opts.hermesRoot, 'PM_DECISION_QUEUE.md'), snippetChars: 1600, priority: 55, domain: 'project' },
-    { label: 'hermes_project_lifecycle_final_decisions', trust: 'governance', root: join(opts.hermesRoot, 'FINAL_DECISIONS.md'), snippetChars: 1600, priority: 55, domain: 'project' },
-    { label: 'hermes_project_mission_boundary', trust: 'governance', root: join(opts.hermesRoot, 'docs', 'governance', 'HERMES_MISSION_BOUNDARY.md'), snippetChars: 1800, priority: 60, domain: 'project' },
-    { label: 'hermes_project_state_overview', trust: 'reference', root: join(opts.hermesRoot, 'docs', 'guides', 'HERMES_STATE_OVERVIEW.md'), snippetChars: 1800, priority: 58, domain: 'project' },
-    { label: 'nous_workspace_plans', trust: 'reference', root: join(opts.hermesRoot, 'projects', opts.projectSlug, 'nous-workspace', 'plans'), extensions: ['.md'], snippetChars: 2000, priority: 155, domain: 'project' },
-    { label: 'hermes_project_drafts', trust: 'reference', root: join(opts.hermesRoot, 'drafts'), maxDepth: 0, snippetChars: 2200, priority: 150, domain: 'project' },
-    { label: 'project_hermes_promoted_evidence', trust: 'governance', root: join(opts.hermesRoot, 'projects', opts.projectSlug, 'runtime', 'evidence', 'composer', '.registry'), extensions: ['.md', '.json'], maxDepth: 4, snippetChars: 2200, priority: 90, domain: 'project' },
-    { label: 'hermes_drafts', trust: 'reference', root: join(opts.hermesRoot, 'drafts'), domain: 'hermes' },
-    { label: 'hermes_root', trust: 'governance', root: opts.hermesRoot, domain: 'hermes' },
+    { label: 'nous_project_mission_boundary', trust: 'governance', root: join(opts.nousRoot, 'docs', 'governance', 'NOUS_MISSION_BOUNDARY.md'), snippetChars: 1800, priority: 60, domain: 'project' },
+    { label: 'nous_workspace_plans', trust: 'reference', root: join(opts.nousRoot, 'projects', opts.projectSlug, 'nous-workspace', 'plans'), extensions: ['.md'], snippetChars: 2000, priority: 155, domain: 'project' },
+    { label: 'nous_project_drafts', trust: 'reference', root: join(opts.nousRoot, 'drafts'), maxDepth: 0, snippetChars: 2200, priority: 150, domain: 'project' },
+    { label: 'project_nous_promoted_evidence', trust: 'governance', root: join(opts.nousRoot, 'projects', opts.projectSlug, 'runtime', 'evidence', 'composer', '.registry'), extensions: ['.md', '.json'], maxDepth: 4, snippetChars: 2200, priority: 90, domain: 'project' },
+    { label: 'nous_drafts', trust: 'reference', root: join(opts.nousRoot, 'drafts'), domain: 'nous' },
+    { label: 'nous_root', trust: 'governance', root: opts.nousRoot, domain: 'nous' },
     ...codeSearchSources(opts),
   ];
 }
 
 export function searchSourcesForTopic(opts: SearchOptions, topic: SearchTopic): SearchSource[] {
   const all = defaultSearchSources(opts);
-  if (topic === 'project') return all.filter((source) => source.domain === 'project' || source.label === 'hermes_governance');
-  if (topic === 'hermes_meta') return all.filter((source) => source.domain === 'hermes');
+  if (topic === 'project') return all.filter((source) => source.domain === 'project' || source.label === 'nous_governance');
+  if (topic === 'nous_meta') return all.filter((source) => source.domain === 'nous');
   return [];
 }
 
@@ -151,7 +144,7 @@ function walk(root: string, depth: number, max: number, extensions: readonly str
 }
 
 const STOPWORDS = new Set([
-  'review', 'cek', 'check', 'audit', 'status', 'lihat', 'tolong', 'bantu', 'saya', 'kamu', 'hermes',
+  'review', 'cek', 'check', 'audit', 'status', 'lihat', 'tolong', 'bantu', 'saya', 'kamu', 'nous',
   'yang', 'untuk', 'dari', 'dengan', 'apa', 'apakah', 'gimana', 'bagaimana', 'tentang', 'terkait',
   'dong', 'nih', 'sih', 'aja', 'kah', 'and', 'the', 'for', 'with', 'about', 'this', 'that',
   'mau', 'ingin', 'pengin', 'coba', 'kasih', 'berikan', 'jelaskan', 'ringkas', 'detail',
@@ -275,7 +268,7 @@ function lifecycleBoost(filePath: string, content: string, terms: string[], quer
   const entityMatches = entities.filter((term) => lower.includes(term.toLowerCase())).length;
   const lexicalMatches = terms.filter((term) => lower.includes(term)).length;
   if (entityMatches === 0 && lexicalMatches < 3) return 0;
-  const statusDoc = /active_state\.md|hermes_dashboard\.md|task_ledger\.md|agent_control_ledger\.md|final_decisions\.md|hermes_mission_boundary\.md|hermes_state_overview\.md/i.test(normalized);
+  const statusDoc = /active_state\.md|task_ledger\.md|agent_control_ledger\.md|final_decisions\.md|nous_mission_boundary\.md|nous_state_overview\.md/i.test(normalized);
   const structuralRole = /\b(role|rolenya|owner|asisten|terbaru|terbarunya)\b/i.test(query) && /role\s+slug\s*:|slug\s*:/i.test(content);
   const structuralModule = /\b(module|modul)\b/i.test(query) && /module\s+access|moduleaccess|module\s*:/i.test(content);
   // Relevance gate: status docs only get the heavy boost when they actually mention the
@@ -302,7 +295,7 @@ export function searchSources(query: string, sources: SearchSource[], limit = 8,
     const maxFileSize = source.maxFileSize ?? 200_000;
     const files = walk(source.root, 0, source.maxDepth ?? 4, extensions, maxFileSize);
     for (const filePath of files) {
-      if (source.label === 'project_hermes_promoted_evidence' && !isPromotedEvidencePath(filePath)) continue;
+      if (source.label === 'project_nous_promoted_evidence' && !isPromotedEvidencePath(filePath)) continue;
       let content = '';
       try { content = readFileSync(filePath, 'utf8'); } catch { continue; }
       if (!content) continue;

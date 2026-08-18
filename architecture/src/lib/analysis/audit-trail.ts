@@ -61,8 +61,8 @@ export async function recordAuditEvent(deps: AuditTrailDeps, event: Omit<AuditEv
       );
     });
   } catch (err) {
-    if (process.env.HERMES_DEBUG) {
-      console.warn('Hermes: recordAuditEvent failed', (err as Error)?.message);
+    if (process.env.NOUS_DEBUG) {
+      console.warn('Nous: recordAuditEvent failed', (err as Error)?.message);
     }
   }
 }
@@ -185,8 +185,8 @@ export async function getRecentAuditEvents(deps: AuditTrailDeps, limit = 50): Pr
       }));
     });
   } catch (err) {
-    if (process.env.HERMES_DEBUG) {
-      console.warn('Hermes: getRecentAuditEvents failed', (err as Error)?.message);
+    if (process.env.NOUS_DEBUG) {
+      console.warn('Nous: getRecentAuditEvents failed', (err as Error)?.message);
     }
     return [];
   }

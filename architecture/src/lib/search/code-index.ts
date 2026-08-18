@@ -4,7 +4,7 @@ import { extname, join, relative } from 'path';
 /**
  * Stage 2 — Code evidence index.
  * Extracts simple, high-signal symbols from SmartPOS source (backend + admin + notification)
- * so Hermes can cross-check MD claims against current code.
+ * so Nous can cross-check MD claims against current code.
  *
  * Read-only. No SmartPOS source change.
  * Domains covered: rbac (roles/permissions), tenant (scope), stock, payment.
