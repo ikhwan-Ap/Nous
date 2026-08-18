@@ -67,9 +67,6 @@ npm run build
 | `docs/product/NOUS_LIVING_PRD.md` | Product intent and boundaries |
 | `docs/product/NOUS_DEFINITION_OF_DONE.md` | Acceptance contract |
 | `docs/architecture/HERMES_LIVING_ARCHITECTURE.md` | Current architecture reference |
-| `docs/governance/HERMES_MISSION_BOUNDARY.md` | Mission scope boundary retained at its runtime-referenced path |
-| `docs/blueprints/PHASE_4_RISK_POLICY_MATRIX_DRAFT.md` | Risk policy retained at its runtime-referenced path |
-| `docs/blueprints/P002_ACTIVATION_GATE.md` | Raw RAG gate retained at its runtime-referenced path |
 | `docs/mcp/MCP_LAYER_FOLDERS.md` | Workspace folder layout |
 | `docs/plans/contracts/` | Versioned host/lifecycle/artifact/Omni contracts |
 | `scripts/acceptance/README.md` | Guarded disposable PostgreSQL acceptance |

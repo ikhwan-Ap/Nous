@@ -20,7 +20,7 @@ nous://<project-slug>/<artifact-class>/<path>
 
 | Fragment | Value | Example |
 |---|---|---|
-| `project-slug` | Hermes project identifier | `hermes`, `smartpos` |
+| `project-slug` | Registered project identifier | `sample-project`, `workspace-a` |
 | `artifact-class` | `plan`, `report`, `evidence`, `brief`, `probe`, `output` | `evidence` |
 | `path` | Relative path under the class directory | `lifecycle-mvp/p0-contracts/review.md` |
 

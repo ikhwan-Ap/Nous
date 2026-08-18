@@ -15,19 +15,6 @@ Current product documentation. No historical ledgers or superseded plans are adv
 |---|---|
 | `architecture/HERMES_LIVING_ARCHITECTURE.md` | Current runtime architecture reference |
 
-## Governance
-
-| Document | Purpose |
-|---|---|
-| `governance/HERMES_MISSION_BOUNDARY.md` | Mission scope boundary (cited by runtime policy-matrix and pm-persona) |
-
-## Policy references (cited by runtime)
-
-| Document | Purpose |
-|---|---|
-| `blueprints/PHASE_4_RISK_POLICY_MATRIX_DRAFT.md` | Risk policy matrix default guard |
-| `blueprints/P002_ACTIVATION_GATE.md` | Raw RAG activation gate |
-
 ## MCP reference
 
 | Document | Purpose |
