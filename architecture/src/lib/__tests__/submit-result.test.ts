@@ -54,27 +54,61 @@ function result(): OrchestrationResult {
   };
 }
 
-function dependencies(overrides: Partial<SubmitResultDependencies> = {}): {
+function dependencies(
+  overrides: Partial<SubmitResultDependencies> & {
+    appendEvent?: (event: LifecycleEventEnvelope) => Promise<EventPersistResult>;
+  } = {},
+): {
   deps: SubmitResultDependencies;
   appended: LifecycleEventEnvelope[];
 } {
   const appended: LifecycleEventEnvelope[] = [];
+  const appendEvent = overrides.appendEvent ?? (async (event): Promise<EventPersistResult> => {
+    appended.push(event);
+    return {
+      ok: true,
+      status: 'success',
+      eventId: String(appended.length),
+      event,
+    };
+  });
+  const { appendEvent: _appendEvent, ...dependencyOverrides } = overrides;
   const deps: SubmitResultDependencies = {
     resolveActiveSubmission: async ({ runId }) => ({
       plan: plan(),
       runId,
       generation: 1,
+      leaseEpoch: 1,
     }),
-    appendEvent: async (event): Promise<EventPersistResult> => {
-      appended.push(event);
-      return {
-        ok: true,
-        status: 'success',
-        eventId: String(appended.length),
-        event,
-      };
+    appendEventsAtomically: async ({ events }) => {
+      const eventIds: string[] = [];
+      let deduped = false;
+      for (const event of events) {
+        let result: EventPersistResult;
+        try {
+          result = await appendEvent(event);
+        } catch {
+          return {
+            ok: false,
+            status: 'failed',
+            error: 'event_append_failed',
+            failedTaskId: event.taskId ?? undefined,
+          };
+        }
+        if (!result.ok) {
+          return {
+            ok: false,
+            status: result.status,
+            error: result.error,
+            failedTaskId: event.taskId ?? undefined,
+          };
+        }
+        eventIds.push(result.eventId);
+        deduped ||= result.status === 'deduped';
+      }
+      return { ok: true, status: deduped ? 'deduped' : 'success', eventIds };
     },
-    ...overrides,
+    ...dependencyOverrides,
   };
   return { deps, appended };
 }
@@ -95,6 +129,8 @@ test('submit_result resolves trusted plan and appends one bounded task event', a
   });
   assert.equal(appended.length, 1);
   assert.equal(appended[0].type, 'lifecycle:task:updated');
+  assert.equal(appended[0].source, 'nous-mcp');
+  assert.equal(appended[0].trustLevel, 'high');
   assert.equal(appended[0].taskId, 'task-1');
   assert.equal(appended[0].runId, 'run-1');
   assert.deepEqual(appended[0].payload, {
@@ -114,6 +150,7 @@ test('submit_result rejects a superseded plan version before appending', async (
       plan: { ...plan(), planVersion: 'v2' },
       runId,
       generation: 2,
+      leaseEpoch: 1,
     }),
   });
   const submitted = await submitOrchestrationResult({
@@ -134,6 +171,7 @@ test('submit_result rejects a run that trusted authority does not bind', async (
       plan: plan(),
       runId: 'run-current',
       generation: 2,
+      leaseEpoch: 1,
     }),
   });
 
@@ -152,12 +190,39 @@ test('submit_result rejects a run that trusted authority does not bind', async (
   assert.deepEqual(appended, []);
 });
 
+test('submit_result binds the server-resolved lease epoch and ignores caller-shaped fields', async () => {
+  let observedLeaseEpoch: number | undefined;
+  const { deps } = dependencies({
+    resolveActiveSubmission: async ({ runId }) => ({
+      plan: plan(),
+      runId,
+      generation: 7,
+      leaseEpoch: 9,
+    }),
+    appendEventsAtomically: async (input) => {
+      observedLeaseEpoch = input.leaseEpoch;
+      return { ok: true, status: 'success', eventIds: ['1'] };
+    },
+  });
+  const input = {
+    projectId: 'hermes',
+    sessionId: 'session-1',
+    receivedAt: NOW,
+    result: result(),
+    leaseEpoch: 999,
+  };
+
+  assert.equal((await submitOrchestrationResult(input, deps)).ok, true);
+  assert.equal(observedLeaseEpoch, 9);
+});
+
 test('submit_result uses trusted run generation for lifecycle events', async () => {
   const { deps, appended } = dependencies({
     resolveActiveSubmission: async ({ runId }) => ({
       plan: plan(),
       runId,
       generation: 7,
+      leaseEpoch: 1,
     }),
   });
 
@@ -178,6 +243,7 @@ test('submit_result rejects an invalid trusted run generation', async () => {
       plan: plan(),
       runId,
       generation: -1,
+      leaseEpoch: 1,
     }),
   });
 
@@ -202,6 +268,7 @@ test('submit_result rejects a malformed authority plan without throwing', async 
       plan: { planId: 'plan-1', planVersion: 'v1' } as OrchestrationPlan,
       runId,
       generation: 1,
+      leaseEpoch: 1,
     }),
   });
 
@@ -241,7 +308,7 @@ test('submit_result rejects malformed input before resolving authority', async (
   const { deps, appended } = dependencies({
     resolveActiveSubmission: async ({ runId }) => {
       resolved = true;
-      return { plan: plan(), runId, generation: 1 };
+      return { plan: plan(), runId, generation: 1, leaseEpoch: 1 };
     },
   });
 
@@ -266,7 +333,7 @@ test('submit_result rejects empty submissions before resolving authority', async
   const { deps, appended } = dependencies({
     resolveActiveSubmission: async ({ runId }) => {
       resolved = true;
-      return { plan: plan(), runId, generation: 1 };
+      return { plan: plan(), runId, generation: 1, leaseEpoch: 1 };
     },
   });
 
@@ -438,7 +505,7 @@ test('submit_result converts a thrown authority dependency into a stable failure
   assert.deepEqual(appended, []);
 });
 
-test('submit_result preserves committed ids and identifies a thrown append task', async () => {
+test('submit_result exposes no partial event ids when a batch append throws', async () => {
   const twoPlan: OrchestrationPlan = {
     ...plan(),
     tasks: [
@@ -459,6 +526,7 @@ test('submit_result preserves committed ids and identifies a thrown append task'
       plan: twoPlan,
       runId,
       generation: 1,
+      leaseEpoch: 1,
     }),
     appendEvent: async (event) => {
       calls += 1;
@@ -484,11 +552,10 @@ test('submit_result preserves committed ids and identifies a thrown append task'
     status: 'failed',
     error: 'event_append_failed',
     failedTaskId: 'task-2',
-    eventIds: ['event-1'],
   });
 });
 
-test('submit_result identifies a structured partial append failure', async () => {
+test('submit_result exposes no partial event ids on a structured batch failure', async () => {
   const twoPlan: OrchestrationPlan = {
     ...plan(),
     tasks: [
@@ -509,6 +576,7 @@ test('submit_result identifies a structured partial append failure', async () =>
       plan: twoPlan,
       runId,
       generation: 1,
+      leaseEpoch: 1,
     }),
     appendEvent: async (event) => {
       calls += 1;
@@ -530,6 +598,5 @@ test('submit_result identifies a structured partial append failure', async () =>
     status: 'degraded',
     error: 'append_degraded',
     failedTaskId: 'task-2',
-    eventIds: ['event-1'],
   });
 });

@@ -3,7 +3,6 @@ import {
   enforcePayloadCap,
   redactPayload,
 } from '../events/redact.js';
-import type { EventPersistResult } from '../events/types.js';
 import {
   LIFECYCLE_CONTRACT_VERSION,
   PAYLOAD_CYCLE,
@@ -16,6 +15,10 @@ import {
   type OrchestrationPlan,
   type OrchestrationResult,
 } from '../lifecycle/contracts.js';
+import {
+  validateStoredOrchestrationAuthority,
+  type StoredOrchestrationAuthority,
+} from '../persistence/orchestration-submissions.js';
 
 export type SubmitResultInput = {
   projectId: string;
@@ -24,31 +27,82 @@ export type SubmitResultInput = {
   result: OrchestrationResult;
 };
 
-export type SubmitResultDependencies = {
-  resolveActiveSubmission: (identity: {
-    projectId: string;
-    planId: string;
-    runId: string;
-  }) => Promise<{
-    plan: OrchestrationPlan;
-    runId: string;
-    generation: number;
-  } | null>;
-  appendEvent: (event: LifecycleEventEnvelope) => Promise<EventPersistResult>;
+type SubmissionAuthorityPlan = OrchestrationPlan | StoredOrchestrationAuthority;
+
+function isStoredAuthority(plan: SubmissionAuthorityPlan): plan is StoredOrchestrationAuthority {
+  return Boolean(plan && typeof plan === 'object' && 'planDigest' in plan && 'isolationMode' in plan);
+}
+
+export type AppendSubmissionEventsInput = {
+  projectId: string;
+  planId: string;
+  planVersion: string;
+  runId: string;
+  generation: number;
+  leaseEpoch: number;
+  events: LifecycleEventEnvelope[];
 };
 
-export type SubmitResultResponse =
+export type AppendSubmissionEventsResult =
   | { ok: true; status: 'success' | 'deduped'; eventIds: string[] }
   | {
       ok: false;
       status: 'failed' | 'degraded';
       error: string;
       failedTaskId?: string;
-      eventIds?: string[];
     };
+
+export type SubmitResultDependencies = {
+  resolveActiveSubmission: (identity: {
+    projectId: string;
+    planId: string;
+    runId: string;
+  }) => Promise<{
+    plan: SubmissionAuthorityPlan;
+    runId: string;
+    generation: number;
+    leaseEpoch: number;
+  } | null>;
+  appendEventsAtomically: (
+    input: AppendSubmissionEventsInput,
+  ) => Promise<AppendSubmissionEventsResult>;
+};
+
+export type SubmitResultResponse = AppendSubmissionEventsResult;
 
 function digest(parts: string[]): string {
   return createHash('sha256').update(parts.join('\0')).digest('hex');
+}
+
+function validateResultAgainstStoredAuthority(
+  result: OrchestrationResult,
+  authority: StoredOrchestrationAuthority,
+): string | null {
+  if (result.planId !== authority.planId) return 'LCE_RESULT_PLAN_MISMATCH';
+  if (result.planVersion !== authority.planVersion) return 'LCE_RESULT_PLAN_VERSION_MISMATCH';
+  const tasks = new Set(authority.tasks.map((task) => task.taskId));
+  return result.results.some((taskResult) => !tasks.has(taskResult.taskId))
+    ? 'LCE_RESULT_TASK_UNKNOWN'
+    : null;
+}
+
+function storedAuthorityError(
+  authority: StoredOrchestrationAuthority,
+  result: OrchestrationResult,
+): string | null {
+  const validation = validateStoredOrchestrationAuthority(authority);
+  if (!validation.ok) return validation.error;
+  return validateResultAgainstStoredAuthority(result, authority);
+}
+
+function hostPlanError(
+  authority: OrchestrationPlan,
+  result: OrchestrationResult,
+): string | null {
+  const planValidation = validateOrchestrationPlan(authority);
+  if (!planValidation.ok) return planValidation.errors.map((item) => item.code).join(',');
+  const resultValidation = validateOrchestrationResult(result, authority);
+  return resultValidation.ok ? null : resultValidation.errors.map((item) => item.code).join(',');
 }
 
 function eventFor(
@@ -76,7 +130,7 @@ function eventFor(
     runId: input.result.runId,
     hostEventId: idempotencyKey,
     eventClass: 'ACTION_EVENT',
-    source: 'nous-worker',
+    source: 'nous-mcp',
     type: 'lifecycle:task:updated',
     subject: { type: 'lifecycle_task', id: taskResult.taskId },
     generation,
@@ -133,21 +187,14 @@ export async function submitOrchestrationResult(
   if (!Number.isSafeInteger(authority.generation) || authority.generation < 0) {
     return { ok: false, status: 'failed', error: 'invalid_run_generation' };
   }
-  const planValidation = validateOrchestrationPlan(authority.plan);
-  if (!planValidation.ok) {
-    return {
-      ok: false,
-      status: 'failed',
-      error: planValidation.errors.map((item) => item.code).join(','),
-    };
+  if (!Number.isSafeInteger(authority.leaseEpoch) || authority.leaseEpoch < 1) {
+    return { ok: false, status: 'failed', error: 'invalid_lease_epoch' };
   }
-  const validation = validateOrchestrationResult(result, authority.plan);
-  if (!validation.ok) {
-    return {
-      ok: false,
-      status: 'failed',
-      error: validation.errors.map((item) => item.code).join(','),
-    };
+  const authorityError = isStoredAuthority(authority.plan)
+    ? storedAuthorityError(authority.plan, result)
+    : hostPlanError(authority.plan, result);
+  if (authorityError) {
+    return { ok: false, status: 'failed', error: authorityError };
   }
   for (const taskResult of result.results) {
     for (const value of [taskResult.output, taskResult.evidence]) {
@@ -177,36 +224,21 @@ export async function submitOrchestrationResult(
     };
   }
 
-  const eventIds: string[] = [];
-  let deduped = false;
-  for (const event of events) {
-    let appended: EventPersistResult;
-    try {
-      appended = await deps.appendEvent(event);
-    } catch {
-      return {
-        ok: false,
-        status: 'failed',
-        error: 'event_append_failed',
-        failedTaskId: event.taskId ?? undefined,
-        ...(eventIds.length ? { eventIds } : {}),
-      };
-    }
-    if (!appended.ok) {
-      return {
-        ok: false,
-        status: appended.status,
-        error: appended.error,
-        failedTaskId: event.taskId ?? undefined,
-        ...(eventIds.length ? { eventIds } : {}),
-      };
-    }
-    eventIds.push(appended.eventId);
-    deduped ||= appended.status === 'deduped';
+  try {
+    return await deps.appendEventsAtomically({
+      projectId: input.projectId,
+      planId: result.planId,
+      planVersion: result.planVersion,
+      runId: result.runId,
+      generation: authority.generation,
+      leaseEpoch: authority.leaseEpoch,
+      events,
+    });
+  } catch {
+    return {
+      ok: false,
+      status: 'failed',
+      error: 'event_append_failed',
+    };
   }
-  return {
-    ok: true,
-    status: deduped ? 'deduped' : 'success',
-    eventIds,
-  };
 }
