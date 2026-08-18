@@ -27,15 +27,15 @@ test('validateAuditEvent redacts session token and enforces severity', () => {
 });
 
 test('detectProjectStack detects Laravel/PHP markers', () => {
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'hermes-stack-'));
-  const projectRoot = join(hermesRoot, '..', 'demo-laravel');
+  const nousRoot = mkdtempSync(join(tmpdir(), 'nous-stack-'));
+  const projectRoot = join(nousRoot, '..', 'demo-laravel');
   mkdirSync(join(projectRoot, 'app', 'Http'), { recursive: true });
   mkdirSync(join(projectRoot, 'routes'), { recursive: true });
   mkdirSync(join(projectRoot, 'Modules'), { recursive: true });
   writeFileSync(join(projectRoot, 'composer.json'), '{}');
   writeFileSync(join(projectRoot, 'artisan'), '');
   writeFileSync(join(projectRoot, 'routes', 'api.php'), '<?php');
-  const info = detectProjectStack(hermesRoot, 'demo-laravel');
+  const info = detectProjectStack(nousRoot, 'demo-laravel');
   assert.equal(info.stack, 'laravel');
   assert.ok(info.languages.includes('php'));
   assert.ok(info.frameworks.includes('laravel'));
@@ -43,32 +43,32 @@ test('detectProjectStack detects Laravel/PHP markers', () => {
 });
 
 test('buildProjectImportFromPath creates bounded metadata from local path', () => {
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'hermes-import-'));
-  const projectRoot = join(hermesRoot, '..', 'demo-app');
+  const nousRoot = mkdtempSync(join(tmpdir(), 'nous-import-'));
+  const projectRoot = join(nousRoot, '..', 'demo-app');
   mkdirSync(projectRoot, { recursive: true });
   writeFileSync(join(projectRoot, 'package.json'), '{}');
   const input = validateProjectPathImport({ path: 'demo-app' });
-  const output = buildProjectImportFromPath(hermesRoot, input);
+  const output = buildProjectImportFromPath(nousRoot, input);
   assert.equal(output.slug, 'demo-app');
   assert.equal(output.name, 'demo-app');
   assert.equal(output.stack.stack, 'javascript');
   assert.ok(output.topics.some((topic) => topic.topic === 'project'));
-  assert.throws(() => buildProjectImportFromPath(hermesRoot, validateProjectPathImport({ path: hermesRoot })), /Hermes internal path/);
+  assert.throws(() => buildProjectImportFromPath(nousRoot, validateProjectPathImport({ path: nousRoot })), /Nous internal path/);
 });
 
 test('buildProjectImportFromPath accepts external read-only absolute roots and writes runtime profile', () => {
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'hermes-import-external-'));
+  const nousRoot = mkdtempSync(join(tmpdir(), 'nous-import-external-'));
   const externalRoot = mkdtempSync(join(tmpdir(), 'external-app-'));
   writeFileSync(join(externalRoot, 'package.json'), '{}');
-  const output = buildProjectImportFromPath(hermesRoot, validateProjectPathImport({ path: externalRoot, slug: 'external-app' }));
+  const output = buildProjectImportFromPath(nousRoot, validateProjectPathImport({ path: externalRoot, slug: 'external-app' }));
   assert.equal(output.root, externalRoot);
-  const profile = writeProjectRuntimeProfile(hermesRoot, output);
-  assert.equal(profile, projectRuntimeProfilePath(hermesRoot, 'external-app'));
+  const profile = writeProjectRuntimeProfile(nousRoot, output);
+  assert.equal(profile, projectRuntimeProfilePath(nousRoot, 'external-app'));
   assert.match(readFileSync(profile, 'utf8'), /external-readonly/);
 });
 
 test('audit ledger append and read works locally', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-audit-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-audit-'));
   const written = writeAuditEvent(root, { source: 'test', eventType: 'health', projectSlug: 'demo', severity: 'low', summary: 'ok', payload: { ok: true } });
   assert.equal(written.path, join(root, 'projects', 'demo', 'runtime', 'audit', 'ledger.jsonl'));
   assert.equal(written.aggregatePath, join(root, 'audit', 'ledger.jsonl'));
@@ -81,7 +81,7 @@ test('audit ledger append and read works locally', () => {
 });
 
 test('audit ledger migration backfills legacy aggregate idempotently', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-audit-migrate-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-audit-migrate-'));
   mkdirSync(join(root, 'audit'), { recursive: true });
   const legacy = [
     { ts: '2026-01-01T00:00:00.000Z', source: 'test', eventType: 'a', projectSlug: 'demo', severity: 'low', summary: 'one' },
@@ -99,14 +99,14 @@ test('audit ledger migration backfills legacy aggregate idempotently', () => {
 });
 
 test('controlRoomHealth keeps read-only safety posture visible', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-health-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-health-'));
   const health = controlRoomHealth(root, 'my-monorepo', 'postgresql://x:y@localhost:5432/db');
   assert.equal(health.activeProject, 'my-monorepo');
   assert.equal(health.safe, true);
 });
 
 test('backupStatus tolerates missing backup directory', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-backup-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-backup-'));
   assert.deepEqual(backupStatus(root), { exists: false, count: 0, newest: null, newestAgeHours: null });
 });
 
@@ -117,37 +117,37 @@ test('ingestAuditEventToMemory is a safe no-op without databaseUrl', async () =>
   assert.ok(outcome.skipped.includes('no_database_url'));
 });
 
-test('ingestAuditEventToMemory respects HERMES_LEARNING_LOOP_ENABLED=false', async () => {
-  const prev = process.env.HERMES_LEARNING_LOOP_ENABLED;
-  process.env.HERMES_LEARNING_LOOP_ENABLED = 'false';
+test('ingestAuditEventToMemory respects NOUS_LEARNING_LOOP_ENABLED=false', async () => {
+  const prev = process.env.NOUS_LEARNING_LOOP_ENABLED;
+  process.env.NOUS_LEARNING_LOOP_ENABLED = 'false';
   try {
     const outcome = await ingestAuditEventToMemory('postgresql://x:y@localhost:5432/db', 'my-monorepo', { source: 'n8n', eventType: 'blocked', severity: 'high', summary: 'blocked write' });
     assert.equal(outcome.enabled, false);
     assert.ok(outcome.skipped.includes('flag_disabled'));
   } finally {
-    if (prev === undefined) delete process.env.HERMES_LEARNING_LOOP_ENABLED;
-    else process.env.HERMES_LEARNING_LOOP_ENABLED = prev;
+    if (prev === undefined) delete process.env.NOUS_LEARNING_LOOP_ENABLED;
+    else process.env.NOUS_LEARNING_LOOP_ENABLED = prev;
   }
 });
 
 test('learningLoopStatus reports disabled when flag off', async () => {
-  const prev = process.env.HERMES_LEARNING_LOOP_ENABLED;
-  process.env.HERMES_LEARNING_LOOP_ENABLED = 'false';
-  const root = mkdtempSync(join(tmpdir(), 'hermes-loop-'));
+  const prev = process.env.NOUS_LEARNING_LOOP_ENABLED;
+  process.env.NOUS_LEARNING_LOOP_ENABLED = 'false';
+  const root = mkdtempSync(join(tmpdir(), 'nous-loop-'));
   try {
     const status = await learningLoopStatus('', root, 'my-monorepo');
     assert.equal(status.enabled, false);
     assert.equal(status.status, 'disabled');
   } finally {
-    if (prev === undefined) delete process.env.HERMES_LEARNING_LOOP_ENABLED;
-    else process.env.HERMES_LEARNING_LOOP_ENABLED = prev;
+    if (prev === undefined) delete process.env.NOUS_LEARNING_LOOP_ENABLED;
+    else process.env.NOUS_LEARNING_LOOP_ENABLED = prev;
   }
 });
 
 test('learningLoopStatus reports db_disconnected when enabled without databaseUrl', async () => {
-  const prev = process.env.HERMES_LEARNING_LOOP_ENABLED;
-  delete process.env.HERMES_LEARNING_LOOP_ENABLED;
-  const root = mkdtempSync(join(tmpdir(), 'hermes-loop2-'));
+  const prev = process.env.NOUS_LEARNING_LOOP_ENABLED;
+  delete process.env.NOUS_LEARNING_LOOP_ENABLED;
+  const root = mkdtempSync(join(tmpdir(), 'nous-loop2-'));
   writeAuditEvent(root, { source: 'n8n', eventType: 'metrics', severity: 'low', summary: 'ok', payload: {} });
   try {
     const status = await learningLoopStatus('', root, 'my-monorepo');
@@ -155,6 +155,6 @@ test('learningLoopStatus reports db_disconnected when enabled without databaseUr
     assert.equal(status.status, 'db_disconnected');
     assert.ok(status.auditEventsLast24h >= 1);
   } finally {
-    if (prev !== undefined) process.env.HERMES_LEARNING_LOOP_ENABLED = prev;
+    if (prev !== undefined) process.env.NOUS_LEARNING_LOOP_ENABLED = prev;
   }
 });

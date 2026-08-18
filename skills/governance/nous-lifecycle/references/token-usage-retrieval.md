@@ -5,7 +5,7 @@
 The actual token usage is in the **SQLite state.db**:
 
 ```
-~/AppData/Local/hermes/state.db
+~/AppData/Local/nous/state.db
 ```
 
 ### Schema: `sessions` table columns relevant to usage:
@@ -30,7 +30,7 @@ uv run python "<temporary-directory>/token_usage.py"
 ```python
 import sqlite3, json, os
 
-db = os.path.expanduser("~/AppData/Local/hermes/state.db")
+db = os.path.expanduser("~/AppData/Local/nous/state.db")
 conn = sqlite3.connect(db)
 cur = conn.cursor()
 

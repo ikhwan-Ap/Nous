@@ -4,6 +4,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { fetchWithAuth, authHeaders } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
+import { switchProjectWithConfirm } from '@/lib/lifecycle';
 import { KpiCard } from '@/components/shared/KpiCard';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ErrorAlert } from '@/components/shared/ErrorAlert';
@@ -169,7 +170,7 @@ export function GraphifyPage() {
           </CardHeader>
           <CardContent>
             <p className="text-sm text-muted-foreground mb-2">
-              Graphify adalah engine evidence graph (code map) opsional. Hermes tetap berjalan tanpa ini.
+              Graphify adalah engine evidence graph (code map) opsional. Nous tetap berjalan tanpa ini.
             </p>
             {activeStatus?.error && (
               <pre className="text-xs bg-muted p-2 rounded mb-2">{activeStatus.error}</pre>
@@ -193,7 +194,7 @@ export function GraphifyPage() {
               </CardHeader>
               <CardContent className="space-y-4">
                 <p className="text-sm">
-                  Build graph untuk project <strong>{activeProject}</strong>? Source root dibaca read-only; output ditulis ke Hermes runtime.
+                  Build graph untuk project <strong>{activeProject}</strong>? Source root dibaca read-only; output ditulis ke Nous runtime.
                 </p>
                 <div>
                   <Label htmlFor="buildPathUnavailable">Project path override</Label>
@@ -386,7 +387,17 @@ export function GraphifyPage() {
                         )}
                         <Button
                           size="sm"
-                          onClick={() => useAuthStore.getState().setActiveProject(item.slug)}
+                          onClick={() => {
+                            switchProjectWithConfirm(item.slug, (url, body) =>
+                              fetchWithAuth<unknown>(url, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify(body),
+                              }),
+                            ).then((result) => {
+                              if (result.ok) useAuthStore.getState().setActiveProject(result.slug);
+                            });
+                          }}
                         >
                           Activate
                         </Button>
@@ -412,7 +423,7 @@ export function GraphifyPage() {
             <CardContent className="space-y-4">
               <p className="text-sm">
                 Build graph untuk project <strong>{activeProject}</strong>? Source root dibaca
-                read-only; output ditulis ke Hermes runtime{' '}
+                read-only; output ditulis ke Nous runtime{' '}
                 <code className="text-xs bg-muted px-1 py-0.5 rounded">
                   projects/&lt;slug&gt;/runtime/graphify
                 </code>

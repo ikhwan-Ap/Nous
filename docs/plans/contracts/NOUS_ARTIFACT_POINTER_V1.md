@@ -2,7 +2,7 @@
 
 **Schema version:** `1`
 **Status:** Frozen for MVP implementation
-**Scope:** Hermes/Nous artifact identity, evidence pointer URIs, and lifecycle states
+**Scope:** Nous/Nous artifact identity, evidence pointer URIs, and lifecycle states
 
 ## Purpose
 
@@ -24,7 +24,7 @@ nous://<project-slug>/<artifact-class>/<path>
 | `artifact-class` | `plan`, `report`, `evidence`, `brief`, `probe`, `output` | `evidence` |
 | `path` | Relative path under the class directory | `lifecycle-mvp/p0-contracts/review.md` |
 
-Example: `nous://hermes/evidence/lifecycle-mvp/p0-contracts/review.md`
+Example: `nous://nous/evidence/lifecycle-mvp/p0-contracts/review.md`
 
 ### Case pointer (`case://`)
 
@@ -139,7 +139,7 @@ projects/<slug>/
 ## Normative references
 
 - Executable pointer contract: `architecture/src/lib/lifecycle/contracts.ts` (`EvidencePointer`, `validatePointer`)
-- Lifecycle contract: `HERMES_LIFECYCLE_CONTRACT_V1.md`
+- Lifecycle contract: `NOUS_LIFECYCLE_CONTRACT_V1.md`
 - Claude adapter: `CLAUDE_CODE_HOST_ADAPTER_V1.md`
 - URI resolution code: `architecture/src/lib/persistence/artifact-lifecycle.ts` (Task 2)
 - Workspace structure: `AGENTS.md` section 15

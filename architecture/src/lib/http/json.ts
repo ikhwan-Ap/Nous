@@ -1,6 +1,6 @@
 /**
  * JSON body reader for HTTP requests.
- * Extracted from hermes-v2-server.ts (Batch R1).
+ * Extracted from nous-v2-server.ts (Batch R1).
  */
 import type { IncomingMessage } from 'http';
 import { HttpError } from './errors.js';

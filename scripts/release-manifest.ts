@@ -18,7 +18,7 @@ function optionalGit(args: string[]): string | null {
 
 function isReleaseFile(path: string): boolean {
   const p = path.replace(/\\/g, '/');
-  if (/^(Hermes|\.hermes|tmp|data|projects|logs|dist|coverage|node_modules|graphify-out)\//.test(p)) return false;
+  if (/^(Nous|\.nous|tmp|data|projects|logs|dist|coverage|node_modules|graphify-out)\//.test(p)) return false;
   if (/\.(log|db|db-shm|db-wal|bak|backup|tmp)$/i.test(p)) return false;
   if (/patch[_-]?backup|worker[_-]?scratch|advisor-runs|executor-runs/i.test(p)) return false;
   return true;
@@ -30,7 +30,7 @@ function sha256(path: string): string {
 
 const root = resolve('.');
 const outArg = process.argv.find((arg) => arg.startsWith('--out='));
-const outPath = resolve(root, outArg ? outArg.slice('--out='.length) : '.hermes/release-manifest.json');
+const outPath = resolve(root, outArg ? outArg.slice('--out='.length) : '.nous/release-manifest.json');
 const files = git(['ls-files'])
   .split(/\r?\n/)
   .filter(Boolean)

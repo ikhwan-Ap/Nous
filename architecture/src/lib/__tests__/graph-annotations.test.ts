@@ -21,7 +21,7 @@ function activeAuthority(): AnnotationAuthorityResolution {
 
 function input(overrides: Partial<AnnotationWriteInput> = {}): AnnotationWriteInput {
   return {
-    projectId: 'hermes',
+    projectId: 'nous',
     graphDigest: digest,
     nodeId: 'src/graph.ts',
     tagType: 'task_link',
@@ -131,7 +131,7 @@ test('rejects an empty node id (absent from the digest node set)', () => {
 test('rejects a missing node id (absent from the digest node set)', () => {
   const result = validateAnnotationWrite({
     input: {
-      projectId: 'hermes',
+      projectId: 'nous',
       graphDigest: digest,
       tagType: 'task_link',
       authorityRef: 'task-1',
@@ -198,7 +198,7 @@ test('DDL constant contains both CREATE TABLE statements and the UNIQUE constrai
 test('exports the ID/digest patterns so downstream modules never duplicate them', () => {
   assert.ok(GRAPH_ID_RE instanceof RegExp);
   assert.ok(GRAPH_DIGEST_RE instanceof RegExp);
-  assert.ok(GRAPH_ID_RE.test('hermes'));
+  assert.ok(GRAPH_ID_RE.test('nous'));
   assert.equal(GRAPH_ID_RE.test('bad project!'), false);
   assert.ok(GRAPH_DIGEST_RE.test('a'.repeat(64)));
   assert.equal(GRAPH_DIGEST_RE.test('A'.repeat(64)), false);

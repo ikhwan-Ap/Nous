@@ -1,6 +1,9 @@
+import { computeResumeDigest } from '../../context/context-lock.js';
+import { MAIN_RESUME_CAPSULE_MAX_TOKENS } from '../../context/resume-renderer.js';
+import { countTokens } from '../../context/tokenizer.js';
 import { validateLifecyclePlan, type LifecyclePlan } from '../../lifecycle/contracts.js';
-import { normalizeStoredHermesEvent, withHermesEventClient } from '../store.js';
-import type { StoredHermesEvent } from '../types.js';
+import { normalizeStoredNousEvent, withNousEventClient } from '../store.js';
+import type { StoredNousEvent } from '../types.js';
 
 export const LIFECYCLE_PROJECTION_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS lifecycle_projection_state (
@@ -32,6 +35,17 @@ type ProjectedHostSession = {
   lastEventType: string;
 };
 
+export type ProjectedMainResume = {
+  publicationVersion: '1';
+  rendererVersion: string;
+  summary: string;
+  digest: string;
+  sourceDigest: string;
+  tokens: number;
+  publishedEventId: string;
+  publishedAt: string;
+};
+
 export type LifecycleProjectionState = {
   schemaVersion: '1';
   projectId: string;
@@ -39,6 +53,7 @@ export type LifecycleProjectionState = {
   plans: Record<string, ProjectedPlan>;
   tasks: Record<string, ProjectedTask>;
   hostSessions: Record<string, ProjectedHostSession>;
+  mainResume?: ProjectedMainResume;
 };
 
 export type LifecycleProjectionResult =
@@ -124,7 +139,31 @@ export function validStoredProjection(
       || typeof record.lastEventType !== 'string'
     ) return false;
   }
+  if (state.mainResume !== undefined && !validProjectedMainResume(state.mainResume)) return false;
   return true;
+}
+
+const DIGEST_RE = /^[0-9a-f]{64}$/;
+
+export function validProjectedMainResume(value: unknown): value is ProjectedMainResume {
+  const record = asRecord(value);
+  return Boolean(
+    record
+    && record.publicationVersion === '1'
+    && typeof record.rendererVersion === 'string'
+    && /^[1-9][0-9]{0,9}$/.test(record.rendererVersion)
+    && typeof record.summary === 'string'
+    && record.summary.length > 0
+    && DIGEST_RE.test(String(record.digest))
+    && DIGEST_RE.test(String(record.sourceDigest))
+    && Number.isSafeInteger(record.tokens)
+    && (record.tokens as number) >= 0
+    && (record.tokens as number) <= MAIN_RESUME_CAPSULE_MAX_TOKENS
+    && validEventId(record.publishedEventId)
+    && typeof record.publishedAt === 'string'
+    && Number.isFinite(Date.parse(record.publishedAt))
+    && computeResumeDigest(record.summary) === record.digest
+  );
 }
 
 const WORKER_OWNED_LIFECYCLE_EVENTS = new Set([
@@ -132,12 +171,13 @@ const WORKER_OWNED_LIFECYCLE_EVENTS = new Set([
   'lifecycle:evidence:verified',
 ]);
 
-function applyEvent(state: LifecycleProjectionState, event: StoredHermesEvent): { applied: boolean; error?: string } {
+function applyEvent(state: LifecycleProjectionState, event: StoredNousEvent): { applied: boolean; error?: string } {
   if (compareEventIds(event.id, state.lastEventId) <= 0) return { applied: false };
   if (
     event.eventType.startsWith('lifecycle:')
     && event.eventType !== 'lifecycle:plan:upserted'
     && event.eventType !== 'lifecycle:task:updated'
+    && event.eventType !== 'lifecycle:main_resume:published'
     && !WORKER_OWNED_LIFECYCLE_EVENTS.has(event.eventType)
   ) return { applied: false, error: 'unsupported_lifecycle_event' };
 
@@ -188,11 +228,34 @@ function applyEvent(state: LifecycleProjectionState, event: StoredHermesEvent): 
     return { applied: true };
   }
 
+  if (event.eventType === 'lifecycle:main_resume:published') {
+    const payload = asRecord(event.payload);
+    if (!payload || typeof payload.summary !== 'string') return { applied: false, error: 'invalid_main_resume_payload' };
+    if (computeResumeDigest(payload.summary) !== payload.digest) return { applied: false, error: 'main_resume_digest_mismatch' };
+    if (countTokens(payload.summary) !== payload.summaryUnits) return { applied: false, error: 'main_resume_token_mismatch' };
+    const candidate = {
+      publicationVersion: payload.publicationVersion,
+      rendererVersion: payload.rendererVersion,
+      summary: payload.summary,
+      digest: payload.digest,
+      sourceDigest: payload.sourceDigest,
+      tokens: payload.summaryUnits,
+      publishedEventId: event.id,
+      publishedAt: event.receivedAt ?? event.createdAt,
+    };
+    if (!validProjectedMainResume(candidate)) return { applied: false, error: 'invalid_main_resume_payload' };
+    if (state.mainResume?.digest === candidate.digest && state.mainResume.sourceDigest === candidate.sourceDigest) {
+      return { applied: false };
+    }
+    state.mainResume = candidate;
+    return { applied: true };
+  }
+
   return { applied: false };
 }
 
 export function projectLifecycleEvents(
-  events: StoredHermesEvent[],
+  events: StoredNousEvent[],
   initial?: LifecycleProjectionState,
 ): LifecycleProjectionResult {
   const projectId = initial?.projectId ?? events.find((event) => event.projectId)?.projectId;
@@ -219,14 +282,14 @@ export async function rebuildLifecycleProjection(
 > {
   if (!projectId) return { ok: false, error: 'missing_project_id' };
   const limit = Math.max(1, Math.min(opts.limit ?? 10_000, 100_000));
-  const databaseUrl = opts.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '';
-  const result = await withHermesEventClient(async (client) => {
+  const databaseUrl = opts.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '';
+  const result = await withNousEventClient(async (client) => {
     await client.query('BEGIN');
     try {
       await client.query("SET LOCAL lock_timeout = '5s'");
       await client.query("SELECT pg_advisory_xact_lock(hashtext('nous:lifecycle-projector:v1'))");
       const selected = await client.query(
-        `SELECT e.* FROM hermes_events e
+        `SELECT e.* FROM nous_events e
          WHERE e.project_id = $1
            AND e.event_class IS NOT NULL
          ORDER BY e.id ASC
@@ -236,7 +299,7 @@ export async function rebuildLifecycleProjection(
       if (selected.rows.length === 0) throw new Error('missing_project_events');
       if (selected.rows.length > limit) throw new Error('rebuild_limit_exceeded');
       const projected = projectLifecycleEvents(
-        selected.rows.map(normalizeStoredHermesEvent),
+        selected.rows.map(normalizeStoredNousEvent),
       );
       if (!projected.ok) throw new Error(projected.error);
       await client.query(
@@ -268,14 +331,14 @@ export async function projectPendingLifecycleEvents(opts: {
   client?: QueryClient;
 } = {}): Promise<{ ok: true; eventsProcessed: number; projectsUpdated: number } | { ok: false; error: string }> {
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
-  const databaseUrl = opts.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '';
-  const result = await withHermesEventClient(async (client) => {
+  const databaseUrl = opts.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '';
+  const result = await withNousEventClient(async (client) => {
     await client.query('BEGIN');
     try {
       await client.query("SET LOCAL lock_timeout = '5s'");
       await client.query("SELECT pg_advisory_xact_lock(hashtext('nous:lifecycle-projector:v1'))");
       const selected = await client.query(
-        `SELECT e.* FROM hermes_events e
+        `SELECT e.* FROM nous_events e
          LEFT JOIN lifecycle_projection_state p ON p.project_id = e.project_id
          WHERE e.event_class IS NOT NULL
            AND e.project_id IS NOT NULL
@@ -285,8 +348,8 @@ export async function projectPendingLifecycleEvents(opts: {
          FOR UPDATE OF e`,
         [limit],
       );
-      const events = selected.rows.map(normalizeStoredHermesEvent);
-      const byProject = new Map<string, StoredHermesEvent[]>();
+      const events = selected.rows.map(normalizeStoredNousEvent);
+      const byProject = new Map<string, StoredNousEvent[]>();
       for (const event of events) {
         if (!event.projectId) throw new Error('missing_project_id');
         const projectEvents = byProject.get(event.projectId) ?? [];

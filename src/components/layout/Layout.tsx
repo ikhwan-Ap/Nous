@@ -1,36 +1,73 @@
+import { useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { MonitorUp } from 'lucide-react';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { useLayoutStore } from '@/stores/layoutStore';
+import {
+  SHELL_MIN_WIDTH,
+  SHELL_SIDEBAR_COLLAPSED,
+  SHELL_SIDEBAR_EXPANDED,
+  shouldCollapseSidebar,
+  shouldShowNarrowViewportNotice,
+} from '@/lib/shell-design';
+
+function useViewportWidth(): number {
+  const [width, setWidth] = useState(() => typeof window === 'undefined' ? SHELL_MIN_WIDTH : window.innerWidth);
+
+  useEffect(() => {
+    const update = () => setWidth(window.innerWidth);
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+
+  return width;
+}
 
 export function Layout() {
   const location = useLocation();
+  const reduceMotion = useReducedMotion();
+  const viewportWidth = useViewportWidth();
   const isCollapsed = useLayoutStore((s) => s.isCollapsed);
+  const setCollapsed = useLayoutStore((s) => s.setCollapsed);
+  const compactMode = shouldCollapseSidebar(viewportWidth);
+
+  useEffect(() => {
+    if (compactMode) setCollapsed(true);
+  }, [compactMode, setCollapsed]);
+
+  if (shouldShowNarrowViewportNotice(viewportWidth)) {
+    return (
+      <main className="grid h-dvh place-items-center bg-background p-6 text-foreground">
+        <section className="max-w-sm rounded-[var(--radius)] border border-border bg-card p-6 text-center shadow-sm">
+          <MonitorUp className="mx-auto mb-4 h-7 w-7 text-primary" aria-hidden="true" />
+          <h1 className="text-base font-semibold">A wider workspace is required</h1>
+          <p className="mt-2 text-sm leading-6 text-muted-foreground">
+            This workspace needs at least {SHELL_MIN_WIDTH}px to keep approvals, evidence, and authority state readable.
+          </p>
+        </section>
+      </main>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-background">
-      {/* Sidebar */}
-      <Sidebar />
-
-      {/* Main Content — margin responds to sidebar state */}
+    <div className="h-dvh overflow-hidden bg-background">
+      <Sidebar compactMode={compactMode} />
       <div
-        className={`min-h-screen flex flex-col transition-all duration-300 ease-in-out ${
-          isCollapsed ? 'lg:ml-[72px]' : 'lg:ml-[260px]'
-        }`}
+        className="flex h-full min-w-0 flex-col transition-[margin] duration-200 ease-out"
+        style={{ marginLeft: isCollapsed ? SHELL_SIDEBAR_COLLAPSED : SHELL_SIDEBAR_EXPANDED }}
       >
         <Header />
-        
-        {/* Page Content */}
-        <main className="flex-1 p-4 lg:p-5 overflow-x-hidden">
-          <AnimatePresence mode="wait">
+        <main data-shell-scroll-pane className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-4 lg:p-5 scrollbar-thin">
+          <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={location.pathname}
-              initial={{ opacity: 0, y: 8 }}
+              initial={reduceMotion ? false : { opacity: 0, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.2, ease: 'easeInOut' }}
-              className="h-[calc(100vh-5rem)]"
+              exit={reduceMotion ? undefined : { opacity: 0, y: -4 }}
+              transition={{ duration: reduceMotion ? 0 : 0.15, ease: 'easeOut' }}
+              className="min-h-full"
             >
               <Outlet />
             </motion.div>

@@ -1,5 +1,5 @@
 /**
- * 9router SQLite DB integration for Hermes dashboard.
+ * 9router SQLite DB integration for Nous dashboard.
  * Reverse-proxy to 9router's providerConnections table.
  * Allows bulk add/delete/toggle of OpenAI-compatible providers.
  */
@@ -578,7 +578,7 @@ export function getProxyStats(): { total: number; enabled: number; disabled: num
 }
 
 export async function harvestProxies(): Promise<{ proxies: string[]; count: number; errors: string[] }> {
-  const env = process.env.HERMES_PROXY_URL || '';
+  const env = process.env.NOUS_PROXY_URL || '';
   const proxies = env.split(',').map(p => p.trim()).filter(Boolean);
   return { proxies, count: proxies.length, errors: [] };
 }

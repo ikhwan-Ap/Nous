@@ -29,7 +29,7 @@ function setup(): {
   input: ResumeProviderInput;
   decisionRows: Array<Record<string, unknown>>;
 } {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-resume-providers-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-resume-providers-'));
   const repo = join(root, 'repo');
   mkdirSync(repo);
   execFileSync('git', ['init', '--quiet'], { cwd: repo });
@@ -40,14 +40,14 @@ function setup(): {
   execFileSync('git', ['add', '--', 'a.txt', 'b.txt'], { cwd: repo });
   execFileSync('git', ['commit', '--quiet', '-m', 'fixture'], { cwd: repo });
 
-  const evidenceDir = join(root, 'projects', 'hermes', 'runtime', 'evidence', 'composer', '.registry', 'R001', 'evidence');
+  const evidenceDir = join(root, 'projects', 'nous', 'runtime', 'evidence', 'composer', '.registry', 'R001', 'evidence');
   mkdirSync(evidenceDir, { recursive: true });
   writeFileSync(join(evidenceDir, 'manifest.json'), '{"caseId":"R001","result":"PASS"}', 'utf8');
   writeFileSync(join(evidenceDir, '01_review.json'), '{"verdict":"PASS"}', 'utf8');
   const manifest: CaseManifest = {
     caseId: 'R001',
     question: 'bounded fixture',
-    projectSlug: 'hermes',
+    projectSlug: 'nous',
     status: 'promoted',
     currentRole: null,
     artifacts: [],
@@ -57,7 +57,7 @@ function setup(): {
     evidencePath: evidenceDir,
   };
 
-  const graphDir = join(root, 'projects', 'hermes', 'runtime', 'graphify');
+  const graphDir = join(root, 'projects', 'nous', 'runtime', 'graphify');
   mkdirSync(graphDir, { recursive: true });
   writeFileSync(join(graphDir, 'graph.json'), '{"nodes":[],"links":[]}', 'utf8');
 
@@ -89,22 +89,22 @@ function setup(): {
       repo: { cwd: repo, files: ['b.txt', 'a.txt'] },
       worktreeIdentity: 'host-worktree-1',
       evidence: [{
-        input: { caseId: 'R001', projectSlug: 'hermes' },
+        input: { caseId: 'R001', projectSlug: 'nous' },
         deps: {
-          hermesRoot: root,
+          nousRoot: root,
           artifactRegistry: { getCase: (caseId: string) => caseId === 'R001' ? manifest : null },
           now: new Date(OBSERVED_AT),
         },
       }],
-      graphify: { hermesRoot: root, projectSlug: 'hermes' },
+      graphify: { nousRoot: root, projectSlug: 'nous' },
     },
   };
 }
 
 function snapshot(root: string, resume: Awaited<ReturnType<typeof captureResumeCapsule>>) {
-  return writeContextSnapshot(root, 'hermes', {
+  return writeContextSnapshot(root, 'nous', {
     caseId: 'case-provider',
-    projectSlug: 'hermes',
+    projectSlug: 'nous',
     intentDigest: 'abcd1234abcd1234',
     context: 'bounded context',
     contextTruncated: false,
@@ -142,7 +142,7 @@ test('file, evidence, and decision changes become stale while graph-only drift s
 
     writeFileSync(join(fixture.repo, 'a.txt'), 'alpha', 'utf8');
     writeFileSync(
-      join(fixture.root, 'projects', 'hermes', 'runtime', 'evidence', 'composer', '.registry', 'R001', 'evidence', '01_review.json'),
+      join(fixture.root, 'projects', 'nous', 'runtime', 'evidence', 'composer', '.registry', 'R001', 'evidence', '01_review.json'),
       '{"verdict":"FAIL"}',
       'utf8',
     );
@@ -151,7 +151,7 @@ test('file, evidence, and decision changes become stale while graph-only drift s
     assert.deepEqual(evidenceVerdict.affected.map((item) => item.kind), ['evidence']);
 
     writeFileSync(
-      join(fixture.root, 'projects', 'hermes', 'runtime', 'evidence', 'composer', '.registry', 'R001', 'evidence', '01_review.json'),
+      join(fixture.root, 'projects', 'nous', 'runtime', 'evidence', 'composer', '.registry', 'R001', 'evidence', '01_review.json'),
       '{"verdict":"PASS"}',
       'utf8',
     );
@@ -161,7 +161,7 @@ test('file, evidence, and decision changes become stale while graph-only drift s
     assert.deepEqual(decisionVerdict.affected.map((item) => item.kind), ['decision_authority']);
 
     fixture.decisionRows[0].rationale = 'ratified authority';
-    writeFileSync(join(fixture.root, 'projects', 'hermes', 'runtime', 'graphify', 'graph.json'), '{"nodes":[{}],"links":[]}', 'utf8');
+    writeFileSync(join(fixture.root, 'projects', 'nous', 'runtime', 'graphify', 'graph.json'), '{"nodes":[{}],"links":[]}', 'utf8');
     const graphVerdict = await verifyResumeCapsule(snap, buildResumeProbes(fixture.input));
     assert.equal(graphVerdict.status, 'degraded');
     assert.deepEqual(graphVerdict.affected.map((item) => item.kind), ['graphify']);
@@ -176,7 +176,7 @@ test('evidence bundle rejects a symlinked artifact that escapes projects', async
     const outside = join(fixture.root, 'outside');
     mkdirSync(outside);
     writeFileSync(join(outside, 'marker.txt'), 'benign outside marker', 'utf8');
-    const evidenceDir = join(fixture.root, 'projects', 'hermes', 'runtime', 'evidence', 'composer', '.registry', 'R001', 'evidence');
+    const evidenceDir = join(fixture.root, 'projects', 'nous', 'runtime', 'evidence', 'composer', '.registry', 'R001', 'evidence');
     symlinkSync(outside, join(evidenceDir, 'linked-outside'), 'junction');
     const capsule = await captureResumeCapsule(fixture.input);
     assert.equal(capsule.coverage.includes('evidence'), false);
@@ -261,7 +261,7 @@ test('an evidence bundle that grows past its bounds is stale rather than unresol
     const evidenceDir = join(
       fixture.root,
       'projects',
-      'hermes',
+      'nous',
       'runtime',
       'evidence',
       'composer',
@@ -290,7 +290,7 @@ test('an unresolved evidence source cannot mask another source bounds mismatch',
       const evidencePath = join(
         fixture.root,
         'projects',
-        'hermes',
+        'nous',
         'runtime',
         'evidence',
         caseId,
@@ -300,7 +300,7 @@ test('an unresolved evidence source cannot mask another source bounds mismatch',
       manifests.set(caseId, {
         caseId,
         question: 'multi-source fixture',
-        projectSlug: 'hermes',
+        projectSlug: 'nous',
         status: 'promoted',
         currentRole: null,
         artifacts: [],
@@ -313,9 +313,9 @@ test('an unresolved evidence source cannot mask another source bounds mismatch',
     const input: ResumeProviderInput = {
       ...fixture.input,
       evidence: [...manifests.keys()].map((caseId) => ({
-        input: { caseId, projectSlug: 'hermes' },
+        input: { caseId, projectSlug: 'nous' },
         deps: {
-          hermesRoot: fixture.root,
+          nousRoot: fixture.root,
           artifactRegistry: { getCase: (id: string) => manifests.get(id) ?? null },
           now: new Date(OBSERVED_AT),
         },
@@ -348,7 +348,7 @@ test('path-only evidence remains verifiable when inspection resolves a case ref'
     const evidenceDir = join(
       fixture.root,
       'projects',
-      'hermes',
+      'nous',
       'runtime',
       'evidence',
       'composer',
@@ -362,7 +362,7 @@ test('path-only evidence remains verifiable when inspection resolves a case ref'
     const manifest: CaseManifest = {
       caseId,
       question: 'path-only fixture',
-      projectSlug: 'hermes',
+      projectSlug: 'nous',
       status: 'promoted',
       currentRole: null,
       artifacts: [],
@@ -374,9 +374,9 @@ test('path-only evidence remains verifiable when inspection resolves a case ref'
     const input: ResumeProviderInput = {
       ...fixture.input,
       evidence: [{
-        input: { path: manifestPath, projectSlug: 'hermes' },
+        input: { path: manifestPath, projectSlug: 'nous' },
         deps: {
-          hermesRoot: fixture.root,
+          nousRoot: fixture.root,
           artifactRegistry: { getCase: (id: string) => id === caseId ? manifest : null },
           now: new Date(OBSERVED_AT),
         },
@@ -398,7 +398,7 @@ test('path-only evidence remains verifiable when inspection resolves a case ref'
 test('artifact evidence uses one project-scoped authoritative lookup and detects digest drift', async () => {
   const fixture = setup();
   try {
-    const path = join(fixture.root, 'projects', 'hermes', 'runtime', 'evidence', 'artifact.json');
+    const path = join(fixture.root, 'projects', 'nous', 'runtime', 'evidence', 'artifact.json');
     writeFileSync(path, '{"result":"PASS"}', 'utf8');
     let digest = 'a'.repeat(64);
     let calls = 0;
@@ -406,7 +406,7 @@ test('artifact evidence uses one project-scoped authoritative lookup and detects
       calls += 1;
       return {
         id: 'artifact-1',
-        projectSlug: 'hermes',
+        projectSlug: 'nous',
         path,
         digest,
         lifecycleState: 'promoted',
@@ -418,9 +418,9 @@ test('artifact evidence uses one project-scoped authoritative lookup and detects
     const input: ResumeProviderInput = {
       ...fixture.input,
       evidence: [{
-        input: { artifactId: 'artifact-1', projectSlug: 'hermes' },
+        input: { artifactId: 'artifact-1', projectSlug: 'nous' },
         deps: {
-          hermesRoot: fixture.root,
+          nousRoot: fixture.root,
           artifactRegistry: { getCase: () => null },
           lookupArtifact,
           now: new Date(OBSERVED_AT),
@@ -456,13 +456,13 @@ test('artifact evidence outside projects or without bytes is omitted despite a r
       const capsule = await captureResumeCapsule({
         ...fixture.input,
         evidence: [{
-          input: { artifactId: 'artifact-outside', projectSlug: 'hermes' },
+          input: { artifactId: 'artifact-outside', projectSlug: 'nous' },
           deps: {
-            hermesRoot: fixture.root,
+            nousRoot: fixture.root,
             artifactRegistry: { getCase: () => null },
             lookupArtifact: async () => ({
               id: 'artifact-outside',
-              projectSlug: 'hermes',
+              projectSlug: 'nous',
               path,
               digest: 'a'.repeat(64),
               lifecycleState: 'promoted',
@@ -492,13 +492,13 @@ test('artifact evidence path must agree with its declared project scope', async 
     const capsule = await captureResumeCapsule({
       ...fixture.input,
       evidence: [{
-        input: { artifactId: 'artifact-cross-project', projectSlug: 'hermes' },
+        input: { artifactId: 'artifact-cross-project', projectSlug: 'nous' },
         deps: {
-          hermesRoot: fixture.root,
+          nousRoot: fixture.root,
           artifactRegistry: { getCase: () => null },
           lookupArtifact: async () => ({
             id: 'artifact-cross-project',
-            projectSlug: 'hermes',
+            projectSlug: 'nous',
             path,
             digest: 'a'.repeat(64),
             lifecycleState: 'promoted',
@@ -525,29 +525,29 @@ test('canonical evidence path cannot cross project scope through an ancestor jun
     const otherEvidence = join(otherRuntime, 'evidence', 'cross-project');
     mkdirSync(otherEvidence, { recursive: true });
     writeFileSync(join(otherEvidence, 'result.json'), '{"result":"PASS"}', 'utf8');
-    const hermesProject = join(fixture.root, 'projects', 'hermes');
-    rmSync(join(hermesProject, 'runtime'), { recursive: true, force: true });
-    symlinkSync(otherRuntime, join(hermesProject, 'runtime'), 'junction');
+    const nousProject = join(fixture.root, 'projects', 'nous');
+    rmSync(join(nousProject, 'runtime'), { recursive: true, force: true });
+    symlinkSync(otherRuntime, join(nousProject, 'runtime'), 'junction');
     const manifest: CaseManifest = {
       caseId: 'CASE-JUNCTION',
       question: 'ancestor junction fixture',
-      projectSlug: 'hermes',
+      projectSlug: 'nous',
       status: 'promoted',
       currentRole: null,
       artifacts: [],
       createdAt: OBSERVED_AT,
       updatedAt: OBSERVED_AT,
       promotedAt: OBSERVED_AT,
-      evidencePath: join(hermesProject, 'runtime', 'evidence', 'cross-project'),
+      evidencePath: join(nousProject, 'runtime', 'evidence', 'cross-project'),
     };
 
     const capsule = await captureResumeCapsule({
       ...fixture.input,
       graphify: undefined,
       evidence: [{
-        input: { caseId: manifest.caseId, projectSlug: 'hermes' },
+        input: { caseId: manifest.caseId, projectSlug: 'nous' },
         deps: {
-          hermesRoot: fixture.root,
+          nousRoot: fixture.root,
           artifactRegistry: { getCase: (id: string) => id === manifest.caseId ? manifest : null },
           now: new Date(OBSERVED_AT),
         },
@@ -679,7 +679,7 @@ test('stale evidence and missing graph are omitted instead of fabricated', async
         ...item,
         deps: { ...item.deps, now: new Date('2026-09-01T00:00:00.000Z') },
       })),
-      graphify: { hermesRoot: fixture.root, projectSlug: 'missing-project' },
+      graphify: { nousRoot: fixture.root, projectSlug: 'missing-project' },
     };
     const capsule = await captureResumeCapsule(staleInput);
     assert.equal(capsule.coverage.includes('evidence'), false);

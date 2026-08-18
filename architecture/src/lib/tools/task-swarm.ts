@@ -63,7 +63,7 @@ export type TaskSwarmOptions = {
 
 export type TaskSwarmDeps = {
   llm: LlmClient;
-  hermesRoot: string;
+  nousRoot: string;
   monorepoRoot: string;
   projectSlug: string;
 };
@@ -195,9 +195,9 @@ function sanitizeTargets(monorepoRoot: string, targets: string[]): string[] {
   return safe;
 }
 
-function readRoleModels(hermesRoot: string, role: TaskSwarmRole, primary: string): string[] {
+function readRoleModels(nousRoot: string, role: TaskSwarmRole, primary: string): string[] {
   try {
-    const raw = JSON.parse(readFileSync(join(hermesRoot, 'config', 'hermes-llm.json'), 'utf8')) as { parallel?: { roles?: Record<string, string[]> } };
+    const raw = JSON.parse(readFileSync(join(nousRoot, 'config', 'nous-llm.json'), 'utf8')) as { parallel?: { roles?: Record<string, string[]> } };
     const pool = raw.parallel?.roles?.[role] || [];
     return Array.from(new Set([primary, ...pool].filter(Boolean))).slice(0, MAX_TASK_SWARM_ROLE_MODELS);
   } catch {
@@ -228,7 +228,7 @@ function taskContextBudget(requested: number): number {
 function computeSchedulerWindow(deps: TaskSwarmDeps, targets: string[], roles: TaskSwarmRole[], opts: TaskSwarmOptions): TaskSwarmResult['scheduler'] {
   const explicitOverride = typeof opts.concurrencyWindow === 'number' && Number.isFinite(opts.concurrencyWindow);
   const primaryModels = roles.map(role => deps.llm.modelFor(role as LlmRole));
-  const roleModelPools = roles.map((role, index) => readRoleModels(deps.hermesRoot, role, primaryModels[index] || role));
+  const roleModelPools = roles.map((role, index) => readRoleModels(deps.nousRoot, role, primaryModels[index] || role));
   const modelSlotCount = Math.max(1, roleModelPools.reduce((sum, models) => sum + Math.max(1, models.length), 0));
   const providerCount = Math.max(1, new Set(roleModelPools.flat().map(providerKey)).size);
   const providerCap = providerCount * 4;
@@ -395,7 +395,7 @@ async function runTaskRoles(
     const started = Date.now();
     const prompt = `${question}\n\n${roleLens[role]}\nAnalyze the supplied file. Return findings in JSON format.`;
     const originalModel = deps.llm.modelFor(role as LlmRole);
-    const slot = roleModelSlot(role, taskIndex, idx, readRoleModels(deps.hermesRoot, role, originalModel));
+    const slot = roleModelSlot(role, taskIndex, idx, readRoleModels(deps.nousRoot, role, originalModel));
     const attemptedModels: string[] = [];
     let lastError = 'no content';
 
@@ -553,7 +553,7 @@ async function judgeTask(
 
     try {
       const judged = await runComposerJudgePool({
-        hermesRoot: deps.hermesRoot,
+        nousRoot: deps.nousRoot,
         llm: deps.llm,
         question,
         context: judgeContext,
@@ -658,7 +658,7 @@ function writeTaskSwarmArtifact(deps: TaskSwarmDeps, opts: TaskSwarmOptions, res
   if (!opts.persistAggregate) return undefined;
   const runId = (opts.runId || `task_swarm_${Date.now()}`).replace(/[^a-z0-9_.-]/gi, '_');
   const projectSlug = deps.projectSlug.replace(/[^a-z0-9_-]/gi, '_');
-  const dir = join(deps.hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'composer', 'file-review');
+  const dir = join(deps.nousRoot, 'projects', projectSlug, 'runtime', 'evidence', 'composer', 'file-review');
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${runId}.json`);
   writeFileSync(file, JSON.stringify({
@@ -749,7 +749,7 @@ export async function runTaskSwarm(
       shared.projectContext = opts.frozenProjectContext.trim();
     } else {
       const pack = buildContextPack({
-        hermesRoot: deps.hermesRoot,
+        nousRoot: deps.nousRoot,
         monorepoRoot: deps.monorepoRoot,
         projectSlug: deps.projectSlug,
         userInput: opts.question,

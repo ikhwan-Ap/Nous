@@ -1,7 +1,7 @@
 import type { CriticReport } from '../composer/critic.js';
 import { detectAntiRepeatHints } from '../composer/critic.js';
 import type { SearchHit } from '../search/search.js';
-import type { MemoryHit, PriorWorkHit } from '../conversation/memory.js';
+import type { MemoryHit } from '../conversation/memory.js';
 import type { OwnershipResolution } from '../tools/ownership.js';
 import { formatOwnershipBlock } from '../tools/ownership.js';
 import type { DomainClassification } from './domain.js';
@@ -52,17 +52,16 @@ export function isLifecycleStatusQuestion(question: string): boolean {
   return /\b(saat ini|sekarang|current(?:ly)?|ada belum|sudah ada|aktif|active|implemented|implementasi|spec|spesifikasi|desain|design|planned|rencana|backlog|blocked|deferred|tertunda|pm activation|aktivasi pm|hasil|terbaru|terbarunya|dari c-?\d{3}|c-?\d{3})\b/i.test(question);
 }
 
-function hasLifecycleEvidence(hits: SearchHit[], priorWork: PriorWorkHit[]): boolean {
+function hasLifecycleEvidence(hits: SearchHit[]): boolean {
   const text = [
     ...hits.map((hit) => `${hit.path}\n${hit.snippet}`),
-    ...priorWork.map((hit) => `${hit.source}\n${hit.line}`),
   ].join('\n').toLowerCase();
   return /\b(c-?\d{3}|active|implemented|implementasi|spec|spesifikasi|design|desain|planned|rencana|backlog|blocked|deferred|tertunda|not started|closed|done|verified|pm activation|aktivasi pm|planning only|implementation steps|mission|handoff|decision|keputusan)\b/i.test(text);
 }
 
-export function isUnsafeAbsoluteAbsence(answer: string, question: string, hits: SearchHit[], priorWork: PriorWorkHit[]): boolean {
+export function isUnsafeAbsoluteAbsence(answer: string, question: string, hits: SearchHit[]): boolean {
   if (!isLifecycleStatusQuestion(question)) return false;
-  if (!hasLifecycleEvidence(hits, priorWork)) return false;
+  if (!hasLifecycleEvidence(hits)) return false;
   return /^\s*(tidak\.?|tidak ada|belum ada|nggak ada|gak ada|no\.?|none\b)/i.test(answer.trim());
 }
 
@@ -110,7 +109,7 @@ function evidenceLines(hits: SearchHit[], showPath: boolean): string[] {
   });
 }
 
-export function formatFallbackAnswer(question: string, hits: SearchHit[], critic: CriticReport, priorWork: PriorWorkHit[], iterations: number, ownership: OwnershipResolution, scope: DomainClassification, compact = false, showEvidence = false): string {
+export function formatFallbackAnswer(question: string, hits: SearchHit[], critic: CriticReport, iterations: number, ownership: OwnershipResolution, scope: DomainClassification, compact = false, showEvidence = false): string {
   const note = pmGateNote(ownership);
   const auth = authoritativeHits(hits);
   if (!auth.length || userRequestedDetail(question)) {
@@ -122,7 +121,6 @@ export function formatFallbackAnswer(question: string, hits: SearchHit[], critic
     '- Saya bisa menjawab bagian yang eksplisit di sumber; bagian lain harus ditandai NEEDS_EVIDENCE.',
     note ? `\n${note}` : '',
     '',
-    ...priorWorkSection(priorWork),
     ...escalationSection(critic, iterations),
     ...sourceFooter(auth, critic.confidence),
     ...(showEvidence ? ['', 'Evidence kandidat:', ...evidenceLines(auth.slice(0, 5), true)] : []),
@@ -130,21 +128,12 @@ export function formatFallbackAnswer(question: string, hits: SearchHit[], critic
   return truncateWithMarker(lines.join('\n'), compact ? 1800 : 3900);
 }
 
-function priorWorkSection(priorWork: PriorWorkHit[]): string[] {
-  if (!priorWork.length) return [];
-  return [
-    'Anti-ulang / prior work:',
-    ...priorWork.slice(0, 5).map((hit) => `- ${hit.source}: ${hit.line}`),
-    '',
-  ];
-}
-
 function escalationSection(critic: CriticReport, iterations: number): string[] {
   if (critic.verdict !== 'discuss_further' && critic.confidence >= 45) return [];
   return [
     'Perlu diskusi lanjut:',
     `- Confidence tetap rendah setelah ${iterations} loop.`,
-    '- Hermes tidak akan memaksa jawaban sebagai benar.',
+    '- Nous tidak akan memaksa jawaban sebagai benar.',
     '- Pilihan: lanjut cari evidence tambahan / ubah scope pertanyaan / putuskan sebagai PM decision.',
     '',
   ];
@@ -159,18 +148,16 @@ export function formatFinalCompact(input: {
   critic: CriticReport;
   challengeSignal: string | null;
   iterations: number;
-  priorWork: PriorWorkHit[];
   ownership: OwnershipResolution;
   scope: DomainClassification;
 }): string {
   const cleaned = cleanLlmAnswer(input.llmAnswer);
-  if (hasRawSnippetLeak(cleaned) || (isLowInformationAnswer(cleaned) && input.hits.length > 0) || isUnsafeAbsoluteAbsence(cleaned, input.question, input.hits, input.priorWork) || /^\s*(Pertanyaan|Context yang diberikan|Context provided)\s*:/i.test(cleaned)) {
+  if (hasRawSnippetLeak(cleaned) || (isLowInformationAnswer(cleaned) && input.hits.length > 0) || isUnsafeAbsoluteAbsence(cleaned, input.question, input.hits) || /^\s*(Pertanyaan|Context yang diberikan|Context provided)\s*:/i.test(cleaned)) {
     return formatNeedsEvidence(input.question, input.hits, input.ownership, input.scope, false, input.critic.confidence);
   }
   const summary = cleaned.split(/\n\n+/).filter(Boolean).slice(0, 2).join('\n\n');
   const note = pmGateNote(input.ownership);
   const lines = [summary, note].filter(Boolean);
-  if (input.priorWork.length) lines.push('', `(catatan: sudah pernah dibahas di ${input.priorWork.slice(0, 2).map((hit) => hit.source).join(', ')} — pertimbangkan audit delta, bukan ulang dari nol)`);
   return truncateWithMarker(lines.join('\n'), 1800);
 }
 
@@ -183,7 +170,6 @@ export function formatFinalAnswer(input: {
   critic: CriticReport;
   challengeSignal: string | null;
   iterations: number;
-  priorWork: PriorWorkHit[];
   ownership: OwnershipResolution;
   scope: DomainClassification;
   showEvidence?: boolean;
@@ -191,7 +177,7 @@ export function formatFinalAnswer(input: {
   const showFullEvidence = input.showEvidence === true;
   const hints = detectAntiRepeatHints(input.llmAnswer);
   const answer = cleanLlmAnswer(input.llmAnswer);
-  if (hasRawSnippetLeak(answer) || (isLowInformationAnswer(answer) && input.hits.length > 0) || isUnsafeAbsoluteAbsence(answer, input.question, input.hits, input.priorWork) || /^\s*(Pertanyaan|Context yang diberikan|Context provided)\s*:/i.test(answer)) {
+  if (hasRawSnippetLeak(answer) || (isLowInformationAnswer(answer) && input.hits.length > 0) || isUnsafeAbsoluteAbsence(answer, input.question, input.hits) || /^\s*(Pertanyaan|Context yang diberikan|Context provided)\s*:/i.test(answer)) {
     return formatNeedsEvidence(input.question, input.hits, input.ownership, input.scope, showFullEvidence, input.critic.confidence);
   }
   const note = pmGateNote(input.ownership);
@@ -201,7 +187,6 @@ export function formatFinalAnswer(input: {
     answer,
     note ? `\n${note}` : '',
     '',
-    ...priorWorkSection(input.priorWork),
     ...sourceFooter(evidenceTop.length ? evidenceTop : input.hits, input.critic.confidence),
     ...(showFullEvidence ? ['', 'Evidence kandidat:', ...evidenceLines(evidenceTop.length ? evidenceTop : input.hits.slice(0, 5), true)] : []),
     ...(showFullEvidence ? ['', 'Critic:', ...(input.critic.notes.length ? input.critic.notes.map((note) => `- ${note}`) : ['- Answer passed evidence/authority check.'])] : []),

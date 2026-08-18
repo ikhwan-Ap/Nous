@@ -21,7 +21,7 @@ export type ExternalWorkerRoleOverride = {
   model?: string;
 };
 
-export type HermesLlmRuntimeConfig = {
+export type NousLlmRuntimeConfig = {
   baseUrl?: string;
   defaultModel?: string;
   models?: Record<string, string>;
@@ -104,13 +104,13 @@ function clampBatchCount(value: unknown): number {
   return Math.max(1, Math.min(8, Math.floor(parsed)));
 }
 
-export function loadHermesLlmRuntimeConfig(hermesRoot: string): HermesLlmRuntimeConfig {
-  const path = join(hermesRoot, 'config', 'hermes-llm.json');
+export function loadNousLlmRuntimeConfig(nousRoot: string): NousLlmRuntimeConfig {
+  const path = join(nousRoot, 'config', 'nous-llm.json');
   if (!existsSync(path)) return {};
-  return JSON.parse(readFileSync(path, 'utf8')) as HermesLlmRuntimeConfig;
+  return JSON.parse(readFileSync(path, 'utf8')) as NousLlmRuntimeConfig;
 }
 
-export function roleModelLineup(config: HermesLlmRuntimeConfig, role: ExternalWorkerRole): string[] {
+export function roleModelLineup(config: NousLlmRuntimeConfig, role: ExternalWorkerRole): string[] {
   const key = roleKey(role);
   const primary = config.models?.[String(role)] || config.models?.[key];
   const pool = config.parallel?.roles?.[String(role)] || config.parallel?.roles?.[key] || [];
@@ -141,7 +141,7 @@ export function inferExternalWorkerLane(role: ExternalWorkerRole, task = ''): Ex
 
 /** Resolve lane + tool from config. Falls back to inference if config missing. */
 export function resolveExternalWorkerRouting(
-  config: HermesLlmRuntimeConfig,
+  config: NousLlmRuntimeConfig,
   role: ExternalWorkerRole,
   task = ''
 ): { lane: string; tool: ExternalWorkerTool; model: string; cli: string } {
@@ -205,7 +205,7 @@ const OPENCODE_ROLE_ALIASES: Record<string, string> = {
   reviewer: 'Reviewer',
   audit: 'Auditor',
   architect: 'Thinking-agent',
-  general: 'Hermes-Nous',
+  general: 'Nous-Nous',
 };
 
 export function resolveOpenCodeModel(batch: ExternalWorkerBatch): string {
@@ -216,13 +216,13 @@ export function resolveOpenCodeModel(batch: ExternalWorkerBatch): string {
 }
 
 export function planExternalWorkerBatches(input: {
-  hermesRoot: string;
+  nousRoot: string;
   role: ExternalWorkerRole;
   task?: string;
   tools?: ExternalWorkerTool[];
   maxBatches?: number;
 }): ExternalWorkerBatch[] {
-  const config = loadHermesLlmRuntimeConfig(input.hermesRoot);
+  const config = loadNousLlmRuntimeConfig(input.nousRoot);
   const lane = inferExternalWorkerLane(input.role, input.task || '');
   const craftRole = inferExternalWorkerCraftRole(input.role, input.task || '');
   const configuredCraftRoles = config.externalWorkers?.claudeCodeCraftRoles || DEFAULT_CLAUDE_CRAFT_ROLES;
@@ -328,7 +328,7 @@ export function buildExternalWorkerCommand(batch: ExternalWorkerBatch, prompt: s
 
 function workerRunEnv(input: Pick<ExternalWorkerRunInput, 'workerBaseDir' | 'runId' | 'cwd' | 'batch'>, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const workerBaseDir = input.workerBaseDir
-    || (input.runId ? join(input.cwd, '.hermes', 'runs', input.runId, 'external-workers', input.batch.id) : undefined);
+    || (input.runId ? join(input.cwd, '.nous', 'runs', input.runId, 'external-workers', input.batch.id) : undefined);
   if (!workerBaseDir) return env;
   const dataDir = join(workerBaseDir, 'data');
   const cacheDir = join(workerBaseDir, 'cache');

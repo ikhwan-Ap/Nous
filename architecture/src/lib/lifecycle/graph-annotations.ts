@@ -175,7 +175,7 @@ export function validateAnnotationWrite(options: {
   const nodeId = typeof input?.nodeId === 'string' ? input.nodeId : '';
   const traversalCode = nodeId === '' ? null : badNodeId(nodeId);
   if (traversalCode) {
-    errors.push({ code: traversalCode, field: 'nodeId', message: 'node_id must be a plain relative path without traversal, drive letters, or leading slashes' });
+    errors.push({ code: traversalCode, field: 'nodeId', message: 'node_id must be a bounded Graphify node identifier without traversal, drive letters, or leading slashes' });
   } else if (nodeId === '' || !options.nodeIds.has(nodeId)) {
     errors.push({ code: 'GRA_NODE_ID_ABSENT', field: 'nodeId', message: 'node_id is not present in the node set for this digest' });
   }

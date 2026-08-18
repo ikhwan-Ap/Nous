@@ -7,7 +7,7 @@ import { buildContextPack } from '../context/context-pack.js';
 import { buildHandoffProposal, validateHandoff, executionReadiness } from '../conversation/handoff.js';
 
 function fakeRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-handoff-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-handoff-'));
   mkdirSync(join(root, 'projects', 'my-monorepo', 'business_flow_briefs'), { recursive: true });
   writeFileSync(join(root, 'projects', 'my-monorepo', 'business_flow_briefs', 'rbac.md'), '# RBAC\nRole cashier permission policy.\n');
   writeFileSync(join(root, 'TASK_LEDGER.md'), '## Project Tasks\n');
@@ -17,7 +17,7 @@ function fakeRoot(): string {
 
 test('A8 dry-run: proposal carries verdict, posture, scope, and PM activation flag', () => {
   const root = fakeRoot();
-  const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'cek RBAC cashier role' });
+  const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: 'cek RBAC cashier role' });
   const proposal = buildHandoffProposal(pack);
   assert.equal(proposal.mode, 'dry_run');
   assert.equal(proposal.missionCategory, pack.mission.classification.category);
@@ -31,7 +31,7 @@ test('A8 dry-run: proposal carries verdict, posture, scope, and PM activation fl
 
 test('A8 dry-run: BLOCKED mission produces invalid handoff (C-016)', () => {
   const root = fakeRoot();
-  const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'kerjakan C-016 sekarang' });
+  const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: 'kerjakan C-016 sekarang' });
   const proposal = buildHandoffProposal(pack);
   const validation = validateHandoff(proposal);
   assert.equal(validation.valid, false);
@@ -41,7 +41,7 @@ test('A8 dry-run: BLOCKED mission produces invalid handoff (C-016)', () => {
 
 test('A8 dry-run: scope drift overlap with forbidden zone is rejected', () => {
   const root = fakeRoot();
-  const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'cek RBAC cashier role' });
+  const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: 'cek RBAC cashier role' });
   const proposal = buildHandoffProposal(pack, ['apps/backend/prisma/schema.prisma']);
   proposal.responsePosture = 'handoff';
   const validation = validateHandoff(proposal);
@@ -50,7 +50,7 @@ test('A8 dry-run: scope drift overlap with forbidden zone is rejected', () => {
 
 test('A8 dry-run: handoff posture without evidence is rejected', () => {
   const root = fakeRoot();
-  const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'cek RBAC cashier role' });
+  const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: 'cek RBAC cashier role' });
   const proposal = buildHandoffProposal(pack, ['apps/admin/src/modules/rbac/x.ts']);
   proposal.responsePosture = 'handoff';
   proposal.contextPaths = [];
@@ -61,7 +61,7 @@ test('A8 dry-run: handoff posture without evidence is rejected', () => {
 
 test('A8 dry-run: handoff posture without PM-declared allowedPaths is NO_SCOPE', () => {
   const root = fakeRoot();
-  const pack = buildContextPack({ hermesRoot: root, projectSlug: 'my-monorepo', userInput: 'cek RBAC cashier role' });
+  const pack = buildContextPack({ nousRoot: root, projectSlug: 'my-monorepo', userInput: 'cek RBAC cashier role' });
   const proposal = buildHandoffProposal(pack);
   proposal.responsePosture = 'handoff';
   const validation = validateHandoff(proposal);

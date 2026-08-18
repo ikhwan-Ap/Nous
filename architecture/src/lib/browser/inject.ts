@@ -2,11 +2,11 @@ import { randomBytes } from 'node:crypto';
 
 export const INJECTED_SELECT_UI_SCRIPT = `
 (function() {
-  if (window.__hermesSelectUI) return;
-  window.__hermesSelectUI = true;
+  if (window.__nousSelectUI) return;
+  window.__nousSelectUI = true;
 
   var nonce = null;
-  var callbackName = '__hermesSelectCallback';
+  var callbackName = '__nousSelectCallback';
   var selectMode = false;
   var lastHovered = null;
   var highlight, tooltip, bubble, bubbleTextarea, pendingElement;
@@ -14,7 +14,7 @@ export const INJECTED_SELECT_UI_SCRIPT = `
   function createUI() {
     var btn = document.createElement('button');
     btn.textContent = 'Select Element';
-    btn.setAttribute('data-hermes-select', 'true');
+    btn.setAttribute('data-nous-select', 'true');
     Object.assign(btn.style, {
       position: 'fixed', bottom: '16px', right: '16px', zIndex: '2147483647',
       padding: '8px 16px', borderRadius: '6px', border: '2px solid #4A90D9',
@@ -149,7 +149,7 @@ export const INJECTED_SELECT_UI_SCRIPT = `
     cancelBtn.addEventListener('click', function() {
       closeBubble();
       selectMode = false;
-      var btn = document.querySelector('[data-hermes-select]');
+      var btn = document.querySelector('[data-nous-select]');
       if (btn) { btn.style.borderColor = '#4A90D9'; btn.style.color = '#4A90D9'; btn.textContent = 'Select Element'; }
     });
 
@@ -172,7 +172,7 @@ export const INJECTED_SELECT_UI_SCRIPT = `
 
   document.addEventListener('mouseover', function(e) {
     if (!selectMode) return;
-    if (e.target.hasAttribute && e.target.hasAttribute('data-hermes-select')) return;
+    if (e.target.hasAttribute && e.target.hasAttribute('data-nous-select')) return;
     lastHovered = e.target;
     var r = e.target.getBoundingClientRect();
     Object.assign(highlight.style, {
@@ -189,7 +189,7 @@ export const INJECTED_SELECT_UI_SCRIPT = `
 
   document.addEventListener('click', function(e) {
     if (!selectMode) return;
-    if (e.target.hasAttribute && e.target.hasAttribute('data-hermes-select')) return;
+    if (e.target.hasAttribute && e.target.hasAttribute('data-nous-select')) return;
     if (bubble && bubble.contains(e.target)) return;
     e.preventDefault();
     e.stopPropagation();
@@ -198,7 +198,7 @@ export const INJECTED_SELECT_UI_SCRIPT = `
     showBubble(e.target, r);
   }, true);
 
-  window.__hermesSetNonce = function(n) { nonce = n; };
+  window.__nousSetNonce = function(n) { nonce = n; };
 
   if (document.body) createUI();
   else document.addEventListener('DOMContentLoaded', createUI);

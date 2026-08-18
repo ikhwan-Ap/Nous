@@ -1,4 +1,4 @@
--- Hermes Architecture Pack v3.5 minimal PostgreSQL schema
+-- Nous Architecture Pack v3.5 minimal PostgreSQL schema
 -- This is a starter schema. Adjust for your ORM/migration tool.
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";

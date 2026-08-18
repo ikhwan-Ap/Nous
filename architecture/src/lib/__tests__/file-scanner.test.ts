@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { scanProjectFiles } from '../search/file-scanner.js';
 
 function fakeRepo(): string {
-  const repo = mkdtempSync(join(tmpdir(), 'hermes-file-scanner-'));
+  const repo = mkdtempSync(join(tmpdir(), 'nous-file-scanner-'));
   mkdirSync(join(repo, 'src/components'), { recursive: true });
   mkdirSync(join(repo, 'docs'), { recursive: true });
   writeFileSync(join(repo, 'src/index.ts'), 'export const value = 1;\n');

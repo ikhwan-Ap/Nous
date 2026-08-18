@@ -9,6 +9,8 @@ import { projectPendingMilestones } from '../lib/lifecycle/milestone-worker.js';
 import { projectPendingRetention } from '../lib/lifecycle/retention-worker.js';
 import { projectPendingPayloadDeletion } from '../lib/lifecycle/payload-janitor.js';
 import { projectPendingGraphifySchedule } from '../lib/lifecycle/graphify-schedule-worker.js';
+import { publishPreparedGraphify } from '../lib/lifecycle/graphify-publication-worker.js';
+import { projectPendingMainResume } from '../lib/lifecycle/main-resume-worker.js';
 import { projectRoot } from '../lib/core/domain.js';
 import { normalizeProjectSlug } from '../lib/persistence/project-ensure.js';
 
@@ -19,7 +21,9 @@ export type LifecycleWorkerLane =
   | 'milestone'
   | 'retention'
   | 'payload_janitor'
-  | 'graphify_schedule';
+  | 'graphify_schedule'
+  | 'graphify_publication'
+  | 'main_resume';
 
 export type LifecycleWorkerDeps = {
   projectLifecycle: typeof projectPendingLifecycleEvents;
@@ -29,12 +33,15 @@ export type LifecycleWorkerDeps = {
   projectRetention: typeof projectPendingRetention;
   projectPayloadJanitor: typeof projectPendingPayloadDeletion;
   projectGraphifySchedule: typeof projectPendingGraphifySchedule;
+  projectGraphifyPublication: typeof publishPreparedGraphify;
+  projectMainResume: typeof projectPendingMainResume;
 };
 
 type LifecycleWorkerLaneResult = {
   lane: LifecycleWorkerLane;
   status: 'ok' | 'failed';
   workUnits: number;
+  errorCode?: 'lane_exception';
 };
 
 export type LifecycleWorkerResult =
@@ -49,6 +56,8 @@ const DEFAULT_DEPS: LifecycleWorkerDeps = {
   projectRetention: projectPendingRetention,
   projectPayloadJanitor: projectPendingPayloadDeletion,
   projectGraphifySchedule: projectPendingGraphifySchedule,
+  projectGraphifyPublication: publishPreparedGraphify,
+  projectMainResume: projectPendingMainResume,
 };
 const LANES: LifecycleWorkerLane[] = [
   'projection',
@@ -58,13 +67,15 @@ const LANES: LifecycleWorkerLane[] = [
   'retention',
   'payload_janitor',
   'graphify_schedule',
+  'graphify_publication',
+  'main_resume',
 ];
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 
 export async function runLifecycleWorkerOnce(
   input: {
     databaseUrl: string;
-    hermesRoot: string;
+    nousRoot: string;
     projectId: string;
     registeredProjectSlug?: string;
     lane: LifecycleWorkerLane | 'all';
@@ -75,18 +86,23 @@ export async function runLifecycleWorkerOnce(
   if (!input.databaseUrl) {
     return { ok: false, error: 'no_database_url', lanes: [] };
   }
-  const isGraphifyOnly = input.lane === 'graphify_schedule';
+  const requiresLifecycleId = input.lane === 'graphify_schedule'
+    || input.lane === 'graphify_publication'
+    || input.lane === 'main_resume'
+    || input.lane === 'all';
   const projectId = input.projectId ?? '';
   if (
-    !input.hermesRoot
-    || ((isGraphifyOnly || input.lane === 'all') && !ID_RE.test(projectId))
-    || (!isGraphifyOnly && input.lane !== 'all' && projectId !== '' && !ID_RE.test(projectId))
+    !input.nousRoot
+    || (requiresLifecycleId && !ID_RE.test(projectId))
+    || (!requiresLifecycleId && input.lane !== 'all' && projectId !== '' && !ID_RE.test(projectId))
     || (input.lane !== 'all' && !LANES.includes(input.lane))
   ) return { ok: false, error: 'invalid_worker_input', lanes: [] };
 
   const needsSlug = input.lane === 'all'
     || input.lane === 'graphify_schedule'
-    || input.lane === 'payload_janitor';
+    || input.lane === 'graphify_publication'
+    || input.lane === 'payload_janitor'
+    || input.lane === 'main_resume';
   let registeredProjectSlug = '';
   if (needsSlug && input.registeredProjectSlug) {
     try {
@@ -145,7 +161,7 @@ export async function runLifecycleWorkerOnce(
         const janitorProjectId = registeredProjectSlug;
         const result = await deps.projectPayloadJanitor({
           projectId: janitorProjectId,
-          hermesRoot: input.hermesRoot,
+          nousRoot: input.nousRoot,
           databaseUrl: input.databaseUrl,
           limit,
         });
@@ -165,6 +181,17 @@ export async function runLifecycleWorkerOnce(
           status: result.ok ? 'ok' : 'failed',
           workUnits: result.ok ? result.scanned : 0,
         });
+      } else if (lane === 'main_resume') {
+        const result = await deps.projectMainResume({
+          projectId: input.projectId,
+          registeredProjectSlug,
+          databaseUrl: input.databaseUrl,
+        });
+        lanes.push({
+          lane,
+          status: result.ok ? 'ok' : 'failed',
+          workUnits: result.ok ? result.workUnits : 0,
+        });
       } else if (lane === 'graphify_schedule') {
         if (!ID_RE.test(input.projectId ?? '')) {
           lanes.push({ lane, status: 'failed', workUnits: 0 });
@@ -174,8 +201,25 @@ export async function runLifecycleWorkerOnce(
         const result = await deps.projectGraphifySchedule({
           lifecycleProjectId: input.projectId,
           registeredProjectSlug,
-          hermesRoot: input.hermesRoot,
+          nousRoot: input.nousRoot,
           sourceRoot,
+          databaseUrl: input.databaseUrl,
+          limit,
+        });
+        lanes.push({
+          lane,
+          status: result.ok ? 'ok' : 'failed',
+          workUnits: result.ok ? result.workUnits : 0,
+        });
+      } else if (lane === 'graphify_publication') {
+        if (!ID_RE.test(input.projectId ?? '')) {
+          lanes.push({ lane, status: 'failed', workUnits: 0 });
+          continue;
+        }
+        const result = await deps.projectGraphifyPublication({
+          lifecycleProjectId: input.projectId,
+          registeredProjectSlug,
+          nousRoot: input.nousRoot,
           databaseUrl: input.databaseUrl,
           limit,
         });
@@ -186,7 +230,7 @@ export async function runLifecycleWorkerOnce(
         });
       } else {
         const result = await deps.repairWorkspace({
-          hermesRoot: input.hermesRoot,
+          nousRoot: input.nousRoot,
           databaseUrl: input.databaseUrl,
           limit,
         });
@@ -197,12 +241,15 @@ export async function runLifecycleWorkerOnce(
         });
       }
     } catch {
-      lanes.push({ lane, status: 'failed', workUnits: 0 });
+      lanes.push({ lane, status: 'failed', workUnits: 0, errorCode: 'lane_exception' });
     }
   }
-  return lanes.some((lane) => lane.status === 'failed')
-    ? { ok: false, error: 'lifecycle_worker_failed', lanes }
-    : { ok: true, lanes };
+  const crashed = lanes.some((lane) => lane.errorCode === 'lane_exception');
+  const anyFailed = lanes.some((lane) => lane.status === 'failed');
+  if (crashed || anyFailed) {
+    return { ok: false, error: crashed ? 'lifecycle_worker_crashed' : 'lifecycle_worker_failed', lanes };
+  }
+  return { ok: true, lanes };
 }
 
 function parseArgs(args: string[]): {
@@ -240,9 +287,9 @@ export async function runLifecycleWorkerCli(
       stderr: 'lifecycle_worker_failed:invalid_arguments\n',
     };
   }
-  const lifecycleProjectId = env.HERMES_PROJECT_ID ?? '';
-  const registeredProjectSlug = env.HERMES_PROJECT_SLUG ?? '';
-  if (parsed.lane === 'graphify_schedule' && (!lifecycleProjectId || !registeredProjectSlug)) {
+  const lifecycleProjectId = env.NOUS_PROJECT_ID ?? '';
+  const registeredProjectSlug = env.NOUS_PROJECT_SLUG ?? '';
+  if ((parsed.lane === 'graphify_schedule' || parsed.lane === 'graphify_publication' || parsed.lane === 'main_resume') && (!lifecycleProjectId || !registeredProjectSlug)) {
     return {
       exitCode: 1,
       stdout: '{"ok":false,"error":"invalid_worker_input","lanes":[]}\n',
@@ -258,9 +305,9 @@ export async function runLifecycleWorkerCli(
   }
   const result = await runLifecycleWorkerOnce({
     // Isolation guard: the worker only accepts an explicitly worker-scoped URL.
-    // It must never inherit the shared developer HERMES_DATABASE_URL from .env.
-    databaseUrl: env.HERMES_WORKER_DATABASE_URL ?? '',
-    hermesRoot: env.HERMES_ROOT ?? '',
+    // It must never inherit the shared developer NOUS_DATABASE_URL from .env.
+    databaseUrl: env.NOUS_WORKER_DATABASE_URL ?? '',
+    nousRoot: env.NOUS_ROOT ?? '',
     // lifecycleProjectId is the TEXT key for events/state/lock.
     // registeredProjectSlug is used only for source root + bundle path + janitor containment.
     projectId: lifecycleProjectId || (parsed.lane === 'graphify_schedule' ? '' : registeredProjectSlug),
@@ -276,7 +323,7 @@ export async function runLifecycleWorkerCli(
 
 async function main(): Promise<void> {
   dotenv.config({
-    path: resolve(process.env.HERMES_ROOT ?? process.cwd(), '.env'),
+    path: resolve(process.env.NOUS_ROOT ?? process.cwd(), '.env'),
     quiet: true,
   });
   const output = await runLifecycleWorkerCli(process.argv.slice(2));

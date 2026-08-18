@@ -1,13 +1,18 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { redactSecrets } from '../security/redaction.js';
 import {
-  LIFECYCLE_CONTRACT_VERSION,
+  OMNI_EXPERIMENT_CONTRACT_VERSION,
   validateOmniExperimentRecord,
   type OmniExperimentRecord,
 } from '../lifecycle/contracts.js';
+import {
+  composeSandwich,
+  verifyNoRequiredSignalLoss,
+  type ComposeSignalProof,
+} from './omni-signal-sandwich.js';
 
 type TerminalState = OmniExperimentRecord['terminalState'];
 
@@ -77,6 +82,8 @@ function allowlistedOmniProcessEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 export type OmniExperimentInput = {
   runId: string;
+  taskId: string;
+  attemptId: string;
   commandClass: 'test_runner_output';
   command: string;
   rawStdout: string;
@@ -189,26 +196,151 @@ export function classifyOmniTerminalState(status: number | null, signal: string 
   return status === 0 ? 'succeeded' : 'failed';
 }
 
-const SIGNALS = [
+/**
+ * Legacy vocabulary kept for diagnostics. NOT used for the pass/fail decision:
+ * token counting cannot see line multiplicity semantics (a single
+ * `warning: x [nous x3]` marker legitimately represents three occurrences).
+ */
+export const SIGNALS = [
   /\b(?:FAIL|FAILED|failure|assert(?:ion)?)\b/gi,
   /\b(?:warn(?:ing)?)\b/gi,
   /\b(?:error|fatal|exception|traceback|segmentation fault|segfault|SIGSEGV|SIGABRT|panic)\b/gi,
   /\b(?:killed|oom|out of memory|timeout)\b/gi,
 ];
 
-export function compareOmniSignals(raw: string, distilled: string): boolean {
-  return SIGNALS.every((pattern) =>
-    (raw.match(pattern)?.length ?? 0) <= (distilled.match(pattern)?.length ?? 0));
+/**
+ * Raw output authority: group multiplicity is accepted ONLY from a trusted
+ * compose proof that re-binds against this exact raw/distilled pair. Marker
+ * text alone never grants multiplicity; caller maps are ignored.
+ */
+export function compareOmniSignals(
+  raw: string,
+  distilled: string,
+  signalProof?: ComposeSignalProof,
+): boolean {
+  return verifyNoRequiredSignalLoss({ raw, distilled, signalProof }).ok;
+}
+
+export function verifyOmniSignal(
+  raw: string,
+  distilled: string,
+  signalProof?: ComposeSignalProof,
+): boolean {
+  return verifyNoRequiredSignalLoss({ raw, distilled, signalProof }).ok;
+}
+
+const IDENTITY_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
+const ATTEMPT_DIGEST_LENGTH = 24;
+
+export function validateOmniIdentity(input: {
+  runId: string;
+  taskId: string;
+  attemptId: string;
+}): { ok: true } | { ok: false; error: string } {
+  for (const field of ['runId', 'taskId', 'attemptId'] as const) {
+    const value = input[field];
+    if (typeof value !== 'string' || !IDENTITY_RE.test(value)) {
+      // Preserve the pre-hardening error code for runId; taskId/attemptId are new.
+      return { ok: false, error: field === 'runId' ? 'invalid_run_id' : `invalid_${field}` };
+    }
+  }
+  return { ok: true };
+}
+
+function assertValidIdentity(input: {
+  runId: string;
+  taskId: string;
+  attemptId: string;
+}): void {
+  const validation = validateOmniIdentity(input);
+  if (!validation.ok) throw new Error(validation.error);
+}
+
+export function deriveAttemptIdentity(input: {
+  runId: string;
+  taskId: string;
+  attemptId: string;
+}): string {
+  assertValidIdentity(input);
+  const canonical = `${input.runId}\0${input.taskId}\0${input.attemptId}`;
+  return digest(canonical).slice(0, ATTEMPT_DIGEST_LENGTH);
+}
+
+export function deriveAttemptDir(input: {
+  tempRoot: string;
+  runId: string;
+  taskId: string;
+  attemptId: string;
+}): string {
+  assertValidIdentity(input);
+  return join(input.tempRoot, `omni-${deriveAttemptIdentity(input)}`);
+}
+
+export function removeAttemptDir(input: {
+  experimentDir: string;
+  tempRoot: string;
+  runId: string;
+  taskId: string;
+  attemptId: string;
+}): void {
+  const expected = deriveAttemptDir(input);
+  const actualResolved = resolve(input.experimentDir);
+  const expectedResolved = resolve(expected);
+  if (actualResolved !== expectedResolved) {
+    throw new Error('cleanup_refused_foreign_path');
+  }
+  rmSync(expectedResolved, { recursive: true, force: true });
+}
+
+/**
+ * Trusted compose step used by real runOmniSample wiring: builds the
+ * signal-preserving sandwich AND returns the immutable proof the verifier
+ * requires. The proof is produced HERE, internally — never accepted from a
+ * caller — and carried opaquely into verifyNoRequiredSignalLoss.
+ */
+export function composeOmniSignalSandwich(input: {
+  raw: string;
+  head: string;
+  tail: string;
+}): ComposeSignalProof {
+  return composeSandwich(input).proof;
+}
+
+/**
+ * rev9 production seam: deterministic signal extraction/composition over raw
+ * BEFORE Omni is invoked. Omni is given the sandwich text (head + preserved
+ * signals + tail) instead of the full raw output; the internally produced
+ * proof is carried so the verifier can re-bind exactly.
+ */
+const DEFAULT_SANDWICH_HEAD_LINES = 40;
+const DEFAULT_SANDWICH_TAIL_LINES = 40;
+
+function buildSignalSandwich(redacted: string): {
+  sandwich: string;
+  proof: ComposeSignalProof;
+  composed: boolean;
+} {
+  const rawLines = redacted.split('\n');
+  if (rawLines.length <= DEFAULT_SANDWICH_HEAD_LINES + DEFAULT_SANDWICH_TAIL_LINES + 1) {
+    return { sandwich: redacted, proof: composeSandwich({ head: '', tail: '', raw: redacted }).proof, composed: true };
+  }
+  const head = rawLines.slice(0, DEFAULT_SANDWICH_HEAD_LINES).join('\n');
+  const tail = rawLines.slice(-DEFAULT_SANDWICH_TAIL_LINES).join('\n');
+  const composed = composeSandwich({ head, tail, raw: redacted });
+  return { sandwich: composed.text, proof: composed.proof, composed: true };
 }
 
 export function runOmniExperiment(input: OmniExperimentInput): OmniExperimentResult {
   if (input.commandClass !== 'test_runner_output') return { ok: false, error: 'unsupported_command_class' };
-  if (!/^[A-Za-z0-9_.:-]{1,160}$/.test(input.runId)) return { ok: false, error: 'invalid_run_id' };
+  const identity = validateOmniIdentity(input);
+  if (!identity.ok) return { ok: false, error: identity.error };
 
   const raw = `${input.rawStdout}\n${input.rawStderr}`;
   const redacted = redactSecrets(raw).redacted;
   const rawDigest = digest(redacted);
-  const experimentDir = join(input.tempRoot, `omni-${input.runId}`);
+  // rev9: deterministic signal extraction/composition over raw BEFORE Omni.
+  const sandwich = buildSignalSandwich(redacted);
+  const experimentDir = deriveAttemptDir(input);
   const omniHome = join(experimentDir, 'home');
 
   try {
@@ -241,7 +373,7 @@ export function runOmniExperiment(input: OmniExperimentInput): OmniExperimentRes
       },
       timeout: input.timeoutMs ?? 30_000,
       shell: false as const,
-      input: redacted,
+      input: sandwich.sandwich,
     };
     const started = input.now?.() ?? Date.now();
     const result = input.runner(binary, [], options);
@@ -260,7 +392,11 @@ export function runOmniExperiment(input: OmniExperimentInput): OmniExperimentRes
       };
     }
 
-    const distilledOutput = redactSecrets(String(result.stdout ?? '')).redacted;
+    const omniDistilled = redactSecrets(String(result.stdout ?? '')).redacted;
+    // rev9: Omni was fed the sandwich; if it dropped mid-stream signals the
+    // proof re-bind fails and signalPreserved=false. If Omni passed the
+    // sandwich through untouched, proof re-bind succeeds.
+    const distilledOutput = omniDistilled;
     const handles = [...new Set(
       [...distilledOutput.matchAll(/\bomni retrieve ([0-9a-f]{16})\b/gi)]
         .map((match) => match[1].toLowerCase()),
@@ -280,8 +416,10 @@ export function runOmniExperiment(input: OmniExperimentInput): OmniExperimentRes
     const bytesBefore = Buffer.byteLength(redacted, 'utf8');
     const bytesAfter = Buffer.byteLength(distilledOutput, 'utf8');
     const record: OmniExperimentRecord = {
-      schemaVersion: LIFECYCLE_CONTRACT_VERSION,
+      schemaVersion: OMNI_EXPERIMENT_CONTRACT_VERSION,
       runId: input.runId,
+      taskId: input.taskId,
+      attemptId: input.attemptId,
       commandClass: input.commandClass,
       commandDigest: digest(input.command),
       rawDigest,
@@ -292,7 +430,7 @@ export function runOmniExperiment(input: OmniExperimentInput): OmniExperimentRes
       tokensBeforeEstimate: Math.ceil(bytesBefore / 4),
       tokensAfterEstimate: Math.ceil(bytesAfter / 4),
       latencyMs,
-      signalPreserved: compareOmniSignals(redacted, distilledOutput),
+      signalPreserved: compareOmniSignals(redacted, distilledOutput, sandwich.proof),
       storage: 'ephemeral_sqlite',
       durablePersistence: 'validated_postgres_metadata',
       rawRetention: 'delete_after_gate',
@@ -328,6 +466,8 @@ export function runOmniExperiment(input: OmniExperimentInput): OmniExperimentRes
       rawRecoveryAvailable: true,
     };
   } finally {
-    rmSync(experimentDir, { recursive: true, force: true });
+    if (existsSync(experimentDir)) {
+      removeAttemptDir({ experimentDir, ...input });
+    }
   }
 }

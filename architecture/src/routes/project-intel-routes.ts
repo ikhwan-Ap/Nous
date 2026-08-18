@@ -12,22 +12,22 @@ import type { ScannerDetail, ScannerSummary } from '../lib/search/scanners.js';
 export interface ProjectIntelRouteContext {
   allowedOrigins: string[];
   maxBodyBytes: number;
-  hermesRoot: string;
-  hermesRepoRoot: string;
+  nousRoot: string;
+  nousRepoRoot: string;
   databaseUrl: string;
   activeProjectSlug: string;
   composeRateLimited: (req: IncomingMessage) => boolean;
   projectRoot: (projectSlug: string) => string | null;
   smartposRepoRoot: () => string;
   projectProfile: (projectSlug: string) => ProjectProfile | null;
-  checkGraphifyStatus: (hermesRoot: string, projectSlug: string) => Promise<GraphifyStatus>;
-  graphifyOutputDir: (hermesRoot: string, projectSlug: string) => string;
-  runGraphifyQuery: (hermesRoot: string, projectSlug: string, question: string) => Promise<GraphifyQueryResult>;
-  generateGraphifyNotes: (hermesRoot: string, projectSlug: string) => GraphifyNotesResult;
-  runGraphifyBuild: (hermesRoot: string, path: string, projectSlug: string, timeoutMs?: number, opts?: { autoWriteGraphifyIgnore?: boolean; profileStack?: string | null; extraIgnore?: string[] }) => Promise<Record<string, unknown>>;
-  buildProjectImportFromPath: (hermesRoot: string, input: { path: string; slug: string; name: string }) => ProjectImportInput;
+  checkGraphifyStatus: (nousRoot: string, projectSlug: string) => Promise<GraphifyStatus>;
+  graphifyOutputDir: (nousRoot: string, projectSlug: string) => string;
+  runGraphifyQuery: (nousRoot: string, projectSlug: string, question: string) => Promise<GraphifyQueryResult>;
+  generateGraphifyNotes: (nousRoot: string, projectSlug: string) => GraphifyNotesResult;
+  runGraphifyBuild: (nousRoot: string, path: string, projectSlug: string, timeoutMs?: number, opts?: { autoWriteGraphifyIgnore?: boolean; profileStack?: string | null; extraIgnore?: string[] }) => Promise<Record<string, unknown>>;
+  buildProjectImportFromPath: (nousRoot: string, input: { path: string; slug: string; name: string }) => ProjectImportInput;
   importProject: (databaseUrl: string, input: ProjectImportInput) => Promise<Record<string, unknown> & { slug: string; topics?: unknown }>;
-  writeAuditEvent: (hermesRoot: string, event: AuditEventInput) => { accepted: boolean; event: AuditEventInput & { ts?: string } };
+  writeAuditEvent: (nousRoot: string, event: AuditEventInput) => { accepted: boolean; event: AuditEventInput & { ts?: string } };
   ingestAuditEventToMemory: (databaseUrl: string, projectSlug: string, event: AuditEventInput & { ts?: string }) => Promise<unknown>;
   listScannerReports: (projectSlug: string) => ScannerSummary[];
   readScannerDetail: (projectSlug: string, id: string, opts: { limit: number; severity: 'critical' | 'high' | 'medium' | 'low' | 'info' | 'any' }) => ScannerDetail | null;
@@ -58,7 +58,7 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
     try {
       const url = new URL(rawUrl, 'http://localhost');
       const slug = url.searchParams.get('projectSlug') || ctx.activeProjectSlug;
-      json(req, res, ctx, 200, await ctx.checkGraphifyStatus(ctx.hermesRoot, slug));
+      json(req, res, ctx, 200, await ctx.checkGraphifyStatus(ctx.nousRoot, slug));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       json(req, res, ctx, 503, { available: false, error: msg });
@@ -94,7 +94,7 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
       const url = new URL(rawUrl, 'http://localhost');
       const slug = decodeURIComponent(url.searchParams.get('projectSlug') || '');
       if (!slug) throw new HttpError(400, 'projectSlug is required');
-      const treePath = join(ctx.graphifyOutputDir(ctx.hermesRoot, slug), 'GRAPH_TREE.html');
+      const treePath = join(ctx.graphifyOutputDir(ctx.nousRoot, slug), 'GRAPH_TREE.html');
       if (!existsSync(treePath)) throw new HttpError(404, 'GRAPH_TREE.html not found — build Graphify first');
       res.writeHead(200, corsHeaders(req, ctx.allowedOrigins, { 'Content-Type': 'text/html; charset=utf-8' }));
       res.end(readFileSync(treePath, 'utf8'));
@@ -109,7 +109,7 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
       const url = new URL(rawUrl, 'http://localhost');
       const slug = decodeURIComponent(url.searchParams.get('projectSlug') || '');
       if (!slug) throw new HttpError(400, 'projectSlug is required');
-      const reportPath = join(ctx.graphifyOutputDir(ctx.hermesRoot, slug), 'GRAPH_REPORT.md');
+      const reportPath = join(ctx.graphifyOutputDir(ctx.nousRoot, slug), 'GRAPH_REPORT.md');
       if (!existsSync(reportPath)) throw new HttpError(404, 'GRAPH_REPORT.md not found — build Graphify first');
       res.writeHead(200, corsHeaders(req, ctx.allowedOrigins, { 'Content-Type': 'text/markdown; charset=utf-8' }));
       res.end(readFileSync(reportPath, 'utf8'));
@@ -125,8 +125,8 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
       const body = await readJson(req, ctx.maxBodyBytes) as { projectSlug?: string; question?: string };
       const projectSlug = body.projectSlug || ctx.activeProjectSlug;
       const question = body.question || '';
-      const result = await ctx.runGraphifyQuery(ctx.hermesRoot, projectSlug, question);
-      ctx.writeAuditEvent(ctx.hermesRoot, { source: 'http', eventType: 'graphify_query', projectSlug, severity: 'low', summary: `graphify query: ${question}`, payload: { question, nodes: result.nodes } });
+      const result = await ctx.runGraphifyQuery(ctx.nousRoot, projectSlug, question);
+      ctx.writeAuditEvent(ctx.nousRoot, { source: 'http', eventType: 'graphify_query', projectSlug, severity: 'low', summary: `graphify query: ${question}`, payload: { question, nodes: result.nodes } });
       json(req, res, ctx, 200, result);
     } catch (err) {
       error(req, res, ctx, err);
@@ -139,8 +139,8 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
     try {
       const body = await readJson(req, ctx.maxBodyBytes) as { projectSlug?: string };
       const projectSlug = body.projectSlug || ctx.activeProjectSlug;
-      const result = ctx.generateGraphifyNotes(ctx.hermesRoot, projectSlug);
-      ctx.writeAuditEvent(ctx.hermesRoot, { source: 'http', eventType: 'graphify_notes', projectSlug, severity: 'low', summary: `graphify notes: ${projectSlug} (${result.files.length} files)`, payload: { files: result.files, counts: result.counts } });
+      const result = ctx.generateGraphifyNotes(ctx.nousRoot, projectSlug);
+      ctx.writeAuditEvent(ctx.nousRoot, { source: 'http', eventType: 'graphify_notes', projectSlug, severity: 'low', summary: `graphify notes: ${projectSlug} (${result.files.length} files)`, payload: { files: result.files, counts: result.counts } });
       json(req, res, ctx, 200, result);
     } catch (err) {
       error(req, res, ctx, err);
@@ -157,17 +157,17 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
       const path = body.path || root || ctx.smartposRepoRoot();
       const shouldImport = body.importProject === true || !root;
       const profile = ctx.projectProfile(projectSlug);
-      const result = await ctx.runGraphifyBuild(ctx.hermesRepoRoot, path, projectSlug, undefined, {
+      const result = await ctx.runGraphifyBuild(ctx.nousRepoRoot, path, projectSlug, undefined, {
         autoWriteGraphifyIgnore: body.autoWriteGraphifyIgnore === true,
         profileStack: profile?.stack ?? null,
         extraIgnore: profile?.extraIgnore ?? [],
       });
       let importResult: (Record<string, unknown> & { slug: string; topics?: unknown }) | null = null;
       if (shouldImport) {
-        const input = ctx.buildProjectImportFromPath(ctx.hermesRepoRoot, { path, slug: projectSlug, name: body.name || projectSlug });
+        const input = ctx.buildProjectImportFromPath(ctx.nousRepoRoot, { path, slug: projectSlug, name: body.name || projectSlug });
         importResult = await ctx.importProject(ctx.databaseUrl, input);
       }
-      ctx.writeAuditEvent(ctx.hermesRoot, { source: 'http', eventType: shouldImport ? 'graphify_build_import' : 'graphify_build', projectSlug: importResult?.slug || projectSlug, severity: 'low', summary: `graphify build: ${result.slug} (${result.nodes} nodes, ${result.edges} edges, stack=${result.stack || 'unknown'})`, payload: { slug: result.slug, nodes: result.nodes, edges: result.edges, stack: result.stack, ignoreSource: result.ignoreSource, autoWritten: result.autoWritten, extraIgnoreApplied: result.extraIgnoreApplied, imported: shouldImport } });
+      ctx.writeAuditEvent(ctx.nousRoot, { source: 'http', eventType: shouldImport ? 'graphify_build_import' : 'graphify_build', projectSlug: importResult?.slug || projectSlug, severity: 'low', summary: `graphify build: ${result.slug} (${result.nodes} nodes, ${result.edges} edges, stack=${result.stack || 'unknown'})`, payload: { slug: result.slug, nodes: result.nodes, edges: result.edges, stack: result.stack, ignoreSource: result.ignoreSource, autoWritten: result.autoWritten, extraIgnoreApplied: result.extraIgnoreApplied, imported: shouldImport } });
       json(req, res, ctx, 200, { imported: shouldImport, ...result, ...(importResult || {}) });
     } catch (err) {
       error(req, res, ctx, err);
@@ -182,17 +182,17 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
       const projectSlug = body.projectSlug || body.slug || ctx.activeProjectSlug;
       const path = body.path || ctx.projectRoot(projectSlug) || ctx.smartposRepoRoot();
       const profile = ctx.projectProfile(projectSlug);
-      const buildResult = await ctx.runGraphifyBuild(ctx.hermesRepoRoot, path, projectSlug, undefined, {
+      const buildResult = await ctx.runGraphifyBuild(ctx.nousRepoRoot, path, projectSlug, undefined, {
         autoWriteGraphifyIgnore: body.autoWriteGraphifyIgnore === true,
         profileStack: profile?.stack ?? null,
         extraIgnore: profile?.extraIgnore ?? [],
       });
-      const importInput = ctx.buildProjectImportFromPath(ctx.hermesRepoRoot, { path, slug: projectSlug, name: body.name || projectSlug });
+      const importInput = ctx.buildProjectImportFromPath(ctx.nousRepoRoot, { path, slug: projectSlug, name: body.name || projectSlug });
       const importMeta = importInput as ProjectImportInput & { root?: string; stack?: unknown };
       const importResult = await ctx.importProject(ctx.databaseUrl, importInput);
       const event: AuditEventInput = { source: 'http', eventType: 'graphify_import', projectSlug: importResult.slug, severity: 'low', summary: `graphify import: ${importResult.slug} (${buildResult.nodes} nodes, ${buildResult.edges} edges)`, payload: { ...buildResult, topics: importResult.topics } };
-      ctx.writeAuditEvent(ctx.hermesRoot, event);
-      await ctx.ingestAuditEventToMemory(ctx.databaseUrl, importResult.slug, event).catch((err) => { if (process.env.HERMES_DEBUG) console.warn('Hermes learning-loop ingest (graphify import) failed', err instanceof Error ? err.message : String(err)); });
+      ctx.writeAuditEvent(ctx.nousRoot, event);
+      await ctx.ingestAuditEventToMemory(ctx.databaseUrl, importResult.slug, event).catch((err) => { if (process.env.NOUS_DEBUG) console.warn('Nous learning-loop ingest (graphify import) failed', err instanceof Error ? err.message : String(err)); });
       json(req, res, ctx, 200, { imported: true, ...buildResult, ...importResult, root: importMeta.root, stack: importMeta.stack });
     } catch (err) {
       error(req, res, ctx, err);

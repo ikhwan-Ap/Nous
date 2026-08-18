@@ -6,7 +6,7 @@
  * (No OS process spawn / CLI — only worker_threads.)
  *
  * Identity split (never equated):
- *   lifecycleProjectId  → hermes_events / graphify_build_state / advisory lock
+ *   lifecycleProjectId  → nous_events / graphify_build_state / advisory lock
  *   registeredProjectSlug → registered source root + projects/<slug>/runtime/graphify/bundles
  */
 import { createHash } from 'node:crypto';
@@ -25,8 +25,8 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { normalizeStoredHermesEvent, withHermesEventClient } from '../events/store.js';
-import type { StoredHermesEvent } from '../events/types.js';
+import { normalizeStoredNousEvent, withNousEventClient } from '../events/store.js';
+import type { StoredNousEvent } from '../events/types.js';
 import { isKnownProject, projectRoot } from '../core/domain.js';
 import { normalizeProjectSlug } from '../persistence/project-ensure.js';
 
@@ -122,7 +122,7 @@ export type GraphifyScheduleDeps = {
   prepareBuild?: (input: {
     lifecycleProjectId: string;
     registeredProjectSlug: string;
-    hermesRoot: string;
+    nousRoot: string;
     sourceRoot: string;
     claim: { attempts: number; cursorLastEventId: string; sourceFingerprint: string };
     candidate: GraphifyCoalescedCandidate;
@@ -276,7 +276,7 @@ function batchFingerprint(projectId: string, pathDigests: Array<{ path: string; 
 
 export function coalesceFileChangeEvents(
   projectId: string,
-  events: StoredHermesEvent[],
+  events: StoredNousEvent[],
 ): GraphifyCoalescedCandidate {
   const latestByPath = new Map<string, { digest: string; eventId: string }>();
   let firstEventId = '0';
@@ -321,7 +321,7 @@ export function coalesceFileChangeEvents(
 // ---------------------------------------------------------------------------
 
 export function writePreparedBundle(input: {
-  hermesRoot: string;
+  nousRoot: string;
   registeredProjectSlug: string;
   preparedFingerprint: string;
   graphJsonBytes: Buffer;
@@ -336,7 +336,7 @@ export function writePreparedBundle(input: {
     return { ok: false, error: 'invalid_prepared_fingerprint' };
   }
   const bundleDir = join(
-    input.hermesRoot,
+    input.nousRoot,
     'projects',
     slug,
     'runtime',
@@ -393,7 +393,7 @@ function workerEntryPath(): string {
 export async function runPrepareInWorker(input: {
   mode: 'hang' | 'graphify';
   stagingDir: string;
-  hermesRoot: string;
+  nousRoot: string;
   outPath: string;
   timeoutMs: number;
 }): Promise<{ ok: true; outPath: string } | { ok: false; error: string }> {
@@ -422,7 +422,7 @@ export async function runPrepareInWorker(input: {
           workerData: {
             mode: input.mode,
             stagingDir: input.stagingDir,
-            hermesRoot: input.hermesRoot,
+            nousRoot: input.nousRoot,
             outPath: input.outPath,
           },
           execArgv: process.execArgv,
@@ -572,12 +572,12 @@ export function snapshotSource(
   return files;
 }
 
-function loadIgnoreBytes(sourceRoot: string, hermesRoot: string): Buffer {
+function loadIgnoreBytes(sourceRoot: string, nousRoot: string): Buffer {
   const projectIgnore = join(sourceRoot, '.graphifyignore');
   if (existsSync(projectIgnore)) {
     try { return readFileSync(projectIgnore); } catch { /* fall through */ }
   }
-  const defaultPreset = join(hermesRoot, 'config', 'graphify-presets', 'default.gitignore');
+  const defaultPreset = join(nousRoot, 'config', 'graphify-presets', 'default.gitignore');
   if (existsSync(defaultPreset)) {
     try { return readFileSync(defaultPreset); } catch { /* fall through */ }
   }
@@ -587,7 +587,7 @@ function loadIgnoreBytes(sourceRoot: string, hermesRoot: string): Buffer {
 async function defaultPrepareBuild(input: {
   lifecycleProjectId: string;
   registeredProjectSlug: string;
-  hermesRoot: string;
+  nousRoot: string;
   sourceRoot: string;
   claim: { attempts: number; cursorLastEventId: string; sourceFingerprint: string };
   candidate: GraphifyCoalescedCandidate;
@@ -599,7 +599,7 @@ async function defaultPrepareBuild(input: {
   // OS temp staging outside any VCS ancestry.
   const stagingDir = mkdtempSync(join(tmpdir(), 'nous-graphify-prepare-'));
   try {
-    const ignoreBytes = loadIgnoreBytes(input.sourceRoot, input.hermesRoot);
+    const ignoreBytes = loadIgnoreBytes(input.sourceRoot, input.nousRoot);
     const files = snapshotSource(input.sourceRoot, stagingDir, loadIgnoreRules(ignoreBytes));
     // Write ignore into staging so detect honors it.
     if (ignoreBytes.byteLength > 0) {
@@ -618,7 +618,7 @@ async function defaultPrepareBuild(input: {
     const prepared = await runPrepareInWorker({
       mode: 'graphify',
       stagingDir,
-      hermesRoot: input.hermesRoot,
+      nousRoot: input.nousRoot,
       outPath,
       timeoutMs: input.prepareTimeoutMs,
     });
@@ -626,7 +626,7 @@ async function defaultPrepareBuild(input: {
     if (!existsSync(outPath)) return { ok: false, error: 'graphify_prepare_missing_output' };
     const graphJsonBytes = readFileSync(outPath);
     const written = writePreparedBundle({
-      hermesRoot: input.hermesRoot,
+      nousRoot: input.nousRoot,
       registeredProjectSlug: input.registeredProjectSlug,
       preparedFingerprint,
       graphJsonBytes,
@@ -772,7 +772,7 @@ function claimDecision(
 export async function projectPendingGraphifySchedule(opts: {
   lifecycleProjectId: string;
   registeredProjectSlug: string;
-  hermesRoot: string;
+  nousRoot: string;
   sourceRoot?: string;
   databaseUrl?: string;
   limit?: number;
@@ -794,7 +794,7 @@ export async function projectPendingGraphifySchedule(opts: {
   } catch {
     return { ok: false, error: 'invalid_project_slug' };
   }
-  if (!opts.hermesRoot) return { ok: false, error: 'missing_hermes_root' };
+  if (!opts.nousRoot) return { ok: false, error: 'missing_nous_root' };
 
   // Bind to registered project root when known. Reject a caller-supplied tree
   // that disagrees with the registered root (fail closed). Unknown slug keeps
@@ -808,7 +808,7 @@ export async function projectPendingGraphifySchedule(opts: {
   }
   const sourceRoot = boundRoot ?? opts.sourceRoot ?? '';
 
-  const databaseUrl = opts.databaseUrl ?? process.env.HERMES_WORKER_DATABASE_URL ?? '';
+  const databaseUrl = opts.databaseUrl ?? process.env.NOUS_WORKER_DATABASE_URL ?? '';
   if (!databaseUrl) return { ok: false, error: 'no_database_url' };
 
   const limit = Math.max(CLAMP_MIN, Math.min(opts.limit ?? 100, CLAMP_MAX));
@@ -817,7 +817,7 @@ export async function projectPendingGraphifySchedule(opts: {
   const now = opts.now ?? (() => new Date());
 
   type ClaimOk = ClaimTxValue;
-  const claimTx = await withHermesEventClient(async (client): Promise<ClaimOk> => {
+  const claimTx = await withNousEventClient(async (client): Promise<ClaimOk> => {
     await client.query('BEGIN');
     try {
       await client.query("SET LOCAL lock_timeout = '5s'");
@@ -835,7 +835,7 @@ export async function projectPendingGraphifySchedule(opts: {
       const row = stateRows.rows[0] ? normalizeBuildStateRow(stateRows.rows[0]) : null;
 
       const selected = await client.query(
-        `SELECT e.* FROM hermes_events e
+        `SELECT e.* FROM nous_events e
           WHERE e.project_id = $1
             AND e.event_type = $2
             AND e.id > $3::bigint
@@ -847,7 +847,7 @@ export async function projectPendingGraphifySchedule(opts: {
         throw new Error('graphify_schedule_backlog_exceeds_limit');
       }
 
-      const events = selected.rows.map(normalizeStoredHermesEvent);
+      const events = selected.rows.map(normalizeStoredNousEvent);
       if (events.length === 0) {
         await client.query('COMMIT');
         return { kind: 'skip', status: 'noop', candidate: null };
@@ -952,7 +952,7 @@ export async function projectPendingGraphifySchedule(opts: {
       const outcome = await prepareBuild({
         lifecycleProjectId,
         registeredProjectSlug,
-        hermesRoot: opts.hermesRoot,
+        nousRoot: opts.nousRoot,
         sourceRoot,
         claim: {
           attempts: claim.attempts,
@@ -991,7 +991,7 @@ export async function projectPendingGraphifySchedule(opts: {
   }
 
   // TX2: same per-project lock; exact CAS; re-hash bundle under lock before commit.
-  const completionTx = await withHermesEventClient(async (client) => {
+  const completionTx = await withNousEventClient(async (client) => {
     await client.query('BEGIN');
     try {
       await client.query("SET LOCAL lock_timeout = '5s'");

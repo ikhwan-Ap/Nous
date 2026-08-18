@@ -33,7 +33,7 @@ The composer is designed for multi-project use — flow briefs, policy gates, an
 - **When composer says "berat, aktifkan"** — it means the governance pipeline should run even for seemingly simple tasks
 
 ## ⚠️ PITFALL: "Composer" Disambiguation
-In the governance context, "composer" ALWAYS means the Hermes Governance Composer tools. Do NOT confuse with PHP Composer (package manager), Docker Compose (containers), or Jetpack Compose (Android UI). User said "aktifkan compose" = run `compose_context()`, not `docker compose up` or `composer install`.
+In the governance context, "composer" ALWAYS means the Nous Governance Composer tools. Do NOT confuse with PHP Composer (package manager), Docker Compose (containers), or Jetpack Compose (Android UI). User said "aktifkan compose" = run `compose_context()`, not `docker compose up` or `composer install`.
 
 ## Role Reliability
 

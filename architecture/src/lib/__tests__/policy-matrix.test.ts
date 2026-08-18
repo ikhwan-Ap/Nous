@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluatePolicy, formatPolicyAnswer, phase4Policies } from '../analysis/policy-matrix.js';
+import { evaluatePolicy, formatPolicyAnswer, formatPolicySources, phase4Policies } from '../analysis/policy-matrix.js';
 
 test('policy matrix has 13 entries P-001..P-013', () => {
   assert.equal(phase4Policies.length, 13);
@@ -49,4 +49,35 @@ test('formatPolicyAnswer always reports NOT_ENABLED runtime', () => {
   const text = formatPolicyAnswer('read-only audit tenant scope', result);
   assert.match(text, /Runtime {2}: NOT_ENABLED/);
   assert.match(text, /Verdict {2}: PASS_READ_ONLY/);
+});
+
+test('formatPolicySources with explicit slug emits project-specific citations', () => {
+  const result = evaluatePolicy('read-only audit RBAC permission plan');
+  const text = formatPolicySources('read-only audit RBAC permission plan', result, 'alpha-project');
+  assert.match(text, /projects\/alpha-project\/business_flow_briefs\/rbac-permission\.md/);
+  assert.doesNotMatch(text, /my-monorepo/);
+});
+
+test('formatPolicySources without slug omits project citations and notes missing binding', () => {
+  const result = evaluatePolicy('read-only audit RBAC permission plan');
+  const text = formatPolicySources('read-only audit RBAC permission plan', result);
+  assert.doesNotMatch(text, /projects\//);
+  assert.match(text, /Project-specific citations omitted: no active project binding/);
+});
+
+test('formatPolicySources ignores invalid slug like a path traversal attempt', () => {
+  const result = evaluatePolicy('read-only audit RBAC permission plan');
+  const text = formatPolicySources('read-only audit RBAC permission plan', result, '../evil');
+  assert.doesNotMatch(text, /projects\//);
+  assert.match(text, /Project-specific citations omitted: no active project binding/);
+});
+
+test('formatPolicySources always includes generic governance docs', () => {
+  const result = evaluatePolicy('read-only audit RBAC permission plan');
+  const withSlug = formatPolicySources('read-only audit RBAC permission plan', result, 'alpha-project');
+  const withoutSlug = formatPolicySources('read-only audit RBAC permission plan', result);
+  for (const text of [withSlug, withoutSlug]) {
+    assert.match(text, /PHASE_4_RISK_POLICY_MATRIX_DRAFT\.md/);
+    assert.match(text, /NOUS_MISSION_BOUNDARY\.md/);
+  }
 });

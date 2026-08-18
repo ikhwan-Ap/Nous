@@ -10,15 +10,15 @@ export interface ExternalWorkerRouteContext {
   allowedOrigins: string[];
   maxBodyBytes: number;
   maxMessageChars: number;
-  hermesRoot: string;
+  nousRoot: string;
   externalWorkerStatusPayload: () => Record<string, unknown>;
   sanitizeExternalWorkerRole: (value: unknown) => ExternalWorkerRole;
   sanitizeExternalWorkerTools: (value: unknown) => ExternalWorkerTool[] | undefined;
-  planExternalWorkerBatches: (input: { hermesRoot: string; role: ExternalWorkerRole; task: string; tools?: ExternalWorkerTool[]; maxBatches?: number }) => Array<{ id: string; role: ExternalWorkerRole; tool: ExternalWorkerTool; model: string; source: string; batchIndex: number }>;
+  planExternalWorkerBatches: (input: { nousRoot: string; role: ExternalWorkerRole; task: string; tools?: ExternalWorkerTool[]; maxBatches?: number }) => Array<{ id: string; role: ExternalWorkerRole; tool: ExternalWorkerTool; model: string; source: string; batchIndex: number }>;
   inferExternalWorkerLane: (role: ExternalWorkerRole, task: string) => string;
   inferExternalWorkerCraftRole: (role: ExternalWorkerRole, task: string) => string | null;
-  getAllRoles: (hermesRoot: string) => string[];
-  modelDiscoverySnapshot: (hermesRoot: string, role: string) => Promise<unknown>;
+  getAllRoles: (nousRoot: string) => string[];
+  modelDiscoverySnapshot: (nousRoot: string, role: string) => Promise<unknown>;
   clearDiscoveryCache: () => void;
 }
 
@@ -53,7 +53,7 @@ export async function routeExternalWorker(req: IncomingMessage, res: ServerRespo
       const task = typeof body.task === 'string' ? body.task.slice(0, ctx.maxMessageChars) : '';
       const tools = ctx.sanitizeExternalWorkerTools(body.tools);
       const maxBatches = Number(body.maxBatches);
-      const batches = ctx.planExternalWorkerBatches({ hermesRoot: ctx.hermesRoot, role, task, tools, maxBatches: Number.isFinite(maxBatches) ? maxBatches : undefined });
+      const batches = ctx.planExternalWorkerBatches({ nousRoot: ctx.nousRoot, role, task, tools, maxBatches: Number.isFinite(maxBatches) ? maxBatches : undefined });
       json(req, res, ctx, 200, {
         generatedAt: new Date().toISOString(),
         readOnly: true,
@@ -72,9 +72,9 @@ export async function routeExternalWorker(req: IncomingMessage, res: ServerRespo
     try {
       const urlObj = new URL(path, `http://${req.headers.host || 'localhost'}`);
       const role = urlObj.searchParams.get('role') || 'executor';
-      const roles = urlObj.searchParams.get('roles') === 'all' ? ctx.getAllRoles(ctx.hermesRoot) : [role];
-      const snapshots = await Promise.all(roles.map((r) => ctx.modelDiscoverySnapshot(ctx.hermesRoot, r)));
-      json(req, res, ctx, 200, { generatedAt: new Date().toISOString(), snapshots: roles.length > 1 ? snapshots : snapshots[0], allRoles: ctx.getAllRoles(ctx.hermesRoot) });
+      const roles = urlObj.searchParams.get('roles') === 'all' ? ctx.getAllRoles(ctx.nousRoot) : [role];
+      const snapshots = await Promise.all(roles.map((r) => ctx.modelDiscoverySnapshot(ctx.nousRoot, r)));
+      json(req, res, ctx, 200, { generatedAt: new Date().toISOString(), snapshots: roles.length > 1 ? snapshots : snapshots[0], allRoles: ctx.getAllRoles(ctx.nousRoot) });
     } catch (err) { routeError(req, res, ctx, err); }
     return true;
   }
@@ -92,8 +92,8 @@ export async function routeExternalWorker(req: IncomingMessage, res: ServerRespo
       if (!role) throw new HttpError(400, 'role is required');
       const primaryModel = typeof body.primaryModel === 'string' && body.primaryModel.trim() ? body.primaryModel.trim() : null;
       const parallelModels = Array.isArray(body.parallelModels) ? body.parallelModels.filter((m): m is string => typeof m === 'string' && m.trim().length > 0).map((m) => m.trim()) : undefined;
-      const configPath = join(ctx.hermesRoot, 'config', 'hermes-llm.json');
-      if (!existsSync(configPath)) throw new HttpError(404, 'config/hermes-llm.json not found');
+      const configPath = join(ctx.nousRoot, 'config', 'nous-llm.json');
+      if (!existsSync(configPath)) throw new HttpError(404, 'config/nous-llm.json not found');
       const config = JSON.parse(readFileSync(configPath, 'utf8'));
       if (primaryModel !== null) {
         if (!config.models) config.models = {};

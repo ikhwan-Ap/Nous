@@ -36,7 +36,7 @@ export function writePolicyAudit(root: string, action: string, evaluation: Polic
     evaluation,
   };
   if (!options.enableWrite) {
-    return { written: false, reportPath: relative, reason: 'write disabled (set HERMES_POLICY_EXPORT_ENABLE=true to persist)', payload };
+    return { written: false, reportPath: relative, reason: 'write disabled (set NOUS_POLICY_EXPORT_ENABLE=true to persist)', payload };
   }
   try {
     const dir = dirname(reportPath);

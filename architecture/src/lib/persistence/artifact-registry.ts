@@ -70,18 +70,18 @@ function nextCaseId(last: number): string {
 }
 
 export class ArtifactRegistry {
-  private hermesRoot: string;
+  private nousRoot: string;
   private monorepoRoot: string;
   private registryPath: string;
   private casesPath: string;
   private legacyCasesPath: string;
 
-  constructor(hermesRoot: string, monorepoRoot: string) {
-    this.hermesRoot = hermesRoot;
+  constructor(nousRoot: string, monorepoRoot: string) {
+    this.nousRoot = nousRoot;
     this.monorepoRoot = monorepoRoot;
-    this.registryPath = join(hermesRoot, 'projects', '_global', 'runtime', 'evidence', 'composer', REGISTRY_DIR);
+    this.registryPath = join(nousRoot, 'projects', '_global', 'runtime', 'evidence', 'composer', REGISTRY_DIR);
     this.casesPath = join(this.registryPath, CASES_JSON);
-    this.legacyCasesPath = join(hermesRoot, 'projects', REGISTRY_DIR, CASES_JSON);
+    this.legacyCasesPath = join(nousRoot, 'projects', REGISTRY_DIR, CASES_JSON);
   }
 
   private loadIndex(): RegistryIndex {
@@ -99,7 +99,7 @@ export class ArtifactRegistry {
   }
 
   private scanCaseIndex(): RegistryIndex {
-    const projectsDir = join(this.hermesRoot, 'projects');
+    const projectsDir = join(this.nousRoot, 'projects');
     const cases: Record<string, string> = {};
     let lastCaseNumber = 0;
     if (!existsSync(projectsDir)) return { cases, lastCaseNumber, updatedAt: new Date().toISOString() };
@@ -119,8 +119,8 @@ export class ArtifactRegistry {
   }
 
   private projectCaseDir(projectSlug: string, caseId: string): string {
-    const slug = /^[a-z0-9][a-z0-9_-]{1,63}$/.test(projectSlug) ? projectSlug : 'hermes';
-    return join(this.hermesRoot, 'projects', slug, 'runtime', 'evidence', 'composer', REGISTRY_DIR, caseId);
+    const slug = /^[a-z0-9][a-z0-9_-]{1,63}$/.test(projectSlug) ? projectSlug : 'nous';
+    return join(this.nousRoot, 'projects', slug, 'runtime', 'evidence', 'composer', REGISTRY_DIR, caseId);
   }
 
   private caseDir(caseId: string): string {
@@ -186,8 +186,10 @@ export class ArtifactRegistry {
     else manifest.artifacts.push(output);
 
     manifest.currentRole = output.role;
-    manifest.status = output.requiresPmApproval ? 'awaiting_pm' : 'in_progress';
-    if (!output.needsNextRole) manifest.status = 'complete';
+    // PM approval outranks the needsNextRole shortcut: never mark 'complete' while a PM gate is open.
+    manifest.status = output.requiresPmApproval
+      ? 'awaiting_pm'
+      : (output.needsNextRole ? 'in_progress' : 'complete');
 
     saveJson(jsonPath, output);
     writeFileSync(mdPath, this.toMarkdown(output), 'utf8');
@@ -252,7 +254,7 @@ export class ArtifactRegistry {
     this.saveCase(manifest);
   }
 
-  async promoteToEvidence(caseId: string, memoryDeps?: MemoryDeps): Promise<{ evidencePath: string; manifest: CaseManifest; hermesV2Injected: boolean; inserted: number; superseded: number } | null> {
+  async promoteToEvidence(caseId: string, memoryDeps?: MemoryDeps): Promise<{ evidencePath: string; manifest: CaseManifest; nousV2Injected: boolean; inserted: number; superseded: number } | null> {
     const manifest = this.getCase(caseId);
     if (!manifest) return null;
     if (manifest.status !== 'complete') return null;
@@ -286,7 +288,7 @@ export class ArtifactRegistry {
     manifest.evidencePath = evidenceDir;
     this.saveCase(manifest);
 
-    let hermesV2Injected = false;
+    let nousV2Injected = false;
     let inserted = 0;
     let superseded = 0;
     if (memoryDeps?.databaseUrl) {
@@ -303,10 +305,10 @@ export class ArtifactRegistry {
         if (result.inserted) inserted += 1;
         superseded += result.superseded;
       }
-      hermesV2Injected = inserted > 0;
+      nousV2Injected = inserted > 0;
     }
 
-    return { evidencePath: evidenceDir, manifest, hermesV2Injected, inserted, superseded };
+    return { evidencePath: evidenceDir, manifest, nousV2Injected, inserted, superseded };
   }
 
   listCases(): Array<{ caseId: string; status: string; currentRole: string | null; question: string; updatedAt: string }> {
@@ -338,6 +340,6 @@ export class ArtifactRegistry {
   }
 }
 
-export function createArtifactRegistry(hermesRoot: string, monorepoRoot: string): ArtifactRegistry {
-  return new ArtifactRegistry(hermesRoot, monorepoRoot);
+export function createArtifactRegistry(nousRoot: string, monorepoRoot: string): ArtifactRegistry {
+  return new ArtifactRegistry(nousRoot, monorepoRoot);
 }

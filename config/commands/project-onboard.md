@@ -1,6 +1,6 @@
 ---
 name: Project Onboard
-description: Onboard a new project into Hermes governance
+description: Onboard a new project into Nous governance
 triggers: [onboard, new-project, init, setup, register]
 risk: medium
 pipeline:
@@ -19,7 +19,7 @@ pipeline:
 ---
 # Project Onboard
 
-Initialize a new project under Hermes governance:
+Initialize a new project under Nous governance:
 
 1. **Planner** — determine project scope, detect stack
 2. **Reviewer** — validate structure against patterns

@@ -36,10 +36,10 @@ import {
 
 function authorityRow(decisionId: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    project_id: 'hermes',
+    project_id: 'nous',
     decision_id: decisionId,
     event_id: '1',
-    idempotency_key: `decision-ratified:hermes:${decisionId}`,
+    idempotency_key: `decision-ratified:nous:${decisionId}`,
     state: 'active',
     supersedes_decision_id: null,
     superseded_by_decision_id: null,
@@ -91,8 +91,8 @@ test('normalizeEvidencePointer + presence helpers', () => {
   assert.equal(evidencePointerPresent({ artifactId: 'art_1' }), true);
   assert.equal(evidencePointerPresent({ gitRevision: 'a'.repeat(40) }), true);
 
-  const ref = normalizeEvidencePointer({ evidencePath: ' projects/hermes/x ', caseId: ' R001 ' });
-  assert.deepEqual(ref, { path: 'projects/hermes/x', caseId: 'R001' });
+  const ref = normalizeEvidencePointer({ evidencePath: ' projects/nous/x ', caseId: ' R001 ' });
+  assert.deepEqual(ref, { path: 'projects/nous/x', caseId: 'R001' });
 });
 
 test('normalizeEvidencePointer accepts validated full git revision and rejects invalid forms', () => {
@@ -115,8 +115,8 @@ test('checkpointPointerResolves rejects missing', () => {
 
 test('isMemoryForgetEnabled defaults off', () => {
   assert.equal(isMemoryForgetEnabled({}), false);
-  assert.equal(isMemoryForgetEnabled({ HERMES_MEMORY_FORGET_ENABLED: 'true' }), true);
-  assert.equal(isMemoryForgetEnabled({ HERMES_MEMORY_FORGET: '1' }), true);
+  assert.equal(isMemoryForgetEnabled({ NOUS_MEMORY_FORGET_ENABLED: 'true' }), true);
+  assert.equal(isMemoryForgetEnabled({ NOUS_MEMORY_FORGET: '1' }), true);
   assert.equal(isMemoryForgetEnabled({}, false), false);
   assert.equal(isMemoryForgetEnabled({}, true), true);
 });
@@ -166,11 +166,11 @@ test('decisionContentFingerprint stable + summary/evidence helpers', () => {
 test('toMemoryHitView shape — mayTreatAsPassProof always false', () => {
   const rec: MemoryRecordView = {
     id: 'mem_x',
-    projectSlug: 'hermes',
+    projectSlug: 'nous',
     projectId: 'p',
     kind: 'checkpoint',
     content: 'DEC-100 ship memory classification',
-    evidenceRef: { path: 'projects/hermes/runtime/evidence/x.json', caseId: 'R042' },
+    evidenceRef: { path: 'projects/nous/runtime/evidence/x.json', caseId: 'R042' },
     verificationLevel: 'informational',
     trustTier: 'checkpoint_pointer',
     sessionId: 's1',
@@ -189,7 +189,7 @@ test('toMemoryHitView shape — mayTreatAsPassProof always false', () => {
   assert.equal(hit.recordClass, 'decision');
   assert.equal(hit.isNewDecision, true);
   assert.equal(hit.mayTreatAsPassProof, false);
-  assert.equal(hit.evidenceRefSummary, 'path=projects/hermes/runtime/evidence/x.json; caseId=R042');
+  assert.equal(hit.evidenceRefSummary, 'path=projects/nous/runtime/evidence/x.json; caseId=R042');
   assert.ok(hit.summary.length <= MEMORY_SUMMARY_MAX_CHARS);
   assert.match(hit.summary, /Ship class/);
   assert.equal(hit.createdAt, '2026-08-06T12:00:00.000Z');
@@ -349,8 +349,8 @@ function mockPool(store: {
 
 function baseDeps(store: { records: any[]; outbox: any[] }, extras: Partial<MemoryHybridDeps> = {}): MemoryHybridDeps {
   return {
-    hermesRoot: process.cwd(),
-    defaultProjectSlug: 'hermes',
+    nousRoot: process.cwd(),
+    defaultProjectSlug: 'nous',
     getPool: async () => mockPool(store) as any,
     resolveProjectId: async () => 'proj-uuid-1',
     inspectEvidence: async () =>
@@ -365,7 +365,7 @@ function baseDeps(store: { records: any[]; outbox: any[] }, extras: Partial<Memo
         recommendedCheckOrder: ['repo_status'],
         exists: true,
         promotedAt: null,
-        path: 'projects/hermes/runtime/evidence/x.json',
+        path: 'projects/nous/runtime/evidence/x.json',
         caseId: null,
         artifactId: null,
         trustLabel: null,
@@ -382,8 +382,8 @@ test('memoryRetain soft-fails without pool', async () => {
   const result = await memoryRetain(
     { content: 'hello' },
     {
-      hermesRoot: process.cwd(),
-      defaultProjectSlug: 'hermes',
+      nousRoot: process.cwd(),
+      defaultProjectSlug: 'nous',
       getPool: async () => null,
     },
   );
@@ -568,7 +568,7 @@ test('memoryCheckpoint accepts resolvable pointer (no live PASS claim)', async (
   const result = await memoryCheckpoint(
     {
       content: 'brief status: lanjut after review',
-      path: 'projects/hermes/runtime/evidence/x.json',
+      path: 'projects/nous/runtime/evidence/x.json',
       title: 'Post-review',
     },
     baseDeps(store),
@@ -578,7 +578,7 @@ test('memoryCheckpoint accepts resolvable pointer (no live PASS claim)', async (
   assert.equal(result.contract, MEMORY_CHECKPOINT_CONTRACT);
   assert.equal(result.record.kind, 'checkpoint');
   assert.equal(result.record.trustTier, 'checkpoint_pointer');
-  assert.equal(result.record.evidenceRef?.path, 'projects/hermes/runtime/evidence/x.json');
+  assert.equal(result.record.evidenceRef?.path, 'projects/nous/runtime/evidence/x.json');
   assert.equal(result.evidenceInspect.mustRevalidate, true);
   assert.equal(result.mayTreatAsPassProof, false);
   assert.equal(result.classification.recordClass, 'briefing');
@@ -592,7 +592,7 @@ test('memoryCheckpoint reuses a stable idempotency key without duplicate rows', 
   const deps = baseDeps(store);
   const request = {
     content: 'nous-lifecycle@v1 achieved; live revalidation required.',
-    path: 'projects/hermes/runtime/evidence/x.json',
+    path: 'projects/nous/runtime/evidence/x.json',
     idempotencyKey: `achievement-checkpoint:${'a'.repeat(64)}`,
   };
   const first = await memoryCheckpoint(request, deps);
@@ -611,7 +611,7 @@ test('memoryCheckpoint rejects malformed idempotency keys', async () => {
   const store = { records: [] as any[], outbox: [] as any[] };
   const result = await memoryCheckpoint({
     content: 'checkpoint',
-    path: 'projects/hermes/runtime/evidence/x.json',
+    path: 'projects/nous/runtime/evidence/x.json',
     idempotencyKey: 'contains spaces',
   }, baseDeps(store));
   assert.equal(result.ok, false);
@@ -626,7 +626,7 @@ test('memoryCheckpoint rejects changed content behind a reused idempotency key',
   const idempotencyKey = `achievement-checkpoint:${'b'.repeat(64)}`;
   const first = await memoryCheckpoint({
     content: 'verified snapshot one',
-    path: 'projects/hermes/runtime/evidence/x.json',
+    path: 'projects/nous/runtime/evidence/x.json',
     idempotencyKey,
     metadata: { dependencies: ['digest-one'] },
   }, deps);
@@ -634,7 +634,7 @@ test('memoryCheckpoint rejects changed content behind a reused idempotency key',
 
   const changed = await memoryCheckpoint({
     content: 'verified snapshot two',
-    path: 'projects/hermes/runtime/evidence/x.json',
+    path: 'projects/nous/runtime/evidence/x.json',
     idempotencyKey,
     metadata: { dependencies: ['digest-two'] },
   }, deps);
@@ -649,10 +649,10 @@ test('memoryRecall returns PM-readable hit shape with mayTreatAsPassProof=false'
   const store = {
     authorities: [
       {
-        project_id: 'hermes',
+        project_id: 'nous',
         decision_id: 'DEC-300',
         event_id: '1',
-        idempotency_key: 'decision-ratified:hermes:DEC-300',
+        idempotency_key: 'decision-ratified:nous:DEC-300',
         state: 'active',
         supersedes_decision_id: null,
         superseded_by_decision_id: null,
@@ -663,7 +663,7 @@ test('memoryRecall returns PM-readable hit shape with mayTreatAsPassProof=false'
       {
         id: 'mem_1',
         project_id: 'proj-uuid-1',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'hello world continuity',
         evidence_ref: null,
@@ -678,10 +678,10 @@ test('memoryRecall returns PM-readable hit shape with mayTreatAsPassProof=false'
       {
         id: 'mem_2',
         project_id: 'proj-uuid-1',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'checkpoint',
         content: 'DEC-300 classify memory hits',
-        evidence_ref: { path: 'projects/hermes/runtime/evidence/x.json', caseId: 'R300' },
+        evidence_ref: { path: 'projects/nous/runtime/evidence/x.json', caseId: 'R300' },
         verification_level: 'informational',
         trust_tier: 'checkpoint_pointer',
         session_id: null,
@@ -719,7 +719,7 @@ test('memoryRecall returns PM-readable hit shape with mayTreatAsPassProof=false'
   assert.ok(decision);
   assert.equal(decision!.recordClass, 'decision');
   assert.equal(decision!.isNewDecision, true);
-  assert.equal(decision!.evidenceRefSummary, 'path=projects/hermes/runtime/evidence/x.json; caseId=R300');
+  assert.equal(decision!.evidenceRefSummary, 'path=projects/nous/runtime/evidence/x.json; caseId=R300');
   assert.equal(decision!.mayTreatAsPassProof, false);
 });
 
@@ -733,7 +733,7 @@ test('memoryRecall keeps decision hits only when every extracted authority resol
       {
         id: 'mem_multi_active',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-510 and DEC-511 both active',
         evidence_ref: null,
@@ -748,7 +748,7 @@ test('memoryRecall keeps decision hits only when every extracted authority resol
       {
         id: 'mem_multi_mixed',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-512 is superseded by DEC-513',
         evidence_ref: null,
@@ -763,7 +763,7 @@ test('memoryRecall keeps decision hits only when every extracted authority resol
       {
         id: 'mem_unknown',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-599 unknown authority',
         evidence_ref: null,
@@ -798,7 +798,7 @@ test('memoryRecall excludes unknown/superseded decision hits and keeps non-decis
       {
         id: 'mem_superseded',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-601 old decision',
         evidence_ref: null,
@@ -813,7 +813,7 @@ test('memoryRecall excludes unknown/superseded decision hits and keeps non-decis
       {
         id: 'mem_plain',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'plain continuity note',
         evidence_ref: null,
@@ -846,7 +846,7 @@ test('explicit includeSupersededDecisionAuthority annotates superseded decision 
       {
         id: 'mem_sup_annotated',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-701 old decision',
         evidence_ref: null,
@@ -892,7 +892,7 @@ test('explicit historical recall still excludes unknown IDs even when a sibling 
       {
         id: 'mem_mixed_unknown',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-901 and DEC-902 mixed',
         evidence_ref: null,
@@ -907,7 +907,7 @@ test('explicit historical recall still excludes unknown IDs even when a sibling 
       {
         id: 'mem_mixed_plain',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'plain note',
         evidence_ref: null,
@@ -939,7 +939,7 @@ test('memoryRecall degrades honestly when authority lookup fails: non-decision h
       {
         id: 'mem_d_unknown',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-801 decision',
         evidence_ref: null,
@@ -954,7 +954,7 @@ test('memoryRecall degrades honestly when authority lookup fails: non-decision h
       {
         id: 'mem_p_ok',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'plain note',
         evidence_ref: null,
@@ -1001,7 +1001,7 @@ test('memoryRecall fills the requested limit past excluded decision rows (overfe
     {
       id: 'mem_newest_excluded',
       project_id: 'p',
-      project_slug: 'hermes',
+      project_slug: 'nous',
       kind: 'turn',
       content: 'DEC-555 superseded decision (newest)',
       evidence_ref: null,
@@ -1016,7 +1016,7 @@ test('memoryRecall fills the requested limit past excluded decision rows (overfe
     {
       id: 'mem_eligible_1',
       project_id: 'p',
-      project_slug: 'hermes',
+      project_slug: 'nous',
       kind: 'turn',
       content: 'plain continuity one',
       evidence_ref: null,
@@ -1031,7 +1031,7 @@ test('memoryRecall fills the requested limit past excluded decision rows (overfe
     {
       id: 'mem_eligible_2',
       project_id: 'p',
-      project_slug: 'hermes',
+      project_slug: 'nous',
       kind: 'turn',
       content: 'plain continuity two',
       evidence_ref: null,
@@ -1061,7 +1061,7 @@ test('memoryRecall returns an honest note when the hard scan cap prevents fillin
     records.push({
       id: `mem_excluded_${i}`,
       project_id: 'p',
-      project_slug: 'hermes',
+      project_slug: 'nous',
       kind: 'turn',
       content: 'DEC-557 superseded decision',
       evidence_ref: null,
@@ -1077,7 +1077,7 @@ test('memoryRecall returns an honest note when the hard scan cap prevents fillin
   records.push({
     id: 'mem_only_eligible',
     project_id: 'p',
-    project_slug: 'hermes',
+    project_slug: 'nous',
     kind: 'turn',
     content: 'the only eligible note',
     evidence_ref: null,
@@ -1110,7 +1110,7 @@ test('memoryRecall lookups decision authority once per project (batched, no N+1)
       {
         id: 'mem_n1_1',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-521 decision one',
         evidence_ref: null,
@@ -1125,7 +1125,7 @@ test('memoryRecall lookups decision authority once per project (batched, no N+1)
       {
         id: 'mem_n1_2',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-522 decision two',
         evidence_ref: null,
@@ -1140,7 +1140,7 @@ test('memoryRecall lookups decision authority once per project (batched, no N+1)
       {
         id: 'mem_n1_3',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-523 decision three',
         evidence_ref: null,
@@ -1181,7 +1181,7 @@ test('decision authority annotations are bounded and secret-redacted', async () 
       {
         id: 'mem_bounded_annotation',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-950 old decision',
         evidence_ref: null,
@@ -1220,10 +1220,10 @@ test('memoryStatus returns counts + lastDecisions + lastBriefings', async () => 
   const store = {
     authorities: [
       {
-        project_id: 'hermes',
+        project_id: 'nous',
         decision_id: 'DEC-400',
         event_id: '1',
-        idempotency_key: 'decision-ratified:hermes:DEC-400',
+        idempotency_key: 'decision-ratified:nous:DEC-400',
         state: 'active',
         supersedes_decision_id: null,
         superseded_by_decision_id: null,
@@ -1234,7 +1234,7 @@ test('memoryStatus returns counts + lastDecisions + lastBriefings', async () => 
       {
         id: 'mem_t',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 't',
         evidence_ref: null,
@@ -1249,7 +1249,7 @@ test('memoryStatus returns counts + lastDecisions + lastBriefings', async () => 
       {
         id: 'mem_c',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'checkpoint',
         content: 'DEC-400 last decision',
         evidence_ref: { path: 'x' },
@@ -1269,7 +1269,7 @@ test('memoryStatus returns counts + lastDecisions + lastBriefings', async () => 
       {
         id: 'mem_b',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'checkpoint',
         content: 'brief status: lanjut',
         evidence_ref: { path: 'y' },
@@ -1311,7 +1311,7 @@ test('memoryStatus gates lastDecisions through the same active-only authority ch
       {
         id: 'mem_superseded_decision',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-801 superseded decision',
         evidence_ref: null,
@@ -1326,7 +1326,7 @@ test('memoryStatus gates lastDecisions through the same active-only authority ch
       {
         id: 'mem_unknown_decision',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-899 unknown decision',
         evidence_ref: null,
@@ -1341,7 +1341,7 @@ test('memoryStatus gates lastDecisions through the same active-only authority ch
       {
         id: 'mem_active_decision',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-800 active decision',
         evidence_ref: null,
@@ -1356,7 +1356,7 @@ test('memoryStatus gates lastDecisions through the same active-only authority ch
       {
         id: 'mem_brief',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'brief status: lanjut',
         evidence_ref: null,
@@ -1391,7 +1391,7 @@ test('memoryRecall across multiple decision pages issues exactly one authority l
     records.push({
       id: `mem_multi_excluded_${i}`,
       project_id: 'p',
-      project_slug: 'hermes',
+      project_slug: 'nous',
       kind: 'turn',
       content: 'DEC-777 unknown decision',
       evidence_ref: null,
@@ -1407,7 +1407,7 @@ test('memoryRecall across multiple decision pages issues exactly one authority l
   records.push({
     id: 'mem_multi_eligible',
     project_id: 'p',
-    project_slug: 'hermes',
+    project_slug: 'nous',
     kind: 'turn',
     content: 'the only eligible note',
     evidence_ref: null,
@@ -1458,7 +1458,7 @@ test('memoryStatus notes honest lastDecisions underfill when decision rows were 
       {
         id: 'mem_superseded_only',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-801 superseded decision',
         evidence_ref: null,
@@ -1488,7 +1488,7 @@ test('memoryStatus degrades honestly when authority lookup fails (lastDecisions 
       {
         id: 'mem_s_d_unknown',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'DEC-810 decision',
         evidence_ref: null,
@@ -1503,7 +1503,7 @@ test('memoryStatus degrades honestly when authority lookup fails (lastDecisions 
       {
         id: 'mem_s_brief',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'brief status: lanjut',
         evidence_ref: null,
@@ -1565,7 +1565,7 @@ test('memoryForgetApply soft-deletes when enabled', async () => {
       {
         id: 'mem_del',
         project_id: 'p',
-        project_slug: 'hermes',
+        project_slug: 'nous',
         kind: 'turn',
         content: 'bye',
         evidence_ref: null,

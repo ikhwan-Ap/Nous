@@ -4,7 +4,7 @@ import type { LlmClient } from './llm.js';
 import { isSmallTalk } from '../conversation/small-talk.js';
 import { aggregateConfidence, buildContext, searchSourcesForTopic, searchSources, type SearchHit, type SearchTopic } from '../search/search.js';
 import { critique, detectChallenge, type CriticReport } from '../composer/critic.js';
-import { recallMemory, scanPriorWork, storeFeedback, storeKnowledge, storeGeneralKnowledge, supersedeKnowledge, rejectKnowledgeById, classifyDomain, type MemoryDeps, type MemoryHit, type PriorWorkHit } from '../conversation/memory.js';
+import { recallMemory, storeFeedback, storeKnowledge, storeGeneralKnowledge, supersedeKnowledge, rejectKnowledgeById, classifyDomain, type MemoryDeps, type MemoryHit } from '../conversation/memory.js';
 import { resolveOwnership, formatOwnershipBlock, type OwnershipResolution } from '../tools/ownership.js';
 import { classifyProjectDomain, formatProjectScopeHeader, formatScopeChoice, type DomainClassification } from './domain.js';
 import { resolveConversationTopic, formatTopicShiftBanner, type ConversationMessage, type ConversationTopicState } from '../conversation/conversation.js';
@@ -14,7 +14,7 @@ import { getRegistryIndex } from '../search/registry-index.js';
 import { reconcileHighRisk, formatReconcileDetail, type ReconcileSummary } from '../tools/reconcile.js';
 import { getTaskIndex, isTaskQuery, formatTaskAnswer } from '../tools/task-source.js';
 import { classifyProjectContext, formatProjectContextFooter, projectContextRetrievalFailureMessage, type ProjectContext, type SubjectProject } from '../tools/project-context-router.js';
-import { HermesCacheManager } from '../context/cache-manager.js';
+import { NousCacheManager } from '../context/cache-manager.js';
 import { EssenceGenerator } from '../context/essence-generator.js';
 import { detectSignal, type SignalTier, type SignalDetectionResult } from '../tools/signal-detector.js';
 import { recordSignalDetection, recordCacheEvent, recordCompressionEvent, type AuditTrailDeps } from '../analysis/audit-trail.js';
@@ -25,13 +25,13 @@ import { collectEvidence } from '../search/evidence-collector.js';
 import type { BudgetMode } from '../context/context-budget.js';
 import { createSharedContext, isContextExpired } from '../context/context-builder.js';
 import { createArtifactRegistry, type ContextPackRole } from '../persistence/artifact-registry.js';
-import { cleanLlmAnswer, deriveAwareness, hasRawSnippetLeak, isLowInformationAnswer, mapRouteRoleToOrchestratorRole, type HermesAwareness } from './orchestrator-answer-utils.js';
+import { cleanLlmAnswer, deriveAwareness, hasRawSnippetLeak, isLowInformationAnswer, mapRouteRoleToOrchestratorRole, shouldBreakLlmLoop, shouldPersistKnowledge, type NousAwareness } from './orchestrator-answer-utils.js';
 import { formatFallbackAnswer, formatFinalAnswer, formatFinalCompact, formatMemoryAnswer, formatNeedsEvidence, isLifecycleStatusQuestion, isUnsafeAbsoluteAbsence, pmGateNote, sourceFooter, userRequestedDetail } from './orchestrator-formatters.js';
-export { cleanLlmAnswer, deriveAwareness, hasRawSnippetLeak, isLowInformationAnswer, mapRouteRoleToOrchestratorRole } from './orchestrator-answer-utils.js';
-export type { HermesAwareness } from './orchestrator-answer-utils.js';
+export { cleanLlmAnswer, deriveAwareness, hasRawSnippetLeak, isLowInformationAnswer, mapRouteRoleToOrchestratorRole, shouldBreakLlmLoop, shouldPersistKnowledge } from './orchestrator-answer-utils.js';
+export type { NousAwareness } from './orchestrator-answer-utils.js';
 
 export type OrchestratorDeps = {
-  hermesRoot: string;
+  nousRoot: string;
   databaseUrl: string;
   projectSlug: string;
   llm: LlmClient;
@@ -55,7 +55,7 @@ export type OrchestratorResult = {
   scope?: DomainClassification;
   topic?: ConversationTopicState;
   needsScopeChoice?: boolean;
-  awareness?: HermesAwareness;
+  awareness?: NousAwareness;
   sourceType?: 'data_project' | 'llm_general' | 'memory' | 'mixed' | 'none';
   posture?: ResponsePosture;
   postureReason?: string;
@@ -93,7 +93,7 @@ export type OrchestratorResult = {
 };
 
 function conversationTopicTag(state: ConversationTopicState): SearchTopic {
-  if (state.currentTopic === 'hermes_meta') return 'hermes_meta';
+  if (state.currentTopic === 'nous_meta') return 'nous_meta';
   if (state.currentTopic === 'project') return 'project';
   return 'general_tech';
 }
@@ -196,10 +196,10 @@ function isTopicIntro(text: string): boolean {
 
 function topicIntroAnswer(question: string, scope: DomainClassification, llm: LlmClient): string {
   const isProject = scope.mode === 'project';
-  const isMeta = scope.mode === 'hermes_meta';
+  const isMeta = scope.mode === 'nous_meta';
   const lines = [
     isProject ? `Oke, scope dikunci ke project ${scope.projectSlug}.`
-      : isMeta ? 'Oke, scope dikunci ke Hermes meta (runtime/governance).'
+      : isMeta ? 'Oke, scope dikunci ke Nous meta (runtime/governance).'
       : 'Oke, scope sementara: general / belum spesifik.',
     'Mau fokus ke apa? Contoh pertanyaan konkret:',
     isProject
@@ -214,9 +214,9 @@ function topicIntroAnswer(question: string, scope: DomainClassification, llm: Ll
 }
 
 function smallTalkAnswer(question: string, projectSlug: string, llm: LlmClient): string {
-  const projectName = projectSlug === '_hermes' ? 'Hermes runtime' : projectSlug;
+  const projectName = projectSlug === '_nous' ? 'Nous runtime' : projectSlug;
   return [
-    `Halo. Saya Hermes — asisten analisis untuk project ${projectName}.`,
+    `Halo. Saya Nous — asisten analisis untuk project ${projectName}.`,
     '',
     'Coba kasih topik konkret, contoh:',
     '- "review laundry"',
@@ -226,7 +226,7 @@ function smallTalkAnswer(question: string, projectSlug: string, llm: LlmClient):
   ].join('\n');
 }
 
-export async function answerWithHermesV2(question: string, deps: OrchestratorDeps): Promise<OrchestratorResult> {
+export async function answerWithNousV2(question: string, deps: OrchestratorDeps): Promise<OrchestratorResult> {
   // Determine route/mode FIRST — before expensive inner pipeline.
   // This avoids wasting LLM calls when parallel execution will discard them anyway.
   const mission = classifyMission(question, { projectSlug: deps.projectSlug, pmApproved: deps.pmApproved });
@@ -237,7 +237,7 @@ export async function answerWithHermesV2(question: string, deps: OrchestratorDep
     memoryHit: false,
   });
   const mode = quickRoute.mode || 'light';
-  const deepReasoningEnabled = (process.env.HERMES_DEEP_REASONING_IN_CHAT ?? 'true').toLowerCase() !== 'false';
+  const deepReasoningEnabled = (process.env.NOUS_DEEP_REASONING_IN_CHAT ?? 'true').toLowerCase() !== 'false';
 
   // Parallel modes: skip inner pipeline entirely, go straight to parallel execution.
   // Inner pipeline results would be discarded anyway — no point burning LLM calls.
@@ -246,7 +246,7 @@ export async function answerWithHermesV2(question: string, deps: OrchestratorDep
   }
 
   // Light mode: run inner pipeline as before (single LLM path, no parallel overhead)
-  const result = await answerWithHermesV2Inner(question, deps);
+  const result = await answerWithNousV2Inner(question, deps);
   const route = routeTask({
     userInput: question,
     mission,
@@ -277,7 +277,7 @@ async function runParallelExecution(question: string, deps: OrchestratorDeps, ro
     : ['architect', 'planner', 'reviewer', 'audit'] as ContextPackRole[];
 
   // Read parallel model mapping from config
-  const configPath = join(deps.hermesRoot, 'config', 'hermes-llm.json');
+  const configPath = join(deps.nousRoot, 'config', 'nous-llm.json');
   let parallelConfig: Record<string, string[]> = {};
   try {
     if (existsSync(configPath)) {
@@ -320,21 +320,21 @@ async function runParallelExecution(question: string, deps: OrchestratorDeps, ro
     modelFallbacks[role] = fallbacks;
   }
 
-  const monorepoRoot = join(deps.hermesRoot, '..', deps.projectSlug);
+  const monorepoRoot = join(deps.nousRoot, '..', deps.projectSlug);
   const sharedSources = searchSourcesForTopic({
-    hermesRoot: deps.hermesRoot,
+    nousRoot: deps.nousRoot,
     monorepoRoot,
-    hermesMappingRoot: join(deps.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+    nousMappingRoot: join(deps.nousRoot, '..', 'nous-mapping', 'mapping'),
     projectSlug: deps.projectSlug,
   }, 'project');
-  const sharedRegistry = getRegistryIndex(deps.hermesRoot, deps.projectSlug);
+  const sharedRegistry = getRegistryIndex(deps.nousRoot, deps.projectSlug);
   const sharedHits = searchSources(question, sharedSources, 10, sharedRegistry);
 
   // Run parallel composer chain with model override + shared context
   const chainDeps = {
     llm: deps.llm,
-    artifactRegistry: createArtifactRegistry(deps.hermesRoot, monorepoRoot),
-    hermesRoot: deps.hermesRoot,
+    artifactRegistry: createArtifactRegistry(deps.nousRoot, monorepoRoot),
+    nousRoot: deps.nousRoot,
     monorepoRoot,
     projectSlug: deps.projectSlug,
     databaseUrl: deps.databaseUrl,
@@ -431,7 +431,7 @@ async function runParallelExecution(question: string, deps: OrchestratorDeps, ro
     // Run composer pool as judge — strongest provider-diverse judges from config.
     let composerPool = ['composer_judge_primary', 'composer_judge_secondary', 'composer_judge_tertiary'];
     try {
-      const llmConfigPath = join(deps.hermesRoot, 'config', 'hermes-llm.json');
+      const llmConfigPath = join(deps.nousRoot, 'config', 'nous-llm.json');
       const llmConfig = JSON.parse(readFileSync(llmConfigPath, 'utf8')) as { parallel?: { judges?: string[] } };
       if (Array.isArray(llmConfig.parallel?.judges) && llmConfig.parallel.judges.length) {
         composerPool = llmConfig.parallel.judges.slice(0, 5).map(String);
@@ -631,8 +631,8 @@ async function runParallelExecution(question: string, deps: OrchestratorDeps, ro
   };
 }
 
-async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps): Promise<OrchestratorResult> {
-  const cacheManager = new HermesCacheManager(deps.databaseUrl);
+async function answerWithNousV2Inner(question: string, deps: OrchestratorDeps): Promise<OrchestratorResult> {
+  const cacheManager = new NousCacheManager(deps.databaseUrl);
   const essenceGenerator = new EssenceGenerator(deps.llm);
   const auditDeps: AuditTrailDeps = {
     databaseUrl: deps.databaseUrl,
@@ -719,12 +719,12 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
   // When following up an established topic but the current turn is ambiguous/intro-like,
   // inherit the prior topic so retrieval continues instead of resetting to a template.
   const effectiveScope: DomainClassification = (isFollowUp && (topicState.ambiguous || scope.mode === 'off_topic') && topicState.priorTopic)
-    ? { ...scope, mode: topicState.priorTopic, projectSlug: topicState.priorTopic === 'hermes_meta' ? '_hermes' : scope.projectSlug }
+    ? { ...scope, mode: topicState.priorTopic, projectSlug: topicState.priorTopic === 'nous_meta' ? '_nous' : scope.projectSlug }
     : scope;
   const earlyChallengeSignal = detectChallenge(question);
   const detailRequest = userRequestedDetail(question);
   const lifecycleStatusQuestion = isLifecycleStatusQuestion(question);
-  // Project Context Router v2: if subject is a known project slug (or hermes), block the LLM-general path
+  // Project Context Router v2: if subject is a known project slug (or nous), block the LLM-general path
   // entirely so we never invent answers when project evidence should be used. Falls through to project search.
   const projectSpecific =
     projectContext.subjectProject !== 'general' && projectContext.subjectProject !== 'unknown';
@@ -742,12 +742,12 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
     // Phase 2.2: before pure-LLM general answer, try a limited project-context retrieval.
     // If trusted project evidence exists for this query, answer from it instead of hallucinating.
     const limitedSources = searchSourcesForTopic({
-      hermesRoot: deps.hermesRoot,
-      monorepoRoot: join(deps.hermesRoot, '..', deps.projectSlug),
-      hermesMappingRoot: join(deps.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+      nousRoot: deps.nousRoot,
+      monorepoRoot: join(deps.nousRoot, '..', deps.projectSlug),
+      nousMappingRoot: join(deps.nousRoot, '..', 'nous-mapping', 'mapping'),
       projectSlug: deps.projectSlug,
     }, 'project');
-    const limitedRegistry = getRegistryIndex(deps.hermesRoot, deps.projectSlug);
+    const limitedRegistry = getRegistryIndex(deps.nousRoot, deps.projectSlug);
     const limitedHits = (!earlyChallengeSignal && scope.mode === 'general_tech')
       ? searchSources(question, limitedSources, 6, limitedRegistry).filter((h) => h.trust === 'canonical' || h.trust === 'code' || h.trust === 'curated' || h.trust === 'governance')
       : [];
@@ -778,7 +778,7 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
       const generalDomain = effectiveScope.mode === 'off_topic' ? 'general_off_topic' : 'general_tech';
       await storeGeneralKnowledge(memoryDeps, { question, answer: cleanedAnswer, domain: generalDomain, llmModel: deps.llm.modelFor('default'), confidence: 55 }).catch(() => undefined);
     }
-    const awareness: HermesAwareness = earlyChallengeSignal ? 'CHALLENGE' : (cleanedAnswer ? 'GENERAL_KNOWLEDGE' : 'DOESNT_KNOW');
+    const awareness: NousAwareness = earlyChallengeSignal ? 'CHALLENGE' : (cleanedAnswer ? 'GENERAL_KNOWLEDGE' : 'DOESNT_KNOW');
     return withCompressionMetadata({ answer: [shiftBanner, renderedBody].filter(Boolean).join('\n\n'), memoryHit: false, llmUsed: Boolean(llmAnswer), iterations: llmAnswer ? 1 : 0, confidence: cleanedAnswer ? 55 : 0, hits: [], scope: effectiveScope, topic: topicState, awareness, sourceType: cleanedAnswer ? 'llm_general' : 'none' }, isCompressed, compressionMetadata, signalMetadata);
   }
 
@@ -788,13 +788,13 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
   const ownership = resolveOwnership(question, domain);
 
   // Stage D: task-query short-circuit. When user asks about tasks/status/active/blocker,
-  // resolve directly from the task-source layer (TASK_LEDGER + final_agent/tasks + tasks/)
-  // instead of fuzzy-matching .md text. Hermes stays in assistant posture (no execution).
+  // resolve directly from the task-source layer (project task sources + final_agent/tasks + tasks/)
+  // instead of fuzzy-matching .md text. Nous stays in assistant posture (no execution).
   if (isTaskQuery(question) && !detailRequest) {
     try {
-      const monorepoForTasks = join(deps.hermesRoot, '..', deps.projectSlug);
-      const taskIdx = getTaskIndex({ hermesRoot: deps.hermesRoot, monorepoRoot: monorepoForTasks });
-      if (taskIdx.hermes.length || taskIdx.project.length) {
+      const monorepoForTasks = join(deps.nousRoot, '..', deps.projectSlug);
+      const taskIdx = getTaskIndex({ nousRoot: deps.nousRoot, monorepoRoot: monorepoForTasks });
+      if (taskIdx.nous.length || taskIdx.project.length) {
         const taskAnswer = formatTaskAnswer({ question, index: taskIdx, compact: !deps.showEvidence, limit: 8 });
         const note = pmGateNote(ownership);
         const finalAnswer = [shiftBanner, taskAnswer, note].filter(Boolean).join('\n\n');
@@ -813,7 +813,7 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
         }, isCompressed, compressionMetadata, signalMetadata);
       }
     } catch (err) {
-      if (process.env.HERMES_DEBUG) console.warn('Hermes: getTaskIndex failed', (err as Error)?.message);
+      if (process.env.NOUS_DEBUG) console.warn('Nous: getTaskIndex failed', (err as Error)?.message);
     }
   }
 
@@ -834,16 +834,15 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
   }
 
   const sources = searchSourcesForTopic({
-    hermesRoot: deps.hermesRoot,
-    monorepoRoot: join(deps.hermesRoot, '..', deps.projectSlug),
-    hermesMappingRoot: join(deps.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+    nousRoot: deps.nousRoot,
+    monorepoRoot: join(deps.nousRoot, '..', deps.projectSlug),
+    nousMappingRoot: join(deps.nousRoot, '..', 'nous-mapping', 'mapping'),
     projectSlug: deps.projectSlug,
   }, conversationTopicTag(topicState));
-  const registryIndex = getRegistryIndex(deps.hermesRoot, deps.projectSlug);
+  const registryIndex = getRegistryIndex(deps.nousRoot, deps.projectSlug);
   const hits = searchSources(question, sources, 10, registryIndex);
-  const monorepoRootForReconcile = join(deps.hermesRoot, '..', deps.projectSlug);
+  const monorepoRootForReconcile = join(deps.nousRoot, '..', deps.projectSlug);
   const reconcile: ReconcileSummary = reconcileHighRisk({ question, hits, monorepoRoot: monorepoRootForReconcile });
-  const priorWork = scanPriorWork(deps.hermesRoot, question);
   const baseConfidence = challengeSignal ? Math.max(0, aggregateConfidence(hits) - 30) : aggregateConfidence(hits);
   const context = buildContext(hits, 10000, { meta: false });
   const intent = intentFrom(question);
@@ -854,7 +853,7 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
 
   const needsLlm = baseConfidence < 85 || challengeSignal || hits.length < 3;
   const ITERATION_HARD_CAP = 3;
-  const envRequest = Number(process.env.HERMES_LLM_MAX_ITERATIONS);
+  const envRequest = Number(process.env.NOUS_LLM_MAX_ITERATIONS);
   const envCap = Number.isFinite(envRequest) && envRequest > 0 ? Math.min(ITERATION_HARD_CAP, Math.floor(envRequest)) : ITERATION_HARD_CAP;
   const requested = deps.maxLlmIterations ?? 2;
   const baseMax = Math.max(1, Math.min(envCap, requested));
@@ -866,24 +865,21 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
     memoryHit: false,
   });
   // Phase 4: deep-reasoning in chat — high/execution complexity gets extra bounded iterations.
-  const deepReasoningEnabled = (process.env.HERMES_DEEP_REASONING_IN_CHAT ?? 'true').toLowerCase() !== 'false';
+  const deepReasoningEnabled = (process.env.NOUS_DEEP_REASONING_IN_CHAT ?? 'true').toLowerCase() !== 'false';
   const isDeepComplexity = earlyRoute.complexity === 'high' || earlyRoute.complexity === 'execution';
   const deepMax = deepReasoningEnabled && isDeepComplexity ? Math.min(ITERATION_HARD_CAP, Math.max(baseMax, 3)) : baseMax;
   const maxIterations = challengeSignal ? Math.max(2, Math.min(ITERATION_HARD_CAP, deepMax)) : deepMax;
-  const earlyStopConfidence = Math.max(45, Math.min(80, Number(process.env.HERMES_LLM_EARLY_STOP_CONFIDENCE) || 60));
+  const earlyStopConfidence = Math.max(45, Math.min(80, Number(process.env.NOUS_LLM_EARLY_STOP_CONFIDENCE) || 60));
   let usedModel = deps.llm.hasConfig() ? deps.llm.modelFor('audit') : 'no-llm';
   const routeRoleOverride = mapRouteRoleToOrchestratorRole(earlyRoute.primaryRole);
   if (needsLlm && deps.llm.hasConfig()) {
     for (let i = 1; i <= maxIterations; i++) {
       iterations = i;
-      const priorWorkLine = priorWork.length ? `Prior work hits: ${priorWork.length} (${priorWork.slice(0, 3).map((hit) => hit.source).join(', ')})` : 'Prior work hits: none';
       const taskContext = [
         formatProjectScopeHeader(scope),
         `Domain: ${domain}`,
         `Intent: ${intent}`,
         `Base confidence: ${baseConfidence}`,
-        priorWorkLine,
-        ...(priorWork.length ? ['Prior work details:', ...priorWork.slice(0, 8).map((hit) => `- ${hit.source}: ${hit.line}`)] : []),
         '',
         formatOwnershipBlock(ownership),
         '',
@@ -899,9 +895,9 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
       // Accept "Tidak cukup informasi" as valid answer from architect/planner — don't treat as failure
       const isInsufficientInfo = isLowInformationAnswer(llmAnswer);
       critic = critique({ question, answer: llmAnswer, hits, iterations, baseConfidence: Math.max(baseConfidence, 45) });
-      if (critic.verdict === 'usable' || critic.confidence >= 70) break;
+      if (shouldBreakLlmLoop(critic)) break;
       if (isInsufficientInfo && i >= 2) break; // Accept after 2nd iteration
-      if (i === 1 && hits.length >= 3 && critic.confidence >= earlyStopConfidence && critic.verdict !== 'discuss_further') break;
+      if (i === 1 && hits.length >= 3 && critic.confidence >= earlyStopConfidence && !critic.contradictionDetected && critic.verdict !== 'discuss_further') break;
     }
   }
 
@@ -911,7 +907,7 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
 
   if (!llmAnswer) {
     const compactFallback = deps.showEvidence !== true;
-    const fallback = formatFallbackAnswer(question, hits, critic, priorWork, iterations, ownership, scope, compactFallback, deps.showEvidence === true);
+    const fallback = formatFallbackAnswer(question, hits, critic, iterations, ownership, scope, compactFallback, deps.showEvidence === true);
     const reconcileBlock = reconcile.applies && reconcile.oneLine
       ? (deps.showEvidence ? [reconcile.oneLine, formatReconcileDetail(reconcile)].filter(Boolean).join('\n') : reconcile.oneLine)
       : '';
@@ -928,14 +924,14 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
   }
 
   const finalBody = deps.compact
-    ? formatFinalCompact({ question, domain, intent, llmAnswer, hits, critic, challengeSignal, iterations, priorWork, ownership, scope })
-    : formatFinalAnswer({ question, domain, intent, llmAnswer, hits, critic, challengeSignal, iterations, priorWork, ownership, scope, showEvidence: deps.showEvidence === true });
+    ? formatFinalCompact({ question, domain, intent, llmAnswer, hits, critic, challengeSignal, iterations, ownership, scope })
+    : formatFinalAnswer({ question, domain, intent, llmAnswer, hits, critic, challengeSignal, iterations, ownership, scope, showEvidence: deps.showEvidence === true });
   const reconcileBlock = reconcile.applies && reconcile.oneLine
     ? (deps.showEvidence ? [reconcile.oneLine, formatReconcileDetail(reconcile)].filter(Boolean).join('\n') : reconcile.oneLine)
     : '';
   const ctxFooter = formatProjectContextFooter(projectContext);
   const answer = [shiftBanner, finalBody, reconcileBlock, ctxFooter].filter(Boolean).join('\n\n');
-  if (critic.verdict !== 'discuss_further' && critic.confidence >= 50 && !isLowInformationAnswer(answer) && !hasRawSnippetLeak(answer) && !isUnsafeAbsoluteAbsence(answer, question, hits, priorWork)) {
+  if (shouldPersistKnowledge(critic) && !isLowInformationAnswer(answer) && !hasRawSnippetLeak(answer) && !isUnsafeAbsoluteAbsence(answer, question, hits)) {
     await storeKnowledge(memoryDeps, { question, answer, domain, evidence: hits, sources: hits.map((hit) => hit.path), confidence: critic.confidence, trustLabel: critic.verdict, llmModel: usedModel, llmIterations: iterations }).catch(() => undefined);
   }
   return withCompressionMetadata({ answer, memoryHit: false, llmUsed: true, iterations, confidence: critic.confidence, hits, ownership, scope, topic: topicState, awareness: deriveAwareness({ memoryHit: false, challengeSignal: Boolean(challengeSignal), llmUsed: true, hitCount: hits.length, confidence: critic.confidence }), sourceType: hits.length ? 'mixed' : 'llm_general', reconcile, projectContext }, isCompressed, compressionMetadata, signalMetadata);

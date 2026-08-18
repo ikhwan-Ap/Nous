@@ -1,5 +1,5 @@
 import { redactSecrets } from '../security/redaction.js';
-import { HERMES_EVENT_PAYLOAD_MAX_BYTES } from './types.js';
+import { NOUS_EVENT_PAYLOAD_MAX_BYTES } from './types.js';
 
 const SECRET_KEY_RE = /(?:api[_-]?key|secret|password|passwd|passphrase|token|bearer|authorization|private[_-]?key|client[_-]?secret|access[_-]?key|aws[_-]?secret|db[_-]?pass|connection[_-]?string)/i;
 const REDACT_MAX_DEPTH = 100;
@@ -51,7 +51,7 @@ export function redactPayload<TPayload extends Record<string, unknown>>(payload:
 
 export function enforcePayloadCap<TPayload extends Record<string, unknown>>(
   payload: TPayload,
-  maxBytes: number = HERMES_EVENT_PAYLOAD_MAX_BYTES,
+  maxBytes: number = NOUS_EVENT_PAYLOAD_MAX_BYTES,
 ): { ok: true; payload: TPayload } | { ok: false; error: string; bytes: number } {
   let serialized: string;
   try {

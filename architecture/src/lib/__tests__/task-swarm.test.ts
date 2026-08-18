@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { runTaskSwarm } from '../tools/task-swarm.js';
 
 function fakeRepo(): string {
-  const repo = mkdtempSync(join(tmpdir(), 'hermes-task-swarm-repo-'));
+  const repo = mkdtempSync(join(tmpdir(), 'nous-task-swarm-repo-'));
   mkdirSync(join(repo, 'src'), { recursive: true });
   for (let i = 1; i <= 12; i += 1) {
     writeFileSync(join(repo, 'src', `Component${i}.ts`), `export const component${i} = ${i};\n`);
@@ -38,7 +38,7 @@ test('task_swarm: runs real implementation across repo files with windowed concu
     const result = await runTaskSwarm(
       {
         llm: mockLlm as any,
-        hermesRoot: repo,
+        nousRoot: repo,
         monorepoRoot: repo,
         projectSlug: 'test-project',
       },
@@ -75,7 +75,7 @@ test('task_swarm: drops unsafe targets and reports aggregate readiness', async (
     const result = await runTaskSwarm(
       {
         llm: mockLlm as any,
-        hermesRoot: repo,
+        nousRoot: repo,
         monorepoRoot: repo,
         projectSlug: 'test-project',
       },
@@ -111,7 +111,7 @@ test('task_swarm: project_evidence still includes target file context', async ()
     await runTaskSwarm(
       {
         llm: llm as any,
-        hermesRoot: repo,
+        nousRoot: repo,
         monorepoRoot: repo,
         projectSlug: 'test-project',
       },
@@ -140,7 +140,7 @@ test('task_swarm: malformed findings JSON sets parseError and needs review', asy
     const result = await runTaskSwarm(
       {
         llm: llm as any,
-        hermesRoot: repo,
+        nousRoot: repo,
         monorepoRoot: repo,
         projectSlug: 'test-project',
       },
@@ -163,13 +163,13 @@ test('task_swarm: malformed findings JSON sets parseError and needs review', asy
 
 test('task_swarm: persists aggregate artifact when requested', async () => {
   const repo = fakeRepo();
-  const oldDatabaseUrl = process.env.HERMES_DATABASE_URL;
-  delete process.env.HERMES_DATABASE_URL;
+  const oldDatabaseUrl = process.env.NOUS_DATABASE_URL;
+  delete process.env.NOUS_DATABASE_URL;
   try {
     const result = await runTaskSwarm(
       {
         llm: mockLlm as any,
-        hermesRoot: repo,
+        nousRoot: repo,
         monorepoRoot: repo,
         projectSlug: 'test-project',
       },
@@ -192,8 +192,8 @@ test('task_swarm: persists aggregate artifact when requested', async () => {
     assert.match(artifact, /"questionDigest": "sha256:[a-f0-9]{64}"/);
     assert.deepEqual(result.persistence, { ok: false, error: 'no_database_url' });
   } finally {
-    if (oldDatabaseUrl === undefined) delete process.env.HERMES_DATABASE_URL;
-    else process.env.HERMES_DATABASE_URL = oldDatabaseUrl;
+    if (oldDatabaseUrl === undefined) delete process.env.NOUS_DATABASE_URL;
+    else process.env.NOUS_DATABASE_URL = oldDatabaseUrl;
     rmSync(repo, { recursive: true, force: true });
   }
 });
@@ -201,7 +201,7 @@ test('task_swarm: persists aggregate artifact when requested', async () => {
 test('task_swarm: retries configured fallback model per role', async () => {
   const repo = fakeRepo();
   mkdirSync(join(repo, 'config'), { recursive: true });
-  writeFileSync(join(repo, 'config', 'hermes-llm.json'), JSON.stringify({ parallel: { roles: { reviewer: ['fallback-reviewer'] } } }));
+  writeFileSync(join(repo, 'config', 'nous-llm.json'), JSON.stringify({ parallel: { roles: { reviewer: ['fallback-reviewer'] } } }));
   const overrides = new Map<string, string>();
   const attempts: string[] = [];
   const llm = {
@@ -226,7 +226,7 @@ test('task_swarm: retries configured fallback model per role', async () => {
 
   try {
     const result = await runTaskSwarm(
-      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { llm: llm as any, nousRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
       { question: 'Review with fallback', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only' },
     );
 
@@ -247,7 +247,7 @@ test('task_swarm: retries configured fallback model per role', async () => {
 test('task_swarm: spreads file_review work across configured model slots', async () => {
   const repo = fakeRepo();
   mkdirSync(join(repo, 'config'), { recursive: true });
-  writeFileSync(join(repo, 'config', 'hermes-llm.json'), JSON.stringify({ parallel: { roles: { reviewer: ['slot-a', 'slot-b', 'slot-c'] } } }));
+  writeFileSync(join(repo, 'config', 'nous-llm.json'), JSON.stringify({ parallel: { roles: { reviewer: ['slot-a', 'slot-b', 'slot-c'] } } }));
   const overrides = new Map<string, string>();
   const attempts: string[] = [];
   const llm = {
@@ -270,7 +270,7 @@ test('task_swarm: spreads file_review work across configured model slots', async
 
   try {
     const result = await runTaskSwarm(
-      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { llm: llm as any, nousRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
       { question: 'Review with model slots', targets: ['src/Component1.ts', 'src/Component2.ts', 'src/Component3.ts', 'src/Component4.ts'], roles: ['reviewer'], concurrencyWindow: 4, timeoutMs: 2000, evidenceMode: 'packet_only' },
     );
 
@@ -299,7 +299,7 @@ test('task_swarm: passes abort signal into LLM calls', async () => {
 
   try {
     await runTaskSwarm(
-      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { llm: llm as any, nousRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
       { question: 'Review with abort signal', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only' },
     );
 
@@ -312,7 +312,7 @@ test('task_swarm: passes abort signal into LLM calls', async () => {
 test('task_swarm: dynamic scheduler expands default concurrency to model/provider capacity', async () => {
   const repo = fakeRepo();
   mkdirSync(join(repo, 'config'), { recursive: true });
-  writeFileSync(join(repo, 'config', 'hermes-llm.json'), JSON.stringify({ parallel: { roles: { reviewer: ['p1/a', 'p2/b', 'p3/c', 'p4/d', 'p5/e', 'p6/f', 'p7/g'] } } }));
+  writeFileSync(join(repo, 'config', 'nous-llm.json'), JSON.stringify({ parallel: { roles: { reviewer: ['p1/a', 'p2/b', 'p3/c', 'p4/d', 'p5/e', 'p6/f', 'p7/g'] } } }));
   const inFlight: number[] = [];
   let active = 0;
   let maxActive = 0;
@@ -335,7 +335,7 @@ test('task_swarm: dynamic scheduler expands default concurrency to model/provide
   try {
     const targets = Array.from({ length: 12 }, (_, i) => `src/Component${i + 1}.ts`);
     const result = await runTaskSwarm(
-      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { llm: llm as any, nousRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
       { question: 'Review with dynamic concurrency', targets, roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only' },
     );
 
@@ -363,7 +363,7 @@ test('task_swarm: judge=false skips per-task judge', async () => {
 
   try {
     const result = await runTaskSwarm(
-      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { llm: llm as any, nousRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
       { question: 'Review without judge', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only', judge: false },
     );
 
@@ -398,7 +398,7 @@ test('task_swarm: judgeMode=llm uses LLM judge response', async () => {
 
   try {
     const result = await runTaskSwarm(
-      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { llm: llm as any, nousRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
       { question: 'Review with LLM judge', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only', judgeMode: 'llm' },
     );
 
@@ -433,14 +433,14 @@ test('task_swarm: hybrid skips LLM judge without trigger, both aliases hybrid wi
 
   try {
     const hybrid = await runTaskSwarm(
-      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { llm: llm as any, nousRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
       { question: 'Review normal case', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only', judgeMode: 'hybrid' },
     );
     assert.equal(judgeCalls, 0);
     assert.match(hybrid.tasks[0].judge.synthesis, /^Heuristic:/);
 
     const both = await runTaskSwarm(
-      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { llm: llm as any, nousRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
       { question: 'Review critical case', targets: ['src/Component2.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only', judgeMode: 'both' },
     );
     assert.equal(judgeCalls, 1);
@@ -467,7 +467,7 @@ test('task_swarm: LLM judge parse failure is explicit degraded fallback', async 
 
   try {
     const result = await runTaskSwarm(
-      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { llm: llm as any, nousRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
       { question: 'Review with bad LLM judge', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only', judgeMode: 'llm' },
     );
 
@@ -492,7 +492,7 @@ test('task_swarm: clean no-finding role output passes heuristic judge', async ()
 
   try {
     const result = await runTaskSwarm(
-      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { llm: llm as any, nousRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
       { question: 'Review clean file', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only' },
     );
 
@@ -512,7 +512,7 @@ test('task_swarm: maxFileChars reports effective requested scan cap', async () =
 
   try {
     const result = await runTaskSwarm(
-      { llm: llm as any, hermesRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
+      { llm: llm as any, nousRoot: repo, monorepoRoot: repo, projectSlug: 'test-project' },
       { question: 'Review cap', targets: ['src/Component1.ts'], roles: ['reviewer'], timeoutMs: 2000, evidenceMode: 'packet_only', maxFileChars: 80_000 },
     );
 

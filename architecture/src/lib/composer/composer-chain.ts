@@ -66,7 +66,7 @@ export type ChainResult = {
 export type ChainDeps = {
   llm: LlmClient;
   artifactRegistry: ArtifactRegistry;
-  hermesRoot: string;
+  nousRoot: string;
   monorepoRoot: string;
   projectSlug: string;
   databaseUrl: string;
@@ -172,12 +172,12 @@ async function buildRichContext(question: string, role: ContextPackRole, deps: C
   let context = ctxPack.context.trimmed?.context || '';
   if (!context) {
     const sources = searchSourcesForTopic({
-      hermesRoot: deps.hermesRoot,
+      nousRoot: deps.nousRoot,
       monorepoRoot: deps.monorepoRoot,
-      hermesMappingRoot: join(deps.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+      nousMappingRoot: join(deps.nousRoot, '..', 'nous-mapping', 'mapping'),
       projectSlug: deps.projectSlug,
     }, 'project');
-    const idx = getRegistryIndex(deps.hermesRoot, deps.projectSlug);
+    const idx = getRegistryIndex(deps.nousRoot, deps.projectSlug);
     const hits = searchSources(question, sources, 8, idx);
     const budgetChars = role === 'planner' ? 48000 : (role === 'architect' ? 60000 : 24000);
     context = buildContext(hits, budgetChars, { meta: false }) || 'No internal context found.';
@@ -200,7 +200,7 @@ async function gatherReadOnlyWorkerEvidence(question: string, role: ContextPackR
     return { text: '', summary: 'skipped_under_frozen_context', count: 0, skippedForFreeze: true };
   }
   const batches = planExternalWorkerBatches({
-    hermesRoot: deps.hermesRoot,
+    nousRoot: deps.nousRoot,
     role,
     task: question,
     tools: options.evidenceWorkerTools,
@@ -230,12 +230,12 @@ async function gatherReadOnlyWorkerEvidence(question: string, role: ContextPackR
 }
 
 async function graphifyEvidence(question: string, deps: ChainDeps): Promise<string> {
-  const snippet = graphifyEvidenceSnippet(deps.hermesRoot, deps.projectSlug, question);
+  const snippet = graphifyEvidenceSnippet(deps.nousRoot, deps.projectSlug, question);
   if (snippet) return snippet;
   try {
-    const status = await checkGraphifyStatus(deps.hermesRoot, deps.projectSlug);
+    const status = await checkGraphifyStatus(deps.nousRoot, deps.projectSlug);
     if (!status.available || !status.nodes) return '';
-    const result = await runGraphifyQuery(deps.hermesRoot, deps.projectSlug, question, 10000);
+    const result = await runGraphifyQuery(deps.nousRoot, deps.projectSlug, question, 10000);
     if (!result.answer) return '';
     return ['## Graphify Evidence', `Graph: ${result.graphPath}`, result.nodes.length ? `Nodes: ${result.nodes.slice(0, 20).join(', ')}` : '', result.answer].filter(Boolean).join('\n');
   } catch {
@@ -335,9 +335,9 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
   const role = options.role || 'planner';
 
   const ctxPack = buildContextPack({
-    hermesRoot: deps.hermesRoot,
+    nousRoot: deps.nousRoot,
     monorepoRoot: deps.monorepoRoot,
-    hermesMappingRoot: join(deps.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+    nousMappingRoot: join(deps.nousRoot, '..', 'nous-mapping', 'mapping'),
     projectSlug: deps.projectSlug,
     userInput: options.question,
     role,
@@ -404,7 +404,7 @@ export async function runComposerChain(deps: ChainDeps, options: ChainOptions): 
   }
   const integrity = deriveContextIntegrity(scanned.completeness, { packTrimmed });
 
-  const singleRoleTimeoutMs = clampInt(Number(process.env.HERMES_COMPOSER_SINGLE_TIMEOUT_MS), 60_000, 5_000, 180_000);
+  const singleRoleTimeoutMs = clampInt(Number(process.env.NOUS_COMPOSER_SINGLE_TIMEOUT_MS), 60_000, 5_000, 180_000);
   const singleRoleCtrl = new AbortController();
   const singleRoleStart = Date.now();
   const llmPromise = deps.llm.chatWithMeta
@@ -547,7 +547,7 @@ function evaluateRelevance(result: string, question?: string): number {
   // Check if result is relevant (not generic)
   const isSpecific = !(/generic|umum|general|secara umum/i.test(result));
   const hasActionable = /action|step|langkah|implementasi|solusi|rekomendasi/i.test(result);
-  const hasContext = /smartpos|hermes|project|sistem/i.test(result);
+  const hasContext = /nous|project|sistem/i.test(result);
   
   let score = 50; // Base score
   if (isSpecific) score += 20;
@@ -755,9 +755,9 @@ export async function runParallelComposerChain(
   const sharedCtxPack = useFrozenPack
     ? null
     : buildContextPack({
-      hermesRoot: deps.hermesRoot,
+      nousRoot: deps.nousRoot,
       monorepoRoot: deps.monorepoRoot,
-      hermesMappingRoot: join(deps.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+      nousMappingRoot: join(deps.nousRoot, '..', 'nous-mapping', 'mapping'),
       projectSlug: deps.projectSlug,
       userInput: options.question,
       role: 'planner', // base role for shared context; role-specific budget applied later if needed

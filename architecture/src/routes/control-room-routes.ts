@@ -3,15 +3,15 @@ import { corsHeaders } from '../lib/http/cors.js';
 
 export interface ControlRoomRouteContext {
   allowedOrigins: string[];
-  hermesRoot: string;
+  nousRoot: string;
   databaseUrl: string;
   activeProjectSlug: string;
   n8nBaseUrl: string;
   n8nApiKey?: string;
   n8nStatusCache: { at: number; ttlMs: number; value: null | object };
-  controlRoomHealth: (hermesRoot: string, projectSlug: string, databaseUrl: string) => unknown;
-  backupStatus: (hermesRoot: string) => unknown;
-  learningLoopStatus: (databaseUrl: string, hermesRoot: string, projectSlug: string) => Promise<unknown>;
+  controlRoomHealth: (nousRoot: string, projectSlug: string, databaseUrl: string) => unknown;
+  backupStatus: (nousRoot: string) => unknown;
+  learningLoopStatus: (databaseUrl: string, nousRoot: string, projectSlug: string) => Promise<unknown>;
   controlRoomDbUnavailable: (err: unknown) => boolean;
   emptyTokenMetrics: (projectSlug: string | undefined, days: number) => unknown;
 }
@@ -25,7 +25,7 @@ export async function routeControlRoom(req: IncomingMessage, res: ServerResponse
   const path = req.url || '';
 
   if (req.method === 'GET' && path === '/api/control-room/health') {
-    json(req, res, ctx, 200, { ...(ctx.controlRoomHealth(ctx.hermesRoot, ctx.activeProjectSlug, ctx.databaseUrl) as object), backup: ctx.backupStatus(ctx.hermesRoot) });
+    json(req, res, ctx, 200, { ...(ctx.controlRoomHealth(ctx.nousRoot, ctx.activeProjectSlug, ctx.databaseUrl) as object), backup: ctx.backupStatus(ctx.nousRoot) });
     return true;
   }
 
@@ -104,7 +104,7 @@ export async function routeControlRoom(req: IncomingMessage, res: ServerResponse
     try {
       const url = new URL(path, 'http://localhost');
       const projectSlug = url.searchParams.get('projectSlug') || ctx.activeProjectSlug;
-      json(req, res, ctx, 200, await ctx.learningLoopStatus(ctx.databaseUrl, ctx.hermesRoot, projectSlug));
+      json(req, res, ctx, 200, await ctx.learningLoopStatus(ctx.databaseUrl, ctx.nousRoot, projectSlug));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       json(req, res, ctx, 503, { error: { message: msg } });

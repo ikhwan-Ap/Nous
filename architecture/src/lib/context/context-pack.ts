@@ -38,9 +38,9 @@ export type ContextPack = {
 };
 
 export type ContextPackInput = {
-  hermesRoot: string;
+  nousRoot: string;
   monorepoRoot?: string;
-  hermesMappingRoot?: string;
+  nousMappingRoot?: string;
   projectSlug: string;
   userInput: string;
   role?: ContextPackRole;
@@ -89,14 +89,14 @@ function resolveForbiddenActions(pmApproved?: boolean, approvalScope?: string): 
   return FORBIDDEN_ACTIONS_BASE.filter((a) => !lifts.includes(a));
 }
 
-const COMPOSE_TIMEOUT_MS = Number(process.env.HERMES_COMPOSE_TIMEOUT_MS) || 15000;
-const WORKSPACE_POLICY_MAX_CHARS = Number(process.env.HERMES_WORKSPACE_POLICY_MAX_CHARS) || 12_000;
+const COMPOSE_TIMEOUT_MS = Number(process.env.NOUS_COMPOSE_TIMEOUT_MS) || 15000;
+const WORKSPACE_POLICY_MAX_CHARS = Number(process.env.NOUS_WORKSPACE_POLICY_MAX_CHARS) || 12_000;
 
-function loadWorkspacePolicy(hermesRoot: string): { path: string; content: string } | null {
+function loadWorkspacePolicy(nousRoot: string): { path: string; content: string } | null {
   const roots = unique([
-    hermesRoot,
+    nousRoot,
     process.cwd(),
-    'D:/App/laragon/www/JS-Project/hermes',
+    'D:/App/laragon/www/JS-Project/nous',
   ].filter(Boolean));
   const candidates = roots.flatMap((root) => [
     join(root, 'AGENTS.md'),
@@ -118,9 +118,9 @@ function loadWorkspacePolicy(hermesRoot: string): { path: string; content: strin
 export function buildContextPack(input: ContextPackInput): ContextPack {
   const role: ContextPackRole = input.role ?? 'planner';
   const roleBudget = DEFAULT_BUDGETS[role] ?? DEFAULT_BUDGETS.planner;
-  const budget = resolveBudget(roleBudget.maxInputTokens, roleBudget.maxContextChars, input.modelId, input.hermesRoot);
-  const monorepoRoot = input.monorepoRoot ?? join(input.hermesRoot, '..', input.projectSlug);
-  const hermesMappingRoot = input.hermesMappingRoot ?? join(input.hermesRoot, '..', 'hermes-mapping', 'mapping');
+  const budget = resolveBudget(roleBudget.maxInputTokens, roleBudget.maxContextChars, input.modelId, input.nousRoot);
+  const monorepoRoot = input.monorepoRoot ?? join(input.nousRoot, '..', input.projectSlug);
+  const nousMappingRoot = input.nousMappingRoot ?? join(input.nousRoot, '..', 'nous-mapping', 'mapping');
 
   // A0: Use workspace state if provided
   const workspace: WorkspaceAnchor = input.workspace ?? {
@@ -140,21 +140,21 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
   const scope = classifyProjectDomain(userInput, input.projectSlug);
   const ownership = resolveOwnership(userInput, mission.category === 'project_analysis' ? 'project' : 'general');
 
-  const topic: SearchTopic = input.topic ?? (mission.category === 'hermes_framework' ? 'hermes_meta' : (mission.category === 'project_analysis' || mission.category === 'project_execution' ? 'project' : 'general_tech'));
+  const topic: SearchTopic = input.topic ?? (mission.category === 'nous_framework' ? 'nous_meta' : (mission.category === 'project_analysis' || mission.category === 'project_execution' ? 'project' : 'general_tech'));
   
   // T1: Timeout guard for file I/O — if searchSourcesForTopic hangs, abort gracefully.
-  const sources = searchSourcesForTopic({ hermesRoot: input.hermesRoot, monorepoRoot, hermesMappingRoot, projectSlug: input.projectSlug }, topic);
+  const sources = searchSourcesForTopic({ nousRoot: input.nousRoot, monorepoRoot, nousMappingRoot, projectSlug: input.projectSlug }, topic);
   const rawHits = sources.length ? searchSources(userInput, sources, 8) : [];
   // M2: drop hits that look like secret paths (.env, *.pem, *.key, credential files); redact remaining snippets.
   const hits = rawHits.filter((h) => !looksLikeSecretPath(h.path));
   let redactedSecretsCount = rawHits.length - hits.length;
   const confidenceBase = aggregateConfidence(hits);
 
-  // M5: Read diff from project repo (monorepoRoot), not hermesRoot
+  // M5: Read diff from project repo (monorepoRoot), not nousRoot
   // because code changes happen in the project directory, not the governance workspace.
   const diffRepo = readDiffState(monorepoRoot);
-  const diffHermes = readDiffState(input.hermesRoot);
-  const diff = diffRepo.available ? diffRepo : diffHermes;
+  const diffNous = readDiffState(input.nousRoot);
+  const diff = diffRepo.available ? diffRepo : diffNous;
   const diffTags = diffRiskSummary(diff);
   const diffLoop = classifyDiffLoop(diff);
 
@@ -169,6 +169,7 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
     : rawPolicyGates;
 
   const selectedPaths = hits.map((h) => h.path).slice(0, 8);
+
   const redactedHits = hits.map((h) => {
     const r = redactSecrets(h.snippet.slice(0, 1400));
     redactedSecretsCount += r.hits;
@@ -185,7 +186,7 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
   const codeHits = hits.filter((h) => /\.(ts|tsx|js|jsx|prisma|php)$/.test(h.path));
   const otherHits = hits.filter((h) => !/\.(ts|tsx|js|jsx|prisma|php)$/.test(h.path));
   
-  const workspacePolicy = loadWorkspacePolicy(input.hermesRoot);
+  const workspacePolicy = loadWorkspacePolicy(input.nousRoot);
   const authorityDocs = hits
     .filter((h) => h.trust === 'governance' || h.trust === 'canonical')
     .map((h) => ({ path: h.path, content: h.snippet }));
@@ -196,7 +197,7 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
         .replace(/Phase 4 runtime NOT_ENABLED/gi, 'Phase 4 runtime LIFTED by PM approval')
         .replace(/P-003 autonomous action.*?BLOCKED/gi, 'P-003 autonomous action LIFTED by PM approval')
         .replace(/C-016.*?BACKLOG/gi, 'C-016 ACTIVATED by PM approval')
-        .replace(/HERMES_AUTONOMOUS_ENABLED is false/gi, 'HERMES_AUTONOMOUS_ENABLED LIFTED by PM approval')
+        .replace(/NOUS_AUTONOMOUS_ENABLED is false/gi, 'NOUS_AUTONOMOUS_ENABLED LIFTED by PM approval')
         .replace(/autonomousExecution.*?false/gi, 'autonomousExecution LIFTED by PM approval')
         .replace(/No autonomous execution/gi, 'Autonomous execution LIFTED by PM approval')
         .replace(/are BLOCKED and must be escalated to PM/gi, 'are MONITORED by PM — proceed within approved scope')
@@ -289,8 +290,8 @@ export async function buildContextPackAsync(input: ContextPackInput): Promise<Co
     try {
       const result = buildContextPack(input);
       clearTimeout(timer);
-      if (process.env.HERMES_DEBUG) {
-        // debug info available when HERMES_DEBUG=1
+      if (process.env.NOUS_DEBUG) {
+        // debug info available when NOUS_DEBUG=1
       }
       resolve(result);
     } catch (e) {

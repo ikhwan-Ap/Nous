@@ -16,11 +16,11 @@ import {
   needsJudgeFromContracts,
   writeWorkerArtifact,
 } from '../integrations/worker-contract.js';
-import { actionGate } from '../tools/action-gate.js';
+import { cliGate } from '../tools/action-gate.js';
 import { hooks } from '../commands/hooks.js';
 import { reviewPendingDiff } from '../security/repo-security.js';
 import { planExternalWorkerBatches, runExternalWorkerBatch, runEditThenDiff, summarizeExternalWorkerEvidence, type ExternalWorkerTool, type ExternalWorkerRunner } from '../integrations/external-worker.js';
-import { emitHermesEvent } from '../events/index.js';
+import { emitNousEvent } from '../events/index.js';
 import { digestLabel, projectDurableExecutorResult, projectDurableExternalWorkerEvidence, taskDigestLabel } from './durable-executor-result.js';
 
 export type { WorkerPatch } from '../integrations/worker-contract.js';
@@ -34,7 +34,7 @@ export type ExecutorPoolInput = {
   safeExecutor: boolean;
   commands?: string[];
   repoRoot: string;
-  hermesRoot?: string;
+  nousRoot?: string;
   runId?: string;
   projectSlug?: string;
   externalWorkers?: boolean;
@@ -139,14 +139,14 @@ function runWorkerJudge(patches: WorkerPatch[], results: PatchApplyResult[], com
 }
 
 function emitExecutorEvent(eventType: 'executor:started' | 'executor:complete' | 'executor:failed', jobId: string, projectSlug: string, payload: Record<string, unknown>): void {
-  void emitHermesEvent({
+  void emitNousEvent({
     eventType,
     source: 'executor-pool',
     subjectType: 'executor_job',
     subjectId: jobId,
     payload: { jobId, projectSlug, ...payload },
   }, { ensureSchema: true }).catch((err) => {
-    if (process.env.HERMES_DEBUG) console.error(`executor:${eventType} emit failed`, err);
+    if (process.env.NOUS_DEBUG) console.error(`executor:${eventType} emit failed`, err);
   });
 }
 
@@ -201,7 +201,7 @@ async function runExecutorPoolInner(input: ExecutorPoolInput): Promise<ExecutorP
     safeExecutor,
     commands = [],
     repoRoot,
-    hermesRoot = repoRoot,
+    nousRoot = repoRoot,
     runId = `pool_${Date.now()}`,
     projectSlug = 'default',
     externalWorkers = false,
@@ -211,11 +211,7 @@ async function runExecutorPoolInner(input: ExecutorPoolInput): Promise<ExecutorP
   } = input;
 
   // Step 1: PM gate — mandatory safety check
-  const gateVerdict = actionGate('executor_pool', {
-    flowBriefs: {},
-    flowFromText: () => null,
-  });
-  const gate = { verdict: gateVerdict ?? 'no_match', input: 'executor_pool' };
+  const gate = { verdict: cliGate('executor_pool'), input: 'executor_pool' };
 
   if (!pmApproved) {
     return {
@@ -241,7 +237,7 @@ async function runExecutorPoolInner(input: ExecutorPoolInput): Promise<ExecutorP
     };
   }
 
-  if (gateVerdict === 'blocked') {
+  if (gate.verdict === 'blocked') {
     return {
       status: 'blocked',
       patchesApplied: [],
@@ -298,7 +294,7 @@ async function runExecutorPoolInner(input: ExecutorPoolInput): Promise<ExecutorP
     };
   }
 
-  void hooks.emit('pre_executor', { commands, patches, hermesRoot, repoRoot, allowedFiles });
+  void hooks.emit('pre_executor', { commands, patches, nousRoot, repoRoot, allowedFiles });
 
   let effectivePatches = patches;
   let effectiveCommands = commands;
@@ -307,7 +303,7 @@ async function runExecutorPoolInner(input: ExecutorPoolInput): Promise<ExecutorP
 
   if (externalWorkers) {
     const batches = planExternalWorkerBatches({
-      hermesRoot,
+      nousRoot,
       role: 'executor',
       task,
       tools: workerTools,

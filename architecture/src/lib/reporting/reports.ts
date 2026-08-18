@@ -145,7 +145,7 @@ export async function statusReport(deps: ReportDeps): Promise<string> {
   const mode = projectionMode(snapshot);
   if (!snapshot) return `${deps.statusFallback()}\n\nCanonical state: unavailable\nMode: report-only fallback`;
   return [
-    'Ringkasan Hermes',
+    'Ringkasan Nous',
     '',
     'Current gate: PHASE_2B_COMMIT_PASS',
     `Canonical source: ${snapshot.source}`,
@@ -193,7 +193,7 @@ export async function readinessReport(deps: ReportDeps, validateAll: () => Promi
   const mode = projectionMode(snapshot);
   const pass = /Verdict: PASS/.test(validation);
   return [
-    'Hermes readiness',
+    'Nous readiness',
     '',
     `Current gate: ${pass ? 'PHASE_3_CURATED_ANSWER_EVAL_PASS' : 'NOT_READY'}`,
     `Canonical state: ${snapshot ? snapshot.source : 'unavailable'}`,

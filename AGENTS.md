@@ -1,6 +1,6 @@
 # AGENTS.md -- Nous Workspace
 
-You are inside the Nous workspace. MCP server `hermes-governance` exposes deterministic governance tools. Prefer these tools over guessing. You are an assistant (router + aggregator), not an autonomous executor.
+You are inside the Nous workspace. MCP server `nous-governance` exposes deterministic governance tools. Prefer these tools over guessing. You are an assistant (router + aggregator), not an autonomous executor.
 
 ## Delivery channels
 
@@ -42,7 +42,7 @@ You are inside the Nous workspace. MCP server `hermes-governance` exposes determ
 - Omni is not a hook or MCP tool. Its measured corpus is accepted, but production triggering remains unwired; future invocation must be an isolated optional worker lane after a durable eligible completion event.
 - `answer_guard` is mandatory but its current grounding check is lexical, not entailment. A `usable`/`PASS` result cannot close acceptance.
 - `orchestrate` validates and copies a host-owned plan; it does not execute, dispatch, or prove completion.
-- The default surface is neutral. Legacy branded tools require explicit `HERMES_MCP_SURFACE=legacy`.
+- The default surface is neutral. Legacy branded tools require explicit `NOUS_MCP_SURFACE=legacy`.
 
 ## Bounded worktrees and runtime storage
 
@@ -56,7 +56,7 @@ You are inside the Nous workspace. MCP server `hermes-governance` exposes determ
 
 - Do not commit/stage unless PM explicitly asks.
 - Match runtime shell (PowerShell on this workspace).
-- `HERMES_AUTONOMOUS_ENABLED=true` allows autonomous execution but PM is final decision gate.
+- `NOUS_AUTONOMOUS_ENABLED=true` allows autonomous execution but PM is final decision gate.
 - High-risk actions (stock cutover, RBAC change, schema change, tenant isolation) remain blocked.
 
 ## References
@@ -64,5 +64,5 @@ You are inside the Nous workspace. MCP server `hermes-governance` exposes determ
 - `docs/mcp/MCP_LAYER_FOLDERS.md` -- workspace folder layout
 - `docs/product/NOUS_LIVING_PRD.md` -- product intent and boundaries
 - `docs/product/NOUS_DEFINITION_OF_DONE.md` -- acceptance contract
-- `docs/architecture/HERMES_LIVING_ARCHITECTURE.md` -- current architecture
+- `docs/architecture/NOUS_LIVING_ARCHITECTURE.md` -- current architecture
 - `docs/plans/contracts/` -- versioned host/lifecycle/artifact/Omni contracts

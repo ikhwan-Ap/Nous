@@ -48,7 +48,7 @@ function generateChecklist(complexity: TaskComplexity, intent: string): TaskChec
   ];
 
   if (complexity === 'execution' || complexity === 'high') {
-    const p003Open = process.env.HERMES_P003_OPEN === 'true';
+    const p003Open = process.env.NOUS_P003_OPEN === 'true';
     return [
       ...baseChecklist,
       { id: 3, step: 'Generate plan', status: 'pending', owner: 'planner' },
@@ -106,7 +106,7 @@ export function routeTask(input: RouteTaskInput): TaskRoute {
   }
 
   // 1. Execution intent — P-003 toggle via env var (default BLOCKED for safety)
-  const p003Open = process.env.HERMES_P003_OPEN === 'true';
+  const p003Open = process.env.NOUS_P003_OPEN === 'true';
   if (needsExecution) {
     const blocked = input.mission.verdict === 'BLOCKED';
     const complexity: TaskComplexity = 'execution';
@@ -134,7 +134,7 @@ export function routeTask(input: RouteTaskInput): TaskRoute {
       contextBudget: 200000,
       skipIfConfidence: 70,
       verdict: p003Open ? 'auto_with_review' : 'needs_pm_review',
-      reason: p003Open ? 'P-003 OPEN — execution allowed with review gate.' : 'Execution needs PM activation; route prepared, executor BLOCKED by P-003 (set HERMES_P003_OPEN=true to enable).',
+      reason: p003Open ? 'P-003 OPEN — execution allowed with review gate.' : 'Execution needs PM activation; route prepared, executor BLOCKED by P-003 (set NOUS_P003_OPEN=true to enable).',
       shouldCompress: input.userInput.length > 10000,
       checklist: generateChecklist(complexity, 'execution'),
       mode: 'execution',

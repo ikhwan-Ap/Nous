@@ -9,7 +9,7 @@ import {
   PAYLOAD_DELETION_SKIPPED_EVENT_TYPE,
 } from '../lifecycle/payload-janitor.js';
 
-const PROJECT_ID = 'hermes';
+const PROJECT_ID = 'nous';
 
 type SqlCall = { sql: string; params: unknown[] };
 type Handlers = Array<{ match: RegExp; respond: (call: SqlCall) => { rows: any[] } }>;
@@ -76,7 +76,7 @@ function presenceHandler(missing: string[]) {
 
 const candidateRow = {
   id: 'art_1',
-  path: 'projects/hermes/runtime/evidence/advisor/job_1/architect_draft.md',
+  path: 'projects/nous/runtime/evidence/advisor/job_1/architect_draft.md',
   job_id: 'job_1',
   job_type: 'advisor_jobs',
 };
@@ -84,7 +84,7 @@ const candidateRow = {
 test('projectPendingPayloadDeletion fails closed with no_database_url before any query', async () => {
   const result = await projectPendingPayloadDeletion({
     projectId: PROJECT_ID,
-    hermesRoot: '/unused',
+    nousRoot: '/unused',
     databaseUrl: '',
   });
   assert.equal(result.ok, false);
@@ -94,7 +94,7 @@ test('projectPendingPayloadDeletion fails closed with no_database_url before any
 test('projectPendingPayloadDeletion rejects missing project id before side effects', async () => {
   const result = await projectPendingPayloadDeletion({
     projectId: '',
-    hermesRoot: '/unused',
+    nousRoot: '/unused',
     client: { async query() { throw new Error('should not query'); } } as any,
   });
   assert.equal(result.ok, false);
@@ -102,8 +102,8 @@ test('projectPendingPayloadDeletion rejects missing project id before side effec
 });
 
 test('unreferenced expired+pending candidate is unlinked and records deterministic terminal event', async () => {
-  const temp = mkdtempSync(join(tmpdir(), 'hermes-janitor-'));
-  const payloadPath = join(temp, 'projects', 'hermes', 'runtime', 'evidence', 'advisor', 'job_1', 'architect_draft.md');
+  const temp = mkdtempSync(join(tmpdir(), 'nous-janitor-'));
+  const payloadPath = join(temp, 'projects', 'nous', 'runtime', 'evidence', 'advisor', 'job_1', 'architect_draft.md');
   mkdirSync(join(payloadPath, '..'), { recursive: true });
   writeFileSync(payloadPath, 'payload bytes');
 
@@ -113,7 +113,7 @@ test('unreferenced expired+pending candidate is unlinked and records determinist
   ]);
   const result = await projectPendingPayloadDeletion({
     projectId: PROJECT_ID,
-    hermesRoot: temp,
+    nousRoot: temp,
     client: client as any,
   });
   assert.equal(result.ok, true);
@@ -138,8 +138,8 @@ test('unreferenced expired+pending candidate is unlinked and records determinist
 });
 
 test('referenced candidate is skipped, not unlinked', async () => {
-  const temp = mkdtempSync(join(tmpdir(), 'hermes-janitor-'));
-  const payloadPath = join(temp, 'projects', 'hermes', 'runtime', 'evidence', 'advisor', 'job_1', 'architect_draft.md');
+  const temp = mkdtempSync(join(tmpdir(), 'nous-janitor-'));
+  const payloadPath = join(temp, 'projects', 'nous', 'runtime', 'evidence', 'advisor', 'job_1', 'architect_draft.md');
   mkdirSync(join(payloadPath, '..'), { recursive: true });
   writeFileSync(payloadPath, 'payload bytes');
 
@@ -149,7 +149,7 @@ test('referenced candidate is skipped, not unlinked', async () => {
   ]);
   const result = await projectPendingPayloadDeletion({
     projectId: PROJECT_ID,
-    hermesRoot: temp,
+    nousRoot: temp,
     client: client as any,
   });
   assert.equal(result.ok, true);
@@ -162,8 +162,8 @@ test('referenced candidate is skipped, not unlinked', async () => {
 });
 
 test('missing decision_dependency_edges blocks deletion: skippedUnverified, stable error, no unlink', async () => {
-  const temp = mkdtempSync(join(tmpdir(), 'hermes-janitor-'));
-  const payloadPath = join(temp, 'projects', 'hermes', 'runtime', 'evidence', 'advisor', 'job_1', 'architect_draft.md');
+  const temp = mkdtempSync(join(tmpdir(), 'nous-janitor-'));
+  const payloadPath = join(temp, 'projects', 'nous', 'runtime', 'evidence', 'advisor', 'job_1', 'architect_draft.md');
   mkdirSync(join(payloadPath, '..'), { recursive: true });
   writeFileSync(payloadPath, 'payload bytes');
 
@@ -173,7 +173,7 @@ test('missing decision_dependency_edges blocks deletion: skippedUnverified, stab
   ]);
   const result = await projectPendingPayloadDeletion({
     projectId: PROJECT_ID,
-    hermesRoot: temp,
+    nousRoot: temp,
     client: client as any,
   });
   assert.equal(result.ok, true);
@@ -187,7 +187,7 @@ test('missing decision_dependency_edges blocks deletion: skippedUnverified, stab
 });
 
 test('path outside the registered runtime/evidence root is never unlinked', async () => {
-  const temp = mkdtempSync(join(tmpdir(), 'hermes-janitor-'));
+  const temp = mkdtempSync(join(tmpdir(), 'nous-janitor-'));
   const outside = join(temp, 'elsewhere', 'payload.md');
   mkdirSync(join(outside, '..'), { recursive: true });
   writeFileSync(outside, 'payload bytes');
@@ -198,7 +198,7 @@ test('path outside the registered runtime/evidence root is never unlinked', asyn
   ]);
   const result = await projectPendingPayloadDeletion({
     projectId: PROJECT_ID,
-    hermesRoot: temp,
+    nousRoot: temp,
     client: client as any,
   });
   assert.equal(result.ok, true);
@@ -218,11 +218,11 @@ test('path outside the registered runtime/evidence root is never unlinked', asyn
   assert.equal(existsSync(outside), true, 'out-of-root payload must survive');
 });
 
-test('patch_backup under .hermes/advisor-runs is never unlinked and records skipped terminal', async () => {
-  const temp = mkdtempSync(join(tmpdir(), 'hermes-janitor-'));
-  // Live writer path (worker-contract writePatchBackup): .hermes/advisor-runs/<slug>/<run>/patch-backups/
+test('patch_backup under .nous/advisor-runs is never unlinked and records skipped terminal', async () => {
+  const temp = mkdtempSync(join(tmpdir(), 'nous-janitor-'));
+  // Live writer path (worker-contract writePatchBackup): .nous/advisor-runs/<slug>/<run>/patch-backups/
   const patchBackup = join(
-    temp, '.hermes', 'advisor-runs', 'hermes', 'run_1', 'patch-backups', 'abcd1234.bak',
+    temp, '.nous', 'advisor-runs', 'nous', 'run_1', 'patch-backups', 'abcd1234.bak',
   );
   mkdirSync(join(patchBackup, '..'), { recursive: true });
   writeFileSync(patchBackup, 'pre-edit body');
@@ -243,7 +243,7 @@ test('patch_backup under .hermes/advisor-runs is never unlinked and records skip
   ]);
   const result = await projectPendingPayloadDeletion({
     projectId: PROJECT_ID,
-    hermesRoot: temp,
+    nousRoot: temp,
     client: client as any,
   });
   assert.equal(result.ok, true);
@@ -277,7 +277,7 @@ test('replay after skipped_not_contained terminal produces zero new effects', as
   ]);
   const result = await projectPendingPayloadDeletion({
     projectId: PROJECT_ID,
-    hermesRoot: '/unused',
+    nousRoot: '/unused',
     client: client as any,
   });
   assert.equal(result.ok, true);
@@ -289,8 +289,8 @@ test('replay after skipped_not_contained terminal produces zero new effects', as
 });
 
 test('symlink escape outside the evidence root is rejected', async (t) => {
-  const temp = mkdtempSync(join(tmpdir(), 'hermes-janitor-'));
-  const evidenceRoot = join(temp, 'projects', 'hermes', 'runtime', 'evidence');
+  const temp = mkdtempSync(join(tmpdir(), 'nous-janitor-'));
+  const evidenceRoot = join(temp, 'projects', 'nous', 'runtime', 'evidence');
   mkdirSync(evidenceRoot, { recursive: true });
   const outside = join(temp, 'outside.md');
   writeFileSync(outside, 'payload bytes');
@@ -314,7 +314,7 @@ test('symlink escape outside the evidence root is rejected', async (t) => {
   ]);
   const result = await projectPendingPayloadDeletion({
     projectId: PROJECT_ID,
-    hermesRoot: temp,
+    nousRoot: temp,
     client: client as any,
   });
   assert.equal(result.ok, true);
@@ -326,8 +326,8 @@ test('symlink escape outside the evidence root is rejected', async (t) => {
 });
 
 test('absent payload is already_absent and still records terminal bounded history', async () => {
-  const temp = mkdtempSync(join(tmpdir(), 'hermes-janitor-'));
-  const missing = join(temp, 'projects', 'hermes', 'runtime', 'evidence', 'advisor', 'job_1', 'gone.md');
+  const temp = mkdtempSync(join(tmpdir(), 'nous-janitor-'));
+  const missing = join(temp, 'projects', 'nous', 'runtime', 'evidence', 'advisor', 'job_1', 'gone.md');
 
   const client = fakeClient([
     { match: candidateMatch, respond: () => ({ rows: [{ ...candidateRow, path: missing }] }) },
@@ -335,7 +335,7 @@ test('absent payload is already_absent and still records terminal bounded histor
   ]);
   const result = await projectPendingPayloadDeletion({
     projectId: PROJECT_ID,
-    hermesRoot: temp,
+    nousRoot: temp,
     client: client as any,
   });
   assert.equal(result.ok, true);
@@ -355,7 +355,7 @@ test('replay over already-deleted state produces zero new effects', async () => 
   ]);
   const result = await projectPendingPayloadDeletion({
     projectId: PROJECT_ID,
-    hermesRoot: '/unused',
+    nousRoot: '/unused',
     client: client as any,
   });
   assert.equal(result.ok, true);
@@ -376,7 +376,7 @@ test('top-level thrown error is sanitized to a stable code', async () => {
   };
   const result = await projectPendingPayloadDeletion({
     projectId: PROJECT_ID,
-    hermesRoot: '/unused',
+    nousRoot: '/unused',
     client: client as any,
   });
   assert.equal(result.ok, false);
@@ -391,19 +391,19 @@ test('per-candidate errors are stable codes only; no path/url/token can leak', a
   const client = fakeClient([
     {
       match: candidateMatch,
-      respond: () => { throw new Error('token sk-live-SECRET refused postgres://u:p@db.internal/x at /var/lib/hermes'); },
+      respond: () => { throw new Error('token sk-live-SECRET refused postgres://u:p@db.internal/x at /var/lib/nous'); },
     },
   ]);
   const result = await projectPendingPayloadDeletion({
     projectId: PROJECT_ID,
-    hermesRoot: '/unused',
+    nousRoot: '/unused',
     client: client as any,
   });
   assert.equal(result.ok, true, 'lane survives candidate-source failure with bounded result');
   if (!result.ok) return;
   assert.deepEqual(result.errors, ['payload_janitor_error'], 'stable code only, never the raw message');
   const blob = JSON.stringify(result);
-  for (const leak of ['sk-live-SECRET', 'postgres://', 'db.internal', '/var/lib/hermes']) {
+  for (const leak of ['sk-live-SECRET', 'postgres://', 'db.internal', '/var/lib/nous']) {
     assert.equal(blob.includes(leak), false, 'result must not contain ' + leak);
   }
 });
@@ -414,7 +414,7 @@ test('payload janitor takes its advisory lock after lock_timeout and before any 
   ]);
   const result = await projectPendingPayloadDeletion({
     projectId: PROJECT_ID,
-    hermesRoot: '/unused',
+    nousRoot: '/unused',
     client: client as any,
   });
   assert.equal(result.ok, true);

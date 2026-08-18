@@ -8,12 +8,12 @@
  * Contracts enforced here:
  *  - LLM extraction stays candidate-only. Nothing in this module reads
  *    decision_candidates; only events already persisted in the immutable
- *    hermes_events ledger may activate/supersede authority.
+ *    nous_events ledger may activate/supersede authority.
  *  - Stable, domain-derived idempotency: the authority row key is
  *    `decision-ratified:<projectId>:<decisionId>` — never timestamps or
  *    randomness. Replays are inert.
  *  - A worker-owned per-project cursor (`decision_invalidation_cursor`)
- *    is the only position. The shared `hermes_events.consumed_at` column
+ *    is the only position. The shared `nous_events.consumed_at` column
  *    is NEVER consumed or written here.
  *  - Unknown predecessors, self-supersession, and supersession cycles
  *    fail closed before any write (the whole batch rolls back).
@@ -31,8 +31,8 @@ import {
   type StaleDependent,
   type StoredDecisionAuthority,
 } from './invalidation.js';
-import { normalizeStoredHermesEvent, withHermesEventClient } from '../events/store.js';
-import type { StoredHermesEvent } from '../events/types.js';
+import { normalizeStoredNousEvent, withNousEventClient } from '../events/store.js';
+import type { StoredNousEvent } from '../events/types.js';
 
 export const DECISION_RATIFIED_EVENT_TYPE = 'lifecycle:decision:ratified' as const;
 export const DECISION_EVENT_CLASS = 'DECISION_EVENT' as const;
@@ -281,7 +281,7 @@ function applyWritesToState(
  * predecessor and its replacement converges.
  */
 export function projectDecisionInvalidationEvents(
-  events: StoredHermesEvent[],
+  events: StoredNousEvent[],
   initial: { authorities: DecisionAuthorityRow[]; edges: DecisionDependencyEdgeRow[] },
 ): {
   authorityWrites: DecisionAuthorityRow[];
@@ -369,7 +369,7 @@ export async function recallActiveDecisionAuthorities(opts: {
   client?: QueryClient;
 }): Promise<{ ok: true; authorities: DecisionAuthorityRow[] } | { ok: false; error: string }> {
   if (!opts.projectId) return { ok: false, error: 'missing_project_id' };
-  const result = await withHermesEventClient(async (client) => {
+  const result = await withNousEventClient(async (client) => {
     const rows = await client.query(
       `SELECT * FROM decision_authority_store
        WHERE project_id = $1
@@ -379,7 +379,7 @@ export async function recallActiveDecisionAuthorities(opts: {
       [opts.projectId],
     );
     return rows.rows.map((row) => normalizeDecisionAuthorityRow(row));
-  }, opts.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '', opts.client);
+  }, opts.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '', opts.client);
   return result.ok ? { ok: true, authorities: result.value } : result;
 }
 
@@ -392,7 +392,7 @@ export async function recallDecisionAuthority(opts: {
   if (!opts.projectId) return { ok: false, error: 'missing_project_id' };
   if (!opts.decisionId) return { ok: false, error: 'missing_decision_id' };
 
-  const result = await withHermesEventClient(async (client) => {
+  const result = await withNousEventClient(async (client) => {
     const rows = await client.query(
       'SELECT * FROM decision_authority_store WHERE project_id = $1',
       [opts.projectId],
@@ -401,7 +401,7 @@ export async function recallDecisionAuthority(opts: {
       rows.rows.map((row) => authorityFromRow(normalizeDecisionAuthorityRow(row))),
       opts.decisionId,
     );
-  }, opts.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '', opts.client);
+  }, opts.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '', opts.client);
 
   if (!result.ok) return { ok: false, error: result.error };
   if (!result.value.ok) return result.value;
@@ -512,7 +512,7 @@ async function writeBatch(
  * Consume the next batch of ratified decision events for a project using the
  * worker-owned cursor. Serializes workers with an advisory lock, advances the
  * cursor only after authority/edge writes commit, and never touches
- * `hermes_events.consumed_at`.
+ * `nous_events.consumed_at`.
  */
 export async function projectPendingDecisionInvalidations(opts: {
   projectId: string;
@@ -523,9 +523,9 @@ export async function projectPendingDecisionInvalidations(opts: {
   const projectId = opts.projectId;
   if (!projectId) return { ok: false, error: 'missing_project_id' };
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
-  const databaseUrl = opts.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '';
+  const databaseUrl = opts.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '';
 
-  const result = await withHermesEventClient(async (client) => {
+  const result = await withNousEventClient(async (client) => {
     await client.query('BEGIN');
     try {
       await client.query("SET LOCAL lock_timeout = '5s'");
@@ -538,7 +538,7 @@ export async function projectPendingDecisionInvalidations(opts: {
       const cursor = cursorRows.rows[0]?.last_event_id ?? '0';
 
       const selected = await client.query(
-        `SELECT e.* FROM hermes_events e
+        `SELECT e.* FROM nous_events e
          WHERE e.project_id = $1
            AND e.event_class = $2
            AND e.event_type = $3
@@ -548,7 +548,7 @@ export async function projectPendingDecisionInvalidations(opts: {
          FOR UPDATE OF e`,
         [projectId, DECISION_EVENT_CLASS, DECISION_RATIFIED_EVENT_TYPE, cursor, limit],
       );
-      const events = selected.rows.map(normalizeStoredHermesEvent);
+      const events = selected.rows.map(normalizeStoredNousEvent);
       if (events.length === 0) {
         await client.query('COMMIT');
         return { eventsProcessed: 0, decisionsApplied: 0, deduped: 0, lastEventId: cursor };

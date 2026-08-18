@@ -57,16 +57,16 @@ const DEFAULT_STATE: FeedbackLoopState = {
   },
 };
 
-function stateFilePath(hermesRoot: string): string {
-  return join(hermesRoot, 'data', 'feedback-loop-state.json');
+function stateFilePath(nousRoot: string): string {
+  return join(nousRoot, 'data', 'feedback-loop-state.json');
 }
 
-function rulesDir(hermesRoot: string): string {
-  return join(hermesRoot, 'config', 'rules');
+function rulesDir(nousRoot: string): string {
+  return join(nousRoot, 'config', 'rules');
 }
 
-export function loadFeedbackState(hermesRoot: string): FeedbackLoopState {
-  const path = stateFilePath(hermesRoot);
+export function loadFeedbackState(nousRoot: string): FeedbackLoopState {
+  const path = stateFilePath(nousRoot);
   try {
     if (existsSync(path)) {
       const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<FeedbackLoopState>;
@@ -83,9 +83,9 @@ export function loadFeedbackState(hermesRoot: string): FeedbackLoopState {
   return { ...DEFAULT_STATE };
 }
 
-export function saveFeedbackState(hermesRoot: string, state: FeedbackLoopState): void {
-  const path = stateFilePath(hermesRoot);
-  const dir = join(hermesRoot, 'data');
+export function saveFeedbackState(nousRoot: string, state: FeedbackLoopState): void {
+  const path = stateFilePath(nousRoot);
+  const dir = join(nousRoot, 'data');
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   writeFileSync(path, JSON.stringify(state, null, 2));
 }
@@ -136,10 +136,10 @@ export type CriticFeedback = {
  * Record critic feedback and track patterns.
  */
 export function recordCriticFeedback(
-  hermesRoot: string,
+  nousRoot: string,
   feedback: CriticFeedback,
 ): { patternId: string; occurrences: number; proposalGenerated: boolean } {
-  const state = loadFeedbackState(hermesRoot);
+  const state = loadFeedbackState(nousRoot);
   const normalized = normalizePattern(feedback.issue);
   const patternId = hashPattern(normalized);
   
@@ -187,7 +187,7 @@ export function recordCriticFeedback(
     proposalGenerated = true;
   }
   
-  saveFeedbackState(hermesRoot, state);
+  saveFeedbackState(nousRoot, state);
   
   return {
     patternId,
@@ -199,8 +199,8 @@ export function recordCriticFeedback(
 /**
  * List pending rule proposals.
  */
-export function listPendingProposals(hermesRoot: string): RuleProposal[] {
-  const state = loadFeedbackState(hermesRoot);
+export function listPendingProposals(nousRoot: string): RuleProposal[] {
+  const state = loadFeedbackState(nousRoot);
   return state.proposals.filter(p => p.status === 'pending');
 }
 
@@ -208,11 +208,11 @@ export function listPendingProposals(hermesRoot: string): RuleProposal[] {
  * Approve a rule proposal → persist to config/rules/
  */
 export function approveProposal(
-  hermesRoot: string,
+  nousRoot: string,
   proposalId: string,
   reviewedBy: string,
 ): { success: boolean; rulePath?: string; error?: string } {
-  const state = loadFeedbackState(hermesRoot);
+  const state = loadFeedbackState(nousRoot);
   const proposal = state.proposals.find(p => p.id === proposalId);
   
   if (!proposal) {
@@ -229,7 +229,7 @@ export function approveProposal(
   }
   
   // Persist rule
-  const dir = rulesDir(hermesRoot);
+  const dir = rulesDir(nousRoot);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   
   const ruleFile = `${pattern.category}-${proposal.id}.md`;
@@ -274,7 +274,7 @@ ${proposal.action}
   proposal.status = 'approved';
   proposal.reviewedAt = new Date().toISOString();
   proposal.reviewedBy = reviewedBy;
-  saveFeedbackState(hermesRoot, state);
+  saveFeedbackState(nousRoot, state);
   
   return { success: true, rulePath };
 }
@@ -283,11 +283,11 @@ ${proposal.action}
  * Reject a rule proposal.
  */
 export function rejectProposal(
-  hermesRoot: string,
+  nousRoot: string,
   proposalId: string,
   reviewedBy: string,
 ): { success: boolean; error?: string } {
-  const state = loadFeedbackState(hermesRoot);
+  const state = loadFeedbackState(nousRoot);
   const proposal = state.proposals.find(p => p.id === proposalId);
   
   if (!proposal) {
@@ -297,7 +297,7 @@ export function rejectProposal(
   proposal.status = 'rejected';
   proposal.reviewedAt = new Date().toISOString();
   proposal.reviewedBy = reviewedBy;
-  saveFeedbackState(hermesRoot, state);
+  saveFeedbackState(nousRoot, state);
   
   return { success: true };
 }
@@ -305,14 +305,14 @@ export function rejectProposal(
 /**
  * Get feedback loop stats.
  */
-export function getFeedbackStats(hermesRoot: string): {
+export function getFeedbackStats(nousRoot: string): {
   totalPatterns: number;
   pendingProposals: number;
   approvedRules: number;
   rejectedProposals: number;
   topPatterns: Array<{ id: string; pattern: string; occurrences: number; category: string }>;
 } {
-  const state = loadFeedbackState(hermesRoot);
+  const state = loadFeedbackState(nousRoot);
   
   return {
     totalPatterns: state.patterns.length,

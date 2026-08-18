@@ -7,24 +7,24 @@ import { join } from 'path';
 import { createToolHandlers } from '../../mcp/tool-handlers.js';
 import {
   enforcePayloadCap,
-  emitHermesEvent,
+  emitNousEvent,
   getPendingNotifications,
-  hermesBus,
+  nousBus,
   initAggregatorQueue,
   initEvidenceLogger,
-  isHermesEventType,
-  normalizeStoredHermesEvent,
+  isNousEventType,
+  normalizeStoredNousEvent,
   redactPayload,
 } from '../events/index.js';
 
 test('event type whitelist accepts known events only', () => {
-  assert.equal(isHermesEventType('agent:activity'), true);
-  assert.equal(isHermesEventType('unknown:event'), false);
+  assert.equal(isNousEventType('agent:activity'), true);
+  assert.equal(isNousEventType('unknown:event'), false);
 });
 
 test('redactPayload redacts assignment-style secrets in string values', () => {
-  const payload = redactPayload({ message: 'HERMES_V2_API_TOKEN=abcdef0123456789xyz normal' });
-  assert.equal(payload.message, 'HERMES_V2_API_TOKEN=[REDACTED] normal');
+  const payload = redactPayload({ message: 'NOUS_V2_API_TOKEN=abcdef0123456789xyz normal' });
+  assert.equal(payload.message, 'NOUS_V2_API_TOKEN=[REDACTED] normal');
 });
 
 test('redactPayload redacts secret keys recursively', () => {
@@ -49,15 +49,15 @@ test('enforcePayloadCap rejects oversized payloads', () => {
   if (!result.ok) assert.match(result.error, /payload exceeds cap/);
 });
 
-test('emitHermesEvent does not broadcast when persistence fails', async () => {
-  const previousUrl = process.env.HERMES_DATABASE_URL;
-  delete process.env.HERMES_DATABASE_URL;
+test('emitNousEvent does not broadcast when persistence fails', async () => {
+  const previousUrl = process.env.NOUS_DATABASE_URL;
+  delete process.env.NOUS_DATABASE_URL;
   let broadcasted = false;
-  const off = hermesBus.onEvent('agent:activity', () => {
+  const off = nousBus.onEvent('agent:activity', () => {
     broadcasted = true;
   });
   try {
-    const result = await emitHermesEvent({
+    const result = await emitNousEvent({
       eventType: 'agent:activity',
       source: 'agent',
       subjectType: 'browser_task',
@@ -69,27 +69,27 @@ test('emitHermesEvent does not broadcast when persistence fails', async () => {
     assert.equal(broadcasted, false);
   } finally {
     off();
-    if (previousUrl === undefined) delete process.env.HERMES_DATABASE_URL;
-    else process.env.HERMES_DATABASE_URL = previousUrl;
+    if (previousUrl === undefined) delete process.env.NOUS_DATABASE_URL;
+    else process.env.NOUS_DATABASE_URL = previousUrl;
   }
 });
 
-test('hermesBus broadcasts wildcard and event-specific listeners', async () => {
+test('nousBus broadcasts wildcard and event-specific listeners', async () => {
   const event = {
     eventType: 'agent:activity' as const,
     source: 'agent' as const,
     payload: { message: 'read file src/a.ts' },
   };
-  const specific = once(hermesBus, 'agent:activity');
-  const wildcard = once(hermesBus, '*');
-  hermesBus.broadcast(event);
+  const specific = once(nousBus, 'agent:activity');
+  const wildcard = once(nousBus, '*');
+  nousBus.broadcast(event);
   assert.deepEqual((await specific)[0], event);
   assert.deepEqual((await wildcard)[0], event);
 });
 
-test('normalizeStoredHermesEvent converts snake_case row to camelCase DTO', () => {
+test('normalizeStoredNousEvent converts snake_case row to camelCase DTO', () => {
   const now = new Date('2026-07-07T00:00:00.000Z');
-  const dto = normalizeStoredHermesEvent({
+  const dto = normalizeStoredNousEvent({
     id: 123,
     event_type: 'agent:activity',
     source: 'agent',
@@ -111,7 +111,7 @@ test('normalizeStoredHermesEvent converts snake_case row to camelCase DTO', () =
 test('aggregator queue captures composer:complete and clears on read', () => {
   const teardown = initAggregatorQueue();
   try {
-    hermesBus.broadcast({
+    nousBus.broadcast({
       eventType: 'composer:complete',
       source: 'composer-dispatch',
       payload: { caseId: 'c1', verdict: 'pass' },
@@ -128,8 +128,8 @@ test('aggregator queue captures composer:complete and clears on read', () => {
 test('aggregator queue filters non-notification events', () => {
   const teardown = initAggregatorQueue();
   try {
-    hermesBus.broadcast({ eventType: 'composer:started', source: 'composer-dispatch', payload: {} });
-    hermesBus.broadcast({ eventType: 'executor:complete', source: 'executor-pool', payload: { jobId: 'j1' } });
+    nousBus.broadcast({ eventType: 'composer:started', source: 'composer-dispatch', payload: {} });
+    nousBus.broadcast({ eventType: 'executor:complete', source: 'executor-pool', payload: { jobId: 'j1' } });
     const result = getPendingNotifications();
     assert.equal(result.notifications.length, 1);
     assert.equal(result.notifications[0].eventType, 'executor:complete');
@@ -142,7 +142,7 @@ test('aggregator queue respects limit and clear=false', () => {
   const teardown = initAggregatorQueue();
   try {
     for (let i = 0; i < 3; i++) {
-      hermesBus.broadcast({ eventType: 'executor:failed', source: 'executor-pool', payload: { jobId: `j${i}` } });
+      nousBus.broadcast({ eventType: 'executor:failed', source: 'executor-pool', payload: { jobId: `j${i}` } });
     }
     const first = getPendingNotifications({ limit: 2, clear: false });
     assert.equal(first.notifications.length, 2);
@@ -158,7 +158,7 @@ test('aggregator queue caps at maxNotifications', () => {
   const teardown = initAggregatorQueue({ maxNotifications: 5 });
   try {
     for (let i = 0; i < 10; i++) {
-      hermesBus.broadcast({ eventType: 'executor:complete', source: 'executor-pool', payload: { n: i } });
+      nousBus.broadcast({ eventType: 'executor:complete', source: 'executor-pool', payload: { n: i } });
     }
     const result = getPendingNotifications({ limit: 100 });
     assert.equal(result.notifications.length, 5);
@@ -170,7 +170,7 @@ test('aggregator queue caps at maxNotifications', () => {
 test('integration: aggregator gets notified when worker completes, no status poll needed', () => {
   const teardown = initAggregatorQueue();
   try {
-    hermesBus.broadcast({
+    nousBus.broadcast({
       eventType: 'executor:complete',
       source: 'executor-pool',
       subjectType: 'executor_job',
@@ -192,7 +192,7 @@ test('integration: multiple worker completions all reach aggregator', () => {
   try {
     const jobIds = ['job-1', 'job-2', 'job-3'];
     for (const jobId of jobIds) {
-      hermesBus.broadcast({
+      nousBus.broadcast({
         eventType: 'executor:complete',
         source: 'executor-pool',
         subjectType: 'executor_job',
@@ -200,7 +200,7 @@ test('integration: multiple worker completions all reach aggregator', () => {
         payload: { jobId, status: 'executed' },
       });
     }
-    hermesBus.broadcast({
+    nousBus.broadcast({
       eventType: 'composer:complete',
       source: 'composer-dispatch',
       subjectType: 'composer_case',
@@ -235,8 +235,8 @@ test('redactPayload redacts secrets inside arrays', () => {
   assert.equal((payload.items as Array<Record<string, unknown>>)[1].safe, 'ok');
 });
 
-test('normalizeStoredHermesEvent handles string date and null payload fields', () => {
-  const dto = normalizeStoredHermesEvent({
+test('normalizeStoredNousEvent handles string date and null payload fields', () => {
+  const dto = normalizeStoredNousEvent({
     id: 456,
     event_type: 'executor:complete',
     source: 'executor-pool',
@@ -255,10 +255,10 @@ test('normalizeStoredHermesEvent handles string date and null payload fields', (
 });
 
 test('evidence logger writes JSONL on broadcast', () => {
-  const tmpRoot = mkdtempSync(join(tmpdir(), 'hermes-evidence-logger-'));
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'nous-evidence-logger-'));
   const teardown = initEvidenceLogger(tmpRoot, 'test-evt');
   try {
-    hermesBus.broadcast({
+    nousBus.broadcast({
       eventType: 'agent:activity',
       source: 'agent',
       payload: { message: 'test log' },
@@ -279,10 +279,10 @@ test('evidence logger writes JSONL on broadcast', () => {
 });
 
 test('evidence logger redacts secrets before writing', () => {
-  const tmpRoot = mkdtempSync(join(tmpdir(), 'hermes-evidence-redact-'));
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'nous-evidence-redact-'));
   const teardown = initEvidenceLogger(tmpRoot, 'test-redact');
   try {
-    hermesBus.broadcast({
+    nousBus.broadcast({
       eventType: 'agent:activity',
       source: 'agent',
       payload: { token: 'super-secret-value' },
@@ -312,9 +312,9 @@ test('getPendingNotifications returns empty when queue not initialized', () => {
 test('aggregator queue does not capture executor:started or executor:queued', () => {
   const teardown = initAggregatorQueue();
   try {
-    hermesBus.broadcast({ eventType: 'executor:started', source: 'executor-pool', payload: {} });
-    hermesBus.broadcast({ eventType: 'executor:queued', source: 'executor-pool', payload: {} });
-    hermesBus.broadcast({ eventType: 'executor:complete', source: 'executor-pool', payload: {} });
+    nousBus.broadcast({ eventType: 'executor:started', source: 'executor-pool', payload: {} });
+    nousBus.broadcast({ eventType: 'executor:queued', source: 'executor-pool', payload: {} });
+    nousBus.broadcast({ eventType: 'executor:complete', source: 'executor-pool', payload: {} });
     const result = getPendingNotifications();
     assert.equal(result.notifications.length, 1);
     assert.equal(result.notifications[0].eventType, 'executor:complete');
@@ -326,17 +326,14 @@ test('aggregator queue does not capture executor:started or executor:queued', ()
 test('MCP get_pending_notifications handler returns and clears queue', () => {
   const teardown = initAggregatorQueue();
   try {
-    hermesBus.broadcast({ eventType: 'executor:complete', source: 'executor-pool', payload: { jobId: 'mcp-j1' } });
+    nousBus.broadcast({ eventType: 'executor:complete', source: 'executor-pool', payload: { jobId: 'mcp-j1' } });
     const handlers = createToolHandlers({
-      hermesRoot: process.cwd(),
+      nousRoot: process.cwd(),
       monorepoRoot: process.cwd(),
-      projectSlug: 'hermes',
+      projectSlug: 'nous',
       llm: { hasConfig: () => false, modelFor: () => 'test', chat: async () => '' },
       llmRoles: [],
       artifactRegistry: {},
-      flowBriefs: {},
-      flowFromText: () => null,
-      flowAliases: {},
     } as any);
     const first = handlers.get_pending_notifications({}) as any;
     assert.equal(first.notifications.length, 1);

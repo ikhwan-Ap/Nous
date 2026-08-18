@@ -20,7 +20,7 @@ import test from 'node:test';
 import {
   GRAPH_LIFECYCLE_ANNOTATIONS_DDL,
 } from '../lifecycle/graph-annotations.js';
-import type { StoredHermesEvent } from '../events/types.js';
+import type { StoredNousEvent } from '../events/types.js';
 
 // Production module under test — RED until implemented.
 import {
@@ -44,7 +44,7 @@ const DIGEST_C = 'c'.repeat(64);
 type SqlCall = { sql: string; params: unknown[] };
 type Handler = { match: RegExp | ((sql: string) => boolean); respond: (call: SqlCall) => { rows: any[]; rowCount?: number } };
 
-function event(partial: Partial<StoredHermesEvent> & { id: string; projectId: string }): StoredHermesEvent {
+function event(partial: Partial<StoredNousEvent> & { id: string; projectId: string }): StoredNousEvent {
   return {
     id: partial.id,
     eventType: partial.eventType ?? GRAPHIFY_FILE_CHANGED_EVENT_TYPE,
@@ -205,7 +205,7 @@ test('coalesceFileChangeEvents keeps latest digest per path and sorts stably', (
 // ---------------------------------------------------------------------------
 
 test('distinct lifecycleProjectId and registeredProjectSlug go to lock/query vs bundle path', async () => {
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'g2-id-'));
+  const nousRoot = mkdtempSync(join(tmpdir(), 'g2-id-'));
   const sourceRoot = mkdtempSync(join(tmpdir(), 'g2-src-'));
   writeFileSync(join(sourceRoot, 'hello.ts'), 'export const n = 1;\n');
   const lifecycleProjectId = 'life-uuid-1111';
@@ -223,7 +223,7 @@ test('distinct lifecycleProjectId and registeredProjectSlug go to lock/query vs 
       },
     },
     {
-      match: /FROM hermes_events/,
+      match: /FROM nous_events/,
       respond: (call) => {
         queryProjectIds.push(String(call.params[0]));
         return {
@@ -282,7 +282,7 @@ test('distinct lifecycleProjectId and registeredProjectSlug go to lock/query vs 
   const result = await projectPendingGraphifySchedule({
     lifecycleProjectId,
     registeredProjectSlug,
-    hermesRoot,
+    nousRoot,
     sourceRoot,
     databaseUrl: 'postgres://isolated-test',
     limit: 10,
@@ -297,7 +297,7 @@ test('distinct lifecycleProjectId and registeredProjectSlug go to lock/query vs 
   assert.equal(queryProjectIds.includes(registeredProjectSlug), false);
 
   // Bundle path must live under registered slug.
-  const bundleRoot = join(hermesRoot, 'projects', registeredProjectSlug, 'runtime', 'graphify', 'bundles');
+  const bundleRoot = join(nousRoot, 'projects', registeredProjectSlug, 'runtime', 'graphify', 'bundles');
   if (result.ok && (result as any).prepared) {
     assert.ok(existsSync(bundleRoot));
     const kids = readdirSync(bundleRoot);
@@ -306,9 +306,9 @@ test('distinct lifecycleProjectId and registeredProjectSlug go to lock/query vs 
   }
 
   // Regardless of prepare outcome, no bundle may be written under the lifecycle id path.
-  assert.equal(existsSync(join(hermesRoot, 'projects', lifecycleProjectId, 'runtime', 'graphify', 'bundles')), false);
+  assert.equal(existsSync(join(nousRoot, 'projects', lifecycleProjectId, 'runtime', 'graphify', 'bundles')), false);
 
-  rmSync(hermesRoot, { recursive: true, force: true });
+  rmSync(nousRoot, { recursive: true, force: true });
   rmSync(sourceRoot, { recursive: true, force: true });
 });
 
@@ -323,7 +323,7 @@ test('missing lifecycleProjectId or registeredProjectSlug fails before any query
   const missingId = await projectPendingGraphifySchedule({
     lifecycleProjectId: '',
     registeredProjectSlug: 'slug',
-    hermesRoot: 'D:/repo',
+    nousRoot: 'D:/repo',
     sourceRoot: 'D:/src',
     databaseUrl: 'postgres://x',
     client: client as any,
@@ -331,7 +331,7 @@ test('missing lifecycleProjectId or registeredProjectSlug fails before any query
   const missingSlug = await projectPendingGraphifySchedule({
     lifecycleProjectId: 'life-1',
     registeredProjectSlug: '',
-    hermesRoot: 'D:/repo',
+    nousRoot: 'D:/repo',
     sourceRoot: 'D:/src',
     databaseUrl: 'postgres://x',
     client: client as any,
@@ -339,7 +339,7 @@ test('missing lifecycleProjectId or registeredProjectSlug fails before any query
   const missingDb = await projectPendingGraphifySchedule({
     lifecycleProjectId: 'life-1',
     registeredProjectSlug: 'slug',
-    hermesRoot: 'D:/repo',
+    nousRoot: 'D:/repo',
     sourceRoot: 'D:/src',
     databaseUrl: '',
     client: client as any,
@@ -385,7 +385,7 @@ test('event backlog overflow fails closed before claim', async () => {
       respond: () => ({ rows: [stateRow()] }),
     },
     {
-      match: /FROM hermes_events/,
+      match: /FROM nous_events/,
       respond: (call) => {
         // limit+1 must be requested
         const lim = Number(call.params[call.params.length - 1]);
@@ -404,7 +404,7 @@ test('event backlog overflow fails closed before claim', async () => {
   const result = await projectPendingGraphifySchedule({
     lifecycleProjectId: 'life-1',
     registeredProjectSlug: 'slug',
-    hermesRoot: mkdtempSync(join(tmpdir(), 'g2-ov-')),
+    nousRoot: mkdtempSync(join(tmpdir(), 'g2-ov-')),
     sourceRoot: mkdtempSync(join(tmpdir(), 'g2-ovs-')),
     databaseUrl: 'postgres://x',
     limit,
@@ -416,7 +416,7 @@ test('event backlog overflow fails closed before claim', async () => {
 });
 
 test('claim noops when same fingerprint already prepared; refuses in-flight and max-attempts', async () => {
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'g2-claim-'));
+  const nousRoot = mkdtempSync(join(tmpdir(), 'g2-claim-'));
   const sourceRoot = mkdtempSync(join(tmpdir(), 'g2-claims-'));
   writeFileSync(join(sourceRoot, 'a.ts'), 'export {}\n');
 
@@ -447,11 +447,11 @@ test('claim noops when same fingerprint already prepared; refuses in-flight and 
   {
     const client = fakeClient([
       { match: /FROM graphify_build_state/, respond: () => ({ rows: [stateRow({ in_flight: true, updated_at: new Date().toISOString() })] }) },
-      { match: /FROM hermes_events/, respond: () => ({ rows: mkEvents() }) },
+      { match: /FROM nous_events/, respond: () => ({ rows: mkEvents() }) },
     ]);
     const r = await projectPendingGraphifySchedule({
       lifecycleProjectId: 'life-1', registeredProjectSlug: 'slug',
-      hermesRoot, sourceRoot, databaseUrl: 'postgres://x', client: client as any,
+      nousRoot, sourceRoot, databaseUrl: 'postgres://x', client: client as any,
     });
     assert.equal(r.ok, true);
     if (r.ok) assert.equal(r.status, 'in_flight');
@@ -470,7 +470,7 @@ test('claim noops when same fingerprint already prepared; refuses in-flight and 
           })],
         }),
       },
-      { match: /FROM hermes_events/, respond: () => ({ rows: mkEvents() }) },
+      { match: /FROM nous_events/, respond: () => ({ rows: mkEvents() }) },
     ]);
     // Force fingerprint match by injecting prepareFingerprint via deps if needed —
     // the production path computes fingerprint from files; for max_attempts the
@@ -478,17 +478,17 @@ test('claim noops when same fingerprint already prepared; refuses in-flight and 
     // either max_attempts (if fingerprint collides) or a claim attempt.
     const r = await projectPendingGraphifySchedule({
       lifecycleProjectId: 'life-1', registeredProjectSlug: 'slug',
-      hermesRoot, sourceRoot, databaseUrl: 'postgres://x', client: client as any,
+      nousRoot, sourceRoot, databaseUrl: 'postgres://x', client: client as any,
     });
     assert.equal(typeof r.ok, 'boolean');
   }
 
-  rmSync(hermesRoot, { recursive: true, force: true });
+  rmSync(nousRoot, { recursive: true, force: true });
   rmSync(sourceRoot, { recursive: true, force: true });
 });
 
 test('G2 never advances cursor_last_event_id on claim or completion', async () => {
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'g2-cur-'));
+  const nousRoot = mkdtempSync(join(tmpdir(), 'g2-cur-'));
   const sourceRoot = mkdtempSync(join(tmpdir(), 'g2-curs-'));
   writeFileSync(join(sourceRoot, 'a.ts'), 'export const a = 1;\n');
   const updates: string[] = [];
@@ -498,7 +498,7 @@ test('G2 never advances cursor_last_event_id on claim or completion', async () =
       respond: () => ({ rows: [stateRow({ cursor_last_event_id: '42' })] }),
     },
     {
-      match: /FROM hermes_events/,
+      match: /FROM nous_events/,
       respond: () => ({
         rows: [{
           id: '50',
@@ -544,7 +544,7 @@ test('G2 never advances cursor_last_event_id on claim or completion', async () =
   await projectPendingGraphifySchedule({
     lifecycleProjectId: 'life-1',
     registeredProjectSlug: 'slug',
-    hermesRoot,
+    nousRoot,
     sourceRoot,
     databaseUrl: 'postgres://x',
     client: client as any,
@@ -560,12 +560,12 @@ test('G2 never advances cursor_last_event_id on claim or completion', async () =
       assert.doesNotMatch(setPart, /cursor_last_event_id\s*=\s*(?!cursor_last_event_id)/);
     }
   }
-  rmSync(hermesRoot, { recursive: true, force: true });
+  rmSync(nousRoot, { recursive: true, force: true });
   rmSync(sourceRoot, { recursive: true, force: true });
 });
 
 test('exact CAS stale runner updates zero rows and cannot overwrite last_error', async () => {
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'g2-cas-'));
+  const nousRoot = mkdtempSync(join(tmpdir(), 'g2-cas-'));
   const sourceRoot = mkdtempSync(join(tmpdir(), 'g2-cass-'));
   writeFileSync(join(sourceRoot, 'a.ts'), 'export {}\n');
   let phase: 'claim' | 'complete' = 'claim';
@@ -590,7 +590,7 @@ test('exact CAS stale runner updates zero rows and cannot overwrite last_error',
       },
     },
     {
-      match: /FROM hermes_events/,
+      match: /FROM nous_events/,
       respond: () => ({
         rows: [{
           id: '7',
@@ -636,7 +636,7 @@ test('exact CAS stale runner updates zero rows and cannot overwrite last_error',
   const result = await projectPendingGraphifySchedule({
     lifecycleProjectId: 'life-1',
     registeredProjectSlug: 'slug',
-    hermesRoot,
+    nousRoot,
     sourceRoot,
     databaseUrl: 'postgres://x',
     client: client as any,
@@ -644,7 +644,7 @@ test('exact CAS stale runner updates zero rows and cannot overwrite last_error',
       ok: true,
       preparedFingerprint: '1'.repeat(64),
       preparedDigest: '2'.repeat(64),
-      bundlePath: join(hermesRoot, 'bundle.json'),
+      bundlePath: join(nousRoot, 'bundle.json'),
     }),
   } as any);
 
@@ -655,7 +655,7 @@ test('exact CAS stale runner updates zero rows and cannot overwrite last_error',
   }
   // CAS must include project, attempts, source_fingerprint, cursor
   assert.ok(casWhere === null || Array.isArray(casWhere));
-  rmSync(hermesRoot, { recursive: true, force: true });
+  rmSync(nousRoot, { recursive: true, force: true });
   rmSync(sourceRoot, { recursive: true, force: true });
 });
 
@@ -672,7 +672,7 @@ test('bundle write-once: existing different bytes fail closed without clobber', 
   writeFileSync(join(dir, 'graph.json'), existing);
   const newer = Buffer.from('{"nodes":[{"id":"x"}],"links":[]}\n');
   const r = writePreparedBundle({
-    hermesRoot: root,
+    nousRoot: root,
     registeredProjectSlug: 'slug',
     preparedFingerprint: fp,
     graphJsonBytes: newer,
@@ -688,7 +688,7 @@ test('preparedDigest is sha256 of final complete raw graph.json bytes', () => {
   const bytes = Buffer.from('{"nodes":[{"id":"n1"}],"links":[]}\n');
   const expected = createHash('sha256').update(bytes).digest('hex');
   const r = writePreparedBundle({
-    hermesRoot: root,
+    nousRoot: root,
     registeredProjectSlug: 'slug',
     preparedFingerprint: 'e'.repeat(64),
     graphJsonBytes: bytes,
@@ -708,7 +708,7 @@ test('prepare timeout actually terminates a synthetic hanging worker', async () 
   const r = await runPrepareInWorker({
     mode: 'hang',
     stagingDir: mkdtempSync(join(tmpdir(), 'g2-hang-')),
-    hermesRoot: process.cwd(),
+    nousRoot: process.cwd(),
     outPath: join(tmpdir(), 'g2-hang-out.json'),
     timeoutMs: 400,
   });
@@ -727,7 +727,7 @@ test('Graphify ESM/WASM tiny fixture executes inside worker via public API only'
   const r = await runPrepareInWorker({
     mode: 'graphify',
     stagingDir: staging,
-    hermesRoot: resolve(process.cwd()),
+    nousRoot: resolve(process.cwd()),
     outPath,
     timeoutMs: 60_000,
   });
@@ -763,7 +763,7 @@ test('schedule worker source never spawns child_process or Graphify CLI', () => 
 // ---------------------------------------------------------------------------
 
 test('prepare failure returns ok:false graphify_prepare_* and persists last_error/in_flight false', async () => {
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'g2-fail-'));
+  const nousRoot = mkdtempSync(join(tmpdir(), 'g2-fail-'));
   const sourceRoot = mkdtempSync(join(tmpdir(), 'g2-fails-'));
   writeFileSync(join(sourceRoot, 'a.ts'), 'export {}\n');
   let phase: 'claim' | 'complete' = 'claim';
@@ -785,7 +785,7 @@ test('prepare failure returns ok:false graphify_prepare_* and persists last_erro
       },
     },
     {
-      match: /FROM hermes_events/,
+      match: /FROM nous_events/,
       respond: () => ({
         rows: [{
           id: '3',
@@ -830,7 +830,7 @@ test('prepare failure returns ok:false graphify_prepare_* and persists last_erro
   const result = await projectPendingGraphifySchedule({
     lifecycleProjectId: 'life-1',
     registeredProjectSlug: 'slug',
-    hermesRoot,
+    nousRoot,
     sourceRoot,
     databaseUrl: 'postgres://x',
     client: client as any,
@@ -845,12 +845,12 @@ test('prepare failure returns ok:false graphify_prepare_* and persists last_erro
   assert.equal(completionParams![4], 'graphify_prepare_failed');
   assert.equal(completionParams![5], null);
   assert.equal(completionParams![6], null);
-  rmSync(hermesRoot, { recursive: true, force: true });
+  rmSync(nousRoot, { recursive: true, force: true });
   rmSync(sourceRoot, { recursive: true, force: true });
 });
 
 test('prepare timeout / missing output / mutated bundle return ok:false graphify_prepare_* only', async () => {
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'g2-fail2-'));
+  const nousRoot = mkdtempSync(join(tmpdir(), 'g2-fail2-'));
   const sourceRoot = mkdtempSync(join(tmpdir(), 'g2-fails2-'));
   writeFileSync(join(sourceRoot, 'a.ts'), 'export {}\n');
 
@@ -876,7 +876,7 @@ test('prepare timeout / missing output / mutated bundle return ok:false graphify
         },
       },
       {
-        match: /FROM hermes_events/,
+        match: /FROM nous_events/,
         respond: () => ({
           rows: [{
             id: '3',
@@ -918,7 +918,7 @@ test('prepare timeout / missing output / mutated bundle return ok:false graphify
     const result = await projectPendingGraphifySchedule({
       lifecycleProjectId: 'life-1',
       registeredProjectSlug: 'slug',
-      hermesRoot,
+      nousRoot,
       sourceRoot,
       databaseUrl: 'postgres://x',
       client: client as any,
@@ -940,7 +940,7 @@ test('prepare timeout / missing output / mutated bundle return ok:false graphify
     async () => ({ ok: false, error: 'graphify_bundle_digest_mismatch_under_lock' }),
     'graphify_bundle_digest_mismatch_under_lock',
   );
-  rmSync(hermesRoot, { recursive: true, force: true });
+  rmSync(nousRoot, { recursive: true, force: true });
   rmSync(sourceRoot, { recursive: true, force: true });
 });
 
@@ -996,7 +996,7 @@ test('advisory lock prefix is nous:graphify-build:v1:', () => {
 // ---------------------------------------------------------------------------
 
 test('partial prepared receipt (fingerprint without digest) reclaims instead of noop', async () => {
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'g2-part-'));
+  const nousRoot = mkdtempSync(join(tmpdir(), 'g2-part-'));
   const sourceRoot = mkdtempSync(join(tmpdir(), 'g2-parts-'));
   writeFileSync(join(sourceRoot, 'a.ts'), 'export {}\n');
   let claimed = false;
@@ -1014,7 +1014,7 @@ test('partial prepared receipt (fingerprint without digest) reclaims instead of 
       }),
     },
     {
-      match: /FROM hermes_events/,
+      match: /FROM nous_events/,
       respond: () => ({
         rows: [{
           id: '9',
@@ -1055,7 +1055,7 @@ test('partial prepared receipt (fingerprint without digest) reclaims instead of 
   const result = await projectPendingGraphifySchedule({
     lifecycleProjectId: 'life-1',
     registeredProjectSlug: 'slug',
-    hermesRoot,
+    nousRoot,
     sourceRoot,
     databaseUrl: 'postgres://x',
     client: client as any,
@@ -1063,13 +1063,13 @@ test('partial prepared receipt (fingerprint without digest) reclaims instead of 
       ok: true,
       preparedFingerprint: '1'.repeat(64),
       preparedDigest: '2'.repeat(64),
-      bundlePath: join(hermesRoot, 'graph.json'),
+      bundlePath: join(nousRoot, 'graph.json'),
     }),
   } as any);
   // Partial receipt must not skip as prepared-noop.
   if (result.ok) assert.notEqual(result.status, 'noop');
   assert.equal(claimed, true);
-  rmSync(hermesRoot, { recursive: true, force: true });
+  rmSync(nousRoot, { recursive: true, force: true });
   rmSync(sourceRoot, { recursive: true, force: true });
 });
 
@@ -1123,21 +1123,21 @@ test('leading-slash .graphifyignore rule anchors to source root (root index.ts e
 // ---------------------------------------------------------------------------
 
 test('arbitrary sourceRoot outside registered project fails closed', async () => {
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'g2-arb-'));
+  const nousRoot = mkdtempSync(join(tmpdir(), 'g2-arb-'));
   const outsider = mkdtempSync(join(tmpdir(), 'g2-out-'));
   writeFileSync(join(outsider, 'a.ts'), 'export {}\n');
-  // hermes is a known registered project; outsider must not be accepted as its root.
+  // nous is a known registered project; outsider must not be accepted as its root.
   const result = await projectPendingGraphifySchedule({
     lifecycleProjectId: 'life-1',
-    registeredProjectSlug: 'hermes',
-    hermesRoot,
+    registeredProjectSlug: 'nous',
+    nousRoot,
     sourceRoot: outsider,
     databaseUrl: 'postgres://x',
     client: fakeClient([]) as any,
   });
   assert.equal(result.ok, false);
   if (!result.ok) assert.match(result.error, /source_root|unregistered|invalid_source/);
-  rmSync(hermesRoot, { recursive: true, force: true });
+  rmSync(nousRoot, { recursive: true, force: true });
   rmSync(outsider, { recursive: true, force: true });
 });
 
@@ -1146,7 +1146,7 @@ test('arbitrary sourceRoot outside registered project fails closed', async () =>
 // ---------------------------------------------------------------------------
 
 test('max_attempts skips when same fingerprint already failed GRAPHIFY_MAX_ATTEMPTS times', async () => {
-  const hermesRoot = mkdtempSync(join(tmpdir(), 'g2-max-'));
+  const nousRoot = mkdtempSync(join(tmpdir(), 'g2-max-'));
   const sourceRoot = mkdtempSync(join(tmpdir(), 'g2-maxs-'));
   writeFileSync(join(sourceRoot, 'a.ts'), 'export {}\n');
   const events = [{
@@ -1187,7 +1187,7 @@ test('max_attempts skips when same fingerprint already failed GRAPHIFY_MAX_ATTEM
         })],
       }),
     },
-    { match: /FROM hermes_events/, respond: () => ({ rows: events }) },
+    { match: /FROM nous_events/, respond: () => ({ rows: events }) },
     {
       match: /INSERT INTO graphify_build_state/,
       respond: () => {
@@ -1199,7 +1199,7 @@ test('max_attempts skips when same fingerprint already failed GRAPHIFY_MAX_ATTEM
   const r = await projectPendingGraphifySchedule({
     lifecycleProjectId: 'life-1',
     registeredProjectSlug: 'slug',
-    hermesRoot,
+    nousRoot,
     sourceRoot,
     databaseUrl: 'postgres://x',
     client: client as any,
@@ -1207,7 +1207,7 @@ test('max_attempts skips when same fingerprint already failed GRAPHIFY_MAX_ATTEM
   assert.equal(r.ok, true);
   if (r.ok) assert.equal(r.status, 'max_attempts');
   assert.equal(claimed, false);
-  rmSync(hermesRoot, { recursive: true, force: true });
+  rmSync(nousRoot, { recursive: true, force: true });
   rmSync(sourceRoot, { recursive: true, force: true });
 });
 

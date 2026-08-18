@@ -11,6 +11,7 @@ export interface BrowserTasksRouteContext {
   allowedOrigins: string[];
   databaseUrl: string;
   maxBodyBytes: number;
+  projectSlug: string;
 }
 
 function json(res: ServerResponse, req: IncomingMessage, ctx: BrowserTasksRouteContext, status: number, payload: unknown) {
@@ -46,7 +47,7 @@ export async function routeBrowserTasks(
     const status = u.searchParams.get('status') as TaskStatus | null;
     const limit = parseInt(u.searchParams.get('limit') || '50', 10);
     const result = await listTasks(
-      status ? { status, limit: isNaN(limit) ? 50 : limit } : { limit: isNaN(limit) ? 50 : limit },
+      { status: status ?? undefined, limit: isNaN(limit) ? 50 : limit, projectSlug: ctx.projectSlug },
       ctx.databaseUrl,
     );
     if (result.ok) {
@@ -67,7 +68,7 @@ export async function routeBrowserTasks(
       json(res, req, ctx, 400, { error: 'taskId is required' });
       return true;
     }
-    const result = await getTask(taskId, ctx.databaseUrl);
+    const result = await getTask(taskId, ctx.projectSlug, ctx.databaseUrl);
     if (result.ok) {
       json(res, req, ctx, 200, { task: result.task });
     } else {
@@ -77,6 +78,8 @@ export async function routeBrowserTasks(
   }
 
   if (segments.length === 4 && req.method === 'GET' && segments[3] === 'evidence') {
+    const taskCheck = await getTask(taskId, ctx.projectSlug, ctx.databaseUrl);
+    if (!taskCheck.ok || !taskCheck.task) { json(res, req, ctx, 404, { error: { code: 'TASK_NOT_FOUND', message: 'Task not found in project' } }); return true; }
     const result = await getSelectionsByTask(taskId, ctx.databaseUrl);
     if (result.ok) {
       json(res, req, ctx, 200, { selections: result.selections, count: result.selections.length });
@@ -87,6 +90,8 @@ export async function routeBrowserTasks(
   }
 
   if (segments.length === 4 && req.method === 'GET' && segments[3] === 'activity') {
+    const taskCheck = await getTask(taskId, ctx.projectSlug, ctx.databaseUrl);
+    if (!taskCheck.ok || !taskCheck.task) { json(res, req, ctx, 404, { error: { code: 'TASK_NOT_FOUND', message: 'Task not found in project' } }); return true; }
     const u = new URL(url, 'http://x');
     const limit = parseInt(u.searchParams.get('limit') || '100', 10);
     const result = await getEventsByTask(taskId, { databaseUrl: ctx.databaseUrl, limit: isNaN(limit) ? 100 : limit });
@@ -120,7 +125,7 @@ export async function routeBrowserTasks(
           json(res, req, ctx, 400, { error: { code: 'MISSING_FIELDS', message: 'claim requires agentId, agentName, sessionId' } });
           return true;
         }
-        const result = await claimTask({ taskId, agentId, agentName, sessionId, lockTtlMs: body.lockTtlMs as number | undefined }, ctx.databaseUrl);
+        const result = await claimTask({ taskId, agentId, agentName, sessionId, projectSlug: ctx.projectSlug, lockTtlMs: body.lockTtlMs as number | undefined }, ctx.databaseUrl);
         if (result.ok) {
           json(res, req, ctx, 200, { task: result.task });
         } else {
@@ -134,7 +139,7 @@ export async function routeBrowserTasks(
           json(res, req, ctx, 400, { error: { code: 'MISSING_FIELDS', message: 'release requires sessionId' } });
           return true;
         }
-        const result = await releaseTask(taskId, sessionId, ctx.databaseUrl);
+        const result = await releaseTask(taskId, sessionId, ctx.projectSlug, ctx.databaseUrl);
         if (result.ok) {
           json(res, req, ctx, 200, { task: result.task });
         } else {
@@ -157,6 +162,7 @@ export async function routeBrowserTasks(
           taskId,
           status,
           sessionId,
+          projectSlug: ctx.projectSlug,
           currentStep: body.currentStep as string | undefined,
           stepIndex: body.stepIndex as number | undefined,
           stepTotal: body.stepTotal as number | undefined,

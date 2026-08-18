@@ -3,7 +3,7 @@
  *
  * Deterministic, replay-safe, bounded. Mirrors the milestone/invalidation
  * worker isolation discipline:
- *  - HERMES_WORKER_DATABASE_URL-only client (NO HERMES_DATABASE_URL
+ *  - NOUS_WORKER_DATABASE_URL-only client (NO NOUS_DATABASE_URL
  *    fallthrough). Empty url → fail-closed `no_database_url` BEFORE any query
  *    or pool/client creation.
  *  - Advisory lock `nous:retention:v1` (after `SET LOCAL lock_timeout = '5s'`)
@@ -61,7 +61,7 @@
  *   no randomUUID() and no wall-clock timestamps appear in any persisted value.
  */
 
-import { withHermesEventClient } from '../events/store.js';
+import { withNousEventClient } from '../events/store.js';
 
 export const RETENTION_CONTINUITY_AGE_DAYS = 30;
 
@@ -133,7 +133,7 @@ const MEMORY_REFERENCE_TABLES = [
  * Reference-authority tables the artifact path MUST be able to consult.
  *
  * assistant_knowledge is INTENTIONALLY ABSENT. The real schema
- * (architecture/db/hermes_v2_assistant.sql) defines that table with
+ * (architecture/db/nous_v2_assistant.sql) defines that table with
  * status/topic/question — it has NO source_artifact_id and NO
  * lifecycle_state, so it cannot express a durable artifact reference, and a
  * probe against it would crash whenever the table exists. Promotion safety is
@@ -342,9 +342,9 @@ export async function projectPendingRetention(opts: {
   const projectId = opts.projectId;
   if (!projectId) return { ok: false, error: 'missing_project_id' };
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
-  const databaseUrl = opts.databaseUrl ?? process.env.HERMES_WORKER_DATABASE_URL ?? '';
+  const databaseUrl = opts.databaseUrl ?? process.env.NOUS_WORKER_DATABASE_URL ?? '';
 
-  const result = await withHermesEventClient(async (client) => {
+  const result = await withNousEventClient(async (client) => {
     let scanned = 0;
     let forgotten = 0;
     let expiredRegistry = 0;

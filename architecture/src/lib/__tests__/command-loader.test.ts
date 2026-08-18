@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { loadCommands, matchCommand } from '../commands/command-loader.js';
 
 function fakeRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-command-loader-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-command-loader-'));
   mkdirSync(join(root, 'config', 'commands'), { recursive: true });
   writeFileSync(join(root, 'config', 'commands', 'low.md'), `---
 name: Low Check
@@ -50,7 +50,7 @@ test('command loader: matches trigger and highest risk wins', () => {
 });
 
 test('command loader: missing command dir returns empty list', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-command-loader-empty-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-command-loader-empty-'));
   try {
     assert.deepEqual(loadCommands(root), []);
   } finally {

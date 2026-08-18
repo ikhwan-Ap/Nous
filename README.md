@@ -34,7 +34,7 @@ npm install
 
 # Configure trusted startup values (never put secrets in the browser)
 copy .env.example .env
-# Set HERMES_ROOT, HERMES_PROJECT_SLUG, a 32+ character HERMES_V2_API_TOKEN,
+# Set NOUS_ROOT, NOUS_PROJECT_SLUG, a 32+ character NOUS_V2_API_TOKEN,
 # and the PostgreSQL URL/explicit lifecycle identity required for your local project.
 
 # Typecheck
@@ -66,7 +66,7 @@ npm run build
 |---|---|
 | `docs/product/NOUS_LIVING_PRD.md` | Product intent and boundaries |
 | `docs/product/NOUS_DEFINITION_OF_DONE.md` | Acceptance contract |
-| `docs/architecture/HERMES_LIVING_ARCHITECTURE.md` | Current architecture reference |
+| `docs/architecture/NOUS_LIVING_ARCHITECTURE.md` | Current architecture reference |
 | `docs/mcp/MCP_LAYER_FOLDERS.md` | Workspace folder layout |
 | `docs/plans/contracts/` | Versioned host/lifecycle/artifact/Omni contracts |
 | `scripts/acceptance/README.md` | Guarded disposable PostgreSQL acceptance |

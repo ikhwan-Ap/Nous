@@ -23,7 +23,7 @@ export const useAppStore = create<AppState>()(
       setAutoRefresh: (enabled) => set({ autoRefresh: enabled }),
     }),
     {
-      name: 'hermes-app',
+      name: 'nous-app',
       partialize: (state) => ({
         theme: state.theme,
         autoRefresh: state.autoRefresh,

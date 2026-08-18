@@ -183,7 +183,7 @@ export function resolveDecisionCandidate(candidate: Pick<DecisionCandidate, 'id'
 
 async function candidateRows(projectSlug: string, status?: string, limit = 50): Promise<DecisionCandidate[]> {
   const pool = await getPool();
-  if (!pool) throw new Error('HERMES_DATABASE_URL not set');
+  if (!pool) throw new Error('NOUS_DATABASE_URL not set');
   const client = await (pool as any).connect();
   try {
     const params: any[] = [limit, projectSlug];
@@ -206,7 +206,7 @@ export async function listDecisionCandidates(opts: { projectSlug: string; status
 
 export async function getDecisionCandidate(id: string): Promise<DecisionCandidate | null> {
   const pool = await getPool();
-  if (!pool) throw new Error('HERMES_DATABASE_URL not set');
+  if (!pool) throw new Error('NOUS_DATABASE_URL not set');
   const client = await (pool as any).connect();
   try {
     const { rows } = await client.query('SELECT * FROM decision_candidates WHERE id = $1', [id]);
@@ -237,7 +237,7 @@ export function projectDecisionCandidateForStorage(candidate: Omit<DecisionCandi
 export async function saveDecisionCandidate(candidate: Omit<DecisionCandidate, 'createdAt' | 'updatedAt' | 'approvedAt'>): Promise<DecisionCandidate> {
   const stored = projectDecisionCandidateForStorage(candidate);
   const pool = await getPool();
-  if (!pool) throw new Error('HERMES_DATABASE_URL not set');
+  if (!pool) throw new Error('NOUS_DATABASE_URL not set');
   const client = await (pool as any).connect();
   try {
     const projectId = stored.scope === 'project' && stored.projectSlug ? await resolveProjectId(client, stored.projectSlug) : null;
@@ -265,7 +265,7 @@ export async function detectAndSaveDecisionCandidate(input: CandidateInput): Pro
 
 export async function updateDecisionCandidateStatus(id: string, action: 'approve_new' | 'approve_update' | 'approve_supersede' | 'reject' | 'defer' | 'retire', reviewedBy: string): Promise<DecisionCandidate> {
   const pool = await getPool();
-  if (!pool) throw new Error('HERMES_DATABASE_URL not set');
+  if (!pool) throw new Error('NOUS_DATABASE_URL not set');
   const client = await (pool as any).connect();
   try {
     await client.query('BEGIN');
@@ -302,7 +302,7 @@ export async function editDecisionCandidate(id: string, patch: { title?: string;
   const summary = summaryInput === undefined ? null : redactSecrets(summaryInput).redacted.replace(/\s+/g, ' ').trim().slice(0, 500);
   const proposedAction = patch.proposedAction === undefined ? null : redactSecrets(patch.proposedAction).redacted.replace(/\s+/g, ' ').trim().slice(0, 240);
   const pool = await getPool();
-  if (!pool) throw new Error('HERMES_DATABASE_URL not set');
+  if (!pool) throw new Error('NOUS_DATABASE_URL not set');
   const client = await (pool as any).connect();
   try {
     const { rows } = await client.query(
@@ -318,7 +318,7 @@ export async function editDecisionCandidate(id: string, patch: { title?: string;
 
 export async function linkDecisionCandidateArtifact(candidateId: string, artifactId: string, relation = 'source'): Promise<{ linked: boolean }> {
   const pool = await getPool();
-  if (!pool) throw new Error('HERMES_DATABASE_URL not set');
+  if (!pool) throw new Error('NOUS_DATABASE_URL not set');
   const client = await (pool as any).connect();
   try {
     const { rowCount } = await client.query('SELECT 1 FROM decision_candidates WHERE id = $1', [candidateId]);
@@ -367,10 +367,10 @@ export function projectLegacyRuleCandidate(file: string, raw: string): Omit<Deci
   };
 }
 
-export async function migrateLegacyFeedbackCandidates(hermesRoot: string, projectSlug: string): Promise<{ migrated: number; skipped: number }> {
+export async function migrateLegacyFeedbackCandidates(nousRoot: string, projectSlug: string): Promise<{ migrated: number; skipped: number }> {
   let state: { proposals: any[] } = { proposals: [] };
-  try { state = loadFeedbackState(hermesRoot); } catch { /* file missing or corrupt — continue with empty */ }
-  const rulesDir = join(hermesRoot, 'config', 'rules');
+  try { state = loadFeedbackState(nousRoot); } catch { /* file missing or corrupt — continue with empty */ }
+  const rulesDir = join(nousRoot, 'config', 'rules');
   const items: Array<Omit<DecisionCandidate, 'createdAt' | 'updatedAt' | 'approvedAt'>> = [];
   for (const proposal of state.proposals) {
     items.push({

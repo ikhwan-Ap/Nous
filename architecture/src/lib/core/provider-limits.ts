@@ -9,7 +9,7 @@ export type ModelMetadata = {
   avoidWhenContextOver?: number;
 };
 
-export type HermesLlmConfig = {
+export type NousLlmConfig = {
   providers?: Record<string, { type: string; baseUrl: string; apiKeyEnv: string }>;
   baseUrl?: string;
   defaultModel?: string;
@@ -21,42 +21,42 @@ export type HermesLlmConfig = {
   parallel?: { roles?: Record<string, string[]> };
 };
 
-let _configCache: HermesLlmConfig | null = null;
+let _configCache: NousLlmConfig | null = null;
 let _configCacheRoot: string | null = null;
 
-export function loadHermesLlmConfig(hermesRoot: string): HermesLlmConfig {
-  if (_configCache && _configCacheRoot === hermesRoot) return _configCache;
+export function loadNousLlmConfig(nousRoot: string): NousLlmConfig {
+  if (_configCache && _configCacheRoot === nousRoot) return _configCache;
   try {
-    const configPath = join(hermesRoot, 'config', 'hermes-llm.json');
+    const configPath = join(nousRoot, 'config', 'nous-llm.json');
     if (!existsSync(configPath)) return {};
-    const config = JSON.parse(readFileSync(configPath, 'utf8')) as HermesLlmConfig;
+    const config = JSON.parse(readFileSync(configPath, 'utf8')) as NousLlmConfig;
     _configCache = config;
-    _configCacheRoot = hermesRoot;
+    _configCacheRoot = nousRoot;
     return _configCache;
   } catch {
     return {};
   }
 }
 
-export function loadModelMetadata(hermesRoot: string): Record<string, ModelMetadata> {
-  return loadHermesLlmConfig(hermesRoot).modelMetadata || {};
+export function loadModelMetadata(nousRoot: string): Record<string, ModelMetadata> {
+  return loadNousLlmConfig(nousRoot).modelMetadata || {};
 }
 
-export function getModelMetadata(model: string, hermesRoot: string): ModelMetadata | undefined {
-  return loadModelMetadata(hermesRoot)[model];
+export function getModelMetadata(model: string, nousRoot: string): ModelMetadata | undefined {
+  return loadModelMetadata(nousRoot)[model];
 }
 
-export function getModelMaxInputTokens(model: string, hermesRoot: string): number | undefined {
-  return getModelMetadata(model, hermesRoot)?.maxInputTokens;
+export function getModelMaxInputTokens(model: string, nousRoot: string): number | undefined {
+  return getModelMetadata(model, nousRoot)?.maxInputTokens;
 }
 
 export function readRoleModels(
-  hermesRoot: string,
+  nousRoot: string,
   role: string,
   primary: string,
   maxModels = 6,
 ): string[] {
-  const raw = loadHermesLlmConfig(hermesRoot);
+  const raw = loadNousLlmConfig(nousRoot);
   const pool = raw.parallel?.roles?.[role] || [];
   return Array.from(new Set([primary, ...pool].filter(Boolean))).slice(0, maxModels);
 }
@@ -88,10 +88,10 @@ export function resolveEffectiveBudget(
   roleMaxInputTokens: number,
   roleMaxContextChars: number,
   modelId: string | undefined,
-  hermesRoot: string,
+  nousRoot: string,
 ): { maxInputTokens: number; maxContextChars: number } {
   if (!modelId) return { maxInputTokens: roleMaxInputTokens, maxContextChars: roleMaxContextChars };
-  const modelMeta = loadModelMetadata(hermesRoot)[modelId];
+  const modelMeta = loadModelMetadata(nousRoot)[modelId];
   if (!modelMeta?.maxInputTokens) return { maxInputTokens: roleMaxInputTokens, maxContextChars: roleMaxContextChars };
   const effectiveMaxInput = Math.min(roleMaxInputTokens, modelMeta.maxInputTokens);
   const effectiveMaxChars = Math.min(roleMaxContextChars, modelMeta.maxInputTokens * 3);

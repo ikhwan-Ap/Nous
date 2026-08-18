@@ -1,15 +1,15 @@
 <#
 .SYNOPSIS
-    Local PostgreSQL backup for Hermes development database.
+    Local PostgreSQL backup for Nous development database.
 
 .DESCRIPTION
-    Reads HERMES_DATABASE_URL (or -DatabaseUrl), runs pg_dump into
+    Reads NOUS_DATABASE_URL (or -DatabaseUrl), runs pg_dump into
     backups/postgresql/, prunes old dumps, and appends an event to
     audit/ledger.jsonl. Designed to run on the local workstation; production
-    deploys are handled by skills/devops/deploy-hermes.
+    deploys are handled by skills/devops/deploy-nous.
 
 .PARAMETER DatabaseUrl
-    Override the connection string. Falls back to $env:HERMES_DATABASE_URL.
+    Override the connection string. Falls back to $env:NOUS_DATABASE_URL.
 
 .PARAMETER RetentionDays
     Delete dumps older than this many days. Default 7.
@@ -26,7 +26,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$DatabaseUrl = $env:HERMES_DATABASE_URL,
+    [string]$DatabaseUrl = $env:NOUS_DATABASE_URL,
     [int]$RetentionDays = 7,
     [string]$OutputDir
 )
@@ -59,7 +59,7 @@ function Write-Audit {
 
 function Parse-DatabaseUrl {
     param([string]$Url)
-    if (-not $Url) { throw "HERMES_DATABASE_URL is empty. Pass -DatabaseUrl or set the environment variable." }
+    if (-not $Url) { throw "NOUS_DATABASE_URL is empty. Pass -DatabaseUrl or set the environment variable." }
     $uri = [Uri]$Url
     if ($uri.Scheme -ne 'postgresql' -and $uri.Scheme -ne 'postgres') {
         throw "Expected postgres URL, got '$($uri.Scheme)'"

@@ -53,7 +53,6 @@ export function ArtifactsPage() {
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState('');
-  const [promoteError, setPromoteError] = useState('');
   const [filterType, setFilterType] = useState('');
   const [filterState, setFilterState] = useState('');
   const [showDetail, setShowDetail] = useState(false);
@@ -84,7 +83,6 @@ export function ArtifactsPage() {
   const openDetail = async (id: string) => {
     setDetailLoading(true);
     setShowDetail(true);
-    setPromoteError('');
     try {
       const d = await fetchWithAuth<ArtifactDetail>(`/api/artifacts/${encodeURIComponent(id)}`);
       setDetail(d);
@@ -93,24 +91,6 @@ export function ArtifactsPage() {
       setShowDetail(false);
     } finally {
       setDetailLoading(false);
-    }
-  };
-
-  const promoteArtifact = async (id: string) => {
-    setPromoteError('');
-    try {
-      const res = await fetchWithAuth<{ ok: boolean; reason?: string }>(
-        `/api/artifacts/${encodeURIComponent(id)}/promote`,
-        { method: 'POST' }
-      );
-      if (res.ok) {
-        setDetail((prev) => (prev ? { ...prev, lifecycleState: 'promoted' } : prev));
-        loadArtifacts();
-      } else {
-        setPromoteError(res.reason || 'Promotion failed');
-      }
-    } catch (err: any) {
-      setPromoteError(err.message);
     }
   };
 
@@ -189,8 +169,8 @@ export function ArtifactsPage() {
         </CardHeader>
         <CardContent>
           <p className="text-sm text-muted-foreground mb-4">
-            Lifecycle: generated → verified → active → promoted → archived. Expired artifacts
-            auto-cleaned by retention cron.
+            Registry states are generated, promoted, expired, or archived. Retention marks eligible
+            records expired; the separate payload janitor removes only contained, unreferenced files.
           </p>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -339,18 +319,6 @@ export function ArtifactsPage() {
                       <pre className="bg-muted p-2 rounded text-xs overflow-auto max-h-40">
                         {JSON.stringify(detail.metadata, null, 2)}
                       </pre>
-                    </div>
-                  )}
-
-                  {detail.lifecycleState !== 'promoted' && detail.lifecycleState !== 'expired' && (
-                    <div>
-                      {promoteError && <ErrorAlert message={promoteError} />}
-                      <Button size="sm" onClick={() => promoteArtifact(detail.id)}>
-                        Promote to Knowledge
-                      </Button>
-                      <span className="text-xs text-muted-foreground ml-2">
-                        → assistant_knowledge
-                      </span>
                     </div>
                   )}
 

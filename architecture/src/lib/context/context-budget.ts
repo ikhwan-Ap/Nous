@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import { redactSecrets } from '../security/redaction.js';
 import {
   countTokens,
   getTokenBackend,
@@ -113,12 +114,15 @@ export type ToolOutputCheck = {
 let artifactCounter = 0;
 
 function projectSlugForArtifacts(): string {
-  const raw = process.env.HERMES_PROJECT_SLUG || 'hermes';
-  return /^[a-z0-9][a-z0-9_-]{1,63}$/.test(raw) ? raw : 'hermes';
+  const raw = process.env.NOUS_PROJECT_SLUG || 'nous';
+  return /^[a-z0-9][a-z0-9_-]{1,63}$/.test(raw) ? raw : 'nous';
 }
 
 function toolOutputArtifactDir(): string {
-  return join(process.cwd(), 'projects', projectSlugForArtifacts(), 'runtime', 'evidence', 'tool-outputs');
+  // Trusted root: mcp-server.ts resolves and sets NOUS_ROOT before any tool call.
+  // CWD is caller-controlled and must not decide where evidence lands.
+  const root = process.env.NOUS_ROOT?.trim() || process.cwd();
+  return join(root, 'projects', projectSlugForArtifacts(), 'runtime', 'evidence', 'tool-outputs');
 }
 
 function generateArtifactPath(toolName?: string): string {
@@ -130,16 +134,18 @@ function generateArtifactPath(toolName?: string): string {
 
 export function storeToolOutputArtifact(output: string, toolName?: string): { path: string; summary: string } {
   const path = generateArtifactPath(toolName);
-  const lines = output.split('\n');
+  // Hot path: every oversized tool result is persisted here, so redact before it hits disk.
+  const safeOutput = redactSecrets(output).redacted;
+  const lines = safeOutput.split('\n');
   const totalLines = lines.length;
-  
+
   // Create artifact content
   const artifact = {
     source: toolName || 'unknown',
     timestamp: new Date().toISOString(),
     totalChars: output.length,
     totalLines,
-    content: output,
+    content: safeOutput,
   };
   
   // Summary for prompt injection

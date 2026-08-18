@@ -3,10 +3,11 @@ import { join } from 'path';
 import { Client } from 'pg';
 import { createHash } from 'crypto';
 import { DEFAULTS } from '../lib/core/runtime-config.js';
+import { requireDatabaseUrl } from './registry-db-seed-helpers.js';
 
-const HERMES_ROOT = process.env.HERMES_ROOT || process.cwd();
-const PROJECT_SLUG = process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
-const REGISTRY_ROOT = join(HERMES_ROOT, 'projects', PROJECT_SLUG, 'registry_split');
+const NOUS_ROOT = process.env.NOUS_ROOT || process.cwd();
+const PROJECT_SLUG = process.env.NOUS_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
+const REGISTRY_ROOT = join(NOUS_ROOT, 'projects', PROJECT_SLUG, 'registry_split');
 
 function hashPath(path: string): string {
   return createHash('sha256').update(path).digest('hex');
@@ -59,7 +60,7 @@ function parseYamlEntries(text: string): Array<{
 
 async function run() {
   const client = new Client({
-    connectionString: process.env.HERMES_DATABASE_URL || 'postgresql://postgres:password@localhost:5432/hermes_dev'
+    connectionString: requireDatabaseUrl(process.env)
   });
 
   try {

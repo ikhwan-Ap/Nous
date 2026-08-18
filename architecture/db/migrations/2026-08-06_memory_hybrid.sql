@@ -1,5 +1,5 @@
 -- ============================================================
--- Phase 4: Chronalyn-Hermes memory hybrid (Postgres only)
+-- Phase 4: Chronalyn-Nous memory hybrid (Postgres only)
 -- Continuity store — NOT live PASS / current-state proof.
 -- verification_level is informational; trust = evidence pointer + promote path.
 -- ============================================================

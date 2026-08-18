@@ -1,6 +1,6 @@
-export type HermesJobStatus = 'queued' | 'running' | 'finished' | 'failed' | 'cancelled' | 'missing';
+export type NousJobStatus = 'queued' | 'running' | 'finished' | 'failed' | 'cancelled' | 'missing';
 
-export type HermesJobPhase =
+export type NousJobPhase =
   | 'queued'
   | 'preflight'
   | 'external_worker'
@@ -10,8 +10,8 @@ export type HermesJobPhase =
   | 'completed'
   | 'failed';
 
-export type HermesJobProgress = {
-  phase: HermesJobPhase;
+export type NousJobProgress = {
+  phase: NousJobPhase;
   progress: number;
   total?: number;
   message: string;
@@ -26,11 +26,11 @@ export type HermesJobProgress = {
   workUnits?: { completed: number; total: number; currentLabel?: string };
 };
 
-export type HermesTaskStatus = 'working' | 'completed' | 'failed' | 'cancelled' | 'input_required';
+export type NousTaskStatus = 'working' | 'completed' | 'failed' | 'cancelled' | 'input_required';
 
-export type HermesTaskView = {
+export type NousTaskView = {
   taskId: string;
-  status: HermesTaskStatus;
+  status: NousTaskStatus;
   statusMessage: string;
   createdAt: string;
   lastUpdatedAt: string;
@@ -39,13 +39,13 @@ export type HermesTaskView = {
 
 export type ProgressJobLike = {
   jobId: string;
-  status: HermesJobStatus;
+  status: NousJobStatus;
   createdAt?: string;
   updatedAt?: string;
   startedAt?: string;
   finishedAt?: string;
   error?: string;
-  progress?: Partial<HermesJobProgress>;
+  progress?: Partial<NousJobProgress>;
 };
 
 export const DEFAULT_JOB_POLL_INTERVAL_MS = 5_000;
@@ -70,7 +70,7 @@ function estimatedRunningProgress(job: ProgressJobLike, now = Date.now()): numbe
   return Math.min(0.9, Math.max(IN_PROCESS_PROGRESS, elapsed / (elapsed + 60_000)));
 }
 
-export function defaultProgressForStatus(job: ProgressJobLike, now = Date.now()): HermesJobProgress {
+export function defaultProgressForStatus(job: ProgressJobLike, now = Date.now()): NousJobProgress {
   const base = {
     elapsedMs: elapsedMs(job, now),
     pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS,
@@ -99,7 +99,7 @@ export function defaultProgressForStatus(job: ProgressJobLike, now = Date.now())
   return { ...base, phase: 'failed', progress: 1, message: 'Job not found.' };
 }
 
-export function normalizeProgress(job: ProgressJobLike, now = Date.now()): HermesJobProgress {
+export function normalizeProgress(job: ProgressJobLike, now = Date.now()): NousJobProgress {
   const fallback = defaultProgressForStatus(job, now);
   const progress = job.progress || {};
   return {
@@ -113,14 +113,14 @@ export function normalizeProgress(job: ProgressJobLike, now = Date.now()): Herme
   };
 }
 
-export function taskStatusFromJob(status: HermesJobStatus): HermesTaskStatus {
+export function taskStatusFromJob(status: NousJobStatus): NousTaskStatus {
   if (status === 'finished') return 'completed';
   if (status === 'cancelled') return 'cancelled';
   if (status === 'failed' || status === 'missing') return 'failed';
   return 'working';
 }
 
-export function taskViewForJob(job: ProgressJobLike, progress = normalizeProgress(job)): HermesTaskView {
+export function taskViewForJob(job: ProgressJobLike, progress = normalizeProgress(job)): NousTaskView {
   const createdAt = job.createdAt || new Date().toISOString();
   const lastUpdatedAt = job.updatedAt || job.finishedAt || job.startedAt || createdAt;
   return {
@@ -133,7 +133,7 @@ export function taskViewForJob(job: ProgressJobLike, progress = normalizeProgres
   };
 }
 
-export function enrichJobProgress<T extends ProgressJobLike>(job: T, now = Date.now()): T & { progress: HermesJobProgress; task: HermesTaskView; pollIntervalMs: number } {
+export function enrichJobProgress<T extends ProgressJobLike>(job: T, now = Date.now()): T & { progress: NousJobProgress; task: NousTaskView; pollIntervalMs: number } {
   const progress = normalizeProgress(job, now);
   return {
     ...job,

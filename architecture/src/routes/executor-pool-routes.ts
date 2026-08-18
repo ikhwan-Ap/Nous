@@ -12,7 +12,7 @@ export interface ExecutorRouteContext {
   getPersistedExecutorJob: (id: string) => Promise<Record<string, unknown> | null>;
   allowedOrigins: string[];
   maxBodyBytes?: number;
-  hermesRoot?: string;
+  nousRoot?: string;
   databaseUrl?: string;
   composeRateLimited?: (req: IncomingMessage) => boolean;
   resolveSession?: (req: IncomingMessage, body: any, opts: { autoInit: boolean }) => Promise<{ projectSlug: string }>;
@@ -26,7 +26,7 @@ export interface ExecutorRouteContext {
     safeExecutor: boolean;
     commands: string[];
     repoRoot: string;
-    hermesRoot: string;
+    nousRoot: string;
     runId: string;
     projectSlug: string;
     externalWorkers: boolean;
@@ -69,7 +69,7 @@ function normalizeWorkerTools(value: unknown): ExternalWorkerTool[] | undefined 
 }
 
 async function handleRun(req: IncomingMessage, res: ServerResponse, ctx: ExecutorRouteContext) {
-  if (!ctx.composeRateLimited || !ctx.resolveSession || !ctx.sanitizePromptInjection || !ctx.runExecutorPool || !ctx.persistExecutorPoolRun || !ctx.hermesRoot) return false;
+  if (!ctx.composeRateLimited || !ctx.resolveSession || !ctx.sanitizePromptInjection || !ctx.runExecutorPool || !ctx.persistExecutorPoolRun || !ctx.nousRoot) return false;
   if (ctx.composeRateLimited(req)) {
     json(req, res, ctx, 429, { error: { message: 'executor pool rate limit exceeded', type: 'rate_limit_error' } }, { 'Retry-After': '60' });
     return true;
@@ -93,8 +93,8 @@ async function handleRun(req: IncomingMessage, res: ServerResponse, ctx: Executo
       approvalScope,
       safeExecutor: body.safeExecutor === true,
       commands,
-      repoRoot: ctx.hermesRoot,
-      hermesRoot: ctx.hermesRoot,
+      repoRoot: ctx.nousRoot,
+      nousRoot: ctx.nousRoot,
       runId,
       projectSlug: resolved.projectSlug,
       externalWorkers: body.externalWorkers === true,

@@ -43,7 +43,7 @@ interface BrowserSelection {
   createdAt: string;
 }
 
-interface StoredHermesEvent {
+interface StoredNousEvent {
   id: string;
   eventType: string;
   source: string;
@@ -62,7 +62,7 @@ interface EvidenceResponse {
 }
 
 interface ActivityResponse {
-  events: StoredHermesEvent[];
+  events: StoredNousEvent[];
   count: number;
 }
 
@@ -407,7 +407,7 @@ export function TasksPage() {
     return (
       <ErrorAlert
         title="Tasks unavailable"
-        message="Browser task API is not available or database is disconnected. Ensure Hermes backend is running with HERMES_DATABASE_URL set."
+        message="Browser task API is not available or database is disconnected. Ensure Nous backend is running with NOUS_DATABASE_URL set."
       />
     );
   }

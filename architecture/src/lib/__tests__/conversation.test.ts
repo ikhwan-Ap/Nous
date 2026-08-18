@@ -52,29 +52,29 @@ test('resolveConversationTopic locks a stable project topic', () => {
   assert.equal(state.ambiguous, false);
 });
 
-test('resolveConversationTopic detects project -> hermes_meta shift', () => {
+test('resolveConversationTopic detects project -> nous_meta shift', () => {
   const messages: ConversationMessage[] = [
     userMsg('cek role rbac cashier permissions.json backend'),
     asstMsg('...'),
     userMsg('cek stock inventory product backend'),
     asstMsg('...'),
-    userMsg('sekarang jelaskan project isolation dan topic lock hermes'),
+    userMsg('sekarang jelaskan project isolation dan topic lock nous'),
   ];
   const state = resolveConversationTopic({
     messages,
-    question: 'sekarang jelaskan project isolation dan topic lock hermes',
+    question: 'sekarang jelaskan project isolation dan topic lock nous',
     projectSlug: 'my-monorepo',
   });
-  assert.equal(state.currentTopic, 'hermes_meta');
+  assert.equal(state.currentTopic, 'nous_meta');
   assert.equal(state.priorTopic, 'project');
   assert.equal(state.topicShifted, true);
-  assert.match(formatTopicShiftBanner(state), /Topic shift detected: project → hermes_meta/);
+  assert.match(formatTopicShiftBanner(state), /Topic shift detected: project → nous_meta/);
 });
 
 test('resolveConversationTopic returns scope options when current question is ambiguous', () => {
   const state = resolveConversationTopic({
-    messages: [userMsg('runtime hermes vs rbac cashier permissions.json backend SmartPOS')],
-    question: 'runtime hermes vs rbac cashier permissions.json backend SmartPOS',
+    messages: [userMsg('runtime nous vs rbac cashier permissions.json backend SmartPOS')],
+    question: 'runtime nous vs rbac cashier permissions.json backend SmartPOS',
     projectSlug: 'my-monorepo',
   });
   assert.equal(state.ambiguous, true);

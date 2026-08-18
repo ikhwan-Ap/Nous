@@ -16,9 +16,9 @@ import dotenv from 'dotenv';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-const HERMES_ROOT = process.env.HERMES_ROOT || resolve(__dirname, '..', '..', '..');
-process.env.HERMES_ROOT = HERMES_ROOT;
-dotenv.config({ path: resolve(HERMES_ROOT, '.env'), quiet: true });
+const NOUS_ROOT = process.env.NOUS_ROOT || resolve(__dirname, '..', '..', '..');
+process.env.NOUS_ROOT = NOUS_ROOT;
+dotenv.config({ path: resolve(NOUS_ROOT, '.env'), quiet: true });
 
 import { writeExecutorJobStatus } from './lib/persistence/executor-dispatch.js';
 import { runExecutorPool, type WorkerPatch } from './lib/persistence/executor-pool.js';
@@ -39,7 +39,7 @@ type RunnerInput = {
   safeExecutor: boolean;
   commands?: string[];
   repoRoot: string;
-  hermesRoot?: string;
+  nousRoot?: string;
   runId?: string;
   projectSlug: string;
   externalWorkers?: boolean;
@@ -103,7 +103,7 @@ async function main(): Promise<void> {
       safeExecutor: input.safeExecutor,
       commands: input.commands,
       repoRoot: input.repoRoot,
-      hermesRoot: input.hermesRoot || HERMES_ROOT,
+      nousRoot: input.nousRoot || NOUS_ROOT,
       runId: input.runId,
       projectSlug: input.projectSlug,
       externalWorkers: input.externalWorkers,

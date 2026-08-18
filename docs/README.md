@@ -13,7 +13,7 @@ Current product documentation. No historical ledgers or superseded plans are adv
 
 | Document | Purpose |
 |---|---|
-| `architecture/HERMES_LIVING_ARCHITECTURE.md` | Current runtime architecture reference |
+| `architecture/NOUS_LIVING_ARCHITECTURE.md` | Current runtime architecture reference |
 
 ## MCP reference
 
@@ -31,7 +31,7 @@ Current product documentation. No historical ledgers or superseded plans are adv
 
 | Document | Purpose |
 |---|---|
-| `plans/contracts/HERMES_LIFECYCLE_CONTRACT_V1.md` | Lifecycle contract (v1) |
+| `plans/contracts/NOUS_LIFECYCLE_CONTRACT_V1.md` | Lifecycle contract (v1) |
 | `plans/contracts/CLAUDE_CODE_HOST_ADAPTER_V1.md` | Claude Code host adapter contract |
 | `plans/contracts/NOUS_ARTIFACT_POINTER_V1.md` | Artifact pointer contract |
 | `plans/contracts/OMNI_EXPERIMENT_CONTRACT_V1.md` | Omni experiment contract |

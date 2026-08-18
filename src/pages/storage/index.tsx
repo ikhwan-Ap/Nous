@@ -121,7 +121,7 @@ export function StoragePage() {
       {/* Install Info */}
       <Card>
         <CardHeader>
-          <CardTitle>Hermes Install (global)</CardTitle>
+          <CardTitle>Nous Install (global)</CardTitle>
         </CardHeader>
         <CardContent>
           <Table>
@@ -144,7 +144,7 @@ export function StoragePage() {
             </TableBody>
           </Table>
           <p className="text-xs text-muted-foreground mt-2">
-            These flags describe Hermes install itself. They do not change per project.
+            These flags describe Nous install itself. They do not change per project.
           </p>
         </CardContent>
       </Card>
@@ -182,7 +182,7 @@ export function StoragePage() {
               <li><b>projects/&lt;slug&gt;/runtime/audit/ledger.jsonl</b> — canonical audit</li>
               <li><b>projects/&lt;slug&gt;/runtime/evidence/*</b> — tool/composer evidence</li>
               <li><b>projects/&lt;slug&gt;/runtime/registry/*</b> — registry indexes</li>
-              <li><b>Hermes/*</b> — global/generated compatibility area</li>
+              <li><b>Nous/*</b> — global/generated compatibility area</li>
               <li><b>audit/ledger.jsonl</b> — generated aggregate (legacy)</li>
             </ul>
           </CardContent>

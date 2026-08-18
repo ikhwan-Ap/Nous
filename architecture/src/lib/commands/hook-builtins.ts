@@ -2,9 +2,9 @@ import { hooks } from './hooks.js';
 import { recordCriticFeedback } from '../composer/feedback-loop.js';
 import { createMemoryPostToolHandler, isMemoryAutoHookEnabled } from './memory-hook.js';
 
-// ponytail: hermesRoot passed via payload when available; fallback to env
-function resolveHermesRoot(payload: { hermesRoot?: string }): string {
-  return payload.hermesRoot || process.env.HERMES_ROOT || '';
+// ponytail: nousRoot passed via payload when available; fallback to env
+function resolveNousRoot(payload: { nousRoot?: string }): string {
+  return payload.nousRoot || process.env.NOUS_ROOT || '';
 }
 
 export function registerBuiltinHooks() {
@@ -16,21 +16,21 @@ export function registerBuiltinHooks() {
     console.log(`[Hook] pre_tool: ${payload.toolName}`);
   });
 
-  hooks.register('post_tool', async (payload: { toolName: string; result: any; hermesRoot?: string }) => {
+  hooks.register('post_tool', async (payload: { toolName: string; result: any; nousRoot?: string }) => {
     console.log(`[Hook] post_tool: ${payload.toolName}`);
   });
 
-  // Selective memory auto-hook (fail-closed: HERMES_MEMORY_AUTO_HOOK default false)
+  // Selective memory auto-hook (fail-closed: NOUS_MEMORY_AUTO_HOOK default false)
   hooks.register(
     'post_tool',
     createMemoryPostToolHandler({
-      defaultProjectSlug: process.env.HERMES_PROJECT_SLUG || 'hermes',
+      defaultProjectSlug: process.env.NOUS_PROJECT_SLUG || 'nous',
     }),
   );
 
   // Startup visibility (does not enable the hook)
   if (isMemoryAutoHookEnabled()) {
-    console.log('[Hook] memory_auto: HERMES_MEMORY_AUTO_HOOK=on (selective retain/checkpoint)');
+    console.log('[Hook] memory_auto: NOUS_MEMORY_AUTO_HOOK=on (selective retain/checkpoint)');
   }
 
   hooks.register('pre_executor', async (payload: { commands: string[]; patches: any[] }) => {
@@ -39,15 +39,15 @@ export function registerBuiltinHooks() {
 
   // Feedback loop: capture critic findings for pattern analysis
   hooks.register('post_critic', async (payload: { 
-    hermesRoot?: string;
+    nousRoot?: string;
     findings: Array<{ issue: string; file?: string; severity?: string }>;
   }) => {
-    const hermesRoot = resolveHermesRoot(payload);
-    if (!hermesRoot || !payload.findings?.length) return;
+    const nousRoot = resolveNousRoot(payload);
+    if (!nousRoot || !payload.findings?.length) return;
     
     for (const finding of payload.findings.slice(0, 10)) {
       try {
-        const result = recordCriticFeedback(hermesRoot, {
+        const result = recordCriticFeedback(nousRoot, {
           issue: finding.issue,
           file: finding.file,
         });

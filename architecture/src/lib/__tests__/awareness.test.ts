@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { answerWithHermesV2 } from '../core/orchestrator.js';
+import { answerWithNousV2 } from '../core/orchestrator.js';
 import { deriveAwareness } from '../core/orchestrator-answer-utils.js';
 import { isSmallTalk } from '../conversation/small-talk.js';
 
 function fakeRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-awareness-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-awareness-'));
   mkdirSync(join(root, 'projects', 'my-monorepo', 'business_flow_briefs'), { recursive: true });
   mkdirSync(join(root, 'projects', 'my-monorepo', 'md_validation', 'clean_summaries'), { recursive: true });
   writeFileSync(join(root, 'projects', 'my-monorepo', 'business_flow_briefs', 'rbac.md'), '# RBAC\n## Verdict Rules\n```txt\nRead-only audit: allowed_read_only\n```\nRBAC role cashier permission policy.\n');
@@ -71,15 +71,15 @@ test('isSmallTalk: rejects real questions even if they start with a greeting', (
 test('matrix: small-talk path emits SMALL_TALK awareness without using LLM', async () => {
   const root = fakeRoot();
   const counter = fakeLlm();
-  const result = await answerWithHermesV2('halo', { hermesRoot: root, databaseUrl: '', projectSlug: 'my-monorepo', llm: counter.client });
+  const result = await answerWithNousV2('halo', { nousRoot: root, databaseUrl: '', projectSlug: 'my-monorepo', llm: counter.client });
   assert.equal(result.awareness, 'SMALL_TALK');
   assert.equal(result.llmUsed, false);
 });
 
 test('matrix: ambiguous query asks for scope and is NEEDS_CLARIFICATION', async () => {
   const root = fakeRoot();
-  const result = await answerWithHermesV2('runtime hermes vs rbac cashier permissions.json backend SmartPOS', {
-    hermesRoot: root, databaseUrl: '', projectSlug: 'my-monorepo', llm: noLlm,
+  const result = await answerWithNousV2('runtime nous vs rbac cashier permissions.json backend SmartPOS', {
+    nousRoot: root, databaseUrl: '', projectSlug: 'my-monorepo', llm: noLlm,
   });
   assert.equal(result.awareness, 'NEEDS_CLARIFICATION');
   assert.equal(result.needsScopeChoice, true);
@@ -87,8 +87,8 @@ test('matrix: ambiguous query asks for scope and is NEEDS_CLARIFICATION', async 
 
 test('matrix: project query without LLM produces project-flagged awareness', async () => {
   const root = fakeRoot();
-  const result = await answerWithHermesV2('cek role rbac cashier permissions backend', {
-    hermesRoot: root, databaseUrl: '', projectSlug: 'my-monorepo', llm: noLlm,
+  const result = await answerWithNousV2('cek role rbac cashier permissions backend', {
+    nousRoot: root, databaseUrl: '', projectSlug: 'my-monorepo', llm: noLlm,
   });
   assert.notEqual(result.awareness, 'DOESNT_KNOW');
   assert.equal(result.sourceType !== 'llm_general', true);
@@ -97,8 +97,8 @@ test('matrix: project query without LLM produces project-flagged awareness', asy
 test('matrix: off-topic with LLM auto-escalates to llm_general source', async () => {
   const root = fakeRoot();
   const counter = fakeLlm('[LLM: mock]\nIni jawaban umum.');
-  const result = await answerWithHermesV2('apa itu vibe coding', {
-    hermesRoot: root, databaseUrl: '', projectSlug: 'my-monorepo', llm: counter.client,
+  const result = await answerWithNousV2('apa itu vibe coding', {
+    nousRoot: root, databaseUrl: '', projectSlug: 'my-monorepo', llm: counter.client,
   });
   assert.equal(result.awareness, 'GENERAL_KNOWLEDGE');
   assert.equal(result.llmUsed, true);

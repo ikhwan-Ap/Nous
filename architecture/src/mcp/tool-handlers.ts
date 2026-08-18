@@ -3,7 +3,7 @@
  *
  * Batch history:
  *   R2B.1: 8 low-dependency handlers (no LLM/artifact/executor)
- *   R2B.2: Wired into hermes-mcp-server.ts via McpHandlerContext
+ *   R2B.2: Wired into nous-mcp-server.ts via McpHandlerContext
  *   R2B.3: 8 repo tool handlers (repo_status..repo_search)
  *   R2B.4: 9 context/memory/LLM handlers (governance_memory_search..project_brief)
  *
@@ -13,7 +13,7 @@
 import { resolve, join, normalize, isAbsolute } from 'path';
 import type { McpHandlerContext, McpToolArgs, McpToolHandler } from './handler-context.js';
 import type { SubjectProject } from '../lib/tools/project-context-router.js';
-import { projectRoot } from '../lib/core/domain.js';
+import { projectRoot, isKnownProject } from '../lib/core/domain.js';
 import {
   classifyProjectContext,
   projectContextRetrievalFailureMessage,
@@ -24,7 +24,8 @@ import {
   lookupClassification,
   isPathBlockedByClassification,
 } from '../lib/search/registry-index.js';
-import { actionGate, type ActionGateFlowConfig } from '../lib/tools/action-gate.js';
+import { looksLikeSecretPath } from '../lib/security/redaction.js';
+import { cliGate } from '../lib/tools/action-gate.js';
 import { classifyMission } from '../lib/tools/mission-classifier.js';
 import { runtimeStateSummary } from '../lib/core/runtime-state.js';
 import {
@@ -42,7 +43,7 @@ import { searchSourcesForTopic, searchSources, buildContext, aggregateConfidence
 import { isSmallTalk } from '../lib/conversation/small-talk.js';
 import { critique } from '../lib/composer/critic.js';
 import { recordLlmMetric } from '../lib/server/llm-metrics.js';
-import { storeFeedback, storeKnowledge, classifyDomain, recallMemory, scanPriorWork, trustTier, memoryStats } from '../lib/conversation/memory.js';
+import { storeFeedback, storeKnowledge, classifyDomain, recallMemory, trustTier, memoryStats } from '../lib/conversation/memory.js';
 import { buildContextPack, buildContextPackAsync, summarizeContextPack, type ContextPackRole } from '../lib/context/context-pack.js';
 import { routeTask } from '../lib/tools/task-router.js';
 import { getTaskIndex, summarizeTaskIndex, buildProjectBrief, formatProjectBrief } from '../lib/tools/task-source.js';
@@ -99,11 +100,11 @@ import {
   connectBrowser,
   disconnectBrowser,
   browserStatus,
-  takeScreenshot,
   navigateBrowser,
   clickElement,
   typeIntoElement,
   readPageContent,
+  getSessionTargets,
 } from '../lib/browser/engine.js';
 import {
   getLatestUnconsumedSelection,
@@ -131,7 +132,7 @@ import { DEFAULTS } from '../lib/core/runtime-config.js';
 
 export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpToolHandler> {
 
-  // ── Repo-tool helpers (extracted from hermes-mcp-server.ts) ──
+  // ── Repo-tool helpers (extracted from nous-mcp-server.ts) ──
 
   function projectSlugFromArgs(args: McpToolArgs): string {
     const slug = typeof args.projectSlug === 'string' ? args.projectSlug.trim() : '';
@@ -142,13 +143,15 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
   function resolveProjectCwd(projectSlug: string): string {
     if (projectSlug === ctx.projectSlug) return ctx.monorepoRoot;
+    // Registered projects only — otherwise any sibling checkout name resolves.
+    if (!isKnownProject(projectSlug)) throw new Error(`unknown projectSlug: ${projectSlug}`);
     // Check runtime profile first (supports external paths)
     const profileRoot = projectRoot(projectSlug);
     if (profileRoot && existsSync(profileRoot)) return profileRoot;
     // Fallback: sibling or projects subfolder
     const candidates = [
-      resolve(ctx.hermesRoot, '..', projectSlug),
-      resolve(ctx.hermesRoot, 'projects', projectSlug),
+      resolve(ctx.nousRoot, '..', projectSlug),
+      resolve(ctx.nousRoot, 'projects', projectSlug),
     ];
     const found = candidates.find((p) => existsSync(p));
     if (!found) throw new Error(`project root not found for slug: ${projectSlug}`);
@@ -172,7 +175,9 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
   }
 
   function registryGatePath(path: string, projectSlug: string): { blocked: boolean; reason?: string; classification?: unknown } {
-    const idx = getRegistryIndex(ctx.hermesRoot, projectSlug);
+    // Registry classification fails open for unregistered paths, so deny secret-shaped paths first.
+    if (looksLikeSecretPath(path)) return { blocked: true, reason: 'blocked_secret_path' };
+    const idx = getRegistryIndex(ctx.nousRoot, projectSlug);
     const classification = lookupClassification(idx, path);
     const allowSensitive = (classification?.authorityLevel ?? 99) <= 2 && classification?.lifecycle === 'active';
     const blocked = isPathBlockedByClassification(classification, { allowSensitive });
@@ -180,7 +185,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
     return { blocked: false, classification };
   }
 
-  // ── R2B.4 helpers (extracted from hermes-mcp-server.ts) ──
+  // ── R2B.4 helpers (extracted from nous-mcp-server.ts) ──
 
   function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
     const n = Number(value);
@@ -244,9 +249,9 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
   function contextPackOpts() {
     return {
-      hermesRoot: ctx.hermesRoot,
+      nousRoot: ctx.nousRoot,
       monorepoRoot: ctx.monorepoRoot,
-      hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+      nousMappingRoot: join(ctx.nousRoot, '..', 'nous-mapping', 'mapping'),
       projectSlug: ctx.projectSlug,
     };
   }
@@ -275,8 +280,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
     action_gate: (args: McpToolArgs) => {
       const action = String(args.action ?? '').trim();
       if (!action) throw new Error('action is required');
-      const verdict = actionGate(action, { flowBriefs: ctx.flowBriefs, flowFromText: ctx.flowFromText });
-      return { verdict: verdict ?? 'no_match', input: action };
+      return { verdict: cliGate(action), input: action };
     },
 
     mission_boundary_check: (args: McpToolArgs) => {
@@ -289,22 +293,12 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
     registry_lookup: (args: McpToolArgs) => {
       const path = String(args.path ?? '').trim();
       if (!path) throw new Error('path is required');
-      const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+      const idx = getRegistryIndex(ctx.nousRoot, ctx.projectSlug);
       const entry = lookupRegistry(idx, path);
       const classification = lookupClassification(idx, path);
       const allowSensitive = (classification?.authorityLevel ?? 99) <= 2 && classification?.lifecycle === 'active';
       const blocked = isPathBlockedByClassification(classification, { allowSensitive });
       return { entry, classification, blocked, hardBlocks: idx.hardBlocks };
-    },
-
-    list_briefs: () => {
-      const briefs = ctx.flowBriefs as ActionGateFlowConfig;
-      return Object.entries(briefs).map(([key, v]) => ({
-        topic: key,
-        label: v.label,
-        file: v.file,
-        aliases: ctx.flowAliases[key]?.source ?? null,
-      }));
     },
 
     // R2B.3 — Repo tools
@@ -393,18 +387,18 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       /** Default false — memory hybrid turns are continuity only, not evidence/PASS. */
       const includeMemoryTurns = args.includeMemoryTurns === true;
       const sources = searchSourcesForTopic({
-        hermesRoot: ctx.hermesRoot,
+        nousRoot: ctx.nousRoot,
         monorepoRoot: ctx.monorepoRoot,
-        hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+        nousMappingRoot: join(ctx.nousRoot, '..', 'nous-mapping', 'mapping'),
         projectSlug: ctx.projectSlug,
       }, 'project');
-      const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+      const idx = getRegistryIndex(ctx.nousRoot, ctx.projectSlug);
       const fileHits = searchSources(query, sources, limit * 2, idx);
       const authoritative = fileHits.filter((h) => h.trust !== 'unverified').slice(0, limit);
 
       // Hybrid: also search DB assistant_knowledge
       let dbHits: Array<{ path: string; trust: string; score: number; snippet: string; source: 'db' }> = [];
-      const dbUrl = process.env.HERMES_DATABASE_URL;
+      const dbUrl = process.env.NOUS_DATABASE_URL;
       if (dbUrl) {
         try {
           const { searchKnowledge } = await import('../lib/conversation/memory.js');
@@ -426,7 +420,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           const recall = await memoryRecall(
             { query, projectSlug: ctx.projectSlug, kind: 'turn', limit: Math.min(limit, 8) },
             {
-              hermesRoot: ctx.hermesRoot,
+              nousRoot: ctx.nousRoot,
               defaultProjectSlug: ctx.projectSlug,
               artifactRegistry: ctx.artifactRegistry,
             },
@@ -472,17 +466,17 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       if (!question || !answer) throw new Error('question and answer are required');
       const iterations = Math.max(0, Math.min(5, Number(args.iterations ?? 1)));
       const sources = searchSourcesForTopic({
-        hermesRoot: ctx.hermesRoot,
+        nousRoot: ctx.nousRoot,
         monorepoRoot: ctx.monorepoRoot,
-        hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+        nousMappingRoot: join(ctx.nousRoot, '..', 'nous-mapping', 'mapping'),
         projectSlug: ctx.projectSlug,
       }, 'project');
-      const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+      const idx = getRegistryIndex(ctx.nousRoot, ctx.projectSlug);
       const hits = searchSources(question, sources, 10, idx);
       const baseConfidence = aggregateConfidence(hits);
       const report = critique({ question, answer, hits, iterations, baseConfidence });
       await hooks.emit('post_critic', {
-        hermesRoot: ctx.hermesRoot,
+        nousRoot: ctx.nousRoot,
         question,
         answer,
         report,
@@ -506,12 +500,12 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       if (isWorkerFirstTier(synthSignal.tier) || synthSignal.avoidDirectLlm) {
         return synthesizeWorkerFirstRefusal(synthSignal);
       }
-      if (!ctx.llm.hasConfig()) throw new Error('Hermes LLM config (config/hermes-llm.json) not loaded');
+      if (!ctx.llm.hasConfig()) throw new Error('Nous LLM config (config/nous-llm.json) not loaded');
       if (isSmallTalk(question)) {
         return {
           role,
           model: ctx.llm.modelFor(role as any),
-          answer: 'Halo! Saya Hermes Assistant. Ada yang bisa saya bantu terkait project?',
+          answer: 'Halo! Saya Nous Assistant. Ada yang bisa saya bantu terkait project?',
           hadEvidence: false,
           llmUsed: false,
           awareness: 'SMALL_TALK',
@@ -526,16 +520,16 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         contextSource = 'compose_context';
       } else if (useEvidence) {
         const sources = searchSourcesForTopic({
-          hermesRoot: ctx.hermesRoot,
+          nousRoot: ctx.nousRoot,
           monorepoRoot: ctx.monorepoRoot,
-          hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+          nousMappingRoot: join(ctx.nousRoot, '..', 'nous-mapping', 'mapping'),
           projectSlug: ctx.projectSlug,
         }, 'project');
-        const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+        const idx = getRegistryIndex(ctx.nousRoot, ctx.projectSlug);
         const hits = searchSources(question, sources, 8, idx);
         const budgetChars = role === 'planner' ? 48000 : (role === 'architect' ? 60000 : 24000);
         context = buildContext(hits, budgetChars, { meta: false }) || 'No internal context found.';
-        const dbUrl = process.env.HERMES_DATABASE_URL || '';
+        const dbUrl = process.env.NOUS_DATABASE_URL || '';
         if (dbUrl) {
           try {
             const memoryDeps = { databaseUrl: dbUrl, projectSlug: ctx.projectSlug, topic: 'project' as const, minTrustTier: trustTier('promoted') };
@@ -544,12 +538,6 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
               context += '\n\n## Memory Recall\n' + `Topic: ${memoryHit.topic}\nQ: ${memoryHit.question}\nA: ${memoryHit.answer}`;
             }
           } catch { /* silently skip if DB fails */ }
-        }
-        if (args.includePriorWork === true) {
-          const priorWork = scanPriorWork(ctx.hermesRoot, question);
-          if (priorWork.length) {
-            context += '\n\n## Prior Work\n' + priorWork.map(p => `- ${p.source}: ${p.line}`).join('\n');
-          }
         }
         contextSource = 'internal';
       } else {
@@ -598,13 +586,11 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           estimatedTime: `${estimatedTimeSec}s`,
           cost,
           suggestion: cost === 'high'
-            ? 'Context > 100k. Consider narrowing scope or disabling includePriorWork.'
+            ? 'Context > 100k. Consider narrowing scope.'
             : cost === 'medium'
             ? 'Context > 40k. Chunking active for stability.'
             : 'Chunking active for large context.',
-          autoAction: cost === 'high' && args.includePriorWork === true
-            ? { type: 'reduce_scope', action: 'retry_with_includePriorWork_false', reason: 'Large context caused heavy chunking. Prior work added significant overhead.' }
-            : null,
+          autoAction: null,
         };
       })();
       const inputTokensEst = Math.round((question.length + context.length) / 4);
@@ -614,7 +600,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       recordLlmMetric({
         role: usedRole,
         model,
-        provider: 'hermes-composer',
+        provider: 'nous-composer',
         inputTokensEst,
         outputLength: outputTokensEst,
         latencyMs,
@@ -652,18 +638,18 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const source = String(args.source ?? 'nous').trim() || 'nous';
       if (!question || !answer) throw new Error('question and answer are required');
       const sources = searchSourcesForTopic({
-        hermesRoot: ctx.hermesRoot,
+        nousRoot: ctx.nousRoot,
         monorepoRoot: ctx.monorepoRoot,
-        hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+        nousMappingRoot: join(ctx.nousRoot, '..', 'nous-mapping', 'mapping'),
         projectSlug: ctx.projectSlug,
       }, 'project');
-      const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+      const idx = getRegistryIndex(ctx.nousRoot, ctx.projectSlug);
       const hits = searchSources(question, sources, 10, idx);
       const baseConfidence = aggregateConfidence(hits);
       const report = critique({ question, answer, hits, iterations: 0, baseConfidence });
-      const deps = { databaseUrl: process.env.HERMES_DATABASE_URL || '', projectSlug: ctx.projectSlug, topic: 'project' as const };
+      const deps = { databaseUrl: process.env.NOUS_DATABASE_URL || '', projectSlug: ctx.projectSlug, topic: 'project' as const };
       let stored = false;
-      if (report.verdict !== 'discuss_further' && report.confidence >= 50) {
+      if (report.verdict !== 'discuss_further' && !report.contradictionDetected && report.confidence >= 50) {
         await storeKnowledge(deps, {
           question,
           answer,
@@ -675,36 +661,36 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           llmModel: source,
           llmIterations: 0,
         });
-        stored = Boolean(process.env.HERMES_DATABASE_URL);
+        stored = Boolean(process.env.NOUS_DATABASE_URL);
       } else {
         await storeFeedback(deps, { question, priorAnswer: answer, feedbackType: 'reject', detail: `record_answer_learning rejected: ${report.verdict}/${report.confidence}` });
       }
-      return { stored, source, critique: report, baseConfidence, hitCount: hits.length, memoryConfigured: Boolean(process.env.HERMES_DATABASE_URL) };
+      return { stored, source, critique: report, baseConfidence, hitCount: hits.length, memoryConfigured: Boolean(process.env.NOUS_DATABASE_URL) };
     },
 
     llm_models: () => {
       const roles: Record<string, string> = {};
       for (const r of ctx.llmRoles) roles[r] = ctx.llm.modelFor(r as any);
-      const configPath = join(ctx.hermesRoot, 'config', 'hermes-llm.json');
+      const configPath = join(ctx.nousRoot, 'config', 'nous-llm.json');
       let configShape: Record<string, boolean> | null = null;
       try {
         const raw = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>;
         configShape = { providers: Boolean(raw.providers), models: Boolean(raw.models), limits: Boolean(raw.limits) };
       } catch { /* diagnostic only */ }
-      return { hasConfig: ctx.llm.hasConfig(), hermesRoot: ctx.hermesRoot, configPath, configShape, roles };
+      return { hasConfig: ctx.llm.hasConfig(), nousRoot: ctx.nousRoot, configPath, configShape, roles };
     },
 
     compose_context: async (args: McpToolArgs) => {
       const question = String(args.question ?? '').trim();
       if (!question) throw new Error('question is required');
       const role = (typeof args.role === 'string' ? args.role : 'planner') as ContextPackRole;
-      await hooks.emit('pre_context', { question, role, hermesRoot: ctx.hermesRoot, projectSlug: ctx.projectSlug });
+      await hooks.emit('pre_context', { question, role, nousRoot: ctx.nousRoot, projectSlug: ctx.projectSlug });
       const pack = await buildContextPackAsync({
         ...contextPackOpts(),
         userInput: question,
         role,
       });
-      await hooks.emit('compose_context', { question, role, hermesRoot: ctx.hermesRoot, projectSlug: ctx.projectSlug, pack });
+      await hooks.emit('compose_context', { question, role, nousRoot: ctx.nousRoot, projectSlug: ctx.projectSlug, pack });
       const route = routeTask({ userInput: question, mission: pack.mission.classification, evidence: pack.evidence.hits, memoryHit: false });
       const signal = detectSignal({
         question,
@@ -718,7 +704,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const workerFirstNote =
         'Worker-first: pack OK for HEAVY/CRITICAL/MECHANICAL, but incomplete without composer/executor. synthesize_with_role is hard-blocked — escalate to composer_chain / parallel_composer_chain / executor_* (poll job_status).';
       const mediumNote =
-        process.env.HERMES_P003_OPEN === 'true'
+        process.env.NOUS_P003_OPEN === 'true'
           ? 'Read-only routing plan. P-003 OPEN — execution allowed with review gate. MEDIUM single Q&A may use synthesize_with_role; escalate multi-file/audit/feature work to composer/executor.'
           : 'Read-only routing plan. Execution stays BLOCKED (P-003). MEDIUM single-perspective: pass `context` to synthesize_with_role. Multi-file review, audits, or “selesaikan fitur” → escalate to composer_chain / parallel_composer_chain / executor_*.';
       return {
@@ -751,7 +737,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
     },
 
     project_brief: (args: McpToolArgs) => {
-      const idx = getTaskIndex({ hermesRoot: ctx.hermesRoot, monorepoRoot: ctx.monorepoRoot });
+      const idx = getTaskIndex({ nousRoot: ctx.nousRoot, monorepoRoot: ctx.monorepoRoot });
       const limit = Math.max(1, Math.min(10, Number(args.limit) || 5));
       const brief = buildProjectBrief(idx, limit);
       const formatted = formatProjectBrief(brief);
@@ -767,7 +753,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           uncategorizedCount: brief.uncategorizedCount,
         },
         topTasks: brief.topTasks,
-        note: 'Hermes pre-processed task summary. Nous tinggal presentasi dengan bahasa natural. Jauh lebih hemat dari task_index(mode=full).',
+        note: 'Nous pre-processed task summary. Nous tinggal presentasi dengan bahasa natural. Jauh lebih hemat dari task_index(mode=full).',
       };
     },
 
@@ -779,17 +765,17 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const reviewedBy = String(args.reviewedBy || 'PM');
       const projectSlug = String(args.projectSlug || ctx.projectSlug);
 
-      if (action === 'stats') return getFeedbackStats(ctx.hermesRoot);
-      if (action === 'list') return { proposals: listPendingProposals(ctx.hermesRoot), candidates: await candidates.listDecisionCandidates({ projectSlug, status: typeof args.status === 'string' ? args.status : undefined, limit: Number(args.limit) || 50 }).catch((err) => ({ unavailable: true, error: err instanceof Error ? err.message : String(err) })) };
+      if (action === 'stats') return getFeedbackStats(ctx.nousRoot);
+      if (action === 'list') return { proposals: listPendingProposals(ctx.nousRoot), candidates: await candidates.listDecisionCandidates({ projectSlug, status: typeof args.status === 'string' ? args.status : undefined, limit: Number(args.limit) || 50 }).catch((err) => ({ unavailable: true, error: err instanceof Error ? err.message : String(err) })) };
 
       if (action === 'approve') {
         if (!proposalId) throw new Error('proposalId is required');
-        return approveProposal(ctx.hermesRoot, proposalId, reviewedBy);
+        return approveProposal(ctx.nousRoot, proposalId, reviewedBy);
       }
 
       if (action === 'reject') {
         if (!proposalId) throw new Error('proposalId is required');
-        return rejectProposal(ctx.hermesRoot, proposalId, reviewedBy);
+        return rejectProposal(ctx.nousRoot, proposalId, reviewedBy);
       }
 
       if (action === 'detect') {
@@ -813,7 +799,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         return candidates.editDecisionCandidate(proposalId, { title: args.title as string | undefined, summary: args.summary as string | undefined, proposedAction: args.proposedAction as string | undefined });
       }
 
-      if (action === 'migrate_legacy') return candidates.migrateLegacyFeedbackCandidates(ctx.hermesRoot, projectSlug);
+      if (action === 'migrate_legacy') return candidates.migrateLegacyFeedbackCandidates(ctx.nousRoot, projectSlug);
 
       if (action === 'link_artifact') {
         if (!proposalId) throw new Error('proposalId is required');
@@ -826,11 +812,11 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
     },
 
     governance_health_check: async (args: McpToolArgs) => {
-      const question = String(args.question ?? 'Hermes governance health check').trim();
-      const dbUrl = process.env.HERMES_DATABASE_URL || '';
+      const question = String(args.question ?? 'Nous governance health check').trim();
+      const dbUrl = process.env.NOUS_DATABASE_URL || '';
       const cache = getCacheStats();
-      const mem = dbUrl ? await memoryStats({ databaseUrl: dbUrl, projectSlug: ctx.projectSlug, topic: 'hermes_meta' }, { limit: 5 }) : null;
-      const recalled = dbUrl ? await recallMemory({ databaseUrl: dbUrl, projectSlug: ctx.projectSlug, topic: 'hermes_meta', allowUnknownFallback: true, minTrustTier: trustTier('llm_general') }, question) : null;
+      const mem = dbUrl ? await memoryStats({ databaseUrl: dbUrl, projectSlug: ctx.projectSlug, topic: 'nous_meta' }, { limit: 5 }) : null;
+      const recalled = dbUrl ? await recallMemory({ databaseUrl: dbUrl, projectSlug: ctx.projectSlug, topic: 'nous_meta', allowUnknownFallback: true, minTrustTier: trustTier('llm_general') }, question) : null;
       const pack = buildContextPack({
         ...contextPackOpts(),
         userInput: question,
@@ -905,7 +891,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const result = detectSignal({ question, inputSize: question.length, mission, route, projectSlug: ctx.projectSlug, sessionToken: 'mcp' });
       try {
         const { recordSignalDetection } = await import('../lib/analysis/audit-trail.js');
-        const dbUrl = process.env.HERMES_DATABASE_URL || '';
+        const dbUrl = process.env.NOUS_DATABASE_URL || '';
         if (dbUrl) await recordSignalDetection({ databaseUrl: dbUrl, projectSlug: ctx.projectSlug, sessionToken: 'mcp' }, result, question);
       } catch { /* audit non-blocking */ }
       return result;
@@ -924,19 +910,19 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       })).filter((h) => h.path);
       if (!normalizedHits.length) {
         const sources = searchSourcesForTopic({
-          hermesRoot: ctx.hermesRoot,
+          nousRoot: ctx.nousRoot,
           monorepoRoot: ctx.monorepoRoot,
-          hermesMappingRoot: join(ctx.hermesRoot, '..', 'hermes-mapping', 'mapping'),
+          nousMappingRoot: join(ctx.nousRoot, '..', 'nous-mapping', 'mapping'),
           projectSlug: ctx.projectSlug,
         }, 'project');
-        const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+        const idx = getRegistryIndex(ctx.nousRoot, ctx.projectSlug);
         normalizedHits = searchSources(question, sources, 12, idx);
       }
-      return reconcileHighRisk({ question, hits: normalizedHits, monorepoRoot: ctx.monorepoRoot, hermesRoot: ctx.hermesRoot, projectSlug: ctx.projectSlug });
+      return reconcileHighRisk({ question, hits: normalizedHits, monorepoRoot: ctx.monorepoRoot, nousRoot: ctx.nousRoot, projectSlug: ctx.projectSlug });
     },
 
     task_index: (args: McpToolArgs) => {
-      const idx = getTaskIndex({ hermesRoot: ctx.hermesRoot, monorepoRoot: ctx.monorepoRoot });
+      const idx = getTaskIndex({ nousRoot: ctx.nousRoot, monorepoRoot: ctx.monorepoRoot });
       const summary = summarizeTaskIndex(idx);
       const mode = (typeof args.mode === 'string' ? args.mode : 'active').toLowerCase();
       const layer = (typeof args.layer === 'string' ? args.layer : 'all').toLowerCase();
@@ -944,11 +930,11 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const q = typeof args.q === 'string' ? args.q.trim().toLowerCase() : '';
       const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
       const summaryBlock = {
-        hermes: summary.hermes,
+        nous: summary.nous,
         project: summary.project,
         projectActiveCount: summary.projectActive.length,
         projectDanglingCount: summary.projectDangling.length,
-        hermesActiveCount: idx.hermes.filter((r) => r.status === 'in_progress' || r.status === 'planned').length,
+        nousActiveCount: idx.nous.filter((r) => r.status === 'in_progress' || r.status === 'planned').length,
         duplicatesCount: idx.duplicates.length,
       };
       if (mode === 'summary') {
@@ -959,14 +945,14 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const slim = (r: any) => ({ id: r.id, title: r.title, status: r.status, rawStatus: r.rawStatus, owner: r.owner, layer: r.layer, recommended: r.recommended });
       if (mode === 'full') {
         const perLayerLimit = Math.max(1, Math.floor(limit / 2));
-        const hermesList = (layer === 'project' ? [] : idx.hermes).filter(passStatus).filter(passQ).slice(0, perLayerLimit).map(slim);
-        const projectList = (layer === 'hermes' ? [] : idx.project).filter(passStatus).filter(passQ).slice(0, perLayerLimit).map(slim);
-        return { mode: 'full', summary: summaryBlock, hermes: hermesList, project: projectList, duplicates: idx.duplicates, filters: { status: statusFilter || null, layer, q: q || null, limit }, truncated: { hermes: idx.hermes.length > hermesList.length, project: idx.project.length > projectList.length } };
+        const nousList = (layer === 'project' ? [] : idx.nous).filter(passStatus).filter(passQ).slice(0, perLayerLimit).map(slim);
+        const projectList = (layer === 'nous' ? [] : idx.project).filter(passStatus).filter(passQ).slice(0, perLayerLimit).map(slim);
+        return { mode: 'full', summary: summaryBlock, nous: nousList, project: projectList, duplicates: idx.duplicates, filters: { status: statusFilter || null, layer, q: q || null, limit }, truncated: { nous: idx.nous.length > nousList.length, project: idx.project.length > projectList.length } };
       }
       const perLayerLimit = Math.max(1, Math.floor(limit / 2));
-      const hermesActive = (layer === 'project' ? [] : idx.hermes).filter((r) => r.status === 'in_progress' || r.status === 'planned').filter(passQ).slice(0, perLayerLimit).map(slim);
-      const projectActive = (layer === 'hermes' ? [] : summary.projectActive).filter(passQ).slice(0, perLayerLimit).map(slim);
-      return { mode: 'active', summary: summaryBlock, hermesActive, projectActive, hint: q ? null : 'Hasil disaring ke task aktif (in_progress + planned). Pakai mode=full untuk semua, atau q="kata" untuk filter.' };
+      const nousActive = (layer === 'project' ? [] : idx.nous).filter((r) => r.status === 'in_progress' || r.status === 'planned').filter(passQ).slice(0, perLayerLimit).map(slim);
+      const projectActive = (layer === 'nous' ? [] : summary.projectActive).filter(passQ).slice(0, perLayerLimit).map(slim);
+      return { mode: 'active', summary: summaryBlock, nousActive, projectActive, hint: q ? null : 'Hasil disaring ke task aktif (in_progress + planned). Pakai mode=full untuk semua, atau q="kata" untuk filter.' };
     },
 
     quiet_decision_lookup: async (args: McpToolArgs) => {
@@ -1022,7 +1008,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
     },
 
     registry_overview: () => {
-      const idx = getRegistryIndex(ctx.hermesRoot, ctx.projectSlug);
+      const idx = getRegistryIndex(ctx.nousRoot, ctx.projectSlug);
       const counts: Record<string, number> = { allow_default: 0, allow_task_specific: 0, block_default: 0, context_only: 0 };
       const sens: Record<string, number> = { restricted: 0, sensitive_topic: 0, internal: 0 };
       for (const cls of idx.byPathClass.values()) {
@@ -1046,12 +1032,12 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       if (!question) throw new Error('question is required');
       const role = (typeof args.role === 'string' ? args.role : 'planner') as ContextPackRole;
       const caseId = typeof args.caseId === 'string' ? args.caseId.trim() : undefined;
-      const dbUrl = process.env.HERMES_DATABASE_URL || '';
+      const dbUrl = process.env.NOUS_DATABASE_URL || '';
       const projectSlug = projectSlugFromArgs(args);
       const result = await runComposerChain({
         llm: ctx.llm,
         artifactRegistry: ctx.artifactRegistry,
-        hermesRoot: ctx.hermesRoot,
+        nousRoot: ctx.nousRoot,
         monorepoRoot: resolveProjectCwd(projectSlug),
         projectSlug,
         databaseUrl: dbUrl,
@@ -1109,7 +1095,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       ctx.artifactRegistry.approveNextRole(caseId);
       const manifest = ctx.artifactRegistry.getCase(caseId);
       try {
-        const dbUrl = process.env.HERMES_DATABASE_URL || '';
+        const dbUrl = process.env.NOUS_DATABASE_URL || '';
         if (dbUrl && beforeManifest) {
           const { recordPmOverrideEvent } = await import('../lib/analysis/audit-trail.js');
           await recordPmOverrideEvent({ databaseUrl: dbUrl, projectSlug: ctx.projectSlug, sessionToken: 'mcp' }, {
@@ -1136,20 +1122,20 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
     promote_to_evidence: async (args: McpToolArgs) => {
       const caseId = String(args.caseId ?? '').trim();
       if (!caseId) throw new Error('caseId is required');
-      const dbUrl = process.env.HERMES_DATABASE_URL || '';
+      const dbUrl = process.env.NOUS_DATABASE_URL || '';
       const memoryDeps = dbUrl ? { databaseUrl: dbUrl, projectSlug: ctx.projectSlug } : undefined;
       const result = await ctx.artifactRegistry.promoteToEvidence(caseId, memoryDeps);
       if (!result) throw new Error('Promotion failed. Case must be complete.');
       return {
         caseId,
         evidencePath: result.evidencePath,
-        hermesV2Injected: result.hermesV2Injected,
+        nousV2Injected: result.nousV2Injected,
         promoted: true,
         memory: { inserted: result.inserted, superseded: result.superseded },
         manifest: { status: result.manifest.status, promotedAt: result.manifest.promotedAt, artifactCount: result.manifest.artifacts.length },
-        note: result.hermesV2Injected
-          ? 'Evidence disimpan ke Hermes v2 memory. RecallMemory dan compose_context akan membaca di sesi berikutnya.'
-          : 'Evidence disalin ke project evidence registry. Hermes v2 memory tidak bisa di-inject (databaseUrl missing).',
+        note: result.nousV2Injected
+          ? 'Evidence disimpan ke Nous v2 memory. RecallMemory dan compose_context akan membaca di sesi berikutnya.'
+          : 'Evidence disalin ke project evidence registry. Nous v2 memory tidak bisa di-inject (databaseUrl missing).',
       };
     },
 
@@ -1165,7 +1151,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       return inspectEvidence(
         { caseId, path, artifactId, projectSlug, claimClass },
         {
-          hermesRoot: ctx.hermesRoot,
+          nousRoot: ctx.nousRoot,
           artifactRegistry: ctx.artifactRegistry,
           lookupArtifact: async (id) => {
             try {
@@ -1183,7 +1169,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         typeof args.projectSlug === 'string' && args.projectSlug.trim()
           ? args.projectSlug.trim()
           : ctx.projectSlug;
-      return mcpGraphifyStatus(ctx.hermesRoot, projectSlug);
+      return mcpGraphifyStatus(ctx.nousRoot, projectSlug);
     },
 
     graphify_query: async (args: McpToolArgs) => {
@@ -1196,7 +1182,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const folder = typeof args.folder === 'string' ? args.folder : undefined;
       const keyword = typeof args.keyword === 'string' ? args.keyword : undefined;
       const limit = typeof args.limit === 'number' ? args.limit : undefined;
-      return mcpGraphifyQuery(ctx.hermesRoot, { projectSlug, path, prefix, folder, keyword, limit });
+      return mcpGraphifyQuery(ctx.nousRoot, { projectSlug, path, prefix, folder, keyword, limit });
     },
 
     project_ensure: async (args: McpToolArgs) => {
@@ -1206,7 +1192,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const manualOverride = typeof args.manualOverride === 'string' ? args.manualOverride : undefined;
       return ensureProject(
         { slug, displayName, sourceRoot, manualOverride },
-        { hermesRoot: ctx.hermesRoot },
+        { nousRoot: ctx.nousRoot },
       );
     },
 
@@ -1228,7 +1214,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           : undefined;
       return memoryRetain(
         { content, projectSlug, sessionId, recordClass, title, metadata },
-        { hermesRoot: ctx.hermesRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
+        { nousRoot: ctx.nousRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
       );
     },
 
@@ -1255,7 +1241,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       return memoryCheckpoint(
         { content, projectSlug, sessionId, path, evidencePath, caseId, artifactId, recordClass, title, metadata },
         {
-          hermesRoot: ctx.hermesRoot,
+          nousRoot: ctx.nousRoot,
           defaultProjectSlug: ctx.projectSlug,
           artifactRegistry: ctx.artifactRegistry,
           lookupArtifact: async (id) => {
@@ -1277,9 +1263,10 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         args.kind === 'turn' || args.kind === 'checkpoint' || args.kind === 'any' ? args.kind : undefined;
       const limit = typeof args.limit === 'number' ? args.limit : undefined;
       const includeForgotten = args.includeForgotten === true;
+      const includeSupersededDecisionAuthority = args.includeSupersededDecisionAuthority === true;
       return memoryRecall(
-        { query, projectSlug, sessionId, kind, limit, includeForgotten },
-        { hermesRoot: ctx.hermesRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
+        { query, projectSlug, sessionId, kind, limit, includeForgotten, includeSupersededDecisionAuthority },
+        { nousRoot: ctx.nousRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
       );
     },
 
@@ -1288,7 +1275,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const lastN = typeof args.lastN === 'number' ? args.lastN : undefined;
       return memoryStatus(
         { projectSlug, lastN },
-        { hermesRoot: ctx.hermesRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
+        { nousRoot: ctx.nousRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
       );
     },
 
@@ -1302,7 +1289,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         args.kind === 'turn' || args.kind === 'checkpoint' || args.kind === 'any' ? args.kind : undefined;
       return memoryForgetPlan(
         { projectSlug, recordIds, olderThanDays, kind },
-        { hermesRoot: ctx.hermesRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
+        { nousRoot: ctx.nousRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
       );
     },
 
@@ -1316,7 +1303,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         args.kind === 'turn' || args.kind === 'checkpoint' || args.kind === 'any' ? args.kind : undefined;
       return memoryForgetApply(
         { projectSlug, recordIds, olderThanDays, kind },
-        { hermesRoot: ctx.hermesRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
+        { nousRoot: ctx.nousRoot, defaultProjectSlug: ctx.projectSlug, artifactRegistry: ctx.artifactRegistry },
       );
     },
 
@@ -1347,7 +1334,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         safeExecutor: safeExec,
         commands,
         repoRoot: targetRepoRoot,
-        hermesRoot: ctx.hermesRoot,
+        nousRoot: ctx.nousRoot,
         projectSlug: slug,
         externalWorkers: args.externalWorkers === true,
         workerCount: typeof args.workerCount === 'number' ? args.workerCount : undefined,
@@ -1388,7 +1375,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         safeExecutor: safeExec,
         commands,
         repoRoot: targetRepoRoot,
-        hermesRoot: ctx.hermesRoot,
+        nousRoot: ctx.nousRoot,
         projectSlug: slug,
         externalWorkers: args.externalWorkers === true,
         workerCount: typeof args.workerCount === 'number' ? args.workerCount : undefined,
@@ -1399,25 +1386,25 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
     executor_status: async (args: McpToolArgs) => {
       const jobId = String(args.jobId ?? '').trim();
       if (!jobId) throw new Error('jobId is required');
-      return getExecutorJobStatus(jobId, ctx.hermesRoot);
+      return getExecutorJobStatus(jobId, ctx.nousRoot);
     },
 
     executor_list: async (args: McpToolArgs) => {
       const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
-      return listExecutorJobs(ctx.hermesRoot, limit);
+      return listExecutorJobs(ctx.nousRoot, limit);
     },
 
     parallel_composer_status: async (args: McpToolArgs) => {
       const jobId = String(args.jobId ?? '').trim();
-      if (jobId) return await getComposerJobStatus(ctx.hermesRoot, jobId, { verbose: args.verbose === true });
+      if (jobId) return await getComposerJobStatus(ctx.nousRoot, jobId, { verbose: args.verbose === true });
       const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
-      return { jobs: await listComposerJobs(ctx.hermesRoot, limit) };
+      return { jobs: await listComposerJobs(ctx.nousRoot, limit) };
     },
 
     cancel_composer_job: async (args: McpToolArgs) => {
       const jobId = String(args.jobId ?? '').trim();
       if (!jobId) throw new Error('jobId is required');
-      return cancelComposerJob(ctx.hermesRoot, jobId);
+      return cancelComposerJob(ctx.nousRoot, jobId);
     },
 
     job_status: async (args: McpToolArgs) => {
@@ -1458,7 +1445,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
             task: null,
           });
         }
-        const cancelled = cancelComposerJob(ctx.hermesRoot, jobId);
+        const cancelled = cancelComposerJob(ctx.nousRoot, jobId);
         const status = mapAgentJobStatus(cancelled.status);
         const terminal = status === 'succeeded' || status === 'failed' || status === 'cancelled' || status === 'not_found';
         const errorCode =
@@ -1471,7 +1458,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           ok: cancelled.ok,
           ...(errorCode ? { errorCode } : {}),
           status,
-          percent: terminal ? 100 : null,
+          // not_found must never look like success (matches normalizeAgentJobStatus).
+          percent: terminal && status !== 'not_found' ? 100 : null,
           phase: null,
           message: cancelled.message,
           terminal,
@@ -1485,8 +1473,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
       if (mode === 'list' || !jobId) {
         const [composerJobs, executorJobs] = await Promise.all([
-          listComposerJobs(ctx.hermesRoot, limit),
-          Promise.resolve(listExecutorJobs(ctx.hermesRoot, limit)),
+          listComposerJobs(ctx.nousRoot, limit),
+          Promise.resolve(listExecutorJobs(ctx.nousRoot, limit)),
         ]);
         const jobs = mergeAndSortJobs(composerJobs, executorJobs, limit);
         return withNotifications({ jobs, mode: 'list' as const, limit });
@@ -1494,21 +1482,21 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
       const laneHint = resolveJobLaneHint(jobId, kind);
       if (laneHint === 'executor') {
-        return withNotifications(normalizeAgentJobStatus(getExecutorJobStatus(jobId, ctx.hermesRoot), 'executor'));
+        return withNotifications(normalizeAgentJobStatus(getExecutorJobStatus(jobId, ctx.nousRoot), 'executor'));
       }
       if (laneHint === 'composer') {
         return withNotifications(normalizeAgentJobStatus(
-          await getComposerJobStatus(ctx.hermesRoot, jobId, { verbose }),
+          await getComposerJobStatus(ctx.nousRoot, jobId, { verbose }),
           'composer',
         ));
       }
 
       // auto: composer first, then executor if missing
-      const composer = await getComposerJobStatus(ctx.hermesRoot, jobId, { verbose });
+      const composer = await getComposerJobStatus(ctx.nousRoot, jobId, { verbose });
       if (composer.status !== 'missing') {
         return withNotifications(normalizeAgentJobStatus(composer, 'composer'));
       }
-      return withNotifications(normalizeAgentJobStatus(getExecutorJobStatus(jobId, ctx.hermesRoot), 'executor'));
+      return withNotifications(normalizeAgentJobStatus(getExecutorJobStatus(jobId, ctx.nousRoot), 'executor'));
     },
 
     // ── R2B.5c — parallel_composer_chain ──
@@ -1627,7 +1615,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
               };
             }
             const frozen = freezeContextAtDispatch({
-              hermesRoot: ctx.hermesRoot,
+              nousRoot: ctx.nousRoot,
               projectSlug,
               caseId: dispatchCaseId,
               intentDigest,
@@ -1654,7 +1642,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           );
         }
         const dispatchResult = dispatchComposerJob({
-          hermesRoot: ctx.hermesRoot,
+          nousRoot: ctx.nousRoot,
           projectSlug,
           mode: requestedMode,
           question,
@@ -1684,8 +1672,8 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
       // Redirect to v2 HTTP server unless pmApproved or allowMcpHeavy
       if (!pmApproved && args.allowMcpHeavy !== true) {
-        const bind = process.env.HERMES_V2_BIND && process.env.HERMES_V2_BIND !== '0.0.0.0' ? process.env.HERMES_V2_BIND : '127.0.0.1';
-        const port = process.env.HERMES_V2_PORT || DEFAULTS.V2_PORT;
+        const bind = process.env.NOUS_V2_BIND && process.env.NOUS_V2_BIND !== '0.0.0.0' ? process.env.NOUS_V2_BIND : '127.0.0.1';
+        const port = process.env.NOUS_V2_PORT || DEFAULTS.V2_PORT;
         const endpoint = `http://${bind}:${port}/api/advisor/run`;
         const rolesRedirect = Array.isArray(args.roles) && args.roles.length > 0
           ? args.roles.map((r: unknown) => String(r)).filter(Boolean)
@@ -1725,7 +1713,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              ...(process.env.HERMES_V2_API_TOKEN ? { Authorization: `Bearer ${process.env.HERMES_V2_API_TOKEN}` } : {}),
+              ...(process.env.NOUS_V2_API_TOKEN ? { Authorization: `Bearer ${process.env.NOUS_V2_API_TOKEN}` } : {}),
             },
             body: JSON.stringify(body),
             signal: ctrl.signal,
@@ -1734,7 +1722,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           clearTimeout(fetchTimer);
           const isTimeout = fetchErr instanceof Error && fetchErr.name === 'AbortError';
           const msg = isTimeout
-            ? `parallel_composer_chain redirect timed out after ${fetchTimeoutMs}ms — v2 server at ${endpoint} unreachable or slow. Start v2 server: npm run hermes:v2:server, or pass allowMcpHeavy: true to run in-process.`
+            ? `parallel_composer_chain redirect timed out after ${fetchTimeoutMs}ms — v2 server at ${endpoint} unreachable or slow. Start v2 server: npm run nous:v2:server, or pass allowMcpHeavy: true to run in-process.`
             : `parallel_composer_chain redirect failed: ${fetchErr instanceof Error ? fetchErr.message : 'unknown error'}. Start v2 server or pass allowMcpHeavy: true.`;
           throw new Error(msg);
         }
@@ -1780,7 +1768,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         const result = await runProjectForensicsScan({
           question,
           projectSlug,
-          hermesRoot: ctx.hermesRoot,
+          nousRoot: ctx.nousRoot,
           monorepoRoot: resolveProjectCwd(projectSlug),
           llm: ctx.llm,
           targets,
@@ -1849,7 +1837,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
             workerTools: ['opencode'],
             projectSlug,
             repoRoot: resolveProjectCwd(projectSlug),
-            hermesRoot: ctx.hermesRoot,
+            nousRoot: ctx.nousRoot,
             commands: requestedCommands,
           }) : undefined;
         return {
@@ -1923,7 +1911,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           frozenProjectContext = idx >= 0 ? frozenSnap.context.slice(0, idx).trim() : frozenSnap.context;
         }
         const result = await runTaskSwarm({
-          hermesRoot: ctx.hermesRoot,
+          nousRoot: ctx.nousRoot,
           monorepoRoot: resolveProjectCwd(projectSlug),
           projectSlug,
           llm: ctx.llm,
@@ -1998,7 +1986,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
             workerTools: ['opencode'],
             projectSlug,
             repoRoot: resolveProjectCwd(projectSlug),
-            hermesRoot: ctx.hermesRoot,
+            nousRoot: ctx.nousRoot,
             commands: requestedCommands,
           }) : undefined;
         const fileReviewAggregate = { ...result.aggregate, executorReady: fileReviewExecutorReady };
@@ -2084,7 +2072,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         : (roles.length > 1 ? 2000 : 0);
 
       // Read parallel model mapping from config
-      const configPath = join(ctx.hermesRoot, 'config', 'hermes-llm.json');
+      const configPath = join(ctx.nousRoot, 'config', 'nous-llm.json');
       let parallelConfig: Record<string, string[]> = {};
       try {
         if (existsSync(configPath)) {
@@ -2123,7 +2111,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         modelFallbacks[role] = [diverseFallback, remainingFallback].filter((candidate): candidate is string => Boolean(candidate));
       }
 
-      const dbUrl = process.env.HERMES_DATABASE_URL || '';
+      const dbUrl = process.env.NOUS_DATABASE_URL || '';
       const caseId = typeof args.caseId === 'string' && args.caseId.trim()
         ? args.caseId.trim()
         : ctx.artifactRegistry.createCase(question, ctx.projectSlug);
@@ -2196,7 +2184,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
         runParallelComposerChain({
           llm: ctx.llm,
           artifactRegistry: ctx.artifactRegistry,
-          hermesRoot: ctx.hermesRoot,
+          nousRoot: ctx.nousRoot,
           monorepoRoot: resolveProjectCwd(projectSlug),
           projectSlug,
           databaseUrl: dbUrl,
@@ -2440,13 +2428,17 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
     },
 
     browser_connect: async (args) => {
-      const host = typeof args.host === 'string' ? args.host : '127.0.0.1';
-      const port = typeof args.port === 'number' ? args.port : 9222;
-      const wsEndpoint = typeof args.wsEndpoint === 'string' ? args.wsEndpoint : undefined;
-      return connectBrowser({ host, port, wsEndpoint, hermesRoot: ctx.hermesRoot, projectSlug: ctx.projectSlug });
+      if (Object.keys(args).some(k => ['host', 'port', 'wsEndpoint', 'controlledMarker'].includes(k))) {
+        return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'legacy attach arguments rejected', where: 'browser_connect' } };
+      }
+      return connectBrowser({ nousRoot: ctx.nousRoot, projectSlug: ctx.projectSlug });
     },
 
-    browser_disconnect: async () => disconnectBrowser(),
+    browser_disconnect: async (args) => {
+      const sid = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId : null;
+      if (!sid) return { ok: false, error: { code: 'SESSION_INVALID_ARGUMENT', message: 'sessionId is required for disconnect', where: 'browser_disconnect' } };
+      return disconnectBrowser({ sessionId: sid });
+    },
 
     browser_status: () => browserStatus(),
 
@@ -2474,36 +2466,75 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
     },
 
     browser_screenshot: async (args) => {
-      const selector = typeof args.selector === 'string' ? args.selector : undefined;
-      return takeScreenshot({ hermesRoot: ctx.hermesRoot, projectSlug: ctx.projectSlug, selector });
+      // Not implemented in stable MVP — uses digest capture instead
+      return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'Screenshot durable write removed. Use evidence digest via browser_read.', where: 'browser_screenshot' } };
     },
 
     browser_navigate: async (args) => {
       const url = typeof args.url === 'string' ? args.url : '';
-      const pmApproved = args.pmApproved === true;
-      if (!pmApproved) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'pmApproved must be true for browser_navigate', where: 'browser_navigate' } };
+      const sessionId = typeof args.sessionId === 'string' ? args.sessionId : '';
+      const targetId = typeof args.targetId === 'string' ? args.targetId : '';
       if (!url) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'url is required', where: 'browser_navigate' } };
-      return navigateBrowser(url);
+      if (!sessionId) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'sessionId is required', where: 'browser_navigate' } };
+      if (!targetId) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'targetId is required', where: 'browser_navigate' } };
+      const approval = typeof args.approvalId === 'string' && args.approvalId &&
+        typeof args.approvalOrigin === 'string' && args.approvalOrigin &&
+        typeof args.approvalAction === 'string' && args.approvalAction === 'navigate' &&
+        typeof args.approvalExpiresAt === 'string' && args.approvalExpiresAt ? {
+        approvalId: args.approvalId as string,
+        origin: args.approvalOrigin as string,
+        action: 'navigate' as const,
+        expiresAt: args.approvalExpiresAt as string,
+      } : undefined;
+      return navigateBrowser(url, { sessionId, targetId, approval });
     },
 
     browser_click: async (args) => {
       const selector = typeof args.selector === 'string' ? args.selector : '';
-      const pmApproved = args.pmApproved === true;
-      if (!pmApproved) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'pmApproved must be true for browser_click', where: 'browser_click' } };
+      const sessionId = typeof args.sessionId === 'string' ? args.sessionId : '';
+      const targetId = typeof args.targetId === 'string' ? args.targetId : '';
       if (!selector) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'selector is required', where: 'browser_click' } };
-      return clickElement(selector);
+      if (!sessionId) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'sessionId is required', where: 'browser_click' } };
+      if (!targetId) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'targetId is required', where: 'browser_click' } };
+      const approval = typeof args.approvalId === 'string' && args.approvalId &&
+        typeof args.approvalOrigin === 'string' && args.approvalOrigin &&
+        typeof args.approvalAction === 'string' && args.approvalAction === 'click' &&
+        typeof args.approvalExpiresAt === 'string' && args.approvalExpiresAt ? {
+        approvalId: args.approvalId as string,
+        origin: args.approvalOrigin as string,
+        action: 'click' as const,
+        expiresAt: args.approvalExpiresAt as string,
+      } : undefined;
+      return clickElement(selector, { sessionId, targetId, approval });
     },
 
     browser_type: async (args) => {
       const selector = typeof args.selector === 'string' ? args.selector : '';
       const text = typeof args.text === 'string' ? args.text : '';
-      const pmApproved = args.pmApproved === true;
-      if (!pmApproved) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'pmApproved must be true for browser_type', where: 'browser_type' } };
+      const sessionId = typeof args.sessionId === 'string' ? args.sessionId : '';
+      const targetId = typeof args.targetId === 'string' ? args.targetId : '';
       if (!selector) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'selector is required', where: 'browser_type' } };
-      return typeIntoElement(selector, text);
+      if (!sessionId) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'sessionId is required', where: 'browser_type' } };
+      if (!targetId) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'targetId is required', where: 'browser_type' } };
+      const approval = typeof args.approvalId === 'string' && args.approvalId &&
+        typeof args.approvalOrigin === 'string' && args.approvalOrigin &&
+        typeof args.approvalAction === 'string' && args.approvalAction === 'fill' &&
+        typeof args.approvalExpiresAt === 'string' && args.approvalExpiresAt ? {
+        approvalId: args.approvalId as string,
+        origin: args.approvalOrigin as string,
+        action: 'fill' as const,
+        expiresAt: args.approvalExpiresAt as string,
+      } : undefined;
+      return typeIntoElement(selector, text, { sessionId, targetId, approval });
     },
 
-    browser_read: async () => readPageContent(),
+    browser_read: async (args) => {
+      const sessionId = typeof args.sessionId === 'string' ? args.sessionId : '';
+      const targetId = typeof args.targetId === 'string' ? args.targetId : '';
+      if (!sessionId) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'sessionId is required', where: 'browser_read' } };
+      if (!targetId) return { ok: false, error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'targetId is required', where: 'browser_read' } };
+      return readPageContent({ sessionId, targetId });
+    },
 
     task_create: async (args) => {
       const selectionId = typeof args.selectionId === 'string' ? args.selectionId : '';
@@ -2512,7 +2543,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const priority = typeof args.priority === 'string' ? (args.priority as 'low' | 'normal' | 'high') : 'normal';
       const aggregatorCaseId = typeof args.aggregatorCaseId === 'string' ? args.aggregatorCaseId : undefined;
       const executorJobId = typeof args.executorJobId === 'string' ? args.executorJobId : undefined;
-      return createTask({ selectionId, instruction, createdBy, priority, aggregatorCaseId, executorJobId });
+      return createTask({ selectionId, instruction, createdBy, priority, aggregatorCaseId, executorJobId, projectSlug: ctx.projectSlug });
     },
 
     task_claim: async (args) => {
@@ -2521,13 +2552,13 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const agentName = typeof args.agentName === 'string' ? args.agentName : '';
       const sessionId = typeof args.sessionId === 'string' ? args.sessionId : '';
       const lockTtlMs = typeof args.lockTtlMs === 'number' ? args.lockTtlMs : undefined;
-      return claimTask({ taskId, agentId, agentName, sessionId, lockTtlMs });
+      return claimTask({ taskId, agentId, agentName, sessionId, lockTtlMs, projectSlug: ctx.projectSlug });
     },
 
     task_release: async (args) => {
       const taskId = typeof args.taskId === 'string' ? args.taskId : '';
       const sessionId = typeof args.sessionId === 'string' ? args.sessionId : '';
-      return releaseTask(taskId, sessionId);
+      return releaseTask(taskId, sessionId, ctx.projectSlug);
     },
 
     task_update_status: async (args) => {
@@ -2537,24 +2568,24 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       const currentStep = typeof args.currentStep === 'string' ? args.currentStep : undefined;
       const stepIndex = typeof args.stepIndex === 'number' ? args.stepIndex : undefined;
       const stepTotal = typeof args.stepTotal === 'number' ? args.stepTotal : undefined;
-      return updateTaskStatus({ taskId, sessionId, status, currentStep, stepIndex, stepTotal });
+      return updateTaskStatus({ taskId, sessionId, status, currentStep, stepIndex, stepTotal, projectSlug: ctx.projectSlug });
     },
 
     task_heartbeat: async (args) => {
       const taskId = typeof args.taskId === 'string' ? args.taskId : '';
       const sessionId = typeof args.sessionId === 'string' ? args.sessionId : '';
-      return heartbeat(taskId, sessionId);
+      return heartbeat(taskId, sessionId, ctx.projectSlug);
     },
 
     task_get: async (args) => {
       const taskId = typeof args.taskId === 'string' ? args.taskId : '';
-      return getTask(taskId);
+      return getTask(taskId, ctx.projectSlug);
     },
 
     task_list: async (args) => {
       const status = typeof args.status === 'string' ? (args.status as 'pending' | 'in_progress' | 'done' | 'problem' | 'blocked' | 'cancelled') : undefined;
       const limit = typeof args.limit === 'number' ? args.limit : 20;
-      return listTasks({ status, limit });
+      return listTasks({ status, limit, projectSlug: ctx.projectSlug });
     },
 
     task_append_activity: async (args) => {

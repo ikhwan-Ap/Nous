@@ -1,8 +1,8 @@
 import type { LifecycleEventEnvelope } from '../lifecycle/contracts.js';
 
-export const HERMES_EVENT_PAYLOAD_MAX_BYTES = 10 * 1024;
+export const NOUS_EVENT_PAYLOAD_MAX_BYTES = 10 * 1024;
 
-export type HermesEventType =
+export type NousEventType =
   | 'composer:started'
   | 'composer:role:complete'
   | 'composer:complete'
@@ -18,7 +18,7 @@ export type HermesEventType =
   | 'agent:task:problem'
   | 'agent:task:blocked';
 
-export type HermesEventSource =
+export type NousEventSource =
   | 'composer-dispatch'
   | 'task-swarm'
   | 'executor-pool'
@@ -28,7 +28,7 @@ export type HermesEventSource =
   | 'agent'
   | 'system';
 
-export type HermesEventSubjectType =
+export type NousEventSubjectType =
   | 'composer_case'
   | 'executor_job'
   | 'browser_selection'
@@ -36,22 +36,22 @@ export type HermesEventSubjectType =
   | 'agent_task'
   | 'system';
 
-export interface HermesEventInput<TPayload extends Record<string, unknown> = Record<string, unknown>> {
-  eventType: HermesEventType;
-  source: HermesEventSource;
+export interface NousEventInput<TPayload extends Record<string, unknown> = Record<string, unknown>> {
+  eventType: NousEventType;
+  source: NousEventSource;
   payload: TPayload;
-  subjectType?: HermesEventSubjectType;
+  subjectType?: NousEventSubjectType;
   subjectId?: string;
   taskId?: string;
   sessionId?: string;
   createdAt?: Date;
 }
 
-export type PersistableHermesEvent<TPayload extends Record<string, unknown> = Record<string, unknown>> =
-  | HermesEventInput<TPayload>
+export type PersistableNousEvent<TPayload extends Record<string, unknown> = Record<string, unknown>> =
+  | NousEventInput<TPayload>
   | LifecycleEventEnvelope;
 
-export interface StoredHermesEvent<TPayload = unknown> {
+export interface StoredNousEvent<TPayload = unknown> {
   id: string;
   eventType: string;
   source: string;
@@ -75,15 +75,15 @@ export interface StoredHermesEvent<TPayload = unknown> {
 }
 
 export type EventPersistResult =
-  | { ok: true; status: 'success'; eventId: string; event: PersistableHermesEvent }
+  | { ok: true; status: 'success'; eventId: string; event: PersistableNousEvent }
   | { ok: true; status: 'deduped'; eventId: string }
   | { ok: false; status: 'degraded' | 'failed'; error: string };
 
 export type PendingEventsResult =
-  | { ok: true; events: StoredHermesEvent[] }
+  | { ok: true; events: StoredNousEvent[] }
   | { ok: false; error: string };
 
-export const HERMES_EVENT_TYPES: readonly HermesEventType[] = [
+export const NOUS_EVENT_TYPES: readonly NousEventType[] = [
   'composer:started',
   'composer:role:complete',
   'composer:complete',
@@ -100,12 +100,12 @@ export const HERMES_EVENT_TYPES: readonly HermesEventType[] = [
   'agent:task:blocked',
 ];
 
-const HERMES_EVENT_TYPE_SET = new Set<string>(HERMES_EVENT_TYPES);
+const NOUS_EVENT_TYPE_SET = new Set<string>(NOUS_EVENT_TYPES);
 
-export function isHermesEventType(value: string): value is HermesEventType {
-  return HERMES_EVENT_TYPE_SET.has(value);
+export function isNousEventType(value: string): value is NousEventType {
+  return NOUS_EVENT_TYPE_SET.has(value);
 }
 
-export function isLifecycleEvent(event: PersistableHermesEvent): event is LifecycleEventEnvelope {
+export function isLifecycleEvent(event: PersistableNousEvent): event is LifecycleEventEnvelope {
   return 'schemaVersion' in event || 'idempotencyKey' in event;
 }

@@ -26,7 +26,7 @@ const ALL_KINDS = [...RESUME_DEPENDENCY_KINDS];
 /** Only these carry fingerprints and take probes; capsule_digest never does. */
 const PROBED_KINDS = [...RESUME_OBSERVABLE_KINDS];
 
-const ROOT = mkdtempSync(join(tmpdir(), 'hermes-resume-'));
+const ROOT = mkdtempSync(join(tmpdir(), 'nous-resume-'));
 after(() => rmSync(ROOT, { recursive: true, force: true }));
 
 /** Digest every probe agrees with, unless a test deliberately drifts one. */
@@ -44,9 +44,9 @@ function fullCapsule(overrides: Partial<ResumeCapsuleV1> = {}): ResumeCapsuleV1 
 let caseCounter = 0;
 function writeSnap(resume: ResumeCapsuleV1 | undefined, context = CONTEXT): ContextSnapshotV1 {
   caseCounter += 1;
-  return writeContextSnapshot(ROOT, 'hermes', {
+  return writeContextSnapshot(ROOT, 'nous', {
     caseId: `case-resume-${caseCounter}`,
-    projectSlug: 'hermes',
+    projectSlug: 'nous',
     intentDigest: 'abcd1234abcd1234',
     context,
     contextTruncated: false,
@@ -353,9 +353,9 @@ test('resume-verifier: throwing probe degrades instead of crashing resume', asyn
 // -------------------------------------------------------------- persistence
 
 test('resume-verifier: capsule and digest survive snapshot write/load round trip', async () => {
-  const written = writeContextSnapshot(ROOT, 'hermes', {
+  const written = writeContextSnapshot(ROOT, 'nous', {
     caseId: 'case-round-trip',
-    projectSlug: 'hermes',
+    projectSlug: 'nous',
     intentDigest: 'abcd1234abcd1234',
     context: CONTEXT,
     contextTruncated: false,
@@ -374,9 +374,9 @@ test('resume-verifier: capsule and digest survive snapshot write/load round trip
 });
 
 test('resume-verifier: snapshot without a capsule stays loadable and compatible', async () => {
-  const written = writeContextSnapshot(ROOT, 'hermes', {
+  const written = writeContextSnapshot(ROOT, 'nous', {
     caseId: 'case-no-capsule',
-    projectSlug: 'hermes',
+    projectSlug: 'nous',
     intentDigest: 'abcd1234abcd1234',
     context: CONTEXT,
     contextTruncated: false,

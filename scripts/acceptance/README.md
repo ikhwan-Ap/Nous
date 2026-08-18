@@ -12,14 +12,14 @@ Nous lifecycle integration tests run only against a disposable local PostgreSQL 
 | Data directory | OS temp `nous-acceptance-pg` |
 | Auth | trust, acceptable only for this local disposable cluster |
 
-The cluster uses installed PostgreSQL binaries. Set `HERMES_PG_BIN` only when they are not in a built-in PostgreSQL 16–18 location.
+The cluster uses installed PostgreSQL binaries. Set `NOUS_PG_BIN` only when they are not in a built-in PostgreSQL 16–18 location.
 
 ## Run
 
 ```bash
 npx tsx scripts/acceptance/local-pg.ts start
 
-HERMES_ACCEPTANCE_DATABASE_URL=postgresql://nous_acceptance:nous_acceptance_password@localhost:55433/nous_acceptance \
+NOUS_ACCEPTANCE_DATABASE_URL=postgresql://nous_acceptance:nous_acceptance_password@localhost:55433/nous_acceptance \
   npx tsx scripts/acceptance/run-acceptance.ts
 
 npx tsx scripts/acceptance/local-pg.ts stop
@@ -38,8 +38,8 @@ A `--suites` subset must name only built-in integration suites.
 
 ## Fail-closed invariants
 
-1. `HERMES_ACCEPTANCE_DATABASE_URL` is explicit and must resolve to loopback port `55433`, database `nous_acceptance`.
-2. A URL matching `HERMES_DATABASE_URL` or `HERMES_WORKER_DATABASE_URL` is rejected before connecting, even with different credentials.
+1. `NOUS_ACCEPTANCE_DATABASE_URL` is explicit and must resolve to loopback port `55433`, database `nous_acceptance`.
+2. A URL matching `NOUS_DATABASE_URL` or `NOUS_WORKER_DATABASE_URL` is rejected before connecting, even with different credentials.
 3. The runner never loads dotenv and blanks developer/worker URLs in child test processes.
 4. `architecture/db/schema.sql`, the code-owned event schema, and every migration are applied over a live isolated connection. File existence alone is not proof.
 5. Same-day migration dependencies use the tested explicit ordering in `run-acceptance.ts`.
@@ -51,8 +51,8 @@ A `--suites` subset must name only built-in integration suites.
 UJI EKO-1 is deliberately a separate, explicitly last acceptance command because it scans a project corpus rather than acting as an ordinary integration suite:
 
 ```bash
-HERMES_ROOT="$PWD" HERMES_PROJECT_SLUG=hermes \
-  HERMES_ACCEPTANCE_DATABASE_URL=postgresql://nous_acceptance:nous_acceptance_password@localhost:55433/nous_acceptance \
+NOUS_ROOT="$PWD" NOUS_PROJECT_SLUG=nous \
+  NOUS_ACCEPTANCE_DATABASE_URL=postgresql://nous_acceptance:nous_acceptance_password@localhost:55433/nous_acceptance \
   npm run acceptance:uji-eko-1
 ```
 

@@ -106,8 +106,8 @@ export function executionReadiness(): HandoffReadiness {
   const autonomous = isAutonomousAllowed();
   const executorWired = false; // hard-coded: A8 dry-run never executes.
   const reasons: string[] = [];
-  if (!runtime) reasons.push('HERMES_RUNTIME_ENABLED is not true.');
-  if (!autonomous) reasons.push('HERMES_AUTONOMOUS_ENABLED is not true (P-003).');
+  if (!runtime) reasons.push('NOUS_RUNTIME_ENABLED is not true.');
+  if (!autonomous) reasons.push('NOUS_AUTONOMOUS_ENABLED is not true (P-003).');
   if (!executorWired) reasons.push('Executor wiring is intentionally absent in dry-run build.');
   return { ready: false, reasons, hardGuards: { runtimeEnabled: runtime, autonomousAllowed: autonomous, executorWired } };
 }

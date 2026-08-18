@@ -14,8 +14,8 @@ import {
   projectEnsurePaths,
 } from '../persistence/project-ensure.js';
 
-function tempHermesRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-project-ensure-'));
+function tempNousRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), 'nous-project-ensure-'));
   mkdirSync(join(root, 'projects'), { recursive: true });
   return root;
 }
@@ -32,23 +32,23 @@ test('buildWorkspaceTemplate points to AGENTS.md and empty active plans', () => 
     slug: 'demo',
     displayName: 'Demo App',
     sourceRoot: 'D:/code/demo',
-    manualOverride: 'hermes',
+    manualOverride: 'nous',
     seededAt: '2026-08-06',
   });
   assert.match(md, /AGENTS\.md/);
   assert.match(md, /_\(none\)_/);
   assert.match(md, /project_ensure\/v1/);
   assert.match(md, /D:\/code\/demo/);
-  assert.match(md, /manualOverride: `hermes`/);
+  assert.match(md, /manualOverride: `nous`/);
 });
 
 test('ensureProject creates full tree and playbook (created=true)', async () => {
-  const root = tempHermesRoot();
+  const root = tempNousRoot();
   try {
     const result = await ensureProject(
       { slug: 'acme', displayName: 'Acme Co', sourceRoot: 'D:/acme' },
       {
-        hermesRoot: root,
+        nousRoot: root,
         upsertDb: async () => ({ status: 'skipped', note: 'db: skipped — test inject' }),
       },
     );
@@ -84,10 +84,10 @@ test('ensureProject creates full tree and playbook (created=true)', async () => 
 });
 
 test('ensureProject is idempotent: second call created=false, never deletes plans/evidence', async () => {
-  const root = tempHermesRoot();
+  const root = tempNousRoot();
   try {
     const deps = {
-      hermesRoot: root,
+      nousRoot: root,
       upsertDb: async () => ({ status: 'upserted' as const, note: 'db: upserted — test' }),
     };
 
@@ -136,12 +136,12 @@ test('ensureProject is idempotent: second call created=false, never deletes plan
 });
 
 test('ensureProject soft-fails DB error but still scaffolds FS', async () => {
-  const root = tempHermesRoot();
+  const root = tempNousRoot();
   try {
     const result = await ensureProject(
       { slug: 'nodb' },
       {
-        hermesRoot: root,
+        nousRoot: root,
         upsertDb: async () => ({
           status: 'error',
           note: 'db: error — connection refused; filesystem scaffold still applied',

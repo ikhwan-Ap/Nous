@@ -34,7 +34,7 @@ Memory is continuity only. It never closes acceptance, ratifies a decision, or p
 
 Automatic continuity belongs to the deterministic milestone worker. It writes only on meaningful projected transitions (`started|blocked|resumed|completed|decision ratified|evidence verified|session ended with progress`). Routine reads, polls, grep, and unchanged status produce no writes.
 
-The legacy `HERMES_MEMORY_AUTO_HOOK` post-tool writer is default-off compatibility behavior. Do not enable it on the neutral lifecycle path; doing so can duplicate milestone continuity.
+The legacy `NOUS_MEMORY_AUTO_HOOK` post-tool writer is default-off compatibility behavior. Do not enable it on the neutral lifecycle path; doing so can duplicate milestone continuity.
 
 ## Recall procedure
 

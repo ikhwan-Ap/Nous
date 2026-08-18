@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS decision_candidates (
   supersedes_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
   superseded_by_id TEXT REFERENCES decision_candidates(id) ON DELETE SET NULL,
   confidence NUMERIC(5,4) NOT NULL DEFAULT 0 CHECK (confidence >= 0 AND confidence <= 1),
-  created_by TEXT NOT NULL DEFAULT 'hermes',
+  created_by TEXT NOT NULL DEFAULT 'nous',
   approved_by TEXT,
   approved_at TIMESTAMPTZ,
   rejected_by TEXT,

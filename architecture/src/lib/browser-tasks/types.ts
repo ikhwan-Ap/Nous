@@ -21,6 +21,7 @@ export interface BrowserTask {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  projectId: string | null;
 }
 
 export interface CreateTaskInput {
@@ -30,6 +31,7 @@ export interface CreateTaskInput {
   createdBy: string;
   aggregatorCaseId?: string | null;
   executorJobId?: string | null;
+  projectSlug: string;
 }
 
 export interface ClaimTaskInput {
@@ -37,6 +39,7 @@ export interface ClaimTaskInput {
   agentId: string;
   agentName: string;
   sessionId: string;
+  projectSlug: string;
   lockTtlMs?: number;
 }
 
@@ -44,6 +47,7 @@ export interface UpdateTaskStatusInput {
   taskId: string;
   status: TaskStatus;
   sessionId: string;
+  projectSlug: string;
   currentStep?: string;
   stepIndex?: number;
   stepTotal?: number;

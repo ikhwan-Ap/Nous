@@ -7,8 +7,8 @@ function arg(name: string): string | undefined {
   return process.argv.find((item) => item.startsWith(prefix))?.slice(prefix.length);
 }
 
-const hermesRoot = process.env.HERMES_ROOT || process.cwd();
-const projectSlug = arg('project') || process.env.HERMES_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
+const nousRoot = process.env.NOUS_ROOT || process.cwd();
+const projectSlug = arg('project') || process.env.NOUS_PROJECT_SLUG || DEFAULTS.PROJECT_SLUG;
 const title = arg('title') || '';
 if (!title.trim()) {
   console.error('Missing required --title=...');
@@ -21,7 +21,7 @@ const commands = (arg('commands') || '').split(',').map((v) => v.trim()).filter(
 const verify = arg('verify');
 const runId = arg('runId');
 
-const event = recordImplementationEvent(hermesRoot, {
+const event = recordImplementationEvent(nousRoot, {
   projectSlug,
   kind,
   title: title.trim(),

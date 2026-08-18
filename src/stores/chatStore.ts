@@ -19,7 +19,7 @@ const welcomeMessage: ChatMessage = {
   id: 'welcome',
   role: 'assistant',
   type: 'text',
-  content: `👋 **Selamat datang di Hermes.**
+  content: `👋 **Selamat datang di Nous.**
 
 Beberapa hal yang bisa kamu tanyakan:
 • "Apa task yang pending?" — cek status kerja

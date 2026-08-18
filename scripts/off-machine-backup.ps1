@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-    Copy local Hermes backups to an off-machine target.
+    Copy local Nous backups to an off-machine target.
 #>
 
 [CmdletBinding()]
 param(
-    [string]$Target = $env:HERMES_OFFSITE_BACKUP_TARGET,
+    [string]$Target = $env:NOUS_OFFSITE_BACKUP_TARGET,
     [string]$Source,
     [switch]$DryRun
 )
@@ -32,7 +32,7 @@ function Add-AuditEvent {
 
 if (-not $Target) {
     Add-AuditEvent -Severity 'medium' -Summary 'off-machine backup target not configured' -Payload @{ source = $Source }
-    Write-Error 'HERMES_OFFSITE_BACKUP_TARGET is not set. PM must select NAS/S3/cloud target first.'
+    Write-Error 'NOUS_OFFSITE_BACKUP_TARGET is not set. PM must select NAS/S3/cloud target first.'
     exit 1
 }
 

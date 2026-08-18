@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 test('redactSecrets removes assignment-style secrets', () => {
-  const r = redactSecrets('HERMES_V2_API_TOKEN=abcdef0123456789xyz\nnormal text here');
-  assert.match(r.redacted, /HERMES_V2_API_TOKEN=\[REDACTED\]/);
+  const r = redactSecrets('NOUS_V2_API_TOKEN=abcdef0123456789xyz\nnormal text here');
+  assert.match(r.redacted, /NOUS_V2_API_TOKEN=\[REDACTED\]/);
   assert.ok(r.hits >= 1);
   assert.match(r.redacted, /normal text here/);
 });
@@ -107,9 +107,9 @@ test('validateEscalationChain detects cycle', () => {
 });
 
 test('llm chat legacy path accepts abort signal', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-llm-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-llm-'));
   mkdirSync(join(root, 'config'), { recursive: true });
-  writeFileSync(join(root, 'config', 'hermes-llm.json'), JSON.stringify({
+  writeFileSync(join(root, 'config', 'nous-llm.json'), JSON.stringify({
     providers: { local: { type: 'openai', baseUrl: 'https://example.test', apiKeyEnv: 'TEST_LLM_KEY' } },
     baseUrl: 'https://example.test',
     defaultModel: 'test-model',

@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  appendHermesEvent,
-  withHermesEventClient,
+  appendNousEvent,
+  withNousEventClient,
 } from '../events/store.js';
 import {
   validStoredProjection,
@@ -97,7 +97,7 @@ export type AchievementDeps = {
 };
 
 export type AchievementWorkerDeps = {
-  hermesRoot: string;
+  nousRoot: string;
   artifactRegistry: EvidenceInspectDeps['artifactRegistry'];
   lookupArtifact?: EvidenceInspectDeps['lookupArtifact'];
   inspectEvidence?: typeof inspectEvidence;
@@ -108,7 +108,7 @@ export type AchievementWorkerDeps = {
     input: MemoryCheckpointInput,
     deps: MemoryHybridDeps,
   ) => ReturnType<typeof memoryCheckpoint>;
-  appendHermesEvent?: (
+  appendNousEvent?: (
     event: LifecycleEventEnvelope,
   ) => Promise<EventPersistResult>;
   memory?: Pick<MemoryHybridDeps, 'getPool' | 'resolveProjectId'>;
@@ -150,9 +150,9 @@ export function createAchievementWorkerDeps(
 ): AchievementDeps {
   const inspect = deps.inspectEvidence ?? inspectEvidence;
   const checkpoint = deps.memoryCheckpoint ?? memoryCheckpoint;
-  const append = deps.appendHermesEvent ?? appendHermesEvent;
+  const append = deps.appendNousEvent ?? appendNousEvent;
   const resolveGitRev = deps.resolveGitRevision ?? (async (revision: string) => {
-    const result = nativeResolveGitRevision(deps.hermesRoot, revision);
+    const result = nativeResolveGitRevision(deps.nousRoot, revision);
     if (!result.ok) return result;
     return { ok: true, revision: result.revision };
   });
@@ -180,7 +180,7 @@ export function createAchievementWorkerDeps(
       const result: EvidenceInspectResult = await inspect(
         { ...parsed.input, claimClass: 'historical' },
         {
-          hermesRoot: deps.hermesRoot,
+          nousRoot: deps.nousRoot,
           artifactRegistry: deps.artifactRegistry,
           lookupArtifact: deps.lookupArtifact,
           now: deps.now?.(),
@@ -213,7 +213,7 @@ export function createAchievementWorkerDeps(
           mustRevalidate: true,
         },
       }, {
-        hermesRoot: deps.hermesRoot,
+        nousRoot: deps.nousRoot,
         defaultProjectSlug: request.projectSlug,
         artifactRegistry: deps.artifactRegistry,
         lookupArtifact: deps.lookupArtifact,
@@ -231,9 +231,9 @@ export function createAchievementWorkerDeps(
       };
     },
     movePlan: async ({ projectSlug, planPath }) =>
-      movePlanToAchieved(deps.hermesRoot, projectSlug, planPath),
+      movePlanToAchieved(deps.nousRoot, projectSlug, planPath),
     rollbackPlanMove: async ({ projectSlug, planPath }) =>
-      rollbackAchievedPlan(deps.hermesRoot, projectSlug, planPath),
+      rollbackAchievedPlan(deps.nousRoot, projectSlug, planPath),
     appendEvent: async (event) => {
       const result = await append(event);
       if (!result.ok) return { ok: false, error: result.error };
@@ -485,7 +485,7 @@ export async function achieveLifecyclePlanAtomic(
     };
   }
 
-  const result = await withHermesEventClient(async (client) => {
+  const result = await withNousEventClient(async (client) => {
     await client.query('BEGIN');
     try {
       await client.query(
@@ -513,7 +513,7 @@ export async function achieveLifecyclePlanAtomic(
           mustRevalidate: true,
         },
       }, {
-        hermesRoot: deps.hermesRoot,
+        nousRoot: deps.nousRoot,
         defaultProjectSlug: input.projectSlug,
         artifactRegistry: deps.artifactRegistry,
         lookupArtifact: deps.lookupArtifact,
@@ -536,7 +536,7 @@ export async function achieveLifecyclePlanAtomic(
           (item) => item.code,
         ).join(',')}`);
       }
-      const event = await appendHermesEvent(envelope, { client });
+      const event = await appendNousEvent(envelope, { client });
       if (!event.ok) throw new Error(`achievement_event:${event.error}`);
 
       await client.query(
@@ -567,7 +567,7 @@ export async function achieveLifecyclePlanAtomic(
       await client.query('ROLLBACK').catch(() => undefined);
       throw error;
     }
-  }, deps.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '', deps.client);
+  }, deps.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '', deps.client);
 
   if (!result.ok) {
     if (result.error.startsWith('achievement_validation:')) {
@@ -595,14 +595,14 @@ export async function achieveLifecyclePlanAtomic(
     planPath: input.planPath,
   });
   if (moved.ok) {
-    const acknowledged = await withHermesEventClient(async (client) => {
+    const acknowledged = await withNousEventClient(async (client) => {
       await client.query(
         `UPDATE workspace_projection_pending
          SET moved_at = clock_timestamp(), last_error = NULL
          WHERE idempotency_key = $1`,
         [result.value.projectionKey],
       );
-    }, deps.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '', deps.client);
+    }, deps.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '', deps.client);
     return acknowledged.ok
       ? {
           ok: true,
@@ -619,14 +619,14 @@ export async function achieveLifecyclePlanAtomic(
         };
   }
 
-  await withHermesEventClient(async (client) => {
+  await withNousEventClient(async (client) => {
     await client.query(
       `UPDATE workspace_projection_pending
        SET attempts = attempts + 1, last_error = $2
        WHERE idempotency_key = $1`,
       [result.value.projectionKey, moved.error],
     );
-  }, deps.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '', deps.client);
+  }, deps.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '', deps.client);
   return {
     ok: true,
     ...result.value,
@@ -638,7 +638,7 @@ export async function achieveLifecyclePlanAtomic(
 
 export async function repairPendingWorkspaceProjections(
   deps: {
-    hermesRoot: string;
+    nousRoot: string;
     databaseUrl?: string;
     client?: AchievementQueryClient;
     limit?: number;
@@ -648,7 +648,7 @@ export async function repairPendingWorkspaceProjections(
   | { ok: false; error: string }
 > {
   const limit = Math.max(1, Math.min(deps.limit ?? 100, 500));
-  const result = await withHermesEventClient(async (client) => {
+  const result = await withNousEventClient(async (client) => {
     await client.query('BEGIN');
     try {
       await client.query("SET LOCAL lock_timeout = '5s'");
@@ -669,7 +669,7 @@ export async function repairPendingWorkspaceProjections(
       let failed = 0;
       for (const row of selected.rows) {
         const moved = movePlanToAchieved(
-          deps.hermesRoot,
+          deps.nousRoot,
           String(row.project_slug),
           String(row.plan_path),
         );
@@ -697,7 +697,7 @@ export async function repairPendingWorkspaceProjections(
       await client.query('ROLLBACK').catch(() => undefined);
       throw error;
     }
-  }, deps.databaseUrl ?? process.env.HERMES_DATABASE_URL ?? '', deps.client);
+  }, deps.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '', deps.client);
   return result.ok
     ? { ok: true, ...result.value }
     : { ok: false, error: 'workspace_projection_repair_failed' };

@@ -26,7 +26,7 @@ export type EvidenceFreshness = 'fresh' | 'stale_risk' | 'historical_only' | 'mi
 export type EvidenceClaimClass = 'current_state' | 'historical' | 'planning';
 
 export const DUAL_PROMOTE_HINT =
-  'composer cases → promote_to_evidence(caseId); DB executor/advisor → HTTP promoteToKnowledge';
+  'composer cases → promote_to_evidence(caseId)';
 
 export const STALE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -54,7 +54,7 @@ export type DbArtifactLike = {
 };
 
 export type EvidenceInspectDeps = {
-  hermesRoot: string;
+  nousRoot: string;
   artifactRegistry: Pick<ArtifactRegistry, 'getCase'>;
   lookupArtifact?: (artifactId: string) => Promise<DbArtifactLike | null>;
   now?: Date;
@@ -100,50 +100,50 @@ export function computeMaySupportClaim(opts: {
   return opts.freshness === 'fresh' || opts.freshness === 'stale_risk';
 }
 
-function projectsRoot(hermesRoot: string): string {
-  return resolve(hermesRoot, 'projects');
+function projectsRoot(nousRoot: string): string {
+  return resolve(nousRoot, 'projects');
 }
 
-/** True when absPath is under hermesRoot/projects (inclusive). */
-export function isUnderProjectsRoot(hermesRoot: string, absPath: string): boolean {
-  const root = projectsRoot(hermesRoot);
+/** True when absPath is under nousRoot/projects (inclusive). */
+export function isUnderProjectsRoot(nousRoot: string, absPath: string): boolean {
+  const root = projectsRoot(nousRoot);
   const rel = relative(root, resolve(absPath));
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
 /**
- * Resolve a relative or absolute path into hermesRoot/projects.
- * Relative paths may be `projects/...` from hermesRoot or relative to projects/.
+ * Resolve a relative or absolute path into nousRoot/projects.
+ * Relative paths may be `projects/...` from nousRoot or relative to projects/.
  */
 export function resolveEvidencePath(
-  hermesRoot: string,
+  nousRoot: string,
   pathInput: string,
 ): { absolute: string | null; display: string | null; error?: string } {
   const raw = pathInput.trim();
   if (!raw) return { absolute: null, display: null, error: 'empty path' };
 
-  const root = projectsRoot(hermesRoot);
+  const root = projectsRoot(nousRoot);
   let absolute: string;
   if (isAbsolute(raw)) {
     absolute = resolve(raw);
   } else {
     const normalized = raw.replace(/\\/g, '/');
     if (normalized === 'projects' || normalized.startsWith('projects/')) {
-      absolute = resolve(hermesRoot, normalized);
+      absolute = resolve(nousRoot, normalized);
     } else {
       absolute = resolve(root, raw);
     }
   }
 
-  if (!isUnderProjectsRoot(hermesRoot, absolute)) {
+  if (!isUnderProjectsRoot(nousRoot, absolute)) {
     return {
       absolute: null,
       display: null,
-      error: 'path must resolve under hermesRoot/projects',
+      error: 'path must resolve under nousRoot/projects',
     };
   }
 
-  const display = relative(hermesRoot, absolute).replace(/\\/g, '/');
+  const display = relative(nousRoot, absolute).replace(/\\/g, '/');
   return { absolute, display };
 }
 
@@ -296,9 +296,9 @@ function inspectCase(
   const casePath =
     manifest.evidencePath ||
     join(
-      deps.hermesRoot,
+      deps.nousRoot,
       'projects',
-      manifest.projectSlug || 'hermes',
+      manifest.projectSlug || 'nous',
       'runtime',
       'evidence',
       'composer',
@@ -337,7 +337,7 @@ function inspectCase(
   }
 
   const display = exists
-    ? relative(deps.hermesRoot, resolve(casePath)).replace(/\\/g, '/')
+    ? relative(deps.nousRoot, resolve(casePath)).replace(/\\/g, '/')
     : (manifest.evidencePath ?? null);
 
   return baseResult(
@@ -367,10 +367,10 @@ function inspectPath(
   now: Date,
   claimClass: EvidenceClaimClass,
 ): EvidenceInspectResult {
-  const resolved = resolveEvidencePath(deps.hermesRoot, pathInput);
+  const resolved = resolveEvidencePath(deps.nousRoot, pathInput);
   if (!resolved.absolute) {
     return missingResult(
-      [resolved.error || 'invalid path', 'path must be under hermesRoot/projects'],
+      [resolved.error || 'invalid path', 'path must be under nousRoot/projects'],
       { path: pathInput },
       claimClass,
     );
@@ -399,7 +399,7 @@ function inspectPath(
   const promotedAt = manifest?.promotedAt ?? null;
   const promotedTime = parseIsoDate(promotedAt);
   const evidencePath = manifest?.evidencePath
-    ? resolve(deps.hermesRoot, manifest.evidencePath)
+    ? resolve(deps.nousRoot, manifest.evidencePath)
     : null;
   const isPromoted = Boolean(
     caseId
@@ -483,7 +483,7 @@ async function inspectArtifactId(
   let mtime: Date | null = null;
 
   if (row.path) {
-    const resolved = resolveEvidencePath(deps.hermesRoot, row.path);
+    const resolved = resolveEvidencePath(deps.nousRoot, row.path);
     if (resolved.absolute) {
       pathDisplay = resolved.display;
       exists = existsSync(resolved.absolute);
@@ -525,7 +525,7 @@ async function inspectArtifactId(
   const notes: string[] = [
     `persisted artifact lifecycle_state=${row.lifecycleState ?? 'unknown'}`,
     'mustRevalidate=true; this tool does not live-verify.',
-    'DB executor/advisor rows promote via HTTP promoteToKnowledge, not promote_to_evidence.',
+    'DB executor/advisor rows are not promoted via promote_to_evidence.',
   ];
   if (!exists && row.path) {
     notes.push('DB row found but filesystem path missing or outside projects/.');

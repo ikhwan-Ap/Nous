@@ -1,6 +1,9 @@
 import pg from 'pg';
-import { existsSync, mkdirSync, writeFileSync, rmSync, readdirSync, statSync as fsStatSync } from 'fs';
+import { existsSync, rmSync, readdirSync, statSync as fsStatSync } from 'fs';
 import { join, resolve } from 'path';
+
+// ponytail: raw-evidence write seam removed; only cleanupOldSelections walks
+// runtime/evidence/browser dirs. Reintroduce a guarded writer when a retention policy is finalized.
 import { stripSensitiveQueryParams } from './url-policy.js';
 import { browserError } from './errors.js';
 import type { BrowserEvidencePaths, BrowserSelection, BrowserSelectionInput } from './types.js';
@@ -40,7 +43,7 @@ CREATE INDEX IF NOT EXISTS idx_browser_selections_job
   WHERE job_id IS NOT NULL;
 `;
 
-function getPool(databaseUrl = process.env.HERMES_DATABASE_URL || ''): PoolLike | null {
+function getPool(databaseUrl = process.env.NOUS_DATABASE_URL || ''): PoolLike | null {
   if (!databaseUrl) return null;
   if (sharedPool && sharedPoolUrl === databaseUrl) return sharedPool;
   if (sharedPool?.end) sharedPool.end().catch(() => undefined);
@@ -56,7 +59,7 @@ export async function closeBrowserSelectionPool(): Promise<void> {
   if (pool?.end) await pool.end();
 }
 
-export async function ensureBrowserSelectionsTable(databaseUrl = process.env.HERMES_DATABASE_URL || ''): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function ensureBrowserSelectionsTable(databaseUrl = process.env.NOUS_DATABASE_URL || ''): Promise<{ ok: true } | { ok: false; error: string }> {
   const pool = getPool(databaseUrl);
   if (!pool) return { ok: false, error: 'no_database_url' };
   let client: any = null;
@@ -75,8 +78,8 @@ export function normalizeSelectionRow(row: Record<string, unknown>): BrowserSele
   return {
     id: String(row.id),
     selector: String(row.selector),
-    textContent: (row.text_content as string) ?? null,
-    outerHtml: (row.outer_html as string) ?? null,
+    textContent: null, // never return raw text_content from DB
+    outerHtml: null,   // never return raw outer_html from DB
     boundingRect: (row.bounding_rect as Record<string, unknown>) ?? null,
     pageUrl: (row.page_url as string) ?? null,
     pageTitle: (row.page_title as string) ?? null,
@@ -92,10 +95,10 @@ export function normalizeSelectionRow(row: Record<string, unknown>): BrowserSele
 
 export async function insertSelection(
   input: BrowserSelectionInput,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selection: BrowserSelection } | { ok: false; error: ReturnType<typeof browserError> }> {
   const pool = getPool(databaseUrl);
-  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'HERMES_DATABASE_URL not set', 'insertSelection') };
+  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'insertSelection') };
   let client: any = null;
   try {
     client = await pool.connect();
@@ -107,8 +110,8 @@ export async function insertSelection(
        RETURNING *`,
       [
         input.selector,
-        input.textContent?.slice(0, 2000) ?? null,
-        input.outerHtml?.slice(0, 2000) ?? null,
+        null, // never store raw text_content
+        null, // never store raw outer_html
         JSON.stringify(input.boundingRect ?? {}),
         stripSensitiveQueryParams(input.pageUrl),
         input.pageTitle ?? null,
@@ -131,10 +134,10 @@ export async function insertSelection(
 export async function updateSelectionEvidence(
   id: string,
   evidencePaths: BrowserEvidencePaths,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selection: BrowserSelection } | { ok: false; error: ReturnType<typeof browserError> }> {
   const pool = getPool(databaseUrl);
-  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'HERMES_DATABASE_URL not set', 'updateSelectionEvidence') };
+  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'updateSelectionEvidence') };
   let client: any = null;
   try {
     client = await pool.connect();
@@ -153,10 +156,10 @@ export async function updateSelectionEvidence(
 
 export async function getLatestUnconsumedSelection(
   consumerSession: string,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selection: BrowserSelection | null } | { ok: false; error: ReturnType<typeof browserError> }> {
   const pool = getPool(databaseUrl);
-  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'HERMES_DATABASE_URL not set', 'getLatestUnconsumedSelection') };
+  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'getLatestUnconsumedSelection') };
   let client: any = null;
   try {
     client = await pool.connect();
@@ -182,10 +185,10 @@ export async function getLatestUnconsumedSelection(
 }
 
 export async function getLatestSelection(
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selection: BrowserSelection | null } | { ok: false; error: ReturnType<typeof browserError> }> {
   const pool = getPool(databaseUrl);
-  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'HERMES_DATABASE_URL not set', 'getLatestSelection') };
+  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'getLatestSelection') };
   let client: any = null;
   try {
     client = await pool.connect();
@@ -200,10 +203,10 @@ export async function getLatestSelection(
 
 export async function getSelectionById(
   id: string,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selection: BrowserSelection | null } | { ok: false; error: ReturnType<typeof browserError> }> {
   const pool = getPool(databaseUrl);
-  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'HERMES_DATABASE_URL not set', 'getSelectionById') };
+  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'getSelectionById') };
   let client: any = null;
   try {
     client = await pool.connect();
@@ -219,10 +222,10 @@ export async function getSelectionById(
 export async function attachSelectionToTask(
   id: string,
   taskId: string,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selection: BrowserSelection } | { ok: false; error: ReturnType<typeof browserError> }> {
   const pool = getPool(databaseUrl);
-  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'HERMES_DATABASE_URL not set', 'attachSelectionToTask') };
+  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'attachSelectionToTask') };
   let client: any = null;
   try {
     client = await pool.connect();
@@ -238,10 +241,10 @@ export async function attachSelectionToTask(
 
 export async function getSelectionsByTask(
   taskId: string,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selections: BrowserSelection[] } | { ok: false; error: ReturnType<typeof browserError> }> {
   const pool = getPool(databaseUrl);
-  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'HERMES_DATABASE_URL not set', 'getSelectionsByTask') };
+  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'getSelectionsByTask') };
   let client: any = null;
   try {
     client = await pool.connect();
@@ -256,10 +259,10 @@ export async function getSelectionsByTask(
 
 export async function getSelectionsByJob(
   jobId: string,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selections: BrowserSelection[] } | { ok: false; error: ReturnType<typeof browserError> }> {
   const pool = getPool(databaseUrl);
-  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'HERMES_DATABASE_URL not set', 'getSelectionsByJob') };
+  if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'getSelectionsByJob') };
   let client: any = null;
   try {
     client = await pool.connect();
@@ -273,10 +276,10 @@ export async function getSelectionsByJob(
 }
 
 export async function cleanupOldSelections(
-  hermesRoot: string,
+  nousRoot: string,
   projectSlug: string,
   maxAgeDays = 7,
-  databaseUrl = process.env.HERMES_DATABASE_URL || '',
+  databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; deleted: number } | { ok: false; error: string }> {
   const pool = getPool(databaseUrl);
   if (!pool) return { ok: false, error: 'no_database_url' };
@@ -288,7 +291,7 @@ export async function cleanupOldSelections(
       [maxAgeDays],
     );
     const deletedIds: string[] = (result.rows ?? []).map((r: any) => String(r.id));
-    const evidenceDir = resolve(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'browser');
+    const evidenceDir = resolve(nousRoot, 'projects', projectSlug, 'runtime', 'evidence', 'browser');
     for (const id of deletedIds) {
       const dir = join(evidenceDir, id);
       if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
@@ -314,21 +317,6 @@ export async function cleanupOldSelections(
   }
 }
 
-export function writeEvidenceFile(
-  hermesRoot: string,
-  projectSlug: string,
-  selectionId: string,
-  filename: string,
-  data: Buffer | string,
-): string {
-  const safeId = selectionId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '');
-  if (!safeId || !safeName || safeId.includes('..') || safeName.includes('..')) {
-    throw new Error('Invalid selectionId or filename');
-  }
-  const dir = resolve(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'browser', safeId);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  const filePath = join(dir, safeName);
-  writeFileSync(filePath, data);
-  return filePath;
-}
+// ponytail: raw-evidence write seam removed; captureEvidentiaryDigest is the only
+// evidence producer and it persists digests via insertSelection evidence_paths only.
+// Reintroduce a guarded writer only when a retention policy is finalized.

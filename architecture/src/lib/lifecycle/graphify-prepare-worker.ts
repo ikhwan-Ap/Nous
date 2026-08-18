@@ -17,7 +17,7 @@ async function run(): Promise<Msg> {
   const data = workerData as {
     mode: 'hang' | 'graphify';
     stagingDir: string;
-    hermesRoot: string;
+    nousRoot: string;
     outPath: string;
   };
 
@@ -27,7 +27,7 @@ async function run(): Promise<Msg> {
     return { ok: false, error: 'unreachable' };
   }
 
-  const pkgJsonPath = join(data.hermesRoot, 'node_modules', '@sentropic', 'graphify', 'package.json');
+  const pkgJsonPath = join(data.nousRoot, 'node_modules', '@sentropic', 'graphify', 'package.json');
   if (!existsSync(pkgJsonPath)) return { ok: false, error: 'graphify_package_missing' };
   let version: string;
   try {
@@ -37,7 +37,7 @@ async function run(): Promise<Msg> {
   }
   if (version !== '0.15.0') return { ok: false, error: 'graphify_version_mismatch' };
 
-  const entryJs = join(data.hermesRoot, 'node_modules', '@sentropic', 'graphify', 'dist', 'index.js');
+  const entryJs = join(data.nousRoot, 'node_modules', '@sentropic', 'graphify', 'dist', 'index.js');
   if (!existsSync(entryJs)) return { ok: false, error: 'graphify_entry_missing' };
 
   const mod = await import(pathToFileURL(entryJs).href);

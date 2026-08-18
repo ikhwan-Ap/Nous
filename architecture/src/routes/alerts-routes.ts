@@ -1,6 +1,6 @@
 /**
  * Alerts API routes.
- * Extracted from hermes-v2-server.ts (Batch R1).
+ * Extracted from nous-v2-server.ts (Batch R1).
  *
  * Endpoints:
  *   GET  /api/alerts                          → list alerts

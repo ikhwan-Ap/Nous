@@ -36,20 +36,21 @@ export function ErrorAlert({
   );
 }
 
-// UnauthorizedAlert - Special case for auth errors
-export function UnauthorizedAlert({ onRetry }: { onRetry?: () => void }) {
+// ServiceUnavailableAlert - honest local-service failure state (no token entry)
+export function ServiceUnavailableAlert({ onRetry }: { onRetry?: () => void }) {
   return (
     <Alert variant="destructive">
       <AlertCircle className="h-4 w-4" />
-      <AlertTitle>Tidak Terotorisasi</AlertTitle>
+      <AlertTitle>Nous service unavailable</AlertTitle>
       <AlertDescription>
-        Token API diperlukan. Klik tombol Key di header untuk set token.
+        The local Nous service refused or could not answer this request. Its credentials, when required, are configured by
+        the operator on the service itself.
         {onRetry && (
           <button
             onClick={onRetry}
             className="ml-2 underline font-medium hover:text-red-800"
           >
-            Coba lagi
+            Retry
           </button>
         )}
       </AlertDescription>

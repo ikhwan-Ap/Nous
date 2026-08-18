@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { DEFAULT_JOB_POLL_INTERVAL_MS, enrichJobProgress, type HermesJobProgress } from './job-progress.js';
+import { DEFAULT_JOB_POLL_INTERVAL_MS, enrichJobProgress, type NousJobProgress } from './job-progress.js';
 import { getPersistedAdvisorJob, listPersistedAdvisorJobs, persistJobQueued, persistJobRunning, persistJobFinished, persistJobFailed } from './advisor-persistence.js';
 import { digestLabel, projectDurableComposerResult } from './durable-executor-result.js';
 
@@ -18,7 +18,7 @@ export type ComposerJob = {
   finishedAt?: string;
   result?: unknown;
   error?: string;
-  progress?: Partial<HermesJobProgress>;
+  progress?: Partial<NousJobProgress>;
   caseId?: string;
 };
 
@@ -30,10 +30,10 @@ function isSafeJobId(jobId: string): boolean {
   return /^[A-Za-z0-9_.:-]{1,160}$/.test(jobId);
 }
 
-export function cancelComposerJob(hermesRoot: string, jobId: string): { ok: boolean; status: ComposerJobStatus | 'missing'; message: string } {
+export function cancelComposerJob(nousRoot: string, jobId: string): { ok: boolean; status: ComposerJobStatus | 'missing'; message: string } {
   if (!isSafeJobId(jobId)) return { ok: false, status: 'missing', message: 'Job not found' };
-  for (const projectSlug of projectDirs(hermesRoot)) {
-    const path = jobPath(hermesRoot, projectSlug, jobId);
+  for (const projectSlug of projectDirs(nousRoot)) {
+    const path = jobPath(nousRoot, projectSlug, jobId);
     if (existsSync(path)) {
       const job = JSON.parse(readFileSync(path, 'utf8')) as ComposerJob;
       if (job.status === 'finished' || job.status === 'failed' || job.status === 'cancelled') {
@@ -43,7 +43,7 @@ export function cancelComposerJob(hermesRoot: string, jobId: string): { ok: bool
       if (ctrl) ctrl.abort();
       const now = new Date().toISOString();
       const cancelled: ComposerJob = { ...job, status: 'cancelled', finishedAt: now, updatedAt: now, error: 'Cancelled by request', progress: { phase: 'failed', progress: 1, message: 'Composer job cancelled.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS } };
-      saveJob(hermesRoot, cancelled);
+      saveJob(nousRoot, cancelled);
       void persistJobFailed(jobId, 'cancelled by request').catch(() => { /* non-blocking */ });
       return { ok: true, status: 'cancelled', message: 'Composer job cancellation requested.' };
     }
@@ -62,26 +62,26 @@ export function unregisterComposerAbortController(jobId: string): void {
 }
 
 function safeSlug(projectSlug: string): string {
-  return (projectSlug || '_hermes').replace(/[^a-z0-9_-]/gi, '_');
+  return (projectSlug || '_nous').replace(/[^a-z0-9_-]/gi, '_');
 }
 
-function jobsDir(hermesRoot: string, projectSlug: string): string {
-  const dir = join(hermesRoot, 'projects', safeSlug(projectSlug), 'runtime', 'evidence', 'composer-jobs');
+function jobsDir(nousRoot: string, projectSlug: string): string {
+  const dir = join(nousRoot, 'projects', safeSlug(projectSlug), 'runtime', 'evidence', 'composer-jobs');
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   return dir;
 }
 
-function jobPath(hermesRoot: string, projectSlug: string, jobId: string): string {
-  return join(jobsDir(hermesRoot, projectSlug), `${jobId}.json`);
+function jobPath(nousRoot: string, projectSlug: string, jobId: string): string {
+  return join(jobsDir(nousRoot, projectSlug), `${jobId}.json`);
 }
 
-function saveJob(hermesRoot: string, job: ComposerJob): void {
-  writeFileSync(jobPath(hermesRoot, job.projectSlug, job.jobId), JSON.stringify(job, null, 2), 'utf8');
+function saveJob(nousRoot: string, job: ComposerJob): void {
+  writeFileSync(jobPath(nousRoot, job.projectSlug, job.jobId), JSON.stringify(job, null, 2), 'utf8');
 }
 
-function reconcileStaleJob(hermesRoot: string, job: ComposerJob): ComposerJob {
+function reconcileStaleJob(nousRoot: string, job: ComposerJob): ComposerJob {
   if (job.status !== 'running') return job;
-  const staleMs = Math.max(30_000, Number(process.env.HERMES_COMPOSER_STALE_MS) || 60_000);
+  const staleMs = Math.max(30_000, Number(process.env.NOUS_COMPOSER_STALE_MS) || 60_000);
   if (Date.now() - Date.parse(job.updatedAt) <= staleMs) return job;
   const finishedAt = new Date().toISOString();
   const reconciled: ComposerJob = {
@@ -92,19 +92,19 @@ function reconcileStaleJob(hermesRoot: string, job: ComposerJob): ComposerJob {
     error: `Composer heartbeat stale for more than ${staleMs}ms`,
     progress: { phase: 'failed', progress: 1, message: 'Composer job orphaned; stale heartbeat reconciled.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS },
   };
-  saveJob(hermesRoot, reconciled);
+  saveJob(nousRoot, reconciled);
   void persistJobFailed(job.jobId, reconciled.error || 'stale heartbeat').catch(() => { /* non-blocking */ });
   return reconciled;
 }
 
-function projectDirs(hermesRoot: string): string[] {
-  const dir = join(hermesRoot, 'projects');
+function projectDirs(nousRoot: string): string[] {
+  const dir = join(nousRoot, 'projects');
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
 }
 
 export function dispatchComposerJob(input: {
-  hermesRoot: string;
+  nousRoot: string;
   projectSlug: string;
   mode: string;
   question: string;
@@ -125,7 +125,7 @@ export function dispatchComposerJob(input: {
     caseId: input.caseId,
     progress: { phase: 'queued', progress: 0, message: 'Composer job queued.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS },
   };
-  saveJob(input.hermesRoot, job);
+  saveJob(input.nousRoot, job);
 
   // Also persist to DB for unified source of truth
   void persistJobQueued({
@@ -141,20 +141,20 @@ export function dispatchComposerJob(input: {
   setTimeout(async () => {
     const startedAt = new Date().toISOString();
     const runningJob: ComposerJob = { ...job, status: 'running', startedAt, updatedAt: startedAt, progress: { phase: 'in_process', progress: 0.1, message: 'Composer job running.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS, workUnits: { completed: 0, total: 3, currentLabel: 'context_build' } } };
-    saveJob(input.hermesRoot, runningJob);
+    saveJob(input.nousRoot, runningJob);
     let heartbeatUnits = 0;
     const heartbeat = setInterval(() => {
       const updatedAt = new Date().toISOString();
       heartbeatUnits = Math.min(2, heartbeatUnits + 1);
       const labels = ['context_build', 'role_execution', 'judge_synthesis'];
-      saveJob(input.hermesRoot, { ...runningJob, updatedAt, progress: { ...runningJob.progress, progress: 0.1 + (heartbeatUnits * 0.25), message: 'Composer job running; heartbeat active.', workUnits: { completed: heartbeatUnits, total: 3, currentLabel: labels[heartbeatUnits] } } });
+      saveJob(input.nousRoot, { ...runningJob, updatedAt, progress: { ...runningJob.progress, progress: 0.1 + (heartbeatUnits * 0.25), message: 'Composer job running; heartbeat active.', workUnits: { completed: heartbeatUnits, total: 3, currentLabel: labels[heartbeatUnits] } } });
     }, 5_000);
     heartbeat.unref?.();
     void persistJobRunning(jobId).catch(() => { /* non-blocking */ });
     try {
       const result = await input.run();
       const finishedAt = new Date().toISOString();
-      saveJob(input.hermesRoot, { ...job, status: 'finished', startedAt, finishedAt, updatedAt: finishedAt, result: projectDurableComposerResult(result), progress: { phase: 'completed', progress: 1, message: 'Composer job completed.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS } });
+      saveJob(input.nousRoot, { ...job, status: 'finished', startedAt, finishedAt, updatedAt: finishedAt, result: projectDurableComposerResult(result), progress: { phase: 'completed', progress: 1, message: 'Composer job completed.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS } });
       // Extract verdict from result for DB
       const verdict = (result && typeof result === 'object' && 'aggregated' in result)
         ? ((result as any).aggregated?.verdict || 'UNKNOWN')
@@ -163,7 +163,7 @@ export function dispatchComposerJob(input: {
     } catch (err) {
       const finishedAt = new Date().toISOString();
       const error = err instanceof Error ? err.message : String(err);
-      saveJob(input.hermesRoot, { ...job, status: 'failed', startedAt, finishedAt, updatedAt: finishedAt, error: digestLabel(error), progress: { phase: 'failed', progress: 1, message: 'Composer job failed.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS } });
+      saveJob(input.nousRoot, { ...job, status: 'failed', startedAt, finishedAt, updatedAt: finishedAt, error: digestLabel(error), progress: { phase: 'failed', progress: 1, message: 'Composer job failed.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS } });
       void persistJobFailed(jobId, error).catch(() => { /* non-blocking */ });
     } finally {
       clearInterval(heartbeat);
@@ -195,14 +195,14 @@ function compactComposerResult(result: unknown): unknown {
   return r;
 }
 
-export async function getComposerJobStatus(hermesRoot: string, jobId: string, opts: { verbose?: boolean } = {}): Promise<ReturnType<typeof enrichJobProgress> & { resultSummary?: unknown }> {
+export async function getComposerJobStatus(nousRoot: string, jobId: string, opts: { verbose?: boolean } = {}): Promise<ReturnType<typeof enrichJobProgress> & { resultSummary?: unknown }> {
   if (!isSafeJobId(jobId)) return enrichJobProgress({ jobId, status: 'missing' });
   // 1. Check filesystem (local dispatch jobs)
-  for (const projectSlug of projectDirs(hermesRoot)) {
-    const path = join(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'composer-jobs', `${jobId}.json`);
+  for (const projectSlug of projectDirs(nousRoot)) {
+    const path = join(nousRoot, 'projects', projectSlug, 'runtime', 'evidence', 'composer-jobs', `${jobId}.json`);
     if (existsSync(path)) {
       const storedJob = JSON.parse(readFileSync(path, 'utf8')) as ComposerJob;
-      const enriched = enrichJobProgress(reconcileStaleJob(hermesRoot, storedJob));
+      const enriched = enrichJobProgress(reconcileStaleJob(nousRoot, storedJob));
       if (opts.verbose) return enriched;
       const { result, ...rest } = enriched as ReturnType<typeof enrichJobProgress> & { result?: unknown };
       return { ...rest, resultSummary: compactComposerResult(result) };
@@ -231,15 +231,15 @@ export async function getComposerJobStatus(hermesRoot: string, jobId: string, op
   return enrichJobProgress({ jobId, status: 'missing' });
 }
 
-export async function listComposerJobs(hermesRoot: string, limit = 20): Promise<Array<ReturnType<typeof enrichJobProgress>>> {
+export async function listComposerJobs(nousRoot: string, limit = 20): Promise<Array<ReturnType<typeof enrichJobProgress>>> {
   // 1. Filesystem jobs
-  const fileJobs = projectDirs(hermesRoot)
+  const fileJobs = projectDirs(nousRoot)
     .flatMap((projectSlug) => {
-      const dir = join(hermesRoot, 'projects', projectSlug, 'runtime', 'evidence', 'composer-jobs');
+      const dir = join(nousRoot, 'projects', projectSlug, 'runtime', 'evidence', 'composer-jobs');
       if (!existsSync(dir)) return [];
       return readdirSync(dir)
         .filter((file) => file.endsWith('.json'))
-        .map((file) => reconcileStaleJob(hermesRoot, JSON.parse(readFileSync(join(dir, file), 'utf8')) as ComposerJob));
+        .map((file) => reconcileStaleJob(nousRoot, JSON.parse(readFileSync(join(dir, file), 'utf8')) as ComposerJob));
     });
   // 2. DB jobs
   const dbJobs = await listPersistedAdvisorJobs(limit);

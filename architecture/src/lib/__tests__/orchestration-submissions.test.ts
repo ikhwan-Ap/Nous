@@ -54,7 +54,7 @@ function lifecycleEvent(
   return {
     schemaVersion: '1',
     idempotencyKey: `submit-result:${taskId}`,
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     taskId,
     runId: 'run-1',
@@ -75,7 +75,7 @@ function lifecycleEvent(
 
 test('submission record replaces prompts with validation-only digests', () => {
   const original = plan('private dispatch prompt');
-  const record = toSubmissionRecord('hermes', original, receipt());
+  const record = toSubmissionRecord('nous', original, receipt());
   const serialized = JSON.stringify(record);
 
   assert.equal(serialized.includes('private dispatch prompt'), false);
@@ -87,7 +87,7 @@ test('submission record replaces prompts with validation-only digests', () => {
 });
 
 test('stored authority rejects legacy task rows containing raw prompts', () => {
-  const record = toSubmissionRecord('hermes', plan(), receipt());
+  const record = toSubmissionRecord('nous', plan(), receipt());
   const legacy = {
     ...record,
     tasks: [{ ...record.tasks[0], prompt: 'private legacy prompt' }],
@@ -98,7 +98,7 @@ test('stored authority rejects legacy task rows containing raw prompts', () => {
 });
 
 test('stored authority rejects tampered capabilities, dependencies, and plan digest', () => {
-  const record = toSubmissionRecord('hermes', plan(), receipt());
+  const record = toSubmissionRecord('nous', plan(), receipt());
   for (const tampered of [
     { ...record, tasks: [{ ...record.tasks[0], capabilityRequirements: ['write'] }] },
     { ...record, tasks: [{ ...record.tasks[0], dependsOn: ['missing-task'] }] },
@@ -135,7 +135,7 @@ test('registration validates receipt then atomically supersedes the active run',
   };
 
   const registered = await registerActiveSubmission({
-    projectId: 'hermes',
+    projectId: 'nous',
     plan: plan(),
     receipt: receipt('run-2'),
     coordinatorHolderId: 'coordinator-a',
@@ -165,7 +165,7 @@ test('registration validates receipt then atomically supersedes the active run',
 });
 
 test('registration is idempotent for the same active run and rejects invalid receipts before SQL', async () => {
-  const record = toSubmissionRecord('hermes', plan(), receipt());
+  const record = toSubmissionRecord('nous', plan(), receipt());
   let queryCount = 0;
   const client = {
     async query(sql: string) {
@@ -189,7 +189,7 @@ test('registration is idempotent for the same active run and rejects invalid rec
   };
 
   assert.deepEqual(await registerActiveSubmission({
-    projectId: 'hermes', plan: plan(), receipt: receipt(),
+    projectId: 'nous', plan: plan(), receipt: receipt(),
     coordinatorHolderId: 'coordinator-a', leaseTtlMs: 300_000,
   }, { client }), {
     ok: true,
@@ -202,7 +202,7 @@ test('registration is idempotent for the same active run and rejects invalid rec
 
   let invalidQueries = 0;
   const invalid = await registerActiveSubmission({
-    projectId: 'hermes',
+    projectId: 'nous',
     plan: plan(),
     receipt: { ...receipt(), tasks: [] },
     coordinatorHolderId: 'coordinator-a',
@@ -215,7 +215,7 @@ test('registration is idempotent for the same active run and rejects invalid rec
 });
 
 test('resolver returns stored active authority rather than echoing the requested run', async () => {
-  const record = { ...toSubmissionRecord('hermes', plan(), receipt('run-current')), generation: 7 };
+  const record = { ...toSubmissionRecord('nous', plan(), receipt('run-current')), generation: 7 };
   const queries: Array<{ sql: string; params?: unknown[] }> = [];
   const resolve = createResolveActiveSubmission({
     client: {
@@ -247,7 +247,7 @@ test('resolver returns stored active authority rather than echoing the requested
   });
 
   const authority = await resolve({
-    projectId: 'hermes',
+    projectId: 'nous',
     planId: 'plan-1',
     runId: 'run-stale',
   });
@@ -256,30 +256,30 @@ test('resolver returns stored active authority rather than echoing the requested
   assert.equal(authority?.generation, 7);
   assert.equal(authority?.leaseEpoch, 9);
   assert.equal(authority?.plan.planId, 'plan-1');
-  assert.deepEqual(queries[0].params, ['hermes', 'plan-1']);
+  assert.deepEqual(queries[0].params, ['nous', 'plan-1']);
 });
 
 test('resolver fails closed for missing rows and corrupt stored authority', async () => {
   const missing = createResolveActiveSubmission({
     client: { query: async () => ({ rows: [] }) },
   });
-  assert.equal(await missing({ projectId: 'hermes', planId: 'plan-1', runId: 'run-1' }), null);
+  assert.equal(await missing({ projectId: 'nous', planId: 'plan-1', runId: 'run-1' }), null);
 
   const corrupt = createResolveActiveSubmission({
     client: { query: async () => ({ rows: [{ generation: -1 }] }) },
   });
   await assert.rejects(
-    corrupt({ projectId: 'hermes', planId: 'plan-1', runId: 'run-1' }),
+    corrupt({ projectId: 'nous', planId: 'plan-1', runId: 'run-1' }),
     /submission_resolution_failed/,
   );
 });
 
 test('submission authority never falls through to the developer database', async () => {
-  const previous = process.env.HERMES_DATABASE_URL;
-  process.env.HERMES_DATABASE_URL = 'postgres://127.0.0.1:1/must-not-connect';
+  const previous = process.env.NOUS_DATABASE_URL;
+  process.env.NOUS_DATABASE_URL = 'postgres://127.0.0.1:1/must-not-connect';
   try {
     const registered = await registerActiveSubmission({
-      projectId: 'hermes',
+      projectId: 'nous',
       plan: plan(),
       receipt: receipt(),
       coordinatorHolderId: 'coordinator-a',
@@ -289,12 +289,12 @@ test('submission authority never falls through to the developer database', async
 
     const resolve = createResolveActiveSubmission({ databaseUrl: '' });
     await assert.rejects(
-      resolve({ projectId: 'hermes', planId: 'plan-1', runId: 'run-1' }),
+      resolve({ projectId: 'nous', planId: 'plan-1', runId: 'run-1' }),
       /submission_resolution_failed/,
     );
   } finally {
-    if (previous === undefined) delete process.env.HERMES_DATABASE_URL;
-    else process.env.HERMES_DATABASE_URL = previous;
+    if (previous === undefined) delete process.env.NOUS_DATABASE_URL;
+    else process.env.NOUS_DATABASE_URL = previous;
   }
 });
 
@@ -333,7 +333,7 @@ test('submission schema and migrations preserve authority and coordinator lease 
 
 function leaseIdentity() {
   return {
-    projectId: 'hermes',
+    projectId: 'nous',
     planId: 'plan-1',
     runId: 'run-1',
     generation: 1,
@@ -354,7 +354,7 @@ test('coordinator lease rejects non-string holder identity before SQL', async ()
     ttlMs: 60_000,
   }, { client }), { ok: false, error: 'invalid_lease_identity' });
   assert.deepEqual(await registerActiveSubmission({
-    projectId: 'hermes',
+    projectId: 'nous',
     plan: plan(),
     receipt: receipt(),
     coordinatorHolderId: 12345 as unknown as string,
@@ -364,7 +364,7 @@ test('coordinator lease rejects non-string holder identity before SQL', async ()
 });
 
 test('coordinator lease and registration sanitize database errors', async () => {
-  const secret = 'password authentication failed for hermes_prod at 10.0.0.5';
+  const secret = 'password authentication failed for nous_prod at 10.0.0.5';
   const client = {
     async query(sql: string) {
       if (sql.trim() === 'ROLLBACK') return { rows: [] };
@@ -375,18 +375,18 @@ test('coordinator lease and registration sanitize database errors', async () => 
     ...leaseIdentity(), holderId: 'coordinator-a', ttlMs: 60_000,
   }, { client });
   const registered = await registerActiveSubmission({
-    projectId: 'hermes', plan: plan(), receipt: receipt(),
+    projectId: 'nous', plan: plan(), receipt: receipt(),
     coordinatorHolderId: 'coordinator-a', leaseTtlMs: 60_000,
   }, { client });
   assert.deepEqual(acquired, { ok: false, error: 'lease_operation_failed' });
   assert.deepEqual(registered, { ok: false, error: 'submission_registration_failed' });
-  assert.equal(JSON.stringify([acquired, registered]).includes('hermes_prod'), false);
+  assert.equal(JSON.stringify([acquired, registered]).includes('nous_prod'), false);
 });
 
 test('coordinator lease acquire is retry-idempotent and expired takeover increments epoch', async () => {
   const calls: Array<{ sql: string; params?: unknown[] }> = [];
   let selected = {
-    project_id: 'hermes', plan_id: 'plan-1', run_id: 'run-1', generation: 1,
+    project_id: 'nous', plan_id: 'plan-1', run_id: 'run-1', generation: 1,
     lease_holder_id: null as string | null, lease_epoch: 0,
     lease_expires_at: null as string | null, lease_live: false,
   };
@@ -449,7 +449,7 @@ test('coordinator lease acquire is retry-idempotent and expired takeover increme
 test('coordinator lease blocks competing acquire and stale renew or release', async () => {
   const calls: string[] = [];
   const selected = {
-    project_id: 'hermes', plan_id: 'plan-1', run_id: 'run-1', generation: 1,
+    project_id: 'nous', plan_id: 'plan-1', run_id: 'run-1', generation: 1,
     lease_holder_id: 'coordinator-a', lease_epoch: 4,
     lease_expires_at: '2026-08-16T12:05:00.000Z', lease_live: true,
   };
@@ -482,11 +482,11 @@ test('coordinator lease blocks competing acquire and stale renew or release', as
 test('batch appender rejects stale or expired coordinator lease before event mutation', async () => {
   for (const current of [
     {
-      project_id: 'hermes', plan_id: 'plan-1', plan_version: 'v1',
+      project_id: 'nous', plan_id: 'plan-1', plan_version: 'v1',
       run_id: 'run-1', generation: 1, lease_epoch: 8, lease_live: true,
     },
     {
-      project_id: 'hermes', plan_id: 'plan-1', plan_version: 'v1',
+      project_id: 'nous', plan_id: 'plan-1', plan_version: 'v1',
       run_id: 'run-1', generation: 1, lease_epoch: 9, lease_live: false,
     },
   ]) {
@@ -504,7 +504,7 @@ test('batch appender rejects stale or expired coordinator lease before event mut
     });
 
     assert.deepEqual(await append({
-      projectId: 'hermes', planId: 'plan-1', planVersion: 'v1',
+      projectId: 'nous', planId: 'plan-1', planVersion: 'v1',
       runId: 'run-1', generation: 1, leaseEpoch: 9,
       events: [lifecycleEvent('task-1')],
     }), {
@@ -512,7 +512,7 @@ test('batch appender rejects stale or expired coordinator lease before event mut
       status: 'failed',
       error: 'submission_authority_changed',
     });
-    assert.equal(calls.some((sql) => sql.includes('INSERT INTO hermes_events')), false);
+    assert.equal(calls.some((sql) => sql.includes('INSERT INTO nous_events')), false);
     assert.equal(calls.includes('ROLLBACK'), true);
   }
 });
@@ -527,7 +527,7 @@ test('batch appender locks current authority and commits every event atomically'
         if (sql.includes("status = 'active'") && sql.includes('FOR UPDATE')) {
           return {
             rows: [{
-              project_id: 'hermes',
+              project_id: 'nous',
               plan_id: 'plan-1',
               plan_version: 'v1',
               run_id: 'run-1',
@@ -537,7 +537,7 @@ test('batch appender locks current authority and commits every event atomically'
             }],
           };
         }
-        if (sql.includes('INSERT INTO hermes_events')) {
+        if (sql.includes('INSERT INTO nous_events')) {
           eventId += 1;
           return { rows: [{ id: eventId }] };
         }
@@ -547,7 +547,7 @@ test('batch appender locks current authority and commits every event atomically'
   });
 
   assert.deepEqual(await append({
-    projectId: 'hermes',
+    projectId: 'nous',
     planId: 'plan-1',
     planVersion: 'v1',
     runId: 'run-1',
@@ -576,12 +576,12 @@ test('batch appender rolls back the whole batch when a later append fails', asyn
         if (sql.includes("status = 'active'") && sql.includes('FOR UPDATE')) {
           return {
             rows: [{
-              project_id: 'hermes', plan_id: 'plan-1', plan_version: 'v1',
+              project_id: 'nous', plan_id: 'plan-1', plan_version: 'v1',
               run_id: 'run-1', generation: 1, lease_epoch: 1, lease_live: true,
             }],
           };
         }
-        if (sql.includes('INSERT INTO hermes_events')) {
+        if (sql.includes('INSERT INTO nous_events')) {
           insertCount += 1;
           if (insertCount === 2) throw new Error('secret database detail');
           return { rows: [{ id: 1 }] };
@@ -592,7 +592,7 @@ test('batch appender rolls back the whole batch when a later append fails', asyn
   });
 
   assert.deepEqual(await append({
-    projectId: 'hermes', planId: 'plan-1', planVersion: 'v1',
+    projectId: 'nous', planId: 'plan-1', planVersion: 'v1',
     runId: 'run-1', generation: 1, leaseEpoch: 1,
     events: [lifecycleEvent('task-1'), lifecycleEvent('task-2')],
   }), {
@@ -614,7 +614,7 @@ test('batch appender rejects superseded generation before event mutation', async
         if (sql.includes("status = 'active'") && sql.includes('FOR UPDATE')) {
           return {
             rows: [{
-              project_id: 'hermes', plan_id: 'plan-1', plan_version: 'v2',
+              project_id: 'nous', plan_id: 'plan-1', plan_version: 'v2',
               run_id: 'run-2', generation: 2,
             }],
           };
@@ -625,7 +625,7 @@ test('batch appender rejects superseded generation before event mutation', async
   });
 
   assert.deepEqual(await append({
-    projectId: 'hermes', planId: 'plan-1', planVersion: 'v1',
+    projectId: 'nous', planId: 'plan-1', planVersion: 'v1',
     runId: 'run-1', generation: 1, leaseEpoch: 1,
     events: [lifecycleEvent('task-1')],
   }), {
@@ -633,7 +633,7 @@ test('batch appender rejects superseded generation before event mutation', async
     status: 'failed',
     error: 'submission_authority_changed',
   });
-  assert.equal(calls.some((sql) => sql.includes('INSERT INTO hermes_events')), false);
+  assert.equal(calls.some((sql) => sql.includes('INSERT INTO nous_events')), false);
   assert.equal(calls.includes('ROLLBACK'), true);
   assert.equal(calls.includes('COMMIT'), false);
 });
@@ -685,7 +685,7 @@ test('registered authority drives submit_result without persisting host prompts'
   };
 
   const registered = await registerActiveSubmission({
-    projectId: 'hermes',
+    projectId: 'nous',
     plan: plan('private dispatch prompt'),
     receipt: receipt(),
     coordinatorHolderId: 'coordinator-a',
@@ -702,7 +702,7 @@ test('registered authority drives submit_result without persisting host prompts'
 
   const events: LifecycleEventEnvelope[] = [];
   const submitted = await submitOrchestrationResult({
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: '2026-08-15T08:00:00.000Z',
     result: {

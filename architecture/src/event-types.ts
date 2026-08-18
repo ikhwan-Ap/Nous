@@ -19,7 +19,7 @@ export type Phase2EventType =
 
 export type TrustLevel = 'low' | 'medium' | 'high' | 'canonical';
 
-export type HermesEvent<TPayload extends Record<string, unknown> = Record<string, unknown>> = {
+export type NousEvent<TPayload extends Record<string, unknown> = Record<string, unknown>> = {
   eventId: string;
   projectId: string;
   eventType: Phase2EventType | string;
@@ -41,7 +41,7 @@ export function createIdempotencyKey(parts: string[]): string {
   return parts.filter(Boolean).join(':');
 }
 
-export function createHermesEvent(params: {
+export function createNousEvent(params: {
   eventId: string;
   projectId: string;
   eventType: Phase2EventType;
@@ -55,7 +55,7 @@ export function createHermesEvent(params: {
   generation?: number;
   confidence?: number;
   trustLevel?: TrustLevel;
-}): HermesEvent {
+}): NousEvent {
   return {
     eventId: params.eventId,
     projectId: params.projectId,
@@ -83,7 +83,7 @@ export function createHermesEvent(params: {
 
 export function shouldAnalyzerSkipEvent(params: {
   analyzerName: string;
-  event: HermesEvent;
+  event: NousEvent;
   maxGeneration: number;
   ignoredEventTypes: string[];
 }): boolean {

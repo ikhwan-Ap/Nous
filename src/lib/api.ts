@@ -1,15 +1,10 @@
-// Hermes Dashboard API Client
-// Ported from Svelte lib/api.ts — uses Zustand authStore instead of Svelte stores
+// Local Nous control-plane API client.
 
 import { config } from '@/config';
 import { useAuthStore } from '@/stores/authStore';
 
-export function getAuthToken(): string {
-  return useAuthStore.getState().token || '';
-}
-
 export function getCurrentProject(): string {
-  return useAuthStore.getState().activeProject || 'hermes';
+  return useAuthStore.getState().activeProject || 'nous';
 }
 
 export function withProjectSlug(url: string, slug?: string): string {
@@ -19,60 +14,28 @@ export function withProjectSlug(url: string, slug?: string): string {
 }
 
 export function authHeaders(extra?: Record<string, string>): Record<string, string> {
-  const t = getAuthToken();
-  return {
-    'Authorization': `Bearer ${t}`,
-    ...extra,
-  };
+  return { ...extra };
 }
 
-export async function fetchWithAuth<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const t = getAuthToken();
-  if (!t) throw new Error('Missing API token. Use the Token button in the header.');
-
-  const headers = {
-    'Content-Type': 'application/json',
-    ...authHeaders(options.headers as Record<string, string>),
-  };
-
-  const fullUrl = url.startsWith('http') ? url : `${config.api.baseUrl}${url}`;
-
-  const res = await fetch(fullUrl, {
-    ...options,
-    headers,
-  });
-
-  if (res.status === 401) {
-    throw new Error('unauthorized');
+export function describeApiFailure(error: unknown): string {
+  if (error instanceof Error && error.message === 'unauthorized') {
+    return 'The local Nous service requires backend setup or is unavailable. No browser token entry is supported.';
   }
-
-  const data = await res.json().catch(() => ({}));
-
-  if (!res.ok) {
-    const msg =
-      (data.error && (data.error.message || data.error)) ||
-      data.error ||
-      `${url} ${res.status}`;
-    throw new Error(msg);
-  }
-
-  return data as T;
+  return error instanceof Error ? error.message : 'The local Nous service is unavailable.';
 }
 
-export async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
+async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   const fullUrl = url.startsWith('http') ? url : `${config.api.baseUrl}${url}`;
   const res = await fetch(fullUrl, {
     ...options,
     headers: {
-      ...(options?.headers || {}),
-      ...authHeaders(),
+      ...(options.headers || {}),
     },
   });
 
   if (res.status === 401) throw new Error('unauthorized');
 
   const data = await res.json().catch(() => ({}));
-
   if (!res.ok) {
     const msg =
       (data.error && (data.error.message || data.error)) ||
@@ -82,4 +45,12 @@ export async function fetchJson<T>(url: string, options?: RequestInit): Promise<
   }
 
   return data as T;
+}
+
+export function fetchWithAuth<T>(url: string, options: RequestInit = {}): Promise<T> {
+  return request<T>(url, options);
+}
+
+export function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
+  return request<T>(url, options);
 }

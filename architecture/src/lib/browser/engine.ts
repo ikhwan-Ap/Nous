@@ -1,267 +1,418 @@
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer } from 'node:net';
 import { generateNonce, INJECTED_SELECT_UI_SCRIPT } from './inject.js';
-import { captureEvidence, buildSummary } from './evidence.js';
-import { attachSelectionToTask, insertSelection, updateSelectionEvidence, writeEvidenceFile } from './store.js';
-import { emitHermesEvent } from '../events/emit.js';
+import { captureEvidentiaryDigest, buildSummary } from './evidence.js';
+import { attachSelectionToTask, insertSelection } from './store.js';
+import { emitNousEvent } from '../events/emit.js';
 import { createTask } from '../browser-tasks/store.js';
 import { browserError, BrowserToolFailure } from './errors.js';
-import { isUrlAllowed } from './url-policy.js';
-import type { BrowserConnectOptions, BrowserEvidencePaths, BrowserSelection, BrowserSelectionInput, BrowserToolError } from './types.js';
+import { isUrlAllowed, stripSensitiveQueryParams } from './url-policy.js';
+import type { BrowserConnectOptions, BrowserSelectionInput, BrowserToolError, MutationApproval } from './types.js';
 
-interface ActiveSession {
-  browser: Browser;
-  context: BrowserContext;
-  page: Page;
-  nonce: string;
-  connectedAt: Date;
+// ── Session ceiling (configurable, bounded) ──
+
+const HARD_CEILING = 8;
+
+/** Parse env as positive integer, clamp to hard ceiling. Fail closed on invalid. */
+export function maxBrowserSessions(): number {
+  const raw = process.env.NOUS_MAX_BROWSER_SESSIONS;
+  if (raw === undefined) return Math.min(4, HARD_CEILING);
+  const n = parseInt(raw, 10);
+  if (isNaN(n) || n < 1) return 1; // fail closed: invalid → minimum
+  return Math.min(n, HARD_CEILING);
 }
 
-let activeSession: ActiveSession | null = null;
-let browserWriteLocked = false;
+let _reservedSessions = 0;
+let _shuttingDown = false;
 
-async function withBrowserWriteLock<T>(where: string, fn: () => Promise<T>): Promise<T> {
-  if (browserWriteLocked) throw new BrowserToolFailure('BROWSER_ACTION_FAILED', 'Browser write lock is busy', where, 'Retry after the current browser action completes.');
-  browserWriteLocked = true;
-  try {
-    return await fn();
-  } finally {
-    browserWriteLocked = false;
+/** Acquire a session slot before allocating resources. Bounded, testable. */
+export function reserveSessionSlot(): { ok: true } | { ok: false; error: { code: string; message: string } } {
+  if (_shuttingDown) {
+    return { ok: false, error: { code: 'SESSION_DRAINING', message: 'Server is shutting down' } };
   }
-}
-
-export function getActiveSession(): ActiveSession | null {
-  return activeSession;
-}
-
-export async function connectBrowser(opts: BrowserConnectOptions): Promise<{ ok: true; session: { connectedAt: string } } | { ok: false; error: BrowserToolError }> {
-  if (activeSession) {
-    return { ok: false, error: browserError('BROWSER_CDP_CONNECT_FAILED', 'Browser already connected. Call browser_disconnect first.', 'connectBrowser') };
+  if (_reservedSessions >= maxBrowserSessions()) {
+    return { ok: false, error: { code: 'SESSION_CAPACITY_FULL', message: `Max ${maxBrowserSessions()} browser sessions reached` } };
   }
-
-  const port = opts.port ?? 9222;
-  const wsEndpoint = opts.wsEndpoint ?? `http://${opts.host ?? '127.0.0.1'}:${port}`;
-
-  let browser: Browser;
-  try {
-    browser = await chromium.connectOverCDP(wsEndpoint);
-  } catch (err) {
-    return { ok: false, error: browserError('BROWSER_CDP_CONNECT_FAILED', err instanceof Error ? err.message : String(err), 'connectBrowser', 'Start Chrome with --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1') };
-  }
-
-  let context: BrowserContext;
-  let page: Page;
-  try {
-    context = browser.contexts()[0] ?? await browser.newContext();
-    page = context.pages()[0] ?? await context.newPage();
-  } catch (err) {
-    await browser.close().catch((closeErr) => {
-      console.error('browser close after context failure failed', closeErr instanceof Error ? closeErr.message : String(closeErr));
-    });
-    return { ok: false, error: browserError('BROWSER_CDP_CONNECT_FAILED', err instanceof Error ? err.message : String(err), 'connectBrowser') };
-  }
-
-  const nonce = generateNonce();
-
-  try {
-    await page.addInitScript(INJECTED_SELECT_UI_SCRIPT);
-    await page.evaluate(INJECTED_SELECT_UI_SCRIPT);
-    await page.evaluate((n) => { (window as any).__hermesNonce = n; (window as any).__hermesSetNonce?.(n); }, nonce);
-    try {
-      await page.exposeFunction('__hermesSelectCallback', async (payload: any) => {
-        if (payload?.token !== nonce) return;
-        await handleSelectionCallback(payload, opts.hermesRoot, opts.projectSlug ?? 'hermes');
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (!/already|exists|registered|exposed/i.test(message)) throw err;
-      console.error('browser exposeFunction already registered; nonce rebound');
-    }
-  } catch (err) {
-    await browser.close().catch((closeErr) => {
-      console.error('browser close after inject failure failed', closeErr instanceof Error ? closeErr.message : String(closeErr));
-    });
-    return { ok: false, error: browserError('BROWSER_INJECT_FAILED', err instanceof Error ? err.message : String(err), 'connectBrowser') };
-  }
-
-  activeSession = { browser, context, page, nonce, connectedAt: new Date() };
-
-  // Listen for new pages in the context and inject select UI
-  context.on('page', async (newPage) => {
-    try {
-      await newPage.addInitScript(INJECTED_SELECT_UI_SCRIPT);
-      await newPage.evaluate(INJECTED_SELECT_UI_SCRIPT);
-      await newPage.evaluate((n) => { (window as any).__hermesNonce = n; (window as any).__hermesSetNonce?.(n); }, nonce);
-      try {
-        await newPage.exposeFunction('__hermesSelectCallback', async (payload: any) => {
-          if (payload?.token !== nonce) return;
-          await handleSelectionCallback(payload, opts.hermesRoot, opts.projectSlug ?? 'hermes');
-        });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        if (!/already|exists|registered|exposed/i.test(message)) console.error('new page exposeFunction failed', message);
-      }
-    } catch (err) {
-      console.error('inject on new page failed', err instanceof Error ? err.message : String(err));
-    }
-  });
-
-  return { ok: true, session: { connectedAt: activeSession.connectedAt.toISOString() } };
-}
-
-async function handleSelectionCallback(
-  payload: {
-    selector: string;
-    textContent?: string;
-    outerHtml?: string;
-    boundingRect?: Record<string, unknown>;
-    pageUrl?: string;
-    pageTitle?: string;
-    viewport?: Record<string, unknown>;
-    instruction?: string;
-  },
-  hermesRoot: string,
-  projectSlug: string,
-): Promise<void> {
-  if (!activeSession) throw new BrowserToolFailure('BROWSER_NOT_CONNECTED', 'No active browser session', 'handleSelectionCallback');
-
-  const input: BrowserSelectionInput = {
-    selector: payload.selector,
-    textContent: payload.textContent ?? null,
-    outerHtml: payload.outerHtml ?? null,
-    boundingRect: payload.boundingRect ?? null,
-    pageUrl: payload.pageUrl ?? null,
-    pageTitle: payload.pageTitle ?? null,
-    viewport: payload.viewport ?? null,
-    sourceFileCandidates: [],
-    evidencePaths: {},
-  };
-
-  const result = await insertSelection(input);
-  if (!result.ok) throw new BrowserToolFailure(result.error.code, result.error.message, result.error.where, result.error.hint, result.error.details);
-
-  let selection = result.selection;
-  const { evidencePaths } = await captureEvidence(activeSession.page, hermesRoot, projectSlug, selection.id, input.selector);
-  const updated = await updateSelectionEvidence(selection.id, evidencePaths);
-  if (updated.ok) selection = updated.selection;
-
-  await emitHermesEvent({
-    eventType: 'browser:selection:created',
-    source: 'browser-engine',
-    subjectType: 'browser_selection',
-    subjectId: selection.id,
-    payload: {
-      selectionId: selection.id,
-      selector: selection.selector,
-      summary: buildSummary(selection.selector, selection.pageUrl, selection.pageTitle),
-      evidencePaths: selection.evidencePaths,
-    },
-  }).catch((err) => {
-    console.error('browser selection event emit failed', err instanceof Error ? err.message : String(err));
-  });
-
-  const instruction = (payload.instruction || '').trim();
-  if (instruction) {
-    const taskResult = await createTask({
-      selectionId: selection.id,
-      instruction,
-      createdBy: 'browser-bubble',
-      priority: 'normal',
-    });
-    if (taskResult.ok) {
-      await attachSelectionToTask(selection.id, taskResult.task.id).catch((err) => {
-        console.error('attach selection to task failed', err instanceof Error ? err.message : String(err));
-      });
-    }
-  }
-}
-
-export async function disconnectBrowser(): Promise<{ ok: true } | { ok: false; error: BrowserToolError }> {
-  if (!activeSession) return { ok: false, error: browserError('BROWSER_NOT_CONNECTED', 'No active browser session', 'disconnectBrowser') };
-  try {
-    await activeSession.browser.close().catch((closeErr) => {
-      console.error('browser disconnect close failed', closeErr instanceof Error ? closeErr.message : String(closeErr));
-    });
-  } finally {
-    activeSession = null;
-  }
+  _reservedSessions++;
   return { ok: true };
 }
 
-export async function takeScreenshot(opts: { hermesRoot: string; projectSlug: string; selector?: string }): Promise<{ ok: true; path: string } | { ok: false; error: BrowserToolError }> {
-  if (!activeSession) return { ok: false, error: browserError('BROWSER_NOT_CONNECTED', 'No active browser session', 'takeScreenshot') };
-  try {
-    const id = `screenshot-${Date.now()}`;
-    const buf = opts.selector
-      ? await activeSession.page.locator(opts.selector).screenshot({ type: 'png' })
-      : await activeSession.page.screenshot({ type: 'png' });
-    const path = writeEvidenceFile(opts.hermesRoot, opts.projectSlug ?? 'hermes', id, 'screenshot.png', buf);
-    return { ok: true, path };
-  } catch (err) {
-    return { ok: false, error: browserError('BROWSER_ACTION_FAILED', err instanceof Error ? err.message : String(err), 'takeScreenshot') };
-  }
+/** Release a reservation (never drops below 0). */
+export function releaseSessionSlot(): void {
+  if (_reservedSessions > 0) _reservedSessions--;
 }
 
-export async function navigateBrowser(url: string): Promise<{ ok: true; url: string; title: string } | { ok: false; error: BrowserToolError }> {
-  if (!isUrlAllowed(url)) return { ok: false, error: browserError('BROWSER_URL_BLOCKED', 'Only localhost browser navigation is allowed by default', 'navigateBrowser') };
-  if (!activeSession) return { ok: false, error: browserError('BROWSER_NOT_CONNECTED', 'No active browser session', 'navigateBrowser') };
-  try {
-    return await withBrowserWriteLock('navigateBrowser', async () => {
-      await activeSession!.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15_000 });
-      const title = await activeSession!.page.title();
-      return { ok: true, url, title };
+// ── Runtime stores ──
+
+interface StoredTarget { targetId: string; page: Page; url: string }
+interface StoredSession {
+  sessionId: string; context: BrowserContext; browser: Browser | null; page: Page;
+  profileDir: string; targets: Map<string, StoredTarget>;
+  connectedAt: Date; nonce: string; cancelled: boolean;
+}
+const sessions = new Map<string, StoredSession>();
+const targetLocks = new Map<string, string>();
+
+// ── Controlled launch helpers ──
+
+/** Reserve a free loopback port for --remote-debugging-port. */
+async function reserveLoopbackPort(): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    const srv = createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      if (addr && typeof addr !== 'string') { const p = addr.port; srv.close(() => resolve(p)); }
+      else srv.close(() => reject(new Error('no loopback port')));
     });
-  } catch (err) {
-    return { ok: false, error: browserError('BROWSER_ACTION_FAILED', err instanceof Error ? err.message : String(err), 'navigateBrowser') };
+  });
+}
+
+async function fetchCdpTargets(port: number): Promise<Array<{ id: string; url: string; type: string }>> {
+  const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/json`, { signal: ctrl.signal });
+    if (!res.ok) throw new Error(`/json returned ${res.status}`);
+    const j: unknown = await res.json();
+    if (!Array.isArray(j)) throw new Error('/json not an array');
+    return j
+      .filter((x): x is Record<string, unknown> => !!x && typeof (x as Record<string, unknown>).id === 'string')
+      .map(x => ({ id: String(x.id), url: String(x.url ?? ''), type: String(x.type ?? 'page') }));
+  } finally { clearTimeout(t); }
+}
+
+/** Poll /json until exactly one page target is visible. */
+async function awaitSolePageTarget(port: number): Promise<{ id: string; url: string }> {
+  let last = 'no /json response';
+  for (let i = 0; i < 40; i++) {
+    try {
+      const pages = (await fetchCdpTargets(port)).filter(t => t.type === 'page');
+      if (pages.length === 1) return { id: pages[0]!.id, url: pages[0]!.url };
+      if (pages.length > 1) throw new Error(`expected 1 page target, found ${pages.length}`);
+      last = 'no page target yet';
+    } catch (e) { last = e instanceof Error ? e.message : String(e); }
+    await new Promise(r => setTimeout(r, 250));
+  }
+  throw new Error(`sole page target not observed: ${last}`);
+}
+
+/** Owner shutdown: close page/context (interrupts in-flight ops), then delete the profile. */
+async function teardown(s: Pick<StoredSession, 'context' | 'browser' | 'page' | 'profileDir'>): Promise<void> {
+  try { await s.page.close({ runBeforeUnload: false }); } catch { /* already gone */ }
+  try { await s.context.close(); } catch { /* already gone */ }
+  try { await s.browser?.close(); } catch { /* persistent context owns shutdown */ }
+  for (let i = 0; i < 6; i++) {
+    try { await rm(s.profileDir, { recursive: true, force: true }); return; }
+    catch { await new Promise(r => setTimeout(r, 250)); }
   }
 }
 
-export async function clickElement(selector: string): Promise<{ ok: true; selector: string } | { ok: false; error: BrowserToolError }> {
-  if (!activeSession) return { ok: false, error: browserError('BROWSER_NOT_CONNECTED', 'No active browser session', 'clickElement') };
+// ── Locks ──
+
+function lock(targetId: string, lockOwner: string, w: string): void {
+  if (targetLocks.get(targetId)) throw new BrowserToolFailure('SESSION_LOCK_BUSY', `Target ${targetId} locked`, w);
+  targetLocks.set(targetId, lockOwner);
+}
+function unlock(targetId: string, lockOwner: string): void { const owner = targetLocks.get(targetId); if (owner === lockOwner) targetLocks.delete(targetId); }
+
+// ── Lookup ──
+
+function reqSession(sid: string): StoredSession {
+  const s = sessions.get(sid);
+  if (!s) throw new BrowserToolFailure('SESSION_NOT_FOUND', `Session ${sid} not found`, 'reqSession');
+  if (s.cancelled) throw new BrowserToolFailure('SESSION_CANCELLED', `Session ${sid} cancelled`, 'reqSession');
+  return s;
+}
+function reqTarget(s: StoredSession, tid: string): StoredTarget {
+  const t = s.targets.get(tid);
+  if (!t) throw new BrowserToolFailure('SESSION_TARGET_NOT_FOUND', `Target ${tid} not found`, 'reqTarget');
+  try { if (t.page.isClosed()) { s.targets.delete(tid); throw new BrowserToolFailure('SESSION_TAB_GONE', `Target ${tid} closed`, 'reqTarget'); } }
+  catch { s.targets.delete(tid); throw new BrowserToolFailure('SESSION_TAB_GONE', `Target ${tid} gone`, 'reqTarget'); }
+  return t;
+}
+function checkSignal(s?: AbortSignal, w?: string): void {
+  if (s?.aborted) throw new BrowserToolFailure('SESSION_CANCELLED', 'Cancelled', w ?? 'checkSignal');
+}
+function checkApproval(a?: MutationApproval, act?: string, url?: string, w?: string): void {
+  if (!a?.approvalId) throw new BrowserToolFailure('SESSION_APPROVAL_REQUIRED', 'Mutation requires approval (approvalId+origin+expiry)', w ?? 'checkApproval');
+  const e = new Date(a.expiresAt).getTime();
+  if (isNaN(e) || Date.now() > e) throw new BrowserToolFailure('SESSION_APPROVAL_EXPIRED', `Approval ${a.approvalId} expired`, w ?? 'checkApproval');
+  if (act && a.action && a.action !== act) throw new BrowserToolFailure('SESSION_APPROVAL_SCOPE', `Approval scoped to "${a.action}", not "${act}"`, w ?? 'checkApproval');
+  if (url) {
+    try { const o = new URL(url); const oo = `${o.protocol}//${o.hostname}${o.port?`:${o.port}`:''}`;
+      if (a.origin !== oo) throw new BrowserToolFailure('SESSION_APPROVAL_ORIGIN', `Origin "${oo}" != approval "${a.origin}"`, w ?? 'checkApproval'); }
+    catch (e) { if (e instanceof BrowserToolFailure) throw e; throw new BrowserToolFailure('SESSION_APPROVAL_ORIGIN', `Invalid URL: ${url}`, w ?? 'checkApproval'); }
+  }
+}
+
+// ── Connect ──
+
+export async function connectBrowser(opts: BrowserConnectOptions): Promise<{ ok: true; sessionId: string; targets: Array<{ targetId: string; url: string; type: string }> } | { ok: false; error: BrowserToolError }> {
+  const legacy = ['host', 'port', 'wsEndpoint', 'controlledMarker'].filter(k => (opts as unknown as Record<string, unknown>)?.[k] !== undefined);
+  if (legacy.length) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', `Attach arguments are not accepted: ${legacy.join(', ')}. The server launches and owns the browser.`, 'connectBrowser') };
+  if (!opts?.nousRoot || typeof opts.nousRoot !== 'string') return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'nousRoot required (server-owned)', 'connectBrowser') };
+
+  // Check ceiling before any resource allocation
+  const slot = reserveSessionSlot();
+  if (!slot.ok) return { ok: false, error: browserError('SESSION_CAPACITY_FULL', slot.error.message, 'connectBrowser') };
+
+  let profileDir: string;
+  try { profileDir = await mkdtemp(join(tmpdir(), 'nous-cdp-')); }
+  catch (e) { releaseSessionSlot(); return { ok: false, error: browserError('BROWSER_CDP_CONNECT_FAILED', `temp profile failed: ${(e as Error).message}`, 'connectBrowser') }; }
+
+  let context: BrowserContext;
+  let debugPort: number;
   try {
-    return await withBrowserWriteLock('clickElement', async () => {
-      await activeSession!.page.locator(selector).click({ timeout: 5_000 });
-      return { ok: true, selector };
+    debugPort = await reserveLoopbackPort();
+    context = await chromium.launchPersistentContext(profileDir, {
+      headless: true,
+      args: [
+        `--remote-debugging-port=${debugPort}`,
+        '--remote-debugging-address=127.0.0.1',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-extensions',
+        '--disable-background-networking',
+        '--disable-sync',
+      ],
+      viewport: { width: 1280, height: 720 },
     });
-  } catch (err) {
-    return { ok: false, error: browserError('BROWSER_ACTION_FAILED', err instanceof Error ? err.message : String(err), 'clickElement') };
+  } catch (e) {
+    await rm(profileDir, { recursive: true, force: true }).catch(() => {});
+    releaseSessionSlot();
+    return { ok: false, error: browserError('BROWSER_CDP_CONNECT_FAILED', `launch failed: ${(e as Error).message}`, 'connectBrowser') };
   }
-}
 
-export async function typeIntoElement(selector: string, text: string): Promise<{ ok: true; selector: string } | { ok: false; error: BrowserToolError }> {
-  if (!activeSession) return { ok: false, error: browserError('BROWSER_NOT_CONNECTED', 'No active browser session', 'typeIntoElement') };
+  const browser = context.browser();
+  const pages = context.pages();
+  const page = pages[0] ?? await context.newPage().catch(() => undefined);
+  if (!page || pages.length > 1) {
+    await teardown({ context, browser, page: page ?? pages[0]!, profileDir });
+    releaseSessionSlot();
+    return { ok: false, error: browserError('BROWSER_CDP_CONNECT_FAILED', `expected exactly one page, found ${pages.length}`, 'connectBrowser') };
+  }
+
+  let targetId: string;
+  let targetUrl: string;
   try {
-    return await withBrowserWriteLock('typeIntoElement', async () => {
-      await activeSession!.page.locator(selector).fill(text, { timeout: 5_000 });
-      return { ok: true, selector };
+    const sole = await awaitSolePageTarget(debugPort);
+    const cdp = await context.newCDPSession(page);
+    const info = await cdp.send('Target.getTargetInfo');
+    const owned = info.targetInfo?.targetId;
+    if (!owned || owned !== sole.id) throw new Error(`page target ${owned ?? 'unknown'} does not match sole /json target ${sole.id}`);
+    targetId = owned; targetUrl = sole.url || page.url();
+  } catch (e) {
+    await teardown({ context, browser, page, profileDir });
+    releaseSessionSlot();
+    return { ok: false, error: browserError('BROWSER_CDP_CONNECT_FAILED', (e as Error).message, 'connectBrowser') };
+  }
+
+  const sessionId = `sess-${createHash('sha256').update(`${targetId}-${Date.now()}-${randomUUID()}`).digest('hex').slice(0, 16)}`;
+  const nonce = generateNonce();
+  try {
+    await page.addInitScript(INJECTED_SELECT_UI_SCRIPT);
+    await page.evaluate(INJECTED_SELECT_UI_SCRIPT);
+    await page.evaluate((n) => { (window as any).__nousNonce = n; (window as any).__nousSetNonce?.(n); }, nonce);
+    await page.exposeFunction('__nousSelectCallback', async (p: any) => {
+      if (p?.token !== nonce) return;
+      try {
+        await handleSelection(p, opts.nousRoot, opts.projectSlug ?? 'nous', sessionId, targetId);
+      } catch (e) {
+        // Bounded diagnostic: code + session/target IDs only, no exception message
+        const code = (e instanceof BrowserToolFailure) ? e.browserError.code : 'SELECTION_CALLBACK_FAILED';
+        console.error('selection callback error', { sessionId, targetId, code });
+      }
     });
-  } catch (err) {
-    return { ok: false, error: browserError('BROWSER_ACTION_FAILED', err instanceof Error ? err.message : String(err), 'typeIntoElement') };
+  } catch (e) {
+    await teardown({ context, browser, page, profileDir });
+    releaseSessionSlot();
+    return { ok: false, error: browserError('BROWSER_CDP_CONNECT_FAILED', `inject failed: ${(e as Error).message}`, 'connectBrowser') };
+  }
+
+  const targets = new Map<string, StoredTarget>([[targetId, { targetId, page, url: targetUrl }]]);
+  sessions.set(sessionId, { sessionId, context, browser, page, profileDir, targets, connectedAt: new Date(), nonce, cancelled: false });
+
+  emitNousEvent({ eventType: 'browser:selection:created', source: 'browser-engine', subjectType: 'browser_selection', subjectId: sessionId, sessionId, payload: { sessionId, targetCount: 1, targets: [{ targetId, url: stripSensitiveQueryParams(targetUrl) }] } }).catch(()=>{});
+
+  // ponytail: one target per session is the deliberate MVP ceiling; add multi-target
+  // binding when a PM-approved flow needs more than one owned tab.
+  return { ok: true, sessionId, targets: [{ targetId, url: targetUrl, type: 'page' }] };
+}
+
+async function handleSelection(p: { selector: string; textContent?: string; outerHtml?: string; boundingRect?: Record<string,unknown>; pageUrl?: string; pageTitle?: string; viewport?: Record<string,unknown>; instruction?: string }, root: string, slug: string, sid: string, tid: string): Promise<void> {
+  const session = reqSession(sid); const target = reqTarget(session, tid);
+  let textDigest = '', domDigest = '';
+  try { const d = await captureEvidentiaryDigest(target.page as any, target.page.url()); textDigest = d.textDigest; domDigest = d.domDigest; } catch {}
+  const input: BrowserSelectionInput = { selector: p.selector, textContent: null, outerHtml: null, boundingRect: p.boundingRect ?? null, pageUrl: p.pageUrl ?? null, pageTitle: p.pageTitle ?? null, viewport: p.viewport ?? null, sourceFileCandidates: [], evidencePaths: { text_digest: textDigest, dom_digest: domDigest }, sessionId: sid };
+  const r = await insertSelection(input);
+  if (!r.ok) throw new BrowserToolFailure(r.error.code, r.error.message, r.error.where, r.error.hint, r.error.details);
+  const safePageUrl = stripSensitiveQueryParams(r.selection.pageUrl);
+  emitNousEvent({ eventType: 'browser:selection:created', source: 'browser-engine', subjectType: 'browser_selection', subjectId: r.selection.id, sessionId: sid, payload: { selectionId: r.selection.id, selector: r.selection.selector, summary: buildSummary(r.selection.selector, safePageUrl, r.selection.pageTitle), textDigest, domDigest } }).catch(()=>{});
+  if (p.instruction?.trim()) {
+    const tr = await createTask({ selectionId: r.selection.id, instruction: p.instruction.trim(), createdBy: 'browser-bubble', priority: 'normal', projectSlug: slug });
+    if (tr.ok) attachSelectionToTask(r.selection.id, tr.task.id).catch(()=>{});
   }
 }
 
-export async function readPageContent(): Promise<{ ok: true; text: string; url: string; title: string } | { ok: false; error: BrowserToolError }> {
-  if (!activeSession) return { ok: false, error: browserError('BROWSER_NOT_CONNECTED', 'No active browser session', 'readPageContent') };
-  try {
-    const text = await activeSession.page.evaluate(() => document.body?.innerText?.slice(0, 10000) ?? '');
-    const url = activeSession.page.url();
-    const title = await activeSession.page.title();
-    return { ok: true, text, url, title };
-  } catch (err) {
-    return { ok: false, error: browserError('BROWSER_ACTION_FAILED', err instanceof Error ? err.message : String(err), 'readPageContent') };
+// ── Disconnect / cancel ──
+
+/** Remove session + its locks synchronously so no further action can resolve it. */
+function dropSession(sid: string): StoredSession | undefined {
+  const s = sessions.get(sid);
+  if (!s) return undefined;
+  s.cancelled = true;
+  sessions.delete(sid);
+  for (const tid of s.targets.keys()) {
+    if (targetLocks.get(tid) === sid) targetLocks.delete(tid);
+  }
+  return s;
+}
+
+export async function disconnectBrowser(opts: { sessionId: string }): Promise<{ ok: true } | { ok: false; error: BrowserToolError }> {
+  if (!opts?.sessionId || !opts.sessionId.trim()) {
+    return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'sessionId is required for disconnect', 'disconnectBrowser') };
+  }
+  const s = dropSession(opts.sessionId);
+  if (!s) return { ok: false, error: browserError('SESSION_NOT_FOUND', `Session ${opts.sessionId} not found`, 'disconnectBrowser') };
+  await teardown(s);
+  releaseSessionSlot();
+  return { ok: true };
+}
+
+/** Internal: disconnect all sessions. Exported only for host shutdown and test isolation. */
+export function disconnectAllBrowsers(): void {
+  for (const sid of [...sessions.keys()]) {
+    cancelSession(sid);
   }
 }
 
-export function browserStatus(): { ok: true; connected: boolean; connectedAt: string | null; url: string | null } {
-  if (!activeSession) return { ok: true, connected: false, connectedAt: null, url: null };
+let _draining: Promise<void> | null = null;
+
+/** Graceful shutdown: drain all browser sessions, awaiting all teardowns. Idempotent — concurrent drains share one completion. */
+export function drainAllBrowsersForShutdown(): Promise<void> {
+  if (_draining) return _draining;
+  _shuttingDown = true;
+  const teardowns: Promise<void>[] = [];
+  for (const sid of [...sessions.keys()]) {
+    const s = dropSession(sid);
+    if (s) { teardowns.push(teardown(s).then(() => releaseSessionSlot()).catch(() => {})); }
+  }
+  sessions.clear();
+  targetLocks.clear();
+  _reservedSessions = 0;
+  _draining = Promise.allSettled(teardowns).then(() => { _draining = null; });
+  return _draining;
+}
+
+/**
+ * Async cancel: state is removed synchronously, then page/context close —
+ * closing the context is what interrupts an in-flight action.
+ */
+export function cancelSession(sid: string): void {
+  const s = dropSession(sid);
+  if (s) { void teardown(s).then(() => releaseSessionSlot()).catch(() => {}); }
+}
+
+/** Abort-driven cancel with a listener removed in finally (a precheck alone cannot interrupt). */
+function onAbortCancel(sid: string, signal?: AbortSignal): () => void {
+  if (!signal) return () => {};
+  const handler = () => cancelSession(sid);
+  if (signal.aborted) { handler(); return () => {}; }
+  signal.addEventListener('abort', handler, { once: true });
+  return () => signal.removeEventListener('abort', handler);
+}
+
+// ── Actions ──
+
+export async function navigateBrowser(url: string, opts?: { sessionId?: string; targetId?: string; approval?: MutationApproval; signal?: AbortSignal }): Promise<{ ok: true; url: string; title: string } | { ok: false; error: BrowserToolError }> {
+  if (!url) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'url required', 'navigateBrowser') };
+  if (!isUrlAllowed(url)) return { ok: false, error: browserError('BROWSER_URL_BLOCKED', 'URL blocked', 'navigateBrowser') };
+  if (!opts?.sessionId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'sessionId required', 'navigateBrowser') };
+  if (!opts?.targetId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'targetId required', 'navigateBrowser') };
+  try { checkSignal(opts.signal, 'navigateBrowser'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  try { checkApproval(opts.approval, 'navigate', url, 'navigateBrowser'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  let sess: StoredSession; let tgt: StoredTarget;
+  try { sess = reqSession(opts.sessionId!); tgt = reqTarget(sess, opts.targetId!); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  const off = onAbortCancel(opts.sessionId, opts.signal);
   try {
-    const url = activeSession.page.url();
-    if (!activeSession.browser.isConnected()) {
-      activeSession = null;
-      return { ok: true, connected: false, connectedAt: null, url: null };
+    lock(opts.targetId, opts.sessionId, 'navigateBrowser');
+    await tgt.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    const actualUrl = tgt.page.url();
+    if (opts.approval) { try { const ap = new URL(actualUrl); const ao = `${ap.protocol}//${ap.hostname}${ap.port?`:${ap.port}`:''}`; if (ao !== opts.approval.origin) throw new BrowserToolFailure('SESSION_REDIRECT_BLOCKED', `Redirect to "${ao}" != "${opts.approval.origin}"`, 'navigateBrowser'); } catch (e: any) { if (e.name==='BrowserToolFailure') throw e; throw new BrowserToolFailure('SESSION_REDIRECT_BLOCKED', `Bad post-nav URL: ${actualUrl}`, 'navigateBrowser'); } }
+    return { ok: true, url: actualUrl, title: await tgt.page.title() };
+  } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; if (opts.signal?.aborted) return { ok: false, error: browserError('SESSION_CANCELLED', 'Cancelled', 'navigateBrowser') }; return { ok: false, error: browserError('BROWSER_ACTION_FAILED', (e as Error).message, 'navigateBrowser') }; }
+  finally { off(); unlock(opts.targetId, opts.sessionId); }
+}
+
+export async function clickElement(selector: string, opts?: { sessionId?: string; targetId?: string; approval?: MutationApproval; signal?: AbortSignal }): Promise<{ ok: true; selector: string } | { ok: false; error: BrowserToolError }> {
+  if (!selector) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'selector required', 'clickElement') };
+  if (!opts?.sessionId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'sessionId required', 'clickElement') };
+  if (!opts?.targetId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'targetId required', 'clickElement') };
+  try { checkSignal(opts.signal, 'clickElement'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  let sess: StoredSession; let tgt: StoredTarget;
+  try { sess = reqSession(opts.sessionId!); tgt = reqTarget(sess, opts.targetId!); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  try { checkApproval(opts.approval, 'click', tgt.page.url(), 'clickElement'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  const off = onAbortCancel(opts.sessionId!, opts.signal);
+  try { lock(opts.targetId!, opts.sessionId!, 'clickElement'); await tgt.page.locator(selector).click({ timeout: 5000 }); return { ok: true, selector }; }
+  catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; if (opts.signal?.aborted) return { ok: false, error: browserError('SESSION_CANCELLED', 'Cancelled', 'clickElement') }; return { ok: false, error: browserError('BROWSER_ACTION_FAILED', (e as Error).message, 'clickElement') }; }
+  finally { off(); unlock(opts.targetId!, opts.sessionId!); }
+}
+
+export async function typeIntoElement(selector: string, text: string, opts?: { sessionId?: string; targetId?: string; approval?: MutationApproval; signal?: AbortSignal }): Promise<{ ok: true; selector: string } | { ok: false; error: BrowserToolError }> {
+  if (!selector) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'selector required', 'typeIntoElement') };
+  if (!opts?.sessionId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'sessionId required', 'typeIntoElement') };
+  if (!opts?.targetId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'targetId required', 'typeIntoElement') };
+  try { checkSignal(opts.signal, 'typeIntoElement'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  let sess: StoredSession; let tgt: StoredTarget;
+  try { sess = reqSession(opts.sessionId!); tgt = reqTarget(sess, opts.targetId!); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  try { checkApproval(opts.approval, 'fill', tgt.page.url(), 'typeIntoElement'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  const off = onAbortCancel(opts.sessionId!, opts.signal);
+  try { lock(opts.targetId!, opts.sessionId!, 'typeIntoElement'); await tgt.page.locator(selector).fill(text, { timeout: 5000 }); return { ok: true, selector }; }
+  catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; if (opts.signal?.aborted) return { ok: false, error: browserError('SESSION_CANCELLED', 'Cancelled', 'typeIntoElement') }; return { ok: false, error: browserError('BROWSER_ACTION_FAILED', (e as Error).message, 'typeIntoElement') }; }
+  finally { off(); unlock(opts.targetId!, opts.sessionId!); }
+}
+
+export async function readPageContent(opts?: { sessionId?: string; targetId?: string; signal?: AbortSignal }): Promise<{ ok: true; textDigest: string; url: string; title: string } | { ok: false; error: BrowserToolError }> {
+  if (!opts?.sessionId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'sessionId required', 'readPageContent') };
+  if (!opts?.targetId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'targetId required', 'readPageContent') };
+  try { checkSignal(opts.signal, 'readPageContent'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  const sess = reqSession(opts.sessionId); const tgt = reqTarget(sess, opts.targetId);
+  const off = onAbortCancel(opts.sessionId, opts.signal);
+  try {
+    const text = await tgt.page.evaluate(() => document.body?.innerText?.slice(0, 10000) ?? '');
+    const textDigest = createHash('sha256').update(text, 'utf8').digest('hex');
+    return { ok: true, textDigest, url: tgt.page.url(), title: await tgt.page.title() };
+  }
+  catch (e) { if (opts.signal?.aborted) return { ok: false, error: browserError('SESSION_CANCELLED', 'Cancelled', 'readPageContent') }; return { ok: false, error: browserError('BROWSER_ACTION_FAILED', (e as Error).message, 'readPageContent') }; }
+  finally { off(); }
+}
+
+export function browserStatus(): { ok: true; sessions: Array<{ sessionId: string; connected: boolean; connectedAt: string|null; targets: Array<{ targetId: string; url: string|null }> }> } {
+  const out: Array<{ sessionId: string; connected: boolean; connectedAt: string|null; targets: Array<{ targetId: string; url: string|null }> }> = [];
+  for (const [id, s] of sessions) {
+    if (s.cancelled) continue;
+    try {
+      if (s.browser && !s.browser.isConnected()) { dropSession(id); void teardown(s); continue; }
+      if (s.page.isClosed()) { dropSession(id); void teardown(s); continue; }
     }
-    return { ok: true, connected: true, connectedAt: activeSession.connectedAt.toISOString(), url };
-  } catch {
-    activeSession = null;
-    return { ok: true, connected: false, connectedAt: null, url: null };
+    catch { dropSession(id); void teardown(s); continue; }
+    out.push({ sessionId: id, connected: true, connectedAt: s.connectedAt.toISOString(), targets: [...s.targets.entries()].map(([tid,t])=>{ try{ return { targetId: tid, url: t.page.url() }; } catch { return { targetId: tid, url: null }; } }) });
   }
+  return { ok: true, sessions: out };
+}
+
+export function getSessionTargets(sid: string): Array<{ targetId: string; url: string }>|null {
+  const s = sessions.get(sid); if (!s||s.cancelled) return null;
+  return [...s.targets.entries()].map(([tid,t])=>{ try{ return { targetId: tid, url: t.page.url() }; } catch { return { targetId: tid, url: '' }; } });
+}
+
+// Test isolation
+export function resetEngineSessions(): void {
+  for (const id of [...sessions.keys()]) cancelSession(id);
+  targetLocks.clear();
 }

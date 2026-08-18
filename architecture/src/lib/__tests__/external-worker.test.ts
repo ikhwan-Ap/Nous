@@ -20,10 +20,10 @@ import {
   type ExternalWorkerRunner,
 } from '../integrations/external-worker.js';
 
-function fakeHermesRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-external-worker-'));
+function fakeNousRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), 'nous-external-worker-'));
   mkdirSync(join(root, 'config'), { recursive: true });
-  writeFileSync(join(root, 'config', 'hermes-llm.json'), JSON.stringify({
+  writeFileSync(join(root, 'config', 'nous-llm.json'), JSON.stringify({
     models: {
       executor: 'AFR/qwen3-coder-plus',
       planner: 'cx/gpt-5.5',
@@ -53,7 +53,7 @@ function fakeHermesRoot(): string {
   return root;
 }
 
-test('external worker: roleModelLineup uses hermes-llm primary + parallel role lineup without remap', () => {
+test('external worker: roleModelLineup uses nous-llm primary + parallel role lineup without remap', () => {
   const config = {
     models: { executor: 'AFR/qwen3-coder-plus' },
     parallel: { roles: { executor: ['AFR/qwen3-coder-plus', 'oc/mimo-v2.5-free', 'Executor'] } },
@@ -66,8 +66,8 @@ test('external worker: roleModelLineup uses hermes-llm primary + parallel role l
 });
 
 test('external worker: planner uses maxActiveBatches from config and keeps line order', () => {
-  const root = fakeHermesRoot();
-  const batches = planExternalWorkerBatches({ hermesRoot: root, role: 'executor' });
+  const root = fakeNousRoot();
+  const batches = planExternalWorkerBatches({ nousRoot: root, role: 'executor' });
   assert.equal(batches.length, 2);
   assert.equal(batches[0].model, 'AFR/qwen3-coder-plus');
   assert.equal(batches[1].model, 'oc/mimo-v2.5-free');
@@ -76,10 +76,10 @@ test('external worker: planner uses maxActiveBatches from config and keeps line 
 });
 
 test('external worker: composer role maps to composer_judge pool and non-executor roles keep their role even with craft-like task text', () => {
-  const root = fakeHermesRoot();
-  const batches = planExternalWorkerBatches({ hermesRoot: root, role: 'composer', maxBatches: 2 });
+  const root = fakeNousRoot();
+  const batches = planExternalWorkerBatches({ nousRoot: root, role: 'composer', maxBatches: 2 });
   assert.deepEqual(batches.map((b) => b.model), ['cx/gpt-5.5', 'ocg/glm-5']);
-  const planner = planExternalWorkerBatches({ hermesRoot: root, role: 'planner', task: 'fix Tailwind shadcn layout', maxBatches: 1 });
+  const planner = planExternalWorkerBatches({ nousRoot: root, role: 'planner', task: 'fix Tailwind shadcn layout', maxBatches: 1 });
   assert.equal(planner[0].role, 'planner');
   assert.equal(planner[0].tool, 'opencode');
 });
@@ -99,8 +99,8 @@ test('external worker: craft role inference keeps planner/audit/judge in-process
 });
 
 test('external worker: craft task prepends configured Claude Code craft model and marks specialty role', () => {
-  const root = fakeHermesRoot();
-  const batches = planExternalWorkerBatches({ hermesRoot: root, role: 'executor', task: 'fix Tailwind shadcn table layout', maxBatches: 2 });
+  const root = fakeNousRoot();
+  const batches = planExternalWorkerBatches({ nousRoot: root, role: 'executor', task: 'fix Tailwind shadcn table layout', maxBatches: 2 });
   assert.equal(batches[0].role, 'ui_executor');
   assert.equal(batches[0].model, 'anthropic/claude-sonnet-4');
   assert.equal(batches[0].tool, 'claude-code');
@@ -169,7 +169,7 @@ test('external worker: runner output becomes parsed worker evidence', () => {
 });
 
 test('external worker: runId creates isolated per-worker mutable runtime dirs', () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-external-worker-run-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-external-worker-run-'));
   const calls: Array<{ env: NodeJS.ProcessEnv; args: string[] }> = [];
   const runner: ExternalWorkerRunner = (_command, args, options) => {
     calls.push({ env: options.env, args });
@@ -203,7 +203,7 @@ test('external worker: runId creates isolated per-worker mutable runtime dirs', 
   assert.equal(calls[0].args[0], 'run');
   assert.equal(calls[0].args[1], '--dir');
   // args[2] is cwd, args[3] is prompt
-  const base = join(root, '.hermes', 'runs', 'run-123', 'external-workers', 'executor-1');
+  const base = join(root, '.nous', 'runs', 'run-123', 'external-workers', 'executor-1');
   assert.equal(calls[0].env.XDG_DATA_HOME, join(base, 'data'));
   assert.equal(calls[0].env.XDG_CACHE_HOME, join(base, 'cache'));
   assert.equal(calls[0].env.TMPDIR, join(base, 'tmp'));
@@ -220,7 +220,7 @@ test('external worker: read-only evidence prompt forbids mutation and allows git
 });
 
 test('external worker: read-only evidence worker skips dirty repositories', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-readonly-dirty-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-readonly-dirty-'));
   execSync('git init', { cwd: root, stdio: 'ignore' });
   writeFileSync(join(root, 'dirty.txt'), 'x', 'utf8');
   const result = await runReadOnlyEvidenceWorker({
@@ -234,7 +234,7 @@ test('external worker: read-only evidence worker skips dirty repositories', asyn
 });
 
 test('external worker: read-only evidence worker returns stdout and verifies clean tree', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'hermes-readonly-clean-'));
+  const root = mkdtempSync(join(tmpdir(), 'nous-readonly-clean-'));
   execSync('git init', { cwd: root, stdio: 'ignore' });
   const result = await runReadOnlyEvidenceWorker({
     batch: { id: 'planner-1', role: 'planner', tool: 'opencode', model: 'cx/gpt-5.5', batchIndex: 0, source: 'primary' },

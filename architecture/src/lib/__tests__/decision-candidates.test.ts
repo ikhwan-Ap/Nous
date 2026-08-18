@@ -5,7 +5,7 @@ import { detectDecisionCandidate, projectDecisionCandidateForStorage, projectLeg
 
 test('detectDecisionCandidate extracts PM workflow preference candidate', () => {
   const result = detectDecisionCandidate({
-    text: 'harusnya kalau task generic multi project, scope jangan hardcode SmartPOS karena Hermes dipakai lintas project',
+    text: 'harusnya kalau task generic multi project, scope jangan hardcode SmartPOS karena Nous dipakai lintas project',
     scope: 'workspace',
   });
   assert.equal(result.detected, true);

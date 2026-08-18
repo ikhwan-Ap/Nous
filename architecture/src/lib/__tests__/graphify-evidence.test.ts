@@ -24,7 +24,7 @@ test('graphify evidence ignores non-architecture questions', () => {
   assert.equal(graphifyEvidenceSnippet(root, 'app', 'halo'), '');
 });
 
-test('graphify runtime boundary uses Hermes-owned paths and does not write target ignore', () => {
+test('graphify runtime boundary uses Nous-owned paths and does not write target ignore', () => {
   const root = mkdtempSync(join(tmpdir(), 'graphify-boundary-'));
   const app = mkdtempSync(join(tmpdir(), 'external-app-'));
   mkdirSync(join(root, 'config', 'graphify-presets'), { recursive: true });

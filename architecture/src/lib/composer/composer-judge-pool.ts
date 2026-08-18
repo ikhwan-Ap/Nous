@@ -113,7 +113,7 @@ function formatCoverage(completeness?: ContextCompleteness): string {
 }
 
 export async function runComposerJudgePool(input: {
-  hermesRoot?: string;
+  nousRoot?: string;
   llm?: unknown;
   question: string;
   context: string;

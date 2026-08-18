@@ -1,4 +1,4 @@
--- Migration: Add compression_cache table for Hermes v2 Context Compression Layer
+-- Migration: Add compression_cache table for Nous v2 Context Compression Layer
 -- Date: 2026-06-16
 -- Author: opencode (PM)
 -- Status: DRAFT
@@ -35,5 +35,5 @@ CREATE TABLE IF NOT EXISTS compression_stats (
 );
 
 -- Add comment for documentation
-COMMENT ON TABLE compression_cache IS 'Hermes v2 context compression cache: stores compressed essences of large inputs to avoid repeated token burn';
-COMMENT ON TABLE compression_stats IS 'Hermes v2 compression metrics: tracks hit/miss rates and token savings';
+COMMENT ON TABLE compression_cache IS 'Nous v2 context compression cache: stores compressed essences of large inputs to avoid repeated token burn';
+COMMENT ON TABLE compression_stats IS 'Nous v2 compression metrics: tracks hit/miss rates and token savings';

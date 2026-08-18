@@ -2,7 +2,7 @@
 
 **Schema version:** `1`
 **Status:** Frozen for MVP implementation
-**Scope:** Bounded token-saving adapter for Omni v0.7.4 in Hermes MVP
+**Scope:** Bounded token-saving adapter for Omni v0.7.4 in Nous MVP
 **Posture:** Omni is a leaf adapter, not an orchestrator, graph, or memory authority
 
 ## Purpose
@@ -26,7 +26,7 @@ Replacing it requires a permanent fork and moves plaintext raw command output in
 ```
 Omni (subprocess, isolated SQLite, per-experiment temp dir)
   ↓ raw stdout/stderr captured
-Hermes Worker (redaction, digest, signal check, distill)
+Nous Worker (redaction, digest, signal check, distill)
   ↓ validated metadata only
 PostgreSQL (runId, digest, exit, metrics, distilled output, pointer)
   ↓ optional, policy-gated
@@ -43,16 +43,16 @@ Temporary Omni rewind pointer (deleted after gate)
 
 Omni must not:
 
-1. Replace Graphify (Omni graph stays internal; Hermes uses Graphify for source structure)
-2. Become Nous/Hermes durable memory authority
+1. Replace Graphify (Omni graph stays internal; Nous uses Graphify for source structure)
+2. Become Nous/Nous durable memory authority
 3. Gate Composer control flow via loop/recommendation
-4. Expose its MCP server wholesale into Hermes public MCP surface
-5. Mutate Claude Code/Hermes configuration via installers without explicit authorization
-6. Act as a security redaction boundary (Hermes redacts)
+4. Expose its MCP server wholesale into Nous public MCP surface
+5. Mutate Claude Code/Nous configuration via installers without explicit authorization
+6. Act as a security redaction boundary (Nous redacts)
 
 ## Allowed V1 role
 
-Approved command class (fixed by executable contract: `test_runner_output`) → raw stdout/stderr → Omni distillation → concise signal → raw digest/pointer → Hermes metrics.
+Approved command class (fixed by executable contract: `test_runner_output`) → raw stdout/stderr → Omni distillation → concise signal → raw digest/pointer → Nous metrics.
 
 ## OmniExperimentRecord (from executable contract)
 
@@ -118,7 +118,7 @@ Experiment passes V1 only when:
 ## Isolation requirements
 
 1. Pin Omni v0.7.4 by tag + checksum; record Apache-2.0 provenance
-2. Override `OMNI_HOME` and `OMNI_DB_PATH` to Hermes-owned temporary directory per experiment
+2. Override `OMNI_HOME` and `OMNI_DB_PATH` to Nous-owned temporary directory per experiment
 3. Prove isolation: real `~/.omni`, `%APPDATA%`, Claude Code settings, MCP config remain byte-identical
 4. Delete temp directory after gate
 
@@ -126,9 +126,9 @@ Experiment passes V1 only when:
 
 1. Capture raw stdout/stderr in bounded worker before Omni sees it
 2. Preserve real command exit/terminal state independently of Omni
-3. Run Hermes security redaction before any durable crossing
+3. Run Nous security redaction before any durable crossing
 4. Calculate digest of redacted raw output
-5. Omni distills; Hermes compares signals
+5. Omni distills; Nous compares signals
 6. Temporary Omni rewind handle retained only for immediate recovery
 
 ## Worker integration
@@ -136,7 +136,7 @@ Experiment passes V1 only when:
 - Subprocess adapter: `architecture/src/lib/integrations/omni.ts`
 - Injectable runner pattern (reuse from `external-worker.ts`)
 - Fixture/evaluation runner: `architecture/src/cli/`
-- Local reports/redacted artifacts: `projects/hermes/runtime/evidence/lifecycle-mvp/omni/`
+- Local reports/redacted artifacts: `projects/nous/runtime/evidence/lifecycle-mvp/omni/`
 - Reuse: `architecture/src/lib/security/redaction.ts`
 
 Do not run `omni init`, trust project-local Omni signals without validation, access shared `~/.omni`, or import Omni MCP tools.
@@ -144,7 +144,7 @@ Do not run `omni init`, trust project-local Omni signals without validation, acc
 ## Normative references
 
 - Executable contract: `architecture/src/lib/lifecycle/contracts.ts` (`OmniExperimentRecord`, `validateOmniExperimentRecord`)
-- Storage authority: `HERMES_LIFECYCLE_CONTRACT_V1.md`
+- Storage authority: `NOUS_LIFECYCLE_CONTRACT_V1.md`
 - Artifact pointers: `NOUS_ARTIFACT_POINTER_V1.md` (rewind pointer schema)
 - Master plan Task 7: approved operator-owned Nous stable-MVP master plan (outside Git)
 - Upstream Omni: `https://github.com/fajarhide/omni` (audit v0.7.4 before pinning)

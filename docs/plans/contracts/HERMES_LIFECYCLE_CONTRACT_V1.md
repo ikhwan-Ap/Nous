@@ -1,4 +1,4 @@
-# Hermes Lifecycle Contract V1
+# Nous Lifecycle Contract V1
 
 **Schema version:** `1`
 **Status:** Frozen for MVP implementation
@@ -54,7 +54,7 @@ Every persisted lifecycle event uses the executable `LifecycleEventEnvelope` in 
 }
 ```
 
-Allowed sources are `claude-code-hook`, `nous-worker`, `nous-mcp`, and `pm-controller`. Event classes and trust levels reuse the existing richer Hermes vocabulary exported by the TypeScript contract.
+Allowed sources are `claude-code-hook`, `nous-worker`, `nous-mcp`, and `pm-controller`. Event classes and trust levels reuse the existing richer Nous vocabulary exported by the TypeScript contract.
 
 Idempotency keys derive from stable host or domain identity, never receipt time or raw payload. PostgreSQL persistence in Task 1 must enforce uniqueness and return an honest `success | deduped | degraded | failed` result.
 
@@ -65,7 +65,7 @@ Payloads are UTF-8 JSON capped at 10 KiB. Nested `transcript`, `toolOutput`, `st
 Task 1 must reconcile against the current PostgreSQL reality rather than create duplicate authorities:
 
 - Reuse `projects`, `tasks`, `decisions`, `approvals`, and `agent_runs` from `architecture/db/schema.sql` where lifecycle records need those existing identities and operational links.
-- The current `hermes_events` table in `architecture/src/lib/events/store.ts` lacks lifecycle identity, idempotency, causation, correlation, generation, and trust fields. It requires Task 1 forward-only reconciliation.
+- The current `nous_events` table in `architecture/src/lib/events/store.ts` lacks lifecycle identity, idempotency, causation, correlation, generation, and trust fields. It requires Task 1 forward-only reconciliation.
 - Reuse `artifact_registry`/`artifact_events`, `decision_candidates`/`decision_candidate_artifacts`, and `memory_records`/`memory_outbox` from the existing migrations for artifact, decision-candidate, and continuity/checkpoint concerns.
 - The minimal missing logical entities are a versioned lifecycle plan/requirements/acceptance operational projection; an event projector cursor/idempotency record if not represented by the reconciled event model; and explicit dependency edges/invalidation state.
 

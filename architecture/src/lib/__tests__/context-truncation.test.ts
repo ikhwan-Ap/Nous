@@ -16,7 +16,7 @@ import { shouldAutoPromoteParallelAggregate, resolveConflicts } from '../compose
 import type { ChainResult } from '../composer/composer-chain.js';
 
 function fakeRepoWithLargeFile(): string {
-  const repo = mkdtempSync(join(tmpdir(), 'hermes-ctx-trunc-'));
+  const repo = mkdtempSync(join(tmpdir(), 'nous-ctx-trunc-'));
   mkdirSync(join(repo, 'src'), { recursive: true });
   writeFileSync(join(repo, 'src/big.ts'), 'export const x = 1;\n'.repeat(400));
   execFileSync('git', ['init'], { cwd: repo, stdio: 'ignore' });

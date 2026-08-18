@@ -2,13 +2,13 @@
 
 **Schema version:** `1`
 **Status:** Frozen for MVP implementation
-**Scope:** Hermes adapter for Claude Code as the sole MVP execution host
+**Scope:** Nous adapter for Claude Code as the sole MVP execution host
 
 ## Authority boundary
 
-Claude Code owns agent loop, native Agent/Workflow invocation, model selection, permissions, cancellation, worktree creation/cleanup, tool execution, and transcript storage. Hermes/Nous owns plan/task/acceptance authority, durable event ledger, operational state projection, evidence pointers, artifact lifecycle, decision/checkpoint memory, and verified resume/staleness detection.
+Claude Code owns agent loop, native Agent/Workflow invocation, model selection, permissions, cancellation, worktree creation/cleanup, tool execution, and transcript storage. Nous/Nous owns plan/task/acceptance authority, durable event ledger, operational state projection, evidence pointers, artifact lifecycle, decision/checkpoint memory, and verified resume/staleness detection.
 
-Hermes never takes over permissions, creates a second worktree for a host-owned run, persists raw transcript bodies, or claims execution authority the host already owns.
+Nous never takes over permissions, creates a second worktree for a host-owned run, persists raw transcript bodies, or claims execution authority the host already owns.
 
 ## Verified hook inventory
 
@@ -39,12 +39,12 @@ Only these hooks are wired in Task 1:
 
 ### Field availability
 
-Per the master plan, host fields not guaranteed by Claude Code must be Hermes-generated, optional, or explicitly unavailable:
+Per the master plan, host fields not guaranteed by Claude Code must be Nous-generated, optional, or explicitly unavailable:
 
 - `permission_mode`: optional, absorbed only when present
 - `effort`: optional, absorbed only when present
 - `model` on `SessionStart`: optional, not guaranteed
-- Stop hook has no official `stop_reason` field — Hermes derives synthetic status from documented fields
+- Stop hook has no official `stop_reason` field — Nous derives synthetic status from documented fields
 
 ## Not captured in V1
 
@@ -70,7 +70,7 @@ Per the master plan, host fields not guaranteed by Claude Code must be Hermes-ge
 ## Hook path performance
 
 1. Hook delivery (CLI ingest → durable append) must be fast and bounded — no LLM call, no Graphify build, no filesystem crawl, no synchronous orchestration
-2. `appendHermesEvent` uses conflict-safe insert; returns `success | deduped | degraded | failed`
+2. `appendNousEvent` uses conflict-safe insert; returns `success | deduped | degraded | failed`
 3. Projection is asynchronous and rebuildable; event not consumed until projection commits
 4. Delivery/projector health exposed through `workspace`/`job_status`
 
@@ -88,7 +88,7 @@ Hook activation in `.claude/settings.json` is not part of Task 1. Task 1 deliver
 
 - Executable contract: `architecture/src/lib/lifecycle/contracts.ts`
 - Contract tests: `architecture/src/lib/__tests__/lifecycle-contracts.test.ts`
-- Core vocabulary: `HERMES_LIFECYCLE_CONTRACT_V1.md`
+- Core vocabulary: `NOUS_LIFECYCLE_CONTRACT_V1.md`
 - Pointer rules: `NOUS_ARTIFACT_POINTER_V1.md`
 - Implementation plan Task 1: approved operator-owned Nous stable-MVP master plan (outside Git)
 - Official hook reference: `https://code.claude.com/docs/en/hooks`

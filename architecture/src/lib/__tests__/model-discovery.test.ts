@@ -18,7 +18,7 @@ function createTestConfig(config: object): void {
   if (existsSync(TEST_ROOT)) rmSync(TEST_ROOT, { recursive: true });
   mkdirSync(join(TEST_ROOT, 'config'), { recursive: true });
   writeFileSync(
-    join(TEST_ROOT, 'config', 'hermes-llm.json'),
+    join(TEST_ROOT, 'config', 'nous-llm.json'),
     JSON.stringify(config, null, 2),
   );
 }
@@ -182,7 +182,7 @@ describe('model-discovery', () => {
       providers: {
         '9router_local': {
           baseUrl: 'http://localhost:20128/v1',
-          apiKeyEnv: 'HERMES_9ROUTER_LOCAL_KEY',
+          apiKeyEnv: 'NOUS_9ROUTER_LOCAL_KEY',
         },
       },
     });
@@ -206,7 +206,7 @@ describe('model-discovery', () => {
       providers: {
         '9router_local': {
           baseUrl: 'http://localhost:20128/v1',
-          apiKeyEnv: 'HERMES_9ROUTER_LOCAL_KEY',
+          apiKeyEnv: 'NOUS_9ROUTER_LOCAL_KEY',
         },
       },
     });
@@ -253,7 +253,7 @@ describe('model-discovery', () => {
       providers: {
         '9router_local': {
           baseUrl: 'http://localhost:20128/v1',
-          apiKeyEnv: 'HERMES_9ROUTER_LOCAL_KEY',
+          apiKeyEnv: 'NOUS_9ROUTER_LOCAL_KEY',
         },
       },
     });

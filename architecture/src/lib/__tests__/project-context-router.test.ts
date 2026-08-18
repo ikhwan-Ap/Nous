@@ -9,10 +9,10 @@ test('router: "RBAC restaurant mencakup apa?" -> smartpos / smartpos_curated, no
   assert.notEqual(ctx.llmRole, 'general_allowed');
 });
 
-test('router: "kenapa Hermes dump raw snippet?" -> hermes / hermes_runtime_memory', () => {
-  const ctx = classifyProjectContext({ question: 'kenapa Hermes dump raw snippet?' });
-  assert.equal(ctx.subjectProject, 'hermes');
-  assert.equal(ctx.knowledgeSource, 'hermes_runtime_memory');
+test('router: "kenapa Nous dump raw snippet?" -> nous / nous_runtime_memory', () => {
+  const ctx = classifyProjectContext({ question: 'kenapa Nous dump raw snippet?' });
+  assert.equal(ctx.subjectProject, 'nous');
+  assert.equal(ctx.knowledgeSource, 'nous_runtime_memory');
 });
 
 test('router: "cek frontend tenant branch isolation" -> smartpos / repo_tree_required or code_required', () => {

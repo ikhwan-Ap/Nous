@@ -1,5 +1,6 @@
 import Fuse from 'fuse.js';
 import { isSmallTalk } from './small-talk.js';
+import type { RuntimeMode } from '../core/runtime-state.js';
 
 export type IntentKey =
   | 'status'
@@ -19,20 +20,20 @@ export type IntentKey =
   | 'composer';
 
 const intents: Array<{ key: IntentKey; examples: string[] }> = [
-  { key: 'status', examples: ['cek status', 'status hermes', 'hermes sekarang gimana', 'ringkasan proyek'] },
+  { key: 'status', examples: ['cek status', 'status nous', 'nous sekarang gimana', 'ringkasan proyek'] },
   { key: 'next', examples: ['apa yang harus dilakukan sekarang', 'next action', 'lanjut apa', 'prioritas sekarang'] },
-  { key: 'readiness', examples: ['cek readiness', 'berapa nilainya', 'rate hermes', 'skor readiness'] },
+  { key: 'readiness', examples: ['cek readiness', 'berapa nilainya', 'rate nous', 'skor readiness'] },
   { key: 'dry_run', examples: ['cek dry run', 'hasil dry run', 'dry-run terbaru', 'uji coba dry run'] },
   { key: 'stock', examples: ['cek masalah stok jangan ubah', 'audit stok', 'stock migration', 'masalah inventory'] },
   { key: 'stock_context', examples: ['ambil konteks audit stok', 'sumber audit stok', 'stock source of truth', 'dokumen stok apa'] },
   { key: 'safe_files', examples: ['file mana yang aman dibaca default', 'default retrieval', 'boleh baca file apa', 'safe default docs'] },
-  { key: 'source_truth', examples: ['tunjukkan source of truth', 'sumber kebenaran', 'authority order', 'acuan hermes'] },
+  { key: 'source_truth', examples: ['tunjukkan source of truth', 'sumber kebenaran', 'authority order', 'acuan nous'] },
   { key: 'tasks', examples: ['tampilkan task aktif', 'list task', 'cek task', 'daftar pekerjaan'] },
   { key: 'decisions', examples: ['cek decision queue', 'keputusan pending', 'pm decision', 'antrian keputusan'] },
   { key: 'audit', examples: ['cek audit terakhir', 'command audit', 'log terakhir', 'audit telegram'] },
   { key: 'risk', examples: ['cek risk', 'risiko utama', 'risk register', 'apa risikonya'] },
-  { key: 'brief', examples: ['brief saya', 'buat brief', 'scope hermes', 'batasan hermes'] },
-  { key: 'help', examples: ['bantuan', 'help', 'apa yang bisa kamu lakukan', 'asisten hermes'] },
+  { key: 'brief', examples: ['brief saya', 'buat brief', 'scope nous', 'batasan nous'] },
+  { key: 'help', examples: ['bantuan', 'help', 'apa yang bisa kamu lakukan', 'asisten nous'] },
   { key: 'composer', examples: ['pake composer', 'pakai composer', 'gunakan composer', 'composer', 'deep reasoning', 'full pipeline', 'arsitektur lengkap', 'review lengkap'] },
 ];
 
@@ -49,8 +50,8 @@ export type IntentResponseDeps = {
   auditModel: string;
   plannerModel: string;
   projectSlug: string;
+  runtimeMode: (enabled?: boolean) => RuntimeMode;
   readMemory: (relativePath: string) => string;
-  firstCodeBlock: (value: string) => string;
   tableRows: (value: string) => string[][];
   taskRowsFrom: (heading: string, maxRows: number) => string[];
   activeTasks: (maxRows: number) => string[];
@@ -82,12 +83,12 @@ export function classify(text: string): IntentKey | null {
 }
 
 export function response(intent: IntentKey, deps: IntentResponseDeps): string {
-  const mode = deps.firstCodeBlock(deps.readMemory('HERMES_DASHBOARD.md'));
+  const mode = deps.runtimeMode();
   const responses: Record<IntentKey, string> = {
     status: [
-      'Ringkasan Hermes',
+      'Ringkasan Nous',
       '',
-      'Hermes sudah cukup aman untuk development trial, tapi belum production-grade.',
+      'Nous sudah cukup aman untuk development trial, tapi belum production-grade.',
       '',
       `Mode: ${mode}`,
       `LLM: default=${deps.defaultModel}, rag=${deps.ragModel}, audit=${deps.auditModel}, planner=${deps.plannerModel}`,
@@ -108,7 +109,7 @@ export function response(intent: IntentKey, deps: IntentResponseDeps): string {
       '5. Setelah itu baru pertimbangkan retrieval/RAG trial lebih serius.',
     ].join('\n'),
     readiness: [
-      'Readiness Hermes',
+      'Readiness Nous',
       '',
       'Nilai realistis: 7.5/10',
       '',
@@ -143,29 +144,29 @@ export function response(intent: IntentKey, deps: IntentResponseDeps): string {
       '1. STOCK_SOURCE_OF_TRUTH_REVIEW.md',
       `2. projects/${deps.projectSlug}/DRY_RUN_STOCK_AUDIT.md`,
       '3. agent-audit/module-flow-audit/STOCK_REPORT_ACCOUNTING_IMPACT.md',
-      '4. hermes-mapping/mapping/CONFLICT_MATRIX.md',
-      '5. hermes-mapping/mapping/PHASE_0_VERIFICATION.md',
+      '4. nous-mapping/mapping/CONFLICT_MATRIX.md',
+      '5. nous-mapping/mapping/PHASE_0_VERIFICATION.md',
       '',
       'Bisa jadi acuan untuk reasoning/planning, bukan final cutover otomatis.',
     ].join('\n'),
     safe_files: [
       'File aman dibaca default',
       '',
-      '- hermes-mapping/mapping/AUTHORITY_ORDER.md',
-      '- hermes-mapping/mapping/CONFLICT_MATRIX.md',
-      '- hermes-mapping/mapping/HERMES_CONTEXT.md',
-      '- hermes-mapping/mapping/INDEX.md',
-      '- hermes-mapping/mapping/RETRIEVAL_ALLOWLIST.md',
-      '- hermes-mapping/mapping/RETRIEVAL_GOVERNANCE.md',
-      '- hermes-mapping/mapping/VERIFICATION.md',
+      '- nous-mapping/mapping/AUTHORITY_ORDER.md',
+      '- nous-mapping/mapping/CONFLICT_MATRIX.md',
+      '- nous-mapping/mapping/NOUS_CONTEXT.md',
+      '- nous-mapping/mapping/INDEX.md',
+      '- nous-mapping/mapping/RETRIEVAL_ALLOWLIST.md',
+      '- nous-mapping/mapping/RETRIEVAL_GOVERNANCE.md',
+      '- nous-mapping/mapping/VERIFICATION.md',
       '',
       'Jangan default: archived, legacy snapshots, production/payment/security docs tanpa task relevan, dan raw 1089 MD sekaligus.',
     ].join('\n'),
     source_truth: [
-      'Source of truth Hermes',
+      'Source of truth Nous',
       '',
       '1. PM/Admin decision terbaru',
-      '2. FINAL_DECISIONS.md / ADR accepted',
+      '2. Decision authority DB (lifecycle decision_authority_store) / ADR accepted',
       '3. Locked final_decision contracts',
       '4. Verified code reality/live state',
       '5. Active verified docs',
@@ -181,37 +182,37 @@ export function response(intent: IntentKey, deps: IntentResponseDeps): string {
       `Project ${deps.projectSlug}:`,
       ...deps.taskRowsFrom(`## Project Tasks — ${deps.projectSlug}`, 8).map((task) => `- ${task}`),
       '',
-      'Hermes internal:',
-      ...deps.taskRowsFrom('## Hermes Internal Tasks', 5).map((task) => `- ${task}`),
+      'Nous internal:',
+      ...deps.taskRowsFrom('## Nous Internal Tasks', 5).map((task) => `- ${task}`),
     ].join('\n'),
     decisions: [
       'Decision queue',
       '',
-      ...deps.tableRows(deps.readMemory('PM_DECISION_QUEUE.md')).slice(-8).map((cells) => `- ${cells[2]}: ${cells[4]} (${cells[5]})`),
+      'PM queue belum tersedia (file sumber dihapus). Gunakan decision authority DB untuk keputusan terbaru.',
     ].join('\n'),
     audit: [
       'Audit command terakhir',
       '',
-      ...deps.tableRows(deps.readMemory('HERMES_COMMAND_AUDIT.md')).slice(-8).map((cells) => `- ${cells[0]}: ${cells[2]} ${cells[4]} (${cells[5]})`),
+      'Command audit belum tersedia (file sumber dihapus).',
     ].join('\n'),
     risk: ['Risk utama', '', ...deps.activeRisks(8).map((risk) => `- ${risk}`)].join('\n'),
     brief: [
-      'Brief Hermes',
+      'Brief Nous',
       '',
       'Saya berfungsi sebagai PM assistant development-mode.',
       'Saya boleh merangkum, menunjukkan task/risk/source of truth, dan mencatat task/decision.',
       'Saya tidak boleh auto-execute high-risk change, raw RAG semua MD, Postgre raw import, atau stock cutover tanpa approval.',
     ].join('\n'),
     help: [
-      'Saya bisa bantu sebagai asisten Hermes.',
+      'Saya bisa bantu sebagai asisten Nous.',
       '',
       'Coba:',
-      '/hermes apa yang harus saya lakukan sekarang',
-      '/hermes cek readiness',
-      '/hermes tampilkan task aktif',
-      '/hermes cek decision queue',
-      '/hermes cek audit terakhir',
-      '/hermes cek stok tapi jangan ubah apa pun',
+      '/nous apa yang harus saya lakukan sekarang',
+      '/nous cek readiness',
+      '/nous tampilkan task aktif',
+      '/nous cek decision queue',
+      '/nous cek audit terakhir',
+      '/nous cek stok tapi jangan ubah apa pun',
       '/readiness',
       '/validate all',
       '/validate projection',
@@ -224,8 +225,8 @@ export function response(intent: IntentKey, deps: IntentResponseDeps): string {
       '/ask <pertanyaan natural>',
       '/ask ringkas <pertanyaan>',
       '/ask detail <pertanyaan>',
-      '/hermes apakah cashier boleh delete role?',
-      '/task low cek ulang dashboard Hermes',
+      '/nous apakah cashier boleh delete role?',
+      '/task low cek ulang dashboard Nous',
     ].join('\n'),
     composer: 'Composer diaktifkan — full pipeline: architect → planner → executor → reviewer → audit. Kirim pertanyaanmu sekarang.',
   };

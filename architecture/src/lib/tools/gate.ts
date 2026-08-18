@@ -6,9 +6,9 @@ export type GateOptions = {
   persistPath?: string;
 };
 
-export function createHermesGate(options: GateOptions = {}) {
+export function createNousGate(options: GateOptions = {}) {
   const gateMachine = createMachine({
-    id: 'hermesGate',
+    id: 'nousGate',
     initial: 'developmentTrial',
     states: {
       developmentTrial: {
@@ -59,6 +59,6 @@ export function createHermesGate(options: GateOptions = {}) {
   return actor;
 }
 
-export function defaultGatePersistPath(hermesRoot: string): string {
-  return join(hermesRoot, 'data', 'hermes_gate_state.json');
+export function defaultGatePersistPath(nousRoot: string): string {
+  return join(nousRoot, 'data', 'nous_gate_state.json');
 }

@@ -5,10 +5,24 @@ export type BrowserToolErrorCode =
   | 'BROWSER_INJECT_FAILED'
   | 'BROWSER_SELECTION_STORE_FAILED'
   | 'BROWSER_SELECTION_NOT_FOUND'
-  | 'BROWSER_EVIDENCE_WRITE_FAILED'
   | 'BROWSER_ACTION_FAILED'
   | 'BROWSER_DB_UNAVAILABLE'
-  | 'BROWSER_URL_BLOCKED';
+  | 'BROWSER_URL_BLOCKED'
+  | 'SESSION_NO_CONTROL_MARKER'
+  | 'SESSION_MARKER_MISMATCH'
+  | 'SESSION_NOT_FOUND'
+  | 'SESSION_INVALID_ARGUMENT'
+  | 'SESSION_CANCELLED'
+  | 'SESSION_TARGET_NOT_FOUND'
+  | 'SESSION_TAB_GONE'
+  | 'SESSION_APPROVAL_REQUIRED'
+  | 'SESSION_APPROVAL_EXPIRED'
+  | 'SESSION_APPROVAL_SCOPE'
+  | 'SESSION_APPROVAL_ORIGIN'
+  | 'SESSION_REDIRECT_BLOCKED'
+  | 'SESSION_LOCK_BUSY'
+  | 'SESSION_CAPACITY_FULL'
+  | 'SESSION_DRAINING';
 
 export type BrowserToolResult<T> =
   | ({ ok: true } & T)
@@ -34,11 +48,8 @@ export interface BrowserSelectionPayload {
 }
 
 export interface BrowserEvidencePaths {
-  element_screenshot?: string;
-  page_screenshot?: string;
-  a11y_tree?: string;
-  page_text?: string;
-  dom_snapshot?: string;
+  text_digest?: string;
+  dom_digest?: string;
   errors?: string[];
 }
 
@@ -63,12 +74,13 @@ export interface BrowserSelection extends BrowserSelectionInput {
   consumedBy: string | null;
 }
 
+/**
+ * Controlled launch only: the server owns the browser, its disposable profile,
+ * and its debug port. Callers supply no provenance (no marker/host/port/ws).
+ */
 export interface BrowserConnectOptions {
-  host?: string;
-  port?: number;
-  wsEndpoint?: string;
+  nousRoot: string;
   projectSlug?: string;
-  hermesRoot: string;
 }
 
 export interface BrowserActionOptions {
@@ -76,8 +88,18 @@ export interface BrowserActionOptions {
   text?: string;
   url?: string;
   sessionId?: string;
+  targetId?: string;
   taskId?: string;
   jobId?: string;
-  hermesRoot: string;
+  nousRoot: string;
   projectSlug?: string;
+  signal?: AbortSignal;
+}
+
+export interface MutationApproval {
+  approvalId: string;
+  origin: string;
+  action?: 'navigate' | 'click' | 'fill' | 'evaluate';
+  expiresAt: string;
+  taskId?: string;
 }

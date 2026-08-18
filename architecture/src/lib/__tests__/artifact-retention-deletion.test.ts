@@ -89,7 +89,7 @@ test('accepted lifecycle-worker retention lane and worker-scoped URL survive', (
   const scripts = packageJson.scripts;
   assert.equal(scripts['nous:worker'], 'tsx architecture/src/cli/lifecycle-worker.ts');
   const source = readFileSync(lifecycleWorker, 'utf8');
-  assert.match(source, /HERMES_WORKER_DATABASE_URL/);
+  assert.match(source, /NOUS_WORKER_DATABASE_URL/);
   assert.match(source, /'retention'/);
   // The lifecycle-worker negative MCP assertion stays intact in the existing suite.
   const workerTest = readFileSync(

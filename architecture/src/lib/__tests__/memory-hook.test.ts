@@ -37,12 +37,12 @@ test('planMemoryHookAction promote_to_evidence → checkpoint with pointer', () 
   const plan = planMemoryHookAction('promote_to_evidence', {
     promoted: true,
     caseId: 'R042',
-    evidencePath: 'projects/hermes/runtime/evidence/x.json',
+    evidencePath: 'projects/nous/runtime/evidence/x.json',
   });
   assert.equal(plan.action, 'checkpoint');
   if (plan.action !== 'checkpoint') return;
   assert.equal(plan.caseId, 'R042');
-  assert.equal(plan.path, 'projects/hermes/runtime/evidence/x.json');
+  assert.equal(plan.path, 'projects/nous/runtime/evidence/x.json');
   assert.ok(plan.content.length <= MEMORY_HOOK_CONTENT_MAX);
   assert.match(plan.content, /Continuity only/);
   assert.equal(plan.metadata.source, 'hook_post_tool');
@@ -97,8 +97,8 @@ test('handleMemoryPostTool skips when env false', async () => {
       result: { promoted: true, caseId: 'R1', evidencePath: 'projects/h/e.json' },
     },
     {
-      hermesRoot: '/tmp',
-      defaultProjectSlug: 'hermes',
+      nousRoot: '/tmp',
+      defaultProjectSlug: 'nous',
       env: {},
       enabled: false,
       memoryRetain: async () => {
@@ -123,19 +123,19 @@ test('handleMemoryPostTool when enabled retains promote_to_evidence (mock soft-f
   const result = await handleMemoryPostTool(
     {
       toolName: 'promote_to_evidence',
-      result: { promoted: true, caseId: 'R042', evidencePath: 'projects/hermes/runtime/evidence/x.json' },
-      hermesRoot: '/tmp/hermes',
+      result: { promoted: true, caseId: 'R042', evidencePath: 'projects/nous/runtime/evidence/x.json' },
+      nousRoot: '/tmp/nous',
     },
     {
-      hermesRoot: '/tmp/hermes',
-      defaultProjectSlug: 'hermes',
+      nousRoot: '/tmp/nous',
+      defaultProjectSlug: 'nous',
       env: { [MEMORY_AUTO_HOOK_ENV]: 'true' },
       memoryCheckpoint: async (input) => {
         calls.push({ kind: 'checkpoint', content: input.content });
         // Simulate DB down / soft-fail → handler falls back to retain
         return {
           ok: false,
-          error: 'db: skipped — HERMES_DATABASE_URL not set or pool unavailable',
+          error: 'db: skipped — NOUS_DATABASE_URL not set or pool unavailable',
           contract: 'memory_checkpoint/v1',
           db: { status: 'skipped', note: 'db: skipped' },
         };
@@ -147,7 +147,7 @@ test('handleMemoryPostTool when enabled retains promote_to_evidence (mock soft-f
           contract: 'memory_retain/v1',
           record: {
             id: 'mem_hook_1',
-            projectSlug: 'hermes',
+            projectSlug: 'nous',
             projectId: null,
             kind: 'turn',
             content: input.content,
@@ -192,8 +192,8 @@ test('handleMemoryPostTool silent skip when retain DB down (no throw)', async ()
       result: { ok: true, slug: 'z', created: false },
     },
     {
-      hermesRoot: '/tmp',
-      defaultProjectSlug: 'hermes',
+      nousRoot: '/tmp',
+      defaultProjectSlug: 'nous',
       enabled: true,
       memoryRetain: async () => ({
         ok: false,

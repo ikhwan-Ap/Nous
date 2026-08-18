@@ -1,6 +1,3 @@
-// React Query Client Configuration
-// Ported from Svelte lib/queryClient.ts
-
 import { QueryClient } from '@tanstack/react-query';
 
 export const queryClient = new QueryClient({

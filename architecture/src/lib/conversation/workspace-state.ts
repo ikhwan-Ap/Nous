@@ -54,18 +54,18 @@ export interface SessionInit {
   projectSlug?: string;
   userId?: string;
   databaseUrl: string;
-  hermesRoot: string;
+  nousRoot: string;
 }
 
 // ========================================
 // Internal: resolve project to repo root
 // ========================================
-function resolveRepoRoot(hermesRoot: string, projectSlug: string): string {
-  const candidate = join(hermesRoot, 'projects', projectSlug);
+function resolveRepoRoot(nousRoot: string, projectSlug: string): string {
+  const candidate = join(nousRoot, 'projects', projectSlug);
   if (existsSync(candidate)) return candidate;
-  const parent = join(hermesRoot, '..', projectSlug);
+  const parent = join(nousRoot, '..', projectSlug);
   if (existsSync(parent)) return parent;
-  return hermesRoot;
+  return nousRoot;
 }
 
 function gitBranch(repoRoot: string): string {
@@ -78,7 +78,7 @@ function gitBranch(repoRoot: string): string {
     });
     return out.trim() || 'unknown';
   } catch (err) {
-    if (process.env.HERMES_DEBUG) console.warn('Hermes workspace gitBranch failed', repoRoot, err instanceof Error ? err.message : String(err));
+    if (process.env.NOUS_DEBUG) console.warn('Nous workspace gitBranch failed', repoRoot, err instanceof Error ? err.message : String(err));
     return 'unknown';
   }
 }
@@ -98,7 +98,7 @@ function gitTouchedFiles(repoRoot: string, max = 20): string[] {
       .filter((p) => p.length > 0)
       .slice(0, max);
   } catch (err) {
-    if (process.env.HERMES_DEBUG) console.warn('Hermes workspace gitTouchedFiles failed', repoRoot, err instanceof Error ? err.message : String(err));
+    if (process.env.NOUS_DEBUG) console.warn('Nous workspace gitTouchedFiles failed', repoRoot, err instanceof Error ? err.message : String(err));
     return [];
   }
 }
@@ -115,9 +115,9 @@ export function generateSessionToken(source: EventSource, userId?: string): stri
 // ========================================
 
 export async function initWorkspaceSession(init: SessionInit): Promise<WorkspaceState> {
-  const { databaseUrl, source, projectSlug = 'my-monorepo', userId, hermesRoot } = init;
+  const { databaseUrl, source, projectSlug = 'my-monorepo', userId, nousRoot } = init;
   const token = generateSessionToken(source, userId);
-  const repoRoot = resolveRepoRoot(hermesRoot, projectSlug);
+  const repoRoot = resolveRepoRoot(nousRoot, projectSlug);
   const branch = gitBranch(repoRoot);
   const touched = gitTouchedFiles(repoRoot);
   const scanTime = new Date().toISOString();
@@ -194,8 +194,8 @@ export async function getWorkspaceSession(sessionToken: string, databaseUrl: str
   });
 }
 
-export async function switchProject(sessionToken: string, projectSlug: string, databaseUrl: string, hermesRoot: string): Promise<WorkspaceState> {
-  const repoRoot = resolveRepoRoot(hermesRoot, projectSlug);
+export async function switchProject(sessionToken: string, projectSlug: string, databaseUrl: string, nousRoot: string): Promise<WorkspaceState> {
+  const repoRoot = resolveRepoRoot(nousRoot, projectSlug);
   const branch = gitBranch(repoRoot);
   const touched = gitTouchedFiles(repoRoot);
   const scanTime = new Date().toISOString();
@@ -251,11 +251,11 @@ export async function updateSessionActivity(sessionToken: string, patch: Partial
   });
 }
 
-export async function scanRepo(sessionToken: string, databaseUrl: string, hermesRoot: string): Promise<{ mapVersion: string; touchedFiles: string[]; branch: string }> {
+export async function scanRepo(sessionToken: string, databaseUrl: string, nousRoot: string): Promise<{ mapVersion: string; touchedFiles: string[]; branch: string }> {
   const session = await getWorkspaceSession(sessionToken, databaseUrl);
   if (!session) throw new Error('Session not found');
 
-  const repoRoot = session.activeRepoRoot || resolveRepoRoot(hermesRoot, session.activeProject);
+  const repoRoot = session.activeRepoRoot || resolveRepoRoot(nousRoot, session.activeProject);
   const branch = gitBranch(repoRoot);
   const touched = gitTouchedFiles(repoRoot);
   const scanTime = new Date().toISOString();

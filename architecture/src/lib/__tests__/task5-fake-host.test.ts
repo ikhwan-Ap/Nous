@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { EventPersistResult, StoredHermesEvent } from '../events/types.js';
+import type { EventPersistResult, StoredNousEvent } from '../events/types.js';
 import { projectLifecycleEvents } from '../events/subscribers/host-event-projector.js';
 import { mapClaudeCodeHook } from '../integrations/claude-code-adapter.js';
 import type {
@@ -39,7 +39,7 @@ function fakeClaudeDispatch(
 function stored(
   id: string,
   event: LifecycleEventEnvelope,
-): StoredHermesEvent {
+): StoredNousEvent {
   return {
     id,
     eventType: event.type,
@@ -190,7 +190,7 @@ test('fake Claude host completes implementation and review with replay-inert lif
       last_assistant_message:
         'private host transcript',
     }, {
-      projectId: 'hermes',
+      projectId: 'nous',
       receivedAt: NOW,
     }),
   );
@@ -310,7 +310,7 @@ test('fake Claude host completes implementation and review with replay-inert lif
     leaseEpoch: 1,
   });
   const submission = {
-    projectId: 'hermes',
+    projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
     result,

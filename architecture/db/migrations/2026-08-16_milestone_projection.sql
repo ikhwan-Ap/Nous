@@ -2,7 +2,7 @@
 -- Milestone projection worker (continuity memory).
 --
 -- Consumes durable lifecycle events from the immutable
--- hermes_events ledger and stores BOUNDED continuity memory
+-- nous_events ledger and stores BOUNDED continuity memory
 -- ONLY when projected lifecycle state changes meaningfully
 -- (started | blocked | resumed | completed | decision ratified
 --  | evidence verified | session ended with progress).
@@ -15,7 +15,7 @@
 --     uses). No new memory table.
 --   * The worker-owned per-project cursor below mirrors the
 --     decision_invalidation_cursor pattern exactly. It is the
---     only position; hermes_events.consumed_at is NEVER touched.
+--     only position; nous_events.consumed_at is NEVER touched.
 --
 -- Idempotency:
 --   * milestone idempotency_key = milestone:<project_id>:<event_id>:<transition_kind>

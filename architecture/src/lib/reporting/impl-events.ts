@@ -13,9 +13,9 @@ export type ImplementationEvent = {
   source: string;
 };
 
-function eventLogPath(hermesRoot: string, projectSlug: string): string {
+function eventLogPath(nousRoot: string, projectSlug: string): string {
   const safe = projectSlug.replace(/[^A-Za-z0-9_.-]/g, '_') || 'default';
-  return join(hermesRoot, 'Hermes', 'registry', `events.${safe}.jsonl`);
+  return join(nousRoot, 'Nous', 'registry', `events.${safe}.jsonl`);
 }
 
 /**
@@ -24,16 +24,16 @@ function eventLogPath(hermesRoot: string, projectSlug: string): string {
  * evidence), this captures real implementation milestones so task_index and the
  * dashboard can surface what actually shipped.
  */
-export function recordImplementationEvent(hermesRoot: string, event: Omit<ImplementationEvent, 'at'> & { at?: string }): ImplementationEvent {
+export function recordImplementationEvent(nousRoot: string, event: Omit<ImplementationEvent, 'at'> & { at?: string }): ImplementationEvent {
   const full: ImplementationEvent = { at: event.at || new Date().toISOString(), ...event };
-  const path = eventLogPath(hermesRoot, event.projectSlug);
-  mkdirSync(join(hermesRoot, 'Hermes', 'registry'), { recursive: true });
+  const path = eventLogPath(nousRoot, event.projectSlug);
+  mkdirSync(join(nousRoot, 'Nous', 'registry'), { recursive: true });
   appendFileSync(path, JSON.stringify(full) + '\n', 'utf8');
   return full;
 }
 
-export function readImplementationEvents(hermesRoot: string, projectSlug: string, limit = 50): ImplementationEvent[] {
-  const path = eventLogPath(hermesRoot, projectSlug);
+export function readImplementationEvents(nousRoot: string, projectSlug: string, limit = 50): ImplementationEvent[] {
+  const path = eventLogPath(nousRoot, projectSlug);
   if (!existsSync(path)) return [];
   const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean);
   const out: ImplementationEvent[] = [];
