@@ -797,7 +797,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
       if (action === 'detect') {
         const text = String(args.text || '').trim();
         if (!text) throw new Error('text is required');
-        return candidates.detectAndSaveDecisionCandidate({ text, projectSlug, sourceKind: args.sourceKind as any, sourceId: args.sourceId as string | undefined, sourcePath: args.sourcePath as string | undefined, scope: args.scope as any, type: args.type as any });
+        return candidates.detectAndSaveDecisionCandidate({ text, projectSlug, sourceKind: args.sourceKind as any, sourceId: args.sourceId as string | undefined, scope: args.scope as any, type: args.type as any });
       }
 
       if (action === 'detail') {
@@ -812,7 +812,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
 
       if (action === 'edit') {
         if (!proposalId) throw new Error('proposalId is required');
-        return candidates.editDecisionCandidate(proposalId, { title: args.title as string | undefined, summary: args.summary as string | undefined, content: args.content as string | undefined, proposedAction: args.proposedAction as string | undefined });
+        return candidates.editDecisionCandidate(proposalId, { title: args.title as string | undefined, summary: args.summary as string | undefined, proposedAction: args.proposedAction as string | undefined });
       }
 
       if (action === 'migrate_legacy') return candidates.migrateLegacyFeedbackCandidates(ctx.hermesRoot, projectSlug);
