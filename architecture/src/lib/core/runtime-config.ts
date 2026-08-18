@@ -30,7 +30,6 @@ export const DEFAULTS = {
   MAX_BODY_BYTES:     '262144',
   MAX_MESSAGE_CHARS:  '16000',
   TRUST_PROXY:        'false',
-  TELEGRAM_DRY_RUN:   'true',
   POLICY_EXPORT:      'false',
 } as const;
 
@@ -48,7 +47,7 @@ export const DEFAULT_MODEL_ALIAS_MAP: Record<string, string> = {
   architect: DEFAULTS.LLM_MODEL_ARCHITECT,
 };
 
-// ── Shared env schema (server + telegram) ───────────────────────────────
+// ── Shared env schema ───────────────────────────────────────────────────
 
 export const sharedEnvSchema = z.object({
   HERMES_ROOT:                       z.string().min(1).default(process.cwd()),
@@ -79,28 +78,14 @@ export const serverEnvSchema = sharedEnvSchema.extend({
   HERMES_V2_TRUST_PROXY:             z.enum(['true', 'false']).optional().default(DEFAULTS.TRUST_PROXY),
 });
 
-// ── Telegram-specific env schema ────────────────────────────────────────
-
-export const telegramEnvSchema = sharedEnvSchema.extend({
-  TELEGRAM_ALLOWED_CHAT_ID:          z.string().optional().default(''),
-  HERMES_POLICY_EXPORT_ENABLE:        z.enum(['true', 'false']).default(DEFAULTS.POLICY_EXPORT),
-  HERMES_TELEGRAM_DRY_RUN:           z.enum(['true', 'false']).default(DEFAULTS.TELEGRAM_DRY_RUN),
-});
-
 // ── Env parsing helpers ─────────────────────────────────────────────────
 
 export type ServerEnv  = z.infer<typeof serverEnvSchema>;
-export type TelegramEnv = z.infer<typeof telegramEnvSchema>;
 export type SharedEnv  = z.infer<typeof sharedEnvSchema>;
 
 /** Parse server env with full validation. Throws on invalid HERMES_V2_API_TOKEN. */
 export function parseServerEnv(raw: Record<string, string | undefined>): ServerEnv {
   return serverEnvSchema.parse(raw);
-}
-
-/** Parse telegram env with full validation. */
-export function parseTelegramEnv(raw: Record<string, string | undefined>): TelegramEnv {
-  return telegramEnvSchema.parse(raw);
 }
 
 /** Parse shared env (for MCP server or other consumers). */

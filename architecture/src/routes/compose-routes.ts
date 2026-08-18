@@ -42,7 +42,6 @@ export async function routeCompose(req: IncomingMessage, res: ServerResponse, ct
       summary: ctx.summarizeContextPack(pack),
       mission: pack.mission.classification,
       posture: pack.mission.classification.responsePosture,
-      pmPersona: pack.pmPersona.patterns,
       authority: pack.authority,
       evidenceCount: pack.evidence.hits.length,
       route: { complexity: route.complexity, primaryRole: route.primaryRole, escalateTo: route.escalateTo, maxIterations: route.maxIterations, verdict: route.verdict, reason: route.reason },

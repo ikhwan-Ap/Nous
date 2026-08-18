@@ -66,8 +66,6 @@ import {
 import { scanProjectFiles } from '../lib/search/file-scanner.js';
 import { reconcileHighRisk } from '../lib/tools/reconcile.js';
 import { detectSignal, isWorkerFirstTier, synthesizeWorkerFirstRefusal } from '../lib/tools/signal-detector.js';
-import { buildPmPersona } from '../lib/conversation/pm-persona.js';
-import { quietMatchFor } from '../lib/conversation/quiet-assistant.js';
 import { getCodeIndex } from '../lib/search/code-index.js';
 import { runComposerChain, runParallelComposerChain, evaluateQuality, type QualityEvaluation, type QualityCriteria } from '../lib/composer/composer-chain.js';
 import { runExecutorPool, type WorkerPatch } from '../lib/persistence/executor-pool.js';
@@ -1004,22 +1002,7 @@ export function createToolHandlers(ctx: McpHandlerContext): Record<string, McpTo
           currentAuthorityVerified: false,
         };
       }
-      try {
-        const persona = buildPmPersona(ctx.hermesRoot);
-        const quiet = quietMatchFor(question, persona);
-        if (!quiet) return { match: null };
-        return {
-          match: {
-            id: quiet.decision.id,
-            source: quiet.decision.source,
-            status: quiet.decision.status ?? null,
-            text: quiet.text,
-            currentAuthorityVerified: false,
-          },
-        };
-      } catch (e) {
-        return { match: null, error: (e as Error)?.message };
-      }
+      return { match: null };
     },
 
     code_index_summary: () => {

@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'fs';
+import { join } from 'path';
+
+/**
+ * Source boundary: obsolete product-specific conversational runtime is gone.
+ * Do not rebuild telegram.ts / pm-persona / quiet-assistant.
+ */
+const ROOT = process.cwd();
+
+const DELETED_PATHS = [
+  'architecture/src/telegram.ts',
+  'architecture/src/lib/conversation/pm-persona.ts',
+  'architecture/src/lib/conversation/quiet-assistant.ts',
+  'config/telegram-controller.json',
+];
+
+const PRODUCTION_FILES = [
+  'architecture/src/lib/core/orchestrator.ts',
+  'architecture/src/lib/context/context-pack.ts',
+  'architecture/src/mcp/tool-handlers.ts',
+  'architecture/src/mcp/tool-schemas.ts',
+  'architecture/src/routes/compose-routes.ts',
+  'architecture/src/lib/core/runtime-config.ts',
+  'architecture/src/lib/conversation/workspace-state.ts',
+  'architecture/src/cli/omni-experiment-run.ts',
+  'architecture/src/server.ts',
+];
+
+const BANNED_PRODUCTION = [
+  'pm-persona',
+  'quiet-assistant',
+  'buildPmPersona',
+  'quietMatchFor',
+  'pmPersonaContextBlock',
+  'pmPersona',
+  'telegramEnvSchema',
+  'parseTelegramEnv',
+  'TelegramEnv',
+  'TELEGRAM_DRY_RUN',
+  'TELEGRAM_ALLOWED_CHAT_ID',
+  'HERMES_TELEGRAM_DRY_RUN',
+  "'telegram'",
+  'from Telegram',
+];
+
+function read(rel: string): string {
+  return readFileSync(join(ROOT, rel), 'utf8');
+}
+
+test('legacy conversational runtime files and telegram controller config are gone', () => {
+  for (const rel of DELETED_PATHS) {
+    assert.equal(existsSync(join(ROOT, rel)), false, `${rel} must not exist`);
+  }
+});
+
+test('package.json has no assistant scripts or grammy dependency', () => {
+  const pkg = JSON.parse(read('package.json')) as {
+    scripts?: Record<string, string>;
+    dependencies?: Record<string, string>;
+  };
+  for (const name of ['assistant', 'assistant:watch', 'assistant:dry', 'assistant:dry:watch']) {
+    assert.equal(pkg.scripts?.[name], undefined, `package.json scripts.${name} must be removed`);
+  }
+  assert.equal(pkg.dependencies?.grammy, undefined, 'package.json must not depend on grammy');
+});
+
+test('production callers do not import deleted conversational runtime', () => {
+  for (const rel of PRODUCTION_FILES) {
+    const src = read(rel);
+    for (const token of BANNED_PRODUCTION) {
+      assert.ok(!src.includes(token), `${rel} must not mention "${token}"`);
+    }
+  }
+});

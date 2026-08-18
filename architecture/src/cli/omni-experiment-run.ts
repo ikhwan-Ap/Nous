@@ -56,7 +56,6 @@ export const OMNI_REAL_SAMPLE_SPECS: OmniSampleSpec[] = [
   'job-progress',
   'mission-classifier',
   'policy-matrix',
-  'quiet-assistant',
   'redaction',
   'risk-heuristic',
   'runtime-state',
