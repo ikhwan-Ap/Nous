@@ -1,58 +1,50 @@
-# Hermes Documentation
+# Nous Documentation
 
-> **Updated**: 2026-07-01
+Current product documentation. No historical ledgers or superseded plans are advertised here.
 
-Documentation organized by purpose. Active state and live ledgers stay at repo root because code reads them; everything else lives here.
+## Product
 
-## Structure
-
-| Folder | Contents |
+| Document | Purpose |
 |---|---|
-| `archive/` | Superseded docs and old mappings |
-| `audits/` | Audit reports and command audit logs |
-| `blueprints/` | Phase gate specs, activation criteria, policy matrices |
-| `composer/` | Composer/orchestration layer design specs |
-| `governance/` | Agent rules, templates, mission boundary, security policies |
-| `guides/` | User guides, runbooks, n8n workflows |
-| `handoffs/` | Session handoff snapshots (consolidated by date) |
-| `hermes-learning/` | Learning system plans and casebook |
-| `plans/` | Implementation plans (achieved/, partial/, active) |
-| `reports/` | Checkpoint reports and ingestion logs |
-| `test/` | Test plans and experimental docs |
+| `product/NOUS_LIVING_PRD.md` | Product intent, boundaries, moat hypothesis, success measures |
+| `product/NOUS_DEFINITION_OF_DONE.md` | Acceptance contract and evidence ladder |
 
-## Files Kept at Root (Code-Referenced)
+## Architecture
 
-These are read by `architecture/scripts/hermes/**` at runtime and must stay at root:
+| Document | Purpose |
+|---|---|
+| `architecture/HERMES_LIVING_ARCHITECTURE.md` | Current runtime architecture reference |
 
-- `ACTIVE_STATE.md` — current system state
-- `AGENT_CONTROL_LEDGER.md` — agent control log
-- `AGENTS.md` — agent definitions + hard rules
-- `CLAUDE.md` — Claude-specific instructions
-- `FINAL_DECISIONS.md` — canonical PM decisions
-- `HERMES_DASHBOARD.md` — status dashboard
-- `NOUS-GATEWAY-README.md` — Nous gateway docs
-- `PM_DECISION_QUEUE.md` — pending PM decisions
-- `RISK_REGISTER.md` — risk register
-- `TASK_LEDGER.md` — task tracking ledger
+## Governance
 
-## Quick Links
+| Document | Purpose |
+|---|---|
+| `governance/HERMES_MISSION_BOUNDARY.md` | Mission scope boundary (cited by runtime policy-matrix and pm-persona) |
 
-**Start here:**
-- Dashboard: `../HERMES_DASHBOARD.md` (root)
-- User guide: `guides/HERMES_USER_GUIDE.md`
-- Ops checklist: `guides/HERMES_V2_OPS_CHECKLIST.md`
+## Policy references (cited by runtime)
 
-**Governance:**
-- Mission boundary: `governance/HERMES_MISSION_BOUNDARY.md`
-- Agent rules: `governance/AGENT_RULES.md`
-- Policy matrix: `blueprints/PHASE_4_RISK_POLICY_MATRIX_DRAFT.md`
+| Document | Purpose |
+|---|---|
+| `blueprints/PHASE_4_RISK_POLICY_MATRIX_DRAFT.md` | Risk policy matrix default guard |
+| `blueprints/P002_ACTIVATION_GATE.md` | Raw RAG activation gate |
 
-**Plans:**
-- Achieved: `plans/achieved/` (16 plans)
-- Partial: `plans/partial/` (6 plans)
-- Active: `plans/` root
+## MCP reference
 
-**Handoffs:**
-- Master index: `handoffs/HANDOFF.md`
-- Consolidated: `handoffs/HANDOFF_2026-06-0X_CONSOLIDATED.md`
-- Archive: `handoffs/archive/` (22 original files)
+| Document | Purpose |
+|---|---|
+| `mcp/MCP_LAYER_FOLDERS.md` | Workspace folder layout for agent-owned directories |
+
+## Local operations
+
+| Document | Purpose |
+|---|---|
+| `../scripts/acceptance/README.md` | Guarded disposable PostgreSQL acceptance |
+
+## Contracts
+
+| Document | Purpose |
+|---|---|
+| `plans/contracts/HERMES_LIFECYCLE_CONTRACT_V1.md` | Lifecycle contract (v1) |
+| `plans/contracts/CLAUDE_CODE_HOST_ADAPTER_V1.md` | Claude Code host adapter contract |
+| `plans/contracts/NOUS_ARTIFACT_POINTER_V1.md` | Artifact pointer contract |
+| `plans/contracts/OMNI_EXPERIMENT_CONTRACT_V1.md` | Omni experiment contract |

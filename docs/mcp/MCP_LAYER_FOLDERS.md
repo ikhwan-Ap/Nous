@@ -13,7 +13,7 @@ projects/<slug>/
 ```
 
 Hermes human index: `projects/hermes/nous-workspace/INDEX_EVIDENCE.md`.  
-Skill: `skills/governance/hermes-workspace/SKILL.md`.
+Skill: `skills/governance/nous-workspace/SKILL.md`.
 
 ## Role rules (hard)
 

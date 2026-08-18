@@ -90,5 +90,5 @@ Hook activation in `.claude/settings.json` is not part of Task 1. Task 1 deliver
 - Contract tests: `architecture/src/lib/__tests__/lifecycle-contracts.test.ts`
 - Core vocabulary: `HERMES_LIFECYCLE_CONTRACT_V1.md`
 - Pointer rules: `NOUS_ARTIFACT_POINTER_V1.md`
-- Implementation plan Task 1: `C:\Users\Ikhwan Jr\.claude\plans\snug-booping-sundae.md`
+- Implementation plan Task 1: approved operator-owned Nous stable-MVP master plan (outside Git)
 - Official hook reference: `https://code.claude.com/docs/en/hooks`
