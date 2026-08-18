@@ -13,7 +13,10 @@ import {
   type HostDispatchReceipt,
 } from '../orchestration/host-dispatch-receipt.js';
 import { orchestratePlan } from '../orchestration/plan-provider.js';
-import { submitOrchestrationResult } from '../orchestration/submit-result.js';
+import {
+  submitOrchestrationResult,
+  type SubmitResultDependencies,
+} from '../orchestration/submit-result.js';
 
 const NOW = '2026-08-15T12:00:00.000Z';
 
@@ -276,14 +279,35 @@ test('fake Claude host completes implementation and review with replay-inert lif
       event,
     };
   };
+  const appendEventsAtomically: SubmitResultDependencies['appendEventsAtomically'] = async ({ events }) => {
+    const staged = new Map(persisted);
+    const eventIds: string[] = [];
+    let deduped = false;
+    for (const event of events) {
+      const existing = staged.get(event.idempotencyKey);
+      if (existing) {
+        eventIds.push(existing.id);
+        deduped = true;
+        continue;
+      }
+      const entry = { id: String(staged.size + 1), event };
+      staged.set(event.idempotencyKey, entry);
+      eventIds.push(entry.id);
+    }
+    persisted.clear();
+    for (const [key, entry] of staged) persisted.set(key, entry);
+    return { ok: true, status: deduped ? 'deduped' : 'success', eventIds };
+  };
   const resolveActiveSubmission = async (): Promise<{
     plan: OrchestrationPlan;
     runId: string;
     generation: number;
+    leaseEpoch: number;
   }> => ({
     plan: planned.plan,
     runId: result.runId,
     generation: 1,
+    leaseEpoch: 1,
   });
   const submission = {
     projectId: 'hermes',
@@ -295,7 +319,7 @@ test('fake Claude host completes implementation and review with replay-inert lif
   assert.deepEqual(
     await submitOrchestrationResult(submission, {
       resolveActiveSubmission,
-      appendEvent: append,
+      appendEventsAtomically,
     }),
     {
       ok: true,
@@ -306,7 +330,7 @@ test('fake Claude host completes implementation and review with replay-inert lif
   assert.deepEqual(
     await submitOrchestrationResult(submission, {
       resolveActiveSubmission,
-      appendEvent: append,
+      appendEventsAtomically,
     }),
     {
       ok: true,
@@ -360,8 +384,9 @@ test('fake Claude host completes implementation and review with replay-inert lif
       plan: planned.plan,
       runId: rerunResult.runId,
       generation: 2,
+      leaseEpoch: 2,
     }),
-    appendEvent: append,
+    appendEventsAtomically,
   });
   assert.deepEqual(rerunSubmission, {
     ok: true,
