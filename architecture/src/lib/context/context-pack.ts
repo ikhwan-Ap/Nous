@@ -9,7 +9,6 @@ import { isRuntimeEnabled } from '../core/runtime-state.js';
 import { redactSecrets, looksLikeSecretPath, sanitizePromptInjection } from '../security/redaction.js';
 import { HIGH_RISK_ZONES, tagUnknownSensitive, comprehensiveRiskAssessment, type UnknownSensitiveTag } from '../analysis/risk-heuristic.js';
 import { createContextSections, type TrimmedContext } from './context-builder.js';
-import { loadAllSkills, selectSkillsForTask, UNIVERSAL_FINDINGS_SCHEMA, type SkillDef } from '../commands/skill-loader.js';
 import { resolveEffectiveBudget as resolveBudget } from '../core/provider-limits.js';
 
 export type ContextPackRole = 'architect' | 'planner' | 'executor' | 'reviewer' | 'qa' | 'audit' | 'compressor' | 'composer' | 'general';
@@ -36,7 +35,6 @@ export type ContextPack = {
   constraints: { role: ContextPackRole; budget: ContextPackBudget; readOnly: boolean; runtimeEnabled: boolean };
   workspace: WorkspaceAnchor;
   context: { trimmed: TrimmedContext | null };
-  skills: { all: string[]; selected: string[] };
 };
 
 export type ContextPackInput = {
@@ -248,27 +246,6 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
     };
   }
 
-  // ── Skill loading (A5-FIX: enforce skill budget cap) ──
-  const SKILL_BUDGET_CHARS = 8000;
-  const SKILL_PER_BODY_CAP = 2000;
-  const allSkills = loadAllSkills(input.hermesRoot);
-  const selectedSkills = selectSkillsForTask(allSkills, userInput, input.projectSlug, input.role);
-  const skillBodies: string[] = [];
-  let skillCharsUsed = 0;
-  for (const s of selectedSkills) {
-    const body = `[SKILL: ${s.name}]\n${s.body.slice(0, SKILL_PER_BODY_CAP)}`;
-    if (skillCharsUsed + body.length > SKILL_BUDGET_CHARS) break;
-    skillBodies.push(body);
-    skillCharsUsed += body.length;
-  }
-  if (skillBodies.length > 0) {
-    skillBodies.unshift(UNIVERSAL_FINDINGS_SCHEMA);
-  }
-
-  if (trimmed && trimmed.context) {
-    trimmed.context = `${trimmed.context}\n\n# ACTIVE SKILLS\n\n${skillBodies.join('\n\n')}`;
-  }
-
   return {
     version: '1.1',
     generatedAt: new Date().toISOString(),
@@ -298,10 +275,6 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
     constraints: { role, budget, readOnly: !input.pmApproved, runtimeEnabled: isRuntimeEnabled() },
     workspace,
     context: { trimmed },
-    skills: {
-      all: allSkills.map(s => s.name),
-      selected: selectedSkills.map(s => s.name),
-    },
   };
 }
 
