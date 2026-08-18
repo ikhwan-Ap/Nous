@@ -578,7 +578,7 @@ export function getProxyStats(): { total: number; enabled: number; disabled: num
 }
 
 export async function harvestProxies(): Promise<{ proxies: string[]; count: number; errors: string[] }> {
-  const env = process.env.MYSTERIUM_PROXY_URL || process.env.HERMES_PROXY_URL || '';
+  const env = process.env.HERMES_PROXY_URL || '';
   const proxies = env.split(',').map(p => p.trim()).filter(Boolean);
   return { proxies, count: proxies.length, errors: [] };
 }

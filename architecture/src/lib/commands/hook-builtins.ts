@@ -1,6 +1,5 @@
 import { hooks } from './hooks.js';
 import { recordCriticFeedback } from '../composer/feedback-loop.js';
-import { validateChangedFilesAgainstSkills } from '../validation/skill-pr-validation.js';
 import { createMemoryPostToolHandler, isMemoryAutoHookEnabled } from './memory-hook.js';
 
 // ponytail: hermesRoot passed via payload when available; fallback to env
@@ -59,22 +58,5 @@ export function registerBuiltinHooks() {
         // ignore feedback recording errors
       }
     }
-  });
-
-  hooks.register('pre_merge', async (payload: {
-    hermesRoot?: string;
-    repoRoot: string;
-    changedFiles: string[];
-    question?: string;
-  }) => {
-    const hermesRoot = resolveHermesRoot(payload);
-    if (!hermesRoot || !payload.repoRoot || !payload.changedFiles?.length) return;
-    const result = validateChangedFilesAgainstSkills({
-      hermesRoot,
-      repoRoot: payload.repoRoot,
-      changedFiles: payload.changedFiles,
-      question: payload.question,
-    });
-    if (!result.ok) console.warn(`[Hook] pre_merge: ${result.findings.length} skill validation finding(s)`);
   });
 }

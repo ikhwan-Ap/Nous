@@ -1,4 +1,4 @@
-export type HookEvent = 'pre_tool' | 'post_tool' | 'pre_executor' | 'session_start' | 'pre_context' | 'compose_context' | 'post_critic' | 'pre_merge';
+export type HookEvent = 'pre_tool' | 'post_tool' | 'pre_executor' | 'session_start' | 'pre_context' | 'compose_context' | 'post_critic';
 
 export type HookHandler<T = any> = (payload: T) => Promise<void> | void;
 
