@@ -6,7 +6,6 @@ import { resolveOwnership, type OwnershipResolution } from '../tools/ownership.j
 import { classifyMission, type MissionClassification } from '../tools/mission-classifier.js';
 import { classifyDiffLoop, readDiffState, diffRiskSummary, type DiffLoopClassification, type DiffState } from '../reporting/diff-awareness.js';
 import { isRuntimeEnabled } from '../core/runtime-state.js';
-import { buildPmPersona, pmPersonaContextBlock, type PmPattern } from '../conversation/pm-persona.js';
 import { redactSecrets, looksLikeSecretPath, sanitizePromptInjection } from '../security/redaction.js';
 import { HIGH_RISK_ZONES, tagUnknownSensitive, comprehensiveRiskAssessment, type UnknownSensitiveTag } from '../analysis/risk-heuristic.js';
 import { createContextSections, type TrimmedContext } from './context-builder.js';
@@ -32,7 +31,6 @@ export type ContextPack = {
   mission: { input: string; classification: MissionClassification; ownership: OwnershipResolution; scope: DomainClassification };
   repo: { project: string; selectedPaths: string[]; highRiskZones: string[]; riskCandidates: UnknownSensitiveTag[]; recentChanges: DiffState['modified']; recentCommits: DiffState['recentCommits']; diffAvailable: boolean; diffLoop: DiffLoopClassification };
   authority: { policyGates: string[]; forbiddenActions: string[]; pmActivationRequired: boolean; workspacePolicyLoaded: boolean; workspacePolicyPath: string | null };
-  pmPersona: { patterns: PmPattern[]; contextBlock: string };
   evidence: { hits: Array<{ path: string; trust: string; score: number; snippet: string }>; confidenceBase: number };
   security: { injectionFlags: string[]; redactedSecrets: number };
   constraints: { role: ContextPackRole; budget: ContextPackBudget; readOnly: boolean; runtimeEnabled: boolean };
@@ -173,8 +171,6 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
     : rawPolicyGates;
 
   const selectedPaths = hits.map((h) => h.path).slice(0, 8);
-  const persona = buildPmPersona(input.hermesRoot);
-
   const redactedHits = hits.map((h) => {
     const r = redactSecrets(h.snippet.slice(0, 1400));
     redactedSecretsCount += r.hits;
@@ -294,7 +290,6 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
       workspacePolicyLoaded: Boolean(workspacePolicy),
       workspacePolicyPath: workspacePolicy?.path ?? null,
     },
-    pmPersona: { patterns: persona.patterns, contextBlock: pmPersonaContextBlock(persona) },
     evidence: {
       hits: redactedHits,
       confidenceBase,

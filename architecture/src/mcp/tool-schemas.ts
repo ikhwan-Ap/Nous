@@ -454,7 +454,7 @@ const TOOL_DEFS: HermesToolDef[] = [
         maxRetries: { type: 'number', description: 'Retry loops per role after model list exhausted. Default 0, max 3.' },
         enableFallback: { type: 'boolean', description: 'Try configured fallback models when primary times out/errors. Default true.' },
         maxContextChars: { type: 'number', description: 'Cap context passed to each role. Default 8000 for packet_only, 24000 otherwise.' },
-        pmApproved: { type: 'boolean', description: 'PM explicit approval — bypass session identity check. Pass true when calling from external MCP client (Cline, VS Code extension) where PM session is not auto-detected. Equivalent to PM "lanjut/ok" from Telegram.' },
+        pmApproved: { type: 'boolean', description: 'PM explicit approval — bypass session identity check. Pass true when calling from external MCP client (Cline, VS Code extension) where PM session is not auto-detected. Use only when PM session identity is unavailable.' },
         projectSlug: { type: 'string', description: 'Project slug for multiproject routing. Default: HERMES_PROJECT_SLUG env or "hermes".' },
         executor: { type: 'boolean', description: 'One-gate orchestration flag: after composer/judge, call executor_pool for validation or bounded execution. Requires pmApproved + approvalScope. Alias for executor lane, not an LLM role.' },
         judge: { type: 'boolean', description: 'Enable/force judge behavior where the selected mode supports it. file_review has per-file judge; batch_audit has batch/consolidation judge.' },

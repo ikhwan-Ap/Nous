@@ -33,7 +33,7 @@ export async function withClient<T>(databaseUrl: string, fn: (client: pg.PoolCli
 // ========================================
 // Types
 // ========================================
-export type EventSource = 'telegram' | 'openwebui' | 'n8n' | 'cli' | 'unknown';
+export type EventSource = 'openwebui' | 'n8n' | 'cli' | 'unknown';
 
 export interface WorkspaceState {
   sessionId: string;

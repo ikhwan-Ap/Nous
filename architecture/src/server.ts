@@ -274,9 +274,9 @@ function extractSessionToken(req: import('http').IncomingMessage, body?: { sessi
 
 function inferEventSource(req: import('http').IncomingMessage, body?: { source?: unknown } | null): EventSource {
   const bodySource = body && typeof body.source === 'string' ? body.source.toLowerCase() : '';
-  if (bodySource === 'n8n' || bodySource === 'telegram' || bodySource === 'openwebui' || bodySource === 'cli') return bodySource as EventSource;
+  if (bodySource === 'n8n' || bodySource === 'openwebui' || bodySource === 'cli') return bodySource as EventSource;
   const headerSource = String(req.headers['x-hermes-source'] || '').toLowerCase();
-  if (headerSource === 'n8n' || headerSource === 'telegram' || headerSource === 'openwebui' || headerSource === 'cli') return headerSource as EventSource;
+  if (headerSource === 'n8n' || headerSource === 'openwebui' || headerSource === 'cli') return headerSource as EventSource;
   const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
   if (userAgent.includes('n8n')) return 'n8n';
   if (userAgent.includes('open-webui') || userAgent.includes('openwebui')) return 'openwebui';

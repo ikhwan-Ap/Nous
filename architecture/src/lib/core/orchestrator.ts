@@ -9,8 +9,6 @@ import { resolveOwnership, formatOwnershipBlock, type OwnershipResolution } from
 import { classifyProjectDomain, formatProjectScopeHeader, formatScopeChoice, type DomainClassification } from './domain.js';
 import { resolveConversationTopic, formatTopicShiftBanner, type ConversationMessage, type ConversationTopicState } from '../conversation/conversation.js';
 import { classifyMission, type ResponsePosture } from '../tools/mission-classifier.js';
-import { buildPmPersona } from '../conversation/pm-persona.js';
-import { quietMatchFor } from '../conversation/quiet-assistant.js';
 import { routeTask } from '../tools/task-router.js';
 import { getRegistryIndex } from '../search/registry-index.js';
 import { reconcileHighRisk, formatReconcileDetail, type ReconcileSummary } from '../tools/reconcile.js';
@@ -702,26 +700,6 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
 
   question = processedQuestion;
 
-  // A12 quiet assistant: if question references a recorded decision id, answer briefly.
-  try {
-    const persona = buildPmPersona(deps.hermesRoot);
-    const quiet = quietMatchFor(question, persona);
-    if (quiet) {
-      const note = `\n\n— sumber: keputusan tercatat (${quiet.decision.source})`;
-      return withCompressionMetadata({
-        answer: quiet.text + note,
-        memoryHit: true,
-        llmUsed: false,
-        iterations: 0,
-        confidence: 90,
-        hits: [],
-        awareness: 'MEMORY_HIT',
-        sourceType: 'memory',
-      }, isCompressed, compressionMetadata, signalMetadata);
-    }
-  } catch (err) {
-    if (process.env.HERMES_DEBUG) console.warn('Hermes: buildPmPersona/quietMatchFor failed', (err as Error)?.message);
-  }
   const topicState = resolveConversationTopic({ messages: deps.messages, question, projectSlug: deps.projectSlug });
   const scope = topicState.scope ?? classifyProjectDomain(question, deps.projectSlug);
   const projectContext = classifyProjectContext({ question, manualOverride: deps.manualScope ?? null });
@@ -748,7 +726,6 @@ async function answerWithHermesV2Inner(question: string, deps: OrchestratorDeps)
   const lifecycleStatusQuestion = isLifecycleStatusQuestion(question);
   // Project Context Router v2: if subject is a known project slug (or hermes), block the LLM-general path
   // entirely so we never invent answers when project evidence should be used. Falls through to project search.
-  // Note: SmartPOS override resolves to my-monorepo via resolveProjectAlias — never compare literal "smartpos".
   const projectSpecific =
     projectContext.subjectProject !== 'general' && projectContext.subjectProject !== 'unknown';
   const isGeneralPath = !projectSpecific && (effectiveScope.mode === 'off_topic' || effectiveScope.mode === 'general_tech');
