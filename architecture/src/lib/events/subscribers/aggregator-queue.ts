@@ -14,7 +14,7 @@ export interface AggregatorNotification {
 }
 
 const DEFAULT_MAX_NOTIFICATIONS = 100;
-const NOTIFICATION_EVENTS = new Set(['composer:complete', 'executor:complete', 'executor:failed']);
+const NOTIFICATION_EVENTS = new Set(['executor:complete', 'executor:failed']);
 
 let initialized = false;
 let maxNotifications = DEFAULT_MAX_NOTIFICATIONS;

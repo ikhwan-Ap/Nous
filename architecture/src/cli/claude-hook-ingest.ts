@@ -168,7 +168,7 @@ export function renderSessionStartContext(
   const directTokens = ops.count(direct);
   if (directTokens <= MAIN_RESUME_CAPSULE_MAX_TOKENS) return direct;
 
-  let budget = Math.max(1, MAIN_RESUME_CAPSULE_MAX_TOKENS - prefixTokens - (directTokens - MAIN_RESUME_CAPSULE_MAX_TOKENS) - 1);
+  let budget = Math.max(1, MAIN_RESUME_CAPSULE_MAX_TOKENS - prefixTokens - 1);
   for (let attempt = 0; attempt < 8; attempt++) {
     const trimmed = ops.trim(summary, budget);
     const candidate = trimmed ? `${prefix}${trimmed}` : '';

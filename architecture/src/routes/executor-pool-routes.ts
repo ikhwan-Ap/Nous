@@ -14,7 +14,7 @@ export interface ExecutorRouteContext {
   maxBodyBytes?: number;
   nousRoot?: string;
   databaseUrl?: string;
-  composeRateLimited?: (req: IncomingMessage) => boolean;
+  mutationRateLimited?: (req: IncomingMessage) => boolean;
   resolveSession?: (req: IncomingMessage, body: any, opts: { autoInit: boolean }) => Promise<{ projectSlug: string }>;
   sanitizePromptInjection?: (input: string) => { sanitized: string };
   runExecutorPool?: (input: {
@@ -69,8 +69,8 @@ function normalizeWorkerTools(value: unknown): ExternalWorkerTool[] | undefined 
 }
 
 async function handleRun(req: IncomingMessage, res: ServerResponse, ctx: ExecutorRouteContext) {
-  if (!ctx.composeRateLimited || !ctx.resolveSession || !ctx.sanitizePromptInjection || !ctx.runExecutorPool || !ctx.persistExecutorPoolRun || !ctx.nousRoot) return false;
-  if (ctx.composeRateLimited(req)) {
+  if (!ctx.mutationRateLimited || !ctx.resolveSession || !ctx.sanitizePromptInjection || !ctx.runExecutorPool || !ctx.persistExecutorPoolRun || !ctx.nousRoot) return false;
+  if (ctx.mutationRateLimited(req)) {
     json(req, res, ctx, 429, { error: { message: 'executor pool rate limit exceeded', type: 'rate_limit_error' } }, { 'Retry-After': '60' });
     return true;
   }

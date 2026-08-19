@@ -3,9 +3,8 @@
  */
 
 import { createHash, randomUUID } from 'crypto';
-import { basename, isAbsolute, join, relative, resolve } from 'path';
+import { isAbsolute, join, relative, resolve } from 'path';
 import {
-  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -39,7 +38,6 @@ type ArtifactIdentityInput = {
   artifactType: string;
   path: string;
   digest: string | null;
-  /** Source role: patch_backup for backups, stage.role for advisor artifacts. */
   role: string;
 };
 
@@ -371,7 +369,6 @@ export async function registerPatchBackups(
   jobId: string,
   projectSlug: string,
   patchResults: Array<{ path: string; applied: boolean; reason?: string }>,
-  jobTable: 'executor_jobs' | 'advisor_jobs' = 'executor_jobs',
 ): Promise<PersistResult & { count?: number }> {
   const pool = await getPool();
   if (!pool) return { ok: false, error: 'no_database_url' };
@@ -390,7 +387,7 @@ export async function registerPatchBackups(
       const identity: ArtifactIdentityInput = {
         projectSlug,
         jobId,
-        jobType: jobTable,
+        jobType: 'executor_jobs',
         artifactType: 'patch_backup',
         path: backupPath,
         digest,
@@ -404,13 +401,13 @@ export async function registerPatchBackups(
         `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata)
          VALUES ($1, $2, $3, $4, $5, 'patch_backup', 'generated', $6, $7, $8, $9, $10::jsonb)
          ON CONFLICT (id) DO NOTHING`,
-        [artifactId, projectId, projectSlug, jobId, jobTable, backupPath, digest, sizeBytes, retentionUntil, JSON.stringify({ source_file: pr.path, job_table: jobTable })],
+        [artifactId, projectId, projectSlug, jobId, 'executor_jobs', backupPath, digest, sizeBytes, retentionUntil, JSON.stringify({ source_file: pr.path, job_table: 'executor_jobs' })],
       );
       if (insertedCountOf(inserted) === 0) continue; // Exact retry — registry row already present.
 
       await client.query(
         `INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata) VALUES ($1, $2, $3, $4, 'generated', $5::jsonb)`,
-        [generatedEventId(artifactId), artifactId, jobId, jobTable, JSON.stringify({ path: backupPath, source_file: pr.path, digest, size_bytes: sizeBytes })],
+        [generatedEventId(artifactId), artifactId, jobId, 'executor_jobs', JSON.stringify({ path: backupPath, source_file: pr.path, digest, size_bytes: sizeBytes })],
       );
       count++;
     }
@@ -428,151 +425,3 @@ export async function registerPatchBackups(
     if (client) try { client.release(); } catch { /* */ }
   }
 }
-
-/**
- * Register advisor stage artifacts into artifact_registry.
- * Each stage with a non-null artifactPath gets an 'advisor' type entry.
- * Now writes size_bytes + retention_until.
- */
-export async function registerAdvisorArtifacts(
-  advisorJobId: string,
-  projectSlug: string,
-  stages: Array<{ role: string; artifactPath: string | null; patchResults?: unknown[] }>,
-  nousRoot?: string,
-  caseId?: string,
-): Promise<PersistResult & { count?: number }> {
-  const pool = await getPool();
-  if (!pool) return { ok: false, error: 'no_database_url' };
-  let client: any = null;
-  try {
-    client = await (pool as any).connect();
-    await client.query('BEGIN');
-    const projectId = await resolveProjectId(client, projectSlug);
-    let count = 0;
-
-    // Check if this advisor job also has an executor_jobs row (executor_pool stages)
-    const executorJob = await client.query('SELECT id FROM executor_jobs WHERE id = $1', [advisorJobId]);
-    const hasExecutorJob = Boolean(executorJob.rows[0]);
-
-    // Normalize advisor artifacts to runtime/evidence/advisor/{jobId}/
-    const slug = (projectSlug || 'nous').replace(/[^a-z0-9_-]/gi, '_');
-    const advisorDir = nousRoot ? join(nousRoot, 'projects', slug, 'runtime', 'evidence', 'advisor', advisorJobId) : null;
-    if (advisorDir && !existsSync(advisorDir)) mkdirSync(advisorDir, { recursive: true });
-
-    for (const stage of stages) {
-      if (!stage.artifactPath) continue;
-      // Normalize: copy to advisor/{jobId}/{role}_{basename} if nousRoot provided.
-      // Exact retry must not recopy or mutate an existing normalized file:
-      // an existing destination is reused as-is (its digest drives identity).
-      let normalizedPath = stage.artifactPath;
-      if (advisorDir) {
-        const destName = `${stage.role}_${basename(stage.artifactPath)}`;
-        const destPath = join(advisorDir, destName);
-        if (existsSync(destPath)) {
-          normalizedPath = destPath;
-        } else if (existsSync(stage.artifactPath)) {
-          try {
-            copyFileSync(stage.artifactPath, destPath);
-            normalizedPath = destPath;
-          } catch { /* non-blocking, keep original path */ }
-        }
-      }
-      const digest = computeFileDigest(normalizedPath);
-      const sizeBytes = getFileSizeBytes(normalizedPath);
-      const retentionUntil = computeRetentionUntil('advisor');
-
-      const jobType = hasExecutorJob ? 'executor_jobs' : 'advisor_jobs';
-      const identity: ArtifactIdentityInput = {
-        projectSlug,
-        jobId: advisorJobId,
-        jobType,
-        artifactType: 'advisor',
-        path: normalizedPath,
-        digest,
-        role: stage.role,
-      };
-      const artifactId = artifactIdentityId(identity);
-
-      await assertArtifactIdentityUnchanged(client, artifactId, identity);
-
-      const meta: Record<string, unknown> = { role: stage.role, advisor_job_id: advisorJobId };
-      if (caseId) meta.case_id = caseId;
-      const inserted = await client.query(
-        `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata)
-         VALUES ($1, $2, $3, $4, $5, 'advisor', 'generated', $6, $7, $8, $9, $10::jsonb)
-         ON CONFLICT (id) DO NOTHING`,
-        [artifactId, projectId, projectSlug, advisorJobId, jobType, normalizedPath, digest, sizeBytes, retentionUntil, JSON.stringify(meta)],
-      );
-      if (insertedCountOf(inserted) === 0) continue; // Exact retry — registry row already present.
-
-      await client.query(
-        `INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata) VALUES ($1, $2, $3, $4, 'generated', $5::jsonb)`,
-        [generatedEventId(artifactId), artifactId, advisorJobId, jobType, JSON.stringify({ path: normalizedPath, digest, size_bytes: sizeBytes, role: stage.role, case_id: caseId || null })],
-      );
-      count++;
-    }
-
-    // Also register any patch backups from advisor stages
-    for (const stage of stages) {
-      if (!stage.patchResults || !Array.isArray(stage.patchResults)) continue;
-      for (const pr of stage.patchResults) {
-        if (!pr || typeof pr !== 'object') continue;
-        const p = pr as { path?: string; applied?: boolean; reason?: string };
-        if (!p.applied || !p.reason?.startsWith('backup:')) continue;
-        const backupPath = p.reason.slice('backup:'.length);
-        const backupDigest = computeFileDigest(backupPath);
-        const backupSizeBytes = getFileSizeBytes(backupPath);
-        const backupRetentionUntil = computeRetentionUntil('patch_backup');
-        const identity: ArtifactIdentityInput = {
-          projectSlug,
-          jobId: advisorJobId,
-          jobType: 'advisor_jobs',
-          artifactType: 'patch_backup',
-          path: backupPath,
-          digest: backupDigest,
-          role: stage.role,
-        };
-        const backupId = artifactIdentityId(identity);
-
-        await assertArtifactIdentityUnchanged(client, backupId, identity);
-
-        const inserted = await client.query(
-          `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata)
-           VALUES ($1, $2, $3, $4, 'advisor_jobs', 'patch_backup', 'generated', $5, $6, $7, $8, $9::jsonb)
-           ON CONFLICT (id) DO NOTHING`,
-          [backupId, projectId, projectSlug, advisorJobId, backupPath, backupDigest, backupSizeBytes, backupRetentionUntil, JSON.stringify({ source_file: p.path, role: stage.role, advisor_job_id: advisorJobId })],
-        );
-        if (insertedCountOf(inserted) === 0) continue; // Exact retry.
-
-        await client.query(
-          `INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata) VALUES ($1, $2, $3, 'advisor_jobs', 'generated', $4::jsonb)`,
-          [generatedEventId(backupId), backupId, advisorJobId, JSON.stringify({ path: backupPath, source_file: p.path, digest: backupDigest, size_bytes: backupSizeBytes })],
-        );
-        count++;
-      }
-    }
-
-    await client.query('COMMIT');
-    if (count > 0) {
-      console.info(`[executor-persistence] registered ${count} advisor artifacts for job ${advisorJobId}`);
-    }
-    return { ok: true, count };
-  } catch (err) {
-    try { await client?.query('ROLLBACK'); } catch { /* already ended */ }
-    const bounded = boundedRegistrationError(err);
-    console.error(`[executor-persistence] registerAdvisorArtifacts error: ${bounded}`);
-    return { ok: false, error: bounded };
-  } finally {
-    if (client) try { client.release(); } catch { /* */ }
-  }
-}
-
-// ── Knowledge promotion ────────────────────────────────────────
-//
-// Canonical promotion for composer/case evidence is the neutral
-// `promote_to_evidence` MCP path, which writes via
-// storePromotedEvidenceKnowledge in lib/conversation/memory.ts using the
-// real assistant_knowledge schema. There is intentionally NO HTTP
-// artifact→assistant_knowledge bridge here anymore; the legacy one wrote
-// phantom columns (source_artifact_id / lifecycle_state) that the real
-// schema does not have.

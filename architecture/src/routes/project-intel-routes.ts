@@ -7,7 +7,6 @@ import { readJson } from '../lib/http/json.js';
 import type { AuditEventInput, ProjectImportInput } from '../lib/reporting/control-room.js';
 import type { ProjectProfile } from '../lib/core/domain.js';
 import type { GraphifyNotesResult, GraphifyQueryResult, GraphifyStatus } from '../lib/integrations/graphify.js';
-import type { ScannerDetail, ScannerSummary } from '../lib/search/scanners.js';
 
 export interface ProjectIntelRouteContext {
   allowedOrigins: string[];
@@ -16,9 +15,9 @@ export interface ProjectIntelRouteContext {
   nousRepoRoot: string;
   databaseUrl: string;
   activeProjectSlug: string;
-  composeRateLimited: (req: IncomingMessage) => boolean;
+  mutationRateLimited: (req: IncomingMessage) => boolean;
   projectRoot: (projectSlug: string) => string | null;
-  smartposRepoRoot: () => string;
+  defaultProjectRepoRoot: () => string;
   projectProfile: (projectSlug: string) => ProjectProfile | null;
   checkGraphifyStatus: (nousRoot: string, projectSlug: string) => Promise<GraphifyStatus>;
   graphifyOutputDir: (nousRoot: string, projectSlug: string) => string;
@@ -28,9 +27,6 @@ export interface ProjectIntelRouteContext {
   buildProjectImportFromPath: (nousRoot: string, input: { path: string; slug: string; name: string }) => ProjectImportInput;
   importProject: (databaseUrl: string, input: ProjectImportInput) => Promise<Record<string, unknown> & { slug: string; topics?: unknown }>;
   writeAuditEvent: (nousRoot: string, event: AuditEventInput) => { accepted: boolean; event: AuditEventInput & { ts?: string } };
-  ingestAuditEventToMemory: (databaseUrl: string, projectSlug: string, event: AuditEventInput & { ts?: string }) => Promise<unknown>;
-  listScannerReports: (projectSlug: string) => ScannerSummary[];
-  readScannerDetail: (projectSlug: string, id: string, opts: { limit: number; severity: 'critical' | 'high' | 'medium' | 'low' | 'info' | 'any' }) => ScannerDetail | null;
 }
 
 function json(req: IncomingMessage, res: ServerResponse, ctx: ProjectIntelRouteContext, status: number, payload: unknown) {
@@ -39,7 +35,7 @@ function json(req: IncomingMessage, res: ServerResponse, ctx: ProjectIntelRouteC
 }
 
 function rateLimited(req: IncomingMessage, res: ServerResponse, ctx: ProjectIntelRouteContext, label: string): boolean {
-  if (!ctx.composeRateLimited(req)) return false;
+  if (!ctx.mutationRateLimited(req)) return false;
   res.writeHead(429, corsHeaders(req, ctx.allowedOrigins, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
   res.end(JSON.stringify({ error: { message: `${label} rate limit exceeded`, type: 'rate_limit_error' } }));
   return true;
@@ -62,29 +58,6 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       json(req, res, ctx, 503, { available: false, error: msg });
-    }
-    return true;
-  }
-
-  if (req.method === 'GET' && rawUrl.startsWith('/api/scanners')) {
-    try {
-      const url = new URL(rawUrl, 'http://localhost');
-      const slug = url.searchParams.get('projectSlug') || ctx.activeProjectSlug;
-      const id = url.searchParams.get('id');
-      if (id) {
-        const severity = url.searchParams.get('severity') as 'critical' | 'high' | 'medium' | 'low' | 'info' | 'any' | null;
-        const detail = ctx.readScannerDetail(slug, id, { limit: Number(url.searchParams.get('limit') || '200'), severity: severity || 'any' });
-        if (!detail) {
-          json(req, res, ctx, 404, { error: 'scanner report not found', slug, id });
-          return true;
-        }
-        json(req, res, ctx, 200, detail);
-        return true;
-      }
-      json(req, res, ctx, 200, { projectSlug: slug, reports: ctx.listScannerReports(slug) });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      json(req, res, ctx, 500, { error: msg });
     }
     return true;
   }
@@ -154,7 +127,7 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
       const body = await readJson(req, ctx.maxBodyBytes) as { path?: string; projectSlug?: string; slug?: string; name?: string; importProject?: boolean; autoWriteGraphifyIgnore?: boolean };
       const projectSlug = body.projectSlug || body.slug || ctx.activeProjectSlug;
       const root = ctx.projectRoot(projectSlug);
-      const path = body.path || root || ctx.smartposRepoRoot();
+      const path = body.path || root || ctx.defaultProjectRepoRoot();
       const shouldImport = body.importProject === true || !root;
       const profile = ctx.projectProfile(projectSlug);
       const result = await ctx.runGraphifyBuild(ctx.nousRepoRoot, path, projectSlug, undefined, {
@@ -180,7 +153,7 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
     try {
       const body = await readJson(req, ctx.maxBodyBytes) as { path?: string; projectSlug?: string; slug?: string; name?: string; autoWriteGraphifyIgnore?: boolean };
       const projectSlug = body.projectSlug || body.slug || ctx.activeProjectSlug;
-      const path = body.path || ctx.projectRoot(projectSlug) || ctx.smartposRepoRoot();
+      const path = body.path || ctx.projectRoot(projectSlug) || ctx.defaultProjectRepoRoot();
       const profile = ctx.projectProfile(projectSlug);
       const buildResult = await ctx.runGraphifyBuild(ctx.nousRepoRoot, path, projectSlug, undefined, {
         autoWriteGraphifyIgnore: body.autoWriteGraphifyIgnore === true,
@@ -192,7 +165,6 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
       const importResult = await ctx.importProject(ctx.databaseUrl, importInput);
       const event: AuditEventInput = { source: 'http', eventType: 'graphify_import', projectSlug: importResult.slug, severity: 'low', summary: `graphify import: ${importResult.slug} (${buildResult.nodes} nodes, ${buildResult.edges} edges)`, payload: { ...buildResult, topics: importResult.topics } };
       ctx.writeAuditEvent(ctx.nousRoot, event);
-      await ctx.ingestAuditEventToMemory(ctx.databaseUrl, importResult.slug, event).catch((err) => { if (process.env.NOUS_DEBUG) console.warn('Nous learning-loop ingest (graphify import) failed', err instanceof Error ? err.message : String(err)); });
       json(req, res, ctx, 200, { imported: true, ...buildResult, ...importResult, root: importMeta.root, stack: importMeta.stack });
     } catch (err) {
       error(req, res, ctx, err);

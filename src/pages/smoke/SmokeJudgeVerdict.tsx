@@ -51,7 +51,7 @@ export function SmokeJudgeVerdict({ judge, judgeVerdict }: Props) {
           </div>
         ) : (
           <p className="text-sm text-muted-foreground">
-            No composer judge artifact found yet.
+            No release verdict found yet.
           </p>
         )}
       </CardContent>

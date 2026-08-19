@@ -5,8 +5,8 @@
  * Whitelist terminal successes only → short continuity retain
  * or checkpoint when an evidence pointer is present.
  *
- * Anti-halu: never retain browser_*, raw large JSON, secrets,
- * or full composer role dumps. Memory = continuity only.
+ * Anti-halu: never retain browser_*, raw large JSON, or secrets.
+ * Memory = continuity only.
  */
 
 import {
@@ -23,13 +23,7 @@ export const MEMORY_AUTO_HOOK_ENV = 'NOUS_MEMORY_AUTO_HOOK' as const;
 export const MEMORY_HOOK_CONTENT_MAX = 500;
 
 /** Tools eligible for optional auto retain/checkpoint. */
-export const MEMORY_HOOK_WHITELIST = new Set([
-  'promote_to_evidence',
-  'project_ensure',
-  'job_status',
-  'parallel_composer_status',
-  'executor_status',
-]);
+export const MEMORY_HOOK_WHITELIST = new Set(['job_status']);
 
 export type MemoryHookPlan =
   | { action: 'skip'; reason: string }
@@ -166,56 +160,6 @@ export function planMemoryHookAction(toolName: string, result: unknown): MemoryH
   const r = asRecord(result);
   if (!r) return { action: 'skip', reason: 'non_object_result' };
 
-  if (name === 'promote_to_evidence') {
-    if (r.promoted !== true && r.ok !== true) {
-      return { action: 'skip', reason: 'promote_not_success' };
-    }
-    const caseId = strField(r, 'caseId');
-    const path = strField(r, 'evidencePath') || strField(r, 'path');
-    const content = clampContent(
-      `Promoted evidence caseId=${caseId || 'unknown'}${path ? ` path=${path}` : ''}. Continuity only — revalidate with evidence_inspect + repo_*.`,
-    );
-    if (looksLikeSecretContent(content)) return { action: 'skip', reason: 'secret_like' };
-    const { recordClass } = classifyMemoryRecordClass(content, 'continuity');
-    if (caseId || path) {
-      return {
-        action: 'checkpoint',
-        content,
-        recordClass,
-        title: 'promote_to_evidence',
-        path,
-        caseId,
-        metadata: baseMeta(name, { promoted: true }),
-      };
-    }
-    return {
-      action: 'retain',
-      content,
-      recordClass,
-      title: 'promote_to_evidence',
-      metadata: baseMeta(name, { promoted: true }),
-    };
-  }
-
-  if (name === 'project_ensure') {
-    if (r.ok !== true) return { action: 'skip', reason: 'project_ensure_not_ok' };
-    const slug = strField(r, 'slug') || 'unknown';
-    const created = r.created === true;
-    const content = clampContent(
-      `project_ensure slug=${slug} created=${created}. Continuity handoff — not live PASS.`,
-    );
-    if (looksLikeSecretContent(content)) return { action: 'skip', reason: 'secret_like' };
-    const { recordClass } = classifyMemoryRecordClass(content, 'briefing');
-    return {
-      action: 'retain',
-      content,
-      recordClass,
-      title: `project_ensure:${slug}`,
-      metadata: baseMeta(name, { slug, created }),
-    };
-  }
-
-  // job_status / parallel_composer_status / executor_status
   if (Array.isArray(r.jobs) || r.mode === 'list') {
     return { action: 'skip', reason: 'list_mode' };
   }
@@ -224,7 +168,7 @@ export function planMemoryHookAction(toolName: string, result: unknown): MemoryH
   }
 
   const jobId = strField(r, 'jobId') || 'unknown';
-  const lane = strField(r, 'lane') || (name === 'executor_status' ? 'executor' : 'composer');
+  const lane = strField(r, 'lane') || 'executor';
   const pointer = extractPointer(r);
   const content = clampContent(
     `${name} succeeded jobId=${jobId} lane=${lane}` +

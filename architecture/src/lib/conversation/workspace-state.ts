@@ -115,7 +115,8 @@ export function generateSessionToken(source: EventSource, userId?: string): stri
 // ========================================
 
 export async function initWorkspaceSession(init: SessionInit): Promise<WorkspaceState> {
-  const { databaseUrl, source, projectSlug = 'my-monorepo', userId, nousRoot } = init;
+  const { databaseUrl, source, projectSlug, userId, nousRoot } = init;
+  if (!projectSlug) throw new Error('projectSlug is required');
   const token = generateSessionToken(source, userId);
   const repoRoot = resolveRepoRoot(nousRoot, projectSlug);
   const branch = gitBranch(repoRoot);
@@ -302,125 +303,5 @@ export async function listActiveSessions(databaseUrl: string, projectSlug?: stri
       eventSource: r.eventSource as EventSource,
       expiresAt: r.expiresAt,
     }));
-  });
-}
-
-// ========================================
-// Token Burn Persistence
-// ========================================
-export interface TokenBurnRecord {
-  missionId?: string;
-  projectId?: string;
-  sessionId?: string;
-  role: string;
-  model: string;
-  provider?: string;
-  inputTokensEst: number;
-  outputTokens: number;
-  latencyMs: number;
-  status: 'ok' | 'timeout' | 'error' | 'no_provider' | 'no_config';
-  escalationHops?: number;
-}
-
-export async function persistTokenBurn(record: TokenBurnRecord, databaseUrl: string): Promise<void> {
-  await withClient(databaseUrl, async (client) => {
-    await client.query(
-      `INSERT INTO llm_metrics
-       (mission_id, project_id, session_id, role, model, provider, input_tokens_est, output_tokens, latency_ms, status, escalation_hops)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-      [
-        record.missionId || null,
-        record.projectId || null,
-        record.sessionId || null,
-        record.role,
-        record.model,
-        record.provider || null,
-        record.inputTokensEst,
-        record.outputTokens,
-        record.latencyMs,
-        record.status,
-        record.escalationHops || 0,
-      ]
-    );
-  });
-}
-
-// Convenience wrapper: resolve project_id from slug in the same query, so callers
-// (advisor-loop, n8n bridge, telegram-assistant) don't need to do a separate lookup
-// and don't leak rows with project_id=NULL.
-export async function persistTokenBurnBySlug(
-  record: Omit<TokenBurnRecord, 'projectId'> & { projectSlug: string },
-  databaseUrl: string,
-): Promise<void> {
-  await withClient(databaseUrl, async (client) => {
-    await client.query(
-      `INSERT INTO llm_metrics
-       (mission_id, project_id, session_id, role, model, provider, input_tokens_est, output_tokens, latency_ms, status, escalation_hops)
-       VALUES ($1, (SELECT id FROM projects WHERE slug = $2 LIMIT 1), $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-      [
-        record.missionId || null,
-        record.projectSlug,
-        record.sessionId || null,
-        record.role,
-        record.model,
-        record.provider || null,
-        record.inputTokensEst,
-        record.outputTokens,
-        record.latencyMs,
-        record.status,
-        record.escalationHops || 0,
-      ]
-    );
-  });
-}
-
-export function buildTokenBurnSummaryQuery(projectSlug?: string, days = 7): { text: string; values: Array<number | string> } {
-  const values: Array<number | string> = [Math.max(1, Math.min(365, Math.floor(days)))];
-  const projectFilter = projectSlug ? ` AND p.slug = $${values.push(projectSlug)}` : '';
-  return {
-    text: `SELECT COALESCE(SUM(m.input_tokens_est), 0) as total_input,
-              COALESCE(SUM(m.output_tokens), 0) as total_output,
-              COUNT(*) as total_calls,
-              COALESCE(AVG(m.latency_ms), 0) as avg_latency,
-              m.role,
-              COUNT(*) as role_count,
-              COALESCE(SUM(m.input_tokens_est), 0) as role_input,
-              COALESCE(SUM(m.output_tokens), 0) as role_output
-       FROM llm_metrics m
-       LEFT JOIN projects p ON p.id = m.project_id
-       WHERE m.created_at > now() - ($1::int * interval '1 day')${projectFilter}
-       GROUP BY m.role`,
-    values,
-  };
-}
-
-export async function getTokenBurnSummary(databaseUrl: string, projectSlug?: string, days = 7): Promise<{
-  totalInput: number;
-  totalOutput: number;
-  totalCalls: number;
-  avgLatency: number;
-  byRole: Record<string, { count: number; input: number; output: number }>;
-}> {
-  return withClient(databaseUrl, async (client) => {
-    const query = buildTokenBurnSummaryQuery(projectSlug, days);
-    const res = await client.query(query.text, query.values);
-
-    const totalInput = res.rows.reduce((sum, r) => sum + parseInt(r.total_input || 0), 0);
-    const totalOutput = res.rows.reduce((sum, r) => sum + parseInt(r.total_output || 0), 0);
-    const totalCalls = res.rows.reduce((sum, r) => sum + parseInt(r.total_calls || 0), 0);
-    const avgLatency = res.rows.length > 0
-      ? res.rows.reduce((sum, r) => sum + parseFloat(r.avg_latency || 0), 0) / res.rows.length
-      : 0;
-
-    const byRole: Record<string, { count: number; input: number; output: number }> = {};
-    for (const row of res.rows) {
-      byRole[row.role] = {
-        count: parseInt(row.role_count || 0),
-        input: parseInt(row.role_input || 0),
-        output: parseInt(row.role_output || 0),
-      };
-    }
-
-    return { totalInput, totalOutput, totalCalls, avgLatency, byRole };
   });
 }

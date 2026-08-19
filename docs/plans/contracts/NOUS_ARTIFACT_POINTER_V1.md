@@ -2,7 +2,7 @@
 
 **Schema version:** `1`
 **Status:** Frozen for MVP implementation
-**Scope:** Nous/Nous artifact identity, evidence pointer URIs, and lifecycle states
+**Scope:** Nous artifact identity, evidence pointer URIs, and lifecycle states
 
 ## Purpose
 
@@ -25,21 +25,6 @@ nous://<project-slug>/<artifact-class>/<path>
 | `path` | Relative path under the class directory | `lifecycle-mvp/p0-contracts/review.md` |
 
 Example: `nous://nous/evidence/lifecycle-mvp/p0-contracts/review.md`
-
-### Case pointer (`case://`)
-
-Reference to a Composer/parallel-composer case result.
-
-```
-case://<case-id>/<result-class>
-```
-
-| Fragment | Value |
-|---|---|
-| `case-id` | Composer case ID |
-| `result-class` | `verdict`, `artifacts`, `summary`, `raw` |
-
-Example: `case://R004/verdict`
 
 ### Artifact pointer (`artifact://`)
 
@@ -113,10 +98,8 @@ generated → promoted → released → archived → expired
 projects/<slug>/
   nous-workspace/          -- plans, achieved/, WORKSPACE.md
   runtime/evidence/
-    composer/              -- raw/aggregated composer results
-    executor/              -- executor output
+    executor/              -- bounded executor evidence
     tool-outputs/          -- bounded tool captures
-    context-snapshots/     -- frozen composer packs
     omni-rewind-pointers/  -- temporary rewind handles
 ```
 
@@ -130,7 +113,7 @@ projects/<slug>/
 ## Evidence resolution
 
 1. Parse URI scheme from pointer
-2. Locate artifact (filesystem for `nous://`, Composer store for `case://`, registry for `artifact://`, Git for `git://`)
+2. Locate artifact (filesystem for `nous://`, registry for `artifact://`, Git for `git://`)
 3. Compute current content digest
 4. Compare against stored digest at verification time
 5. Match + freshness within policy: resolve as valid

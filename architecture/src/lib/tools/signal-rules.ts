@@ -1,6 +1,4 @@
 import type { SignalTier } from './signal-detector.js';
-import type { MissionClassification } from './mission-classifier.js';
-import type { TaskRoute } from './task-router.js';
 
 export type SignalRule = {
   id: string;
@@ -58,22 +56,10 @@ export const SIGNAL_RULES: SignalRule[] = [
     description: 'Deep analysis request',
   },
   {
-    id: 'SR-007',
-    tier: 'SIGNAL_CRITICAL',
-    pattern: /\b(payment(?:\s+gateway)?|pembayaran|stripe|xendit|midtrans)\b/i,
-    description: 'Payment domain (high-risk)',
-  },
-  {
     id: 'SR-008',
     tier: 'SIGNAL_CRITICAL',
-    pattern: /\b(rbac|permission|role|tenant|multi-?tenant|isolation|cross-?tenant)\b/i,
-    description: 'RBAC / tenant domain (high-risk)',
-  },
-  {
-    id: 'SR-009',
-    tier: 'SIGNAL_CRITICAL',
-    pattern: /\b(stock|inventory|cutover|opname|stock-?movement)\b/i,
-    description: 'Stock / inventory domain (high-risk)',
+    pattern: /\b(permission|authorization|tenant|multi-?tenant|isolation|cross-?tenant)\b/i,
+    description: 'Authorization or isolation boundary',
   },
   {
     id: 'SR-010',
@@ -129,8 +115,6 @@ export const SIGNAL_RULES: SignalRule[] = [
 export function matchRules(
   question: string,
   inputSize: number,
-  mission?: MissionClassification,
-  route?: TaskRoute,
 ): SignalRuleMatch[] {
   const matches: SignalRuleMatch[] = [];
 

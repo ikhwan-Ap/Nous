@@ -1,13 +1,11 @@
 /**
- * Agent-facing job status facade (D-02 / D-15).
- * Normalizes composer + executor status into a shared poll contract.
+ * Agent-facing executor status facade.
+ * Normalizes executor state into the job_status/v1 poll contract.
  */
 
 import { DEFAULT_JOB_POLL_INTERVAL_MS } from './job-progress.js';
 
 export type AgentJobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'not_found';
-export type JobLane = 'composer' | 'executor';
-export type JobKindHint = 'auto' | 'composer' | 'executor';
 
 const TERMINAL_STATUSES = new Set<AgentJobStatus>(['succeeded', 'failed', 'cancelled', 'not_found']);
 
@@ -40,7 +38,8 @@ export type AgentFacingJobStatus = {
   terminal: boolean;
   stopPolling: boolean;
   pollIntervalMs: number;
-  lane: JobLane;
+  lane: 'executor';
+  statusTool: 'job_status';
   task: unknown;
   /** True when percent is a time-based estimate (not measured work units). Aggregators must not treat as completion %. */
   progressEstimated: boolean;
@@ -56,21 +55,6 @@ export function mapAgentJobStatus(raw: string): AgentJobStatus {
   return 'not_found';
 }
 
-export function looksLikeExecutorJobId(jobId: string): boolean {
-  const id = jobId.trim().toLowerCase();
-  return id.startsWith('exec-') || id.startsWith('executor');
-}
-
-/**
- * Resolve preferred lane for kind=auto.
- * Returns 'executor' when jobId looks executor-like; otherwise 'auto' (try composer first).
- */
-export function resolveJobLaneHint(jobId: string, kind: JobKindHint = 'auto'): JobKindHint {
-  if (kind === 'composer' || kind === 'executor') return kind;
-  if (looksLikeExecutorJobId(jobId)) return 'executor';
-  return 'auto';
-}
-
 function hasMeasuredWorkUnits(progress: ProgressLike | null | undefined): boolean {
   const units = progress?.workUnits;
   return !!units && typeof units.total === 'number' && units.total > 0;
@@ -78,7 +62,6 @@ function hasMeasuredWorkUnits(progress: ProgressLike | null | undefined): boolea
 
 export function normalizeAgentJobStatus<T extends JobStatusLike>(
   job: T,
-  lane: JobLane,
 ): T & AgentFacingJobStatus {
   const status = mapAgentJobStatus(String(job.status ?? 'missing'));
   const progress = job.progress;
@@ -110,25 +93,9 @@ export function normalizeAgentJobStatus<T extends JobStatusLike>(
     terminal,
     stopPolling: terminal,
     pollIntervalMs,
-    lane,
+    lane: 'executor',
+    statusTool: 'job_status',
     task: job.task ?? null,
     progressEstimated,
   };
-}
-
-export function jobSortTimestamp(job: JobStatusLike): string {
-  return job.updatedAt || job.finishedAt || job.createdAt || job.startedAt || '';
-}
-
-export function mergeAndSortJobs(
-  composerJobs: JobStatusLike[],
-  executorJobs: JobStatusLike[],
-  limit: number,
-): Array<JobStatusLike & AgentFacingJobStatus> {
-  const merged = [
-    ...composerJobs.map((job) => normalizeAgentJobStatus(job, 'composer')),
-    ...executorJobs.map((job) => normalizeAgentJobStatus(job, 'executor')),
-  ];
-  merged.sort((a, b) => jobSortTimestamp(b).localeCompare(jobSortTimestamp(a)));
-  return merged.slice(0, Math.max(1, limit));
 }

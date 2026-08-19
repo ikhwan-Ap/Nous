@@ -1,6 +1,6 @@
 // M2 + M4: redaction (secret filter) and prompt-injection sanitization.
 // Applied to evidence snippets and user input before they reach the LLM/context pack,
-// so SmartPOS secrets do not leak to 9router logs and injection verbs are neutralized.
+// so project secrets do not leak to integration logs and injection verbs are neutralized.
 
 const SECRET_TERMS = 'api[_-]?key|secret|password|passwd|passphrase|token|bearer|authorization|private[_-]?key|client[_-]?secret|access[_-]?key|aws[_-]?secret|db[_-]?pass|connection[_-]?string';
 const SECRET_LINE_RE = new RegExp(`(?:^|\\b)(?:${SECRET_TERMS})\\b`, 'i');

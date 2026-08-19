@@ -1,6 +1,4 @@
 import { createHash } from 'crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
-import { join } from 'path';
 
 export type ContextIntentParts = {
   question?: string;
@@ -36,15 +34,13 @@ export type ContextSnapshotScanV1 = {
 };
 
 export type ContextLockInfo = {
-  /** True when a pack snapshot was pinned for this job (in-process or async disk freeze). */
+  /** True when a pack snapshot was pinned for this in-process job. */
   frozen: boolean;
   /** sha256 hex prefix of request intent (args), not file contents. */
   intentDigest?: string;
   /** sha256 hex prefix of pinned pack text when frozen. */
   digest?: string;
-  /** Absolute or nous-relative path to frozen pack JSON (async freeze). */
-  snapshotPath?: string;
-  scope?: 'dispatch' | 'in_process_job' | 'async_dispatch_snapshot';
+  scope?: 'dispatch' | 'in_process_job';
   packPolicy?: string;
   /** Present when freeze failed or freeze is incomplete — never set alongside fake frozen:true. */
   warning?: string | null;
@@ -155,7 +151,7 @@ export type ContextSnapshotV1 = {
   evidenceMode?: string;
   mode?: string;
   question?: string;
-  packPolicy: 'async_dispatch_snapshot';
+  packPolicy: 'in_process_dispatch_snapshot';
   residualRisk?: string;
   /** Optional structured scan for per-file / per-batch slice (file_review / batch_audit). */
   scan?: ContextSnapshotScanV1;
@@ -235,70 +231,43 @@ function safeSlug(projectSlug: string): string {
   return (projectSlug || '_nous').replace(/[^a-z0-9_-]/gi, '_');
 }
 
-export function contextSnapshotsDir(nousRoot: string, projectSlug: string): string {
-  const dir = join(nousRoot, 'projects', safeSlug(projectSlug), 'runtime', 'evidence', 'context-snapshots');
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
-export function contextSnapshotPath(nousRoot: string, projectSlug: string, caseId: string): string {
-  const safeCase = String(caseId || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-  return join(contextSnapshotsDir(nousRoot, projectSlug), `${safeCase}.json`);
-}
-
-export function writeContextSnapshot(
-  nousRoot: string,
-  projectSlug: string,
+export function buildContextSnapshot(
   snapshot: Omit<ContextSnapshotV1, 'version' | 'digest' | 'createdAt' | 'packPolicy'> & {
     digest?: string;
     createdAt?: string;
   },
-): { snapshotPath: string; digest: string; snapshot: ContextSnapshotV1 } {
+): ContextSnapshotV1 {
   const context = String(snapshot.context || '');
-  const digest = snapshot.digest || computePackDigest(context);
-  const full: ContextSnapshotV1 = {
+  return {
     version: 1,
     caseId: snapshot.caseId,
-    projectSlug: safeSlug(projectSlug),
+    projectSlug: safeSlug(snapshot.projectSlug),
     intentDigest: snapshot.intentDigest,
-    digest,
+    digest: snapshot.digest || computePackDigest(context),
     createdAt: snapshot.createdAt || new Date().toISOString(),
     context,
     contextTruncated: snapshot.contextTruncated === true,
     evidenceMode: snapshot.evidenceMode,
     mode: snapshot.mode,
     question: snapshot.question,
-    packPolicy: 'async_dispatch_snapshot',
+    packPolicy: 'in_process_dispatch_snapshot',
     residualRisk: snapshot.residualRisk || ASYNC_FREEZE_RESIDUAL_RISK,
     ...(snapshot.scan ? { scan: snapshot.scan } : {}),
-    // Capsule bytes are authenticated by an adjacent digest computed here, so a
-    // later edit to any dependency fingerprint cannot pass verification.
     ...(snapshot.resume
       ? { resume: snapshot.resume, resumeDigest: computeResumeCapsuleDigest(snapshot.resume) }
       : {}),
   };
-  const snapshotPath = contextSnapshotPath(nousRoot, projectSlug, snapshot.caseId);
-  writeFileSync(snapshotPath, JSON.stringify(full, null, 2), 'utf8');
-  return { snapshotPath, digest, snapshot: full };
 }
 
-export function loadContextSnapshot(snapshotPath: string): ContextSnapshotV1 | null {
-  const path = String(snapshotPath || '').trim();
-  if (!path || !existsSync(path)) return null;
-  try {
-    const raw = JSON.parse(readFileSync(path, 'utf8')) as ContextSnapshotV1;
-    if (!raw || raw.version !== 1 || typeof raw.context !== 'string' || typeof raw.digest !== 'string') {
-      return null;
-    }
-    const recomputed = computePackDigest(raw.context);
-    if (recomputed !== raw.digest) {
-      // Tamper / corruption — refuse to use
-      return null;
-    }
-    return raw;
-  } catch {
-    return null;
-  }
+export function validateContextSnapshot(value: unknown): ContextSnapshotV1 | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const snapshot = value as ContextSnapshotV1;
+  return snapshot.version === 1
+    && typeof snapshot.context === 'string'
+    && typeof snapshot.digest === 'string'
+    && computePackDigest(snapshot.context) === snapshot.digest
+    ? snapshot
+    : null;
 }
 
 /** Honest unfrozen lock when async freeze failed or mode cannot consume snapshot. */
@@ -328,11 +297,10 @@ export function buildInProcessFrozenLock(opts: {
   };
 }
 
-/** Async dispatch succeeded in writing a pack snapshot the runner must load. */
+/** Same-process async dispatch pinned one immutable snapshot before queueing. */
 export function buildAsyncFrozenLock(opts: {
   intentDigest: string;
   digest: string;
-  snapshotPath: string;
   contextTruncated?: boolean;
   residualRisk?: string;
   liveEvidenceAppended?: boolean;
@@ -342,11 +310,10 @@ export function buildAsyncFrozenLock(opts: {
     frozen: true,
     intentDigest: opts.intentDigest,
     digest: opts.digest,
-    snapshotPath: opts.snapshotPath,
-    scope: 'async_dispatch_snapshot',
-    packPolicy: 'disk_snapshot_at_dispatch',
+    scope: 'in_process_job',
+    packPolicy: 'in_process_dispatch_snapshot',
     warning: live
-      ? 'Frozen snapshot loaded but live evidence was appended after freeze (liveEvidenceAppended=true). Treat as degraded; do not auto-promote.'
+      ? 'Frozen snapshot used but live evidence was appended after freeze (liveEvidenceAppended=true). Treat as degraded; do not auto-promote.'
       : null,
     contextTruncated: opts.contextTruncated === true ? true : undefined,
     residualRisk: opts.residualRisk || ASYNC_FREEZE_RESIDUAL_RISK,
@@ -354,12 +321,7 @@ export function buildAsyncFrozenLock(opts: {
   };
 }
 
-/**
- * Freeze pack text (+ optional structured scan) to disk + in-process pin.
- * Returns frozen:true only when write+pin succeed. Never fakes frozen:true on failure.
- */
 export function freezeContextAtDispatch(input: {
-  nousRoot: string;
   projectSlug: string;
   caseId: string;
   intentDigest: string;
@@ -369,13 +331,8 @@ export function freezeContextAtDispatch(input: {
   mode?: string;
   question?: string;
   scan?: ContextSnapshotScanV1;
-  /**
-   * Optional resume capsule. Only callers that can observe real plan/decision/
-   * evidence/repo fingerprints supply this; the composer dispatch path has no
-   * such authority and correctly omits it rather than fabricating coverage.
-   */
   resume?: ResumeCapsuleV1;
-}): { ok: true; contextLock: ContextLockInfo; snapshot: ContextSnapshotV1; snapshotPath: string }
+}): { ok: true; contextLock: ContextLockInfo; snapshot: ContextSnapshotV1 }
   | { ok: false; contextLock: ContextLockInfo; error: string } {
   try {
     const text = String(input.context || '');
@@ -386,7 +343,7 @@ export function freezeContextAtDispatch(input: {
         contextLock: buildDispatchContextLock(input.intentDigest, 'Async context freeze failed: empty context pack.'),
       };
     }
-    const written = writeContextSnapshot(input.nousRoot, input.projectSlug, {
+    const snapshot = buildContextSnapshot({
       caseId: input.caseId,
       projectSlug: input.projectSlug,
       intentDigest: input.intentDigest,
@@ -401,12 +358,10 @@ export function freezeContextAtDispatch(input: {
     pinContextPack(input.caseId, text);
     return {
       ok: true,
-      snapshot: written.snapshot,
-      snapshotPath: written.snapshotPath,
+      snapshot,
       contextLock: buildAsyncFrozenLock({
         intentDigest: input.intentDigest,
-        digest: written.digest,
-        snapshotPath: written.snapshotPath,
+        digest: snapshot.digest,
         contextTruncated: input.contextTruncated === true,
       }),
     };

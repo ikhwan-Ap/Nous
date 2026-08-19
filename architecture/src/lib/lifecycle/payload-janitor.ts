@@ -23,7 +23,7 @@
  *    rejects symlink/reparse-point escapes.
  *  - Absent payload is honest already_absent and still records a terminal
  *    deterministic event so the row does not rescan forever.
- *  - Out-of-root payloads (notably patch_backup under .nous/advisor-runs)
+ *  - Out-of-root payloads (notably patch_backup under .nous/worker-runs)
  *    are NEVER unlinked. A distinct payload_deletion_skipped terminal
  *    (id artevt_payload:<id>:skipped_not_contained, payload_status
  *    skipped_not_contained) is recorded so the row leaves the candidate
@@ -72,7 +72,7 @@ ${ARTIFACT_REFERENCE_TABLES.map((t) => `  to_regclass('public.${t}') AS ${t}`).j
 export const PAYLOAD_DELETED_EVENT_TYPE = 'payload_deleted';
 /**
  * Honest non-deleted terminal for payloads this evidence-root janitor must
- * never unlink (e.g. patch_backup bytes under .nous/advisor-runs). The
+ * never unlink (e.g. patch_backup bytes under .nous/worker-runs). The
  * row leaves the candidate set WITHOUT any payload_deleted claim, so it is
  * not rescanned forever and no false deletion is asserted.
  */
@@ -304,7 +304,7 @@ export async function projectPendingPayloadDeletion(opts: {
               errors.push(contained.error);
               // Honest non-deleted terminal: this janitor must never unlink
               // outside the evidence root (patch_backup lives under
-              // .nous/advisor-runs). Record the disposition so the row
+              // .nous/worker-runs). Record the disposition so the row
               // leaves the candidate set without any payload_deleted claim;
               // registry row and prior history stay durable.
               payloadsSkippedNotContained++;

@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
-import { basename, extname, join, relative } from 'path';
-import { getRegistryIndex, lookupRegistry, registryBoost, isRetrievalBlocked, lookupClassification, isPathBlockedByClassification, type RegistryIndex } from './registry-index.js';
+import { extname, join, relative } from 'path';
+import { isMarkdownRetrievalBlocked } from './md-index.js';
 
 export type TrustLabel = 'canonical' | 'code' | 'curated' | 'governance' | 'reference' | 'unverified';
 
@@ -31,35 +31,19 @@ export type SearchSource = {
 export type SearchOptions = {
   nousRoot: string;
   monorepoRoot: string;
-  nousMappingRoot: string;
   projectSlug: string;
 };
 
 export function defaultSearchSources(opts: SearchOptions): SearchSource[] {
-  const projectDir = join(opts.nousRoot, 'projects', opts.projectSlug);
+  const projectWorkspace = join(opts.nousRoot, 'projects', opts.projectSlug);
   return [
-    { label: 'curated_clean_summaries', trust: 'curated', root: join(projectDir, 'md_validation', 'clean_summaries'), snippetChars: 1600, priority: 180, domain: 'project' },
-    { label: 'curated_briefs', trust: 'curated', root: join(projectDir, 'business_flow_briefs'), snippetChars: 2200, priority: 170, domain: 'project' },
-    { label: 'domain_registry', trust: 'curated', root: join(projectDir, 'registry_split', 'domains'), extensions: ['.yaml', '.yml'], snippetChars: 1400, priority: 165, domain: 'project' },
-    { label: 'nous_governance', trust: 'governance', root: opts.nousMappingRoot, domain: 'nous' },
-    { label: 'monorepo_locked_decisions', trust: 'canonical', root: join(opts.monorepoRoot, 'final_decision'), domain: 'project' },
-    { label: 'monorepo_root_authority', trust: 'reference', root: opts.monorepoRoot, maxDepth: 0, domain: 'project' },
-    { label: 'monorepo_architect_locks', trust: 'reference', root: join(opts.monorepoRoot, 'agent', 'architect', 'output'), domain: 'project' },
-    { label: 'monorepo_live_state', trust: 'canonical', root: join(opts.monorepoRoot, 'final_agent', 'project', 'state'), domain: 'project' },
-    { label: 'final_agent', trust: 'reference', root: join(opts.monorepoRoot, 'final_agent'), domain: 'project' },
-    { label: 'agent_audit', trust: 'reference', root: join(opts.monorepoRoot, 'agent-audit'), domain: 'project' },
-    { label: 'monorepo_docs', trust: 'reference', root: join(opts.monorepoRoot, 'docs'), domain: 'project' },
-    { label: 'monorepo_resume_pm', trust: 'reference', root: join(opts.monorepoRoot, 'resume_pm'), domain: 'project' },
-    { label: 'monorepo_tasks', trust: 'reference', root: join(opts.monorepoRoot, 'tasks'), domain: 'project', extensions: ['.md', '.txt', '.yaml', '.yml'], priority: 70 },
-    { label: 'monorepo_final_agent_tasks', trust: 'reference', root: join(opts.monorepoRoot, 'final_agent', 'tasks'), domain: 'project', extensions: ['.md', '.txt'], priority: 72, snippetChars: 1200 },
-    { label: 'monorepo_apps_docs', trust: 'reference', root: join(opts.monorepoRoot, 'apps'), domain: 'project' },
-    { label: 'monorepo_agent_outputs', trust: 'unverified', root: join(opts.monorepoRoot, 'agent'), domain: 'project' },
-    { label: 'nous_project_mission_boundary', trust: 'governance', root: join(opts.nousRoot, 'docs', 'governance', 'NOUS_MISSION_BOUNDARY.md'), snippetChars: 1800, priority: 60, domain: 'project' },
-    { label: 'nous_workspace_plans', trust: 'reference', root: join(opts.nousRoot, 'projects', opts.projectSlug, 'nous-workspace', 'plans'), extensions: ['.md'], snippetChars: 2000, priority: 155, domain: 'project' },
-    { label: 'nous_project_drafts', trust: 'reference', root: join(opts.nousRoot, 'drafts'), maxDepth: 0, snippetChars: 2200, priority: 150, domain: 'project' },
-    { label: 'project_nous_promoted_evidence', trust: 'governance', root: join(opts.nousRoot, 'projects', opts.projectSlug, 'runtime', 'evidence', 'composer', '.registry'), extensions: ['.md', '.json'], maxDepth: 4, snippetChars: 2200, priority: 90, domain: 'project' },
-    { label: 'nous_drafts', trust: 'reference', root: join(opts.nousRoot, 'drafts'), domain: 'nous' },
-    { label: 'nous_root', trust: 'governance', root: opts.nousRoot, domain: 'nous' },
+    { label: 'project_root', trust: 'reference', root: opts.monorepoRoot, maxDepth: 0, extensions: ['.md', '.txt', '.yaml', '.yml'], domain: 'project' },
+    { label: 'project_docs', trust: 'reference', root: join(opts.monorepoRoot, 'docs'), extensions: ['.md', '.txt', '.yaml', '.yml'], domain: 'project' },
+    { label: 'project_tasks', trust: 'reference', root: join(opts.monorepoRoot, 'tasks'), extensions: ['.md', '.txt', '.yaml', '.yml'], domain: 'project' },
+    { label: 'nous_workspace_plans', trust: 'reference', root: join(projectWorkspace, 'nous-workspace', 'plans'), extensions: ['.md'], snippetChars: 2000, priority: 100, domain: 'project' },
+    { label: 'project_nous_promoted_evidence', trust: 'governance', root: join(projectWorkspace, 'runtime', 'evidence', 'composer', '.registry'), extensions: ['.md', '.json'], maxDepth: 4, snippetChars: 2200, priority: 90, domain: 'project' },
+    { label: 'nous_governance', trust: 'governance', root: join(opts.nousRoot, 'docs'), extensions: ['.md', '.yaml', '.yml'], domain: 'nous' },
+    { label: 'nous_root_authority', trust: 'governance', root: opts.nousRoot, maxDepth: 0, extensions: ['.md'], domain: 'nous' },
     ...codeSearchSources(opts),
   ];
 }
@@ -74,28 +58,18 @@ export function searchSourcesForTopic(opts: SearchOptions, topic: SearchTopic): 
 const CODE_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.prisma', '.sql', '.json', '.php'] as const;
 
 export function codeSearchSources(opts: SearchOptions): SearchSource[] {
-  const backend = join(opts.monorepoRoot, 'apps', 'backend');
-  const admin = join(opts.monorepoRoot, 'apps', 'admin');
-  const notification = join(opts.monorepoRoot, 'apps', 'notification');
-  return [
-    { label: 'code_prisma_schema', trust: 'code', root: join(backend, 'prisma', 'schema.prisma'), extensions: CODE_EXTENSIONS, domain: 'project' },
-    { label: 'code_prisma_migrations', trust: 'code', root: join(backend, 'prisma', 'migrations'), extensions: ['.sql'], maxFileSize: 400_000, domain: 'project' },
-    { label: 'code_prisma_seed', trust: 'code', root: join(backend, 'prisma', 'seed'), extensions: CODE_EXTENSIONS, domain: 'project' },
-    { label: 'code_backend_resources', trust: 'code', root: join(backend, 'resources'), extensions: CODE_EXTENSIONS, domain: 'project' },
-    { label: 'code_backend_src', trust: 'code', root: join(backend, 'src'), extensions: CODE_EXTENSIONS, maxFileSize: 400_000, domain: 'project' },
-    { label: 'code_backend_tests', trust: 'reference', root: join(backend, 'tests'), extensions: CODE_EXTENSIONS, domain: 'project' },
-    { label: 'code_admin_src', trust: 'code', root: join(admin, 'src'), extensions: CODE_EXTENSIONS, maxFileSize: 400_000, domain: 'project' },
-    { label: 'code_notification_src', trust: 'code', root: join(notification, 'src'), extensions: CODE_EXTENSIONS, maxFileSize: 400_000, domain: 'project' },
-    { label: 'code_laravel_app', trust: 'code', root: join(opts.monorepoRoot, 'app'), extensions: ['.php'], maxFileSize: 400_000, domain: 'project' },
-    { label: 'code_laravel_routes', trust: 'code', root: join(opts.monorepoRoot, 'routes'), extensions: ['.php'], maxFileSize: 400_000, domain: 'project' },
-    { label: 'code_laravel_database', trust: 'code', root: join(opts.monorepoRoot, 'database'), extensions: ['.php'], maxFileSize: 400_000, domain: 'project' },
-    { label: 'code_laravel_modules', trust: 'code', root: join(opts.monorepoRoot, 'Modules'), extensions: ['.php', '.json'], maxFileSize: 400_000, domain: 'project' },
-    { label: 'code_laravel_config', trust: 'reference', root: join(opts.monorepoRoot, 'config'), extensions: ['.php'], maxFileSize: 200_000, domain: 'project' },
-    { label: 'code_composer_manifest', trust: 'code', root: join(opts.monorepoRoot, 'composer.json'), extensions: ['.json'], domain: 'project' },
-  ];
+  return [{
+    label: 'project_code',
+    trust: 'code',
+    root: opts.monorepoRoot,
+    extensions: CODE_EXTENSIONS,
+    maxDepth: 6,
+    maxFileSize: 400_000,
+    domain: 'project',
+  }];
 }
 
-const SKIP_DIRS = new Set(['node_modules', '.git', 'archive', '__tests__', 'generated', '.next', 'dist', 'build', 'coverage', 'logs', 'rag_batch_1', 'rag_batch_2_companion', 'rag_batch_2_triage']);
+const SKIP_DIRS = new Set(['node_modules', '.git', 'archive', '__tests__', 'generated', '.next', 'dist', 'build', 'coverage', 'logs']);
 
 const TRUST_RANK: Record<TrustLabel, number> = {
   canonical: 6,
@@ -106,10 +80,7 @@ const TRUST_RANK: Record<TrustLabel, number> = {
   unverified: 1,
 };
 
-const CANONICAL_ROOT_FILES = new Set(['final.md', 'pondasi_utama.md', 'tenant_concept.md']);
-const CANONICAL_ARCHITECT_FILES = new Set(['architecture_locked.md', 'baseline_locked_sidebar.md']);
-
-const CODE_AUTHORITY_PATTERNS = [/schema\.prisma$/, /\.seed\.[jt]s$/, /permissions?\.json$/, /permission.*\.[jt]s$/, /\.middleware\.[jt]s$/, /\.policy\.[jt]s$/, /role\.(service|controller|repository)\.[jt]s$/, /Policy\.php$/, /Middleware\/.*\.php$/, /Controllers?\/.*\.php$/, /Models?\/.*\.php$/, /database\/migrations\/.*\.php$/, /routes\/(api|web)\.php$/];
+const CODE_AUTHORITY_PATTERNS = [/schema\.prisma$/, /permissions?\.json$/, /permission.*\.[jt]s$/, /\.middleware\.[jt]s$/, /\.policy\.[jt]s$/, /Policy\.php$/, /Middleware\/.*\.php$/, /Controllers?\/.*\.php$/, /Models?\/.*\.php$/, /database\/migrations\/.*\.php$/, /routes\/.*\.php$/];
 
 function codeAuthorityBoost(path: string): number {
   return CODE_AUTHORITY_PATTERNS.some((re) => re.test(path)) ? 1.35 : 1.0;
@@ -173,24 +144,6 @@ function snippetFor(content: string, terms: string[], maxChars = 340): string {
   const expanded = [...new Set(terms.flatMap(termVariants))];
   const before = Math.min(240, Math.floor(maxChars * 0.35));
   const after = Math.max(220, maxChars - before);
-  const termText = terms.join(' ');
-  if (/\b(role|rolenya|owner|asisten|terbaru|terbarunya)\b/i.test(termText)) {
-    const primaryIdx = lower.search(/role\s+slug\s*:|slug\s*:/i);
-    const structuralIdx = primaryIdx >= 0 ? primaryIdx : lower.search(/scope\s*role/i);
-    if (structuralIdx >= 0) {
-      const start = Math.max(0, structuralIdx - before);
-      const end = Math.min(content.length, structuralIdx + after);
-      return normalizeSnippet(content.slice(start, end));
-    }
-  }
-  if (/\b(module|modul)\b/i.test(termText)) {
-    const structuralIdx = lower.search(/module\s+access|moduleaccess|module\s*:/i);
-    if (structuralIdx >= 0) {
-      const start = Math.max(0, structuralIdx - before);
-      const end = Math.min(content.length, structuralIdx + after);
-      return normalizeSnippet(content.slice(start, end));
-    }
-  }
   let best: { idx: number; score: number } | null = null;
   for (const term of expanded) {
     let idx = lower.indexOf(term.toLowerCase());
@@ -199,8 +152,6 @@ function snippetFor(content: string, terms: string[], maxChars = 340): string {
       const end = Math.min(content.length, idx + after);
       const window = lower.slice(start, end);
       let score = expanded.reduce((acc, candidate) => acc + (window.includes(candidate.toLowerCase()) ? Math.max(1, candidate.length / 4) : 0), 0);
-      if (/\b(role|rolenya|terbaru|terbarunya)\b/i.test(terms.join(' ')) && /role\s+slug|scope\s*role|slug\s*:/i.test(window)) score += 120;
-      if (/\b(module|modul)\b/i.test(terms.join(' ')) && /module\s+access|moduleaccess|module\s*:/i.test(window)) score += 120;
       if (!best || score > best.score) best = { idx, score };
       idx = lower.indexOf(term.toLowerCase(), idx + term.length);
     }
@@ -213,16 +164,8 @@ function snippetFor(content: string, terms: string[], maxChars = 340): string {
   return normalizeSnippet(content.slice(0, maxChars));
 }
 
-function missionIdVariants(term: string): string[] {
-  const match = term.toLowerCase().match(/^([a-z]+)-?(\d{3})$/);
-  if (!match) return [];
-  return [`${match[1]}-${match[2]}`, `${match[1]}${match[2]}`];
-}
-
 function termVariants(term: string): string[] {
-  const out = new Set<string>([term, ...missionIdVariants(term)]);
-  if (term === 'role' || term === 'terbaru' || term === 'terbarunya') ['role slug', 'scope role', 'slug'].forEach((item) => out.add(item));
-  if (term === 'modul' || term === 'module') ['module', 'modul', 'module access', 'moduleaccess'].forEach((item) => out.add(item));
+  const out = new Set<string>([term]);
   const stems: string[] = [];
   if (term.length > 5) {
     if (term.endsWith('nya')) stems.push(term.slice(0, -3));
@@ -246,46 +189,7 @@ function termVariants(term: string): string[] {
   return [...out];
 }
 
-const LIFECYCLE_MARKERS = /\b(active|implemented|implementasi|spec|spesifikasi|design|desain|planned|rencana|backlog|blocked|deferred|tertunda|not started|closed|done|verified|pm activation|aktivasi pm|planning only|implementation steps|mission|handoff|decision|keputusan|role slug|scope role)\b|\b[A-Z]-?\d{3}\b/i;
-const LIFECYCLE_INTENT = /\b(saat ini|sekarang|current(?:ly)?|ada belum|sudah ada|aktif|active|implemented|implementasi|spec|spesifikasi|desain|design|planned|rencana|backlog|blocked|deferred|tertunda|pm activation|aktivasi pm|hasil|terbaru|terbarunya|dari c-?\d{3}|c-?\d{3})\b/i;
-const ENTITY_STOPWORDS = new Set([
-  'rbac', 'smartpos', 'permission', 'permissions', 'role', 'roles', 'tenant', 'branch', 'project', 'projek', 'proyek',
-  'matrix', 'runtime', 'evidence', 'source', 'data', 'status', 'implementasi', 'implementation', 'fitur', 'feature',
-  'hasil', 'terbaru', 'terbarunya', 'melihat', 'membuat', 'jadi', 'dari', 'apa', 'yang', 'scope', 'module', 'modul',
-]);
-
-function lifecycleEntityTerms(query: string): string[] {
-  const raw = uniqueTokens(query).flatMap(termVariants);
-  return [...new Set(raw.filter((term) => !ENTITY_STOPWORDS.has(term) || /^[a-z]+-?\d{3}$/i.test(term)))].slice(0, 8);
-}
-
-function lifecycleBoost(filePath: string, content: string, terms: string[], query: string): number {
-  if (!LIFECYCLE_INTENT.test(query)) return 0;
-  if (!LIFECYCLE_MARKERS.test(content)) return 0;
-  const normalized = filePath.replace(/\\/g, '/').toLowerCase();
-  const lower = content.toLowerCase();
-  const entities = lifecycleEntityTerms(query);
-  const entityMatches = entities.filter((term) => lower.includes(term.toLowerCase())).length;
-  const lexicalMatches = terms.filter((term) => lower.includes(term)).length;
-  if (entityMatches === 0 && lexicalMatches < 3) return 0;
-  const statusDoc = /active_state\.md|task_ledger\.md|agent_control_ledger\.md|final_decisions\.md|nous_mission_boundary\.md|nous_state_overview\.md/i.test(normalized);
-  const structuralRole = /\b(role|rolenya|owner|asisten|terbaru|terbarunya)\b/i.test(query) && /role\s+slug\s*:|slug\s*:/i.test(content);
-  const structuralModule = /\b(module|modul)\b/i.test(query) && /module\s+access|moduleaccess|module\s*:/i.test(content);
-  // Relevance gate: status docs only get the heavy boost when they actually mention the
-  // query's entities. Otherwise a generic "saat ini" / "current" lifecycle intent would
-  // pull governance files to the top regardless of topic (laundry, payment, etc.) and
-  // bury topical evidence. Topical questions must surface topical docs first.
-  if (statusDoc) {
-    if (entityMatches >= 1) return 1300;
-    if (lexicalMatches >= 4) return 600;
-    return 80;
-  }
-  if (structuralRole || structuralModule) return 1250;
-  if (/drafts\/c-\d{3}|drafts\/h-c\d{3}|docs\/handoffs\//i.test(normalized)) return 700;
-  return 180;
-}
-
-export function searchSources(query: string, sources: SearchSource[], limit = 8, registryIndex?: RegistryIndex): SearchHit[] {
+export function searchSources(query: string, sources: SearchSource[], limit = 8): SearchHit[] {
   const terms = uniqueTokens(query).slice(0, 12);
   if (!terms.length) return [];
   const expanded = terms.flatMap(termVariants);
@@ -298,7 +202,7 @@ export function searchSources(query: string, sources: SearchSource[], limit = 8,
       if (source.label === 'project_nous_promoted_evidence' && !isPromotedEvidencePath(filePath)) continue;
       let content = '';
       try { content = readFileSync(filePath, 'utf8'); } catch { continue; }
-      if (!content) continue;
+      if (!content || (extname(filePath).toLowerCase() === '.md' && isMarkdownRetrievalBlocked(content))) continue;
       const lower = content.toLowerCase();
       const scoreCap = source.trust === 'code' ? 220 : 140;
       let score = 0;
@@ -326,12 +230,7 @@ export function searchSources(query: string, sources: SearchSource[], limit = 8,
       const sizeKb = Math.max(1, Math.round(content.length / 1024));
       const density = score / Math.sqrt(sizeKb);
       const densityBonus = Math.min(35, Math.round(density * 3));
-      const baseName = basename(filePath).toLowerCase();
-      const trust: TrustLabel =
-        (source.label === 'monorepo_root_authority' && CANONICAL_ROOT_FILES.has(baseName)) ||
-        (source.label === 'monorepo_architect_locks' && CANONICAL_ARCHITECT_FILES.has(baseName))
-          ? 'canonical'
-          : source.trust;
+      const trust: TrustLabel = source.trust;
       const trustWeight =
         trust === 'canonical' ? 1.8 :
         trust === 'code' ? 1.7 :
@@ -340,14 +239,6 @@ export function searchSources(query: string, sources: SearchSource[], limit = 8,
         1.0;
       const key = relative(process.cwd(), filePath).replace(/\\/g, '/');
       const authorityBoost = trust === 'code' ? codeAuthorityBoost(key) : 1.0;
-      const registryEntry = registryIndex ? lookupRegistry(registryIndex, key) : null;
-      // Phase 5.2: enforce retrieval_policy at search time. Entries explicitly blocked by registry are dropped.
-      if (registryEntry && isRetrievalBlocked(registryEntry)) continue;
-      // Stage 1 enforcement: per-path classification (level + sensitivity from T016).
-      // High-authority lifecycle=active is allowed past the sensitivity gate so audit/lifecycle queries still work.
-      const cls = registryIndex ? lookupClassification(registryIndex, key) : null;
-      const allowSensitive = (cls?.authorityLevel ?? 99) <= 2 && (cls?.lifecycle === 'active');
-      if (isPathBlockedByClassification(cls, { allowSensitive })) continue;
       // Relevance-gated priority: a source's static priority only counts fully when the
       // doc actually matches multiple query terms. A brief that matches a single generic
       // term must not outrank a focused doc that matches many terms via priority alone.
@@ -357,7 +248,7 @@ export function searchSources(query: string, sources: SearchSource[], limit = 8,
         path: key,
         trust,
         snippet: snippetFor(content, terms, source.snippetChars),
-        score: score * trustWeight * authorityBoost + densityBonus + priorityBonus + lifecycleBoost(key, content, terms, query) + registryBoost(registryEntry),
+        score: score * trustWeight * authorityBoost + densityBonus + priorityBonus,
         size: content.length,
       };
       const existing = byPath.get(key);

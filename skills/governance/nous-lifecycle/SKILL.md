@@ -81,4 +81,3 @@ If MCP or PostgreSQL is unavailable, disclose degraded lifecycle support, preser
 
 - `../nous-workspace/SKILL.md` — filesystem layer map.
 - `../nous-memory/SKILL.md` — bounded continuity and checkpoint semantics.
-- `references/composer-analysis-patterns.md` — legacy Composer compatibility only; not the default neutral execution path.

@@ -1,13 +1,13 @@
 /**
  * Project Context Router v2 — Identity Card + Knowledge Source + Evidence Requirement.
  *
- * Pure, deterministic classifier. No LLM call here. Used by the orchestrator
- * BEFORE retrieval to:
+ * Pure, deterministic classifier used by diagnostic facades before retrieval
+ * guidance to:
  *   - identify which project the user is talking about
  *   - decide where Nous is allowed to look for evidence
  *   - decide whether docs alone are enough, or repo/code/git diff are required
  *   - decide answer mode (answer vs review vs needs_evidence vs blocked)
- *   - state explicit posture so chat footer never lies
+ *   - state explicit posture so diagnostic output never lies
  *
  * The router prefers a manual override (PM picked scope) over heuristics.
  *
@@ -29,9 +29,9 @@ export type KnowledgeSource =
   | 'project_raw_metadata'
   | 'project_repo'
   | 'nous_framework'
-  | 'nous_runtime_memory'
-  | 'pm_memory'
-  | 'llm_general';
+  | 'nous_runtime'
+  | 'memory_continuity'
+  | 'host_general';
 export type EvidenceRequirement =
   | 'docs_ok'
   | 'repo_tree_required'
@@ -45,7 +45,7 @@ export type AnswerMode =
   | 'repo_context_check'
   | 'needs_evidence'
   | 'blocked_read_only';
-export type LlmRoleHint = 'none' | 'synthesis_only' | 'general_allowed';
+export type AnswerPosture = 'blocked' | 'grounded_only' | 'general_allowed';
 
 export type ProjectContext = {
   subjectProject: SubjectProject;
@@ -53,13 +53,13 @@ export type ProjectContext = {
   knowledgeSource: KnowledgeSource;
   evidenceRequirement: EvidenceRequirement;
   answerMode: AnswerMode;
-  llmRole: LlmRoleHint;
+  answerPosture: AnswerPosture;
   confidence: number;
   manualOverride?: SubjectProject;
   reasons: string[];
 };
 
-const NOUS_HARD = /\b(nous\s*(runtime|framework|self|own|core|brain|loop|critic|orchestrator|composer|registry|advisor)|nous\b|telegram-assistant|nous-v2|task[_\s]ledger|active[_\s]state|nous_dashboard|policy[_\s]?matrix|phase\s*\d|dec-\d|p-0\d{2}|runtime\s*assistant|raw[_\s]?rag|answer\s*quality|retrieval\s*failure|dump\s*raw\s*snippet|context\s*engine|stage\s*\d)\b/i;
+const NOUS_HARD = /\bnous\b/i;
 const REPO_REQ = /\b(repo|repository|tree|file\s*tree|frontend|backend|admin|notification|app(s)?\b|src\b|directory|folder|file\b|component|page|route)\b/i;
 const CODE_REQ = /\b(code|kode|implement(?:ation|asi)?|function|class|module\s+(?:source|impl)|prisma|schema|seed\.js|middleware|guard|controller|service|repository|migration|impl\.md)\b/i;
 const GIT_DIFF_REQ = /\b(git\s+diff|diff|recent\s+changes|baru\s+saja|ubah(?:an)?|commit|branch\b|merge|pull\s+request|pr\b)\b/i;
@@ -104,9 +104,8 @@ export function classifyProjectContext(input: { question: string; manualOverride
 
   let subject: SubjectProject;
   if (isGeneral) { subject = 'general'; reasons.push('general/best-practice phrasing'); }
-  else if (projectMatch && nousHits > 0 && projectMatch.hits === nousHits) { subject = 'unknown'; reasons.push(`mixed ${projectMatch.slug}+nous signals (equal)`); }
-  else if (projectMatch && projectMatch.hits >= nousHits) { subject = projectMatch.slug; reasons.push(`${projectMatch.slug} signals: ${projectMatch.hits}`); }
   else if (nousHits > 0) { subject = NOUS_META_SLUG; reasons.push(`nous signals: ${nousHits}`); }
+  else if (projectMatch) { subject = projectMatch.slug; reasons.push(`${projectMatch.slug} signals: ${projectMatch.hits}`); }
   else if (isDefinitional) { subject = 'general'; reasons.push('definitional without project signal'); }
   else { subject = 'unknown'; reasons.push('no strong signal'); }
 
@@ -126,10 +125,10 @@ function finalize(args: { subject: SubjectProject; query: string; reasons: strin
   const diffSignal = GIT_DIFF_REQ.test(query);
 
   let taskTarget: TaskTarget = 'no_action';
-  let knowledgeSource: KnowledgeSource = 'llm_general';
+  let knowledgeSource: KnowledgeSource = 'host_general';
   let evidenceRequirement: EvidenceRequirement = 'general_allowed';
   let answerMode: AnswerMode = 'answer';
-  let llmRole: LlmRoleHint = 'general_allowed';
+  let answerPosture: AnswerPosture = 'general_allowed';
   let confidence = 50;
 
   const isNous = subject === NOUS_META_SLUG || subject === 'nous';
@@ -142,34 +141,34 @@ function finalize(args: { subject: SubjectProject; query: string; reasons: strin
       knowledgeSource = 'project_repo';
       evidenceRequirement = 'code_required';
       answerMode = 'repo_context_check';
-      llmRole = 'synthesis_only';
+      answerPosture = 'grounded_only';
       reasons.push(`${subject} code/impl question -> repo evidence required`);
     } else if (repoSignal) {
       taskTarget = 'project_code';
       knowledgeSource = 'project_repo';
       evidenceRequirement = 'repo_tree_required';
       answerMode = 'repo_context_check';
-      llmRole = 'synthesis_only';
+      answerPosture = 'grounded_only';
       reasons.push(`${subject} repo/tree question -> repo tree required`);
     } else if (diffSignal) {
       taskTarget = 'project_code';
       knowledgeSource = 'project_repo';
       evidenceRequirement = 'git_diff_required';
       answerMode = 'review';
-      llmRole = 'synthesis_only';
+      answerPosture = 'grounded_only';
       reasons.push(`${subject} diff/recent-changes question -> git diff required`);
     } else {
       taskTarget = 'project_product';
       knowledgeSource = 'project_curated';
       evidenceRequirement = 'docs_ok';
       answerMode = 'answer';
-      llmRole = 'synthesis_only';
+      answerPosture = 'grounded_only';
       reasons.push(`${subject} product question -> curated MD/metadata`);
     }
   } else if (isNous) {
     confidence = 80;
-    taskTarget = /\b(runtime|server|orchestrator|composer|critic|router|search|memory|advisor|policy|registry|sensitivity|raw\s*snippet|dump|hardcode)\b/i.test(query) ? 'nous_runtime' : 'nous_docs';
-    knowledgeSource = taskTarget === 'nous_runtime' ? 'nous_runtime_memory' : 'nous_framework';
+    taskTarget = /\b(runtime|server|critic|router|search|memory|policy|registry|sensitivity|raw\s*snippet|dump|hardcode)\b/i.test(query) ? 'nous_runtime' : 'nous_docs';
+    knowledgeSource = taskTarget === 'nous_runtime' ? 'nous_runtime' : 'nous_framework';
     if (diffSignal) {
       evidenceRequirement = 'git_diff_required';
       answerMode = 'repo_context_check';
@@ -185,23 +184,23 @@ function finalize(args: { subject: SubjectProject; query: string; reasons: strin
     } else {
       evidenceRequirement = 'docs_ok';
       answerMode = 'answer';
-      reasons.push('Nous question -> nous framework / runtime memory');
+      reasons.push('Nous question -> framework or runtime evidence');
     }
-    llmRole = 'synthesis_only';
+    answerPosture = 'grounded_only';
   } else if (subject === 'general') {
     confidence = 65;
     taskTarget = 'no_action';
-    knowledgeSource = 'llm_general';
+    knowledgeSource = 'host_general';
     evidenceRequirement = 'general_allowed';
     answerMode = 'answer';
-    llmRole = 'general_allowed';
+    answerPosture = 'general_allowed';
   } else {
     confidence = 35;
     taskTarget = 'no_action';
-    knowledgeSource = 'pm_memory';
+    knowledgeSource = 'memory_continuity';
     evidenceRequirement = 'docs_ok';
     answerMode = 'needs_evidence';
-    llmRole = 'none';
+    answerPosture = 'blocked';
     reasons.push('Unknown subject -> ask user to choose scope (manual button) before retrieval');
   }
 
@@ -213,7 +212,7 @@ function finalize(args: { subject: SubjectProject; query: string; reasons: strin
     knowledgeSource,
     evidenceRequirement,
     answerMode,
-    llmRole,
+    answerPosture,
     confidence,
     manualOverride: args.manualOverride,
     reasons,
@@ -226,12 +225,8 @@ export function formatProjectContextFooter(ctx: ProjectContext): string {
     `knowledgeSource: ${ctx.knowledgeSource}`,
     `evidenceReq    : ${ctx.evidenceRequirement}`,
     `confidence     : ${ctx.confidence}%`,
-    `LLM role       : ${ctx.llmRole}`,
+    `answerPosture  : ${ctx.answerPosture}`,
   ].join('\n');
-}
-
-export function shouldUseLlmGeneral(ctx: ProjectContext): boolean {
-  return ctx.llmRole === 'general_allowed';
 }
 
 export function projectContextRetrievalFailureMessage(ctx: ProjectContext): string {
@@ -245,7 +240,7 @@ export function projectContextRetrievalFailureMessage(ctx: ProjectContext): stri
   return [
     'NEEDS_EVIDENCE',
     '',
-    'Saya belum punya evidence project yang cukup untuk menjawab dengan yakin. Saya tidak akan menebak dari LLM umum untuk scope project-specific.',
+    'Saya belum punya evidence project yang cukup untuk menjawab dengan yakin. Saya tidak akan menebak dari pengetahuan umum untuk scope project-specific.',
     action,
     '',
     formatProjectContextFooter(ctx),

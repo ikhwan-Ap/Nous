@@ -3,9 +3,6 @@ import type { LifecycleEventEnvelope } from '../lifecycle/contracts.js';
 export const NOUS_EVENT_PAYLOAD_MAX_BYTES = 10 * 1024;
 
 export type NousEventType =
-  | 'composer:started'
-  | 'composer:role:complete'
-  | 'composer:complete'
   | 'executor:queued'
   | 'executor:started'
   | 'executor:complete'
@@ -19,8 +16,6 @@ export type NousEventType =
   | 'agent:task:blocked';
 
 export type NousEventSource =
-  | 'composer-dispatch'
-  | 'task-swarm'
   | 'executor-pool'
   | 'worker'
   | 'browser-engine'
@@ -29,7 +24,6 @@ export type NousEventSource =
   | 'system';
 
 export type NousEventSubjectType =
-  | 'composer_case'
   | 'executor_job'
   | 'browser_selection'
   | 'browser_task'
@@ -84,9 +78,6 @@ export type PendingEventsResult =
   | { ok: false; error: string };
 
 export const NOUS_EVENT_TYPES: readonly NousEventType[] = [
-  'composer:started',
-  'composer:role:complete',
-  'composer:complete',
   'executor:queued',
   'executor:started',
   'executor:complete',

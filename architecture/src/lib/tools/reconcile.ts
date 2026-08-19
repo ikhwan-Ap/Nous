@@ -1,29 +1,16 @@
 import type { SearchHit } from '../search/search.js';
-import { getCodeIndex, type CodeIndex } from '../search/code-index.js';
-import { existsSync, readFileSync } from 'fs';
-import { join } from 'path';
-
-/**
- * Stage 3 — MD <-> Code reconciliation for HIGH-RISK domains.
- *
- * Extracts simple claim tokens (role slugs, ScopeRole values, permission strings)
- * from the top retrieved MD evidence and cross-checks them against the live code
- * index. Produces a per-claim verdict so chat/dashboard can surface a status
- * badge instead of letting users trust MD blindly.
- *
- * Read-only. Best-effort. No source mutation.
- */
+import { getCodeIndex } from '../search/code-index.js';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 export type ReconcileVerdict = 'CONFIRMED_BY_CODE' | 'MD_ONLY_UNVERIFIED' | 'CONFLICT_MD_VS_CODE' | 'STALE' | 'NEEDS_EVIDENCE';
-
 export type ReconcileClaim = {
-  kind: 'role_slug' | 'permission' | 'scope_role' | 'schema_model';
+  kind: 'permission';
   value: string;
   fromMd: string[];
   verdict: ReconcileVerdict;
   reason: string;
 };
-
 export type ReconcileSummary = {
   domain: string;
   applies: boolean;
@@ -31,73 +18,41 @@ export type ReconcileSummary = {
   status: 'all_confirmed' | 'mixed' | 'unverified' | 'has_conflict' | 'no_claims';
   oneLine: string;
 };
-
 export type HighRiskDomain = string;
 
 const DEFAULT_HIGH_RISK_HINTS: Record<string, RegExp> = {
-  rbac: /\b(rbac|role|permission|scope|moduleaccess|cashier|owner|admin|kitchen|viewer|staff|superadmin)\b/i,
-  tenant: /\b(tenant|branch|x-tenant-id|x-branch-id|isolation)\b/i,
-  stock: /\b(stock|inventory|product\.stock|stockbalance|stockmovement)\b/i,
-  payment: /\b(payment|refund|billing|invoice|gateway|paymentmethod)\b/i,
+  authorization: /\b(auth|authorization|permission|role|scope|guard)\b/i,
+  isolation: /\b(isolation|boundary|cross[- ]context|multi[- ]tenant)\b/i,
+  data: /\b(schema|migration|cutover)\b/i,
+  notification: /\b(notification|webhook|pii|secret)\b/i,
 };
 
-function loadHighRiskDomains(nousRoot: string, projectSlug: string): Record<string, RegExp> {
+function highRiskDomains(nousRoot?: string, projectSlug?: string): Record<string, RegExp> {
+  if (!nousRoot || !projectSlug) return DEFAULT_HIGH_RISK_HINTS;
   const profilePath = join(nousRoot, 'projects', projectSlug, 'runtime', 'profile.json');
   if (!existsSync(profilePath)) return DEFAULT_HIGH_RISK_HINTS;
   try {
-    const profile = JSON.parse(readFileSync(profilePath, 'utf8'));
-    if (!profile.highRiskDomains || typeof profile.highRiskDomains !== 'object') return DEFAULT_HIGH_RISK_HINTS;
+    const configured = JSON.parse(readFileSync(profilePath, 'utf8')).highRiskDomains;
+    if (!configured || typeof configured !== 'object') return DEFAULT_HIGH_RISK_HINTS;
     const result: Record<string, RegExp> = {};
-    for (const [domain, pattern] of Object.entries(profile.highRiskDomains)) {
-      try { result[domain] = new RegExp(String(pattern), 'i'); } catch { /* skip invalid */ }
+    for (const [domain, pattern] of Object.entries(configured)) {
+      try { result[domain] = new RegExp(String(pattern), 'i'); } catch { /* invalid project rule */ }
     }
     return Object.keys(result).length ? result : DEFAULT_HIGH_RISK_HINTS;
-  } catch { return DEFAULT_HIGH_RISK_HINTS; }
+  } catch {
+    return DEFAULT_HIGH_RISK_HINTS;
+  }
 }
 
 export function classifyHighRisk(question: string, nousRoot?: string, projectSlug?: string): HighRiskDomain | null {
-  const hints = (nousRoot && projectSlug) ? loadHighRiskDomains(nousRoot, projectSlug) : DEFAULT_HIGH_RISK_HINTS;
-  for (const dom of Object.keys(hints)) {
-    if (hints[dom].test(question)) return dom;
+  for (const [domain, pattern] of Object.entries(highRiskDomains(nousRoot, projectSlug))) {
+    if (pattern.test(question)) return domain;
   }
   return null;
 }
 
-const ROLE_SLUG_RE = /\b(superadmin|owner|admin|cashier|kitchen|staff|viewer|tenant_assistant)\b/gi;
-const SCOPE_ROLE_RE = /\b(OWNER|ADMIN_BRANCH|CASHIER|KDS|SPV)\b/g;
-const PERMISSION_RE = /\b([a-z][a-z0-9]+(?:_[a-z0-9]+)*\.(read|create|update|delete|manage|void|refund|export|approve|view|assign|process|cancel|close|open|print))\b/gi;
-
-function extractClaims(hits: SearchHit[]): { roles: Map<string, Set<string>>; scopes: Map<string, Set<string>>; perms: Map<string, Set<string>> } {
-  const roles = new Map<string, Set<string>>();
-  const scopes = new Map<string, Set<string>>();
-  const perms = new Map<string, Set<string>>();
-  for (const hit of hits) {
-    const text = hit.snippet || '';
-    if (!text) continue;
-    let m: RegExpExecArray | null;
-    ROLE_SLUG_RE.lastIndex = 0;
-    while ((m = ROLE_SLUG_RE.exec(text))) addClaim(roles, m[1].toLowerCase(), hit.path);
-    SCOPE_ROLE_RE.lastIndex = 0;
-    while ((m = SCOPE_ROLE_RE.exec(text))) addClaim(scopes, m[1], hit.path);
-    PERMISSION_RE.lastIndex = 0;
-    while ((m = PERMISSION_RE.exec(text))) addClaim(perms, m[1].toLowerCase(), hit.path);
-  }
-  return { roles, scopes, perms };
-}
-
-function addClaim(map: Map<string, Set<string>>, key: string, source: string) {
-  if (!map.has(key)) map.set(key, new Set());
-  map.get(key)!.add(source);
-}
-
-function judge(value: string, found: boolean, fromMd: string[], domain: HighRiskDomain, isPlanned: boolean): { verdict: ReconcileVerdict; reason: string } {
-  if (value === 'tenant_assistant' && isPlanned) return { verdict: 'MD_ONLY_UNVERIFIED', reason: `${domain}: '${value}' is planned/spec — not yet in code (deferred or backlog).` };
-  if (found) return { verdict: 'CONFIRMED_BY_CODE', reason: `${domain}: '${value}' present in code index` };
-  if (isPlanned) return { verdict: 'MD_ONLY_UNVERIFIED', reason: `${domain}: '${value}' is planned/spec — not yet in code (deferred or backlog).` };
-  return { verdict: 'CONFLICT_MD_VS_CODE', reason: `${domain}: '${value}' referenced in MD but missing from current code index.` };
-}
-
-const PLANNED_MARKERS = /\b(planned|backlog|deferred|spec|spesifikasi|design|desain|tenant_assistant|c-?\d{3})\b/i;
+const PERMISSION_RE = /\b([a-z][a-z0-9]+(?:_[a-z0-9]+)*\.(?:read|create|update|delete|manage|export|approve|view|assign|process|cancel|close|open|print))\b/gi;
+const PLANNED_RE = /\b(planned|backlog|deferred|spec|design|rencana)\b/i;
 
 export function reconcileHighRisk(input: {
   question: string;
@@ -108,60 +63,52 @@ export function reconcileHighRisk(input: {
 }): ReconcileSummary {
   const domain = classifyHighRisk(input.question, input.nousRoot, input.projectSlug);
   if (!domain) return { domain: 'general', applies: false, claims: [], status: 'no_claims', oneLine: '' };
-  const code: CodeIndex = getCodeIndex(input.monorepoRoot);
-  if (!code.symbols.length) return { domain, applies: true, claims: [], status: 'no_claims', oneLine: 'Status: kode index belum tersedia — verifikasi tertunda.' };
-  const { roles, scopes, perms } = extractClaims(input.hits);
-  const claims: ReconcileClaim[] = [];
-  const isPlanned = (value: string, sources: Set<string>) => value === 'tenant_assistant' || [...sources].some((s) => PLANNED_MARKERS.test(s)) || PLANNED_MARKERS.test(input.question);
-  for (const [value, sources] of roles) {
-    const found = (code.byKind.get('role_slug') ?? new Set<string>()).has(value);
-    const planned = isPlanned(value, sources);
-    const j = judge(value, found, [...sources], domain, planned);
-    claims.push({ kind: 'role_slug', value, fromMd: [...sources], ...j });
-  }
-  for (const [value, sources] of scopes) {
-    const found = (code.byKind.get('scope_role') ?? new Set<string>()).has(value);
-    const planned = isPlanned(value, sources);
-    const j = judge(value, found, [...sources], domain, planned);
-    claims.push({ kind: 'scope_role', value, fromMd: [...sources], ...j });
-  }
-  for (const [value, sources] of perms) {
-    const found = (code.byKind.get('permission') ?? new Set<string>()).has(value);
-    const planned = isPlanned(value, sources);
-    const j = judge(value, found, [...sources], domain, planned);
-    claims.push({ kind: 'permission', value, fromMd: [...sources], ...j });
-  }
-  if (!claims.length) return { domain, applies: true, claims, status: 'no_claims', oneLine: '' };
-  let conf = 0; let unv = 0; let conflict = 0;
-  for (const c of claims) {
-    if (c.verdict === 'CONFIRMED_BY_CODE') conf += 1;
-    else if (c.verdict === 'CONFLICT_MD_VS_CODE') conflict += 1;
-    else unv += 1;
-  }
-  let status: ReconcileSummary['status'];
-  if (conflict > 0) status = 'has_conflict';
-  else if (conf > 0 && unv === 0) status = 'all_confirmed';
-  else if (conf === 0 && unv > 0) status = 'unverified';
-  else status = 'mixed';
-  const oneLine = formatOneLine(domain, conf, unv, conflict);
-  return { domain, applies: true, claims, status, oneLine };
-}
 
-function formatOneLine(domain: HighRiskDomain, conf: number, unv: number, conflict: number): string {
-  if (conflict > 0) return `Status: ✗ konflik MD vs kode (${domain}, ${conflict} klaim) — perlu PM review`;
-  if (conf > 0 && unv === 0) return `Status: ✓ dikonfirmasi kode (${domain}, ${conf} klaim cocok)`;
-  if (conf > 0 && unv > 0) return `Status: ⚠ campuran (${domain}, ${conf} cocok, ${unv} belum diverifikasi)`;
-  if (conf === 0 && unv > 0) return `Status: ⚠ klaim MD belum diverifikasi (${domain}, ${unv} klaim)`;
-  return '';
+  const code = getCodeIndex(input.monorepoRoot);
+  if (!code.symbols.length) return { domain, applies: true, claims: [], status: 'no_claims', oneLine: 'Status: code index unavailable.' };
+
+  const foundPermissions = code.byKind.get('permission') ?? new Set<string>();
+  const sources = new Map<string, Set<string>>();
+  for (const hit of input.hits) {
+    let match: RegExpExecArray | null;
+    PERMISSION_RE.lastIndex = 0;
+    while ((match = PERMISSION_RE.exec(hit.snippet || ''))) {
+      const value = match[1].toLowerCase();
+      if (!sources.has(value)) sources.set(value, new Set());
+      sources.get(value)!.add(hit.path);
+    }
+  }
+
+  const claims: ReconcileClaim[] = [...sources].map(([value, paths]) => {
+    const fromMd = [...paths];
+    if (foundPermissions.has(value)) return { kind: 'permission', value, fromMd, verdict: 'CONFIRMED_BY_CODE', reason: `${value} exists in the current code index.` };
+    if (PLANNED_RE.test(input.question) || fromMd.some((source) => PLANNED_RE.test(source))) {
+      return { kind: 'permission', value, fromMd, verdict: 'MD_ONLY_UNVERIFIED', reason: `${value} is described as planned.` };
+    }
+    return { kind: 'permission', value, fromMd, verdict: 'CONFLICT_MD_VS_CODE', reason: `${value} is absent from the current code index.` };
+  });
+
+  if (!claims.length) return { domain, applies: true, claims, status: 'no_claims', oneLine: '' };
+  const confirmed = claims.filter((claim) => claim.verdict === 'CONFIRMED_BY_CODE').length;
+  const conflicts = claims.filter((claim) => claim.verdict === 'CONFLICT_MD_VS_CODE').length;
+  const unverified = claims.length - confirmed - conflicts;
+  const status: ReconcileSummary['status'] = conflicts
+    ? 'has_conflict'
+    : confirmed === claims.length
+      ? 'all_confirmed'
+      : confirmed
+        ? 'mixed'
+        : 'unverified';
+  const oneLine = conflicts
+    ? `Status: ${conflicts} documentation claim(s) conflict with current code.`
+    : `Status: ${confirmed} confirmed, ${unverified} unverified.`;
+  return { domain, applies: true, claims, status, oneLine };
 }
 
 export function formatReconcileDetail(summary: ReconcileSummary, limit = 8): string {
   if (!summary.applies || !summary.claims.length) return '';
-  const lines: string[] = ['Verifikasi MD vs kode (high-risk domain ' + summary.domain + '):'];
-  for (const c of summary.claims.slice(0, limit)) {
-    const sym = c.verdict === 'CONFIRMED_BY_CODE' ? '✓' : c.verdict === 'CONFLICT_MD_VS_CODE' ? '✗' : '⚠';
-    lines.push(`- ${sym} ${c.kind}=${c.value} → ${c.verdict} (${c.fromMd[0] ?? ''})`);
-  }
-  if (summary.claims.length > limit) lines.push(`- ... ${summary.claims.length - limit} klaim lain disembunyikan`);
+  const lines = [`Documentation vs code (${summary.domain}):`];
+  for (const claim of summary.claims.slice(0, limit)) lines.push(`- ${claim.kind}=${claim.value} → ${claim.verdict}`);
+  if (summary.claims.length > limit) lines.push(`- ... ${summary.claims.length - limit} more`);
   return lines.join('\n');
 }

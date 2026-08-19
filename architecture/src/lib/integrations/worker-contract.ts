@@ -1,7 +1,7 @@
 /**
  * Worker Contract — deterministic patch application and safe command execution.
  *
- * Shared by executor-pool.ts (EXECUTOR lane) and composer-chain planner/executor-alias role.
+ * Shared by executor-pool.ts and external-worker execution lanes.
  * All functions are pure/deterministic — no LLM, no evidence lookup.
  */
 import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from 'fs';
@@ -257,7 +257,7 @@ function writePatchBackup(
   normalizedPath: string,
   content: string,
 ): string {
-  const dir = join(repoRoot, '.nous', 'advisor-runs', projectSlug, runId.replace(/[\\/]/g, '-'), 'patch-backups');
+  const dir = join(repoRoot, '.nous', 'worker-runs', projectSlug, runId.replace(/[\\/]/g, '-'), 'patch-backups');
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   const backupPath = join(dir, `${sha256(normalizedPath).slice(0, 16)}.bak`);
   writeFileSync(backupPath, content, 'utf8');
@@ -425,7 +425,7 @@ export function writeWorkerArtifact(
   projectSlug: string,
 ): string {
   const safeRunId = runId.replace(/[\\/]/g, '-');
-  const artifactDir = join(repoRoot, '.nous', 'advisor-runs', projectSlug, safeRunId, `executor-${workerId}`);
+  const artifactDir = join(repoRoot, '.nous', 'worker-runs', projectSlug, safeRunId, `executor-${workerId}`);
   if (!existsSync(artifactDir)) mkdirSync(artifactDir, { recursive: true });
   const artifactPath = join(artifactDir, `${type}-result.json`);
   writeFileSync(artifactPath, JSON.stringify(data, null, 2), 'utf8');

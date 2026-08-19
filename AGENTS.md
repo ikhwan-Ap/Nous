@@ -42,7 +42,7 @@ You are inside the Nous workspace. MCP server `nous-governance` exposes determin
 - Omni is not a hook or MCP tool. Its measured corpus is accepted, but production triggering remains unwired; future invocation must be an isolated optional worker lane after a durable eligible completion event.
 - `answer_guard` is mandatory but its current grounding check is lexical, not entailment. A `usable`/`PASS` result cannot close acceptance.
 - `orchestrate` validates and copies a host-owned plan; it does not execute, dispatch, or prove completion.
-- The default surface is neutral. Legacy branded tools require explicit `NOUS_MCP_SURFACE=legacy`.
+- The public MCP surface is exactly the 12 neutral contracts; legacy branded tools are not runtime-selectable.
 
 ## Bounded worktrees and runtime storage
 

@@ -12,26 +12,21 @@ export interface GovernanceDataRouteContext {
   databaseUrl: string;
   activeProjectSlug: string;
   defaultProjectSlug: string;
-  composeRateLimited: (req: IncomingMessage) => boolean;
+  mutationRateLimited: (req: IncomingMessage) => boolean;
   controlRoomDbUnavailable: (err: unknown) => boolean;
-  emptyTokenMetrics: (projectSlug: string | undefined, days: number) => unknown;
   wantsDebug: (req: IncomingMessage) => boolean;
   listControlRoomSessions: (databaseUrl: string, projectSlug?: string) => Promise<Array<{ sessionToken: string; redactedToken: string; activeProject: string; eventSource: string; expiresAt: string }>>;
-  tokenMetrics: (databaseUrl: string, projectSlug: string | undefined, days: number) => Promise<unknown>;
   validateAuditEvent: (body: unknown) => any;
   writeAuditEvent: (nousRoot: string, event: any) => { accepted: boolean; event: { ts: string } };
-  ingestAuditEventToMemory: (databaseUrl: string, projectSlug: string, event: any) => Promise<unknown>;
   readAuditEvents: (nousRoot: string, limit: number, projectSlug?: string) => unknown[];
   resolveProjectRoot: (nousRoot: string, slug: string) => string;
   buildMdIndex: (input: { nousRoot: string; projectSlug: string; projectRoot: string; write: boolean }) => unknown;
   recordImplementationEvent: (nousRoot: string, input: any) => unknown;
   readImplementationEvents: (nousRoot: string, slug: string, limit: number) => unknown[];
   riskLogs: (databaseUrl: string, projectSlug?: string, limit?: number) => Promise<unknown>;
-  storeFeedback: (deps: { databaseUrl: string; projectSlug: string }, input: any) => Promise<unknown>;
   getCodeIndex: (root: string) => any;
   searchSourcesForTopic: (input: any, topic: any) => any[];
-  getRegistryIndex: (nousRoot: string, projectSlug: string) => any;
-  searchSources: (question: string, sources: any[], limit: number, index: any) => any[];
+  searchSources: (question: string, sources: any[], limit: number) => any[];
   reconcileHighRisk: (input: any) => unknown;
   sanitizePromptInjection: (input: string) => { sanitized: string };
 }
@@ -55,21 +50,17 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
     const code = ctx.getCodeIndex(monorepoRoot);
     const byKind: Record<string, number> = {};
     for (const [kind, set] of code.byKind) byKind[kind] = set.size;
-    const byDomain: Record<string, number> = {};
-    for (const [dom, set] of code.byDomain) byDomain[dom] = set.size;
     json(req, res, ctx, 200, {
       project: ctx.activeProjectSlug,
-      codeIndex: { fileCount: code.fileCount, symbolCount: code.symbols.length, byKind, byDomain, loaded: Boolean(code.loadedFrom) },
-      roleSlugs: [...(code.byKind.get('role_slug') ?? [])].sort(),
-      scopeRoles: [...(code.byKind.get('scope_role') ?? [])].sort(),
-      highRiskDomains: ['rbac', 'tenant', 'stock', 'payment'],
+      codeIndex: { fileCount: code.fileCount, symbolCount: code.symbols.length, byKind, loaded: Boolean(code.loadedFrom) },
+      highRiskDomains: ['authorization', 'isolation', 'data', 'notification'],
       note: 'Code = source of truth. MD claims reconciled per-query in chat/api responses (field: nous.reconcile).',
     });
     return true;
   }
 
   if (req.method === 'POST' && path === '/api/reconcile') {
-    if (ctx.composeRateLimited(req)) {
+    if (ctx.mutationRateLimited(req)) {
       json(req, res, ctx, 429, { error: { message: 'reconcile rate limit exceeded', type: 'rate_limit_error' } }, { 'Retry-After': '60' });
       return true;
     }
@@ -77,9 +68,8 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
       const body = await readJson(req, ctx.maxBodyBytes) as { question?: unknown };
       if (typeof body.question !== 'string' || !body.question.trim()) throw new HttpError(400, 'question must be a non-empty string');
       const question = ctx.sanitizePromptInjection(body.question).sanitized;
-      const sources = ctx.searchSourcesForTopic({ nousRoot: ctx.nousRoot, monorepoRoot: join(ctx.nousRoot, '..', ctx.activeProjectSlug), nousMappingRoot: join(ctx.nousRoot, '..', 'nous-mapping', 'mapping'), projectSlug: ctx.activeProjectSlug }, 'project');
-      const idx = ctx.getRegistryIndex(ctx.nousRoot, ctx.activeProjectSlug);
-      const hits = ctx.searchSources(question, sources, 12, idx);
+      const sources = ctx.searchSourcesForTopic({ nousRoot: ctx.nousRoot, monorepoRoot: join(ctx.nousRoot, '..', ctx.activeProjectSlug), projectSlug: ctx.activeProjectSlug }, 'project');
+      const hits = ctx.searchSources(question, sources, 12);
       const summary = ctx.reconcileHighRisk({ question, hits, monorepoRoot: join(ctx.nousRoot, '..', ctx.activeProjectSlug) });
       json(req, res, ctx, 200, { project: ctx.activeProjectSlug, reconcile: summary });
     } catch (err) { routeError(req, res, ctx, err); }
@@ -101,25 +91,10 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
     return true;
   }
 
-  if (req.method === 'GET' && (path === '/api/metrics/tokens' || path.startsWith('/api/metrics/tokens?'))) {
-    const url = new URL(path, 'http://localhost');
-    const projectSlug = url.searchParams.get('projectSlug') || undefined;
-    const days = Number(url.searchParams.get('days') || '7');
-    try {
-      json(req, res, ctx, 200, await ctx.tokenMetrics(ctx.databaseUrl, projectSlug, days));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (ctx.controlRoomDbUnavailable(err)) json(req, res, ctx, 200, { ...(ctx.emptyTokenMetrics(projectSlug, days) as object), warning: msg });
-      else json(req, res, ctx, 503, { error: { message: msg } });
-    }
-    return true;
-  }
-
   if (req.method === 'POST' && path === '/api/audit/events') {
     try {
       const event = ctx.validateAuditEvent(await readJson(req, ctx.maxBodyBytes));
       const written = ctx.writeAuditEvent(ctx.nousRoot, event);
-      await ctx.ingestAuditEventToMemory(ctx.databaseUrl, event.projectSlug || ctx.activeProjectSlug, event).catch((err) => { if (process.env.NOUS_DEBUG) console.warn('Nous learning-loop ingest failed', err instanceof Error ? err.message : String(err)); });
       json(req, res, ctx, 200, { accepted: written.accepted, ts: written.event.ts });
     } catch (err) { routeError(req, res, ctx, err, 400); }
     return true;
@@ -130,20 +105,6 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
     const limit = Number(url.searchParams.get('limit') || '50');
     const projectSlug = url.searchParams.get('projectSlug') || undefined;
     json(req, res, ctx, 200, { events: ctx.readAuditEvents(ctx.nousRoot, limit, projectSlug), projectSlug: projectSlug || null });
-    return true;
-  }
-
-  if (req.method === 'GET' && (path === '/api/signal/audit' || path.startsWith('/api/signal/audit?'))) {
-    try {
-      const url = new URL(path, 'http://localhost');
-      const limit = Math.min(Number(url.searchParams.get('limit') || '50'), 200);
-      const { getRecentAuditEvents } = await import('../lib/analysis/audit-trail.js');
-      const events = await getRecentAuditEvents({ databaseUrl: ctx.databaseUrl, projectSlug: ctx.activeProjectSlug, sessionToken: 'server' }, limit);
-      json(req, res, ctx, 200, { events, count: events.length });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      json(req, res, ctx, 503, { error: { message: msg }, events: [] });
-    }
     return true;
   }
 
@@ -205,9 +166,8 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
         };
         return {
           sessions: await q(`SELECT COUNT(*) FROM workspace_sessions ws JOIN projects p ON p.id=ws.project_id WHERE p.slug=$1`),
-          llmMetrics: await q(`SELECT COUNT(*) FROM llm_metrics m JOIN projects p ON p.id=m.project_id WHERE p.slug=$1`),
           riskLogs: await q(`SELECT COUNT(*) FROM risk_heuristic_logs l JOIN projects p ON p.id=l.project_id WHERE p.slug=$1`),
-          feedback: await q(`SELECT COUNT(*) FROM feedback f JOIN projects p ON p.id=f.project_id WHERE p.slug=$1`),
+          feedback: await q(`SELECT COUNT(*) FROM feedbacks f JOIN projects p ON p.id=f.project_id WHERE p.slug=$1`),
           alerts: await q(`SELECT COUNT(*) FROM alerts a JOIN projects p ON p.id=a.project_id WHERE p.slug=$1`),
         };
       });
@@ -227,19 +187,6 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
       if (ctx.controlRoomDbUnavailable(err)) json(req, res, ctx, 200, { logs: [], schemaReady: false, migrationRequired: 'architecture/db/migrations/2026-06-08_workspace_sessions_llm_metrics.sql', warning: msg });
       else json(req, res, ctx, 503, { error: { message: msg }, logs: [] });
     }
-    return true;
-  }
-
-  if (req.method === 'POST' && path === '/api/feedback') {
-    try {
-      const body = await readJson(req, ctx.maxBodyBytes) as { source?: unknown; projectSlug?: unknown; question?: unknown; answer?: unknown; rating?: unknown };
-      const question = String(body.question || '').slice(0, 2000);
-      const answer = String(body.answer || '').slice(0, 4000);
-      const rating = String(body.rating || '');
-      const feedbackType = rating === 'good' ? 'reuse' : 'reject';
-      await ctx.storeFeedback({ databaseUrl: ctx.databaseUrl, projectSlug: String(body.projectSlug || ctx.activeProjectSlug) }, { question, priorAnswer: answer, feedbackType, signal: rating, detail: String(body.source || 'dashboard') });
-      json(req, res, ctx, 200, { accepted: true, feedbackType });
-    } catch (err) { routeError(req, res, ctx, err, 400); }
     return true;
   }
 

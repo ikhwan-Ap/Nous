@@ -15,17 +15,12 @@ export interface GovernanceRouteContext {
   runtimeStateSummary: () => { runtime: string; mode: string; autonomousExecution: boolean; writeAccess: boolean };
   runtimeLabel: () => string;
   runtimeMode: () => string;
-  llmHasConfig: () => boolean;
   projectLabel: (slug: string) => string;
   listKnownProjects: () => unknown[];
   isKnownProject: (slug: string) => boolean;
   resolveSession: (req: IncomingMessage, body: any, opts: { autoInit: boolean }) => Promise<any>;
   switchWorkspaceProject: (token: string, slug: string, databaseUrl: string, nousRoot: string) => Promise<any>;
   extractSessionToken: (req: IncomingMessage, body?: { sessionId?: unknown } | null) => string | null;
-  memoryStats: (deps: { databaseUrl: string; projectSlug: string }, options: { limit: number; topicFilter?: string }) => Promise<unknown>;
-  memoryGraph: (deps: { databaseUrl: string; projectSlug: string }, options: { limit: number }) => Promise<unknown>;
-  memoryAnalytics: (deps: { databaseUrl: string; projectSlug: string }) => Promise<unknown>;
-  getLlmMetricsSummary: () => unknown;
 }
 
 function json(req: IncomingMessage, res: ServerResponse, ctx: GovernanceRouteContext, status: number, payload: unknown) {
@@ -61,7 +56,7 @@ export async function routeGovernance(req: IncomingMessage, res: ServerResponse,
     };
     json(req, res, ctx, 200, {
       projectSlug: slug,
-      global: [{ name: 'P-003 — Auto-fix / Executor', status: 'BLOCKED', level: 'r' }],
+      global: [{ name: 'Autonomous execution', status: 'BLOCKED', level: 'r' }],
       project: (profile?.gates || []).map(resolveDynamic),
     });
     return true;
@@ -71,9 +66,7 @@ export async function routeGovernance(req: IncomingMessage, res: ServerResponse,
     const rt = ctx.runtimeStateSummary();
     json(req, res, ctx, 200, {
       status: 'ok',
-      llm: ctx.llmHasConfig(),
       runtime: rt.runtime,
-      phase4: rt.runtime,
       mode: rt.mode,
       autonomousExecution: rt.autonomousExecution,
       writeAccess: rt.writeAccess,
@@ -145,37 +138,6 @@ export async function routeGovernance(req: IncomingMessage, res: ServerResponse,
         message: `Session locked to project '${updated.activeProject}'.`,
       });
     } catch (err) { error(req, res, ctx, err); }
-    return true;
-  }
-
-  if (req.method === 'GET' && (path === '/api/memory' || path.startsWith('/api/memory?'))) {
-    const url = new URL(path, 'http://localhost');
-    const topicFilter = url.searchParams.get('topic') || undefined;
-    const limit = Number(url.searchParams.get('limit') || '8');
-    const stats = await ctx.memoryStats({ databaseUrl: ctx.databaseUrl, projectSlug: activeProjectSlug }, { limit, topicFilter }).catch(() => null);
-    json(req, res, ctx, 200, { projectSlug: activeProjectSlug, stats });
-    return true;
-  }
-
-  if (req.method === 'GET' && (path === '/api/memory/graph' || path.startsWith('/api/memory/graph?'))) {
-    const url = new URL(path, 'http://localhost');
-    const projectSlug = url.searchParams.get('projectSlug') || activeProjectSlug;
-    const limit = Number(url.searchParams.get('limit') || '60');
-    const graph = await ctx.memoryGraph({ databaseUrl: ctx.databaseUrl, projectSlug }, { limit }).catch((err) => ({ error: err instanceof Error ? err.message : String(err) }));
-    json(req, res, ctx, 200, { projectSlug, graph });
-    return true;
-  }
-
-  if (req.method === 'GET' && (path === '/api/analytics' || path.startsWith('/api/analytics?'))) {
-    const url = new URL(path, 'http://localhost');
-    const slug = (url.searchParams.get('projectSlug') || activeProjectSlug || ctx.defaultProjectSlug).trim();
-    const analytics = await ctx.memoryAnalytics({ databaseUrl: ctx.databaseUrl, projectSlug: slug }).catch(() => null);
-    json(req, res, ctx, 200, { projectSlug: slug, analytics });
-    return true;
-  }
-
-  if (req.method === 'GET' && (path === '/api/llm-metrics' || path.startsWith('/api/llm-metrics?'))) {
-    json(req, res, ctx, 200, ctx.getLlmMetricsSummary());
     return true;
   }
 

@@ -9,10 +9,6 @@ import {
   ListTodo,
   Users,
   Network,
-  BarChart3,
-  Cpu,
-  GitBranch,
-  Shield,
   Package,
   type LucideIcon,
 } from 'lucide-react';
@@ -68,7 +64,6 @@ export const navGroups: NavGroup[] = [
     items: [
       { id: 'artifacts', label: 'Artifacts', icon: Package, path: '/artifacts' },
       { id: 'graphify', label: 'Graphify Structure', icon: Network, path: '/graphify' },
-      { id: 'memory-graph', label: 'Memory Continuity', icon: Network, path: '/memory-graph' },
     ],
   },
   {
@@ -85,11 +80,7 @@ export const navGroups: NavGroup[] = [
     label: 'Advanced',
     items: [
       { id: 'control-room', label: 'Control Room', icon: Settings, path: '/control-room' },
-      { id: 'llm-metrics', label: 'LLM Metrics', icon: Cpu, path: '/llm-metrics' },
-      { id: 'analytics', label: 'Analytics', icon: BarChart3, path: '/analytics' },
-      { id: 'scanners', label: 'Scanners', icon: Shield, path: '/scanners' },
       { id: 'workers', label: 'Workers', icon: Users, path: '/workers' },
-      { id: 'bridge', label: 'Bridge', icon: GitBranch, path: '/bridge' },
       { id: 'storage', label: 'Storage', icon: Database, path: '/storage' },
     ],
     advanced: true,
@@ -131,14 +122,9 @@ const pageMeta: Record<string, PageMeta> = {
   '/control-room': { title: 'Control Room', subtitle: 'Task lifecycle and agent management' },
   '/health': { title: 'Health', subtitle: 'System health, governance gates, and service status' },
   '/alerts': { title: 'Alerts', subtitle: 'Active alerts and triage actions' },
-  '/llm-metrics': { title: 'LLM Metrics', subtitle: 'Model latency, tokens, and error rates' },
-  '/analytics': { title: 'Analytics', subtitle: 'Evidence coverage and reuse metrics' },
   '/graphify': { title: 'Graphify Structure', subtitle: 'Code-structure hints tied to the current published digest; non-authoritative' },
-  '/memory-graph': { title: 'Memory Continuity', subtitle: 'Memory nodes and relationships; non-authoritative continuity view' },
-  '/scanners': { title: 'Scanners', subtitle: 'Scan reports and findings' },
   '/artifacts': { title: 'Artifacts', subtitle: 'Evidence artifacts and promotion' },
   '/workers': { title: 'Workers', subtitle: 'External worker status and health' },
-  '/bridge': { title: 'Bridge', subtitle: 'Nous-Nous bridge configuration' },
   '/storage': { title: 'Storage', subtitle: 'Database tables and storage footprint' },
   '/smoke': { title: 'Release Checks', subtitle: 'Release readiness checklist and verdict' },
 };
