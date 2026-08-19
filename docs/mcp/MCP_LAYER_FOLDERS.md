@@ -4,12 +4,10 @@
 
 ```text
 projects/<slug>/
-  nous-workspace/                      # agent plans / state (WORKSPACE.md, plans/, achieved/, INDEX_EVIDENCE.md)
-  runtime/evidence/                    # proof artifacts (composer, executor, tool-outputs, jobs)
-  runtime/evidence/smoke/              # optional: Graphify/Memory smoke packs (keep triad audits separate)
-  runtime/evidence/context-snapshots/  # composer async freeze packs (dispatch-time only)
-  runtime/graphify/                    # code graph scan ONLY (graph.json, report, tree, ignore.generated)
-  test/                                # agent-owned test runners/scripts
+  nous-workspace/          # readable plan/state/index files
+  runtime/evidence/        # bounded proof artifacts and pointers
+  runtime/graphify/        # replaceable source-structure output
+  test/                    # project-owned acceptance helpers
 ```
 
 Nous human index: `projects/nous/nous-workspace/INDEX_EVIDENCE.md`.
@@ -20,8 +18,7 @@ Skill: `skills/governance/nous-workspace/SKILL.md`.
 | Path | Owns | Does **not** own |
 |------|------|------------------|
 | `nous-workspace/` | Plans, WORKSPACE state, achieved MD | Evidence JSON, chat dumps, graphs |
-| `runtime/evidence/` | Promoted/proof artifacts, composer registry, advisor/jobs outputs | Memory turns, Graphify scans |
-| `runtime/evidence/context-snapshots/` | Frozen pack(+scan) for async composer | Live memory, graph scans |
+| `runtime/evidence/` | Bounded proof artifacts and pointers | Memory turns, Graphify scans, raw worker output |
 | `runtime/graphify/` | Code-structure graph artifacts from Graphify scan | Chat logs, `memory_*` dumps, plans |
 | **Postgres `memory_records`** | Continuity turns + checkpoints (pointers) | Filesystem chat dump folders |
 
@@ -30,14 +27,14 @@ Never write memory/chat JSON into `runtime/graphify/`. Never treat Graphify `gra
 
 ## Bootstrap
 
-Call `project_ensure({ slug })` first — it scaffolds the dirs above (idempotent). Do not mkdir/guess manually.
+The neutral `workspace` contract exposes bounded orientation. Its hidden trusted `ensure` mode scaffolds a valid new-project workspace; ordinary callers do not create folders manually.
 
 ## Precedence reminder
 
-`live_code (repo_*)` > decisions > promoted evidence > curated knowledge > plan_md > memory_turn > llm_general  
-Graphify output = stale-risk structure sidecar; below live `repo_*` for “what’s on disk now”.
+`live repo > Graphify structure > inspected evidence > memory continuity`. Graphify remains a stale-risk structure sidecar and never proves acceptance.
 
 ## Refs
 
-- AGENTS.md §15 · `project-ensure.ts` · `graphify.ts` · `context-lock.ts` · `memory-hybrid.ts`  
-- Overlap note: `projects/nous/runtime/evidence/mcp-os-audit/2026-08-06-triad/K_GRAPHIFY_VS_MEMORY_OVERLAP.md`
+- `AGENTS.md`
+- `skills/governance/nous-workspace/SKILL.md`
+- `docs/architecture/NOUS_LIVING_ARCHITECTURE.md`

@@ -9,7 +9,7 @@ export interface ProjectImportRoutesContext {
   nousRoot: string;
   databaseUrl: string;
   activeProjectSlug: string;
-  composeRateLimited: (req: IncomingMessage) => boolean;
+  mutationRateLimited: (req: IncomingMessage) => boolean;
   controlRoomDbUnavailable: (err: unknown) => boolean;
   projectLabel: (slug: string) => string;
   detectProjectStack: (nousRoot: string, projectSlug: string) => unknown;
@@ -20,7 +20,6 @@ export interface ProjectImportRoutesContext {
   buildProjectImportFromPath: (nousRoot: string, input: any) => any;
   importProject: (databaseUrl: string, input: any) => Promise<any>;
   writeAuditEvent: (nousRoot: string, event: any) => unknown;
-  ingestAuditEventToMemory: (databaseUrl: string, projectSlug: string, event: any) => Promise<unknown>;
 }
 
 function json(req: IncomingMessage, res: ServerResponse, ctx: ProjectImportRoutesContext, status: number, payload: unknown, extra: Record<string, string> = {}) {
@@ -47,7 +46,7 @@ export async function routeProjectImport(req: IncomingMessage, res: ServerRespon
   }
 
   if (req.method === 'POST' && path === '/api/projects/import') {
-    if (ctx.composeRateLimited(req)) {
+    if (ctx.mutationRateLimited(req)) {
       json(req, res, ctx, 429, { error: { message: 'import rate limit exceeded', type: 'rate_limit_error' } }, { 'Retry-After': '60' });
       return true;
     }
@@ -56,7 +55,6 @@ export async function routeProjectImport(req: IncomingMessage, res: ServerRespon
       const result = await ctx.importProject(ctx.databaseUrl, input);
       const event = { source: 'http', eventType: 'project_import', projectSlug: result.slug, severity: 'low', summary: `imported ${result.slug} (${result.topicCount} topics)`, payload: { topics: result.topics } };
       ctx.writeAuditEvent(ctx.nousRoot, event);
-      await ctx.ingestAuditEventToMemory(ctx.databaseUrl, result.slug, event).catch((err) => { if (process.env.NOUS_DEBUG) console.warn('Nous learning-loop ingest (import) failed', err instanceof Error ? err.message : String(err)); });
       json(req, res, ctx, 200, { imported: true, ...result });
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 400;
@@ -66,7 +64,7 @@ export async function routeProjectImport(req: IncomingMessage, res: ServerRespon
   }
 
   if (req.method === 'POST' && path === '/api/projects/import-path') {
-    if (ctx.composeRateLimited(req)) {
+    if (ctx.mutationRateLimited(req)) {
       json(req, res, ctx, 429, { error: { message: 'import rate limit exceeded', type: 'rate_limit_error' } }, { 'Retry-After': '60' });
       return true;
     }
@@ -76,7 +74,6 @@ export async function routeProjectImport(req: IncomingMessage, res: ServerRespon
       const result = await ctx.importProject(ctx.databaseUrl, input);
       const event = { source: 'http', eventType: 'project_import_path', projectSlug: result.slug, severity: 'low', summary: `imported ${result.slug} from path (${result.topicCount} topics)`, payload: { stack: input.stack, topics: result.topics } };
       ctx.writeAuditEvent(ctx.nousRoot, { ...event, payload: { root: input.root, stack: input.stack, topics: result.topics } });
-      await ctx.ingestAuditEventToMemory(ctx.databaseUrl, result.slug, event).catch((err) => { if (process.env.NOUS_DEBUG) console.warn('Nous learning-loop ingest (import path) failed', err instanceof Error ? err.message : String(err)); });
       json(req, res, ctx, 200, { imported: true, ...result, root: input.root, stack: input.stack });
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 400;

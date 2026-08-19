@@ -113,7 +113,6 @@ export function dashboardPlansPayload(nousRepoRoot: string) {
       const tags = [
         /dashboard/i.test(name + content) ? 'dashboard' : '',
         /smoke/i.test(name + content) ? 'smoke' : '',
-        /composer|advisor/i.test(name + content) ? 'composer' : '',
         /security|gate|policy/i.test(name + content) ? 'governance' : '',
       ].filter(Boolean);
       return {

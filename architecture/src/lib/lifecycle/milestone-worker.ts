@@ -143,7 +143,7 @@ export function classifyMilestoneEvent(event: {
     return null;
   }
 
-  // All other event types (executor:*, agent:*, composer:*, etc.) = noise
+  // All other event types are noise for milestone continuity.
   return null;
 }
 

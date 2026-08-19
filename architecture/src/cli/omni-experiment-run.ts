@@ -43,29 +43,26 @@ export type OmniSampleSpec = {
 };
 
 export const OMNI_REAL_SAMPLE_SPECS: OmniSampleSpec[] = [
-  'action-gate',
-  'audit-patch-planner',
-  'clean-llm-answer',
-  'ownership',
-  'reconcile',
-  'critic',
-  'escalation-tier',
-  'gate',
-  'intent',
-  'job-progress',
-  'mission-classifier',
-  'policy-matrix',
-  'redaction',
-  'domain',
-  'risk-heuristic',
-  'runtime-config',
-  'runtime-state',
-  'signal-policy',
-  'tokenizer',
-  'worker-contract',
-].map((name, index) => ({
+  'architecture/src/lib/tools/__tests__/action-gate.test.ts',
+  'architecture/src/lib/tools/__tests__/ownership.test.ts',
+  'architecture/src/lib/search/__tests__/reconcile.test.ts',
+  'architecture/src/lib/search/__tests__/critic.test.ts',
+  'architecture/src/lib/tools/__tests__/gate.test.ts',
+  'architecture/src/lib/conversation/__tests__/workspace-state.test.ts',
+  'architecture/src/lib/persistence/__tests__/job-progress.test.ts',
+  'architecture/src/lib/tools/__tests__/mission-classifier.test.ts',
+  'architecture/src/lib/lifecycle/__tests__/lifecycle-contracts.test.ts',
+  'architecture/src/lib/security/__tests__/redaction.test.ts',
+  'architecture/src/lib/core/__tests__/domain.test.ts',
+  'architecture/src/lib/analysis/__tests__/risk-heuristic.test.ts',
+  'architecture/src/lib/core/__tests__/runtime-config.test.ts',
+  'architecture/src/lib/core/__tests__/runtime-state.test.ts',
+  'architecture/src/lib/tools/__tests__/signal-policy.test.ts',
+  'architecture/src/lib/context/__tests__/tokenizer.test.ts',
+  'architecture/src/lib/integrations/__tests__/worker-contract.test.ts',
+].map((testFile, index) => ({
   runId: `real-${String(index + 1).padStart(2, '0')}`,
-  testFile: `architecture/src/lib/__tests__/${name}.test.ts`,
+  testFile,
 }));
 
 export type RawTestResult = {
@@ -120,7 +117,7 @@ export type OmniSampleReport = {
 };
 
 const TEST_FILE_RE =
-  /^architecture\/src\/lib\/__tests__\/[a-z0-9-]+\.test\.ts$/;
+  /^architecture\/src\/lib\/[a-z0-9-]+\/__tests__\/[a-z0-9-]+\.test\.ts$/;
 const RUN_ID_RE = /^real-\d{2}$/;
 const ALLOWED_TEST_FILES = new Set(
   OMNI_REAL_SAMPLE_SPECS.map((spec) => spec.testFile),

@@ -14,115 +14,12 @@ export interface ProjectListResponse {
   projectsRoot?: string;
 }
 
-// Analytics
-export interface TopicCoverage {
-  topic: string;
-  count: number;
-  avgConfidence: number;
-  reuseTotal?: number;
-}
-
-export interface ConfidenceBucket {
-  bucket: string;
-  count: number;
-}
-
-export interface SourceMix {
-  sourceType: string;
-  count: number;
-}
-
-export interface TrustLabelMix {
-  trustLabel: string;
-  count: number;
-  avgConfidence: number;
-}
-
-export interface RiskMix {
-  risk: string;
-  count: number;
-}
-
-export interface TopReusedQuery {
-  topic: string;
-  reusedCount: number;
-  confidence: number;
-  trustLabel?: string;
-  question: string;
-}
-
-export interface AnalyticsData {
-  totals: {
-    active: number;
-    total: number;
-    superseded?: number;
-    rejected?: number;
-  };
-  reuse: {
-    reusedRows: number;
-    totalReuse: number;
-  };
-  llmGeneralRatio: number;
-  challenges: {
-    total: number;
-    superseded?: number;
-  };
-  coverageByTopic: TopicCoverage[];
-  confidenceBuckets: ConfidenceBucket[];
-  sourceMix: SourceMix[];
-  trustLabelMix: TrustLabelMix[];
-  riskMix: RiskMix[];
-  topReused: TopReusedQuery[];
-  generatedAt?: string;
-}
-
-export interface AnalyticsResponse {
-  analytics: AnalyticsData;
-}
-
-// LLM Metrics
-export interface LlmRoleMetrics {
-  count: number;
-  avgLatencyMs: number;
-  avgInputTokensEst: number;
-  avgOutputLength: number;
-  errorRate: number;
-}
-
-export interface LlmRecentCall {
-  at: string;
-  role: string;
-  model: string;
-  provider?: string;
-  latencyMs: number;
-  inputTokensEst?: number;
-  outputLength: number;
-  escalationHops: number;
-  status: 'ok' | 'error' | 'timeout' | 'no_provider' | 'no_config';
-}
-
-export interface LlmMetricsResponse {
-  total: number;
-  byStatus: {
-    ok?: number;
-    error?: number;
-    timeout?: number;
-    no_provider?: number;
-    no_config?: number;
-  };
-  byRole: Record<string, LlmRoleMetrics>;
-  escalationHopsAvg: number;
-  recent: LlmRecentCall[];
-  generatedAt?: string;
-}
-
 // Health
 export interface HealthResponse {
   status: string;
   runtime: string;
   mode: string;
   autonomousExecution: boolean;
-  llm: boolean;
   assistantLayers?: string[];
   note?: string;
 }
@@ -259,23 +156,6 @@ export interface ControlRoomSession {
   created_at: string;
 }
 
-export interface TokenMetricSummary {
-  totalCalls: number;
-  totalInput?: number;
-  totalOutput?: number;
-  avgLatency: number;
-  byRole?: Record<string, { count?: number; input?: number; output?: number }>;
-}
-
-export interface TokenMetricsResponse {
-  summary?: TokenMetricSummary;
-  safety?: {
-    executorCalls?: number;
-    errors?: number;
-    timeouts?: number;
-  };
-}
-
 export interface AuditEvent {
   id: string;
   at?: string;
@@ -301,14 +181,6 @@ export interface RiskLog {
   path?: string;
 }
 
-export interface LearningLoopStatus {
-  status: string;
-  enabled?: boolean;
-  auditEventsLast24h?: number;
-  feedbackInsertedLast24h?: number;
-  knowledgeInsertedLast24h?: number;
-}
-
 export interface GraphifyStatus {
   available: boolean;
   version?: string;
@@ -323,10 +195,8 @@ export interface ControlRoomResponse {
   health?: ControlRoomHealth;
   projects?: { projects: Project[] };
   sessions?: { sessions: ControlRoomSession[] };
-  metrics?: TokenMetricsResponse;
   audit?: { events: AuditEvent[] };
   risks?: { logs: RiskLog[] };
-  learning?: LearningLoopStatus;
   graphify?: GraphifyStatus;
   errors?: { index: number; message: string }[];
   loadedAt: string;
@@ -410,16 +280,6 @@ export interface ExternalWorkerStatus {
       ANTHROPIC_API_KEY?: boolean;
       ANTHROPIC_AUTH_TOKEN?: boolean;
     };
-  };
-  composer?: {
-    lineup: Array<{
-      role: string;
-      lane: string;
-      model: string;
-      provider: string;
-      priority: number;
-    }>;
-    nineRouterModels?: Array<{ id: string; provider: string; label?: string }>;
   };
 }
 
@@ -546,41 +406,6 @@ export interface GraphifyQueryResponse {
   result: any;
 }
 
-// Scanners
-export interface ScannerTotals {
-  findings: number;
-  critical: number;
-  high: number;
-  medium: number;
-  low: number;
-  info: number;
-}
-
-export interface ScannerReport {
-  id: string;
-  name?: string;
-  shape: string;
-  ageHours: number;
-  totals: ScannerTotals;
-}
-
-export interface ScannersResponse {
-  reports: ScannerReport[];
-}
-
-export interface ScannerFinding {
-  id: string;
-  severity: string;
-  message: string;
-  category?: string;
-  file?: string;
-  line?: number;
-}
-
-export interface ScannerDetailResponse {
-  findings: ScannerFinding[];
-}
-
 // Storage
 export interface StorageSummary {
   tables: Record<string, number>;
@@ -589,34 +414,6 @@ export interface StorageSummary {
 
 export interface StorageSummaryResponse {
   summary: StorageSummary;
-}
-
-// Memory
-export interface MemoryStats {
-  totalNodes: number;
-  totalEdges: number;
-}
-
-export interface MemoryAnalytics {
-  nodeTypes: Record<string, number>;
-  edgeTypes: Record<string, number>;
-}
-
-export interface MemoryGraphNode {
-  id: string;
-  label: string;
-  type: string;
-}
-
-export interface MemoryGraphEdge {
-  source: string;
-  target: string;
-  type: string;
-}
-
-export interface MemoryGraphResponse {
-  nodes: MemoryGraphNode[];
-  edges: MemoryGraphEdge[];
 }
 
 // Model Discovery
@@ -641,31 +438,6 @@ export interface ModelDiscoveryResponse {
   generatedAt: string;
   snapshots: ModelDiscoverySnapshot | ModelDiscoverySnapshot[];
   allRoles: string[];
-}
-
-// Advisor Job History
-export interface AdvisorJobSummary {
-  id: string;
-  status: string;
-  mode?: string;
-  roles?: string[];
-  parallel?: boolean;
-  createdAt?: string;
-  updatedAt?: string;
-  projectSlug?: string;
-  source?: string;
-  pmApproved?: boolean;
-  approvalScope?: string | null;
-  applyPatches?: boolean;
-  safeExecutor?: boolean;
-  stageCount?: number;
-  inputPreview?: string;
-}
-
-export interface AdvisorJobsResponse {
-  generatedAt: string;
-  count: number;
-  jobs: AdvisorJobSummary[];
 }
 
 // Wiring Update
@@ -738,16 +510,6 @@ export interface FeedbackRequest {
   question: string;
   answer: string;
   feedback: 'positive' | 'negative';
-}
-
-// Template Demo Types (from original Kimi template)
-export interface ChatMessage {
-  id: string;
-  type: 'user' | 'assistant' | 'system' | 'text' | 'browser' | 'tool';
-  content: string;
-  timestamp: Date;
-  role?: string;
-  metadata?: Record<string, unknown>;
 }
 
 export interface BrowserTool {

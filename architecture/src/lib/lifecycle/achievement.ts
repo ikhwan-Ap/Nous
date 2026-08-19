@@ -118,16 +118,11 @@ export type AchievementWorkerDeps = {
 function pointerInput(pointer: EvidencePointer):
   | { input: { path?: string; caseId?: string; artifactId?: string }; checkpointRef: Record<string, string> }
   | null {
-  const match = /^(artifact|case|nous):\/\/(.+)$/.exec(pointer.uri);
+  const match = /^(artifact|nous):\/\/(.+)$/.exec(pointer.uri);
   if (!match) return null;
   const value = match[2];
   if (match[1] === 'artifact') {
     return { input: { artifactId: value }, checkpointRef: { artifactId: value } };
-  }
-  if (match[1] === 'case') {
-    const caseId = value.split('/')[0];
-    if (!caseId) return null;
-    return { input: { caseId }, checkpointRef: { caseId } };
   }
   if (match[1] === 'nous') {
     let path: string;

@@ -5,7 +5,7 @@ import { join } from 'path';
  * Stage B/C — Task source resolver + ownership/validity judge.
  *
  * Reads project task sources and produces a single normalized task list:
- *   Project: task dirs from profile.json taskSources (+ fallback final_agent/tasks, tasks/).
+ *   Project: task dirs from profile.json taskSources (+ fallback tasks/).
  *
  * Nous root count is always 0 — the root ledger was removed; Nous tasks
  * now live in the project/lifecycle layer, not a root markdown file.
@@ -179,7 +179,7 @@ export function getTaskIndex(opts: TaskIndexOptions): TaskIndex {
   }
 
   if (!projectTasks.length) {
-    const fallbackDirs = [join(opts.monorepoRoot, 'final_agent', 'tasks'), join(opts.monorepoRoot, 'tasks')];
+    const fallbackDirs = [join(opts.monorepoRoot, 'tasks')];
     for (const taskDir of fallbackDirs) {
       if (!existsSync(taskDir)) continue;
       loadedSources.push(taskDir);

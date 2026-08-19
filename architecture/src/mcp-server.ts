@@ -1,15 +1,14 @@
 #!/usr/bin/env tsx
 /**
- * Nous MCP Server — exposes Nous governance + evidence to Nous nous-agent.
+ * Nous MCP Server — exposes Nous governance and evidence to compatible agents.
  *
  * Read-only. Stdio transport (line-delimited JSON-RPC 2.0, MCP-compatible).
- * No SmartPOS source mutation. PM final gate. NOUS_AUTONOMOUS_ENABLED stays false.
+ * No project source mutation. PM final gate. NOUS_AUTONOMOUS_ENABLED stays false.
  *
  * Tools exposed:
  *   classify_project_context(question, manualOverride?)
  *   reconcile_high_risk(question, evidenceHits?)
  *   task_index()
- *   registry_lookup(path)
  *   retrieval_failure_message(ctx)
  *
  * Tested via stdin/stdout JSON lines (one request per line, one response per line).
@@ -28,43 +27,21 @@ try {
 
 import './lib/server/mcp-redirect-stdout.js'; // FIRST: redirect console.log/info to stderr
 
-// ── Fix: CWD is my-monorepo (not nous dir) when launched via Cline MCP.
-//    dotenv/config alone loads .env from CWD → misses nous/.env.
-//    NOUS_ROOT not set → llm.ts config path resolves to wrong directory.
-import { resolve, dirname, join as pathJoin } from 'path';
+// Resolve configuration from the Nous installation rather than the caller's CWD.
+import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { existsSync, readFileSync } from 'fs';
 import dotenv from 'dotenv';
 
 const __NOUS_MCP_DIR = dirname(fileURLToPath(import.meta.url)); // nous/architecture/src
 const __NOUS_REPO_ROOT = resolve(__NOUS_MCP_DIR, '..', '..'); // nous/
-const __ENV_NOUS_ROOT = process.env.NOUS_ROOT ? resolve(process.env.NOUS_ROOT) : '';
-function hasValidLlmConfig(root: string): boolean {
-  const path = pathJoin(root, 'config', 'nous-llm.json');
-  if (!existsSync(path)) return false;
-  try {
-    const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
-    return Boolean(raw.providers && raw.models && raw.limits);
-  } catch {
-    return false;
-  }
-}
-const NOUS_ROOT = __ENV_NOUS_ROOT && hasValidLlmConfig(__ENV_NOUS_ROOT)
-  ? __ENV_NOUS_ROOT
+const NOUS_ROOT = process.env.NOUS_ROOT
+  ? resolve(process.env.NOUS_ROOT)
   : __NOUS_REPO_ROOT;
 process.env.NOUS_ROOT = NOUS_ROOT;
 dotenv.config({ path: resolve(NOUS_ROOT, '.env'), quiet: true });
-import { classifyMission } from './lib/tools/mission-classifier.js';
-import { routeTask } from './lib/tools/task-router.js';
-import { detectSignal, deriveToolPolicy, formatPolicyRefusal } from './lib/tools/signal-detector.js';
 import { hooks, isHookVeto } from './lib/commands/hooks.js';
-import { SERVER_INFO as MCP_SERVER_INFO } from './mcp/tool-schemas.js';
+import { SERVER_INFO as MCP_SERVER_INFO } from './mcp/server-info.js';
 import { dispatchRegisteredTool } from './mcp/tool-registry.js';
-import {
-  compatibilityAliasCallRecord,
-  decorateCompatibilitySchemas,
-  isNeutralFacadeTool,
-} from './mcp/facades/surface.js';
 import { parseNeutralFacadeAudience } from './mcp/facades/catalog.js';
 import {
   authorizeNeutralFacadeCall,
@@ -91,8 +68,6 @@ registerBuiltinHooks();
 initAggregatorQueue();
 
 const databaseUrl = process.env.NOUS_DATABASE_URL || '';
-const configuredSurface = process.env.NOUS_MCP_SURFACE;
-const compatibilityAudience = process.env.NOUS_MCP_COMPATIBILITY_AUDIENCE;
 const neutralAudience = parseNeutralFacadeAudience(
   process.env.NOUS_MCP_NEUTRAL_AUDIENCE,
 );
@@ -139,8 +114,6 @@ const MCP_RUNTIME: McpProjectRuntime = buildProjectRuntime({
   nousRoot: NOUS_ROOT,
   projectSlug: PROJECT_SLUG,
   monorepoRoot: MONOREPO_ROOT,
-  configuredSurface,
-  compatibilityAudience,
   neutralAudience,
   submitDeps: databaseUrl
     ? {
@@ -173,11 +146,7 @@ function watchJobProgress(target: JobStatusNotificationTarget): void {
   const maxWatchMs = Number(process.env.NOUS_MCP_JOB_WATCH_MAX_MS || 30 * 60_000);
   const timer = setInterval(async () => {
     try {
-      const latest = target.statusTool === 'job_status'
-        ? await _toolHandlers.job_status({ jobId: target.jobId, kind: 'auto' })
-        : target.statusTool === 'executor_status'
-          ? await _toolHandlers.executor_status({ jobId: target.jobId })
-          : await _toolHandlers.parallel_composer_status({ jobId: target.jobId });
+      const latest = await _toolHandlers.job_status({ jobId: target.jobId, kind: 'auto' });
       const next = maybeJobTarget({ ...(latest as Record<string, unknown>), jobId: target.jobId, statusTool: target.statusTool }) || (latest as JobStatusNotificationTarget);
       const nextStatus = next.task?.status || lastStatus;
       const nextMessage = next.task?.statusMessage || '';
@@ -205,39 +174,6 @@ function asMcpContent(result: unknown): { content: Array<{ type: 'text'; text: s
   return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
 }
 
-function questionFromArgs(args: Record<string, unknown>): string {
-  const raw = typeof args.question === 'string'
-    ? args.question
-    : typeof args.query === 'string'
-      ? args.query
-      : typeof args.action === 'string'
-        ? args.action
-        : JSON.stringify(args).slice(0, 4000);
-  return raw.trim();
-}
-
-function enforceSignalToolPolicy(name: string, args: Record<string, unknown>): { allowed: true } | { allowed: false; reason: string; signal?: ReturnType<typeof detectSignal> } {
-  if (isNeutralFacadeTool(name)) {
-    return authorizeNeutralFacadeCall(
-      name,
-      args,
-      neutralAudience,
-      neutralApprovedOperations,
-    );
-  }
-  if (name === 'detect_signal' || name === 'request_context_compaction' || name === 'executor_status' || name === 'executor_list' || name === 'job_status' || name === 'evidence_inspect' || name === 'graphify_status' || name === 'graphify_query' || name === 'project_ensure' || name === 'parallel_composer_status' || name === 'cancel_composer_job' || name === 'get_pending_notifications' || name === 'browser_status' || name === 'browser_get_evidence_by_task' || name === 'browser_get_evidence_by_job' || name === 'task_get' || name === 'task_list') return { allowed: true };
-  // G-005: PM override bypasses signal-tier heuristic gate
-  if (args.pmApproved === true) return { allowed: true };
-  const question = questionFromArgs(args) || name;
-  const mission = classifyMission(question, { projectSlug: PROJECT_SLUG });
-  const route = routeTask({ userInput: question, mission, evidence: [], memoryHit: false });
-  const signal = detectSignal({ question, inputSize: question.length, mission, route, projectSlug: PROJECT_SLUG, sessionToken: 'mcp-preflight' });
-  const policy = deriveToolPolicy(signal);
-  if (!policy.allows(name)) {
-    return { allowed: false, reason: formatPolicyRefusal(name, signal.tier), signal };
-  }
-  return { allowed: true };
-}
 
 async function dispatch(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
   const id = req.id;
@@ -254,20 +190,23 @@ async function dispatch(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
     return null; // notification, no response
   }
   if (method === 'tools/list') {
-    return ok(id, { tools: decorateCompatibilitySchemas(MCP_TOOLS) });
+    return ok(id, { tools: MCP_TOOLS });
   }
   if (method === 'tools/call') {
     const name = String((req.params?.name ?? ''));
     const args = (req.params?.arguments ?? {}) as Record<string, unknown>;
     try {
-      const aliasCall = compatibilityAliasCallRecord(name);
-      if (aliasCall) process.stderr.write(`${JSON.stringify(aliasCall)}\n`);
-      const policy = enforceSignalToolPolicy(name, args);
+      const policy = authorizeNeutralFacadeCall(
+        name,
+        args,
+        neutralAudience,
+        neutralApprovedOperations,
+      );
       if (!policy.allowed) {
         return ok(id, {
           content: [{
             type: 'text',
-            text: JSON.stringify({ blocked: true, reason: policy.reason, signal: policy.signal }, null, 2),
+            text: JSON.stringify({ blocked: true, reason: policy.reason }, null, 2),
           }],
           isError: true,
         });

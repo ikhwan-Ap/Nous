@@ -70,7 +70,7 @@ function projectContextTemplate(slug: string): string {
 <!-- Tech stack: Next.js, TypeScript, PostgreSQL, etc. -->
 
 ## Key Domains
-<!-- List main business domains: stock, rbac, payment, etc. -->
+<!-- List the project domains relevant to this workspace -->
 
 ## Evidence Sources
 - \`business_flow_briefs/\` — curated domain briefs

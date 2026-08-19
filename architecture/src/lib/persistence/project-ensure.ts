@@ -1,5 +1,5 @@
 /**
- * Project bootstrap for agents (D-09 / Phase 3).
+ * Project bootstrap for agents.
  * Upsert DB row (soft-fail) + idempotent filesystem scaffold + playbook JSON.
  *
  * Contract: project_ensure/v1
@@ -37,11 +37,8 @@ export const PROJECT_ENSURE_DIRS = [
   'nous-workspace',
   'nous-workspace/plans',
   'nous-workspace/achieved',
-  'runtime/evidence/composer/.registry',
-  'runtime/evidence/advisor',
   'runtime/evidence/tool-outputs',
   'runtime/evidence/jobs',
-  'runtime/evidence/context-snapshots',
   'runtime/graphify',
   'test',
 ] as const;

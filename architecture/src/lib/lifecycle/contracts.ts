@@ -1,8 +1,3 @@
-import {
-  ANTI_HALU_CORE_TOOLS,
-  SOFT_DEPRECATED_TOOLS,
-  TOOLS,
-} from '../../mcp/tool-schemas.js';
 import { containsBareSecret } from '../security/redaction.js';
 
 export const LIFECYCLE_CONTRACT_VERSION = '1' as const;
@@ -81,15 +76,11 @@ export const EVENT_CLASSES = ['RAW_EVENT', 'INSIGHT_EVENT', 'DECISION_EVENT', 'A
 export const TRUST_LEVELS = ['low', 'medium', 'high', 'canonical'] as const;
 
 export const FINGERPRINT_KINDS = ['plan_version', 'decision_authority', 'git_head', 'worktree', 'files', 'evidence', 'graphify', 'capsule_digest'] as const;
-export const POINTER_SCHEMES = ['nous', 'case', 'artifact', 'git', 'omni-rewind'] as const;
+export const POINTER_SCHEMES = ['nous', 'artifact', 'git', 'omni-rewind'] as const;
 export const POINTER_TRUST = ['artifact', 'evidence', 'continuity', 'structure', 'ephemeral'] as const;
 export const POINTER_FRESHNESS = ['current', 'stale_risk', 'stale', 'missing'] as const;
 
-export const DISPOSITIONS = ['PUBLIC_CONTROL', 'POWER_USER', 'CORE_INTERNAL', 'HOST_NATIVE', 'HOOK_EVENT', 'WORKER_JOB', 'MODE_MERGED', 'OPTIONAL_ADAPTER', 'REMOVED'] as const;
-export type Disposition = (typeof DISPOSITIONS)[number];
-
 export const FACADE_NAMES = ['route_request', 'authorize_action', 'workspace', 'authority', 'answer_guard', 'repo', 'graph', 'evidence', 'memory', 'orchestrate', 'submit_result', 'job_status'] as const;
-export type FacadeName = (typeof FACADE_NAMES)[number];
 
 /** Single source of truth: validator and published orchestrate schema. */
 export const ISOLATION_MODES = ['none', 'worktree'] as const;
@@ -657,162 +648,4 @@ export function validateOmniExperimentRecord(record: OmniExperimentRecord): Cont
   }
   validateOmniRecordShared(record as OmniRecordLike, errors);
   return errors.length ? fail(errors) : ok();
-}
-
-export type LedgerRow = {
-  tool: string;
-  disposition: Disposition;
-  replacement: string;
-  owner: 'core' | 'hook' | 'worker' | 'host' | 'pm';
-  compatibility: 'one_release_alias' | 'hidden_power_user' | 'internal_now';
-  removalGate: string;
-};
-
-const merged = (replacement: FacadeName): Omit<LedgerRow, 'tool'> => ({ disposition: 'MODE_MERGED', replacement, owner: 'core', compatibility: 'one_release_alias', removalGate: 'alias_parity_and_one_clean_release' });
-const row = (disposition: Disposition, replacement: string, owner: LedgerRow['owner'], compatibility: LedgerRow['compatibility'], removalGate: string): Omit<LedgerRow, 'tool'> => ({ disposition, replacement, owner, compatibility, removalGate });
-
-const MAPPING: Record<string, Omit<LedgerRow, 'tool'>> = {
-  detect_signal: merged('route_request'), classify_project_context: merged('route_request'), reconcile_high_risk: merged('route_request'),
-  action_gate: merged('authorize_action'), mission_boundary_check: merged('authorize_action'), runtime_state: merged('authorize_action'),
-  project_brief: merged('workspace'), task_index: merged('workspace'), project_ensure: merged('workspace'),
-  quiet_decision_lookup: merged('authority'), governance_memory_search: merged('authority'),
-  critique_answer: merged('answer_guard'), retrieval_failure_message: merged('answer_guard'),
-  repo_status: merged('repo'), repo_diff_stat: merged('repo'), repo_diff_files: merged('repo'), repo_diff_hunks: merged('repo'), repo_show_commit: merged('repo'), repo_recent_commits: merged('repo'), repo_read_file: merged('repo'), repo_search: merged('repo'),
-  graphify_status: merged('graph'), graphify_query: merged('graph'), code_index_summary: merged('graph'),
-  evidence_inspect: merged('evidence'), promote_to_evidence: merged('evidence'),
-  memory_recall: merged('memory'), memory_status: merged('memory'), memory_checkpoint: merged('memory'),
-  composer_chain: merged('orchestrate'), parallel_composer_chain: merged('orchestrate'),
-  job_status: merged('job_status'), parallel_composer_status: merged('job_status'), cancel_composer_job: merged('job_status'), executor_status: merged('job_status'), executor_list: merged('job_status'), task_get: merged('job_status'), task_list: merged('job_status'),
-
-  record_answer_learning: row('HOOK_EVENT', 'post_response_candidate_hook', 'hook', 'one_release_alias', 'hook_parity_and_one_clean_release'),
-  memory_retain: row('HOOK_EVENT', 'lifecycle_continuity_hook', 'hook', 'one_release_alias', 'hook_parity_and_one_clean_release'),
-  compose_context: row('CORE_INTERNAL', 'orchestration_context_capsule', 'core', 'one_release_alias', 'internal_caller_migration'),
-  synthesize_with_role: row('CORE_INTERNAL', 'orchestration_or_host_response', 'core', 'one_release_alias', 'worker_first_parity'),
-  llm_models: row('HOST_NATIVE', 'claude_code_capabilities', 'host', 'one_release_alias', 'host_capability_smoke'),
-  governance_health_check: row('HOOK_EVENT', 'startup_health_hook', 'hook', 'one_release_alias', 'health_visibility_parity'),
-  request_context_compaction: row('HOST_NATIVE', 'claude_code_compaction', 'host', 'one_release_alias', 'host_compaction_smoke'),
-  get_pending_notifications: row('CORE_INTERNAL', 'job_status_notifications', 'core', 'one_release_alias', 'notification_parity'),
-  task_append_activity: row('HOOK_EVENT', 'lifecycle_activity_event', 'hook', 'one_release_alias', 'hook_parity_and_one_clean_release'),
-  task_reconcile_stale_locks: row('WORKER_JOB', 'startup_janitor', 'worker', 'one_release_alias', 'janitor_parity'),
-  registry_lookup: row('CORE_INTERNAL', 'workspace_policy_enforcement', 'core', 'one_release_alias', 'blocked_path_parity'),
-  registry_overview: row('CORE_INTERNAL', 'workspace_diagnostics', 'core', 'one_release_alias', 'diagnostic_parity'),
-
-  browser_connect: row('OPTIONAL_ADAPTER', 'host_browser_adapter', 'host', 'hidden_power_user', 'no_external_mcp_callers'),
-  browser_disconnect: row('OPTIONAL_ADAPTER', 'host_browser_adapter', 'host', 'hidden_power_user', 'no_external_mcp_callers'),
-  browser_status: row('OPTIONAL_ADAPTER', 'host_browser_adapter', 'host', 'hidden_power_user', 'no_external_mcp_callers'),
-  browser_get_selected: row('OPTIONAL_ADAPTER', 'host_browser_adapter', 'host', 'hidden_power_user', 'no_external_mcp_callers'),
-  browser_get_selection_by_id: row('OPTIONAL_ADAPTER', 'host_browser_adapter', 'host', 'hidden_power_user', 'no_external_mcp_callers'),
-  browser_get_evidence_by_task: row('OPTIONAL_ADAPTER', 'host_browser_adapter', 'host', 'hidden_power_user', 'no_external_mcp_callers'),
-  browser_get_evidence_by_job: row('OPTIONAL_ADAPTER', 'host_browser_adapter', 'host', 'hidden_power_user', 'no_external_mcp_callers'),
-  browser_screenshot: row('HOST_NATIVE', 'claude_code_browser', 'host', 'one_release_alias', 'host_browser_smoke'),
-  browser_navigate: row('HOST_NATIVE', 'claude_code_browser', 'host', 'one_release_alias', 'host_browser_smoke'),
-  browser_click: row('HOST_NATIVE', 'claude_code_browser', 'host', 'one_release_alias', 'host_browser_smoke'),
-  browser_type: row('HOST_NATIVE', 'claude_code_browser', 'host', 'one_release_alias', 'host_browser_smoke'),
-  browser_read: row('HOST_NATIVE', 'claude_code_browser', 'host', 'one_release_alias', 'host_browser_smoke'),
-  task_create: row('HOST_NATIVE', 'claude_code_tasks', 'host', 'one_release_alias', 'host_task_smoke'),
-  task_claim: row('HOST_NATIVE', 'claude_code_tasks', 'host', 'one_release_alias', 'host_task_smoke'),
-  task_release: row('HOST_NATIVE', 'claude_code_tasks', 'host', 'one_release_alias', 'host_task_smoke'),
-  task_update_status: row('HOST_NATIVE', 'claude_code_tasks', 'host', 'one_release_alias', 'host_task_smoke'),
-  task_heartbeat: row('HOST_NATIVE', 'claude_code_tasks', 'host', 'one_release_alias', 'host_task_smoke'),
-
-  executor_pool: row('WORKER_JOB', 'orchestrate_background_worker', 'worker', 'hidden_power_user', 'neutral_job_parity'),
-  executor_dispatch: row('WORKER_JOB', 'orchestrate_background_worker', 'worker', 'hidden_power_user', 'neutral_job_parity'),
-  pm_approve_next_role: row('POWER_USER', 'authorize_action', 'pm', 'hidden_power_user', 'approval_event_parity'),
-  memory_forget_plan: row('POWER_USER', 'memory_forget_two_step', 'pm', 'hidden_power_user', 'two_step_delete_preserved'),
-  memory_forget_apply: row('POWER_USER', 'memory_forget_two_step', 'pm', 'hidden_power_user', 'two_step_delete_preserved'),
-  feedback_rules: row('POWER_USER', 'pm_policy_operation', 'pm', 'hidden_power_user', 'pm_policy_path_preserved'),
-};
-
-export type CapabilityDispositionLedger = { version: string; generatedFrom: string; sourceCount: number; rows: LedgerRow[] };
-export function buildCapabilityDispositionLedger(options: { injectedToolNames?: string[] } = {}): CapabilityDispositionLedger {
-  const names = TOOLS.map((tool) => tool.name).concat(options.injectedToolNames ?? []);
-  const seen = new Set<string>();
-  const rows: LedgerRow[] = [];
-  for (const name of names) {
-    if (seen.has(name)) throw new Error(`LCE_LEDGER_DUPLICATE_TOOL: ${name}`);
-    seen.add(name);
-    const mapping = MAPPING[name];
-    if (!mapping) throw new Error(`LCE_LEDGER_TOOL_UNKNOWN: ${name}`);
-    rows.push({ tool: name, ...mapping });
-  }
-  for (const mappedName of Object.keys(MAPPING)) if (!TOOLS.some((tool) => tool.name === mappedName)) throw new Error(`LCE_LEDGER_SOURCE_MISSING: ${mappedName}`);
-  return { version: LIFECYCLE_CONTRACT_VERSION, generatedFrom: 'architecture/src/mcp/tool-schemas.ts:TOOLS', sourceCount: TOOLS.length, rows };
-}
-
-export const AUDIENCE_CLASSES = ['default', 'power_user', 'pm_only', 'host_native'] as const;
-export type AudienceClass = (typeof AUDIENCE_CLASSES)[number];
-export type ToolAudienceMetadata = {
-  tool: string;
-  audience: AudienceClass;
-  replacementTool: string;
-  replacementMode:
-    | 'public_control'
-    | 'power_user_gate'
-    | 'core_internal'
-    | 'host_native_capability'
-    | 'lifecycle_hook'
-    | 'worker_job'
-    | 'facade_mode'
-    | 'host_adapter'
-    | 'removed';
-  removalWindow: 'one_release_after_parity' | 'not_scheduled' | 'n_a';
-  softDeprecated: boolean;
-  antiHaluCore: boolean;
-};
-
-const REPLACEMENT_MODES: Record<Disposition, ToolAudienceMetadata['replacementMode']> = {
-  PUBLIC_CONTROL: 'public_control',
-  POWER_USER: 'power_user_gate',
-  CORE_INTERNAL: 'core_internal',
-  HOST_NATIVE: 'host_native_capability',
-  HOOK_EVENT: 'lifecycle_hook',
-  WORKER_JOB: 'worker_job',
-  MODE_MERGED: 'facade_mode',
-  OPTIONAL_ADAPTER: 'host_adapter',
-  REMOVED: 'removed',
-};
-
-function audienceForRow(row: LedgerRow): AudienceClass {
-  if (row.disposition === 'HOST_NATIVE') return 'host_native';
-  if (row.disposition === 'POWER_USER') return 'pm_only';
-  if (row.disposition === 'WORKER_JOB' || row.disposition === 'OPTIONAL_ADAPTER') return 'power_user';
-  return 'default';
-}
-
-export function buildToolAudienceMetadata(
-  options: { injectedToolNames?: string[] } = {},
-): ToolAudienceMetadata[] {
-  return buildCapabilityDispositionLedger(options).rows.map((row) => ({
-    tool: row.tool,
-    audience: audienceForRow(row),
-    replacementTool: row.replacement,
-    replacementMode: REPLACEMENT_MODES[row.disposition],
-    removalWindow: row.compatibility === 'one_release_alias'
-      ? 'one_release_after_parity'
-      : row.compatibility === 'hidden_power_user'
-        ? 'not_scheduled'
-        : 'n_a',
-    softDeprecated: SOFT_DEPRECATED_TOOLS.has(row.tool),
-    antiHaluCore: (ANTI_HALU_CORE_TOOLS as readonly string[]).includes(row.tool),
-  }));
-}
-
-export function filterToolSchemasByAudience(
-  audience?: string,
-): typeof TOOLS {
-  if (!audience || audience === 'all') return TOOLS;
-  if (!(AUDIENCE_CLASSES as readonly string[]).includes(audience)) {
-    return TOOLS;
-  }
-  const byTool = new Map(
-    buildToolAudienceMetadata().map((row) => [row.tool, row.audience]),
-  );
-  if (audience === 'pm_only') return TOOLS;
-  return TOOLS.filter((tool) => {
-    const toolAudience = byTool.get(tool.name);
-    if (audience === 'power_user') {
-      return toolAudience === 'default' || toolAudience === 'power_user';
-    }
-    return toolAudience === audience;
-  });
 }

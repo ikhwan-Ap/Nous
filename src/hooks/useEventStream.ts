@@ -15,7 +15,6 @@ function text(value: unknown, fallback: string) {
 function titleFor(event: NousEvent) {
   if (event.eventType === 'executor:failed') return 'Executor failed';
   if (event.eventType === 'executor:complete') return 'Executor finished';
-  if (event.eventType === 'composer:complete') return 'Composer finished';
   return null;
 }
 

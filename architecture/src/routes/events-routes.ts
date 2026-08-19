@@ -1,6 +1,6 @@
 /**
  * SSE events stream route.
- * GET /api/events/stream — Server-Sent Events live push for composer/executor completion.
+ * GET /api/events/stream — Server-Sent Events live push for executor state.
  * Supports Last-Event-ID header for durable replay of missed events from DB.
  * Ephemeral transport; DB remains source of truth.
  */
@@ -15,8 +15,6 @@ export interface EventsRouteContext {
 }
 
 const SSE_EVENT_TYPES = new Set([
-  'composer:started',
-  'composer:complete',
   'executor:queued',
   'executor:started',
   'executor:complete',

@@ -4,8 +4,17 @@ import { join } from 'path';
 import { WORKER_JSON_CONTRACT_PROMPT, parseWorkerContract, type ContractParseResult, type WorkerPatch } from './worker-contract.js';
 
 export type ExternalWorkerTool = 'opencode' | 'claude-code';
-export type ExternalWorkerRole = 'architect' | 'planner' | 'executor' | 'reviewer' | 'audit' | 'qa' | 'composer' | 'general' | string;
-export type ExternalWorkerLane = 'composer_in_process' | 'opencode_generic' | 'claude_code_craft' | 'claude_code_experimental_draft';
+export const EXTERNAL_WORKER_ROLES = ['architect', 'planner', 'reviewer', 'audit', 'qa', 'general', 'executor'] as const;
+export type ExternalWorkerRole = string;
+export type ExternalWorkerLane = 'opencode_generic' | 'claude_code_craft' | 'claude_code_experimental_draft';
+
+export function sanitizeExternalWorkerRole(value: unknown): ExternalWorkerRole {
+  const role = typeof value === 'string' && value.trim() ? value.trim() : 'executor';
+  if (!(EXTERNAL_WORKER_ROLES as readonly string[]).includes(role)) {
+    throw new Error(`Unsupported external worker role: ${role}`);
+  }
+  return role;
+}
 export type ExternalWorkerCraftRole = 'ui_executor' | 'diff_surgeon' | 'test_repair' | 'pr_reviewer_craft';
 
 export type ExternalWorkerLaneConfig = {
@@ -94,10 +103,6 @@ function unique(values: Array<string | undefined | null>): string[] {
   return [...new Set(values.filter((v): v is string => typeof v === 'string' && v.trim().length > 0))];
 }
 
-function roleKey(role: ExternalWorkerRole): string {
-  return role === 'composer' ? 'composer_judge' : String(role);
-}
-
 function clampBatchCount(value: unknown): number {
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return 1;
@@ -111,9 +116,8 @@ export function loadNousLlmRuntimeConfig(nousRoot: string): NousLlmRuntimeConfig
 }
 
 export function roleModelLineup(config: NousLlmRuntimeConfig, role: ExternalWorkerRole): string[] {
-  const key = roleKey(role);
-  const primary = config.models?.[String(role)] || config.models?.[key];
-  const pool = config.parallel?.roles?.[String(role)] || config.parallel?.roles?.[key] || [];
+  const primary = config.models?.[String(role)];
+  const pool = config.parallel?.roles?.[String(role)] || [];
   return unique([primary, ...pool]);
 }
 
@@ -126,6 +130,7 @@ export function isClaudeFamilyModel(model: string): boolean {
 export function inferExternalWorkerCraftRole(role: ExternalWorkerRole, task = ''): ExternalWorkerCraftRole | null {
   const normalizedRole = String(role).toLowerCase();
   if ((DEFAULT_CLAUDE_CRAFT_ROLES as string[]).includes(normalizedRole)) return normalizedRole as ExternalWorkerCraftRole;
+  if (normalizedRole !== 'executor') return null;
   const normalizedTask = task.toLowerCase();
   if (/\b(ui|ux|tailwind|shadcn|layout|modal|form|table|card|component|visual|responsive)\b/.test(normalizedTask)) return 'ui_executor';
   if (/\b(typecheck|tsc|compile|build error|import error|diff fix|merge conflict|dead import|type error)\b/.test(normalizedTask)) return 'diff_surgeon';
@@ -135,7 +140,6 @@ export function inferExternalWorkerCraftRole(role: ExternalWorkerRole, task = ''
 }
 
 export function inferExternalWorkerLane(role: ExternalWorkerRole, task = ''): ExternalWorkerLane {
-  if (['architect', 'planner', 'reviewer', 'audit', 'qa', 'composer'].includes(String(role))) return 'composer_in_process';
   return inferExternalWorkerCraftRole(role, task) ? 'claude_code_craft' : 'opencode_generic';
 }
 
@@ -235,7 +239,7 @@ export function planExternalWorkerBatches(input: {
   const tools: ExternalWorkerTool[] = input.tools && input.tools.length ? input.tools : ['opencode', 'claude-code'];
 
   return lineup.slice(0, maxBatches).map((model, index) => {
-    const source: 'primary' | 'parallel' = index === 0 && model === (config.models?.[String(input.role)] || config.models?.[roleKey(input.role)]) ? 'primary' : 'parallel';
+    const source: 'primary' | 'parallel' = index === 0 && model === config.models?.[String(input.role)] ? 'primary' : 'parallel';
     return {
       id: `${String(effectiveRole)}-${index + 1}`,
       role: effectiveRole,

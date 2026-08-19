@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Package, CheckCircle, AlertCircle } from 'lucide-react';
 
-const typeOptions = ['', 'executor_pool', 'worker_evidence', 'advisor', 'patch_backup'];
+const typeOptions = ['', 'executor_pool', 'worker_evidence', 'patch_backup'];
 const stateOptions = ['', 'generated', 'verified', 'active', 'promoted', 'archived', 'expired'];
 
 function formatBytes(bytes: number | null) {

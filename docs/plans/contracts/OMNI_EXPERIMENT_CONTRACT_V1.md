@@ -44,8 +44,8 @@ Temporary Omni rewind pointer (deleted after gate)
 Omni must not:
 
 1. Replace Graphify (Omni graph stays internal; Nous uses Graphify for source structure)
-2. Become Nous/Nous durable memory authority
-3. Gate Composer control flow via loop/recommendation
+2. Become Nous durable memory authority
+3. Control host execution or lifecycle proof
 4. Expose its MCP server wholesale into Nous public MCP surface
 5. Mutate Claude Code/Nous configuration via installers without explicit authorization
 6. Act as a security redaction boundary (Nous redacts)

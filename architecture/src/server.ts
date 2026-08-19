@@ -4,47 +4,31 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statS
 import { join, extname, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
-import { z } from 'zod';
-import { parseServerEnv, type ServerEnv, DEFAULTS, localDashboardUrl, bindDisplayLabel, localOriginRegex, DEFAULT_MODEL_ALIAS_MAP } from './lib/core/runtime-config.js';
-import { createLlmClient, type LlmClient, type LlmRole } from './lib/core/llm.js';
-import { answerWithNousV2 } from './lib/core/orchestrator.js';
-import { memoryStats, memoryAnalytics, memoryGraph } from './lib/conversation/memory.js';
+import { parseServerEnv, type ServerEnv, DEFAULTS } from './lib/core/runtime-config.js';
 import { listKnownProjects, isKnownProject, projectLabel, projectRoot, projectProfile, resolveProjectFile, NOUS_META_SLUG } from './lib/core/domain.js';
 import { runtimeStateSummary, runtimeLabel, runtimeMode, isRuntimeEnabled } from './lib/core/runtime-state.js';
-import { buildContextPack, summarizeContextPack, type ContextPackRole } from './lib/context/context-pack.js';
-import { runAdvisorLoop } from './lib/persistence/advisor-loop.js';
-import { buildHandoffProposal, validateHandoff, executionReadiness } from './lib/conversation/handoff.js';
-import { getLlmMetricsSummary, recordLlmMetricPersist } from './lib/server/llm-metrics.js';
-import { routeTask } from './lib/tools/task-router.js';
 import { sanitizePromptInjection } from './lib/security/redaction.js';
 import { isAuthorized as checkAuth } from './lib/security/auth.js';
 import { getCodeIndex } from './lib/search/code-index.js';
 import { reconcileHighRisk } from './lib/tools/reconcile.js';
 import { searchSourcesForTopic, searchSources } from './lib/search/search.js';
-import { getRegistryIndex } from './lib/search/registry-index.js';
-import { storeFeedback } from './lib/conversation/memory.js';
-import { backupStatus, buildProjectImportFromPath, controlRoomHealth, detectProjectStack, detectProjectStackAt, importProject, listProjects as listControlRoomProjects, projectsRoot, readAuditEvents, riskLogs, sessions as listControlRoomSessions, tokenMetrics, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, ingestAuditEventToMemory, learningLoopStatus, writeProjectRuntimeProfile } from './lib/reporting/control-room.js';
+import { backupStatus, buildProjectImportFromPath, controlRoomHealth, detectProjectStack, detectProjectStackAt, importProject, listProjects as listControlRoomProjects, projectsRoot, readAuditEvents, riskLogs, sessions as listControlRoomSessions, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, writeProjectRuntimeProfile } from './lib/reporting/control-room.js';
 import { acknowledgeAlertById, acknowledgeAlertsBulk, createAlert, listAlerts, type AlertSeverity } from './lib/reporting/alerts.js';
 import { getWorkspaceSession, initWorkspaceSession, switchProject as switchWorkspaceProject, type WorkspaceState, type EventSource } from './lib/conversation/workspace-state.js';
 import { checkGraphifyStatus, generateGraphifyNotes, graphifyOutputDir, runGraphifyBuild, runGraphifyQuery } from './lib/integrations/graphify.js';
-import { listScannerReports, readScannerDetail } from './lib/search/scanners.js';
 import { buildMdIndex, resolveProjectRoot } from './lib/search/md-index.js';
 import { recordImplementationEvent, readImplementationEvents } from './lib/reporting/impl-events.js';
-import { inferExternalWorkerCraftRole, inferExternalWorkerLane, loadNousLlmRuntimeConfig, planExternalWorkerBatches, type ExternalWorkerRole, type ExternalWorkerTool } from './lib/integrations/external-worker.js';
+import { inferExternalWorkerCraftRole, inferExternalWorkerLane, loadNousLlmRuntimeConfig, planExternalWorkerBatches, sanitizeExternalWorkerRole, type ExternalWorkerTool } from './lib/integrations/external-worker.js';
 import { assignProxiesToKeys, assignProxyToSingleKey } from './lib/integrations/nine-router.js';
 import { modelDiscoverySnapshot, getAllRoles, clearDiscoveryCache } from './lib/integrations/model-discovery.js';
 import { runExecutorPool } from './lib/persistence/executor-pool.js';
 import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail } from './lib/persistence/executor-persistence.js';
-import { getPersistedAdvisorJob, listPersistedAdvisorJobs } from './lib/persistence/advisor-persistence.js';
 import { smokeChecklistSummary, smokeChecklistV2Payload, toggleSmokeChecklistItem, updateSmokeChecklistNotes, updateSmokeChecklistSignoff } from './lib/reporting/smoke-checklist.js';
 import { smokeSummaryPayload, dashboardPlansPayload, dashboardEvidencePayload, dashboardSettingsPayload } from './lib/reporting/dashboard-payloads.js';
-import { AdvisorJobManager, type AdvisorJobState } from './lib/persistence/advisor-job-state.js';
 import { routeAlerts } from './routes/alerts-routes.js';
 import { routeExecutor } from './routes/executor-pool-routes.js';
 import { routeNineRouter } from './routes/nine-router-routes.js';
 import { routeProjectIntel } from './routes/project-intel-routes.js';
-import { routeAdvisor } from './routes/advisor-routes.js';
-import { routeChat } from './routes/chat-routes.js';
 import { routeGovernance } from './routes/governance-routes.js';
 import { routeDashboard } from './routes/dashboard-routes.js';
 import { routeExternalWorker } from './routes/external-worker-routes.js';
@@ -53,7 +37,6 @@ import { routeControlRoom } from './routes/control-room-routes.js';
 import { routeBrowser } from './routes/browser-routes.js';
 import { routeBrowserTasks } from './routes/browser-tasks-routes.js';
 import { routeArtifacts } from './routes/artifact-routes.js';
-import { routeCompose } from './routes/compose-routes.js';
 import { routeBrowseDirs } from './routes/browse-dirs-routes.js';
 import { routeProjectImport } from './routes/project-import-routes.js';
 import { routeEvents } from './routes/events-routes.js';
@@ -68,75 +51,6 @@ const env: ServerEnv = parseServerEnv(process.env);
 
 let activeProjectSlug = env.NOUS_PROJECT_SLUG;
 const n8nStatusCache = { at: 0, ttlMs: 10_000, value: null as null | object };
-
-const llm = createLlmClient(env.NOUS_ROOT, {
-  default: env.NOUS_LLM_MODEL_DEFAULT,
-  rag: env.NOUS_LLM_MODEL_RAG,
-  audit: env.NOUS_LLM_MODEL_AUDIT,
-  reviewer: env.NOUS_LLM_MODEL_REVIEWER,
-  planner: env.NOUS_LLM_MODEL_PLANNER,
-  executor: env.NOUS_LLM_MODEL_EXECUTOR,
-}, { projectSlug: activeProjectSlug });
-
-function meteredLlm(base: LlmClient, opts: { projectId?: string | null; sessionId?: string | null; provider: string }): LlmClient {
-  return {
-    chat: async (userQuestion: string, context: string, role: LlmRole = 'rag') => {
-      const started = Date.now();
-      const model = base.modelFor(role);
-      const inputTokensEst = Math.round((userQuestion.length + context.length) / 4);
-      try {
-        const answer = await base.chat(userQuestion, context, role);
-        recordLlmMetricPersist({
-          role: String(role),
-          model,
-          provider: opts.provider,
-          inputTokensEst,
-          outputLength: Math.round((answer?.length || 0) / 4),
-          latencyMs: Date.now() - started,
-          status: answer ? 'ok' : 'error',
-          escalationHops: 0,
-          at: new Date().toISOString(),
-        }, { databaseUrl: env.NOUS_DATABASE_URL, projectId: opts.projectId || undefined, sessionId: opts.sessionId || undefined });
-        return answer;
-      } catch (err) {
-        recordLlmMetricPersist({
-          role: String(role),
-          model,
-          provider: opts.provider,
-          inputTokensEst,
-          outputLength: 0,
-          latencyMs: Date.now() - started,
-          status: 'error',
-          escalationHops: 0,
-          at: new Date().toISOString(),
-        }, { databaseUrl: env.NOUS_DATABASE_URL, projectId: opts.projectId || undefined, sessionId: opts.sessionId || undefined });
-        throw err;
-      }
-    },
-    modelFor: (role: LlmRole) => base.modelFor(role),
-    escalationFor: (role: LlmRole) => base.escalationFor?.(role) ?? null,
-    hasConfig: () => base.hasConfig(),
-  };
-}
-
-function landingHtml(): string {
-  return [
-    '<!doctype html><html><head><meta charset="utf-8"><title>Nous v2 Backend</title>',
-    '<style>body{font-family:system-ui;background:#0b0f14;color:#d8e0e8;margin:40px;line-height:1.5}code{background:#151b23;padding:2px 6px;border-radius:6px}</style>',
-    '</head><body>',
-    '<h1>Nous v2 Backend</h1>',
-    '<p><b>Status:</b> RUNTIME ' + runtimeLabel() + (isRuntimeEnabled() ? ' &#8212; actions evaluated against policy matrix; PM gate still required for writes; no autonomous execution.' : ' &#8212; analysis-only assistant (read-only). No autonomous action, no production write, no auto-fix.') + '</p>',
-    '<p>Use an external OpenAI-compatible UI.</p>',
-    '<ul>',
-    '<li>Base URL: <code>http://' + (env.NOUS_V2_BIND === '0.0.0.0' ? 'localhost' : env.NOUS_V2_BIND) + ':' + port + '/v1</code></li>',
-    '<li>Model: <code>nous-v2</code></li>',
-    '<li>Auth: <code>Authorization: Bearer &lt;HE...i>',
-    '</ul>',
-    '<p>Recommended UI: n8n, NextChat, LobeChat, Chatbot UI, or Open WebUI.</p>',
-    '</body></html>',
-  ].join('');
-}
-
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 function isValidAbsPath(p: string | undefined): p is string {
@@ -193,58 +107,6 @@ async function readJson(req: import('http').IncomingMessage): Promise<unknown> {
     req.on('error', (err) => {
       if (!aborted) reject(new HttpError(400, err.message));
     });
-  });
-}
-
-const OPENAI_MODEL_ID = 'nous-v2';
-
-type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string | Array<{ type?: string; text?: string }> };
-
-function validateMessages(value: unknown): ChatMessage[] {
-  if (!Array.isArray(value)) throw new HttpError(400, 'messages must be an array');
-  if (value.length === 0 || value.length > 40) throw new HttpError(400, 'messages must contain 1..40 items');
-  return value.map((item, index) => {
-    if (!item || typeof item !== 'object') throw new HttpError(400, `messages[${index}] must be an object`);
-    const raw = item as { role?: unknown; content?: unknown };
-    if (raw.role !== 'system' && raw.role !== 'user' && raw.role !== 'assistant') throw new HttpError(400, `messages[${index}].role is invalid`);
-    if (typeof raw.content === 'string') {
-      if (raw.content.length > MAX_MESSAGE_CHARS) throw new HttpError(413, `messages[${index}].content too large`);
-      return { role: raw.role, content: raw.content };
-    }
-    if (Array.isArray(raw.content)) {
-      const parts = raw.content.map((part, partIndex) => {
-        if (!part || typeof part !== 'object') throw new HttpError(400, `messages[${index}].content[${partIndex}] must be an object`);
-        const text = (part as { text?: unknown }).text;
-        if (typeof text !== 'string') throw new HttpError(400, `messages[${index}].content[${partIndex}].text must be a string`);
-        if (text.length > MAX_MESSAGE_CHARS) throw new HttpError(413, `messages[${index}].content[${partIndex}].text too large`);
-        return { type: typeof (part as { type?: unknown }).type === 'string' ? String((part as { type?: unknown }).type) : 'text', text };
-      });
-      return { role: raw.role, content: parts };
-    }
-    throw new HttpError(400, `messages[${index}].content is invalid`);
-  });
-}
-
-function lastUserMessage(messages: ChatMessage[] | undefined): string {
-  if (!Array.isArray(messages)) return '';
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i];
-    if (message.role !== 'user') continue;
-    if (typeof message.content === 'string') return message.content.trim();
-    const text = message.content.map((part) => part.text || '').join(' ').trim();
-    if (text) return text;
-  }
-  return '';
-}
-
-async function runNous(question: string, messages?: ChatMessage[], projectSlugOverride?: string, llmOverride?: LlmClient) {
-  return answerWithNousV2(question, {
-    nousRoot: env.NOUS_ROOT,
-    databaseUrl: env.NOUS_DATABASE_URL,
-    projectSlug: projectSlugOverride || activeProjectSlug,
-    llm: llmOverride || llm,
-    messages,
-    pmApproved: false,
   });
 }
 
@@ -340,72 +202,6 @@ function wantsDebug(req: import('http').IncomingMessage): boolean {
   return url.searchParams.get('debug') === '1' || header === '1' || header === 'true';
 }
 
-function riskBadge(result: Awaited<ReturnType<typeof runNous>>): string | null {
-  const reconcileLine = result.reconcile?.oneLine || '';
-  const ownershipFlag = result.ownership?.pmGateRequired ? 'Gate: PM review required' : '';
-  if (/blocked|needs_pm|CONFLICT|STALE|MD_ONLY_UNVERIFIED/i.test(reconcileLine) || ownershipFlag) {
-    return [reconcileLine, ownershipFlag].filter(Boolean).join('\n');
-  }
-  return null;
-}
-
-function splitFooter(answer: string): { body: string; footer: string | null } {
-  const marker = /\n\nsubjectProject\s*:/;
-  const match = answer.match(marker);
-  if (!match || match.index === undefined) return { body: answer, footer: null };
-  return { body: answer.slice(0, match.index).trimEnd(), footer: answer.slice(match.index + 2).trim() };
-}
-
-function presentAnswer(result: Awaited<ReturnType<typeof runNous>>, req: import('http').IncomingMessage, opts: { source?: string; wantsDetail?: boolean } = {}): { answer: string; footer: string | null; debug: boolean } {
-  const { body, footer } = splitFooter(result.answer);
-  const debug = wantsDebug(req);
-  const source = opts.source || 'unknown';
-  const isDashboard = source === 'dashboard' || source === 'n8n' || source === 'chat';
-  const wantsDetail = opts.wantsDetail || debug;
-  const badge = riskBadge(result);
-  if (debug) return { answer: result.answer, footer, debug: true };
-  if (isDashboard && !wantsDetail) {
-    // Dashboard default: clean answer like Telegram; no evidence footer unless detail mode
-    return { answer: body, footer: null, debug: false };
-  }
-  return { answer: [body, badge].filter(Boolean).join('\n\n'), footer, debug: false };
-}
-
-// Phase 4: optional multi-stage advisor enrichment for high-complexity chat questions.
-// Default OFF (NOUS_ADVISOR_IN_CHAT) to keep latency/cost predictable; PM opt-in only.
-const ADVISOR_IN_CHAT = (process.env.NOUS_ADVISOR_IN_CHAT ?? 'false').toLowerCase() === 'true';
-
-async function maybeAdvisorEnrich(question: string): Promise<{ verdict: string; reason: string; stages: Array<{ role: string; status: string }> } | null> {
-  if (!ADVISOR_IN_CHAT) return null;
-  try {
-    const pack = buildContextPack({ nousRoot: env.NOUS_ROOT, projectSlug: activeProjectSlug, userInput: question, role: 'planner' });
-    const route = routeTask({ userInput: question, mission: pack.mission.classification, evidence: pack.evidence.hits, memoryHit: false });
-    if (route.complexity !== 'high' && route.complexity !== 'execution') return null;
-    const advisor = await runAdvisorLoop({ pack, llm, route });
-    return { verdict: advisor.verdict, reason: advisor.reason, stages: advisor.stages.map((s) => ({ role: s.role, status: s.status })) };
-  } catch {
-    return null;
-  }
-}
-
-const advisorJobManager = new AdvisorJobManager({
-  nousRoot: env.NOUS_ROOT,
-  llmModels: {
-    default: env.NOUS_LLM_MODEL_DEFAULT,
-    rag: env.NOUS_LLM_MODEL_RAG,
-    audit: env.NOUS_LLM_MODEL_AUDIT,
-    reviewer: env.NOUS_LLM_MODEL_REVIEWER,
-    planner: env.NOUS_LLM_MODEL_PLANNER,
-    executor: env.NOUS_LLM_MODEL_EXECUTOR,
-  },
-}, Number(process.env.NOUS_ADVISOR_JOB_TTL_MS) || undefined);
-advisorJobManager.start();
-
-const advisorJobs = advisorJobManager.getAllJobs();
-function advisorRolesFromBody(body: { roles?: unknown; mode?: unknown }) { return advisorJobManager.rolesFromBody(body); }
-function enqueueAdvisorJob(job: AdvisorJobState, role: ContextPackRole, timeoutMs: number) { advisorJobManager.enqueueJob(job, role, timeoutMs); }
-function advisorQueueSnapshot() { return advisorJobManager.queueSnapshot(); }
-
 function redactEnvName(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
@@ -485,7 +281,6 @@ function externalWorkerStatusPayload(): Record<string, unknown> {
     configFound: existsSync(join(env.NOUS_ROOT, 'config', 'nous-llm.json')),
     readOnly: true,
     note: 'Dashboard shows sanitized runtime config and preview only. No API keys returned. No config writes yet.',
-    concurrency: advisorQueueSnapshot(),
     providers,
     modelAliases,
     routing: config.routing || {},
@@ -504,10 +299,6 @@ function externalWorkerStatusPayload(): Record<string, unknown> {
       },
     },
   };
-}
-
-function sanitizeExternalWorkerRole(value: unknown): ExternalWorkerRole {
-  return typeof value === 'string' && value.trim() ? value.trim() : 'executor';
 }
 
 function sanitizeExternalWorkerTools(value: unknown): ExternalWorkerTool[] | undefined {
@@ -546,10 +337,7 @@ function corsHeaders(req: import('http').IncomingMessage, extra: Record<string, 
 
 const API_TOKEN = env.NOUS_V2_API_TOKEN.trim();
 const RATE_LIMIT = Math.max(0, Number(env.NOUS_V2_RATE_LIMIT_PER_MINUTE) || 0);
-const COMPOSE_RATE_LIMIT = Math.max(0, Number(process.env.NOUS_V2_COMPOSE_RATE_LIMIT_PER_MINUTE) || 20);
-const STREAM_CHUNK_SIZE = Math.max(8, Number(env.NOUS_V2_STREAM_CHUNK_SIZE) || 80);
-const STREAM_DELAY_MS = Math.max(0, Number(env.NOUS_V2_STREAM_DELAY_MS) || 0);
-
+const MUTATION_RATE_LIMIT = Math.max(0, Number(process.env.NOUS_V2_MUTATION_RATE_LIMIT_PER_MINUTE) || 20);
 function authorized(req: import('http').IncomingMessage): boolean {
   const header = req.headers['authorization'];
   const authValue = Array.isArray(header) ? header[0] : (typeof header === 'string' ? header : null);
@@ -579,19 +367,19 @@ function rateLimited(req: import('http').IncomingMessage): boolean {
   return bucket.count > RATE_LIMIT;
 }
 
-// M3: per-route rate limit untuk endpoint compose/handoff (light pipeline tetap rentan DoS).
-const composeBuckets = new Map<string, { count: number; resetAt: number }>();
-function composeRateLimited(req: import('http').IncomingMessage): boolean {
-  if (COMPOSE_RATE_LIMIT <= 0) return false;
+// Lower per-client limit for expensive mutation endpoints.
+const mutationBuckets = new Map<string, { count: number; resetAt: number }>();
+function mutationRateLimited(req: import('http').IncomingMessage): boolean {
+  if (MUTATION_RATE_LIMIT <= 0) return false;
   const key = clientIp(req);
   const now = Date.now();
-  const bucket = composeBuckets.get(key);
+  const bucket = mutationBuckets.get(key);
   if (!bucket || now >= bucket.resetAt) {
-    composeBuckets.set(key, { count: 1, resetAt: now + 60_000 });
+    mutationBuckets.set(key, { count: 1, resetAt: now + 60_000 });
     return false;
   }
   bucket.count += 1;
-  return bucket.count > COMPOSE_RATE_LIMIT;
+  return bucket.count > MUTATION_RATE_LIMIT;
 }
 
 // Cleanup stale rate limit buckets every 60 seconds
@@ -600,20 +388,10 @@ setInterval(() => {
   for (const [key, bucket] of rateBuckets.entries()) {
     if (now >= bucket.resetAt) rateBuckets.delete(key);
   }
-  for (const [key, bucket] of composeBuckets.entries()) {
-    if (now >= bucket.resetAt) composeBuckets.delete(key);
+  for (const [key, bucket] of mutationBuckets.entries()) {
+    if (now >= bucket.resetAt) mutationBuckets.delete(key);
   }
 }, 60_000);
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function chunkText(text: string, size: number): string[] {
-  const chunks: string[] = [];
-  for (let i = 0; i < text.length; i += size) chunks.push(text.slice(i, i + size));
-  return chunks.length ? chunks : [''];
-}
 
 function isMissingRelationError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -625,17 +403,13 @@ function controlRoomDbUnavailable(err: unknown): boolean {
   return isMissingRelationError(err) || /NOUS_DATABASE_URL is required|connection|ECONNREFUSED|password authentication failed/i.test(msg);
 }
 
-function emptyTokenMetrics(projectSlug: string | undefined, days: number) {
-  return { projectSlug, days, summary: { totalInput: 0, totalOutput: 0, totalCalls: 0, avgLatency: 0, byRole: {} }, safety: { executorCalls: 0, errors: 0, timeouts: 0 }, schemaReady: false, migrationRequired: 'architecture/db/migrations/2026-06-08_workspace_sessions_llm_metrics.sql' };
-}
-
-const PROTECTED_PREFIXES = ['/v1/', '/api/ask', '/api/chat', '/chat/completions', '/api/models', '/models', '/api/memory', '/api/analytics', '/api/compose', '/api/advisor', '/api/external-workers', '/api/external-workers/models', '/api/external-workers/discovery-cache-clear', '/api/external-workers/wiring-update', '/api/9router', '/api/handoff', '/api/llm-metrics', '/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/browser', '/api/browser-tasks', '/api/reconcile', '/api/feedback', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/scanners', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n', '/api/lifecycle'];
+const PROTECTED_PREFIXES = ['/api/external-workers', '/api/external-workers/models', '/api/external-workers/discovery-cache-clear', '/api/external-workers/wiring-update', '/api/9router', '/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/browser', '/api/browser-tasks', '/api/reconcile', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n', '/api/lifecycle'];
 
 function requiresProtection(url: string): boolean {
   return PROTECTED_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 
-function smartposRepoRoot(): string {
+function defaultProjectRepoRoot(): string {
   const root = projectRoot(DEFAULTS.PROJECT_SLUG);
   if (root) return root;
   return join(NOUS_REPO_ROOT, '..', DEFAULTS.PROJECT_SLUG);
@@ -644,7 +418,7 @@ function smartposRepoRoot(): string {
 function resolveProjectRootSafe(slug: string): string {
   const root = projectRoot(slug);
   if (root) return root;
-  if (slug === DEFAULTS.PROJECT_SLUG) return smartposRepoRoot();
+  if (slug === DEFAULTS.PROJECT_SLUG) return defaultProjectRepoRoot();
   if (slug === NOUS_META_SLUG) return NOUS_REPO_ROOT;
   return join(NOUS_REPO_ROOT, '..', slug);
 }
@@ -720,24 +494,18 @@ const server = createServer((req, res) => {
     runtimeStateSummary,
     runtimeLabel,
     runtimeMode,
-    llmHasConfig: () => llm.hasConfig(),
     projectLabel,
     listKnownProjects,
     isKnownProject,
     resolveSession,
     switchWorkspaceProject,
     extractSessionToken,
-    memoryStats,
-    memoryGraph,
-    memoryAnalytics,
-    getLlmMetricsSummary,
   })) return;
   if (await routeDashboard(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     maxBodyBytes: MAX_BODY_BYTES,
     activeProjectSlug,
     defaultProjectSlug: DEFAULTS.PROJECT_SLUG,
-    landingHtml,
     smokeSummaryPayload: (slug: string) => smokeSummaryPayload(slug, NOUS_REPO_ROOT),
     smokeChecklistSummary,
     smokeChecklistV2Payload,
@@ -771,25 +539,20 @@ const server = createServer((req, res) => {
     databaseUrl: env.NOUS_DATABASE_URL,
     activeProjectSlug,
     defaultProjectSlug: DEFAULTS.PROJECT_SLUG,
-    composeRateLimited,
+    mutationRateLimited,
     controlRoomDbUnavailable,
-    emptyTokenMetrics,
     wantsDebug,
     listControlRoomSessions,
-    tokenMetrics,
     validateAuditEvent,
     writeAuditEvent,
-    ingestAuditEventToMemory,
     readAuditEvents,
     resolveProjectRoot,
     buildMdIndex,
     recordImplementationEvent,
     readImplementationEvents,
     riskLogs,
-    storeFeedback,
     getCodeIndex,
     searchSourcesForTopic,
-    getRegistryIndex,
     searchSources,
     reconcileHighRisk,
     sanitizePromptInjection,
@@ -804,26 +567,10 @@ const server = createServer((req, res) => {
     n8nStatusCache,
     controlRoomHealth,
     backupStatus,
-    learningLoopStatus,
     controlRoomDbUnavailable,
-    emptyTokenMetrics,
   })) return;
   if (await routeBrowser(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.NOUS_DATABASE_URL, nousRoot: env.NOUS_ROOT, projectSlug: activeProjectSlug, maxBodyBytes: MAX_BODY_BYTES })) return;
   if (await routeBrowserTasks(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.NOUS_DATABASE_URL, maxBodyBytes: MAX_BODY_BYTES, projectSlug: activeProjectSlug })) return;
-  if (await routeCompose(req, res, {
-    allowedOrigins: ALLOWED_ORIGINS,
-    activeProjectSlug,
-    nousRoot: env.NOUS_ROOT,
-    maxMessageChars: MAX_MESSAGE_CHARS,
-    maxBodyBytes: MAX_BODY_BYTES,
-    composeRateLimited,
-    buildContextPack,
-    summarizeContextPack,
-    routeTask,
-    runAdvisorLoop,
-    runtimeStateSummary,
-    llm,
-  })) return;
   // â”€â”€ Executor pool routes (extracted to routes/executor-pool-routes.ts) â”€â”€
   if (await routeExecutor(req, res, {
     listPersistedExecutorJobs,
@@ -832,7 +579,7 @@ const server = createServer((req, res) => {
     maxBodyBytes: MAX_BODY_BYTES,
     nousRoot: env.NOUS_ROOT,
     databaseUrl: env.NOUS_DATABASE_URL,
-    composeRateLimited,
+    mutationRateLimited,
     resolveSession,
     sanitizePromptInjection,
     runExecutorPool,
@@ -861,52 +608,13 @@ const server = createServer((req, res) => {
   })) return;
   if (await routeNineRouter(req, res, { allowedOrigins: ALLOWED_ORIGINS, maxBodyBytes: MAX_BODY_BYTES })) return;
 
-  if (await routeAdvisor(req, res, {
-    allowedOrigins: ALLOWED_ORIGINS,
-    maxBodyBytes: MAX_BODY_BYTES,
-    maxMessageChars: MAX_MESSAGE_CHARS,
-    advisorJobs,
-    listPersistedAdvisorJobs,
-    getPersistedAdvisorJob,
-    composeRateLimited,
-    resolveSession,
-    sanitizePromptInjection,
-    advisorRolesFromBody,
-    enqueueAdvisorJob,
-    runtimeStateSummary,
-  })) return;
-
-  if (await routeChat(req, res, {
-    allowedOrigins: ALLOWED_ORIGINS,
-    nousRoot: env.NOUS_ROOT,
-    databaseUrl: env.NOUS_DATABASE_URL,
-    activeProjectSlug,
-    maxMessageChars: MAX_MESSAGE_CHARS,
-    openaiModelId: OPENAI_MODEL_ID,
-    streamChunkSize: STREAM_CHUNK_SIZE,
-    streamDelayMs: STREAM_DELAY_MS,
-    composeRateLimited,
-    validateMessages,
-    lastUserMessage,
-    resolveSession,
-    meteredLlm,
-    llm,
-    detectProjectStack,
-    answerWithNousV2,
-    runNous,
-    presentAnswer,
-    maybeAdvisorEnrich,
-    chunkText,
-    sleep,
-  })) return;
-
   if (await routeProjectImport(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     maxBodyBytes: MAX_BODY_BYTES,
     nousRoot: env.NOUS_ROOT,
     databaseUrl: env.NOUS_DATABASE_URL,
     activeProjectSlug,
-    composeRateLimited,
+    mutationRateLimited,
     controlRoomDbUnavailable,
     projectLabel,
     detectProjectStack,
@@ -917,7 +625,6 @@ const server = createServer((req, res) => {
     buildProjectImportFromPath,
     importProject: importProjectAndPersistProfile,
     writeAuditEvent,
-    ingestAuditEventToMemory,
   })) return;
   if (await routeBrowseDirs(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
@@ -930,9 +637,9 @@ const server = createServer((req, res) => {
     nousRepoRoot: NOUS_REPO_ROOT,
     databaseUrl: env.NOUS_DATABASE_URL,
     activeProjectSlug,
-    composeRateLimited,
+    mutationRateLimited,
     projectRoot,
-    smartposRepoRoot,
+    defaultProjectRepoRoot,
     projectProfile,
     checkGraphifyStatus,
     graphifyOutputDir,
@@ -942,9 +649,6 @@ const server = createServer((req, res) => {
     buildProjectImportFromPath,
     importProject: importProjectAndPersistProfile,
     writeAuditEvent,
-    ingestAuditEventToMemory,
-    listScannerReports,
-    readScannerDetail,
   })) return;
 
   // â”€â”€ Alerts routes (extracted to routes/alerts-routes.ts) â”€â”€
@@ -993,10 +697,11 @@ server.listen(port, env.NOUS_V2_BIND, () => {
     });
   });
   void ensureBrowserTasksTable(env.NOUS_DATABASE_URL).then((result) => {
-    if (!result.ok && process.env.NOUS_DEBUG) console.error('Browser tasks schema init failed', result.error);
-  });
-  // Startup stale-lock reconciliation (bounded, startup-only)
-  void ensureBrowserTasksTable(env.NOUS_DATABASE_URL).then(() => {
+    if (!result.ok) {
+      if (process.env.NOUS_DEBUG) console.error('Browser tasks schema init failed', result.error);
+      return;
+    }
+    // Startup stale-lock reconciliation (bounded, startup-only)
     void reconcileStaleLocks(env.NOUS_DATABASE_URL).then((r) => {
       if (r.ok && r.resetCount > 0) console.log(`browser-tasks: reconciled ${r.resetCount} stale lock(s)`);
     }).catch(() => {});
@@ -1008,9 +713,7 @@ server.listen(port, env.NOUS_V2_BIND, () => {
     status: 'NOUS_V2_SERVER_RUNNING',
     bind: env.NOUS_V2_BIND,
     port,
-    llm: llm.hasConfig(),
     runtime: rt.runtime,
-    phase4: rt.runtime,
     mode: rt.mode,
     autonomousExecution: rt.autonomousExecution,
     writeAccess: rt.writeAccess,
@@ -1019,8 +722,6 @@ server.listen(port, env.NOUS_V2_BIND, () => {
     auth: API_TOKEN ? 'token_required' : 'open_localhost',
     allowedOrigins: ALLOWED_ORIGINS.length ? ALLOWED_ORIGINS : 'none (no browser CORS)',
     rateLimitPerMinute: RATE_LIMIT,
-    streaming: { chunkSize: STREAM_CHUNK_SIZE, delayMs: STREAM_DELAY_MS },
-    openaiCompatible: '/v1/chat/completions',
   }, null, 2));
 });
 

@@ -56,7 +56,7 @@ CREATE INDEX IF NOT EXISTS idx_memory_records_evidence_gin
   ON memory_records USING gin (evidence_ref)
   WHERE evidence_ref IS NOT NULL AND forgotten_at IS NULL;
 
--- Outbox for future fan-out (Hindsight/Mnemosyne optional). V1 target=postgres only.
+-- Durable delivery queue for bounded memory-record processing.
 CREATE TABLE IF NOT EXISTS memory_outbox (
   id TEXT PRIMARY KEY,
   record_id TEXT NOT NULL REFERENCES memory_records(id) ON DELETE CASCADE,

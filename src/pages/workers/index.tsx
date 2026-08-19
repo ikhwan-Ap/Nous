@@ -9,13 +9,13 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { KpiCard } from '@/components/shared/KpiCard';
 import { LoadingSkeleton } from '@/components/shared/LoadingSkeleton';
-import { ComposerWiring } from '@/components/workers/ComposerWiring';
+import { ExternalWorkerWiring } from '@/components/workers/ExternalWorkerWiring';
 import { AccountGateway } from '@/components/workers/AccountGateway';
 
-type SubTab = 'composer' | 'account-gateway';
+type SubTab = 'external-worker' | 'account-gateway';
 
 export function WorkersPage() {
-  const [activeSubTab, setActiveSubTab] = useState<SubTab>('composer');
+  const [activeSubTab, setActiveSubTab] = useState<SubTab>('external-worker');
 
   const statusQuery = useQuery({
     queryKey: ['external-workers', 'status'],
@@ -28,7 +28,7 @@ export function WorkersPage() {
   });
 
   const subTabs = [
-    { id: 'composer' as const, label: 'Composer Wiring' },
+    { id: 'external-worker' as const, label: 'External Worker Wiring' },
     { id: 'account-gateway' as const, label: 'Account Gateway' },
   ];
 
@@ -86,7 +86,7 @@ export function WorkersPage() {
       </Card>
 
       {/* Content based on active sub-tab */}
-      {activeSubTab === 'composer' && <ComposerWiring />}
+      {activeSubTab === 'external-worker' && <ExternalWorkerWiring />}
 
       {activeSubTab === 'account-gateway' && <AccountGateway />}
 

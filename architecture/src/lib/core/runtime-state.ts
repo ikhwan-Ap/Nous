@@ -6,8 +6,7 @@ export function isRuntimeEnabled(envValue?: string): boolean {
 }
 
 export function isAutonomousAllowed(envValue?: string): boolean {
-  // P-003: even when runtime is enabled, autonomous execution stays off
-  // unless explicitly + separately allowed. Default false.
+  // Runtime availability and mutation authority remain separate, default-off controls.
   const raw = (envValue ?? process.env.NOUS_AUTONOMOUS_ENABLED ?? '').trim().toLowerCase();
   return raw === 'true' || raw === '1' || raw === 'yes';
 }
@@ -32,19 +31,14 @@ export function runtimeStateSummary(): {
   mode: RuntimeMode;
   autonomousExecution: boolean;
   writeAccess: boolean;
-  p003Open: boolean;
 } {
   const enabled = isRuntimeEnabled();
-  const p003Open = process.env.NOUS_P003_OPEN === 'true';
-  // When P-003 is open, autonomous execution is allowed regardless of the autonomous flag
-  const autonomous = enabled && (isAutonomousAllowed() || p003Open);
+  const autonomous = enabled && isAutonomousAllowed();
   return {
     runtime: runtimeLabel(enabled),
     mode: runtimeMode(enabled),
     autonomousExecution: autonomous,
-    // write access requires runtime + autonomous + explicit write flag.
-    // High-risk actions still blocked per policy matrix (P-001..P-013) + action_gate.
+    // Availability flags never replace scoped authorization.
     writeAccess: autonomous && isWriteAccessAllowed(),
-    p003Open,
   };
 }

@@ -11,9 +11,7 @@ export interface ControlRoomRouteContext {
   n8nStatusCache: { at: number; ttlMs: number; value: null | object };
   controlRoomHealth: (nousRoot: string, projectSlug: string, databaseUrl: string) => unknown;
   backupStatus: (nousRoot: string) => unknown;
-  learningLoopStatus: (databaseUrl: string, nousRoot: string, projectSlug: string) => Promise<unknown>;
   controlRoomDbUnavailable: (err: unknown) => boolean;
-  emptyTokenMetrics: (projectSlug: string | undefined, days: number) => unknown;
 }
 
 function json(req: IncomingMessage, res: ServerResponse, ctx: ControlRoomRouteContext, status: number, payload: unknown, extra: Record<string, string> = {}) {
@@ -89,25 +87,10 @@ export async function routeControlRoom(req: IncomingMessage, res: ServerResponse
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (ctx.controlRoomDbUnavailable(err)) {
-        const url = new URL(path, 'http://localhost');
-        const projectSlug = url.searchParams.get('projectSlug') || undefined;
-        const days = Number(url.searchParams.get('days') || '7');
-        json(req, res, ctx, 200, { ...(ctx.emptyTokenMetrics(projectSlug, days) as object), warning: msg });
+        json(req, res, ctx, 200, { n8nOnline: false, warning: msg });
       } else {
         json(req, res, ctx, 503, { error: { message: msg } });
       }
-    }
-    return true;
-  }
-
-  if (req.method === 'GET' && (path === '/api/control-room/learning-loop' || path.startsWith('/api/control-room/learning-loop?'))) {
-    try {
-      const url = new URL(path, 'http://localhost');
-      const projectSlug = url.searchParams.get('projectSlug') || ctx.activeProjectSlug;
-      json(req, res, ctx, 200, await ctx.learningLoopStatus(ctx.databaseUrl, ctx.nousRoot, projectSlug));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      json(req, res, ctx, 503, { error: { message: msg } });
     }
     return true;
   }

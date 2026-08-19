@@ -17,7 +17,6 @@ interface HealthData {
   runtime: string;
   mode: string;
   autonomousExecution: boolean;
-  llm: boolean;
   activeProject?: string;
 }
 
@@ -283,10 +282,6 @@ export function DashboardPage() {
             <div className="flex items-center justify-between rounded-lg bg-muted/50 p-3">
               <span>Service</span>
               <Badge variant="outline">{health?.status || 'unknown'}</Badge>
-            </div>
-            <div className="flex items-center justify-between rounded-lg bg-muted/50 p-3">
-              <span>LLM configuration</span>
-              <Badge variant="outline">{health?.llm ? 'configured' : 'not configured'}</Badge>
             </div>
             <div className="flex items-center justify-between rounded-lg bg-muted/50 p-3">
               <span>Lifecycle overview</span>

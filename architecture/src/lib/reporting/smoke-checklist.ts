@@ -153,11 +153,10 @@ export function parseSmokeChecklistV2(slug: string = DEFAULTS.PROJECT_SLUG): Smo
 
 export function rebuildSmokeChecklistMd(sections: SmokeSection[]): string {
   const lines: string[] = [];
-  lines.push('# SmartPOS Restaurant Runtime — Manual Smoke Checklist');
+  lines.push('# Project Runtime — Manual Smoke Checklist');
   lines.push('');
   lines.push('Last updated: ' + new Date().toISOString().slice(0, 10));
   lines.push('Owner: PM / manual tester');
-  lines.push('Branch: `feature/smartpos-redesign`');
   lines.push('Purpose: PM can smoke when ready without blocking agent audit/execution. Tick results one by one.');
   lines.push('');
   lines.push('## Rules');

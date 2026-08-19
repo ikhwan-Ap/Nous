@@ -1,5 +1,4 @@
 import { hooks } from './hooks.js';
-import { recordCriticFeedback } from '../composer/feedback-loop.js';
 import { createMemoryPostToolHandler, isMemoryAutoHookEnabled } from './memory-hook.js';
 
 // ponytail: nousRoot passed via payload when available; fallback to env
@@ -35,28 +34,5 @@ export function registerBuiltinHooks() {
 
   hooks.register('pre_executor', async (payload: { commands: string[]; patches: any[] }) => {
     console.log(`[Hook] pre_executor: ${payload.commands.length} commands, ${payload.patches.length} patches`);
-  });
-
-  // Feedback loop: capture critic findings for pattern analysis
-  hooks.register('post_critic', async (payload: { 
-    nousRoot?: string;
-    findings: Array<{ issue: string; file?: string; severity?: string }>;
-  }) => {
-    const nousRoot = resolveNousRoot(payload);
-    if (!nousRoot || !payload.findings?.length) return;
-    
-    for (const finding of payload.findings.slice(0, 10)) {
-      try {
-        const result = recordCriticFeedback(nousRoot, {
-          issue: finding.issue,
-          file: finding.file,
-        });
-        if (result.proposalGenerated) {
-          console.log(`[Hook] post_critic: new rule proposal generated for pattern ${result.patternId}`);
-        }
-      } catch {
-        // ignore feedback recording errors
-      }
-    }
   });
 }

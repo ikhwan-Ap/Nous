@@ -2,14 +2,13 @@ export type JsonRpcNotification = { jsonrpc: '2.0'; method: string; params: Reco
 
 export type JobStatusNotificationTarget = {
   jobId: string;
-  /** Default poller is job_status; legacy status tools still accepted for old in-flight watches. */
-  statusTool: 'job_status' | 'executor_status' | 'parallel_composer_status';
+  statusTool: 'job_status';
   pollIntervalMs?: number;
   task?: { taskId: string; status: string; statusMessage?: string; createdAt?: string; lastUpdatedAt?: string; pollInterval?: number };
   progress?: { progress?: number; total?: number; message?: string; phase?: string };
 };
 
-const KNOWN_STATUS_TOOLS = new Set(['job_status', 'executor_status', 'parallel_composer_status']);
+const KNOWN_STATUS_TOOLS = new Set(['job_status']);
 
 export function maybeJobTarget(result: unknown): JobStatusNotificationTarget | null {
   if (!result || typeof result !== 'object') return null;

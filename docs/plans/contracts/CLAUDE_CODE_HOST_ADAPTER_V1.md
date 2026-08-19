@@ -6,7 +6,7 @@
 
 ## Authority boundary
 
-Claude Code owns agent loop, native Agent/Workflow invocation, model selection, permissions, cancellation, worktree creation/cleanup, tool execution, and transcript storage. Nous/Nous owns plan/task/acceptance authority, durable event ledger, operational state projection, evidence pointers, artifact lifecycle, decision/checkpoint memory, and verified resume/staleness detection.
+Claude Code owns agent loop, native Agent/Workflow invocation, model selection, permissions, cancellation, worktree creation/cleanup, tool execution, and transcript storage. Nous owns plan/task/acceptance authority, durable event ledger, operational state projection, evidence pointers, artifact lifecycle, decision/checkpoint memory, and verified resume/staleness detection.
 
 Nous never takes over permissions, creates a second worktree for a host-owned run, persists raw transcript bodies, or claims execution authority the host already owns.
 
@@ -76,7 +76,7 @@ Per the master plan, host fields not guaranteed by Claude Code must be Nous-gene
 
 ## Worktree and permission boundary
 
-- Claude Code owns worktree creation/cleanup. Nous/Composer never creates nested duplicate worktree
+- Claude Code owns worktree creation/cleanup. Nous never creates a nested duplicate worktree
 - Claude Code owns all permission prompts. Adapter is pure observer
 - Adapter mapper is pure validated transform with no side effects beyond durable append
 
@@ -87,7 +87,7 @@ Hook activation in `.claude/settings.json` is not part of Task 1. Task 1 deliver
 ## Normative references
 
 - Executable contract: `architecture/src/lib/lifecycle/contracts.ts`
-- Contract tests: `architecture/src/lib/__tests__/lifecycle-contracts.test.ts`
+- Contract tests: `architecture/src/lib/lifecycle/__tests__/lifecycle-contracts.test.ts`
 - Core vocabulary: `NOUS_LIFECYCLE_CONTRACT_V1.md`
 - Pointer rules: `NOUS_ARTIFACT_POINTER_V1.md`
 - Implementation plan Task 1: approved operator-owned Nous stable-MVP master plan (outside Git)

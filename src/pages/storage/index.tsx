@@ -56,7 +56,6 @@ export function StoragePage() {
   const events = (auditQuery.data?.events || []).slice(0, 10);
 
   const storageTable = [
-    { source: 'llm_metrics (DB)', count: dbCounts.llmMetrics ?? '—' },
     { source: 'workspace_sessions (DB)', count: dbCounts.sessions ?? '—' },
     { source: 'risk_heuristic_logs (DB)', count: dbCounts.riskLogs ?? '—' },
     { source: 'feedback (DB)', count: dbCounts.feedback ?? '—' },
@@ -76,9 +75,8 @@ export function StoragePage() {
   return (
     <div className="space-y-6">
       {/* KPI Row */}
-      <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-6">
+      <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-5">
         <KpiCard label="Audit Events" value={fileCounts.auditEvents ?? '—'} icon={<FileText className="w-4 h-4" />} />
-        <KpiCard label="LLM Metrics" value={dbCounts.llmMetrics ?? '—'} icon={<Database className="w-4 h-4" />} />
         <KpiCard label="Sessions" value={dbCounts.sessions ?? '—'} icon={<Database className="w-4 h-4" />} />
         <KpiCard label="Risk Logs" value={dbCounts.riskLogs ?? '—'} />
         <KpiCard label="Alerts" value={dbCounts.alerts ?? '—'} />
@@ -161,7 +159,6 @@ export function StoragePage() {
             <ul className="list-disc list-inside text-sm space-y-1">
               <li><b>projects</b> — slug, name, topics, metadata</li>
               <li><b>workspace_sessions</b> — session, project, repo, branch</li>
-              <li><b>llm_metrics</b> — role, model, latency, tokens, status</li>
               <li><b>audit_events</b> — source, type, severity, summary</li>
               <li><b>risk_logs</b> — project, level, gate, domain, reason</li>
               <li><b>feedback</b> — session, question, answer, rating</li>
@@ -180,7 +177,7 @@ export function StoragePage() {
           <CardContent>
             <ul className="list-disc list-inside text-sm space-y-1">
               <li><b>projects/&lt;slug&gt;/runtime/audit/ledger.jsonl</b> — canonical audit</li>
-              <li><b>projects/&lt;slug&gt;/runtime/evidence/*</b> — tool/composer evidence</li>
+              <li><b>projects/&lt;slug&gt;/runtime/evidence/*</b> — bounded tool evidence</li>
               <li><b>projects/&lt;slug&gt;/runtime/registry/*</b> — registry indexes</li>
               <li><b>Nous/*</b> — global/generated compatibility area</li>
               <li><b>audit/ledger.jsonl</b> — generated aggregate (legacy)</li>
@@ -202,7 +199,7 @@ export function StoragePage() {
           <CardHeader><CardTitle className="text-base">Kapan Data Baru Masuk</CardTitle></CardHeader>
           <CardContent>
             <ul className="list-disc list-inside text-sm space-y-1">
-              <li>Composer/ask selesai dan lolos critic</li>
+              <li>Answer selesai dan lolos critic</li>
               <li>Audit/event runtime tercatat</li>
               <li>Graphify/build/import memperbarui registry</li>
             </ul>
@@ -213,7 +210,7 @@ export function StoragePage() {
           <CardContent>
             <ul className="list-disc list-inside text-sm space-y-1">
               <li><b>code/canonical</b> = source of truth</li>
-              <li><b>assistant_knowledge</b> = low-trust learned answer</li>
+              <li><b>memory</b> = bounded continuity, never current PASS proof</li>
               <li><b>audit/evidence</b> = proof trail</li>
             </ul>
           </CardContent>

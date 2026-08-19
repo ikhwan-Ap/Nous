@@ -41,9 +41,7 @@
  *   confirms every required reference-authority table exists. If ANY required
  *   table is missing, that path's candidates are counted `skippedUnverified`
  *   and NO mutation runs — a missing authority table is never interpreted as
- *   "unreferenced" (that would be unsafe GC). assistant_knowledge is NOT a
- *   required authority (see ARTIFACT_REFERENCE_TABLES) — its absence does not
- *   block artifact expiry.
+ *   "unreferenced" (that would be unsafe GC).
  *
  * Idempotence + replay safety:
  *   Retention is a SCAN lane, not a cursor lane. Re-running on the same state
@@ -89,10 +87,9 @@ export const RETENTION_LOCK_NAME = 'nous:retention:v1';
  * Schema SQL is intentionally minimal: retention REUSES existing tables
  * (memory_records, artifact_registry, artifact_events,
  * decision_dependency_edges, orchestration_submissions, executor_jobs,
- * advisor_jobs, advisor_stages, lifecycle_projection_state). No new table, no
- * cursor (scan lane — see module header). assistant_knowledge is NOT used as
- * a retention authority (see ARTIFACT_REFERENCE_TABLES). Exposed for tests to
- * assert the no-new-table invariant.
+ * advisor_jobs, advisor_stages, lifecycle_projection_state). No new table or
+ * cursor (scan lane — see module header). Exposed for tests to assert the
+ * no-new-table invariant.
  */
 export const RETENTION_SCHEMA_SQL = `
 -- Retention is a scan lane over existing durable tables. No new schema.
@@ -129,24 +126,7 @@ const MEMORY_REFERENCE_TABLES = [
   'memory_records',
 ] as const;
 
-/**
- * Reference-authority tables the artifact path MUST be able to consult.
- *
- * assistant_knowledge is INTENTIONALLY ABSENT. The real schema
- * (architecture/db/nous_v2_assistant.sql) defines that table with
- * status/topic/question — it has NO source_artifact_id and NO
- * lifecycle_state, so it cannot express a durable artifact reference, and a
- * probe against it would crash whenever the table exists. Promotion safety is
- * STRUCTURAL, not probe-based: retention candidates are
- * artifact_registry.lifecycle_state='generated' ONLY. The promotion bridge
- * flips that state to 'promoted' in the SAME transaction that creates any
- * knowledge link, so a correctly promoted artifact can never re-enter
- * retention candidates; a broken-bridge transaction rolls back, so it
- * creates no valid durable reference either. The legacy HTTP
- * promoteToKnowledge bridge has been removed (Release-B cleanup); canonical
- * promotion is the neutral promote_to_evidence path via
- * storePromotedEvidenceKnowledge.
- */
+/** Reference-authority tables the artifact path MUST be able to consult. */
 export const ARTIFACT_REFERENCE_TABLES = [
   'orchestration_submissions',
   'decision_dependency_edges',
@@ -246,8 +226,6 @@ LIMIT 1
  * evidence pointers by artifactId, queued/running executor jobs by id or
  * path, and queued/running advisor capsule stages by exact artifact path.
  * Any hit blocks expiry.
- *
- * assistant_knowledge is deliberately NOT probed — see ARTIFACT_REFERENCE_TABLES.
  */
 export const ARTIFACT_REFERENCED_SQL = `
 SELECT 1 FROM (

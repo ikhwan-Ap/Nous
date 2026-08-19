@@ -28,8 +28,8 @@ function json(req: IncomingMessage, res: ServerResponse, ctx: ExternalWorkerRout
 }
 
 function routeError(req: IncomingMessage, res: ServerResponse, ctx: ExternalWorkerRouteContext, err: unknown, ok = undefined as boolean | undefined) {
-  const status = err instanceof HttpError ? err.status : 500;
   const msg = err instanceof Error ? err.message : String(err);
+  const status = err instanceof HttpError ? err.status : /^Unsupported external worker role:/.test(msg) ? 400 : 500;
   json(req, res, ctx, status, ok === undefined ? { error: { message: msg } } : { ok, error: { message: msg } });
 }
 
@@ -88,8 +88,8 @@ export async function routeExternalWorker(req: IncomingMessage, res: ServerRespo
   if (req.method === 'POST' && path === '/api/external-workers/wiring-update') {
     try {
       const body = await readJson(req, ctx.maxBodyBytes) as { role?: unknown; primaryModel?: unknown; parallelModels?: unknown };
-      const role = typeof body.role === 'string' && body.role.trim() ? body.role.trim() : '';
-      if (!role) throw new HttpError(400, 'role is required');
+      if (typeof body.role !== 'string' || !body.role.trim()) throw new HttpError(400, 'role is required');
+      const role = ctx.sanitizeExternalWorkerRole(body.role);
       const primaryModel = typeof body.primaryModel === 'string' && body.primaryModel.trim() ? body.primaryModel.trim() : null;
       const parallelModels = Array.isArray(body.parallelModels) ? body.parallelModels.filter((m): m is string => typeof m === 'string' && m.trim().length > 0).map((m) => m.trim()) : undefined;
       const configPath = join(ctx.nousRoot, 'config', 'nous-llm.json');

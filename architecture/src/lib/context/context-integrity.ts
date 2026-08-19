@@ -1,6 +1,6 @@
 import type { ContextCompleteness, EvidenceManifestEntry } from '../search/file-scanner.js';
 
-/** Aggregate honesty signal for composer/role/job results when context was clipped. */
+/** Aggregate honesty signal for worker results when context was clipped. */
 export type ContextIntegrity = {
   complete: boolean;
   contextTruncated: boolean;

@@ -26,7 +26,7 @@ export type EvidenceFreshness = 'fresh' | 'stale_risk' | 'historical_only' | 'mi
 export type EvidenceClaimClass = 'current_state' | 'historical' | 'planning';
 
 export const DUAL_PROMOTE_HINT =
-  'composer cases → promote_to_evidence(caseId)';
+  'historical cases → promote_to_evidence(caseId)';
 
 export const STALE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -177,7 +177,7 @@ export function inferSourceTypeFromPath(displayPath: string | null): EvidenceSou
     return 'composer_artifact';
   }
   if (p.includes('/runtime/evidence/')) return 'persisted_artifact';
-  if (p.includes('assistant_knowledge') || p.includes('/knowledge/')) return 'knowledge';
+  if (p.includes('/knowledge/')) return 'knowledge';
   return 'unknown';
 }
 
@@ -346,8 +346,8 @@ function inspectCase(
       freshness,
       isPromoted,
       recommendedCheckOrder: recommendedCheckOrderFor(sourceType, {
-        hasJobId: Boolean(manifest.jobId),
-        claimHint: manifest.jobId ? 'pass' : 'code',
+        hasJobId: false,
+        claimHint: 'code',
       }),
       exists,
       promotedAt,
@@ -525,7 +525,7 @@ async function inspectArtifactId(
   const notes: string[] = [
     `persisted artifact lifecycle_state=${row.lifecycleState ?? 'unknown'}`,
     'mustRevalidate=true; this tool does not live-verify.',
-    'DB executor/advisor rows are not promoted via promote_to_evidence.',
+    'DB persisted rows are not promoted via promote_to_evidence.',
   ];
   if (!exists && row.path) {
     notes.push('DB row found but filesystem path missing or outside projects/.');

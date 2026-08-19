@@ -59,6 +59,14 @@ function parseFrontmatter(raw: string): { data: Record<string, string>; body: st
   return { data, body: normalized.slice(end + 5), hasFrontmatter: true };
 }
 
+export function isMarkdownRetrievalBlocked(raw: string): boolean {
+  const { data } = parseFrontmatter(raw);
+  const retrievalPolicy = data.retrieval_policy ?? data.retrievalPolicy ?? '';
+  const sensitivity = data.sensitivity ?? '';
+  return /block|deny|forbidden|no_retrieval/i.test(retrievalPolicy)
+    || /^restricted$/i.test(sensitivity);
+}
+
 function asList(value: string | undefined): string[] {
   if (!value) return [];
   const trimmed = value.trim();

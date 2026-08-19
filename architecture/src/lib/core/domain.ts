@@ -236,7 +236,7 @@ export function scopeOptionsFor(projectSlug: string): ScopeOption[] {
   return options;
 }
 
-const GENERAL_OVERRIDE_RE = /\b(di luar|diluar|outside|selain)\s+(smartpos|my-?monorepo|project|projek|proyek)\b/i;
+const GENERAL_OVERRIDE_RE = /\b(di luar|diluar|outside|selain)\s+(project|projek|proyek)\b/i;
 const INDUSTRY_GENERAL_RE = /\b(secara umum|pada umumnya|umumnya|general(?:ly)?|best practice|praktik terbaik|teori|konsep umum|industri|standar industri)\b/i;
 const DEFINITIONAL_RE = /^\s*(apa itu|apa sih|apa yang dimaksud|apa maksud|jelaskan(?:\s+konsep)?|definisi|pengertian|what is|what are|explain the concept|how does\b.*\bwork)\b/i;
 // Pertanyaan tentang state internal Nous/project (task aktif, progress, blocker, mission, dst).
@@ -247,7 +247,7 @@ const PROJECT_STATE_VERB_RE = /\b(mapping|petakan|petakan|listing|list|daftar|ta
 function isDefinitionalQuestion(question: string): boolean {
   if (!DEFINITIONAL_RE.test(question.trim())) return false;
   // Definitional asks that explicitly reference the active project/runtime state stay project-scoped.
-  if (/\b(saat ini|sekarang|current|di project|di proyek|di smartpos|di sistem ini|kita|punya kita|status)\b/i.test(question)) return false;
+  if (/\b(saat ini|sekarang|current|di project|di proyek|di sistem ini|kita|punya kita|status)\b/i.test(question)) return false;
   return true;
 }
 
@@ -288,7 +288,7 @@ export function classifyProjectDomain(question: string, projectSlug: string): Do
 
   if (projectHits > 0) {
     reasons.push(`Matched ${profile?.label ?? projectSlug} domain keywords (${projectHits}).`);
-    return { projectSlug: projectSlug === NOUS_META_SLUG ? 'my-monorepo' : projectSlug, mode: 'project', confidence: Math.min(95, 60 + projectHits * 15), reasons };
+    return { projectSlug: projectSlug, mode: 'project', confidence: Math.min(95, 60 + projectHits * 15), reasons };
   }
 
   if (projectSlug !== NOUS_META_SLUG && metaStrong === 0 && metaWeak === 0 && PROJECT_STACK_TERMS.test(question) && !generalOverride) {
@@ -314,7 +314,7 @@ export function classifyProjectDomain(question: string, projectSlug: string): Do
   // route to project so project/lifecycle state can answer, instead of falling to general/off-topic.
   if (offTopicHits === 0 && generalHits === 0 && PROJECT_STATE_RE.test(question) && PROJECT_STATE_VERB_RE.test(question)) {
     reasons.push('Project-state question (task/status/progress) without general/off-topic signal; routed to project lifecycle evidence.');
-    return { projectSlug: projectSlug === NOUS_META_SLUG ? 'my-monorepo' : projectSlug, mode: 'project', confidence: 62, reasons };
+    return { projectSlug: projectSlug, mode: 'project', confidence: 62, reasons };
   }
 
   return { projectSlug, mode: 'off_topic', confidence: offTopicHits > 0 ? 80 : 55, reasons };

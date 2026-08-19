@@ -145,10 +145,10 @@ function checkNousConfig(): Finding[] {
     }
   });
   if (/tirith_fail_open:\s*true/.test(content)) {
-    findings.push({ id: 'NOUS_TIRITH_FAIL_OPEN', severity: 'medium', message: 'tirith_fail_open=true in Nous config; flip to false during Phase 3 hardening' });
+    findings.push({ id: 'NOUS_TIRITH_FAIL_OPEN', severity: 'medium', message: 'tirith_fail_open=true in Nous config; set it to false before activation' });
   }
   if (/allow_lazy_installs:\s*true/.test(content)) {
-    findings.push({ id: 'NOUS_LAZY_INSTALLS', severity: 'medium', message: 'allow_lazy_installs=true in Nous config; flip to false during Phase 3 hardening' });
+    findings.push({ id: 'NOUS_LAZY_INSTALLS', severity: 'medium', message: 'allow_lazy_installs=true in Nous config; set it to false before activation' });
   }
   if (/pre_update_backup:\s*false/.test(content)) {
     findings.push({ id: 'NOUS_PRE_UPDATE_BACKUP', severity: 'medium', message: 'pre_update_backup=false; flip to true so Nous snapshots before updates' });

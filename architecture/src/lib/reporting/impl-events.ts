@@ -18,12 +18,7 @@ function eventLogPath(nousRoot: string, projectSlug: string): string {
   return join(nousRoot, 'Nous', 'registry', `events.${safe}.jsonl`);
 }
 
-/**
- * Append an implementation/milestone event. This is the feedback-loop seam:
- * unlike record_answer_learning (which rejects events lacking governance-trust
- * evidence), this captures real implementation milestones so task_index and the
- * dashboard can surface what actually shipped.
- */
+/** Append a bounded implementation milestone for the project task index. */
 export function recordImplementationEvent(nousRoot: string, event: Omit<ImplementationEvent, 'at'> & { at?: string }): ImplementationEvent {
   const full: ImplementationEvent = { at: event.at || new Date().toISOString(), ...event };
   const path = eventLogPath(nousRoot, event.projectSlug);

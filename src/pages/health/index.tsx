@@ -59,7 +59,7 @@ export function HealthPage() {
   return (
     <div className="space-y-6">
       {/* KPI Row */}
-      <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-6">
+      <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-5">
         <KpiCard label="Status" value={h?.status ?? 'Err'} icon={<Activity className="w-4 h-4" />} />
         <KpiCard label="Runtime" value={h?.runtime ?? 'Err'} icon={<Server className="w-4 h-4" />} />
         <KpiCard label="Mode" value={h?.mode ?? 'Err'} icon={<Cpu className="w-4 h-4" />} />
@@ -68,7 +68,6 @@ export function HealthPage() {
           value={h?.autonomousExecution ? 'ON' : 'OFF'}
           icon={<Shield className="w-4 h-4" />}
         />
-        <KpiCard label="LLM" value={h?.llm ? 'On' : 'Off'} />
         <KpiCard label="Project" value={activeProject} />
       </div>
 

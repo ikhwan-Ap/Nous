@@ -30,8 +30,8 @@ export function BrowserView() {
             handshake from the backend before any browser control or read-only evidence is shown.
           </p>
           <p className="text-xs text-muted-foreground">
-            You can still delegate browser tasks to the backend by prompting in chat; results arrive as
-            digested summaries and evidence, not as a live page here.
+            Browser tasks remain visible in the task queue; results arrive as digested summaries and
+            evidence, not as a live page here.
           </p>
         </div>
       </div>

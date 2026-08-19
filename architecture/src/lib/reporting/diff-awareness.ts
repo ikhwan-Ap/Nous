@@ -21,13 +21,10 @@ export type DiffLoopClassification = {
 };
 
 const RISK_PATTERNS: Array<{ re: RegExp; tag: string }> = [
-  { re: /(auth|role\.seed|permissions?\.json|rbac)/i, tag: 'P-005' },
-  { re: /(payment|billing|tax|fee|refund)/i, tag: 'P-007' },
-  { re: /(stock|inventory|stockbalance|product\.stock)/i, tag: 'P-009' },
-  { re: /(tenant|branch|scopeassignment)/i, tag: 'P-004' },
-  { re: /(notification|whatsapp|telegram)/i, tag: 'P-008' },
-  { re: /schema\.prisma$/i, tag: 'MIGRATION' },
-  { re: /final_decision\//i, tag: 'CANONICAL' },
+  { re: /(auth|permissions?\.json|guard)/i, tag: 'AUTHORIZATION' },
+  { re: /(schema|migration|cutover)/i, tag: 'DATA' },
+  { re: /(tenant|isolation|scope)/i, tag: 'ISOLATION' },
+  { re: /(notification|webhook|secret)/i, tag: 'SENSITIVE_IO' },
 ];
 
 function riskTagsFor(path: string): string[] {
