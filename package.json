@@ -80,7 +80,7 @@
     "mermaid": "^11.15.0",
     "next-themes": "^0.4.6",
     "pg": "^8.21.0",
-    "playwright-core": "1.61.1",
+    "playwright-core": "1.62.1",
     "react": "^19.2.7",
     "react-day-picker": "^9.14.0",
     "react-dom": "^19.2.7",
@@ -97,7 +97,7 @@
     "zustand": "^5.0.14"
   },
   "devDependencies": {
-    "@sentropic/graphify": "0.15.0",
+    "@sentropic/graphify": "0.17.1",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^25.9.1",
     "@types/pg": "^8.20.0",
