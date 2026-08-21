@@ -6,7 +6,6 @@ import type { HostDispatchReceipt } from '../host-dispatch-receipt.js';
 import { submitOrchestrationResult } from '../submit-result.js';
 import type { LifecycleEventEnvelope } from '../../lifecycle/contracts.js';
 import {
-  ORCHESTRATION_SUBMISSIONS_SCHEMA_SQL,
   acquireCoordinatorLease,
   createAppendSubmissionEventsAtomically,
   createResolveActiveSubmission,
@@ -307,6 +306,9 @@ test('submission schema and migrations preserve authority and coordinator lease 
     new URL('../../../../db/migrations/2026-08-16_coordinator_lease.sql', import.meta.url),
     'utf8',
   );
+  // The migrations are the sole authority for this table's DDL. Static text
+  // checks are a cheap first line; the real proof that these objects EXIST is
+  // the applied-schema readback in orchestration-submissions.acceptance.test.ts.
   for (const pattern of [
     /CREATE TABLE IF NOT EXISTS orchestration_submissions/,
     /UNIQUE \(project_id, plan_id, run_id\)/,
@@ -315,7 +317,6 @@ test('submission schema and migrations preserve authority and coordinator lease 
     /plan_digest CHAR\(64\) NOT NULL/,
     /task_graph JSONB NOT NULL/,
   ]) {
-    assert.match(ORCHESTRATION_SUBMISSIONS_SCHEMA_SQL, pattern);
     assert.match(authorityMigration, pattern);
   }
   for (const pattern of [
@@ -323,10 +324,8 @@ test('submission schema and migrations preserve authority and coordinator lease 
     /lease_epoch INTEGER NOT NULL DEFAULT 0 CHECK \(lease_epoch >= 0\)/,
     /lease_expires_at TIMESTAMPTZ/,
   ]) {
-    assert.match(ORCHESTRATION_SUBMISSIONS_SCHEMA_SQL, pattern);
     assert.match(leaseMigration, pattern);
   }
-  assert.doesNotMatch(ORCHESTRATION_SUBMISSIONS_SCHEMA_SQL, /^\s*prompt\w*\s+/mi);
   assert.doesNotMatch(authorityMigration, /^\s*prompt\w*\s+/mi);
   assert.doesNotMatch(leaseMigration, /^\s*prompt\w*\s+/mi);
 });

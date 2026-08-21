@@ -10,6 +10,15 @@ import type { BrowserEvidencePaths, BrowserSelection, BrowserSelectionInput } fr
 
 const { Pool } = pg;
 
+// Canonical project slug grammar for Nous (1–80 chars [a-zA-Z0-9_-], starting alphanumeric).
+// Matches lifecycle-routes.ts and project-ensure.ts identity validation.
+const SAFE_PROJECT_SLUG_SOURCE = '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$';
+const SAFE_PROJECT_SLUG_RE = new RegExp(SAFE_PROJECT_SLUG_SOURCE);
+
+function isSafeProjectSlug(slug: unknown): slug is string {
+  return typeof slug === 'string' && SAFE_PROJECT_SLUG_RE.test(slug);
+}
+
 type PoolLike = { connect(): Promise<any>; end?(): Promise<void> };
 
 let sharedPool: PoolLike | null = null;
@@ -30,10 +39,12 @@ CREATE TABLE IF NOT EXISTS browser_selections (
   task_id UUID,
   job_id VARCHAR(120),
   created_at TIMESTAMPTZ DEFAULT NOW(),
-  consumed_by VARCHAR(100)
+  consumed_by VARCHAR(100),
+  project_slug TEXT
 );
+ALTER TABLE browser_selections ADD COLUMN IF NOT EXISTS project_slug TEXT;
 CREATE INDEX IF NOT EXISTS idx_browser_selections_unconsumed
-  ON browser_selections (created_at DESC)
+  ON browser_selections (project_slug, created_at DESC)
   WHERE consumed_by IS NULL;
 CREATE INDEX IF NOT EXISTS idx_browser_selections_task
   ON browser_selections (task_id, created_at DESC)
@@ -77,6 +88,7 @@ export async function ensureBrowserSelectionsTable(databaseUrl = process.env.NOU
 export function normalizeSelectionRow(row: Record<string, unknown>): BrowserSelection {
   return {
     id: String(row.id),
+    projectSlug: row.project_slug ? String(row.project_slug) : null,
     selector: String(row.selector),
     textContent: null, // never return raw text_content from DB
     outerHtml: null,   // never return raw outer_html from DB
@@ -97,6 +109,7 @@ export async function insertSelection(
   input: BrowserSelectionInput,
   databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selection: BrowserSelection } | { ok: false; error: ReturnType<typeof browserError> }> {
+  if (!input.projectSlug?.trim()) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'projectSlug is required', 'insertSelection') };
   const pool = getPool(databaseUrl);
   if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'insertSelection') };
   let client: any = null;
@@ -105,8 +118,8 @@ export async function insertSelection(
     const result = await client.query(
       `INSERT INTO browser_selections
         (selector, text_content, outer_html, bounding_rect, page_url, page_title, viewport,
-         source_file_candidates, evidence_paths, task_id, job_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         source_file_candidates, evidence_paths, task_id, job_id, project_slug)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        RETURNING *`,
       [
         input.selector,
@@ -120,6 +133,7 @@ export async function insertSelection(
         JSON.stringify(input.evidencePaths ?? {}),
         input.taskId ?? null,
         input.jobId ?? null,
+        input.projectSlug,
       ],
     );
     if (!result.rows?.[0]) return { ok: false, error: browserError('BROWSER_SELECTION_STORE_FAILED', 'No row returned from INSERT', 'insertSelection') };
@@ -134,16 +148,18 @@ export async function insertSelection(
 export async function updateSelectionEvidence(
   id: string,
   evidencePaths: BrowserEvidencePaths,
+  projectSlug: string,
   databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selection: BrowserSelection } | { ok: false; error: ReturnType<typeof browserError> }> {
+  if (!projectSlug?.trim()) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'projectSlug is required', 'updateSelectionEvidence') };
   const pool = getPool(databaseUrl);
   if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'updateSelectionEvidence') };
   let client: any = null;
   try {
     client = await pool.connect();
     const result = await client.query(
-      `UPDATE browser_selections SET evidence_paths = $2 WHERE id = $1 RETURNING *`,
-      [id, JSON.stringify(evidencePaths)],
+      `UPDATE browser_selections SET evidence_paths = $2 WHERE id = $1 AND project_slug = $3 RETURNING *`,
+      [id, JSON.stringify(evidencePaths), projectSlug],
     );
     if (!result.rows?.[0]) return { ok: false, error: browserError('BROWSER_SELECTION_NOT_FOUND', `Selection ${id} not found`, 'updateSelectionEvidence') };
     return { ok: true, selection: normalizeSelectionRow(result.rows[0]) };
@@ -156,8 +172,10 @@ export async function updateSelectionEvidence(
 
 export async function getLatestUnconsumedSelection(
   consumerSession: string,
+  projectSlug: string,
   databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selection: BrowserSelection | null } | { ok: false; error: ReturnType<typeof browserError> }> {
+  if (!projectSlug?.trim()) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'projectSlug is required', 'getLatestUnconsumedSelection') };
   const pool = getPool(databaseUrl);
   if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'getLatestUnconsumedSelection') };
   let client: any = null;
@@ -169,12 +187,13 @@ export async function getLatestUnconsumedSelection(
        WHERE id = (
          SELECT id FROM browser_selections
          WHERE consumed_by IS NULL
+           AND project_slug = $2
          ORDER BY created_at DESC
          LIMIT 1
          FOR UPDATE SKIP LOCKED
        )
        RETURNING *`,
-      [consumerSession],
+      [consumerSession, projectSlug],
     );
     return { ok: true, selection: result.rows?.[0] ? normalizeSelectionRow(result.rows[0]) : null };
   } catch (err) {
@@ -185,14 +204,16 @@ export async function getLatestUnconsumedSelection(
 }
 
 export async function getLatestSelection(
+  projectSlug: string,
   databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selection: BrowserSelection | null } | { ok: false; error: ReturnType<typeof browserError> }> {
+  if (!projectSlug?.trim()) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'projectSlug is required', 'getLatestSelection') };
   const pool = getPool(databaseUrl);
   if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'getLatestSelection') };
   let client: any = null;
   try {
     client = await pool.connect();
-    const result = await client.query(`SELECT * FROM browser_selections ORDER BY created_at DESC LIMIT 1`);
+    const result = await client.query(`SELECT * FROM browser_selections WHERE project_slug = $1 ORDER BY created_at DESC LIMIT 1`, [projectSlug]);
     return { ok: true, selection: result.rows?.[0] ? normalizeSelectionRow(result.rows[0]) : null };
   } catch (err) {
     return { ok: false, error: browserError('BROWSER_SELECTION_STORE_FAILED', err instanceof Error ? err.message : String(err), 'getLatestSelection') };
@@ -203,14 +224,16 @@ export async function getLatestSelection(
 
 export async function getSelectionById(
   id: string,
+  projectSlug: string,
   databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selection: BrowserSelection | null } | { ok: false; error: ReturnType<typeof browserError> }> {
+  if (!projectSlug?.trim()) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'projectSlug is required', 'getSelectionById') };
   const pool = getPool(databaseUrl);
   if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'getSelectionById') };
   let client: any = null;
   try {
     client = await pool.connect();
-    const result = await client.query(`SELECT * FROM browser_selections WHERE id = $1`, [id]);
+    const result = await client.query(`SELECT * FROM browser_selections WHERE id = $1 AND project_slug = $2`, [id, projectSlug]);
     return { ok: true, selection: result.rows?.[0] ? normalizeSelectionRow(result.rows[0]) : null };
   } catch (err) {
     return { ok: false, error: browserError('BROWSER_SELECTION_STORE_FAILED', err instanceof Error ? err.message : String(err), 'getSelectionById') };
@@ -222,14 +245,16 @@ export async function getSelectionById(
 export async function attachSelectionToTask(
   id: string,
   taskId: string,
+  projectSlug: string,
   databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selection: BrowserSelection } | { ok: false; error: ReturnType<typeof browserError> }> {
+  if (!projectSlug?.trim()) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'projectSlug is required', 'attachSelectionToTask') };
   const pool = getPool(databaseUrl);
   if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'attachSelectionToTask') };
   let client: any = null;
   try {
     client = await pool.connect();
-    const result = await client.query(`UPDATE browser_selections SET task_id = $2 WHERE id = $1 RETURNING *`, [id, taskId]);
+    const result = await client.query(`UPDATE browser_selections SET task_id = $2 WHERE id = $1 AND project_slug = $3 RETURNING *`, [id, taskId, projectSlug]);
     if (!result.rows?.[0]) return { ok: false, error: browserError('BROWSER_SELECTION_NOT_FOUND', `Selection ${id} not found`, 'attachSelectionToTask') };
     return { ok: true, selection: normalizeSelectionRow(result.rows[0]) };
   } catch (err) {
@@ -241,14 +266,16 @@ export async function attachSelectionToTask(
 
 export async function getSelectionsByTask(
   taskId: string,
+  projectSlug: string,
   databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selections: BrowserSelection[] } | { ok: false; error: ReturnType<typeof browserError> }> {
+  if (!projectSlug?.trim()) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'projectSlug is required', 'getSelectionsByTask') };
   const pool = getPool(databaseUrl);
   if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'getSelectionsByTask') };
   let client: any = null;
   try {
     client = await pool.connect();
-    const result = await client.query(`SELECT * FROM browser_selections WHERE task_id = $1 ORDER BY created_at DESC`, [taskId]);
+    const result = await client.query(`SELECT * FROM browser_selections WHERE task_id = $1 AND project_slug = $2 ORDER BY created_at DESC`, [taskId, projectSlug]);
     return { ok: true, selections: (result.rows ?? []).map(normalizeSelectionRow) };
   } catch (err) {
     return { ok: false, error: browserError('BROWSER_SELECTION_STORE_FAILED', err instanceof Error ? err.message : String(err), 'getSelectionsByTask') };
@@ -259,14 +286,16 @@ export async function getSelectionsByTask(
 
 export async function getSelectionsByJob(
   jobId: string,
+  projectSlug: string,
   databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; selections: BrowserSelection[] } | { ok: false; error: ReturnType<typeof browserError> }> {
+  if (!projectSlug?.trim()) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'projectSlug is required', 'getSelectionsByJob') };
   const pool = getPool(databaseUrl);
   if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'getSelectionsByJob') };
   let client: any = null;
   try {
     client = await pool.connect();
-    const result = await client.query(`SELECT * FROM browser_selections WHERE job_id = $1 ORDER BY created_at DESC`, [jobId]);
+    const result = await client.query(`SELECT * FROM browser_selections WHERE job_id = $1 AND project_slug = $2 ORDER BY created_at DESC`, [jobId, projectSlug]);
     return { ok: true, selections: (result.rows ?? []).map(normalizeSelectionRow) };
   } catch (err) {
     return { ok: false, error: browserError('BROWSER_SELECTION_STORE_FAILED', err instanceof Error ? err.message : String(err), 'getSelectionsByJob') };
@@ -281,18 +310,36 @@ export async function cleanupOldSelections(
   maxAgeDays = 7,
   databaseUrl = process.env.NOUS_DATABASE_URL || '',
 ): Promise<{ ok: true; deleted: number } | { ok: false; error: string }> {
+  if (!projectSlug || typeof projectSlug !== 'string' || !projectSlug.trim()) {
+    return { ok: false, error: 'project_slug_required' };
+  }
+  if (!isSafeProjectSlug(projectSlug)) {
+    return { ok: false, error: 'invalid_project_slug' };
+  }
   const pool = getPool(databaseUrl);
   if (!pool) return { ok: false, error: 'no_database_url' };
   let client: any = null;
   try {
     client = await pool.connect();
     const result = await client.query(
-      `DELETE FROM browser_selections WHERE created_at < NOW() - INTERVAL '1 day' * $1 RETURNING id`,
-      [maxAgeDays],
+      `DELETE FROM browser_selections
+       WHERE created_at < NOW() - INTERVAL '1 day' * $1
+         AND (
+           project_slug = $2
+           OR project_slug IS NULL
+           OR project_slug !~ $3
+         )
+       RETURNING id, project_slug`,
+      [maxAgeDays, projectSlug, SAFE_PROJECT_SLUG_SOURCE],
     );
-    const deletedIds: string[] = (result.rows ?? []).map((r: any) => String(r.id));
+    const deletedIds: string[] = [];
     const evidenceDir = resolve(nousRoot, 'projects', projectSlug, 'runtime', 'evidence', 'browser');
-    for (const id of deletedIds) {
+    for (const row of result.rows ?? []) {
+      const id = String(row.id);
+      deletedIds.push(id);
+      // Legacy NULL/invalid rows have no trustworthy project attribution: retire the
+      // DB row only (bounded, global, expired) and never guess a filesystem path.
+      if (row.project_slug !== projectSlug) continue;
       const dir = join(evidenceDir, id);
       if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
     }

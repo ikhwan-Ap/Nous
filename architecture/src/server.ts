@@ -3,7 +3,6 @@ import { createServer } from 'http';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
 import { join, extname, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
-import { spawnSync } from 'child_process';
 import { parseServerEnv, type ServerEnv, DEFAULTS } from './lib/core/runtime-config.js';
 import { listKnownProjects, isKnownProject, projectLabel, projectRoot, projectProfile, resolveProjectFile, NOUS_META_SLUG } from './lib/core/domain.js';
 import { runtimeStateSummary, runtimeLabel, runtimeMode, isRuntimeEnabled } from './lib/core/runtime-state.js';
@@ -18,20 +17,14 @@ import { getWorkspaceSession, initWorkspaceSession, switchProject as switchWorks
 import { checkGraphifyStatus, generateGraphifyNotes, graphifyOutputDir, runGraphifyBuild, runGraphifyQuery } from './lib/integrations/graphify.js';
 import { buildMdIndex, resolveProjectRoot } from './lib/search/md-index.js';
 import { recordImplementationEvent, readImplementationEvents } from './lib/reporting/impl-events.js';
-import { inferExternalWorkerCraftRole, inferExternalWorkerLane, loadNousLlmRuntimeConfig, planExternalWorkerBatches, sanitizeExternalWorkerRole, type ExternalWorkerTool } from './lib/integrations/external-worker.js';
-import { assignProxiesToKeys, assignProxyToSingleKey } from './lib/integrations/nine-router.js';
-import { modelDiscoverySnapshot, getAllRoles, clearDiscoveryCache } from './lib/integrations/model-discovery.js';
-import { runExecutorPool } from './lib/persistence/executor-pool.js';
-import { getPersistedExecutorJob, listPersistedExecutorJobs, persistExecutorPoolRun, listArtifacts, getArtifactDetail } from './lib/persistence/executor-persistence.js';
+import { listArtifacts, getArtifactDetail } from './lib/persistence/executor-persistence.js';
 import { smokeChecklistSummary, smokeChecklistV2Payload, toggleSmokeChecklistItem, updateSmokeChecklistNotes, updateSmokeChecklistSignoff } from './lib/reporting/smoke-checklist.js';
 import { smokeSummaryPayload, dashboardPlansPayload, dashboardEvidencePayload, dashboardSettingsPayload } from './lib/reporting/dashboard-payloads.js';
 import { routeAlerts } from './routes/alerts-routes.js';
 import { routeExecutor } from './routes/executor-pool-routes.js';
-import { routeNineRouter } from './routes/nine-router-routes.js';
 import { routeProjectIntel } from './routes/project-intel-routes.js';
 import { routeGovernance } from './routes/governance-routes.js';
 import { routeDashboard } from './routes/dashboard-routes.js';
-import { routeExternalWorker } from './routes/external-worker-routes.js';
 import { routeGovernanceData } from './routes/governance-data-routes.js';
 import { routeControlRoom } from './routes/control-room-routes.js';
 import { routeBrowser } from './routes/browser-routes.js';
@@ -202,112 +195,6 @@ function wantsDebug(req: import('http').IncomingMessage): boolean {
   return url.searchParams.get('debug') === '1' || header === '1' || header === 'true';
 }
 
-function redactEnvName(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
-}
-
-function commandProbe(candidates: string[]): { available: boolean; command: string | null; note?: string } {
-  for (const command of candidates) {
-    const result = spawnSync(command, ['--version'], { encoding: 'utf8', shell: false, timeout: 3000 });
-    if (!result.error && result.status === 0) return { available: true, command };
-  }
-  return { available: false, command: null, note: 'not_found_or_not_executable' };
-}
-
-function local9RouterAutoLimitPayload(): Record<string, unknown> {
-  const appData = process.env.APPDATA;
-  if (!appData) return { available: false, note: 'APPDATA_missing' };
-  const base = join(appData, '9router');
-  const logPath = join(base, 'logs', 'openai-compatible-auto-limits.log');
-  const pidPath = join(base, 'runtime', 'openai-compatible-auto-limits.pid');
-  let pid: number | null = null;
-  let running = false;
-  try {
-    const rawPid = readFileSync(pidPath, 'utf8').trim();
-    pid = rawPid ? Number(rawPid) : null;
-    if (pid) process.kill(pid, 0), running = true;
-  } catch {
-    running = false;
-  }
-  try {
-    if (!existsSync(logPath)) return { available: false, running, pid, logPath, note: 'log_missing' };
-    const lines = readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean).slice(-200);
-    const entries = lines.map((line) => {
-      try { return JSON.parse(line); } catch { return null; }
-    }).filter(Boolean) as Array<Record<string, unknown>>;
-    const latest = entries[entries.length - 1] || null;
-    const totalChanged = entries.reduce((sum, entry) => sum + (Number(entry.changed) || 0), 0);
-    const lastChanged = [...entries].reverse().find((entry) => (Number(entry.changed) || 0) > 0) || null;
-    return {
-      available: true,
-      running,
-      pid,
-      logPath,
-      latest,
-      totalChanged,
-      lastChanged,
-      recentRuns: entries.length,
-    };
-  } catch (error) {
-    return { available: false, running, pid, logPath, error: error instanceof Error ? error.message : String(error) };
-  }
-}
-
-function externalWorkerStatusPayload(): Record<string, unknown> {
-  const config = loadNousLlmRuntimeConfig(env.NOUS_ROOT);
-  const configuredRoles = Object.keys(config.models || {});
-  const parallelRoles = Object.keys(config.parallel?.roles || {});
-  const roles = [...new Set([...configuredRoles, ...parallelRoles])].sort();
-  const providers = Object.fromEntries(Object.entries(config.providers || {}).map(([key, provider]) => [key, {
-    type: provider.type,
-    baseUrl: provider.baseUrl,
-    apiKeyEnv: redactEnvName(provider.apiKeyEnv),
-    apiKeyConfigured: Boolean(provider.apiKeyEnv && process.env[provider.apiKeyEnv]),
-  }]));
-  const modelAliases = Object.fromEntries(Object.entries(config.models || {}).map(([role, model]) => [role, { model }]));
-  const roleRouting = roles.map((role) => {
-    const lineup = planExternalWorkerBatches({ nousRoot: env.NOUS_ROOT, role, task: '', maxBatches: config.parallel?.maxActiveBatches || 2 });
-    return {
-      role,
-      model: config.models?.[role] || null,
-      parallelModels: config.parallel?.roles?.[role] || [],
-      lane: inferExternalWorkerLane(role),
-      batches: lineup.map((b) => ({ id: b.id, role: b.role, tool: b.tool, model: b.model, source: b.source })),
-    };
-  });
-  return {
-    generatedAt: new Date().toISOString(),
-    configPath: 'config/nous-llm.json',
-    configFound: existsSync(join(env.NOUS_ROOT, 'config', 'nous-llm.json')),
-    readOnly: true,
-    note: 'Dashboard shows sanitized runtime config and preview only. No API keys returned. No config writes yet.',
-    providers,
-    modelAliases,
-    routing: config.routing || {},
-    parallel: config.parallel || {},
-    externalWorkers: config.externalWorkers || {},
-    local9RouterAutoLimit: local9RouterAutoLimitPayload(),
-    roleRouting,
-    cli: {
-      opencode: commandProbe(process.platform === 'win32' ? ['opencode.cmd', 'opencode'] : ['opencode']),
-      claudeCode: commandProbe(process.platform === 'win32' ? ['claude.cmd', 'claude'] : ['claude']),
-      env: {
-        OPENCODE_BIN: Boolean(process.env.OPENCODE_BIN),
-        CLAUDE_CODE_BIN: Boolean(process.env.CLAUDE_CODE_BIN),
-        ANTHROPIC_API_KEY: Boolean(process.env.ANTHROPIC_API_KEY),
-        ANTHROPIC_AUTH_TOKEN: Boolean(process.env.ANTHROPIC_AUTH_TOKEN),
-      },
-    },
-  };
-}
-
-function sanitizeExternalWorkerTools(value: unknown): ExternalWorkerTool[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const allowed = new Set(['opencode', 'claude-code']);
-  const tools = value.filter((tool): tool is ExternalWorkerTool => typeof tool === 'string' && allowed.has(tool)).slice(0, 2);
-  return tools.length ? tools : undefined;
-}
-
 const ALLOWED_ORIGINS = env.NOUS_V2_ALLOWED_ORIGIN
   .split(',')
   .map((origin) => origin.trim())
@@ -403,7 +290,7 @@ function controlRoomDbUnavailable(err: unknown): boolean {
   return isMissingRelationError(err) || /NOUS_DATABASE_URL is required|connection|ECONNREFUSED|password authentication failed/i.test(msg);
 }
 
-const PROTECTED_PREFIXES = ['/api/external-workers', '/api/external-workers/models', '/api/external-workers/discovery-cache-clear', '/api/external-workers/wiring-update', '/api/9router', '/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/browser', '/api/browser-tasks', '/api/reconcile', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n', '/api/lifecycle'];
+const PROTECTED_PREFIXES = ['/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/browser', '/api/browser-tasks', '/api/reconcile', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n', '/api/lifecycle', '/api/events'];
 
 function requiresProtection(url: string): boolean {
   return PROTECTED_PREFIXES.some((prefix) => url.startsWith(prefix));
@@ -572,42 +459,13 @@ const server = createServer((req, res) => {
   if (await routeBrowser(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.NOUS_DATABASE_URL, nousRoot: env.NOUS_ROOT, projectSlug: activeProjectSlug, maxBodyBytes: MAX_BODY_BYTES })) return;
   if (await routeBrowserTasks(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.NOUS_DATABASE_URL, maxBodyBytes: MAX_BODY_BYTES, projectSlug: activeProjectSlug })) return;
   // â”€â”€ Executor pool routes (extracted to routes/executor-pool-routes.ts) â”€â”€
-  if (await routeExecutor(req, res, {
-    listPersistedExecutorJobs,
-    getPersistedExecutorJob,
-    allowedOrigins: ALLOWED_ORIGINS,
-    maxBodyBytes: MAX_BODY_BYTES,
-    nousRoot: env.NOUS_ROOT,
-    databaseUrl: env.NOUS_DATABASE_URL,
-    mutationRateLimited,
-    resolveSession,
-    sanitizePromptInjection,
-    runExecutorPool,
-    persistExecutorPoolRun,
-  })) return;
+  if (await routeExecutor(req, res, { allowedOrigins: ALLOWED_ORIGINS })) return;
   if (await routeArtifacts(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     activeProjectSlug,
     listArtifacts,
     getArtifactDetail,
   })) return;
-  if (await routeExternalWorker(req, res, {
-    allowedOrigins: ALLOWED_ORIGINS,
-    maxBodyBytes: MAX_BODY_BYTES,
-    maxMessageChars: MAX_MESSAGE_CHARS,
-    nousRoot: env.NOUS_ROOT,
-    externalWorkerStatusPayload,
-    sanitizeExternalWorkerRole,
-    sanitizeExternalWorkerTools,
-    planExternalWorkerBatches,
-    inferExternalWorkerLane,
-    inferExternalWorkerCraftRole,
-    getAllRoles,
-    modelDiscoverySnapshot,
-    clearDiscoveryCache,
-  })) return;
-  if (await routeNineRouter(req, res, { allowedOrigins: ALLOWED_ORIGINS, maxBodyBytes: MAX_BODY_BYTES })) return;
-
   if (await routeProjectImport(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     maxBodyBytes: MAX_BODY_BYTES,
@@ -673,13 +531,15 @@ const server = createServer((req, res) => {
   res.writeHead(404, { 'Content-Type': 'text/plain' });
   res.end('not found');
   })().catch((err) => {
-    const message = err instanceof Error ? err.message : String(err);
+    const known = err instanceof HttpError;
     if (process.env.NOUS_DEBUG) console.error('Nous HTTP handler failed', err);
     if (!res.headersSent) {
-      res.writeHead(500, corsHeaders(req, { 'Content-Type': 'application/json' }));
-      res.end(JSON.stringify({ error: { message } }));
+      res.writeHead(known ? err.status : 500, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.end(JSON.stringify(known
+        ? { error: { code: 'HTTP_ERROR', message: err.message } }
+        : { error: { code: 'INTERNAL', message: 'internal error' } }));
     } else {
-      res.destroy(err instanceof Error ? err : new Error(message));
+      res.destroy(err instanceof Error ? err : new Error('internal error'));
     }
   });
 });
@@ -692,9 +552,13 @@ server.listen(port, env.NOUS_V2_BIND, () => {
   void ensureBrowserSelectionsTable(env.NOUS_DATABASE_URL).then((result) => {
     if (!result.ok && process.env.NOUS_DEBUG) console.error('Browser selections schema init failed', result.error);
     // Cleanup old selections on startup (7-day retention)
-    void cleanupOldSelections(NOUS_REPO_ROOT, env.NOUS_PROJECT_SLUG || 'nous', 7, env.NOUS_DATABASE_URL).then((cleanup) => {
-      if (cleanup.ok && cleanup.deleted > 0) console.log(`Browser selection cleanup: ${cleanup.deleted} old entries removed`);
-    });
+    if (!activeProjectSlug?.trim()) {
+      if (process.env.NOUS_DEBUG) console.error('Browser selection cleanup skipped: project identity absent');
+    } else {
+      void cleanupOldSelections(NOUS_REPO_ROOT, activeProjectSlug, 7, env.NOUS_DATABASE_URL).then((cleanup) => {
+        if (cleanup.ok && cleanup.deleted > 0) console.log(`Browser selection cleanup: ${cleanup.deleted} old entries removed`);
+      });
+    }
   });
   void ensureBrowserTasksTable(env.NOUS_DATABASE_URL).then((result) => {
     if (!result.ok) {

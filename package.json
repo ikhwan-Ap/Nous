@@ -13,7 +13,7 @@
     "nous:worker": "tsx architecture/src/cli/lifecycle-worker.ts",
     "claude:hook:ingest": "tsx architecture/src/cli/claude-hook-ingest.ts",
     "nous:v2:server": "tsx architecture/src/server.ts",
-    "test": "tsx --test architecture/src/**/__tests__/*.test.ts architecture/src/__tests__/guards/*.test.ts",
+    "test": "tsx --test architecture/src/**/__tests__/*.test.ts architecture/src/__tests__/guards/*.test.ts \"src/lib/*.test.ts\"",
     "security:audit": "tsx scripts/security-audit.ts",
     "security:permissions": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/enforce-file-permissions.ps1",
     "security:permissions:fix": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/enforce-file-permissions.ps1 -Fix",
@@ -27,7 +27,7 @@
     "dev": "concurrently \"npm run nous:v2:server\" \"vite\"",
     "build": "vite build",
     "preview": "vite preview",
-    "acceptance:uji-eko-1": "tsx scripts/acceptance/uji-eko-1.ts --project nous"
+    "acceptance:uji-eko-1": "tsx scripts/acceptance/uji-eko-1.ts --project hermes"
   },
   "keywords": [],
   "author": "",
@@ -62,7 +62,6 @@
     "@radix-ui/react-toggle-group": "^1.1.15",
     "@radix-ui/react-tooltip": "^1.2.12",
     "@tanstack/react-query": "^5.101.2",
-    "better-sqlite3": "^12.11.1",
     "chart.js": "^4.5.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -98,7 +97,6 @@
   },
   "devDependencies": {
     "@sentropic/graphify": "0.15.0",
-    "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^25.9.1",
     "@types/pg": "^8.20.0",
     "@types/react": "^19.2.17",

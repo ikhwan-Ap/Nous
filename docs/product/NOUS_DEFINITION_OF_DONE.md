@@ -1,10 +1,15 @@
 # Nous — Living Definition of Done
 
 **Status:** Living acceptance contract
-**Version:** 0.2
-**Updated:** 2026-08-18
+**Version:** 0.6
+**Updated:** 2026-08-21
 **Product intent:** [`NOUS_LIVING_PRD.md`](./NOUS_LIVING_PRD.md)
 **Implementation authority:** approved Nous stable-MVP master plan (operator-owned, outside Git)
+**Canonical architecture specifications:**
+- Multi-project continuity: [`../architecture/NOUS_MULTI_PROJECT_CONTINUITY.md`](../architecture/NOUS_MULTI_PROJECT_CONTINUITY.md)
+- Evidence and acceptance: [`../architecture/NOUS_EVIDENCE_SPEC.md`](../architecture/NOUS_EVIDENCE_SPEC.md)
+- Knowledge and decisions: [`../architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](../architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md)
+- Context and cache: [`../architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md`](../architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md)
 
 > This document defines what must be proven before Nous may be called done at each product horizon. It is not a progress report and does not authorize execution. An unchecked item is open unless fresh evidence proves otherwise. Live source and runtime verification outrank this document.
 
@@ -49,23 +54,25 @@ Each checklist item carries one status. Status is determined by live code and ve
 - `[~]` -- Implemented, acceptance pending: code and unit/focused tests are green; isolated-PostgreSQL integration or native-host gate not yet closed.
 - `[ ]` -- Pending: implementation incomplete, gate not started, or blocked.
 
-The final release decision is a single conjunctive gate: every required item for the target horizon must be `[x]`. No percentage. Items at `[~]` block release.
+The current-status table below is the single progress report. Detailed lists in later sections are reusable acceptance criteria; their checkbox marks are templates for the next gate record and do not override the table. A release decision remains conjunctive: every required capability row for the target horizon must be `[x]`. No percentage; any required `[~]` or `[ ]` blocks release.
 
 ### 3.1 Capability status at current checkpoint
 
 | Capability | Status | Blocker |
 |---|---|---|
-| D1 — Contracts and public boundary | `[~]` | Pending isolated-PG contract/audience acceptance |
+| D1 — Contracts and public boundary | `[x]` | Checkpoint `89dc450` accepted the then-current neutral audience surface; current catalog remains subject to caller-backed keep/merge/move/delete audit with no required count |
 | D2 — Durable event and projection authority | `[~]` | Dedicated hook DB binding live; hook activation is final operator gate |
 | D3 — Plan, execution, result, and race fencing | `[~]` | Fake-host races are green; one native Claude Code run pending |
 | D4 — Evidence-backed achievement | `[~]` | Atomic core + workspace repair live; trusted candidate producer remains unwired |
 | D5 — Decision authority and invalidation | `[x]` | Supersession/invalidation core + worker lane + authority-aware recall live |
 | D6 — Memory, retention, and artifacts | `[x]` | Milestone continuity + reference-safe retention + payload janitor live |
 | D7 — Verified resume | `[x]` | Main-resume publish→project→SessionStart production path live; digest+token+dedup verified |
-| D8 — Graphify source lifecycle | `[~]` | G0 + G1 accepted; polyglot profile and G2–G4 acceptance gates remain open |
-| D9 — Omni shadow evaluation | `[~]` | Rev 10 code accepted; activation disabled pending fresh measured corpus |
-| D10 — Runtime and documentation coherence | `[~]` | React retained; CDP adapter present; acceptance pending final docs-debris cleanup |
-| D11 — Final local acceptance | `[ ]` | Blocked on D1–D10 gate closure + operator-owned hook activation + UJI EKO |
+| D8 — Graphify source lifecycle | `[~]` | Prepare/publication/reconcile/hint code + unit/PG tests exist; polyglot-profile acceptance and remaining D8 proof (capsule hint consumption, native/integrated gate) remain open |
+| D9 — Historical Omni disposition | `[~]` | Metadata-only v0.7.4 experiment evidence remains valid history; Omni is excluded from target architecture and awaits safe cleanup audit |
+| D10 — Runtime and documentation coherence | `[~]` | React retained for the website, CDP corrected, branded proxy/account runtime removed, and current MCP catalog is awaiting necessity audit plus final integrated regression |
+| D11 — Final local acceptance | `[ ]` | UJI EKO production seams and exact recall pass, but the real corpus cannot prove current-plan continuity or superseded exclusion while current authority remains outside Git and no genuine superseded control exists; hook activation remains a separate final runtime gate |
+| K0 — Knowledge foundation | `[x]` | Frozen v1 contracts, truthful evidence inspection, bounded receipt, atomic project-bound pointer+event promotion, exact replay/conflict rollback, zero-raw durable scan, 20 fresh migrations, and isolated PostgreSQL 1/1 passed |
+| K1–K4 — Evidence-to-knowledge lifecycle | `[ ]` | Post-stable product horizon; eligibility jobs, typed distiller, review/projection, invalidation/retrieval, and project-aware interpretation are not implemented |
 
 ## 4. Global release invariants
 
@@ -82,6 +89,7 @@ All must remain true at every milestone.
 ### Privacy and boundedness
 
 - [ ] Raw prompt, transcript, stdout, stderr, source bodies, credentials, and secrets are absent from durable lifecycle state, memory, canonical evidence, corpus rows, PostgreSQL result JSON, and Git.
+- [ ] Evidence storage enforces closed `metadata_only`, `durable_bounded`, `ephemeral_input`, and `prohibited` behavior; prohibited bodies are destroyed rather than retained in quarantine, and metadata is the default disclosure surface.
 - [ ] Stored summaries, payloads, identities, retries, scopes, and retention are bounded.
 - [ ] Hooks remain fast observers and never run LLM, Graphify, Omni, orchestration, achievement, retention, or broad scans synchronously.
 - [ ] Subagents receive task-scoped capsules and cannot perform unrestricted global recall.
@@ -96,23 +104,23 @@ All must remain true at every milestone.
 
 ### Surface and portability
 
-- [ ] Default MCP exposure is exactly 12 neutral contracts with fixed audiences.
-- [ ] Caller arguments cannot select trust, audience, or approval.
+- [ ] The MCP surface is the smallest justified set: every tool/mode has a live caller, correct owner, unique responsibility, project isolation, and acceptance; compatibility-only, duplicate, hardcoded-domain, and future-only surfaces are removed or deferred.
+- [ ] Caller arguments cannot select project binding, trust, audience, or approval.
 - [ ] Host-specific translation stays in adapters; shared lifecycle policy remains host-neutral.
 - [ ] New hosts add capability/protocol implementations, not forks of lifecycle authority.
 
 ## 5. Stable reference product — Claude Code
 
-The first complete product horizon is done when D1–D8 and D10–D11 close together. D9 is a measured optional gate: Omni may remain explicitly disabled and non-blocking at the stable MVP checkpoint.
+The first complete product horizon is done when D1–D8 and D10–D11 close together. D9 records historical experiment disposition only: Omni remains disabled, is not a target dependency, and may be removed after a safe cleanup audit without rewriting accepted evidence history.
 
 ### D1 — Contracts and public boundary
 
 - [ ] Lifecycle, host adapter, artifact pointer, and Omni experiment contracts match executable schemas.
 - [ ] Unknown versions, duplicate identities, invalid state transitions, unresolved evidence, and forbidden payloads fail closed.
-- [ ] Every historical MCP capability has one disposition and replacement/removal gate.
-- [ ] Runtime exposes the 12-contract neutral catalog to the intended audiences; legacy compatibility is explicit and bounded.
+- [ ] Runtime exposes only the tools/modes that survive the source-backed MCP necessity audit; removed branded, legacy, duplicate, compatibility-only, and no-caller surfaces cannot re-enter through arguments or startup configuration.
+- [ ] Contract, catalog, policy, handler, documentation, and runtime counts stay derived from one current surface rather than a retained historical capability ledger; no particular count is required.
 
-**Proof:** schema-derived inventory tests, contract tests, audience tests, exact documentation links.
+**Proof:** contract/catalog drift tests, audience-policy tests, removed-surface regression tests, and exact documentation links.
 
 ### D2 — Durable event and projection authority
 
@@ -169,8 +177,16 @@ The first complete product horizon is done when D1–D8 and D10–D11 close toge
 
 **Proof:** retention/janitor containment tests including path escape, replay, reference race, and rollback.
 
-### D7 — Verified resume
+### D7 — Fresh start and verified resume
 
+- [ ] A registered project can enter the canonical lifecycle through fresh orientation/discovery without a checkpoint; a missing, stale, blocked, or rejected checkpoint never blocks this path.
+- [ ] A local website can display project-scoped progress, pending/running/blocked/failed/discussion-required state, checkpoint class, worker health, notifications, and next safe action from bounded PostgreSQL projections; progress is visibly distinct from verification and achievement.
+- [ ] Website Resume submits only project/checkpoint/expected-digest intent to a bounded local launcher; callers cannot supply arbitrary command, executable, root, environment, model/provider setting, or credential.
+- [ ] Lifecycle task progress comes only from the trusted project-scoped lifecycle projection. Any retained browser-adapter queue is separately labelled, cannot appear eligible as lifecycle work, and applies explicit stale-row retention/disposition.
+- [ ] Task, evidence, and activity reads validate trusted project/binding plus `projectId`; no process-global project switch or task-ID-only lookup can cross projects, and terminal `failed` work is not counted open or resurrected.
+- [ ] Claude Code owns the resumed process and revalidates current repository, plan/task, decisions, blockers, evidence, and state digest before continuing; stale state opens orientation/discussion rather than auto-execution.
+- [ ] Hooks never spawn Claude Code or workers; SessionStart only binds/delivers precomputed resume, and host/website/explicit OS scheduler may invoke the one-shot worker.
+- [ ] An open non-running task creates a project-scoped `pause` checkpoint with `maySupportPass: false` before switch; running cross-project work requires a separate session.
 - [ ] A production worker derives bounded resume input from current projected authority and checkpoint metadata without reading raw checkpoint content.
 - [ ] Publication identity binds project, rendered digest, source-state digest, and renderer/publication version.
 - [ ] Projector recomputes the summary digest before accepting state.
@@ -193,24 +209,21 @@ The first complete product horizon is done when D1–D8 and D10–D11 close toge
 
 **Proof:** prepare/publication/reconcile/capsule tests and isolated PostgreSQL publication.
 
-### D9 — Omni shadow evaluation
+### D9 — Historical Omni disposition
 
-- [ ] Omni remains default-off and runs only after a durable eligible completion event.
-- [ ] Raw output is ephemeral authority; deterministic scanner remains required-signal authority.
-- [ ] Attempt directory and Omni SQLite are isolated and removed after evaluation; failed cleanup is detectable.
-- [ ] PostgreSQL stores only bounded identities, versions, digests, byte/token counts, exit/terminal parity, signal counts, latency, fallback, and verdict.
-- [ ] Representative corpus includes success, known/unknown failures, warnings, diagnostics, dense output, collisions, and secret-bearing probes.
-- [ ] Signal preservation, exit parity, cleanup, and raw-data scans pass.
-- [ ] No automatic production promotion occurs from a shadow verdict.
+- [ ] Omni remains disabled and excluded from target workers, hooks, MCP, context compilation/cache, token economy, acceptance, and production dependencies.
+- [ ] Accepted metadata-only experiment evidence remains labelled historical and is not rewritten or presented as current product capability.
+- [ ] Safe cleanup removes obsolete runtime/current-facing claims without running `omni init`, restoring triggers, or retaining raw attempt/SQLite data.
+- [ ] No inbound reference, settings path, or compatibility wrapper can reactivate Omni or treat its verdict as authority/PASS.
 
-**Proof:** measured corpus report and zero-raw durable-store assertions. Omni may remain disabled at MVP release if this gate is not accepted and its absence is non-blocking.
+**Proof:** caller/reference/settings scan, removal regression, historical-evidence link check, and zero-raw durable-store assertions.
 
 ### D10 — Runtime and documentation coherence
 
-- [ ] React retained for Tauri has no dependency on removed legacy static dashboard paths.
+- [ ] React supports the local website control room without dependency on removed legacy static dashboard paths; Tauri remains optional later packaging over the same APIs/projections.
 - [ ] Retained JSON APIs match frontend contracts.
 - [ ] Optional CDP accepts only controlled provenance and explicit targets; actions are session/target/origin-bound, scoped, expiring, cancellable, and persist digest-only evidence. Thin Telegram transport remains default-off.
-- [ ] Provider/account/OpenAI-compatible gateway is marked outside Nous core and gains no new core dependency.
+- [ ] Provider/account/model discovery, aliases/lineups/selection/routing, direct inference, provider URLs/API keys, branded/OpenAI-compatible gateways, and neutral compatibility wrappers are absent from Nous-owned runtime, UI, contracts, and configuration.
 - [ ] Active documentation describes one current architecture; historical records are labeled historical.
 - [ ] `AGENTS.md` reflects accepted runtime reality and `CLAUDE.md` remains a compact pointer.
 - [ ] No broken inbound references instruct restoration of deleted wrappers/configuration.
@@ -228,8 +241,83 @@ The first complete product horizon is done when D1–D8 and D10–D11 close toge
 - [ ] Real UJI EKO runs last on the frozen production path.
 - [ ] Secrets/debris scan excludes `.env`, local settings, worktrees, apply kits, DB files, logs, transcripts, raw output, and intermediate evidence.
 - [ ] Reviewed files/hunks form a recoverable curated checkpoint; no GitHub Actions or Docker acceptance is required.
+- [ ] The accepted checkpoint is recoverable from `main`; unfinished flow debt continues on one named development branch rather than accumulating competing long-lived branches.
 
-## 6. Portable multi-host product
+## 6. Post-stable evidence-to-knowledge product
+
+This horizon starts only after the stable checkpoint is recoverable. It is not required for the stable reference release and cannot retroactively change its evidence.
+
+### K1 — Typed candidate and eligibility contract
+
+- [ ] Eligible durable events name an inspected evidence pointer, source digest, project identity, source class, and bounded distillation reason; hooks never read source bodies or invoke a model.
+- [ ] Artifact identity uses streamed lowercase raw-byte SHA-256 plus byte size; exact retry, legitimate same-result rerun, separate claim binding, and successor proof have distinct deterministic identities.
+- [ ] Markdown, JSON/OpenAPI, source, and test-report claim anchors use frozen standards-first selectors and context digests; duplicate, missing, incompatible, or ambiguous anchors fail closed without fuzzy matching.
+- [ ] Candidate admission distinguishes `exact_duplicate`, `alias_candidate`, `related_distinct`, `conflict_or_ambiguous`, and `new_concept`; semantic similarity may shortlist only.
+- [ ] Candidate schema uses closed universal kinds for glossary term, entity, relation, workflow, workflow rule, capability, constraint, requirement, acceptance obligation, architecture driver, risk, open question, and assumption; concepts and assertions remain separate.
+- [ ] Every candidate carries project identity, source references/digests, governing authority references where applicable, dependency identities, schema/adapter/protocol/capsule/result-contract versions, confidence metadata, and bounded validation state; raw prompts remain absent.
+- [ ] Deterministic validation rejects unknown versions/kinds, missing provenance, oversized/deep values, forbidden raw-content keys, bare secrets, invalid project bindings, and candidates that claim approval or current PASS.
+- [ ] Ineligible, duplicate, stale, unavailable, or unsupported sources produce a stable noop/degraded/rejected outcome without model execution or durable raw leakage.
+
+**Proof:** contract/validator tests, eligibility replay tests, forbidden-sink tests, and exact event-to-job identity fixtures.
+
+### K2 — Bounded asynchronous distillation
+
+- [ ] A separate asynchronous semantic worker claims one eligible job with stable idempotency, lease/attempt identity, bounded source bytes, timeout, candidate count, and retry ceiling; it does not turn the deterministic lifecycle worker into an LLM pipeline.
+- [ ] Source bytes and model request/response exist only in contained ephemeral attempt storage or memory and are removed after deterministic validation; PostgreSQL stores typed candidates or rejection metadata only.
+- [ ] Structured model output cannot select trust, audience, approval, lifecycle status, evidence freshness, or publication state.
+- [ ] Model failure, malformed output, timeout, cancellation, and cleanup failure are observable and cannot publish partial project knowledge.
+- [ ] Exact replay is inert; conflicting source/model/schema identities create a new versioned attempt rather than overwriting prior history.
+
+**Proof:** injected-runner tests, malformed/adversarial structured-output corpus, cleanup containment, retry/concurrency tests, and zero-raw durable-store scans.
+
+### K3 — Review, projection, supersession, and invalidation
+
+- [ ] Validated candidates remain non-authoritative until deterministic publication rules or explicit lifecycle review/ratification accept the applicable record class; Tier A mechanical, Tier B project-semantic, and Tier C explicit high-impact authority remain distinct.
+- [ ] Producer, proposer, inspector, reviewer, promotion transaction, and acceptance evaluator cannot collapse into producer self-PASS.
+- [ ] Published records are small, independently addressable, versioned, project-bound, provenance-linked, dependency-aware, and never one opaque project-summary blob.
+- [ ] Ratified decisions remain in the decision authority; project knowledge references them and cannot create, approve, or supersede them.
+- [ ] Typed project-scoped dependency edges are acyclic, aggregate-digest checked, and traversed in bounded resumable batches; incomplete traversal is `invalidation_pending`, never current.
+- [ ] Changed source digest, governing decision/premise, schema/parser/runner/inspector/sanitizer version, or project binding marks only reachable dependent records and compiled capsules non-current before retrieval.
+- [ ] Knowledge freshness exposes source, authority, implementation-alignment, and terminology facets; conflicting live implementation creates `implementation_drift` without rewriting normative intent.
+- [ ] Supersession/correction/revocation preserves predecessor and rationale; rejected/stale history stays auditable while affected criteria reopen and historical achievement remains distinct from current assurance.
+- [ ] Graphify contributes digest-bound source structure only, and memory records continuity only; neither becomes project-knowledge publication authority.
+
+**Proof:** review-state tests, transaction/idempotency tests, dependency traversal and cycle tests, source/decision invalidation, and isolated PostgreSQL rebuild equivalence.
+
+### K4 — Bounded consumption and project-aware interpretation
+
+- [ ] SessionStart injects only a precomputed bounded orientation projection; it performs no evidence scan, Graphify build, distillation, or model call.
+- [ ] Task capsules retrieve exact project/task/authority links first and enforce item/token caps; stale, unknown, or unrelated records are excluded or labeled for revalidation.
+- [ ] Mission interpretation may consume current validated project knowledge, but deterministic universal safety rules, facade policy, lifecycle authority, and host permissions remain final.
+- [ ] Missing, stale, malformed, low-confidence, or unavailable project knowledge falls back to deterministic behavior and cannot broaden permission or downgrade risk.
+- [ ] An explicitly selected representative project corpus with bounded product/architecture evidence produces reviewed domain/workflow/data-authority/architecture-driver/risk/acceptance records, invalidates them after source change, and resumes with zero forbidden raw durable values; no project/domain corpus is a generic runtime default.
+- [ ] Exact output quality, provenance precision, invalidation recall, capsule size, fallback behavior, latency, and cost are measured before any default-on activation.
+
+**Proof:** SessionStart tests, mission regression corpus, explicitly selected representative-project shadow acceptance, source-change invalidation, isolated PostgreSQL acceptance, and independent Critical/Important review.
+
+### K5 — Deterministic context compiler and cache economy
+
+- [ ] Compiler produces deterministic `orientation`, frozen `task`, and capped `expansion` contexts from exact same-project identities/dependencies without compile-time LLM/provider/model/Omni calls.
+- [ ] Priority budgeting removes optional context first; mandatory project/task/acceptance/blocker/scope/conflict overflow returns `context_overflow` and cannot execute.
+- [ ] Authority layers and implementation drift remain labelled; current-code claims require native live verification.
+- [ ] L1 bounded in-memory and L2 bounded PostgreSQL compiled caches use SHA-256 keys over project, generation, purpose, selected identities/digests, source state, compiler/renderer/schema, and limits.
+- [ ] Dependency/generation/version changes miss naturally; cache loss changes no truth, and authority outage cannot serve cached execution context.
+- [ ] Cached and uncached compilation are byte-for-byte identical and contain no forbidden raw body/secret.
+
+**Proof:** large-project selection fixtures, overflow/degradation tests, cache parity/restart/concurrency/corruption tests, and isolated PostgreSQL acceptance.
+
+### W1 — Lazy workspace and runtime storage boundary
+
+- [ ] Bootstrap creates only `projects/<slug>/nous-workspace/README.md` and `INDEX.md` when needed; existing canonical documents remain in place and are linked, not copied/moved.
+- [ ] Generated views declare source digest/freshness and cannot mutate PostgreSQL authority; typed knowledge does not become one file per record.
+- [ ] Evidence, Graphify, pending-registration, quarantine, staging, and cache runtime paths are lazy, fixed, contained, ignored from Git, and never copied into worktrees.
+- [ ] Only the owning one-shot lane creates a runtime/view path; hooks and website intents do not create folders directly or supply arbitrary destinations.
+- [ ] Prepare/admit/atomic-publish/finalize recovery cannot expose partial bytes as verified evidence.
+- [ ] Two registered projects and monorepo supporting roots cannot cross-read workspace/runtime authority.
+
+**Proof:** bootstrap/idempotency/conflict tests, symlink/reparse containment, crash-point recovery, view rebuild parity, worktree scan, and two-project isolated PostgreSQL acceptance.
+
+## 7. Portable multi-host product
 
 This horizon starts only after the stable reference checkpoint is recoverable.
 
@@ -254,12 +342,12 @@ This horizon starts only after the stable reference checkpoint is recoverable.
 - [ ] Evidence provenance retains which host/version produced each fact.
 - [ ] No host requires importing another host adapter’s source.
 
-## 7. Later product horizons
+## 8. Later product horizons
 
 ### Tauri control room is done when
 
-- [ ] React runs as a Tauri shell over the same projected authority.
-- [ ] Lifecycle, approvals, tasks, evidence, Graphify, Omni metrics, browser targets, and notifications are inspectable.
+- [ ] The accepted local website runs as a Tauri shell over the same projected authority and APIs.
+- [ ] Lifecycle, approvals, tasks, evidence, Graphify health, browser targets, and notifications are inspectable.
 - [ ] UI action routes through existing authorization/contracts and cannot mutate DB directly.
 - [ ] Restart reconstructs the same state from PostgreSQL.
 
@@ -268,7 +356,7 @@ This horizon starts only after the stable reference checkpoint is recoverable.
 - [ ] Browser sessions and targets are named and bound to a task capsule.
 - [ ] Approvals are scoped, expiring, and bound to task/target/action/URL.
 - [ ] DOM/text/accessibility/selection is redacted at capture time.
-- [ ] Browser actions and evidence enter lifecycle projection without adding a 13th MCP contract.
+- [ ] Browser actions and evidence enter lifecycle projection without creating a second authority or an unjustified public contract.
 - [ ] Multi-target restart, cancellation, lock, and stale-result behavior pass.
 
 ### Rust cutover is done when
@@ -279,7 +367,7 @@ This horizon starts only after the stable reference checkpoint is recoverable.
 - [ ] Cutover is one component at a time, reversible, and has no dual-write authority.
 - [ ] TypeScript remains where policy or JS integrations change faster unless evidence justifies moving them.
 
-## 8. Explicit rejection conditions
+## 9. Explicit rejection conditions
 
 Any one rejects “done” for the affected horizon:
 
@@ -296,7 +384,7 @@ Any one rejects “done” for the affected horizon:
 - a release requires undocumented manual repair;
 - documentation claims a capability that the current runtime cannot reach.
 
-## 9. Evidence record template
+## 10. Evidence record template
 
 Each closed gate links a compact record:
 
@@ -317,7 +405,7 @@ Each closed gate links a compact record:
 
 Raw command output belongs only in bounded local attempt evidence and follows retention policy; the living document stores the result and resolvable pointers, not the dump.
 
-## 10. Living-document protocol
+## 11. Living-document protocol
 
 Update this DoD when product acceptance meaning changes—not whenever a test count changes.
 
@@ -332,8 +420,13 @@ Each update must:
 7. update the master plan separately for sequencing/progress;
 8. never mark a checkbox from memory, old reports, or file existence alone.
 
-## 11. Change log
+## 12. Change log
 
 | Version | Date | Change |
 |---|---|---|
 | 0.1 | 2026-08-17 | Initial backward-defined acceptance contract for stable Claude Code reference, portable multi-host lifecycle, Tauri/CDP, and measured runtime evolution. |
+| 0.2 | 2026-08-18 | Added explicit current-checkpoint status semantics and production-path gates for resume, achievement, Graphify, Omni, CDP, and final local acceptance. |
+| 0.3 | 2026-08-19 | Added independent post-stable K1–K4 acceptance for event-driven typed project knowledge, bounded asynchronous distillation, lifecycle review/invalidation, project-aware retrieval, and two-branch checkpoint recovery. |
+| 0.4 | 2026-08-20 | Accepted K0 contracts and isolated PostgreSQL promotion proof separately from future K1–K4; fixed deterministic lifecycle execution as a host-scheduled one-shot CLI; recorded removal of the branded proxy/account runtime, exact 12-contract settings alignment, and truthful remaining UJI corpus/hook blockers. |
+| 0.5 | 2026-08-20 | Added pending acceptance for evidence/knowledge/decision isolation, deterministic context compiler and L1/L2 cache, lazy workspace/runtime publication, website-first packaging order, historical-only Omni cleanup, and complete provider/model gateway removal; replaced fixed MCP-count acceptance with caller-backed minimal-surface gates. |
+| 0.6 | 2026-08-21 | Restated D8 as implemented/tested Graphify components with open release/acceptance, without master-plan G2 shorthand or G0–G2 accepted claims. |

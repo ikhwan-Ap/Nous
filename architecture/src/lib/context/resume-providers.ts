@@ -7,6 +7,7 @@ import { recallActiveDecisionAuthorities } from '../lifecycle/decision-invalidat
 import {
   inspectEvidence,
   isUnderProjectsRoot,
+  resolveCanonicalArtifactPointer,
   resolveEvidencePath,
   type DbArtifactLike,
   type EvidenceInspectDeps,
@@ -325,6 +326,16 @@ async function evidenceDependency(
   const result = await inspectEvidence(source.input, deps);
   if (!result.exists || result.sourceType !== 'evidence' || result.freshness !== 'fresh') return null;
 
+  // artifactId results report a canonical `nous://project/<slug>/...` pointer; case/path
+  // results report a projects-relative display path. Resolving the pointer against the
+  // expected slug keeps containment and project scope bound to the same authority.
+  const evidencePath = result.path
+    ? result.artifactId
+      ? resolveCanonicalArtifactPointer(source.deps.nousRoot, result.path, expectedProject)?.absolute ?? null
+      : result.path
+    : null;
+  if (result.path && !evidencePath) return null;
+
   const caseProject = result.caseId
     ? text(source.deps.artifactRegistry.getCase(result.caseId)?.projectSlug)
     : null;
@@ -332,8 +343,8 @@ async function evidenceDependency(
   const pathProject = result.path
     ?.replace(/\\/g, '/')
     .match(/^projects\/([^/]+)\//)?.[1] ?? null;
-  const canonicalProject = result.path
-    ? canonicalEvidenceProject(source.deps.nousRoot, result.path)
+  const canonicalProject = evidencePath
+    ? canonicalEvidenceProject(source.deps.nousRoot, evidencePath)
     : null;
   const projectClaims = [caseProject, rowProject, pathProject, canonicalProject]
     .filter((claim): claim is string => Boolean(claim));
@@ -344,8 +355,8 @@ async function evidenceDependency(
     && SHA256_RE.test(lookedUp.row.digest)
     ? lookedUp.row.digest.toLowerCase()
     : null;
-  const contentDigest = result.path
-    ? boundedEvidenceDigest(source.deps.nousRoot, result.path, onBoundExceeded)
+  const contentDigest = evidencePath
+    ? boundedEvidenceDigest(source.deps.nousRoot, evidencePath, onBoundExceeded)
     : null;
   // A registry digest authenticates metadata; resolvable bounded bytes remain mandatory.
   if (!contentDigest) return null;
@@ -371,30 +382,37 @@ async function evidenceDependency(
   };
 }
 
-async function evidenceDependencyForRef(
+async function resolveEvidenceSources(
   input: ResumeProviderInput,
-  ref: string,
-): Promise<ResumeDependency | null> {
+  onBoundExceeded = false,
+): Promise<Array<ResumeDependency | null> | null> {
   if (!input.evidence?.length || input.evidence.length > MAX_RESUME_EVIDENCE_SOURCES) return null;
-  const resolved = await Promise.all(
-    input.evidence.map((source) => evidenceDependency(source, input.observedAt, true)),
+  return Promise.all(
+    input.evidence.map((source) => evidenceDependency(source, input.observedAt, onBoundExceeded)),
   );
-  const matching = resolved.filter((dependency) => dependency?.ref === ref);
-  return matching.length === 1 ? matching[0] : null;
+}
+
+function indexEvidenceByRef(
+  resolved: Array<ResumeDependency | null> | null,
+): Map<string, ResumeDependency | null> {
+  const index = new Map<string, ResumeDependency | null>();
+  if (!resolved) return index;
+  for (const dependency of resolved) {
+    if (!dependency) continue;
+    index.set(dependency.ref, index.has(dependency.ref) ? null : dependency);
+  }
+  return index;
 }
 
 async function evidenceDependencies(
   input: ResumeProviderInput,
   onBoundExceeded = false,
 ): Promise<ResumeDependency[] | null> {
-  if (!input.evidence?.length || input.evidence.length > MAX_RESUME_EVIDENCE_SOURCES) return null;
-  const resolved = await Promise.all(
-    input.evidence.map((source) => evidenceDependency(source, input.observedAt, onBoundExceeded)),
-  );
-  if (resolved.some((item) => item === null)) return null;
-  const dependencies = (resolved as ResumeDependency[]).sort(
-    (left, right) => left.ref < right.ref ? -1 : left.ref > right.ref ? 1 : 0,
-  );
+  const resolved = await resolveEvidenceSources(input, onBoundExceeded);
+  if (!resolved || resolved.some((item) => item === null)) return null;
+  const dependencies = resolved.sort(
+    (left, right) => left!.ref < right!.ref ? -1 : left!.ref > right!.ref ? 1 : 0,
+  ) as ResumeDependency[];
   return new Set(dependencies.map((item) => item.ref)).size === dependencies.length
     ? dependencies
     : null;
@@ -481,13 +499,17 @@ export async function captureResumeCapsule(input: ResumeProviderInput): Promise<
 
 /** Re-observe the same trusted sources used at capture time. */
 export function buildResumeProbes(input: ResumeProviderInput): ResumeProbes {
+  // One verify pass, one source-resolution. Authority is never reused across
+  // buildResumeProbes() calls — the next pass re-reads live rows.
+  let evidencePass: Promise<Map<string, ResumeDependency | null>> | null = null;
   const probes: ResumeProbes = {};
   for (const kind of ['plan_version', 'decision_authority', 'git_head', 'worktree', 'files', 'evidence', 'graphify'] as const) {
     probes[kind] = async (dependency) => {
       const direct = kind === 'files'
         ? fileDependencyForRef(input, dependency.ref)
         : kind === 'evidence'
-          ? await evidenceDependencyForRef(input, dependency.ref)
+          ? (await (evidencePass ??= resolveEvidenceSources(input, true).then(indexEvidenceByRef)))
+            .get(dependency.ref) ?? null
           : null;
       const current = direct
         ? [direct]

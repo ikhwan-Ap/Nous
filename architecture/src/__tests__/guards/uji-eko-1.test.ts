@@ -246,6 +246,16 @@ test('UJI EKO-1 validates the isolated DB URL before scanning or writing reports
   assert.equal(result.report, undefined);
 });
 
+test('UJI EKO-1 package command targets the registered real corpus', () => {
+  const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as {
+    scripts: Record<string, string>;
+  };
+  assert.equal(
+    pkg.scripts['acceptance:uji-eko-1'],
+    'tsx scripts/acceptance/uji-eko-1.ts --project hermes',
+  );
+});
+
 test('UJI EKO-1 resolves every required production seam', async () => {
   const seams = await resolveProductionUjiSeams();
   assert.equal(seams.status, 'ready');

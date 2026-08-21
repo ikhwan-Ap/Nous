@@ -1,10 +1,15 @@
 # Nous — Living Product Requirements Document
 
 **Status:** Living product compass
-**Version:** 0.2
-**Updated:** 2026-08-18
+**Version:** 0.6
+**Updated:** 2026-08-21
 **Implementation authority:** approved Nous stable-MVP master plan (operator-owned, outside Git)
 **Companion acceptance contract:** [`NOUS_DEFINITION_OF_DONE.md`](./NOUS_DEFINITION_OF_DONE.md)
+**Canonical architecture specifications:**
+- Multi-project continuity: [`../architecture/NOUS_MULTI_PROJECT_CONTINUITY.md`](../architecture/NOUS_MULTI_PROJECT_CONTINUITY.md)
+- Evidence and acceptance: [`../architecture/NOUS_EVIDENCE_SPEC.md`](../architecture/NOUS_EVIDENCE_SPEC.md)
+- Knowledge and decisions: [`../architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](../architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md)
+- Context and cache: [`../architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md`](../architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md)
 
 > This PRD defines the destination and product boundaries. It does not authorize runtime changes, migrations, host activation, releases, or autonomous action. The master implementation plan and live code remain authoritative for sequencing and current state.
 
@@ -15,10 +20,15 @@ Nous is a **durable lifecycle and context control plane for agentic software wor
 A host executes the work. Nous makes the work **continuable, inspectable, governable, and portable** across agents, sessions, hosts, and time.
 
 ```text
-Intent → ratified plan → bounded task capsules → host-native execution
-       → durable events → projected state → evidence-backed achievement
-       → verified resume → next safe action
+Fresh start: intent → orientation/discovery → ratified plan ┐
+                                                            ├→ bounded task capsules
+Resume: project/checkpoint → current-state revalidation ─────┘
+  → host-native execution → durable events → projected state
+  → evidence-backed achievement or visible blocker
+  → checkpoint + next safe action → optional continuation
 ```
+
+Fresh start and checkpoint continuation are equal product entry modes. Resume accelerates continuation but never blocks a person from starting with orientation/discovery when no usable checkpoint exists or when they deliberately want to reformulate the outcome.
 
 The product is not “another AI coding CLI.” It is the layer that answers:
 
@@ -41,11 +51,12 @@ A mature Nous installation lets a person open any supported agent host and conti
 4. Thin adapters capture bounded lifecycle facts; raw prompts, transcripts, source bodies, and command output do not become durable lifecycle state.
 5. Deterministic workers project current state, invalidate stale assumptions, manage retention, and produce verified continuity. The atomic achievement core remains fail-closed until a trusted producer supplies current dependency fingerprints.
 6. Graphify supplies replaceable source-structure hints; live repository inspection remains current-state authority.
-7. Optional Omni shadow evaluation measures whether noisy output can be distilled without signal loss; it never controls execution or proof.
-8. A later session—or a different compatible host—receives a concise verified resume with current authority, known gaps, and the next safe action.
-9. A plan becomes achieved only when current evidence closes every required gate. Claims do not become true because an LLM, memory record, graph, or old report says so.
+7. A local website control room pulls projected PostgreSQL state so progress, pending work, blockers, discussion-required items, checkpoints, worker health, notifications, and next safe actions remain visible.
+8. A person may start fresh or ask the local website/host to resume a selected checkpoint in Claude Code. Resume always revalidates current authority, repository, evidence, and state digest before work continues.
+9. A later session—or eventually a different compatible host—receives a concise verified resume with current authority, known gaps, and the next safe action.
+10. A plan becomes achieved only when current evidence closes every required gate. Claims do not become true because an LLM, memory record, graph, progress indicator, checkpoint, or old report says so.
 
-The lifecycle task queue (plan, capsule, execute, evidence, achievement, resume) is the core flow. Browser task orchestration through the optional CDP adapter is a parallel concern owned by the host and scoped to explicit named sessions/targets; it does not add a 13th lifecycle contract or a second task authority.
+The lifecycle task queue (plan, capsule, execute, evidence, achievement, resume) is the core flow. Browser task orchestration through the optional CDP adapter is a parallel host-owned concern scoped to explicit named sessions/targets; it does not add another lifecycle authority or justify a public contract without a distinct audited caller.
 
 ### 2.2 User-visible promise
 
@@ -91,6 +102,9 @@ The user should spend less time re-explaining context, policing stale assumption
 8. **Portable contracts, native ergonomics.** Do not flatten every host into the least common denominator.
 9. **No data exhaust moat.** The product advantage is trusted structure and verified continuity, not hoarding private raw content.
 10. **Deletion over duplication.** A host-native capability is not rebuilt as a Nous subsystem without demonstrated need.
+11. **Multi-project without cross-project authority.** Folder discovery may auto-bind one registered project, but every lifecycle record and cache remains project-scoped; other-project knowledge is discussion input only.
+12. **No sacred surface count.** Existing MCP functions and worker lanes survive only when a current caller, correct owner, isolation boundary, and acceptance prove their necessity.
+13. **Website before packaging.** Prove the local control-room and Resume experience in the website before considering Tauri packaging.
 
 ## 5. Product architecture and ownership
 
@@ -103,13 +117,16 @@ The user should spend less time re-explaining context, policing stale assumption
 | MCP/SDK/CLI | Explicit query and control boundary | Duplicated implementations of core policy |
 | Lifecycle core | Contracts, validation, identity, authority, safety, freshness | Host-specific execution |
 | PostgreSQL | Immutable events and authoritative operational projections | Raw prompts, transcripts, stdout/stderr, source bodies, secrets |
-| Workers | Projection, invalidation, milestones, retention, janitor, Graphify scheduling/publication, optional Omni eligibility; achievement core awaits a trusted candidate producer | PM authority or unconstrained autonomous work |
-| Nous Workspace | Human-readable plans, projected state, and evidence index | Proof payloads, chat dumps, source graph, database authority |
-| Evidence layer | Resolvable artifacts under `runtime/evidence/` plus durable pointers | Lifecycle authority or unrestricted raw output |
-| Memory | Bounded continuity and provenance-bound checkpoints | Current PASS proof |
-| Graphify | Replaceable source structure and freshness | Decisions, memory, or acceptance proof |
-| Omni | Isolated measured output distillation in shadow | Security filter, orchestrator, graph, memory, or public MCP surface |
-| Future Tauri shell | Local control room and notification UX, consuming projected state from PostgreSQL | A second backend authority |
+| Workers | Deterministic one-shot lifecycle automation (projection, invalidation, evidence publication/recovery, milestones, retention, janitor, Graphify scheduling/publication, context compilation) plus a separately bounded asynchronous semantic distiller; achievement core awaits a trusted candidate producer | Scheduling themselves, PM/semantic authority, hook-latency analysis, or unconstrained autonomous work |
+| Nous Workspace | Minimal lazy human-readable control bundle, canonical-document pointers, final referenced reports, and digest-bound generated views | Proof payloads, chat dumps, source graph, duplicated canonical documents, or database authority |
+| Evidence layer | Immutable content-addressed artifacts under `runtime/evidence/` plus bounded PostgreSQL identity, claim, receipt, lineage, and retention metadata | Lifecycle authority, unrestricted raw output, or self-verification |
+| Memory | Bounded continuity and provenance-bound checkpoints | Current PASS proof or unreviewed project semantics |
+| Project knowledge | Validated domain vocabulary, entities, workflows, constraints, architecture drivers, risks, and open decisions projected from evidence | Raw source storage, current-repo authority, policy, or approval |
+| Knowledge distiller | Bounded LLM-assisted extraction of typed candidates with provenance, confidence, and explicit inference labels | Publishing authority, silent fact promotion, or raw prompt/source persistence |
+| Graphify | Replaceable source structure and freshness | Decisions, business semantics, memory, or acceptance proof |
+| Omni | Historical default-off experiment pending safe cleanup | Target token saver, production dependency, or lifecycle authority |
+| Local website | First projected-state control room and bounded Resume intent | Direct authority mutation, arbitrary process launch, or a second backend |
+| Future Tauri shell | Optional packaging of the accepted website experience | First control-room dependency or a second backend authority |
 
 ## 6. Required product capabilities
 
@@ -145,19 +162,15 @@ Routine reads and unchanged state create no memory. Meaningful transitions may c
 
 Graphify may annotate lifecycle records through opaque node references and graph fingerprints. Consumers must treat these as structure hints and revalidate current claims against live source.
 
-### R9 — Thin public control plane
+### R9 — Minimal justified public control plane
 
-The default MCP surface remains exactly 12 neutral logical contracts:
+The current runtime has 12 neutral logical contracts, but the product requires the smallest coherent surface—not a fixed count. Every tool and mode must have a live caller/outcome, correct owner, unique responsibility, no domain hardcode, trusted project isolation, and tested failure semantics. Otherwise it is merged, moved, deleted, or deferred. Capabilities that belong to hooks, workers, core, host-native execution, or the website do not reappear as public tool sprawl.
 
-- default agent: `authorize_action`, `workspace`, `authority`, `answer_guard`, `repo`, `graph`, `evidence`, `memory`, `orchestrate`, `job_status`;
-- diagnostic only: `route_request`;
-- trusted host only: `submit_result`.
+### R10 — Native deterministic context economy
 
-Capabilities that belong to hooks, workers, core, or host-native execution do not reappear as public tool sprawl.
+Nous eventually compiles three bounded context purposes—`orientation`, frozen `task`, and capped `expansion`—from trusted exact project/task/checkpoint identities and typed dependencies. Authority layers remain labelled; mandatory project/task/acceptance/blocker/scope/conflict context never silently truncates, and overflow fails closed. Live repo/runtime verification remains required for current-code claims.
 
-### R10 — Optional measured output distillation
-
-Omni runs only on eligible bounded command classes, in isolated ephemeral attempts, with raw output remaining ephemeral authority. Durable state contains only identities, versions, digests, counts, latency/fallback, signal parity, and verdict.
+Compilation is deterministic and model-neutral: stable ordering, SHA-256 source/output identity, conservative byte/token accounting, no compile-time LLM/provider/model selection, and no Omni dependency. A disposable L1 in-process cache plus bounded L2 PostgreSQL compiled cache may reuse byte-identical results across sessions; dependency, generation, compiler/renderer/schema, purpose, or limit changes produce a natural miss. Cache is never authority and cannot serve executable context when PostgreSQL authority is unavailable.
 
 ### R11 — Multi-host portability
 
@@ -165,26 +178,61 @@ After the reference host is stable, a second heterogeneous host must implement f
 
 ### R12 — Operable local product
 
-A future Tauri/React shell may visualize lifecycle state, approvals, browser targets, evidence, Graphify, Omni metrics, and notifications. It consumes the same projected authority and does not create another state model.
+The local website first visualizes project-scoped progress, pending/running/blocked/failed/discussion-required state, checkpoints, next safe action, worker/recovery health, and notifications from PostgreSQL projections. Lifecycle tasks come only from the trusted lifecycle projection. Any retained browser-adapter queue is labelled and filtered as a separate optional queue and cannot appear eligible as lifecycle work. It may submit bounded user intents such as Resume, but Claude Code remains executor and revalidates current state. Tauri may later package the accepted website experience without creating another state model.
+
+### R13 — Evidence-to-knowledge lifecycle
+
+Nous must eventually transform bounded inspected project evidence—such as PRDs, architecture records, schemas, APIs, approved decisions, and live source structure—into a typed, evolving project knowledge model. One source may project multiple linked views: claims, glossary, entities, workflows, capabilities, data ownership, constraints, architecture drivers, risks, open decisions, and required acceptance evidence.
+
+The extraction path is event-driven, proposal-first, and authority-safe:
+
+```text
+eligible durable evidence event + inspected pointer/digest
+  → asynchronous bounded distillation job
+  → typed candidates (explicit fact / inference / unknown)
+  → deterministic schema, provenance, redaction, and size validation
+  → lifecycle review or ratification where authority is required
+  → versioned project-knowledge projection
+  → task-scoped retrieval and semantic interpretation
+```
+
+Hooks only observe bounded host facts and deliver already-prepared context. They never inspect evidence bodies or run semantic extraction. A distillation worker may read an eligible source transiently through the evidence boundary, but durable state retains only bounded typed knowledge, provenance pointers/digests, dependency identities, validation outcomes, and lifecycle state—not raw prompts, transcripts, source bodies, command output, or secrets. SessionStart reads a precomputed bounded orientation projection; it does not re-analyze the project.
+
+Knowledge records must be small, independently addressable, evidence-linked, dependency-aware, supersedable, and invalidated when their source digest or governing decision changes. Each record distinguishes `explicit_fact`, `inference`, or `unknown`; carries a typed domain kind, project identity, source references/digests, governing authority references, schema version, and freshness state; and keeps confidence as metadata rather than authority. Records must never collapse into one opaque project-summary blob. LLM output may propose domain meaning and architecture implications, but it cannot approve a decision, declare current code state, or convert an inference into fact.
+
+Graphify contributes live source-structure references to this model; it does not infer or ratify business semantics. Memory preserves continuity about validated knowledge and unresolved work; it does not become a second knowledge authority. Project-domain knowledge may inform semantic mission interpretation, but universal safety floors, lifecycle authority, facade policy, and host permissions remain deterministic final enforcement boundaries. The current global classifier remains a bounded fallback until project-aware interpretation passes its own regression and degradation gates.
+
+Evidence uses four closed storage behaviors: `metadata_only`, `durable_bounded`, `ephemeral_input`, and `prohibited`. Durable bodies are immutable raw-byte SHA-256 artifacts; PostgreSQL stores bounded identity/claim/receipt/dependency/lineage metadata. Standards-first claim anchors use frozen CommonMark headings, RFC 6901 JSON pointers with RFC 8785 only for validated canonical subtrees, or native source symbol identities; fuzzy/LLM similarity cannot establish equivalence, freshness, or PASS. Producer, proposer, inspector, reviewer, promoter, and acceptance evaluator remain separate, with Tier A mechanical, Tier B project-semantic, and Tier C explicit high-impact authority.
+
+Typed knowledge uses stable project/context identities, scoped aliases, append-only merge/split lineage, concepts separate from assertions, and usefulness-gated taxonomy. Universal record shapes cover glossary terms, entities, relations, workflows/rules, capabilities, constraints, requirements/acceptance obligations, architecture drivers, risks, open questions, and assumptions. Freshness separately tracks source, authority, implementation alignment, and terminology. Current implementation drift is visible additive truth; it never rewrites normative intent.
+
+### R14 — Lazy workspace and runtime storage boundary
+
+`nous-workspace/` is a human-readable navigation/control bundle, not a second store. Bootstrap creates only `README.md` and `INDEX.md` when needed; existing canonical documents remain in their project-owned locations and generated views declare source digest/freshness as non-authoritative projections. Knowledge does not become one file per record.
+
+Evidence, Graphify, pending registration, quarantine, staging, and cache runtime paths are created lazily by their owning deterministic lane at fixed contained destinations. Hooks and website intents do not create folders directly, worktrees never copy runtime data, and publication remains crash-recoverable through prepare, short idempotent admission, atomic byte publication, and finalization.
 
 ### 6.1 Capability status at current checkpoint
 
-Status key: **Available** -- implemented, test evidence present. **Gate-blocked** -- implemented but pending acceptance gate closure. **Post-MVP** -- design ratified, not yet implemented. See DoD for current gate detail.
+Status key: **Available** -- implemented, test evidence present. **Gate-blocked** -- implemented but pending acceptance gate closure. **Post-MVP** -- product direction accepted, implementation contract or code not yet complete. See DoD for current gate detail.
 
 | Capability | Status | Notes |
 |---|---|---|
 | R1 — Versioned lifecycle identities | Available | Contracts, events, projections, achievement core |
 | R2 — Durable host observations | Gate-blocked | Code + dedicated-DB binding complete; hook activation is final operator gate |
-| R3 — Host-native execution | Gate-blocked | Orchestrate + submit_result + frozen capsules are green; native Claude demo pending |
+| R3 — Host-native execution | Gate-blocked | Orchestrate + submit_result (plan validation, lease/generation fencing) are implemented; deterministic capsule identity/compiler and native Claude Code host proof remain pending |
 | R4 — Evidence-backed projection | Gate-blocked | Event ledger + projectors live; trusted achievement producer remains unwired |
 | R5 — Decision invalidation | Available | Supersession chain, authority-aware recall |
 | R6 — Verified resume | Available | Main-resume production path, digest-token verification, once-per-digest dedupe |
 | R7 — Bounded memory/retention | Available | Milestone continuity, reference-safe retention, payload janitor |
-| R8 — Graphify structure hints | Gate-blocked | G0–G1 accepted; polyglot profile and G2–G4 acceptance gates remain open |
-| R9 — 12-contract MCP | Available | Neutral surface live; legacy compat aliases retained |
-| R10 — Omni shadow | Gate-blocked | Rev 10 code accepted; activation disabled pending fresh corpus |
-| R11 — Multi-host portability | Post-MVP | Design ratified; after stable Claude Code checkpoint |
-| R12 — Tauri shell | Post-MVP | React retained; src-tauri scaffold not present |
+| R8 — Graphify structure hints | Gate-blocked | Prepare/publication/reconcile/hint code + unit tests exist; isolated PostgreSQL covers publication/reconciliation. Implemented tests are not a release gate. Polyglot-profile acceptance and remaining D8 proof stay open |
+| R9 — Minimal MCP surface | Gate-blocked | Current 12-contract surface is live but must pass keep/merge/move/delete necessity audit; legacy branded tools remain non-selectable |
+| R10 — Native context economy | Post-MVP | Direction ratified; native token/context saver design and acceptance are not implemented; Omni is historical only |
+| R11 — Multi-host portability | Post-MVP | Deferred until native lifecycle, website control room, and CLI detection are accepted |
+| R12 — Local website control room | Gate-blocked | React exists, but truthful progress/discussion/checkpoint projections and bounded Claude Code Resume launch are not integrated; Tauri is later packaging |
+| R13/K0 — Knowledge foundation | Available | Frozen v1 discovery contracts, truthful evidence inspection, bounded receipt construction, and project-bound atomic pointer/event promotion passed focused and isolated-PostgreSQL proof; this is not a knowledge store or distiller |
+| R13/K1–K4 — Evidence-to-knowledge lifecycle | Post-MVP | Eligibility jobs, typed distiller, review/projection, granular invalidation/retrieval, decision authority expansion, and project-aware interpretation are not implemented |
+| R14 — Lazy workspace/runtime boundary | Post-MVP | Boundary is ratified; minimal bootstrap, lazy lane-owned paths, generated views, and crash-recoverable publication are not accepted end to end |
 
 ## 7. Moat hypothesis
 
@@ -210,7 +258,13 @@ Every completed run can improve task decomposition, stale-state detection, accep
 
 Clear ownership, fail-closed authority, auditable transitions, bounded storage, and no silent autonomous promotion form a trust moat for serious long-running work.
 
-### 7.6 What is not the moat
+### 7.6 Validated project knowledge
+
+The long-term semantic advantage is not generic recall. It is an evolving project model compiled from evidence and separated into explicit facts, bounded inferences, unresolved questions, ratified decisions, source structure, architecture consequences, and acceptance obligations. A PRD can therefore yield domain, workflow, data-authority, architecture-driver, risk, and evidence projections without forcing later agents to repeat the same discovery from scratch.
+
+This model remains trustworthy only when every record carries provenance and freshness, source changes invalidate dependents, and domain interpretation remains distinct from policy and authority. Project-specific LLM interpretation may replace brittle global keyword growth, but deterministic safety floors and current lifecycle decisions always outrank it.
+
+### 7.7 What is not the moat
 
 - A wrapper around Claude Code.
 - A large MCP catalog.
@@ -224,15 +278,16 @@ Clear ownership, fail-closed authority, auditable transitions, bounded storage, 
 ### Stable product boundary
 
 - Lifecycle, decisions, evidence, verified resume, context capsules, host adapters, and deterministic workers are core.
-- React remains for the future Tauri shell.
+- Deterministic worker lanes run as bounded one-shot CLI invocations selected by a host or external scheduler; Nous does not own a resident worker service or scheduler.
+- React is retained for the local website control room first; Tauri is optional later packaging of the accepted website experience.
 - Stable MVP includes an optional controlled CDP adapter with explicit target identity, scoped expiring approvals/actions, cancellation, origin revalidation, and digest-only evidence. It is not the default runtime or a new lifecycle authority; richer multi-target recovery and Tauri operation remain later-horizon work.
 - Telegram remains a thin default-off notification/transport adapter.
 - Graphify remains replaceable source structure.
-- Omni remains optional shadow evaluation until a measured promotion gate.
+- Omni is historical default-off experiment evidence pending safe cleanup and has no target promotion path or production dependency.
 
 ### Outside core
 
-- Provider/account vault, 9router proxy, model discovery, and OpenAI-compatible gateway move to a separate product after the stable checkpoint.
+- Provider/account vaults, provider/model discovery, model aliases/lineups/selection/routing, direct inference, branded proxies, OpenAI-compatible gateways, and neutral compatibility wrappers preserving those semantics are outside Nous core and are removed rather than retained as advice.
 - Nous does not become an OS, generic terminal emulator, model provider, account manager, or universal autonomous agent.
 - Rust migration is justified only by measured bottlenecks and contract parity—not by architectural fashion.
 
@@ -241,9 +296,11 @@ Clear ownership, fail-closed authority, auditable transitions, bounded storage, 
 | Horizon | User-visible outcome | Product proof |
 |---|---|---|
 | Stable reference | Claude Code work survives sessions with evidence-backed achievement and verified resume | One closed native host demonstration on isolated PostgreSQL |
+| Project-aware continuity | Inspected evidence becomes validated, invalidatable domain knowledge without project-specific global hardcodes | One representative project corpus produces reviewed typed records, source-change invalidation, bounded orientation, and task-scoped retrieval with zero raw durable leakage |
 | Portable core | Lifecycle contracts no longer assume Claude-specific execution | Frozen fixtures plus second heterogeneous fake/real host parity |
 | Multi-host product | Another CLI/SDK host can execute the same bounded plan/result flow | Cross-host lease, cancellation, stale-result, restart, and resume tests |
-| Local control room | User can inspect and steer the same authority through Tauri | UI reads projected state; no duplicated backend truth |
+| Local control room | User can inspect progress/proof, review attention, and send bounded Fresh Start/Resume intents through the local website | Website reads projected state and launches fixed Claude Code intent; no duplicated backend truth |
+| Optional packaging | Accepted website control-room experience can later run inside Tauri | Same APIs/projections and authority; no second state model |
 | Orchestrated browser | Named CDP sessions/targets participate in lifecycle and approvals | Scoped action/evidence/redaction/restart proof |
 | Measured runtime evolution | Bottleneck-specific Rust components replace Node incrementally | Benchmarked benefit, fixture parity, shadow mode, reversible cutover |
 
@@ -262,6 +319,9 @@ Initial targets are hypotheses and must be baselined before release:
 - **Context efficiency:** measure tokens delivered per successfully resumed task and re-explanation avoided; optimize only without required-signal loss.
 - **Portability:** core lifecycle acceptance passes unchanged for each supported host adapter.
 - **Operator clarity:** every terminal job state has a bounded reason, evidence pointer, and next action.
+- **Knowledge provenance:** 100% of projected knowledge records resolve to inspected source identity/digest and expose `explicit_fact`, `inference`, or `unknown` status.
+- **Knowledge freshness:** a changed source digest or governing decision invalidates every reachable dependent projection before it is served as current.
+- **Semantic fallback safety:** unavailable, malformed, or low-confidence project knowledge falls back to deterministic universal policy without granting additional authority.
 
 ## 11. Risks and countermeasures
 
@@ -271,8 +331,10 @@ Initial targets are hypotheses and must be baselined before release:
 | Memory becomes stale truth | Require live revalidation; continuity never proves current state |
 | Agent swarm races or duplicate results | Coordinator lease, generation fencing, stable idempotency, row locks |
 | Private raw data becomes the business model | Persist metadata/digests/pointers only; test forbidden sinks |
-| Tool surface expands with each integration | Hold the 12-contract boundary; add adapter modes, not top-level tools |
+| Tool surface expands or persists without need | Require live caller, correct owner, isolation, and acceptance; merge/move/delete unsupported tools and modes |
 | Graph or LLM output becomes authority | Encode `mayTreatAsPassProof=false`; deterministic acceptance only |
+| Extracted project knowledge becomes a stale semantic blob | Store typed evidence-linked records; distinguish fact/inference/unknown; invalidate by source and decision fingerprints |
+| Per-project semantics become global keyword sprawl | Keep domain meaning in reviewed project-scoped knowledge and Claude Code discussion; hardcode only universal safety/lifecycle invariants |
 | Multi-host abstraction harms native UX | Standardize lifecycle semantics, not every host interaction |
 | Documentation drifts into competing plans | PRD states “why/what”; DoD states proof; master plan alone states execution order |
 
@@ -291,9 +353,15 @@ Each update must:
 
 Do **not** use this PRD to schedule implementation, activate runtime, approve risk, or override live code. Those changes belong in the one authoritative master plan and explicit user gates.
 
+Release history uses two long-lived branches only: `main` identifies the latest accepted, recoverable checkpoint; `fix/workspace-regressions` carries unfinished flow debt until its next accepted promotion. A checkpoint on `main` records what passed at that boundary—it does not imply every later product horizon or open DoD gate is complete.
+
 ## 13. Change log
 
 | Version | Date | Change |
 |---|---|---|
 | 0.1 | 2026-08-17 | Initial backward-from-end-state product definition: host-agnostic lifecycle control plane, product moat, boundaries, horizons, and measurable outcomes. |
 | 0.2 | 2026-08-18 | Added lifecycle-vs-browser task queue distinction; MVP capability status table with Available/Gate-blocked/Post-MVP; Tauri shell ownership clarified. |
+| 0.3 | 2026-08-19 | Added the post-MVP evidence-to-knowledge lifecycle, its event/worker/SessionStart boundaries, typed provenance and invalidation model, project-aware semantic fallback, and the two-branch checkpoint/development model. |
+| 0.4 | 2026-08-20 | Recorded delivered K0 contracts and atomic verified-source promotion separately from future K1–K4; fixed workers as host-scheduled one-shot CLIs; removed the branded proxy/account runtime from core while retaining neutral configured-provider discovery; kept final UJI corpus controls open. |
+| 0.5 | 2026-08-20 | Ratified evidence/knowledge/decision isolation, deterministic context compiler with bounded L1/L2 cache, lazy workspace/runtime ownership, website-first control room, historical-only Omni, and complete provider/model gateway removal while preserving implementation status as pending where unbuilt. |
+| 0.6 | 2026-08-21 | Corrected R3: orchestrate/submit seams are implemented, frozen capsule identity/compiler and native-host proof remain pending. Named Graphify implemented/tested code separately from open D8 acceptance without master-plan G2 shorthand. |

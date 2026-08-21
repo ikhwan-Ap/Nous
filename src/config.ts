@@ -7,7 +7,6 @@ import {
   Flame,
   Settings,
   ListTodo,
-  Users,
   Network,
   Package,
   type LucideIcon,
@@ -80,7 +79,6 @@ export const navGroups: NavGroup[] = [
     label: 'Advanced',
     items: [
       { id: 'control-room', label: 'Control Room', icon: Settings, path: '/control-room' },
-      { id: 'workers', label: 'Workers', icon: Users, path: '/workers' },
       { id: 'storage', label: 'Storage', icon: Database, path: '/storage' },
     ],
     advanced: true,
@@ -118,13 +116,12 @@ export interface PageMeta {
 const pageMeta: Record<string, PageMeta> = {
   '/': { title: 'Project Orientation', subtitle: 'Current project, projected lifecycle state, and next safe action' },
   '/chat': { title: 'Browser Workspace', subtitle: 'Task delegation remains visible; direct browser control is unavailable until the secure handshake closes' },
-  '/tasks': { title: 'Browser Task Queue', subtitle: 'Browser-task projection, ownership, evidence, and activity' },
+  '/tasks': { title: 'Browser Task Queue', subtitle: 'Browser-task projection and evidence' },
   '/control-room': { title: 'Control Room', subtitle: 'Task lifecycle and agent management' },
   '/health': { title: 'Health', subtitle: 'System health, governance gates, and service status' },
-  '/alerts': { title: 'Alerts', subtitle: 'Active alerts and triage actions' },
+  '/alerts': { title: 'Alerts', subtitle: 'Active alerts' },
   '/graphify': { title: 'Graphify Structure', subtitle: 'Code-structure hints tied to the current published digest; non-authoritative' },
-  '/artifacts': { title: 'Artifacts', subtitle: 'Evidence artifacts and promotion' },
-  '/workers': { title: 'Workers', subtitle: 'External worker status and health' },
+  '/artifacts': { title: 'Artifacts', subtitle: 'Evidence artifacts' },
   '/storage': { title: 'Storage', subtitle: 'Database tables and storage footprint' },
   '/smoke': { title: 'Release Checks', subtitle: 'Release readiness checklist and verdict' },
 };

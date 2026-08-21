@@ -80,16 +80,20 @@ function start(): void {
   run('pg_ctl', [
     '-D', DATA_DIR,
     '-l', join(DATA_DIR, 'server.log'),
-    '-o', `-p ${PORT} -c listen_addresses=127.0.0.1`,
+    '-o', `-p ${PORT} -c listen_addresses=${ACCEPTANCE_TARGET.host}`,
     '-w', 'start',
   ]);
-  run('createdb', ['-h', '127.0.0.1', '-p', String(PORT), '-U', SUPERUSER, DB]);
+  run('createdb', ['-h', ACCEPTANCE_TARGET.host, '-p', String(PORT), '-U', SUPERUSER, DB]);
   process.stdout.write(`started\n${ACCEPTANCE_URL_EXAMPLE}\n`);
 }
 
-function stop(): void {
+function stopCluster(): void {
   if (isRunning()) run('pg_ctl', ['-D', DATA_DIR, '-m', 'fast', '-w', 'stop']);
   rmSync(DATA_DIR, { recursive: true, force: true });
+}
+
+function stop(): void {
+  stopCluster();
   process.stdout.write('stopped and removed\n');
 }
 

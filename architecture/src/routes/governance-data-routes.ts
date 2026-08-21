@@ -85,7 +85,7 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
       json(req, res, ctx, 200, { sessions: rows.map((row) => ({ sessionToken: debug ? row.sessionToken : row.redactedToken, activeProject: row.activeProject, eventSource: row.eventSource, expiresAt: row.expiresAt })) });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (ctx.controlRoomDbUnavailable(err)) json(req, res, ctx, 200, { sessions: [], schemaReady: false, migrationRequired: 'architecture/db/migrations/2026-06-08_workspace_sessions_llm_metrics.sql', warning: msg });
+      if (ctx.controlRoomDbUnavailable(err)) json(req, res, ctx, 200, { sessions: [], schemaReady: false, warning: msg });
       else json(req, res, ctx, 503, { error: { message: msg }, sessions: [] });
     }
     return true;
@@ -184,7 +184,7 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
       json(req, res, ctx, 200, { logs: await ctx.riskLogs(ctx.databaseUrl, projectSlug, limit) });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (ctx.controlRoomDbUnavailable(err)) json(req, res, ctx, 200, { logs: [], schemaReady: false, migrationRequired: 'architecture/db/migrations/2026-06-08_workspace_sessions_llm_metrics.sql', warning: msg });
+      if (ctx.controlRoomDbUnavailable(err)) json(req, res, ctx, 200, { logs: [], schemaReady: false, warning: msg });
       else json(req, res, ctx, 503, { error: { message: msg }, logs: [] });
     }
     return true;

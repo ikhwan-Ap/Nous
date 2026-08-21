@@ -1,7 +1,7 @@
 // Alerts Page - Alert management and acknowledgement
 
 import { useEffect, useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { fetchWithAuth, withProjectSlug } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import type { AlertsResponse } from '@/types';
@@ -26,8 +26,6 @@ export function AlertsPage() {
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all');
   const [searchFilter, setSearchFilter] = useState('');
   const [page, setPage] = useState(1);
-  const [confirmBulkAck, setConfirmBulkAck] = useState(false);
-  const queryClient = useQueryClient();
   const limit = 15;
 
   const buildAlertsUrl = () => {
@@ -44,32 +42,6 @@ export function AlertsPage() {
     queryFn: () => fetchWithAuth<AlertsResponse>(buildAlertsUrl()),
     enabled: !!activeProject,
     staleTime: 30000,
-  });
-
-  const acknowledgeMutation = useMutation({
-    mutationFn: (id: string) =>
-      fetchWithAuth(`/api/alerts/${id}/acknowledge`, {
-        method: 'POST',
-        body: JSON.stringify({ acknowledgedBy: 'dashboard' }),
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['alerts'] });
-    },
-  });
-
-  const acknowledgeAllMutation = useMutation({
-    mutationFn: () =>
-      fetchWithAuth(
-        withProjectSlug('/api/alerts/acknowledge-all?status=open', activeProject),
-        {
-          method: 'POST',
-          body: JSON.stringify({ acknowledgedBy: 'dashboard-bulk' }),
-        }
-      ),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['alerts'] });
-      setConfirmBulkAck(false);
-    },
   });
 
   useEffect(() => {
@@ -165,15 +137,6 @@ export function AlertsPage() {
                 </SelectContent>
               </Select>
             </div>
-            {statusFilter === 'open' && kpis.open > 0 && (
-              <Button
-                variant="outline"
-                onClick={() => setConfirmBulkAck(true)}
-                disabled={acknowledgeAllMutation.isPending}
-              >
-                Acknowledge All ({kpis.open})
-              </Button>
-            )}
           </div>
         </CardContent>
       </Card>
@@ -217,15 +180,6 @@ export function AlertsPage() {
                       </p>
                     )}
                   </div>
-                  {alert.status === 'open' && (
-                    <Button
-                      size="sm"
-                      onClick={() => acknowledgeMutation.mutate(alert.id)}
-                      disabled={acknowledgeMutation.isPending}
-                    >
-                      Ack
-                    </Button>
-                  )}
                 </div>
               </CardContent>
             </Card>
@@ -261,32 +215,6 @@ export function AlertsPage() {
           </div>
         </CardContent>
       </Card>
-
-      {/* Confirm Bulk Ack Modal */}
-      {confirmBulkAck && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <Card className="w-full max-w-sm">
-            <CardContent className="pt-6 space-y-4">
-              <h3 className="font-semibold">Acknowledge all open alerts?</h3>
-              <p className="text-sm text-muted-foreground">
-                This will acknowledge {kpis.open} open alert(s) as dashboard-bulk. This action cannot be undone.
-              </p>
-              <div className="flex gap-2 justify-end">
-                <Button variant="outline" size="sm" onClick={() => setConfirmBulkAck(false)}>
-                  Cancel
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={() => acknowledgeAllMutation.mutate()}
-                  disabled={acknowledgeAllMutation.isPending}
-                >
-                  {acknowledgeAllMutation.isPending ? 'Acknowledging...' : 'Confirm'}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      )}
     </div>
   );
 }

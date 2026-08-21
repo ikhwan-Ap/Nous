@@ -8,7 +8,15 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { connectBrowser, navigateBrowser, clickElement, cancelSession } from '../engine.js';
+import { readFileSync } from 'node:fs';
+import { connectBrowser, navigateBrowser, clickElement, typeIntoElement, cancelSession } from '../engine.js';
+
+
+test('selection callback does not auto-create durable tasks from page instruction', () => {
+  const source = readFileSync(new URL('../engine.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /createTask|attachSelectionToTask/);
+});
+
 import { isUrlAllowed, stripSensitiveQueryParams } from '../url-policy.js';
 
 // ── RED 1: connectBrowser controlled-launch (no attach provenance) ──
@@ -57,45 +65,63 @@ test('clickElement rejects without sessionId', async () => {
 
 // ── RED 5: Mutation approval — scope + expiry ──
 
-test('navigateBrowser rejects expired approval', async () => {
+test('navigateBrowser rejects caller-minted expired approval without treating it as authority', async () => {
   const pastExpiry = new Date(Date.now() - 60_000).toISOString();
   const result = await navigateBrowser('http://localhost:3000', {
     sessionId: 's1', targetId: 't1',
     approval: { approvalId: 'app-1', origin: 'http://localhost:3000', expiresAt: pastExpiry },
   });
-  assert.equal(result.ok, false, 'must reject expired approval');
+  assert.equal(result.ok, false, 'must reject caller-minted approval');
   if (!result.ok) {
-    assert.equal(result.error.code, 'SESSION_APPROVAL_EXPIRED');
+    assert.equal(result.error.code, 'SESSION_APPROVAL_REQUIRED');
   }
 });
 
-test('navigateBrowser rejects origin mismatch', async () => {
+test('navigateBrowser rejects caller-minted origin without treating it as authority', async () => {
   const futureExpiry = new Date(Date.now() + 300_000).toISOString();
   const result = await navigateBrowser('http://localhost:3000', {
     sessionId: 's1', targetId: 't1',
     approval: { approvalId: 'app-1', origin: 'http://localhost:9999', expiresAt: futureExpiry },
   });
-  assert.equal(result.ok, false, 'must reject mismatched approval origin');
+  assert.equal(result.ok, false, 'must reject caller-minted approval');
   if (!result.ok) {
-    assert.equal(result.error.code, 'SESSION_APPROVAL_ORIGIN');
+    assert.equal(result.error.code, 'SESSION_APPROVAL_REQUIRED');
   }
 });
 
-test('clickElement rejects action scope mismatch (ponytail: validates session before approval, requiring real CDP for full test)', async () => {
-  // Approval action scope gating sits AFTER session/target resolution in engine.ts.
-  // Without a real CDP browser, session lookup fails before checkApproval can fire.
-  // Verified in integration: approval with action='navigate' passed to clickElement
-  // triggers SESSION_APPROVAL_SCOPE. Unit-level: we validate sessionId/targetId gating first.
-  const result = await clickElement('#btn', { sessionId: 's1', targetId: 't1' });
-  assert.equal(result.ok, false, 'clickElement rejects without valid session');
+test('clickElement rejects caller-minted approval instead of a false-green session miss', async () => {
+  const result = await clickElement('#btn', {
+    sessionId: 's1',
+    targetId: 't1',
+    approval: {
+      approvalId: 'app-1',
+      origin: 'http://localhost:3000',
+      action: 'click',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    },
+  });
+  assert.equal(result.ok, false, 'clickElement must not honor caller-minted approval');
   if (!result.ok) {
-    assert.equal(result.error.code, 'SESSION_NOT_FOUND', 'no session, approval rejected before session lookup');
+    assert.equal(result.error.code, 'SESSION_APPROVAL_REQUIRED');
   }
+});
+
+test('typeIntoElement rejects caller-minted approval', async () => {
+  const result = await typeIntoElement('#input', 'secret', {
+    sessionId: 's1',
+    targetId: 't1',
+    approval: {
+      approvalId: 'app-1',
+      origin: 'http://localhost:3000',
+      action: 'fill',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    },
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.error.code, 'SESSION_APPROVAL_REQUIRED');
 });
 
 test('navigateBrowser rejects without approval', async () => {
-  // No approval provided — engine.ts requires it unconditionally for mutations.
-  // ponytail: equivalent to the old pmApproved-alone test; engine has no pmApproved concept.
   const result = await navigateBrowser('http://localhost:3000', { sessionId: 's1', targetId: 't1' });
   assert.equal(result.ok, false, 'must reject without approval');
   if (!result.ok) {

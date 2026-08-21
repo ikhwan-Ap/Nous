@@ -21,15 +21,17 @@ export type AcceptanceTarget = {
 /** Exact throwaway target shared by the guard and local cluster runner. */
 export const ACCEPTANCE_TARGET: AcceptanceTarget = {
   scheme: 'postgresql',
-  host: 'localhost',
+  host: '127.0.0.1',
   port: 55433,
   database: 'nous_acceptance',
 };
 
 export const ACCEPTANCE_URL_EXAMPLE =
-  'postgresql://nous_acceptance:nous_acceptance_password@localhost:55433/nous_acceptance';
+  'postgresql://nous_acceptance:nous_acceptance_password@127.0.0.1:55433/nous_acceptance';
 
-const ACCEPTED_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+// The cluster binds 127.0.0.1 only. `localhost` is rejected because it may
+// resolve to ::1 first (observed on this Windows host); ::1 is not listening.
+const ACCEPTED_HOSTS = new Set(['127.0.0.1']);
 const ACCEPTED_SCHEMES = new Set(['postgres', 'postgresql']);
 
 export type AcceptanceUrlGuardResult =
@@ -130,7 +132,7 @@ export function validateAcceptanceDatabaseUrl(
   if (!ACCEPTED_HOSTS.has(parsed.host)) {
     return fail(
       'host_mismatch',
-      `NOUS_ACCEPTANCE_DATABASE_URL host must be one of ${[...ACCEPTED_HOSTS].join(', ')} (the local acceptance cluster binds to loopback). Got: ${parsed.host}`,
+      `NOUS_ACCEPTANCE_DATABASE_URL host must be ${ACCEPTANCE_TARGET.host} (the local acceptance cluster binds 127.0.0.1 only). Got: ${parsed.host}`,
     );
   }
   if (parsed.port !== ACCEPTANCE_TARGET.port) {

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
   ACCEPTANCE_TARGET,
@@ -7,8 +10,16 @@ import {
   validateAcceptanceDatabaseUrl,
 } from '../../../../scripts/acceptance/guard.js';
 import {
+  APPLIED_SCHEMA_MANIFEST,
+  POSTGRES_SUITES,
+  LOGIC_SUITES,
+  acquireRunLock,
+  armHarnessSession,
+  classifySuite,
   cleanAcceptanceSchema,
   orderMigrations,
+  summarizeProvenance,
+  verifyAppliedSchema,
 } from '../../../../scripts/acceptance/run-acceptance.js';
 import { childStdio } from '../../../../scripts/acceptance/local-pg.js';
 
@@ -17,6 +28,33 @@ test('acceptance harness is local-only and has no Docker dependency', () => {
   const runner = readFileSync(new URL('../../../../scripts/acceptance/run-acceptance.ts', import.meta.url), 'utf8');
   const readme = readFileSync(new URL('../../../../scripts/acceptance/README.md', import.meta.url), 'utf8');
   assert.doesNotMatch(`${guard}\n${runner}\n${readme}`, /docker|compose/i);
+});
+
+test('ordinary npm test does not invoke the acceptance harness or require PostgreSQL', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8')) as {
+    scripts: Record<string, string>;
+  };
+  assert.doesNotMatch(pkg.scripts.test, /run-acceptance|local-pg|NOUS_ACCEPTANCE_DATABASE_URL/);
+});
+
+test('harness never reads dotenv and blanks developer/worker URLs in child processes', () => {
+  const runner = readFileSync(new URL('../../../../scripts/acceptance/run-acceptance.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(runner, /from ['"]dotenv['"]|require\(['"]dotenv['"]\)/);
+  assert.match(runner, /NOUS_DATABASE_URL:\s*''/);
+  assert.match(runner, /NOUS_WORKER_DATABASE_URL:\s*''/);
+  // Skip/pass/fail counts are parsed from the TAP summary at the stdout tail.
+  assert.match(runner, /--test-reporter',\s*'tap'/);
+});
+
+test('CLI validates the acceptance URL before taking the run lock or connecting', () => {
+  const runner = readFileSync(new URL('../../../../scripts/acceptance/run-acceptance.ts', import.meta.url), 'utf8');
+  const main = runner.slice(runner.indexOf('async function main'));
+  // The live path (not --print-suite-plan) is marked by this comment.
+  const live = main.slice(main.indexOf('Fail-closed guard FIRST'));
+  const guardAt = live.indexOf('validateAcceptanceDatabaseUrl');
+  const lockAt = live.indexOf('acquireRunLock');
+  const connectAt = live.indexOf('runAcceptance');
+  assert.ok(guardAt >= 0 && lockAt > guardAt && connectAt > lockAt);
 });
 
 test('local PostgreSQL start detaches stdio so the launcher exits on Windows', () => {
@@ -74,6 +112,292 @@ test('migration order places artifact_registry CREATE before its same-day ALTERs
   // Everything else keeps plain filename order.
   assert.equal(ordered[0], '2026-06-25_advisor_job_persistence.sql');
   assert.equal(ordered[ordered.length - 1], '2026-07-02_decision_candidates.sql');
+});
+
+// --- Fix 1: real-PostgreSQL suites are reported apart from logic/mock suites ---
+
+test('only suites that open a real PostgreSQL connection are classified postgres', () => {
+  // Provenance must come from the suite source, not from a hand-kept list that
+  // can drift: a suite counts as PostgreSQL only if it reads the acceptance URL
+  // and constructs a pg client/pool.
+  for (const suite of POSTGRES_SUITES) {
+    const source = readFileSync(new URL(`../../../../${suite}`, import.meta.url), 'utf8');
+    assert.match(source, /NOUS_ACCEPTANCE_DATABASE_URL/, suite);
+    assert.match(source, /new pg\.(Client|Pool)|new (Client|Pool)\(/, suite);
+  }
+  for (const suite of LOGIC_SUITES) {
+    const source = readFileSync(new URL(`../../../../${suite}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /NOUS_ACCEPTANCE_DATABASE_URL/, suite);
+  }
+});
+
+test('print-suite-plan reports postgres and logic suites as distinct lists', async () => {
+  const { runAcceptance } = await import('../../../../scripts/acceptance/run-acceptance.js');
+  const output = await runAcceptance({}, ['--print-suite-plan']);
+  assert.equal(output.exitCode, 0);
+  const plan = JSON.parse(output.stdout) as {
+    postgresSuites: string[];
+    logicSuites: string[];
+    suites: string[];
+  };
+  assert.deepEqual(plan.postgresSuites, POSTGRES_SUITES);
+  assert.deepEqual(plan.logicSuites, LOGIC_SUITES);
+  assert.equal(plan.suites.length, POSTGRES_SUITES.length + LOGIC_SUITES.length);
+});
+
+test('the two suite classes are disjoint and cover the whole plan', () => {
+  assert.equal(POSTGRES_SUITES.some((s) => LOGIC_SUITES.includes(s)), false);
+  assert.ok(POSTGRES_SUITES.length > 0);
+  assert.ok(LOGIC_SUITES.length > 0);
+  for (const suite of [...POSTGRES_SUITES, ...LOGIC_SUITES]) {
+    assert.equal(classifySuite(suite), POSTGRES_SUITES.includes(suite) ? 'postgres' : 'logic');
+  }
+});
+
+test('provenance counts never call mock-only suites PostgreSQL acceptance', () => {
+  const summary = summarizeProvenance([
+    { name: POSTGRES_SUITES[0], provenance: 'postgres', status: 'pass', skipped: 0, assertions: 3 },
+    { name: LOGIC_SUITES[0], provenance: 'logic', status: 'pass', skipped: 0, assertions: 9 },
+  ]);
+  assert.equal(summary.postgres.total, 1);
+  assert.equal(summary.postgres.passed, 1);
+  assert.equal(summary.logic.total, 1);
+  // The headline claim is the PostgreSQL number alone — logic suites are never
+  // folded into it.
+  assert.equal(summary.postgres.total + summary.logic.total, 2);
+  assert.notEqual(summary.postgres.total, 2);
+});
+
+test('a PostgreSQL suite that only skipped is not counted as PostgreSQL evidence', () => {
+  // node --test exits 0 for an all-skipped file. Exit code alone would report
+  // "11 PostgreSQL suites passed" against no database at all.
+  const summary = summarizeProvenance([
+    { name: POSTGRES_SUITES[0], provenance: 'postgres', status: 'pass', skipped: 1, assertions: 0 },
+  ]);
+  assert.equal(summary.postgres.passed, 0);
+  assert.equal(summary.postgres.skipped, 1);
+  assert.equal(summary.postgres.executed, 0);
+  assert.equal(summary.honest, false);
+});
+
+test('a failed PostgreSQL suite is still honest evidence, not a skip', () => {
+  const summary = summarizeProvenance([
+    { name: POSTGRES_SUITES[0], provenance: 'postgres', status: 'fail', skipped: 0, assertions: 2 },
+  ]);
+  assert.equal(summary.postgres.failed, 1);
+  assert.equal(summary.postgres.executed, 1);
+  assert.equal(summary.honest, true);
+});
+
+test('logic-only provenance is not PostgreSQL acceptance evidence', () => {
+  const summary = summarizeProvenance([
+    { name: LOGIC_SUITES[0], provenance: 'logic', status: 'pass', skipped: 0, assertions: 9 },
+  ]);
+  assert.equal(summary.postgres.total, 0);
+  assert.equal(summary.postgres.executed, 0);
+  assert.equal(summary.honest, false);
+});
+
+test('a real run with only logic suites is refused before connecting', async () => {
+  const { runAcceptance } = await import('../../../../scripts/acceptance/run-acceptance.js');
+  const output = await runAcceptance({}, ['--suites', LOGIC_SUITES[0]]);
+  assert.equal(output.exitCode, 2);
+  assert.match(output.stderr, /postgres_suites_required/);
+  assert.equal(output.stdout, '');
+});
+
+test('runAcceptance refuses a missing URL before connecting', async () => {
+  const { runAcceptance } = await import('../../../../scripts/acceptance/run-acceptance.js');
+  const output = await runAcceptance({}, []);
+  assert.equal(output.exitCode, 1);
+  assert.match(output.stderr, /missing_acceptance_url/);
+  assert.equal(output.stdout, '');
+});
+
+test('harness session releases the lock and never stops a caller-owned cluster', async () => {
+  const signals = new EventEmitter();
+  let released = 0;
+  let signalled: string[] = [];
+  const session = armHarnessSession({
+    lock: { release: () => { released += 1; } },
+    signals,
+    onSignal: (signal) => { signalled.push(signal); },
+  });
+  session.release();
+  assert.equal(released, 1);
+  signals.emit('SIGINT');
+  signals.emit('SIGTERM');
+  assert.equal(released, 1);
+  assert.deepEqual(signalled, []);
+});
+
+test('SIGINT during a run releases the lock once and does not stop the cluster', async () => {
+  const signals = new EventEmitter();
+  let released = 0;
+  let signalled: string[] = [];
+  const session = armHarnessSession({
+    lock: { release: () => { released += 1; } },
+    signals,
+    onSignal: (signal) => { signalled.push(signal); },
+  });
+  signals.emit('SIGINT');
+  assert.equal(released, 1);
+  assert.deepEqual(signalled, ['SIGINT']);
+  session.release();
+  signals.emit('SIGTERM');
+  assert.equal(released, 1);
+  assert.deepEqual(signalled, ['SIGINT']);
+});
+
+test('runner does not import or call stopCluster', () => {
+  const runner = readFileSync(new URL('../../../../scripts/acceptance/run-acceptance.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(runner, /stopCluster/);
+});
+
+// --- Fix 2: applied-schema readback manifest ---
+
+test('applied-schema manifest names lifecycle authority objects only', () => {
+  assert.ok(APPLIED_SCHEMA_MANIFEST.tables.length > 0);
+  // Code-owned at test runtime, not created by migrations — must not be asserted.
+  assert.equal(APPLIED_SCHEMA_MANIFEST.tables.includes('browser_tasks'), false);
+  for (const table of ['projects', 'nous_events', 'artifact_registry', 'lifecycle_projection_state', 'graphify_build_state']) {
+    assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes(table), table);
+  }
+  // Minimal, not every object: the manifest is an authority subset.
+  assert.ok(APPLIED_SCHEMA_MANIFEST.tables.length <= 12);
+});
+
+test('applied-schema manifest includes Graphify prepared-receipt columns and not bootstrap-only nous_events fields', () => {
+  const columns = APPLIED_SCHEMA_MANIFEST.columns.map((c) => `${c.table}.${c.column}`);
+  assert.ok(columns.includes('graphify_build_state.prepared_fingerprint'));
+  assert.ok(columns.includes('graphify_build_state.prepared_digest'));
+  // These already exist in NOUS_EVENTS_SCHEMA_SQL bootstrap; asserting them
+  // cannot catch a no-op of 2026-08-14_lifecycle_event_idempotency.sql.
+  assert.equal(columns.includes('nous_events.idempotency_key'), false);
+  assert.equal(columns.includes('nous_events.project_id'), false);
+  assert.equal(columns.includes('nous_events.generation'), false);
+});
+
+test('schema readback fails when a conditional migration silently no-ops', async () => {
+  // artifact_registry.job_type comes from a same-day ALTER; batch_a_polish's
+  // CHECK needs it. A wrongly-ordered or skipped ALTER leaves the table present
+  // but the column missing — exactly the drift a table-only check misses.
+  const present = new Set(APPLIED_SCHEMA_MANIFEST.tables);
+  const columns = APPLIED_SCHEMA_MANIFEST.columns.filter(
+    (c) => !(c.table === 'artifact_registry' && c.column === 'job_type'),
+  );
+  const result = await verifyAppliedSchema({
+    query: async (sql: string, params?: unknown[]) => {
+      if (/to_regclass/.test(sql)) {
+        return { rows: [{ present: present.has(String(params?.[0])) }] };
+      }
+      return {
+        rows: columns
+          .filter((c) => c.table === String(params?.[0]))
+          .map((c) => ({ column_name: c.column })),
+      };
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.missingColumns, ['artifact_registry.job_type']);
+});
+
+test('schema readback passes when every manifest object is present', async () => {
+  const present = new Set(APPLIED_SCHEMA_MANIFEST.tables);
+  const result = await verifyAppliedSchema({
+    query: async (sql: string, params?: unknown[]) => {
+      if (/to_regclass/.test(sql)) {
+        return { rows: [{ present: present.has(String(params?.[0])) }] };
+      }
+      return {
+        rows: APPLIED_SCHEMA_MANIFEST.columns
+          .filter((c) => c.table === String(params?.[0]))
+          .map((c) => ({ column_name: c.column })),
+      };
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.missingTables, []);
+  assert.deepEqual(result.missingColumns, []);
+});
+
+test('schema readback reports a dropped authority table', async () => {
+  const result = await verifyAppliedSchema({
+    query: async (sql: string, params?: unknown[]) => {
+      if (/to_regclass/.test(sql)) {
+        return { rows: [{ present: String(params?.[0]) !== 'main_resume_deliveries' }] };
+      }
+      return {
+        rows: APPLIED_SCHEMA_MANIFEST.columns
+          .filter((c) => c.table === String(params?.[0]))
+          .map((c) => ({ column_name: c.column })),
+      };
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.missingTables, ['main_resume_deliveries']);
+});
+
+// --- Fix 3: migration dependency ordering fails clearly instead of silently ---
+
+test('migration ordering throws a clear error on an unconvergeable cycle', () => {
+  assert.throws(
+    () => orderMigrations(['a.sql', 'b.sql'], [['a.sql', 'b.sql'], ['b.sql', 'a.sql']]),
+    (err: Error) => {
+      assert.match(err.message, /migration_order_cycle/);
+      // Naming the participants is the point: a bare "did not converge" is not
+      // actionable.
+      assert.match(err.message, /a\.sql/);
+      assert.match(err.message, /b\.sql/);
+      return true;
+    },
+  );
+});
+
+test('migration ordering still converges for real transitive chains', () => {
+  const ordered = orderMigrations(
+    ['c.sql', 'b.sql', 'a.sql'],
+    [['a.sql', 'b.sql'], ['b.sql', 'c.sql']],
+  );
+  assert.deepEqual(ordered, ['c.sql', 'b.sql', 'a.sql']);
+});
+
+// --- Fix 4: one run at a time, cluster stopped on failure and on signals ---
+
+test('a second concurrent harness run is refused while the first holds the lock', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nous-acceptance-lock-'));
+  const lockPath = join(dir, 'run.lock');
+  try {
+    const first = acquireRunLock(lockPath);
+    assert.equal(first.ok, true);
+    const second = acquireRunLock(lockPath);
+    assert.equal(second.ok, false);
+    if (!second.ok) {
+      assert.equal(second.error, 'harness_already_running');
+      assert.match(second.message, /already running/i);
+    }
+    // Releasing lets the next run through — the lock is not a permanent tombstone.
+    if (first.ok) first.release();
+    const third = acquireRunLock(lockPath);
+    assert.equal(third.ok, true);
+    if (third.ok) third.release();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a stale lock from a dead process does not wedge the harness forever', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nous-acceptance-lock-'));
+  const lockPath = join(dir, 'run.lock');
+  try {
+    // PID 0 is never a live user process on either platform.
+    writeFileSync(lockPath, JSON.stringify({ pid: 0, startedAt: new Date().toISOString() }));
+    const result = acquireRunLock(lockPath);
+    assert.equal(result.ok, true);
+    if (result.ok) result.release();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 const DEV_URL = 'postgresql://postgres:password@localhost:5432/adsad';
@@ -168,18 +492,43 @@ test('guard accepts the exact acceptance URL', () => {
   }
 });
 
-test('guard accepts localhost and postgres:// variants of the exact target', () => {
-  const cases = [
-    { url: 'postgresql://nous_acceptance:nous_acceptance_password@localhost:55433/nous_acceptance', host: 'localhost' },
-    { url: 'postgres://nous_acceptance:nous_acceptance_password@127.0.0.1:55433/nous_acceptance', host: '127.0.0.1' },
-  ];
-  for (const { url, host } of cases) {
-    const result = validateAcceptanceDatabaseUrl({ acceptanceUrl: url });
-    assert.equal(result.ok, true, url);
-    if (result.ok) {
-      assert.equal(result.target.port, ACCEPTANCE_TARGET.port);
-      assert.equal(result.target.database, ACCEPTANCE_TARGET.database);
-      assert.equal(result.target.host, host);
-    }
+test('guard accepts postgres:// on 127.0.0.1, matching the cluster bind', () => {
+  const url = 'postgres://nous_acceptance:nous_acceptance_password@127.0.0.1:55433/nous_acceptance';
+  const result = validateAcceptanceDatabaseUrl({ acceptanceUrl: url });
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.target.host, '127.0.0.1');
+    assert.equal(result.target.port, ACCEPTANCE_TARGET.port);
+    assert.equal(result.target.database, ACCEPTANCE_TARGET.database);
   }
+});
+
+test('guard rejects localhost because it may resolve to ::1 while the cluster binds 127.0.0.1', () => {
+  const result = validateAcceptanceDatabaseUrl({
+    acceptanceUrl: 'postgresql://nous_acceptance:nous_acceptance_password@localhost:55433/nous_acceptance',
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.error, 'host_mismatch');
+});
+
+test('guard rejects ::1 because the cluster binds 127.0.0.1 only', () => {
+  const result = validateAcceptanceDatabaseUrl({
+    acceptanceUrl: 'postgresql://nous_acceptance:nous_acceptance_password@[::1]:55433/nous_acceptance',
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.error, 'host_mismatch');
+});
+
+test('canonical acceptance URL and cluster bind are 127.0.0.1', () => {
+  assert.equal(ACCEPTANCE_TARGET.host, '127.0.0.1');
+  assert.match(ACCEPTANCE_URL_EXAMPLE, /@127\.0\.0\.1:55433\/nous_acceptance/);
+  const localPg = readFileSync(new URL('../../../../scripts/acceptance/local-pg.ts', import.meta.url), 'utf8');
+  assert.match(localPg, /listen_addresses=\$\{ACCEPTANCE_TARGET\.host\}/);
+  const readme = readFileSync(new URL('../../../../scripts/acceptance/README.md', import.meta.url), 'utf8');
+  assert.doesNotMatch(readme, /@localhost:55433/);
+});
+
+test('UJI EKO-1 docs do not hardcode a generic project slug', () => {
+  const readme = readFileSync(new URL('../../../../scripts/acceptance/README.md', import.meta.url), 'utf8');
+  assert.doesNotMatch(readme, /NOUS_PROJECT_SLUG=hermes/);
 });

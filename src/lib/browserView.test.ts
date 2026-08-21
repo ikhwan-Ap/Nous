@@ -8,6 +8,9 @@ const srcDir = fileURLToPath(new URL('..', import.meta.url));
 
 const browserView = readFileSync(join(srcDir, 'components', 'chat', 'BrowserView.tsx'), 'utf8');
 const chatPage = readFileSync(join(srcDir, 'pages', 'ChatPage.tsx'), 'utf8');
+const tasksPage = readFileSync(join(srcDir, 'pages', 'tasks', 'index.tsx'), 'utf8');
+const alertsPage = readFileSync(join(srcDir, 'pages', 'alerts', 'index.tsx'), 'utf8');
+const pageMetaSource = readFileSync(join(srcDir, 'config.ts'), 'utf8');
 
 const forbiddenEverywhere = [
   'pmApproved',
@@ -56,4 +59,67 @@ test('Browser Workspace keeps task visibility without the removed direct-chat lo
 test('BrowserView exports a plain function component', async () => {
   const { BrowserView } = await import('../components/chat/BrowserView');
   assert.equal(typeof BrowserView, 'function');
+});
+
+test('tasks page is a read-only projection with no action authority or controls', () => {
+  for (const token of [
+    '/actions',
+    'pmApproved',
+    'runAction',
+    'canClaim',
+    'canRelease',
+    'canUpdate',
+    'Agent Config',
+    '>Claim<',
+    '>Release<',
+    'Mark ',
+    'PM-gated actions',
+  ]) {
+    assert.ok(!tasksPage.includes(token), `tasks page must not contain "${token}"`);
+  }
+});
+
+test('tasks empty state is a truthful read-only projection, not a selection-to-instruction workflow', async () => {
+  assert.equal(tasksPage.includes('converted to instructions'), false);
+  assert.equal(tasksPage.includes('Tasks are created when browser selections'), false);
+  assert.match(tasksPage, /read-only projection/);
+  assert.match(tasksPage, /trusted host/);
+  assert.match(tasksPage, /unavailable/);
+
+  const React = await import('react');
+  (globalThis as typeof globalThis & { React?: typeof React }).React = React;
+  const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
+  const { renderToString } = await import('react-dom/server');
+  const { TasksPage } = await import('../pages/tasks');
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(['browser-tasks-list', 'all'], { tasks: [], count: 0 });
+  const html = renderToString(
+    React.createElement(QueryClientProvider, { client }, React.createElement(TasksPage)),
+  );
+  assert.match(html, /read-only projection/);
+  assert.match(html, /trusted host workflow/);
+  assert.doesNotMatch(html, /converted to instructions/);
+});
+
+test('alerts page is read-only and has no acknowledgement mutations or controls', () => {
+  for (const token of [
+    'acknowledgeMutation',
+    'acknowledgeAllMutation',
+    'Acknowledge All',
+    '>Ack<',
+    'confirmBulkAck',
+    '/acknowledge',
+  ]) {
+    assert.ok(!alertsPage.includes(token), `alerts page must not contain "${token}"`);
+  }
+});
+
+test('read-only page metadata is truthful while Graphify stays non-authoritative', async () => {
+  const { getPageMeta } = await import('../config');
+  assert.equal(getPageMeta('/tasks').subtitle, 'Browser-task projection and evidence');
+  assert.equal(getPageMeta('/alerts').subtitle, 'Active alerts');
+  assert.equal(getPageMeta('/artifacts').subtitle, 'Evidence artifacts');
+  assert.match(getPageMeta('/graphify').subtitle, /structure/i);
+  assert.match(getPageMeta('/graphify').subtitle, /non-authoritative/i);
+  assert.ok(pageMetaSource.includes("'/graphify'"));
 });

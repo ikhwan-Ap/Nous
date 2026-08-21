@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'crypto';
 import { isAbsolute, join, relative, resolve } from 'path';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -20,6 +21,19 @@ import {
   computeRetentionUntil,
   type PersistResult,
 } from './executor-persistence-internal.js';
+import { nousBus } from '../events/bus.js';
+import { appendNousEvent } from '../events/store.js';
+import {
+  LIFECYCLE_CONTRACT_VERSION,
+  ID_RE,
+  validateEventEnvelope,
+  type LifecycleEventEnvelope,
+} from '../lifecycle/contracts.js';
+import type { EventPersistResult } from '../events/types.js';
+import { containsBareSecret } from '../security/redaction.js';
+
+export type ArtifactQueryClient = { query(sql: string, params?: unknown[]): Promise<{ rows: any[]; rowCount?: number }>; release?(): void };
+export type ArtifactPool = { connect(): Promise<ArtifactQueryClient> };
 
 // ── Deterministic artifact identity (idempotent registration) ───
 
@@ -222,6 +236,7 @@ export type ArtifactPointerInput = {
 };
 
 function isCanonicalProjectPointer(pointer: string, projectSlug: string): boolean {
+  if (typeof pointer !== 'string' || typeof projectSlug !== 'string') return false;
   if (pointer.length > 2048 || /[\x00-\x1f\x7f]/.test(pointer)) return false;
   const prefix = `nous://project/${projectSlug}/`;
   if (!pointer.startsWith(prefix)) return false;
@@ -251,33 +266,44 @@ function pointerMetadata(input: ArtifactPointerInput): Record<string, unknown> {
   };
 }
 
-export async function registerArtifactPointer(
-  input: ArtifactPointerInput,
-  poolOverride?: { connect(): Promise<any> },
+type InternalArtifactPointerInput = ArtifactPointerInput & { artifactId?: string };
+
+function validArtifactPointerInput(input: ArtifactPointerInput): boolean {
+  return (
+    /^[A-Za-z0-9_-]{1,80}$/.test(input.projectSlug)
+    && isCanonicalProjectPointer(input.pointer, input.projectSlug)
+    && !containsBareSecret(decodeURIComponent(input.pointer))
+    && /^[0-9a-f]{64}$/.test(input.digest)
+    && Number.isSafeInteger(input.byteSize)
+    && input.byteSize >= 0
+    && input.byteSize <= 256 * 1024
+    && /^[a-z_]{1,40}$/.test(input.artifactClass)
+    && (input.freshness === 'current' || input.freshness === 'stale_risk')
+  );
+}
+
+async function resolveExistingProjectId(client: ArtifactQueryClient, projectSlug: string): Promise<string | null> {
+  const result = await client.query(
+    'SELECT id FROM projects WHERE slug = $1 LIMIT 1',
+    [projectSlug],
+  );
+  return result.rows[0]?.id ? String(result.rows[0].id) : null;
+}
+
+/** Register a canonical pointer using the caller's already-open transaction client. */
+async function registerArtifactPointerWithClient(
+  input: InternalArtifactPointerInput,
+  client: ArtifactQueryClient,
+  projectId?: string,
 ): Promise<
   | { ok: true; artifactId: string; status: 'registered' | 'deduped' }
   | { ok: false; error: string }
 > {
-  if (
-    !/^[A-Za-z0-9_-]{1,80}$/.test(input.projectSlug)
-    || !isCanonicalProjectPointer(input.pointer, input.projectSlug)
-    || !/^[0-9a-f]{64}$/.test(input.digest)
-    || !Number.isSafeInteger(input.byteSize)
-    || input.byteSize < 0
-    || input.byteSize > 256 * 1024
-    || !/^[a-z_]{1,40}$/.test(input.artifactClass)
-  ) return { ok: false, error: 'invalid_artifact_pointer' };
-
-  const pool = poolOverride ?? await getPool();
-  if (!pool) return { ok: false, error: 'no_database_url' };
-  const artifactId = `art_${createHash('sha256').update(`${input.projectSlug}\0${input.pointer}\0${input.digest}`).digest('hex').slice(0, 32)}`;
-  let client: any = null;
+  if (!validArtifactPointerInput(input)) return { ok: false, error: 'invalid_artifact_pointer' };
   try {
-    client = await (pool as any).connect();
-    await client.query('BEGIN');
-    const project = await client.query('SELECT id FROM projects WHERE slug = $1 LIMIT 1', [input.projectSlug]);
-    const projectId = project.rows[0]?.id;
-    if (!projectId) throw new Error('project_not_registered');
+    const resolvedProjectId = projectId ?? await resolveExistingProjectId(client, input.projectSlug);
+    if (!resolvedProjectId) throw new Error('project_not_registered');
+    const artifactId = input.artifactId ?? `art_${createHash('sha256').update(`${input.projectSlug}\0${input.pointer}\0${input.digest}`).digest('hex').slice(0, 32)}`;
     const metadata = pointerMetadata(input);
     const inserted = await client.query(
       `INSERT INTO artifact_registry (
@@ -286,7 +312,7 @@ export async function registerArtifactPointer(
        ) VALUES ($1,$2,$3,$1,'lifecycle','canonical_pointer','promoted',$4,$5,$6,NULL,$7::jsonb)
        ON CONFLICT (id) DO NOTHING
        RETURNING id`,
-      [artifactId, projectId, input.projectSlug, input.pointer, input.digest, input.byteSize, JSON.stringify(metadata)],
+      [artifactId, resolvedProjectId, input.projectSlug, input.pointer, input.digest, input.byteSize, JSON.stringify(metadata)],
     );
     const persisted = await client.query(
       `SELECT project_slug, job_id, job_type, artifact_type, lifecycle_state,
@@ -313,13 +339,246 @@ export async function registerArtifactPointer(
       || storedMetadata?.trustLabel !== metadata.trustLabel
       || Object.keys(storedMetadata ?? {}).length !== Object.keys(metadata).length
     ) throw new ArtifactIdentityConflictError();
-    await client.query('COMMIT');
     return { ok: true, artifactId, status: insertedCountOf(inserted) ? 'registered' : 'deduped' };
   } catch (error) {
-    if (client) await client.query('ROLLBACK').catch(() => undefined);
+    return { ok: false, error: boundedRegistrationError(error) };
+  }
+}
+
+export type PromotionInput = ArtifactPointerInput & {
+  nousRoot: string;
+  projectId: string;
+  artifactId: string;
+  eventId: string;
+};
+
+export type PromotionDeps = {
+  now?: () => Date | string;
+  afterPreflight?: () => void | Promise<void>;
+};
+
+export async function registerArtifactPointer(
+  input: ArtifactPointerInput,
+  poolOverride?: { connect(): Promise<any> },
+): Promise<
+  | { ok: true; artifactId: string; status: 'registered' | 'deduped' }
+  | { ok: false; error: string }
+> {
+  if (!validArtifactPointerInput(input)) return { ok: false, error: 'invalid_artifact_pointer' };
+  const pool = poolOverride ?? await getPool();
+  if (!pool) return { ok: false, error: 'no_database_url' };
+  let client: ArtifactQueryClient | null = null;
+  try {
+    client = await pool.connect();
+    const currentClient = client!;
+    await currentClient.query('BEGIN');
+    const result = await registerArtifactPointerWithClient(input, currentClient);
+    if (!result.ok) {
+      if (result.error === 'artifact_identity_conflict') throw new ArtifactIdentityConflictError();
+      throw new Error(result.error);
+    }
+    await currentClient.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client?.query('ROLLBACK').catch(() => undefined);
     return { ok: false, error: boundedRegistrationError(error) };
   } finally {
-    if (client) client.release();
+    client?.release?.();
+  }
+}
+
+function canonicalArtifactPath(nousRoot: string, projectSlug: string, pointer: string): string | null {
+  if (!isCanonicalProjectPointer(pointer, projectSlug)) return null;
+  const prefix = `nous://project/${projectSlug}/`;
+  const match = /^(runtime|nous-workspace)\/([^?#]+)$/.exec(pointer.slice(prefix.length));
+  if (!match) return null;
+  let relativePath: string;
+  try {
+    relativePath = decodeURIComponent(match[2]);
+  } catch {
+    return null;
+  }
+  const root = resolve(nousRoot, 'projects', projectSlug, match[1]);
+  const absolute = resolve(root, ...relativePath.split(/[\\/]/));
+  const rel = relative(root, absolute);
+  const projectRel = relative(resolve(nousRoot, 'projects', projectSlug), absolute);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel) || !projectRel || projectRel.startsWith('..') || isAbsolute(projectRel)) return null;
+  return absolute;
+}
+
+function readVerifiedArtifact(nousRoot: string, input: PromotionInput): Buffer | null {
+  const absolute = canonicalArtifactPath(nousRoot, input.projectSlug, input.pointer);
+  if (!absolute) return null;
+  const prefix = `nous://project/${input.projectSlug}/`;
+  const kind = /^(runtime|nous-workspace)\//.exec(input.pointer.slice(prefix.length))?.[1];
+  if (!kind) return null;
+  const root = resolve(nousRoot, 'projects', input.projectSlug, kind);
+  const rel = relative(root, absolute);
+  try {
+    let current = resolve(nousRoot);
+    for (const segment of relative(resolve(nousRoot), absolute).split(/[\\/]/)) {
+      current = resolve(current, segment);
+      if (lstatSync(current).isSymbolicLink()) return null;
+    }
+    const stat = lstatSync(absolute);
+    if (!stat.isFile() || stat.isSymbolicLink()) return null;
+    const bytes = readFileSync(absolute);
+    if (bytes.length > 256 * 1024) return null;
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    return digest === input.digest && bytes.length === input.byteSize ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+function promotionEnvelope(input: PromotionInput, occurredAt: string): LifecycleEventEnvelope {
+  const sessionDigest = createHash('sha256').update(input.eventId).digest('hex').slice(0, 32);
+  return {
+    schemaVersion: LIFECYCLE_CONTRACT_VERSION,
+    idempotencyKey: input.eventId,
+    projectId: input.projectId,
+    sessionId: `artifact-promotion:${sessionDigest}`,
+    taskId: null,
+    runId: null,
+    hostEventId: input.eventId,
+    eventClass: 'ACTION_EVENT',
+    source: 'nous-worker',
+    type: 'lifecycle:artifact:promoted',
+    subject: { type: 'artifact', id: input.artifactId },
+    generation: 0,
+    trustLevel: 'canonical',
+    causationId: null,
+    correlationId: input.eventId,
+    occurredAt,
+    receivedAt: occurredAt,
+    payload: {
+      artifactId: input.artifactId,
+      projectSlug: input.projectSlug,
+      pointer: input.pointer,
+      digest: input.digest,
+      byteSize: input.byteSize,
+      artifactClass: input.artifactClass,
+      freshness: input.freshness,
+    },
+  };
+}
+
+function exactPromotionPayload(payload: unknown, expected: Record<string, unknown>): boolean {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  const actual = payload as Record<string, unknown>;
+  const expectedKeys = Object.keys(expected);
+  return Object.keys(actual).length === expectedKeys.length
+    && expectedKeys.every((key) => Object.hasOwn(actual, key) && actual[key] === expected[key]);
+}
+
+async function assertPromotionEventIdentity(
+  client: ArtifactQueryClient,
+  envelope: LifecycleEventEnvelope,
+  eventId: string,
+): Promise<void> {
+  const result = await client.query(
+    `SELECT id, project_id, event_type, event_class, source, subject_type, subject_id,
+            task_id, run_id, session_id, host_event_id, causation_id, correlation_id,
+            generation, trust_level, idempotency_key, payload
+       FROM nous_events WHERE idempotency_key = $1`,
+    [envelope.idempotencyKey],
+  );
+  const row = result.rows[0];
+  if (!row) throw new ArtifactIdentityConflictError();
+  const scalarMatches = [
+    [row.id, eventId],
+    [row.idempotency_key, envelope.idempotencyKey],
+    [row.project_id, envelope.projectId],
+    [row.event_type, envelope.type],
+    [row.event_class, envelope.eventClass],
+    [row.source, envelope.source],
+    [row.subject_type, envelope.subject.type],
+    [row.subject_id, envelope.subject.id],
+    [row.task_id ?? null, envelope.taskId ?? null],
+    [row.run_id ?? null, envelope.runId ?? null],
+    [row.session_id, envelope.sessionId],
+    [row.host_event_id, envelope.hostEventId],
+    [row.causation_id ?? null, envelope.causationId ?? null],
+    [row.correlation_id, envelope.correlationId],
+    [row.generation, envelope.generation],
+    [row.trust_level, envelope.trustLevel],
+  ];
+  if (scalarMatches.some(([actual, expected]) => String(actual) !== String(expected))) {
+    throw new ArtifactIdentityConflictError();
+  }
+  let payload = row.payload;
+  if (typeof payload === 'string') {
+    try { payload = JSON.parse(payload); } catch { throw new ArtifactIdentityConflictError(); }
+  }
+  if (!exactPromotionPayload(payload, envelope.payload)) throw new ArtifactIdentityConflictError();
+}
+
+export async function promoteVerifiedArtifact(
+  input: PromotionInput,
+  pool: ArtifactPool,
+  deps: PromotionDeps = {},
+): Promise<
+  | { ok: true; artifactId: string; eventId: string; inserted: boolean }
+  | { ok: false; error: string }
+> {
+  if (
+    !input || !validArtifactPointerInput(input)
+    || !ID_RE.test(input.projectId)
+    || !ID_RE.test(input.artifactId)
+    || !ID_RE.test(input.eventId)
+  ) return { ok: false, error: 'invalid_artifact_pointer' };
+  if (!readVerifiedArtifact(input.nousRoot, input)) return { ok: false, error: 'artifact_verification_failed' };
+  const timestamp = deps.now?.() ?? new Date();
+  const occurredAt = timestamp instanceof Date ? timestamp.toISOString() : String(timestamp);
+  const envelope = promotionEnvelope(input, occurredAt);
+  const validation = validateEventEnvelope(envelope);
+  if (!validation.ok) return { ok: false, error: 'invalid_artifact_pointer' };
+  await deps.afterPreflight?.();
+
+  let client: ArtifactQueryClient | null = null;
+  let began = false;
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+    began = true;
+    const projectId = await resolveExistingProjectId(client, input.projectSlug);
+    if (!projectId) throw new Error('project_not_registered');
+    if (projectId !== input.projectId) throw new Error('project_identity_mismatch');
+    if (!readVerifiedArtifact(input.nousRoot, input)) throw new Error('artifact_verification_failed');
+    const registration = await registerArtifactPointerWithClient(
+      { ...input, artifactId: input.artifactId },
+      client,
+      projectId,
+    );
+    if (!registration.ok) throw new Error(registration.error);
+    const event: EventPersistResult = await appendNousEvent(envelope, { client });
+    if (!event.ok) throw new Error(event.error);
+    if (event.status === 'deduped') {
+      await assertPromotionEventIdentity(client, envelope, event.eventId);
+    }
+    await client.query('COMMIT');
+    began = false;
+    if (event.status === 'success') {
+      try { nousBus.broadcast({ ...event.event, id: event.eventId }); } catch { /* durable commit already succeeded */ }
+    }
+    return {
+      ok: true,
+      artifactId: input.artifactId,
+      eventId: input.eventId,
+      inserted: event.status === 'success',
+    };
+  } catch (error) {
+    if (began) await client?.query('ROLLBACK').catch(() => undefined);
+    if (error instanceof ArtifactIdentityConflictError) {
+      return { ok: false, error: 'artifact_identity_conflict' };
+    }
+    if (error instanceof Error && error.message === 'artifact_verification_failed') {
+      return { ok: false, error: 'artifact_verification_failed' };
+    }
+    return { ok: false, error: 'artifact_registration_failed' };
+  } finally {
+
+    client?.release?.();
   }
 }
 

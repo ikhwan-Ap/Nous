@@ -60,7 +60,7 @@ export type AchievementCheckpointRequest = {
 };
 
 export type AchievementDeps = {
-  inspectPointer(pointer: EvidencePointer): Promise<
+  inspectPointer(pointer: EvidencePointer, projectSlug: string): Promise<
     | {
         ok: true;
         pointer: EvidencePointer;
@@ -152,7 +152,7 @@ export function createAchievementWorkerDeps(
     return { ok: true, revision: result.revision };
   });
   return {
-    inspectPointer: async (pointer) => {
+    inspectPointer: async (pointer, projectSlug) => {
       const gitMatch = /^git:\/\/([0-9a-fA-F]{7,64})$/.exec(pointer.uri);
       if (gitMatch) {
         const resolved = await resolveGitRev(gitMatch[1]);
@@ -173,7 +173,7 @@ export function createAchievementWorkerDeps(
         return { ok: false, error: `unsupported_achievement_pointer:${scheme}` };
       }
       const result: EvidenceInspectResult = await inspect(
-        { ...parsed.input, claimClass: 'historical' },
+        { ...parsed.input, claimClass: 'historical', projectSlug },
         {
           nousRoot: deps.nousRoot,
           artifactRegistry: deps.artifactRegistry,
@@ -346,7 +346,7 @@ export async function evaluateAchievement(
   ];
   let checkpointRef: Record<string, string> | null = null;
   for (const pointer of pointers) {
-    const inspected = await deps.inspectPointer(pointer);
+    const inspected = await deps.inspectPointer(pointer, input.projectSlug);
     if (!inspected.ok) return inspected;
     if (inspected.mustRevalidate !== true) {
       return { ok: false, error: `evidence_revalidation_contract_missing:${pointer.uri}` };
@@ -562,7 +562,7 @@ export async function achieveLifecyclePlanAtomic(
       await client.query('ROLLBACK').catch(() => undefined);
       throw error;
     }
-  }, deps.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '', deps.client);
+  }, deps.databaseUrl ?? process.env.NOUS_WORKER_DATABASE_URL ?? '', deps.client);
 
   if (!result.ok) {
     if (result.error.startsWith('achievement_validation:')) {
@@ -597,7 +597,7 @@ export async function achieveLifecyclePlanAtomic(
          WHERE idempotency_key = $1`,
         [result.value.projectionKey],
       );
-    }, deps.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '', deps.client);
+    }, deps.databaseUrl ?? process.env.NOUS_WORKER_DATABASE_URL ?? '', deps.client);
     return acknowledged.ok
       ? {
           ok: true,
@@ -621,7 +621,7 @@ export async function achieveLifecyclePlanAtomic(
        WHERE idempotency_key = $1`,
       [result.value.projectionKey, moved.error],
     );
-  }, deps.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '', deps.client);
+  }, deps.databaseUrl ?? process.env.NOUS_WORKER_DATABASE_URL ?? '', deps.client);
   return {
     ok: true,
     ...result.value,
@@ -692,7 +692,7 @@ export async function repairPendingWorkspaceProjections(
       await client.query('ROLLBACK').catch(() => undefined);
       throw error;
     }
-  }, deps.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '', deps.client);
+  }, deps.databaseUrl ?? process.env.NOUS_WORKER_DATABASE_URL ?? '', deps.client);
   return result.ok
     ? { ok: true, ...result.value }
     : { ok: false, error: 'workspace_projection_repair_failed' };

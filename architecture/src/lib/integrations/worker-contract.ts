@@ -1,7 +1,7 @@
 /**
  * Worker Contract — deterministic patch application and safe command execution.
  *
- * Shared by executor-pool.ts and external-worker execution lanes.
+ * Shared by executor-pool.ts execution lanes.
  * All functions are pure/deterministic — no LLM, no evidence lookup.
  */
 import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from 'fs';

@@ -282,7 +282,7 @@ export async function rebuildLifecycleProjection(
 > {
   if (!projectId) return { ok: false, error: 'missing_project_id' };
   const limit = Math.max(1, Math.min(opts.limit ?? 10_000, 100_000));
-  const databaseUrl = opts.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '';
+  const databaseUrl = opts.databaseUrl ?? process.env.NOUS_WORKER_DATABASE_URL ?? '';
   const result = await withNousEventClient(async (client) => {
     await client.query('BEGIN');
     try {
@@ -331,7 +331,7 @@ export async function projectPendingLifecycleEvents(opts: {
   client?: QueryClient;
 } = {}): Promise<{ ok: true; eventsProcessed: number; projectsUpdated: number } | { ok: false; error: string }> {
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
-  const databaseUrl = opts.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '';
+  const databaseUrl = opts.databaseUrl ?? process.env.NOUS_WORKER_DATABASE_URL ?? '';
   const result = await withNousEventClient(async (client) => {
     await client.query('BEGIN');
     try {

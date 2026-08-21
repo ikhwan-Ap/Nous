@@ -14,6 +14,10 @@ Current product documentation. No historical ledgers or superseded plans are adv
 | Document | Purpose |
 |---|---|
 | `architecture/NOUS_LIVING_ARCHITECTURE.md` | Current runtime architecture reference |
+| `architecture/NOUS_MULTI_PROJECT_CONTINUITY.md` | Multi-project continuity, workspace boundaries, outage, and worker scheduling |
+| `architecture/NOUS_EVIDENCE_SPEC.md` | Evidence deduplication, claim anchors, authority, confidentiality, invalidation, and supersession specification |
+| `architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md` | Multi-project mission interpretation, typed knowledge identity/granularity/freshness, and decision authority specification |
+| `architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md` | Deterministic context compiler, L1/L2 compiled-context cache, and Graphify structural integration specification |
 
 ## MCP reference
 

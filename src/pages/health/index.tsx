@@ -1,9 +1,7 @@
-// Health Page - System health, governance gates, n8n status
-
 import { useQuery } from '@tanstack/react-query';
 import { fetchWithAuth, withProjectSlug } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
-import type { HealthResponse, N8nStatus, GatesResponse } from '@/types';
+import type { HealthResponse, GatesResponse } from '@/types';
 import { KpiCard } from '@/components/shared/KpiCard';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ErrorAlert } from '@/components/shared/ErrorAlert';
@@ -33,11 +31,6 @@ export function HealthPage() {
     queryFn: () => fetchWithAuth<HealthResponse>('/api/health'),
   });
 
-  const n8nQuery = useQuery({
-    queryKey: ['n8n-status'],
-    queryFn: () => fetchWithAuth<N8nStatus>('/api/n8n/status'),
-  });
-
   const gatesQuery = useQuery({
     queryKey: ['gates', activeProject],
     queryFn: () =>
@@ -58,7 +51,6 @@ export function HealthPage() {
 
   return (
     <div className="space-y-6">
-      {/* KPI Row */}
       <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-5">
         <KpiCard label="Status" value={h?.status ?? 'Err'} icon={<Activity className="w-4 h-4" />} />
         <KpiCard label="Runtime" value={h?.runtime ?? 'Err'} icon={<Server className="w-4 h-4" />} />
@@ -68,10 +60,9 @@ export function HealthPage() {
           value={h?.autonomousExecution ? 'ON' : 'OFF'}
           icon={<Shield className="w-4 h-4" />}
         />
-        <KpiCard label="Project" value={activeProject} />
+        <KpiCard label="Project" value={activeProject ?? 'Unavailable'} />
       </div>
 
-      {/* Gate Status */}
       <Card>
         <CardHeader>
           <CardTitle>Gate Status</CardTitle>
@@ -86,7 +77,6 @@ export function HealthPage() {
             />
           ) : gatesQuery.data ? (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {/* Global Gates */}
               <div>
                 <h3 className="font-semibold mb-3">Global</h3>
                 {gatesQuery.data.global?.length > 0 ? (
@@ -119,7 +109,6 @@ export function HealthPage() {
                 )}
               </div>
 
-              {/* Project Gates */}
               <div>
                 <h3 className="font-semibold mb-3">Project: {activeProject}</h3>
                 {gatesQuery.data.project?.length > 0 ? (
@@ -158,7 +147,6 @@ export function HealthPage() {
         </CardContent>
       </Card>
 
-      {/* Active Assistant Layers */}
       <Card>
         <CardHeader>
           <CardTitle>Active Assistant Layers</CardTitle>
@@ -180,7 +168,6 @@ export function HealthPage() {
         </CardContent>
       </Card>
 
-      {/* Server Note */}
       {h?.note && (
         <Card>
           <CardHeader>
@@ -191,118 +178,6 @@ export function HealthPage() {
           </CardContent>
         </Card>
       )}
-
-      {/* n8n Workflows */}
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <CardTitle>n8n Workflows</CardTitle>
-            {n8nQuery.data && (
-              <StatusBadge
-                status={n8nQuery.data.n8nOnline ? 'n8n online' : 'n8n offline'}
-                variant={n8nQuery.data.n8nOnline ? 'success' : 'error'}
-              />
-            )}
-          </div>
-        </CardHeader>
-        <CardContent>
-          {n8nQuery.isLoading ? (
-            <LoadingSkeleton type="table" count={4} />
-          ) : n8nQuery.isError ? (
-            <ErrorAlert
-              title="n8n Error"
-              message={n8nQuery.error?.message || 'Unknown error'}
-            />
-          ) : n8nQuery.data ? (
-            <div className="space-y-4">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Metric</TableHead>
-                    <TableHead>Value</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  <TableRow>
-                    <TableCell>Online</TableCell>
-                    <TableCell>
-                      <StatusBadge
-                        status={n8nQuery.data.n8nOnline ? 'Yes' : 'No'}
-                        variant={n8nQuery.data.n8nOnline ? 'success' : 'error'}
-                      />
-                    </TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell>API Key Configured</TableCell>
-                    <TableCell>
-                      <StatusBadge
-                        status={n8nQuery.data.apiKeyConfigured ? 'Yes' : 'No'}
-                        variant={n8nQuery.data.apiKeyConfigured ? 'success' : 'error'}
-                      />
-                    </TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell>Total Workflows</TableCell>
-                    <TableCell>{n8nQuery.data.totalWorkflows ?? '-'}</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell>Active</TableCell>
-                    <TableCell>{n8nQuery.data.activeWorkflows ?? '-'}</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell>Inactive</TableCell>
-                    <TableCell>{n8nQuery.data.inactiveWorkflows ?? '-'}</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell>Missing Expected</TableCell>
-                    <TableCell>
-                      {n8nQuery.data.missingWorkflows?.length ?? 0}
-                    </TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell>Checked At</TableCell>
-                    <TableCell className="text-xs">
-                      {n8nQuery.data.checkedAt ?? '-'}
-                    </TableCell>
-                  </TableRow>
-                </TableBody>
-              </Table>
-
-              {n8nQuery.data.workflows &&
-                n8nQuery.data.workflows.length > 0 && (
-                  <>
-                    <h3 className="font-semibold">Workflows</h3>
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Name</TableHead>
-                          <TableHead>Status</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {n8nQuery.data.workflows.map((wf) => (
-                          <TableRow key={wf.name}>
-                            <TableCell className="font-medium">{wf.name}</TableCell>
-                            <TableCell>
-                              <StatusBadge
-                                status={wf.active ? 'Active' : 'Inactive'}
-                                variant={wf.active ? 'success' : 'inactive'}
-                              />
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </>
-                )}
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              Click reload to fetch n8n status
-            </p>
-          )}
-        </CardContent>
-      </Card>
     </div>
   );
 }

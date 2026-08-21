@@ -1,7 +1,7 @@
 /**
  * runtime-config.ts — Centralized defaults and env parsing for Nous runtime.
  *
- * Stops spreading defaults across server/gateway/MCP files.
+ * Stops spreading defaults across server/MCP files.
  * All env vars with defaults are declared HERE. Consumer files import
  * defaults + schema from this single source.
  *
@@ -14,7 +14,7 @@ import { z } from 'zod';
 
 export const DEFAULTS = {
   PROJECT_SLUG:       'nous',
-  V2_PORT:            '8731',
+  V2_PORT:            '4500',
   V2_BIND:            '127.0.0.1',
   N8N_BASE_URL:       'http://127.0.0.1:5678',
   RATE_LIMIT_PER_MIN: '60',
@@ -39,7 +39,7 @@ export const sharedEnvSchema = z.object({
 // ── Server-specific env schema ──────────────────────────────────────────
 
 export const serverEnvSchema = sharedEnvSchema.extend({
-  NOUS_V2_PORT:                    z.string().optional().default(DEFAULTS.V2_PORT),
+  NOUS_V2_PORT:                    z.string().regex(/^\d{1,5}$/).refine((port) => Number(port) > 0 && Number(port) <= 65535).optional().default(DEFAULTS.V2_PORT),
   NOUS_V2_BIND:                    z.string().optional().default(DEFAULTS.V2_BIND),
   NOUS_V2_API_TOKEN:               z.string().min(32, 'NOUS_V2_API_TOKEN is required and must be at least 32 characters'),
   NOUS_V2_ALLOWED_ORIGIN:          z.string().optional().default(''),

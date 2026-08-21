@@ -40,27 +40,6 @@ export type DurableExecutorResult = {
   omitted: { patches: number; commands: number; artifacts: number };
 };
 
-export type DurableExternalWorkerEvidence = {
-  schemaVersion: '1';
-  batchId: string;
-  role: string;
-  tool: string;
-  model: string;
-  commandDigest: string;
-  argsDigest: string;
-  exitCode: number | null;
-  durationMs: number;
-  stdoutBytes: number;
-  stderrBytes: number;
-  outputDigest: string;
-  signalCount: number;
-  signalDigest: string;
-  parseStatus: 'ok' | 'error';
-  verdict?: string;
-  confidence?: number;
-  errorCode: string | null;
-};
-
 const MAX_ITEMS = 50;
 const MAX_PATH_CHARS = 500;
 const DIGEST_RE = /^[a-f0-9]{64}$/;
@@ -179,38 +158,6 @@ export function projectDurableExecutorResult(value: unknown): DurableExecutorRes
       omitted: { patches: patches.length, commands: commands.length, artifacts: artifacts.length },
     });
   }
-}
-
-export function projectDurableExternalWorkerEvidence(value: unknown): DurableExternalWorkerEvidence {
-  const evidence = object(value);
-  const batch = object(evidence.batch);
-  const parsed = object(evidence.parsed);
-  const contract = object(parsed.contract);
-  const stdout = text(evidence.stdout ?? evidence.stdoutTail);
-  const stderr = text(evidence.stderr ?? evidence.stderrTail);
-  const signals = digestSignals(stdout, stderr);
-  return finalize({
-    schemaVersion: '1',
-    batchId: text(batch.id).slice(0, 160),
-    role: text(batch.role).slice(0, 80),
-    tool: text(batch.tool).slice(0, 80),
-    model: text(batch.model).slice(0, 160),
-    commandDigest: sha256(text(evidence.command)),
-    argsDigest: sha256(JSON.stringify(Array.isArray(evidence.args) ? evidence.args : [])),
-    exitCode: evidence.exitCode === null ? null : int(evidence.exitCode, -1),
-    durationMs: Math.max(0, int(evidence.durationMs)),
-    stdoutBytes: Buffer.byteLength(stdout, 'utf8'),
-    stderrBytes: Buffer.byteLength(stderr, 'utf8'),
-    outputDigest: sha256(`${stdout.length}:${stdout}${stderr.length}:${stderr}`),
-    signalCount: signals.count,
-    signalDigest: signals.digest,
-    parseStatus: parsed.ok === true ? 'ok' : 'error',
-    ...(parsed.ok === true ? {
-      verdict: text(contract.verdict).slice(0, 40),
-      confidence: Number.isFinite(contract.confidence) ? Number(contract.confidence) : 0,
-    } : {}),
-    errorCode: evidence.exitCode === 0 ? null : 'external_worker_failed',
-  });
 }
 
 export function digestLabel(value: string): string {

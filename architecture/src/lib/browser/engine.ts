@@ -6,12 +6,11 @@ import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { generateNonce, INJECTED_SELECT_UI_SCRIPT } from './inject.js';
 import { captureEvidentiaryDigest, buildSummary } from './evidence.js';
-import { attachSelectionToTask, insertSelection } from './store.js';
+import { insertSelection } from './store.js';
 import { emitNousEvent } from '../events/emit.js';
-import { createTask } from '../browser-tasks/store.js';
 import { browserError, BrowserToolFailure } from './errors.js';
 import { isUrlAllowed, stripSensitiveQueryParams } from './url-policy.js';
-import type { BrowserConnectOptions, BrowserSelectionInput, BrowserToolError, MutationApproval } from './types.js';
+import type { BrowserConnectOptions, BrowserDisconnectOptions, BrowserSelectionInput, BrowserToolError, MutationApproval } from './types.js';
 
 // ── Session ceiling (configurable, bounded) ──
 
@@ -46,11 +45,15 @@ export function releaseSessionSlot(): void {
   if (_reservedSessions > 0) _reservedSessions--;
 }
 
+export function releaseSessionSlotAfter(cleanup: Promise<void>): Promise<void> {
+  return cleanup.finally(releaseSessionSlot).catch(() => {});
+}
+
 // ── Runtime stores ──
 
 interface StoredTarget { targetId: string; page: Page; url: string }
 interface StoredSession {
-  sessionId: string; context: BrowserContext; browser: Browser | null; page: Page;
+  sessionId: string; projectSlug: string; context: BrowserContext; browser: Browser | null; page: Page;
   profileDir: string; targets: Map<string, StoredTarget>;
   connectedAt: Date; nonce: string; cancelled: boolean;
 }
@@ -122,10 +125,11 @@ function unlock(targetId: string, lockOwner: string): void { const owner = targe
 
 // ── Lookup ──
 
-function reqSession(sid: string): StoredSession {
+function reqSession(sid: string, projectSlug?: string): StoredSession {
   const s = sessions.get(sid);
   if (!s) throw new BrowserToolFailure('SESSION_NOT_FOUND', `Session ${sid} not found`, 'reqSession');
   if (s.cancelled) throw new BrowserToolFailure('SESSION_CANCELLED', `Session ${sid} cancelled`, 'reqSession');
+  if (!projectSlug || s.projectSlug !== projectSlug) throw new BrowserToolFailure('SESSION_NOT_FOUND', `Session ${sid} is not available in this project`, 'reqSession');
   return s;
 }
 function reqTarget(s: StoredSession, tid: string): StoredTarget {
@@ -138,16 +142,10 @@ function reqTarget(s: StoredSession, tid: string): StoredTarget {
 function checkSignal(s?: AbortSignal, w?: string): void {
   if (s?.aborted) throw new BrowserToolFailure('SESSION_CANCELLED', 'Cancelled', w ?? 'checkSignal');
 }
-function checkApproval(a?: MutationApproval, act?: string, url?: string, w?: string): void {
-  if (!a?.approvalId) throw new BrowserToolFailure('SESSION_APPROVAL_REQUIRED', 'Mutation requires approval (approvalId+origin+expiry)', w ?? 'checkApproval');
-  const e = new Date(a.expiresAt).getTime();
-  if (isNaN(e) || Date.now() > e) throw new BrowserToolFailure('SESSION_APPROVAL_EXPIRED', `Approval ${a.approvalId} expired`, w ?? 'checkApproval');
-  if (act && a.action && a.action !== act) throw new BrowserToolFailure('SESSION_APPROVAL_SCOPE', `Approval scoped to "${a.action}", not "${act}"`, w ?? 'checkApproval');
-  if (url) {
-    try { const o = new URL(url); const oo = `${o.protocol}//${o.hostname}${o.port?`:${o.port}`:''}`;
-      if (a.origin !== oo) throw new BrowserToolFailure('SESSION_APPROVAL_ORIGIN', `Origin "${oo}" != approval "${a.origin}"`, w ?? 'checkApproval'); }
-    catch (e) { if (e instanceof BrowserToolFailure) throw e; throw new BrowserToolFailure('SESSION_APPROVAL_ORIGIN', `Invalid URL: ${url}`, w ?? 'checkApproval'); }
-  }
+function checkApproval(_a?: MutationApproval, _act?: string, _url?: string, w?: string): void {
+  // Caller-minted approval is not authority. HTTP mutations are disabled until a
+  // server-owned scoped approval exists; engine mutations fail closed the same way.
+  throw new BrowserToolFailure('SESSION_APPROVAL_REQUIRED', 'Mutation requires server-owned approval', w ?? 'checkApproval');
 }
 
 // ── Connect ──
@@ -156,6 +154,7 @@ export async function connectBrowser(opts: BrowserConnectOptions): Promise<{ ok:
   const legacy = ['host', 'port', 'wsEndpoint', 'controlledMarker'].filter(k => (opts as unknown as Record<string, unknown>)?.[k] !== undefined);
   if (legacy.length) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', `Attach arguments are not accepted: ${legacy.join(', ')}. The server launches and owns the browser.`, 'connectBrowser') };
   if (!opts?.nousRoot || typeof opts.nousRoot !== 'string') return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'nousRoot required (server-owned)', 'connectBrowser') };
+  if (!opts?.projectSlug || typeof opts.projectSlug !== 'string' || !opts.projectSlug.trim()) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'projectSlug required (host-owned)', 'connectBrowser') };
 
   // Check ceiling before any resource allocation
   const slot = reserveSessionSlot();
@@ -221,7 +220,7 @@ export async function connectBrowser(opts: BrowserConnectOptions): Promise<{ ok:
     await page.exposeFunction('__nousSelectCallback', async (p: any) => {
       if (p?.token !== nonce) return;
       try {
-        await handleSelection(p, opts.nousRoot, opts.projectSlug ?? 'nous', sessionId, targetId);
+        await handleSelection(p, opts.projectSlug, sessionId, targetId);
       } catch (e) {
         // Bounded diagnostic: code + session/target IDs only, no exception message
         const code = (e instanceof BrowserToolFailure) ? e.browserError.code : 'SELECTION_CALLBACK_FAILED';
@@ -235,28 +234,24 @@ export async function connectBrowser(opts: BrowserConnectOptions): Promise<{ ok:
   }
 
   const targets = new Map<string, StoredTarget>([[targetId, { targetId, page, url: targetUrl }]]);
-  sessions.set(sessionId, { sessionId, context, browser, page, profileDir, targets, connectedAt: new Date(), nonce, cancelled: false });
+  sessions.set(sessionId, { sessionId, projectSlug: opts.projectSlug, context, browser, page, profileDir, targets, connectedAt: new Date(), nonce, cancelled: false });
 
   emitNousEvent({ eventType: 'browser:selection:created', source: 'browser-engine', subjectType: 'browser_selection', subjectId: sessionId, sessionId, payload: { sessionId, targetCount: 1, targets: [{ targetId, url: stripSensitiveQueryParams(targetUrl) }] } }).catch(()=>{});
 
   // ponytail: one target per session is the deliberate MVP ceiling; add multi-target
   // binding when a PM-approved flow needs more than one owned tab.
-  return { ok: true, sessionId, targets: [{ targetId, url: targetUrl, type: 'page' }] };
+  return { ok: true, sessionId, targets: [{ targetId, url: stripSensitiveQueryParams(targetUrl) ?? targetUrl, type: 'page' }] };
 }
 
-async function handleSelection(p: { selector: string; textContent?: string; outerHtml?: string; boundingRect?: Record<string,unknown>; pageUrl?: string; pageTitle?: string; viewport?: Record<string,unknown>; instruction?: string }, root: string, slug: string, sid: string, tid: string): Promise<void> {
-  const session = reqSession(sid); const target = reqTarget(session, tid);
+async function handleSelection(p: { selector: string; textContent?: string; outerHtml?: string; boundingRect?: Record<string,unknown>; pageUrl?: string; pageTitle?: string; viewport?: Record<string,unknown>; instruction?: string }, projectSlug: string, sid: string, tid: string): Promise<void> {
+  const session = reqSession(sid, projectSlug); const target = reqTarget(session, tid);
   let textDigest = '', domDigest = '';
   try { const d = await captureEvidentiaryDigest(target.page as any, target.page.url()); textDigest = d.textDigest; domDigest = d.domDigest; } catch {}
-  const input: BrowserSelectionInput = { selector: p.selector, textContent: null, outerHtml: null, boundingRect: p.boundingRect ?? null, pageUrl: p.pageUrl ?? null, pageTitle: p.pageTitle ?? null, viewport: p.viewport ?? null, sourceFileCandidates: [], evidencePaths: { text_digest: textDigest, dom_digest: domDigest }, sessionId: sid };
+  const input: BrowserSelectionInput = { projectSlug, selector: p.selector, textContent: null, outerHtml: null, boundingRect: p.boundingRect ?? null, pageUrl: p.pageUrl ?? null, pageTitle: p.pageTitle ?? null, viewport: p.viewport ?? null, sourceFileCandidates: [], evidencePaths: { text_digest: textDigest, dom_digest: domDigest }, sessionId: sid };
   const r = await insertSelection(input);
   if (!r.ok) throw new BrowserToolFailure(r.error.code, r.error.message, r.error.where, r.error.hint, r.error.details);
   const safePageUrl = stripSensitiveQueryParams(r.selection.pageUrl);
   emitNousEvent({ eventType: 'browser:selection:created', source: 'browser-engine', subjectType: 'browser_selection', subjectId: r.selection.id, sessionId: sid, payload: { selectionId: r.selection.id, selector: r.selection.selector, summary: buildSummary(r.selection.selector, safePageUrl, r.selection.pageTitle), textDigest, domDigest } }).catch(()=>{});
-  if (p.instruction?.trim()) {
-    const tr = await createTask({ selectionId: r.selection.id, instruction: p.instruction.trim(), createdBy: 'browser-bubble', priority: 'normal', projectSlug: slug });
-    if (tr.ok) attachSelectionToTask(r.selection.id, tr.task.id).catch(()=>{});
-  }
 }
 
 // ── Disconnect / cancel ──
@@ -273,10 +268,12 @@ function dropSession(sid: string): StoredSession | undefined {
   return s;
 }
 
-export async function disconnectBrowser(opts: { sessionId: string }): Promise<{ ok: true } | { ok: false; error: BrowserToolError }> {
-  if (!opts?.sessionId || !opts.sessionId.trim()) {
-    return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'sessionId is required for disconnect', 'disconnectBrowser') };
+export async function disconnectBrowser(opts: BrowserDisconnectOptions): Promise<{ ok: true } | { ok: false; error: BrowserToolError }> {
+  if (!opts?.sessionId || !opts.sessionId.trim() || !opts?.projectSlug || !opts.projectSlug.trim()) {
+    return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'sessionId and projectSlug are required for disconnect', 'disconnectBrowser') };
   }
+  const existing = sessions.get(opts.sessionId);
+  if (!existing || existing.projectSlug !== opts.projectSlug) return { ok: false, error: browserError('SESSION_NOT_FOUND', `Session ${opts.sessionId} not found`, 'disconnectBrowser') };
   const s = dropSession(opts.sessionId);
   if (!s) return { ok: false, error: browserError('SESSION_NOT_FOUND', `Session ${opts.sessionId} not found`, 'disconnectBrowser') };
   await teardown(s);
@@ -300,7 +297,7 @@ export function drainAllBrowsersForShutdown(): Promise<void> {
   const teardowns: Promise<void>[] = [];
   for (const sid of [...sessions.keys()]) {
     const s = dropSession(sid);
-    if (s) { teardowns.push(teardown(s).then(() => releaseSessionSlot()).catch(() => {})); }
+    if (s) teardowns.push(releaseSessionSlotAfter(teardown(s)));
   }
   sessions.clear();
   targetLocks.clear();
@@ -315,7 +312,7 @@ export function drainAllBrowsersForShutdown(): Promise<void> {
  */
 export function cancelSession(sid: string): void {
   const s = dropSession(sid);
-  if (s) { void teardown(s).then(() => releaseSessionSlot()).catch(() => {}); }
+  if (s) void releaseSessionSlotAfter(teardown(s));
 }
 
 /** Abort-driven cancel with a listener removed in finally (a precheck alone cannot interrupt). */
@@ -329,7 +326,7 @@ function onAbortCancel(sid: string, signal?: AbortSignal): () => void {
 
 // ── Actions ──
 
-export async function navigateBrowser(url: string, opts?: { sessionId?: string; targetId?: string; approval?: MutationApproval; signal?: AbortSignal }): Promise<{ ok: true; url: string; title: string } | { ok: false; error: BrowserToolError }> {
+export async function navigateBrowser(url: string, opts?: { sessionId?: string; targetId?: string; projectSlug?: string; approval?: MutationApproval; signal?: AbortSignal }): Promise<{ ok: true; url: string; title: string } | { ok: false; error: BrowserToolError }> {
   if (!url) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'url required', 'navigateBrowser') };
   if (!isUrlAllowed(url)) return { ok: false, error: browserError('BROWSER_URL_BLOCKED', 'URL blocked', 'navigateBrowser') };
   if (!opts?.sessionId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'sessionId required', 'navigateBrowser') };
@@ -337,78 +334,82 @@ export async function navigateBrowser(url: string, opts?: { sessionId?: string; 
   try { checkSignal(opts.signal, 'navigateBrowser'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
   try { checkApproval(opts.approval, 'navigate', url, 'navigateBrowser'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
   let sess: StoredSession; let tgt: StoredTarget;
-  try { sess = reqSession(opts.sessionId!); tgt = reqTarget(sess, opts.targetId!); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  try { sess = reqSession(opts.sessionId!, opts.projectSlug); tgt = reqTarget(sess, opts.targetId!); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
   const off = onAbortCancel(opts.sessionId, opts.signal);
   try {
     lock(opts.targetId, opts.sessionId, 'navigateBrowser');
     await tgt.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
     const actualUrl = tgt.page.url();
-    if (opts.approval) { try { const ap = new URL(actualUrl); const ao = `${ap.protocol}//${ap.hostname}${ap.port?`:${ap.port}`:''}`; if (ao !== opts.approval.origin) throw new BrowserToolFailure('SESSION_REDIRECT_BLOCKED', `Redirect to "${ao}" != "${opts.approval.origin}"`, 'navigateBrowser'); } catch (e: any) { if (e.name==='BrowserToolFailure') throw e; throw new BrowserToolFailure('SESSION_REDIRECT_BLOCKED', `Bad post-nav URL: ${actualUrl}`, 'navigateBrowser'); } }
-    return { ok: true, url: actualUrl, title: await tgt.page.title() };
+    return { ok: true, url: stripSensitiveQueryParams(actualUrl) ?? actualUrl, title: await tgt.page.title() };
   } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; if (opts.signal?.aborted) return { ok: false, error: browserError('SESSION_CANCELLED', 'Cancelled', 'navigateBrowser') }; return { ok: false, error: browserError('BROWSER_ACTION_FAILED', (e as Error).message, 'navigateBrowser') }; }
   finally { off(); unlock(opts.targetId, opts.sessionId); }
 }
 
-export async function clickElement(selector: string, opts?: { sessionId?: string; targetId?: string; approval?: MutationApproval; signal?: AbortSignal }): Promise<{ ok: true; selector: string } | { ok: false; error: BrowserToolError }> {
+export async function clickElement(selector: string, opts?: { sessionId?: string; targetId?: string; projectSlug?: string; approval?: MutationApproval; signal?: AbortSignal }): Promise<{ ok: true; selector: string } | { ok: false; error: BrowserToolError }> {
   if (!selector) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'selector required', 'clickElement') };
   if (!opts?.sessionId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'sessionId required', 'clickElement') };
   if (!opts?.targetId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'targetId required', 'clickElement') };
   try { checkSignal(opts.signal, 'clickElement'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  try { checkApproval(opts.approval, 'click', undefined, 'clickElement'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
   let sess: StoredSession; let tgt: StoredTarget;
-  try { sess = reqSession(opts.sessionId!); tgt = reqTarget(sess, opts.targetId!); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
-  try { checkApproval(opts.approval, 'click', tgt.page.url(), 'clickElement'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  try { sess = reqSession(opts.sessionId!, opts.projectSlug); tgt = reqTarget(sess, opts.targetId!); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
   const off = onAbortCancel(opts.sessionId!, opts.signal);
   try { lock(opts.targetId!, opts.sessionId!, 'clickElement'); await tgt.page.locator(selector).click({ timeout: 5000 }); return { ok: true, selector }; }
   catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; if (opts.signal?.aborted) return { ok: false, error: browserError('SESSION_CANCELLED', 'Cancelled', 'clickElement') }; return { ok: false, error: browserError('BROWSER_ACTION_FAILED', (e as Error).message, 'clickElement') }; }
   finally { off(); unlock(opts.targetId!, opts.sessionId!); }
 }
 
-export async function typeIntoElement(selector: string, text: string, opts?: { sessionId?: string; targetId?: string; approval?: MutationApproval; signal?: AbortSignal }): Promise<{ ok: true; selector: string } | { ok: false; error: BrowserToolError }> {
+export async function typeIntoElement(selector: string, text: string, opts?: { sessionId?: string; targetId?: string; projectSlug?: string; approval?: MutationApproval; signal?: AbortSignal }): Promise<{ ok: true; selector: string } | { ok: false; error: BrowserToolError }> {
   if (!selector) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'selector required', 'typeIntoElement') };
   if (!opts?.sessionId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'sessionId required', 'typeIntoElement') };
   if (!opts?.targetId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'targetId required', 'typeIntoElement') };
   try { checkSignal(opts.signal, 'typeIntoElement'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  try { checkApproval(opts.approval, 'fill', undefined, 'typeIntoElement'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
   let sess: StoredSession; let tgt: StoredTarget;
-  try { sess = reqSession(opts.sessionId!); tgt = reqTarget(sess, opts.targetId!); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
-  try { checkApproval(opts.approval, 'fill', tgt.page.url(), 'typeIntoElement'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
+  try { sess = reqSession(opts.sessionId!, opts.projectSlug); tgt = reqTarget(sess, opts.targetId!); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
   const off = onAbortCancel(opts.sessionId!, opts.signal);
   try { lock(opts.targetId!, opts.sessionId!, 'typeIntoElement'); await tgt.page.locator(selector).fill(text, { timeout: 5000 }); return { ok: true, selector }; }
   catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; if (opts.signal?.aborted) return { ok: false, error: browserError('SESSION_CANCELLED', 'Cancelled', 'typeIntoElement') }; return { ok: false, error: browserError('BROWSER_ACTION_FAILED', (e as Error).message, 'typeIntoElement') }; }
   finally { off(); unlock(opts.targetId!, opts.sessionId!); }
 }
 
-export async function readPageContent(opts?: { sessionId?: string; targetId?: string; signal?: AbortSignal }): Promise<{ ok: true; textDigest: string; url: string; title: string } | { ok: false; error: BrowserToolError }> {
+export async function readPageContent(opts?: { sessionId?: string; targetId?: string; projectSlug?: string; signal?: AbortSignal }): Promise<{ ok: true; textDigest: string; url: string; title: string } | { ok: false; error: BrowserToolError }> {
   if (!opts?.sessionId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'sessionId required', 'readPageContent') };
   if (!opts?.targetId) return { ok: false, error: browserError('SESSION_INVALID_ARGUMENT', 'targetId required', 'readPageContent') };
   try { checkSignal(opts.signal, 'readPageContent'); } catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
-  const sess = reqSession(opts.sessionId); const tgt = reqTarget(sess, opts.targetId);
+  let sess: StoredSession; let tgt: StoredTarget;
+  try { sess = reqSession(opts.sessionId, opts.projectSlug); tgt = reqTarget(sess, opts.targetId); }
+  catch (e) { if (e instanceof BrowserToolFailure) return { ok: false, error: e.browserError }; throw e; }
   const off = onAbortCancel(opts.sessionId, opts.signal);
   try {
     const text = await tgt.page.evaluate(() => document.body?.innerText?.slice(0, 10000) ?? '');
     const textDigest = createHash('sha256').update(text, 'utf8').digest('hex');
-    return { ok: true, textDigest, url: tgt.page.url(), title: await tgt.page.title() };
+    const pageUrl = tgt.page.url();
+    return { ok: true, textDigest, url: stripSensitiveQueryParams(pageUrl) ?? pageUrl, title: await tgt.page.title() };
   }
   catch (e) { if (opts.signal?.aborted) return { ok: false, error: browserError('SESSION_CANCELLED', 'Cancelled', 'readPageContent') }; return { ok: false, error: browserError('BROWSER_ACTION_FAILED', (e as Error).message, 'readPageContent') }; }
   finally { off(); }
 }
 
-export function browserStatus(): { ok: true; sessions: Array<{ sessionId: string; connected: boolean; connectedAt: string|null; targets: Array<{ targetId: string; url: string|null }> }> } {
+export function browserStatus(projectSlug: string): { ok: true; sessions: Array<{ sessionId: string; connected: boolean; connectedAt: string|null; targets: Array<{ targetId: string; url: string|null }> }> } {
   const out: Array<{ sessionId: string; connected: boolean; connectedAt: string|null; targets: Array<{ targetId: string; url: string|null }> }> = [];
+  if (!projectSlug?.trim()) return { ok: true, sessions: out };
   for (const [id, s] of sessions) {
     if (s.cancelled) continue;
     try {
-      if (s.browser && !s.browser.isConnected()) { dropSession(id); void teardown(s); continue; }
-      if (s.page.isClosed()) { dropSession(id); void teardown(s); continue; }
+      if (s.browser && !s.browser.isConnected()) { cancelSession(id); continue; }
+      if (s.page.isClosed()) { cancelSession(id); continue; }
     }
-    catch { dropSession(id); void teardown(s); continue; }
-    out.push({ sessionId: id, connected: true, connectedAt: s.connectedAt.toISOString(), targets: [...s.targets.entries()].map(([tid,t])=>{ try{ return { targetId: tid, url: t.page.url() }; } catch { return { targetId: tid, url: null }; } }) });
+    catch { cancelSession(id); continue; }
+    if (s.projectSlug !== projectSlug) continue;
+    out.push({ sessionId: id, connected: true, connectedAt: s.connectedAt.toISOString(), targets: [...s.targets.entries()].map(([tid,t])=>{ try{ return { targetId: tid, url: stripSensitiveQueryParams(t.page.url()) }; } catch { return { targetId: tid, url: null }; } }) });
   }
   return { ok: true, sessions: out };
 }
 
-export function getSessionTargets(sid: string): Array<{ targetId: string; url: string }>|null {
-  const s = sessions.get(sid); if (!s||s.cancelled) return null;
-  return [...s.targets.entries()].map(([tid,t])=>{ try{ return { targetId: tid, url: t.page.url() }; } catch { return { targetId: tid, url: '' }; } });
+export function getSessionTargets(sid: string, projectSlug?: string): Array<{ targetId: string; url: string }>|null {
+  const s = sessions.get(sid); if (!s||s.cancelled || !projectSlug || s.projectSlug !== projectSlug) return null;
+  return [...s.targets.entries()].map(([tid,t])=>{ try{ return { targetId: tid, url: stripSensitiveQueryParams(t.page.url()) ?? '' }; } catch { return { targetId: tid, url: '' }; } });
 }
 
 // Test isolation

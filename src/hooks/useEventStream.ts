@@ -1,5 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { toast } from 'sonner';
+import { useAuthStore, type WorkspaceBootstrapStatus } from '@/stores/authStore';
+
+import { isSameOriginApi } from '@/lib/api';
+import { config } from '@/config';
 
 type NousEvent = {
   eventType: string;
@@ -25,10 +29,24 @@ function messageFor(event: NousEvent) {
   return verdict ? `${jobId} · ${status} · ${verdict}` : `${jobId} · ${status}`;
 }
 
+export function canOpenEventStream(baseUrl: string, origin: string, bootstrapStatus: WorkspaceBootstrapStatus = 'ready'): boolean {
+  if (bootstrapStatus !== 'ready') return false;
+  if (!baseUrl) return true;
+  try {
+    return new URL(baseUrl, origin).origin === origin;
+  } catch {
+    return false;
+  }
+}
+
 export function useEventStream() {
   const connected = useRef(false);
+  const bootstrapStatus = useAuthStore((state) => state.bootstrapStatus);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || !canOpenEventStream(config.api.baseUrl, window.location.origin, bootstrapStatus) || !isSameOriginApi()) {
+      return;
+    }
     const events = new EventSource('/api/events/stream');
 
     events.onopen = () => {
@@ -60,5 +78,5 @@ export function useEventStream() {
     return () => {
       events.close();
     };
-  }, []);
+  }, [bootstrapStatus]);
 }

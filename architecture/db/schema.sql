@@ -211,24 +211,6 @@ CREATE TABLE actions (
   updated_at TIMESTAMP DEFAULT now()
 );
 
-CREATE TABLE agent_runs (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  task_id UUID REFERENCES tasks(id) ON DELETE SET NULL,
-  agent_name TEXT NOT NULL,
-  model_name TEXT,
-  input_brief TEXT,
-  output_summary TEXT,
-  files_touched TEXT[],
-  test_result TEXT,
-  risk_detected TEXT,
-  pm_feedback TEXT,
-  score INT,
-  created_at TIMESTAMP DEFAULT now()
-);
-
-CREATE INDEX idx_agent_runs_project_agent ON agent_runs(project_id, agent_name);
-
 CREATE TABLE policy_rules (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
