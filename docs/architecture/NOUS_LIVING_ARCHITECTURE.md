@@ -1,6 +1,10 @@
 # Nous — Living Architecture
 
-Status: living reference, matches `NOUS_LIVING_PRD.md` v0.2 and `NOUS_DEFINITION_OF_DONE.md` v0.2.
+Status: living reference, matches `NOUS_LIVING_PRD.md` v0.6 and `NOUS_DEFINITION_OF_DONE.md` v0.6. Canonical detail specifications:
+- Multi-project continuity, workspace boundaries, outage, and worker scheduling: [`NOUS_MULTI_PROJECT_CONTINUITY.md`](./NOUS_MULTI_PROJECT_CONTINUITY.md)
+- Evidence deduplication, claim anchors, authority, confidentiality, invalidation, and supersession: [`NOUS_EVIDENCE_SPEC.md`](./NOUS_EVIDENCE_SPEC.md)
+- Multi-project mission interpretation, typed knowledge identity/granularity/freshness, and decision authority: [`NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](./NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md)
+- Deterministic context compiler, L1/L2 compiled-context cache, and Graphify structural integration: [`NOUS_CONTEXT_AND_CACHE_SPEC.md`](./NOUS_CONTEXT_AND_CACHE_SPEC.md)
 
 ## Thesis
 
@@ -20,20 +24,27 @@ Host (Claude Code)
   ▼
 Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   │
-  ├─► Workers (serial, advisory-locked, one cursor per authority):
+  ├─► One-shot worker CLI (host/external scheduler owns repetition):
+  │     Current lanes (exact `lifecycle-worker` set):
   │     projection    → lifecycle_projection_state (plans, tasks, main-resume)
   │     invalidation  → decision_authority_store (supersedes, never deletes)
-  │     achievement   → atomic core ready; trusted candidate producer still blocked
+  │     workspace_projection → retryable workspace repair (not DB authority)
   │     milestone     → memory_records via transition key
   │     retention     → soft-deletes expired payloads; preserves authority/evidence
-  │     graphify_schedule   → prepared fingerprint/digest receipt (G2)
-  │     graphify_publication → publish bundle, reconcile annotations (G3), advance cursor
-  │     main_resume   → bounded resume capsule published to projection
   │     payload_janitor → expires disposable artifact payloads
+  │     graphify_schedule   → prepared fingerprint/digest receipt
+  │     graphify_publication → publish bundle, reconcile annotations, advance cursor
+  │     main_resume   → current bounded resume slice published to projection
+  │     Achievement is not a worker lane: atomic core exists; trusted candidate producer still blocked.
+  │
+  │     Target lanes pending implementation/acceptance:
+  │     evidence publication/recovery → immutable bodies + metadata authority
+  │     knowledge reconciliation      → typed project knowledge + drift
+  │     context compilation/cache     → orientation/task/expansion capsules
   │
   ├─► Orchestration flow:
   │     plan → orchestration_submissions (active lease, generation fence, row-locked)
-  │     task capsules (frozen, scope-bound, dependency-fingerprinted) → host dispatch
+  │     [target, pending] task capsules (frozen, scope-bound, dependency-fingerprinted) → host dispatch
   │     submit_result (validates against active plan + generation + lease epoch)
   │
   └─► Agents query current state through 12-contract neutral MCP surface
@@ -46,13 +57,15 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
 | Host (Claude Code) | Agent loop, models, native tools, permissions, cancellation, worktrees | Nous persistence or lifecycle policy |
 | Lifecycle core (`lib/lifecycle/`) | Contracts, validation, identity, authority, safety, freshness | Host-specific execution |
 | PostgreSQL | Immutable events and authoritative operational projections | Raw prompts, transcripts, stdout/stderr, source bodies, secrets |
-| Workers (`lib/lifecycle/*-worker.ts`) | Projection, invalidation, milestones, retention, janitor, Graphify, main-resume; atomic achievement core is not yet fed by a trusted candidate producer | PM authority or unconstrained autonomous work |
-| Evidence layer | Resolvable artifacts under `runtime/evidence/` plus durable pointers | Lifecycle authority or unrestricted raw output |
-| Memory (`lib/persistence/memory-hybrid.ts`) | Bounded continuity and provenance-bound checkpoints | Current PASS proof |
+| One-shot worker CLI (`cli/lifecycle-worker.ts`, `lib/lifecycle/*-worker.ts`) | Run selected bounded projection, invalidation, workspace_projection, milestone, retention, janitor, Graphify schedule/publication, and main-resume lanes once; atomic achievement core is not a lane and is not yet fed by a trusted candidate producer | Repetition, scheduling, PM authority, evidence publication/recovery, context compilation, or unconstrained autonomous work |
+| Evidence layer | Resolvable immutable artifacts under `runtime/evidence/` plus bounded PostgreSQL identity, claim, digest, receipt, lineage, and retention metadata | Lifecycle authority, unrestricted raw output, or self-verification |
+| Project knowledge (target; implementation pending) | Typed project-scoped concepts/assertions, provenance, freshness facets, correction/supersession, and reviewed taxonomy | Decisions, implementation truth, conversation memory, or global domain vocabulary |
+| Memory (`lib/persistence/memory-hybrid.ts`) | Bounded continuity and provenance-bound checkpoints | Project knowledge or current PASS proof |
 | Graphify (`lib/integrations/graphify.ts`) | Replaceable source structure and freshness | Decisions, memory, or acceptance proof |
-| Omni (`lib/integrations/omni-*.ts`) | Isolated measured output distillation in shadow | Security filter, orchestrator, graph, memory, or public MCP surface |
-| Browser (`lib/browser/`) | Playwright CDP mechanics, evidence capture | Lifecycle authority or a 13th MCP contract |
-| Tauri shell (future) | Local control room and notification UX, consuming projected state from PostgreSQL | A second backend authority |
+| Omni (`lib/integrations/omni-*.ts`) | Historical default-off experiment pending safe cleanup | Target token saver, production dependency, or lifecycle authority |
+| Browser (`lib/browser/`) | Playwright CDP mechanics, evidence capture | Lifecycle authority or an automatic MCP entitlement |
+| Local website | First projected-state control room and bounded Resume intent | Direct database mutation, arbitrary process launch, or second authority |
+| Tauri shell (later) | Optional packaging of the accepted website experience | First control-room dependency or second backend authority |
 
 ## PostgreSQL topology
 
@@ -61,13 +74,11 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   - `NOUS_DATABASE_URL` — developer/server DB (events, projection, memory, artifacts). Shared pool via `pg` (`lib/events/store.ts`, `lib/persistence/executor-persistence-internal.ts`).
   - `NOUS_WORKER_DATABASE_URL` — mandatory explicit for `npm run nous:worker`. Workers **never** fall back to the developer URL. Fail-closed: absent = refused start.
   - `NOUS_HOOK_DATABASE_URL` — activation-gated. Hooks **never** read developer or worker DBs. Absent = hook delivery degrades silently, zero side effect on host.
-- SQLite appearances are always non-authoritative:
-  - 9Router adapter opens the external 9Router app's own `db/data.sqlite` for model-import reads via `better-sqlite3`.
-  - Omni shadow scratch databases are ephemeral/internal SQLite; Nous never queries them; only validated metadata reaches PostgreSQL.
+- The only retained SQLite appearance is non-authoritative: Omni shadow scratch databases are ephemeral/internal; Nous never queries them, and only validated metadata reaches PostgreSQL.
 
-## 12 neutral MCP contracts
+## Current MCP audit baseline
 
-The public surface is exactly 12 logical contracts. Source: `architecture/src/mcp/facades/catalog.ts`. Legacy tool catalogs are not runtime-selectable.
+The runtime currently exposes 12 logical contracts from `architecture/src/mcp/facades/catalog.ts`; this is current implementation fact, not a sacred product count. Each tool and mode must survive a live-caller, correct-owner, non-duplication, no-domain-hardcode, project-isolation, and acceptance audit. Unsupported compatibility-only or hypothetical surfaces are removed/merged/moved rather than preserved. Legacy catalogs remain non-selectable.
 
 | Contract | Audience | Owner |
 |---|---|---|
@@ -90,7 +101,7 @@ Caller arguments **cannot** select trust, audience, or approval. Trusted startup
 
 The `orchestrate` facade (`lib/orchestration/plan-provider.ts`) validates a host-supplied plan against `validateOrchestrationPlan`: task DAG (no cycles, up to 100 tasks, declared capabilities), isolation mode (`none` or `worktree`, host-owned), review policy, stop conditions. It returns the validated, deep-copied plan. The host owns execution; Nous validates structure.
 
-`submit_result` (`lib/orchestration/submit-result.ts`) receives bounded structured results, validates against the active plan plus generation and coordinator lease epoch, rejects stale, duplicate, or wrong-capsule results, and appends idempotent lifecycle events (`lifecycle:task:updated`).
+`submit_result` (`lib/orchestration/submit-result.ts`) receives bounded structured results, validates against the active plan plus generation and coordinator lease epoch, rejects stale, duplicate, or unknown-task results, and appends idempotent lifecycle events (`lifecycle:task:updated`). Deterministic capsule identity is not checked here; the deleted task-capsule builder stays absent.
 
 ## Failure and degraded behavior
 
@@ -103,29 +114,52 @@ The `orchestrate` facade (`lib/orchestration/plan-provider.ts`) validates a host
 | Graphify missing or stale | Structure hints degrade (`freshness: missing` or `stale_risk`). Live `repo_*` tools remain current-state authority. |
 | Memory authority lookup fails | Decision-class hits excluded from recall/status. Continuity hits still served with explicit non-authoritative label. |
 | Omni disabled | Non-blocking shadow evaluation; no production behavior depends on it. |
-| Stale generation, lease, or capsule | `submit_result` and achievement reject with explicit error codes. |
+| Stale generation or lease | `submit_result` and achievement reject with explicit error codes. Capsule-identity rejection remains pending. |
 | Exact retry | Idempotency keys make retries inert (`ON CONFLICT DO NOTHING`). Changed-input retry on same key returns `idempotency_conflict`. |
 | MCP tool error | Return tool error; no autonomous fallback execution. |
 
-## Omni: shadow, default-off
+## Omni: historical experiment, not target architecture
 
-Omni (`architecture/src/lib/integrations/omni-shadow-evaluation.ts`, `omni.ts`, `omni-signal-sandwich.ts`) is a measured output distillation experiment. Runs only on eligible bounded command classes (`test_runner_output`), in isolated ephemeral attempts. The deterministic signal-sandwich scanner is **required-signal authority** — never the Omni binary. Raw output is ephemeral; PostgreSQL stores only bounded metadata: identities, version digests, byte/token counts, exit/terminal parity, signal counts, latency, fallback, and verdict — never raw stdout, stderr, transcript, or source. Attempt directories are removed after each evaluation; failed cleanup leaves a detectable `.omni-stale-attempt-marker` (explicitly not canonical evidence). Omni **never** controls execution or proof.
+The existing Omni files and metadata-only v0.7.4 corpus are retained only as accepted experiment history pending a safe cleanup audit. No production behavior, token/context saving, hook, MCP function, worker authority, or acceptance depends on Omni. New integration or activation is forbidden. Cleanup may remove obsolete runtime code and current-facing claims without rewriting historical evidence.
 
 ## CDP: optional stable-MVP adapter
 
-Playwright-based CDP is confined to `architecture/src/lib/browser/` (`engine.ts`, `session.ts`, `store.ts`, `evidence.ts`, `url-policy.ts`) and is never the default runtime. Stable MVP accepts only controlled disposable browser provenance, explicit real target IDs, session/target/origin-bound scoped approval with expiry, per-target mutation locking, cancellation, post-redirect origin validation, and digest-only evidence; it never attaches implicitly to the first or an arbitrary user tab and never persists raw page text, DOM, storage, or screenshots. Browser capabilities remain an optional/host-native adapter rather than a 13th neutral MCP contract. Stable MVP deliberately supports one server-owned disposable target per session: a temp profile and loopback debug port are created server-side, Playwright's page is matched to the exact CDP target ID, mutations require scoped expiring origin-bound approval, evidence is digest-only, and cancellation closes the owned context and removes the profile. The React direct-control panel remains fail-closed; browser task status is separately visible. Rich multi-target recovery and the Tauri control-room experience remain post-stable.
+Playwright-based CDP is confined to `architecture/src/lib/browser/` (`engine.ts`, `store.ts`, `evidence.ts`, `url-policy.ts`) and is never the default runtime. Stable MVP accepts only controlled disposable browser provenance, explicit real target IDs, session/target/origin-bound scoped approval with expiry, per-target mutation locking, cancellation, post-redirect origin validation, and digest-only evidence; it never attaches implicitly to the first or an arbitrary user tab and never persists raw page text, DOM, storage, or screenshots. Browser capabilities remain an optional host-native adapter rather than a second lifecycle authority or an automatically entitled public MCP contract. Stable MVP deliberately supports one server-owned disposable target per session: a temp profile and loopback debug port are created server-side, Playwright's page is matched to the exact CDP target ID, mutations require scoped expiring origin-bound approval, evidence is digest-only, and cancellation closes the owned context and removes the profile. The React direct-control panel remains fail-closed; browser task status is separately visible. Rich multi-target recovery and the Tauri control-room experience remain post-stable.
 
-## Tauri: future
+## Local website control room first; Tauri later
 
-The PRD reserves a Tauri/React shell as a local control room that consumes the same projected authority from PostgreSQL. It is not a second backend authority. React remains retained in the codebase for this purpose. Not yet implemented.
+The existing local React website is the first control-room target. Current accepted resume is the published main-resume summary: the deterministic worker derives and publishes a bounded capsule, projection stores it, and SessionStart delivers that precomputed digest-bound summary (DoD D7). Richer progress-board projections, Resume action, local launcher, worker health, and notifications remain target pending UI integration (PRD R12). Hooks never spawn processes.
+
+Fresh start remains available with no usable checkpoint. When resume continues, Claude Code revalidates repository, authority, blockers, evidence, and state digest before continuing. Tauri may later package the proven website experience over the same backend/projections; it is not the first control-room dependency and never becomes a second authority.
 
 ## Graphify: code structure only
 
-Graphify (`architecture/src/lib/integrations/graphify.ts`, `@sentropic/graphify@^0.15.0` pinned as devDependency) produces replaceable code-structure graphs. Prepare and publication/reconciliation worker lanes exist, but polyglot profile wiring and G2–G4 acceptance remain open. Their transaction and advisory-lock contracts must pass the current acceptance gate before the lanes are treated as complete. Task capsules consume bounded node references, graph digest, and freshness only — never the raw graph body. `mayTreatAsPassProof` is always `false`. Missing or stale graphs degrade structure hints without blocking live `repo_*` verification.
+Graphify (`architecture/src/lib/integrations/graphify.ts`, `@sentropic/graphify@^0.15.0` pinned as devDependency) produces replaceable code-structure graphs. Annotation persistence, `graphify_schedule` prepare, `graphify_publication` reconcile, and digest-bound hint reads exist with unit tests; isolated PostgreSQL covers publication/reconciliation. That is implemented/tested code, not a closed release/acceptance gate. Do not use master-plan lane IDs as Graphify slice names. Polyglot-profile acceptance and remaining D8 proof (including capsule consumption of digest-bound hints after the deleted task-capsule builder, plus native/integrated host proof) remain open. Published annotations yield bounded node/path/digest hints only — never the raw graph body — and Nous never builds a task capsule from them. `mayTreatAsPassProof` is always `false`. Missing or stale graphs degrade structure hints without blocking live `repo_*` verification.
 
-## Main resume
+## Main resume today; deterministic context compiler target
 
-A deterministic worker (`architecture/src/lib/lifecycle/main-resume-worker.ts`) derives bounded resume input from projected authority: active plan/task, blockers, active decisions (max 3), latest checkpoint, freshness warnings, and next safe action. The renderer (`architecture/src/lib/context/resume-renderer.ts`) produces a capped capsule (1500 tokens max) with priority-aware shrink, secret redaction before text and digest, and a once-per-digest claim guard (256 digests/scope, bounded scope count). Publication (`architecture/src/lib/lifecycle/main-resume-publication.ts`) binds project, rendered digest, source-state digest, and renderer version (`8`). Delivery is tracked in `main_resume_deliveries` for exactly-once per `(project, session, digest)`.
+The current deterministic worker (`architecture/src/lib/lifecycle/main-resume-worker.ts`) derives bounded resume input from projected authority: active plan/task, blockers, active decisions (max 3), latest checkpoint, freshness warnings, and next safe action. The renderer (`architecture/src/lib/context/resume-renderer.ts`) produces a capped capsule (1500 tokens max) with priority-aware shrink, secret redaction before text and digest, and a once-per-digest claim guard (256 digests/scope, bounded scope count). Publication (`architecture/src/lib/lifecycle/main-resume-publication.ts`) binds project, rendered digest, source-state digest, and renderer version (`8`). Delivery is tracked in `main_resume_deliveries` for exactly-once per `(project, session, digest)`.
+
+This is the accepted current slice, not the complete target compiler. The target remains pending implementation and adds three deterministic purposes—small `orientation`, frozen `task`, and capped on-demand `expansion`—selected from exact project/task/checkpoint identities and typed dependencies. It preserves decision, normative/descriptive knowledge, evidence, implementation observation, Graphify hint, and continuity labels rather than flattening them. Mandatory project/task/acceptance/blocker/scope/conflict context never silently truncates; overflow fails closed and requires task split or explicit continuation. Live repository/runtime/compiler/tests remain final for current-code claims.
+
+Compiled results are rebuildable projections. The target cache is L1 bounded in-process LRU/promise deduplication plus L2 bounded PostgreSQL compiled payload keyed by lowercase SHA-256 over project, binding generation, purpose, task/checkpoint/capsule, exact selected identities/versions/digests, source-state digest, compiler/renderer/schema versions, and limits profile. Any dependency/generation/version change misses naturally. Cache is never authority, cannot survive an authority outage as executable context, and has no Redis, filesystem payload cache, provider/model tokenizer, or Omni dependency.
+
+## Evidence, knowledge, and decision target laws
+
+These mechanisms are ratified architecture but remain implementation/acceptance work unless identified above as current code:
+
+- Evidence separates `metadata_only`, `durable_bounded`, `ephemeral_input`, and `prohibited` storage behavior. Immutable raw-byte SHA-256 bodies stay in contained runtime storage; PostgreSQL holds bounded identity, pointer, digest/size, claim binding, receipts, dependency edges, lineage, and retention state. Exact retry, same-result rerun, complementary proof, and successor version remain distinct. Reference-safe deletion uses grace plus two scans and retains bounded tombstones.
+- Claim binding uses deterministic class-specific anchors: frozen CommonMark heading ancestry/section digest, RFC 6901 JSON Pointer with RFC 8785 only for validated canonical subtrees, and native LSP/syntax identities for supported source. Fuzzy/LLM similarity cannot establish identity, equivalence, freshness, or PASS.
+- Producer, proposer, deterministic inspector, semantic reviewer, promotion transaction, and acceptance evaluator are separate authorities. Tier A mechanical proof/choice may proceed within frozen bounds; Tier B project meaning needs user or trusted scoped delegate; Tier C high-impact action needs explicit authorized approval.
+- Project knowledge separates concepts from assertions. Initial universal shapes are glossary term, entity, relation, workflow, workflow rule, capability, constraint, requirement, acceptance obligation, architecture driver, risk, open question, and assumption. LLMs propose typed decomposition/aliases/relations; Nous validates; applicable local authority ratifies. Freshness separately tracks source, authority, implementation alignment, and terminology. Current implementation drift never rewrites normative intent.
+- Decisions are immutable project-scoped lineages with explicit alternatives, authority tier, premises, conflict, supersession, and revocation. Evidence supports but cannot ratify a normative selection; timestamps do not resolve incompatible active decisions.
+- Typed project-scoped dependency edges drive bounded blast-radius invalidation. Historical achievement remains immutable while current assurance may degrade.
+
+## Lazy workspace and runtime publication
+
+`nous-workspace/` is a readable navigation/control bundle, not a second store. Current `project_ensure` still scaffolds `WORKSPACE.md` plus extra dirs. Target bootstrap (pending) creates only `README.md` and `INDEX.md` when needed; existing canonical documents remain in place and generated views stay digest-bound non-authoritative projections. Optional paths are lazy.
+
+Runtime classes are separated under contained project storage: evidence, Graphify, pending registration, quarantine, staging, and cache. Only the owning deterministic one-shot lane creates its fixed relative destination. Hooks and website requests never create folders directly, and caller paths cannot choose destinations. Target publication prepares bounded staging bytes, admits/reserves through short idempotent PostgreSQL transactions, atomically publishes, then finalizes availability; incomplete publication is recoverable and never verified evidence. Current Graphify publication implements that path for graph bundles; evidence publication/recovery remains pending.
 
 ## No raw durable data
 
@@ -135,13 +169,13 @@ The following are explicitly absent from durable PostgreSQL state, memory record
 - Source code bodies
 - Credentials, tokens, API keys, secrets
 
-Evidence is stored as **pointers** (`nous://`, `artifact://`, `git://`, `omni-rewind://`) with trust, freshness, and durability metadata. The `findForbiddenPayloadKey` traversal (`contracts.ts`) rejects lifecycle payloads containing raw-key fields (transcript, tooloutput, stdout, stderr, sourcecode, prompt, diff, log, etc.) at the contract boundary. Content is redacted (`lib/security/redaction.ts`) at every output boundary. Lifecycle event payloads are capped at 10 KiB.
+Evidence is stored as bounded metadata plus contained pointers (`nous://`, `artifact://`, `git://`) with project, trust, freshness, digest/size, claim, lineage, and durability metadata. The `findForbiddenPayloadKey` traversal (`contracts.ts`) rejects lifecycle payloads containing raw-key fields (transcript, tooloutput, stdout, stderr, sourcecode, prompt, diff, log, etc.) at the contract boundary. Content is redacted (`lib/security/redaction.ts`) at every output boundary. Lifecycle event payloads are capped at 10 KiB.
 
 ## Local acceptance
 
 - Entry: `scripts/acceptance/run-acceptance.ts` — orchestrator that applies `architecture/db/migrations/` in filename order, then runs integration suites.
-- Guard: `scripts/acceptance/guard.ts` — requires `NOUS_ACCEPTANCE_DATABASE_URL` to resolve to exactly `localhost:55433/nous_acceptance` and to differ from `NOUS_DATABASE_URL` and `NOUS_WORKER_DATABASE_URL`. A missing migration file is a hard abort.
+- Guard: `scripts/acceptance/guard.ts` — requires `NOUS_ACCEPTANCE_DATABASE_URL` to resolve to exactly `127.0.0.1:55433/nous_acceptance` (`localhost` and `::1` are rejected) and to differ from `NOUS_DATABASE_URL` and `NOUS_WORKER_DATABASE_URL`. A missing migration file is a hard abort.
 - Disposable PG: `scripts/acceptance/local-pg.ts` — loopback port 55433, creates and destroys a temp data directory.
-- Suites (9): memory-hybrid, lifecycle-event-persistence, orchestration-submissions, host-event-projector, decision-invalidation-worker, lifecycle-achievement, milestone-worker, main-resume-delivery, Graphify publication/reconciliation.
-- Full: `npm test` = `tsx --test architecture/src/**/__tests__/*.test.ts`.
+- Suites (12 total, reported with provenance, never flattened): 5 PostgreSQL (artifact-promotion, orchestration-submissions, main-resume-delivery, Graphify publication/reconciliation, browser-task concurrency) + 7 logic (memory-hybrid, lifecycle-event-persistence, orchestration-submissions, host-event-projector, decision-invalidation-worker, lifecycle-achievement, milestone-worker). PostgreSQL counts never include logic suites.
+- Full: canonical `npm test` package script runs the maintained architecture guards/tests (and any frontend suites owned by that package script); the real-PG acceptance harness remains separate. Do not claim frontend discovery before #327 finishes.
 - No GitHub Actions or Docker acceptance is required; verification completes locally before push.

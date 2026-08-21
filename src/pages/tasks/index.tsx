@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { fetchWithAuth } from '@/lib/api';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -66,17 +66,7 @@ interface ActivityResponse {
   count: number;
 }
 
-interface ActionPayload {
-  action: 'claim' | 'release' | 'update_status';
-  pmApproved: true;
-  agentId?: string;
-  agentName?: string;
-  sessionId?: string;
-  status?: TaskStatus;
-}
-
 const STATUS_ORDER: TaskStatus[] = ['pending', 'in_progress', 'blocked', 'problem', 'done', 'cancelled'];
-const TERMINAL_STATUSES: TaskStatus[] = ['done', 'problem', 'blocked', 'cancelled'];
 
 const statusLabel: Record<TaskStatus, string> = {
   pending: 'Pending',
@@ -128,22 +118,7 @@ function payloadTool(payload: unknown) {
   return typeof data.toolName === 'string' ? data.toolName : null;
 }
 
-function TaskRow({
-  task,
-  expanded,
-  onToggle,
-  agentId,
-  agentName,
-  sessionId,
-}: {
-  task: BrowserTask;
-  expanded: boolean;
-  onToggle: () => void;
-  agentId: string;
-  agentName: string;
-  sessionId: string;
-}) {
-  const queryClient = useQueryClient();
+function TaskRow({ task, expanded, onToggle }: { task: BrowserTask; expanded: boolean; onToggle: () => void }) {
   const evidenceQuery = useQuery({
     queryKey: ['browser-task-evidence', task.id],
     queryFn: () => fetchWithAuth<EvidenceResponse>(`/api/browser-tasks/${task.id}/evidence`),
@@ -156,27 +131,6 @@ function TaskRow({
     refetchInterval: expanded ? 10_000 : false,
     refetchIntervalInBackground: false,
   });
-  const actionMutation = useMutation({
-    mutationFn: (payload: ActionPayload) =>
-      fetchWithAuth<{ task: BrowserTask | null }>(`/api/browser-tasks/${task.id}/actions`, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['browser-tasks-list'] });
-      queryClient.invalidateQueries({ queryKey: ['browser-task-activity', task.id] });
-    },
-  });
-
-  const runAction = (payload: Omit<ActionPayload, 'pmApproved'>, label: string) => {
-    if (!window.confirm(`PM approval required: ${label} task ${task.id}?`)) return;
-    actionMutation.mutate({ ...payload, pmApproved: true });
-  };
-
-  const canClaim = task.status === 'pending' && agentId && agentName && sessionId;
-  const canRelease = task.lockStatus === 'claimed' && sessionId;
-  const canUpdate = task.status === 'in_progress' && sessionId;
-
   return (
     <Card className="mb-2">
       <button onClick={onToggle} className="flex w-full items-center gap-3 p-3 text-left" aria-expanded={expanded}>
@@ -259,35 +213,6 @@ function TaskRow({
             </div>
           </div>
 
-          <div className="rounded-lg border p-3">
-            <div className="mb-2 flex items-center justify-between">
-              <p className="text-sm font-semibold">PM-gated actions</p>
-              {actionMutation.isError && <span className="text-xs text-destructive">{actionMutation.error.message}</span>}
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" disabled={!canClaim || actionMutation.isPending} onClick={() => runAction({ action: 'claim', agentId, agentName, sessionId }, 'claim')}>
-                Claim
-              </Button>
-              <Button size="sm" variant="outline" disabled={!canRelease || actionMutation.isPending} onClick={() => runAction({ action: 'release', sessionId }, 'release')}>
-                Release
-              </Button>
-              {TERMINAL_STATUSES.map((status) => (
-                <Button
-                  key={status}
-                  size="sm"
-                  variant="outline"
-                  disabled={!canUpdate || actionMutation.isPending}
-                  onClick={() => runAction({ action: 'update_status', sessionId, status }, status)}
-                >
-                  Mark {statusLabel[status]}
-                </Button>
-              ))}
-            </div>
-            <p className="mt-2 text-xs text-muted-foreground">
-              Mutations require confirmation, `pmApproved=true`, and matching owner session where the backend requires it.
-            </p>
-          </div>
-
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
             <div className="rounded-lg border p-3">
               <div className="mb-2 flex items-center justify-between">
@@ -361,10 +286,6 @@ export function TasksPage() {
   const [filter, setFilter] = useState<'all' | TaskStatus>('all');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState('');
-  const [agentConfigOpen, setAgentConfigOpen] = useState(false);
-  const [agentId, setAgentId] = useState('nous-dashboard');
-  const [agentName, setAgentName] = useState('Nous Dashboard');
-  const [sessionId, setSessionId] = useState('');
 
   const tasksQuery = useQuery({
     queryKey: ['browser-tasks-list', filter],
@@ -427,32 +348,6 @@ export function TasksPage() {
         </div>
       </div>
 
-      <Card>
-        <button
-          onClick={() => setAgentConfigOpen(!agentConfigOpen)}
-          className="flex w-full items-center justify-between p-3 text-left"
-        >
-          <span className="text-sm font-medium text-muted-foreground">Agent Config (for manual actions)</span>
-          {agentConfigOpen ? <ChevronDown className="h-4 w-4 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
-        </button>
-        {agentConfigOpen && (
-          <CardContent className="grid grid-cols-1 gap-3 border-t pt-3 md:grid-cols-3">
-            <div>
-              <p className="mb-1 text-xs font-semibold text-muted-foreground">Agent ID</p>
-              <Input value={agentId} onChange={(e) => setAgentId(e.target.value)} className="h-9" />
-            </div>
-            <div>
-              <p className="mb-1 text-xs font-semibold text-muted-foreground">Agent Name</p>
-              <Input value={agentName} onChange={(e) => setAgentName(e.target.value)} className="h-9" />
-            </div>
-            <div>
-              <p className="mb-1 text-xs font-semibold text-muted-foreground">Owner Session ID</p>
-              <Input value={sessionId} onChange={(e) => setSessionId(e.target.value)} placeholder="required for actions" className="h-9" />
-            </div>
-          </CardContent>
-        )}
-      </Card>
-
       <div className="flex flex-wrap gap-1">
         <Button variant={filter === 'all' ? 'default' : 'outline'} size="sm" onClick={() => setFilter('all')}>All ({tasks.length})</Button>
         {STATUS_ORDER.map((status) => (
@@ -464,7 +359,7 @@ export function TasksPage() {
 
       {filtered.length === 0 ? (
         <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
-          No tasks found. Tasks are created when browser selections are converted to instructions.
+          This queue is a read-only projection. Task creation and action are unavailable until a trusted host workflow exists.
         </div>
       ) : (
         <div className="space-y-2">
@@ -484,9 +379,6 @@ export function TasksPage() {
                     task={task}
                     expanded={expanded.has(task.id)}
                     onToggle={() => toggleExpand(task.id)}
-                    agentId={agentId}
-                    agentName={agentName}
-                    sessionId={sessionId}
                   />
                 ))}
               </div>

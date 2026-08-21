@@ -12,29 +12,49 @@ import { GraphifyPage } from '@/pages/graphify';
 import { ArtifactsPage } from '@/pages/artifacts';
 import { SmokePage } from '@/pages/smoke';
 import { ControlRoomPage } from '@/pages/control-room';
-import { WorkersPage } from '@/pages/workers';
 import { ChatPage } from '@/pages/ChatPage';
 import { TasksPage } from '@/pages/tasks';
 import NotFound from '@/pages/NotFound';
 import { useAppStore } from '@/stores/appStore';
+import { useAuthStore } from '@/stores/authStore';
 import { useEventStream } from '@/hooks/useEventStream';
+import { bootstrapWorkspace } from '@/lib/workspace-bootstrap';
+import { describeApiFailure } from '@/lib/api';
+import { ErrorAlert } from '@/components/shared/ErrorAlert';
 import { Toaster } from '@/components/ui/sonner';
 
-function ThemeSync() {
-  const theme = useAppStore((s) => s.theme);
+function WorkspaceBootstrap() {
+  const status = useAuthStore((state) => state.bootstrapStatus);
+  const setStatus = useAuthStore((state) => state.setBootstrapStatus);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
-  }, [theme]);
+    if (status !== 'idle') return;
+    void bootstrapWorkspace().catch(() => undefined);
+  }, [status]);
 
+  if (status === 'loading' || status === 'idle') {
+    return <div className="grid min-h-dvh place-items-center bg-background text-sm text-muted-foreground">Connecting to the local Nous service…</div>;
+  }
+  if (status === 'error') {
+    return (
+      <main className="grid min-h-dvh place-items-center bg-background p-6">
+        <div className="w-full max-w-lg space-y-3">
+          <ErrorAlert title="Nous service unavailable" message={describeApiFailure(new Error('workspace bootstrap failed'))} />
+          <button type="button" className="text-sm underline" aria-label="Retry connection" onClick={() => setStatus('idle')}>Retry connection</button>
+        </div>
+      </main>
+    );
+  }
   return null;
 }
 
-function App() {
+function BootstrappedApp() {
+  const status = useAuthStore((state) => state.bootstrapStatus);
   useEventStream();
+  if (status !== 'ready') return <WorkspaceBootstrap />;
 
   return (
-    <QueryClientProvider client={queryClient}>
+    <>
       <ThemeSync />
       <BrowserRouter>
         <ErrorBoundary>
@@ -50,13 +70,30 @@ function App() {
               <Route path="/artifacts" element={<ArtifactsPage />} />
               <Route path="/smoke" element={<SmokePage />} />
               <Route path="/control-room" element={<ControlRoomPage />} />
-              <Route path="/workers" element={<WorkersPage />} />
               <Route path="*" element={<NotFound />} />
             </Route>
           </Routes>
         </ErrorBoundary>
       </BrowserRouter>
       <Toaster richColors position="bottom-right" />
+    </>
+  );
+}
+
+function ThemeSync() {
+  const theme = useAppStore((s) => s.theme);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
+  return null;
+}
+
+function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <BootstrappedApp />
     </QueryClientProvider>
   );
 }

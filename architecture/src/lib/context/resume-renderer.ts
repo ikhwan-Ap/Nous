@@ -10,8 +10,8 @@
  * Current renderer invariants (building on the rejected rev3):
  *  1. Secret redaction at the output boundary — every free-form input field is
  *     passed through `redactSecrets` BEFORE it can enter rendered text or the
- *     digest. A resume capsule is a context-output boundary just like
- *     task-capsule.ts, so secrets never reach text/digest/persistence.
+ *     digest. A resume capsule is a context-output boundary, so secrets never
+ *     reach text/digest/persistence.
  *  2. `prioritizedTrimDetailed` fallback removed entirely. The final cap is now
  *     enforced by the same priority-aware section-model shrink as the primary
  *     path: char-first shrink to a conservative safe ceiling, then at most a

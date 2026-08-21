@@ -13,14 +13,28 @@ import { maybeJobTarget } from '../job-notifications.js';
 function fixture(): { root: string; ctx: McpHandlerContext } {
   const root = mkdtempSync(join(tmpdir(), 'nous-job-status-'));
   const executorDir = join(root, 'projects', 'demo', 'runtime', 'evidence', 'executor-jobs');
+  const otherDir = join(root, 'projects', 'other', 'runtime', 'evidence', 'executor-jobs');
+  const legacyDir = join(root, '.nous', 'executor-jobs');
   const composerDir = join(root, 'composer-jobs');
   mkdirSync(executorDir, { recursive: true });
+  mkdirSync(otherDir, { recursive: true });
+  mkdirSync(legacyDir, { recursive: true });
   mkdirSync(composerDir, { recursive: true });
   writeFileSync(join(executorDir, 'exec-live.json'), JSON.stringify({
     jobId: 'exec-live',
     status: 'running',
     createdAt: '2026-08-19T00:00:00.000Z',
     progress: { progress: 0.5, phase: 'execute', message: 'Running' },
+  }));
+  writeFileSync(join(otherDir, 'exec-other.json'), JSON.stringify({
+    jobId: 'exec-other',
+    status: 'finished',
+    createdAt: '2026-08-19T00:00:02.000Z',
+  }));
+  writeFileSync(join(legacyDir, 'exec-legacy.json'), JSON.stringify({
+    jobId: 'exec-legacy',
+    status: 'finished',
+    createdAt: '2026-08-19T00:00:03.000Z',
   }));
   writeFileSync(join(composerDir, 'composer-old.json'), JSON.stringify({
     jobId: 'composer-old',
@@ -52,6 +66,10 @@ test('job_status exposes executor status and list only', async () => {
     const list = await handler({ mode: 'list' }) as { jobs: Array<{ jobId: string }> };
     assert.deepEqual(list.jobs.map((job) => job.jobId), ['exec-live']);
     assert.equal(maybeJobTarget(list), null);
+    const other = await handler({ jobId: 'exec-other' }) as Record<string, unknown>;
+    assert.equal(other.status, 'not_found');
+    const legacy = await handler({ jobId: 'exec-legacy' }) as Record<string, unknown>;
+    assert.equal(legacy.status, 'not_found');
     assert.throws(
       () => handler({ mode: 'cancel', jobId: 'exec-live' }),
       /mode must be one of status, list/,

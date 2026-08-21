@@ -6,17 +6,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { routeAlerts } from '../alerts-routes.js';
 import { routeExecutor } from '../executor-pool-routes.js';
-import { routeNineRouter } from '../nine-router-routes.js';
 import { routeProjectIntel } from '../project-intel-routes.js';
 import { routeGovernance } from '../governance-routes.js';
 import { routeDashboard } from '../dashboard-routes.js';
-import { routeExternalWorker } from '../external-worker-routes.js';
 import { routeGovernanceData } from '../governance-data-routes.js';
 import { routeControlRoom } from '../control-room-routes.js';
 import { routeArtifacts } from '../artifact-routes.js';
 import { routeBrowseDirs } from '../browse-dirs-routes.js';
 import { routeProjectImport } from '../project-import-routes.js';
 import { routeBrowser } from '../browser-routes.js';
+import { routeBrowserTasks } from '../browser-tasks-routes.js';
 import { routeEvents } from '../events-routes.js';
 import { nousBus } from '../../lib/events/bus.js';
 
@@ -32,6 +31,18 @@ test('server initializes browser tasks schema once before reconciliation', () =>
   const source = readFileSync(join(sourceRoot, '..', 'server.ts'), 'utf8');
   assert.equal(source.match(/ensureBrowserTasksTable\(env\.NOUS_DATABASE_URL\)/g)?.length, 1);
   assert.match(source, /if \(!result\.ok\)[\s\S]*?return;[\s\S]*?reconcileStaleLocks/);
+});
+
+test('server SSE route is behind existing auth prefixes and generic 500s stay bounded', () => {
+  const source = readFileSync(join(sourceRoot, '..', 'server.ts'), 'utf8');
+  assert.match(source, /PROTECTED_PREFIXES = \[[^\]]*\/api\/events/);
+  assert.match(source, /cleanupOldSelections\([^)]*activeProjectSlug/);
+  assert.doesNotMatch(source, /cleanupOldSelections\([^)]*\|\| 'nous'/);
+  const catchIdx = source.indexOf("})().catch((err) => {");
+  assert.ok(catchIdx > 0);
+  const catchBody = source.slice(catchIdx, catchIdx + 700);
+  assert.match(catchBody, /HttpError/);
+  assert.doesNotMatch(catchBody, /res\.end\(JSON\.stringify\(\{ error: \{ message \}\}\)\);/);
 });
 
 class MockResponse {
@@ -76,6 +87,17 @@ function mockRequest(method: string, url: string, body?: unknown) {
   return req as never;
 }
 
+function trackedBodyRequest(method: string, url: string, body: unknown) {
+  const request = mockRequest(method, url, body) as any;
+  let bodyRead = false;
+  const originalOn = request.on.bind(request);
+  request.on = (event: string, listener: (...args: any[]) => void) => {
+    if (event === 'data' || event === 'end') bodyRead = true;
+    return originalOn(event, listener);
+  };
+  return { request: request as never, bodyRead: () => bodyRead };
+}
+
 test('routes: events stream emits executor SSE payloads', async () => {
   const req = mockRequest('GET', '/api/events/stream') as Readable;
   const res = new MockResponse();
@@ -97,6 +119,26 @@ test('routes: events stream emits executor SSE payloads', async () => {
   assert.match(res.body, /executor:complete/);
   assert.match(res.body, /job-1/);
   req.destroy();
+});
+
+test('routes: browser mutations reject caller-minted approvals before reading the body', async () => {
+  const ctx = { allowedOrigins: [], databaseUrl: '', nousRoot: process.cwd(), projectSlug: 'nous', maxBodyBytes: 4096 };
+  const attempts = [
+    ['/api/browser/navigate', { sessionId: 'forged-session', targetId: 'forged-target', url: 'http://localhost:3000/forged', approvalId: 'caller-minted' }],
+    ['/api/browser/select-mode', { sessionId: 'forged-session', targetId: 'forged-target', approvalId: 'caller-minted' }],
+    ['/api/browser/tasks', { selectionId: 'forged-selection', instruction: 'persist this unapproved task', approvalId: 'caller-minted' }],
+  ] as const;
+
+  for (const [url, body] of attempts) {
+    const tracked = trackedBodyRequest('POST', url, body);
+    const res = new MockResponse();
+    const handled = await routeBrowser(tracked.request, res as never, ctx);
+
+    assert.equal(handled, true, url);
+    assert.equal(res.statusCode, 403, url);
+    assert.match(res.body, /MUTATION_APPROVAL_UNAVAILABLE/, url);
+    assert.equal(tracked.bodyRead(), false, `${url} must reject before reading caller fields`);
+  }
 });
 
 test('routes: browser status and connect reject legacy attach args', async () => {
@@ -134,89 +176,82 @@ test('routes: browser status and connect reject legacy attach args', async () =>
   const selectModeRes = new MockResponse();
   const selectModeHandled = await routeBrowser(mockRequest('POST', '/api/browser/select-mode', {}), selectModeRes as never, ctx);
   assert.equal(selectModeHandled, true);
-  assert.equal(selectModeRes.statusCode, 400);
-  assert.match(selectModeRes.body, /sessionId/);
+  assert.equal(selectModeRes.statusCode, 403);
+  assert.match(selectModeRes.body, /MUTATION_APPROVAL_UNAVAILABLE/);
 });
 
-test('routes: executor pool list, get, and run handlers preserve responses', async () => {
+test('routes: browser-task actions reject caller-supplied PM approval', async () => {
+  const res = new MockResponse();
+  const handled = await routeBrowserTasks(mockRequest('POST', '/api/browser-tasks/task-1/actions', {
+    action: 'claim',
+    pmApproved: true,
+    agentId: 'agent-1',
+    agentName: 'agent',
+    sessionId: 'session-1',
+  }), res as never, {
+    allowedOrigins: [],
+    databaseUrl: 'db',
+    maxBodyBytes: 4096,
+    projectSlug: 'nous',
+  });
+
+  assert.equal(handled, true);
+  assert.equal(res.statusCode, 403);
+  assert.match(res.body, /MUTATION_APPROVAL_UNAVAILABLE/);
+});
+
+test('routes: executor pool mutation is disabled regardless of caller PM approval', async () => {
+  let runCalls = 0;
+  const res = new MockResponse();
+  const handled = await routeExecutor(mockRequest('POST', '/api/executor-pool/run', {
+    task: 'mutate',
+    pmApproved: true,
+    approvalScope: 'anything',
+  }), res as never, {
+    allowedOrigins: [],
+    listPersistedExecutorJobs: async () => [],
+    getPersistedExecutorJob: async () => null,
+    runExecutorPool: async () => { runCalls++; throw new Error('must not run'); },
+    persistExecutorPoolRun: async () => { throw new Error('must not persist'); },
+  });
+
+  assert.equal(handled, true);
+  assert.equal(res.statusCode, 403);
+  assert.match(res.body, /MUTATION_APPROVAL_UNAVAILABLE/);
+  assert.equal(runCalls, 0);
+});
+
+test('routes: former external-worker paths have no direct handler', async () => {
+  for (const [method, url] of [
+    ['GET', '/api/external-workers/status'],
+    ['POST', '/api/external-workers/wiring-update'],
+  ]) {
+    const res = new MockResponse();
+    assert.equal(await routeExecutor(mockRequest(method, url), res as never, { allowedOrigins: [] }), false, url);
+    assert.equal(res.statusCode, 0, url);
+  }
+});
+
+test('routes: executor pool GET surface is disabled', async () => {
   const listRes = new MockResponse();
   const listHandled = await routeExecutor(mockRequest('GET', '/api/executor-pool/jobs'), listRes as never, {
     allowedOrigins: [],
     listPersistedExecutorJobs: async () => [{ id: 'job-1' }],
     getPersistedExecutorJob: async () => null,
   });
-  assert.equal(listHandled, true);
-  assert.equal(listRes.statusCode, 200);
-  assert.match(listRes.body, /job-1/);
+  assert.equal(listHandled, false);
+  assert.equal(listRes.statusCode, 0);
+  assert.equal(listRes.body, '');
 
   const getRes = new MockResponse();
   const getHandled = await routeExecutor(mockRequest('GET', '/api/executor-pool/jobs/job-1'), getRes as never, {
     allowedOrigins: [],
     listPersistedExecutorJobs: async () => [],
-    getPersistedExecutorJob: async (id) => ({ id }),
+    getPersistedExecutorJob: async (id: string) => ({ id }),
   });
-  assert.equal(getHandled, true);
-  assert.equal(getRes.statusCode, 200);
-  assert.match(getRes.body, /job-1/);
-
-  let runInput: any;
-  let persistInput: any;
-  const runRes = new MockResponse();
-  const runHandled = await routeExecutor(mockRequest('POST', '/api/executor-pool/run', {
-    task: 'please <secret> do it',
-    patches: [{ path: 'src/a.ts', oldString: 'a', newString: 'b' }, { path: '', oldString: 'x' }],
-    allowedFiles: ['src\\a.ts', '../bad.ts', '/bad.ts', 'C:/bad.ts'],
-    pmApproved: true,
-    approvalScope: 'scope',
-    commands: ['npm test'],
-    workerTools: ['opencode', 'bad'],
-  }), runRes as never, {
-    allowedOrigins: [],
-    maxBodyBytes: 4096,
-    nousRoot: 'repo',
-    databaseUrl: 'db',
-    listPersistedExecutorJobs: async () => [],
-    getPersistedExecutorJob: async () => null,
-    mutationRateLimited: () => false,
-    resolveSession: async (_req, _body, opts) => {
-      assert.deepEqual(opts, { autoInit: true });
-      return { projectSlug: 'nous' };
-    },
-    sanitizePromptInjection: (input) => ({ sanitized: input.replace('<secret>', '[redacted]') }),
-    randomId: () => 'exec_test',
-    runExecutorPool: (input: any) => {
-      runInput = input;
-      return { status: 'needs_pm_review', patchesApplied: [], commandsRun: [], judge: { verdict: 'needs_pm_review', conflicts: [], clean: false, summary: 'review', appliedPatches: [], rejectedPatches: [], commands: [] }, gate: { verdict: 'needs_pm_review', input: 'x' }, artifacts: [] } as any;
-    },
-    persistExecutorPoolRun: async (input: any) => {
-      persistInput = input;
-      return { persisted: true };
-    },
-  });
-  assert.equal(runHandled, true);
-  assert.equal(runRes.statusCode, 202);
-  assert.match(runRes.body, /exec_test/);
-  assert.equal(runInput.task, 'please [redacted] do it');
-  assert.deepEqual(runInput.allowedFiles, ['src/a.ts']);
-  assert.equal(runInput.patches.length, 1);
-  assert.deepEqual(runInput.workerTools, ['opencode']);
-  assert.equal(persistInput.jobId, 'exec_test');
-  assert.equal(persistInput.projectSlug, 'nous');
-
-  const rateRes = new MockResponse();
-  const rateHandled = await routeExecutor(mockRequest('POST', '/api/executor-pool/run', { task: 'x' }), rateRes as never, {
-    allowedOrigins: [],
-    listPersistedExecutorJobs: async () => [],
-    getPersistedExecutorJob: async () => null,
-    mutationRateLimited: () => true,
-    resolveSession: async () => ({ projectSlug: 'nous' }),
-    sanitizePromptInjection: (input) => ({ sanitized: input }),
-    runExecutorPool: (() => { throw new Error('should not run'); }) as never,
-    persistExecutorPoolRun: async () => ({}),
-    nousRoot: 'repo',
-  });
-  assert.equal(rateHandled, true);
-  assert.equal(rateRes.statusCode, 429);
+  assert.equal(getHandled, false);
+  assert.equal(getRes.statusCode, 0);
+  assert.equal(getRes.body, '');
 });
 
 test('routes: project intel graphify status and build preserve responses', async () => {
@@ -257,34 +292,6 @@ test('routes: project intel graphify status and build preserve responses', async
   assert.equal(buildRes.statusCode, 200);
   assert.equal(imported, true);
   assert.match(buildRes.body, /"imported":true/);
-});
-
-test('routes: 9router read and validation handlers preserve responses', async () => {
-  const providersRes = new MockResponse();
-  const providersHandled = await routeNineRouter(mockRequest('GET', '/api/9router/providers'), providersRes as never, {
-    allowedOrigins: [],
-    maxBodyBytes: 1024,
-  });
-  assert.equal(providersHandled, true);
-  assert.equal(providersRes.statusCode, 200);
-  assert.match(providersRes.body, /groups|providers/);
-
-  const statsRes = new MockResponse();
-  const statsHandled = await routeNineRouter(mockRequest('GET', '/api/9router/proxies/stats'), statsRes as never, {
-    allowedOrigins: [],
-    maxBodyBytes: 1024,
-  });
-  assert.equal(statsHandled, true);
-  assert.equal(statsRes.statusCode, 200);
-
-  const invalidRes = new MockResponse();
-  const invalidHandled = await routeNineRouter(mockRequest('POST', '/api/9router/providers/fetch-models', { baseUrl: 'https://example.test' }), invalidRes as never, {
-    allowedOrigins: [],
-    maxBodyBytes: 1024,
-  });
-  assert.equal(invalidHandled, true);
-  assert.equal(invalidRes.statusCode, 400);
-  assert.match(invalidRes.body, /baseUrl and apiKey are required/);
 });
 
 test('routes: governance health and project handlers preserve responses', async () => {
@@ -382,49 +389,6 @@ test('routes: dashboard smoke, shell, static, and settings handlers preserve res
   assert.match(settingsRes.body, /runtime/);
 });
 
-test('routes: external-worker status and preview handlers preserve responses', async () => {
-  const ctx = {
-    allowedOrigins: [],
-    maxBodyBytes: 1024,
-    maxMessageChars: 1000,
-    nousRoot: 'root',
-    externalWorkerStatusPayload: () => ({ enabled: true }),
-    sanitizeExternalWorkerRole: (value: unknown) => {
-      const role = typeof value === 'string' ? value : 'executor';
-      if (role === 'composer') throw new Error('Unsupported external worker role: composer');
-      return role;
-    },
-    sanitizeExternalWorkerTools: () => ['opencode' as const],
-    planExternalWorkerBatches: () => [{ id: 'batch-1', role: 'executor', tool: 'opencode' as const, model: 'm', source: 'primary', batchIndex: 0 }],
-    inferExternalWorkerLane: () => 'opencode_generic',
-    inferExternalWorkerCraftRole: () => 'diff_surgeon',
-    getAllRoles: () => ['executor'],
-    modelDiscoverySnapshot: async () => ({ role: 'executor' }),
-    clearDiscoveryCache: () => {},
-  };
-
-  const statusRes = new MockResponse();
-  const statusHandled = await routeExternalWorker(mockRequest('GET', '/api/external-workers/status'), statusRes as never, ctx);
-  assert.equal(statusHandled, true);
-  assert.equal(statusRes.statusCode, 200);
-  assert.match(statusRes.body, /enabled/);
-
-  const previewRes = new MockResponse();
-  const previewHandled = await routeExternalWorker(mockRequest('POST', '/api/external-workers/preview', { role: 'executor', task: 'do it' }), previewRes as never, ctx);
-  assert.equal(previewHandled, true);
-  assert.equal(previewRes.statusCode, 200);
-  assert.match(previewRes.body, /batch-1/);
-
-  const rejectedPreview = new MockResponse();
-  await routeExternalWorker(mockRequest('POST', '/api/external-workers/preview', { role: 'composer', task: 'do it' }), rejectedPreview as never, ctx);
-  assert.equal(rejectedPreview.statusCode, 400);
-  assert.match(rejectedPreview.body, /Unsupported external worker role/);
-
-  const rejectedUpdate = new MockResponse();
-  await routeExternalWorker(mockRequest('POST', '/api/external-workers/wiring-update', { role: 'composer', primaryModel: 'legacy' }), rejectedUpdate as never, ctx);
-  assert.equal(rejectedUpdate.statusCode, 400);
-  assert.match(rejectedUpdate.body, /Unsupported external worker role/);
-});
 
 test('routes: governance data sessions and audit handlers preserve responses', async () => {
   const byKind = new Map<string, Set<string>>([['permission', new Set(['records.read'])]]);

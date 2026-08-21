@@ -2,10 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   GRAPHIFY_CAPSULE_HINT_MAX,
-  assembleTaskCapsuleWithGraphHints,
   buildGraphifyCapsuleHints,
 } from '../graphify-capsule-hints.js';
-import { buildTaskCapsule } from '../../context/task-capsule.js';
 import { runLifecycleWorkerOnce, type LifecycleWorkerDeps } from '../../../cli/lifecycle-worker.js';
 
 const PUB = 'a'.repeat(64);
@@ -58,16 +56,6 @@ test('G4 returns deduped active hints on the published digest plus a graphify fi
   ]);
   assert.deepEqual(result.fingerprint, { kind: 'graphify', ref: 'life-1', digest: PUB });
   assert.equal(JSON.stringify(result).includes('sk-live'), false);
-  // The hints must be accepted verbatim by the real capsule validator.
-  const built = buildTaskCapsule({
-    projectId: 'nous', planId: 'plan-1', planVersion: 'v1', runId: 'run-1',
-    generation: 1, coordinatorLeaseEpoch: 1, taskId: 'task-1', role: 'implementer',
-    objective: 'consume graph hints', capsuleRevision: 1, dependsOn: [],
-    readScope: ['architecture/src/lib'], writeScope: ['architecture/src/lib/a.ts'],
-    acceptanceIds: ['accept-1'], stopConditions: ['blocked'], activeAuthorityIds: ['task-1'],
-    references: [], graphHints: result.graphHints, fingerprints: [result.fingerprint],
-  });
-  assert.equal(built.ok, true);
 });
 
 test('G4 excludes stale, out-of-scope, unknown-authority, malformed, and over-cap annotations', async () => {
@@ -148,50 +136,19 @@ test('G4 reads current digest and annotations from one publication-consistent sn
   assert.equal(queries, 1);
 });
 
-test('G4 assembler seam injects only provider hints and fingerprint into the built capsule', async () => {
-  const db = client([annotation(), annotation({ node_id: 'architecture_src_lib_b', source_file: 'architecture/src/lib/b.ts' })]);
-  const assembled = await assembleTaskCapsuleWithGraphHints({
-    client: db,
-    lifecycleProjectId: 'life-1',
-    capsule: {
-      projectId: 'nous', planId: 'plan-1', planVersion: 'v1', runId: 'run-1',
-      generation: 1, coordinatorLeaseEpoch: 1, taskId: 'task-1', role: 'implementer',
-      objective: 'consume graph hints', capsuleRevision: 1, dependsOn: [],
-      readScope: ['architecture/src/lib'], writeScope: ['architecture/src/lib/a.ts'],
-      acceptanceIds: ['accept-1'], stopConditions: ['blocked'], activeAuthorityIds: ['task-1'],
-      references: [], graphHints: [{ graphDigest: OTHER, nodeId: 'forged', path: 'forged.ts' }],
-      fingerprints: [{ kind: 'plan_version', ref: 'plan-1@v1', digest: OTHER }],
-    },
-  });
-  assert.equal(assembled.ok, true);
-  if (!assembled.ok) return;
-  // Caller-supplied graph hints are replaced, never merged.
-  assert.deepEqual(assembled.capsule.graphHints.map((hint) => hint.nodeId), [
-    'architecture_src_lib_a',
-    'architecture_src_lib_b',
+test('G4 hints only ever carry the current published digest', async () => {
+  // The provider is the sole source of structure claims: a caller cannot get a
+  // hint back on any digest other than the one publication currently declares.
+  const db = client([
+    annotation(),
+    annotation({ graph_digest: OTHER, node_id: 'forged', source_file: 'architecture/src/lib/forged.ts' }),
   ]);
-  assert.deepEqual(
-    assembled.capsule.fingerprints.filter((item) => item.kind === 'graphify'),
-    [{ kind: 'graphify', ref: 'life-1', digest: PUB }],
-  );
-  assert.equal(assembled.capsule.graphHints.some((hint) => hint.graphDigest === OTHER), false);
-
-  const unpublished = await assembleTaskCapsuleWithGraphHints({
-    client: client([annotation()], null),
-    lifecycleProjectId: 'life-1',
-    capsule: {
-      projectId: 'nous', planId: 'plan-1', planVersion: 'v1', runId: 'run-1',
-      generation: 1, coordinatorLeaseEpoch: 1, taskId: 'task-1', role: 'implementer',
-      objective: 'no publication yet', capsuleRevision: 1, dependsOn: [],
-      readScope: ['architecture/src/lib'], writeScope: ['architecture/src/lib/a.ts'],
-      acceptanceIds: ['accept-1'], stopConditions: ['blocked'], activeAuthorityIds: ['task-1'],
-      references: [], graphHints: [], fingerprints: [{ kind: 'plan_version', ref: 'plan-1@v1', digest: OTHER }],
-    },
-  });
-  assert.equal(unpublished.ok, true);
-  if (!unpublished.ok) return;
-  assert.deepEqual(unpublished.capsule.graphHints, []);
-  assert.equal(unpublished.capsule.fingerprints.some((item) => item.kind === 'graphify'), false);
+  const result = await buildGraphifyCapsuleHints({ client: db, ...scope });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.graphHints.every((hint) => hint.graphDigest === PUB), true);
+  assert.equal(result.graphHints.some((hint) => hint.nodeId === 'forged'), false);
+  assert.deepEqual(result.fingerprint, { kind: 'graphify', ref: 'life-1', digest: PUB });
 });
 
 test('graphify_publication lane runs after graphify_schedule directly and through all', async () => {

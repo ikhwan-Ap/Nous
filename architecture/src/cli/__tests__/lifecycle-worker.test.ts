@@ -503,6 +503,41 @@ test('lifecycle worker CLI refuses developer NOUS_DATABASE_URL fallthrough', asy
   );
 });
 
+test('worker-only projectors never fall through to the developer database URL', () => {
+  const cases = [
+    {
+      url: new URL('../../lib/events/subscribers/host-event-projector.ts', import.meta.url),
+      start: 'export async function rebuildLifecycleProjection(',
+      end: 'export async function projectPendingLifecycleEvents(',
+    },
+    {
+      url: new URL('../../lib/events/subscribers/host-event-projector.ts', import.meta.url),
+      start: 'export async function projectPendingLifecycleEvents(',
+      end: '',
+    },
+    {
+      url: new URL('../../lib/lifecycle/decision-invalidation-worker.ts', import.meta.url),
+      start: 'export async function projectPendingDecisionInvalidations(',
+      end: '',
+    },
+    {
+      url: new URL('../../lib/lifecycle/achievement.ts', import.meta.url),
+      start: 'export async function repairPendingWorkspaceProjections(',
+      end: 'export async function achieveLifecyclePlan(',
+    },
+  ];
+
+  for (const item of cases) {
+    const source = readFileSync(item.url, 'utf8');
+    const start = source.indexOf(item.start);
+    const end = item.end ? source.indexOf(item.end, start + item.start.length) : source.length;
+    assert.ok(start >= 0 && end > start, item.start);
+    const body = source.slice(start, end);
+    assert.match(body, /process\.env\.NOUS_WORKER_DATABASE_URL/);
+    assert.doesNotMatch(body, /process\.env\.NOUS_DATABASE_URL/);
+  }
+});
+
 test('lifecycle worker CLI requires explicit project and repository scope', async () => {
   const calls: WorkerCall[] = [];
   const missingProject = await runLifecycleWorkerCli(['--lane', 'invalidation'], {

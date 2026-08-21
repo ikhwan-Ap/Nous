@@ -54,6 +54,8 @@ export interface BrowserEvidencePaths {
 }
 
 export interface BrowserSelectionInput {
+  /** Host-owned active project slug. Required for all new selections. */
+  projectSlug: string;
   selector: string;
   textContent: string | null;
   outerHtml: string | null;
@@ -68,7 +70,8 @@ export interface BrowserSelectionInput {
   sessionId?: string | null;
 }
 
-export interface BrowserSelection extends BrowserSelectionInput {
+export interface BrowserSelection extends Omit<BrowserSelectionInput, 'projectSlug'> {
+  projectSlug: string | null;
   id: string;
   createdAt: string;
   consumedBy: string | null;
@@ -80,7 +83,13 @@ export interface BrowserSelection extends BrowserSelectionInput {
  */
 export interface BrowserConnectOptions {
   nousRoot: string;
-  projectSlug?: string;
+  /** Host-owned active project; no caller body/query override. */
+  projectSlug: string;
+}
+
+export interface BrowserDisconnectOptions {
+  sessionId: string;
+  projectSlug: string;
 }
 
 export interface BrowserActionOptions {
@@ -92,7 +101,7 @@ export interface BrowserActionOptions {
   taskId?: string;
   jobId?: string;
   nousRoot: string;
-  projectSlug?: string;
+  projectSlug: string;
   signal?: AbortSignal;
 }
 

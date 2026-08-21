@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import pg from 'pg';
 import {
   enforcePayloadCap,
   emitNousEvent,
@@ -274,6 +275,34 @@ test('evidence logger redacts secrets before writing', () => {
   } finally {
     teardown();
     rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('getEventsByTask requires project scope before querying', async () => {
+  const { getEventsByTask, closeNousEventPool } = await import('../store.js');
+  const queries: Array<{ sql: string; params?: unknown[] }> = [];
+  const original = pg.Pool.prototype.connect;
+  pg.Pool.prototype.connect = async function () {
+    return {
+      query: async (sql: string, params?: unknown[]) => {
+        queries.push({ sql, params });
+        return { rows: [] };
+      },
+      release: () => {},
+    } as any;
+  };
+  try {
+    const missing = await getEventsByTask('task-1', { databaseUrl: 'postgres://events-scope' });
+    assert.equal(missing.ok, false);
+    assert.equal(queries.length, 0);
+
+    const scoped = await getEventsByTask('task-1', { databaseUrl: 'postgres://events-scope', projectSlug: 'project-a' });
+    assert.equal(scoped.ok, true);
+    assert.match(queries[0]!.sql, /project_id/);
+    assert.ok((queries[0]!.params ?? []).includes('project-a'));
+  } finally {
+    pg.Pool.prototype.connect = original;
+    await closeNousEventPool();
   }
 });
 

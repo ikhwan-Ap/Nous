@@ -3,18 +3,32 @@
 import { create } from 'zustand';
 import type { Project } from '@/types';
 
+export type WorkspaceBootstrapStatus = 'idle' | 'loading' | 'ready' | 'error';
+
 interface AuthState {
-  activeProject: string;
+  activeProject: string | null;
   projects: Project[];
+  bootstrapStatus: WorkspaceBootstrapStatus;
   setActiveProject: (slug: string) => void;
   setProjects: (projects: Project[]) => void;
+  setBootstrapStatus: (bootstrapStatus: WorkspaceBootstrapStatus) => void;
+  setWorkspaceIdentity: (identity: { activeProject: string; projects: Project[] }) => void;
   reset: () => void;
 }
 
 export const useAuthStore = create<AuthState>()((set) => ({
-  activeProject: 'nous',
+  activeProject: null,
   projects: [],
+  bootstrapStatus: 'idle',
   setActiveProject: (activeProject) => set({ activeProject }),
   setProjects: (projects) => set({ projects }),
-  reset: () => set({ activeProject: 'nous', projects: [] }),
+  setBootstrapStatus: (bootstrapStatus) => set({ bootstrapStatus }),
+  setWorkspaceIdentity: ({ activeProject, projects }) => set({
+    activeProject,
+    projects,
+    bootstrapStatus: 'ready',
+  }),
+  reset: () => set({ activeProject: null, projects: [], bootstrapStatus: 'idle' }),
 }));
+
+export type AuthStoreState = AuthState;

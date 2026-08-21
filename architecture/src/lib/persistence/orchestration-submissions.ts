@@ -51,35 +51,12 @@ export type StoredAuthorityValidation =
   | { ok: true }
   | { ok: false; error: string };
 
-export const ORCHESTRATION_SUBMISSIONS_SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS orchestration_submissions (
-  id BIGSERIAL PRIMARY KEY,
-  project_id TEXT NOT NULL,
-  plan_id VARCHAR(160) NOT NULL,
-  plan_version VARCHAR(160) NOT NULL,
-  run_id VARCHAR(160) NOT NULL,
-  generation INTEGER NOT NULL CHECK (generation >= 0),
-  lease_holder_id VARCHAR(160),
-  lease_epoch INTEGER NOT NULL DEFAULT 0 CHECK (lease_epoch >= 0),
-  lease_expires_at TIMESTAMPTZ,
-  status VARCHAR(20) NOT NULL CHECK (status IN ('active', 'superseded', 'terminal')),
-  schema_version VARCHAR(20) NOT NULL,
-  plan_digest CHAR(64) NOT NULL,
-  capability_requirements JSONB NOT NULL,
-  isolation_mode VARCHAR(10) NOT NULL CHECK (isolation_mode IN ('none', 'worktree')),
-  review_policy JSONB NOT NULL,
-  stop_conditions JSONB NOT NULL,
-  task_graph JSONB NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  UNIQUE (project_id, plan_id, run_id)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_orchestration_submissions_active
-  ON orchestration_submissions (project_id, plan_id)
-  WHERE status = 'active';
-CREATE INDEX IF NOT EXISTS idx_orchestration_submissions_run
-  ON orchestration_submissions (run_id);
-`;
+// `orchestration_submissions` is migration-owned, unlike the code-owned
+// `nous_events`. Its DDL lives in architecture/db/migrations/ alone
+// (2026-08-15_orchestration_submissions.sql + 2026-08-16_coordinator_lease.sql).
+// A duplicate SQL constant here had no runtime caller and could only drift out
+// of sync with the migrations that actually build the table; the acceptance
+// suite now reads the APPLIED schema back from PostgreSQL instead.
 
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;

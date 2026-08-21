@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inspectEvidence } from '../evidence-inspect.js';
 import {
   DECISION_ANNOTATION_ACTIVE_RATIONALE_MAX,
   DECISION_ANNOTATION_CHAIN_MAX,
@@ -125,6 +128,17 @@ test('checkpointPointerResolves rejects missing', () => {
   assert.equal(checkpointPointerResolves({ exists: true, freshness: 'fresh' }), true);
   assert.equal(checkpointPointerResolves({ exists: true, freshness: 'stale_risk' }), true);
   assert.equal(checkpointPointerResolves({ exists: true, freshness: 'historical_only' }), true);
+});
+
+test('checkpointPointerResolves rejects fail-closed artifact inspection', () => {
+  assert.equal(
+    checkpointPointerResolves({ exists: false, freshness: 'stale_risk' }),
+    false,
+  );
+  assert.equal(
+    checkpointPointerResolves({ exists: false, freshness: 'historical_only' }),
+    false,
+  );
 });
 
 test('isMemoryForgetEnabled defaults off', () => {
@@ -629,6 +643,85 @@ test('memoryCheckpoint rejects unresolved evidence pointer', async () => {
           caseId: 'R999',
           artifactId: null,
           notes: ['missing'],
+        }) as any,
+    }),
+  );
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.match(result.error, /does not resolve/i);
+  assert.equal(store.records.length, 0);
+});
+
+test('memoryCheckpoint rejects valid path plus forged artifactId', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'nous-ckpt-mixed-'));
+  mkdirSync(join(root, 'projects', 'nous', 'runtime', 'evidence'), { recursive: true });
+  writeFileSync(join(root, 'projects', 'nous', 'runtime', 'evidence', 'x.json'), '{"ok":true}', 'utf8');
+  const store = { records: [] as any[], outbox: [] as any[] };
+  try {
+    const result = await memoryCheckpoint(
+      {
+        content: 'ckpt',
+        path: 'projects/nous/runtime/evidence/x.json',
+        artifactId: 'art-forged',
+        projectSlug: 'nous',
+      },
+      baseDeps(store, {
+        nousRoot: root,
+        inspectEvidence,
+        lookupArtifact: async () => null,
+        artifactRegistry: { getCase: () => null },
+      }),
+    );
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.match(result.error, /does not resolve/i);
+    assert.equal(store.records.length, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('memoryCheckpoint rejects promoted case plus unrelated verified artifactId', async () => {
+  const store = { records: [] as any[], outbox: [] as any[] };
+  const result = await memoryCheckpoint(
+    { content: 'ckpt', caseId: 'R001', artifactId: 'art-1', projectSlug: 'nous' },
+    baseDeps(store, {
+      inspectEvidence: async () =>
+        ({
+          ok: true,
+          exists: false,
+          freshness: 'missing',
+          maySupportClaim: false,
+          mustRevalidate: true,
+          path: null,
+          caseId: 'R001',
+          artifactId: 'art-1',
+          notes: ['caseId and artifactId cannot be combined'],
+        }) as any,
+    }),
+  );
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.match(result.error, /does not resolve/i);
+  assert.equal(store.records.length, 0);
+});
+
+test('memoryCheckpoint rejects artifactId when inspect exists is false', async () => {
+  const store = { records: [] as any[], outbox: [] as any[] };
+  const result = await memoryCheckpoint(
+    { content: 'ckpt', artifactId: 'art-1', projectSlug: 'nous' },
+    baseDeps(store, {
+      inspectEvidence: async () =>
+        ({
+          ok: true,
+          exists: false,
+          freshness: 'missing',
+          maySupportClaim: false,
+          mustRevalidate: true,
+          path: 'nous://project/nous/runtime/evidence%2Ffinal-report.md',
+          caseId: null,
+          artifactId: 'art-1',
+          notes: ['bytes missing'],
         }) as any,
     }),
   );

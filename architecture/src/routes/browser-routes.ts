@@ -2,10 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { corsHeaders } from '../lib/http/cors.js';
 import { readJson } from '../lib/http/json.js';
 import { HttpError } from '../lib/http/errors.js';
-import { browserStatus, clickElement, connectBrowser, navigateBrowser, readPageContent } from '../lib/browser/engine.js';
-import { attachSelectionToTask, getLatestSelection, getLatestUnconsumedSelection, getSelectionById } from '../lib/browser/store.js';
-import { createTask } from '../lib/browser-tasks/store.js';
-import type { TaskPriority } from '../lib/browser-tasks/types.js';
+import { browserStatus, connectBrowser, disconnectBrowser, readPageContent } from '../lib/browser/engine.js';
+import { getLatestSelection, getLatestUnconsumedSelection, getSelectionById } from '../lib/browser/store.js';
 
 export interface BrowserRouteContext {
   allowedOrigins: string[];
@@ -24,7 +22,7 @@ function sendHttpError(res: ServerResponse, req: IncomingMessage, ctx: BrowserRo
   if (err instanceof HttpError) {
     json(res, req, ctx, err.status, { error: { code: 'HTTP_ERROR', message: err.message } });
   } else {
-    json(res, req, ctx, 500, { error: { code: 'INTERNAL', message: err instanceof Error ? err.message : String(err) } });
+    json(res, req, ctx, 500, { error: { code: 'INTERNAL', message: 'internal error' } });
   }
 }
 
@@ -36,21 +34,6 @@ function requireBrowserIdentity(body: Record<string, unknown>, res: ServerRespon
     return null;
   }
   return `${sid}::${tid}`;
-}
-
-function parseApproval(body: Record<string, unknown>): {
-  approvalId: string; origin: string; action: 'navigate' | 'click' | 'fill' | 'evaluate'; expiresAt: string;
-} | undefined {
-  if (typeof body.approvalId !== 'string' || !body.approvalId) return undefined;
-  if (typeof body.approvalOrigin !== 'string' || !body.approvalOrigin) return undefined;
-  if (typeof body.approvalAction !== 'string') return undefined;
-  if (typeof body.approvalExpiresAt !== 'string' || !body.approvalExpiresAt) return undefined;
-  return {
-    approvalId: body.approvalId as string,
-    origin: body.approvalOrigin as string,
-    action: body.approvalAction as 'navigate' | 'click' | 'fill' | 'evaluate',
-    expiresAt: body.approvalExpiresAt as string,
-  };
 }
 
 function hasLegacyConnectArgs(body: Record<string, unknown>): string | null {
@@ -68,8 +51,13 @@ export async function routeBrowser(req: IncomingMessage, res: ServerResponse, ct
   if (!pathname.startsWith('/api/browser')) return false;
 
   try {
+    if (req.method === 'POST' && ['/api/browser/navigate', '/api/browser/select-mode', '/api/browser/tasks'].includes(pathname)) {
+      json(res, req, ctx, 403, { error: { code: 'MUTATION_APPROVAL_UNAVAILABLE', message: 'Server-owned mutation approval is unavailable' } });
+      return true;
+    }
+
     if (req.method === 'GET' && pathname === '/api/browser/status') {
-      json(res, req, ctx, 200, browserStatus());
+      json(res, req, ctx, 200, browserStatus(ctx.projectSlug));
       return true;
     }
 
@@ -85,21 +73,15 @@ export async function routeBrowser(req: IncomingMessage, res: ServerResponse, ct
       return true;
     }
 
-    if (req.method === 'POST' && pathname === '/api/browser/navigate') {
+    if (req.method === 'POST' && pathname === '/api/browser/disconnect') {
       const body = await readBody(req, ctx);
-      const ident = requireBrowserIdentity(body, res, req, ctx);
-      if (!ident) return true;
-      const targetUrl = String(body.url ?? '');
-      if (!targetUrl) {
-        json(res, req, ctx, 400, { error: { code: 'BROWSER_INVALID_ARGUMENT', message: 'url is required' } });
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+      if (!sessionId) {
+        json(res, req, ctx, 400, { error: { code: 'SESSION_INVALID_ARGUMENT', message: 'sessionId is required for disconnect' } });
         return true;
       }
-      const result = await navigateBrowser(targetUrl, {
-        sessionId: String(body.sessionId),
-        targetId: String(body.targetId),
-        approval: parseApproval(body),
-      });
-      json(res, req, ctx, result.ok ? 200 : 400, result);
+      const result = await disconnectBrowser({ sessionId, projectSlug: ctx.projectSlug });
+      json(res, req, ctx, result.ok ? 200 : (result.error.code === 'SESSION_NOT_FOUND' ? 404 : 400), result);
       return true;
     }
 
@@ -110,19 +92,7 @@ export async function routeBrowser(req: IncomingMessage, res: ServerResponse, ct
       const result = await readPageContent({
         sessionId: String(body.sessionId),
         targetId: String(body.targetId),
-      });
-      json(res, req, ctx, result.ok ? 200 : 503, result);
-      return true;
-    }
-
-    if (req.method === 'POST' && pathname === '/api/browser/select-mode') {
-      const body = await readBody(req, ctx);
-      const ident = requireBrowserIdentity(body, res, req, ctx);
-      if (!ident) return true;
-      const result = await clickElement('button[data-nous-select="true"]', {
-        sessionId: String(body.sessionId),
-        targetId: String(body.targetId),
-        approval: parseApproval(body),
+        projectSlug: ctx.projectSlug,
       });
       json(res, req, ctx, result.ok ? 200 : 503, result);
       return true;
@@ -138,40 +108,11 @@ export async function routeBrowser(req: IncomingMessage, res: ServerResponse, ct
       const id = u.searchParams.get('id');
       const consume = u.searchParams.get('consume') === 'true';
       const result = id
-        ? await getSelectionById(id, ctx.databaseUrl)
+        ? await getSelectionById(id, ctx.projectSlug, ctx.databaseUrl)
         : consume
-        ? await getLatestUnconsumedSelection(u.searchParams.get('sessionId') || 'dashboard-browser-view', ctx.databaseUrl)
-        : await getLatestSelection(ctx.databaseUrl);
+        ? await getLatestUnconsumedSelection(u.searchParams.get('sessionId') || 'dashboard-browser-view', ctx.projectSlug, ctx.databaseUrl)
+        : await getLatestSelection(ctx.projectSlug, ctx.databaseUrl);
       json(res, req, ctx, result.ok ? 200 : 503, result);
-      return true;
-    }
-
-    if (req.method === 'POST' && pathname === '/api/browser/tasks') {
-      const body = await readBody(req, ctx);
-      const ident = requireBrowserIdentity(body, res, req, ctx);
-      if (!ident) return true;
-      const selectionId = String(body.selectionId ?? '');
-      const instruction = String(body.instruction ?? '');
-      const createdBy = String(body.createdBy ?? 'PM');
-      const priority = String(body.priority ?? 'normal') as TaskPriority;
-      if (!['low', 'normal', 'high'].includes(priority)) {
-        json(res, req, ctx, 400, { error: { code: 'INVALID_PRIORITY', message: 'priority must be low, normal, or high' } });
-        return true;
-      }
-      const selection = await getSelectionById(selectionId, ctx.databaseUrl);
-      if (!selection.ok || !selection.selection) {
-        json(res, req, ctx, 400, { error: selection.ok ? { code: 'BROWSER_SELECTION_NOT_FOUND', message: `Selection ${selectionId} not found` } : selection.error });
-        return true;
-      }
-      const result = await createTask({ selectionId, instruction, createdBy, priority, projectSlug: ctx.projectSlug }, ctx.databaseUrl);
-      if (result.ok) {
-        const attached = await attachSelectionToTask(selectionId, result.task.id, ctx.databaseUrl);
-        if (!attached.ok) {
-          json(res, req, ctx, 500, { task: result.task, error: attached.error });
-          return true;
-        }
-      }
-      json(res, req, ctx, result.ok ? 200 : 400, result);
       return true;
     }
 

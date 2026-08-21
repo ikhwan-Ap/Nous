@@ -25,9 +25,6 @@ test('patch results carry a backup pointer, never the pre-edit file body', () =>
     );
     assert.equal(results[0]?.applied, true);
 
-    // Exactly what reaches durable storage:
-    //   executor-job-persistence.ts:83  UPDATE executor_jobs SET result=$2::jsonb
-    //   executor-runner.ts:127/138      {jobId}.result.json + StoredJob.result
     const persisted = JSON.stringify(results);
     assert.ok(!persisted.includes(SECRET), 'persisted result leaks the synthetic secret');
     assert.ok(!persisted.includes('apiKey'), 'persisted result leaks pre-edit file body');

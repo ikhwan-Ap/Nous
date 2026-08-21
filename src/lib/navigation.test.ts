@@ -17,7 +17,7 @@ describe('navigation groups', () => {
     // App.tsx routes (excluding wildcard): read from this test's data
     const appRoutes = [
       '/', '/chat', '/tasks', '/health', '/alerts', '/storage',
-      '/graphify', '/artifacts', '/smoke', '/control-room', '/workers',
+      '/graphify', '/artifacts', '/smoke', '/control-room',
     ];
 
     const navPaths: string[] = [];
@@ -92,7 +92,7 @@ describe('navigation groups', () => {
     assert.equal(advanced!.advanced, true, 'advanced group must be marked advanced');
     const paths = advanced!.items.map((i) => i.path).sort();
     assert.deepEqual(paths, [
-      '/control-room', '/storage', '/workers',
+      '/control-room', '/storage',
     ]);
   });
 
@@ -124,7 +124,6 @@ describe('advanced group helper', () => {
     const { isAdvancedRoute } = await import('../config');
     assert.equal(isAdvancedRoute('/control-room'), true);
     assert.equal(isAdvancedRoute('/storage'), true);
-    assert.equal(isAdvancedRoute('/workers'), true);
   });
 
   test('isAdvancedRoute returns false for non-advanced routes', async () => {
@@ -145,7 +144,6 @@ describe('advanced group helper', () => {
     // On an advanced route: always visible, even if user previously toggled closed.
     assert.equal(shouldShowAdvancedGroup('/control-room', false), true);
     assert.equal(shouldShowAdvancedGroup('/storage', false), true);
-    assert.equal(shouldShowAdvancedGroup('/workers', false), true);
   });
 
   test('manual toggle controls advanced on non-advanced routes only', async () => {

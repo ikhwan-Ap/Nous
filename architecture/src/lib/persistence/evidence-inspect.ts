@@ -8,8 +8,9 @@
  * - historical/planning may set maySupportClaim only for promoted + fresh|stale_risk (supporting only)
  */
 
-import { existsSync, statSync } from 'fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'path';
+import { createHash } from 'crypto';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import type { ArtifactRegistry, CaseManifest } from './artifact-registry.js';
 
 export type EvidenceSourceType =
@@ -45,6 +46,7 @@ export type DbArtifactLike = {
   id: string;
   path?: string | null;
   digest?: string | null;
+  sizeBytes?: number | null;
   lifecycleState?: string | null;
   promotedAt?: string | null;
   createdAt?: string | null;
@@ -447,12 +449,87 @@ function inspectPath(
   );
 }
 
+function pathMatchesVerifiedArtifact(
+  nousRoot: string,
+  pathInput: string,
+  pointer: string | null,
+  projectSlug: string | undefined,
+): boolean {
+  const slug = typeof projectSlug === 'string' ? projectSlug.trim() : '';
+  const artifact = pointer ? resolveCanonicalArtifactPointer(nousRoot, pointer, slug) : null;
+  if (!artifact) return false;
+  const resolved = resolveEvidencePath(nousRoot, pathInput);
+  if (!resolved.absolute) return false;
+  const rel = relative(artifact.absolute, resolve(resolved.absolute));
+  return rel === '';
+}
+
+/** Resolve `nous://project/<slug>/(runtime|nous-workspace)/<encoded>` to a contained path. */
+export function resolveCanonicalArtifactPointer(
+  nousRoot: string,
+  pointer: string,
+  projectSlug: string,
+): { absolute: string } | null {
+  if (pointer.length > 2048 || /[\x00-\x1f\x7f]/.test(pointer)) return null;
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(projectSlug)) return null;
+  const prefix = `nous://project/${projectSlug}/`;
+  if (!pointer.startsWith(prefix)) return null;
+  const match = /^(runtime|nous-workspace)\/([^?#]+)$/.exec(pointer.slice(prefix.length));
+  if (!match) return null;
+  let relativePath: string;
+  try {
+    relativePath = decodeURIComponent(match[2]);
+  } catch {
+    return null;
+  }
+  if (
+    !relativePath
+    || relativePath.startsWith('/')
+    || relativePath.startsWith('\\')
+    || /[\x00-\x1f\x7f]/.test(relativePath)
+    || relativePath.split(/[\\/]/).some((segment) => !segment || segment === '.' || segment === '..')
+    || encodeURIComponent(relativePath) !== match[2]
+  ) return null;
+  const projectRoot = resolve(nousRoot, 'projects', projectSlug);
+  const containedRoot = resolve(projectRoot, match[1]);
+  const absolute = resolve(containedRoot, ...relativePath.split(/[\\/]/));
+  const relKind = relative(containedRoot, absolute);
+  const relProject = relative(projectRoot, absolute);
+  if (
+    !relKind || relKind.startsWith('..') || isAbsolute(relKind)
+    || !relProject || relProject.startsWith('..') || isAbsolute(relProject)
+  ) return null;
+  try {
+    const realTarget = realpathSync(absolute);
+    let realProject: string;
+    try {
+      realProject = realpathSync(projectRoot);
+    } catch {
+      return null;
+    }
+    const realRel = relative(realProject, realTarget);
+    if (!realRel || realRel === '..' || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) return null;
+  } catch {
+    // Missing bytes: keep the lexically contained candidate so inspect can fail closed.
+  }
+  return { absolute };
+}
+
 async function inspectArtifactId(
   deps: EvidenceInspectDeps,
   artifactId: string,
   now: Date,
   claimClass: EvidenceClaimClass,
+  projectSlug?: string,
 ): Promise<EvidenceInspectResult> {
+  const requestedSlug = typeof projectSlug === 'string' ? projectSlug.trim() : '';
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(requestedSlug)) {
+    return missingResult(
+      ['artifactId requires a bound projectSlug'],
+      { artifactId },
+      claimClass,
+    );
+  }
   if (!deps.lookupArtifact) {
     return missingResult(
       ['artifactId provided but no DB lookup available (soft-fail)'],
@@ -475,82 +552,107 @@ async function inspectArtifactId(
   if (!row) {
     return missingResult([`artifact_registry row not found: ${artifactId}`], { artifactId }, claimClass);
   }
-
-  const isPromoted = row.lifecycleState === 'promoted' || Boolean(row.promotedAt);
-  const sourceType: EvidenceSourceType = isPromoted ? 'evidence' : 'persisted_artifact';
-  let pathDisplay: string | null = row.path ?? null;
-  let exists = false;
-  let mtime: Date | null = null;
-
-  if (row.path) {
-    const resolved = resolveEvidencePath(deps.nousRoot, row.path);
-    if (resolved.absolute) {
-      pathDisplay = resolved.display;
-      exists = existsSync(resolved.absolute);
-      if (exists) {
-        try {
-          mtime = statSync(resolved.absolute).mtime;
-        } catch {
-          mtime = null;
-        }
-      }
-    } else {
-      exists = existsSync(row.path);
-      pathDisplay = row.path;
-      if (exists) {
-        try {
-          mtime = statSync(row.path).mtime;
-        } catch {
-          mtime = null;
-        }
-      }
-    }
+  if (row.projectSlug !== requestedSlug) {
+    return missingResult(
+      ['artifact projectSlug does not match requested projectSlug'],
+      { artifactId },
+      claimClass,
+    );
+  }
+  if (row.lifecycleState !== 'promoted') {
+    return missingResult(
+      ['artifact lifecycle is not promoted'],
+      { artifactId },
+      claimClass,
+    );
   }
 
-  const rowExists = true;
+  const pointer = typeof row.path === 'string' ? row.path : '';
+  const resolved = resolveCanonicalArtifactPointer(deps.nousRoot, pointer, requestedSlug);
+  if (!resolved) {
+    return missingResult(
+      ['artifact pointer is not a contained canonical project pointer'],
+      { artifactId, path: pointer || null },
+      claimClass,
+    );
+  }
+
+  let bytes: Buffer;
+  let mtime: Date | null = null;
+  try {
+    const st = lstatSync(resolved.absolute);
+    if (!st.isFile() || st.isSymbolicLink()) {
+      return missingResult(
+        ['artifact path is not a regular file'],
+        { artifactId, path: pointer },
+        claimClass,
+      );
+    }
+    mtime = st.mtime;
+    bytes = readFileSync(resolved.absolute);
+  } catch {
+    return missingResult(
+      ['artifact bytes missing'],
+      { artifactId, path: pointer },
+      claimClass,
+    );
+  }
+
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  if (row.digest !== digest || Number(row.sizeBytes) !== bytes.length) {
+    return missingResult(
+      ['artifact digest or byte count mismatch'],
+      { artifactId, path: pointer },
+      claimClass,
+    );
+  }
+
   const promotedAt = row.promotedAt ?? null;
   const referenceTime =
     parseIsoDate(promotedAt) ||
     mtime ||
     parseIsoDate(row.updatedAt) ||
     parseIsoDate(row.createdAt);
-
   const freshness = classifyFreshness({
-    exists: rowExists,
-    isPromoted,
+    exists: true,
+    isPromoted: true,
     referenceTime,
     now,
   });
-
+  const sourceType: EvidenceSourceType = 'evidence';
   const notes: string[] = [
     `persisted artifact lifecycle_state=${row.lifecycleState ?? 'unknown'}`,
     'mustRevalidate=true; this tool does not live-verify.',
     'DB persisted rows are not promoted via promote_to_evidence.',
   ];
-  if (!exists && row.path) {
-    notes.push('DB row found but filesystem path missing or outside projects/.');
-  }
 
   return baseResult(
     {
       sourceType,
       freshness,
-      isPromoted,
+      isPromoted: true,
       recommendedCheckOrder: recommendedCheckOrderFor(sourceType, { claimHint: 'code' }),
-      exists: rowExists,
+      exists: true,
       promotedAt,
-      path: pathDisplay,
+      path: pointer,
       caseId: null,
       artifactId,
-      trustLabel: typeof row.metadata?.trustLabel === 'string' ? row.metadata.trustLabel : (isPromoted ? 'promoted' : null),
+      trustLabel: typeof row.metadata?.trustLabel === 'string' ? row.metadata.trustLabel : 'promoted',
       notes,
     },
     claimClass,
   );
 }
 
+function annotateProjectSlug(result: EvidenceInspectResult, projectSlug: string | undefined): EvidenceInspectResult {
+  if (projectSlug) result.notes.push(`projectSlug scope hint: ${projectSlug}`);
+  return result;
+}
+
 /**
  * Inspect evidence/artifact freshness. Requires at least one of caseId, path, artifactId.
+ * A supplied artifactId is never ignored: mixed path/case refs fail closed unless they
+ * match the verified canonical artifact pointer.
  */
 export async function inspectEvidence(
   input: EvidenceInspectInput,
@@ -570,6 +672,35 @@ export async function inspectEvidence(
     );
   }
 
+  if (artifactId) {
+    if (caseId) {
+      return annotateProjectSlug(
+        missingResult(
+          ['caseId and artifactId cannot be combined; no shared identity'],
+          { path: path || null, caseId, artifactId },
+          claimClass,
+        ),
+        input.projectSlug,
+      );
+    }
+    const artifactResult = await inspectArtifactId(deps, artifactId, now, claimClass, input.projectSlug);
+    if (!artifactResult.exists) {
+      if (path) artifactResult.notes.unshift(`also checked path: ${path}`);
+      return annotateProjectSlug(artifactResult, input.projectSlug);
+    }
+    if (path && !pathMatchesVerifiedArtifact(deps.nousRoot, path, artifactResult.path, input.projectSlug)) {
+      return annotateProjectSlug(
+        missingResult(
+          ['supplied path does not match verified artifact pointer'],
+          { path, caseId: null, artifactId },
+          claimClass,
+        ),
+        input.projectSlug,
+      );
+    }
+    return annotateProjectSlug(artifactResult, input.projectSlug);
+  }
+
   if (caseId) {
     const caseResult = inspectCase(deps, caseId, now, claimClass);
     if (caseResult.exists) {
@@ -581,19 +712,9 @@ export async function inspectEvidence(
           caseResult.notes.push(`also resolved path: ${pathResult.path}`);
         }
       }
-      if (artifactId) {
-        caseResult.notes.push(
-          `artifactId=${artifactId} ignored when caseId resolves (case takes precedence)`,
-        );
-      }
-      if (input.projectSlug) {
-        caseResult.notes.push(`projectSlug scope hint: ${input.projectSlug}`);
-      }
-      return caseResult;
+      return annotateProjectSlug(caseResult, input.projectSlug);
     }
 
-    // Case missing: fall through to path/artifact so promote+path checkpoints still resolve.
-    // Keep case miss note on the eventual result.
     if (path) {
       const pathResult = inspectPath(deps, path, now, claimClass);
       pathResult.notes.unshift(
@@ -601,88 +722,12 @@ export async function inspectEvidence(
           pathResult.exists ? 'resolved via path fallback' : 'path also missing'
         }`,
       );
-      if (pathResult.exists) {
-        pathResult.caseId = caseId;
-      }
-      if (artifactId) {
-        pathResult.notes.push(
-          pathResult.exists
-            ? `artifactId=${artifactId} ignored when path fallback resolves`
-            : `also provided artifactId=${artifactId}`,
-        );
-      }
-      if (input.projectSlug) {
-        pathResult.notes.push(`projectSlug scope hint: ${input.projectSlug}`);
-      }
-      if (pathResult.exists) return pathResult;
-      // path also missing — try artifactId before giving up
-      if (artifactId) {
-        const artifactResult = await inspectArtifactId(deps, artifactId, now, claimClass);
-        artifactResult.notes.unshift(
-          `composer case not found: ${caseId}; path missing; ${
-            artifactResult.exists ? 'resolved via artifactId fallback' : 'artifactId also missing'
-          }`,
-        );
-        if (artifactResult.exists) {
-          artifactResult.caseId = caseId;
-          if (path) artifactResult.notes.push(`also checked path (missing): ${path}`);
-        }
-        if (input.projectSlug) {
-          artifactResult.notes.push(`projectSlug scope hint: ${input.projectSlug}`);
-        }
-        return artifactResult;
-      }
-      return pathResult;
+      if (pathResult.exists) pathResult.caseId = caseId;
+      return annotateProjectSlug(pathResult, input.projectSlug);
     }
 
-    if (artifactId) {
-      const artifactResult = await inspectArtifactId(deps, artifactId, now, claimClass);
-      artifactResult.notes.unshift(
-        `composer case not found: ${caseId}; ${
-          artifactResult.exists ? 'resolved via artifactId fallback' : 'artifactId also missing'
-        }`,
-      );
-      if (artifactResult.exists) {
-        artifactResult.caseId = caseId;
-      }
-      if (input.projectSlug) {
-        artifactResult.notes.push(`projectSlug scope hint: ${input.projectSlug}`);
-      }
-      return artifactResult;
-    }
-
-    if (input.projectSlug) {
-      caseResult.notes.push(`projectSlug scope hint: ${input.projectSlug}`);
-    }
-    return caseResult;
+    return annotateProjectSlug(caseResult, input.projectSlug);
   }
 
-  if (path) {
-    const pathResult = inspectPath(deps, path, now, claimClass);
-    if (!pathResult.exists && artifactId) {
-      const artifactResult = await inspectArtifactId(deps, artifactId, now, claimClass);
-      artifactResult.notes.unshift(
-        `path missing: ${pathResult.path || path}; ${
-          artifactResult.exists ? 'resolved via artifactId fallback' : 'artifactId also missing'
-        }`,
-      );
-      if (input.projectSlug) {
-        artifactResult.notes.push(`projectSlug scope hint: ${input.projectSlug}`);
-      }
-      return artifactResult;
-    }
-    if (artifactId) {
-      pathResult.notes.push(`artifactId=${artifactId} ignored when path provided first`);
-    }
-    if (input.projectSlug) {
-      pathResult.notes.push(`projectSlug scope hint: ${input.projectSlug}`);
-    }
-    return pathResult;
-  }
-
-  const artifactResult = await inspectArtifactId(deps, artifactId, now, claimClass);
-  if (input.projectSlug) {
-    artifactResult.notes.push(`projectSlug scope hint: ${input.projectSlug}`);
-  }
-  return artifactResult;
+  return annotateProjectSlug(inspectPath(deps, path, now, claimClass), input.projectSlug);
 }

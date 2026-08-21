@@ -523,7 +523,7 @@ export async function projectPendingDecisionInvalidations(opts: {
   const projectId = opts.projectId;
   if (!projectId) return { ok: false, error: 'missing_project_id' };
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
-  const databaseUrl = opts.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '';
+  const databaseUrl = opts.databaseUrl ?? process.env.NOUS_WORKER_DATABASE_URL ?? '';
 
   const result = await withNousEventClient(async (client) => {
     await client.query('BEGIN');

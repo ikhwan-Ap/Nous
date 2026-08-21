@@ -293,16 +293,27 @@ export async function getEventsAfterId(afterId: string, opts: { databaseUrl?: st
   return result.ok ? { ok: true, events: result.value } : { ok: false, error: result.error };
 }
 
-export async function getEventsByTask(taskId: string, opts: { databaseUrl?: string; limit?: number } = {}): Promise<PendingEventsResult> {
+export async function getEventsByTask(taskId: string, opts: { databaseUrl?: string; limit?: number; projectSlug?: string } = {}): Promise<PendingEventsResult> {
+  const projectSlug = opts.projectSlug?.trim() ?? '';
+  if (!projectSlug) return { ok: false, error: 'project_scope_required' };
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
   const databaseUrl = opts.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '';
   const result = await withNousEventClient(async (client) => {
     const selected = await client.query(
-      `SELECT * FROM nous_events
-       WHERE task_id = $1
-       ORDER BY created_at DESC, id DESC
+      `SELECT e.* FROM nous_events e
+       WHERE e.task_id = $1
+         AND (
+           e.project_id = $3
+           OR e.project_id = (SELECT id::text FROM projects WHERE slug = $3)
+           OR EXISTS (
+             SELECT 1 FROM browser_tasks bt
+             JOIN projects p ON p.id = bt.project_id
+             WHERE bt.id::text = e.task_id AND p.slug = $3
+           )
+         )
+       ORDER BY e.created_at DESC, e.id DESC
        LIMIT $2`,
-      [taskId, limit],
+      [taskId, limit, projectSlug],
     );
     return selected.rows.map(normalizeStoredNousEvent);
   }, databaseUrl);

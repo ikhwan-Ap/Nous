@@ -16,7 +16,7 @@ test('job notifications builds MCP task/progress envelopes', () => {
       pollInterval: 5000,
     },
     progress: {
-      phase: 'external_worker',
+      phase: 'in_process',
       progress: 0.25,
       total: 1,
       message: 'Executor worker running.',

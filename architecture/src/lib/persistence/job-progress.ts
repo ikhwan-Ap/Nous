@@ -3,7 +3,6 @@ export type NousJobStatus = 'queued' | 'running' | 'finished' | 'failed' | 'canc
 export type NousJobPhase =
   | 'queued'
   | 'preflight'
-  | 'external_worker'
   | 'in_process'
   | 'applying_patches'
   | 'validating'
@@ -50,7 +49,6 @@ export type ProgressJobLike = {
 
 export const DEFAULT_JOB_POLL_INTERVAL_MS = 5_000;
 export const RUNNING_PROGRESS = 0.5;
-export const EXTERNAL_WORKER_PROGRESS = 0.25;
 export const IN_PROCESS_PROGRESS = 0.2;
 
 export function elapsedMs(job: ProgressJobLike, now = Date.now()): number {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -399,16 +400,26 @@ test('artifact evidence uses one project-scoped authoritative lookup and detects
   const fixture = setup();
   try {
     const path = join(fixture.root, 'projects', 'nous', 'runtime', 'evidence', 'artifact.json');
-    writeFileSync(path, '{"result":"PASS"}', 'utf8');
-    let digest = 'a'.repeat(64);
+    // artifactId rows carry a canonical contained pointer, never a raw filesystem path.
+    const pointer = `nous://project/nous/runtime/${encodeURIComponent('evidence/artifact.json')}`;
+    const write = (contents: string) => {
+      writeFileSync(path, contents, 'utf8');
+      digest = createHash('sha256').update(contents).digest('hex');
+      sizeBytes = Buffer.byteLength(contents);
+    };
+    let digest = '';
+    let sizeBytes = 0;
+    write('{"result":"PASS"}');
+
     let calls = 0;
     const lookupArtifact = async () => {
       calls += 1;
       return {
         id: 'artifact-1',
         projectSlug: 'nous',
-        path,
+        path: pointer,
         digest,
+        sizeBytes,
         lifecycleState: 'promoted',
         promotedAt: OBSERVED_AT,
         createdAt: OBSERVED_AT,
@@ -427,70 +438,173 @@ test('artifact evidence uses one project-scoped authoritative lookup and detects
         },
       }],
     };
+
+    // Exactly one authoritative lookup per pass: the row is read once and reused for
+    // project scope, containment, and the durable digest — no second racing read.
     const capsule = await captureResumeCapsule(input);
     assert.equal(calls, 1);
+    assert.equal(capsule.coverage.includes('evidence'), true);
+    assert.deepEqual(
+      capsule.dependencies.filter((item) => item.kind === 'evidence').map((item) => item.ref),
+      ['artifact:artifact-1'],
+    );
     const snap = snapshot(capsule);
 
-    writeFileSync(path, '{"result":"FAIL"}', 'utf8');
+    // Re-promoted bytes: registry and disk agree, so the artifact still authenticates
+    // and the recomputed content digest proves drift instead of hiding it.
+    write('{"result":"FAIL"}');
     const contentVerdict = await verifyResumeCapsule(snap, buildResumeProbes(input));
     assert.equal(calls, 2);
     assert.equal(contentVerdict.status, 'stale');
     assert.deepEqual(contentVerdict.affected.map((item) => item.kind), ['evidence']);
 
-    writeFileSync(path, '{"result":"PASS"}', 'utf8');
+    // Registry digest disagrees with the bytes on disk: the artifact cannot be
+    // authenticated at all, so it fails closed as unresolved rather than asserting live state.
+    write('{"result":"PASS"}');
     digest = 'b'.repeat(64);
     const registryVerdict = await verifyResumeCapsule(snap, buildResumeProbes(input));
     assert.equal(calls, 3);
-    assert.equal(registryVerdict.status, 'stale');
-    assert.deepEqual(registryVerdict.affected.map((item) => item.kind), ['evidence']);
+    assert.equal(registryVerdict.cleanPass, false);
+    assert.deepEqual(
+      registryVerdict.affected.filter((item) => item.kind === 'evidence').map((item) => item.status),
+      ['unverified'],
+    );
+
+    // Restoring the capture-time state re-authenticates and matches again.
+    write('{"result":"PASS"}');
+    const restoredVerdict = await verifyResumeCapsule(snap, buildResumeProbes(input));
+    assert.equal(calls, 4);
+    assert.equal(restoredVerdict.status, 'valid');
   } finally {
     rmSync(fixture.root, { recursive: true, force: true });
   }
 });
 
-test('artifact evidence outside projects or without bytes is omitted despite a registry digest', async () => {
+test('a verify pass resolves each evidence source once, not once per dependency', async () => {
   const fixture = setup();
   try {
-    for (const path of [join(fixture.root, 'outside.json'), join(fixture.root, 'missing.json')]) {
-      if (path.endsWith('outside.json')) writeFileSync(path, '{"result":"PASS"}', 'utf8');
-      const capsule = await captureResumeCapsule({
-        ...fixture.input,
-        evidence: [{
-          input: { artifactId: 'artifact-outside', projectSlug: 'nous' },
-          deps: {
-            nousRoot: fixture.root,
-            artifactRegistry: { getCase: () => null },
-            lookupArtifact: async () => ({
-              id: 'artifact-outside',
-              projectSlug: 'nous',
-              path,
-              digest: 'a'.repeat(64),
-              lifecycleState: 'promoted',
-              promotedAt: OBSERVED_AT,
-              createdAt: OBSERVED_AT,
-              updatedAt: OBSERVED_AT,
-            }),
-            now: new Date(OBSERVED_AT),
-          },
-        }],
-      });
-      assert.equal(capsule.coverage.includes('evidence'), false);
-      assert.equal(capsule.dependencies.some((item) => item.kind === 'evidence'), false);
-    }
+    const slugs = ['alpha', 'beta', 'gamma'];
+    const state = new Map(slugs.map((slug) => {
+      const contents = `{"result":"PASS","id":"${slug}"}`;
+      const abs = join(fixture.root, 'projects', 'nous', 'runtime', 'evidence', `${slug}.json`);
+      writeFileSync(abs, contents, 'utf8');
+      return [slug, { contents, abs }];
+    }));
+    const calls = new Map(slugs.map((slug) => [slug, 0]));
+    const row = (slug: string) => {
+      calls.set(slug, calls.get(slug)! + 1);
+      const contents = state.get(slug)!.contents;
+      return {
+        id: `artifact-${slug}`,
+        projectSlug: 'nous',
+        path: `nous://project/nous/runtime/${encodeURIComponent(`evidence/${slug}.json`)}`,
+        digest: createHash('sha256').update(contents).digest('hex'),
+        sizeBytes: Buffer.byteLength(contents),
+        lifecycleState: 'promoted',
+        promotedAt: OBSERVED_AT,
+        createdAt: OBSERVED_AT,
+        updatedAt: OBSERVED_AT,
+      };
+    };
+    const input: ResumeProviderInput = {
+      ...fixture.input,
+      evidence: slugs.map((slug) => ({
+        input: { artifactId: `artifact-${slug}`, projectSlug: 'nous' },
+        deps: {
+          nousRoot: fixture.root,
+          artifactRegistry: { getCase: () => null },
+          lookupArtifact: async () => row(slug),
+          now: new Date(OBSERVED_AT),
+        },
+      })),
+    };
+
+    const capsule = await captureResumeCapsule(input);
+    // Capture: exactly one authoritative lookup per source, never N per source.
+    assert.deepEqual([...calls.values()], [1, 1, 1]);
+    assert.equal(capsule.dependencies.filter((item) => item.kind === 'evidence').length, slugs.length);
+    const snap = snapshot(capsule);
+
+    // Verify with every dependency matching: N sources probed by N dependencies must
+    // still cost N lookups per pass, not N².
+    const cleanVerdict = await verifyResumeCapsule(snap, buildResumeProbes(input));
+    assert.equal(cleanVerdict.status, 'valid');
+    assert.deepEqual([...calls.values()], [2, 2, 2]);
+
+    // A live row re-read between passes still detects drift on exactly one source.
+    state.get('beta')!.contents = '{"result":"FAIL","id":"beta"}';
+    writeFileSync(state.get('beta')!.abs, state.get('beta')!.contents, 'utf8');
+    const staleVerdict = await verifyResumeCapsule(snap, buildResumeProbes(input));
+    assert.equal(staleVerdict.status, 'stale');
+    assert.deepEqual(
+      staleVerdict.affected.map((item) => `${item.ref}:${item.status}`),
+      ['artifact:artifact-beta:mismatch'],
+    );
+    assert.deepEqual([...calls.values()], [3, 3, 3]);
+
+    // Restoring capture-time bytes re-authenticates; authority is never cached across passes.
+    state.get('beta')!.contents = '{"result":"PASS","id":"beta"}';
+    writeFileSync(state.get('beta')!.abs, state.get('beta')!.contents, 'utf8');
+    const restoredVerdict = await verifyResumeCapsule(snap, buildResumeProbes(input));
+    assert.equal(restoredVerdict.status, 'valid');
+    assert.deepEqual([...calls.values()], [4, 4, 4]);
   } finally {
     rmSync(fixture.root, { recursive: true, force: true });
   }
 });
 
-test('artifact evidence path must agree with its declared project scope', async () => {
+test('canonical artifact evidence without bytes is omitted despite a registry digest', async () => {
   const fixture = setup();
   try {
-    const path = join(fixture.root, 'projects', 'other-project', 'runtime', 'evidence', 'artifact.json');
-    mkdirSync(join(path, '..'), { recursive: true });
-    writeFileSync(path, '{"result":"PASS"}', 'utf8');
+    // Canonical, contained pointer — the row is well-formed and promoted, but the
+    // bytes it names were never written. Absent bytes are never fabricated.
+    const pointer = `nous://project/nous/runtime/${encodeURIComponent('evidence/missing.json')}`;
+    const capsule = await captureResumeCapsule({
+      ...fixture.input,
+      evidence: [{
+        input: { artifactId: 'artifact-missing', projectSlug: 'nous' },
+        deps: {
+          nousRoot: fixture.root,
+          artifactRegistry: { getCase: () => null },
+          lookupArtifact: async () => ({
+            id: 'artifact-missing',
+            projectSlug: 'nous',
+            path: pointer,
+            digest: 'a'.repeat(64),
+            sizeBytes: 17,
+            lifecycleState: 'promoted',
+            promotedAt: OBSERVED_AT,
+            createdAt: OBSERVED_AT,
+            updatedAt: OBSERVED_AT,
+          }),
+          now: new Date(OBSERVED_AT),
+        },
+      }],
+    });
+    assert.equal(capsule.coverage.includes('evidence'), false);
+    assert.equal(capsule.dependencies.some((item) => item.kind === 'evidence'), false);
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('canonical artifact pointer cannot cross project scope through an ancestor junction', async () => {
+  const fixture = setup();
+  try {
+    // The pointer is canonical and lexically contained in `nous`, but an ancestor
+    // reparse point redirects it into another project's runtime.
+    const otherRuntime = join(fixture.root, 'projects', 'other-project', 'runtime');
+    mkdirSync(join(otherRuntime, 'evidence'), { recursive: true });
+    const contents = '{"result":"PASS"}';
+    writeFileSync(join(otherRuntime, 'evidence', 'artifact.json'), contents, 'utf8');
+    const nousProject = join(fixture.root, 'projects', 'nous');
+    rmSync(join(nousProject, 'runtime'), { recursive: true, force: true });
+    symlinkSync(otherRuntime, join(nousProject, 'runtime'), 'junction');
+    const pointer = `nous://project/nous/runtime/${encodeURIComponent('evidence/artifact.json')}`;
 
     const capsule = await captureResumeCapsule({
       ...fixture.input,
+      graphify: undefined,
       evidence: [{
         input: { artifactId: 'artifact-cross-project', projectSlug: 'nous' },
         deps: {
@@ -499,8 +613,9 @@ test('artifact evidence path must agree with its declared project scope', async 
           lookupArtifact: async () => ({
             id: 'artifact-cross-project',
             projectSlug: 'nous',
-            path,
-            digest: 'a'.repeat(64),
+            path: pointer,
+            digest: createHash('sha256').update(contents).digest('hex'),
+            sizeBytes: Buffer.byteLength(contents),
             lifecycleState: 'promoted',
             promotedAt: OBSERVED_AT,
             createdAt: OBSERVED_AT,

@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createArtifactRegistry } from '../artifact-registry.js';
 import {
   classifyFreshness,
@@ -10,6 +11,7 @@ import {
   inspectEvidence,
   inferSourceTypeFromPath,
   recommendedCheckOrderFor,
+  resolveCanonicalArtifactPointer,
   resolveEvidencePath,
   STALE_MS,
   DUAL_PROMOTE_HINT,
@@ -24,6 +26,55 @@ function tempNousRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'nous-evidence-inspect-'));
   mkdirSync(join(root, 'projects'), { recursive: true });
   return root;
+}
+
+function sha256(contents: string | Buffer): string {
+  return createHash('sha256').update(contents).digest('hex');
+}
+
+function writeCanonicalArtifact(
+  root: string,
+  slug: string,
+  kind: 'runtime' | 'nous-workspace',
+  relPath: string,
+  contents: string,
+): { pointer: string; digest: string; sizeBytes: number; abs: string } {
+  const abs = join(root, 'projects', slug, kind, ...relPath.split('/'));
+  mkdirSync(dirname(abs), { recursive: true });
+  writeFileSync(abs, contents);
+  return {
+    pointer: `nous://project/${slug}/${kind}/${encodeURIComponent(relPath)}`,
+    digest: sha256(contents),
+    sizeBytes: Buffer.byteLength(contents),
+    abs,
+  };
+}
+
+function promotedRow(partial: {
+  id?: string;
+  path: string;
+  digest?: string | null;
+  sizeBytes?: number | null;
+  projectSlug?: string | null;
+  lifecycleState?: string | null;
+  metadata?: Record<string, unknown> | null;
+  promotedAt?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}) {
+  const now = new Date().toISOString();
+  return {
+    id: partial.id ?? 'art-1',
+    path: partial.path,
+    digest: partial.digest ?? null,
+    sizeBytes: partial.sizeBytes ?? null,
+    projectSlug: partial.projectSlug ?? 'nous',
+    lifecycleState: partial.lifecycleState ?? 'promoted',
+    promotedAt: partial.promotedAt ?? now,
+    createdAt: partial.createdAt ?? now,
+    updatedAt: partial.updatedAt ?? now,
+    metadata: partial.metadata ?? { trustLabel: 'inspected_pointer', freshness: 'current' },
+  };
 }
 
 function writeHistoricalCase(
@@ -481,15 +532,20 @@ test('artifactId soft-fails without lookup; promoted stale stays maySupportClaim
     writeFileSync(evidenceFile, '{}');
     const old = new Date(Date.now() - STALE_MS - 60_000);
     utimesSync(evidenceFile, old, old);
+    const pointer = 'nous://project/nous/runtime/evidence%2Ftool-outputs%2Fa.json';
+    const digest = sha256('{}');
+    const sizeBytes = Buffer.byteLength('{}');
 
     const withLookup = await inspectEvidence(
-      { artifactId: 'art-1' },
+      { artifactId: 'art-1', projectSlug: 'nous' },
       {
         nousRoot: root,
         artifactRegistry: registry,
         lookupArtifact: async () => ({
           id: 'art-1',
-          path: 'nous/runtime/evidence/tool-outputs/a.json',
+          path: pointer,
+          digest,
+          sizeBytes,
           lifecycleState: 'promoted',
           promotedAt: old.toISOString(),
           createdAt: old.toISOString(),
@@ -511,13 +567,15 @@ test('artifactId soft-fails without lookup; promoted stale stays maySupportClaim
     assert.doesNotMatch(withLookup.notes.join(' '), /advisor/i);
 
     const historical = await inspectEvidence(
-      { artifactId: 'art-1', claimClass: 'historical' },
+      { artifactId: 'art-1', projectSlug: 'nous', claimClass: 'historical' },
       {
         nousRoot: root,
         artifactRegistry: registry,
         lookupArtifact: async () => ({
           id: 'art-1',
-          path: 'nous/runtime/evidence/tool-outputs/a.json',
+          path: pointer,
+          digest,
+          sizeBytes,
           lifecycleState: 'promoted',
           promotedAt: old.toISOString(),
           createdAt: old.toISOString(),
@@ -563,6 +621,436 @@ test('missing caseId falls through to resolvable path (promote+path)', async () 
     assert.equal(result.caseId, 'R_MISSING');
     assert.equal(result.path, 'projects/nous/runtime/evidence/promote-fallback.json');
     assert.match(result.notes.join(' '), /resolved via path fallback/i);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('artifactId registry row without bytes is missing', async () => {
+  const root = tempNousRoot();
+  try {
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    rmSync(file.abs);
+    const result = await inspectEvidence(
+      { artifactId: 'art-1', projectSlug: 'nous', claimClass: 'historical' },
+      {
+        nousRoot: root,
+        artifactRegistry: createArtifactRegistry(root, root),
+        lookupArtifact: async () => promotedRow({
+          path: file.pointer,
+          digest: file.digest,
+          sizeBytes: file.sizeBytes,
+        }),
+      },
+    );
+    assert.equal(result.exists, false);
+    assert.equal(result.freshness, 'missing');
+    assert.equal(result.maySupportClaim, false);
+    assert.equal(result.mustRevalidate, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('artifactId wrong or omitted projectSlug fails closed', async () => {
+  const root = tempNousRoot();
+  try {
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const lookup = async () => promotedRow({
+      path: file.pointer,
+      digest: file.digest,
+      sizeBytes: file.sizeBytes,
+      projectSlug: 'nous',
+    });
+    const deps = {
+      nousRoot: root,
+      artifactRegistry: createArtifactRegistry(root, root),
+      lookupArtifact: lookup,
+    };
+    const omitted = await inspectEvidence({ artifactId: 'art-1', claimClass: 'historical' }, deps);
+    const wrong = await inspectEvidence(
+      { artifactId: 'art-1', projectSlug: 'other', claimClass: 'historical' },
+      deps,
+    );
+    assert.equal(omitted.exists, false);
+    assert.equal(omitted.freshness, 'missing');
+    assert.equal(wrong.exists, false);
+    assert.equal(wrong.freshness, 'missing');
+    assert.equal(wrong.maySupportClaim, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('artifactId non-canonical, traversal, or escaped pointer fails closed', async () => {
+  const root = tempNousRoot();
+  try {
+    const inside = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const outside = join(tmpdir(), 'nous-artifact-escape.txt');
+    writeFileSync(outside, 'secret');
+    const registry = createArtifactRegistry(root, root);
+    for (const path of [
+      'nous/runtime/evidence/final-report.md',
+      inside.abs,
+      outside,
+      'nous://project/nous/runtime/%2E%2E%2F%2E%2E%2Fsecret',
+      'nous://project/other/runtime/evidence%2Ffinal-report.md',
+      'file:///private/report.md',
+    ]) {
+      const result = await inspectEvidence(
+        { artifactId: 'art-1', projectSlug: 'nous', claimClass: 'historical' },
+        {
+          nousRoot: root,
+          artifactRegistry: registry,
+          lookupArtifact: async () => promotedRow({
+            path,
+            digest: inside.digest,
+            sizeBytes: inside.sizeBytes,
+          }),
+        },
+      );
+      assert.equal(result.exists, false, path);
+      assert.equal(result.freshness, 'missing', path);
+      assert.equal(result.maySupportClaim, false, path);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('artifactId digest or size mismatch fails closed', async () => {
+  const root = tempNousRoot();
+  try {
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const registry = createArtifactRegistry(root, root);
+    const digestMismatch = await inspectEvidence(
+      { artifactId: 'art-1', projectSlug: 'nous', claimClass: 'historical' },
+      {
+        nousRoot: root,
+        artifactRegistry: registry,
+        lookupArtifact: async () => promotedRow({
+          path: file.pointer,
+          digest: 'a'.repeat(64),
+          sizeBytes: file.sizeBytes,
+        }),
+      },
+    );
+    const sizeMismatch = await inspectEvidence(
+      { artifactId: 'art-1', projectSlug: 'nous', claimClass: 'historical' },
+      {
+        nousRoot: root,
+        artifactRegistry: registry,
+        lookupArtifact: async () => promotedRow({
+          path: file.pointer,
+          digest: file.digest,
+          sizeBytes: file.sizeBytes + 1,
+        }),
+      },
+    );
+    assert.equal(digestMismatch.exists, false);
+    assert.equal(digestMismatch.freshness, 'missing');
+    assert.equal(sizeMismatch.exists, false);
+    assert.equal(sizeMismatch.freshness, 'missing');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('artifactId non-promoted lifecycle fails closed even with matching bytes', async () => {
+  const root = tempNousRoot();
+  try {
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const result = await inspectEvidence(
+      { artifactId: 'art-1', projectSlug: 'nous', claimClass: 'historical' },
+      {
+        nousRoot: root,
+        artifactRegistry: createArtifactRegistry(root, root),
+        lookupArtifact: async () => promotedRow({
+          path: file.pointer,
+          digest: file.digest,
+          sizeBytes: file.sizeBytes,
+          lifecycleState: 'generated',
+          promotedAt: null,
+        }),
+      },
+    );
+    assert.equal(result.exists, false);
+    assert.equal(result.freshness, 'missing');
+    assert.equal(result.maySupportClaim, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('artifactId matching canonical pointer exists but is not current-state proof', async () => {
+  const root = tempNousRoot();
+  try {
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const row = promotedRow({
+      path: file.pointer,
+      digest: file.digest,
+      sizeBytes: file.sizeBytes,
+      metadata: { trustLabel: 'inspected_pointer', freshness: 'current' },
+    });
+    const deps = {
+      nousRoot: root,
+      artifactRegistry: createArtifactRegistry(root, root),
+      lookupArtifact: async () => row,
+      now: new Date(),
+    };
+    const current = await inspectEvidence(
+      { artifactId: 'art-1', projectSlug: 'nous' },
+      deps,
+    );
+    const historical = await inspectEvidence(
+      { artifactId: 'art-1', projectSlug: 'nous', claimClass: 'historical' },
+      deps,
+    );
+    assert.equal(current.exists, true);
+    assert.equal(current.path, file.pointer);
+    assert.equal(current.sourceType, 'evidence');
+    assert.equal(current.mustRevalidate, true);
+    assert.equal(current.claimClass, 'current_state');
+    assert.equal(current.maySupportClaim, false);
+    assert.notEqual(current.freshness, 'missing');
+    assert.equal(historical.exists, true);
+    assert.equal(historical.maySupportClaim, true);
+    assert.equal(historical.mustRevalidate, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('valid path plus forged artifactId fails closed', async () => {
+  const root = tempNousRoot();
+  try {
+    const abs = join(root, 'projects', 'nous', 'runtime', 'evidence');
+    mkdirSync(abs, { recursive: true });
+    writeFileSync(join(abs, 'x.json'), '{"ok":true}', 'utf8');
+    const result = await inspectEvidence(
+      {
+        path: 'projects/nous/runtime/evidence/x.json',
+        artifactId: 'art-forged',
+        projectSlug: 'nous',
+        claimClass: 'historical',
+      },
+      {
+        nousRoot: root,
+        artifactRegistry: createArtifactRegistry(root, root),
+        lookupArtifact: async () => null,
+      },
+    );
+    assert.equal(result.exists, false);
+    assert.equal(result.freshness, 'missing');
+    assert.equal(result.maySupportClaim, false);
+    assert.equal(result.artifactId, 'art-forged');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('valid case plus forged artifactId fails closed', async () => {
+  const root = tempNousRoot();
+  try {
+    const { caseId } = writeHistoricalCase(root);
+    const result = await inspectEvidence(
+      { caseId, artifactId: 'art-forged', projectSlug: 'nous', claimClass: 'historical' },
+      {
+        nousRoot: root,
+        artifactRegistry: createArtifactRegistry(root, root),
+        lookupArtifact: async () => null,
+      },
+    );
+    assert.equal(result.exists, false);
+    assert.equal(result.freshness, 'missing');
+    assert.equal(result.maySupportClaim, false);
+    assert.equal(result.artifactId, 'art-forged');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('valid path plus digest-mismatched artifactId fails closed', async () => {
+  const root = tempNousRoot();
+  try {
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const result = await inspectEvidence(
+      {
+        path: 'projects/nous/runtime/evidence/final-report.md',
+        artifactId: 'art-1',
+        projectSlug: 'nous',
+        claimClass: 'historical',
+      },
+      {
+        nousRoot: root,
+        artifactRegistry: createArtifactRegistry(root, root),
+        lookupArtifact: async () => promotedRow({
+          path: file.pointer,
+          digest: 'a'.repeat(64),
+          sizeBytes: file.sizeBytes,
+        }),
+      },
+    );
+    assert.equal(result.exists, false);
+    assert.equal(result.freshness, 'missing');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('valid path to a different file than the verified artifact fails closed', async () => {
+  const root = tempNousRoot();
+  try {
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const otherDir = join(root, 'projects', 'nous', 'runtime', 'evidence');
+    mkdirSync(otherDir, { recursive: true });
+    writeFileSync(join(otherDir, 'other.json'), '{"other":true}', 'utf8');
+    const result = await inspectEvidence(
+      {
+        path: 'projects/nous/runtime/evidence/other.json',
+        artifactId: 'art-1',
+        projectSlug: 'nous',
+        claimClass: 'historical',
+      },
+      {
+        nousRoot: root,
+        artifactRegistry: createArtifactRegistry(root, root),
+        lookupArtifact: async () => promotedRow({
+          path: file.pointer,
+          digest: file.digest,
+          sizeBytes: file.sizeBytes,
+        }),
+      },
+    );
+    assert.equal(result.exists, false);
+    assert.equal(result.freshness, 'missing');
+    assert.equal(result.maySupportClaim, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('promoted case plus unrelated verified artifactId fails closed', async () => {
+  const root = tempNousRoot();
+  try {
+    const registry = createArtifactRegistry(root, root);
+    const { caseId } = writeHistoricalCase(root, 'complete');
+    const manifest = registry.getCase(caseId)!;
+    manifest.status = 'complete';
+    manifest.artifacts.push({
+      role: 'architect',
+      status: 'complete',
+      needsNextRole: false,
+      requiresPmApproval: false,
+      artifactPath: join(root, 'projects', 'nous', 'runtime', 'evidence', 'composer', '.registry', caseId, '01_architect.md'),
+      artifactJsonDigest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      summary: 'ok',
+      evidenceLinks: [],
+      trustLabel: 'candidate',
+      createdAt: new Date().toISOString(),
+      caseId,
+      questionDigest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    });
+    const caseDir = join(root, 'projects', 'nous', 'runtime', 'evidence', 'composer', '.registry', caseId);
+    writeFileSync(join(caseDir, 'manifest.json'), JSON.stringify({ ...manifest, status: 'complete' }, null, 2));
+    assert.ok(await registry.promoteToEvidence(caseId));
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const result = await inspectEvidence(
+      { caseId, artifactId: 'art-1', projectSlug: 'nous', claimClass: 'historical' },
+      {
+        nousRoot: root,
+        artifactRegistry: registry,
+        lookupArtifact: async () => promotedRow({
+          path: file.pointer,
+          digest: file.digest,
+          sizeBytes: file.sizeBytes,
+        }),
+        now: new Date(),
+      },
+    );
+    assert.equal(result.exists, false);
+    assert.equal(result.freshness, 'missing');
+    assert.equal(result.maySupportClaim, false);
+    assert.equal(result.artifactId, 'art-1');
+    assert.equal(result.caseId, caseId);
+    assert.match(result.notes.join(' '), /mismatch|cannot combine|caseId.*artifactId/i);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('matching path plus verified artifactId exists and keeps artifactId', async () => {
+  const root = tempNousRoot();
+  try {
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const result = await inspectEvidence(
+      {
+        path: 'projects/nous/runtime/evidence/final-report.md',
+        artifactId: 'art-1',
+        projectSlug: 'nous',
+        claimClass: 'historical',
+      },
+      {
+        nousRoot: root,
+        artifactRegistry: createArtifactRegistry(root, root),
+        lookupArtifact: async () => promotedRow({
+          path: file.pointer,
+          digest: file.digest,
+          sizeBytes: file.sizeBytes,
+        }),
+        now: new Date(),
+      },
+    );
+    assert.equal(result.exists, true);
+    assert.equal(result.artifactId, 'art-1');
+    assert.equal(result.path, file.pointer);
+    assert.equal(result.mustRevalidate, true);
+    assert.equal(result.claimClass, 'historical');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('resolveCanonicalArtifactPointer returns a lexically contained path for missing bytes', () => {
+  const root = tempNousRoot();
+  try {
+    // Missing bytes must still resolve so inspectEvidence can classify them
+    // missing/fail closed rather than throw.
+    const pointer = `nous://project/nous/runtime/${encodeURIComponent('evidence/never-written.md')}`;
+    const resolved = resolveCanonicalArtifactPointer(root, pointer, 'nous');
+    assert.equal(
+      resolved?.absolute,
+      resolve(root, 'projects', 'nous', 'runtime', 'evidence', 'never-written.md'),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('resolveCanonicalArtifactPointer fails closed when an ancestor junction escapes the project', () => {
+  const root = tempNousRoot();
+  try {
+    const otherRuntime = join(root, 'projects', 'other', 'runtime');
+    mkdirSync(join(otherRuntime, 'evidence'), { recursive: true });
+    writeFileSync(join(otherRuntime, 'evidence', 'final-report.md'), 'secret\n');
+    // `projects/nous/runtime` is a reparse point into another project: the pointer
+    // stays lexically contained while its real target is out of scope.
+    mkdirSync(join(root, 'projects', 'nous'), { recursive: true });
+    symlinkSync(otherRuntime, join(root, 'projects', 'nous', 'runtime'), 'junction');
+    const pointer = `nous://project/nous/runtime/${encodeURIComponent('evidence/final-report.md')}`;
+    assert.equal(resolveCanonicalArtifactPointer(root, pointer, 'nous'), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('resolveCanonicalArtifactPointer accepts existing bytes under the real project root', () => {
+  const root = tempNousRoot();
+  try {
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const resolved = resolveCanonicalArtifactPointer(root, file.pointer, 'nous');
+    assert.ok(resolved);
+    assert.equal(realpathSync(resolved.absolute), realpathSync(file.abs));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

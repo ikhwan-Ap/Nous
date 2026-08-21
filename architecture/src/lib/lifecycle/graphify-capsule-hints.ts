@@ -1,5 +1,5 @@
 /**
- * G4 — bounded Graphify structure hints for frozen task capsules.
+ * G4 — bounded Graphify structure hints read from published annotations.
  *
  * Structure-only: hints carry (published digest, node id, source_file path) and one
  * `graphify` fingerprint bound to the CURRENT `last_published_digest`. Graphify
@@ -9,13 +9,19 @@
  *
  * Metadata is never selected, so no raw annotation metadata can reach a capsule.
  */
-import {
-  buildTaskCapsule,
-  type TaskCapsuleBuildInput,
-  type TaskCapsuleBuildResult,
-  type TaskCapsuleFingerprint,
-  type TaskCapsuleGraphHint,
-} from '../context/task-capsule.js';
+/** Structure hint bound to one published graph digest. */
+export type GraphHint = {
+  graphDigest: string;
+  nodeId: string;
+  path: string;
+};
+
+/** Fingerprint pinning the published digest this hint set was read from. */
+export type GraphifyFingerprint = {
+  kind: 'graphify';
+  ref: string;
+  digest: string;
+};
 
 /** Strict upper bound on hints handed to one capsule. */
 export const GRAPHIFY_CAPSULE_HINT_MAX = 20;
@@ -42,7 +48,7 @@ export type GraphifyCapsuleHintsInput = {
 };
 
 export type GraphifyCapsuleHintsResult =
-  | { ok: true; graphHints: TaskCapsuleGraphHint[]; fingerprint: TaskCapsuleFingerprint | null }
+  | { ok: true; graphHints: GraphHint[]; fingerprint: GraphifyFingerprint | null }
   | { ok: false; error: string };
 
 function normalizedPath(value: unknown): string | null {
@@ -112,7 +118,7 @@ export async function buildGraphifyCapsuleHints(
     const selectedRows = snapshotRows.filter((row) => row.node_id !== null && row.node_id !== undefined);
 
     const seen = new Set<string>();
-    const hints: TaskCapsuleGraphHint[] = [];
+    const hints: GraphHint[] = [];
     for (const row of selectedRows) {
       // Defensive re-checks: a lenient client must not widen scope/status.
       if (String(row.status) !== 'active') continue;
@@ -135,36 +141,4 @@ export async function buildGraphifyCapsuleHints(
   } catch {
     return { ok: false, error: 'graphify_capsule_hints_failed' };
   }
-}
-
-/**
- * Real assembly seam: build a frozen task capsule whose Graphify hints come
- * ONLY from the published-annotation provider. Caller-supplied `graphHints` and
- * any caller `graphify` fingerprint are replaced, never merged, so a coordinator
- * cannot inject structure claims the published digest does not support.
- */
-export async function assembleTaskCapsuleWithGraphHints(input: {
-  client: QueryClient;
-  lifecycleProjectId: string;
-  capsule: TaskCapsuleBuildInput;
-}): Promise<TaskCapsuleBuildResult> {
-  const hints = await buildGraphifyCapsuleHints({
-    client: input.client,
-    lifecycleProjectId: input.lifecycleProjectId,
-    authorityIds: [
-      ...(input.capsule.activeAuthorityIds ?? []),
-      ...(input.capsule.acceptanceIds ?? []),
-      input.capsule.taskId,
-    ],
-    readScope: input.capsule.readScope ?? [],
-  });
-  if (!hints.ok) return hints;
-  const fingerprints = (input.capsule.fingerprints ?? []).filter(
-    (item) => item?.kind !== 'graphify',
-  );
-  return buildTaskCapsule({
-    ...input.capsule,
-    graphHints: hints.graphHints,
-    fingerprints: hints.fingerprint ? [...fingerprints, hints.fingerprint] : fingerprints,
-  });
 }

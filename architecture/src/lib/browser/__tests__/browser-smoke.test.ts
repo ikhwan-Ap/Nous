@@ -30,16 +30,16 @@ test('disposable browser smoke: connectBrowser, one target, disconnect, profile 
     const profilePath = join(ownedTmp, profileDirs[0]!);
 
     assert.equal(result.targets.length, 1);
-    const listed = getSessionTargets(result.sessionId);
+    const listed = getSessionTargets(result.sessionId, 'nous');
     assert.ok(listed && listed.length === 1);
 
-    const disconnected = await disconnectBrowser({ sessionId: result.sessionId });
+    const disconnected = await disconnectBrowser({ sessionId: result.sessionId, projectSlug: 'nous' });
     sessionId = undefined;
     assert.equal(disconnected.ok, true);
-    assert.equal(getSessionTargets(result.sessionId), null);
+    assert.equal(getSessionTargets(result.sessionId, 'nous'), null);
     assert.equal(existsSync(profilePath), false, `disposable profile ${profileDirs[0]} must be deleted`);
   } finally {
-    if (sessionId) await disconnectBrowser({ sessionId });
+    if (sessionId) await disconnectBrowser({ sessionId, projectSlug: 'nous' });
     resetEngineSessions();
     for (const [key, value] of Object.entries(originalTmp)) {
       if (value === undefined) delete process.env[key];

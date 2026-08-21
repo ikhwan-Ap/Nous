@@ -33,14 +33,14 @@ test('job progress preserves explicit progress message and phase', () => {
     startedAt: '2026-01-01T00:00:02.000Z',
     updatedAt: '2026-01-01T00:00:03.000Z',
     progress: {
-      phase: 'external_worker',
+      phase: 'in_process',
       progress: 0.75,
       message: 'Worker editing files.',
       pollIntervalMs: 12000,
     },
   }, Date.parse('2026-01-01T00:00:05.000Z'));
 
-  assert.equal(job.progress.phase, 'external_worker');
+  assert.equal(job.progress.phase, 'in_process');
   assert.equal(job.progress.progress, 0.75);
   assert.equal(job.progress.message, 'Worker editing files.');
   assert.equal(job.progress.elapsedMs, 3000);

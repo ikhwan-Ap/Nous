@@ -47,6 +47,47 @@ test('connectBrowser requires server-owned nousRoot', async () => {
   if (!result.ok) assert.equal(result.error.code, 'BROWSER_INVALID_ARGUMENT');
 });
 
+test('POST /api/browser/disconnect requires sessionId and uses host project scope', async () => {
+  const ctx = { allowedOrigins: [], databaseUrl: '', nousRoot: process.cwd(), projectSlug: 'project-a', maxBodyBytes: 4096 };
+  const { Readable } = await import('node:stream');
+
+  const missingChunks: string[] = [];
+  let missingStatus = 0;
+  const missingRes = {
+    writeHead(code: number) { missingStatus = code; },
+    end(body?: string) { if (body) missingChunks.push(body); },
+  };
+  const missingRaw = JSON.stringify({ projectSlug: 'project-b' });
+  const missingReq = new Readable({ read() { this.push(Buffer.from(missingRaw)); this.push(null); } });
+  Object.assign(missingReq, {
+    method: 'POST',
+    url: '/api/browser/disconnect',
+    headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(missingRaw)) },
+  });
+  const missingHandled = await routeBrowser(missingReq as never, missingRes as never, ctx);
+  assert.equal(missingHandled, true);
+  assert.equal(missingStatus, 400);
+  assert.match(missingChunks.join(''), /SESSION_INVALID_ARGUMENT/);
+
+  const chunks: string[] = [];
+  let statusCode = 0;
+  const res = {
+    writeHead(code: number) { statusCode = code; },
+    end(body?: string) { if (body) chunks.push(body); },
+  };
+  const raw = JSON.stringify({ sessionId: 'sess-missing', projectSlug: 'project-b' });
+  const req = new Readable({ read() { this.push(Buffer.from(raw)); this.push(null); } });
+  Object.assign(req, {
+    method: 'POST',
+    url: '/api/browser/disconnect',
+    headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(raw)) },
+  });
+  const handled = await routeBrowser(req as never, res as never, ctx);
+  assert.equal(handled, true);
+  assert.ok(statusCode === 404 || statusCode === 400 || statusCode === 503);
+  assert.match(chunks.join(''), /SESSION_NOT_FOUND/);
+});
+
 test('POST /api/browser/connect rejects legacy attach body', async () => {
   const ctx = { allowedOrigins: [], databaseUrl: '', nousRoot: process.cwd(), projectSlug: 'nous', maxBodyBytes: 4096 };
   const chunks: string[] = [];
@@ -81,15 +122,15 @@ test('connectBrowser launches one owned target and disconnect cleans up', { skip
   try {
     assert.equal(result.targets.length, 1, 'exactly one page target');
     assert.match(result.targets[0]!.targetId, /^[0-9A-F]{16,}$/i, 'targetId must be the real CDP target id');
-    const listed = browserStatus().sessions.find(s => s.sessionId === result.sessionId);
+    const listed = browserStatus('nous').sessions.find(s => s.sessionId === result.sessionId);
     assert.ok(listed, 'session must be listed while connected');
     assert.ok(profileDirs().some(d => !before.has(d)), 'a disposable profile must exist while connected');
   } finally {
-    const dc = await disconnectBrowser({ sessionId: result.sessionId });
+    const dc = await disconnectBrowser({ sessionId: result.sessionId, projectSlug: 'nous' });
     assert.equal(dc.ok, true);
   }
 
-  assert.equal(getSessionTargets(result.sessionId), null, 'session removed after disconnect');
+  assert.equal(getSessionTargets(result.sessionId, 'nous'), null, 'session removed after disconnect');
   assert.deepEqual(profileDirs().filter(d => !before.has(d)), [], 'disposable profile deleted after disconnect');
 });
 
@@ -100,8 +141,8 @@ test('cancelSession removes session and locks synchronously, then closes the bro
   if (!result.ok) return;
 
   cancelSession(result.sessionId);
-  assert.equal(getSessionTargets(result.sessionId), null, 'session gone immediately after cancel returns');
-  assert.equal(browserStatus().sessions.some(s => s.sessionId === result.sessionId), false);
+  assert.equal(getSessionTargets(result.sessionId, 'nous'), null, 'session gone immediately after cancel returns');
+  assert.equal(browserStatus('nous').sessions.some(s => s.sessionId === result.sessionId), false);
 
   for (let i = 0; i < 40 && profileDirs().some(d => !before.has(d)); i++) {
     await new Promise(r => setTimeout(r, 250));

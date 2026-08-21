@@ -1,0 +1,646 @@
+/**
+ * Real-PostgreSQL acceptance proof for orchestration submission authority.
+ *
+ * The sibling `orchestration-submissions.test.ts` proves the same logic against
+ * fake clients: it asserts SQL text and hand-built rows. It cannot prove what
+ * only a real server decides. This file proves exactly that much and no more:
+ *   * two concurrent lease acquisitions against one live row elect one winner;
+ *   * generation/lease-epoch fencing rejects stale authority on real data;
+ *   * a rejected batch leaves the ledger and the submission row unchanged;
+ *   * the APPLIED migration and indexes match the code's expectations.
+ * It does NOT prove concurrent registration or partial-unique-index election:
+ * no test here races two registrations, so that claim is not made.
+ *
+ * This file only ever talks to the disposable acceptance cluster
+ * (127.0.0.1:55433/nous_acceptance, enforced by scripts/acceptance/guard.ts) and
+ * skips entirely when NOUS_ACCEPTANCE_DATABASE_URL is unset, so `npm test`
+ * stays database-free.
+ *
+ * Ceiling: submission/lease/generation persistence only. Host spawning, hooks,
+ * and capsule identity are NOT proven here — task #319 owns real host proof.
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import pg from 'pg';
+import type { LifecycleEventEnvelope, OrchestrationPlan } from '../../lifecycle/contracts.js';
+import type { HostDispatchReceipt } from '../host-dispatch-receipt.js';
+import { submitOrchestrationResult } from '../submit-result.js';
+import { closeNousEventPool } from '../../events/store.js';
+import {
+  acquireCoordinatorLease,
+  createAppendSubmissionEventsAtomically,
+  createResolveActiveSubmission,
+  registerActiveSubmission,
+  releaseCoordinatorLease,
+} from '../../persistence/orchestration-submissions.js';
+import { APPLIED_SCHEMA_MANIFEST } from '../../../../../scripts/acceptance/run-acceptance.js';
+
+const databaseUrl = process.env.NOUS_ACCEPTANCE_DATABASE_URL;
+const skip = databaseUrl ? false : 'isolated acceptance database not configured';
+
+/** Generic explicit fixture identity — never a real project/provider/domain. */
+function ids(label: string) {
+  const suffix = randomUUID().slice(0, 8);
+  return {
+    projectId: `acc-${label}-project-${suffix}`,
+    planId: `acc-${label}-plan-${suffix}`,
+    runId: `acc-${label}-run-${suffix}`,
+    taskId: `acc-${label}-task-${suffix}`,
+    holderA: `acc-${label}-coordinator-a-${suffix}`,
+    holderB: `acc-${label}-coordinator-b-${suffix}`,
+  };
+}
+
+function plan(planId: string, taskId: string, prompt: string): OrchestrationPlan {
+  return {
+    schemaVersion: '1',
+    planId,
+    planVersion: 'v1',
+    capabilityRequirements: ['read', 'test'],
+    tasks: [{
+      taskId,
+      role: 'implementer',
+      prompt,
+      dependsOn: [],
+      capabilityRequirements: ['read', 'test'],
+      outputSchemaVersion: 'result-v1',
+    }],
+    isolation: { owner: 'host', mode: 'worktree' },
+    reviewPolicy: { requireReview: true, judgeMode: 'heuristic' },
+    stopConditions: ['blocked'],
+  };
+}
+
+function receipt(planId: string, runId: string, taskId: string): HostDispatchReceipt {
+  return {
+    schemaVersion: '1',
+    planId,
+    planVersion: 'v1',
+    runId,
+    tasks: [{ taskId, hostAgentId: `acc-agent-${taskId}` }],
+  };
+}
+
+function envelope(
+  projectId: string,
+  planId: string,
+  runId: string,
+  taskId: string,
+  generation: number,
+  payload: Record<string, unknown> = { planId, planVersion: 'v1', status: 'completed' },
+): LifecycleEventEnvelope {
+  const key = `acc-append-${taskId}`;
+  return {
+    schemaVersion: '1',
+    idempotencyKey: key,
+    projectId,
+    sessionId: `acc-session-${runId}`,
+    taskId,
+    runId,
+    hostEventId: key,
+    eventClass: 'ACTION_EVENT',
+    source: 'nous-mcp',
+    type: 'lifecycle:task:updated',
+    subject: { type: 'lifecycle_task', id: taskId },
+    generation,
+    trustLevel: 'high',
+    causationId: null,
+    correlationId: runId,
+    occurredAt: '2026-08-21T08:00:00.000Z',
+    receivedAt: '2026-08-21T08:00:00.000Z',
+    payload,
+  };
+}
+
+async function observerFor(projectIds: string[]): Promise<{
+  client: pg.Client;
+  close: () => Promise<void>;
+}> {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  return {
+    client,
+    // Cleanup failures are surfaced, never swallowed: a silent failure here
+    // leaves rows that could make a later run pass for the wrong reason. The
+    // connection is always closed, then any errors are rethrown together.
+    close: async () => {
+      const errors: unknown[] = [];
+      for (const sql of [
+        'DELETE FROM nous_events WHERE project_id = ANY($1::text[])',
+        'DELETE FROM orchestration_submissions WHERE project_id = ANY($1::text[])',
+      ]) {
+        await client.query(sql, [projectIds]).catch((err) => errors.push(err));
+      }
+      await client.end().catch((err) => errors.push(err));
+      if (errors.length > 0) {
+        throw new AggregateError(errors, 'acceptance cleanup failed; rows may be left behind');
+      }
+    },
+  };
+}
+
+test('real PostgreSQL: register to resolve to submit persists one durable task event and an exact retry is idempotent', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const id = ids('submit');
+  const secretPrompt = `ACC_RAW_PROMPT_SENTINEL_${id.runId}`;
+  const { client: observer, close } = await observerFor([id.projectId]);
+
+  try {
+    const registered = await registerActiveSubmission({
+      projectId: id.projectId,
+      plan: plan(id.planId, id.taskId, secretPrompt),
+      receipt: receipt(id.planId, id.runId, id.taskId),
+      coordinatorHolderId: id.holderA,
+      leaseTtlMs: 300_000,
+    }, { databaseUrl });
+    assert.equal(registered.ok, true);
+    if (!registered.ok) return;
+    assert.equal(registered.status, 'registered');
+    assert.equal(registered.generation, 1);
+    assert.equal(registered.leaseEpoch, 1);
+
+    const deps = {
+      resolveActiveSubmission: createResolveActiveSubmission({ databaseUrl }),
+      appendEventsAtomically: createAppendSubmissionEventsAtomically({ databaseUrl }),
+    };
+
+    const resolved = await deps.resolveActiveSubmission({
+      projectId: id.projectId,
+      planId: id.planId,
+      runId: id.runId,
+    });
+    assert.ok(resolved, 'active submission must resolve from real PostgreSQL');
+    assert.equal(resolved.runId, id.runId);
+    assert.equal(resolved.generation, 1);
+    assert.equal(resolved.leaseEpoch, 1);
+
+    const input = {
+      projectId: id.projectId,
+      sessionId: `acc-session-${id.runId}`,
+      receivedAt: '2026-08-21T08:00:00.000Z',
+      result: {
+        schemaVersion: '1',
+        planId: id.planId,
+        planVersion: 'v1',
+        runId: id.runId,
+        results: [{
+          taskId: id.taskId,
+          status: 'succeeded' as const,
+          output: { summary: 'bounded task complete' },
+          evidence: [],
+        }],
+      },
+    };
+
+    const first = await submitOrchestrationResult(input, deps);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    if (!first.ok) return;
+    assert.equal(first.status, 'success');
+    assert.equal(first.eventIds.length, 1);
+
+    const durable = await observer.query(
+      `SELECT id, event_type, event_class, project_id, run_id, task_id, generation, payload
+         FROM nous_events WHERE project_id = $1 AND run_id = $2`,
+      [id.projectId, id.runId],
+    );
+    assert.equal(durable.rows.length, 1, 'exactly one durable lifecycle task event');
+    assert.equal(durable.rows[0].event_type, 'lifecycle:task:updated');
+    assert.equal(durable.rows[0].task_id, id.taskId);
+    assert.equal(Number(durable.rows[0].generation), 1);
+
+    // Exact retry must dedupe on the idempotency key, not append a second row.
+    const retry = await submitOrchestrationResult(input, deps);
+    assert.equal(retry.ok, true);
+    if (!retry.ok) return;
+    assert.equal(retry.status, 'deduped');
+    assert.deepEqual(retry.eventIds, first.eventIds);
+
+    const afterRetry = await observer.query(
+      'SELECT COUNT(*)::int AS count FROM nous_events WHERE project_id = $1 AND run_id = $2',
+      [id.projectId, id.runId],
+    );
+    assert.equal(afterRetry.rows[0].count, 1, 'exact retry must not duplicate durable state');
+
+    // Host prompts stay host-owned: only digests reach PostgreSQL.
+    const stored = await observer.query(
+      'SELECT task_graph, plan_digest FROM orchestration_submissions WHERE project_id = $1',
+      [id.projectId],
+    );
+    const durableJson = JSON.stringify({
+      submission: stored.rows[0],
+      events: durable.rows.map((row) => row.payload),
+    });
+    assert.equal(durableJson.includes(secretPrompt), false, 'raw prompt must never reach durable state');
+    assert.match(String(stored.rows[0].plan_digest), /^[a-f0-9]{64}$/);
+  } finally {
+    await close();
+  }
+});
+
+test('real PostgreSQL: a superseded generation and a stale lease epoch are rejected before any event mutation', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const id = ids('stale');
+  const secondRunId = `${id.runId}-b`;
+  const secondTaskId = `${id.taskId}-b`;
+  const { client: observer, close } = await observerFor([id.projectId]);
+
+  try {
+    const first = await registerActiveSubmission({
+      projectId: id.projectId,
+      plan: plan(id.planId, id.taskId, 'first dispatch'),
+      receipt: receipt(id.planId, id.runId, id.taskId),
+      coordinatorHolderId: id.holderA,
+      leaseTtlMs: 300_000,
+    }, { databaseUrl });
+    assert.equal(first.ok, true);
+    if (!first.ok) return;
+
+    // AUTHORIZED TAKEOVER, asserted deliberately: holderB registers a new run
+    // while holderA's lease is still LIVE (300s TTL, just granted), and this
+    // succeeds. That is the contract, not a hole. NOUS_DEFINITION_OF_DONE D3
+    // scopes ownership as "one coordinator lease owns (project, plan, run,
+    // generation)" — a new generation is a NEW lease scope, so a live lease on
+    // generation N never blocks generation N+1. Safety comes from FENCING the
+    // old holder out afterwards (asserted below), not from blocking the
+    // registration. Within a single run the holder IS enforced: the dedupe path
+    // rejects a mismatched lease_holder_id with submission_run_conflict.
+    const second = await registerActiveSubmission({
+      projectId: id.projectId,
+      plan: plan(id.planId, secondTaskId, 'second dispatch'),
+      receipt: receipt(id.planId, secondRunId, secondTaskId),
+      coordinatorHolderId: id.holderB,
+      leaseTtlMs: 300_000,
+    }, { databaseUrl });
+    assert.equal(second.ok, true);
+    if (!second.ok) return;
+    assert.equal(second.generation, 2, 'generation must advance monotonically');
+    // The load-bearing invariant, pinned exactly: the fence is the COMPOSITE
+    // (generation, lease_epoch). lease_epoch is NOT globally monotonic — a new
+    // generation INSERTs a fresh row with lease_epoch = 1, so generation 2 holds
+    // epoch 1 again. Epoch monotonicity holds only WITHIN one generation.
+    assert.equal(second.leaseEpoch, 1, 'a new generation resets lease_epoch to 1');
+    assert.equal(first.leaseEpoch, 1);
+    assert.ok(second.generation > first.generation);
+
+    const statuses = await observer.query(
+      'SELECT run_id, generation, status FROM orchestration_submissions WHERE project_id = $1 ORDER BY generation',
+      [id.projectId],
+    );
+    assert.deepEqual(
+      statuses.rows.map((row) => [row.run_id, Number(row.generation), row.status]),
+      [[id.runId, 1, 'superseded'], [secondRunId, 2, 'active']],
+    );
+
+    // The other half of the semantic: WITHIN the current run, a different
+    // coordinator cannot re-register over the live holder. Same run, same plan
+    // digest, foreign holder → refused. This is what makes the takeover above
+    // "generation-scoped" rather than "unowned".
+    const foreignSameRun = await registerActiveSubmission({
+      projectId: id.projectId,
+      plan: plan(id.planId, secondTaskId, 'second dispatch'),
+      receipt: receipt(id.planId, secondRunId, secondTaskId),
+      coordinatorHolderId: id.holderA,
+      leaseTtlMs: 300_000,
+    }, { databaseUrl });
+    assert.deepEqual(foreignSameRun, { ok: false, error: 'submission_run_conflict' });
+
+    const append = createAppendSubmissionEventsAtomically({ databaseUrl });
+
+    // Stale generation (the superseded run) is refused.
+    assert.deepEqual(await append({
+      projectId: id.projectId,
+      planId: id.planId,
+      planVersion: 'v1',
+      runId: id.runId,
+      generation: first.generation,
+      leaseEpoch: first.leaseEpoch,
+      events: [envelope(id.projectId, id.planId, id.runId, id.taskId, first.generation)],
+    }), { ok: false, status: 'failed', error: 'submission_authority_changed' });
+
+    // Current generation but a MISMATCHED (here: future) lease epoch is refused.
+    // Not "stale": epoch 1 is the live epoch for generation 2. The genuine
+    // stale-epoch case is proven in the concurrent-lease test below, where the
+    // loser's superseded epoch is replayed against a live takeover.
+    assert.deepEqual(await append({
+      projectId: id.projectId,
+      planId: id.planId,
+      planVersion: 'v1',
+      runId: secondRunId,
+      generation: second.generation,
+      leaseEpoch: second.leaseEpoch + 1,
+      events: [envelope(id.projectId, id.planId, secondRunId, secondTaskId, second.generation)],
+    }), { ok: false, status: 'failed', error: 'submission_authority_changed' });
+
+    const events = await observer.query(
+      'SELECT COUNT(*)::int AS count FROM nous_events WHERE project_id = $1',
+      [id.projectId],
+    );
+    assert.equal(events.rows[0].count, 0, 'rejected authority must mutate no events');
+
+    // The stale run is no longer submittable through the public entry point.
+    const staleSubmit = await submitOrchestrationResult({
+      projectId: id.projectId,
+      sessionId: `acc-session-${id.runId}`,
+      receivedAt: '2026-08-21T08:00:00.000Z',
+      result: {
+        schemaVersion: '1',
+        planId: id.planId,
+        planVersion: 'v1',
+        runId: id.runId,
+        results: [{ taskId: id.taskId, status: 'succeeded' as const, output: { summary: 'stale' }, evidence: [] }],
+      },
+    }, {
+      resolveActiveSubmission: createResolveActiveSubmission({ databaseUrl }),
+      appendEventsAtomically: append,
+    });
+    assert.deepEqual(staleSubmit, { ok: false, status: 'failed', error: 'run_not_current' });
+  } finally {
+    await close();
+  }
+});
+
+test('real PostgreSQL: two concurrent coordinator lease acquisitions elect exactly one winner with a monotonic epoch', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const id = ids('lease');
+  const { client: observer, close } = await observerFor([id.projectId]);
+
+  try {
+    const registered = await registerActiveSubmission({
+      projectId: id.projectId,
+      plan: plan(id.planId, id.taskId, 'lease dispatch'),
+      receipt: receipt(id.planId, id.runId, id.taskId),
+      coordinatorHolderId: id.holderA,
+      leaseTtlMs: 300_000,
+    }, { databaseUrl });
+    assert.equal(registered.ok, true);
+    if (!registered.ok) return;
+    assert.equal(registered.leaseEpoch, 1);
+
+    const identity = {
+      projectId: id.projectId,
+      planId: id.planId,
+      runId: id.runId,
+      generation: registered.generation,
+    };
+
+    // Free the lease so both coordinators race for a genuinely available lease.
+    const released = await releaseCoordinatorLease(
+      { ...identity, holderId: id.holderA, leaseEpoch: registered.leaseEpoch },
+      { databaseUrl },
+    );
+    assert.equal(released.ok, true);
+
+    const [a, b] = await Promise.all([
+      acquireCoordinatorLease({ ...identity, holderId: id.holderA, ttlMs: 300_000 }, { databaseUrl }),
+      acquireCoordinatorLease({ ...identity, holderId: id.holderB, ttlMs: 300_000 }, { databaseUrl }),
+    ]);
+
+    const winners = [a, b].filter((r) => r.ok);
+    const losers = [a, b].filter((r) => !r.ok);
+    assert.equal(winners.length, 1, `exactly one winner, got ${JSON.stringify([a, b])}`);
+    assert.equal(losers.length, 1);
+    assert.equal(losers[0].ok === false && losers[0].error, 'lease_held');
+
+    const winner = winners[0];
+    assert.ok(winner.ok);
+    if (!winner.ok) return;
+    assert.equal(winner.status, 'acquired');
+    // Within ONE generation the epoch strictly increases on takeover and is
+    // never reused: registration granted epoch 1, so this takeover is 2.
+    assert.equal(winner.lease.leaseEpoch, registered.leaseEpoch + 1);
+    assert.equal(winner.lease.leaseEpoch, 2);
+
+    const row = await observer.query(
+      'SELECT lease_holder_id, lease_epoch FROM orchestration_submissions WHERE project_id = $1 AND status = $2',
+      [id.projectId, 'active'],
+    );
+    assert.equal(row.rows[0].lease_holder_id, winner.lease.holderId);
+    assert.equal(Number(row.rows[0].lease_epoch), 2);
+
+    // The loser's epoch is now stale for durable appends.
+    const append = createAppendSubmissionEventsAtomically({ databaseUrl });
+    assert.deepEqual(await append({
+      projectId: id.projectId,
+      planId: id.planId,
+      planVersion: 'v1',
+      runId: id.runId,
+      generation: registered.generation,
+      leaseEpoch: 1,
+      events: [envelope(id.projectId, id.planId, id.runId, id.taskId, registered.generation)],
+    }), { ok: false, status: 'failed', error: 'submission_authority_changed' });
+
+    // The winner's current epoch does commit.
+    const accepted = await append({
+      projectId: id.projectId,
+      planId: id.planId,
+      planVersion: 'v1',
+      runId: id.runId,
+      generation: registered.generation,
+      leaseEpoch: winner.lease.leaseEpoch,
+      events: [envelope(id.projectId, id.planId, id.runId, id.taskId, registered.generation)],
+    });
+    assert.equal(accepted.ok, true, JSON.stringify(accepted));
+  } finally {
+    await close();
+  }
+});
+
+test('real PostgreSQL: another project cannot resolve or submit against this authority', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const id = ids('isolation');
+  const other = ids('isolation-other');
+  const { client: observer, close } = await observerFor([id.projectId, other.projectId]);
+
+  try {
+    const registered = await registerActiveSubmission({
+      projectId: id.projectId,
+      plan: plan(id.planId, id.taskId, 'owned dispatch'),
+      receipt: receipt(id.planId, id.runId, id.taskId),
+      coordinatorHolderId: id.holderA,
+      leaseTtlMs: 300_000,
+    }, { databaseUrl });
+    assert.equal(registered.ok, true);
+    if (!registered.ok) return;
+
+    const resolve = createResolveActiveSubmission({ databaseUrl });
+    const append = createAppendSubmissionEventsAtomically({ databaseUrl });
+
+    // A different project sees no authority for the same plan id.
+    assert.equal(
+      await resolve({ projectId: other.projectId, planId: id.planId, runId: id.runId }),
+      null,
+    );
+    // A different plan under the owning project is equally invisible.
+    assert.equal(
+      await resolve({ projectId: id.projectId, planId: other.planId, runId: id.runId }),
+      null,
+    );
+
+    // A foreign project cannot append against the owner's run/generation/epoch.
+    assert.deepEqual(await append({
+      projectId: other.projectId,
+      planId: id.planId,
+      planVersion: 'v1',
+      runId: id.runId,
+      generation: registered.generation,
+      leaseEpoch: registered.leaseEpoch,
+      events: [envelope(other.projectId, id.planId, id.runId, id.taskId, registered.generation)],
+    }), { ok: false, status: 'failed', error: 'submission_authority_changed' });
+
+    const foreignSubmit = await submitOrchestrationResult({
+      projectId: other.projectId,
+      sessionId: `acc-session-${id.runId}`,
+      receivedAt: '2026-08-21T08:00:00.000Z',
+      result: {
+        schemaVersion: '1',
+        planId: id.planId,
+        planVersion: 'v1',
+        runId: id.runId,
+        results: [{ taskId: id.taskId, status: 'succeeded' as const, output: { summary: 'foreign' }, evidence: [] }],
+      },
+    }, { resolveActiveSubmission: resolve, appendEventsAtomically: append });
+    assert.deepEqual(foreignSubmit, { ok: false, status: 'failed', error: 'submission_not_found' });
+
+    const leaked = await observer.query(
+      'SELECT COUNT(*)::int AS count FROM nous_events WHERE project_id = ANY($1::text[])',
+      [[id.projectId, other.projectId]],
+    );
+    assert.equal(leaked.rows[0].count, 0, 'cross-project attempts must persist nothing');
+  } finally {
+    await close();
+  }
+});
+
+test('real PostgreSQL: a failed event rolls the whole submission batch back with no partial row', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const id = ids('rollback');
+  const secondTaskId = `${id.taskId}-b`;
+  const { client: observer, close } = await observerFor([id.projectId]);
+
+  try {
+    const registered = await registerActiveSubmission({
+      projectId: id.projectId,
+      plan: plan(id.planId, id.taskId, 'rollback dispatch'),
+      receipt: receipt(id.planId, id.runId, id.taskId),
+      coordinatorHolderId: id.holderA,
+      leaseTtlMs: 300_000,
+    }, { databaseUrl });
+    assert.equal(registered.ok, true);
+    if (!registered.ok) return;
+
+    // Stable pre-image of the authority row: the failed batch must not touch it.
+    const snapshotSql = `SELECT run_id, generation, status, lease_holder_id,
+              lease_epoch, plan_digest, updated_at
+         FROM orchestration_submissions WHERE project_id = $1 AND status = 'active'`;
+    const before = await observer.query(snapshotSql, [id.projectId]);
+    assert.equal(before.rows.length, 1);
+
+    const append = createAppendSubmissionEventsAtomically({ databaseUrl });
+    // Confirmed failure path (probed, not assumed): the second envelope's payload
+    // exceeds the 10 KiB lifecycle cap, so appendNousEvent rejects it at contract
+    // validation BEFORE issuing any SQL for it. The first event's INSERT has
+    // already run inside the open transaction, so the batch's ROLLBACK is what
+    // removes it — that is the atomicity actually under test here.
+    const oversized = envelope(
+      id.projectId, id.planId, id.runId, secondTaskId, registered.generation,
+      { planId: id.planId, planVersion: 'v1', status: 'completed', summary: 'x'.repeat(11 * 1024) },
+    );
+
+    const failed = await append({
+      projectId: id.projectId,
+      planId: id.planId,
+      planVersion: 'v1',
+      runId: id.runId,
+      generation: registered.generation,
+      leaseEpoch: registered.leaseEpoch,
+      events: [envelope(id.projectId, id.planId, id.runId, id.taskId, registered.generation), oversized],
+    });
+    assert.equal(failed.ok, false);
+    if (failed.ok) return;
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.failedTaskId, secondTaskId);
+
+    const rows = await observer.query(
+      'SELECT COUNT(*)::int AS count FROM nous_events WHERE project_id = $1',
+      [id.projectId],
+    );
+    assert.equal(rows.rows[0].count, 0, 'the first event must be rolled back with the batch');
+
+    // The submission row itself must be byte-identical across the failed batch:
+    // no epoch bump, no status change, not even an updated_at touch.
+    const after = await observer.query(snapshotSql, [id.projectId]);
+    assert.deepEqual(after.rows, before.rows, 'a failed batch must not mutate the authority row');
+  } finally {
+    await close();
+  }
+});
+
+test('real PostgreSQL: applied migration provides the submission/lease/idempotency objects the harness manifest guards', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  await observer.connect();
+
+  try {
+    // The table exists because a migration applied it here — not because a file
+    // exists on disk. Load-bearing columns for submission/lease/idempotency.
+    const columns = await observer.query(
+      `SELECT column_name, is_nullable, data_type
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'orchestration_submissions'`,
+    );
+    assert.ok(columns.rows.length > 0, 'orchestration_submissions must be applied by migration');
+    const applied = new Map(columns.rows.map((row) => [row.column_name, row]));
+    for (const column of [
+      'project_id', 'plan_id', 'plan_version', 'run_id', 'generation', 'status',
+      'plan_digest', 'task_graph', 'lease_holder_id', 'lease_epoch', 'lease_expires_at',
+    ]) {
+      assert.ok(applied.has(column), `applied schema is missing ${column}`);
+    }
+    assert.equal(applied.get('lease_epoch').is_nullable, 'NO');
+    assert.equal(applied.get('generation').is_nullable, 'NO');
+    // Raw host prompts have no column at all.
+    assert.equal([...applied.keys()].some((name) => /prompt/i.test(name)), false);
+
+    const indexes = await observer.query(
+      "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'orchestration_submissions'",
+    );
+    const byName = new Map(indexes.rows.map((row) => [row.indexname, row.indexdef]));
+    const active = byName.get('idx_orchestration_submissions_active');
+    assert.ok(active, 'single-active-authority index must be applied');
+    assert.match(active, /UNIQUE/);
+    // PostgreSQL normalizes the VARCHAR predicate to ((status)::text = 'active'::text).
+    assert.match(active, /status\)?::text = 'active'/);
+    assert.match(active, /\(project_id, plan_id\)/);
+    assert.ok(byName.has('idx_orchestration_submissions_run'));
+    // UNIQUE (project_id, plan_id, run_id) backs exact-retry idempotency.
+    assert.ok(
+      [...byName.values()].some((def) => /UNIQUE/.test(def) && /project_id, plan_id, run_id/.test(def)),
+      'run identity uniqueness must be applied',
+    );
+
+    // The idempotency index the durable exact-retry proof depends on.
+    const eventIndexes = await observer.query(
+      "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'nous_events' AND indexname = 'idx_nous_events_idempotency'",
+    );
+    assert.equal(eventIndexes.rows.length, 1);
+    assert.match(eventIndexes.rows[0].indexdef, /UNIQUE/);
+
+    // The harness manifest must actually guard these objects, otherwise a
+    // silently no-op conditional ALTER still reports a passing run.
+    assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes('orchestration_submissions'));
+    const manifestColumns = APPLIED_SCHEMA_MANIFEST.columns.map((c) => `${c.table}.${c.column}`);
+    for (const column of ['lease_holder_id', 'lease_epoch', 'lease_expires_at']) {
+      assert.ok(
+        manifestColumns.includes(`orchestration_submissions.${column}`),
+        `manifest must guard conditional ALTER column ${column}`,
+      );
+    }
+  } finally {
+    await observer.end().catch(() => undefined);
+  }
+});
+
+test.after(async () => {
+  await closeNousEventPool().catch(() => undefined);
+});

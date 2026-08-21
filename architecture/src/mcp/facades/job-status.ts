@@ -36,14 +36,14 @@ export function createJobStatusHandler(ctx: McpHandlerContext): McpToolHandler {
         : payload;
     if (mode === 'list') {
       const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
-      const jobs = listExecutorJobs(ctx.nousRoot, limit)
+      const jobs = listExecutorJobs(ctx.nousRoot, ctx.projectSlug, limit)
         .map((job) => normalizeAgentJobStatus(job));
       return withNotifications({ jobs, mode, limit });
     }
     const jobId = String(args.jobId ?? '').trim();
     if (!jobId) throw new Error('jobId is required');
     return withNotifications(
-      normalizeAgentJobStatus(getExecutorJobStatus(jobId, ctx.nousRoot)),
+      normalizeAgentJobStatus(getExecutorJobStatus(jobId, ctx.nousRoot, ctx.projectSlug)),
     );
   };
 }

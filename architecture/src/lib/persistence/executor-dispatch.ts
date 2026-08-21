@@ -1,193 +1,84 @@
-import { spawn } from 'child_process';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from 'fs';
-import { dirname, join, resolve } from 'path';
-import { tmpdir } from 'os';
-import { fileURLToPath } from 'url';
-import { type ExecutorPoolInput, type ExecutorPoolResult } from './executor-pool.js';
-import { persistExecutorJobQueued } from './executor-persistence.js';
-import { emitNousEvent } from '../events/index.js';
-import { DEFAULT_JOB_POLL_INTERVAL_MS, enrichJobProgress, type NousJobProgress } from './job-progress.js';
-import { digestLabel, taskDigestLabel } from './durable-executor-result.js';
+import { existsSync, readFileSync, readdirSync } from 'fs';
+import { join } from 'path';
+import { enrichJobProgress, type NousJobProgress, type ProgressJobLike } from './job-progress.js';
 
-type ExecutorDispatchInput = ExecutorPoolInput & { nousRoot: string };
-
-type StoredJob = {
-  jobId: string;
-  status: 'queued' | 'running' | 'finished' | 'failed';
-  projectSlug: string;
-  taskDigest: string;
-  allowedFiles: string[];
-  createdAt: string;
-  updatedAt: string;
-  startedAt?: string;
-  finishedAt?: string;
-  result?: ExecutorPoolResult;
-  error?: string;
-  resultPath?: string;
-  progress?: Partial<NousJobProgress>;
+type PublicJob = ProgressJobLike & {
+  projectSlug?: string;
+  taskDigest?: string;
 };
 
-function safeSlug(projectSlug: string): string {
-  return (projectSlug || '_nous').replace(/[^a-z0-9_-]/gi, '_');
-}
-
-// jobId is interpolated into a filesystem path; anything outside this charset
-// (separators, `..`, NUL) could escape the jobs directory.
 function isSafeJobId(jobId: string): boolean {
   return /^[A-Za-z0-9_.:-]{1,160}$/.test(jobId);
 }
 
-function jobsDir(nousRoot: string, projectSlug: string): string {
-  const dir = join(nousRoot, 'projects', safeSlug(projectSlug), 'runtime', 'evidence', 'executor-jobs');
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  return dir;
+function isSafeProjectSlug(projectSlug: string): boolean {
+  return /^[A-Za-z0-9_-]{1,80}$/.test(projectSlug);
 }
 
-function legacyJobsDir(nousRoot: string): string {
-  return join(nousRoot, '.nous', 'executor-jobs');
+function projectJobsDir(nousRoot: string, projectSlug: string): string | null {
+  if (!isSafeProjectSlug(projectSlug)) return null;
+  return join(nousRoot, 'projects', projectSlug, 'runtime', 'evidence', 'executor-jobs');
 }
 
-function projectDirs(nousRoot: string): string[] {
-  const dir = join(nousRoot, 'projects');
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
-}
-
-function jobPath(nousRoot: string, projectSlug: string, jobId: string): string {
-  return join(jobsDir(nousRoot, projectSlug), `${jobId}.json`);
-}
-
-export function writeExecutorJobStatus(
-  path: string,
-  payload: Record<string, unknown>,
-): void {
-  const temporary = `${path}.${process.pid}.tmp`;
-  try {
-    writeFileSync(temporary, JSON.stringify(payload, null, 2), 'utf8');
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        renameSync(temporary, path);
-        break;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (attempt >= 9 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) {
-          throw error;
-        }
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-      }
-    }
-  } finally {
-    try { unlinkSync(temporary); } catch { /* already published or never written */ }
+function publicProgress(raw: unknown): Partial<NousJobProgress> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const progress = raw as Record<string, unknown>;
+  const out: Partial<NousJobProgress> = {};
+  if (typeof progress.phase === 'string') out.phase = progress.phase as NousJobProgress['phase'];
+  if (typeof progress.progress === 'number') out.progress = progress.progress;
+  if (typeof progress.message === 'string') out.message = progress.message;
+  if (typeof progress.pollIntervalMs === 'number') out.pollIntervalMs = progress.pollIntervalMs;
+  if (typeof progress.elapsedMs === 'number') out.elapsedMs = progress.elapsedMs;
+  if (typeof progress.total === 'number') out.total = progress.total;
+  if (progress.workUnits && typeof progress.workUnits === 'object') {
+    out.workUnits = progress.workUnits as NousJobProgress['workUnits'];
   }
+  return out;
 }
 
-function save(nousRoot: string, job: StoredJob): void {
-  writeExecutorJobStatus(
-    jobPath(nousRoot, job.projectSlug, job.jobId),
-    job,
-  );
-}
-
-function codeRoot(): string {
-  return resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
-}
-
-export async function dispatchExecutorJob(input: ExecutorDispatchInput): Promise<{ jobId: string; status: StoredJob['status']; statusTool: string; pollIntervalMs: number; task: ReturnType<typeof enrichJobProgress>['task'] }> {
-  const projectSlug = safeSlug(input.projectSlug || 'nous');
-  const jobId = `exec-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const now = new Date().toISOString();
-  const dir = jobsDir(input.nousRoot, projectSlug);
-  const statusPath = join(dir, `${jobId}.json`);
-  const inputPath = join(mkdtempSync(join(tmpdir(), 'nous-executor-')), 'input.json');
-  const resultPath = join(dir, `${jobId}.result.json`);
-  const job: StoredJob = {
-    jobId,
-    status: 'queued',
-    projectSlug,
-    taskDigest: taskDigestLabel(input.task || ''),
-    allowedFiles: input.allowedFiles,
-    createdAt: now,
-    updatedAt: now,
-    resultPath,
-    progress: { phase: 'queued', progress: 0, message: 'Executor job queued.', pollIntervalMs: DEFAULT_JOB_POLL_INTERVAL_MS },
+function publicJob(raw: unknown, fallbackId: string): PublicJob {
+  const job = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  const status = job.status;
+  return {
+    jobId: typeof job.jobId === 'string' ? job.jobId : fallbackId,
+    status: status === 'queued' || status === 'running' || status === 'finished' || status === 'failed' || status === 'cancelled' || status === 'missing'
+      ? status
+      : 'missing',
+    projectSlug: typeof job.projectSlug === 'string' ? job.projectSlug : undefined,
+    taskDigest: typeof job.taskDigest === 'string' ? job.taskDigest : undefined,
+    createdAt: typeof job.createdAt === 'string' ? job.createdAt : undefined,
+    updatedAt: typeof job.updatedAt === 'string' ? job.updatedAt : undefined,
+    startedAt: typeof job.startedAt === 'string' ? job.startedAt : undefined,
+    finishedAt: typeof job.finishedAt === 'string' ? job.finishedAt : undefined,
+    progress: publicProgress(job.progress),
   };
-  save(input.nousRoot, job);
-  persistExecutorJobQueued({
-    jobId,
-    projectSlug,
-    task: input.task || '',
-    pmApproved: input.pmApproved,
-    approvalScope: input.approvalScope,
-    allowedFiles: input.allowedFiles,
-  }).catch(() => undefined);
-
-  void emitNousEvent({
-    eventType: 'executor:queued',
-    source: 'executor-pool',
-    subjectType: 'executor_job',
-    subjectId: jobId,
-    payload: {
-      jobId,
-      taskDigest: taskDigestLabel(input.task || ''),
-      projectSlug,
-      allowedFilesCount: input.allowedFiles.length,
-      pmApproved: input.pmApproved,
-      approvalScopeDigest: digestLabel(input.approvalScope),
-      externalWorkers: input.externalWorkers === true,
-    },
-  }, { ensureSchema: true }).catch((err) => {
-    if (process.env.NOUS_DEBUG) console.error('executor:queued emit failed', err);
-  });
-
-  writeFileSync(inputPath, JSON.stringify({ ...input, projectSlug, runId: input.runId || jobId, statusPath, resultPath, createdAt: now }, null, 2), 'utf8');
-
-  const root = codeRoot();
-  const runner = join(root, 'architecture', 'src', 'executor-runner.ts');
-  const child = spawn(process.execPath, ['--import', 'tsx', runner, jobId, inputPath], {
-    cwd: root,
-    detached: true,
-    stdio: 'ignore',
-    env: { ...process.env, NOUS_ROOT: input.nousRoot },
-    windowsHide: true,
-  });
-  child.unref();
-
-  const enriched = enrichJobProgress(job);
-  return { jobId, status: 'queued', statusTool: 'job_status', pollIntervalMs: enriched.pollIntervalMs, task: enriched.task };
 }
 
-export function getExecutorJobStatus(jobId: string, nousRoot: string): ReturnType<typeof enrichJobProgress> {
-  if (!isSafeJobId(jobId)) return enrichJobProgress({ jobId, status: 'missing' });
-  for (const projectSlug of projectDirs(nousRoot)) {
-    const path = join(nousRoot, 'projects', projectSlug, 'runtime', 'evidence', 'executor-jobs', `${jobId}.json`);
-    if (existsSync(path)) return enrichJobProgress(JSON.parse(readFileSync(path, 'utf8')) as StoredJob);
+function readPublicJob(path: string, jobId: string): PublicJob | null {
+  try {
+    return publicJob(JSON.parse(readFileSync(path, 'utf8')), jobId);
+  } catch {
+    return null;
   }
-  const legacy = join(legacyJobsDir(nousRoot), `${jobId}.json`);
-  if (existsSync(legacy)) return enrichJobProgress(JSON.parse(readFileSync(legacy, 'utf8')) as StoredJob);
-  return enrichJobProgress({ jobId, status: 'missing' });
 }
 
-export function listExecutorJobs(nousRoot: string, limit = 20): Array<ReturnType<typeof enrichJobProgress>> {
-  const runtimeJobs = projectDirs(nousRoot).flatMap((projectSlug) => {
-    const dir = join(nousRoot, 'projects', projectSlug, 'runtime', 'evidence', 'executor-jobs');
-    if (!existsSync(dir)) return [];
-    return readdirSync(dir).filter((f) => f.endsWith('.json') && !f.endsWith('.input.json') && !f.endsWith('.result.json')).map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')) as StoredJob);
-  });
-  const legacyDir = legacyJobsDir(nousRoot);
-  const legacyJobs = existsSync(legacyDir)
-    ? readdirSync(legacyDir).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(legacyDir, f), 'utf8')) as StoredJob)
-    : [];
-  return [...runtimeJobs, ...legacyJobs]
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+export function getExecutorJobStatus(jobId: string, nousRoot: string, projectSlug: string): ReturnType<typeof enrichJobProgress> {
+  if (!isSafeJobId(jobId)) return enrichJobProgress({ jobId, status: 'missing' });
+  const dir = projectJobsDir(nousRoot, projectSlug);
+  if (!dir) return enrichJobProgress({ jobId, status: 'missing' });
+  const path = join(dir, `${jobId}.json`);
+  const job = existsSync(path) ? readPublicJob(path, jobId) : null;
+  return job ? enrichJobProgress(job) : enrichJobProgress({ jobId, status: 'missing' });
+}
+
+export function listExecutorJobs(nousRoot: string, projectSlug: string, limit = 20): Array<ReturnType<typeof enrichJobProgress>> {
+  const dir = projectJobsDir(nousRoot, projectSlug);
+  if (!dir || !existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => f.endsWith('.json') && !f.endsWith('.input.json') && !f.endsWith('.result.json'))
+    .map((f) => readPublicJob(join(dir, f), f.replace(/\.json$/, '')))
+    .filter((job): job is PublicJob => job !== null)
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
     .slice(0, limit)
     .map((job) => enrichJobProgress(job));
 }

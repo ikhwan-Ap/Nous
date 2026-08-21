@@ -44,6 +44,22 @@ const DELETED_PATHS = [
   'architecture/src/lib/reporting/reports.ts',
   'architecture/src/lib/reporting/structured-output.ts',
   'architecture/db/migrations/2026-06-16_compression_cache.sql',
+  'architecture/src/routes/nine-router-routes.ts',
+  'architecture/src/lib/integrations/nine-router.ts',
+  'architecture/src/lib/integrations/nine-router-http.ts',
+  'architecture/src/lib/integrations/nine-router-paths.ts',
+  'architecture/src/lib/integrations/nine-router-helpers.ts',
+  'architecture/src/lib/integrations/__tests__/nine-router-helpers.test.ts',
+  'src/components/workers/AccountGateway.tsx',
+  'architecture/src/routes/external-worker-routes.ts',
+  'architecture/src/lib/integrations/external-worker.ts',
+  'architecture/src/lib/integrations/model-discovery.ts',
+  'architecture/src/lib/integrations/__tests__/external-worker.test.ts',
+  'architecture/src/lib/integrations/__tests__/model-discovery.test.ts',
+  'src/pages/workers/index.tsx',
+  'src/components/workers/ExternalWorkerWiring.tsx',
+  'config/nous-llm.json',
+  'config/hermes-llm.json.bak-20260620-210436',
 ];
 
 test('obsolete product-intelligence leaf modules are gone', () => {
@@ -77,9 +93,15 @@ test('Nous runtime does not own a model or conversational agent loop', () => {
   const critic = readFileSync(join(ROOT, 'architecture/src/lib/search/critic.ts'), 'utf8');
   const hooks = readFileSync(join(ROOT, 'architecture/src/lib/commands/hooks.ts'), 'utf8');
   const hookBuiltins = readFileSync(join(ROOT, 'architecture/src/lib/commands/hook-builtins.ts'), 'utf8');
+  const executorPoolRoutes = readFileSync(join(ROOT, 'architecture/src/routes/executor-pool-routes.ts'), 'utf8');
   for (const source of [server, mcpServer]) {
     assert.doesNotMatch(source, /createLlmClient|routeChat|routeCompose|routeAdvisor|runAdvisorLoop|AdvisorJobManager/);
   }
+  assert.doesNotMatch(
+    server,
+    /\/api\/external-workers|routeExternalWorker|externalWorkerStatusPayload|sanitizeExternalWorkerTools|model-discovery|loadNousLlmRuntimeConfig|modelDiscoverySnapshot|planExternalWorkerBatches/,
+  );
+  assert.doesNotMatch(executorPoolRoutes, /ExternalWorkerTool|workerTools|normalizeWorkerTools/);
   assert.doesNotMatch(mcpServer, /deriveToolPolicy|formatPolicyRefusal|enforceSignalToolPolicy|detect_signal|composer_status/);
   assert.doesNotMatch(routeRequest, /routeTask|primaryRole|escalateTo|checklist/);
   assert.doesNotMatch(answerGuard, /post_critic/);
@@ -98,19 +120,25 @@ test('signal diagnostics do not advertise removed model or tool routing', () => 
   );
 });
 
-test('external-worker config contains only live worker routing', () => {
-  const config = JSON.parse(
-    readFileSync(join(ROOT, 'config/nous-llm.json'), 'utf8'),
-  ) as Record<string, unknown> & {
-    models: Record<string, string>;
-    parallel: { roles: Record<string, string[]> };
-  };
-  const roles = ['architect', 'planner', 'executor', 'reviewer', 'audit', 'qa', 'general'];
-  assert.deepEqual(Object.keys(config.models).sort(), [...roles].sort());
-  assert.deepEqual(Object.keys(config.parallel.roles).sort(), [...roles].sort());
-  for (const removed of ['modelMetadata', 'limits', 'escalation', 'executionPolicy', 'routing']) {
-    assert.equal(removed in config, false, `${removed} must not remain in worker config`);
-  }
+test('starter schema and active routes do not advertise gateway residue', () => {
+  const envExample = readFileSync(join(ROOT, '.env.example'), 'utf8');
+  const schema = readFileSync(join(ROOT, 'architecture/db/schema.sql'), 'utf8');
+  const governance = readFileSync(join(ROOT, 'architecture/src/routes/governance-data-routes.ts'), 'utf8');
+  const projectImport = readFileSync(join(ROOT, 'architecture/src/routes/project-import-routes.ts'), 'utf8');
+  assert.doesNotMatch(envExample, /external-worker|nous-llm|FLOWISE_BASE_URL|FLOWISE_API_KEY|provider\/account vaults/i);
+  assert.doesNotMatch(schema, /CREATE TABLE agent_runs|model_name TEXT/);
+  assert.doesNotMatch(governance, /2026-06-08_workspace_sessions_llm_metrics\.sql/);
+  assert.doesNotMatch(projectImport, /2026-06-08_workspace_sessions_llm_metrics\.sql/);
+});
+
+test('dead external-worker gateway residue stays deleted', () => {
+  const durable = readFileSync(join(ROOT, 'architecture/src/lib/persistence/durable-executor-result.ts'), 'utf8');
+  const jobProgress = readFileSync(join(ROOT, 'architecture/src/lib/persistence/job-progress.ts'), 'utf8');
+  const workerContract = readFileSync(join(ROOT, 'architecture/src/lib/integrations/worker-contract.ts'), 'utf8');
+  assert.doesNotMatch(durable, /DurableExternalWorkerEvidence|projectDurableExternalWorkerEvidence|external_worker_failed/);
+  assert.doesNotMatch(jobProgress, /external_worker|EXTERNAL_WORKER_PROGRESS/);
+  assert.doesNotMatch(workerContract, /external-worker/);
+  assert.equal(existsSync(join(ROOT, 'test-model-discovery-tmp')), false, 'test-model-discovery-tmp residue must not exist');
 });
 
 test('historical artifact registry exposes no composer write loop', () => {
@@ -149,14 +177,24 @@ test('frontend does not expose the removed advisor runtime', () => {
   assert.doesNotMatch(controlRoom, /metrics\/tokens|Token Calls|Token Metrics/);
 });
 
+test('9Router runtime, routes, and UI are completely removed', () => {
+  const server = readFileSync(join(ROOT, 'architecture/src/server.ts'), 'utf8');
+  const types = readFileSync(join(ROOT, 'src/types.ts'), 'utf8');
+
+  assert.doesNotMatch(server, /nine-router|nineRouter|9router|9Router|local9RouterAutoLimitPayload/i);
+  assert.doesNotMatch(types, /NineRouter|AccountGateway|9router/);
+});
+
+test('frontend does not expose external-worker configuration', () => {
+  for (const path of ['src/App.tsx', 'src/config.ts', 'src/types.ts']) {
+    const source = readFileSync(join(ROOT, path), 'utf8');
+    assert.doesNotMatch(source, /WorkersPage|\/workers|ExternalWorkerWiring|AccountGateway|NineRouter|9router|ExternalWorker|ModelDiscovery|WiringUpdate/);
+  }
+});
+
 test('Mysterium runtime identity is gone', () => {
   const server = readFileSync(join(ROOT, 'architecture/src/server.ts'), 'utf8');
-  const nineRouter = readFileSync(
-    join(ROOT, 'architecture/src/lib/integrations/nine-router.ts'),
-    'utf8',
-  );
   assert.doesNotMatch(server, /mysterium/i);
-  assert.doesNotMatch(nineRouter, /MYSTERIUM_PROXY_URL/);
 });
 
 test('raw context snapshots never regain durable filesystem storage', () => {

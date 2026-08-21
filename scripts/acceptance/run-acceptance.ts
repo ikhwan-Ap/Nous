@@ -9,13 +9,20 @@
  * HARD SAFETY (fail closed):
  *   * Refuses to start unless NOUS_ACCEPTANCE_DATABASE_URL is explicitly set
  *     AND resolves to exactly the local acceptance target
- *     (localhost:55433/nous_acceptance). Anything else aborts before any
- *     connection is opened.
+ *     (127.0.0.1:55433/nous_acceptance). Anything else aborts before any
+ *     connection is opened. `localhost` / `::1` are rejected: the cluster
+ *     binds 127.0.0.1 only, and localhost may resolve to ::1 first.
  *   * Refuses if that URL equals NOUS_DATABASE_URL or
  *     NOUS_WORKER_DATABASE_URL (normalized host:port/database comparison).
  *   * Never reads .env / dotenv. Environment values come from the caller only.
  *   * Applies migrations from `architecture/db/migrations/` in filename order
- *     to the acceptance database only.
+ *     to the acceptance database only, then verifies a small applied-schema
+ *     manifest via to_regclass / information_schema readback.
+ *   * Reports PostgreSQL suites and logic/mock suites as distinct provenance.
+ *     An all-skipped PostgreSQL file is not evidence (node --test exits 0).
+ *     Logic-only --suites is refused: acceptance_pass requires a real-PG suite.
+ *   * One run at a time (wx lock). The runner owns the lock only; cluster
+ *     start/stop stays with local-pg.ts. SIGINT/SIGTERM release the lock.
  *
  * Migration-file existence is never proof of applied state: every migration
  * runs through a live connection to the acceptance DB, and a missing file is
@@ -23,11 +30,12 @@
  *
  * Usage (see scripts/acceptance/README.md):
  *   npx tsx scripts/acceptance/local-pg.ts start
- *   NOUS_ACCEPTANCE_DATABASE_URL=postgresql://nous_acceptance:nous_acceptance_password@localhost:55433/nous_acceptance \
+ *   NOUS_ACCEPTANCE_DATABASE_URL=postgresql://nous_acceptance:nous_acceptance_password@127.0.0.1:55433/nous_acceptance \
  *     npx tsx scripts/acceptance/run-acceptance.ts [--suites a,b,c] [--print-suite-plan]
  */
-import { readdirSync, readFileSync, existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -36,8 +44,26 @@ import { validateAcceptanceDatabaseUrl } from './guard.js';
 
 const { Client } = pg;
 
-/** Integration suites that talk to PostgreSQL (relative to repo root). */
-const INTEGRATION_SUITES = [
+/**
+ * Suites that open a REAL connection to the acceptance PostgreSQL. Only these
+ * may be reported as PostgreSQL acceptance evidence. Each one reads
+ * NOUS_ACCEPTANCE_DATABASE_URL and constructs a pg client/pool; the guard test
+ * re-derives that from the suite sources so this list cannot drift into a lie.
+ */
+export const POSTGRES_SUITES = [
+  'architecture/src/lib/persistence/__tests__/artifact-promotion.acceptance.test.ts',
+  'architecture/src/lib/orchestration/__tests__/orchestration-submissions.acceptance.test.ts',
+  'architecture/src/lib/lifecycle/__tests__/main-resume-delivery.test.ts',
+  'architecture/src/lib/lifecycle/__tests__/graphify-publication-reconcile.test.ts',
+  'architecture/src/lib/browser-tasks/__tests__/browser-tasks-concurrency.test.ts',
+];
+
+/**
+ * Suites that exercise the same logic against fake clients / mock pools. They
+ * are real tests and worth running here, but they prove nothing about
+ * PostgreSQL and are counted separately.
+ */
+export const LOGIC_SUITES = [
   'architecture/src/lib/persistence/__tests__/memory-hybrid.test.ts',
   'architecture/src/lib/lifecycle/__tests__/lifecycle-event-persistence.test.ts',
   'architecture/src/lib/orchestration/__tests__/orchestration-submissions.test.ts',
@@ -45,10 +71,111 @@ const INTEGRATION_SUITES = [
   'architecture/src/lib/lifecycle/__tests__/decision-invalidation-worker.test.ts',
   'architecture/src/lib/lifecycle/__tests__/lifecycle-achievement.test.ts',
   'architecture/src/lib/lifecycle/__tests__/milestone-worker.test.ts',
-  'architecture/src/lib/lifecycle/__tests__/main-resume-delivery.test.ts',
-  'architecture/src/lib/lifecycle/__tests__/graphify-publication-reconcile.test.ts',
-  'architecture/src/lib/browser-tasks/__tests__/browser-tasks-concurrency.test.ts',
 ];
+
+const INTEGRATION_SUITES = [...POSTGRES_SUITES, ...LOGIC_SUITES];
+
+export type SuiteProvenance = 'postgres' | 'logic';
+
+export function classifySuite(suite: string): SuiteProvenance {
+  return POSTGRES_SUITES.includes(suite) ? 'postgres' : 'logic';
+}
+
+/**
+ * Minimal applied-schema manifest, verified by readback AFTER migrations.
+ *
+ * Scope is deliberately the lifecycle/acceptance authority objects the real
+ * PostgreSQL suites depend on — not every schema object. The columns are the
+ * ones added by conditional/`IF NOT EXISTS` ALTERs, which are exactly where a
+ * mis-ordered or silently no-op migration leaves the table present but wrong.
+ * `browser_tasks` is intentionally absent: it is code-owned and created at test
+ * runtime, not by any migration.
+ */
+export const APPLIED_SCHEMA_MANIFEST: {
+  tables: string[];
+  columns: Array<{ table: string; column: string }>;
+} = {
+  tables: [
+    'projects',
+    'nous_events',
+    'executor_jobs',
+    'artifact_registry',
+    'lifecycle_projection_state',
+    'graph_lifecycle_annotations',
+    'graphify_build_state',
+    'main_resume_deliveries',
+    'orchestration_submissions',
+  ],
+  columns: [
+    // Added by 2026-06-25_artifact_registry_fk_fix.sql (ADD COLUMN IF NOT EXISTS);
+    // 2026-06-25_artifact_registry_batch_a_polish.sql's CHECK depends on it.
+    { table: 'artifact_registry', column: 'job_type' },
+    { table: 'artifact_registry', column: 'size_bytes' },
+    { table: 'artifact_registry', column: 'retention_until' },
+    // Added by 2026-08-17_graphify_prepared_receipt.sql onto graphify_build_state.
+    // The G3/G4 PostgreSQL suite INSERTs these; they are not on the CREATE TABLE.
+    { table: 'graphify_build_state', column: 'prepared_fingerprint' },
+    { table: 'graphify_build_state', column: 'prepared_digest' },
+    // Added by 2026-08-16_coordinator_lease.sql (ADD COLUMN IF NOT EXISTS) onto
+    // orchestration_submissions. The submission/lease PostgreSQL suite reads and
+    // updates these; the CREATE TABLE migration does not declare them, so a
+    // no-op ALTER leaves the table present and every lease claim unprovable.
+    { table: 'orchestration_submissions', column: 'lease_holder_id' },
+    { table: 'orchestration_submissions', column: 'lease_epoch' },
+    { table: 'orchestration_submissions', column: 'lease_expires_at' },
+  ],
+};
+
+type SchemaReadbackClient = {
+  query(sql: string, params?: unknown[]): Promise<{ rows: any[] }>;
+};
+
+export type AppliedSchemaResult = {
+  ok: boolean;
+  missingTables: string[];
+  missingColumns: string[];
+};
+
+/**
+ * Reads the live schema back and compares it to the manifest. Migration files
+ * having run without error is not proof: a conditional migration can commit
+ * successfully and change nothing.
+ */
+export async function verifyAppliedSchema(
+  client: SchemaReadbackClient,
+): Promise<AppliedSchemaResult> {
+  const missingTables: string[] = [];
+  for (const table of APPLIED_SCHEMA_MANIFEST.tables) {
+    const res = await client.query(
+      "SELECT to_regclass('public.' || $1) IS NOT NULL AS present",
+      [table],
+    );
+    if (!res.rows[0]?.present) missingTables.push(table);
+  }
+
+  const missingColumns: string[] = [];
+  const byTable = new Map<string, string[]>();
+  for (const { table, column } of APPLIED_SCHEMA_MANIFEST.columns) {
+    byTable.set(table, [...(byTable.get(table) ?? []), column]);
+  }
+  for (const [table, wanted] of byTable) {
+    if (missingTables.includes(table)) continue;
+    const res = await client.query(
+      'SELECT column_name FROM information_schema.columns WHERE table_schema = \'public\' AND table_name = $1',
+      [table],
+    );
+    const present = new Set(res.rows.map((r) => r.column_name));
+    for (const column of wanted) {
+      if (!present.has(column)) missingColumns.push(`${table}.${column}`);
+    }
+  }
+
+  return {
+    ok: missingTables.length === 0 && missingColumns.length === 0,
+    missingTables,
+    missingColumns,
+  };
+}
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MIGRATIONS_DIR = join(REPO_ROOT, 'architecture', 'db', 'migrations');
@@ -66,11 +193,28 @@ const NODE = process.execPath;
 
 type SuiteOutcome = {
   name: string;
+  provenance: SuiteProvenance;
   status: 'pass' | 'fail';
+  skipped: number;
+  assertions: number;
   exitCode: number | null;
   durationMs: number;
   stdoutTail: string;
   stderrTail: string;
+};
+
+export type ProvenanceCounts = {
+  total: number;
+  passed: number;
+  skipped: number;
+  executed: number;
+  failed: number;
+};
+
+export type ProvenanceSummary = {
+  postgres: ProvenanceCounts;
+  logic: ProvenanceCounts;
+  honest: boolean;
 };
 
 type HarnessResult = {
@@ -89,8 +233,10 @@ type HarnessResult = {
     status: 'applied' | 'none_found' | 'failed';
     files: string[];
     failedFile?: string;
+    schema?: AppliedSchemaResult;
   };
   suites: SuiteOutcome[];
+  provenance: ProvenanceSummary;
   isolation: {
     envSource: 'explicit_environment_only';
     dotenvRead: false;
@@ -126,6 +272,26 @@ function validateSuites(requested: string[] | null): { ok: true; suites: string[
   return { ok: true, suites: requested };
 }
 
+function planAcceptance(args: string[]):
+  | { ok: true; printPlan: boolean; suites: string[] }
+  | { ok: false; message: string } {
+  let parsed: { suites: string[] | null; printPlan: boolean };
+  try {
+    parsed = parseArgs(args);
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
+  }
+  const suitePlan = validateSuites(parsed.suites);
+  if (!suitePlan.ok) return { ok: false, message: suitePlan.message };
+  if (!parsed.printPlan && !suitePlan.suites.some((s) => classifySuite(s) === 'postgres')) {
+    return {
+      ok: false,
+      message: 'postgres_suites_required: acceptance_pass requires at least one real PostgreSQL suite; logic-only --suites is not database evidence',
+    };
+  }
+  return { ok: true, printPlan: parsed.printPlan, suites: suitePlan.suites };
+}
+
 // Filename order is authoritative EXCEPT where a same-day file ALTERs a table
 // another same-day file CREATEs. UJI 1 (2026-08-16) proved the sort is wrong:
 // batch_a_polish/fk_fix ALTER artifact_registry but sort before
@@ -145,15 +311,146 @@ export async function cleanAcceptanceSchema(
   await client.query('CREATE SCHEMA public');
 }
 
-export function orderMigrations(files: string[]): string[] {
+export type RunLock =
+  | { ok: true; release: () => void }
+  | { ok: false; error: 'harness_already_running'; message: string };
+
+function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+export function acquireRunLock(lockPath: string): RunLock {
+  const payload = `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })}\n`;
+  try {
+    writeFileSync(lockPath, payload, { flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    let holderPid = 0;
+    try {
+      const existing = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown };
+      holderPid = typeof existing.pid === 'number' ? existing.pid : 0;
+    } catch {
+      holderPid = 0;
+    }
+    if (pidAlive(holderPid)) {
+      return {
+        ok: false,
+        error: 'harness_already_running',
+        message: `acceptance harness already running (pid ${holderPid}). Refusing concurrent run.`,
+      };
+    }
+    // Stale lock from a dead process — take over.
+    try { unlinkSync(lockPath); } catch { /* raced */ }
+    try {
+      writeFileSync(lockPath, payload, { flag: 'wx' });
+    } catch (retryErr) {
+      if ((retryErr as NodeJS.ErrnoException).code === 'EEXIST') {
+        return {
+          ok: false,
+          error: 'harness_already_running',
+          message: 'acceptance harness already running. Refusing concurrent run.',
+        };
+      }
+      throw retryErr;
+    }
+  }
+  let released = false;
+  return {
+    ok: true,
+    release: () => {
+      if (released) return;
+      released = true;
+      try { unlinkSync(lockPath); } catch { /* already gone */ }
+    },
+  };
+}
+
+type SignalSource = {
+  once(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener(event: string, listener: (...args: unknown[]) => void): unknown;
+};
+
+/**
+ * Owns the harness lock and the SIGINT/SIGTERM listeners. Does not own the
+ * PostgreSQL cluster — local-pg.ts started it, local-pg.ts stops it.
+ * finish() drops the lock and disarms the listeners so a later signal cannot
+ * act on a lock this process no longer holds.
+ */
+export function armHarnessSession(opts: {
+  lock: { release: () => void };
+  signals: SignalSource;
+  onSignal: (signal: string) => void;
+}): { release: () => void } {
+  let done = false;
+  const onSigint = () => finish('SIGINT');
+  const onSigterm = () => finish('SIGTERM');
+  const finish = (signal?: string) => {
+    if (done) return;
+    done = true;
+    opts.signals.removeListener('SIGINT', onSigint);
+    opts.signals.removeListener('SIGTERM', onSigterm);
+    opts.lock.release();
+    if (signal) opts.onSignal(signal);
+  };
+  opts.signals.once('SIGINT', onSigint);
+  opts.signals.once('SIGTERM', onSigterm);
+  return { release: () => finish() };
+}
+
+export const DEFAULT_RUN_LOCK_PATH = join(tmpdir(), 'nous-acceptance-run.lock');
+
+function emptyCounts(): ProvenanceCounts {
+  return { total: 0, passed: 0, skipped: 0, executed: 0, failed: 0 };
+}
+
+export function summarizeProvenance(
+  outcomes: Array<Pick<SuiteOutcome, 'name' | 'provenance' | 'status' | 'skipped' | 'assertions'>>,
+): ProvenanceSummary {
+  const postgres = emptyCounts();
+  const logic = emptyCounts();
+  for (const outcome of outcomes) {
+    const bucket = outcome.provenance === 'postgres' ? postgres : logic;
+    bucket.total += 1;
+    if (outcome.status === 'fail') bucket.failed += 1;
+    if (outcome.provenance === 'postgres' && outcome.skipped > 0 && outcome.assertions === 0) {
+      // All-skipped PostgreSQL suite: node --test exits 0. That is not evidence.
+      bucket.skipped += 1;
+    } else if (outcome.status === 'pass') {
+      bucket.passed += 1;
+      bucket.executed += 1;
+    } else {
+      bucket.executed += 1;
+    }
+  }
+  return {
+    postgres,
+    logic,
+    // Failures are real evidence (and already fail the run). Dishonest means
+    // we would have reported PostgreSQL acceptance from all-skipped files or
+    // from a logic-only selection with zero PostgreSQL suites.
+    honest: postgres.skipped === 0 && postgres.executed > 0,
+  };
+}
+
+export function orderMigrations(
+  files: string[],
+  constraints: Array<[late: string, early: string]> = MIGRATION_MUST_FOLLOW,
+): string[] {
   const ordered = [...files].sort();
-  // Each violated constraint moves `late` to directly AFTER `early` — demoting
-  // a file can never break an already-satisfied "must follow" it participates
-  // in as the later side. Loop to fixpoint for transitive chains; bounded to
-  // avoid an infinite loop on a (config-error) cycle.
-  for (let pass = 0; pass < MIGRATION_MUST_FOLLOW.length + 1; pass += 1) {
+  // Each violated constraint moves `late` to directly AFTER `early`. Loop to
+  // fixpoint for transitive chains. A cycle never converges — fail clearly
+  // rather than return a silently-wrong order.
+  const bound = constraints.length + 1;
+  let pass = 0;
+  for (; pass < bound; pass += 1) {
     let moved = false;
-    for (const [late, early] of MIGRATION_MUST_FOLLOW) {
+    for (const [late, early] of constraints) {
       const lateIdx = ordered.indexOf(late);
       const earlyIdx = ordered.indexOf(early);
       if (lateIdx === -1 || earlyIdx === -1 || earlyIdx < lateIdx) continue;
@@ -161,18 +458,27 @@ export function orderMigrations(files: string[]): string[] {
       ordered.splice(ordered.indexOf(early) + 1, 0, late);
       moved = true;
     }
-    if (!moved) break;
+    if (!moved) return ordered;
   }
-  return ordered;
+  const involved = [...new Set(constraints.flat())].filter((f) => files.includes(f));
+  throw new Error(`migration_order_cycle: constraints did not converge involving ${involved.join(', ')}`);
+}
+
+function parseTapCounts(text: string): { skipped: number; assertions: number } {
+  const skipped = Number((/# skipped (\d+)/.exec(text) ?? [])[1] ?? 0);
+  const passed = Number((/# pass (\d+)/.exec(text) ?? [])[1] ?? 0);
+  const failed = Number((/# fail (\d+)/.exec(text) ?? [])[1] ?? 0);
+  return { skipped, assertions: passed + failed };
 }
 
 function runSuite(suite: string, env: NodeJS.ProcessEnv): Promise<SuiteOutcome> {
   return new Promise((resolve) => {
     const started = Date.now();
     const rel = suite.replace(/\\/g, '/');
+    const provenance = classifySuite(rel);
     const child = spawn(
       NODE,
-      ['--import', 'tsx', '--test', rel],
+      ['--import', 'tsx', '--test', '--test-reporter', 'tap', rel],
       {
         cwd: REPO_ROOT,
         env: {
@@ -192,26 +498,22 @@ function runSuite(suite: string, env: NodeJS.ProcessEnv): Promise<SuiteOutcome> 
     const cap = (acc: string, chunk: Buffer) => (acc + chunk.toString('utf8')).slice(-4000);
     child.stdout.on('data', (chunk) => { stdout = cap(stdout, chunk); });
     child.stderr.on('data', (chunk) => { stderr = cap(stderr, chunk); });
-    child.on('error', (err) => {
+    const finish = (code: number | null, extraStderr = '') => {
+      const counts = parseTapCounts(`${stdout}\n${stderr}`);
       resolve({
         name: rel,
-        status: 'fail',
-        exitCode: null,
-        durationMs: Date.now() - started,
-        stdoutTail: stdout,
-        stderrTail: stderr || err.message,
-      });
-    });
-    child.on('close', (code) => {
-      resolve({
-        name: rel,
+        provenance,
         status: code === 0 ? 'pass' : 'fail',
+        skipped: counts.skipped,
+        assertions: counts.assertions,
         exitCode: code,
         durationMs: Date.now() - started,
         stdoutTail: stdout,
-        stderrTail: stderr,
+        stderrTail: extraStderr || stderr,
       });
-    });
+    };
+    child.on('error', (err) => finish(null, stderr || err.message));
+    child.on('close', (code) => finish(code));
   });
 }
 
@@ -262,7 +564,18 @@ async function applyMigrations(databaseUrl: string): Promise<HarnessResult['migr
         };
       }
     }
-    return { dir: MIGRATIONS_DIR, count: files.length, status: 'applied', files };
+    const schema = await verifyAppliedSchema(client);
+    if (!schema.ok) {
+      return {
+        dir: MIGRATIONS_DIR,
+        count: files.length,
+        status: 'failed',
+        files,
+        failedFile: `schema_readback:${[...schema.missingTables, ...schema.missingColumns].join(',')}`,
+        schema,
+      };
+    }
+    return { dir: MIGRATIONS_DIR, count: files.length, status: 'applied', files, schema };
   } finally {
     await client.end().catch(() => undefined);
   }
@@ -272,19 +585,23 @@ export async function runAcceptance(
   env: NodeJS.ProcessEnv,
   args: string[],
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const parsed = parseArgs(args);
-  const suitePlan = validateSuites(parsed.suites);
-  if (!suitePlan.ok) {
+  const planned = planAcceptance(args);
+  if (!planned.ok) {
     return {
       exitCode: 2,
       stdout: '',
-      stderr: `run_acceptance_failed:${suitePlan.message}\n`,
+      stderr: `run_acceptance_failed:${planned.message}\n`,
     };
   }
-  if (parsed.printPlan) {
+  if (planned.printPlan) {
     return {
       exitCode: 0,
-      stdout: `${JSON.stringify({ suites: suitePlan.suites, migrationDir: MIGRATIONS_DIR })}\n`,
+      stdout: `${JSON.stringify({
+        postgresSuites: planned.suites.filter((s) => classifySuite(s) === 'postgres'),
+        logicSuites: planned.suites.filter((s) => classifySuite(s) === 'logic'),
+        suites: planned.suites,
+        migrationDir: MIGRATIONS_DIR,
+      })}\n`,
       stderr: '',
     };
   }
@@ -311,6 +628,7 @@ export async function runAcceptance(
     target: { host: guard.target.host, port: guard.target.port, database: guard.target.database },
     migrations: { dir: MIGRATIONS_DIR, count: 0, status: 'none_found', files: [] },
     suites: [],
+    provenance: summarizeProvenance([]),
     isolation: {
       envSource: 'explicit_environment_only',
       dotenvRead: false,
@@ -346,26 +664,77 @@ export async function runAcceptance(
   }
 
   const targetEnv = { ...env, NOUS_ACCEPTANCE_DATABASE_URL: guard.url };
-  for (const suite of suitePlan.suites) {
+  for (const suite of planned.suites) {
     const outcome = await runSuite(suite, targetEnv);
     result.suites.push(outcome);
   }
-  result.status = result.suites.every((s) => s.status === 'pass')
+  result.provenance = summarizeProvenance(result.suites);
+  const suitesOk = result.suites.every((s) => s.status === 'pass');
+  result.status = suitesOk && result.provenance.honest
     ? 'acceptance_pass'
     : 'acceptance_fail';
 
   return {
     exitCode: result.status === 'acceptance_pass' ? 0 : 1,
     stdout: `${JSON.stringify(result)}\n`,
-    stderr: '',
+    stderr: result.provenance.honest
+      ? ''
+      : 'run_acceptance_failed:postgres_suites_skipped_not_evidence\n',
   };
 }
 
 async function main(): Promise<void> {
-  const output = await runAcceptance(process.env, process.argv.slice(2));
-  if (output.stdout) process.stdout.write(output.stdout);
-  if (output.stderr) process.stderr.write(output.stderr);
-  process.exitCode = output.exitCode;
+  const args = process.argv.slice(2);
+  const planned = planAcceptance(args);
+  if (!planned.ok) {
+    process.stderr.write(`run_acceptance_failed:${planned.message}\n`);
+    process.exitCode = 2;
+    return;
+  }
+  // --print-suite-plan is a dry read of the suite lists. No lock, no cluster.
+  if (planned.printPlan) {
+    const output = await runAcceptance(process.env, args);
+    if (output.stdout) process.stdout.write(output.stdout);
+    if (output.stderr) process.stderr.write(output.stderr);
+    process.exitCode = output.exitCode;
+    return;
+  }
+
+  // Fail-closed guard FIRST — before the lock, before any connection or mutation.
+  const guard = validateAcceptanceDatabaseUrl({
+    acceptanceUrl: process.env.NOUS_ACCEPTANCE_DATABASE_URL,
+    developerUrl: process.env.NOUS_DATABASE_URL,
+    workerUrl: process.env.NOUS_WORKER_DATABASE_URL,
+  });
+  if (!guard.ok) {
+    process.stderr.write(`run_acceptance_failed:${guard.error}\n${guard.message}\n`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const lock = acquireRunLock(DEFAULT_RUN_LOCK_PATH);
+  if (!lock.ok) {
+    process.stderr.write(`run_acceptance_failed:${lock.error}\n${lock.message}\n`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const session = armHarnessSession({
+    lock,
+    signals: process,
+    onSignal: () => process.exit(1),
+  });
+
+  try {
+    const output = await runAcceptance(process.env, args);
+    if (output.stdout) process.stdout.write(output.stdout);
+    if (output.stderr) process.stderr.write(output.stderr);
+    process.exitCode = output.exitCode;
+    session.release();
+  } catch (err) {
+    session.release();
+    throw err;
+  }
 }
 
 if (process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1])) {

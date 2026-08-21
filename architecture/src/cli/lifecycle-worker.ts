@@ -1,4 +1,5 @@
 #!/usr/bin/env npx tsx
+/** One-shot CLI; the host or external scheduler owns repetition. */
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import dotenv from 'dotenv';

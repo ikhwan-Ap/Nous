@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createServer, type AddressInfo } from 'node:net';
 import {
   existsSync,
   mkdirSync,
@@ -10,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
 import {
   achieveLifecyclePlan,
@@ -27,6 +29,7 @@ import {
   rollbackAchievedPlan,
 } from '../../persistence/artifact-lifecycle.js';
 import {
+  inspectEvidence,
   STALE_MS,
 } from '../../persistence/evidence-inspect.js';
 import type {
@@ -48,6 +51,28 @@ function workspaceRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'nous-achievement-'));
   roots.push(root);
   return root;
+}
+
+function sha256(contents: string): string {
+  return createHash('sha256').update(contents).digest('hex');
+}
+
+function writeCanonicalArtifact(
+  root: string,
+  slug: string,
+  kind: 'runtime' | 'nous-workspace',
+  relPath: string,
+  contents: string,
+): { pointer: string; digest: string; sizeBytes: number; abs: string } {
+  const abs = join(root, 'projects', slug, kind, ...relPath.split('/'));
+  mkdirSync(dirname(abs), { recursive: true });
+  writeFileSync(abs, contents);
+  return {
+    pointer: `nous://project/${slug}/${kind}/${encodeURIComponent(relPath)}`,
+    digest: sha256(contents),
+    sizeBytes: Buffer.byteLength(contents),
+    abs,
+  };
 }
 
 const now = '2026-08-14T12:00:00.000Z';
@@ -281,25 +306,136 @@ test('production achievement adapter maps frozen pointer URI forms exactly', asy
   const artifact = await worker.inspectPointer({
     ...pointer,
     uri: 'artifact://art-1',
-  });
+  }, 'nous');
   const registeredArtifact = await worker.inspectPointer({
     ...pointer,
     uri: 'artifact://R004-verdict',
-  });
+  }, 'nous');
   const nous = await worker.inspectPointer({
     ...pointer,
     uri: 'nous://nous/evidence/lifecycle/task-2.md',
-  });
+  }, 'nous');
   assert.equal(artifact.ok, true);
   assert.equal(registeredArtifact.ok, true);
   assert.equal(nous.ok, true);
   assert.deepEqual(inspected, [
-    { artifactId: 'art-1', claimClass: 'historical' },
-    { artifactId: 'R004-verdict', claimClass: 'historical' },
+    { artifactId: 'art-1', claimClass: 'historical', projectSlug: 'nous' },
+    { artifactId: 'R004-verdict', claimClass: 'historical', projectSlug: 'nous' },
     {
       path: 'projects/nous/runtime/evidence/lifecycle/task-2.md',
       claimClass: 'historical',
+      projectSlug: 'nous',
     },
+  ]);
+});
+
+test('production artifact:// pointer inspects with trusted AchievementInput.projectSlug and satisfies current evidence', async () => {
+  const root = workspaceRoot();
+  const file = writeCanonicalArtifact(
+    root,
+    'alpha',
+    'runtime',
+    'evidence/final-report.md',
+    'promoted-bytes\n',
+  );
+  const inspected: Array<Record<string, unknown>> = [];
+  const worker = createAchievementWorkerDeps({
+    nousRoot: root,
+    artifactRegistry: { getCase: () => null },
+    lookupArtifact: async () => ({
+      id: 'task-2-report',
+      path: file.pointer,
+      digest: file.digest,
+      sizeBytes: file.sizeBytes,
+      lifecycleState: 'promoted',
+      promotedAt: now,
+      createdAt: now,
+      updatedAt: now,
+      projectSlug: 'alpha',
+      metadata: { trustLabel: 'promoted' },
+    }),
+    inspectEvidence: async (request, deps) => {
+      inspected.push(request);
+      return inspectEvidence(request, deps);
+    },
+    memoryCheckpoint: async () => {
+      throw new Error('must_not_checkpoint');
+    },
+    appendNousEvent: async () => {
+      throw new Error('must_not_append');
+    },
+    now: () => new Date(now),
+  });
+
+  const result = await evaluateAchievement({
+    ...input(),
+    projectId: 'lifecycle-alpha',
+    projectSlug: 'alpha',
+  }, worker);
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(inspected, [
+    { artifactId: 'task-2-report', claimClass: 'historical', projectSlug: 'alpha' },
+  ]);
+  assert.equal(result.checkpointRef.artifactId, 'task-2-report');
+});
+
+test('production artifact:// pointer fails closed when trusted projectSlug is missing or cross-bound', async () => {
+  const root = workspaceRoot();
+  const file = writeCanonicalArtifact(
+    root,
+    'alpha',
+    'runtime',
+    'evidence/final-report.md',
+    'promoted-bytes\n',
+  );
+  const lookup = async () => ({
+    id: 'task-2-report',
+    path: file.pointer,
+    digest: file.digest,
+    sizeBytes: file.sizeBytes,
+    lifecycleState: 'promoted',
+    promotedAt: now,
+    createdAt: now,
+    updatedAt: now,
+    projectSlug: 'alpha',
+    metadata: { trustLabel: 'promoted' },
+  });
+  const inspected: Array<Record<string, unknown>> = [];
+  const worker = createAchievementWorkerDeps({
+    nousRoot: root,
+    artifactRegistry: { getCase: () => null },
+    lookupArtifact: lookup,
+    inspectEvidence: async (request, deps) => {
+      inspected.push(request);
+      return inspectEvidence(request, deps);
+    },
+    now: () => new Date(now),
+  });
+
+  const missingSlug = await evaluateAchievement({
+    ...input(),
+    projectId: 'lifecycle-alpha',
+    projectSlug: '',
+  }, worker);
+  const crossBound = await evaluateAchievement({
+    ...input(),
+    projectId: 'lifecycle-alpha',
+    projectSlug: 'other',
+  }, worker);
+
+  assert.deepEqual(missingSlug, {
+    ok: false,
+    error: 'evidence_not_current:artifact://task-2-report',
+  });
+  assert.deepEqual(crossBound, {
+    ok: false,
+    error: 'evidence_not_current:artifact://task-2-report',
+  });
+  assert.deepEqual(inspected, [
+    { artifactId: 'task-2-report', claimClass: 'historical', projectSlug: '' },
+    { artifactId: 'task-2-report', claimClass: 'historical', projectSlug: 'other' },
   ]);
 });
 
@@ -320,7 +456,7 @@ test('production achievement adapter rejects pointer schemes it cannot resolve',
   assert.deepEqual(await worker.inspectPointer({
     ...pointer,
     uri: 'omni-rewind://run-1/0',
-  }), { ok: false, error: 'unsupported_achievement_pointer:omni-rewind' });
+  }, 'nous'), { ok: false, error: 'unsupported_achievement_pointer:omni-rewind' });
 });
 
 test('achievement gate requires a verified current plan and matching dependencies', async () => {
@@ -508,7 +644,7 @@ test('production achievement adapter resolves git pointers via injected revision
   }).inspectPointer({
     ...pointer,
     uri: 'git://a1b2c3d4e5f6',
-  });
+  }, 'nous');
   assert.equal(resolved.ok, true);
   if (!resolved.ok) return;
   assert.equal(resolved.mustRevalidate, true);
@@ -531,7 +667,7 @@ test('production achievement adapter validates git revision syntax without invok
   assert.deepEqual(await worker.inspectPointer({
     ...pointer,
     uri: 'git://;rm -rf /',
-  }), { ok: false, error: 'invalid_git_revision:format' });
+  }, 'nous'), { ok: false, error: 'invalid_git_revision:format' });
   assert.equal(invoked, false);
 });
 
@@ -559,7 +695,7 @@ test('nous:// pointer rejects a forged promotion marker without an authoritative
   assert.deepEqual(await worker.inspectPointer({
     ...pointer,
     uri: 'nous://nous/evidence/composer/.registry/R001/evidence/manifest.json',
-  }), {
+  }, 'nous'), {
     ok: false,
     error: 'evidence_not_current:nous://nous/evidence/composer/.registry/R001/evidence/manifest.json',
   });
@@ -579,7 +715,7 @@ test('nous:// pointer rejects raw generated advisor draft under runtime/evidence
   const result = await worker.inspectPointer({
     ...pointer,
     uri: 'nous://nous/evidence/advisor/job-1/architect_draft.md',
-  });
+  }, 'nous');
   assert.deepEqual(result, {
     ok: false,
     error: 'evidence_not_current:nous://nous/evidence/advisor/job-1/architect_draft.md',
@@ -611,7 +747,7 @@ test('nous:// pointer rejects draft composer case evidence directory and arbitra
   const bareDir = await worker.inspectPointer({
     ...pointer,
     uri: `nous://nous/evidence/composer/.registry/${caseId}/evidence`,
-  });
+  }, 'nous');
   assert.equal(bareDir.ok, false);
   if (!bareDir.ok) {
     assert.match(bareDir.error, /evidence_not_current/);
@@ -620,7 +756,7 @@ test('nous:// pointer rejects draft composer case evidence directory and arbitra
   const arbitrary = await worker.inspectPointer({
     ...pointer,
     uri: `nous://nous/evidence/composer/.registry/${caseId}/evidence/draft.md`,
-  });
+  }, 'nous');
   assert.equal(arbitrary.ok, false);
   if (!arbitrary.ok) {
     assert.match(arbitrary.error, /evidence_not_current/);
@@ -644,7 +780,7 @@ test('nous:// pointer rejects stale and missing runtime evidence through the rea
   const stale = await worker.inspectPointer({
     ...pointer,
     uri: 'nous://nous/evidence/lifecycle/stale.md',
-  });
+  }, 'nous');
   assert.deepEqual(stale, {
     ok: false,
     error: 'evidence_not_current:nous://nous/evidence/lifecycle/stale.md',
@@ -653,7 +789,7 @@ test('nous:// pointer rejects stale and missing runtime evidence through the rea
   const missing = await worker.inspectPointer({
     ...pointer,
     uri: 'nous://nous/evidence/lifecycle/missing.md',
-  });
+  }, 'nous');
   assert.deepEqual(missing, {
     ok: false,
     error: 'evidence_not_current:nous://nous/evidence/lifecycle/missing.md',
@@ -1228,4 +1364,73 @@ test('workspace projection repair replays open rows idempotently and records out
   const timeout = sql.indexOf("SET LOCAL lock_timeout = '5s'");
   const lock = sql.findIndex((statement) => statement.includes('pg_advisory_xact_lock'));
   assert.ok(timeout >= 0 && lock > timeout);
+});
+
+test('atomic achievement fails closed when worker database URL is blank and never falls back to developer database URL', async () => {
+  const previousWorkerUrl = process.env.NOUS_WORKER_DATABASE_URL;
+  const previousDevUrl = process.env.NOUS_DATABASE_URL;
+
+  // Spin up a dummy TCP listener. If NOUS_DATABASE_URL were accidentally
+  // used as a fallback, pg would attempt to connect to this server and trigger a probe.
+  let probeAttempted = false;
+  const dummyServer = createServer((socket) => {
+    probeAttempted = true;
+    socket.destroy();
+  });
+  await new Promise<void>((resolve) => dummyServer.listen(0, '127.0.0.1', () => resolve()));
+  const port = (dummyServer.address() as AddressInfo).port;
+
+  delete process.env.NOUS_WORKER_DATABASE_URL;
+  process.env.NOUS_DATABASE_URL = `postgres://developer-fallback-user:pass@127.0.0.1:${port}/devdb`;
+
+  try {
+    const root = workspaceRoot();
+    const plans = join(root, 'projects', 'nous', 'nous-workspace', 'plans');
+    mkdirSync(plans, { recursive: true });
+    const planPath = join(plans, 'ISOLATED_PROBE.md');
+    writeFileSync(planPath, '# Isolated probe\n', 'utf8');
+
+    const result = await achieveLifecyclePlanAtomic(
+      { ...input(), planPath },
+      {
+        nousRoot: root,
+        artifactRegistry: { getCase: () => null },
+        inspectEvidence: async () => ({
+          ok: true,
+          contract: 'evidence_inspect/v1',
+          sourceType: 'evidence',
+          freshness: 'fresh',
+          claimClass: 'historical',
+          maySupportClaim: true,
+          mustRevalidate: true,
+          recommendedCheckOrder: ['repo_status'],
+          exists: true,
+          promotedAt: null,
+          path: null,
+          caseId: null,
+          artifactId: 'task-2-report',
+          trustLabel: 'promoted',
+          notes: [],
+          dualPromoteHint: '',
+        }),
+        now: () => new Date(now),
+      },
+    );
+
+    // Fail closed: without NOUS_WORKER_DATABASE_URL or injected client/databaseUrl,
+    // withNousEventClient returns no_database_url without side effects.
+    assert.deepEqual(result, {
+      ok: false,
+      phase: 'transaction',
+      error: 'achievement_transaction_failed',
+    });
+    assert.equal(probeAttempted, false, 'must never connect to NOUS_DATABASE_URL');
+    assert.equal(existsSync(planPath), true, 'plan must remain untouched');
+  } finally {
+    await new Promise<void>((resolve) => dummyServer.close(() => resolve()));
+    if (previousWorkerUrl === undefined) delete process.env.NOUS_WORKER_DATABASE_URL;
+    else process.env.NOUS_WORKER_DATABASE_URL = previousWorkerUrl;
+    if (previousDevUrl === undefined) delete process.env.NOUS_DATABASE_URL;
+    else process.env.NOUS_DATABASE_URL = previousDevUrl;
+  }
 });

@@ -37,7 +37,7 @@ export async function routeProjectImport(req: IncomingMessage, res: ServerRespon
       const msg = err instanceof Error ? err.message : String(err);
       if (ctx.controlRoomDbUnavailable(err)) {
         const fallback = { slug: ctx.activeProjectSlug, name: ctx.projectLabel(ctx.activeProjectSlug), topicCount: 0, ...(ctx.detectProjectStack(ctx.nousRoot, ctx.activeProjectSlug) as object) };
-        json(req, res, ctx, 200, { projects: [fallback], projectsRoot: ctx.projectsRoot?.(ctx.nousRoot), schemaReady: false, migrationRequired: 'architecture/db/migrations/2026-06-08_workspace_sessions_llm_metrics.sql', warning: msg });
+        json(req, res, ctx, 200, { projects: [fallback], projectsRoot: ctx.projectsRoot?.(ctx.nousRoot), schemaReady: false, warning: msg });
       } else {
         json(req, res, ctx, 503, { error: { message: msg }, projects: [] });
       }
