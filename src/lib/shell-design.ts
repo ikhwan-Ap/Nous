@@ -86,8 +86,8 @@ export interface HeaderTool {
   unavailableReason?: string;
 }
 
-/** Canvases whose page already projects per-item context worth inspecting. */
-const ROUTES_WITH_INSPECTABLE_CONTEXT: ReadonlySet<string> = new Set([
+/** Canvases with canvas-level detail worth showing beside the work pane. */
+const ROUTES_WITH_CANVAS_DETAIL: ReadonlySet<string> = new Set([
   '/chat',
   '/tasks',
   '/graphify',
@@ -101,14 +101,14 @@ export function isKnownCanvasRoute(pathname: string): boolean {
 /** Contextual header actions for the active canvas. Actions only — never routes. */
 export function describeHeaderTools(pathname: string): HeaderTool[] {
   if (!isKnownCanvasRoute(pathname)) return [];
-  const inspectable = ROUTES_WITH_INSPECTABLE_CONTEXT.has(pathname);
+  const inspectable = ROUTES_WITH_CANVAS_DETAIL.has(pathname);
 
   return [
     {
       id: 'inspector',
-      label: 'Context inspector',
+      label: 'Canvas details',
       available: inspectable,
-      ...(inspectable ? {} : { unavailableReason: 'This canvas projects no per-item context.' }),
+      ...(inspectable ? {} : { unavailableReason: 'This canvas has no extra detail to show.' }),
     },
     {
       id: 'diff',
@@ -131,19 +131,54 @@ export function shouldDockInspector(
 }
 
 export interface InspectorDescription {
+  /**
+   * Always 'canvas': no route exposes a selection contract yet, so the panel
+   * describes the active canvas and never claims a selected item.
+   */
+  scope: 'canvas';
   title: string;
   summary: string;
+  details: { label: string; value: string }[];
   readOnly: true;
   chat: { enabled: false; notice: string };
 }
 
-/** Read-only context panel derived from route metadata the shell already owns. */
+/** What each canvas actually projects, beyond the header's own title/subtitle. */
+const CANVAS_DETAIL: Record<string, string> = {
+  '/chat': 'Delegated browser tasks and their projected status. Direct browser control stays closed.',
+  '/tasks': 'Queued browser tasks with their lifecycle status and evidence pointers.',
+  '/graphify': 'Structural node and path hints bound to the last published digest.',
+  '/artifacts': 'Evidence artifacts with content digests and lifecycle lineage.',
+};
+
+/**
+ * Read-only panel describing the active canvas.
+ * Scope is deliberately canvas-level: the shell has no selection contract to
+ * read, so the panel states what the route projects rather than implying a
+ * selected node exists.
+ */
 export function describeInspector(pathname: string): InspectorDescription {
   const meta = getPageMeta(pathname);
-  const known = isKnownCanvasRoute(pathname);
+  if (!isKnownCanvasRoute(pathname)) {
+    return {
+      scope: 'canvas',
+      title: 'No context projected',
+      summary: 'This path matches no projected canvas.',
+      details: [],
+      readOnly: true,
+      chat: { enabled: false, notice: HOST_DISPATCH_UNAVAILABLE },
+    };
+  }
+
+  const details = [{ label: 'Route', value: pathname }];
+  const projects = CANVAS_DETAIL[pathname];
+  if (projects) details.push({ label: 'Projects', value: projects });
+
   return {
-    title: known ? meta.title : 'No context projected',
-    summary: known ? meta.subtitle : 'This path matches no projected canvas.',
+    scope: 'canvas',
+    title: `${meta.title} — canvas details`,
+    summary: 'Read-only detail for the whole canvas. No item is selected.',
+    details,
     readOnly: true,
     chat: { enabled: false, notice: HOST_DISPATCH_UNAVAILABLE },
   };

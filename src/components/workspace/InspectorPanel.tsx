@@ -3,15 +3,17 @@ import { Button } from '@/components/ui/button';
 import { describeInspector } from '@/lib/shell-design';
 
 /**
- * Read-only context panel for the active canvas.
- * The composer is deliberately inert: the frontend cannot dispatch to a host.
+ * Read-only detail panel for the active canvas.
+ * Canvas-scoped by design — no route exposes a selection contract, so the
+ * panel never implies a selected item. The composer is deliberately inert:
+ * the frontend cannot dispatch to a host.
  */
 export function InspectorPanel({ pathname, onClose }: { pathname: string; onClose: () => void }) {
   const inspector = describeInspector(pathname);
 
   return (
     <aside
-      aria-label="Context inspector"
+      aria-label="Canvas details"
       className="flex h-full flex-col gap-3 border-l border-border bg-card p-4 text-sm"
     >
       <div className="flex items-start gap-2">
@@ -24,19 +26,30 @@ export function InspectorPanel({ pathname, onClose }: { pathname: string; onClos
           size="icon"
           className="h-7 w-7 flex-shrink-0 rounded-[var(--radius)] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           onClick={onClose}
-          aria-label="Close context inspector"
+          aria-label="Close canvas details"
         >
           <X aria-hidden="true" className="h-4 w-4" />
         </Button>
       </div>
 
-      <p className="rounded-[var(--radius)] border border-border px-3 py-2 text-xs text-muted-foreground">
+      {inspector.details.length > 0 && (
+        <dl className="space-y-2 rounded-[var(--radius)] border border-border px-3 py-2 text-xs">
+          {inspector.details.map((row) => (
+            <div key={row.label}>
+              <dt className="font-medium text-foreground">{row.label}</dt>
+              <dd className="mt-0.5 leading-5 text-muted-foreground">{row.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+
+      <p className="text-xs text-muted-foreground">
         Read-only projection. Nothing here mutates lifecycle state.
       </p>
 
       <div className="mt-auto space-y-2">
         <label htmlFor="inspector-composer" className="text-xs font-medium text-muted-foreground">
-          Ask about this context
+          Ask about this canvas
         </label>
         <textarea
           id="inspector-composer"
