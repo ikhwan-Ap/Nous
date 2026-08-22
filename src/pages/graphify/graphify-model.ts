@@ -1,0 +1,277 @@
+// Pure view model for the Graphify operator pane.
+// Graphify is a non-authoritative structure index: absent values stay absent,
+// each feed carries its own runtime state, and nothing here proves acceptance.
+
+import type { GraphifyStatus, ProjectListResponse } from '@/types';
+import { isSyntheticPayload } from '@/pages/control-room/control-room-model';
+
+export type RuntimeState = 'loading' | 'live' | 'empty' | 'unavailable' | 'stale' | 'error';
+
+/** Rendered wherever the service reported no value. Never substituted with 0. */
+export const DASH = '—';
+
+export type QueryState<T> = { data?: T; loading?: boolean; error?: string };
+
+/** Frozen backend DTO for GET /api/graphify/view. Rendering never exceeds it. */
+export interface GraphifyViewNode {
+  id: string;
+  label: string;
+  kind: string;
+  path?: string;
+}
+
+export interface GraphifyViewEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: string;
+}
+
+export interface GraphifyViewDto {
+  state: 'live' | 'empty' | 'stale';
+  projectSlug: string;
+  digest: string | null;
+  builtAt: string | null;
+  freshness: 'fresh' | 'stale' | 'missing';
+  nodes: GraphifyViewNode[];
+  edges: GraphifyViewEdge[];
+  truncated: { nodes: boolean; edges: boolean };
+  mayTreatAsPassProof: false;
+}
+
+/**
+ * The status route reports fields the shared frontend type predates, and sends
+ * `version: null` when the binary is absent. Widened locally rather than by
+ * editing the shared contract.
+ */
+export type GraphifyStatusPayload = Omit<GraphifyStatus, 'version'> & {
+  version?: string | null;
+  freshness?: 'fresh' | 'stale' | 'missing';
+  builtAt?: string | null;
+  ageHours?: number | null;
+  lifecycleStale?: boolean;
+  lifecycleReason?: string | null;
+};
+
+export interface GraphifyInput {
+  activeProject: string | null;
+  projects: QueryState<ProjectListResponse>;
+  status: QueryState<GraphifyStatusPayload>;
+  view: QueryState<GraphifyViewDto>;
+}
+
+export interface GraphifyRow {
+  label: string;
+  value: string;
+}
+
+export interface GraphifyFeed {
+  state: RuntimeState;
+  detail: string;
+}
+
+export interface GraphifyModel {
+  projects: GraphifyFeed & { slugs: string[] };
+  status: GraphifyFeed & { rows: GraphifyRow[] };
+  view: GraphifyFeed & {
+    provenance: GraphifyRow[];
+    truncatedNote: string | null;
+  };
+  kpis: Array<{ label: string; value: string; state: RuntimeState }>;
+  mutationsEnabled: boolean;
+}
+
+/** A synthetic DB-unavailable body is not authority and must never read as data. */
+function authoritative<T>(query: QueryState<T>): T | undefined {
+  return isSyntheticPayload(query.data) ? undefined : query.data;
+}
+
+function feedState<T>(query: QueryState<T>, empty: (data: T) => boolean): RuntimeState {
+  if (query.loading) return 'loading';
+  if (query.error) return 'error';
+  const data = authoritative(query);
+  if (data === undefined) return 'unavailable';
+  return empty(data) ? 'empty' : 'live';
+}
+
+/** Absent is unknown. Only a number the service actually sent is shown. */
+const count = (value: number | undefined): string => (value === undefined ? DASH : String(value));
+
+const text = (value: string | null | undefined): string => (value ? value : DASH);
+
+export function buildGraphifyModel(input: GraphifyInput): GraphifyModel {
+  const projectList = authoritative(input.projects);
+  const slugs = (projectList?.projects ?? projectList?.known ?? []).map((p) => p.slug);
+  const projectsState = feedState(input.projects, () => slugs.length === 0);
+
+  const status = authoritative(input.status);
+  let statusState = feedState(input.status, (data) => !data.available);
+  if (statusState === 'empty') statusState = 'unavailable'; // an unavailable binary is a capability gap
+  if (statusState === 'live' && status) {
+    if (status.freshness === 'stale' || status.lifecycleStale === true) statusState = 'stale';
+    else if (status.freshness === 'missing' || status.nodes === 0) statusState = 'empty';
+  }
+
+  // A payload for a different project is stale context, never the active project's graph.
+  const rawView = authoritative(input.view);
+  const view = rawView && input.activeProject && rawView.projectSlug === input.activeProject ? rawView : undefined;
+  let viewState: RuntimeState = input.view.loading
+    ? 'loading'
+    : input.view.error
+      ? 'error'
+      : view === undefined
+        ? 'unavailable'
+        : view.state === 'stale'
+          ? 'stale'
+          : view.nodes.length === 0
+            ? 'empty'
+            : 'live';
+
+  const truncated = view?.truncated;
+  const truncatedNote =
+    truncated && (truncated.nodes || truncated.edges)
+      ? `Bounded view: ${[truncated.nodes && 'nodes', truncated.edges && 'edges'].filter(Boolean).join(' and ')} truncated by the service.`
+      : null;
+
+  const statusRows: GraphifyRow[] = [
+    { label: 'Version', value: text(status?.version) },
+    { label: 'Nodes', value: count(status?.nodes) },
+    { label: 'Edges', value: count(status?.edges) },
+    { label: 'Communities', value: count(status?.communities) },
+    { label: 'Built at', value: text(status?.builtAt) },
+    { label: 'Age', value: status?.ageHours == null ? DASH : `${status.ageHours}h` },
+    { label: 'Freshness', value: text(status?.freshness) },
+  ];
+
+  return {
+    projects: {
+      state: projectsState,
+      slugs,
+      detail:
+        input.projects.error ??
+        (projectsState === 'loading'
+          ? 'Loading project registry…'
+          : projectsState === 'unavailable'
+            ? 'Project registry unavailable.'
+            : projectsState === 'empty'
+              ? 'No project is registered.'
+              : `${slugs.length} registered`),
+    },
+    status: {
+      state: statusState,
+      rows: statusRows,
+      detail:
+        input.status.error ??
+        (status?.error ??
+          (statusState === 'loading'
+            ? 'Loading Graphify status…'
+            : statusState === 'unavailable'
+              ? 'Graphify status unavailable.'
+              : statusState === 'stale'
+                ? (status?.lifecycleReason ?? 'Structure index is stale; rebuild before relying on it.')
+                : statusState === 'empty'
+                  ? 'No structure index has been built for this project.'
+                  : 'Structure index is current.')),
+    },
+    view: {
+      state: viewState,
+      provenance: [
+        { label: 'Digest', value: text(view?.digest) },
+        { label: 'Built at', value: text(view?.builtAt) },
+        { label: 'Freshness', value: text(view?.freshness) },
+      ],
+      truncatedNote,
+      detail:
+        input.view.error ??
+        (viewState === 'loading'
+          ? 'Loading graph view…'
+          : viewState === 'unavailable'
+            ? input.activeProject
+              ? 'Graph view unavailable for the active project.'
+              : 'No active project.'
+            : viewState === 'empty'
+              ? 'No published structure for this project.'
+              : viewState === 'stale'
+                ? 'Published structure is stale.'
+                : `${view?.nodes.length ?? 0} nodes, ${view?.edges.length ?? 0} edges`),
+    },
+    kpis: [
+      { label: 'Active project', value: text(input.activeProject), state: projectsState },
+      { label: 'Version', value: text(status?.version), state: statusState },
+      { label: 'Nodes', value: count(status?.nodes), state: statusState },
+      { label: 'Edges', value: count(status?.edges), state: statusState },
+      { label: 'Freshness', value: text(status?.freshness), state: statusState },
+    ],
+    // Switching projects is only safe while the registry is authoritative.
+    mutationsEnabled: projectsState === 'live',
+  };
+}
+
+/** Activation is a mutation: blocked without authority, on the active project, or mid-flight. */
+export function activateDisabled(
+  model: GraphifyModel,
+  slug: string,
+  activeProject: string | null,
+  pending: boolean,
+): boolean {
+  return !model.mutationsEnabled || pending || slug === activeProject;
+}
+
+export interface GraphElement {
+  data: Record<string, string | undefined>;
+}
+
+/**
+ * Cytoscape elements, capped to the service payload. Returns nothing when the
+ * payload does not belong to the active project, so a switch cannot leave the
+ * previous project's graph on screen.
+ */
+export function graphElements(view: GraphifyViewDto | undefined, activeProject: string | null): GraphElement[] {
+  if (!view || !activeProject || view.projectSlug !== activeProject) return [];
+  return [
+    ...view.nodes.map((n) => ({ data: { id: n.id, label: n.label, kind: n.kind, path: n.path } })),
+    ...view.edges.map((e) => ({ data: { id: e.id, source: e.source, target: e.target, kind: e.kind } })),
+  ];
+}
+
+/** Cytoscape node shapes, narrowed to the few this pane draws. */
+export type KindShape = 'round-rectangle' | 'ellipse' | 'diamond' | 'hexagon';
+
+export interface KindStyle {
+  color: string;
+  shape: KindShape;
+}
+
+// Deterministic palette: the same structural kind always draws the same way.
+const KIND_STYLES: Record<string, KindStyle> = {
+  module: { color: '#2563eb', shape: 'round-rectangle' },
+  test: { color: '#16a34a', shape: 'ellipse' },
+  config: { color: '#d97706', shape: 'diamond' },
+  entry: { color: '#7c3aed', shape: 'hexagon' },
+};
+
+const FALLBACK_STYLE: KindStyle = { color: '#64748b', shape: 'round-rectangle' };
+
+/** Stable style for a structural kind; unknown kinds share one neutral style. */
+export function kindStyle(kind: string): KindStyle {
+  return KIND_STYLES[kind] ?? FALLBACK_STYLE;
+}
+
+/** Node kinds present in the payload, with counts, for the legend. */
+export function graphLegend(view: GraphifyViewDto): Array<{ kind: string; count: number; color: string; shape: string }> {
+  const counts = new Map<string, number>();
+  for (const node of view.nodes) counts.set(node.kind, (counts.get(node.kind) ?? 0) + 1);
+  return [...counts.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([kind, count]) => ({ kind, count, ...kindStyle(kind) }));
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** Text equivalent of the canvas: a canvas alone is not accessible. */
+export function graphSummary(view: GraphifyViewDto): string {
+  const kinds = graphLegend(view)
+    .map((l) => `${l.count} ${l.kind}`)
+    .join(', ');
+  return `${plural(view.nodes.length, 'node')} and ${plural(view.edges.length, 'edge')}${kinds ? ` (${kinds})` : ''}.`;
+}
