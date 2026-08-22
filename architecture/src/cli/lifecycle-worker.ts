@@ -12,6 +12,7 @@ import { projectPendingPayloadDeletion } from '../lib/lifecycle/payload-janitor.
 import { projectPendingGraphifySchedule } from '../lib/lifecycle/graphify-schedule-worker.js';
 import { publishPreparedGraphify } from '../lib/lifecycle/graphify-publication-worker.js';
 import { projectPendingMainResume } from '../lib/lifecycle/main-resume-worker.js';
+import { projectPendingOrientation } from '../lib/lifecycle/orientation-projection-worker.js';
 import { projectRoot } from '../lib/core/domain.js';
 import { normalizeProjectSlug } from '../lib/persistence/project-ensure.js';
 
@@ -24,7 +25,8 @@ export type LifecycleWorkerLane =
   | 'payload_janitor'
   | 'graphify_schedule'
   | 'graphify_publication'
-  | 'main_resume';
+  | 'main_resume'
+  | 'orientation_projection';
 
 export type LifecycleWorkerDeps = {
   projectLifecycle: typeof projectPendingLifecycleEvents;
@@ -36,6 +38,7 @@ export type LifecycleWorkerDeps = {
   projectGraphifySchedule: typeof projectPendingGraphifySchedule;
   projectGraphifyPublication: typeof publishPreparedGraphify;
   projectMainResume: typeof projectPendingMainResume;
+  projectOrientation: typeof projectPendingOrientation;
 };
 
 type LifecycleWorkerLaneResult = {
@@ -59,6 +62,7 @@ const DEFAULT_DEPS: LifecycleWorkerDeps = {
   projectGraphifySchedule: projectPendingGraphifySchedule,
   projectGraphifyPublication: publishPreparedGraphify,
   projectMainResume: projectPendingMainResume,
+  projectOrientation: projectPendingOrientation,
 };
 const LANES: LifecycleWorkerLane[] = [
   'projection',
@@ -69,6 +73,7 @@ const LANES: LifecycleWorkerLane[] = [
   'payload_janitor',
   'graphify_schedule',
   'graphify_publication',
+  'orientation_projection',
   'main_resume',
 ];
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
@@ -90,6 +95,7 @@ export async function runLifecycleWorkerOnce(
   const requiresLifecycleId = input.lane === 'graphify_schedule'
     || input.lane === 'graphify_publication'
     || input.lane === 'main_resume'
+    || input.lane === 'orientation_projection'
     || input.lane === 'all';
   const projectId = input.projectId ?? '';
   if (
@@ -103,7 +109,8 @@ export async function runLifecycleWorkerOnce(
     || input.lane === 'graphify_schedule'
     || input.lane === 'graphify_publication'
     || input.lane === 'payload_janitor'
-    || input.lane === 'main_resume';
+    || input.lane === 'main_resume'
+    || input.lane === 'orientation_projection';
   let registeredProjectSlug = '';
   if (needsSlug && input.registeredProjectSlug) {
     try {
@@ -181,6 +188,18 @@ export async function runLifecycleWorkerOnce(
           lane,
           status: result.ok ? 'ok' : 'failed',
           workUnits: result.ok ? result.scanned : 0,
+        });
+      } else if (lane === 'orientation_projection') {
+        const result = await deps.projectOrientation({
+          projectId: input.projectId,
+          registeredProjectSlug,
+          nousRoot: input.nousRoot,
+          databaseUrl: input.databaseUrl,
+        });
+        lanes.push({
+          lane,
+          status: result.ok ? 'ok' : 'failed',
+          workUnits: result.ok ? result.workUnits : 0,
         });
       } else if (lane === 'main_resume') {
         const result = await deps.projectMainResume({
@@ -290,7 +309,7 @@ export async function runLifecycleWorkerCli(
   }
   const lifecycleProjectId = env.NOUS_PROJECT_ID ?? '';
   const registeredProjectSlug = env.NOUS_PROJECT_SLUG ?? '';
-  if ((parsed.lane === 'graphify_schedule' || parsed.lane === 'graphify_publication' || parsed.lane === 'main_resume') && (!lifecycleProjectId || !registeredProjectSlug)) {
+  if ((parsed.lane === 'graphify_schedule' || parsed.lane === 'graphify_publication' || parsed.lane === 'main_resume' || parsed.lane === 'orientation_projection') && (!lifecycleProjectId || !registeredProjectSlug)) {
     return {
       exitCode: 1,
       stdout: '{"ok":false,"error":"invalid_worker_input","lanes":[]}\n',

@@ -11,7 +11,7 @@ type WorkerCall = { lane: string; input: Record<string, unknown> };
 
 function deps(
   calls: WorkerCall[],
-  failures: Partial<Record<'projection' | 'invalidation' | 'workspace_projection' | 'milestone' | 'retention' | 'payload_janitor' | 'graphify_schedule' | 'graphify_publication' | 'main_resume', string>> = {},
+  failures: Partial<Record<'projection' | 'invalidation' | 'workspace_projection' | 'milestone' | 'retention' | 'payload_janitor' | 'graphify_schedule' | 'graphify_publication' | 'main_resume' | 'orientation_projection', string>> = {},
 ): LifecycleWorkerDeps {
   return {
     projectLifecycle: async (input) => {
@@ -108,6 +108,18 @@ function deps(
             digest: 'a'.repeat(64),
           };
     },
+    projectOrientation: async (input) => {
+      calls.push({ lane: 'orientation_projection', input });
+      return failures.orientation_projection
+        ? { ok: false, error: failures.orientation_projection, workUnits: 0 }
+        : {
+            ok: true,
+            status: 'published',
+            workUnits: 1,
+            inputDigest: 'sha256:' + 'a'.repeat(64),
+            markdownDigest: 'sha256:' + 'b'.repeat(64),
+          };
+    },
     projectMainResume: async (input) => {
       calls.push({ lane: 'main_resume', input });
       return failures.main_resume
@@ -155,10 +167,11 @@ test('lifecycle worker runs mature lanes once in deterministic order with bounde
     'payload_janitor',
     'graphify_schedule',
     'graphify_publication',
+    'orientation_projection',
     'main_resume',
   ]);
   assert.equal(result.lanes.every((lane) => lane.status === 'ok'), true);
-  assert.equal(calls.length, 9);
+  assert.equal(calls.length, 10);
   assert.deepEqual(calls.slice(0, 6), [
     {
       lane: 'projection',
@@ -247,8 +260,49 @@ test('lifecycle worker dispatches main_resume directly and includes it in all', 
     'payload_janitor',
     'graphify_schedule',
     'graphify_publication',
+    'orientation_projection',
     'main_resume',
   ]);
+});
+
+test('lifecycle worker CLI accepts --lane orientation_projection only with lifecycle id and registered slug', async () => {
+  const calls: WorkerCall[] = [];
+  const success = await runLifecycleWorkerCli(['--lane', 'orientation_projection'], {
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_ID: 'life-1',
+    NOUS_PROJECT_SLUG: 'nous',
+  }, deps(calls));
+  assert.equal(success.exitCode, 0);
+  assert.equal(calls[0]?.lane, 'orientation_projection');
+
+  const missingId = await runLifecycleWorkerCli(['--lane', 'orientation_projection'], {
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_SLUG: 'nous',
+  }, deps([]));
+  assert.equal(missingId.exitCode, 1);
+});
+
+test('lifecycle worker dispatches orientation_projection directly and includes it in all', async () => {
+  const directCalls: WorkerCall[] = [];
+  const direct = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'life-1',
+    registeredProjectSlug: 'nous',
+    lane: 'orientation_projection',
+    limit: 25,
+  }, deps(directCalls));
+  assert.deepEqual(direct, {
+    ok: true,
+    lanes: [{ lane: 'orientation_projection', status: 'ok', workUnits: 1 }],
+  });
+  assert.equal(directCalls.length, 1);
+  assert.equal(directCalls[0].lane, 'orientation_projection');
+  assert.equal(directCalls[0].input.projectId, 'life-1');
+  assert.equal(directCalls[0].input.registeredProjectSlug, 'nous');
+  assert.equal(directCalls[0].input.databaseUrl, 'postgres://isolated-test');
 });
 
 test('lifecycle worker CLI accepts --lane main_resume only with lifecycle id and registered slug', async () => {
@@ -318,9 +372,10 @@ test('lifecycle worker continues independent lanes but returns stable failure de
     ['payload_janitor', 'ok'],
     ['graphify_schedule', 'ok'],
     ['graphify_publication', 'ok'],
+    ['orientation_projection', 'ok'],
     ['main_resume', 'ok'],
   ]);
-  assert.equal(calls.length, 9);
+  assert.equal(calls.length, 10);
   assert.equal(JSON.stringify(result).includes('secret-host'), false);
   assert.equal(result.error, 'lifecycle_worker_failed');
 });
@@ -347,6 +402,7 @@ test('lifecycle worker runs milestone lane in deterministic order with bounded i
     'payload_janitor',
     'graphify_schedule',
     'graphify_publication',
+    'orientation_projection',
     'main_resume',
   ]);
   assert.equal(result.lanes.every((lane) => lane.status === 'ok'), true);
