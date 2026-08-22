@@ -241,6 +241,8 @@ test('supersession names the replacement dependents revalidate against', () => {
   assert.ok(result.ok);
   assert.equal(result.effect.nextState, 'superseded');
   assert.equal(result.effect.supersededByDecisionId, 'dec-3');
+  // Pin the count: an empty array would satisfy the loop below vacuously.
+  assert.equal(result.effect.intents.length, 4);
   for (const intent of result.effect.intents) {
     assert.equal(intent.reason, 'superseded');
     assert.equal(intent.state, 'stale_requires_revalidation');
@@ -256,6 +258,7 @@ test('revocation withdraws the basis with no successor', () => {
   // The distinguishing effect: dependents lost their basis rather than being
   // re-pointed at a replacement.
   assert.equal(result.effect.supersededByDecisionId, null);
+  assert.equal(result.effect.intents.length, 4);
   for (const intent of result.effect.intents) assert.equal(intent.reason, 'revoked');
 });
 
@@ -360,6 +363,42 @@ test('a replacement reachable as a dependent is rejected rather than installed a
   assert.deepEqual(
     planAuthorityTransition({ ...transitionBase(), edges: deep, transition: 'supersede', replacementId: 'dec-3' }),
     { ok: false, error: 'replacement_reachable_as_dependent:dec-3' },
+  );
+});
+
+test('reachability and self-supersession compare identity case-folded', () => {
+  // Case alone must not smuggle a replacement into its own blast radius.
+  const folded: DecisionDependencyEdge[] = [
+    ...edges,
+    { dependentKind: 'decision', dependentId: 'DEC-3', decisionId: 'dec-1' },
+  ];
+  assert.deepEqual(
+    planAuthorityTransition({ ...transitionBase(), edges: folded, transition: 'supersede', replacementId: 'dec-3' }),
+    { ok: false, error: 'replacement_reachable_as_dependent:dec-3' },
+  );
+  assert.deepEqual(
+    planAuthorityTransition({ ...transitionBase(), transition: 'supersede', replacementId: 'DEC-1' }),
+    { ok: false, error: 'self_supersession' },
+  );
+});
+
+test('a non-decision dependent sharing the replacement id does not block supersession', () => {
+  // Reachability is keyed on (kind, id): a plan named dec-3 is not the decision
+  // dec-3, so it must be staled rather than mistaken for the incoming authority.
+  const namesake: DecisionDependencyEdge[] = [
+    ...edges,
+    { dependentKind: 'plan', dependentId: 'dec-3', decisionId: 'dec-1' },
+  ];
+  const result = planAuthorityTransition({
+    ...transitionBase(),
+    edges: namesake,
+    transition: 'supersede',
+    replacementId: 'dec-3',
+  });
+  assert.ok(result.ok);
+  assert.equal(result.effect.intents.length, 5);
+  assert.ok(
+    result.effect.intents.some((intent) => intent.dependentKind === 'plan' && intent.dependentId === 'dec-3'),
   );
 });
 
