@@ -28,14 +28,14 @@
 param(
     [string]$DatabaseUrl = $env:NOUS_DATABASE_URL,
     [int]$RetentionDays = 7,
-    [string]$OutputDir
+    [string]$OutputDir,
+    [string]$ProjectSlug
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if (-not $OutputDir) { $OutputDir = Join-Path $repoRoot 'backups\postgresql' }
-$auditFile = Join-Path $repoRoot 'audit\ledger.jsonl'
-$auditDir = Split-Path -Parent $auditFile
+. (Join-Path $PSScriptRoot 'audit-event.ps1')
 
 function Write-Audit {
     param(
@@ -43,18 +43,9 @@ function Write-Audit {
         [string]$Summary,
         [hashtable]$Payload
     )
-    if (-not (Test-Path -LiteralPath $auditDir)) {
-        New-Item -ItemType Directory -Force -Path $auditDir | Out-Null
-    }
-    $entry = [ordered]@{
-        ts        = (Get-Date).ToUniversalTime().ToString("o")
-        source    = "scripts/db-backup.ps1"
-        eventType = "backup"
-        severity  = $Severity
-        summary   = $Summary
-        payload   = $Payload
-    }
-    Add-Content -LiteralPath $auditFile -Value ($entry | ConvertTo-Json -Compress)
+    Write-NousAuditEvent -RepoRoot $repoRoot -ProjectSlug $ProjectSlug `
+        -Source 'scripts/db-backup.ps1' -EventType 'backup' `
+        -Severity $Severity -Summary $Summary -Payload $Payload
 }
 
 function Parse-DatabaseUrl {
@@ -102,7 +93,7 @@ try {
     }
 
     $size = (Get-Item -LiteralPath $dumpFile).Length
-    if ($size -le 0) { throw "pg_dump produced an empty file: $dumpFile" }
+    if ($size -le 0) { throw ("pg_dump produced an empty file: {0}" -f (Split-Path -Leaf $dumpFile)) }
 
     $cutoff = (Get-Date).AddDays(-$RetentionDays)
     $pruned = @()
@@ -113,7 +104,7 @@ try {
     Write-Audit -Severity 'low' -Summary "pg_dump ok" -Payload @{
         database     = $conn.Database
         host         = $conn.Host
-        file         = $dumpFile
+        file         = (Split-Path -Leaf $dumpFile)
         sizeBytes    = $size
         prunedCount  = $pruned.Count
         retentionDays = $RetentionDays
@@ -123,8 +114,9 @@ try {
 }
 catch {
     $message = $_.Exception.Message
+    # Never persist the connection string: even password-redacted it carries host, user, and database.
     Write-Audit -Severity 'high' -Summary "pg_dump failed: $message" -Payload @{
-        databaseUrl = ($DatabaseUrl -replace ':[^:@]+@', ':***@')
+        retentionDays = $RetentionDays
     }
     Write-Error $message
     exit 1
