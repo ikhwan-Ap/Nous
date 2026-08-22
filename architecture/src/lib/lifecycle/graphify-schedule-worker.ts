@@ -27,7 +27,8 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { normalizeStoredNousEvent, withNousEventClient } from '../events/store.js';
 import type { StoredNousEvent } from '../events/types.js';
-import { isKnownProject, projectRoot } from '../core/domain.js';
+import { isKnownProject, projectProfile, projectRoot } from '../core/domain.js';
+import { resolveGraphifyIgnore } from '../integrations/graphify-stack-detect.js';
 import { normalizeProjectSlug } from '../persistence/project-ensure.js';
 
 export const GRAPHIFY_FILE_CHANGED_EVENT_TYPE = 'host:file:changed' as const;
@@ -124,6 +125,7 @@ export type GraphifyScheduleDeps = {
     registeredProjectSlug: string;
     nousRoot: string;
     sourceRoot: string;
+    profileStack: string | null;
     claim: { attempts: number; cursorLastEventId: string; sourceFingerprint: string };
     candidate: GraphifyCoalescedCandidate;
     prepareTimeoutMs: number;
@@ -537,7 +539,11 @@ export function snapshotSource(
   stagingDir: string,
   ignoreRules?: IgnoreRule[],
 ): Array<{ relPath: string; bytes: Buffer }> {
-  const rules = ignoreRules ?? loadIgnoreRules(loadIgnoreBytes(sourceRoot, sourceRoot));
+  // No nousRoot in scope here, so only the project-owned file (ladder rung 1) is
+  // reachable. Prepare always passes fully-resolved rules; this is the bare default.
+  const projectIgnore = join(sourceRoot, '.graphifyignore');
+  const rules = ignoreRules
+    ?? loadIgnoreRules(existsSync(projectIgnore) ? readFileSync(projectIgnore) : Buffer.alloc(0));
   const files: Array<{ relPath: string; bytes: Buffer }> = [];
   const hasNegation = rules.some((r) => r.negated);
   const walk = (abs: string, rel: string) => {
@@ -572,16 +578,25 @@ export function snapshotSource(
   return files;
 }
 
-function loadIgnoreBytes(sourceRoot: string, nousRoot: string): Buffer {
-  const projectIgnore = join(sourceRoot, '.graphifyignore');
-  if (existsSync(projectIgnore)) {
-    try { return readFileSync(projectIgnore); } catch { /* fall through */ }
-  }
-  const defaultPreset = join(nousRoot, 'config', 'graphify-presets', 'default.gitignore');
-  if (existsSync(defaultPreset)) {
-    try { return readFileSync(defaultPreset); } catch { /* fall through */ }
-  }
-  return Buffer.alloc(0);
+/**
+ * Ignore bytes for the prepare fingerprint, selected through the one ladder the
+ * HTTP build path also uses (project file > profile.stack > auto-detect >
+ * default). Sharing `resolveGraphifyIgnore` is what makes identical source +
+ * profile select the identical ignore source on both paths; a second local
+ * ladder here is exactly the drift this reuse removes.
+ *
+ * Scope: this returns the selected file's raw bytes. It deliberately does NOT
+ * reproduce `writeStagingGraphifyIgnore`'s staging transform (utf8 re-join,
+ * trailing-newline normalization, appended `profile.extraIgnore[]` block) —
+ * that transform exists to author a staging `.graphifyignore` for the Graphify
+ * CLI, and only the worker computes a prepare fingerprint. Parity here is
+ * ladder selection, not byte-equality with that staged artifact.
+ */
+export function loadIgnoreBytes(sourceRoot: string, nousRoot: string, profileStack?: string | null): Buffer {
+  const resolution = resolveGraphifyIgnore(nousRoot, sourceRoot, profileStack ?? null);
+  const path = resolution.projectIgnore ? join(sourceRoot, '.graphifyignore') : resolution.presetUsed;
+  if (!path) return Buffer.alloc(0);
+  try { return readFileSync(path); } catch { return Buffer.alloc(0); }
 }
 
 async function defaultPrepareBuild(input: {
@@ -589,6 +604,7 @@ async function defaultPrepareBuild(input: {
   registeredProjectSlug: string;
   nousRoot: string;
   sourceRoot: string;
+  profileStack: string | null;
   claim: { attempts: number; cursorLastEventId: string; sourceFingerprint: string };
   candidate: GraphifyCoalescedCandidate;
   prepareTimeoutMs: number;
@@ -599,7 +615,7 @@ async function defaultPrepareBuild(input: {
   // OS temp staging outside any VCS ancestry.
   const stagingDir = mkdtempSync(join(tmpdir(), 'nous-graphify-prepare-'));
   try {
-    const ignoreBytes = loadIgnoreBytes(input.sourceRoot, input.nousRoot);
+    const ignoreBytes = loadIgnoreBytes(input.sourceRoot, input.nousRoot, input.profileStack ?? null);
     const files = snapshotSource(input.sourceRoot, stagingDir, loadIgnoreRules(ignoreBytes));
     // Write ignore into staging so detect honors it.
     if (ignoreBytes.byteLength > 0) {
@@ -774,6 +790,8 @@ export async function projectPendingGraphifySchedule(opts: {
   registeredProjectSlug: string;
   nousRoot: string;
   sourceRoot?: string;
+  /** Overrides the registry profile stack; omit in production to use the registry. */
+  profileStack?: string | null;
   databaseUrl?: string;
   limit?: number;
   client?: QueryClient;
@@ -807,6 +825,9 @@ export async function projectPendingGraphifySchedule(opts: {
     return { ok: false, error: 'invalid_source_root' };
   }
   const sourceRoot = boundRoot ?? opts.sourceRoot ?? '';
+  // Same registry field the HTTP build path reads (profile?.stack ?? null), so
+  // both paths enter the ignore ladder at the same rung.
+  const profileStack = opts.profileStack ?? projectProfile(registeredProjectSlug)?.stack ?? null;
 
   const databaseUrl = opts.databaseUrl ?? process.env.NOUS_WORKER_DATABASE_URL ?? '';
   if (!databaseUrl) return { ok: false, error: 'no_database_url' };
@@ -954,6 +975,7 @@ export async function projectPendingGraphifySchedule(opts: {
         registeredProjectSlug,
         nousRoot: opts.nousRoot,
         sourceRoot,
+        profileStack,
         claim: {
           attempts: claim.attempts,
           cursorLastEventId: claim.cursor,
