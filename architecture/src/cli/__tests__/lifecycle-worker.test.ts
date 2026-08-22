@@ -63,6 +63,8 @@ function deps(
             ok: true,
             scanned: 2,
             forgotten: 1,
+            marked: 0,
+            unmarked: 0,
             expiredRegistry: 1,
             payloadsPendingDeletion: 1,
             skippedReferenced: 0,

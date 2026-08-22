@@ -60,6 +60,8 @@ function fakeClient(
     lifecycle_projection_state: 'present',
     memory_records: 'present',
     advisor_stages: 'present',
+    artifact_run_receipts: 'present',
+    artifact_registry: 'present',
   };
   const client = {
     calls,
@@ -79,7 +81,20 @@ function fakeClient(
       if (/^SELECT\s+to_regclass/.test(trimmed)) {
         return { rows: [{ ...allPresent }] };
       }
-      if (/^UPDATE memory_records\s+SET forgotten_at/.test(trimmed) || /^UPDATE artifact_registry\s+SET lifecycle_state/.test(trimmed)) {
+      // Second-scan select defaults to empty so a test that only supplies a
+      // first-scan row does not accidentally exercise the expiry path.
+      if (/^SELECT[\s\S]*FROM artifact_registry[\s\S]*retention_marked_at IS NOT NULL/.test(trimmed)) {
+        return { rows: [] };
+      }
+      // History INSERT is a fire-and-forget side effect of a successful
+      // expiry. Tests that care assert on `calls`; without a default the
+      // worker's catch would swallow it into `errors` and mask the expiry.
+      if (artEventInsertMatch.test(trimmed)) return { rows: [] };
+      if (
+        /^UPDATE memory_records\s+SET forgotten_at/.test(trimmed)
+        || /^UPDATE artifact_registry\s+SET lifecycle_state/.test(trimmed)
+        || /^UPDATE artifact_registry\s+SET retention_marked_at/.test(trimmed)
+      ) {
         updates.push(c);
         return { rows: [...updateResult.rows] };
       }
@@ -102,6 +117,8 @@ function presenceHandler(missing: string[]) {
         lifecycle_projection_state: 'present',
         memory_records: 'present',
         advisor_stages: 'present',
+        artifact_run_receipts: 'present',
+        artifact_registry: 'present',
       };
       for (const t of missing) row[t] = null;
       return { rows: [row] };
@@ -113,7 +130,13 @@ const presenceMatch = /^SELECT\s+to_regclass/;
 const memSelectMatch = /FROM memory_records[\s\S]*metadata->>'recordClass'/;
 // Memory recheck is the only probe over the lifecycle projection state.
 const memRecheckMatch = /FROM lifecycle_projection_state/;
-const artSelectMatch = /FROM artifact_registry/;
+// Three statements now read artifact_registry (first scan, second scan, and
+// the lineage branch INSIDE the reference recheck), so a bare
+// /FROM artifact_registry/ would capture all three. Each matcher names what
+// makes that statement unique.
+//
+// First scan: the only one selecting rows not yet marked.
+const artSelectMatch = /^SELECT[\s\S]*FROM artifact_registry[\s\S]*retention_marked_at IS NULL/;
 // Artifact recheck is the only probe with the advisor_stages JOIN.
 const artRecheckMatch = /FROM advisor_stages/;
 const artEventInsertMatch = /INSERT INTO artifact_events/;
@@ -253,10 +276,14 @@ test('memory continuity candidates are bounded at 30 days (29d kept, 31d forgott
 
 // --- R6. artifact expiry: registry row durable, payload honestly pending ---
 
+// Expiry now belongs to the SECOND scan: the candidate must already carry a
+// mark whose grace boundary has elapsed. Feeding the first-scan select here
+// would only ever produce a mark, which is the point of the two-scan split.
 test('artifact expiry flips lifecycle_state, keeps registry row, marks payload pending_deletion', async () => {
   const client = fakeClient([
     { match: memSelectMatch, respond: () => ({ rows: [] }) },
-    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artSecondScanMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [] }) },
     { match: artRecheckMatch, respond: () => ({ rows: [] }) }, // unreferenced
     { match: artEventInsertMatch, respond: () => ({ rows: [] }) },
   ], { updateResult: { rows: [{ id: 'art_1' }] } });
@@ -268,7 +295,11 @@ test('artifact expiry flips lifecycle_state, keeps registry row, marks payload p
   const expire = client.updates.find((u) => /UPDATE artifact_registry\s+SET lifecycle_state/.test(u.sql));
   assert.ok(expire, 'must issue artifact expiry UPDATE');
   assert.match(expire!.sql, /lifecycle_state = 'expired'/);
-  assert.match(expire!.sql, /WHERE id = \$1 AND lifecycle_state = 'generated'/, 'idempotent WHERE guard');
+  assert.match(
+    expire!.sql,
+    /WHERE id = \$1[\s\S]*lifecycle_state IN \('generated', 'superseded'\)[\s\S]*retention_grace_until <= now\(\)/,
+    'idempotent WHERE guard, still gated on the elapsed grace boundary',
+  );
   assert.match(expire!.sql, /RETURNING id/, 'counter gated on RETURNING id');
   assert.equal(/DELETE FROM artifact_registry/.test(expire!.sql), false, 'registry row must never vanish');
   const ev = client.calls.find((c) => artEventInsertMatch.test(c.sql.trim()))!;
@@ -317,7 +348,9 @@ test('artifact_events id is deterministic from artifact identity across runs', a
   const run = async () => {
     const client = fakeClient([
       { match: memSelectMatch, respond: () => ({ rows: [] }) },
-      { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+      // History is written by the expiry, which is now the second scan.
+      { match: artSecondScanMatch, respond: () => ({ rows: [artRow] }) },
+      { match: artSelectMatch, respond: () => ({ rows: [] }) },
       { match: artRecheckMatch, respond: () => ({ rows: [] }) },
       { match: artEventInsertMatch, respond: () => ({ rows: [] }) },
     ], { updateResult: { rows: [{ id: 'art_1' }] } });
@@ -533,4 +566,190 @@ test('schema SQL reuses existing tables and does not create a new memory table',
   assert.equal(RETENTION_SCHEMA_SQL.includes('CREATE TABLE IF NOT EXISTS memory_records'), false);
   assert.equal(RETENTION_SCHEMA_SQL.includes('CREATE TABLE IF NOT EXISTS artifact_registry'), false);
   assert.equal(/CREATE TABLE[^(]*cursor/i.test(RETENTION_SCHEMA_SQL), false);
+});
+
+// ===================================================================
+// E1 retention closure (Task #364): reference protection for
+// artifact_run_receipts / supersedes_artifact_id, explicit-class
+// superseded-pointer collection, and the two-scan grace boundary.
+// ===================================================================
+
+// Second-scan candidate select is the only one keyed on an existing mark.
+// Anchored to SELECT: the unmark UPDATE also carries
+// `WHERE ... retention_marked_at IS NOT NULL`, and an unanchored matcher would
+// intercept it as a handler hit so it never reached the `updates` log.
+const artSecondScanMatch = /^SELECT[\s\S]*retention_marked_at IS NOT NULL/;
+const markMatch = /retention_marked_at\s*=\s*now\(\)/;
+
+// --- C1. artifact_run_receipts protects a referenced payload ---
+
+test('artifact reference probe consults artifact_run_receipts so a receipt-bound payload is protected', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [] }) },
+  ]);
+  await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  const probe = client.calls.find((c) => artRecheckMatch.test(c.sql.trim()));
+  assert.ok(probe, 'artifact reference probe must run');
+  assert.ok(
+    probe.sql.includes('artifact_run_receipts'),
+    'a run receipt binds an artifact identity; deleting its payload orphans the receipt',
+  );
+  // The binding column, not merely the table name in a comment.
+  assert.match(probe.sql, /artifact_run_receipts[\s\S]*artifact_id\s*=\s*\$1/);
+});
+
+test('a receipt-bound artifact is skippedReferenced, never expired', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    // Referenced: the probe is one UNION-ALL, so a receipt hit returns a row.
+    { match: artRecheckMatch, respond: () => ({ rows: [{ one: 1 }] }) },
+  ]);
+  const result = await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.skippedReferenced, 1);
+  assert.equal(result.expiredRegistry, 0);
+  assert.equal(result.payloadsPendingDeletion, 0);
+  assert.equal(client.updates.length, 0, 'no state change for a referenced artifact');
+});
+
+// --- C2. supersedes_artifact_id protects a predecessor's payload ---
+
+test('artifact reference probe consults supersedes_artifact_id so a successor protects its predecessor', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [] }) },
+  ]);
+  await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  const probe = client.calls.find((c) => artRecheckMatch.test(c.sql.trim()));
+  assert.ok(probe);
+  assert.ok(
+    probe.sql.includes('supersedes_artifact_id'),
+    'the FK is NO ACTION: deleting a predecessor still pointed at breaks lineage',
+  );
+  assert.match(probe.sql, /supersedes_artifact_id\s*=\s*\$1/);
+});
+
+// --- C3. superseded canonical pointers become candidates by CLASS ---
+
+test('superseded canonical pointers are selected as candidates under an explicit class', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [] }) },
+  ]);
+  await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  const select = client.calls.find((c) => artSelectMatch.test(c.sql.trim()) && !artSecondScanMatch.test(c.sql));
+  assert.ok(select, 'artifact candidate select must run');
+  assert.ok(
+    select.sql.includes('superseded'),
+    'a superseded pointer is otherwise retained forever: generated-only never matches it',
+  );
+  // Explicit class policy, not a widened generated-only predicate.
+  assert.ok(select.sql.includes('superseded_pointer'), 'class must be explicit');
+  assert.ok(select.sql.includes('expired_intermediate'), 'aged-out class stays distinct');
+});
+
+test('a superseded pointer still referenced by a run receipt is not marked', async () => {
+  const supersededRow = {
+    id: 'art_ptr_old', artifact_type: 'canonical_pointer', job_id: 'art_ptr_old',
+    job_type: 'lifecycle', path: 'nous://project/nous/runtime/r.md',
+    retention_class: 'superseded_pointer',
+  };
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [supersededRow] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [{ one: 1 }] }) },
+  ]);
+  const result = await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.skippedReferenced, 1);
+  assert.equal(result.expiredRegistry, 0);
+});
+
+// --- C4. two-scan mark-then-delete with a grace boundary ---
+
+test('first scan MARKS an unreferenced candidate and never hands it to the janitor', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSecondScanMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [] }) },
+  ], { updateResult: { rows: [{ id: 'art_1' }] } });
+  const result = await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.marked, 1, 'first scan marks a cleanup candidate');
+  assert.equal(
+    result.payloadsPendingDeletion, 0,
+    'a freshly marked row is inside its grace period: handing it over now would be a single-scan delete',
+  );
+  const mark = client.updates.find((u) => markMatch.test(u.sql));
+  assert.ok(mark, 'mark must persist the boundary in the database');
+  assert.match(mark.sql, /retention_grace_until/, 'the grace boundary is a property of the row');
+  // Idempotent: only marks a row that is not already marked.
+  assert.match(mark.sql, /retention_marked_at IS NULL/);
+});
+
+test('second scan promotes a marked candidate only after the grace boundary has passed', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    // A row already marked whose grace boundary is in the past.
+    { match: artSecondScanMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [] }) },
+  ], { updateResult: { rows: [{ id: 'art_1' }] } });
+  const result = await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.expiredRegistry, 1, 'second scan performs the expiry');
+  assert.equal(result.payloadsPendingDeletion, 1, 'only now is the janitor allowed to see it');
+  const second = client.calls.find((c) => artSecondScanMatch.test(c.sql.trim()));
+  assert.ok(second, 'second-scan select must exist');
+  assert.match(
+    second.sql, /retention_grace_until\s*<=?\s*now\(\)/,
+    'the boundary must gate the second scan in SQL, not in worker wall-clock reasoning',
+  );
+});
+
+test('second scan RE-CHECKS references: a reference created during grace blocks the delete', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSecondScanMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [] }) },
+    // Referenced NOW, though it was unreferenced when marked.
+    { match: artRecheckMatch, respond: () => ({ rows: [{ one: 1 }] }) },
+  ], { updateResult: { rows: [{ id: 'art_1' }] } });
+  const result = await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.skippedReferenced, 1);
+  assert.equal(result.expiredRegistry, 0, 'the whole point of a second scan');
+  assert.equal(result.payloadsPendingDeletion, 0);
+  // The mark must be CLEARED so the row is re-evaluated from scratch later.
+  const unmark = client.updates.find((u) => /retention_marked_at\s*=\s*NULL/.test(u.sql));
+  assert.ok(unmark, 'a re-referenced row must lose its candidacy, not keep a stale mark');
+  assert.equal(result.unmarked, 1);
+});
+
+// --- C5. class policy is explicit and persisted ---
+
+test('grace boundary is derived from the persisted class, never a bare interval literal', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSecondScanMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [] }) },
+  ], { updateResult: { rows: [{ id: 'art_1' }] } });
+  await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  const mark = client.updates.find((u) => markMatch.test(u.sql));
+  assert.ok(mark);
+  assert.ok(
+    /retention_class/.test(mark.sql),
+    'the persisted class is what a later reader uses to justify the boundary',
+  );
 });

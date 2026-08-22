@@ -23,6 +23,14 @@
  *    rejects symlink/reparse-point escapes.
  *  - Absent payload is honest already_absent and still records a terminal
  *    deterministic event so the row does not rescan forever.
+ *  - Bounded tombstone: after the bytes are gone, the registry row records
+ *    payload_deleted_at + a CHECK-constrained payload_deleted_reason
+ *    ('retention_payload_janitor' when this lane unlinked them,
+ *    'already_absent' when they were gone first). Without it the row keeps a
+ *    path and digest naming content that no longer exists, and only a join
+ *    against artifact_events could tell a live payload from a collected one.
+ *    path/digest/lineage are NOT erased — identity outliving the bytes is the
+ *    point. A not-contained skip is never tombstoned: those bytes still exist.
  *  - Out-of-root payloads (notably patch_backup under .nous/worker-runs)
  *    are NEVER unlinked. A distinct payload_deletion_skipped terminal
  *    (id artevt_payload:<id>:skipped_not_contained, payload_status
@@ -118,6 +126,7 @@ const CANDIDATE_SQL = `
 SELECT id, path, job_id, job_type FROM artifact_registry
 WHERE project_slug = $1
   AND lifecycle_state = 'expired'
+  AND payload_deleted_at IS NULL
   AND EXISTS (
     SELECT 1 FROM artifact_events pending
     WHERE pending.artifact_id = artifact_registry.id
@@ -149,6 +158,34 @@ const TERMINAL_EVENT_SQL = `
 INSERT INTO artifact_events (id, artifact_id, job_id, job_type, event_type, metadata)
 VALUES ($1, $2, $3, $4, $5, $6::jsonb)
 ON CONFLICT (id) DO NOTHING
+`;
+
+/**
+ * Bounded payload tombstone, written in the SAME transaction as the terminal
+ * event, only after the bytes are actually gone.
+ *
+ * Why the row needs this at all when a terminal artifact_events row already
+ * exists: after collection the registry row still carries `path` and `digest`
+ * pointing at content that no longer exists, and nothing ON THE ROW says so.
+ * Every reader of artifact_registry would have to join artifact_events and
+ * know which event ids mean "collected" to tell a live payload from a
+ * collected one. The tombstone makes that a column test.
+ *
+ * Deliberately NOT erasing path/digest/lineage: identity and lineage are
+ * exactly what must outlive the bytes (2026-08-25 calls the run receipt "a
+ * tombstone — it survives retention deletion of the artifact body"). This adds
+ * a disposition, it does not redact history.
+ *
+ * Bounded by construction: one timestamp and one CHECK-constrained reason
+ * code. No driver message, path, or free text can land here.
+ */
+const PAYLOAD_TOMBSTONE_SQL = `
+UPDATE artifact_registry
+SET payload_deleted_at = now(),
+    payload_deleted_reason = $2,
+    updated_at = now()
+WHERE id = $1 AND payload_deleted_at IS NULL
+RETURNING id
 `;
 
 /** Stable, secret-free error code for the janitor lane. */
@@ -342,6 +379,14 @@ export async function projectPendingPayloadDeletion(opts: {
               jobType,
               PAYLOAD_DELETED_EVENT_TYPE,
               JSON.stringify({ reason: 'retention_payload_janitor', payload_status: payloadStatus }),
+            ]);
+            // Tombstone the row itself, in this same transaction. 'deleted'
+            // means this janitor removed the bytes; 'already_absent' means they
+            // were gone before we looked, and must not be reported as our
+            // deletion. Both are terminal dispositions of the payload.
+            await client.query(PAYLOAD_TOMBSTONE_SQL, [
+              id,
+              payloadStatus === 'deleted' ? 'retention_payload_janitor' : 'already_absent',
             ]);
           } catch (err) {
             errors.push(janitorErrorCode(err));
