@@ -11,7 +11,7 @@
  *   registeredProjectSlug → bundle + canonical filesystem paths
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, type Dirent } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { normalizeStoredNousEvent, withNousEventClient } from '../events/store.js';
 import { normalizeProjectSlug } from '../persistence/project-ensure.js';
@@ -169,6 +169,72 @@ function defaultReplaceCanonical(args: { canonicalPath: string; bytes: Buffer })
   };
 }
 
+/** Bounded bundle entries examined per prune; a larger directory is left alone. */
+export const GRAPHIFY_PRUNE_MAX_ENTRIES = 500;
+
+/**
+ * Grace before an unreferenced bundle may be reclaimed. G2 writes bundles with
+ * no transaction and no advisory lock (`writePreparedBundle`), and this prune
+ * necessarily runs after COMMIT — which is exactly when the transaction-scoped
+ * advisory lock is released. So a concurrent prepare can land a bundle that this
+ * run's snapshot cannot know about. The grace makes the race unreachable rather
+ * than merely unlikely: only bundles older than any in-flight prepare qualify.
+ */
+export const GRAPHIFY_PRUNE_GRACE_MS = 60 * 60 * 1000;
+
+type PruneScope = {
+  bundlesDir: string;
+  keepFingerprint: string;
+  keepDigests: ReadonlySet<string>;
+};
+
+/**
+ * Reclaim stale worker-owned bundle directories after a committed publication.
+ *
+ * There is no stored digest→bundle mapping (`prepared_fingerprint` is nulled by
+ * the same UPDATE that advances `last_published_digest`), so a bundle's identity
+ * is READ from its own bytes: a prepared digest is by definition the sha256 of a
+ * bundle's `graph.json`. A directory is removed only when it is provably none of
+ * the referenced bundles and provably worker-owned:
+ *   - `bundles/` is derived from nousRoot + normalized slug, never a caller path;
+ *   - `lstat` says both entries are real, non-symlink dir/file (Dirent flags are
+ *     not trusted: before libuv 1.49 a Windows junction reports isDirectory());
+ *   - its name is a 64-char lowercase hex fingerprint this worker would write;
+ *   - it contains exactly `graph.json` and nothing else;
+ *   - neither its name nor its content digest is referenced;
+ *   - its bytes settled longer ago than any prepare could still be in flight.
+ * Anything unrecognized is preserved. Cleanup never fails the publication: the
+ * transaction is already committed and disk reclamation is not authority.
+ */
+function pruneStaleBundles(args: PruneScope & { nowMs: number }): void {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(args.bundlesDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  if (entries.length > GRAPHIFY_PRUNE_MAX_ENTRIES) return;
+  for (const entry of entries) {
+    if (!SHA256_RE.test(entry.name) || entry.name === args.keepFingerprint) continue;
+    const dir = join(args.bundlesDir, entry.name);
+    try {
+      const dirStat = lstatSync(dir);
+      if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) continue;
+      const contents = readdirSync(dir);
+      if (contents.length !== 1 || contents[0] !== 'graph.json') continue;
+      const graphPath = join(dir, 'graph.json');
+      const fileStat = lstatSync(graphPath);
+      if (!fileStat.isFile() || fileStat.isSymbolicLink()) continue;
+      if (args.nowMs - fileStat.mtimeMs < GRAPHIFY_PRUNE_GRACE_MS) continue;
+      const bytes = readFileSync(graphPath);
+      if (args.keepDigests.has(createHash('sha256').update(bytes).digest('hex'))) continue;
+      rmSync(dir, { recursive: true, force: false });
+    } catch {
+      /* unreadable or concurrently changing entries are left in place */
+    }
+  }
+}
+
 export async function publishPreparedGraphify(
   opts: GraphifyPublishInput,
 ): Promise<GraphifyPublishResult> {
@@ -189,6 +255,8 @@ export async function publishPreparedGraphify(
   const reconcile = opts.reconcile ?? reconcileCore;
   const replaceCanonical = opts.replaceCanonical ?? defaultReplaceCanonical;
   const now = opts.now ?? (() => new Date());
+
+  let prune: PruneScope | undefined;
 
   const tx = await withNousEventClient(async (client): Promise<GraphifyPublishResult> => {
     await client.query('BEGIN');
@@ -356,6 +424,13 @@ export async function publishPreparedGraphify(
       if ((advanced.rows ?? []).length !== 1) fail('graphify_publish_state_conflict');
 
       await client.query('COMMIT');
+      // Reclaim is deferred past this try/catch: its `catch` performs ROLLBACK +
+      // canonical restore, which are only correct before COMMIT.
+      prune = {
+        bundlesDir: join(graphifyDir, 'bundles'),
+        keepFingerprint: preparedFingerprint,
+        keepDigests: new Set(lastPublishedDigest ? [preparedDigest, lastPublishedDigest] : [preparedDigest]),
+      };
       return {
         ok: true,
         status: 'published',
@@ -370,7 +445,17 @@ export async function publishPreparedGraphify(
     }
   }, databaseUrl, opts.client);
 
-  if (tx.ok) return tx.value;
+  if (tx.ok) {
+    if (prune) {
+      pruneStaleBundles({
+        bundlesDir: prune.bundlesDir,
+        keepFingerprint: prune.keepFingerprint,
+        keepDigests: prune.keepDigests,
+        nowMs: now().getTime(),
+      });
+    }
+    return tx.value;
+  }
   return {
     ok: false,
     error: STABLE_PUBLISH_ERRORS.has(tx.error) ? tx.error : 'graphify_publish_failed',
