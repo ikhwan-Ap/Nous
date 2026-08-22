@@ -32,7 +32,8 @@ export interface GraphifyViewDto {
   projectSlug: string;
   digest: string | null;
   builtAt: string | null;
-  freshness: 'fresh' | 'stale' | 'missing';
+  /** The view route's vocabulary (GraphifyMcpFreshness), not the status feed's. */
+  freshness: 'fresh' | 'stale_risk' | 'missing';
   nodes: GraphifyViewNode[];
   edges: GraphifyViewEdge[];
   /** Omission counts, not flags: how many nodes/edges the service left out. 0 means none. */
@@ -99,6 +100,20 @@ function feedState<T>(query: QueryState<T>, empty: (data: T) => boolean): Runtim
 const count = (value: number | undefined): string => (value === undefined ? DASH : String(value));
 
 const text = (value: string | null | undefined): string => (value ? value : DASH);
+
+/**
+ * Operator copy for the view route's freshness values. The wire vocabulary is a
+ * backend contract, not a label: `stale_risk` must never reach the pane raw.
+ * The status feed has its own vocabulary and is not mapped here.
+ */
+const VIEW_FRESHNESS_LABEL: Record<GraphifyViewDto['freshness'], string> = {
+  fresh: 'Fresh',
+  stale_risk: 'Stale risk',
+  missing: 'Missing',
+};
+
+const freshnessLabel = (value: GraphifyViewDto['freshness'] | undefined): string =>
+  value === undefined ? DASH : (VIEW_FRESHNESS_LABEL[value] ?? DASH);
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -193,7 +208,7 @@ export function buildGraphifyModel(input: GraphifyInput): GraphifyModel {
       provenance: [
         { label: 'Digest', value: text(view?.digest) },
         { label: 'Built at', value: text(view?.builtAt) },
-        { label: 'Freshness', value: text(view?.freshness) },
+        { label: 'Freshness', value: freshnessLabel(view?.freshness) },
       ],
       truncatedNote,
       detail:

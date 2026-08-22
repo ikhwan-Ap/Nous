@@ -195,7 +195,7 @@ test('truncation and provenance are disclosed, and the graph never claims to be 
 
   const provenance = Object.fromEntries(model.view.provenance.map((p) => [p.label, p.value]));
   assert.equal(provenance.Digest, 'sha256:abcdef0123456789');
-  assert.equal(provenance.Freshness, 'fresh');
+  assert.equal(provenance.Freshness, 'Fresh'); // operator copy, not the wire value
 
   const noDigest = buildGraphifyModel(input({ view: { data: viewDto({ digest: null, builtAt: null }) } }));
   const bare = Object.fromEntries(noDigest.view.provenance.map((p) => [p.label, p.value]));
@@ -246,6 +246,34 @@ test('the backend view state drives the local runtime state', () => {
   assert.equal(
     buildGraphifyModel(input({ view: { data: viewDto({ state: 'live', nodes: [], edges: [] }) } })).view.state,
     'empty',
+  );
+});
+
+test('the view DTO speaks the backend freshness vocabulary and renders it for operators', () => {
+  // The backend view route emits 'stale_risk' (GraphifyMcpFreshness); the status
+  // feed is a separate contract that genuinely emits 'stale'. The DTO must not
+  // claim a value the service never sends.
+  const risky = buildGraphifyModel(input({ view: { data: viewDto({ state: 'stale', freshness: 'stale_risk' }) } }));
+  const provenance = Object.fromEntries(risky.view.provenance.map((p) => [p.label, p.value]));
+
+  assert.equal(provenance.Freshness.includes('_'), false, 'raw snake_case must not reach the operator');
+  assert.notEqual(provenance.Freshness, 'stale_risk');
+  assert.match(provenance.Freshness, /stale risk/i);
+
+  // Server-derived state collapse is unchanged: the DTO's own state still drives it.
+  assert.equal(risky.view.state, 'stale');
+
+  // The other two backend values still render, and absence is still a dash.
+  for (const [freshness, expected] of [['fresh', /fresh/i], ['missing', /missing/i]] as const) {
+    const model = buildGraphifyModel(input({ view: { data: viewDto({ freshness }) } }));
+    assert.match(Object.fromEntries(model.view.provenance.map((p) => [p.label, p.value])).Freshness, expected);
+  }
+
+  // The status feed keeps its own distinct vocabulary — 'stale' there is not a lie.
+  assert.equal(
+    buildGraphifyModel(input({ status: { data: { available: true, version: '1', nodes: 5, freshness: 'stale' } } }))
+      .status.state,
+    'stale',
   );
 });
 
