@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'framer-motion';
 import { MonitorUp } from 'lucide-react';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { useLayoutStore } from '@/stores/layoutStore';
+import { getPageMeta } from '@/config';
 import {
   SHELL_MIN_WIDTH,
+  SHELL_PANE_INSET,
   SHELL_SIDEBAR_COLLAPSED,
   SHELL_SIDEBAR_EXPANDED,
   shouldCollapseSidebar,
@@ -32,6 +34,7 @@ export function Layout() {
   const isCollapsed = useLayoutStore((s) => s.isCollapsed);
   const setCollapsed = useLayoutStore((s) => s.setCollapsed);
   const compactMode = shouldCollapseSidebar(viewportWidth);
+  const meta = getPageMeta(location.pathname);
 
   useEffect(() => {
     if (compactMode) setCollapsed(true);
@@ -52,6 +55,7 @@ export function Layout() {
   }
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="h-dvh overflow-hidden bg-background">
       <Sidebar compactMode={compactMode} />
       <div
@@ -59,7 +63,12 @@ export function Layout() {
         style={{ marginLeft: isCollapsed ? SHELL_SIDEBAR_COLLAPSED : SHELL_SIDEBAR_EXPANDED }}
       >
         <Header />
-        <main data-shell-scroll-pane className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-4 lg:p-5 scrollbar-thin">
+        <main
+          data-shell-scroll-pane
+          aria-label={meta.title}
+          className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden scrollbar-thin"
+          style={{ padding: SHELL_PANE_INSET }}
+        >
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={location.pathname}
@@ -75,5 +84,6 @@ export function Layout() {
         </main>
       </div>
     </div>
+    </MotionConfig>
   );
 }

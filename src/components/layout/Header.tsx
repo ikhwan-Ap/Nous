@@ -17,7 +17,7 @@ import { switchProjectWithConfirm } from '@/lib/lifecycle';
 import { useAppStore } from '@/stores/appStore';
 import { getPageMeta } from '@/config';
 import type { ProjectListResponse } from '@/types';
-import { SHELL_HEADER_HEIGHT } from '@/lib/shell-design';
+import { SHELL_HEADER_HEIGHT, SHELL_PANE_INSET } from '@/lib/shell-design';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 
@@ -62,25 +62,28 @@ export function Header() {
   };
 
   return (
-    <header className="z-30 flex flex-none items-center justify-between border-b border-border bg-card px-4" style={{ height: SHELL_HEADER_HEIGHT }}>
-      <div className="flex items-center gap-4">
-        <div>
-          <motion.h2
+    <header
+      className="z-30 flex flex-none items-center justify-between border-b border-border bg-card"
+      style={{ height: SHELL_HEADER_HEIGHT, paddingInline: SHELL_PANE_INSET }}
+    >
+      <div className="flex min-w-0 items-center gap-4">
+        <div className="min-w-0">
+          <motion.h1
             key={meta.title}
             initial={{ opacity: 0, y: -5 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.2 }}
-            className="text-sm font-semibold text-foreground"
+            className="truncate text-sm font-semibold text-foreground"
           >
             {meta.title}
-          </motion.h2>
+          </motion.h1>
           {meta.subtitle && (
             <motion.p
               key={meta.subtitle}
               initial={{ opacity: 0, y: -5 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.2, delay: 0.05 }}
-              className="hidden text-[11px] text-muted-foreground lg:block"
+              className="hidden truncate text-[11px] text-muted-foreground lg:block"
             >
               {meta.subtitle}
             </motion.p>
@@ -90,10 +93,15 @@ export function Header() {
         {projects.length > 0 && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="h-8 gap-2 hidden md:flex">
-                <FolderGit2 className="w-3.5 h-3.5" />
+              <Button
+                variant="outline"
+                size="sm"
+                className="hidden h-8 gap-2 rounded-[var(--radius)] md:flex"
+                aria-label={`Active project: ${activeProject}. Switch project`}
+              >
+                <FolderGit2 aria-hidden="true" className="h-3.5 w-3.5" />
                 <span className="text-xs font-medium">{activeProject}</span>
-                <ChevronDown className="w-3.5 h-3.5" />
+                <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="w-56">
@@ -105,7 +113,7 @@ export function Header() {
                   onClick={() => { void handleSwitch(p.slug); }}
                   className={`cursor-pointer ${activeProject === p.slug ? 'bg-accent text-accent-foreground' : ''}`}
                 >
-                  <FolderGit2 className="w-4 h-4 mr-2" />
+                  <FolderGit2 aria-hidden="true" className="mr-2 h-4 w-4" />
                   {p.label || p.slug}
                 </DropdownMenuItem>
               ))}
@@ -118,22 +126,24 @@ export function Header() {
         <Button
           variant="ghost"
           size="icon"
-          className="w-9 h-9 rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent"
+          className="h-8 w-8 rounded-[var(--radius)] text-muted-foreground hover:text-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
           onClick={handleRefresh}
           aria-label="Reload projected state"
           title="Reload projected state"
         >
-          <RefreshCw className="w-[18px] h-[18px]" />
+          <RefreshCw aria-hidden="true" className="h-[18px] w-[18px]" />
         </Button>
         <Button
           variant="ghost"
           size="icon"
-          className="w-9 h-9 rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent"
+          className="h-8 w-8 rounded-[var(--radius)] text-muted-foreground hover:text-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
           onClick={toggleTheme}
           aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
           title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
         >
-          {theme === 'dark' ? <Sun className="w-[18px] h-[18px]" /> : <Moon className="w-[18px] h-[18px]" />}
+          {theme === 'dark'
+            ? <Sun aria-hidden="true" className="h-[18px] w-[18px]" />
+            : <Moon aria-hidden="true" className="h-[18px] w-[18px]" />}
         </Button>
       </div>
     </header>
