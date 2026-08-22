@@ -5,6 +5,7 @@ import { MonitorUp } from 'lucide-react';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { useLayoutStore } from '@/stores/layoutStore';
+import { useAuthStore } from '@/stores/authStore';
 import { getPageMeta } from '@/config';
 import { InspectorPanel } from '@/components/workspace/InspectorPanel';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
@@ -41,6 +42,9 @@ export function Layout() {
   const meta = getPageMeta(location.pathname);
   const inspectorOpen = useLayoutStore((s) => s.inspectorOpen);
   const setInspectorOpen = useLayoutStore((s) => s.setInspectorOpen);
+  const selection = useLayoutStore((s) => s.selection);
+  const setSelection = useLayoutStore((s) => s.setSelection);
+  const activeProject = useAuthStore((s) => s.activeProject);
   const inspectorAvailable = describeHeaderTools(location.pathname)
     .some((tool) => tool.id === 'inspector' && tool.available);
   // Resolved before render and handed to Header, so the toggle and its
@@ -55,6 +59,13 @@ export function Layout() {
   useEffect(() => {
     if (compactMode) setCollapsed(true);
   }, [compactMode, setCollapsed]);
+
+  // A selection belongs to one item on one route of one project. Leaving
+  // either drops it: the route guard alone would miss a project switch,
+  // which keeps the pathname but replaces everything the ids refer to.
+  useEffect(() => {
+    setSelection(null);
+  }, [location.pathname, activeProject, setSelection]);
 
 
   if (shouldShowNarrowViewportNotice(viewportWidth)) {
@@ -115,7 +126,11 @@ export function Layout() {
                 className="min-w-0"
                 style={{ overflow: 'hidden' }}
               >
-                <InspectorPanel pathname={location.pathname} onClose={() => setInspectorOpen(false)} />
+                <InspectorPanel
+                  pathname={location.pathname}
+                  selection={selection}
+                  onClose={() => setInspectorOpen(false)}
+                />
               </ResizablePanel>
             </>
           )}

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { describe } from 'node:test';
+import type { InspectorSelection } from './shell-design';
 import {
   HOST_DISPATCH_UNAVAILABLE,
   ROUTES_WITH_PAGE_HEADING,
@@ -421,19 +422,113 @@ describe('read-only inspector', () => {
     // would never reach the screen.
     const source = inspectorPanel();
     assert.match(source, /inspector\.details\.map/, 'the panel must render the modelled rows');
-    assert.match(source, /aria-label="Canvas details"/, 'the landmark must name its true scope');
+    assert.match(source, /'Item details'\s*:\s*'Canvas details'/,
+      'the landmark must name the scope actually on screen');
   });
 
-  test('the panel never claims a selected node exists', () => {
+  test('the panel never claims a selected item without one being passed', () => {
     for (const path of ['/chat', '/tasks', '/graphify', '/artifacts']) {
       const inspector = describeInspector(path);
       assert.equal(inspector.scope, 'canvas',
-        `${path} has no selection contract, so scope must stay canvas-level`);
+        `${path} with no selection must stay canvas-level`);
     }
-    // Strip comments: the file may legitimately explain why selection is absent.
+    // Strip comments: the file may legitimately explain the selection boundary.
     const code = inspectorPanel().replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-    assert.doesNotMatch(code, /selectedNode|useSelection|selectedItem/,
-      'no selection state exists to render');
+    assert.doesNotMatch(code, /useState|useQuery|fetch\(/,
+      'the panel renders passed-in projection only; it never sources selection itself');
+  });
+});
+
+describe('transient item selection', () => {
+  const graphNode: InspectorSelection = {
+    route: '/graphify',
+    kind: 'Node',
+    id: 'src/lib/api.ts',
+    rows: [{ label: 'Kind', value: 'module' }],
+  };
+
+  test('a selection on its own route scopes the panel to the item', () => {
+    const inspector = describeInspector('/graphify', graphNode);
+    assert.equal(inspector.scope, 'item');
+    assert.match(inspector.title, /src\/lib\/api\.ts/, 'the panel must name the selected item');
+    assert.match(inspector.title, /Node/, 'the panel must name what kind of item it is');
+    for (const row of graphNode.rows) {
+      assert.ok(
+        inspector.details.some((d) => d.label === row.label && d.value === row.value),
+        `projected row ${row.label} must reach the panel`,
+      );
+    }
+  });
+
+  test('a selection from another route never renders on this one', () => {
+    // RED: a selection left in transient state would render its rows against
+    // an unrelated canvas, attributing one route's data to another.
+    for (const path of ['/tasks', '/chat', '/artifacts']) {
+      const inspector = describeInspector(path, graphNode);
+      assert.equal(inspector.scope, 'canvas', `${path} must ignore a /graphify selection`);
+      assert.doesNotMatch(inspector.title, /src\/lib\/api\.ts/);
+      for (const row of inspector.details) {
+        assert.notEqual(row.value, 'module', `${path} must not render the foreign selection rows`);
+      }
+    }
+  });
+
+  test('a null selection falls back to the truthful canvas details', () => {
+    const fallback = describeInspector('/graphify', null);
+    assert.deepEqual(fallback, describeInspector('/graphify'),
+      'no selection must be identical to the canvas-only projection');
+    assert.equal(fallback.scope, 'canvas');
+    assert.match(fallback.summary, /No item is selected/);
+  });
+
+  test('a selection on an unmatched path claims no context at all', () => {
+    // A route the shell does not project cannot host a truthful item panel.
+    const inspector = describeInspector('/nonexistent', { ...graphNode, route: '/nonexistent' });
+    assert.equal(inspector.scope, 'canvas');
+    assert.equal(inspector.title, 'No context projected');
+    assert.deepEqual(inspector.details, []);
+  });
+
+  test('a selection with no projected rows still states the route it belongs to', () => {
+    const bare = describeInspector('/tasks', { route: '/tasks', kind: 'Task', id: 'T-1', rows: [] });
+    assert.equal(bare.scope, 'item');
+    const route = bare.details.find((row) => row.label === 'Route');
+    assert.equal(route?.value, '/tasks', 'item scope must stay unambiguous about its canvas');
+  });
+
+  test('item scope stays read-only with the composer still closed', () => {
+    // RED: selection is a read path; it must not unlock dispatch.
+    const inspector = describeInspector('/graphify', graphNode);
+    assert.equal(inspector.readOnly, true);
+    assert.equal(inspector.chat.enabled, false);
+    assert.equal(inspector.chat.notice, HOST_DISPATCH_UNAVAILABLE);
+  });
+
+  test('selection is transient shell state with a single clearing setter', () => {
+    const store = layoutStore();
+    assert.match(store, /selection/, 'the shell must model selection');
+    assert.match(store, /setSelection/, 'one setter both selects and clears');
+    assert.doesNotMatch(store, /persist|localStorage|sessionStorage/,
+      'selection must not survive a reload');
+  });
+
+  test('route and active-project switches clear the selection', () => {
+    // RED: switching project keeps the pathname, so the route guard alone
+    // would leave the previous project's item selected and rendering.
+    const source = layout();
+    const clearing = (source.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[[^\]]*\]\);/g) ?? [])
+      .filter((effect) => /setSelection\(null\)/.test(effect));
+    assert.equal(clearing.length, 1, 'exactly one effect must reset selection');
+    const deps = clearing[0].match(/\}, \[([^\]]*)\]\);$/)?.[1] ?? '';
+    assert.match(deps, /pathname/, 'a route switch must clear selection');
+    assert.match(deps, /activeProject/, 'an active-project switch must clear selection');
+  });
+
+  test('the panel renders the passed selection rather than reaching for the store', () => {
+    const source = inspectorPanel();
+    assert.match(source, /selection/, 'the panel must accept the selection it renders');
+    assert.doesNotMatch(source, /useLayoutStore|useAuthStore/,
+      'the panel stays a pure projection of its props');
   });
 });
 

@@ -1,19 +1,26 @@
 import { X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { describeInspector } from '@/lib/shell-design';
+import { describeInspector, type InspectorSelection } from '@/lib/shell-design';
 
 /**
- * Read-only detail panel for the active canvas.
- * Canvas-scoped by design — no route exposes a selection contract, so the
- * panel never implies a selected item. The composer is deliberately inert:
+ * Read-only detail panel for the active canvas, or one item it selected.
+ * A pure projection of its props: the contract decides whether a passed
+ * selection belongs to this route. The composer is deliberately inert —
  * the frontend cannot dispatch to a host.
  */
-export function InspectorPanel({ pathname, onClose }: { pathname: string; onClose: () => void }) {
-  const inspector = describeInspector(pathname);
+export function InspectorPanel(
+  { pathname, selection = null, onClose }:
+  { pathname: string; selection?: InspectorSelection | null; onClose: () => void },
+) {
+  const inspector = describeInspector(pathname, selection);
+
+  // The landmark names what is actually on screen, so an item panel is not
+  // announced as canvas-wide detail.
+  const label = inspector.scope === 'item' ? 'Item details' : 'Canvas details';
 
   return (
     <aside
-      aria-label="Canvas details"
+      aria-label={label}
       className="flex h-full flex-col gap-3 border-l border-border bg-card p-4 text-sm"
     >
       <div className="flex items-start gap-2">
@@ -26,7 +33,7 @@ export function InspectorPanel({ pathname, onClose }: { pathname: string; onClos
           size="icon"
           className="h-7 w-7 flex-shrink-0 rounded-[var(--radius)] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           onClick={onClose}
-          aria-label="Close canvas details"
+          aria-label={`Close ${label.toLowerCase()}`}
         >
           <X aria-hidden="true" className="h-4 w-4" />
         </Button>
@@ -49,7 +56,7 @@ export function InspectorPanel({ pathname, onClose }: { pathname: string; onClos
 
       <div className="mt-auto space-y-2">
         <label htmlFor="inspector-composer" className="text-xs font-medium text-muted-foreground">
-          Ask about this canvas
+          {inspector.scope === 'item' ? 'Ask about this item' : 'Ask about this canvas'}
         </label>
         <textarea
           id="inspector-composer"
