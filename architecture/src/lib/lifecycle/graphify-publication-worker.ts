@@ -177,8 +177,17 @@ export const GRAPHIFY_PRUNE_MAX_ENTRIES = 500;
  * no transaction and no advisory lock (`writePreparedBundle`), and this prune
  * necessarily runs after COMMIT — which is exactly when the transaction-scoped
  * advisory lock is released. So a concurrent prepare can land a bundle that this
- * run's snapshot cannot know about. The grace makes the race unreachable rather
- * than merely unlikely: only bundles older than any in-flight prepare qualify.
+ * run's snapshot cannot know about. The grace does not make that race impossible,
+ * only unlikely and recoverable: a prepare would have to outlive the whole window,
+ * and a bundle reclaimed anyway is not lost work — the next publication reads a
+ * missing `graph.json`, fails closed as `graphify_bundle_unreadable` with no state
+ * advanced, and G2 deterministically re-prepares the same bytes.
+ *
+ * ponytail: mtime is inferred liveness, not a reference. Ceiling — a prepare
+ * stalled longer than the window is reclaimed and must be redone. Upgrade path:
+ * durable digest→bundle references (retained `prepared_fingerprint` history or a
+ * bundle reference table) so the prune consults recorded references instead of
+ * inferring reachability from file timestamps.
  */
 export const GRAPHIFY_PRUNE_GRACE_MS = 60 * 60 * 1000;
 
