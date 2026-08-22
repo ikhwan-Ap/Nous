@@ -145,6 +145,146 @@ test('enforces delta, dependency, statement, and whole-checkpoint bounds', () =>
   if (!tooManyDependencies.ok) assert.ok(tooManyDependencies.errors.some((error) => error.code === 'KNO_DEPENDENCY_COUNT_EXCEEDED'));
 });
 
+test('rejects v1 non-plain ID arrays without consuming their finite-huge iterators', () => {
+  const sentinel = new Error('malicious iterator was consumed');
+  class FiniteHugeIds extends Array<string> {
+    nextCalls = 0;
+
+    *[Symbol.iterator](): ArrayIterator<string> {
+      for (let index = 0; index < 1_000_000; index += 1) {
+        this.nextCalls += 1;
+        if (this.nextCalls > 2) throw sentinel;
+        yield `dependency-${index}`;
+      }
+    }
+  }
+  const dependencies = new FiniteHugeIds('dependency-0');
+  let result: ReturnType<typeof validateDiscoveryCheckpoint> | undefined;
+  assert.doesNotThrow(() => {
+    result = validateDiscoveryCheckpoint(checkpoint({
+      deltas: [{ ...checkpoint().deltas[0], dependencies }],
+    }));
+  });
+
+  assert.ok(result);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.ok(result.errors.some((error) => error.code === 'KNO_ARRAY_NOT_PLAIN'));
+  assert.equal(dependencies.nextCalls, 0);
+});
+
+test('rejects K2 non-plain ID arrays without consuming their finite-huge iterators', () => {
+  const sentinel = new Error('malicious iterator was consumed');
+  class FiniteHugeIds extends Array<string> {
+    nextCalls = 0;
+
+    *[Symbol.iterator](): ArrayIterator<string> {
+      for (let index = 0; index < 1_000_000; index += 1) {
+        this.nextCalls += 1;
+        if (this.nextCalls > 2) throw sentinel;
+        yield `dependency-${index}`;
+      }
+    }
+  }
+  const dependencies = new FiniteHugeIds('dependency-0');
+  let result: ReturnType<typeof validateKnowledgeCandidateOutput> | undefined;
+  assert.doesNotThrow(() => {
+    result = validateKnowledgeCandidateOutput(candidateOutput({
+      candidates: [{ ...candidateOutput().candidates[0], dependencies }],
+    }), defaultBinding);
+  });
+
+  assert.ok(result);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.ok(result.errors.some((error) => error.code === 'KNO_ARRAY_NOT_PLAIN'));
+  assert.equal(dependencies.nextCalls, 0);
+});
+
+test('rejects v1 non-plain deltas array without reading any element', () => {
+  // Two attack vectors on top-level deltas arrays:
+  // (1) Array subclass with custom Symbol.iterator -> caught by isPlainArray check
+  // (2) Proxy spoofing .length via get trap -> caught by DELTA_MAX_COUNT early-return
+  // Use an Array subclass with custom iterator to verify isPlainArray catches vector (1).
+  class HugeLengthSubclass extends Array {
+    override [Symbol.iterator](): ArrayIterator<unknown> {
+      throw new Error('malicious iterator consumed');
+    }
+  }
+  const deltas = new HugeLengthSubclass();
+  assert.equal(Array.isArray(deltas), true);
+
+  let result: ReturnType<typeof validateDiscoveryCheckpoint> | undefined;
+  assert.doesNotThrow(() => {
+    result = validateDiscoveryCheckpoint(checkpoint({ deltas: deltas as unknown as DiscoveryCheckpoint['deltas'] }));
+  });
+
+  assert.ok(result);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.ok(result.errors.some((error) => error.code === 'KNO_ARRAY_NOT_PLAIN'));
+});
+
+test('rejects v1 deltas array with spoofed huge length without iterating', () => {
+  // A Proxy can report a huge `.length` while element access stays bounded and countable, so
+  // the index loop would run ~length times pushing KNO_DELTA_INVALID. This trap throws a
+  // sentinel after a few reads, proving the count-exceeded guard stops iteration immediately.
+  const sentinel = new Error('malicious element read consumed');
+  let indexReads = 0;
+  const deltas = new Proxy([], {
+    get(target, prop, receiver) {
+      if (prop === 'length') return Number.MAX_SAFE_INTEGER;
+      if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+        indexReads += 1;
+        if (indexReads > 2) throw sentinel;
+        return undefined;
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  assert.equal(Array.isArray(deltas), true);
+  assert.equal((deltas as { length: number }).length, Number.MAX_SAFE_INTEGER);
+
+  let result: ReturnType<typeof validateDiscoveryCheckpoint> | undefined;
+  assert.doesNotThrow(() => {
+    result = validateDiscoveryCheckpoint(checkpoint({ deltas: deltas as unknown as DiscoveryCheckpoint['deltas'] }));
+  });
+
+  assert.ok(result);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.ok(result.errors.some((error) => error.code === 'KNO_DELTA_COUNT_EXCEEDED'));
+  assert.equal(indexReads, 0);
+});
+
+test('rejects K2 candidates array with spoofed huge length without iterating', () => {
+  // Same Proxy length-spoofing attack vector on top-level candidates arrays (K2).
+  const sentinel = new Error('malicious element read consumed');
+  let indexReads = 0;
+  const candidates = new Proxy([] as never[], {
+    get(target, prop, receiver) {
+      if (prop === 'length') return Number.MAX_SAFE_INTEGER;
+      if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+        indexReads += 1;
+        if (indexReads > 2) throw sentinel;
+        return undefined;
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  assert.equal(Array.isArray(candidates), true);
+  assert.equal((candidates as { length: number }).length, Number.MAX_SAFE_INTEGER);
+
+  let result: ReturnType<typeof validateKnowledgeCandidateOutput> | undefined;
+  assert.doesNotThrow(() => {
+    result = validateKnowledgeCandidateOutput(
+      { ...candidateOutput(), candidates },
+      defaultBinding,
+    );
+  });
+
+  assert.ok(result);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.ok(result.errors.some((error) => error.code === 'KNO_CANDIDATE_COUNT_EXCEEDED'));
+  assert.equal(indexReads, 0);
+});
+
 test('rejects forbidden raw fields and values anywhere in the checkpoint', () => {
   const result = validateDiscoveryCheckpoint({
     ...checkpoint(),
