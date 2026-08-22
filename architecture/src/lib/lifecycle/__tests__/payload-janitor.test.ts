@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, existsSync, lstatSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, existsSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import {
   projectPendingPayloadDeletion,
@@ -25,6 +25,8 @@ function fakeClient(handlers: Handlers, opts: { eventResult?: { rows: any[] } } 
     lifecycle_projection_state: 'present',
     memory_records: 'present',
     advisor_stages: 'present',
+    artifact_run_receipts: 'present',
+    artifact_registry: 'present',
   };
   const client = {
     calls,
@@ -67,6 +69,8 @@ function presenceHandler(missing: string[]) {
         lifecycle_projection_state: 'present',
         memory_records: 'present',
         advisor_stages: 'present',
+        artifact_run_receipts: 'present',
+        artifact_registry: 'present',
       };
       for (const table of missing) row[table] = null;
       return { rows: [row] };
@@ -425,4 +429,88 @@ test('payload janitor takes its advisory lock after lock_timeout and before any 
   assert.ok(timeout >= 0, 'must bound lock wait');
   assert.ok(lock > timeout, 'lock must come after lock_timeout');
   assert.ok(firstProbe > lock, 'reference authority check must run under the advisory lock');
+});
+
+// ===================================================================
+// E1 retention closure (Task #364): bounded tombstone after deletion.
+// ===================================================================
+
+const tombstoneMatch = /^UPDATE artifact_registry[\s\S]*payload_deleted_at/;
+
+test('a deleted payload leaves a bounded tombstone on the registry row', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nous-janitor-tomb-'));
+  const nousRoot = dir;
+  const rel = join('projects', PROJECT_ID, 'runtime', 'evidence', 'a.md');
+  const abs = join(nousRoot, rel);
+  mkdirSync(dirname(abs), { recursive: true });
+  writeFileSync(abs, 'payload');
+  try {
+    const client = fakeClient([
+      { match: candidateMatch, respond: () => ({ rows: [{ ...candidateRow, path: rel }] }) },
+      { match: referenceMatch, respond: () => ({ rows: [] }) },
+    ]);
+    const result = await projectPendingPayloadDeletion({
+      projectId: PROJECT_ID, nousRoot, client: client as any,
+    });
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.payloadsDeleted, 1);
+    assert.equal(existsSync(abs), false, 'bytes are gone');
+
+    const tomb = client.calls.find((c) => tombstoneMatch.test(c.sql.trim()));
+    assert.ok(tomb, 'the row must record that its payload was collected');
+    // Paired columns: a reason without a timestamp is a half-written tombstone.
+    assert.match(tomb!.sql, /payload_deleted_reason/);
+    // Bounded: a stable code, never a driver message, path, or free text.
+    const reason = tomb!.params.find((p) => typeof p === 'string' && /^[a-z_]+$/.test(String(p)));
+    assert.equal(reason, 'retention_payload_janitor');
+    // The registry row itself survives — tombstone, not deletion.
+    assert.equal(/DELETE FROM artifact_registry/.test(tomb!.sql), false);
+    // Digest/path identity is NOT erased: lineage and audit remain readable.
+    assert.equal(/SET[\s\S]*\bdigest\s*=/.test(tomb!.sql), false, 'digest identity is durable');
+    assert.equal(/SET[\s\S]*\bpath\s*=/.test(tomb!.sql), false, 'canonical pointer stays readable');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an already-absent payload records its own distinct tombstone reason', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nous-janitor-absent-'));
+  const nousRoot = dir;
+  const rel = join('projects', PROJECT_ID, 'runtime', 'evidence', 'gone.md');
+  mkdirSync(dirname(join(nousRoot, rel)), { recursive: true });
+  try {
+    const client = fakeClient([
+      { match: candidateMatch, respond: () => ({ rows: [{ ...candidateRow, path: rel }] }) },
+      { match: referenceMatch, respond: () => ({ rows: [] }) },
+    ]);
+    const result = await projectPendingPayloadDeletion({
+      projectId: PROJECT_ID, nousRoot, client: client as any,
+    });
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.payloadsAlreadyAbsent, 1);
+    const tomb = client.calls.find((c) => tombstoneMatch.test(c.sql.trim()));
+    assert.ok(tomb, 'an absent payload is still a collected payload');
+    const reason = tomb!.params.find((p) => typeof p === 'string' && /^[a-z_]+$/.test(String(p)));
+    assert.equal(reason, 'already_absent', 'must not claim this janitor deleted the bytes');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a payload skipped as not-contained is NEVER tombstoned', async () => {
+  const client = fakeClient([
+    { match: candidateMatch, respond: () => ({ rows: [{ ...candidateRow, path: '.nous/worker-runs/x.patch' }] }) },
+    { match: referenceMatch, respond: () => ({ rows: [] }) },
+  ]);
+  const result = await projectPendingPayloadDeletion({
+    projectId: PROJECT_ID, nousRoot: '/nous', client: client as any,
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.payloadsSkippedNotContained, 1);
+  assert.equal(result.payloadsDeleted, 0);
+  const tomb = client.calls.find((c) => tombstoneMatch.test(c.sql.trim()));
+  assert.equal(tomb, undefined, 'the bytes still exist; claiming otherwise would be a false tombstone');
 });

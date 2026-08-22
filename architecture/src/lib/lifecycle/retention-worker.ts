@@ -25,16 +25,46 @@
  *     recordClass='decision' (decision history) — excluded by the candidate
  *     SELECT shape itself.
  *
- *  2. Artifact payload expiry by class (TWO-PHASE, honest):
- *     artifact_registry lifecycle_state='generated' rows past their
- *     retention_until (or created_at + class-days fallback). Action phase 1:
- *     lifecycle_state → 'expired' + a deterministic-id artifact_events row
- *     recording payload_status='pending_deletion'. The registry row
+ *  2. Artifact payload expiry by class (TWO-SCAN + TWO-PHASE, honest):
+ *
+ *     TWO SCANS, separated by a class-derived grace boundary persisted ON THE
+ *     ROW (2026-08-27_artifact_retention_closure.sql):
+ *       first scan  — an unreferenced candidate is MARKED
+ *                     (retention_marked_at / retention_class /
+ *                     retention_grace_until). Nothing is expired and nothing
+ *                     reaches the janitor.
+ *       second scan — a marked row whose retention_grace_until has elapsed is
+ *                     RE-CHECKED for references and only then expired. A
+ *                     reference that appeared during the grace window clears
+ *                     the mark instead, so the row must earn a FRESH boundary
+ *                     before it is ever a candidate again.
+ *     A single scan could only ever prove "unreferenced at one instant". The
+ *     boundary is stored rather than recomputed so a later policy change
+ *     cannot retroactively shorten an in-flight grace period.
+ *
+ *     Two candidate classes, both explicit:
+ *       expired_intermediate — 'generated' past retention_until (or
+ *                              created_at + class-days fallback).
+ *       superseded_pointer   — a canonical pointer retired by 2026-08-24
+ *                              lineage. These were previously UNREACHABLE:
+ *                              the candidate predicate only looked at
+ *                              'generated', so a replaced pointer's bytes were
+ *                              retained forever.
+ *
+ *     TWO PHASES, unchanged: the second scan sets lifecycle_state → 'expired'
+ *     + a deterministic-id artifact_events row recording
+ *     payload_status='pending_deletion'. The registry row
  *     (identity/digest/state/history) is DURABLE — never DELETE. This lane
  *     does NOT delete filesystem payloads: DB state and unlink() cannot be
  *     atomic, and artifact paths are producer-trusted. A follow-up janitor
  *     consumes expired+pending_deletion rows; the result therefore reports
  *     `payloadsPendingDeletion`, never a deletion claim.
+ *
+ *     Reference authority for the artifact path includes artifact_run_receipts
+ *     (an operation receipt attesting to these exact bytes) and the
+ *     artifact_registry.supersedes_artifact_id lineage edge (a successor still
+ *     pointing at this predecessor). Both are fail-closed like every other
+ *     authority: unreadable means unverified, never unreferenced.
  *
  * FAIL-CLOSED reference verification:
  *   Before any candidate is verified, a batch-level to_regclass() probe
@@ -103,7 +133,11 @@ export type RetentionBatchResult =
       ok: true;
       scanned: number;
       forgotten: number;
-      /** Registry rows flipped generated → expired (durable rows kept). */
+      /** First-scan cleanup candidates marked (grace boundary started). */
+      marked: number;
+      /** Marked rows that regained a reference and lost candidacy. */
+      unmarked: number;
+      /** Registry rows flipped generated|superseded → expired (rows kept). */
       expiredRegistry: number;
       /** Expired rows whose PAYLOAD still awaits the follow-up janitor. */
       payloadsPendingDeletion: number;
@@ -126,7 +160,14 @@ const MEMORY_REFERENCE_TABLES = [
   'memory_records',
 ] as const;
 
-/** Reference-authority tables the artifact path MUST be able to consult. */
+/**
+ * Reference-authority tables the artifact path MUST be able to consult.
+ *
+ * `artifact_run_receipts` and `artifact_registry` (for the supersedes edge)
+ * are authorities in the same fail-closed sense as the rest: if either is
+ * unreadable we cannot prove a payload is unreferenced, so candidates are
+ * skippedUnverified rather than collected.
+ */
 export const ARTIFACT_REFERENCE_TABLES = [
   'orchestration_submissions',
   'decision_dependency_edges',
@@ -134,6 +175,8 @@ export const ARTIFACT_REFERENCE_TABLES = [
   'advisor_jobs',
   'advisor_stages',
   'memory_records',
+  'artifact_run_receipts',
+  'artifact_registry',
 ] as const;
 
 const ALL_REFERENCE_TABLES = [...new Set<string>([...MEMORY_REFERENCE_TABLES, ...ARTIFACT_REFERENCE_TABLES])];
@@ -155,24 +198,78 @@ ORDER BY created_at ASC
 LIMIT $3
 `;
 
-/** SELECT artifact_registry generated candidates past their retention window. */
+/**
+ * FIRST SCAN. Unmarked candidates in one of two explicit retention classes:
+ *
+ *  - expired_intermediate: a 'generated' row past its retention window (the
+ *    long-standing aged-out path).
+ *  - superseded_pointer: a canonical pointer retired by 2026-08-24 lineage.
+ *    These were previously unreachable — the candidate predicate only looked
+ *    at 'generated', so a replaced pointer's bytes were retained forever.
+ *    They are collected under their OWN class rather than by widening the
+ *    generated predicate, because "replaced" and "aged out" justify different
+ *    grace periods and a reader of the marked row must be able to tell which
+ *    rule applied.
+ *
+ * The class is computed here and persisted by the mark, so the boundary a row
+ * is later judged against is the one that was in force when it was marked.
+ */
 const ARTIFACT_CANDIDATE_SQL = `
-SELECT id, artifact_type, job_id, job_type, path FROM artifact_registry
+SELECT id, artifact_type, job_id, job_type, path,
+       CASE
+         WHEN lifecycle_state = 'superseded' THEN 'superseded_pointer'
+         ELSE 'expired_intermediate'
+       END AS retention_class
+FROM artifact_registry
 WHERE project_slug = $1
-  AND lifecycle_state = 'generated'
+  AND retention_marked_at IS NULL
+  AND payload_deleted_at IS NULL
   AND (
-    (retention_until IS NOT NULL AND retention_until < now())
+    (
+      lifecycle_state = 'generated'
+      AND (
+        (retention_until IS NOT NULL AND retention_until < now())
+        OR (
+          retention_until IS NULL
+          AND created_at < now() - (CASE artifact_type
+            WHEN 'patch_backup' THEN 7
+            WHEN 'redacted_failure_excerpt' THEN 30
+            ELSE $2::int
+          END * INTERVAL '1 day')
+        )
+      )
+    )
     OR (
-      retention_until IS NULL
-      AND created_at < now() - (CASE artifact_type
-        WHEN 'patch_backup' THEN 7
-        WHEN 'redacted_failure_excerpt' THEN 30
-        ELSE $2::int
-      END * INTERVAL '1 day')
+      lifecycle_state = 'superseded'
+      AND artifact_type = 'canonical_pointer'
+      AND updated_at < now() - ($4::int * INTERVAL '1 day')
     )
   )
 ORDER BY created_at ASC
 LIMIT $3
+`;
+
+/**
+ * SECOND SCAN. Rows marked by a previous run whose class-derived grace
+ * boundary has now passed. The boundary is compared in SQL against the stored
+ * retention_grace_until, so the decision is a fact about persisted state — a
+ * worker with a skewed clock or an unusual run cadence cannot shorten it.
+ *
+ * Reaching this select is necessary but not sufficient: every row still goes
+ * through a full reference recheck before expiry. That is the entire point of
+ * the second scan — a reference created DURING the grace window must still
+ * save the payload.
+ */
+const ARTIFACT_SECOND_SCAN_SQL = `
+SELECT id, artifact_type, job_id, job_type, path, retention_class
+FROM artifact_registry
+WHERE project_slug = $1
+  AND retention_marked_at IS NOT NULL
+  AND payload_deleted_at IS NULL
+  AND lifecycle_state <> 'expired'
+  AND retention_grace_until <= now()
+ORDER BY retention_grace_until ASC
+LIMIT $2
 `;
 
 /**
@@ -263,6 +360,35 @@ SELECT 1 FROM (
     WHERE j.project_slug = $3 AND j.status IN ('queued', 'running')
       AND s.artifact_path = $2
     LIMIT 1)
+  UNION ALL
+  -- A run receipt binds operation identity to THIS artifact id. The FK is
+  -- ON DELETE SET NULL, so deleting the artifact row would not break the
+  -- receipt — but the receipt is only a usable audit record while the bytes
+  -- it attests to still exist. An unexpired receipt therefore blocks payload
+  -- collection; the receipt outliving the payload is the tombstone case, and
+  -- that transition must be a decision this lane makes, not a silent
+  -- side effect of collecting a payload someone is still pointing at.
+  --
+  -- Deliberately NOT gated on project: artifact_run_receipts.project_id is
+  -- TEXT with no FK and is written from a caller-supplied value that is a
+  -- projects.id UUID on the live promotion path, whereas $3 here is a
+  -- project_slug. Adding a project_id = $3 predicate would match nothing
+  -- and silently degrade this branch to "never referenced" — a fail-OPEN bug
+  -- in a fail-closed lane. artifact_registry.id is a PRIMARY KEY, so matching
+  -- artifact_id alone is already exact; a cross-project id collision is
+  -- impossible, and over-matching would only ever retain too much.
+  (SELECT 1 FROM artifact_run_receipts
+    WHERE artifact_id = $1
+    LIMIT 1)
+  UNION ALL
+  -- Version lineage: fk_artifact_registry_supersedes is default NO ACTION, so
+  -- a predecessor row cannot be deleted while a successor points at it. The
+  -- bytes deserve the same protection as the row — collecting a superseded
+  -- predecessor's payload while its successor still references it leaves a
+  -- lineage edge pointing at content that no longer exists.
+  (SELECT 1 FROM artifact_registry
+    WHERE project_slug = $3 AND supersedes_artifact_id = $1
+    LIMIT 1)
 ) refs
 LIMIT 1
 `;
@@ -274,10 +400,78 @@ WHERE id = $1 AND forgotten_at IS NULL
 RETURNING id
 `;
 
+/**
+ * Grace days per retention class — the gap between the first scan finding a
+ * row unreferenced and the second scan being allowed to act on it.
+ *
+ * This is a SAFETY window, not a storage-budget window (the class retention
+ * windows in RETENTION_ARTIFACT_CLASS_DAYS already decided the row is old
+ * enough). It exists so that a reference committed by a writer that does not
+ * take this lane's advisory lock has a bounded, generous chance to be observed
+ * before the bytes are collected.
+ *
+ * superseded_pointer gets longer: a replaced pointer is exactly the thing a
+ * slow reader is most likely to still be holding, and unlike an aged-out
+ * intermediate nothing about it says "the producer is finished with this".
+ */
+export const RETENTION_GRACE_CLASS_DAYS: Record<string, number> = {
+  expired_intermediate: 1,
+  superseded_pointer: 7,
+};
+const DEFAULT_GRACE_DAYS = 7;
+
+/** Days a superseded pointer must sit before it is even a first-scan candidate. */
+export const SUPERSEDED_POINTER_MIN_AGE_DAYS = 7;
+
+/**
+ * FIRST-SCAN mark. Persists the cleanup candidacy, the class that justified
+ * it, and the class-derived grace boundary. The boundary is stored (not
+ * recomputed at read time) so a later policy change cannot retroactively
+ * shorten an in-flight grace period and collect something early.
+ *
+ * Guarded by `retention_marked_at IS NULL` so a concurrent runner's mark is
+ * not overwritten with a fresh, longer boundary — re-marking would let a
+ * hot-looping worker push the boundary out forever and starve collection.
+ */
+const ARTIFACT_MARK_SQL = `
+UPDATE artifact_registry
+SET retention_marked_at = now(),
+    retention_class = $2,
+    retention_grace_until = now() + ($3::int * INTERVAL '1 day'),
+    updated_at = now()
+WHERE id = $1 AND retention_marked_at IS NULL AND payload_deleted_at IS NULL
+RETURNING id
+`;
+
+/**
+ * SECOND-SCAN release. A row found REFERENCED after having been marked loses
+ * its candidacy entirely rather than keeping a stale mark: the next first scan
+ * must re-derive both the class and a FRESH grace boundary from scratch.
+ * Keeping the elapsed mark would mean a row that was referenced for the whole
+ * grace window gets collected the instant that reference disappears, with no
+ * new safety window at all.
+ */
+const ARTIFACT_UNMARK_SQL = `
+UPDATE artifact_registry
+SET retention_marked_at = NULL,
+    retention_grace_until = NULL,
+    updated_at = now()
+WHERE id = $1 AND retention_marked_at IS NOT NULL
+RETURNING id
+`;
+
+/**
+ * Expiry now runs only from the SECOND scan, and accepts either class. The
+ * state guard keeps replay idempotent: a row already 'expired' matches
+ * nothing and increments no counter.
+ */
 const ARTIFACT_EXPIRE_SQL = `
 UPDATE artifact_registry
 SET lifecycle_state = 'expired', updated_at = now()
-WHERE id = $1 AND lifecycle_state = 'generated'
+WHERE id = $1
+  AND lifecycle_state IN ('generated', 'superseded')
+  AND retention_marked_at IS NOT NULL
+  AND retention_grace_until <= now()
 RETURNING id
 `;
 
@@ -333,6 +527,8 @@ export async function projectPendingRetention(opts: {
   const result = await withNousEventClient(async (client) => {
     let scanned = 0;
     let forgotten = 0;
+    let marked = 0;
+    let unmarked = 0;
     let expiredRegistry = 0;
     let payloadsPendingDeletion = 0;
     let skippedReferenced = 0;
@@ -398,12 +594,21 @@ export async function projectPendingRetention(opts: {
         skippedUnverified += memRows.length;
       }
 
-      // --- Artifact payload expiry (phase 1: registry state only) ---
-      let artRows: any[] = [];
+      // --- Artifact two-scan mark-then-delete ---
+      // SECOND scan runs FIRST so a row marked by an earlier run can complete
+      // in this run. Ordering the other way would let a freshly marked row be
+      // picked up again by the same batch's second scan on a system where the
+      // grace period is zero-length, collapsing the two scans into one.
+      let artSecondRows: any[] = [];
+      let artFirstRows: any[] = [];
       let artifactSelectable = true;
       try {
-        const artRes = await client.query(ARTIFACT_CANDIDATE_SQL, [projectId, DEFAULT_ARTIFACT_DAYS, limit]);
-        artRows = artRes.rows ?? [];
+        const secondRes = await client.query(ARTIFACT_SECOND_SCAN_SQL, [projectId, limit]);
+        artSecondRows = secondRes.rows ?? [];
+        const artRes = await client.query(ARTIFACT_CANDIDATE_SQL, [
+          projectId, DEFAULT_ARTIFACT_DAYS, limit, SUPERSEDED_POINTER_MIN_AGE_DAYS,
+        ]);
+        artFirstRows = artRes.rows ?? [];
       } catch (err) {
         artifactSelectable = false;
         errors.push(stableErrorCode(err));
@@ -412,7 +617,8 @@ export async function projectPendingRetention(opts: {
       for (const table of artMissing) errors.push(missingTableCode(table));
 
       if (artMissing.length === 0) {
-        for (const row of artRows) {
+        // --- Second scan: grace elapsed, recheck references, then expire ---
+        for (const row of artSecondRows) {
           const id = String(row.id);
           const jobId = row.job_id ? String(row.job_id) : '';
           const jobType = row.job_type ? String(row.job_type) : 'executor_jobs';
@@ -421,7 +627,12 @@ export async function projectPendingRetention(opts: {
           try {
             const ref = await client.query(ARTIFACT_REFERENCED_SQL, [id, path, projectId]);
             if (ref.rows && ref.rows.length > 0) {
+              // Referenced during grace. Drop candidacy so the next first scan
+              // re-derives a FRESH boundary rather than collecting on the
+              // instant this reference goes away.
               skippedReferenced++;
+              const cleared = await client.query(ARTIFACT_UNMARK_SQL, [id]);
+              if (cleared.rows && cleared.rows.length > 0) unmarked++;
               continue;
             }
             const updated = await client.query(ARTIFACT_EXPIRE_SQL, [id]);
@@ -442,15 +653,37 @@ export async function projectPendingRetention(opts: {
             errors.push(stableErrorCode(err));
           }
         }
+
+        // --- First scan: unreferenced candidates become marked, nothing more ---
+        for (const row of artFirstRows) {
+          const id = String(row.id);
+          const path = row.path ? String(row.path) : '';
+          const retentionClass = String(row.retention_class ?? 'expired_intermediate');
+          scanned++;
+          try {
+            const ref = await client.query(ARTIFACT_REFERENCED_SQL, [id, path, projectId]);
+            if (ref.rows && ref.rows.length > 0) {
+              skippedReferenced++;
+              continue;
+            }
+            const graceDays = RETENTION_GRACE_CLASS_DAYS[retentionClass] ?? DEFAULT_GRACE_DAYS;
+            const markedRow = await client.query(ARTIFACT_MARK_SQL, [id, retentionClass, graceDays]);
+            if (markedRow.rows && markedRow.rows.length > 0) marked++;
+          } catch (err) {
+            errors.push(stableErrorCode(err));
+          }
+        }
       } else {
-        scanned += artRows.length;
-        skippedUnverified += artRows.length;
+        scanned += artSecondRows.length + artFirstRows.length;
+        skippedUnverified += artSecondRows.length + artFirstRows.length;
       }
 
       await client.query('COMMIT');
       return {
         scanned,
         forgotten,
+        marked,
+        unmarked,
         expiredRegistry,
         payloadsPendingDeletion,
         skippedReferenced,

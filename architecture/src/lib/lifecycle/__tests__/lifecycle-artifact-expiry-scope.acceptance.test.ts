@@ -93,6 +93,46 @@ test('retention expires a lifecycle-owned artifact and records its history event
 
     // Defect 1: the artifact_events CHECK still excludes 'lifecycle', so this
     // batch aborts its transaction instead of expiring the pointer.
+    //
+    // Retention is two-scan (2026-08-27): the first scan only MARKS. This is
+    // the assertion that would catch a regression back to single-scan delete,
+    // and only a real server proves the mark SQL and its CHECK constraints are
+    // valid — a mock cannot reject `retention_grace_until` without a mark.
+    const firstScan = await projectPendingRetention({
+      projectId: projectSlug,
+      databaseUrl,
+      limit: 10,
+    });
+    assert.equal(firstScan.ok, true, `retention lane failed: ${JSON.stringify(firstScan)}`);
+    assert.ok(firstScan.ok);
+    assert.deepEqual(firstScan.errors, [], 'retention must mark lifecycle artifacts without error codes');
+    assert.equal(firstScan.marked, 1, 'first scan marks a cleanup candidate');
+    assert.equal(firstScan.expiredRegistry, 0, 'first scan must not expire');
+    assert.equal(firstScan.payloadsPendingDeletion, 0, 'nothing reaches the janitor yet');
+
+    const marked = await observer.query(
+      `SELECT retention_class, retention_marked_at IS NOT NULL AS is_marked,
+              retention_grace_until > now() AS in_grace
+         FROM artifact_registry WHERE id = $1`,
+      [artifactId],
+    );
+    assert.equal(marked.rows[0]?.is_marked, true);
+    assert.equal(marked.rows[0]?.retention_class, 'expired_intermediate');
+    assert.equal(marked.rows[0]?.in_grace, true, 'a fresh mark starts inside its grace window');
+
+    // Inside grace the janitor must see nothing: the row is not yet expired.
+    const earlyJanitor = await projectPendingPayloadDeletion({
+      projectId: projectSlug, nousRoot, databaseUrl, limit: 10,
+    });
+    assert.ok(earlyJanitor.ok);
+    assert.equal(earlyJanitor.payloadsDeleted, 0, 'grace period protects the bytes');
+    assert.equal(existsSync(absolutePath), true, 'payload survives its grace window');
+
+    // Expire the grace boundary the way time would, then run the second scan.
+    await observer.query(
+      "UPDATE artifact_registry SET retention_grace_until = now() - INTERVAL '1 hour' WHERE id = $1",
+      [artifactId],
+    );
     const retention = await projectPendingRetention({
       projectId: projectSlug,
       databaseUrl,
@@ -137,9 +177,27 @@ test('retention expires a lifecycle-owned artifact and records its history event
     assert.equal(terminal.rows.length, 1);
     assert.equal(terminal.rows[0].job_type, 'lifecycle');
 
-    // Registry row and history stay durable after payload deletion.
-    const durable = await observer.query('SELECT id FROM artifact_registry WHERE id = $1', [artifactId]);
+    // Registry row and history stay durable after payload deletion, and the
+    // row now carries a bounded tombstone. Only a real server proves the
+    // reason code satisfies chk_artifact_registry_payload_deleted_reason and
+    // that the paired-columns CHECK accepts the write.
+    const durable = await observer.query(
+      `SELECT id, path, digest, payload_deleted_reason,
+              payload_deleted_at IS NOT NULL AS tombstoned
+         FROM artifact_registry WHERE id = $1`,
+      [artifactId],
+    );
     assert.equal(durable.rows.length, 1, 'registry row is never deleted by the janitor');
+    assert.equal(durable.rows[0].tombstoned, true, 'collected payload leaves a tombstone');
+    assert.equal(durable.rows[0].payload_deleted_reason, 'retention_payload_janitor');
+    assert.ok(durable.rows[0].path, 'canonical pointer identity outlives the bytes');
+
+    // Replay: a tombstoned row leaves the janitor's candidate set entirely.
+    const replay = await projectPendingPayloadDeletion({
+      projectId: projectSlug, nousRoot, databaseUrl, limit: 10,
+    });
+    assert.ok(replay.ok);
+    assert.equal(replay.scanned, 0, 'a tombstoned row is not rescanned forever');
   } finally {
     await dropProject(observer, projectId, projectSlug);
     await observer.end().catch(() => undefined);

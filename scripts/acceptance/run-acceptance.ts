@@ -124,6 +124,12 @@ export const APPLIED_SCHEMA_MANIFEST: {
     // the cursor advance, so a missing table is a runtime break, not a test
     // gap — readback must fail the run.
     'decision_invalidation_dead_letters',
+    // Created by 2026-08-14_decision_invalidation.sql. It earns a slot because
+    // it is the table the E5 watermark columns below are ALTERed onto: a
+    // column assertion is skipped when its table is missing, so without the
+    // table named here a dropped cursor table would silently mask both
+    // watermark checks rather than fail the run.
+    'decision_invalidation_cursor',
   ],
   columns: [
     // Added by 2026-06-25_artifact_registry_fk_fix.sql (ADD COLUMN IF NOT EXISTS);
@@ -148,6 +154,23 @@ export const APPLIED_SCHEMA_MANIFEST: {
     // Added by 2026-08-25_artifact_run_receipts.sql. The E1-c acceptance suite
     // reads this column; a no-op migration leaves the table present but wrong.
     { table: 'artifact_run_receipts', column: 'validated_input_digest' },
+    // Added by 2026-08-26_decision_invalidation_dead_letters.sql onto the
+    // cursor table 2026-08-14 created. These are the E5 commit-visibility
+    // watermark: the worker's cursor SELECT reads both columns and computes
+    // `settled` from watermark_snapshot_xmax on every run. A no-op ALTER leaves
+    // decision_invalidation_cursor present but without them, and the lane then
+    // fails at runtime on its first query — which is exactly the
+    // present-but-wrong drift this manifest exists to catch. xid8 in
+    // particular is not a type an accidental hand-patch would reproduce.
+    { table: 'decision_invalidation_cursor', column: 'watermark_event_id' },
+    { table: 'decision_invalidation_cursor', column: 'watermark_snapshot_xmax' },
+    // Added by 2026-08-27_artifact_retention_closure.sql. The E1 retention
+    // two-scan boundary and payload tombstone live on these columns; a no-op
+    // migration would leave retention silently single-scan.
+    { table: 'artifact_registry', column: 'retention_marked_at' },
+    { table: 'artifact_registry', column: 'retention_grace_until' },
+    { table: 'artifact_registry', column: 'retention_class' },
+    { table: 'artifact_registry', column: 'payload_deleted_at' },
   ],
 };
 

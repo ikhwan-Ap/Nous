@@ -277,8 +277,16 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   // the migration no-ops, the lane fails at runtime with `relation does not
   // exist` on the first poison event, which readback must catch here rather
   // than in production.
+  //
+  // 14 as of the E5 watermark manifest checks. decision_invalidation_cursor is
+  // created by 2026-08-14_decision_invalidation.sql (a migration, not a
+  // bootstrap constant), and it earns its slot structurally rather than for
+  // its own sake: verifyAppliedSchema SKIPS a table's column assertions when
+  // the table itself is missing. Naming only the watermark columns would mean
+  // a dropped or never-created cursor table silently passes both of them. The
+  // table entry is what makes those column checks unconditional.
   assert.ok(
-    APPLIED_SCHEMA_MANIFEST.tables.length <= 13,
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 14,
     `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
   );
 });
