@@ -320,9 +320,12 @@ async function importProjectAndPersistProfile(databaseUrl: string, input: Parame
 }
 
 async function listProjectsWithProfiles(databaseUrl: string, nousRoot: string) {
+  let dbAvailable = true;
   const dbProjects = await listControlRoomProjects(databaseUrl, nousRoot).catch((err) => {
-    if (controlRoomDbUnavailable(err)) return [];
-    throw err;
+    if (!controlRoomDbUnavailable(err)) throw err;
+    // Topic counts live only in the database: withhold them rather than claim zero.
+    dbAvailable = false;
+    return [];
   });
   const bySlug = new Map<string, Record<string, unknown>>();
   for (const project of listKnownProjects()) {
@@ -331,7 +334,7 @@ async function listProjectsWithProfiles(databaseUrl: string, nousRoot: string) {
       slug: project.slug,
       name: project.label,
       label: project.label,
-      topicCount: 0,
+      topicCount: dbAvailable ? 0 : null,
       ...(detectProjectStackAtRoot(root || (project.slug === NOUS_META_SLUG ? NOUS_REPO_ROOT : ''))),
       rootExists: !!root,
     });

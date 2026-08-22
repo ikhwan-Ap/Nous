@@ -4,6 +4,7 @@ import { join } from 'path';
 import { corsHeaders } from '../lib/http/cors.js';
 import { HttpError } from '../lib/http/errors.js';
 import { readJson } from '../lib/http/json.js';
+import { isValidProjectSlug, readAuditEventsResult, validateProjectSlug } from '../lib/reporting/control-room.js';
 
 export interface GovernanceDataRouteContext {
   allowedOrigins: string[];
@@ -84,9 +85,8 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
       const rows = await ctx.listControlRoomSessions(ctx.databaseUrl, projectSlug);
       json(req, res, ctx, 200, { sessions: rows.map((row) => ({ sessionToken: debug ? row.sessionToken : row.redactedToken, activeProject: row.activeProject, eventSource: row.eventSource, expiresAt: row.expiresAt })) });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (ctx.controlRoomDbUnavailable(err)) json(req, res, ctx, 200, { sessions: [], schemaReady: false, warning: msg });
-      else json(req, res, ctx, 503, { error: { message: msg }, sessions: [] });
+      // Stable codes only: an unavailable session store is never a legitimate empty list.
+      json(req, res, ctx, 503, { state: 'unavailable', reason: ctx.controlRoomDbUnavailable(err) ? 'sessions_schema_unavailable' : 'sessions_read_failed', sessions: [] });
     }
     return true;
   }
@@ -103,8 +103,17 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
   if (req.method === 'GET' && (path === '/api/audit/events' || path.startsWith('/api/audit/events?'))) {
     const url = new URL(path, 'http://localhost');
     const limit = Number(url.searchParams.get('limit') || '50');
-    const projectSlug = url.searchParams.get('projectSlug') || undefined;
-    json(req, res, ctx, 200, { events: ctx.readAuditEvents(ctx.nousRoot, limit, projectSlug), projectSlug: projectSlug || null });
+    const rawSlug = url.searchParams.get('projectSlug') || undefined;
+    if (rawSlug !== undefined && !isValidProjectSlug(rawSlug)) {
+      json(req, res, ctx, 400, { state: 'unavailable', reason: 'invalid_project_slug', events: [] });
+      return true;
+    }
+    // Normalize once so a case/whitespace variant cannot silently filter to empty.
+    const projectSlug = rawSlug === undefined ? undefined : validateProjectSlug(rawSlug);
+    // absent ledger = legitimate empty; unreadable ledger = unavailable, never empty.
+    const ledger = readAuditEventsResult(ctx.nousRoot, limit, projectSlug);
+    if (ledger.state === 'unreadable') json(req, res, ctx, 503, { state: 'unavailable', reason: 'audit_read_failed', events: [] });
+    else json(req, res, ctx, 200, { events: ledger.events, ledger: ledger.state, projectSlug: projectSlug || null });
     return true;
   }
 
@@ -183,9 +192,8 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
       const limit = Number(url.searchParams.get('limit') || '50');
       json(req, res, ctx, 200, { logs: await ctx.riskLogs(ctx.databaseUrl, projectSlug, limit) });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (ctx.controlRoomDbUnavailable(err)) json(req, res, ctx, 200, { logs: [], schemaReady: false, warning: msg });
-      else json(req, res, ctx, 503, { error: { message: msg }, logs: [] });
+      // Stable codes only: an unavailable risk store is never a legitimate zero-risk report.
+      json(req, res, ctx, 503, { state: 'unavailable', reason: ctx.controlRoomDbUnavailable(err) ? 'risk_schema_unavailable' : 'risk_read_failed', logs: [] });
     }
     return true;
   }

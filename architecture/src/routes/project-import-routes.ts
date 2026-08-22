@@ -32,14 +32,22 @@ export async function routeProjectImport(req: IncomingMessage, res: ServerRespon
 
   if (req.method === 'GET' && (path === '/api/projects' || path.startsWith('/api/projects?'))) {
     try {
-      json(req, res, ctx, 200, { projects: await ctx.listControlRoomProjects(ctx.databaseUrl, ctx.nousRoot), projectsRoot: ctx.projectsRoot?.(ctx.nousRoot) });
+      // The static project list stays legitimate; only DB-derived topic counts degrade.
+      const projects = await ctx.listControlRoomProjects(ctx.databaseUrl, ctx.nousRoot) as Array<Record<string, unknown>>;
+      const counted = projects.every((project) => typeof project.topicCount === 'number');
+      json(req, res, ctx, 200, {
+        projects,
+        projectsRoot: ctx.projectsRoot?.(ctx.nousRoot),
+        topicCounts: counted ? 'available' : 'unavailable',
+        ...(counted ? {} : { degraded: 'project_topics_unavailable' }),
+      });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
       if (ctx.controlRoomDbUnavailable(err)) {
-        const fallback = { slug: ctx.activeProjectSlug, name: ctx.projectLabel(ctx.activeProjectSlug), topicCount: 0, ...(ctx.detectProjectStack(ctx.nousRoot, ctx.activeProjectSlug) as object) };
-        json(req, res, ctx, 200, { projects: [fallback], projectsRoot: ctx.projectsRoot?.(ctx.nousRoot), schemaReady: false, warning: msg });
+        const fallback = { slug: ctx.activeProjectSlug, name: ctx.projectLabel(ctx.activeProjectSlug), topicCount: null, ...(ctx.detectProjectStack(ctx.nousRoot, ctx.activeProjectSlug) as object) };
+        json(req, res, ctx, 200, { projects: [fallback], projectsRoot: ctx.projectsRoot?.(ctx.nousRoot), topicCounts: 'unavailable', degraded: 'project_topics_unavailable' });
       } else {
-        json(req, res, ctx, 503, { error: { message: msg }, projects: [] });
+        // Stable code only: never surface driver text for a hard provider failure.
+        json(req, res, ctx, 503, { state: 'unavailable', reason: 'projects_read_failed', projects: [] });
       }
     }
     return true;

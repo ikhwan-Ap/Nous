@@ -332,7 +332,8 @@ export function projectRuntimeAuditLedgerPath(nousRoot: string, projectSlug: str
 function parseAuditLedger(file: string): Array<Record<string, unknown>> {
   if (!existsSync(file)) return [];
   return readFileSync(file, 'utf8').trim().split(/\r?\n/).filter(Boolean).map((line) => {
-    try { return JSON.parse(line) as Record<string, unknown>; } catch { return { malformed: true, raw: line }; }
+    // Never echo the raw line: a malformed ledger entry may still contain secrets.
+    try { return JSON.parse(line) as Record<string, unknown>; } catch { return { malformed: true }; }
   });
 }
 
@@ -429,6 +430,34 @@ export function readAuditEvents(nousRoot: string, limit = 50, projectSlug?: stri
   return filtered.slice(-safeLimit).reverse();
 }
 
+export type AuditLedgerState = 'ready' | 'absent' | 'unreadable';
+
+/**
+ * Availability-truthful audit read. An absent ledger is a legitimate empty state;
+ * an unreadable one is never flattened into "no events".
+ */
+export function readAuditEventsResult(nousRoot: string, limit = 50, projectSlug?: string): { state: AuditLedgerState; events: Array<Record<string, unknown>> } {
+  try {
+    // The read attempt is authoritative: only a real ENOENT is a legitimately absent ledger,
+    // so a broken parent or unreadable file can never be reported as "no events".
+    const files = [...(projectSlug ? [projectRuntimeAuditLedgerPath(nousRoot, projectSlug)] : []), auditLedgerPath(nousRoot)];
+    const states = files.map((file) => {
+      try { readFileSync(file, 'utf8'); return 'ready'; } catch (err) {
+        // ENOENT means absent only under a real directory; a file where a directory
+        // belongs also reports ENOENT on Windows and must stay unreadable.
+        const parent = dirname(file);
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT' && (!existsSync(parent) || statSync(parent).isDirectory())) return 'absent';
+        throw err;
+      }
+    });
+    if (states.every((state) => state === 'absent')) return { state: 'absent', events: [] };
+    return { state: 'ready', events: readAuditEvents(nousRoot, limit, projectSlug) };
+  } catch {
+    // Stable state only: never surface filesystem paths or driver text.
+    return { state: 'unreadable', events: [] };
+  }
+}
+
 export async function riskLogs(databaseUrl: string, projectSlug?: string, limit = 50): Promise<Array<Record<string, unknown>>> {
   return withClient(databaseUrl, async (client) => {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(limit || 50)));
@@ -447,16 +476,18 @@ export async function riskLogs(databaseUrl: string, projectSlug?: string, limit 
   });
 }
 
-export function controlRoomHealth(nousRoot: string, activeProject: string, databaseUrl: string): { status: string; activeProject: string; runtime: ReturnType<typeof runtimeStateSummary>; local: Record<string, boolean>; safe: boolean } {
+export function controlRoomHealth(nousRoot: string, activeProject: string, databaseUrl: string): { status: string; activeProject: string; runtime: ReturnType<typeof runtimeStateSummary>; local: Record<string, boolean>; database: { configured: boolean; state: 'unprobed' | 'unconfigured' }; safe: boolean } {
   const rt = runtimeStateSummary();
+  const configured = Boolean(databaseUrl);
   const local = {
-    databaseConfigured: Boolean(databaseUrl),
+    databaseConfigured: configured,
     auditDirectory: existsSync(join(nousRoot, 'audit')),
     backupDirectory: existsSync(join(nousRoot, 'backups', 'postgresql')),
     n8nWorkflowDirectory: existsSync(join(nousRoot, 'docs', 'guides', 'n8n')),
   };
   const safe = rt.autonomousExecution === false && rt.writeAccess === false;
-  return { status: safe ? 'ok' : 'blocked', activeProject, runtime: rt, local, safe };
+  // A configured URL is not a reachability probe: never label the database healthy here.
+  return { status: safe ? 'ok' : 'blocked', activeProject, runtime: rt, local, database: { configured, state: configured ? 'unprobed' : 'unconfigured' }, safe };
 }
 
 export function backupStatus(nousRoot: string): { exists: boolean; count: number; newest: string | null; newestAgeHours: number | null } {
