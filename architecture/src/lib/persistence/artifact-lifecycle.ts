@@ -400,8 +400,11 @@ async function supersedePriorPointerVersion(
   if ((existing.rows ?? []).length > 0) return null;
 
   const retired = await client.query(
+    // superseded_at is the retention candidacy clock. It is set once here and
+    // never touched by the retention lane, so a mark/unmark cycle cannot reset
+    // how long this version has been retired.
     `UPDATE artifact_registry
-        SET lifecycle_state = 'superseded', updated_at = now()
+        SET lifecycle_state = 'superseded', superseded_at = now(), updated_at = now()
       WHERE project_id = $1
         AND path = $2
         AND artifact_type = 'canonical_pointer'

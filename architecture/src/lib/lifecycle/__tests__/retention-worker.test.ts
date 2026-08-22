@@ -71,6 +71,9 @@ function fakeClient(
       calls.push(c);
       const trimmed = sql.trim();
       if (trimmed === 'BEGIN' || trimmed === 'COMMIT' || trimmed === 'ROLLBACK') return { rows: [] };
+      // Per-row savepoint scaffolding: recorded in `calls` (so tests can assert
+      // the isolation exists) but never routed to a handler.
+      if (/^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) /.test(trimmed)) return { rows: [] };
       if (trimmed === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
       if (/^SELECT pg_advisory_xact_lock/.test(trimmed)) return { rows: [] };
       // Explicit handlers win (presence overrides) before built-in defaults.
@@ -737,6 +740,132 @@ test('second scan RE-CHECKS references: a reference created during grace blocks 
 });
 
 // --- C5. class policy is explicit and persisted ---
+
+// --- C6. historical receipt/lineage must not permanently protect bytes ---
+
+test('the receipt branch only counts receipts for artifacts still in service', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSecondScanMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [] }) },
+  ], { updateResult: { rows: [{ id: 'art_1' }] } });
+  await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  const probe = client.calls.find((c) => artRecheckMatch.test(c.sql.trim()))!;
+  // A receipt is permanent and nothing deletes it, so an unqualified match
+  // would make every promoted pointer uncollectable forever.
+  assert.match(
+    probe.sql,
+    /artifact_run_receipts r[\s\S]*JOIN artifact_registry a[\s\S]*a\.lifecycle_state NOT IN \('superseded', 'expired'\)/,
+    'a historical receipt for a retired artifact must not block its bytes',
+  );
+});
+
+test('the lineage branch keys on the PREDECESSOR state, not the successor being alive', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSecondScanMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [] }) },
+  ], { updateResult: { rows: [{ id: 'art_1' }] } });
+  await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  const probe = client.calls.find((c) => artRecheckMatch.test(c.sql.trim()))!;
+  // Gating on the successor being live would re-break superseded collection:
+  // v2 is current precisely when v1 is collectable.
+  assert.match(
+    probe.sql,
+    /JOIN artifact_registry predecessor[\s\S]*predecessor\.lifecycle_state NOT IN \('superseded', 'expired'\)/,
+    'the successor edge is metadata; only an unretired predecessor blocks',
+  );
+});
+
+test('superseded candidacy is gated on superseded_at, never updated_at', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSecondScanMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [] }) },
+  ]);
+  await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  const select = client.calls.find((c) => artSelectMatch.test(c.sql.trim()))!;
+  assert.match(select.sql, /superseded_at\s*<\s*now\(\)/, 'candidacy clock is superseded_at');
+  // updated_at is written by this lane's own mark, so reading it would let the
+  // lane reset the clock it is evaluating and double the effective wait.
+  assert.equal(
+    /updated_at\s*<\s*now\(\)/.test(select.sql), false,
+    'gating on updated_at lets the mark/unmark cycle reset candidacy',
+  );
+});
+
+test('unmark does not touch updated_at', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSecondScanMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [{ one: 1 }] }) },
+  ], { updateResult: { rows: [{ id: 'art_1' }] } });
+  await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  const unmark = client.updates.find((u) => /retention_marked_at\s*=\s*NULL/.test(u.sql))!;
+  assert.ok(unmark);
+  assert.equal(/updated_at/.test(unmark.sql), false, 'must not disturb any candidacy clock');
+});
+
+// --- C7. per-row failure isolation and honest error classification ---
+
+test('each candidate runs inside its own SAVEPOINT so one failure cannot kill the batch', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSecondScanMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [] }) },
+  ], { updateResult: { rows: [{ id: 'art_1' }] } });
+  await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  const sqls = client.calls.map((c) => c.sql.trim());
+  // In PostgreSQL a failed statement poisons the whole transaction, so a bare
+  // try/catch around a row is not isolation at all.
+  assert.ok(sqls.some((s) => /^SAVEPOINT retention_row/.test(s)), 'must open a per-row savepoint');
+  assert.ok(sqls.some((s) => /^RELEASE SAVEPOINT retention_row/.test(s)), 'must release it');
+});
+
+test('a CHECK violation is not misreported as a missing reference table', async () => {
+  // PostgreSQL quotes the RELATION name in constraint messages too, so a
+  // substring scan classifies 23514 as "your authority table is missing".
+  const checkViolation = Object.assign(
+    new Error('new row for relation "artifact_registry" violates check constraint "chk_artifact_registry_retention_class"'),
+    { code: '23514' },
+  );
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSecondScanMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [] }) },
+    { match: /^UPDATE artifact_registry\s+SET retention_marked_at = now\(\)/, respond: () => { throw checkViolation; } },
+  ]);
+  const result = await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.errors, ['retention_error'], 'a constraint violation is not a missing table');
+  assert.equal(
+    result.errors.some((e) => e.startsWith('reference_table_missing')), false,
+    'misclassifying this sends an operator to the wrong diagnosis entirely',
+  );
+});
+
+test('a genuine undefined_table (42P01) still reports the missing table', async () => {
+  const undefinedTable = Object.assign(
+    new Error('relation "advisor_stages" does not exist'),
+    { code: '42P01' },
+  );
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSecondScanMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artRecheckMatch, respond: () => { throw undefinedTable; } },
+  ]);
+  const result = await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.errors, ['reference_table_missing:advisor_stages']);
+});
 
 test('grace boundary is derived from the persisted class, never a bare interval literal', async () => {
   const client = fakeClient([

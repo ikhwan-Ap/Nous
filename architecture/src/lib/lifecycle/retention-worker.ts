@@ -49,7 +49,11 @@
  *                              lineage. These were previously UNREACHABLE:
  *                              the candidate predicate only looked at
  *                              'generated', so a replaced pointer's bytes were
- *                              retained forever.
+ *                              retained forever. Candidacy is aged from
+ *                              `superseded_at`, never `updated_at`: this lane's
+ *                              own mark/unmark writes touch updated_at, so
+ *                              reading it would let the lane reset the clock it
+ *                              is evaluating.
  *
  *     TWO PHASES, unchanged: the second scan sets lifecycle_state → 'expired'
  *     + a deterministic-id artifact_events row recording
@@ -60,11 +64,22 @@
  *     consumes expired+pending_deletion rows; the result therefore reports
  *     `payloadsPendingDeletion`, never a deletion claim.
  *
- *     Reference authority for the artifact path includes artifact_run_receipts
- *     (an operation receipt attesting to these exact bytes) and the
- *     artifact_registry.supersedes_artifact_id lineage edge (a successor still
- *     pointing at this predecessor). Both are fail-closed like every other
- *     authority: unreadable means unverified, never unreferenced.
+ *     LIVE REFERENCES vs HISTORICAL TOMBSTONES. Reference authority for the
+ *     artifact path includes artifact_run_receipts and the
+ *     supersedes_artifact_id lineage edge — but both are PERMANENT records
+ *     that nothing ever deletes, so treating their mere existence as a live
+ *     reference makes every promoted pointer uncollectable forever. That is
+ *     not hypothetical: it made the superseded_pointer class completely inert,
+ *     because a retired v1 is blocked both by its own immortal receipt and by
+ *     v2's forward edge.
+ *
+ *     The distinction this lane draws: a receipt is live only while the
+ *     artifact it attests to is still in service, and a lineage edge protects
+ *     the predecessor ROW (via the NO ACTION FK) rather than its BYTES. After
+ *     collection the receipt and the edge both still resolve — now to a row
+ *     carrying a payload_deleted_at tombstone. Metadata lineage survives; the
+ *     bytes do not. Both branches remain fail-closed on availability:
+ *     unreadable means unverified, never unreferenced.
  *
  * FAIL-CLOSED reference verification:
  *   Before any candidate is verified, a batch-level to_regclass() probe
@@ -78,7 +93,13 @@
  *   produces ZERO new effects because every mutation is guarded by a state
  *   predicate in the WHERE clause and counters increment only on RETURNING:
  *     - memory: `WHERE id = $1 AND forgotten_at IS NULL RETURNING id`
- *     - artifact: `WHERE id = $1 AND lifecycle_state = 'generated' RETURNING id`
+ *     - artifact mark: `WHERE id = $1 AND retention_marked_at IS NULL`
+ *     - artifact expiry: `WHERE id = $1 AND lifecycle_state IN
+ *       ('generated','superseded') AND retention_grace_until <= now()`
+ *   Each candidate additionally runs inside its own SAVEPOINT: PostgreSQL
+ *   aborts the whole transaction on a failed statement, so a per-row try/catch
+ *   without one would swallow 25P02 for every later row and let COMMIT
+ *   silently degrade to ROLLBACK while the counters still reported success.
  *   A cursor would be wrong here: retention has no event stream to consume,
  *   and advancing a position would HIDE rows that became referenced between
  *   runs (a reference can appear after a candidate was scanned-and-skipped).
@@ -242,7 +263,12 @@ WHERE project_slug = $1
     OR (
       lifecycle_state = 'superseded'
       AND artifact_type = 'canonical_pointer'
-      AND updated_at < now() - ($4::int * INTERVAL '1 day')
+      -- superseded_at, never updated_at: the mark/unmark writes touch
+      -- updated_at, so gating on it would let this lane reset the very clock
+      -- it is reading and charge a re-referenced row a second full age window
+      -- on top of a fresh grace window.
+      AND superseded_at IS NOT NULL
+      AND superseded_at < now() - ($4::int * INTERVAL '1 day')
     )
   )
 ORDER BY created_at ASC
@@ -361,13 +387,20 @@ SELECT 1 FROM (
       AND s.artifact_path = $2
     LIMIT 1)
   UNION ALL
-  -- A run receipt binds operation identity to THIS artifact id. The FK is
-  -- ON DELETE SET NULL, so deleting the artifact row would not break the
-  -- receipt — but the receipt is only a usable audit record while the bytes
-  -- it attests to still exist. An unexpired receipt therefore blocks payload
-  -- collection; the receipt outliving the payload is the tombstone case, and
-  -- that transition must be a decision this lane makes, not a silent
-  -- side effect of collecting a payload someone is still pointing at.
+  -- A run receipt binds operation identity to THIS artifact id, and it is
+  -- PERMANENT: nothing in production deletes from artifact_run_receipts, and
+  -- 2026-08-25 states the receipt "is a tombstone — it survives retention
+  -- deletion of the artifact body" with ON DELETE SET NULL precisely so it
+  -- outlives the artifact.
+  --
+  -- So a receipt is only a LIVE reference while the artifact it attests to is
+  -- itself live. Treating every receipt as a live reference would mean every
+  -- pointer ever promoted is permanently uncollectable — which is exactly the
+  -- defect that made the superseded_pointer class inert: a retired v1 was
+  -- blocked forever by its own immortal receipt. The lifecycle_state join
+  -- below separates "a receipt for an artifact still in service" (protect the
+  -- bytes) from "a historical receipt for a retired artifact" (metadata
+  -- survives, the bytes do not).
   --
   -- Deliberately NOT gated on project: artifact_run_receipts.project_id is
   -- TEXT with no FK and is written from a caller-supplied value that is a
@@ -377,17 +410,33 @@ SELECT 1 FROM (
   -- in a fail-closed lane. artifact_registry.id is a PRIMARY KEY, so matching
   -- artifact_id alone is already exact; a cross-project id collision is
   -- impossible, and over-matching would only ever retain too much.
-  (SELECT 1 FROM artifact_run_receipts
-    WHERE artifact_id = $1
+  (SELECT 1 FROM artifact_run_receipts r
+    JOIN artifact_registry a ON a.id = r.artifact_id
+    WHERE r.artifact_id = $1
+      AND a.lifecycle_state NOT IN ('superseded', 'expired')
     LIMIT 1)
   UNION ALL
-  -- Version lineage: fk_artifact_registry_supersedes is default NO ACTION, so
-  -- a predecessor row cannot be deleted while a successor points at it. The
-  -- bytes deserve the same protection as the row — collecting a superseded
-  -- predecessor's payload while its successor still references it leaves a
-  -- lineage edge pointing at content that no longer exists.
-  (SELECT 1 FROM artifact_registry
-    WHERE project_slug = $3 AND supersedes_artifact_id = $1
+  -- Version lineage. fk_artifact_registry_supersedes is default NO ACTION, so
+  -- a predecessor ROW cannot be deleted while a successor points at it — and
+  -- that FK is the whole protection the lineage needs, because this lane never
+  -- deletes rows. It collects BYTES.
+  --
+  -- A successor does not read its predecessor's bytes; it has its own. The
+  -- edge is metadata, and it is permanent, so blocking byte collection on its
+  -- mere existence retains every superseded predecessor's payload forever —
+  -- the second of the two permanent blocks that made superseded_pointer inert.
+  -- After collection the edge still resolves, now to a row carrying a
+  -- payload_deleted_at tombstone: lineage intact, disposition explicit,
+  -- bytes reclaimed. That is exactly the tombstone contract.
+  --
+  -- What this branch DOES still guard: a successor pointing at a predecessor
+  -- that is somehow NOT retired. That is an inconsistent state (supersession
+  -- always retires the predecessor), so fail closed and keep the bytes.
+  (SELECT 1 FROM artifact_registry successor
+    JOIN artifact_registry predecessor ON predecessor.id = successor.supersedes_artifact_id
+    WHERE successor.project_slug = $3
+      AND successor.supersedes_artifact_id = $1
+      AND predecessor.lifecycle_state NOT IN ('superseded', 'expired')
     LIMIT 1)
 ) refs
 LIMIT 1
@@ -432,6 +481,11 @@ export const SUPERSEDED_POINTER_MIN_AGE_DAYS = 7;
  * Guarded by `retention_marked_at IS NULL` so a concurrent runner's mark is
  * not overwritten with a fresh, longer boundary — re-marking would let a
  * hot-looping worker push the boundary out forever and starve collection.
+ *
+ * This touches updated_at, which is safe only because the superseded
+ * candidacy gate reads `superseded_at` instead. The unmark deliberately does
+ * NOT touch updated_at either, so nothing this lane writes can move a
+ * candidacy clock it also reads.
  */
 const ARTIFACT_MARK_SQL = `
 UPDATE artifact_registry
@@ -454,8 +508,7 @@ RETURNING id
 const ARTIFACT_UNMARK_SQL = `
 UPDATE artifact_registry
 SET retention_marked_at = NULL,
-    retention_grace_until = NULL,
-    updated_at = now()
+    retention_grace_until = NULL
 WHERE id = $1 AND retention_marked_at IS NOT NULL
 RETURNING id
 `;
@@ -492,12 +545,26 @@ function artifactEventId(artifactId: string): string {
   return `artevt_retention:${artifactId}:expired`;
 }
 
-/** Map a thrown error to ONE stable, secret-free code (never the message). */
+/** PostgreSQL SQLSTATE for undefined_table. */
+const SQLSTATE_UNDEFINED_TABLE = '42P01';
+
+/**
+ * Map a thrown error to ONE stable, secret-free code (never the message).
+ *
+ * Gated on SQLSTATE, not on message substrings. PostgreSQL quotes the RELATION
+ * name in constraint-violation messages too ("new row for relation
+ * \"artifact_registry\" violates check constraint ..."), so a substring scan
+ * reported every CHECK violation on a reference table as a missing table —
+ * pointing an operator at "schema was never applied" when the truth was "the
+ * code wrote something the schema forbids". Those demand opposite responses.
+ */
 function stableErrorCode(err: unknown): string {
-  // Table-missing is a known, codeable condition; everything else is opaque.
-  const msg = err instanceof Error ? err.message : String(err);
-  for (const table of ALL_REFERENCE_TABLES) {
-    if (msg.includes(`"${table}"`)) return `reference_table_missing:${table}`;
+  const code = (err as { code?: unknown } | null)?.code;
+  if (code === SQLSTATE_UNDEFINED_TABLE) {
+    const msg = err instanceof Error ? err.message : String(err);
+    for (const table of ALL_REFERENCE_TABLES) {
+      if (msg.includes(`"${table}"`)) return `reference_table_missing:${table}`;
+    }
   }
   return 'retention_error';
 }
@@ -572,6 +639,7 @@ export async function projectPendingRetention(opts: {
         for (const row of memRows) {
           const id = String(row.id);
           scanned++;
+          await client.query('SAVEPOINT retention_row');
           try {
             const ref = await client.query(MEMORY_REFERENCED_SQL, [projectId, id]);
             if (ref.rows && ref.rows.length > 0) {
@@ -584,7 +652,10 @@ export async function projectPendingRetention(opts: {
             const updated = await client.query(MEMORY_FORGET_SQL, [id]);
             if (updated.rows && updated.rows.length > 0) forgotten++;
           } catch (err) {
+            await client.query('ROLLBACK TO SAVEPOINT retention_row').catch(() => undefined);
             errors.push(stableErrorCode(err));
+          } finally {
+            await client.query('RELEASE SAVEPOINT retention_row').catch(() => undefined);
           }
         }
       } else {
@@ -624,6 +695,11 @@ export async function projectPendingRetention(opts: {
           const jobType = row.job_type ? String(row.job_type) : 'executor_jobs';
           const path = row.path ? String(row.path) : '';
           scanned++;
+          // Per-row SAVEPOINT. Without it the catch below is an illusion: in
+          // PostgreSQL a failed statement aborts the whole transaction, so
+          // every later row raises 25P02 and COMMIT silently degrades to
+          // ROLLBACK while the in-memory counters still report success.
+          await client.query('SAVEPOINT retention_row');
           try {
             const ref = await client.query(ARTIFACT_REFERENCED_SQL, [id, path, projectId]);
             if (ref.rows && ref.rows.length > 0) {
@@ -650,7 +726,13 @@ export async function projectPendingRetention(opts: {
               payloadsPendingDeletion++;
             }
           } catch (err) {
+            // Undo only THIS row's partial work, then keep the batch alive.
+            await client.query('ROLLBACK TO SAVEPOINT retention_row').catch(() => undefined);
             errors.push(stableErrorCode(err));
+          } finally {
+            // `continue` above skips the try's tail, so the release belongs in
+            // finally or savepoints would accumulate for the whole batch.
+            await client.query('RELEASE SAVEPOINT retention_row').catch(() => undefined);
           }
         }
 
@@ -660,6 +742,7 @@ export async function projectPendingRetention(opts: {
           const path = row.path ? String(row.path) : '';
           const retentionClass = String(row.retention_class ?? 'expired_intermediate');
           scanned++;
+          await client.query('SAVEPOINT retention_row');
           try {
             const ref = await client.query(ARTIFACT_REFERENCED_SQL, [id, path, projectId]);
             if (ref.rows && ref.rows.length > 0) {
@@ -670,7 +753,10 @@ export async function projectPendingRetention(opts: {
             const markedRow = await client.query(ARTIFACT_MARK_SQL, [id, retentionClass, graceDays]);
             if (markedRow.rows && markedRow.rows.length > 0) marked++;
           } catch (err) {
+            await client.query('ROLLBACK TO SAVEPOINT retention_row').catch(() => undefined);
             errors.push(stableErrorCode(err));
+          } finally {
+            await client.query('RELEASE SAVEPOINT retention_row').catch(() => undefined);
           }
         }
       } else {

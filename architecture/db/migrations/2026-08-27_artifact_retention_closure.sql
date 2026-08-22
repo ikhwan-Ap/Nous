@@ -63,6 +63,26 @@ EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 
 -- ------------------------------------------------------------
+-- Supersession clock
+-- ------------------------------------------------------------
+-- When a pointer version was retired. The superseded candidacy gate needs an
+-- age, and `updated_at` cannot supply it: retention's own mark/unmark writes
+-- touch `updated_at`, so a row that briefly regained a reference would have
+-- its candidacy clock reset by the very lane evaluating it — waiting a second
+-- full age window on top of a fresh grace window. A dedicated column is
+-- written once, at supersession, and never by the retention lane.
+--
+-- Backfilled from updated_at for rows already superseded (their retirement is
+-- the last thing that touched them, and 2026-08-24's own retirement UPDATE set
+-- it). NULL for everything else: only a superseded row has a retirement time.
+ALTER TABLE artifact_registry
+  ADD COLUMN IF NOT EXISTS superseded_at TIMESTAMPTZ;
+
+UPDATE artifact_registry
+SET superseded_at = updated_at
+WHERE lifecycle_state = 'superseded' AND superseded_at IS NULL;
+
+-- ------------------------------------------------------------
 -- Explicit retention class
 -- ------------------------------------------------------------
 -- Class policy was implicit in THREE unsynchronized TS copies (the

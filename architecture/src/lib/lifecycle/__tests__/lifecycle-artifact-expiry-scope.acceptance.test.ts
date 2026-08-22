@@ -14,6 +14,16 @@
  *  2. `getArtifactDetail(id)` looked artifacts up by primary key alone. The
  *     evidence spec forbids cross-project evidence leakage, so an id from
  *     another project must resolve to null under the trusted slug.
+ *  3. `superseded_pointer` retention was structurally INERT. Every promoted
+ *     canonical pointer carries a permanent `artifact_run_receipts` row bound
+ *     to its own artifact_id, and its successor permanently references it via
+ *     `supersedes_artifact_id`. Treating both as live references meant a
+ *     superseded predecessor was `skippedReferenced` on every run, forever —
+ *     the class collected nothing while claiming to bound byte growth. A
+ *     mock-backed test cannot see this: it asserts on generated SQL text, and
+ *     the SQL is identical whether the branch protects a live artifact or
+ *     blocks every pointer ever promoted. Only a real dataset with a real
+ *     receipt and a real lineage edge exposes it.
  */
 
 import assert from 'node:assert/strict';
@@ -251,5 +261,133 @@ test('artifact detail resolves only within the trusted project scope', {
     await dropProject(observer, ownId, ownSlug);
     await dropProject(observer, otherId, otherSlug);
     await observer.end().catch(() => undefined);
+  }
+});
+
+/**
+ * Seed the exact shape the live promotion path produces: two versions of ONE
+ * canonical pointer, the predecessor retired to 'superseded' with the
+ * successor's forward lineage edge, and a permanent run receipt bound to each
+ * version's own artifact_id (promoteVerifiedArtifact writes one per promotion).
+ */
+async function seedSupersededPointerPair(client: pg.Client, opts: {
+  projectId: string;
+  projectSlug: string;
+  v1: string;
+  v2: string;
+  pointer: string;
+  v1Path: string;
+  v2Path: string;
+}): Promise<void> {
+  await client.query('INSERT INTO projects (id, slug, name) VALUES ($1, $2, $3)', [
+    opts.projectId, opts.projectSlug, `E1 superseded ${opts.projectSlug}`,
+  ]);
+  const insert = (id: string, state: string, path: string, supersedes: string | null) => client.query(
+    `INSERT INTO artifact_registry
+       (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state,
+        path, digest, size_bytes, retention_until, supersedes_artifact_id)
+     VALUES ($1, $2, $3, $1, 'lifecycle', 'canonical_pointer', $4, $5, $6, 16, NULL, $7)`,
+    [id, opts.projectId, opts.projectSlug, state, path, `digest-${id}`, supersedes],
+  );
+  await insert(opts.v1, 'superseded', opts.v1Path, null);
+  await insert(opts.v2, 'promoted', opts.v2Path, opts.v1);
+  // Receipts bind to the artifact id and are NEVER deleted in production: the
+  // 2026-08-25 migration makes them survive body deletion on purpose.
+  for (const id of [opts.v1, opts.v2]) {
+    await client.query(
+      `INSERT INTO artifact_run_receipts
+         (id, project_id, operation_idempotency_key, validated_input_digest, artifact_id)
+       VALUES ($1, $2, $3, $4, $5)`,
+      // project_id is the projects.id UUID here — NOT the slug retention passes.
+      [`rcpt_${id}`, opts.projectId, `evt_${id}`, `sha256:${'a'.repeat(64)}`, id],
+    );
+  }
+}
+
+test('a superseded canonical pointer is collectable despite its own receipt and lineage edge', {
+  skip,
+}, async () => {
+  assert.ok(databaseUrl);
+  const suffix = randomUUID().slice(0, 8);
+  const projectId = randomUUID();
+  const projectSlug = `e1-sup-${suffix}`;
+  const v1 = `e1-sup-v1-${suffix}`;
+  const v2 = `e1-sup-v2-${suffix}`;
+  const nousRoot = join(tmpdir(), `nous-e1-sup-${suffix}`);
+  const v1Rel = join('projects', projectSlug, 'runtime', 'evidence', 'report-v1.md');
+  const v2Rel = join('projects', projectSlug, 'runtime', 'evidence', 'report-v2.md');
+  const v1Abs = join(nousRoot, v1Rel);
+  const v2Abs = join(nousRoot, v2Rel);
+  mkdirSync(dirname(v1Abs), { recursive: true });
+  writeFileSync(v1Abs, `superseded v1 ${suffix}\n`, 'utf8');
+  writeFileSync(v2Abs, `current v2 ${suffix}\n`, 'utf8');
+
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  await observer.connect();
+  try {
+    await seedSupersededPointerPair(observer, {
+      projectId, projectSlug, v1, v2,
+      pointer: `nous://project/${projectSlug}/runtime/report.md`,
+      v1Path: v1Abs, v2Path: v2Abs,
+    });
+    // Age the predecessor past the superseded candidacy gate.
+    await observer.query(
+      "UPDATE artifact_registry SET superseded_at = now() - INTERVAL '90 days' WHERE id = $1",
+      [v1],
+    );
+
+    // First scan: v1 must become a MARKED candidate. Before the fix it was
+    // skippedReferenced here — blocked by its own receipt and by v2's edge.
+    const first = await projectPendingRetention({ projectId: projectSlug, databaseUrl, limit: 10 });
+    assert.ok(first.ok, `retention failed: ${JSON.stringify(first)}`);
+    assert.deepEqual(first.errors, []);
+    assert.equal(first.marked, 1, 'a superseded predecessor must be collectable');
+    assert.equal(first.skippedReferenced, 0, 'its own receipt/lineage must not block it forever');
+
+    const marked = await observer.query(
+      'SELECT retention_class FROM artifact_registry WHERE id = $1', [v1]);
+    assert.equal(marked.rows[0]?.retention_class, 'superseded_pointer');
+
+    // The CURRENT version must never be touched.
+    const v2State = await observer.query(
+      `SELECT lifecycle_state, retention_marked_at FROM artifact_registry WHERE id = $1`, [v2]);
+    assert.equal(v2State.rows[0]?.lifecycle_state, 'promoted');
+    assert.equal(v2State.rows[0]?.retention_marked_at, null, 'the live pointer is not a candidate');
+
+    // Second scan past the boundary expires v1 only.
+    await observer.query(
+      "UPDATE artifact_registry SET retention_grace_until = now() - INTERVAL '1 hour' WHERE id = $1", [v1]);
+    const second = await projectPendingRetention({ projectId: projectSlug, databaseUrl, limit: 10 });
+    assert.ok(second.ok);
+    assert.equal(second.expiredRegistry, 1);
+    assert.equal(second.payloadsPendingDeletion, 1);
+
+    const janitor = await projectPendingPayloadDeletion({
+      projectId: projectSlug, nousRoot, databaseUrl, limit: 10 });
+    assert.ok(janitor.ok, `janitor failed: ${JSON.stringify(janitor)}`);
+    assert.deepEqual(janitor.errors, []);
+    assert.equal(janitor.payloadsDeleted, 1);
+    assert.equal(existsSync(v1Abs), false, 'superseded bytes are collected');
+    assert.equal(existsSync(v2Abs), true, 'the current version keeps its bytes');
+
+    // Metadata lineage and the receipt tombstone SURVIVE the body deletion.
+    const lineage = await observer.query(
+      'SELECT supersedes_artifact_id FROM artifact_registry WHERE id = $1', [v2]);
+    assert.equal(lineage.rows[0]?.supersedes_artifact_id, v1, 'lineage edge is preserved');
+    const receipts = await observer.query(
+      'SELECT artifact_id FROM artifact_run_receipts WHERE artifact_id = $1', [v1]);
+    assert.equal(receipts.rows.length, 1, 'the receipt outlives the payload — that is its purpose');
+    const tomb = await observer.query(
+      `SELECT payload_deleted_reason, path, digest FROM artifact_registry WHERE id = $1`, [v1]);
+    assert.equal(tomb.rows[0]?.payload_deleted_reason, 'retention_payload_janitor');
+    assert.ok(tomb.rows[0]?.digest, 'digest identity survives for audit');
+  } finally {
+    await observer.query('DELETE FROM artifact_run_receipts WHERE project_id = $1', [projectId]).catch(() => undefined);
+    await observer.query(
+      'UPDATE artifact_registry SET supersedes_artifact_id = NULL WHERE project_slug = $1', [projectSlug],
+    ).catch(() => undefined);
+    await dropProject(observer, projectId, projectSlug);
+    await observer.end().catch(() => undefined);
+    rmSync(nousRoot, { recursive: true, force: true });
   }
 });

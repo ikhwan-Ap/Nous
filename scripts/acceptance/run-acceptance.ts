@@ -171,6 +171,13 @@ export const APPLIED_SCHEMA_MANIFEST: {
     { table: 'artifact_registry', column: 'retention_grace_until' },
     { table: 'artifact_registry', column: 'retention_class' },
     { table: 'artifact_registry', column: 'payload_deleted_at' },
+    // The janitor writes this on every collection and it carries the CHECK
+    // that keeps the tombstone reason bounded; a no-op migration would leave
+    // payload_deleted_at present but the tombstone unwritable.
+    { table: 'artifact_registry', column: 'payload_deleted_reason' },
+    // The superseded candidacy clock. Without it the superseded_pointer class
+    // silently selects nothing (the predicate requires it NOT NULL).
+    { table: 'artifact_registry', column: 'superseded_at' },
   ],
 };
 

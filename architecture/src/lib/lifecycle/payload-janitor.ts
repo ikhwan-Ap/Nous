@@ -188,11 +188,22 @@ WHERE id = $1 AND payload_deleted_at IS NULL
 RETURNING id
 `;
 
-/** Stable, secret-free error code for the janitor lane. */
+/**
+ * Stable, secret-free error code for the janitor lane.
+ *
+ * SQLSTATE-gated for the same reason as the retention lane: a CHECK violation
+ * (23514) also quotes the relation name, so a bare substring scan misreports
+ * "your write violated a constraint" as "your authority table is missing".
+ */
+const SQLSTATE_UNDEFINED_TABLE = '42P01';
+
 function janitorErrorCode(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err);
-  for (const table of ARTIFACT_REFERENCE_TABLES) {
-    if (msg.includes('"' + table + '"')) return missingTableCode(table);
+  const code = (err as { code?: unknown } | null)?.code;
+  if (code === SQLSTATE_UNDEFINED_TABLE) {
+    const msg = err instanceof Error ? err.message : String(err);
+    for (const table of ARTIFACT_REFERENCE_TABLES) {
+      if (msg.includes('"' + table + '"')) return missingTableCode(table);
+    }
   }
   return 'payload_janitor_error';
 }
@@ -330,6 +341,12 @@ export async function projectPendingPayloadDeletion(opts: {
           const jobType = row.job_type ? String(row.job_type) : 'executor_jobs';
           const path = row.path ? String(row.path) : '';
           scanned++;
+          // Per-row SAVEPOINT: a failed statement aborts the whole PostgreSQL
+          // transaction, so without this the per-row catch would swallow 25P02
+          // for every remaining row and COMMIT would silently ROLLBACK.
+          // Filesystem unlinks are NOT undone by the rollback — see the module
+          // header's TOCTOU note; the savepoint protects DB consistency only.
+          await client.query('SAVEPOINT janitor_row');
           try {
             const ref = await client.query(ARTIFACT_REFERENCED_SQL, [id, path, projectId]);
             if (ref.rows && ref.rows.length > 0) {
@@ -389,7 +406,12 @@ export async function projectPendingPayloadDeletion(opts: {
               payloadStatus === 'deleted' ? 'retention_payload_janitor' : 'already_absent',
             ]);
           } catch (err) {
+            await client.query('ROLLBACK TO SAVEPOINT janitor_row').catch(() => undefined);
             errors.push(janitorErrorCode(err));
+          } finally {
+            // `continue` in the referenced / not-contained paths skips the
+            // try's tail, so release in finally or savepoints accumulate.
+            await client.query('RELEASE SAVEPOINT janitor_row').catch(() => undefined);
           }
         }
       }

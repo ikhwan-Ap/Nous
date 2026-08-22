@@ -36,6 +36,8 @@ function fakeClient(handlers: Handlers, opts: { eventResult?: { rows: any[] } } 
       calls.push(call);
       const trimmed = sql.trim();
       if (trimmed === 'BEGIN' || trimmed === 'COMMIT' || trimmed === 'ROLLBACK') return { rows: [] };
+      // Per-row savepoint scaffolding: recorded but never routed to a handler.
+      if (/^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) /.test(trimmed)) return { rows: [] };
       if (trimmed === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
       if (/^SELECT pg_advisory_xact_lock/.test(trimmed)) return { rows: [] };
       for (const handler of handlers) {
