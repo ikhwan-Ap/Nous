@@ -345,7 +345,9 @@ async function listProjectsWithProfiles(databaseUrl: string, nousRoot: string) {
     if (existing && existing.rootExists === true) merged.rootExists = true;
     bySlug.set(String(project.slug), merged);
   }
-  return [...bySlug.values()].sort((a, b) => String(a.name || a.label || a.slug).localeCompare(String(b.name || b.label || b.slug)));
+  const projects = [...bySlug.values()].sort((a, b) => String(a.name || a.label || a.slug).localeCompare(String(b.name || b.label || b.slug)));
+  // Only this provider knows whether the counts came from a live database.
+  return { projects, topicCountsAvailable: dbAvailable };
 }
 
 function detectProjectStackAtRoot(root: string) {

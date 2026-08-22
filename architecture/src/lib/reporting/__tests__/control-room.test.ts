@@ -130,6 +130,45 @@ test('readAuditEventsResult reports absent, ready, and unreadable ledger states 
   assert.equal(readAuditEventsResult(brokenParent, 5).state, 'unreadable');
 });
 
+test('readAuditEventsResult treats a non-directory nousRoot as unreadable, never absent', () => {
+  // Absent is only legitimate under a real root; missing/file/invalid roots are unreadable.
+  const parent = mkdtempSync(join(tmpdir(), 'nous-ledger-root-'));
+
+  assert.equal(readAuditEventsResult(join(parent, 'no-such-root'), 5).state, 'unreadable');
+
+  const fileRoot = join(parent, 'root-is-a-file');
+  writeFileSync(fileRoot, 'not a directory');
+  assert.equal(readAuditEventsResult(fileRoot, 5).state, 'unreadable');
+
+  assert.equal(readAuditEventsResult('', 5).state, 'unreadable');
+
+  // A real empty root still reports a legitimately absent ledger.
+  assert.deepEqual(readAuditEventsResult(mkdtempSync(join(tmpdir(), 'nous-ledger-realroot-')), 5), { state: 'absent', events: [] });
+});
+
+test('ledger entries written by older versions never retain their legacy raw body', () => {
+  // Older versions persisted `raw` on malformed lines; reading must strip it everywhere.
+  const root = mkdtempSync(join(tmpdir(), 'nous-ledger-legacyraw-'));
+  mkdirSync(join(root, 'projects', 'demo', 'runtime', 'audit'), { recursive: true });
+  writeFileSync(join(root, 'projects', 'demo', 'runtime', 'audit', 'ledger.jsonl'),
+    `${JSON.stringify({ malformed: true, raw: '{"secretToken":"sk-live-legacy-leak"' })}\n`
+    + `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', source: 'test', eventType: 'a', severity: 'low', summary: 'kept' })}\n`);
+
+  const events = readAuditEvents(root, 5, 'demo');
+  assert.equal(events.length, 2);
+  assert.ok(events.every((event) => event.raw === undefined));
+  assert.doesNotMatch(JSON.stringify(events), /sk-live-legacy-leak/);
+  // Unrelated fields stay intact and unmutated.
+  assert.equal(events.find((event) => event.summary === 'kept')?.eventType, 'a');
+  assert.equal(events.find((event) => event.malformed === true)?.malformed, true);
+
+  // The aggregate rewrite must not carry the legacy field back to disk either.
+  writeAuditEvent(root, { source: 'test', eventType: 'health', projectSlug: 'demo', severity: 'low', summary: 'ok' });
+  const aggregate = readFileSync(join(root, 'audit', 'ledger.jsonl'), 'utf8');
+  assert.doesNotMatch(aggregate, /sk-live-legacy-leak/);
+  assert.doesNotMatch(aggregate, /"raw"/);
+});
+
 test('readAuditEvents marks malformed lines without echoing the raw body', () => {
   const root = mkdtempSync(join(tmpdir(), 'nous-ledger-malformed-'));
   mkdirSync(join(root, 'audit'), { recursive: true });

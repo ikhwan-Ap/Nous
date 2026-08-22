@@ -103,6 +103,11 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
   if (req.method === 'GET' && (path === '/api/audit/events' || path.startsWith('/api/audit/events?'))) {
     const url = new URL(path, 'http://localhost');
     const limit = Number(url.searchParams.get('limit') || '50');
+    // A non-finite limit slips past the 500 cap and would return the whole ledger.
+    if (!Number.isFinite(limit)) {
+      json(req, res, ctx, 400, { state: 'unavailable', reason: 'invalid_limit', events: [] });
+      return true;
+    }
     const rawSlug = url.searchParams.get('projectSlug') || undefined;
     if (rawSlug !== undefined && !isValidProjectSlug(rawSlug)) {
       json(req, res, ctx, 400, { state: 'unavailable', reason: 'invalid_project_slug', events: [] });

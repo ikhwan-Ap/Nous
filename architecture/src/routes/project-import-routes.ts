@@ -13,7 +13,7 @@ export interface ProjectImportRoutesContext {
   controlRoomDbUnavailable: (err: unknown) => boolean;
   projectLabel: (slug: string) => string;
   detectProjectStack: (nousRoot: string, projectSlug: string) => unknown;
-  listControlRoomProjects: (databaseUrl: string, nousRoot: string) => Promise<unknown[]>;
+  listControlRoomProjects: (databaseUrl: string, nousRoot: string) => Promise<unknown[] | { projects: unknown[]; topicCountsAvailable?: boolean }>;
   projectsRoot?: (nousRoot: string) => string;
   validateProjectImport: (body: unknown) => any;
   validateProjectPathImport: (body: unknown) => any;
@@ -33,8 +33,11 @@ export async function routeProjectImport(req: IncomingMessage, res: ServerRespon
   if (req.method === 'GET' && (path === '/api/projects' || path.startsWith('/api/projects?'))) {
     try {
       // The static project list stays legitimate; only DB-derived topic counts degrade.
-      const projects = await ctx.listControlRoomProjects(ctx.databaseUrl, ctx.nousRoot) as Array<Record<string, unknown>>;
-      const counted = projects.every((project) => typeof project.topicCount === 'number');
+      const listed = await ctx.listControlRoomProjects(ctx.databaseUrl, ctx.nousRoot);
+      const result = Array.isArray(listed) ? { projects: listed, topicCountsAvailable: undefined } : listed;
+      const projects = result.projects as Array<Record<string, unknown>>;
+      // Availability is the provider's to report: an empty list satisfies every() vacuously.
+      const counted = result.topicCountsAvailable ?? (projects.length > 0 && projects.every((project) => typeof project.topicCount === 'number'));
       json(req, res, ctx, 200, {
         projects,
         projectsRoot: ctx.projectsRoot?.(ctx.nousRoot),
