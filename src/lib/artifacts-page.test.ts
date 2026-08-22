@@ -221,7 +221,39 @@ test('f3: detail generation must bump inside openDetail and guard finally', () =
 });
 
 test('f4: list catch must NOT clear prior artifacts on transient error', () => {
-  assert.doesNotMatch(PAGE, /setArtifacts\(\[\]\)/, 'list catch must NOT call setArtifacts([]); preserve valid prior data');
+  // Narrowed to the catch block only. A whole-file ban on setArtifacts([]) is
+  // wrong: the project-change reset MUST clear the list (see f12). What must
+  // never happen is the CATCH clearing it, because a same-project transient
+  // failure should keep the last good rows on screen.
+  const catchBlock = PAGE.match(/\}\s*catch\s*\(err: unknown\)\s*\{[\s\S]*?\n    \} finally/);
+  assert.ok(catchBlock, 'loadArtifacts catch block must exist');
+  assert.doesNotMatch(
+    catchBlock[0],
+    /setArtifacts\(\[\]\)/,
+    'list catch must NOT call setArtifacts([]); a same-project transient failure preserves prior data',
+  );
+});
+
+test('f12: project change must clear artifacts so a failed fetch cannot show the prior project', () => {
+  // BLOCKER: the reset effect cleared detail/selection but not the list. After
+  // an A→B switch whose B fetch fails, the catch preserves "prior data" — which
+  // is project A's rows — and they render under project B with a B header.
+  // Cross-project evidence bleed. The reset must clear artifacts too, so a
+  // failed B fetch renders Unavailable against an empty list, never A's rows.
+  const resetEffect = PAGE.match(/useEffect\(\(\)\s*=>\s*\{[^}]*setDetail\(null\)[^}]*\},\s*\[activeProject\]\);/);
+  assert.ok(resetEffect, 'the activeProject reset effect must exist');
+  assert.match(
+    resetEffect[0],
+    /setArtifacts\(\[\]\)/,
+    'the activeProject reset effect must clear artifacts so prior-project rows cannot render under a new project',
+  );
+  // And it must drop the stale query verdict with them: rows and their status
+  // have to move together or an empty list inherits the old projects verdict.
+  assert.match(
+    resetEffect[0],
+    /setQueryStatus\(['"]loading['"]\)|setQueryStatus\(['"]idle['"]\)/,
+    'the reset must also drop the prior project query verdict',
+  );
 });
 
 test('f5: authoritative queryStatus distinct from dismissible error', () => {
@@ -232,6 +264,11 @@ test('f5: authoritative queryStatus distinct from dismissible error', () => {
 test('f6: table row must not be an interactive button with nested Button', () => {
   assert.doesNotMatch(PAGE, /role=["']button["']/, 'no role=button on table rows (semantically invalid on <tr>)');
   assert.doesNotMatch(PAGE, /aria-pressed/, 'no aria-pressed on rows (activation opens a dialog, not a toggle)');
+  // aria-selected is only valid where the role supports it (option, tab, or a
+  // row inside a grid/treegrid). A plain <tr> in a static table has role=row
+  // WITHOUT selection support, so aria-selected there is invalid ARIA that
+  // screen readers may announce misleadingly. Selection is conveyed visually.
+  assert.doesNotMatch(PAGE, /aria-selected/, 'no aria-selected on a plain <tr> (role=row does not support it outside a grid)');
   const rowMatch = PAGE.match(/<tr[\s\S]*?>/g);
   if (rowMatch) {
     for (const tag of rowMatch) {
