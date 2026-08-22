@@ -9,7 +9,8 @@
  *    authority.
  *  - A SUPERSEDES transition preserves predecessor/rationale, activates the
  *    replacement, and invalidates exactly the graph-reachable dependents.
- *  - Unknown predecessors and dependency cycles fail closed before any write.
+ *  - Unknown predecessors, supersession-chain cycles, and dependency-graph
+ *    cycles reachable from the superseded decision fail closed before any write.
  *  - Recall returns the active authority plus an auditable predecessor chain;
  *    superseded decisions are never served as current.
  */
@@ -98,15 +99,57 @@ export function parseRatifiedDecisionPayload(payload: unknown): ParsedRatifiedDe
   return { ok: true, decision: { decisionId, rationale, supersedesId, dependents } };
 }
 
+/** Optional explicit traversal bounds. Omitted bounds stay unbounded. */
+export type DependencyTraversalBounds = {
+  /** Maximum dependency hops from the root; the root itself is depth 0. Leaf edges consume a hop. */
+  maxDepth?: number;
+  /** Maximum number of invalidated dependents admitted. */
+  maxNodes?: number;
+};
+
+export type ReachableDependents =
+  | { ok: true; invalidated: StaleDependent[] }
+  | { ok: false; error: string };
+
+/** Cycle paths are reported truncated so an error string stays bounded. */
+const MAX_REPORTED_CYCLE_NODES = 20;
+
+function formatCyclePath(cycle: string[]): string {
+  if (cycle.length <= MAX_REPORTED_CYCLE_NODES) return cycle.join('->');
+  const head = cycle.slice(0, MAX_REPORTED_CYCLE_NODES - 1);
+  return `${head.join('->')}->...(${cycle.length - MAX_REPORTED_CYCLE_NODES})->${cycle[cycle.length - 1]}`;
+}
+
+function validBound(value: number | undefined): boolean {
+  return value === undefined || (Number.isInteger(value) && value > 0);
+}
+
 /**
  * Deterministic reachability from one superseded decision through the
  * dependency graph. A decision-kind dependent is traversed transitively so
  * that dependents-of-dependents are invalidated exactly once.
+ *
+ * Fails closed on a dependency cycle reachable from the root and on exceeded
+ * explicit bounds — a truncated blast radius would under-invalidate and leave
+ * stale authority readable as current. A cycle outside the reachable set is
+ * not this traversal's concern and is ignored.
+ *
+ * The bounds cap the accepted *result*, not the work: cycle detection still
+ * walks the whole reachable subgraph before any bound is consulted. They are a
+ * correctness guard against an oversized blast radius, not a resource guard.
+ *
+ * ponytail: bounded pure traversal only; E5 typed vocabulary and
+ * paginated/resumable worker follow later.
  */
 export function collectReachableDependents(
   edges: DecisionDependencyEdge[],
   rootDecisionId: string,
-): StaleDependent[] {
+  bounds: DependencyTraversalBounds = {},
+): ReachableDependents {
+  if (!validBound(bounds.maxDepth) || !validBound(bounds.maxNodes)) {
+    return { ok: false, error: 'invalid_traversal_bounds' };
+  }
+
   const byAuthority = new Map<string, DecisionDependencyEdge[]>();
   for (const edge of edges) {
     const list = byAuthority.get(edge.decisionId) ?? [];
@@ -114,27 +157,84 @@ export function collectReachableDependents(
     byAuthority.set(edge.decisionId, list);
   }
   for (const list of byAuthority.values()) {
+    // localeCompare returns 0 for distinct strings (e.g. precomposed vs decomposed
+    // forms), so tie-break on raw code units to keep ordering total and deterministic.
     list.sort((left, right) =>
       left.dependentKind.localeCompare(right.dependentKind)
-      || left.dependentId.localeCompare(right.dependentId),
+      || left.dependentId.localeCompare(right.dependentId)
+      || (left.dependentId < right.dependentId ? -1 : left.dependentId > right.dependentId ? 1 : 0),
     );
   }
 
+  const decisionChildren = (id: string): string[] =>
+    (byAuthority.get(id) ?? []).filter((edge) => edge.dependentKind === 'decision').map((edge) => edge.dependentId);
+
+  const cycle = findDecisionCycle(rootDecisionId, decisionChildren);
+  if (cycle) return { ok: false, error: `dependency_cycle:${formatCyclePath(cycle)}` };
+
+  // The reachable subgraph is now known acyclic, so BFS terminates. Dependents
+  // are deduplicated per edge (kind, id, authority): one dependent reachable
+  // through two authorities stays two edges, as the worker's edge rows require.
   const seen = new Set<string>();
-  const queue: string[] = [rootDecisionId];
+  const expanded = new Set<string>([rootDecisionId]);
+  const queue: Array<{ decisionId: string; depth: number }> = [{ decisionId: rootDecisionId, depth: 0 }];
   const invalidated: StaleDependent[] = [];
 
   while (queue.length > 0) {
-    const current = queue.shift() as string;
-    for (const edge of byAuthority.get(current) ?? []) {
+    const current = queue.shift() as { decisionId: string; depth: number };
+    const depth = current.depth + 1;
+    for (const edge of byAuthority.get(current.decisionId) ?? []) {
       const key = `${edge.dependentKind}\0${edge.dependentId}\0${edge.decisionId}`;
       if (seen.has(key)) continue;
       seen.add(key);
+      if (bounds.maxDepth !== undefined && depth > bounds.maxDepth) {
+        return { ok: false, error: `dependency_depth_exceeded:${bounds.maxDepth}` };
+      }
+      if (bounds.maxNodes !== undefined && invalidated.length >= bounds.maxNodes) {
+        return { ok: false, error: `dependency_nodes_exceeded:${bounds.maxNodes}` };
+      }
       invalidated.push({ ...edge, state: STALE_REQUIRES_REVALIDATION });
-      if (edge.dependentKind === 'decision') queue.push(edge.dependentId);
+      if (edge.dependentKind !== 'decision' || expanded.has(edge.dependentId)) continue;
+      expanded.add(edge.dependentId);
+      queue.push({ decisionId: edge.dependentId, depth });
     }
   }
-  return invalidated;
+  return { ok: true, invalidated };
+}
+
+/**
+ * Iterative DFS over decision-kind edges reachable from `root`. Returns the
+ * first cycle path (first node repeats) or null. Iterative so a deep chain
+ * cannot overflow the stack; adjacency is pre-sorted, so the reported cycle
+ * does not depend on input edge order.
+ */
+function findDecisionCycle(root: string, childrenOf: (id: string) => string[]): string[] | null {
+  const states = new Map<string, 1 | 2>(); // 1=active 2=done
+  const path: string[] = [root];
+  const stack = [{ id: root, next: 0, children: childrenOf(root) }];
+  states.set(root, 1);
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (frame.next >= frame.children.length) {
+      states.set(frame.id, 2);
+      stack.pop();
+      path.pop();
+      continue;
+    }
+    const child = frame.children[frame.next];
+    frame.next += 1;
+    const state = states.get(child);
+    if (state === 2) continue;
+    if (state === 1) {
+      const start = path.indexOf(child);
+      return [...path.slice(start >= 0 ? start : 0), child];
+    }
+    states.set(child, 1);
+    path.push(child);
+    stack.push({ id: child, next: 0, children: childrenOf(child) });
+  }
+  return null;
 }
 
 /**
@@ -206,6 +306,7 @@ export function applySupersession(input: {
   edges: DecisionDependencyEdge[];
   replacement: RatifiedDecision;
   eventId: string;
+  bounds?: DependencyTraversalBounds;
   now?: () => Date;
 }): SupersessionApplication {
   const supersedesId = input.replacement.supersedesId;
@@ -248,8 +349,9 @@ export function applySupersession(input: {
     cursor = ancestorId ? byId.get(ancestorId) : undefined;
   }
 
-  const invalidated = collectReachableDependents(input.edges, supersedesId);
-  return { ok: true, replacement, predecessor, predecessorChain, invalidated };
+  const reachable = collectReachableDependents(input.edges, supersedesId, input.bounds);
+  if (!reachable.ok) return { ok: false, error: reachable.error };
+  return { ok: true, replacement, predecessor, predecessorChain, invalidated: reachable.invalidated };
 }
 
 export type AuthorityChainResolution =
