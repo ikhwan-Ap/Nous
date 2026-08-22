@@ -130,6 +130,79 @@ function deps(
   };
 }
 
+/** Milestone deps whose batch reports quarantined events. */
+function milestoneQuarantineDeps(
+  calls: WorkerCall[],
+  batch: { eventsProcessed: number; milestonesWritten: number; quarantined: number },
+): LifecycleWorkerDeps {
+  return {
+    ...deps(calls),
+    projectMilestones: async (input) => {
+      calls.push({ lane: 'milestone', input });
+      return { ok: true, deduped: 0, lastEventId: '9', ...batch };
+    },
+  };
+}
+
+test('milestone lane surfaces quarantined count so poison events stay visible', async () => {
+  const calls: WorkerCall[] = [];
+  const result = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
+    registeredProjectSlug: 'nous',
+    lane: 'milestone',
+    limit: 100,
+  }, milestoneQuarantineDeps(calls, { eventsProcessed: 3, milestonesWritten: 2, quarantined: 1 }));
+
+  const milestone = result.lanes.find((lane) => lane.lane === 'milestone');
+  assert.ok(milestone);
+  assert.equal(milestone.quarantined, 1, 'quarantine count must be reported, never silently dropped');
+  // Partial progress is still real progress: the lane is degraded, not failed.
+  assert.equal(milestone.status, 'degraded');
+});
+
+test('a FULLY quarantined milestone batch is never reported healthy', async () => {
+  const calls: WorkerCall[] = [];
+  const result = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
+    registeredProjectSlug: 'nous',
+    lane: 'milestone',
+    limit: 100,
+  }, milestoneQuarantineDeps(calls, { eventsProcessed: 2, milestonesWritten: 0, quarantined: 2 }));
+
+  const milestone = result.lanes.find((lane) => lane.lane === 'milestone');
+  assert.ok(milestone);
+  assert.equal(milestone.quarantined, 2);
+  assert.notEqual(milestone.status, 'ok', 'an all-poison batch must NOT look healthy');
+  assert.equal(milestone.status, 'degraded');
+  // Deliberate: `degraded` is NOT a run failure. Quarantine is a permanent
+  // verdict and the cursor already advanced, so retrying reprocesses nothing —
+  // exiting non-zero here would just crash-loop a supervisor over events that
+  // can never succeed. The signal lives in the lane's status + count.
+  assert.equal(result.ok, true, 'degraded must not be retried as a failure');
+});
+
+test('a clean milestone batch stays ok with no quarantine noise', async () => {
+  const calls: WorkerCall[] = [];
+  const result = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
+    registeredProjectSlug: 'nous',
+    lane: 'milestone',
+    limit: 100,
+  }, deps(calls));
+
+  const milestone = result.lanes.find((lane) => lane.lane === 'milestone');
+  assert.ok(milestone);
+  assert.equal(milestone.status, 'ok');
+  assert.equal(milestone.quarantined, undefined, 'no quarantine field when nothing was quarantined');
+  assert.equal(result.ok, true, 'a clean run stays green');
+});
+
 test('lifecycle worker fails closed without database authority before invoking lanes', async () => {
   const calls: WorkerCall[] = [];
   assert.deepEqual(await runLifecycleWorkerOnce({

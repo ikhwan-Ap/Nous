@@ -85,6 +85,35 @@ export type MilestonePlan =
  * it is skipped under one of these codes and the cursor advances past it.
  * These are the ONLY values ever recorded — never raw payloads, error text, or
  * subject/decision ids.
+ *
+ * Commit visibility — why quarantine-and-advance is safe for ALL of these:
+ *   `nous_events.id` is BIGSERIAL and nextval() is evaluated during INSERT,
+ *   before the writer is assigned an xid and long before it commits. Id order
+ *   is therefore independent of commit order, so a reader can see id 11 while
+ *   id 10 is still in flight. Advancing the cursor past a quarantined event is
+ *   a PERMANENT verdict, so it is only safe when that verdict cannot change
+ *   once other rows commit.
+ *
+ *   Every code below is decided from the event's OWN identity or payload:
+ *   a missing project id, a non-numeric ledger id, and a payload that cannot
+ *   be projected are all self-contained properties of the row in hand. None is
+ *   derived from the ABSENCE of another row, so no later commit can revise
+ *   them. This mirrors the decision-invalidation worker, which must classify
+ *   `unknown_predecessor` as transient precisely because it IS absence-derived
+ *   ("no such decision is visible to this transaction") and would otherwise
+ *   turn a not-yet-committed predecessor into a permanent wrong verdict. This
+ *   worker has no absence-derived code, so it needs no transient class.
+ *   `projectMilestoneEvents` is pinned to that property by test.
+ *
+ * ponytail: the general skip-ahead loss is NOT solved here and is not specific
+ *   to quarantine — the valid path advances the cursor identically, so a batch
+ *   that sees id 11 while 10 is in flight loses 10 whether 11 was written or
+ *   quarantined. The fix is the same settled-watermark barrier E5 deferred
+ *   (track highest visible id plus pg_snapshot_xmax; consume only once
+ *   pg_snapshot_xmin passes it), which needs NEW cursor columns and xid
+ *   wraparound handling. That is a migration, and migrations are owned by the
+ *   active E5 correction — add it there, once, for every ledger worker rather
+ *   than forking a second policy here.
  */
 export const MILESTONE_QUARANTINE_REASONS = [
   'missing_project_id',
@@ -333,7 +362,19 @@ export function projectMilestoneEvents(
   let deduped = 0;
   let lastEventId = '0';
 
-  for (const event of [...events].sort((left, right) => compareEventIds(left.id, right.id))) {
+  // Partition BEFORE sorting: compareEventIds uses BigInt, which throws on a
+  // non-numeric id and would escape the per-event try/catch below — reproducing
+  // the very rollback/stall this quarantine exists to prevent. A malformed id
+  // also can never be a cursor value (bound as ::bigint), so it is quarantined
+  // without advancing lastEventId.
+  const ordered: StoredNousEvent[] = [];
+  for (const event of events) {
+    if (EVENT_ID_RE.test(event.id)) ordered.push(event);
+    else quarantines.push({ eventId: event.id, reason: 'invalid_event_id' });
+  }
+  ordered.sort((left, right) => compareEventIds(left.id, right.id));
+
+  for (const event of ordered) {
     let plan: MilestonePlan;
     try {
       plan = planMilestone(event, { taskStatuses, seenEventIds, seenKeys });
