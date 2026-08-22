@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
+  GRAPHIFY_PRUNE_GRACE_MS,
   GRAPHIFY_RECONCILE_MAX_PAGES,
   publishPreparedGraphify,
   type GraphifyPublishDeps,
@@ -137,6 +138,48 @@ test('G3 same-digest replay consumes the prepared receipt and advances its curso
     const update = db.calls.find((call) => call.sql.includes('UPDATE graphify_build_state'));
     assert.ok(update);
     assert.deepEqual(update!.params?.slice(0, 4), ['life-1', digest(f.bytes), '7', digest(f.bytes)]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('G3 prunes stale worker bundles after publication and never removes referenced or unknown content', async () => {
+  const f = fixture();
+  const bundles = join(f.root, 'projects', 'proj', 'runtime', 'graphify', 'bundles');
+  const bundle = (name: string, body: string) => {
+    const dir = join(bundles, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'graph.json'), body);
+    return dir;
+  };
+  const aged = (dir: string) => {
+    const old = new Date(Date.now() - GRAPHIFY_PRUNE_GRACE_MS - 60_000);
+    utimesSync(join(dir, 'graph.json'), old, old);
+    return dir;
+  };
+  const oldBytes = Buffer.from('{"nodes":[{"id":"old"}],"links":[]}');
+  const stale = aged(bundle('f'.repeat(64), '{"nodes":[{"id":"stale"}],"links":[]}'));
+  const publishedBundle = aged(bundle('d'.repeat(64), oldBytes.toString('utf8')));
+  const dirty = aged(bundle('e'.repeat(64), '{"nodes":[{"id":"dirty"}],"links":[]}'));
+  writeFileSync(join(dirty, 'extra.json'), '{}');
+  const foreign = aged(bundle('not-a-fingerprint', '{}'));
+  // Unreferenced and worker-shaped, but written moments ago: a concurrent G2
+  // prepare could still be landing it, so the grace window protects it.
+  const fresh = bundle('9'.repeat(64), '{"nodes":[{"id":"fresh"}],"links":[]}');
+  try {
+    const db = client(state({ prepared_digest: digest(f.bytes), last_published_digest: digest(oldBytes) }));
+    const result = await publishPreparedGraphify(input(f.root, db, {
+      reconcile: async () => ({ copied: 0, staled: 0, examined: 0, truncated: false, nextCursor: null }),
+      resolveAuthority: async () => ({ resolvable: true, state: 'active' }),
+    }));
+    assert.equal(result.ok, true);
+    // Only the unreferenced, aged, wholly worker-owned bundle is reclaimed.
+    assert.equal(existsSync(stale), false);
+    // Receipt just consumed, prior published digest (matched by bytes, not by
+    // name), unknown extra content, a foreign name, and an in-grace bundle.
+    assert.equal(existsSync(join(bundles, FP, 'graph.json')), true);
+    assert.equal(existsSync(join(publishedBundle, 'graph.json')), true);
+    assert.equal(existsSync(join(dirty, 'graph.json')), true);
+    assert.equal(existsSync(join(foreign, 'graph.json')), true);
+    assert.equal(existsSync(join(fresh, 'graph.json')), true);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
