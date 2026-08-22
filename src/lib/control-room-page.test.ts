@@ -80,6 +80,27 @@ test('bounded pagination cannot retain an out-of-range page', () => {
   assert.match(source, /const riskPage = boundedPage\(riskPageIndex, riskLogs\.length, PAGE_SIZE\)/);
 });
 
+test('graphify overview renders unknown counts instead of zero', () => {
+  const source = readControlRoomPage();
+  assert.doesNotMatch(source, /nodes \?\? 0|edges \?\? 0/);
+  assert.match(source, /unknownCount\(graphifyData\.nodes\)/);
+  assert.match(source, /unknownCount\(graphifyData\.edges\)/);
+});
+
+test('folder preview failure surfaces a visible local error', () => {
+  const card = readFileSync(join(srcDir, 'pages', 'control-room', 'ImportProjectCard.tsx'), 'utf8');
+  assert.doesNotMatch(card, /catch\s*\{\s*\}/);
+  assert.match(card, /Folder preview failed:/);
+});
+
+test('graphify cards distinguish loading from unavailable authority', () => {
+  const source = readControlRoomPage();
+  assert.match(source, /graphifyQuery\.isLoading \? 'Loading/);
+  const graphifySection = source.slice(source.indexOf('Graphify Evidence Graph'), source.indexOf('Local Health'));
+  assert.doesNotMatch(graphifySection, /\{UNAVAILABLE\}/);
+  assert.match(graphifySection, /graphifyStatusText/);
+});
+
 test('npm test includes control-room model tests', () => {
   const scripts = JSON.parse(readPackage()).scripts as Record<string, string>;
   assert.match(scripts.test, /src\/pages\/control-room\/\*\.test\.ts/);

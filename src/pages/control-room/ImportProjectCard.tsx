@@ -110,6 +110,7 @@ export function ImportProjectCard({ onImportSuccess, projectsRoot = '' }: Props)
               setImportPath(path);
               setShowBrowser(false);
               if (!path) return;
+              setError(null);
               try {
                 const result = await fetchWithAuth<any>('/api/projects/preview-path', {
                   method: 'POST',
@@ -118,7 +119,10 @@ export function ImportProjectCard({ onImportSuccess, projectsRoot = '' }: Props)
                 if (result.slug) setImportSlug(result.slug);
                 if (result.name) setImportName(result.name);
                 setPreviewData(result);
-              } catch {}
+              } catch (e: any) {
+                setPreviewData(null);
+                setError(`Folder preview failed: ${e?.message ?? 'unknown error'}`);
+              }
             }}
           />
         )}

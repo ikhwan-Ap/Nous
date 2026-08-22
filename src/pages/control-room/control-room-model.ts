@@ -54,17 +54,36 @@ export type ControlRoomChecklistSection = {
   items: ControlRoomChecklistItem[];
 };
 
+// Routes answer 200 with a synthetic body plus `schemaReady: false` when the database is down.
+// That body is not authority, so it must never read as live or as a valid empty result.
+export function isSyntheticPayload(data: unknown): boolean {
+  return typeof data === 'object' && data !== null && (data as { schemaReady?: unknown }).schemaReady === false;
+}
+
+function authoritative<T>(query: QueryState<T>): T | undefined {
+  return isSyntheticPayload(query.data) ? undefined : query.data;
+}
+
 function queryState<T>(query: QueryState<T>, empty: (data: T) => boolean): RuntimeState {
   if (query.loading) return 'loading';
   if (query.error) return 'error';
-  if (query.data === undefined) return 'unavailable';
-  return empty(query.data) ? 'empty' : 'live';
+  const data = authoritative(query);
+  if (data === undefined) return 'unavailable';
+  return empty(data) ? 'empty' : 'live';
 }
+
+// An absent optional metric is unknown, never zero.
+export const unknownCount = (value: number | undefined): string => (value === undefined ? 'unknown' : String(value));
+
+// A section is only as trustworthy as its weakest feed, so the worst state wins.
+const SEVERITY: RuntimeState[] = ['error', 'unavailable', 'stale', 'loading', 'empty', 'live'];
+const worst = (...states: RuntimeState[]): RuntimeState =>
+  SEVERITY[Math.min(...states.map((state) => SEVERITY.indexOf(state)))];
 
 function lifecycleState(query: QueryState<LifecycleOverviewResponse>, now: Date): RuntimeState {
   const state = queryState(query, () => false);
   if (state !== 'live') return state;
-  const data = query.data;
+  const data = authoritative(query);
   if (!data || data.state === 'unavailable') return 'unavailable';
   return projectionAgeState(data.overview.cursor.updatedAt, now) === 'stale' ? 'stale' : 'live';
 }
@@ -82,12 +101,16 @@ export function buildControlRoomModel(input: ControlRoomInput, now = new Date())
   kpis: ControlRoomKpi[];
   sections: ControlRoomChecklistSection[];
 } {
-  const projects = input.projects.data?.projects ?? input.projects.data?.known;
-  const sessionCount = input.sessions.data?.sessions.length;
-  const auditCount = input.audit.data?.events.length;
-  const riskCount = input.risk.data?.logs.length;
+  const projectsData = authoritative(input.projects);
+  const projects = projectsData?.projects ?? projectsData?.known;
+  const sessionCount = authoritative(input.sessions)?.sessions.length;
+  const auditCount = authoritative(input.audit)?.events.length;
+  const riskCount = authoritative(input.risk)?.logs.length;
+  const graphify = authoritative(input.graphify);
+  const health = authoritative(input.health);
+  const lifecycle = authoritative(input.lifecycle);
   const lifecycleRuntime = lifecycleState(input.lifecycle, now);
-  const lifecycleSummary = lifecycleTaskSummary(input.lifecycle.data ?? null);
+  const lifecycleSummary = lifecycleTaskSummary(lifecycle ?? null);
   const healthRuntime = queryState(input.health, () => false);
   const projectsRuntime = queryState(input.projects, (data) => (data.projects ?? data.known ?? []).length === 0);
   const sessionsRuntime = queryState(input.sessions, (data) => data.sessions.length === 0);
@@ -99,7 +122,7 @@ export function buildControlRoomModel(input: ControlRoomInput, now = new Date())
     kpis: [
       {
         label: 'Safety',
-        value: input.health.data ? (input.health.data.safe ? 'OK' : 'Degraded') : null,
+        value: health ? (health.safe ? 'OK' : 'Degraded') : null,
         state: healthRuntime,
       },
       { label: 'Projects', value: projects ? projects.length : null, state: projectsRuntime },
@@ -116,8 +139,8 @@ export function buildControlRoomModel(input: ControlRoomInput, now = new Date())
         state: lifecycleRuntime,
         items: [
           item('Lifecycle projection', lifecycleRuntime,
-            input.lifecycle.data?.state === 'unavailable'
-              ? input.lifecycle.data.reason
+            lifecycle?.state === 'unavailable'
+              ? lifecycle.reason
               : lifecycleSummary
                 ? `${lifecycleSummary.open} open, ${lifecycleSummary.blocked} blocked`
                 : 'No authoritative projection available'),
@@ -131,7 +154,7 @@ export function buildControlRoomModel(input: ControlRoomInput, now = new Date())
         title: 'Projects and sessions',
         description: 'Registered projects, bounded switching/import, and active sessions.',
         delivery: 'live-wired',
-        state: projectsRuntime === 'live' ? sessionsRuntime : projectsRuntime,
+        state: worst(projectsRuntime, sessionsRuntime),
         items: [
           item('Registered projects', projectsRuntime, projects ? `${projects.length} registered` : 'Project list unavailable'),
           item('Project switch and import', projectsRuntime, 'Bounded by the registered projects root.', true),
@@ -143,7 +166,7 @@ export function buildControlRoomModel(input: ControlRoomInput, now = new Date())
         title: 'Governance signals',
         description: 'Read-only audit and risk projections.',
         delivery: 'live-wired',
-        state: auditRuntime === 'live' ? riskRuntime : auditRuntime,
+        state: worst(auditRuntime, riskRuntime),
         items: [
           item('Audit ledger', auditRuntime, auditCount === undefined ? 'Audit feed unavailable' : `${auditCount} recent events`),
           item('Risk logs', riskRuntime, riskCount === undefined ? 'Risk feed unavailable' : `${riskCount} recent records`),
@@ -157,8 +180,8 @@ export function buildControlRoomModel(input: ControlRoomInput, now = new Date())
         state: graphifyRuntime,
         items: [
           item('Graphify structure', graphifyRuntime,
-            input.graphify.data?.available
-              ? `${input.graphify.data.nodes ?? 0} nodes, ${input.graphify.data.edges ?? 0} edges`
+            graphify?.available
+              ? `${unknownCount(graphify.nodes)} nodes, ${unknownCount(graphify.edges)} edges`
               : 'Structure projection unavailable', true),
         ],
       },
