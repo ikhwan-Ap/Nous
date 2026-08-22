@@ -434,7 +434,35 @@ test('artifact recheck probes plan/decision/checkpoint/running-job/capsule table
   assert.match(sql, /FROM memory_records[\s\S]*evidence_ref->>'artifactId' = \$1/, 'checkpoint evidence pointer');
   assert.match(sql, /FROM executor_jobs/, 'running executor jobs');
   assert.match(sql, /FROM advisor_stages[\s\S]*JOIN advisor_jobs/, 'running advisor capsule stages by path');
-  assert.match(sql, /s\.artifact_path = \$3/, 'path-scoped advisor stage reference');
+  assert.match(sql, /s\.artifact_path = \$2/, 'path-scoped advisor stage reference');
+});
+
+// --- R12b. the probe must be SQL PostgreSQL will actually accept ---
+
+test('artifact recheck is valid PostgreSQL: parenthesized UNION branches, no unused parameter', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [] }) },
+    { match: artEventInsertMatch, respond: () => ({ rows: [] }) },
+  ], { updateResult: { rows: [{ id: 'art_1' }] } });
+  await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  const probe = client.calls.find((c) => artRecheckMatch.test(c.sql.trim()))!;
+
+  // A bare `LIMIT` inside a UNION ALL branch binds to the whole UNION and is a
+  // syntax error on a real server, so every LIMIT-carrying branch is wrapped.
+  for (const branch of probe.sql.split(/UNION ALL/)) {
+    if (!/LIMIT 1/.test(branch)) continue;
+    assert.match(branch, /\(SELECT[\s\S]*LIMIT 1\)/, `unparenthesized UNION branch: ${branch.trim()}`);
+  }
+
+  // PostgreSQL rejects a statement that declares a parameter it never reads
+  // ("could not determine data type"), so declared and bound counts must agree.
+  const declared = new Set(probe.sql.match(/\$\d+/g) ?? []);
+  assert.equal(declared.size, probe.params?.length ?? 0, 'every bound parameter is referenced at least once in the text');
+  for (let i = 1; i <= declared.size; i += 1) {
+    assert.ok(declared.has(`$${i}`), `parameter $${i} must appear in the probe`);
+  }
 });
 
 // --- R13. schema reality: no phantom columns ---

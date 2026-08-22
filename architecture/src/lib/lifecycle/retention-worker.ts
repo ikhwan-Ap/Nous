@@ -185,76 +185,84 @@ LIMIT $3
  */
 const MEMORY_REFERENCED_SQL = `
 SELECT 1 FROM (
-  SELECT 1 FROM orchestration_submissions
-   WHERE project_id = $1 AND status = 'active'
-     AND task_graph::text ILIKE '%' || $2 || '%'
-   LIMIT 1
+  (SELECT 1 FROM orchestration_submissions
+    WHERE project_id = $1 AND status = 'active'
+      AND task_graph::text ILIKE '%' || $2 || '%'
+    LIMIT 1)
   UNION ALL
-  SELECT 1 FROM decision_dependency_edges
-   WHERE project_id = $1 AND state = 'active'
-     AND dependent_kind IN ('plan', 'checkpoint', 'capsule', 'decision', 'evidence')
-     AND dependent_id = $2
-   LIMIT 1
+  (SELECT 1 FROM decision_dependency_edges
+    WHERE project_id = $1 AND state = 'active'
+      AND dependent_kind IN ('plan', 'checkpoint', 'capsule', 'decision', 'evidence')
+      AND dependent_id = $2
+    LIMIT 1)
   UNION ALL
-  SELECT 1 FROM executor_jobs
-   WHERE project_slug = $1 AND status IN ('queued', 'running')
-     AND (result::text ILIKE '%' || $2 || '%' OR task::text ILIKE '%' || $2 || '%')
-   LIMIT 1
+  (SELECT 1 FROM executor_jobs
+    WHERE project_slug = $1 AND status IN ('queued', 'running')
+      AND (result::text ILIKE '%' || $2 || '%' OR task::text ILIKE '%' || $2 || '%')
+    LIMIT 1)
   UNION ALL
-  SELECT 1 FROM advisor_jobs
-   WHERE project_slug = $1 AND status IN ('queued', 'running')
-     AND pipeline::text ILIKE '%' || $2 || '%'
-   LIMIT 1
+  (SELECT 1 FROM advisor_jobs
+    WHERE project_slug = $1 AND status IN ('queued', 'running')
+      AND pipeline::text ILIKE '%' || $2 || '%'
+    LIMIT 1)
   UNION ALL
-  SELECT 1 FROM lifecycle_projection_state
-   WHERE project_id = $1 AND state::text ILIKE '%' || $2 || '%'
-   LIMIT 1
+  (SELECT 1 FROM lifecycle_projection_state
+    WHERE project_id = $1 AND state::text ILIKE '%' || $2 || '%'
+    LIMIT 1)
   UNION ALL
-  SELECT 1 FROM memory_records
-   WHERE project_slug = $1 AND kind = 'checkpoint' AND forgotten_at IS NULL
-     AND (metadata::text ILIKE '%' || $2 || '%' OR evidence_ref->>'artifactId' = $2)
-   LIMIT 1
+  (SELECT 1 FROM memory_records
+    WHERE project_slug = $1 AND kind = 'checkpoint' AND forgotten_at IS NULL
+      AND (metadata::text ILIKE '%' || $2 || '%' OR evidence_ref->>'artifactId' = $2)
+    LIMIT 1)
 ) refs
 LIMIT 1
 `;
 
 /**
- * Artifact reference recheck (params: $1 artifact id, $2 job id, $3 path,
- * $4 project). One UNION-ALL probe across every ACTIVE authority: active
- * orchestration plan/task graph by id or path, active decision edges
+ * Artifact reference recheck (params: $1 artifact id, $2 path, $3 project).
+ * One UNION-ALL probe across every ACTIVE authority: active orchestration
+ * plan/task graph by id or path, active decision edges
  * (plan|capsule|decision|evidence dependents) by id, active checkpoint
  * evidence pointers by artifactId, queued/running executor jobs by id or
  * path, and queued/running advisor capsule stages by exact artifact path.
  * Any hit blocks expiry.
+ *
+ * Two PostgreSQL-only requirements this shape must keep — neither is
+ * observable against a mock client, so both regressed unnoticed:
+ *  - Each UNION ALL branch carrying its own LIMIT must be parenthesized;
+ *    bare `LIMIT` binds to the whole UNION and is a syntax error.
+ *  - Every declared parameter must appear in the text. A branch set that
+ *    never reads a parameter makes the server reject the statement with
+ *    "could not determine data type", so the job id is not declared here.
  */
 export const ARTIFACT_REFERENCED_SQL = `
 SELECT 1 FROM (
-  SELECT 1 FROM orchestration_submissions
-   WHERE project_id = $4 AND status = 'active'
-     AND (task_graph::text ILIKE '%' || $1 || '%' OR task_graph::text ILIKE '%' || $3 || '%')
-   LIMIT 1
+  (SELECT 1 FROM orchestration_submissions
+    WHERE project_id = $3 AND status = 'active'
+      AND (task_graph::text ILIKE '%' || $1 || '%' OR task_graph::text ILIKE '%' || $2 || '%')
+    LIMIT 1)
   UNION ALL
-  SELECT 1 FROM decision_dependency_edges
-   WHERE project_id = $4 AND state = 'active'
-     AND dependent_kind IN ('plan', 'capsule', 'decision', 'evidence')
-     AND dependent_id = $1
-   LIMIT 1
+  (SELECT 1 FROM decision_dependency_edges
+    WHERE project_id = $3 AND state = 'active'
+      AND dependent_kind IN ('plan', 'capsule', 'decision', 'evidence')
+      AND dependent_id = $1
+    LIMIT 1)
   UNION ALL
-  SELECT 1 FROM memory_records
-   WHERE project_slug = $4 AND kind = 'checkpoint' AND forgotten_at IS NULL
-     AND evidence_ref->>'artifactId' = $1
-   LIMIT 1
+  (SELECT 1 FROM memory_records
+    WHERE project_slug = $3 AND kind = 'checkpoint' AND forgotten_at IS NULL
+      AND evidence_ref->>'artifactId' = $1
+    LIMIT 1)
   UNION ALL
-  SELECT 1 FROM executor_jobs
-   WHERE project_slug = $4 AND status IN ('queued', 'running')
-     AND (result::text ILIKE '%' || $1 || '%' OR result::text ILIKE '%' || $3 || '%')
-   LIMIT 1
+  (SELECT 1 FROM executor_jobs
+    WHERE project_slug = $3 AND status IN ('queued', 'running')
+      AND (result::text ILIKE '%' || $1 || '%' OR result::text ILIKE '%' || $2 || '%')
+    LIMIT 1)
   UNION ALL
-  SELECT 1 FROM advisor_stages s
-   JOIN advisor_jobs j ON j.id = s.job_id
-   WHERE j.project_slug = $4 AND j.status IN ('queued', 'running')
-     AND s.artifact_path = $3
-   LIMIT 1
+  (SELECT 1 FROM advisor_stages s
+    JOIN advisor_jobs j ON j.id = s.job_id
+    WHERE j.project_slug = $3 AND j.status IN ('queued', 'running')
+      AND s.artifact_path = $2
+    LIMIT 1)
 ) refs
 LIMIT 1
 `;
@@ -411,7 +419,7 @@ export async function projectPendingRetention(opts: {
           const path = row.path ? String(row.path) : '';
           scanned++;
           try {
-            const ref = await client.query(ARTIFACT_REFERENCED_SQL, [id, jobId, path, projectId]);
+            const ref = await client.query(ARTIFACT_REFERENCED_SQL, [id, path, projectId]);
             if (ref.rows && ref.rows.length > 0) {
               skippedReferenced++;
               continue;

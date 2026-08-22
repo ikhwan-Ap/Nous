@@ -526,6 +526,39 @@ test('routes: artifacts list and get handlers preserve responses', async () => {
   assert.match(getRes.body, /artifact-1/);
 });
 
+test('routes: artifact detail is scoped by the active project, not by the request', async () => {
+  const seen: Array<{ id: string; projectSlug: string }> = [];
+  const ctx = {
+    allowedOrigins: [],
+    activeProjectSlug: 'nous',
+    listArtifacts: async () => [],
+    getArtifactDetail: async (id: string, projectSlug: string) => {
+      seen.push({ id, projectSlug });
+      return projectSlug === 'nous' ? { id } : null;
+    },
+  };
+
+  // A caller-supplied projectSlug must not select the scope of a detail read.
+  const res = new MockResponse();
+  await routeArtifacts(
+    mockRequest('GET', '/api/artifacts/artifact-1?projectSlug=other-project'),
+    res as never,
+    ctx,
+  );
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(seen, [{ id: 'artifact-1', projectSlug: 'nous' }]);
+
+  // Out-of-scope ids are indistinguishable from missing ones: 404, no leak.
+  const missRes = new MockResponse();
+  await routeArtifacts(
+    mockRequest('GET', '/api/artifacts/artifact-2'),
+    missRes as never,
+    { ...ctx, activeProjectSlug: 'other-project' },
+  );
+  assert.equal(missRes.statusCode, 404);
+  assert.match(missRes.body, /artifact not found/);
+});
+
 test('routes: obsolete POST /api/artifacts/:id/promote is not handled', async () => {
   let canPromoteCalls = 0;
   let promoteCalls = 0;

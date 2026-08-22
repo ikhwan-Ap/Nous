@@ -5,7 +5,7 @@ export interface ArtifactRoutesContext {
   allowedOrigins: string[];
   activeProjectSlug: string;
   listArtifacts: (filters: { projectSlug?: string; type?: string; state?: string; jobId?: string; limit?: number }) => Promise<unknown[]>;
-  getArtifactDetail: (id: string) => Promise<unknown | null>;
+  getArtifactDetail: (id: string, projectSlug: string) => Promise<unknown | null>;
 }
 
 function json(req: IncomingMessage, res: ServerResponse, ctx: ArtifactRoutesContext, status: number, payload: unknown) {
@@ -19,7 +19,9 @@ export async function routeArtifacts(req: IncomingMessage, res: ServerResponse, 
   if (req.method === 'GET' && path.startsWith('/api/artifacts/')) {
     try {
       const id = decodeURIComponent(path.slice('/api/artifacts/'.length).split('?')[0]);
-      const artifact = await ctx.getArtifactDetail(id);
+      // Scope comes from the server's active project, never the URL/query: a
+      // caller must not be able to select which project's evidence it reads.
+      const artifact = await ctx.getArtifactDetail(id, ctx.activeProjectSlug);
       if (!artifact) {
         json(req, res, ctx, 404, { error: { message: 'artifact not found' } });
         return true;
