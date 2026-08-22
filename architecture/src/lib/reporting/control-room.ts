@@ -333,7 +333,11 @@ function parseAuditLedger(file: string): Array<Record<string, unknown>> {
   if (!existsSync(file)) return [];
   return readFileSync(file, 'utf8').trim().split(/\r?\n/).filter(Boolean).map((line) => {
     // Never echo the raw line: a malformed ledger entry may still contain secrets.
-    try { return JSON.parse(line) as Record<string, unknown>; } catch { return { malformed: true }; }
+    try {
+      // Older versions persisted `raw`; drop it on read so no API output or aggregate rewrite retains it.
+      const { raw: _legacyRaw, ...entry } = JSON.parse(line) as Record<string, unknown>;
+      return entry;
+    } catch { return { malformed: true }; }
   });
 }
 
@@ -440,6 +444,9 @@ export function readAuditEventsResult(nousRoot: string, limit = 50, projectSlug?
   try {
     // The read attempt is authoritative: only a real ENOENT is a legitimately absent ledger,
     // so a broken parent or unreadable file can never be reported as "no events".
+    // A ledger can only be legitimately absent under a root that is itself an existing
+    // directory; a missing, file, or invalid root is unreadable rather than empty.
+    if (!statSync(nousRoot).isDirectory()) return { state: 'unreadable', events: [] };
     const files = [...(projectSlug ? [projectRuntimeAuditLedgerPath(nousRoot, projectSlug)] : []), auditLedgerPath(nousRoot)];
     const states = files.map((file) => {
       try { readFileSync(file, 'utf8'); return 'ready'; } catch (err) {

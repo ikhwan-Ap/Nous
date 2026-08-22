@@ -162,6 +162,30 @@ test('audit events: a case-variant project slug still finds its events', async (
   assert.equal(body.events.length, 1);
 });
 
+test('audit events: a non-finite limit is a stable 400 and cannot bypass the cap', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'nous-audit-limit-'));
+  mkdirSync(join(root, 'audit'), { recursive: true });
+  const line = (n: number) => JSON.stringify({ ts: `2026-01-01T00:00:0${n}.000Z`, source: 'test', eventType: 'a', severity: 'low', summary: `e${n}` });
+  writeFileSync(join(root, 'audit', 'ledger.jsonl'), `${[0, 1, 2].map(line).join('\n')}\n`);
+
+  // Number('abc') is NaN, which slips past Math.min(500, ...) and returns every event.
+  for (const bad of ['abc', 'Infinity', '-Infinity']) {
+    const res = await callGovernance(`/api/audit/events?limit=${bad}`, { nousRoot: root });
+    assert.equal(res.statusCode, 400, `limit=${bad} must be rejected`);
+    assert.deepEqual(JSON.parse(res.body), { state: 'unavailable', reason: 'invalid_limit', events: [] });
+  }
+
+  // A legitimate limit still reads normally.
+  const ok = await callGovernance('/api/audit/events?limit=2', { nousRoot: root });
+  assert.equal(ok.statusCode, 200);
+  assert.equal(JSON.parse(ok.body).events.length, 2);
+
+  // An omitted limit keeps the existing default.
+  const omitted = await callGovernance('/api/audit/events', { nousRoot: root });
+  assert.equal(omitted.statusCode, 200);
+  assert.equal(JSON.parse(omitted.body).events.length, 3);
+});
+
 test('audit events: an invalid project slug is a stable 400, not a path-derived failure', async () => {
   const root = mkdtempSync(join(tmpdir(), 'nous-audit-slug-'));
   const res = await callGovernance('/api/audit/events?projectSlug=..%2F..%2Fetc', { nousRoot: root });
@@ -226,6 +250,27 @@ test('projects: null topic counts from the merged provider are reported as unava
   const res = await callProjects({ listControlRoomProjects: async () => [{ slug: 'nous', topicCount: null }] });
   assert.equal(res.statusCode, 200);
   assert.equal(JSON.parse(res.body).topicCounts, 'unavailable');
+});
+
+test('projects: an empty list never vacuously claims topic counts are available', async () => {
+  // An empty array satisfies every() vacuously; only the provider knows DB availability.
+  const res = await callProjects({ listControlRoomProjects: async () => ({ projects: [], topicCountsAvailable: false }) });
+  assert.equal(res.statusCode, 200);
+  const body = JSON.parse(res.body);
+  assert.deepEqual(body.projects, []);
+  assert.equal(body.topicCounts, 'unavailable');
+  assert.equal(body.degraded, 'project_topics_unavailable');
+});
+
+test('projects: a static-only listing stays legitimate when the database is unavailable', async () => {
+  const res = await callProjects({
+    listControlRoomProjects: async () => ({ projects: [{ slug: 'nous', name: 'Nous', topicCount: null }], topicCountsAvailable: false }),
+  });
+  assert.equal(res.statusCode, 200);
+  const body = JSON.parse(res.body);
+  assert.equal(body.projects.length, 1);
+  assert.equal(body.projects[0].slug, 'nous');
+  assert.equal(body.topicCounts, 'unavailable');
 });
 
 test('projects: a hard provider failure is 503 unavailable with no driver text', async () => {
