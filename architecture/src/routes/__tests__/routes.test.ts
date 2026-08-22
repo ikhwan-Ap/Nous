@@ -268,6 +268,7 @@ test('routes: project intel graphify status and build preserve responses', async
     projectProfile: () => null,
     checkGraphifyStatus: async () => ({ available: true, version: 'test', installHint: '' }),
     graphifyOutputDir: () => 'missing',
+    graphifyViewDto: () => ({ ok: false as const, reason: 'graphify_view_invalid_project' as const }),
     runGraphifyQuery: async () => ({ question: 'q', answer: 'a', nodes: [], graphPath: 'g' }),
     generateGraphifyNotes: () => ({ projectSlug: 'app', notesDir: 'n', files: [], counts: { modules: 0, routes: 0, components: 0, services: 0, callflows: 0 } }),
     runGraphifyBuild: async () => ({ slug: 'app', nodes: 0, edges: 0 }),

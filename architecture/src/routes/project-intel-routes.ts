@@ -6,7 +6,7 @@ import { HttpError } from '../lib/http/errors.js';
 import { readJson } from '../lib/http/json.js';
 import type { AuditEventInput, ProjectImportInput } from '../lib/reporting/control-room.js';
 import type { ProjectProfile } from '../lib/core/domain.js';
-import type { GraphifyNotesResult, GraphifyQueryResult, GraphifyStatus } from '../lib/integrations/graphify.js';
+import type { GraphifyNotesResult, GraphifyQueryResult, GraphifyStatus, GraphifyViewResult } from '../lib/integrations/graphify.js';
 
 export interface ProjectIntelRouteContext {
   allowedOrigins: string[];
@@ -21,6 +21,7 @@ export interface ProjectIntelRouteContext {
   projectProfile: (projectSlug: string) => ProjectProfile | null;
   checkGraphifyStatus: (nousRoot: string, projectSlug: string) => Promise<GraphifyStatus>;
   graphifyOutputDir: (nousRoot: string, projectSlug: string) => string;
+  graphifyViewDto: (nousRoot: string, projectSlug: string) => GraphifyViewResult;
   runGraphifyQuery: (nousRoot: string, projectSlug: string, question: string) => Promise<GraphifyQueryResult>;
   generateGraphifyNotes: (nousRoot: string, projectSlug: string) => GraphifyNotesResult;
   runGraphifyBuild: (nousRoot: string, path: string, projectSlug: string, timeoutMs?: number, opts?: { autoWriteGraphifyIgnore?: boolean; profileStack?: string | null; extraIgnore?: string[] }) => Promise<Record<string, unknown>>;
@@ -62,18 +63,20 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
     return true;
   }
 
-  if (req.method === 'GET' && rawUrl.startsWith('/api/graphify/tree')) {
-    try {
-      const url = new URL(rawUrl, 'http://localhost');
-      const slug = decodeURIComponent(url.searchParams.get('projectSlug') || '');
-      if (!slug) throw new HttpError(400, 'projectSlug is required');
-      const treePath = join(ctx.graphifyOutputDir(ctx.nousRoot, slug), 'GRAPH_TREE.html');
-      if (!existsSync(treePath)) throw new HttpError(404, 'GRAPH_TREE.html not found — build Graphify first');
-      res.writeHead(200, corsHeaders(req, ctx.allowedOrigins, { 'Content-Type': 'text/html; charset=utf-8' }));
-      res.end(readFileSync(treePath, 'utf8'));
-    } catch (err) {
-      error(req, res, ctx, err, 500);
+  // Read-only structural view over the published graph. The caller names a project,
+  // never a path; unreadable graphs fail closed rather than looking empty.
+  if (req.method === 'GET' && rawUrl.startsWith('/api/graphify/view')) {
+    const url = new URL(rawUrl, 'http://localhost');
+    // Explicit slug required, like /api/graphify/report: an implicit fallback could
+    // silently render a different project's structure than the caller asked for.
+    const result = ctx.graphifyViewDto(ctx.nousRoot, url.searchParams.get('projectSlug') ?? '');
+    if (!result.ok) {
+      json(req, res, ctx, result.reason === 'graphify_view_invalid_project' ? 400 : 409, {
+        error: { message: result.reason },
+      });
+      return true;
     }
+    json(req, res, ctx, 200, result.view);
     return true;
   }
 

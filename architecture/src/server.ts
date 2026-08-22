@@ -14,7 +14,7 @@ import { searchSourcesForTopic, searchSources } from './lib/search/search.js';
 import { backupStatus, buildProjectImportFromPath, controlRoomHealth, detectProjectStack, detectProjectStackAt, importProject, listProjects as listControlRoomProjects, projectsRoot, readAuditEvents, riskLogs, sessions as listControlRoomSessions, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, writeProjectRuntimeProfile } from './lib/reporting/control-room.js';
 import { acknowledgeAlertById, acknowledgeAlertsBulk, createAlert, listAlerts, type AlertSeverity } from './lib/reporting/alerts.js';
 import { getWorkspaceSession, initWorkspaceSession, switchProject as switchWorkspaceProject, type WorkspaceState, type EventSource } from './lib/conversation/workspace-state.js';
-import { checkGraphifyStatus, generateGraphifyNotes, graphifyOutputDir, runGraphifyBuild, runGraphifyQuery } from './lib/integrations/graphify.js';
+import { checkGraphifyStatus, generateGraphifyNotes, graphifyOutputDir, graphifyViewDto, runGraphifyBuild, runGraphifyQuery } from './lib/integrations/graphify.js';
 import { buildMdIndex, resolveProjectRoot } from './lib/search/md-index.js';
 import { recordImplementationEvent, readImplementationEvents } from './lib/reporting/impl-events.js';
 import { listArtifacts, getArtifactDetail } from './lib/persistence/executor-persistence.js';
@@ -506,6 +506,7 @@ const server = createServer((req, res) => {
     projectProfile,
     checkGraphifyStatus,
     graphifyOutputDir,
+    graphifyViewDto,
     runGraphifyQuery,
     generateGraphifyNotes,
     runGraphifyBuild,

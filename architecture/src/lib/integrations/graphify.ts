@@ -1,8 +1,9 @@
 import { execFile } from 'child_process';
+import { createHash } from 'crypto';
 import { promisify } from 'util';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'path';
-import { projectRoot } from '../core/domain.js';
+import { isKnownProject, projectRoot, resolveProjectAlias } from '../core/domain.js';
 import {
   projectRuntimeDir,
   requireGraphifyIgnore,
@@ -30,7 +31,6 @@ export interface GraphifyStatus {
   nodes?: number;
   edges?: number;
   communities?: number;
-  treeHtml?: boolean;
   error?: string;
   // Freshness (Tier 2.7): derived from graph.json mtime. Nx uses a 7-day staleness window.
   freshness?: 'fresh' | 'stale' | 'missing';
@@ -155,7 +155,7 @@ export function graphifyOutputDir(nousRoot: string, projectSlug: string): string
   const legacyTargetOut = root ? join(root, 'graphify-out') : '';
   const candidates = [canonical, legacyNousGraphifyDir(nousRoot, projectSlug), legacyGraphifyOutDir(nousRoot, projectSlug), legacyTargetGraphify, legacyTargetOut].filter(Boolean) as string[];
   for (const c of candidates) {
-    if (existsSync(join(c, 'graph.json')) || existsSync(join(c, 'GRAPH_TREE.html')) || existsSync(join(c, 'GRAPH_REPORT.md'))) return c;
+    if (existsSync(join(c, 'graph.json')) || existsSync(join(c, 'GRAPH_REPORT.md'))) return c;
   }
   return canonical;
 }
@@ -190,12 +190,11 @@ export async function checkGraphifyStatus(nousRoot?: string, projectSlug?: strin
   } catch (err) {
     return { available: false, version: null, installHint, error: err instanceof Error ? err.message : String(err) };
   }
-  const stats: Partial<Pick<GraphifyStatus, 'nodes' | 'edges' | 'communities' | 'treeHtml'>> = {};
+  const stats: Partial<Pick<GraphifyStatus, 'nodes' | 'edges' | 'communities'>> = {};
   let freshness: ReturnType<typeof readGraphifyFreshness> | null = null;
   if (nousRoot && projectSlug) {
     const outDir = graphifyOutputDir(nousRoot, projectSlug);
     const graphPath = join(outDir, 'graph.json');
-    stats.treeHtml = existsSync(join(outDir, 'GRAPH_TREE.html'));
     if (existsSync(graphPath)) {
       try {
         const raw = readFileSync(graphPath, 'utf8');
@@ -280,7 +279,7 @@ export async function runGraphifyBuild(
   projectSlug: string,
   timeoutMs = 600000,
   buildOpts?: { autoWriteGraphifyIgnore?: boolean; profileStack?: string | null; extraIgnore?: string[] },
-): Promise<{ slug: string; nodes: number; edges: number; treeHtml: boolean; root: string; sourceRoot: string; runtimePath: string; graphifyIgnore: boolean; estimatedFiles: number; warning?: string; stack?: string; ignoreSource?: string; autoWritten?: boolean; extraIgnoreApplied?: number }> {
+): Promise<{ slug: string; nodes: number; edges: number; root: string; sourceRoot: string; runtimePath: string; graphifyIgnore: boolean; estimatedFiles: number; warning?: string; stack?: string; ignoreSource?: string; autoWritten?: boolean; extraIgnoreApplied?: number }> {
   const resolvedProjectPath = resolveWorkspacePath(nousRoot, projectPath);
   const runtimeGraphifyDir = join(projectRuntimeDir(nousRoot, projectSlug), 'graphify');
   const stagingRoot = join(projectRuntimeDir(nousRoot, projectSlug), 'graphify-staging');
@@ -314,15 +313,6 @@ export async function runGraphifyBuild(
       if (Array.isArray(g.links)) edges = g.links.length;
     } catch { /* ignore */ }
   }
-  const treeHtmlPath = join(outDir, 'GRAPH_TREE.html');
-  try {
-    await runGraphify(
-      ['tree', '--graph', graphPath, '--output', treeHtmlPath, '--root', stagingRoot, '--label', projectSlug],
-      { timeout: 60000, cwd: stagingRoot },
-    );
-  } catch (e) {
-    // tree generation optional; ignore error
-  }
   const stagingIgnoreExists = existsSync(join(stagingRoot, '.graphifyignore'));
   copyGraphifyArtifacts(outDir, runtimeGraphifyDir);
   rmSync(stagingRoot, { recursive: true, force: true });
@@ -330,7 +320,6 @@ export async function runGraphifyBuild(
     slug: projectSlug,
     nodes,
     edges,
-    treeHtml: existsSync(treeHtmlPath),
     root: resolvedProjectPath,
     sourceRoot: resolvedProjectPath,
     runtimePath: runtimeGraphifyDir,
@@ -403,21 +392,16 @@ function toMcpFreshness(f: 'fresh' | 'stale' | 'missing'): GraphifyMcpFreshness 
 function graphArtifactPaths(outDir: string): {
   graphPath: string;
   reportPath: string;
-  treePath: string;
   graphExists: boolean;
   reportExists: boolean;
-  treeExists: boolean;
 } {
   const graphPath = join(outDir, 'graph.json');
   const reportPath = join(outDir, 'GRAPH_REPORT.md');
-  const treePath = join(outDir, 'GRAPH_TREE.html');
   return {
     graphPath,
     reportPath,
-    treePath,
     graphExists: existsSync(graphPath),
     reportExists: existsSync(reportPath),
-    treeExists: existsSync(treePath),
   };
 }
 
@@ -437,9 +421,7 @@ export type GraphifyStatusMcpResult = {
   paths: {
     graphPath: string;
     reportPath: string;
-    treePath: string;
     reportExists: boolean;
-    treeExists: boolean;
   };
   mayTreatAsPassProof: false;
   nextStep?: string;
@@ -489,9 +471,7 @@ export function mcpGraphifyStatus(nousRoot: string, projectSlug: string): Graphi
     paths: {
       graphPath: paths.graphPath,
       reportPath: paths.reportPath,
-      treePath: paths.treePath,
       reportExists: paths.reportExists,
-      treeExists: paths.treeExists,
     },
     mayTreatAsPassProof: false,
     ...(paths.graphExists ? {} : { nextStep: GRAPHIFY_BUILD_NEXT_STEP }),
@@ -694,6 +674,206 @@ export function mcpGraphifyQuery(nousRoot: string, input: GraphifyQueryMcpInput)
     edges,
     mayTreatAsPassProof: false,
     notes,
+  };
+}
+
+/**
+ * Read-only structural view over the published/resolved graph.json.
+ *
+ * Plain semantic DTO — deliberately NOT Cytoscape-specific, so the render layer
+ * can change without a backend contract change. Only allowlisted scalar fields
+ * survive; `kind` is Graphify structural vocabulary and never semantic authority,
+ * so `mayTreatAsPassProof` is always false.
+ */
+export const GRAPHIFY_VIEW_MAX_NODES = 500;
+export const GRAPHIFY_VIEW_MAX_EDGES = 1000;
+export const GRAPHIFY_VIEW_MAX_GRAPH_BYTES = 16 * 1024 * 1024;
+const VIEW_MAX_ID_CHARS = 240;
+const VIEW_MAX_LABEL_CHARS = 200;
+const VIEW_MAX_KIND_CHARS = 64;
+const VIEW_MAX_PATH_CHARS = 240;
+const VIEW_STRUCTURAL_FALLBACK_KIND = 'node';
+const VIEW_STRUCTURAL_FALLBACK_EDGE_KIND = 'edge';
+const VIEW_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/;
+const VIEW_CONTROL_RE = /[\x00-\x1f\x7f]/;
+
+export type GraphifyViewNode = { id: string; label: string; kind: string; path?: string };
+export type GraphifyViewEdge = { id: string; source: string; target: string; kind: string };
+
+export type GraphifyView = {
+  state: 'live' | 'empty' | 'stale';
+  projectSlug: string;
+  digest: string | null;
+  builtAt: string | null;
+  freshness: GraphifyMcpFreshness;
+  nodes: GraphifyViewNode[];
+  edges: GraphifyViewEdge[];
+  truncated: { nodes: number; edges: number };
+  mayTreatAsPassProof: false;
+};
+
+/** Stable, non-leaking failure reasons; never include paths or raw bytes. */
+export type GraphifyViewReason =
+  | 'graphify_view_invalid_project'
+  | 'graphify_view_graph_unreadable'
+  | 'graphify_view_graph_too_large';
+
+export type GraphifyViewResult =
+  | { ok: true; view: GraphifyView }
+  | { ok: false; reason: GraphifyViewReason };
+
+/** Bounded scalar: rejects non-strings, control chars, and over-long values. */
+function viewScalar(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > max || VIEW_CONTROL_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+/** Relative, in-repo-looking paths only — no absolute, drive, or traversal paths. */
+function viewPath(value: unknown): string | undefined {
+  const raw = viewScalar(value, VIEW_MAX_PATH_CHARS);
+  if (!raw) return undefined;
+  if (raw.startsWith('/') || raw.includes('\\') || /^[A-Za-z]:/.test(raw)) return undefined;
+  const path = raw.replace(/^\.\//, '');
+  if (!path || path.split('/').some((part) => !part || part === '.' || part === '..')) return undefined;
+  return path;
+}
+
+function viewId(value: unknown): string | undefined {
+  const id = viewScalar(value, VIEW_MAX_ID_CHARS);
+  if (!id || id.startsWith('/') || id.includes('\\') || /^[A-Za-z]:/.test(id)) return undefined;
+  if (id.split('/').some((part) => !part || part === '.' || part === '..')) return undefined;
+  return id;
+}
+
+export function graphifyViewDto(nousRoot: string, projectSlug: unknown): GraphifyViewResult {
+  // Trusted scope only: the caller names a registered/bound project, never a path.
+  const requestedSlug = typeof projectSlug === 'string' ? projectSlug.trim() : '';
+  if (!VIEW_SLUG_RE.test(requestedSlug) || !isKnownProject(requestedSlug)) {
+    return { ok: false, reason: 'graphify_view_invalid_project' };
+  }
+  const slug = resolveProjectAlias(requestedSlug) ?? requestedSlug;
+
+  const outDir = graphifyOutputDir(nousRoot, slug);
+  const graphPath = join(outDir, 'graph.json');
+  const freshnessRaw = readGraphifyFreshness(outDir);
+
+  if (!existsSync(graphPath)) {
+    return {
+      ok: true,
+      view: {
+        state: 'empty',
+        projectSlug: slug,
+        digest: null,
+        builtAt: null,
+        freshness: 'missing',
+        nodes: [],
+        edges: [],
+        truncated: { nodes: 0, edges: 0 },
+        mayTreatAsPassProof: false,
+      },
+    };
+  }
+
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(graphPath);
+  } catch {
+    return { ok: false, reason: 'graphify_view_graph_unreadable' };
+  }
+  if (bytes.byteLength > GRAPHIFY_VIEW_MAX_GRAPH_BYTES) {
+    return { ok: false, reason: 'graphify_view_graph_too_large' };
+  }
+
+  let rawNodes: unknown;
+  let rawLinks: unknown;
+  try {
+    const parsed = JSON.parse(bytes.toString('utf8')) as { nodes?: unknown; links?: unknown };
+    rawNodes = parsed?.nodes;
+    rawLinks = parsed?.links ?? [];
+  } catch {
+    return { ok: false, reason: 'graphify_view_graph_unreadable' };
+  }
+  // A malformed graph must never masquerade as an empty one.
+  if (!Array.isArray(rawNodes) || !Array.isArray(rawLinks)) {
+    return { ok: false, reason: 'graphify_view_graph_unreadable' };
+  }
+
+  const digest = createHash('sha256').update(bytes).digest('hex');
+
+  const seenNodes = new Set<string>();
+  const allNodes: GraphifyViewNode[] = [];
+  for (const entry of rawNodes) {
+    if (!entry || typeof entry !== 'object') continue;
+    const node = entry as Record<string, unknown>;
+    const id = viewScalar(node.id, VIEW_MAX_ID_CHARS) ?? viewPath(node.path);
+    if (!id || seenNodes.has(id)) continue;
+    seenNodes.add(id);
+    allNodes.push({
+      id,
+      label: viewScalar(node.label, VIEW_MAX_LABEL_CHARS) ?? id.slice(0, VIEW_MAX_LABEL_CHARS),
+      kind: viewScalar(node.kind, VIEW_MAX_KIND_CHARS)
+        ?? viewScalar(node.type, VIEW_MAX_KIND_CHARS)
+        ?? VIEW_STRUCTURAL_FALLBACK_KIND,
+      ...((p) => (p ? { path: p } : {}))(viewPath(node.path)),
+    });
+  }
+
+  // Deterministic order and deterministic caps: sort before truncating.
+  allNodes.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const nodes = allNodes.slice(0, GRAPHIFY_VIEW_MAX_NODES);
+  const keptIds = new Set(nodes.map((n) => n.id));
+
+  const seenEdges = new Set<string>();
+  const allEdges: GraphifyViewEdge[] = [];
+  let edgesRemovedDueToTruncation = 0;
+  for (const entry of rawLinks) {
+    if (!entry || typeof entry !== 'object') continue;
+    const link = entry as Record<string, unknown>;
+    const source = viewId(link.source) ?? viewId(link.from);
+    const target = viewId(link.target) ?? viewId(link.to);
+    // Edges referencing omitted nodes are omitted — no dangling references.
+    if (!source || !target || !keptIds.has(source) || !keptIds.has(target)) {
+      edgesRemovedDueToTruncation += 1;
+      continue;
+    }
+    const kind = viewScalar(link.kind, VIEW_MAX_KIND_CHARS)
+      ?? viewScalar(link.label, VIEW_MAX_KIND_CHARS)
+      ?? viewScalar(link.type, VIEW_MAX_KIND_CHARS)
+      ?? VIEW_STRUCTURAL_FALLBACK_EDGE_KIND;
+    const id = createHash('sha256').update(JSON.stringify([source, target, kind])).digest('hex');
+    if (seenEdges.has(id)) {
+      edgesRemovedDueToTruncation += 1;
+      continue;
+    }
+    seenEdges.add(id);
+    allEdges.push({ id, source, target, kind });
+  }
+
+  allEdges.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const edges = allEdges.slice(0, GRAPHIFY_VIEW_MAX_EDGES);
+
+  // Tally truncation: edge cap plus edges dropped due to node omission/duplicates.
+  const truncatedEdges = Math.max(allEdges.length - edges.length, edgesRemovedDueToTruncation);
+
+  const freshness = toMcpFreshness(freshnessRaw.freshness);
+  return {
+    ok: true,
+    view: {
+      state: freshness === 'stale_risk' ? 'stale' : 'live',
+      projectSlug: slug,
+      digest,
+      builtAt: freshnessRaw.builtAt,
+      freshness,
+      nodes,
+      edges,
+      truncated: {
+        nodes: allNodes.length - nodes.length,
+        edges: truncatedEdges,
+      },
+      mayTreatAsPassProof: false,
+    },
   };
 }
 
