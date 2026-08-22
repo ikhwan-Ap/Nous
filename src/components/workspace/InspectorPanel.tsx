@@ -9,10 +9,14 @@ import { describeInspector, type InspectorSelection } from '@/lib/shell-design';
  * the frontend cannot dispatch to a host.
  */
 export function InspectorPanel(
-  { pathname, selection = null, onClose }:
-  { pathname: string; selection?: InspectorSelection | null; onClose: () => void },
+  { pathname, selection = null, activeProject = null, onClose }: {
+    pathname: string;
+    selection?: InspectorSelection | null;
+    activeProject?: string | null;
+    onClose: () => void;
+  },
 ) {
-  const inspector = describeInspector(pathname, selection);
+  const inspector = describeInspector(pathname, selection, activeProject);
 
   // The landmark names what is actually on screen, so an item panel is not
   // announced as canvas-wide detail.
@@ -40,14 +44,23 @@ export function InspectorPanel(
       </div>
 
       {inspector.details.length > 0 && (
-        <dl className="space-y-2 rounded-[var(--radius)] border border-border px-3 py-2 text-xs">
-          {inspector.details.map((row) => (
-            <div key={row.label}>
+        // The capped row list is the one thing here that can outgrow the
+        // panel, so it owns its overflow. min-h-0 lets it shrink inside the
+        // flex column instead of pushing the aside past the dock height.
+        <dl className="min-h-0 flex-1 space-y-2 overflow-y-auto scrollbar-thin rounded-[var(--radius)] border border-border px-3 py-2 text-xs">
+          {inspector.details.map((row, i) => (
+            // Rows are an ordered read-only projection and labels are not
+            // unique, so position is what distinguishes them.
+            <div key={`${i}-${row.label}`}>
               <dt className="font-medium text-foreground">{row.label}</dt>
               <dd className="mt-0.5 leading-5 text-muted-foreground">{row.value}</dd>
             </div>
           ))}
         </dl>
+      )}
+
+      {inspector.truncated && (
+        <p className="text-xs text-muted-foreground">{inspector.truncatedNotice}</p>
       )}
 
       <p className="text-xs text-muted-foreground">
