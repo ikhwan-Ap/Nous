@@ -34,6 +34,12 @@ import {
 } from '../lifecycle/contracts.js';
 import type { EventPersistResult } from '../events/types.js';
 import { containsBareSecret } from '../security/redaction.js';
+import {
+  persistRunReceipt,
+  assertRunReceiptIdentity,
+  computeValidatedInputDigest,
+  type RunReceiptInput,
+} from './artifact-run-receipt.js';
 
 export type ArtifactQueryClient = { query(sql: string, params?: unknown[]): Promise<{ rows: any[]; rowCount?: number }>; release?(): void };
 export type ArtifactPool = { connect(): Promise<ArtifactQueryClient> };
@@ -498,6 +504,11 @@ export type PromotionInput = ArtifactPointerInput & {
   projectId: string;
   artifactId: string;
   eventId: string;
+  /** Optional trusted run identity for the run receipt. When absent, the
+   *  receipt records run_id=NULL and generation=0. */
+  runId?: string | null;
+  /** Optional capsule/generation identity for the run receipt. */
+  generation?: number;
 };
 
 export type PromotionDeps = {
@@ -706,6 +717,40 @@ export async function promoteVerifiedArtifact(
     if (event.status === 'deduped') {
       await assertPromotionEventIdentity(client, envelope, event.eventId);
     }
+
+    // E1-c: persist a run receipt with a distinct identity (operation
+    // idempotency key + validated input digest), separate from the artifact,
+    // content, binding, and event identities. The receipt commits atomically
+    // with the event. On an exact rerun the event is deduped, and the receipt
+    // is deduped by ON CONFLICT (id) DO NOTHING — no duplicate receipt.
+    const receiptInput: RunReceiptInput = {
+      projectId: input.projectId,
+      operationIdempotencyKey: input.eventId,
+      pointer: input.pointer,
+      digest: input.digest,
+      byteSize: input.byteSize,
+      artifactClass: input.artifactClass,
+      freshness: input.freshness,
+      artifactId: input.artifactId,
+      contentId: null, // resolved below from the registered artifact
+      runId: input.runId ?? null,
+      generation: input.generation ?? 0,
+    };
+    // Resolve the content_id from the registered artifact for the receipt.
+    const regRow = await client.query(
+      'SELECT content_id FROM artifact_registry WHERE id = $1',
+      [input.artifactId],
+    );
+    receiptInput.contentId = regRow.rows[0]?.content_id ? String(regRow.rows[0].content_id) : null;
+    const receipt = await persistRunReceipt(client, receiptInput);
+    if (!receipt.ok) {
+      if (receipt.error === 'operation_identity_conflict') throw new ArtifactIdentityConflictError();
+      throw new Error(receipt.error);
+    }
+    if (receipt.status === 'deduped') {
+      await assertRunReceiptIdentity(client, receiptInput);
+    }
+
     await client.query('COMMIT');
     began = false;
     if (event.status === 'success') {
