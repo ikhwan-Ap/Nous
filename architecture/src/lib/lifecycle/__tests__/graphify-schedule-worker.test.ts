@@ -31,11 +31,15 @@ import {
   coalesceFileChangeEvents,
   computePrepareFingerprint,
   frameLabeledField,
+  loadIgnoreBytes,
+  loadIgnoreRules,
   projectPendingGraphifySchedule,
   resolveBoundedHead,
+  snapshotSource,
   writePreparedBundle,
   type GraphifyScheduleDeps,
 } from '../graphify-schedule-worker.js';
+import { resolveGraphifyIgnore, type GraphifyStack } from '../../integrations/graphify-stack-detect.js';
 
 const DIGEST_A = 'a'.repeat(64);
 const DIGEST_B = 'b'.repeat(64);
@@ -1088,13 +1092,14 @@ test('claimDecision source requires both preparedFingerprint and preparedDigest 
 // ---------------------------------------------------------------------------
 
 test('snapshotSource excludes .graphifyignore matches from fingerprint files', async () => {
-  const { snapshotSource } = await import('../graphify-schedule-worker.js') as any;
   const root = mkdtempSync(join(tmpdir(), 'g2-ign-'));
   writeFileSync(join(root, 'keep.ts'), 'export const k = 1;\n');
   writeFileSync(join(root, 'skip.log'), 'noise\n');
   writeFileSync(join(root, '.graphifyignore'), '*.log\n');
   const staging = mkdtempSync(join(tmpdir(), 'g2-igns-'));
-  const files = snapshotSource(root, staging) as Array<{ relPath: string }>;
+  // Rules are resolved by the caller: snapshotSource has no ladder of its own.
+  const rules = loadIgnoreRules(readFileSync(join(root, '.graphifyignore')));
+  const files = snapshotSource(root, staging, rules);
   const rels = files.map((f) => f.relPath);
   assert.ok(rels.includes('keep.ts'));
   assert.equal(rels.includes('skip.log'), false);
@@ -1103,14 +1108,14 @@ test('snapshotSource excludes .graphifyignore matches from fingerprint files', a
 });
 
 test('leading-slash .graphifyignore rule anchors to source root (root index.ts excluded, nested retained)', async () => {
-  const { snapshotSource } = await import('../graphify-schedule-worker.js') as any;
   const root = mkdtempSync(join(tmpdir(), 'g2-ign-anchor-'));
   writeFileSync(join(root, 'index.ts'), 'export const rootIndex = 1;\n');
   mkdirSync(join(root, 'src'), { recursive: true });
   writeFileSync(join(root, 'src', 'index.ts'), 'export const srcIndex = 2;\n');
   writeFileSync(join(root, '.graphifyignore'), '/index.ts\n');
   const staging = mkdtempSync(join(tmpdir(), 'g2-ign-anchor-s-'));
-  const files = snapshotSource(root, staging) as Array<{ relPath: string }>;
+  const rules = loadIgnoreRules(readFileSync(join(root, '.graphifyignore')));
+  const files = snapshotSource(root, staging, rules);
   const rels = files.map((f) => f.relPath);
   assert.equal(rels.includes('index.ts'), false, `root index.ts must be excluded by /index.ts (got: ${rels.join(', ')})`);
   assert.ok(rels.includes('src/index.ts'), `src/index.ts must be retained (got: ${rels.join(', ')})`);
@@ -1232,11 +1237,24 @@ test('hang worker uses sync busy-loop not setInterval', () => {
 // a prepare fingerprint, so the ladder is the shared contract that matters.
 // ---------------------------------------------------------------------------
 
+// Exhaustive by construction: `satisfies Record<GraphifyStack, true>` fails to
+// compile if a union member is missing, so a new stack cannot be added without
+// this fixture materializing a preset for it. Keys are derived, not restated.
+const PRESET_STACKS = {
+  default: true,
+  laravel: true,
+  'laravel-livewire': true,
+  'laravel-vue': true,
+  nextjs: true,
+  'nextjs-monorepo': true,
+  'nodejs-generic': true,
+} satisfies Record<GraphifyStack, true>;
+
 function presetNousRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'g2-ladder-nous-'));
   const presets = join(root, 'config', 'graphify-presets');
   mkdirSync(presets, { recursive: true });
-  for (const stack of ['default', 'laravel', 'laravel-livewire', 'laravel-vue', 'nextjs', 'nextjs-monorepo', 'nodejs-generic']) {
+  for (const stack of Object.keys(PRESET_STACKS)) {
     writeFileSync(join(presets, `${stack}.gitignore`), `# preset:${stack}\n`);
   }
   return root;
@@ -1389,8 +1407,6 @@ test('prepare ignore bytes match the ladder-selected source for the same project
 });
 
 test('identical source and profile produce an identical prepare fingerprint from ladder-selected ignore bytes', async () => {
-  const { loadIgnoreBytes, snapshotSource } = await import('../graphify-schedule-worker.js') as any;
-  const { resolveGraphifyIgnore } = await import('../../integrations/graphify-stack-detect.js');
   const nousRoot = presetNousRoot();
   const source = mkdtempSync(join(tmpdir(), 'g2-fp-parity-'));
   writeFileSync(join(source, 'package.json'), JSON.stringify({ dependencies: { next: '^14' } }));
@@ -1399,14 +1415,24 @@ test('identical source and profile produce an identical prepare fingerprint from
 
   const common = { head: 'abc', graphifyVersion: '0.15.0', prepareContractVersion: GRAPHIFY_PREPARE_CONTRACT_VERSION };
 
+  // Each side derives its walk rules from the ignore bytes it selected — the
+  // same coupling prepare uses, now that snapshotSource cannot default them.
   const stagingA = mkdtempSync(join(tmpdir(), 'g2-fp-a-'));
-  const workerBytes = loadIgnoreBytes(source, nousRoot, null) as Buffer;
-  const fpWorker = computePrepareFingerprint({ ...common, ignoreBytes: workerBytes, files: snapshotSource(source, stagingA) });
+  const workerBytes = loadIgnoreBytes(source, nousRoot, null);
+  const fpWorker = computePrepareFingerprint({
+    ...common,
+    ignoreBytes: workerBytes,
+    files: snapshotSource(source, stagingA, loadIgnoreRules(workerBytes)),
+  });
 
   const stagingB = mkdtempSync(join(tmpdir(), 'g2-fp-b-'));
   const resolution = resolveGraphifyIgnore(nousRoot, source, null);
   const httpBytes = resolution.presetUsed ? readFileSync(resolution.presetUsed) : Buffer.alloc(0);
-  const fpHttp = computePrepareFingerprint({ ...common, ignoreBytes: httpBytes, files: snapshotSource(source, stagingB) });
+  const fpHttp = computePrepareFingerprint({
+    ...common,
+    ignoreBytes: httpBytes,
+    files: snapshotSource(source, stagingB, loadIgnoreRules(httpBytes)),
+  });
 
   assert.equal(fpWorker, fpHttp, 'prepare fingerprint inputs must be identical across ignore resolution paths');
 
