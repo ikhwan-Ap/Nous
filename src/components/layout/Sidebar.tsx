@@ -18,10 +18,13 @@ import {
   describeWorkspaceRoot,
 } from '@/lib/shell-design';
 
-function useNavBadges() {
+function useNavBadges(activeProject: string | null) {
   const taskQuery = useQuery({
-    queryKey: ['nav-task-count'],
+    // Scoped by project so the badge cannot carry the prior project's count
+    // across a switch; the server still owns the real scope.
+    queryKey: ['nav-task-count', activeProject],
     queryFn: () => fetchWithAuth<{ tasks: { status: string }[]; count: number }>('/api/browser-tasks?limit=50'),
+    enabled: Boolean(activeProject),
     refetchInterval: 15_000,
     refetchIntervalInBackground: false,
     retry: 1,
@@ -41,8 +44,8 @@ export function Sidebar({ compactMode }: { compactMode: boolean }) {
   const isCollapsed = useLayoutStore((s) => s.isCollapsed);
   const toggleCollapsed = useLayoutStore((s) => s.toggleCollapsed);
   const [advancedManualOpen, setAdvancedManualOpen] = useState(false);
-  const badges = useNavBadges();
   const activeProject = useAuthStore((s) => s.activeProject);
+  const badges = useNavBadges(activeProject);
   const projects = useAuthStore((s) => s.projects);
   const workspace = describeWorkspaceRoot({ activeProject, projects });
   // One spoken name for the root, identical expanded or collapsed.

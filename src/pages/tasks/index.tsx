@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { fetchWithAuth } from '@/lib/api';
+import { describeApiFailure, fetchWithAuth } from '@/lib/api';
+import { getPageMeta } from '@/config';
+import { useAuthStore } from '@/stores/authStore';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -118,17 +120,31 @@ function payloadTool(payload: unknown) {
   return typeof data.toolName === 'string' ? data.toolName : null;
 }
 
-function TaskRow({ task, expanded, onToggle }: { task: BrowserTask; expanded: boolean; onToggle: () => void }) {
+function TaskRow({
+  task,
+  activeProject,
+  expanded,
+  onToggle,
+}: {
+  task: BrowserTask;
+  activeProject: string | null;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  // activeProject is a cache discriminator only: the server binds the real
+  // scope from its own active project, so a switch must miss the cache rather
+  // than replay the prior project's evidence.
+  const ready = expanded && Boolean(activeProject);
   const evidenceQuery = useQuery({
-    queryKey: ['browser-task-evidence', task.id],
+    queryKey: ['browser-task-evidence', activeProject, task.id],
     queryFn: () => fetchWithAuth<EvidenceResponse>(`/api/browser-tasks/${task.id}/evidence`),
-    enabled: expanded,
+    enabled: ready,
   });
   const activityQuery = useQuery({
-    queryKey: ['browser-task-activity', task.id],
+    queryKey: ['browser-task-activity', activeProject, task.id],
     queryFn: () => fetchWithAuth<ActivityResponse>(`/api/browser-tasks/${task.id}/activity?limit=100`),
-    enabled: expanded,
-    refetchInterval: expanded ? 10_000 : false,
+    enabled: ready,
+    refetchInterval: ready ? 10_000 : false,
     refetchIntervalInBackground: false,
   });
   return (
@@ -222,7 +238,7 @@ function TaskRow({ task, expanded, onToggle }: { task: BrowserTask; expanded: bo
               {evidenceQuery.isLoading ? (
                 <p className="text-xs text-muted-foreground">Loading evidence...</p>
               ) : evidenceQuery.isError ? (
-                <p className="text-xs text-destructive">{evidenceQuery.error.message}</p>
+                <p className="text-xs text-destructive">{describeApiFailure(evidenceQuery.error)}</p>
               ) : evidenceQuery.data?.selections.length ? (
                 <div className="space-y-2">
                   {evidenceQuery.data.selections.map((selection) => (
@@ -257,7 +273,7 @@ function TaskRow({ task, expanded, onToggle }: { task: BrowserTask; expanded: bo
               {activityQuery.isLoading ? (
                 <p className="text-xs text-muted-foreground">Loading activity...</p>
               ) : activityQuery.isError ? (
-                <p className="text-xs text-destructive">{activityQuery.error.message}</p>
+                <p className="text-xs text-destructive">{describeApiFailure(activityQuery.error)}</p>
               ) : activityQuery.data?.events.length ? (
                 <div className="space-y-2">
                   {activityQuery.data.events.map((event) => (
@@ -287,12 +303,15 @@ export function TasksPage() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState('');
 
+  const activeProject = useAuthStore((s) => s.activeProject);
+
   const tasksQuery = useQuery({
-    queryKey: ['browser-tasks-list', filter],
+    queryKey: ['browser-tasks-list', activeProject, filter],
     queryFn: () => {
       const qs = filter === 'all' ? '?limit=100' : `?status=${filter}&limit=100`;
       return fetchWithAuth<TasksResponse>(`/api/browser-tasks${qs}`);
     },
+    enabled: Boolean(activeProject),
     refetchInterval: 15_000,
   });
 
@@ -325,19 +344,16 @@ export function TasksPage() {
 
   if (tasksQuery.isLoading) return <LoadingSkeleton type="list" count={5} />;
   if (tasksQuery.isError) {
-    return (
-      <ErrorAlert
-        title="Tasks unavailable"
-        message="Browser task API is not available or database is disconnected. Ensure Nous backend is running with NOUS_DATABASE_URL set."
-      />
-    );
+    return <ErrorAlert title="Tasks unavailable" message={describeApiFailure(tasksQuery.error)} />;
   }
 
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-semibold">Control Layer Tasks</h1>
+          {/* One spoken name for this route: the nav item, the header subtitle,
+              and this heading all resolve from getPageMeta('/tasks'). */}
+          <h1 className="text-xl font-semibold">{getPageMeta('/tasks').title}</h1>
           <p className="text-sm text-muted-foreground">{filtered.length} task{filtered.length !== 1 ? 's' : ''} · auto-refresh 15s</p>
         </div>
         <div className="flex items-center gap-2">
@@ -377,6 +393,7 @@ export function TasksPage() {
                   <TaskRow
                     key={task.id}
                     task={task}
+                    activeProject={activeProject}
                     expanded={expanded.has(task.id)}
                     onToggle={() => toggleExpand(task.id)}
                   />
