@@ -359,9 +359,14 @@ function copySourceSnapshot(source: string, dest: string): void {
   }
 }
 
+// Replaces only the artifacts this build produced. The destination is the lifecycle-owned
+// projects/<slug>/runtime/graphify directory, which also holds bundles/<preparedFingerprint>/
+// staged by the Graphify schedule worker, so cleaning it would let an ad-hoc build destroy a
+// prepared bundle before publication. Never clean unknown worker-owned content here.
+// ponytail: stale artifacts from a previous ad-hoc build are overwritten, not pruned; add
+// manifest-tracked pruning only if a removed artifact name is ever observed to mislead readers.
 function copyGraphifyArtifacts(fromDir: string, toDir: string): void {
   if (!existsSync(fromDir)) return;
-  rmSync(toDir, { recursive: true, force: true });
   mkdirSync(toDir, { recursive: true });
   for (const entry of readdirSync(fromDir, { withFileTypes: true })) {
     const from = join(fromDir, entry.name);
