@@ -381,12 +381,21 @@ test('projectPendingDecisionInvalidations uses worker-owned cursor, not consumed
       if (trimmed === 'BEGIN' || trimmed === 'COMMIT' || trimmed === 'ROLLBACK') return { rows: [] };
       if (trimmed === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
       if (/^SELECT pg_advisory_xact_lock/.test(trimmed)) return { rows: [] };
-      // Cursor query
+      // Cursor query — settled watermark at id 1, so event 1 is consumable.
       if (/FROM decision_invalidation_cursor/.test(trimmed)) {
-        return { rows: [{ last_event_id: '0' }] };
+        return { rows: [{
+          last_event_id: '0',
+          watermark_event_id: '1',
+          watermark_snapshot_xmax: '100',
+          settled: true,
+        }] };
       }
       // Event select
       if (/FROM nous_events/.test(trimmed)) {
+        // Watermark probe — must be checked before the generic select branch.
+        if (/pg_snapshot_xmax/.test(trimmed)) {
+          return { rows: [{ max_id: '1', xmax: '100' }] };
+        }
         if (/e\.id > \$4::bigint/.test(trimmed)) {
           return { rows: [{
             id: '1',
@@ -438,7 +447,7 @@ test('projectPendingDecisionInvalidations uses worker-owned cursor, not consumed
 
   // Verify worker uses its own cursor, never consumed_at
   const sqls = calls.map((c) => c.sql.trim());
-  assert.ok(sqls.some((s) => /SELECT .*FROM decision_invalidation_cursor/.test(s)), 'must read worker-owned cursor');
+  assert.ok(sqls.some((s) => /SELECT [\s\S]*FROM decision_invalidation_cursor/.test(s)), 'must read worker-owned cursor');
   assert.equal(sqls.some((s) => /UPDATE nous_events SET consumed_at/.test(s)), false, 'must NOT write consumed_at');
   assert.ok(sqls.some((s) => /INSERT INTO decision_invalidation_cursor/.test(s)), 'must advance worker-owned cursor');
   const timeout = sqls.indexOf("SET LOCAL lock_timeout = '5s'");
@@ -729,18 +738,37 @@ function ledgerClient(opts: {
       if (trimmed === 'BEGIN' || trimmed === 'COMMIT' || trimmed === 'ROLLBACK') return { rows: [] };
       if (trimmed === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
       if (/^SELECT pg_advisory_xact_lock/.test(trimmed)) return { rows: [] };
-      // Cursor read
+      // Cursor read. All events in this fake are already "committed", so the
+      // watermark is always settled and sits at the highest id — the fake
+      // cannot model in-flight ids at all. The uncommitted-visibility
+      // behaviour is proven in the real-PostgreSQL acceptance suite.
       if (/FROM decision_invalidation_cursor/.test(trimmed) && /FOR UPDATE/.test(trimmed)) {
         const proj = String(params[0]);
-        return { rows: [{ last_event_id: cursor.get(proj) ?? '0' }] };
+        const visible = events.filter((e) => e.projectId === proj);
+        const maxId = visible.reduce((max, e) => (BigInt(e.id) > BigInt(max) ? e.id : max), '0');
+        return { rows: [{
+          last_event_id: cursor.get(proj) ?? '0',
+          watermark_event_id: maxId,
+          watermark_snapshot_xmax: '100',
+          settled: true,
+        }] };
       }
-      // Event select: WHERE id > $cursor LIMIT N
+      // Watermark probe
+      if (/FROM nous_events e/.test(trimmed) && /pg_snapshot_xmax/.test(trimmed)) {
+        const proj = String(params[0]);
+        const visible = events.filter((e) => e.projectId === proj);
+        const maxId = visible.reduce((max, e) => (BigInt(e.id) > BigInt(max) ? e.id : max), '0');
+        return { rows: [{ max_id: maxId, xmax: '100' }] };
+      }
+      // Event select: WHERE id > $cursor AND id <= $watermark LIMIT N
       if (/FROM nous_events e/.test(trimmed) && /e\.id > \$4::bigint/.test(trimmed)) {
         const proj = String(params[0]);
         const afterId = String(params[3]);
-        const limit = Number(params[4]);
+        const upTo = String(params[4]);
+        const limit = Number(params[5]);
         const sorted = [...events].sort((a, b) => BigInt(a.id) < BigInt(b.id) ? -1 : 1);
-        const filtered = sorted.filter((e) => BigInt(e.id) > BigInt(afterId) && e.projectId === proj);
+        const filtered = sorted.filter((e) =>
+          BigInt(e.id) > BigInt(afterId) && BigInt(e.id) <= BigInt(upTo) && e.projectId === proj);
         return { rows: filtered.slice(0, limit).map((e) => ({
           id: e.id,
           event_type: e.eventType,
@@ -836,6 +864,13 @@ function ledgerClient(opts: {
           e.dependentKind === edge.dependentKind && e.dependentId === edge.dependentId && e.decisionId === edge.decisionId);
         if (idx >= 0) list[idx] = edge; else list.push(edge);
         edges.set(proj, list);
+        return { rows: [] };
+      }
+      // Watermark observation — must NOT move last_event_id.
+      if (/INSERT INTO decision_invalidation_cursor/.test(trimmed)
+        && /watermark_event_id = EXCLUDED/.test(trimmed)) {
+        const proj = String(params[0]);
+        if (!cursor.has(proj)) cursor.set(proj, String(params[1]));
         return { rows: [] };
       }
       // Cursor advance

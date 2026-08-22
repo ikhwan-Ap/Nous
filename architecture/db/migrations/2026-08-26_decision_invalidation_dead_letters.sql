@@ -39,23 +39,50 @@ CREATE INDEX IF NOT EXISTS idx_decision_invalidation_dead_letters_project
   ON decision_invalidation_dead_letters (project_id, event_id);
 
 -- ------------------------------------------------------------
--- 2. No schema change is needed for commit-visibility safety.
+-- 2. Commit-visibility watermark on the worker-owned cursor.
 --
 -- nous_events.id is BIGSERIAL, and nextval() is evaluated during INSERT —
 -- before the inserting transaction is assigned an xid and long before it
 -- commits. Id allocation order is therefore INDEPENDENT of commit order: a
 -- writer can take id 10, stall, and commit after another writer takes id 11
 -- and commits. A worker reading "everything above the cursor" sees 11 and
--- not 10.
+-- not 10, advances the cursor to 11, and when 10 finally commits it sits
+-- below the cursor and is excluded from the authority graph FOREVER —
+-- silently, with no error and no dead letter.
 --
--- The permanent-loss case is a predecessor that is merely uncommitted being
--- mistaken for one that is absent. The worker handles this WITHOUT new
--- state: `unknown_predecessor` is treated as transient, so the batch stops
--- before that event and the cursor is left BELOW it. A later run reselects
--- it together with the now-committed lower id, in ledger order, and
--- converges. Deterministic verdicts (cycles, conflicts, malformed payloads)
--- stay poison and are dead-lettered above.
+-- This is not limited to supersession chains. An event that nothing in the
+-- batch references cannot be noticed as missing by any consistency check,
+-- so per-event reasoning cannot close the gap; only a watermark can.
 --
--- See decision-invalidation-worker.ts for the residual ceiling this
--- deliberately does not cover.
+-- The worker maintains that watermark unilaterally, requiring no
+-- cooperation from any event producer:
+--
+--   watermark_event_id      the highest event id VISIBLE when the watermark
+--                           was observed. The worker never consumes past it.
+--   watermark_snapshot_xmax pg_snapshot_xmax(pg_current_snapshot()) at that
+--                           same instant: the first xid not yet assigned.
+--
+-- The watermark is SETTLED once pg_snapshot_xmin(pg_current_snapshot()) has
+-- reached watermark_snapshot_xmax, which proves every transaction that was
+-- in flight at observation time has ended. Any row still invisible then
+-- belonged to one of those transactions, so no id at or below
+-- watermark_event_id can subsequently appear. Absence below a settled
+-- watermark is therefore stable — exactly the precondition that makes
+-- consuming the range safe.
+--
+-- An unsettled watermark is never re-observed: on a busy stream that would
+-- reset the settle clock on every run and starve the lane. A fresh
+-- watermark is observed only once consumption has drained the current one.
+-- All three columns are written in the same transaction as last_event_id.
+--
+-- NULL watermark_snapshot_xmax means "never observed" (first run).
+--
+-- xid8 (not xid): pg_snapshot_xmin/xmax return 64-bit values that do not
+-- wrap, so a plain >= comparison stays correct for the lifetime of the
+-- cluster. TEXT would compare lexicographically and BIGINT cannot hold the
+-- full unsigned range; xid8 is the type these functions actually return.
 -- ------------------------------------------------------------
+
+ALTER TABLE decision_invalidation_cursor
+  ADD COLUMN IF NOT EXISTS watermark_event_id BIGINT NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS watermark_snapshot_xmax xid8;

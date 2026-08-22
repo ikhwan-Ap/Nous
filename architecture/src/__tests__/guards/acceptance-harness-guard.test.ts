@@ -264,7 +264,23 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
     assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes(table), table);
   }
   // Minimal, not every object: the manifest is an authority subset.
-  assert.ok(APPLIED_SCHEMA_MANIFEST.tables.length <= 12);
+  //
+  // The cap is a deliberate ratchet, not a running total. Readback costs one
+  // round trip per name, but the real point is that every addition is a claim
+  // that a migration — not a code-owned bootstrap constant — creates the
+  // object. Raising this number should require justifying that claim, so the
+  // manifest cannot quietly drift into "every table we happen to have".
+  //
+  // 13 as of 2026-08-26_decision_invalidation_dead_letters.sql. That table
+  // earns a slot because the decision-invalidation worker INSERTs quarantined
+  // poison events into it in the same transaction as the cursor advance: if
+  // the migration no-ops, the lane fails at runtime with `relation does not
+  // exist` on the first poison event, which readback must catch here rather
+  // than in production.
+  assert.ok(
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 13,
+    `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
+  );
 });
 
 test('applied-schema manifest includes Graphify prepared-receipt columns and not bootstrap-only nous_events fields', () => {

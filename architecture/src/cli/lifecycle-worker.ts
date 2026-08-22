@@ -52,6 +52,8 @@ type LifecycleWorkerLaneResult = {
   workUnits: number;
   /** Count of events quarantined this batch. Omitted when zero. */
   quarantined?: number;
+  /** The lane stopped early on a transient condition and did not drain. */
+  halted?: boolean;
   errorCode?: 'lane_exception';
 };
 
@@ -158,11 +160,16 @@ export async function runLifecycleWorkerOnce(
         // `ok` + eventsProcessed made a batch that dead-lettered EVERY event
         // look like healthy throughput. Surface the count, and mark a run that
         // quarantined anything as degraded so it is visibly not a clean pass.
+        //
+        // `halted` is equally invisible otherwise: a lane waiting on an
+        // unsettled watermark, or stopped at a supersession whose predecessor
+        // never arrives, reports zero work — identical to an idle lane. An
+        // operator must be able to tell "nothing to do" from "stuck".
         lanes.push({
           lane,
-          status: result.ok ? (result.quarantined > 0 ? 'degraded' : 'ok') : 'failed',
+          status: result.ok ? (result.quarantined > 0 || result.halted ? 'degraded' : 'ok') : 'failed',
           workUnits: result.ok ? result.eventsProcessed : 0,
-          ...(result.ok ? { quarantined: result.quarantined } : {}),
+          ...(result.ok ? { quarantined: result.quarantined, halted: result.halted } : {}),
         });
       } else if (lane === 'milestone') {
         const result = await deps.projectMilestones({

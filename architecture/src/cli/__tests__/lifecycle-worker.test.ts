@@ -13,6 +13,7 @@ function deps(
   calls: WorkerCall[],
   failures: Partial<Record<'projection' | 'invalidation' | 'workspace_projection' | 'milestone' | 'retention' | 'payload_janitor' | 'graphify_schedule' | 'graphify_publication' | 'main_resume' | 'orientation_projection', string>> = {},
   quarantined?: number,
+  halted = false,
 ): LifecycleWorkerDeps {
   return {
     projectLifecycle: async (input) => {
@@ -31,7 +32,7 @@ function deps(
             decisionsApplied: quarantined ? 0 : 1,
             deduped: 0,
             quarantined: quarantined ?? 0,
-            halted: false,
+            halted,
             lastEventId: '12',
           };
     },
@@ -1083,6 +1084,39 @@ test('a fully quarantined invalidation batch is not reported as a healthy succes
   assert.notEqual(lane.status, 'ok', 'a quarantining run must not report a clean ok');
   assert.equal(lane.status, 'degraded');
   assert.equal(lane.quarantined, 7, 'the dead-letter count must be visible to the operator');
+});
+
+test('a halted invalidation lane is distinguishable from an idle one', async () => {
+  // A lane waiting on an unsettled watermark, or stuck at a supersession whose
+  // predecessor never arrives, does zero work — byte-identical to an idle lane
+  // unless `halted` is surfaced. Without it a permanent stall is invisible.
+  const calls: WorkerCall[] = [];
+  const stalled = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
+    lane: 'invalidation',
+    limit: 25,
+  }, deps(calls, {}, 0, true));
+
+  assert.equal(stalled.ok, true, 'a stall is not a crash');
+  const lane = stalled.lanes.find((entry) => entry.lane === 'invalidation');
+  assert.ok(lane);
+  assert.equal(lane.halted, true);
+  assert.equal(lane.status, 'degraded', 'a stalled lane must not report a clean ok');
+
+  // The idle lane it must be distinguishable from.
+  const idle = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
+    lane: 'invalidation',
+    limit: 25,
+  }, deps([]));
+  const idleLane = idle.lanes.find((entry) => entry.lane === 'invalidation');
+  assert.ok(idleLane);
+  assert.equal(idleLane.halted, false);
+  assert.notEqual(idleLane.status, lane.status, 'idle and stalled must not look the same');
 });
 
 test('a clean invalidation batch stays ok and reports zero quarantined', async () => {
