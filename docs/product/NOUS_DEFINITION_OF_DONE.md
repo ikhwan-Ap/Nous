@@ -62,7 +62,7 @@ The current-status table below is the single progress report. Detailed lists in 
 |---|---|---|
 | D1 — Contracts and public boundary | `[x]` | Checkpoint `89dc450` accepted the then-current neutral audience surface; current catalog remains subject to caller-backed keep/merge/move/delete audit with no required count |
 | D2 — Durable event and projection authority | `[~]` | Dedicated hook DB binding live; hook activation is final operator gate |
-| D3 — Plan, execution, result, and race fencing | `[~]` | Fake-host races are green; one native Claude Code run pending |
+| D3 — Plan, execution, result, and race fencing | `[~]` | One genuine Claude Code receipt traversed dispatch→registration→result→event→projection at checkpoint `ead4b221`; hostAgentId is validated-at-seam but not persisted, runId registration check is self-referential, and hook activation remains separate |
 | D4 — Evidence-backed achievement | `[~]` | Atomic core + workspace repair live; trusted candidate producer remains unwired |
 | D5 — Decision authority and invalidation | `[x]` | Supersession/invalidation core + worker lane + authority-aware recall live |
 | D6 — Memory, retention, and artifacts | `[x]` | Milestone continuity + reference-safe retention + payload janitor live |

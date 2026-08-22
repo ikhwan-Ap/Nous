@@ -1,12 +1,12 @@
 /**
  * Project bootstrap for agents.
- * Upsert DB row (soft-fail) + idempotent filesystem scaffold + playbook JSON.
+ * Upsert DB row (soft-fail) + lazy minimal filesystem scaffold + playbook JSON.
  *
  * Contract: project_ensure/v1
- * - Always create filesystem tree
- * - Never delete existing plans/evidence
- * - Seed WORKSPACE.md only when missing
- * - Second call → created=false, still returns playbook
+ * - Create only nous-workspace/README.md and INDEX.md when absent
+ * - Lazy directory scaffolding (no eager plans/achieved/runtime/test folders)
+ * - Never delete or overwrite existing canonical documents
+ * - Second call → created=false, inert, still returns playbook
  */
 
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
@@ -32,15 +32,9 @@ export const PROJECT_ENSURE_DO_NOT = [
   'dump memory/chat into runtime/graphify (graph scan only)',
 ] as const;
 
-/** Relative dirs under projects/<slug>/ (posix-style for agent playbooks). */
+/** Relative dirs under projects/<slug>/ scaffolded at bootstrap (minimal/lazy). */
 export const PROJECT_ENSURE_DIRS = [
   'nous-workspace',
-  'nous-workspace/plans',
-  'nous-workspace/achieved',
-  'runtime/evidence/tool-outputs',
-  'runtime/evidence/jobs',
-  'runtime/graphify',
-  'test',
 ] as const;
 
 export type ProjectEnsureInput = {
@@ -102,7 +96,7 @@ export function normalizeProjectSlug(raw: unknown): string {
   return slug;
 }
 
-export function buildWorkspaceTemplate(opts: {
+export function buildWorkspaceReadmeTemplate(opts: {
   slug: string;
   displayName: string;
   sourceRoot?: string;
@@ -135,6 +129,28 @@ export function buildWorkspaceTemplate(opts: {
 
   if (opts.manualOverride?.trim()) {
     lines.push('', '## Scope Override', '', `- manualOverride: \`${opts.manualOverride.trim()}\``);
+  }
+
+  lines.push('');
+  return lines.join('\n');
+}
+
+export function buildWorkspaceIndexTemplate(opts: {
+  slug: string;
+  displayName: string;
+  sourceRoot?: string;
+}): string {
+  const lines: string[] = [
+    `# Index — ${opts.displayName}`,
+    '',
+    'Human navigation index for project workspace state.',
+    '',
+    '- [`README.md`](./README.md) — Workspace overview and governance boundary',
+    '- Root governance: `AGENTS.md`',
+  ];
+
+  if (opts.sourceRoot?.trim()) {
+    lines.push(`- Source root: \`${opts.sourceRoot.trim()}\``);
   }
 
   lines.push('');
@@ -228,7 +244,7 @@ export async function upsertProjectDb(args: {
 }
 
 /**
- * Ensure project FS tree + optional DB row. Idempotent; never deletes plans/evidence.
+ * Ensure project FS tree + optional DB row. Idempotent; never deletes existing canonical documents.
  */
 export async function ensureProject(
   input: ProjectEnsureInput,
@@ -260,17 +276,30 @@ export async function ensureProject(
     }
   }
 
-  const workspaceMd = join(absRoot, 'nous-workspace', 'WORKSPACE.md');
-  if (!existsSync(workspaceMd)) {
+  const readmeMd = join(absRoot, 'nous-workspace', 'README.md');
+  if (!existsSync(readmeMd)) {
     writeFileSync(
-      workspaceMd,
-      buildWorkspaceTemplate({ slug, displayName, sourceRoot, manualOverride }),
+      readmeMd,
+      buildWorkspaceReadmeTemplate({ slug, displayName, sourceRoot, manualOverride }),
       'utf8',
     );
     created = true;
-    notes.push('seeded WORKSPACE.md from template');
+    notes.push('seeded README.md from template');
   } else {
-    notes.push('WORKSPACE.md already present — left unchanged');
+    notes.push('README.md already present — left unchanged');
+  }
+
+  const indexMd = join(absRoot, 'nous-workspace', 'INDEX.md');
+  if (!existsSync(indexMd)) {
+    writeFileSync(
+      indexMd,
+      buildWorkspaceIndexTemplate({ slug, displayName, sourceRoot }),
+      'utf8',
+    );
+    created = true;
+    notes.push('seeded INDEX.md from template');
+  } else {
+    notes.push('INDEX.md already present — left unchanged');
   }
 
   const upsertDb = deps.upsertDb ?? upsertProjectDb;

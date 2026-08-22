@@ -100,6 +100,7 @@ export const APPLIED_SCHEMA_MANIFEST: {
     'nous_events',
     'executor_jobs',
     'artifact_registry',
+    'artifact_content_identity',
     'lifecycle_projection_state',
     'graph_lifecycle_annotations',
     'graphify_build_state',
@@ -112,6 +113,9 @@ export const APPLIED_SCHEMA_MANIFEST: {
     { table: 'artifact_registry', column: 'job_type' },
     { table: 'artifact_registry', column: 'size_bytes' },
     { table: 'artifact_registry', column: 'retention_until' },
+    { table: 'artifact_registry', column: 'content_id' },
+    { table: 'artifact_content_identity', column: 'digest_algorithm' },
+    { table: 'artifact_content_identity', column: 'digest_algorithm_version' },
     // Added by 2026-08-17_graphify_prepared_receipt.sql onto graphify_build_state.
     // The G3/G4 PostgreSQL suite INSERTs these; they are not on the CREATE TABLE.
     { table: 'graphify_build_state', column: 'prepared_fingerprint' },

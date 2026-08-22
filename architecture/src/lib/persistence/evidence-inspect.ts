@@ -8,10 +8,10 @@
  * - historical/planning may set maySupportClaim only for promoted + fresh|stale_risk (supporting only)
  */
 
-import { createHash } from 'crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import type { ArtifactRegistry, CaseManifest } from './artifact-registry.js';
+import { ARTIFACT_DIGEST_ALGORITHM, ARTIFACT_DIGEST_ALGORITHM_VERSION, verifyArtifactContent } from './artifact-content-identity.js';
 
 export type EvidenceSourceType =
   | 'composer_artifact'
@@ -47,6 +47,9 @@ export type DbArtifactLike = {
   path?: string | null;
   digest?: string | null;
   sizeBytes?: number | null;
+  digestAlgorithm?: string | null;
+  digestAlgorithmVersion?: string | null;
+  contentId?: string | null;
   lifecycleState?: string | null;
   promotedAt?: string | null;
   createdAt?: string | null;
@@ -566,6 +569,34 @@ async function inspectArtifactId(
       claimClass,
     );
   }
+  const contentId = typeof row.contentId === 'string' ? row.contentId.trim() : '';
+  const algorithm = typeof row.digestAlgorithm === 'string' ? row.digestAlgorithm : null;
+  const algorithmVersion = typeof row.digestAlgorithmVersion === 'string' ? row.digestAlgorithmVersion : null;
+  const legacyNullContentId = !contentId;
+  if (contentId) {
+    if (!algorithm || !algorithmVersion) {
+      return missingResult(
+        ['artifact content identity algorithm missing'],
+        { artifactId },
+        claimClass,
+      );
+    }
+    if (algorithm !== ARTIFACT_DIGEST_ALGORITHM || algorithmVersion !== ARTIFACT_DIGEST_ALGORITHM_VERSION) {
+      return missingResult(
+        ['artifact digest algorithm is not sha256 v1'],
+        { artifactId },
+        claimClass,
+      );
+    }
+  } else if (algorithm || algorithmVersion) {
+    if (algorithm !== ARTIFACT_DIGEST_ALGORITHM || algorithmVersion !== ARTIFACT_DIGEST_ALGORITHM_VERSION) {
+      return missingResult(
+        ['artifact digest algorithm is not sha256 v1'],
+        { artifactId },
+        claimClass,
+      );
+    }
+  }
 
   const pointer = typeof row.path === 'string' ? row.path : '';
   const resolved = resolveCanonicalArtifactPointer(deps.nousRoot, pointer, requestedSlug);
@@ -598,8 +629,10 @@ async function inspectArtifactId(
     );
   }
 
-  const digest = createHash('sha256').update(bytes).digest('hex');
-  if (row.digest !== digest || Number(row.sizeBytes) !== bytes.length) {
+  if (
+    typeof row.digest !== 'string'
+    || !verifyArtifactContent(bytes, { digest: row.digest, sizeBytes: Number(row.sizeBytes) })
+  ) {
     return missingResult(
       ['artifact digest or byte count mismatch'],
       { artifactId, path: pointer },
@@ -625,6 +658,9 @@ async function inspectArtifactId(
     'mustRevalidate=true; this tool does not live-verify.',
     'DB persisted rows are not promoted via promote_to_evidence.',
   ];
+  if (legacyNullContentId) {
+    notes.push('legacy null content_id: bytes verified without content identity claimed');
+  }
 
   return baseResult(
     {
