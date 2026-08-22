@@ -43,21 +43,19 @@ export function Layout() {
   const setInspectorOpen = useLayoutStore((s) => s.setInspectorOpen);
   const inspectorAvailable = describeHeaderTools(location.pathname)
     .some((tool) => tool.id === 'inspector' && tool.available);
+  // Resolved before render and handed to Header, so the toggle and its
+  // pressed state can never disagree with what is on screen.
   const showInspector = shouldDockInspector({
     open: inspectorOpen,
     available: inspectorAvailable,
     compact: compactMode,
   });
+  const inspectorDockable = inspectorAvailable && !compactMode;
 
   useEffect(() => {
     if (compactMode) setCollapsed(true);
   }, [compactMode, setCollapsed]);
 
-  // Close rather than merely hide, so the header toggle never reports the
-  // inspector as open while it is off screen.
-  useEffect(() => {
-    if (!inspectorAvailable || compactMode) setInspectorOpen(false);
-  }, [inspectorAvailable, compactMode, setInspectorOpen]);
 
   if (shouldShowNarrowViewportNotice(viewportWidth)) {
     return (
@@ -81,7 +79,7 @@ export function Layout() {
         className="flex h-full min-w-0 flex-col transition-[margin] duration-200 ease-out"
         style={{ marginLeft: isCollapsed ? SHELL_SIDEBAR_COLLAPSED : SHELL_SIDEBAR_EXPANDED }}
       >
-        <Header />
+        <Header inspectorDocked={showInspector} inspectorDockable={inspectorDockable} />
         {/* react-resizable-panels v4 defaults to horizontal orientation. */}
         <ResizablePanelGroup className="min-h-0 flex-1">
           {/* Sizes are percentage strings: v4 reads a bare number as pixels.

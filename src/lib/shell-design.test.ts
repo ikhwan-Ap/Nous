@@ -28,6 +28,14 @@ const sidebar = () => readFileSync(join(root, 'src', 'components', 'layout', 'Si
 const header = () => readFileSync(join(root, 'src', 'components', 'layout', 'Header.tsx'), 'utf8');
 const layoutStore = () => readFileSync(join(root, 'src', 'stores', 'layoutStore.ts'), 'utf8');
 const inspectorPanel = () => readFileSync(join(root, 'src', 'components', 'workspace', 'InspectorPanel.tsx'), 'utf8');
+
+/** Reads a route subtitle straight from config, to compare against the panel. */
+function getSubtitle(path: string): string {
+  const source = readFileSync(join(root, 'src', 'config.ts'), 'utf8');
+  const row = source.match(new RegExp(`'${path}': \\{ title: '[^']*', subtitle: '([^']*)'`));
+  assert.ok(row, `config.ts must declare meta for ${path}`);
+  return row![1];
+}
 const notice = () => readFileSync(join(root, 'THIRD_PARTY_NOTICES.md'), 'utf8');
 
 describe('desktop shell contract', () => {
@@ -310,6 +318,36 @@ describe('contextual header tools', () => {
     }
   });
 
+  test('Header receives the docked capability instead of deriving it alone', () => {
+    // RED: Layout owned compactMode but Header read only the raw store, so a
+    // toggle in compact mode set inspectorOpen=true while the panel stayed
+    // hidden — aria-pressed lied until an effect closed it a render later.
+    assert.match(layout(), /<Header\b[^>]*inspectorDocked=\{/s,
+      'Layout must pass the resolved docked capability to Header');
+    assert.match(header(), /inspectorDocked/,
+      'Header must take the capability as a prop, not re-derive it');
+  });
+
+  test('the toggle and its pressed state both read the docked capability', () => {
+    const source = header();
+    // aria-pressed must reflect what is on screen, not the raw store flag.
+    assert.doesNotMatch(source, /aria-pressed=\{[^}]*\binspectorOpen\b/,
+      'aria-pressed must not read the raw store flag');
+    assert.match(source, /aria-pressed=\{[^}]*inspectorDocked/,
+      'aria-pressed must reflect the docked capability');
+  });
+
+  test('Layout no longer closes the inspector from a post-render effect', () => {
+    // The capability is resolved before render, so no effect should be
+    // needed to retroactively correct the store. An explicit onClose
+    // handler is fine — this targets useEffect bodies only.
+    const effects = layout().match(/useEffect\(\(\) => \{.*?\}, \[[^\]]*\]\);/gs) ?? [];
+    for (const effect of effects) {
+      assert.doesNotMatch(effect, /setInspectorOpen/,
+        'gate the toggle instead of closing the inspector after render');
+    }
+  });
+
   test('an unavailable tool stays keyboard-reachable so its reason is discoverable', () => {
     // RED: a natively `disabled` button is removed from the tab order, so a
     // keyboard user could never reach the tooltip explaining why Diff is off.
@@ -327,11 +365,39 @@ describe('contextual header tools', () => {
 });
 
 describe('read-only inspector', () => {
-  test('describes the active canvas from existing route metadata', () => {
+  test('is scoped to the canvas, and says so rather than implying per-item data', () => {
+    // RED: the tool was labelled "Context inspector" and its reason claimed
+    // "per-item context", but no route exposes a selection contract — the
+    // panel only ever showed route-level detail.
     const inspector = describeInspector('/graphify');
-    assert.equal(inspector.title, 'Graphify Structure');
-    assert.match(inspector.summary, /non-authoritative/);
+    assert.equal(inspector.scope, 'canvas');
+    assert.match(inspector.title, /Graphify Structure/);
     assert.equal(inspector.readOnly, true);
+    for (const tool of describeHeaderTools('/graphify')) {
+      assert.doesNotMatch(tool.label, /per-item|selection|node/i);
+      assert.doesNotMatch(tool.unavailableReason ?? '', /per-item context/i);
+    }
+  });
+
+  test('adds detail the header does not already show, instead of echoing it', () => {
+    // RED: title+subtitle duplicated the header verbatim, so the panel cost
+    // canvas width and told the operator nothing new.
+    const inspector = describeInspector('/graphify');
+    const meta = { title: 'Graphify Structure', subtitle: getSubtitle('/graphify') };
+    assert.notEqual(inspector.summary, meta.subtitle,
+      'the inspector must not repeat the header subtitle verbatim');
+    assert.ok(inspector.details.length > 0, 'the panel must carry real detail');
+    for (const row of inspector.details) {
+      assert.match(row.label, /\S/);
+      assert.match(row.value, /\S/);
+    }
+  });
+
+  test('names the route it is describing so the scope is unambiguous', () => {
+    const inspector = describeInspector('/tasks');
+    const route = inspector.details.find((row) => row.label === 'Route');
+    assert.ok(route, 'the panel must state which route it describes');
+    assert.equal(route!.value, '/tasks');
   });
 
   test('the mini-chat affordance is disabled and states the host boundary', () => {
@@ -346,7 +412,28 @@ describe('read-only inspector', () => {
   test('an unknown canvas reports no projected context instead of a generic panel', () => {
     const inspector = describeInspector('/nonexistent');
     assert.equal(inspector.title, 'No context projected');
+    assert.deepEqual(inspector.details, []);
     assert.equal(inspector.chat.enabled, false);
+  });
+
+  test('the panel renders the modelled details rather than its own prose', () => {
+    // RED: the panel showed a fixed blurb, so details added to the model
+    // would never reach the screen.
+    const source = inspectorPanel();
+    assert.match(source, /inspector\.details\.map/, 'the panel must render the modelled rows');
+    assert.match(source, /aria-label="Canvas details"/, 'the landmark must name its true scope');
+  });
+
+  test('the panel never claims a selected node exists', () => {
+    for (const path of ['/chat', '/tasks', '/graphify', '/artifacts']) {
+      const inspector = describeInspector(path);
+      assert.equal(inspector.scope, 'canvas',
+        `${path} has no selection contract, so scope must stay canvas-level`);
+    }
+    // Strip comments: the file may legitimately explain why selection is absent.
+    const code = inspectorPanel().replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    assert.doesNotMatch(code, /selectedNode|useSelection|selectedItem/,
+      'no selection state exists to render');
   });
 });
 

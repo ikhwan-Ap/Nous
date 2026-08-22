@@ -25,7 +25,19 @@ import { useQueryClient } from '@tanstack/react-query';
 
 const TOOL_ICONS = { inspector: PanelRight, diff: GitCompare } as const;
 
-export function Header() {
+/**
+ * @param inspectorDocked  whether the inspector is actually on screen
+ * @param inspectorDockable whether this viewport/canvas can dock it at all
+ * Both are resolved by Layout, which owns viewport width, so the toggle can
+ * never claim a state the shell will not honour.
+ */
+export function Header({
+  inspectorDocked,
+  inspectorDockable,
+}: {
+  inspectorDocked: boolean;
+  inspectorDockable: boolean;
+}) {
   const location = useLocation();
   const queryClient = useQueryClient();
   const [projects, setProjects] = useState<Array<{ slug: string; label?: string }>>([]);
@@ -49,8 +61,12 @@ export function Header() {
   const meta = getPageMeta(location.pathname);
   // Pages that own an <h1> keep it; the header steps down to <h2> there.
   const HeadingTag = motion[headerHeadingLevel(location.pathname)];
-  const tools = describeHeaderTools(location.pathname);
-  const inspectorOpen = useLayoutStore((s) => s.inspectorOpen);
+  // The route says the tool exists; Layout says whether it can dock here.
+  // A route that already has no detail keeps its own reason.
+  const tools = describeHeaderTools(location.pathname)
+    .map((tool) => (tool.id === 'inspector' && tool.available && !inspectorDockable
+      ? { ...tool, available: false, unavailableReason: 'The window is too narrow to dock this panel.' }
+      : tool));
   const toggleInspector = useLayoutStore((s) => s.toggleInspector);
 
   const handleRefresh = () => {
@@ -135,7 +151,6 @@ export function Header() {
         <TooltipProvider delayDuration={0}>
           {tools.map((tool) => {
             const Icon = TOOL_ICONS[tool.id];
-            const pressed = tool.id === 'inspector' ? inspectorOpen : false;
             return (
               <Tooltip key={tool.id}>
                 <TooltipTrigger asChild>
@@ -150,7 +165,7 @@ export function Header() {
                         : 'cursor-not-allowed text-muted-foreground/50 hover:bg-transparent'
                     }`}
                     aria-disabled={!tool.available}
-                    aria-pressed={tool.available && tool.id === 'inspector' ? pressed : undefined}
+                    aria-pressed={tool.available && tool.id === 'inspector' ? inspectorDocked : undefined}
                     aria-label={tool.available ? tool.label : `${tool.label} unavailable: ${tool.unavailableReason}`}
                     onClick={tool.available && tool.id === 'inspector' ? toggleInspector : undefined}
                   >
