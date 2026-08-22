@@ -1,4 +1,5 @@
 #!/usr/bin/env npx tsx
+import { pathToFileURL } from 'node:url';
 import { runSessionStartOrientationCli } from '../lib/integrations/session-start-orientation.js';
 
 const MAX_STDIN_BYTES = 64 * 1024; // 64 KiB
@@ -38,6 +39,23 @@ export async function main(
   process.exitCode = result.exitCode;
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/'))) {
+/**
+ * Encoding-safe direct-entry check. `import.meta.url` percent-encodes spaces and
+ * non-ASCII characters; `process.argv[1]` does not. Comparing the raw strings
+ * (endsWith or ===) silently reports "not the entry point" for any checkout path
+ * containing a space or non-ASCII character, so the hook CLI never runs. Convert
+ * argv to a file URL and compare whole hrefs — that also rejects a mere suffix
+ * match against an unrelated deeper module.
+ */
+export function isDirectCliEntry(moduleUrl: string, argv1: string | undefined): boolean {
+  if (!argv1) return false;
+  try {
+    return moduleUrl === pathToFileURL(argv1).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectCliEntry(import.meta.url, process.argv[1])) {
   void main();
 }

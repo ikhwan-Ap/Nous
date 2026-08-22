@@ -56,6 +56,7 @@ export const POSTGRES_SUITES = [
   'architecture/src/lib/lifecycle/__tests__/main-resume-delivery.test.ts',
   'architecture/src/lib/lifecycle/__tests__/graphify-publication-reconcile.test.ts',
   'architecture/src/lib/browser-tasks/__tests__/browser-tasks-concurrency.test.ts',
+  'architecture/src/lib/integrations/__tests__/orientation-projection.acceptance.test.ts',
 ];
 
 /**
@@ -106,6 +107,10 @@ export const APPLIED_SCHEMA_MANIFEST: {
     'graphify_build_state',
     'main_resume_deliveries',
     'orchestration_submissions',
+    // Created by 2026-08-22_orientation_projection_receipt.sql. The orientation
+    // acceptance suite INSERTs and reads it, so a no-op migration must fail the
+    // run rather than surface as a suite error.
+    'orientation_projection_receipts',
   ],
   columns: [
     // Added by 2026-06-25_artifact_registry_fk_fix.sql (ADD COLUMN IF NOT EXISTS);
