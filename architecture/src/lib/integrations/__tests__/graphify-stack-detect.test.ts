@@ -271,13 +271,25 @@ test('detectStackDetailed on a missing path is default/low, never a throw', () =
 // Every stack the matrix can select must own a real shipped preset.
 // ---------------------------------------------------------------------------
 
-const SUPPORTED_STACKS: GraphifyStack[] = [
-  'laravel-livewire', 'laravel-vue', 'laravel',
-  'nextjs-monorepo', 'nextjs', 'nodejs-generic', 'default',
-];
+// Exhaustive by construction: `satisfies Record<GraphifyStack, true>` fails to
+// compile if a union member is missing, so adding a stack to `GraphifyStack`
+// breaks typecheck until this table (and therefore every assertion below that
+// iterates it) covers the new stack. Iteration keys are derived, never a second
+// hand-maintained list that could drift from the table.
+const SUPPORTED_STACKS = {
+  'laravel-livewire': true,
+  'laravel-vue': true,
+  laravel: true,
+  'nextjs-monorepo': true,
+  nextjs: true,
+  'nodejs-generic': true,
+  default: true,
+} satisfies Record<GraphifyStack, true>;
+
+const SUPPORTED_STACK_KEYS = Object.keys(SUPPORTED_STACKS) as GraphifyStack[];
 
 test('every supported stack ships a real preset file', () => {
-  for (const stack of SUPPORTED_STACKS) {
+  for (const stack of SUPPORTED_STACK_KEYS) {
     const preset = join(PRESET_DIR, `${stack}.gitignore`);
     assert.ok(existsSync(preset), `missing preset for supported stack "${stack}": ${preset}`);
   }
@@ -285,7 +297,7 @@ test('every supported stack ships a real preset file', () => {
 
 test('the detection matrix exercises every supported stack', () => {
   const covered = new Set(DETECTION_MATRIX.map((r) => r.stack));
-  for (const stack of SUPPORTED_STACKS) {
+  for (const stack of SUPPORTED_STACK_KEYS) {
     assert.ok(covered.has(stack), `no detection matrix row produces "${stack}"`);
   }
 });
@@ -296,7 +308,7 @@ test('the detection matrix exercises every supported stack', () => {
 
 test('rung 2: each supported profile.stack resolves to its own shipped preset', () => {
   const source = fixture({ 'README.md': '# no manifest, so auto-detect would say default\n' });
-  for (const stack of SUPPORTED_STACKS) {
+  for (const stack of SUPPORTED_STACK_KEYS) {
     const resolution = resolveGraphifyIgnore(REPO_ROOT, source, stack);
     assert.equal(resolution.source, 'profile-stack', `profile.stack "${stack}" did not take rung 2`);
     assert.equal(resolution.stack, stack);

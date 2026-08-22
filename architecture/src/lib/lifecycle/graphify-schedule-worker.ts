@@ -161,6 +161,13 @@ export function computePrepareFingerprint(input: {
   parts.push(frameLabeledField('head', Buffer.from(input.head ?? '', 'utf8')));
   parts.push(frameLabeledField('graphifyVersion', Buffer.from(input.graphifyVersion, 'utf8')));
   parts.push(frameLabeledField('prepareContractVersion', Buffer.from(input.prepareContractVersion, 'utf8')));
+  // `ignore` is framed as a fingerprint input, so correcting the ladder (prepare
+  // now reaches rungs 2-3 instead of only 1 and 4) changes these bytes for every
+  // existing non-default project and causes exactly one deterministic re-prepare
+  // on the next run; it then stabilizes. That is the intended cost of the fix.
+  // Independent of this: source_fingerprint is computed from event path/digests
+  // only, so the noop/max_attempts claim path is unaffected, and the framing
+  // itself is unchanged — GRAPHIFY_PREPARE_CONTRACT_VERSION stays at v1.
   parts.push(frameLabeledField('ignore', input.ignoreBytes));
   const sorted = [...input.files].sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
   for (const f of sorted) {
@@ -496,7 +503,7 @@ function matchesIgnorePattern(rel: string, name: string, pattern: string, anchor
   return false;
 }
 
-type IgnoreRule = { pattern: string; negated: boolean; dirOnly: boolean; anchored: boolean };
+export type IgnoreRule = { pattern: string; negated: boolean; dirOnly: boolean; anchored: boolean };
 
 function parseIgnoreLine(raw: string): IgnoreRule | null {
   const line = raw.trim();
@@ -512,7 +519,7 @@ function parseIgnoreLine(raw: string): IgnoreRule | null {
   return { pattern, negated, dirOnly, anchored };
 }
 
-function loadIgnoreRules(ignoreBytes: Buffer): IgnoreRule[] {
+export function loadIgnoreRules(ignoreBytes: Buffer): IgnoreRule[] {
   const rules: IgnoreRule[] = [];
   for (const raw of ignoreBytes.toString('utf8').split(/\r?\n/)) {
     const parsed = parseIgnoreLine(raw);
@@ -534,16 +541,19 @@ function isIgnoredRel(rel: string, rules: IgnoreRule[]): boolean {
   return ignored;
 }
 
+/**
+ * Walk `sourceRoot` into `stagingDir`, honoring caller-resolved ignore rules.
+ *
+ * `rules` is required: this function has no `nousRoot` in scope, so any default
+ * it computed could only reach ladder rung 1 (the project-owned `.graphifyignore`)
+ * and would silently disagree with the rung-2/3/4 preset the caller resolved.
+ * Callers own the full ladder — see `loadIgnoreBytes` + `loadIgnoreRules`.
+ */
 export function snapshotSource(
   sourceRoot: string,
   stagingDir: string,
-  ignoreRules?: IgnoreRule[],
+  rules: IgnoreRule[],
 ): Array<{ relPath: string; bytes: Buffer }> {
-  // No nousRoot in scope here, so only the project-owned file (ladder rung 1) is
-  // reachable. Prepare always passes fully-resolved rules; this is the bare default.
-  const projectIgnore = join(sourceRoot, '.graphifyignore');
-  const rules = ignoreRules
-    ?? loadIgnoreRules(existsSync(projectIgnore) ? readFileSync(projectIgnore) : Buffer.alloc(0));
   const files: Array<{ relPath: string; bytes: Buffer }> = [];
   const hasNegation = rules.some((r) => r.negated);
   const walk = (abs: string, rel: string) => {
