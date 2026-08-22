@@ -147,9 +147,11 @@ export interface InspectorSelection {
 }
 
 /**
- * Most rows the docked inspector shows for one item.
- * Sized for the compact panel: beyond this the list is capped and the
- * overflow is disclosed rather than silently clipped.
+ * Most canvas-projected rows the docked inspector shows for one item.
+ * Counts only the caller's `rows`; the shell's own Route row is added on top
+ * of the cap, so the rendered list can be one longer. Sized for the compact
+ * panel: beyond this the caller's rows are capped and the overflow is
+ * disclosed rather than silently clipped.
  */
 export const INSPECTOR_MAX_ROWS = 12;
 

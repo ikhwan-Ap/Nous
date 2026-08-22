@@ -584,6 +584,22 @@ describe('transient item selection', () => {
     assert.match(source, /min-h-0/, 'a flex child needs min-h-0 to bound instead of grow');
   });
 
+  test('the scrollable row list is reachable and operable by keyboard', () => {
+    // RED: the capped list holds only <dt>/<dd> text, so it has no focusable
+    // descendant. A keyboard-only operator could never scroll it, making the
+    // rows past the fold unreachable without a pointer.
+    const source = inspectorPanel();
+    const list = source.match(/<dl\b[^>]*>/s)?.[0] ?? '';
+    assert.match(list, /overflow-y-auto/, 'this test must be reading the scroll region');
+    assert.match(list, /tabIndex=\{0\}/,
+      'a scroll container with no focusable content must take focus itself');
+    assert.match(list, /focus-visible:/,
+      'a focusable region needs a visible focus indicator');
+    // Focusable regions must also be announced; a bare tab stop is a trap.
+    assert.match(list, /role="group"|aria-label=/,
+      'the focusable list needs an accessible name or role');
+  });
+
   test('selection is transient shell state with a single clearing setter', () => {
     const store = layoutStore();
     assert.match(store, /selection/, 'the shell must model selection');
