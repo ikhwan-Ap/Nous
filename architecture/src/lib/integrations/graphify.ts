@@ -854,8 +854,10 @@ export function graphifyViewDto(nousRoot: string, projectSlug: unknown): Graphif
   allEdges.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const edges = allEdges.slice(0, GRAPHIFY_VIEW_MAX_EDGES);
 
-  // Tally truncation: edge cap plus edges dropped due to node omission/duplicates.
-  const truncatedEdges = Math.max(allEdges.length - edges.length, edgesRemovedDueToTruncation);
+  // Tally truncation: cap overflow SUMMED with edges dropped due to node omission/duplicates.
+  // These sets are disjoint — cap overflow edges passed filtering and were valid; omitted/duplicate
+  // edges failed filtering. The honest tally is their sum, not Math.max.
+  const truncatedEdges = (allEdges.length - edges.length) + edgesRemovedDueToTruncation;
 
   const freshness = toMcpFreshness(freshnessRaw.freshness);
   return {
