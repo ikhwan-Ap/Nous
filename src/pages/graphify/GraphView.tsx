@@ -4,10 +4,34 @@
 
 import { useEffect, useRef } from 'react';
 import cytoscape from 'cytoscape';
-import { graphElements, graphLegend, graphSummary, kindStyle, type GraphifyViewDto } from './graphify-model';
+import {
+  graphElements,
+  graphLegend,
+  graphSummary,
+  kindStyle,
+  nodeSelection,
+  type GraphifyViewDto,
+  type NodeSelection,
+} from './graphify-model';
 
-export function GraphView({ view, projectSlug }: { view: GraphifyViewDto; projectSlug: string }) {
+export function GraphView({
+  view,
+  projectSlug,
+  onSelectNode,
+}: {
+  view: GraphifyViewDto;
+  projectSlug: string;
+  /**
+   * Optional: notified when a node is tapped. Unwired today — the shared
+   * inspector contract is Task #361's — so the pane renders read-only without it.
+   */
+  onSelectNode?: (node: NodeSelection) => void;
+}) {
   const container = useRef<HTMLDivElement>(null);
+
+  // Read through a ref so changing the callback never rebuilds or re-layouts the graph.
+  const onSelectNodeRef = useRef(onSelectNode);
+  onSelectNodeRef.current = onSelectNode;
 
   // Rebuild only when the active project or the published digest changes, so a
   // background revalidation returning the same structure does not tear the graph
@@ -53,6 +77,13 @@ export function GraphView({ view, projectSlug }: { view: GraphifyViewDto; projec
       userPanningEnabled: true,
     });
     cy.fit(undefined, 20);
+
+    // Selection is derived from the rendered payload and handed out unchanged;
+    // the graph itself stays read-only whether or not a consumer is listening.
+    cy.on('tap', 'node', (event) => {
+      const selected = nodeSelection(view, String(event.target.id()));
+      if (selected) onSelectNodeRef.current?.(selected);
+    });
 
     // Tear down on project change and unmount so no previous graph survives.
     return () => cy.destroy();
