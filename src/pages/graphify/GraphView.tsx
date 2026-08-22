@@ -22,8 +22,8 @@ export function GraphView({
   view: GraphifyViewDto;
   projectSlug: string;
   /**
-   * Optional: notified when a node is tapped. Unwired today — the shared
-   * inspector contract is Task #361's — so the pane renders read-only without it.
+   * Optional: notified when a node is tapped. The page wires this to the
+   * shell inspector; the pane still renders read-only without a consumer.
    */
   onSelectNode?: (node: NodeSelection) => void;
 }) {

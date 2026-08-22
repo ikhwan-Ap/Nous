@@ -12,7 +12,9 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { fetchWithAuth, withProjectSlug, describeApiFailure } from '@/lib/api';
+import { artifactSelection } from '@/lib/inspector-selection';
 import { useAuthStore } from '@/stores/authStore';
+import { useLayoutStore } from '@/stores/layoutStore';
 import type { ArtifactListItem, ArtifactDetail } from '@/types';
 import { KpiCard } from '@/components/shared/KpiCard';
 import { StatusBadge } from '@/components/shared/StatusBadge';
@@ -101,6 +103,7 @@ type QueryStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
 
 export function ArtifactsPage() {
   const activeProject = useAuthStore((s) => s.activeProject);
+  const setSelection = useLayoutStore((s) => s.setSelection);
   const [artifacts, setArtifacts] = useState<ArtifactListItem[]>([]);
   const [detail, setDetail] = useState<ArtifactDetailWithContent | null>(null);
   const [queryStatus, setQueryStatus] = useState<QueryStatus>('idle');
@@ -176,7 +179,11 @@ export function ArtifactsPage() {
     detailGenRef.current += 1;
   }, [activeProject]);
 
-  const openDetail = useCallback(async (id: string) => {
+  // Activation takes the whole row, not just its id: the inspector can then
+  // show the fields the list already has while the detail request is still in
+  // flight, and the richer detail replaces that selection when it lands.
+  const openDetail = useCallback(async (artifact: ArtifactListItem) => {
+    const id = artifact.id;
     // Bump the generation on EVERY open so rapid A→B opens each get a unique
     // generation; a slower A response is dropped so it cannot overwrite B.
     detailGenRef.current += 1;
@@ -186,6 +193,7 @@ export function ArtifactsPage() {
     setDetail(null);
     setSelectedId(id);
     setShowDetail(true);
+    setSelection(artifactSelection(artifact, activeProject));
     try {
       const d = await fetchWithAuth<ArtifactDetailWithContent>(
         `/api/artifacts/${encodeURIComponent(id)}`,
@@ -193,22 +201,27 @@ export function ArtifactsPage() {
       // Drop a response that arrived after a newer open or a project change.
       if (detailGenRef.current !== gen) return;
       setDetail(d);
+      // Same guard as the panel: a superseded response must not replace the
+      // newer item's selection either.
+      setSelection(artifactSelection(d, activeProject));
     } catch (err: unknown) {
       if (detailGenRef.current !== gen) return;
       // A detail failure is a LOCAL panel failure; it must not erase or pollute
-      // the list, which still holds its own valid data.
+      // the list, which still holds its own valid data. The list-derived
+      // selection stays: those rows came from the list and are still true.
       setDetailError(describeApiFailure(err));
     } finally {
       // A stale request must not clear the loading state of a newer request.
       if (detailGenRef.current === gen) setDetailLoading(false);
     }
-  }, [activeProject]);
+  }, [activeProject, setSelection]);
 
   const closeDetail = () => {
     setShowDetail(false);
     setDetail(null);
     setDetailError('');
     setSelectedId(null);
+    setSelection(null);
   };
 
   // --- Loading: distinct from empty/unavailable/error ---
@@ -357,7 +370,7 @@ export function ArtifactsPage() {
                             size="sm"
                             variant="ghost"
                             aria-label={`View artifact ${art.id}`}
-                            onClick={() => openDetail(art.id)}
+                            onClick={() => openDetail(art)}
                           >
                             View
                           </Button>
