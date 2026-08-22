@@ -106,8 +106,13 @@ export function DashboardPage() {
   });
 
   const tasksQuery = useQuery({
+    // browser-tasks binds its scope server-side (browser-tasks-routes.ts reads
+    // ctx.projectSlug from the server's active project and ignores caller
+    // input), so activeProject stays a cache discriminator here and is not
+    // sent as a slug the endpoint would not honour anyway.
     queryKey: ['browser-tasks', activeProject],
-    queryFn: () => fetchWithAuth<{ tasks: BrowserTask[] }>(withProjectSlug('/api/browser-tasks?limit=20', activeProject)),
+    queryFn: () => fetchWithAuth<{ tasks: BrowserTask[] }>('/api/browser-tasks?limit=20'),
+    enabled: Boolean(activeProject),
   });
 
   const artifactsQuery = useQuery({
