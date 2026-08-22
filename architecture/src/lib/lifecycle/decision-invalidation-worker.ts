@@ -80,6 +80,15 @@ CREATE TABLE IF NOT EXISTS decision_invalidation_cursor (
   last_event_id BIGINT NOT NULL DEFAULT 0,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE TABLE IF NOT EXISTS decision_invalidation_dead_letters (
+  project_id TEXT NOT NULL,
+  event_id BIGINT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, event_id)
+);
+CREATE INDEX IF NOT EXISTS idx_decision_invalidation_dead_letters_project
+  ON decision_invalidation_dead_letters (project_id, created_at DESC);
 `;
 
 export type DecisionAuthorityRow = StoredDecisionAuthority & {
@@ -111,12 +120,45 @@ export type InvalidationWrites = {
   invalidated: DecisionDependencyEdgeRow[];
 };
 
+/** A poison event quarantined by the batch projection: bounded stable code only. */
+export type QuarantinedEvent = {
+  eventId: string;
+  reason: string;
+};
+
 export type InvalidationPlan =
   | { ok: true; deduped: boolean; writes: InvalidationWrites | null }
   | { ok: false; error: string };
 
 const DEPENDENT_KINDS: readonly DecisionDependentKind[] = ['plan', 'checkpoint', 'capsule', 'decision', 'evidence'];
 const EVENT_ID_RE = /^\d+$/;
+
+/**
+ * Map a raw planDecisionInvalidation error to a bounded stable quarantine reason.
+ * Raw errors may contain decision IDs or cycle paths (e.g.
+ * `dependency_cycle:DEC-001->DEC-002->DEC-001`); the dead-letter table stores
+ * only the typed category so no IDs or path details persist. The category is
+ * sufficient for audit and operator triage without leaking identifiers.
+ */
+export function quarantineReason(rawError: string): string {
+  // Prefix-matched categories — the colon suffix (IDs/paths/counts) is dropped.
+  if (rawError.startsWith('dependency_cycle:')) return 'dependency_cycle';
+  if (rawError.startsWith('dependency_depth_exceeded:')) return 'dependency_depth_exceeded';
+  if (rawError.startsWith('dependency_nodes_exceeded:')) return 'dependency_nodes_exceeded';
+  if (rawError.startsWith('decision_cycle:')) return 'decision_cycle';
+  if (rawError.startsWith('predecessor_already_superseded:')) return 'predecessor_already_superseded';
+  if (rawError.startsWith('decision_id_conflict:')) return 'decision_id_conflict';
+  // Bounded codes with no suffix (no IDs) pass through directly.
+  if (rawError === 'invalid_decision_payload' || rawError === 'invalid_decision_id'
+    || rawError === 'invalid_supersedes_id' || rawError === 'invalid_dependent_kind'
+    || rawError === 'invalid_dependent_id' || rawError === 'too_many_dependents'
+    || rawError === 'unknown_predecessor' || rawError === 'self_supersession'
+    || rawError === 'supersedes_id_required' || rawError === 'invalid_traversal_bounds') {
+    return rawError;
+  }
+  // Unknown prefix: fail closed to a generic bounded category, never raw text.
+  return 'unknown_invalidation_failure';
+}
 
 export function decisionIdempotencyKey(projectId: string, decisionId: string): string {
   return `decision-ratified:${projectId}:${decisionId}`;
@@ -279,6 +321,13 @@ function applyWritesToState(
  * into planned authority/edge writes. Pure and replay-safe: applies each
  * event to the running in-memory state so that a batch containing both a
  * predecessor and its replacement converges.
+ *
+ * A poison event (malformed payload, dependency cycle, unknown predecessor,
+ * or other fail-closed reason) is quarantined with a bounded stable code —
+ * never raw payload/driver text or IDs. The cursor still advances past it so
+ * later valid events are not permanently stalled. The blast radius of later
+ * valid events is never silently truncated: quarantine isolates the poison
+ * event only.
  */
 export function projectDecisionInvalidationEvents(
   events: StoredNousEvent[],
@@ -288,6 +337,7 @@ export function projectDecisionInvalidationEvents(
   predecessorMarks: Array<{ decisionId: string; supersededByDecisionId: string }>;
   edgeActivations: DecisionDependencyEdgeRow[];
   edgeInvalidations: DecisionDependencyEdgeRow[];
+  quarantined: QuarantinedEvent[];
   state: { authorities: DecisionAuthorityRow[]; edges: DecisionDependencyEdgeRow[] };
   applied: number;
   deduped: number;
@@ -301,6 +351,7 @@ export function projectDecisionInvalidationEvents(
   const predecessorMarks: Array<{ decisionId: string; supersededByDecisionId: string }> = [];
   const edgeActivations: DecisionDependencyEdgeRow[] = [];
   const edgeInvalidations: DecisionDependencyEdgeRow[] = [];
+  const quarantined: QuarantinedEvent[] = [];
   let applied = 0;
   let deduped = 0;
   let lastEventId = '0';
@@ -311,7 +362,15 @@ export function projectDecisionInvalidationEvents(
       { eventId: event.id, projectId: event.projectId ?? '', payload: event.payload },
       state,
     );
-    if (!plan.ok) throw new Error(plan.error);
+    if (!plan.ok) {
+      // Quarantine the poison event: record a bounded stable code (no IDs/paths)
+      // and advance the cursor past it. Later valid events in the same batch
+      // still process — the blast radius of a later valid supersession is never
+      // silently truncated by an earlier poison event.
+      quarantined.push({ eventId: event.id, reason: quarantineReason(plan.error) });
+      lastEventId = event.id;
+      continue;
+    }
     if (plan.deduped) {
       deduped++;
       lastEventId = event.id;
@@ -332,6 +391,7 @@ export function projectDecisionInvalidationEvents(
     predecessorMarks,
     edgeActivations,
     edgeInvalidations,
+    quarantined,
     state,
     applied,
     deduped,
@@ -347,6 +407,7 @@ export type DecisionInvalidationBatchResult =
       eventsProcessed: number;
       decisionsApplied: number;
       deduped: number;
+      quarantined: number;
       lastEventId: string;
     }
   | { ok: false; error: string };
@@ -413,6 +474,40 @@ export async function recallDecisionAuthority(opts: {
     predecessorChain: result.value.predecessorChain,
     supersedingDecision: result.value.supersedingDecision,
   };
+}
+
+export type DecisionInvalidationDeadLetterRow = {
+  projectId: string;
+  eventId: string;
+  reason: string;
+};
+
+/**
+ * Recall quarantined poison events for a project. A failed event remains
+ * auditable with a bounded stable code — never raw payload/driver text or IDs.
+ * Ordered by event id ascending so the audit trail is deterministic.
+ */
+export async function recallDecisionInvalidationDeadLetters(opts: {
+  projectId: string;
+  databaseUrl?: string;
+  client?: QueryClient;
+}): Promise<{ ok: true; deadLetters: DecisionInvalidationDeadLetterRow[] } | { ok: false; error: string }> {
+  if (!opts.projectId) return { ok: false, error: 'missing_project_id' };
+  const result = await withNousEventClient(async (client) => {
+    const rows = await client.query(
+      `SELECT project_id, event_id::text AS event_id, reason
+       FROM decision_invalidation_dead_letters
+       WHERE project_id = $1
+       ORDER BY event_id ASC`,
+      [opts.projectId],
+    );
+    return rows.rows.map((row): DecisionInvalidationDeadLetterRow => ({
+      projectId: String(row.project_id),
+      eventId: String(row.event_id),
+      reason: String(row.reason),
+    }));
+  }, opts.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '', opts.client);
+  return result.ok ? { ok: true, deadLetters: result.value } : result;
 }
 
 async function loadStoredState(client: QueryClient, projectId: string): Promise<{
@@ -496,6 +591,20 @@ async function writeBatch(
     );
   }
 
+  // Quarantine poison events with a bounded stable code (no IDs/paths).
+  // Exact replay is inert: ON CONFLICT DO NOTHING means a re-run that reselects
+  // the same poison event (e.g. after a crash before cursor advance) does not
+  // duplicate the row. Dead-letter insert and cursor advance share the same
+  // transaction so a crash between them cannot leave an un-cursored quarantine.
+  for (const item of writes.quarantined) {
+    await client.query(
+      `INSERT INTO decision_invalidation_dead_letters (project_id, event_id, reason, created_at)
+       VALUES ($1, $2::bigint, $3, NOW())
+       ON CONFLICT (project_id, event_id) DO NOTHING`,
+      [projectId, item.eventId, item.reason],
+    );
+  }
+
   if (writes.lastEventId !== '0') {
     await client.query(
       `INSERT INTO decision_invalidation_cursor (project_id, last_event_id, updated_at)
@@ -551,7 +660,7 @@ export async function projectPendingDecisionInvalidations(opts: {
       const events = selected.rows.map(normalizeStoredNousEvent);
       if (events.length === 0) {
         await client.query('COMMIT');
-        return { eventsProcessed: 0, decisionsApplied: 0, deduped: 0, lastEventId: cursor };
+        return { eventsProcessed: 0, decisionsApplied: 0, deduped: 0, quarantined: 0, lastEventId: cursor };
       }
 
       for (const event of events) {
@@ -565,6 +674,7 @@ export async function projectPendingDecisionInvalidations(opts: {
         eventsProcessed: events.length,
         decisionsApplied: writes.applied,
         deduped: writes.deduped,
+        quarantined: writes.quarantined.length,
         lastEventId: writes.lastEventId,
       };
     } catch (error) {
