@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
   GRAPHIFY_PRUNE_GRACE_MS,
+  GRAPHIFY_PRUNE_MAX_ENTRIES,
   GRAPHIFY_RECONCILE_MAX_PAGES,
   publishPreparedGraphify,
   type GraphifyPublishDeps,
@@ -53,6 +54,22 @@ function fixture(graph = '{"nodes":[{"id":"architecture_src_a","source_file":"sr
 
 function input(root: string, clientValue: ReturnType<typeof client>, deps: GraphifyPublishDeps = {}) {
   return { lifecycleProjectId: 'life-1', registeredProjectSlug: 'proj', nousRoot: root, databaseUrl: 'postgres://isolated', client: clientValue, limit: 10, ...deps };
+}
+
+const bundlesOf = (root: string) => join(root, 'projects', 'proj', 'runtime', 'graphify', 'bundles');
+
+/** Create a bundle-shaped directory holding exactly one `graph.json`. */
+function bundle(dir: string, body: string) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'graph.json'), body);
+  return dir;
+}
+
+/** Push `graph.json` mtime past the prune grace so the bundle is age-eligible. */
+function aged(dir: string) {
+  const old = new Date(Date.now() - GRAPHIFY_PRUNE_GRACE_MS - 60_000);
+  utimesSync(join(dir, 'graph.json'), old, old);
+  return dir;
 }
 
 test('G3 first publication skips reconcile and advances receipt cursor only after canonical replacement', async () => {
@@ -143,27 +160,17 @@ test('G3 same-digest replay consumes the prepared receipt and advances its curso
 
 test('G3 prunes stale worker bundles after publication and never removes referenced or unknown content', async () => {
   const f = fixture();
-  const bundles = join(f.root, 'projects', 'proj', 'runtime', 'graphify', 'bundles');
-  const bundle = (name: string, body: string) => {
-    const dir = join(bundles, name);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'graph.json'), body);
-    return dir;
-  };
-  const aged = (dir: string) => {
-    const old = new Date(Date.now() - GRAPHIFY_PRUNE_GRACE_MS - 60_000);
-    utimesSync(join(dir, 'graph.json'), old, old);
-    return dir;
-  };
+  const bundles = bundlesOf(f.root);
+  const named = (name: string, body: string) => bundle(join(bundles, name), body);
   const oldBytes = Buffer.from('{"nodes":[{"id":"old"}],"links":[]}');
-  const stale = aged(bundle('f'.repeat(64), '{"nodes":[{"id":"stale"}],"links":[]}'));
-  const publishedBundle = aged(bundle('d'.repeat(64), oldBytes.toString('utf8')));
-  const dirty = aged(bundle('e'.repeat(64), '{"nodes":[{"id":"dirty"}],"links":[]}'));
+  const stale = aged(named('f'.repeat(64), '{"nodes":[{"id":"stale"}],"links":[]}'));
+  const publishedBundle = aged(named('d'.repeat(64), oldBytes.toString('utf8')));
+  const dirty = aged(named('e'.repeat(64), '{"nodes":[{"id":"dirty"}],"links":[]}'));
   writeFileSync(join(dirty, 'extra.json'), '{}');
-  const foreign = aged(bundle('not-a-fingerprint', '{}'));
+  const foreign = aged(named('not-a-fingerprint', '{}'));
   // Unreferenced and worker-shaped, but written moments ago: a concurrent G2
   // prepare could still be landing it, so the grace window protects it.
-  const fresh = bundle('9'.repeat(64), '{"nodes":[{"id":"fresh"}],"links":[]}');
+  const fresh = named('9'.repeat(64), '{"nodes":[{"id":"fresh"}],"links":[]}');
   try {
     const db = client(state({ prepared_digest: digest(f.bytes), last_published_digest: digest(oldBytes) }));
     const result = await publishPreparedGraphify(input(f.root, db, {
@@ -181,6 +188,50 @@ test('G3 prunes stale worker bundles after publication and never removes referen
     assert.equal(existsSync(join(foreign, 'graph.json')), true);
     assert.equal(existsSync(join(fresh, 'graph.json')), true);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('G3 prune preserves a bundle-shaped symlink even when its target looks reclaimable', async (t) => {
+  const f = fixture();
+  try {
+    // Target lives outside `bundles/` so only the link is an examined entry. Its
+    // bytes are unreferenced and aged: nothing but the link check protects it.
+    const target = aged(bundle(join(f.root, 'linked-target'), '{"nodes":[{"id":"linked"}],"links":[]}'));
+    const link = join(bundlesOf(f.root), '7'.repeat(64));
+    try {
+      // 'junction' is the only dir link Windows grants without elevation or
+      // Developer Mode; it behaves as a reparse point on POSIX-style checks too.
+      symlinkSync(target, link, 'junction');
+    } catch (error) {
+      t.skip(`dir symlink/junction creation unavailable: ${(error as NodeJS.ErrnoException).code}`);
+      return;
+    }
+    const db = client(state({ prepared_digest: digest(f.bytes) }));
+    const result = await publishPreparedGraphify(input(f.root, db));
+    assert.equal(result.ok, true);
+    // The link is never traversed and never unlinked, so the target survives.
+    assert.equal(lstatSync(link).isSymbolicLink(), true);
+    assert.equal(existsSync(join(target, 'graph.json')), true);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('G3 prune fails open and deletes nothing once entries exceed the bounded cap', async () => {
+  // Same eligible bundle either side of the cap: over it nothing is examined,
+  // at it the bundle is reclaimed — so the preserved case cannot pass vacuously.
+  for (const [entries, survives] of [[GRAPHIFY_PRUNE_MAX_ENTRIES + 1, true], [GRAPHIFY_PRUNE_MAX_ENTRIES, false]] as const) {
+    const f = fixture();
+    try {
+      const bundles = bundlesOf(f.root);
+      const stale = aged(bundle(join(bundles, 'f'.repeat(64)), '{"nodes":[{"id":"stale"}],"links":[]}'));
+      // `bundles/` already holds the prepared receipt plus `stale`; pad with empty
+      // files (cheap dirents) until readdir reports exactly `entries`.
+      for (let i = readdirSync(bundles).length; i < entries; i += 1) writeFileSync(join(bundles, `pad-${i}`), '');
+      assert.equal(readdirSync(bundles).length, entries);
+      const db = client(state({ prepared_digest: digest(f.bytes) }));
+      const result = await publishPreparedGraphify(input(f.root, db));
+      assert.equal(result.ok, true);
+      assert.equal(existsSync(stale), survives);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }
 });
 
 test('G3 canonical replacement failure has a bounded error', async () => {
