@@ -290,6 +290,10 @@ function checkIds(values: unknown, field: string, errors: KnowledgeError[], max:
     errors.push(error('KNO_ID_LIST_INVALID', field, `${field} must be an array`));
     return [];
   }
+  if (!isPlainArray(values)) {
+    errors.push(error('KNO_ARRAY_NOT_PLAIN', field, `${field} must be a plain array`));
+    return [];
+  }
   if (values.length > max) errors.push(error(field.endsWith('.dependencies') ? 'KNO_DEPENDENCY_COUNT_EXCEEDED' : 'KNO_REFERENCE_COUNT_EXCEEDED', field, `${field} exceeds its bound`));
   const result: string[] = [];
   const seen = new Set<string>();
@@ -333,8 +337,15 @@ export function validateDiscoveryCheckpoint(input: unknown): KnowledgeResult<Val
     errors.push(error('KNO_DELTAS_INVALID', 'deltas', 'deltas must be an array'));
     return fail(errors);
   }
+  if (!isPlainArray(rawDeltas)) {
+    errors.push(error('KNO_ARRAY_NOT_PLAIN', 'deltas', 'deltas must be a plain array'));
+    return fail(errors);
+  }
   if (rawDeltas.length === 0) errors.push(error('KNO_DELTAS_EMPTY', 'deltas', 'checkpoint must contain at least one delta'));
-  if (rawDeltas.length > DELTA_MAX_COUNT) errors.push(error('KNO_DELTA_COUNT_EXCEEDED', 'deltas', 'checkpoint cannot contain more than 64 deltas'));
+  if (rawDeltas.length > DELTA_MAX_COUNT) {
+    errors.push(error('KNO_DELTA_COUNT_EXCEEDED', 'deltas', 'checkpoint cannot contain more than 64 deltas'));
+    return fail(errors);
+  }
 
   const deltaIds = new Set<string>();
   const recordIds = new Set<string>();
@@ -605,7 +616,10 @@ export function validateKnowledgeCandidateOutput(
     return fail(errors);
   }
   if (rawCandidates.length === 0) errors.push(error('KNO_CANDIDATES_EMPTY', 'candidates', 'candidate output must contain at least one candidate'));
-  if (rawCandidates.length > CANDIDATE_MAX_COUNT) errors.push(error('KNO_CANDIDATE_COUNT_EXCEEDED', 'candidates', 'candidate output cannot contain more than 64 candidates'));
+  if (rawCandidates.length > CANDIDATE_MAX_COUNT) {
+    errors.push(error('KNO_CANDIDATE_COUNT_EXCEEDED', 'candidates', 'candidate output cannot contain more than 64 candidates'));
+    return fail(errors);
+  }
 
   const candidateIds = new Set<string>();
   const candidates: ValidatedKnowledgeCandidate[] = [];
