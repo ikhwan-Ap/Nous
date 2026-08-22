@@ -3,15 +3,21 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { describe } from 'node:test';
 import {
+  HOST_DISPATCH_UNAVAILABLE,
   ROUTES_WITH_PAGE_HEADING,
   SHELL_HEADER_HEIGHT,
   SHELL_MIN_WIDTH,
   SHELL_PANE_INSET,
   SHELL_SIDEBAR_COLLAPSED,
   SHELL_SIDEBAR_EXPANDED,
+  describeHeaderTools,
+  describeInspector,
   describeNavItem,
+  describeWorkspaceRoot,
   headerHeadingLevel,
+  isKnownCanvasRoute,
   shouldCollapseSidebar,
+  shouldDockInspector,
   shouldShowNarrowViewportNotice,
 } from './shell-design';
 
@@ -21,6 +27,7 @@ const layout = () => readFileSync(join(root, 'src', 'components', 'layout', 'Lay
 const sidebar = () => readFileSync(join(root, 'src', 'components', 'layout', 'Sidebar.tsx'), 'utf8');
 const header = () => readFileSync(join(root, 'src', 'components', 'layout', 'Header.tsx'), 'utf8');
 const layoutStore = () => readFileSync(join(root, 'src', 'stores', 'layoutStore.ts'), 'utf8');
+const inspectorPanel = () => readFileSync(join(root, 'src', 'components', 'workspace', 'InspectorPanel.tsx'), 'utf8');
 const notice = () => readFileSync(join(root, 'THIRD_PARTY_NOTICES.md'), 'utf8');
 
 describe('desktop shell contract', () => {
@@ -230,6 +237,206 @@ describe('one document heading per route', () => {
 
     const notFound = readFileSync(join(root, 'src', 'pages', 'NotFound.tsx'), 'utf8');
     assert.match(notFound, /<h1[\s>]/, 'the 404 page must own its heading for the fallback to be correct');
+  });
+});
+
+describe('workspace root node', () => {
+  test('names the active project and how many others are switchable', () => {
+    const root = describeWorkspaceRoot({ activeProject: 'alpha', projects: [{ slug: 'alpha' }, { slug: 'beta' }] });
+    assert.equal(root.available, true);
+    assert.equal(root.label, 'alpha');
+    assert.equal(root.detail, '2 projects');
+  });
+
+  test('prefers the projected label over the slug', () => {
+    const root = describeWorkspaceRoot({ activeProject: 'alpha', projects: [{ slug: 'alpha', label: 'Alpha' }] });
+    assert.equal(root.label, 'Alpha');
+    assert.equal(root.detail, '1 project');
+  });
+
+  test('an unbootstrapped workspace states the absence instead of inventing one', () => {
+    // RED: a workspace root that renders a placeholder name would claim a
+    // project identity the service never returned.
+    const root = describeWorkspaceRoot({ activeProject: null, projects: [] });
+    assert.equal(root.available, false);
+    assert.equal(root.label, 'No project projected');
+    assert.equal(root.detail, '');
+  });
+
+  test('an active project missing from the projected list is still named, not faked away', () => {
+    const root = describeWorkspaceRoot({ activeProject: 'alpha', projects: [] });
+    assert.equal(root.available, true);
+    assert.equal(root.label, 'alpha');
+    assert.equal(root.detail, '');
+  });
+});
+
+describe('contextual header tools', () => {
+  test('canvases with a projected context can open the inspector', () => {
+    for (const path of ['/graphify', '/artifacts', '/tasks', '/chat']) {
+      const inspector = describeHeaderTools(path).find((tool) => tool.id === 'inspector');
+      assert.ok(inspector, `${path} must offer the inspector`);
+      assert.equal(inspector!.available, true, `${path} projects context to inspect`);
+      assert.equal(inspector!.unavailableReason, undefined);
+    }
+  });
+
+  test('a canvas without a projected selection says why the inspector is off', () => {
+    // RED: a permanently enabled inspector would open an empty panel and
+    // imply data the route never projects.
+    const inspector = describeHeaderTools('/smoke').find((tool) => tool.id === 'inspector');
+    assert.ok(inspector);
+    assert.equal(inspector!.available, false);
+    assert.match(inspector!.unavailableReason ?? '', /\S/);
+  });
+
+  test('diff stays visibly unavailable and never becomes a route', () => {
+    const diff = describeHeaderTools('/graphify').find((tool) => tool.id === 'diff');
+    assert.ok(diff, 'diff must be shown as an unavailable capability, not hidden');
+    assert.equal(diff!.available, false);
+    assert.match(diff!.unavailableReason ?? '', /\S/);
+    for (const tool of describeHeaderTools('/graphify')) {
+      assert.equal('path' in tool, false, 'header tools are actions, never invented routes');
+    }
+  });
+
+  test('every tool carries a label usable as an accessible name', () => {
+    for (const path of ['/', '/chat', '/tasks', '/graphify', '/artifacts', '/health', '/alerts', '/storage', '/smoke', '/control-room']) {
+      for (const tool of describeHeaderTools(path)) {
+        assert.match(tool.label, /\S/, `${path} tool ${tool.id} needs a label`);
+        assert.equal(tool.available, tool.unavailableReason === undefined,
+          `${path} tool ${tool.id} must give a reason exactly when unavailable`);
+      }
+    }
+  });
+
+  test('an unavailable tool stays keyboard-reachable so its reason is discoverable', () => {
+    // RED: a natively `disabled` button is removed from the tab order, so a
+    // keyboard user could never reach the tooltip explaining why Diff is off.
+    const source = header();
+    assert.match(source, /aria-disabled=/);
+    assert.doesNotMatch(source, /(?<!aria-)\bdisabled=\{!tool\.available\}/,
+      'use aria-disabled so the control keeps focus and announces its reason');
+  });
+
+  test('an unmatched path offers no contextual tools', () => {
+    assert.equal(isKnownCanvasRoute('/graphify'), true);
+    assert.equal(isKnownCanvasRoute('/nonexistent'), false);
+    assert.deepEqual(describeHeaderTools('/nonexistent'), []);
+  });
+});
+
+describe('read-only inspector', () => {
+  test('describes the active canvas from existing route metadata', () => {
+    const inspector = describeInspector('/graphify');
+    assert.equal(inspector.title, 'Graphify Structure');
+    assert.match(inspector.summary, /non-authoritative/);
+    assert.equal(inspector.readOnly, true);
+  });
+
+  test('the mini-chat affordance is disabled and states the host boundary', () => {
+    // RED: an enabled composer would imply the frontend can dispatch to a
+    // host that is not connected.
+    const inspector = describeInspector('/tasks');
+    assert.equal(inspector.chat.enabled, false);
+    assert.equal(inspector.chat.notice, HOST_DISPATCH_UNAVAILABLE);
+    assert.match(HOST_DISPATCH_UNAVAILABLE, /not connected/i);
+  });
+
+  test('an unknown canvas reports no projected context instead of a generic panel', () => {
+    const inspector = describeInspector('/nonexistent');
+    assert.equal(inspector.title, 'No context projected');
+    assert.equal(inspector.chat.enabled, false);
+  });
+});
+
+describe('workspace root accessibility', () => {
+  test('the workspace root tooltip trigger is keyboard focusable', () => {
+    // RED: the trigger was a plain <div>, which Radix does not make
+    // focusable. Collapsed, the tooltip is the only place the project count
+    // appears, so a keyboard user could never reach it.
+    const source = sidebar();
+    // Skip any JSX comment between the trigger and the element it wraps.
+    const trigger = source.match(/<TooltipTrigger asChild>\s*(?:\{\/\*.*?\*\/\}\s*)?<(\w+)([^>]*)>/s);
+    assert.ok(trigger, 'the workspace root must have a tooltip trigger');
+    const [, tag, attrs] = trigger!;
+    assert.ok(tag === 'button' || /tabIndex=\{0\}/.test(attrs),
+      `tooltip trigger <${tag}> must be focusable (a button or tabIndex={0})`);
+  });
+
+  test('the workspace root is a labelled non-interactive region, not a fake control', () => {
+    // It neither switches nor discloses anything — the header owns project
+    // switching — so it must not be announced as a button.
+    const source = sidebar();
+    assert.doesNotMatch(source, /<TooltipTrigger asChild>\s*(?:\{\/\*.*?\*\/\}\s*)?<button/s,
+      'the root performs no action; do not announce it as a button');
+    assert.match(source, /role="group"|aria-label=\{`?\$\{?workspace/,
+      'the focusable root needs an explicit accessible name');
+  });
+});
+
+describe('inspector docking rule', () => {
+  test('docks only when opened on a canvas that projects context', () => {
+    assert.equal(shouldDockInspector({ open: true, available: true, compact: false }), true);
+    assert.equal(shouldDockInspector({ open: false, available: true, compact: false }), false);
+    assert.equal(shouldDockInspector({ open: true, available: false, compact: false }), false);
+  });
+
+  test('a compact viewport has no room to dock', () => {
+    // RED: the panel was hidden below 1024px while the header toggle still
+    // reported aria-pressed="true", so the control contradicted the screen.
+    assert.equal(shouldDockInspector({ open: true, available: true, compact: true }), false);
+  });
+});
+
+describe('shell composition contract', () => {
+  test('the inspector is transient shell state, never persisted', () => {
+    const store = layoutStore();
+    assert.match(store, /inspectorOpen/);
+    assert.doesNotMatch(store, /persist|localStorage|sessionStorage/,
+      'panel and selection state must not survive a reload');
+  });
+
+  test('the workspace tree and inspector render from the shell contract, not ad-hoc copies', () => {
+    assert.match(sidebar(), /describeWorkspaceRoot/);
+    assert.match(header(), /describeHeaderTools/);
+    assert.match(layout(), /InspectorPanel|describeInspector/);
+  });
+
+  test('the shell adds no dispatch, session, or diff surface', () => {
+    for (const source of [layout(), sidebar(), header(), inspectorPanel()]) {
+      assert.doesNotMatch(source, /to="\/diff"|path="\/diff"/);
+    }
+    // Project switch is the shell's one pre-existing mutation; the tree,
+    // contextual tools, and inspector add none.
+    for (const source of [layout(), sidebar(), inspectorPanel()]) {
+      assert.doesNotMatch(source, /method:\s*['"]POST['"]/);
+    }
+    assert.equal((header().match(/method:\s*['"]POST['"]/g) ?? []).length, 1,
+      'the header must keep exactly the project-switch mutation');
+    assert.match(header(), /switchProjectWithConfirm/);
+  });
+
+  test('the inspector docks beside the canvas without taking scroll ownership', () => {
+    const panes = layout().match(/overflow-y-auto/g) ?? [];
+    assert.equal(panes.length, 1, 'the work pane stays the only shell scroll owner');
+    assert.match(layout(), /ResizablePanelGroup/, 'dock with the installed resizable primitive');
+    assert.doesNotMatch(inspectorPanel(), /overflow-y-auto/,
+      'the inspector is bounded content, not a second scroll region');
+    // react-resizable-panels wraps each panel in a div that defaults to
+    // `overflow: auto`; left alone it becomes a competing scroll owner.
+    const docked = layout().match(/<ResizablePanel\b[^>]*>/gs) ?? [];
+    assert.equal(docked.length, 2, 'canvas panel plus inspector panel');
+    for (const panel of docked) {
+      assert.match(panel, /overflow:\s*'hidden'/, 'each panel must yield scrolling to the work pane');
+    }
+
+    // react-resizable-panels v4 reads a bare number as PIXELS, so
+    // defaultSize={30} would dock the inspector as a 30px sliver.
+    for (const size of layout().match(/\b(?:default|min|max)Size=\{?[^\s/>]+/g) ?? []) {
+      assert.match(size, /=["']\d+(?:\.\d+)?%["']$/,
+        `panel sizes must be explicit percentage strings, found: ${size}`);
+    }
   });
 });
 

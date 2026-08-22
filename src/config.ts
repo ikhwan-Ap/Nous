@@ -37,6 +37,8 @@ export interface NavItem {
 export interface NavGroup {
   id: string;
   label: string;
+  /** Workflow-level description shown under the workspace root. */
+  description: string;
   items: NavItem[];
   advanced?: boolean;
 }
@@ -45,6 +47,7 @@ export const navGroups: NavGroup[] = [
   {
     id: 'start',
     label: 'Start',
+    description: 'Where the current project stands',
     items: [
       { id: 'dashboard', label: 'Project Orientation', icon: LayoutDashboard, path: '/' },
     ],
@@ -52,6 +55,7 @@ export const navGroups: NavGroup[] = [
   {
     id: 'work',
     label: 'Work',
+    description: 'Delegated browser work and its queue',
     items: [
       { id: 'chat', label: 'Browser Workspace', icon: MessageSquare, path: '/chat' },
       { id: 'tasks', label: 'Browser Task Queue', icon: ListTodo, path: '/tasks', badge: 'task-count' },
@@ -60,6 +64,7 @@ export const navGroups: NavGroup[] = [
   {
     id: 'verify',
     label: 'Verify',
+    description: 'Evidence and structural context',
     items: [
       { id: 'artifacts', label: 'Artifacts', icon: Package, path: '/artifacts' },
       { id: 'graphify', label: 'Graphify Structure', icon: Network, path: '/graphify' },
@@ -68,6 +73,7 @@ export const navGroups: NavGroup[] = [
   {
     id: 'operate',
     label: 'Operate',
+    description: 'Runtime signals and release readiness',
     items: [
       { id: 'alerts', label: 'Alerts', icon: AlertCircle, path: '/alerts' },
       { id: 'health', label: 'Health', icon: Activity, path: '/health' },
@@ -77,6 +83,7 @@ export const navGroups: NavGroup[] = [
   {
     id: 'advanced',
     label: 'Advanced',
+    description: 'Operator tools behind the routine surface',
     items: [
       { id: 'control-room', label: 'Control Room', icon: Settings, path: '/control-room' },
       { id: 'storage', label: 'Storage', icon: Database, path: '/storage' },

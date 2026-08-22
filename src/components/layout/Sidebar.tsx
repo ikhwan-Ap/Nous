@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronLeft, ChevronRight, ChevronDown, Sparkles } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ChevronDown, FolderGit2, Sparkles } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useLayoutStore } from '@/stores/layoutStore';
+import { useAuthStore } from '@/stores/authStore';
 import { navGroups, shouldShowAdvancedGroup } from '@/config';
 import { fetchWithAuth } from '@/lib/api';
 import {
@@ -14,6 +15,7 @@ import {
   SHELL_SIDEBAR_COLLAPSED,
   SHELL_SIDEBAR_EXPANDED,
   describeNavItem,
+  describeWorkspaceRoot,
 } from '@/lib/shell-design';
 
 function useNavBadges() {
@@ -40,6 +42,11 @@ export function Sidebar({ compactMode }: { compactMode: boolean }) {
   const toggleCollapsed = useLayoutStore((s) => s.toggleCollapsed);
   const [advancedManualOpen, setAdvancedManualOpen] = useState(false);
   const badges = useNavBadges();
+  const activeProject = useAuthStore((s) => s.activeProject);
+  const projects = useAuthStore((s) => s.projects);
+  const workspace = describeWorkspaceRoot({ activeProject, projects });
+  // One spoken name for the root, identical expanded or collapsed.
+  const workspaceName = workspace.detail ? `${workspace.label} — ${workspace.detail}` : workspace.label;
 
   const advancedOpen = shouldShowAdvancedGroup(location.pathname, advancedManualOpen);
 
@@ -94,6 +101,39 @@ export function Sidebar({ compactMode }: { compactMode: boolean }) {
             )}
           </div>
 
+          <div
+            className="flex items-center gap-2 border-b border-border py-2"
+            style={{ paddingInline: SHELL_PANE_INSET - 6 }}
+          >
+            <Tooltip>
+              <TooltipTrigger asChild>
+                {/* Focusable but not a button: it names the active workspace
+                    and performs nothing — the header owns project switching.
+                    tabIndex keeps the collapsed tooltip keyboard-reachable. */}
+                <div
+                  tabIndex={0}
+                  role="group"
+                  aria-label={workspaceName}
+                  className={`flex min-w-0 flex-1 items-center gap-2 rounded-[var(--radius)] px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${isCollapsed ? 'justify-center' : ''}`}
+                >
+                  <FolderGit2
+                    aria-hidden="true"
+                    className={`h-4 w-4 flex-shrink-0 ${workspace.available ? 'text-primary' : 'text-muted-foreground'}`}
+                  />
+                  {!isCollapsed && (
+                    <span aria-hidden="true" className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-semibold text-foreground">{workspace.label}</span>
+                      {workspace.detail && (
+                        <span className="block truncate text-[11px] text-muted-foreground">{workspace.detail}</span>
+                      )}
+                    </span>
+                  )}
+                </div>
+              </TooltipTrigger>
+              <TooltipContent side="right">{workspaceName}</TooltipContent>
+            </Tooltip>
+          </div>
+
           <nav
             aria-label="Primary"
             className="flex-1 space-y-0.5 overflow-y-auto py-2 scrollbar-thin"
@@ -118,6 +158,8 @@ export function Sidebar({ compactMode }: { compactMode: boolean }) {
                   {!isCollapsed && group.advanced && (
                     <ChevronDown aria-hidden="true" className={`ml-auto h-3 w-3 text-muted-foreground transition-transform ${advancedOpen ? 'rotate-180' : ''}`} />
                   )}
+                  {/* Workflow context: spoken with the group, no vertical cost in the compact rail. */}
+                  <span className="sr-only">{group.description}</span>
                   {isCollapsed && (
                     <>
                       <span className="sr-only">{group.label}</span>

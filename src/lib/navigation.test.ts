@@ -128,6 +128,36 @@ describe('navigation groups', () => {
   });
 });
 
+describe('workspace tree contract', () => {
+  test('every nav group carries a workflow-level tool description', async () => {
+    // RED: the tree renders workflow groups under the workspace root, so a
+    // group without a description reads as a bare divider with no meaning.
+    const { navGroups } = await import('../config');
+    for (const group of navGroups) {
+      assert.ok(group.description && group.description.trim().length > 0,
+        `group ${group.id} needs a description for the workspace tree`);
+    }
+  });
+
+  test('tool leaves stay route-backed so deep links keep working', async () => {
+    const { navGroups } = await import('../config');
+    const routes = new Set(declaredRoutes());
+    for (const group of navGroups) {
+      for (const item of group.items) {
+        assert.ok(routes.has(item.path), `nav leaf ${item.id} must point at a declared route`);
+      }
+    }
+  });
+
+  test('the tree invents no session, agent, or diff leaf', async () => {
+    const { allNavItems } = await import('../config');
+    for (const item of allNavItems) {
+      assert.doesNotMatch(item.path, /^\/diff/, 'no /diff route exists');
+      assert.doesNotMatch(item.id, /^(?:session|agent)-/, 'no fabricated session or agent leaves');
+    }
+  });
+});
+
 describe('route frame titles', () => {
   test('every declared route has its own header meta', async () => {
     // RED: a route without meta fell back to a bare "Nous" title, so the

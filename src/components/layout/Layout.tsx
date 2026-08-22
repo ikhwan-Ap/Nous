@@ -6,12 +6,16 @@ import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { useLayoutStore } from '@/stores/layoutStore';
 import { getPageMeta } from '@/config';
+import { InspectorPanel } from '@/components/workspace/InspectorPanel';
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import {
   SHELL_MIN_WIDTH,
   SHELL_PANE_INSET,
   SHELL_SIDEBAR_COLLAPSED,
   SHELL_SIDEBAR_EXPANDED,
+  describeHeaderTools,
   shouldCollapseSidebar,
+  shouldDockInspector,
   shouldShowNarrowViewportNotice,
 } from '@/lib/shell-design';
 
@@ -35,10 +39,25 @@ export function Layout() {
   const setCollapsed = useLayoutStore((s) => s.setCollapsed);
   const compactMode = shouldCollapseSidebar(viewportWidth);
   const meta = getPageMeta(location.pathname);
+  const inspectorOpen = useLayoutStore((s) => s.inspectorOpen);
+  const setInspectorOpen = useLayoutStore((s) => s.setInspectorOpen);
+  const inspectorAvailable = describeHeaderTools(location.pathname)
+    .some((tool) => tool.id === 'inspector' && tool.available);
+  const showInspector = shouldDockInspector({
+    open: inspectorOpen,
+    available: inspectorAvailable,
+    compact: compactMode,
+  });
 
   useEffect(() => {
     if (compactMode) setCollapsed(true);
   }, [compactMode, setCollapsed]);
+
+  // Close rather than merely hide, so the header toggle never reports the
+  // inspector as open while it is off screen.
+  useEffect(() => {
+    if (!inspectorAvailable || compactMode) setInspectorOpen(false);
+  }, [inspectorAvailable, compactMode, setInspectorOpen]);
 
   if (shouldShowNarrowViewportNotice(viewportWidth)) {
     return (
@@ -63,25 +82,46 @@ export function Layout() {
         style={{ marginLeft: isCollapsed ? SHELL_SIDEBAR_COLLAPSED : SHELL_SIDEBAR_EXPANDED }}
       >
         <Header />
-        <main
-          data-shell-scroll-pane
-          aria-label={meta.title}
-          className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden scrollbar-thin"
-          style={{ padding: SHELL_PANE_INSET }}
-        >
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              key={location.pathname}
-              initial={reduceMotion ? false : { opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={reduceMotion ? undefined : { opacity: 0, y: -4 }}
-              transition={{ duration: reduceMotion ? 0 : 0.15, ease: 'easeOut' }}
-              className="min-h-full"
+        {/* react-resizable-panels v4 defaults to horizontal orientation. */}
+        <ResizablePanelGroup className="min-h-0 flex-1">
+          {/* Sizes are percentage strings: v4 reads a bare number as pixels.
+              No defaultSize: the canvas takes whatever the inspector leaves. */}
+          <ResizablePanel minSize="40%" className="flex min-w-0" style={{ overflow: 'hidden' }}>
+            <main
+              data-shell-scroll-pane
+              aria-label={meta.title}
+              className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden scrollbar-thin"
+              style={{ padding: SHELL_PANE_INSET }}
             >
-              <Outlet />
-            </motion.div>
-          </AnimatePresence>
-        </main>
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={location.pathname}
+                  initial={reduceMotion ? false : { opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={reduceMotion ? undefined : { opacity: 0, y: -4 }}
+                  transition={{ duration: reduceMotion ? 0 : 0.15, ease: 'easeOut' }}
+                  className="min-h-full"
+                >
+                  <Outlet />
+                </motion.div>
+              </AnimatePresence>
+            </main>
+          </ResizablePanel>
+          {showInspector && (
+            <>
+              <ResizableHandle withHandle />
+              <ResizablePanel
+                defaultSize="30%"
+                minSize="20%"
+                maxSize="45%"
+                className="min-w-0"
+                style={{ overflow: 'hidden' }}
+              >
+                <InspectorPanel pathname={location.pathname} onClose={() => setInspectorOpen(false)} />
+              </ResizablePanel>
+            </>
+          )}
+        </ResizablePanelGroup>
       </div>
     </div>
     </MotionConfig>
