@@ -59,6 +59,15 @@ interface ArtifactSummary {
 
 const openTaskStatuses = new Set(['pending', 'in_progress', 'blocked', 'problem']);
 
+/** Only `isError` proves unavailability; a query that has not answered is still pending. */
+type QueryPhase = { isSuccess: boolean; isError: boolean };
+
+/** An unanswered or failed count is unknown, never zero or null. */
+function countValue(query: QueryPhase, count: number | null | undefined): string | number {
+  if (query.isError) return 'unavailable';
+  return query.isSuccess && count != null ? count : '—';
+}
+
 function severityClass(severity?: string) {
   const s = (severity || '').toLowerCase();
   if (s === 'critical' || s === 'error' || s === 'high') return 'bg-red-500';
@@ -86,7 +95,9 @@ export function DashboardPage() {
 
   const auditQuery = useQuery({
     queryKey: ['audit-recent', activeProject],
-    queryFn: () => fetchWithAuth<{ events: AuditEvent[] }>(withProjectSlug('/api/audit/events?limit=8', activeProject)),
+    // `ledger` separates a legitimately absent ledger from an unreadable one (503).
+    queryFn: () => fetchWithAuth<{ events: AuditEvent[]; ledger?: 'ready' | 'absent' }>(
+      withProjectSlug('/api/audit/events?limit=8', activeProject)),
   });
 
   const alertsQuery = useQuery({
@@ -114,13 +125,14 @@ export function DashboardPage() {
     queryFn: () => fetchWithAuth<LifecycleOverviewResponse>(withProjectSlug('/api/lifecycle/overview', activeProject)),
   });
 
-  if (healthQuery.isLoading || projectsQuery.isLoading) return <LoadingSkeleton type="card" count={4} />;
+  // Health is the service-reachability probe, so only it can invalidate the whole page.
+  // Every other feed degrades locally so one dead panel cannot erase the live ones.
+  if (!healthQuery.isError && !healthQuery.isSuccess) return <LoadingSkeleton type="card" count={4} />;
 
-  if (healthQuery.isError || projectsQuery.isError) {
-    const failed = healthQuery.isError ? healthQuery : projectsQuery;
+  if (healthQuery.isError) {
     return (
       <div className="space-y-4">
-        <ErrorAlert title="Nous service unreachable" message={describeApiFailure(failed.error)} />
+        <ErrorAlert title="Nous service unreachable" message={describeApiFailure(healthQuery.error)} />
         <Card>
           <CardHeader><CardTitle>Local setup required</CardTitle></CardHeader>
           <CardContent className="space-y-2 text-sm text-muted-foreground">
@@ -133,7 +145,7 @@ export function DashboardPage() {
   }
 
   const health = healthQuery.data ?? null;
-  const projects = projectsQuery.data?.known ?? [];
+  const projects = projectsQuery.isSuccess ? projectsQuery.data.known ?? [] : null;
   const tasks = tasksQuery.isSuccess ? tasksQuery.data.tasks ?? [] : null;
   const alerts = alertsQuery.isSuccess ? alertsQuery.data.alerts ?? alertsQuery.data.items ?? [] : null;
   const events = auditQuery.isSuccess ? auditQuery.data.events ?? [] : null;
@@ -171,20 +183,24 @@ export function DashboardPage() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard
           label="Open lifecycle tasks"
-          value={lifecycleTasks === null ? 'unavailable' : lifecycleTasks.open}
+          value={countValue(lifecycleQuery, lifecycleTasks?.open)}
           icon={<Clock className="h-4 w-4" />}
         />
         <KpiCard
           label="Open alerts"
-          value={alerts === null ? 'unavailable' : alerts.length}
+          value={countValue(alertsQuery, alerts?.length)}
           icon={<AlertCircle className="h-4 w-4" />}
         />
         <KpiCard
           label="Evidence artifacts"
-          value={artifacts === null ? 'unavailable' : artifacts.length}
+          value={countValue(artifactsQuery, artifacts?.length)}
           icon={<Package className="h-4 w-4" />}
         />
-        <KpiCard label="Known projects" value={projects.length} icon={<FolderGit2 className="h-4 w-4" />} />
+        <KpiCard
+          label="Known projects"
+          value={countValue(projectsQuery, projects?.length)}
+          icon={<FolderGit2 className="h-4 w-4" />}
+        />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[1.2fr_0.8fr]">
@@ -193,7 +209,7 @@ export function DashboardPage() {
             <CardTitle className="flex items-center gap-2"><Clock className="h-5 w-5" />Lifecycle plan and tasks</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            {lifecycleQuery.isLoading ? (
+            {!lifecycleQuery.isError && !lifecycleQuery.isSuccess ? (
               <LoadingSkeleton type="list" count={3} />
             ) : lifecycle === null ? (
               <ErrorAlert title="Lifecycle overview unavailable" message={describeApiFailure(lifecycleQuery.error)} />
@@ -286,7 +302,7 @@ export function DashboardPage() {
             <div className="flex items-center justify-between rounded-lg bg-muted/50 p-3">
               <span>Lifecycle overview</span>
               <Badge variant="outline">
-                {lifecycleQuery.isLoading
+                {!lifecycleQuery.isError && !lifecycleQuery.isSuccess
                   ? 'checking'
                   : lifecycle === null
                     ? 'disconnected'
@@ -311,12 +327,14 @@ export function DashboardPage() {
             </div>
             <div className="flex items-center justify-between rounded-lg bg-muted/50 p-3">
               <span>Browser adapter tasks</span>
-              <Badge variant="outline">{tasks === null ? 'unavailable' : 'connected'}</Badge>
+              <Badge variant="outline">
+                {tasksQuery.isError ? 'unavailable' : tasks === null ? 'checking' : 'connected'}
+              </Badge>
             </div>
             <div className="flex items-center justify-between rounded-lg bg-muted/50 p-3">
               <span>Graphify structure</span>
               <Badge variant="outline">
-                {graphifyQuery.isLoading ? 'checking' : graphify ? (graphify.available ? 'built' : 'not built') : 'unavailable'}
+                {graphifyQuery.isError ? 'unavailable' : graphify === null ? 'checking' : graphify.available ? 'built' : 'not built'}
               </Badge>
             </div>
             <div className="flex items-center justify-between rounded-lg bg-muted/50 p-3">
@@ -342,7 +360,7 @@ export function DashboardPage() {
             {alerts !== null && <Button asChild variant="outline" size="sm"><Link to="/alerts">Triage</Link></Button>}
           </CardHeader>
           <CardContent>
-            {alertsQuery.isLoading ? (
+            {!alertsQuery.isError && !alertsQuery.isSuccess ? (
               <LoadingSkeleton type="list" count={3} />
             ) : alerts === null ? (
               <ErrorAlert title="Alerts unavailable" message={describeApiFailure(alertsQuery.error)} />
@@ -373,12 +391,16 @@ export function DashboardPage() {
             {artifacts !== null && <Button asChild variant="outline" size="sm"><Link to="/artifacts">Evidence</Link></Button>}
           </CardHeader>
           <CardContent>
-            {auditQuery.isLoading ? (
+            {!auditQuery.isError && !auditQuery.isSuccess ? (
               <LoadingSkeleton type="list" count={3} />
             ) : events === null ? (
               <ErrorAlert title="Audit log unavailable" message={describeApiFailure(auditQuery.error)} />
             ) : events.length === 0 ? (
-              <p className="py-6 text-center text-sm text-muted-foreground">No recorded audit entries yet.</p>
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                {auditQuery.data?.ledger === 'absent'
+                  ? 'No audit ledger has been written for this project yet.'
+                  : 'No recorded audit entries yet.'}
+              </p>
             ) : (
               <ul className="space-y-3">
                 {events.map((event, i) => (
@@ -408,7 +430,7 @@ export function DashboardPage() {
           {tasks !== null && <Button asChild variant="outline" size="sm"><Link to="/tasks">View all</Link></Button>}
         </CardHeader>
         <CardContent>
-          {tasksQuery.isLoading ? (
+          {!tasksQuery.isError && !tasksQuery.isSuccess ? (
             <LoadingSkeleton type="list" count={3} />
           ) : tasks === null ? (
             <ErrorAlert title="Browser adapter tasks unavailable" message={describeApiFailure(tasksQuery.error)} />
