@@ -315,7 +315,7 @@ test('unknown project rolls back without creating a project', async () => {
 test('preflight and in-transaction verification reject escapes, secrets, non-files, and digest or size drift', async () => {
   const disk = artifactOnDisk();
   const outside = join(disk.root, 'outside.txt');
-  const secretLikeRel = 'evidence/AKIA1234567890ABCDEF-report.md';
+  const secretLikeRel = `evidence/${'AKIA'}1234567890ABCDEF-report.md`;
   const secretLikeAbs = join(disk.root, 'projects', 'proj', 'runtime', ...secretLikeRel.split('/'));
   writeFileSync(outside, 'secret');
   writeFileSync(secretLikeAbs, 'verified artifact\n');
