@@ -108,16 +108,17 @@ function validReceiptInput(input: RunReceiptInput): boolean {
   if (!Number.isSafeInteger(input.byteSize) || input.byteSize < 0 || input.byteSize > 256 * 1024) return false;
   if (!/^[a-z_]{1,40}$/.test(input.artifactClass)) return false;
   if (input.freshness !== 'current' && input.freshness !== 'stale_risk') return false;
-  if (input.artifactId !== null && input.artifactId !== undefined) {
-    if (typeof input.artifactId !== 'string' || !ID_RE.test(input.artifactId)) return false;
-  }
-  if (input.contentId !== null && input.contentId !== undefined) {
-    if (typeof input.contentId !== 'string' || !ID_RE.test(input.contentId)) return false;
-  }
+  // Bindings are required fields: an absent one must be an explicit null, not a
+  // missing property. Untyped callers omitting the key would otherwise persist a
+  // silently unbound receipt instead of failing closed.
+  if (input.artifactId !== null && (typeof input.artifactId !== 'string' || !ID_RE.test(input.artifactId))) return false;
+  if (input.contentId !== null && (typeof input.contentId !== 'string' || !ID_RE.test(input.contentId))) return false;
+  // runId and generation are genuinely optional; undefined takes the documented default.
   if (input.runId !== undefined && input.runId !== null) {
     if (typeof input.runId !== 'string' || !ID_RE.test(input.runId)) return false;
   }
-  if (!Number.isSafeInteger(input.generation) || input.generation < 0) return false;
+  const generation = input.generation ?? 0;
+  if (!Number.isSafeInteger(generation) || generation < 0) return false;
   return true;
 }
 
