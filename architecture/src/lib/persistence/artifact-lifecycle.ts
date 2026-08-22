@@ -359,6 +359,61 @@ async function resolveExistingProjectId(client: ArtifactQueryClient, projectSlug
   return result.rows[0]?.id ? String(result.rows[0].id) : null;
 }
 
+/**
+ * Retire the current version of this canonical pointer, if a DIFFERENT one
+ * exists, and return its id so the incoming version can record forward
+ * lineage. Runs inside the caller's transaction, so retirement and the new
+ * version commit together or not at all.
+ *
+ * Returns null when there is nothing to supersede: a first registration, or
+ * ANY replay of a version already on record.
+ *
+ * Supersession is admission-triggered, never re-derived from what is currently
+ * promoted. A replay of an already-superseded version must create nothing and
+ * disturb nothing — retiring the current version on its behalf would let an
+ * out-of-order rerun silently demote newer evidence. So an id already present
+ * short-circuits before any state change.
+ */
+function supersessionEventId(predecessorId: string, successorId: string): string {
+  return `artevt_supersession:${createHash('sha256').update(`${predecessorId}\0${successorId}`).digest('hex').slice(0, 32)}`;
+}
+
+async function supersedePriorPointerVersion(
+  client: ArtifactQueryClient,
+  projectId: string,
+  pointer: string,
+  incomingArtifactId: string,
+): Promise<string | null> {
+  // Different changed-content admissions share no content-digest lock. Lock
+  // the pointer identity too, so their retire+insert transitions serialize.
+  await client.query(
+    'SELECT pg_advisory_xact_lock(hashtext($1))',
+    [`nous:artifact-pointer-version:v1:${projectId}:${pointer}`],
+  );
+  const existing = await client.query(
+    'SELECT id FROM artifact_registry WHERE id = $1',
+    [incomingArtifactId],
+  );
+  if ((existing.rows ?? []).length > 0) return null;
+
+  const retired = await client.query(
+    `UPDATE artifact_registry
+        SET lifecycle_state = 'superseded', updated_at = now()
+      WHERE project_id = $1
+        AND path = $2
+        AND artifact_type = 'canonical_pointer'
+        AND lifecycle_state = 'promoted'
+        AND id <> $3
+      RETURNING id`,
+    [projectId, pointer, incomingArtifactId],
+  );
+  const rows = retired.rows ?? [];
+  // The partial unique index permits at most one current version per pointer,
+  // so more than one retirement means the invariant was already violated.
+  if (rows.length > 1) throw new ArtifactIdentityConflictError();
+  return rows[0]?.id ? String(rows[0].id) : null;
+}
+
 /** Register a canonical pointer using the caller's already-open transaction client. */
 async function registerArtifactPointerWithClient(
   input: InternalArtifactPointerInput,
@@ -380,14 +435,21 @@ async function registerArtifactPointerWithClient(
       input.digest,
       input.byteSize,
     );
+    const supersedesId = await supersedePriorPointerVersion(
+      client,
+      resolvedProjectId,
+      input.pointer,
+      artifactId,
+    );
     const inserted = await client.query(
       `INSERT INTO artifact_registry (
          id, project_id, project_slug, job_id, job_type, artifact_type,
-         lifecycle_state, path, digest, size_bytes, retention_until, metadata, content_id
-       ) VALUES ($1,$2,$3,$1,'lifecycle','canonical_pointer','promoted',$4,$5,$6,NULL,$7::jsonb,$8)
+         lifecycle_state, path, digest, size_bytes, retention_until, metadata, content_id,
+         supersedes_artifact_id
+       ) VALUES ($1,$2,$3,$1,'lifecycle','canonical_pointer','promoted',$4,$5,$6,NULL,$7::jsonb,$8,$9)
        ON CONFLICT (id) DO NOTHING
        RETURNING id`,
-      [artifactId, resolvedProjectId, input.projectSlug, input.pointer, input.digest, input.byteSize, JSON.stringify(metadata), contentId],
+      [artifactId, resolvedProjectId, input.projectSlug, input.pointer, input.digest, input.byteSize, JSON.stringify(metadata), contentId, supersedesId],
     );
     const persisted = await client.query(
       `SELECT project_slug, job_id, job_type, artifact_type, lifecycle_state,
@@ -403,7 +465,9 @@ async function registerArtifactPointerWithClient(
       || row.job_id !== artifactId
       || row.job_type !== 'lifecycle'
       || row.artifact_type !== 'canonical_pointer'
-      || row.lifecycle_state !== 'promoted'
+      // A replay of an already-superseded version is legitimate and creates
+      // nothing: its identity is immutable, only its projected state retired.
+      || (row.lifecycle_state !== 'promoted' && row.lifecycle_state !== 'superseded')
       || row.path !== input.pointer
       || row.digest !== input.digest
       || Number(row.size_bytes) !== input.byteSize
