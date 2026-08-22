@@ -1,242 +1,224 @@
-import { useState, useEffect, useCallback } from 'react';
-import { fetchWithAuth } from '@/lib/api';
+// Graphify operator pane.
+// Published Graphify structure is non-authoritative and read-only; this view is
+// structure-only. Each feed carries its own runtime state so one failure cannot
+// present another feed as healthy, and unknown values render as an em dash.
+
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/authStore';
+import { fetchWithAuth, describeApiFailure } from '@/lib/api';
 import { switchProjectWithConfirm } from '@/lib/lifecycle';
-import { KpiCard } from '@/components/shared/KpiCard';
+import type { ProjectListResponse } from '@/types';
 import { StatusBadge } from '@/components/shared/StatusBadge';
-import { ErrorAlert } from '@/components/shared/ErrorAlert';
-import { LoadingSkeleton } from '@/components/shared/LoadingSkeleton';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table';
-import { Network, GitBranch, Boxes } from 'lucide-react';
+import { GraphView } from './GraphView';
+import {
+  DASH,
+  activateDisabled,
+  buildGraphifyModel,
+  type GraphifyStatusPayload,
+  type GraphifyViewDto,
+  type QueryState,
+  type RuntimeState,
+} from './graphify-model';
 
-interface GraphifyStatus {
-  available: boolean;
-  version?: string;
-  nodes?: number;
-  edges?: number;
-  communities?: number;
-  treeHtml?: boolean;
-  error?: string;
-  freshness?: string;
-  builtAt?: string | null;
-  ageHours?: number | null;
+function toQueryState<T>(query: { data?: T; isLoading: boolean; error: unknown }): QueryState<T> {
+  return {
+    data: query.data,
+    loading: query.isLoading,
+    error: query.error ? describeApiFailure(query.error) : undefined,
+  };
 }
 
-interface OverviewItem {
-  slug: string;
-  status: GraphifyStatus;
+const BADGE_VARIANT = {
+  live: 'success',
+  empty: 'warning',
+  stale: 'warning',
+  unavailable: 'error',
+  error: 'error',
+  loading: 'neutral',
+} as const satisfies Record<RuntimeState, 'success' | 'warning' | 'error' | 'neutral'>;
+
+function FeedBadge({ state }: { state: RuntimeState }) {
+  return <StatusBadge status={state} variant={BADGE_VARIANT[state]} />;
 }
 
 export function GraphifyPage() {
   const activeProject = useAuthStore((s) => s.activeProject);
-  const [overview, setOverview] = useState<OverviewItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const queryClient = useQueryClient();
 
-  const loadOverview = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const projectsData = await fetchWithAuth<{ projects: Array<{ slug: string }> }>(
-        '/api/projects'
+  const projectsQuery = useQuery({
+    queryKey: ['projects'],
+    queryFn: () => fetchWithAuth<ProjectListResponse>('/api/projects'),
+  });
+
+  // Both project-scoped feeds are keyed by slug, so a project switch discards
+  // the previous project's data instead of showing it against the new one.
+  const statusQuery = useQuery({
+    queryKey: ['graphify-status', activeProject],
+    queryFn: () =>
+      fetchWithAuth<GraphifyStatusPayload>(
+        `/api/graphify/status?projectSlug=${encodeURIComponent(activeProject ?? '')}`,
+      ),
+    enabled: Boolean(activeProject),
+  });
+
+  const viewQuery = useQuery({
+    queryKey: ['graphify-view', activeProject],
+    queryFn: () =>
+      fetchWithAuth<GraphifyViewDto>(
+        `/api/graphify/view?projectSlug=${encodeURIComponent(activeProject ?? '')}`,
+      ),
+    enabled: Boolean(activeProject),
+  });
+
+  const activate = useMutation({
+    mutationFn: async (slug: string) => {
+      const result = await switchProjectWithConfirm(slug, (url, body) =>
+        fetchWithAuth<unknown>(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
       );
-      const slugs = projectsData?.projects?.map((p) => p.slug) || [];
-      if (!slugs.length && activeProject) slugs.push(activeProject);
+      if (!result.ok) throw new Error(result.error);
+      return result.slug;
+    },
+    onSuccess: (slug) => {
+      useAuthStore.getState().setActiveProject(slug);
+      queryClient.invalidateQueries({ queryKey: ['graphify-status'] });
+      queryClient.invalidateQueries({ queryKey: ['graphify-view'] });
+    },
+  });
 
-      const statuses = await Promise.allSettled(
-        slugs.map((s) =>
-          fetchWithAuth<GraphifyStatus>(
-            `/api/graphify/status?projectSlug=${encodeURIComponent(s)}`
-          )
-        )
-      );
+  const model = buildGraphifyModel({
+    activeProject,
+    projects: toQueryState(projectsQuery),
+    status: toQueryState(statusQuery),
+    view: toQueryState(viewQuery),
+  });
 
-      setOverview(
-        slugs.map((s, i) => ({
-          slug: s,
-          status:
-            statuses[i].status === 'fulfilled'
-              ? statuses[i].value
-              : { available: false, error: 'no response' },
-        }))
-      );
-    } catch (err: any) {
-      setError(err.message || 'Failed to load');
-    } finally {
-      setLoading(false);
-    }
-  }, [activeProject]);
-
-  useEffect(() => {
-    loadOverview();
-  }, [loadOverview]);
-
-  const getPill = (s: GraphifyStatus) => {
-    if (!s.available)
-      return { variant: 'error' as const, text: 'NO BIN', note: s.error || 'Graphify binary not detected.' };
-    if ((s.nodes || 0) > 0)
-      return { variant: 'success' as const, text: 'GRAPH', note: `${s.nodes} nodes · ${s.edges} edges` };
-    return { variant: 'warning' as const, text: 'EMPTY', note: 'Structure index is empty for this project.' };
-  };
-
-  if (loading) return <LoadingSkeleton type="card" count={3} />;
-  if (error) return <ErrorAlert message={error} />;
-
-  const activeStatus = overview.find((o) => o.slug === activeProject)?.status || null;
-
-  if (!activeStatus || !activeStatus.available) {
-    return (
-      <div className="space-y-6">
-        <div className="grid gap-4 md:grid-cols-2">
-          <KpiCard label="Graphify" value="Unavailable" className="border-red-500" />
-          <KpiCard label="Active project" value={activeProject || '—'} />
-        </div>
-        <Card>
-          <CardHeader>
-            <CardTitle>Graphify structure unavailable</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm text-muted-foreground mb-2">
-              Graphify is an optional, non-authoritative structure index. This view is structure-only and read-only; Nous does not expose build, query, or import from this UI.
-            </p>
-            {activeStatus?.error && (
-              <pre className="text-xs bg-muted p-2 rounded mb-2">{activeStatus.error}</pre>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
+  const view =
+    model.view.state === 'live' || model.view.state === 'stale' ? viewQuery.data : undefined;
 
   return (
     <div className="space-y-6">
-      <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-6">
-        <KpiCard label="Active project" value={activeProject || '—'} icon={<Network className="w-4 h-4" />} />
-        <KpiCard label="Version" value={activeStatus.version || '—'} />
-        <KpiCard label="Nodes" value={activeStatus.nodes ?? 0} icon={<GitBranch className="w-4 h-4" />} />
-        <KpiCard label="Edges" value={activeStatus.edges ?? 0} />
-        <KpiCard label="Communities" value={activeStatus.communities ?? 0} icon={<Boxes className="w-4 h-4" />} />
-        <KpiCard
-          label="Tree HTML"
-          value={activeStatus.treeHtml ? 'YES' : 'NO'}
-          className={activeStatus.treeHtml ? 'border-emerald-500' : 'border-border'}
-        />
+      <p className="text-sm text-muted-foreground">
+        Published Graphify structure is non-authoritative.
+        {' '}This view is structure-only and read-only.
+        {' '}Native repo and LSP tools remain current authority.
+      </p>
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        {model.kpis.map((item) => (
+          <Card key={item.label}>
+            <CardContent className="pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">{item.label}</span>
+                <FeedBadge state={item.state} />
+              </div>
+              <p className="mt-1 truncate text-lg font-semibold" title={item.value}>
+                {item.value}
+              </p>
+            </CardContent>
+          </Card>
+        ))}
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Status — {activeProject}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <p className="text-sm text-muted-foreground mb-4">
-            Published Graphify structure is non-authoritative and read-only. Native repo and LSP tools remain current authority.
-          </p>
-          <Table>
-            <TableBody>
-              <TableRow>
-                <TableCell className="font-semibold w-1/3">Version</TableCell>
-                <TableCell>{activeStatus.version || '—'}</TableCell>
-              </TableRow>
-              <TableRow>
-                <TableCell className="font-semibold">Graph Nodes</TableCell>
-                <TableCell>{activeStatus.nodes ?? '—'}</TableCell>
-              </TableRow>
-              <TableRow>
-                <TableCell className="font-semibold">Graph Edges</TableCell>
-                <TableCell>{activeStatus.edges ?? '—'}</TableCell>
-              </TableRow>
-              <TableRow>
-                <TableCell className="font-semibold">Communities</TableCell>
-                <TableCell>{activeStatus.communities ?? '—'}</TableCell>
-              </TableRow>
-              {activeStatus.builtAt && (
-                <>
-                  <TableRow>
-                    <TableCell className="font-semibold">Built At</TableCell>
-                    <TableCell>{activeStatus.builtAt}</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-semibold">Age</TableCell>
-                    <TableCell>
-                      {activeStatus.ageHours != null ? `${activeStatus.ageHours}h` : '—'}
-                    </TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-semibold">Freshness</TableCell>
-                    <TableCell>
-                      <StatusBadge
-                        status={activeStatus.freshness || '—'}
-                        variant={
-                          activeStatus.freshness === 'fresh'
-                            ? 'success'
-                            : activeStatus.freshness === 'stale'
-                              ? 'warning'
-                              : 'error'
-                        }
-                      />
-                    </TableCell>
-                  </TableRow>
-                </>
+      <section aria-labelledby="graphify-graph-heading">
+        <Card>
+          <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+            <CardTitle id="graphify-graph-heading">Structure graph</CardTitle>
+            <FeedBadge state={model.view.state} />
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {view ? (
+              <GraphView view={view} projectSlug={view.projectSlug} />
+            ) : (
+              <p className="text-sm text-muted-foreground">{model.view.detail}</p>
+            )}
+            {model.view.truncatedNote && (
+              <p className="text-sm text-amber-600 dark:text-amber-500">{model.view.truncatedNote}</p>
+            )}
+            <dl className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted-foreground">
+              {model.view.provenance.map((entry) => (
+                <div key={entry.label} className="flex gap-1.5">
+                  <dt className="font-medium">{entry.label}:</dt>
+                  <dd className="truncate font-mono">{entry.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </CardContent>
+        </Card>
+      </section>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section aria-labelledby="graphify-status-heading">
+          <Card>
+            <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+              <CardTitle id="graphify-status-heading">Status — {activeProject ?? DASH}</CardTitle>
+              <FeedBadge state={model.status.state} />
+            </CardHeader>
+            <CardContent>
+              <p className="mb-3 text-sm text-muted-foreground">{model.status.detail}</p>
+              <Table>
+                <TableBody>
+                  {model.status.rows.map((row) => (
+                    <TableRow key={row.label}>
+                      <TableCell className="w-1/2 font-medium">{row.label}</TableCell>
+                      <TableCell className="truncate font-mono text-sm">{row.value}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </section>
+
+        <section aria-labelledby="graphify-projects-heading">
+          <Card>
+            <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+              <CardTitle id="graphify-projects-heading">Projects</CardTitle>
+              <FeedBadge state={model.projects.state} />
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <p className="text-sm text-muted-foreground">{model.projects.detail}</p>
+              {!model.mutationsEnabled && (
+                <p className="text-sm text-muted-foreground">
+                  Project switching is disabled while the registry is unavailable.
+                </p>
               )}
-            </TableBody>
-          </Table>
-
-          {(activeStatus.nodes || 0) === 0 && (
-            <p className="text-sm text-muted-foreground mt-4">
-              No published graph is available for this project. This view is structure-only and read-only.
-            </p>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>All Projects</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {overview.length > 0 ? (
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {overview.map((item) => {
-                const pill = getPill(item.status);
-                return (
-                  <Card
-                    key={item.slug}
-                    className={item.slug === activeProject ? 'ring-2 ring-primary' : ''}
-                  >
-                    <CardContent className="pt-6">
-                      <div className="flex items-center gap-2 mb-2">
-                        <span className="font-semibold">{item.slug}</span>
-                        <StatusBadge status={pill.text} variant={pill.variant} />
-                      </div>
-                      <p className="text-xs text-muted-foreground mb-3">{pill.note}</p>
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          switchProjectWithConfirm(item.slug, (url, body) =>
-                            fetchWithAuth<unknown>(url, {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify(body),
-                            }),
-                          ).then((result) => {
-                            if (result.ok) useAuthStore.getState().setActiveProject(result.slug);
-                          });
-                        }}
-                      >
-                        Activate
-                      </Button>
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">Belum ada project terdaftar di registry.</p>
-          )}
-        </CardContent>
-      </Card>
+              <ul className="space-y-2">
+                {model.projects.slugs.map((slug) => (
+                  <li key={slug} className="flex items-center justify-between gap-3">
+                    <span className="truncate text-sm">
+                      {slug}
+                      {slug === activeProject && (
+                        <span className="ml-2 text-xs text-muted-foreground">(active)</span>
+                      )}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={activateDisabled(model, slug, activeProject, activate.isPending)}
+                      aria-label={`Activate project ${slug}`}
+                      onClick={() => activate.mutate(slug)}
+                    >
+                      Activate
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+              {activate.error && (
+                <p role="alert" className="text-sm text-destructive">
+                  {describeApiFailure(activate.error)}
+                </p>
+              )}
+            </CardContent>
+          </Card>
+        </section>
+      </div>
     </div>
   );
 }
