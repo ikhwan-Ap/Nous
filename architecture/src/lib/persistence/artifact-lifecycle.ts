@@ -38,6 +38,7 @@ import {
   persistRunReceipt,
   assertRunReceiptIdentity,
   computeValidatedInputDigest,
+  OperationIdentityConflictError,
   type RunReceiptInput,
 } from './artifact-run-receipt.js';
 
@@ -744,7 +745,10 @@ export async function promoteVerifiedArtifact(
     receiptInput.contentId = regRow.rows[0]?.content_id ? String(regRow.rows[0].content_id) : null;
     const receipt = await persistRunReceipt(client, receiptInput);
     if (!receipt.ok) {
-      if (receipt.error === 'operation_identity_conflict') throw new ArtifactIdentityConflictError();
+      // Operation (run receipt) identity is a distinct identity class from
+      // artifact identity; it must not collapse into either the artifact
+      // conflict code or the generic registration failure.
+      if (receipt.error === 'operation_identity_conflict') throw new OperationIdentityConflictError();
       throw new Error(receipt.error);
     }
     if (receipt.status === 'deduped') {
@@ -764,6 +768,9 @@ export async function promoteVerifiedArtifact(
     };
   } catch (error) {
     if (began) await client?.query('ROLLBACK').catch(() => undefined);
+    if (error instanceof OperationIdentityConflictError) {
+      return { ok: false, error: 'operation_identity_conflict' };
+    }
     if (error instanceof ArtifactIdentityConflictError) {
       return { ok: false, error: 'artifact_identity_conflict' };
     }

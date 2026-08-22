@@ -702,3 +702,41 @@ test('digest match with size mismatch fails closed and publishes neither pointer
     rmSync(disk.root, { recursive: true, force: true });
   }
 });
+
+test('tampered run receipt surfaces operation_identity_conflict, not a generic failure', async () => {
+  const disk = artifactOnDisk();
+  const pool = createFakePool({ projectId: 'project-uuid-1' });
+  try {
+    const first = await promoteVerifiedArtifact(disk.input, pool);
+    assert.equal(first.ok, true);
+    // Same operation identity (idempotency key + validated input digest), but the
+    // committed receipt now carries a different artifact binding.
+    const receipt = [...pool.snapshot().receipts.values()][0];
+    receipt.artifact_id = 'art-tampered';
+
+    const second = await promoteVerifiedArtifact(disk.input, pool);
+    // Run-receipt identity failure must stay distinguishable from an artifact
+    // identity conflict and from the generic registration failure.
+    assert.deepEqual(second, { ok: false, error: 'operation_identity_conflict' });
+    assert.equal(pool.calls.at(-1), 'ROLLBACK');
+    assert.equal(pool.snapshot().registry.size, 1);
+    assert.equal(pool.snapshot().events.size, 1);
+    assert.equal(pool.snapshot().receipts.size, 1);
+  } finally {
+    rmSync(disk.root, { recursive: true, force: true });
+  }
+});
+
+test('untampered exact rerun still dedupes successfully after the receipt mapping', async () => {
+  const disk = artifactOnDisk();
+  const pool = createFakePool({ projectId: 'project-uuid-1' });
+  try {
+    const first = await promoteVerifiedArtifact(disk.input, pool);
+    const second = await promoteVerifiedArtifact(disk.input, pool);
+    assert.deepEqual(first, { ok: true, artifactId: disk.input.artifactId, eventId: disk.input.eventId, inserted: true });
+    assert.deepEqual(second, { ok: true, artifactId: disk.input.artifactId, eventId: disk.input.eventId, inserted: false });
+    assert.equal(pool.snapshot().receipts.size, 1, 'exact rerun must not duplicate the receipt');
+  } finally {
+    rmSync(disk.root, { recursive: true, force: true });
+  }
+});

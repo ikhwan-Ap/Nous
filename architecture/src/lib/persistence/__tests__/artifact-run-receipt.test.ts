@@ -27,7 +27,7 @@ type ReceiptRow = {
   validated_input_digest: string;
   run_id: string | null;
   generation: number;
-  artifact_id: string;
+  artifact_id: string | null;
   content_id: string | null;
   created_at: string;
 };
@@ -49,7 +49,7 @@ function createFakeClient() {
           validated_input_digest: String(params[3]),
           run_id: params[4] != null ? String(params[4]) : null,
           generation: Number(params[5]),
-          artifact_id: String(params[6]),
+          artifact_id: params[6] != null ? String(params[6]) : null,
           content_id: params[7] != null ? String(params[7]) : null,
           created_at: new Date().toISOString(),
         };
@@ -326,4 +326,61 @@ test('assertRunReceiptIdentity throws when the receipt does not exist', async ()
     () => assertRunReceiptIdentity(fake.client, input),
     /operation_identity_conflict/,
   );
+});
+
+// ── Runtime input boundary (malformed JS callers, not just typed callers) ──
+
+test('persistRunReceipt accepts an omitted generation and defaults it to 0', async () => {
+  const fake = createFakeClient();
+  const { generation: _omitted, ...withoutGeneration } = baseInput();
+  const result = await persistRunReceipt(fake.client, withoutGeneration);
+  assert.equal(result.ok, true, 'generation is optional and defaults to 0');
+  assert.equal([...fake.rows.values()][0].generation, 0);
+});
+
+test('persistRunReceipt accepts an omitted runId and defaults it to null', async () => {
+  const fake = createFakeClient();
+  const { runId: _omitted, ...withoutRunId } = baseInput();
+  const result = await persistRunReceipt(fake.client, withoutRunId);
+  assert.equal(result.ok, true);
+  assert.equal([...fake.rows.values()][0].run_id, null);
+});
+
+test('persistRunReceipt rejects omitted artifactId or contentId (explicit null required)', async () => {
+  for (const field of ['artifactId', 'contentId'] as const) {
+    const fake = createFakeClient();
+    const input = baseInput();
+    delete (input as Partial<RunReceiptInput>)[field];
+    const result = await persistRunReceipt(fake.client, input);
+    assert.deepEqual(
+      result,
+      { ok: false, error: 'invalid_receipt_input' },
+      `omitted ${field} must fail closed rather than persist an undefined binding`,
+    );
+    assert.equal(fake.rows.size, 0, `no receipt may be written for omitted ${field}`);
+  }
+});
+
+test('persistRunReceipt rejects an explicitly undefined artifactId or contentId', async () => {
+  for (const field of ['artifactId', 'contentId'] as const) {
+    const fake = createFakeClient();
+    const result = await persistRunReceipt(fake.client, baseInput({ [field]: undefined }));
+    assert.deepEqual(result, { ok: false, error: 'invalid_receipt_input' }, `undefined ${field} must fail closed`);
+    assert.equal(fake.rows.size, 0);
+  }
+});
+
+test('persistRunReceipt still accepts explicit null artifactId and contentId', async () => {
+  const fake = createFakeClient();
+  const result = await persistRunReceipt(fake.client, baseInput({ artifactId: null, contentId: null }));
+  assert.equal(result.ok, true, 'explicit null is a legitimate unbound receipt');
+  assert.equal(fake.rows.size, 1);
+});
+
+test('persistRunReceipt rejects a non-integer or negative generation', async () => {
+  for (const generation of [-1, 1.5, Number.NaN]) {
+    const fake = createFakeClient();
+    const result = await persistRunReceipt(fake.client, baseInput({ generation }));
+    assert.deepEqual(result, { ok: false, error: 'invalid_receipt_input' }, `generation=${generation} must fail closed`);
+  }
 });
