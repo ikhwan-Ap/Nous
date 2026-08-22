@@ -248,6 +248,56 @@ test('edges connecting truncated-away nodes are counted as edge truncation', () 
   assert.ok(view.truncated.edges >= total, 'edge truncation must account for truncated-node edges');
 });
 
+// RED: verify combined truncation reports SUM (cap overflow + dropped edges), not Math.max().
+test('combined truncation reports sum of cap overflow and dropped edges', () => {
+  const root = tempRoot('combined-trunc');
+  // Build nodes including one that will be truncated away
+  const nodes = Array.from({ length: GRAPHIFY_VIEW_MAX_NODES + 1 }, (_, i) => ({ id: `n${String(i).padStart(5, '0')}` }));
+  const validIds = Array.from({ length: GRAPHIFY_VIEW_MAX_NODES }, (_, i) => `n${String(i).padStart(5, '0')}`);
+  const truncatedNodeId = `n${String(GRAPHIFY_VIEW_MAX_NODES + 1).padStart(5, '0')}`;
+
+  // Generate unique valid edges: use (i, i+GRAPHIFY_VIEW_MAX_NODES) pattern that doesn't wrap.
+  // With 500 valid nodes, we can make unique edges n0→n1, n0→n2, ... using ordered pairs.
+  // Simpler: use 501 unique source nodes + 2 distinct target/kind combos = 1002 unique valid edges.
+  const linksArr: Array<{ source: string; target: string; kind: string }> = [];
+  // Each source node gets exactly 2 edges: to next node (kind 'a') and prev node (kind 'b')
+  // That gives 500*2 = 1000 unique edges. Then add 30 more with kind 'c'.
+  for (let i = 0; i < GRAPHIFY_VIEW_MAX_NODES; i += 1) {
+    const src = validIds[i];
+    const next = validIds[(i + 1) % GRAPHIFY_VIEW_MAX_NODES];
+    linksArr.push({ source: src, target: next, kind: 'a' });
+    const prev = validIds[(i - 1 + GRAPHIFY_VIEW_MAX_NODES) % GRAPHIFY_VIEW_MAX_NODES];
+    linksArr.push({ source: src, target: prev, kind: 'b' });
+  }
+  // 30 more unique edges using kind 'c'
+  for (let i = 0; i < 30; i += 1) {
+    const src = validIds[i];
+    const tgt = validIds[(i + 100) % GRAPHIFY_VIEW_MAX_NODES];
+    linksArr.push({ source: src, target: tgt, kind: 'c' });
+  }
+  // 5 edges to truncated node → dropped due to node omission
+  for (let i = 0; i < 5; i += 1) {
+    linksArr.push({ source: validIds[i], target: truncatedNodeId, kind: 'trunc' });
+  }
+  // 6 duplicate edges on same id pair → 5 duplicates dropped (1 survives)
+  for (let i = 0; i < 6; i += 1) {
+    linksArr.push({ source: validIds[0], target: validIds[1], kind: 'dup' });
+  }
+
+  writeGraph(root, 'nous', JSON.stringify({ nodes, links: linksArr }));
+  const view = okView(graphifyViewDto(root, 'nous'));
+
+  assert.equal(view.nodes.length, GRAPHIFY_VIEW_MAX_NODES);
+  assert.equal(view.truncated.nodes, 1);
+  assert.ok(view.edges.length <= GRAPHIFY_VIEW_MAX_EDGES, 'edge count must not exceed cap');
+
+  // Expected: 1031 valid unique edges before cap, 5 omitted, 5 dupes dropped.
+  // Cap overflow = 1031 - 1000 = 31. Total truncation = 31 + 5 + 5 = 41.
+  const expectedTruncatedEdges = 31 + 5 + 5;
+  assert.equal(view.truncated.edges, expectedTruncatedEdges,
+    `truncated.edges must equal sum of 31(cap) + 5(omitted) + 5(dups) = ${expectedTruncatedEdges}, got ${view.truncated.edges}`);
+});
+
 // --- (B) no raw / path / secret leakage ---------------------------------------
 
 test('only allowlisted scalar fields survive; nested metadata and secrets are dropped', () => {
