@@ -38,6 +38,58 @@ export type DiscoveryState = (typeof DISCOVERY_STATES)[number];
 export const SOURCE_CLASSES = ['greenfield_discovery', 'discovery_checkpoint'] as const;
 export type SourceClass = (typeof SOURCE_CLASSES)[number];
 
+/**
+ * Canonical closed universal knowledge kinds (KNOWLEDGE_AND_DECISIONS_SPEC S3, DoD K1).
+ * `DOMAIN_KINDS` above stays frozen for v1 discovery deltas; this vocabulary is additive and
+ * only describes K1/K2 candidate shape. Translation is explicit, never a silent v1 mutation.
+ */
+export const KNOWLEDGE_KINDS = [
+  'glossary_term',
+  'entity',
+  'relation',
+  'workflow',
+  'workflow_rule',
+  'capability',
+  'constraint',
+  'requirement',
+  'acceptance_obligation',
+  'architecture_driver',
+  'risk',
+  'open_question',
+  'assumption',
+] as const;
+export type KnowledgeKind = (typeof KNOWLEDGE_KINDS)[number];
+
+/** Total map from frozen v1 domain kinds onto canonical kinds; v1 callers keep their own values. */
+export const DOMAIN_KIND_TO_KNOWLEDGE_KIND: Readonly<Record<DomainKind, KnowledgeKind>> = {
+  glossary: 'glossary_term',
+  entity: 'entity',
+  relationship: 'relation',
+  workflow: 'workflow',
+  capability: 'capability',
+  // No canonical peer of its own: data ownership is a constraint over who owns data.
+  data_ownership: 'constraint',
+  constraint: 'constraint',
+  architecture_driver: 'architecture_driver',
+  risk: 'risk',
+  open_decision: 'open_question',
+  acceptance_obligation: 'acceptance_obligation',
+};
+
+/**
+ * Closed eligible source classes for K1 dispatch (MASTER_PLAN S9.3). Deliberately disjoint from
+ * the v1 discovery `SOURCE_CLASSES`: eligibility is about canonical registered evidence, not
+ * discovery provenance.
+ */
+export const ELIGIBLE_SOURCE_CLASSES = [
+  'accepted_discovery_checkpoint',
+  'prd_requirement',
+  'architecture',
+  'schema_api_contract',
+  'ratified_decision',
+] as const;
+export type EligibleSourceClass = (typeof ELIGIBLE_SOURCE_CLASSES)[number];
+
 export const PRODUCERS = ['host', 'model'] as const;
 export type Producer = (typeof PRODUCERS)[number];
 
@@ -388,6 +440,214 @@ export function validateDiscoveryCheckpoint(input: unknown): KnowledgeResult<Val
   };
   if (Buffer.byteLength(JSON.stringify(validated), 'utf8') > CHECKPOINT_MAX_BYTES) {
     return fail([error('KNO_CHECKPOINT_TOO_LARGE', undefined, 'validated checkpoint exceeds 64 KiB')]);
+  }
+  return { ok: true, value: validated };
+}
+
+export type KnowledgeJobIdentityInput = {
+  projectId: string;
+  evidenceId: string;
+  contentDigest: string;
+  sizeBytes: number;
+  sourceClass: EligibleSourceClass;
+  schemaVersion: typeof KNOWLEDGE_SCHEMA_VERSION;
+};
+
+export type KnowledgeJobIdentity = KnowledgeJobIdentityInput & { jobId: string };
+
+/**
+ * Deterministic K1 job identity. Segments are length-prefixed before joining so no two distinct
+ * field splits can produce the same key (`ab|c` vs `a|bc`). Mirrors the `length:value` + `|`
+ * scheme already used by artifact content identity.
+ */
+export function deriveKnowledgeJobIdentity(input: KnowledgeJobIdentityInput): KnowledgeResult<KnowledgeJobIdentity> {
+  if (!isRecord(input)) return fail([error('KNO_JOB_INPUT_INVALID', undefined, 'job identity input must be an object')]);
+  const errors: KnowledgeError[] = [];
+  if (!id(input.projectId)) errors.push(error('KNO_PROJECT_ID_INVALID', 'projectId', 'projectId is invalid'));
+  if (!id(input.evidenceId)) errors.push(error('KNO_EVIDENCE_ID_INVALID', 'evidenceId', 'evidenceId is invalid'));
+  if (!digest(input.contentDigest)) errors.push(error('KNO_SOURCE_DIGEST_INVALID', 'contentDigest', 'contentDigest must be hexadecimal'));
+  if (!Number.isSafeInteger(input.sizeBytes) || input.sizeBytes < 0) errors.push(error('KNO_SIZE_BYTES_INVALID', 'sizeBytes', 'sizeBytes must be a non-negative safe integer'));
+  if (!(ELIGIBLE_SOURCE_CLASSES as readonly string[]).includes(input.sourceClass)) errors.push(error('KNO_SOURCE_CLASS_INELIGIBLE', 'sourceClass', 'sourceClass is not an eligible K1 source class'));
+  if (input.schemaVersion !== KNOWLEDGE_SCHEMA_VERSION) errors.push(error('KNO_SCHEMA_VERSION_UNSUPPORTED', 'schemaVersion', 'schemaVersion must be 1'));
+  if (errors.length) return fail(errors);
+
+  const part = (value: string): string => `${value.length}:${value}`;
+  const key = [
+    part(input.projectId),
+    part(input.evidenceId),
+    part(input.contentDigest),
+    part(String(input.sizeBytes)),
+    part(input.sourceClass),
+    part(String(input.schemaVersion)),
+  ].join('|');
+  return {
+    ok: true,
+    value: {
+      jobId: `job_${createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 32)}`,
+      projectId: input.projectId,
+      evidenceId: input.evidenceId,
+      contentDigest: input.contentDigest,
+      sizeBytes: input.sizeBytes,
+      sourceClass: input.sourceClass,
+      schemaVersion: KNOWLEDGE_SCHEMA_VERSION,
+    },
+  };
+}
+
+export type KnowledgeCandidate = {
+  candidateId: string;
+  knowledgeKind: KnowledgeKind;
+  deltaClass: DiscoveryDeltaClass;
+  statement: string;
+  sourcePointer: string;
+  dependencies: string[];
+  governingDecisionIds: string[];
+  producer: Producer;
+  modelId?: string;
+  promptVersion?: string;
+};
+
+export type KnowledgeCandidateOutput = {
+  schemaVersion: typeof KNOWLEDGE_SCHEMA_VERSION;
+  jobId: string;
+  projectId: string;
+  evidenceId: string;
+  sourceDigest: string;
+  sourceClass: EligibleSourceClass;
+  candidates: KnowledgeCandidate[];
+};
+
+export type ValidatedKnowledgeCandidate = KnowledgeCandidate & { assertionClass: AssertionClass };
+export type ValidatedKnowledgeCandidateOutput = Omit<KnowledgeCandidateOutput, 'candidates'> & {
+  candidates: ValidatedKnowledgeCandidate[];
+};
+
+const CANDIDATE_OUTPUT_KEYS = new Set(['schemaVersion', 'jobId', 'projectId', 'evidenceId', 'sourceDigest', 'sourceClass', 'candidates']);
+const CANDIDATE_KEYS = new Set([
+  'candidateId', 'knowledgeKind', 'deltaClass', 'statement', 'sourcePointer',
+  'dependencies', 'governingDecisionIds', 'producer', 'modelId', 'promptVersion',
+]);
+const JOB_ID_RE = /^job_[0-9a-f]{32}$/;
+const CANDIDATE_MAX_COUNT = 64;
+const CANDIDATE_OUTPUT_MAX_BYTES = 64 * 1024;
+
+function candidateFieldSegment(key: string): string {
+  return CANDIDATE_OUTPUT_KEYS.has(key) || CANDIDATE_KEYS.has(key) ? key : '<key>';
+}
+
+/**
+ * Own-property enumeration cannot see an inherited field, so a non-plain object could otherwise
+ * satisfy the schema from its prototype and carry raw sinks past the forbidden-key scan.
+ */
+function hasOnlyOwnFields(value: Record<string, unknown>): boolean {
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/**
+ * Validates the bounded K2 candidate payload carried inside an existing `OrchestrationResult.output`.
+ * This is a pure schema/bounds check: it never dispatches, executes, or publishes anything, and a
+ * valid result remains a non-authoritative proposal.
+ */
+export function validateKnowledgeCandidateOutput(
+  input: unknown,
+  binding?: Pick<KnowledgeJobIdentity, 'jobId' | 'projectId' | 'evidenceId'>,
+): KnowledgeResult<ValidatedKnowledgeCandidateOutput> {
+  if (!isRecord(input)) return fail([error('KNO_CANDIDATE_OUTPUT_INVALID', undefined, 'candidate output must be an object')]);
+  if (!hasOnlyOwnFields(input)) return fail([error('KNO_INHERITED_FIELDS_FORBIDDEN', 'output', 'candidate output must be a plain object with own properties only')]);
+  const errors: KnowledgeError[] = [];
+  scanStrings(input, 'output', errors, new WeakSet<object>());
+  for (const key of Object.keys(input)) {
+    if (CANDIDATE_OUTPUT_KEYS.has(key) || isForbiddenKey(key)) continue;
+    errors.push(error('KNO_FIELD_UNKNOWN', `output.${candidateFieldSegment(key)}`, 'unknown candidate output field'));
+  }
+  if (input.schemaVersion !== KNOWLEDGE_SCHEMA_VERSION) errors.push(error('KNO_SCHEMA_VERSION_UNSUPPORTED', 'schemaVersion', 'schemaVersion must be 1'));
+  if (typeof input.jobId !== 'string' || !JOB_ID_RE.test(input.jobId)) errors.push(error('KNO_JOB_ID_INVALID', 'jobId', 'jobId must be a derived K1 job identity'));
+  if (!id(input.projectId)) errors.push(error('KNO_PROJECT_ID_INVALID', 'projectId', 'projectId is invalid'));
+  if (!id(input.evidenceId)) errors.push(error('KNO_EVIDENCE_ID_INVALID', 'evidenceId', 'evidenceId is invalid'));
+  if (!digest(input.sourceDigest)) errors.push(error('KNO_SOURCE_DIGEST_INVALID', 'sourceDigest', 'sourceDigest must be hexadecimal'));
+  if (!(ELIGIBLE_SOURCE_CLASSES as readonly string[]).includes(input.sourceClass as string)) errors.push(error('KNO_SOURCE_CLASS_INELIGIBLE', 'sourceClass', 'sourceClass is not an eligible K1 source class'));
+
+  if (binding) {
+    if (input.projectId !== binding.projectId) errors.push(error('KNO_PROJECT_BINDING_MISMATCH', 'projectId', 'candidate output is bound to a different project'));
+    if (input.evidenceId !== binding.evidenceId) errors.push(error('KNO_EVIDENCE_BINDING_MISMATCH', 'evidenceId', 'candidate output is bound to a different evidence identity'));
+    if (input.jobId !== binding.jobId) errors.push(error('KNO_JOB_BINDING_MISMATCH', 'jobId', 'candidate output is bound to a different job identity'));
+  }
+
+  const rawCandidates = input.candidates;
+  if (!Array.isArray(rawCandidates)) {
+    errors.push(error('KNO_CANDIDATES_INVALID', 'candidates', 'candidates must be an array'));
+    return fail(errors);
+  }
+  if (rawCandidates.length === 0) errors.push(error('KNO_CANDIDATES_EMPTY', 'candidates', 'candidate output must contain at least one candidate'));
+  if (rawCandidates.length > CANDIDATE_MAX_COUNT) errors.push(error('KNO_CANDIDATE_COUNT_EXCEEDED', 'candidates', 'candidate output cannot contain more than 64 candidates'));
+
+  const candidateIds = new Set<string>();
+  const candidates: ValidatedKnowledgeCandidate[] = [];
+  for (let index = 0; index < rawCandidates.length; index += 1) {
+    const raw = rawCandidates[index];
+    const field = `candidates[${index}]`;
+    if (!isRecord(raw)) {
+      errors.push(error('KNO_CANDIDATE_INVALID', field, 'candidate must be an object'));
+      continue;
+    }
+    if (!hasOnlyOwnFields(raw)) {
+      errors.push(error('KNO_INHERITED_FIELDS_FORBIDDEN', field, 'candidate must be a plain object with own properties only'));
+      continue;
+    }
+    for (const key of Object.keys(raw)) {
+      if (CANDIDATE_KEYS.has(key) || isForbiddenKey(key)) continue;
+      errors.push(error('KNO_FIELD_UNKNOWN', `${field}.${candidateFieldSegment(key)}`, 'unknown candidate field'));
+    }
+    if (!id(raw.candidateId)) errors.push(error('KNO_CANDIDATE_ID_INVALID', `${field}.candidateId`, 'candidateId is invalid'));
+    else if (candidateIds.has(raw.candidateId)) errors.push(error('KNO_DUPLICATE_CANDIDATE_ID', `${field}.candidateId`, 'candidateId must be unique'));
+    else candidateIds.add(raw.candidateId);
+
+    if (!(KNOWLEDGE_KINDS as readonly string[]).includes(raw.knowledgeKind as string)) errors.push(error('KNO_KNOWLEDGE_KIND_UNKNOWN', `${field}.knowledgeKind`, 'unknown knowledge kind'));
+    if (!(DISCOVERY_DELTA_CLASSES as readonly string[]).includes(raw.deltaClass as string)) errors.push(error('KNO_DELTA_CLASS_UNKNOWN', `${field}.deltaClass`, 'unknown discovery delta class'));
+    if (!PRODUCERS.includes(raw.producer as Producer)) errors.push(error('KNO_PRODUCER_UNKNOWN', `${field}.producer`, 'unknown candidate producer'));
+
+    const statement = normalizedStatement(raw.statement);
+    if (!statement || hasForbiddenText(statement)) {
+      const bytes = typeof raw.statement === 'string' ? Buffer.byteLength(raw.statement.normalize('NFC').trim().replace(/\s+/gu, ' '), 'utf8') : 0;
+      errors.push(error(hasForbiddenText(statement ?? '') ? 'KNO_FORBIDDEN_CONTENT' : (bytes > STATEMENT_MAX_BYTES ? 'KNO_STATEMENT_TOO_LARGE' : 'KNO_STATEMENT_INVALID'), `${field}.statement`, hasForbiddenText(statement ?? '') ? 'raw or path content is forbidden' : 'statement must be a non-empty normalized UTF-8 string of at most 1,000 bytes'));
+    }
+    if (!POINTER_RE.test(typeof raw.sourcePointer === 'string' ? raw.sourcePointer : '')) errors.push(error('KNO_SOURCE_POINTER_INVALID', `${field}.sourcePointer`, 'sourcePointer must be a bounded evidence URI'));
+    if (raw.producer === 'model' && !id(raw.modelId)) errors.push(error('KNO_MODEL_ID_REQUIRED', `${field}.modelId`, 'model candidates require modelId'));
+    if (raw.producer === 'model' && !id(raw.promptVersion)) errors.push(error('KNO_PROMPT_VERSION_REQUIRED', `${field}.promptVersion`, 'model candidates require promptVersion'));
+    if ((raw.modelId !== undefined && !id(raw.modelId)) || (raw.promptVersion !== undefined && !id(raw.promptVersion))) errors.push(error('KNO_MODEL_IDENTITY_INVALID', field, 'model and prompt identities must be bounded IDs'));
+
+    const dependencies = checkIds(raw.dependencies, `${field}.dependencies`, errors, DEPENDENCY_MAX_COUNT);
+    const governingDecisionIds = checkIds(raw.governingDecisionIds, `${field}.governingDecisionIds`, errors, DEPENDENCY_MAX_COUNT);
+    if (statement && id(raw.candidateId) && typeof raw.sourcePointer === 'string' && POINTER_RE.test(raw.sourcePointer)) {
+      candidates.push({
+        candidateId: raw.candidateId,
+        knowledgeKind: raw.knowledgeKind as KnowledgeKind,
+        deltaClass: raw.deltaClass as DiscoveryDeltaClass,
+        statement,
+        sourcePointer: raw.sourcePointer,
+        dependencies,
+        governingDecisionIds,
+        producer: raw.producer as Producer,
+        ...(raw.modelId !== undefined ? { modelId: raw.modelId as string } : {}),
+        ...(raw.promptVersion !== undefined ? { promptVersion: raw.promptVersion as string } : {}),
+        assertionClass: mapAssertion(raw.deltaClass as DiscoveryDeltaClass),
+      });
+    }
+  }
+
+  if (errors.length) return fail(errors);
+  const validated: ValidatedKnowledgeCandidateOutput = {
+    schemaVersion: KNOWLEDGE_SCHEMA_VERSION,
+    jobId: input.jobId as string,
+    projectId: input.projectId as string,
+    evidenceId: input.evidenceId as string,
+    sourceDigest: input.sourceDigest as string,
+    sourceClass: input.sourceClass as EligibleSourceClass,
+    candidates,
+  };
+  if (Buffer.byteLength(JSON.stringify(validated), 'utf8') > CANDIDATE_OUTPUT_MAX_BYTES) {
+    return fail([error('KNO_CANDIDATE_OUTPUT_TOO_LARGE', undefined, 'validated candidate output exceeds 64 KiB')]);
   }
   return { ok: true, value: validated };
 }

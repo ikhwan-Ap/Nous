@@ -1,14 +1,23 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import { containsBareSecret } from '../../security/redaction.js';
+import type { OrchestrationResult } from '../../lifecycle/contracts.js';
 import {
   DISCOVERY_DELTA_CLASSES,
   DOMAIN_KINDS,
+  DOMAIN_KIND_TO_KNOWLEDGE_KIND,
+  ELIGIBLE_SOURCE_CLASSES,
+  KNOWLEDGE_KINDS,
   KNOWLEDGE_SCHEMA_VERSION,
+  SOURCE_CLASSES,
   constructAcceptedCheckpointReceipt,
+  deriveKnowledgeJobIdentity,
   validateDiscoveryCheckpoint,
+  validateKnowledgeCandidateOutput,
   type AcceptanceDispositions,
   type DiscoveryCheckpoint,
+  type KnowledgeCandidateOutput,
+  type KnowledgeJobIdentityInput,
   type ValidatedDiscoveryCheckpoint,
 } from '../contracts.js';
 
@@ -60,7 +69,7 @@ const BARE_SECRETS = {
   slack: 'https://hooks.slack.com/services/T00000000/B00000000/SyntheticNotARealToken00',
 } as const;
 
-function assertRejectedWithoutEcho(result: ReturnType<typeof validateDiscoveryCheckpoint> | ReturnType<typeof constructAcceptedCheckpointReceipt>, secret: string): void {
+function assertRejectedWithoutEcho(result: { ok: true } | { ok: false; errors: Array<{ code: string; field?: string; message: string }> }, secret: string): void {
   assert.equal(result.ok, false);
   if (result.ok) return;
   assert.ok(result.errors.some((error) => error.code === 'KNO_FORBIDDEN_CONTENT'));
@@ -406,6 +415,289 @@ test('requires correction metadata for correct dispositions and preserves lineag
 test('exposes the frozen vocabulary', () => {
   assert.deepEqual([...DISCOVERY_DELTA_CLASSES], ['stated', 'assumed', 'inferred', 'unknown', 'proposed_decision']);
   assert.ok(DOMAIN_KINDS.includes('acceptance_obligation'));
+});
+
+test('keeps frozen v1 domain kinds unchanged and adds the canonical kinds as a separate vocabulary', () => {
+  // v1 stays byte-for-byte frozen: existing callers keep validating against exactly these values.
+  assert.deepEqual([...DOMAIN_KINDS], [
+    'glossary', 'entity', 'relationship', 'workflow', 'capability', 'data_ownership', 'constraint',
+    'architecture_driver', 'risk', 'open_decision', 'acceptance_obligation',
+  ]);
+  // The canonical spec's closed universal kinds live beside v1, never replacing it.
+  assert.deepEqual([...KNOWLEDGE_KINDS], [
+    'glossary_term', 'entity', 'relation', 'workflow', 'workflow_rule', 'capability', 'constraint',
+    'requirement', 'acceptance_obligation', 'architecture_driver', 'risk', 'open_question', 'assumption',
+  ]);
+});
+
+test('translates every frozen v1 domain kind to exactly one canonical knowledge kind', () => {
+  for (const domainKind of DOMAIN_KINDS) {
+    const knowledgeKind = DOMAIN_KIND_TO_KNOWLEDGE_KIND[domainKind];
+    assert.ok(KNOWLEDGE_KINDS.includes(knowledgeKind), `${domainKind} must map into the canonical vocabulary`);
+  }
+  assert.equal(DOMAIN_KIND_TO_KNOWLEDGE_KIND.glossary, 'glossary_term');
+  assert.equal(DOMAIN_KIND_TO_KNOWLEDGE_KIND.relationship, 'relation');
+  assert.equal(DOMAIN_KIND_TO_KNOWLEDGE_KIND.open_decision, 'open_question');
+  // `data_ownership` has no canonical peer of its own; it is a constraint on who owns data.
+  assert.equal(DOMAIN_KIND_TO_KNOWLEDGE_KIND.data_ownership, 'constraint');
+  assert.equal(Object.keys(DOMAIN_KIND_TO_KNOWLEDGE_KIND).length, DOMAIN_KINDS.length);
+});
+
+test('closes the eligible source-class vocabulary over the canonical master-plan classes', () => {
+  assert.deepEqual([...ELIGIBLE_SOURCE_CLASSES], [
+    'accepted_discovery_checkpoint', 'prd_requirement', 'architecture', 'schema_api_contract', 'ratified_decision',
+  ]);
+  // Frozen v1 discovery source classes are a separate vocabulary and must not gain eligibility members.
+  assert.deepEqual([...SOURCE_CLASSES], ['greenfield_discovery', 'discovery_checkpoint']);
+  for (const eligible of ELIGIBLE_SOURCE_CLASSES) {
+    assert.equal((SOURCE_CLASSES as readonly string[]).includes(eligible), false);
+  }
+});
+
+const jobInput: KnowledgeJobIdentityInput = {
+  projectId: 'project-1',
+  evidenceId: 'evidence-1',
+  contentDigest: 'b'.repeat(64),
+  sizeBytes: 2048,
+  sourceClass: 'architecture',
+  schemaVersion: KNOWLEDGE_SCHEMA_VERSION,
+};
+
+test('derives a deterministic K1 job identity from length-prefixed canonical segments', () => {
+  const first = deriveKnowledgeJobIdentity(jobInput);
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+  assert.match(first.value.jobId, /^job_[0-9a-f]{32}$/);
+
+  // Exact replay is inert: the same declared source yields the same job identity.
+  const replay = deriveKnowledgeJobIdentity({ ...jobInput });
+  assert.equal(replay.ok, true);
+  if (replay.ok) assert.equal(replay.value.jobId, first.value.jobId);
+  assert.deepEqual(replay.ok ? replay.value : null, first.value);
+});
+
+test('separates K1 job identities whenever any canonical segment changes', () => {
+  const identity = (overrides: Partial<typeof jobInput>): string => {
+    const result = deriveKnowledgeJobIdentity({ ...jobInput, ...overrides });
+    assert.equal(result.ok, true);
+    return result.ok ? result.value.jobId : '';
+  };
+  const identities = new Set([
+    identity({}),
+    identity({ projectId: 'project-2' }),
+    identity({ evidenceId: 'evidence-2' }),
+    identity({ contentDigest: 'c'.repeat(64) }),
+    identity({ sizeBytes: 2049 }),
+    identity({ sourceClass: 'ratified_decision' }),
+  ]);
+  assert.equal(identities.size, 6);
+});
+
+test('keeps K1 job identity segments unambiguous under adjacent-field collision attempts', () => {
+  // Without length prefixes, ('ab','c') and ('a','bc') would collide on a plain join.
+  const left = deriveKnowledgeJobIdentity({ ...jobInput, projectId: 'ab', evidenceId: 'c-evidence' });
+  const right = deriveKnowledgeJobIdentity({ ...jobInput, projectId: 'a', evidenceId: 'bc-evidence' });
+  assert.equal(left.ok && right.ok, true);
+  if (left.ok && right.ok) assert.notEqual(left.value.jobId, right.value.jobId);
+});
+
+test('rejects K1 job identity inputs that are not bounded declared source metadata', () => {
+  const cases: Array<[Partial<Record<keyof typeof jobInput, unknown>>, string]> = [
+    [{ projectId: 'not a valid id!' }, 'KNO_PROJECT_ID_INVALID'],
+    [{ evidenceId: '' }, 'KNO_EVIDENCE_ID_INVALID'],
+    [{ contentDigest: 'zz' }, 'KNO_SOURCE_DIGEST_INVALID'],
+    [{ sizeBytes: -1 }, 'KNO_SIZE_BYTES_INVALID'],
+    [{ sizeBytes: 1.5 }, 'KNO_SIZE_BYTES_INVALID'],
+    [{ sourceClass: 'discovery_checkpoint' }, 'KNO_SOURCE_CLASS_INELIGIBLE'],
+    [{ schemaVersion: 2 }, 'KNO_SCHEMA_VERSION_UNSUPPORTED'],
+  ];
+  for (const [overrides, code] of cases) {
+    const result = deriveKnowledgeJobIdentity({ ...jobInput, ...overrides } as never);
+    assert.equal(result.ok, false, code);
+    if (!result.ok) assert.ok(result.errors.some((error) => error.code === code), code);
+  }
+});
+
+function candidateOutput(overrides: Partial<KnowledgeCandidateOutput> = {}): KnowledgeCandidateOutput {
+  return {
+    schemaVersion: KNOWLEDGE_SCHEMA_VERSION,
+    jobId: 'job_' + 'a'.repeat(32),
+    projectId: 'project-1',
+    evidenceId: 'evidence-1',
+    sourceDigest: digest,
+    sourceClass: 'architecture',
+    candidates: [{
+      candidateId: 'candidate-1',
+      knowledgeKind: 'constraint',
+      deltaClass: 'stated',
+      statement: 'Publication remains referentially atomic.',
+      sourcePointer: 'nous://evidence/evidence-1',
+      dependencies: [],
+      governingDecisionIds: [],
+      producer: 'model',
+      modelId: 'claude-code',
+      promptVersion: 'prompt-1',
+    }],
+    ...overrides,
+  };
+}
+
+test('validates a bounded K2 candidate output carried inside an orchestration result output', () => {
+  // The candidate payload travels in the existing OrchestrationResult.output slot; no new runner exists.
+  const orchestrationResult: Pick<OrchestrationResult, 'results'> = {
+    results: [{ taskId: 'task-1', status: 'succeeded', output: candidateOutput() as unknown as Record<string, unknown>, evidence: [] }],
+  };
+  const result = validateKnowledgeCandidateOutput(orchestrationResult.results[0].output);
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.value.candidates[0].knowledgeKind, 'constraint');
+    assert.equal(result.value.candidates[0].assertionClass, 'explicit_fact');
+    assert.equal(result.value.projectId, 'project-1');
+  }
+});
+
+test('binds K2 candidate output to its declared project, evidence, and derived job identity', () => {
+  const derived = deriveKnowledgeJobIdentity(jobInput);
+  assert.equal(derived.ok, true);
+  if (!derived.ok) return;
+
+  const bound = validateKnowledgeCandidateOutput(candidateOutput({
+    jobId: derived.value.jobId,
+    projectId: jobInput.projectId,
+    evidenceId: jobInput.evidenceId,
+    sourceDigest: jobInput.contentDigest,
+    sourceClass: jobInput.sourceClass,
+  }), derived.value);
+  assert.equal(bound.ok, true);
+
+  for (const [overrides, code] of [
+    [{ projectId: 'project-2' }, 'KNO_PROJECT_BINDING_MISMATCH'],
+    [{ evidenceId: 'evidence-2' }, 'KNO_EVIDENCE_BINDING_MISMATCH'],
+    [{ jobId: 'job_' + 'f'.repeat(32) }, 'KNO_JOB_BINDING_MISMATCH'],
+  ] as const) {
+    const mismatch = validateKnowledgeCandidateOutput(candidateOutput({
+      jobId: derived.value.jobId,
+      projectId: jobInput.projectId,
+      evidenceId: jobInput.evidenceId,
+      sourceDigest: jobInput.contentDigest,
+      sourceClass: jobInput.sourceClass,
+      ...overrides,
+    }), derived.value);
+    assert.equal(mismatch.ok, false, code);
+    if (!mismatch.ok) assert.ok(mismatch.errors.some((error) => error.code === code), code);
+  }
+});
+
+test('rejects K2 candidate output with unknown kinds, missing provenance, or ineligible source class', () => {
+  const cases: Array<[Partial<KnowledgeCandidateOutput>, string]> = [
+    [{ candidates: [{ ...candidateOutput().candidates[0], knowledgeKind: 'glossary' as never }] }, 'KNO_KNOWLEDGE_KIND_UNKNOWN'],
+    [{ candidates: [{ ...candidateOutput().candidates[0], modelId: undefined }] }, 'KNO_MODEL_ID_REQUIRED'],
+    [{ candidates: [{ ...candidateOutput().candidates[0], promptVersion: undefined }] }, 'KNO_PROMPT_VERSION_REQUIRED'],
+    [{ candidates: [{ ...candidateOutput().candidates[0], sourcePointer: 'file:///etc/passwd' }] }, 'KNO_SOURCE_POINTER_INVALID'],
+    [{ sourceClass: 'greenfield_discovery' as never }, 'KNO_SOURCE_CLASS_INELIGIBLE'],
+    [{ schemaVersion: 2 as never }, 'KNO_SCHEMA_VERSION_UNSUPPORTED'],
+    [{ candidates: [] }, 'KNO_CANDIDATES_EMPTY'],
+  ];
+  for (const [overrides, code] of cases) {
+    const result = validateKnowledgeCandidateOutput(candidateOutput(overrides));
+    assert.equal(result.ok, false, code);
+    if (!result.ok) assert.ok(result.errors.some((error) => error.code === code), code);
+  }
+});
+
+test('bounds K2 candidate count, statement size, and dependency count', () => {
+  const tooMany = validateKnowledgeCandidateOutput(candidateOutput({
+    candidates: Array.from({ length: 65 }, (_, index) => ({
+      ...candidateOutput().candidates[0],
+      candidateId: `candidate-${index}`,
+    })),
+  }));
+  assert.equal(tooMany.ok, false);
+  if (!tooMany.ok) assert.ok(tooMany.errors.some((error) => error.code === 'KNO_CANDIDATE_COUNT_EXCEEDED'));
+
+  const overlong = validateKnowledgeCandidateOutput(candidateOutput({
+    candidates: [{ ...candidateOutput().candidates[0], statement: 'é'.repeat(501) }],
+  }));
+  assert.equal(overlong.ok, false);
+  if (!overlong.ok) assert.ok(overlong.errors.some((error) => error.code === 'KNO_STATEMENT_TOO_LARGE'));
+
+  const deps = validateKnowledgeCandidateOutput(candidateOutput({
+    candidates: [{
+      ...candidateOutput().candidates[0],
+      dependencies: Array.from({ length: 33 }, (_, index) => `dependency-${index}`),
+    }],
+  }));
+  assert.equal(deps.ok, false);
+  if (!deps.ok) assert.ok(deps.errors.some((error) => error.code === 'KNO_DEPENDENCY_COUNT_EXCEEDED'));
+
+  const duplicate = validateKnowledgeCandidateOutput(candidateOutput({
+    candidates: [candidateOutput().candidates[0], candidateOutput().candidates[0]],
+  }));
+  assert.equal(duplicate.ok, false);
+  if (!duplicate.ok) assert.ok(duplicate.errors.some((error) => error.code === 'KNO_DUPLICATE_CANDIDATE_ID'));
+});
+
+test('rejects K2 candidate output carrying forbidden raw content, secrets, or approval claims', () => {
+  const rawSink = validateKnowledgeCandidateOutput({
+    ...candidateOutput(),
+    candidates: [{ ...candidateOutput().candidates[0], modelResponse: 'raw model response' }],
+  } as unknown as KnowledgeCandidateOutput);
+  assert.equal(rawSink.ok, false);
+  if (!rawSink.ok) assert.ok(rawSink.errors.some((error) => error.code === 'KNO_FORBIDDEN_CONTENT'));
+
+  const passClaim = validateKnowledgeCandidateOutput(candidateOutput({
+    candidates: [{ ...candidateOutput().candidates[0], statement: 'Current PASS: the capability is accepted.' }],
+  }));
+  assert.equal(passClaim.ok, false);
+  if (!passClaim.ok) assert.ok(passClaim.errors.some((error) => error.code === 'KNO_FORBIDDEN_CONTENT'));
+
+  for (const secret of Object.values(BARE_SECRETS)) {
+    const tainted = validateKnowledgeCandidateOutput(candidateOutput({
+      candidates: [{ ...candidateOutput().candidates[0], statement: `Rotate ${secret} before launch.` }],
+    }));
+    assertRejectedWithoutEcho(tainted, secret);
+  }
+});
+
+test('rejects K2 candidate output whose required fields or raw sinks are only inherited', () => {
+  // Object.keys/entries are own-property-only: a prototype could otherwise satisfy the schema
+  // and smuggle raw sinks past the forbidden-key scan.
+  const inheritedShape = validateKnowledgeCandidateOutput(Object.create(candidateOutput()) as object);
+  assert.equal(inheritedShape.ok, false);
+  if (!inheritedShape.ok) assert.ok(inheritedShape.errors.some((error) => error.code === 'KNO_INHERITED_FIELDS_FORBIDDEN'));
+
+  const inheritedSink = validateKnowledgeCandidateOutput(Object.create({
+    ...candidateOutput(),
+    modelResponse: 'raw model response dump',
+  }) as object);
+  assert.equal(inheritedSink.ok, false);
+  if (!inheritedSink.ok) assert.ok(inheritedSink.errors.some((error) => error.code === 'KNO_INHERITED_FIELDS_FORBIDDEN'));
+
+  const inheritedCandidate = validateKnowledgeCandidateOutput(candidateOutput({
+    candidates: [Object.create({
+      ...candidateOutput().candidates[0],
+      stdout: 'C:/Users/victim/secret.env',
+    }) as KnowledgeCandidateOutput['candidates'][number]],
+  }));
+  assert.equal(inheritedCandidate.ok, false);
+  if (!inheritedCandidate.ok) assert.ok(inheritedCandidate.errors.some((error) => error.code === 'KNO_INHERITED_FIELDS_FORBIDDEN'));
+
+  // Plain and null-prototype objects stay acceptable: ordinary JSON round-trips must keep working.
+  const roundTripped = validateKnowledgeCandidateOutput(JSON.parse(JSON.stringify(candidateOutput())));
+  assert.equal(roundTripped.ok, true);
+  const nullPrototype = validateKnowledgeCandidateOutput(Object.assign(Object.create(null), candidateOutput()));
+  assert.equal(nullPrototype.ok, true);
+});
+
+test('rejects K2 candidate output that claims review, approval, or publication state', () => {
+  for (const forbidden of [{ reviewState: 'approved' }, { published: true }, { lifecycleStatus: 'current' }]) {
+    const result = validateKnowledgeCandidateOutput({
+      ...candidateOutput(),
+      ...forbidden,
+    } as unknown as KnowledgeCandidateOutput);
+    assert.equal(result.ok, false, JSON.stringify(forbidden));
+    if (!result.ok) assert.ok(result.errors.some((error) => error.code === 'KNO_FIELD_UNKNOWN' || error.code === 'KNO_FORBIDDEN_CONTENT'));
+  }
 });
 
 test('rejects central bare-secret formats in otherwise-valid discovery statements', () => {
