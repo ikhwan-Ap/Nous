@@ -60,21 +60,10 @@ export const KNOWLEDGE_KINDS = [
 ] as const;
 export type KnowledgeKind = (typeof KNOWLEDGE_KINDS)[number];
 
-/** Total map from frozen v1 domain kinds onto canonical kinds; v1 callers keep their own values. */
-export const DOMAIN_KIND_TO_KNOWLEDGE_KIND: Readonly<Record<DomainKind, KnowledgeKind>> = {
-  glossary: 'glossary_term',
-  entity: 'entity',
-  relationship: 'relation',
-  workflow: 'workflow',
-  capability: 'capability',
-  // No canonical peer of its own: data ownership is a constraint over who owns data.
-  data_ownership: 'constraint',
-  constraint: 'constraint',
-  architecture_driver: 'architecture_driver',
-  risk: 'risk',
-  open_decision: 'open_question',
-  acceptance_obligation: 'acceptance_obligation',
-};
+// No v1 -> canonical kind translation ships here. A total map would have to decide what
+// `data_ownership` becomes, and the canonical vocabulary has no peer for it; calling it a
+// `constraint` is an unratified authority decision, not a mechanical rename. The two vocabularies
+// stay side by side until the owning authority rules on that kind.
 
 /**
  * Closed eligible source classes for K1 dispatch (MASTER_PLAN S9.3). Deliberately disjoint from
@@ -517,6 +506,15 @@ export type KnowledgeCandidateOutput = {
   candidates: KnowledgeCandidate[];
 };
 
+/**
+ * The authoritative K1 facts a candidate payload must agree with. Field names are exactly those
+ * `deriveKnowledgeJobIdentity` already returns, so a caller passes its derived identity unchanged.
+ */
+export type KnowledgeCandidateBinding = Pick<
+  KnowledgeJobIdentity,
+  'jobId' | 'projectId' | 'evidenceId' | 'contentDigest' | 'sourceClass'
+>;
+
 export type ValidatedKnowledgeCandidate = KnowledgeCandidate & { assertionClass: AssertionClass };
 export type ValidatedKnowledgeCandidateOutput = Omit<KnowledgeCandidateOutput, 'candidates'> & {
   candidates: ValidatedKnowledgeCandidate[];
@@ -528,6 +526,13 @@ const CANDIDATE_KEYS = new Set([
   'dependencies', 'governingDecisionIds', 'producer', 'modelId', 'promptVersion',
 ]);
 const JOB_ID_RE = /^job_[0-9a-f]{32}$/;
+/**
+ * Kinds whose own definition is uncertainty. KNOWLEDGE_AND_DECISIONS_SPEC S3 keeps `unknown` and
+ * `assumption` closed assertion states and forbids flattening uncertain discussion into a current
+ * fact, so these kinds cannot ride the one delta class that derives `explicit_fact`. This is a
+ * closed structural pair check over declared enums only -- not free-text semantic classification.
+ */
+const UNCERTAIN_KNOWLEDGE_KINDS = new Set<KnowledgeKind>(['assumption', 'open_question']);
 const CANDIDATE_MAX_COUNT = 64;
 const CANDIDATE_OUTPUT_MAX_BYTES = 64 * 1024;
 
@@ -545,14 +550,29 @@ function hasOnlyOwnFields(value: Record<string, unknown>): boolean {
 }
 
 /**
+ * `Array.isArray` accepts a subclass, and the count bounds read `.length`, but reconstruction
+ * iterates. A subclass overriding `Symbol.iterator` can therefore declare a length inside the bound
+ * and still yield an unbounded number of entries, so only a genuine `Array.prototype` array counts.
+ */
+function isPlainArray(value: unknown): value is unknown[] {
+  return Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype;
+}
+
+/**
  * Validates the bounded K2 candidate payload carried inside an existing `OrchestrationResult.output`.
  * This is a pure schema/bounds check: it never dispatches, executes, or publishes anything, and a
  * valid result remains a non-authoritative proposal.
  */
 export function validateKnowledgeCandidateOutput(
   input: unknown,
-  binding?: Pick<KnowledgeJobIdentity, 'jobId' | 'projectId' | 'evidenceId'>,
+  binding: KnowledgeCandidateBinding,
 ): KnowledgeResult<ValidatedKnowledgeCandidateOutput> {
+  if (!isRecord(binding) || !id(binding.projectId) || !id(binding.evidenceId)
+    || typeof binding.jobId !== 'string' || !JOB_ID_RE.test(binding.jobId)
+    || !digest(binding.contentDigest)
+    || !(ELIGIBLE_SOURCE_CLASSES as readonly string[]).includes(binding.sourceClass)) {
+    return fail([error('KNO_BINDING_REQUIRED', undefined, 'candidate output requires a derived K1 job binding')]);
+  }
   if (!isRecord(input)) return fail([error('KNO_CANDIDATE_OUTPUT_INVALID', undefined, 'candidate output must be an object')]);
   if (!hasOnlyOwnFields(input)) return fail([error('KNO_INHERITED_FIELDS_FORBIDDEN', 'output', 'candidate output must be a plain object with own properties only')]);
   const errors: KnowledgeError[] = [];
@@ -568,15 +588,20 @@ export function validateKnowledgeCandidateOutput(
   if (!digest(input.sourceDigest)) errors.push(error('KNO_SOURCE_DIGEST_INVALID', 'sourceDigest', 'sourceDigest must be hexadecimal'));
   if (!(ELIGIBLE_SOURCE_CLASSES as readonly string[]).includes(input.sourceClass as string)) errors.push(error('KNO_SOURCE_CLASS_INELIGIBLE', 'sourceClass', 'sourceClass is not an eligible K1 source class'));
 
-  if (binding) {
-    if (input.projectId !== binding.projectId) errors.push(error('KNO_PROJECT_BINDING_MISMATCH', 'projectId', 'candidate output is bound to a different project'));
-    if (input.evidenceId !== binding.evidenceId) errors.push(error('KNO_EVIDENCE_BINDING_MISMATCH', 'evidenceId', 'candidate output is bound to a different evidence identity'));
-    if (input.jobId !== binding.jobId) errors.push(error('KNO_JOB_BINDING_MISMATCH', 'jobId', 'candidate output is bound to a different job identity'));
-  }
+  if (input.projectId !== binding.projectId) errors.push(error('KNO_PROJECT_BINDING_MISMATCH', 'projectId', 'candidate output is bound to a different project'));
+  if (input.evidenceId !== binding.evidenceId) errors.push(error('KNO_EVIDENCE_BINDING_MISMATCH', 'evidenceId', 'candidate output is bound to a different evidence identity'));
+  if (input.jobId !== binding.jobId) errors.push(error('KNO_JOB_BINDING_MISMATCH', 'jobId', 'candidate output is bound to a different job identity'));
+  // K1 already authenticated the dispatched source; the candidate cannot redeclare a different one.
+  if (input.sourceDigest !== binding.contentDigest) errors.push(error('KNO_SOURCE_DIGEST_BINDING_MISMATCH', 'sourceDigest', 'candidate output declares a different source content digest'));
+  if (input.sourceClass !== binding.sourceClass) errors.push(error('KNO_SOURCE_CLASS_BINDING_MISMATCH', 'sourceClass', 'candidate output declares a different source class'));
 
   const rawCandidates = input.candidates;
   if (!Array.isArray(rawCandidates)) {
     errors.push(error('KNO_CANDIDATES_INVALID', 'candidates', 'candidates must be an array'));
+    return fail(errors);
+  }
+  if (!isPlainArray(rawCandidates)) {
+    errors.push(error('KNO_ARRAY_NOT_PLAIN', 'candidates', 'candidates must be a plain array'));
     return fail(errors);
   }
   if (rawCandidates.length === 0) errors.push(error('KNO_CANDIDATES_EMPTY', 'candidates', 'candidate output must contain at least one candidate'));
@@ -605,6 +630,7 @@ export function validateKnowledgeCandidateOutput(
 
     if (!(KNOWLEDGE_KINDS as readonly string[]).includes(raw.knowledgeKind as string)) errors.push(error('KNO_KNOWLEDGE_KIND_UNKNOWN', `${field}.knowledgeKind`, 'unknown knowledge kind'));
     if (!(DISCOVERY_DELTA_CLASSES as readonly string[]).includes(raw.deltaClass as string)) errors.push(error('KNO_DELTA_CLASS_UNKNOWN', `${field}.deltaClass`, 'unknown discovery delta class'));
+    if (raw.deltaClass === 'stated' && UNCERTAIN_KNOWLEDGE_KINDS.has(raw.knowledgeKind as KnowledgeKind)) errors.push(error('KNO_ASSERTION_INCOHERENT', `${field}.knowledgeKind`, 'an uncertain knowledge kind cannot be stated as an explicit fact'));
     if (!PRODUCERS.includes(raw.producer as Producer)) errors.push(error('KNO_PRODUCER_UNKNOWN', `${field}.producer`, 'unknown candidate producer'));
 
     const statement = normalizedStatement(raw.statement);
@@ -617,6 +643,9 @@ export function validateKnowledgeCandidateOutput(
     if (raw.producer === 'model' && !id(raw.promptVersion)) errors.push(error('KNO_PROMPT_VERSION_REQUIRED', `${field}.promptVersion`, 'model candidates require promptVersion'));
     if ((raw.modelId !== undefined && !id(raw.modelId)) || (raw.promptVersion !== undefined && !id(raw.promptVersion))) errors.push(error('KNO_MODEL_IDENTITY_INVALID', field, 'model and prompt identities must be bounded IDs'));
 
+    for (const listKey of ['dependencies', 'governingDecisionIds'] as const) {
+      if (raw[listKey] !== undefined && !isPlainArray(raw[listKey])) errors.push(error('KNO_ARRAY_NOT_PLAIN', `${field}.${listKey}`, `${listKey} must be a plain array`));
+    }
     const dependencies = checkIds(raw.dependencies, `${field}.dependencies`, errors, DEPENDENCY_MAX_COUNT);
     const governingDecisionIds = checkIds(raw.governingDecisionIds, `${field}.governingDecisionIds`, errors, DEPENDENCY_MAX_COUNT);
     if (statement && id(raw.candidateId) && typeof raw.sourcePointer === 'string' && POINTER_RE.test(raw.sourcePointer)) {
