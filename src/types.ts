@@ -186,9 +186,10 @@ export interface ControlRoomResponse {
 
 // Bridge / Sessions
 export interface BridgeSession {
-  id: string;
-  projectSlug: string;
-  created_at: string;
+  sessionToken: string;
+  activeProject: string;
+  eventSource: string;
+  expiresAt: string;
 }
 
 export interface SessionsResponse {
