@@ -43,8 +43,15 @@ export type LifecycleWorkerDeps = {
 
 type LifecycleWorkerLaneResult = {
   lane: LifecycleWorkerLane;
-  status: 'ok' | 'failed';
+  /**
+   * `degraded` = the lane committed and made progress, but skipped at least one
+   * poison event. It is deliberately distinct from `failed` (no progress, retry)
+   * and from `ok` — a fully quarantined batch must never look healthy.
+   */
+  status: 'ok' | 'degraded' | 'failed';
   workUnits: number;
+  /** Count of events quarantined this batch. Omitted when zero. */
+  quarantined?: number;
   errorCode?: 'lane_exception';
 };
 
@@ -158,10 +165,12 @@ export async function runLifecycleWorkerOnce(
           databaseUrl: input.databaseUrl,
           limit,
         });
+        const quarantined = result.ok ? result.quarantined : 0;
         lanes.push({
           lane,
-          status: result.ok ? 'ok' : 'failed',
+          status: !result.ok ? 'failed' : quarantined > 0 ? 'degraded' : 'ok',
           workUnits: result.ok ? result.eventsProcessed : 0,
+          ...(quarantined > 0 ? { quarantined } : {}),
         });
       } else if (lane === 'payload_janitor') {
         // Path-bound containment is keyed by the REGISTERED slug, never the

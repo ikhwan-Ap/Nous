@@ -375,6 +375,37 @@ test('quarantine reason is a stable bounded category with no payload, error text
   assert.ok(reason.length <= 64, 'reason must stay bounded');
 });
 
+test('every quarantine verdict is decided from the event alone, never from absent state', () => {
+  // Safety criterion for quarantine-and-advance under the BIGSERIAL commit
+  // race (see the commit-visibility note in milestone-worker.ts). Advancing the
+  // cursor past a quarantined event is a PERMANENT verdict, so it is only safe
+  // when the verdict cannot change once other in-flight rows commit. E5 treats
+  // absence-dependent codes (`unknown_predecessor`) as transient for exactly
+  // this reason. Here we prove no milestone reason is absence-dependent: each
+  // verdict is identical whether or not other events are already known.
+  const poison = () => [
+    event('5', 'lifecycle:task:updated', { status: 'started', planId: 'p', planVersion: 'v1' }, { projectId: '' }),
+    event('6', 'lifecycle:decision:ratified', unrenderablePayload(), {
+      subjectType: 'decision', subjectId: 'DEC-POISON', taskId: null, eventClass: 'DECISION_EVENT',
+    }),
+    event('bad-id', 'lifecycle:task:updated', { status: 'started', planId: 'p', planVersion: 'v1' }),
+  ];
+
+  const alone = projectMilestoneEvents(poison(), { taskStatuses: new Map() });
+  // Same events, but with prior task state already established (simulating the
+  // earlier rows having been visible/committed).
+  const withPriorState = projectMilestoneEvents(poison(), {
+    taskStatuses: new Map([['task-1', 'blocked']]),
+  });
+
+  assert.deepEqual(
+    withPriorState.quarantines,
+    alone.quarantines,
+    'a quarantine verdict must not depend on whether other rows are visible',
+  );
+  assert.equal(alone.quarantines.length, 3);
+});
+
 test('quarantine replay is idempotent — same batch converges to the same outcome', () => {
   const build = () => [
     event('2', 'lifecycle:decision:ratified', unrenderablePayload(), {
@@ -390,6 +421,36 @@ test('quarantine replay is idempotent — same batch converges to the same outco
     second.writes.map((w) => w.idempotencyKey),
     first.writes.map((w) => w.idempotencyKey),
   );
+});
+
+test('non-numeric event id in a multi-event batch is quarantined, not fatal to the sort', () => {
+  // Regression: the ordering sort ran BEFORE the try/catch, so BigInt('abc')
+  // threw straight out of the projection — the exact rollback/stall this
+  // module is meant to prevent. A 2+ event batch is required to trigger it,
+  // because a 1-element sort never invokes the comparator.
+  const events = [
+    event('abc', 'lifecycle:task:updated', { status: 'started', planId: 'p', planVersion: 'v1' }),
+    event('2', 'lifecycle:task:updated', { status: 'completed', planId: 'p', planVersion: 'v1' }),
+  ];
+  const result = projectMilestoneEvents(events, { taskStatuses: new Map() });
+  assert.equal(result.quarantined, 1);
+  assert.equal(result.quarantines[0].reason, 'invalid_event_id');
+  assert.equal(result.applied, 1, 'the valid later event must still project');
+  assert.equal(result.writes[0].eventId, '2');
+  assert.equal(result.lastEventId, '2');
+});
+
+test('invalid event id never becomes the cursor value', () => {
+  // lastEventId is bound as ::bigint in the cursor upsert; a malformed id must
+  // never reach it, or the cursor write itself would fail and roll the batch back.
+  const events = [
+    event('abc', 'lifecycle:task:updated', { status: 'started', planId: 'p', planVersion: 'v1' }),
+    event('nope', 'lifecycle:task:updated', { status: 'completed', planId: 'p', planVersion: 'v1' }),
+  ];
+  const result = projectMilestoneEvents(events, { taskStatuses: new Map() });
+  assert.equal(result.quarantined, 2);
+  assert.equal(result.lastEventId, '0', 'cursor stays put when no valid id was seen');
+  assert.ok(/^\d+$/.test(result.lastEventId), 'cursor must always be numeric');
 });
 
 test('a batch of only poison events still advances the cursor (no endless reselection)', () => {
