@@ -40,7 +40,19 @@ import {
 export const DECISION_TIERS = ['A', 'B', 'C'] as const;
 export type DecisionTier = (typeof DECISION_TIERS)[number];
 
-/** What the actor is authorized as. Not a rank — eligibility is a lookup. */
+/**
+ * What the actor is authorized as, drawn from the spec's own wording: the
+ * trusted `host`/implementer, an explicitly scoped `delegate` reviewer, or the
+ * `user`. Not a rank — eligibility is a lookup, not a comparison.
+ *
+ * `host` here is the same concept as `Producer` `'host'` in
+ * `lib/knowledge/contracts.ts`, and `llmBacked` below is the actor-side
+ * analogue of its `'model'`. That module's `producer` grades a knowledge
+ * *candidate*'s provenance; this grades the *actor* judging a decision. The
+ * types are kept parallel rather than shared because no lifecycle/knowledge
+ * import exists in either direction today, and adding one to borrow a
+ * two-member union would couple the modules for no behavioural gain.
+ */
 export const ACTOR_CLEARANCES = ['host', 'delegate', 'user'] as const;
 export type ActorClearance = (typeof ACTOR_CLEARANCES)[number];
 
