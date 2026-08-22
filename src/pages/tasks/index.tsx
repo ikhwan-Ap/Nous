@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { describeApiFailure, fetchWithAuth } from '@/lib/api';
+import { taskSelection } from '@/lib/inspector-selection';
 import { getPageMeta } from '@/config';
 import { useAuthStore } from '@/stores/authStore';
+import { useLayoutStore } from '@/stores/layoutStore';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -304,6 +306,7 @@ export function TasksPage() {
   const [search, setSearch] = useState('');
 
   const activeProject = useAuthStore((s) => s.activeProject);
+  const setSelection = useLayoutStore((s) => s.setSelection);
 
   const tasksQuery = useQuery({
     queryKey: ['browser-tasks-list', activeProject, filter],
@@ -315,13 +318,23 @@ export function TasksPage() {
     refetchInterval: 15_000,
   });
 
-  const toggleExpand = (id: string) => {
+  // Expanding a row is what selects it, so the inspector always shows the task
+  // the operator just opened. Collapsing clears the selection only when it is
+  // that same task's — several rows can be open at once, and collapsing one
+  // must not drop another's selection. Read through getState() so the page does
+  // not re-render on every selection change.
+  const toggleExpand = (task: BrowserTask) => {
     setExpanded((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(task.id)) next.delete(task.id);
+      else next.add(task.id);
       return next;
     });
+    if (expanded.has(task.id)) {
+      if (useLayoutStore.getState().selection?.id === task.id) setSelection(null);
+    } else {
+      setSelection(taskSelection(task, activeProject));
+    }
   };
 
   const tasks = tasksQuery.data?.tasks || [];
@@ -400,7 +413,7 @@ export function TasksPage() {
                     task={task}
                     activeProject={activeProject}
                     expanded={expanded.has(task.id)}
-                    onToggle={() => toggleExpand(task.id)}
+                    onToggle={() => toggleExpand(task)}
                   />
                 ))}
               </div>

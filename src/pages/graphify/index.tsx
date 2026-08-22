@@ -5,7 +5,9 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/authStore';
+import { useLayoutStore } from '@/stores/layoutStore';
 import { fetchWithAuth, describeApiFailure } from '@/lib/api';
+import { graphifyNodeSelection } from '@/lib/inspector-selection';
 import { switchProjectWithConfirm } from '@/lib/lifecycle';
 import type { ProjectListResponse } from '@/types';
 import { StatusBadge } from '@/components/shared/StatusBadge';
@@ -46,6 +48,7 @@ function FeedBadge({ state }: { state: RuntimeState }) {
 
 export function GraphifyPage() {
   const activeProject = useAuthStore((s) => s.activeProject);
+  const setSelection = useLayoutStore((s) => s.setSelection);
   const queryClient = useQueryClient();
 
   const projectsQuery = useQuery({
@@ -134,7 +137,15 @@ export function GraphifyPage() {
           </CardHeader>
           <CardContent className="space-y-3">
             {view ? (
-              <GraphView view={view} projectSlug={view.projectSlug} />
+              // Each tap replaces the previous node. The selection binds the
+              // AUTHORITATIVE active project, not the payload's own slug: the
+              // shell matches the item against live identity, and a served
+              // slug is data, not proof of which project is on screen.
+              <GraphView
+                view={view}
+                projectSlug={view.projectSlug}
+                onSelectNode={(node) => setSelection(graphifyNodeSelection(node, activeProject))}
+              />
             ) : (
               <p className="text-sm text-muted-foreground">{model.view.detail}</p>
             )}

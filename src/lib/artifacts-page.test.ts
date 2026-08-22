@@ -214,8 +214,14 @@ test('f2: list fetch must be cancellable via AbortController on reload/switch', 
 });
 
 test('f3: detail generation must bump inside openDetail and guard finally', () => {
-  const openDetailBody = PAGE.match(/const openDetail = useCallback\(async \(id: string\) => \{[\s\S]*?\}, \[activeProject\]\);/);
+  // Matches the callback by name, not by its parameter list or dependency
+  // array: what this test guards is the generation bump and the guarded
+  // finally, and pinning the signature made an unrelated call-site change
+  // (passing the row instead of its id) read as a regression.
+  const openDetailBody = PAGE.match(/const openDetail = useCallback\(async \([\s\S]*?\}, \[[^\]]*\]\);/);
   assert.ok(openDetailBody, 'openDetail useCallback must exist');
+  assert.match(openDetailBody[0], /\bactiveProject\b/,
+    'openDetail must still depend on the active project identity');
   assert.match(openDetailBody[0], /detailGenRef\.current\s*\+=\s*1/, 'detailGenRef must be bumped inside openDetail before the fetch');
   assert.match(openDetailBody[0], /if\s*\(\s*detailGenRef\.current\s*!==\s*gen\s*\)\s*return;[\s\S]*finally/, 'finally must be guarded so a stale request does not clear newer loading');
 });
