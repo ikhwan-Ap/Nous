@@ -47,7 +47,15 @@ export function InspectorPanel(
         // The capped row list is the one thing here that can outgrow the
         // panel, so it owns its overflow. min-h-0 lets it shrink inside the
         // flex column instead of pushing the aside past the dock height.
-        <dl className="min-h-0 flex-1 space-y-2 overflow-y-auto scrollbar-thin rounded-[var(--radius)] border border-border px-3 py-2 text-xs">
+        // It holds only text, so nothing inside it can take focus — without
+        // its own tab stop a keyboard operator could not scroll to the rows
+        // below the fold.
+        <dl
+          tabIndex={0}
+          role="group"
+          aria-label={label}
+          className="min-h-0 flex-1 space-y-2 overflow-y-auto scrollbar-thin rounded-[var(--radius)] border border-border px-3 py-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
           {inspector.details.map((row, i) => (
             // Rows are an ordered read-only projection and labels are not
             // unique, so position is what distinguishes them.
