@@ -80,12 +80,40 @@ export type MilestonePlan =
   | { ok: true; deduped: boolean; write: MilestoneWrite | null }
   | { ok: false; error: string };
 
+/**
+ * Stable, bounded quarantine categories. A poison event NEVER stalls the lane:
+ * it is skipped under one of these codes and the cursor advances past it.
+ * These are the ONLY values ever recorded — never raw payloads, error text, or
+ * subject/decision ids.
+ */
+export const MILESTONE_QUARANTINE_REASONS = [
+  'missing_project_id',
+  'invalid_event_id',
+  'unprojectable_payload',
+] as const;
+
+export type MilestoneQuarantineReason = (typeof MILESTONE_QUARANTINE_REASONS)[number];
+
+export type MilestoneQuarantine = {
+  eventId: string;
+  reason: MilestoneQuarantineReason;
+};
+
+/** Map any plan failure / thrown projection error onto a bounded category. */
+function quarantineReason(error: unknown): MilestoneQuarantineReason {
+  const code = typeof error === 'string' ? error : (error as { message?: unknown })?.message;
+  return (MILESTONE_QUARANTINE_REASONS as readonly unknown[]).includes(code)
+    ? (code as MilestoneQuarantineReason)
+    : 'unprojectable_payload';
+}
+
 export type MilestoneBatchResult =
   | {
       ok: true;
       eventsProcessed: number;
       milestonesWritten: number;
       deduped: number;
+      quarantined: number;
       lastEventId: string;
     }
   | { ok: false; error: string };
@@ -276,6 +304,13 @@ export function planMilestone(
  * the running in-memory state so that a batch containing both a `blocked`
  * and its `started` (resumed) converges. Noise events advance the cursor
  * without producing writes.
+ *
+ * Poison events (malformed identity, or payloads that cannot be projected) are
+ * QUARANTINED under a bounded category rather than thrown: throwing rolled the
+ * whole transaction back, which reverted the cursor and made the same event be
+ * reselected forever, permanently stalling every later valid event. Quarantined
+ * events advance the cursor exactly like noise, so the lane always progresses.
+ * Replay is idempotent — the same batch yields the same quarantines.
  */
 export function projectMilestoneEvents(
   events: StoredNousEvent[],
@@ -284,6 +319,8 @@ export function projectMilestoneEvents(
   writes: MilestoneWrite[];
   applied: number;
   deduped: number;
+  quarantined: number;
+  quarantines: MilestoneQuarantine[];
   lastEventId: string;
   state: { taskStatuses: Map<string, string> };
 } {
@@ -291,13 +328,26 @@ export function projectMilestoneEvents(
   const seenEventIds = new Set<string>();
   const seenKeys = new Set<string>();
   const writes: MilestoneWrite[] = [];
+  const quarantines: MilestoneQuarantine[] = [];
   let applied = 0;
   let deduped = 0;
   let lastEventId = '0';
 
   for (const event of [...events].sort((left, right) => compareEventIds(left.id, right.id))) {
-    const plan = planMilestone(event, { taskStatuses, seenEventIds, seenKeys });
-    if (!plan.ok) throw new Error(plan.error);
+    let plan: MilestonePlan;
+    try {
+      plan = planMilestone(event, { taskStatuses, seenEventIds, seenKeys });
+    } catch (error) {
+      // Unprojectable payload (e.g. values that throw on string coercion).
+      plan = { ok: false, error: quarantineReason(error) };
+    }
+
+    if (!plan.ok) {
+      quarantines.push({ eventId: event.id, reason: quarantineReason(plan.error) });
+      seenEventIds.add(event.id);
+      lastEventId = event.id;
+      continue;
+    }
 
     if (plan.deduped) {
       deduped++;
@@ -322,7 +372,15 @@ export function projectMilestoneEvents(
     lastEventId = event.id;
   }
 
-  return { writes, applied, deduped, lastEventId, state: { taskStatuses } };
+  return {
+    writes,
+    applied,
+    deduped,
+    quarantined: quarantines.length,
+    quarantines,
+    lastEventId,
+    state: { taskStatuses },
+  };
 }
 
 type QueryClient = { query(sql: string, params?: unknown[]): Promise<{ rows: any[] }>; release?(): void };
@@ -370,7 +428,7 @@ export async function projectPendingMilestones(opts: {
       const events = selected.rows.map(normalizeStoredNousEvent);
       if (events.length === 0) {
         await client.query('COMMIT');
-        return { eventsProcessed: 0, milestonesWritten: 0, deduped: 0, lastEventId: cursor };
+        return { eventsProcessed: 0, milestonesWritten: 0, deduped: 0, quarantined: 0, lastEventId: cursor };
       }
 
       for (const event of events) {
@@ -444,6 +502,7 @@ export async function projectPendingMilestones(opts: {
         eventsProcessed: events.length,
         milestonesWritten,
         deduped: projected.deduped,
+        quarantined: projected.quarantined,
         lastEventId: projected.lastEventId,
       };
     } catch (error) {

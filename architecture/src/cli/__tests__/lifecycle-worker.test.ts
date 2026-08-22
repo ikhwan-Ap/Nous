@@ -47,6 +47,7 @@ function deps(
             eventsProcessed: 1,
             milestonesWritten: 1,
             deduped: 0,
+            quarantined: 0,
             lastEventId: '1',
           };
     },

@@ -4,6 +4,7 @@ import test from 'node:test';
 import type { StoredNousEvent } from '../../events/types.js';
 import {
   MILESTONE_MEANINGFUL_EVENT_TYPES,
+  MILESTONE_QUARANTINE_REASONS,
   MILESTONE_SCHEMA_SQL,
   MILESTONE_SUMMARY_MAX_CHARS,
   classifyMilestoneEvent,
@@ -310,6 +311,98 @@ test('batch out-of-order events still converge', () => {
   assert.equal(result.writes[2].transitionKind, 'completed');
 });
 
+// --- poison-event quarantine (regression: endless reselection stall) ---
+
+/** Payload whose rationale cannot be coerced to a string — throws inside content building. */
+function unrenderablePayload(): unknown {
+  return {
+    decisionId: 'DEC-POISON',
+    rationale: Object.create(null, {
+      toString: { value: null },
+      valueOf: { value: null },
+    }),
+    supersedesId: null,
+    dependents: [],
+  };
+}
+
+test('poison event is quarantined instead of throwing, and later valid events still project', () => {
+  const events = [
+    event('1', 'lifecycle:task:updated', { status: 'started', planId: 'p', planVersion: 'v1' }),
+    event('2', 'lifecycle:decision:ratified', unrenderablePayload(), {
+      subjectType: 'decision', subjectId: 'DEC-POISON', taskId: null, eventClass: 'DECISION_EVENT',
+    }),
+    event('3', 'lifecycle:task:updated', { status: 'completed', planId: 'p', planVersion: 'v1' }),
+  ];
+
+  const result = projectMilestoneEvents(events, { taskStatuses: new Map() });
+
+  assert.equal(result.quarantined, 1);
+  assert.equal(result.quarantines.length, 1);
+  assert.equal(result.quarantines[0].eventId, '2');
+  // Cursor advances PAST the poison event so it is never reselected.
+  assert.equal(result.lastEventId, '3');
+  // The later valid event still produced its milestone.
+  assert.equal(result.applied, 2);
+  assert.deepEqual(result.writes.map((w) => w.eventId), ['1', '3']);
+});
+
+test('malformed event (missing project id) is quarantined, not fatal to the batch', () => {
+  const events = [
+    event('1', 'lifecycle:task:updated', { status: 'started', planId: 'p', planVersion: 'v1' }, { projectId: '' }),
+    event('2', 'lifecycle:task:updated', { status: 'completed', planId: 'p', planVersion: 'v1' }),
+  ];
+  const result = projectMilestoneEvents(events, { taskStatuses: new Map() });
+  assert.equal(result.quarantined, 1);
+  assert.equal(result.quarantines[0].reason, 'missing_project_id');
+  assert.equal(result.lastEventId, '2');
+  assert.equal(result.applied, 1);
+});
+
+test('quarantine reason is a stable bounded category with no payload, error text, or ids', () => {
+  const events = [
+    event('2', 'lifecycle:decision:ratified', unrenderablePayload(), {
+      subjectType: 'decision', subjectId: 'DEC-POISON', taskId: null, eventClass: 'DECISION_EVENT',
+    }),
+  ];
+  const { reason } = projectMilestoneEvents(events, { taskStatuses: new Map() }).quarantines[0];
+  assert.ok(
+    (MILESTONE_QUARANTINE_REASONS as readonly string[]).includes(reason),
+    `reason must be one of the bounded categories, got ${reason}`,
+  );
+  assert.equal(reason.includes('DEC-POISON'), false, 'no subject id in reason');
+  assert.equal(/convert|primitive|TypeError/i.test(reason), false, 'no raw error text in reason');
+  assert.ok(reason.length <= 64, 'reason must stay bounded');
+});
+
+test('quarantine replay is idempotent — same batch converges to the same outcome', () => {
+  const build = () => [
+    event('2', 'lifecycle:decision:ratified', unrenderablePayload(), {
+      subjectType: 'decision', subjectId: 'DEC-POISON', taskId: null, eventClass: 'DECISION_EVENT',
+    }),
+    event('3', 'lifecycle:task:updated', { status: 'completed', planId: 'p', planVersion: 'v1' }),
+  ];
+  const first = projectMilestoneEvents(build(), { taskStatuses: new Map() });
+  const second = projectMilestoneEvents(build(), { taskStatuses: new Map() });
+  assert.deepEqual(second.quarantines, first.quarantines);
+  assert.equal(second.lastEventId, first.lastEventId);
+  assert.deepEqual(
+    second.writes.map((w) => w.idempotencyKey),
+    first.writes.map((w) => w.idempotencyKey),
+  );
+});
+
+test('a batch of only poison events still advances the cursor (no endless reselection)', () => {
+  const events = [
+    event('7', 'lifecycle:decision:ratified', unrenderablePayload(), {
+      subjectType: 'decision', subjectId: 'DEC-POISON', taskId: null, eventClass: 'DECISION_EVENT',
+    }),
+  ];
+  const result = projectMilestoneEvents(events, { taskStatuses: new Map() });
+  assert.equal(result.writes.length, 0);
+  assert.equal(result.lastEventId, '7', 'cursor must move past a fully poisoned batch');
+});
+
 // --- projectPendingMilestones (DB, fake client) ---
 
 test('projectPendingMilestones uses worker-owned cursor, not consumed_at', async () => {
@@ -375,6 +468,63 @@ test('projectPendingMilestones uses worker-owned cursor, not consumed_at', async
   const lock = sqls.findIndex((sql) => /SELECT pg_advisory_xact_lock/.test(sql));
   assert.ok(timeout >= 0, 'must bound lock wait');
   assert.ok(lock > timeout, 'must set lock timeout before advisory lock');
+});
+
+test('projectPendingMilestones commits (never rolls back) past a poison event and advances the cursor', async () => {
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const row = (id: string, eventType: string, payload: unknown) => ({
+    id,
+    event_type: eventType,
+    source: 'nous-worker',
+    subject_type: 'task',
+    subject_id: 'task-1',
+    task_id: 'task-1',
+    session_id: 'sess-1',
+    payload,
+    created_at: '2026-08-16T10:00:00.000Z',
+    consumed_at: null,
+    idempotency_key: null,
+    host_event_id: null,
+    project_id: PROJECT_ID,
+    run_id: null,
+    event_class: 'ACTION_EVENT',
+    causation_id: null,
+    correlation_id: 'corr-1',
+    generation: 1,
+    trust_level: 'high',
+    received_at: '2026-08-16T10:00:00.000Z',
+  });
+
+  const client = {
+    async query(sql: string, params: unknown[] = []) {
+      calls.push({ sql, params });
+      const trimmed = sql.trim();
+      if (/FROM milestone_projection_cursor/.test(trimmed)) return { rows: [{ last_event_id: '0' }] };
+      if (/FROM nous_events/.test(trimmed)) {
+        return { rows: [
+          row('1', 'lifecycle:decision:ratified', unrenderablePayload()),
+          row('2', 'lifecycle:task:updated', { status: 'completed', planId: 'p', planVersion: 'v1' }),
+        ] };
+      }
+      if (/INSERT INTO memory_records/.test(trimmed)) return { rows: [{ id: 'mem_1' }] };
+      if (/SELECT id FROM memory_records/.test(trimmed)) return { rows: [{ id: 'mem_1' }] };
+      return { rows: [] };
+    },
+  };
+
+  const result = await projectPendingMilestones({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.quarantined, 1);
+  assert.equal(result.milestonesWritten, 1, 'valid later event still writes its milestone');
+  assert.equal(result.lastEventId, '2');
+
+  const sqls = calls.map((c) => c.sql.trim());
+  assert.equal(sqls.includes('ROLLBACK'), false, 'poison event must not roll back the batch');
+  assert.ok(sqls.includes('COMMIT'), 'batch must commit');
+  const cursorAdvance = sqls.findIndex((s) => /INSERT INTO milestone_projection_cursor/.test(s));
+  assert.ok(cursorAdvance >= 0, 'cursor must advance past the poison event');
+  assert.ok(cursorAdvance < sqls.lastIndexOf('COMMIT'), 'cursor advance must be inside the committing transaction');
 });
 
 test('projectPendingMilestones fails closed with no database URL and no client', async () => {
