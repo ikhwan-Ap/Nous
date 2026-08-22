@@ -12,6 +12,7 @@ type WorkerCall = { lane: string; input: Record<string, unknown> };
 function deps(
   calls: WorkerCall[],
   failures: Partial<Record<'projection' | 'invalidation' | 'workspace_projection' | 'milestone' | 'retention' | 'payload_janitor' | 'graphify_schedule' | 'graphify_publication' | 'main_resume' | 'orientation_projection', string>> = {},
+  quarantined?: number,
 ): LifecycleWorkerDeps {
   return {
     projectLifecycle: async (input) => {
@@ -26,10 +27,11 @@ function deps(
         ? { ok: false, error: failures.invalidation }
         : {
             ok: true,
-            eventsProcessed: 1,
-            decisionsApplied: 1,
+            eventsProcessed: quarantined ?? 0 ? quarantined! : 1,
+            decisionsApplied: quarantined ? 0 : 1,
             deduped: 0,
-            quarantined: 0,
+            quarantined: quarantined ?? 0,
+            halted: false,
             lastEventId: '12',
           };
     },
@@ -1060,4 +1062,58 @@ test('CLI lane=all rejects slug-only identity before dispatch', async () => {
     stderr: '',
   });
   assert.equal(calls.length, 0);
+});
+
+test('a fully quarantined invalidation batch is not reported as a healthy success', async () => {
+  // Every event dead-lettered is the worst realistic outcome short of a crash:
+  // nothing reached the authority graph. Reporting `ok` with workUnits made it
+  // indistinguishable from a clean run, so a poison storm was invisible.
+  const calls: WorkerCall[] = [];
+  const result = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
+    lane: 'invalidation',
+    limit: 25,
+  }, deps(calls, {}, 7));
+
+  assert.equal(result.ok, true, 'committed progress is not a lane failure to retry');
+  const lane = result.lanes.find((entry) => entry.lane === 'invalidation');
+  assert.ok(lane);
+  assert.notEqual(lane.status, 'ok', 'a quarantining run must not report a clean ok');
+  assert.equal(lane.status, 'degraded');
+  assert.equal(lane.quarantined, 7, 'the dead-letter count must be visible to the operator');
+});
+
+test('a clean invalidation batch stays ok and reports zero quarantined', async () => {
+  const calls: WorkerCall[] = [];
+  const result = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'nous',
+    lane: 'invalidation',
+    limit: 25,
+  }, deps(calls));
+
+  assert.equal(result.ok, true);
+  const lane = result.lanes.find((entry) => entry.lane === 'invalidation');
+  assert.ok(lane);
+  assert.equal(lane.status, 'ok', 'no quarantine means a clean pass');
+  assert.equal(lane.quarantined, 0, 'the count is always reported, not only when non-zero');
+});
+
+test('a degraded invalidation lane is visible in CLI stdout and keeps exit code 0', async () => {
+  const calls: WorkerCall[] = [];
+  const output = await runLifecycleWorkerCli(['--lane', 'invalidation'], {
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_ID: 'nous',
+    NOUS_PROJECT_SLUG: 'nous',
+  }, deps(calls, {}, 3));
+
+  assert.equal(output.exitCode, 0, 'quarantine is committed progress, not a retryable failure');
+  const parsed = JSON.parse(output.stdout);
+  const lane = parsed.lanes.find((entry: { lane: string }) => entry.lane === 'invalidation');
+  assert.equal(lane.status, 'degraded');
+  assert.equal(lane.quarantined, 3);
 });

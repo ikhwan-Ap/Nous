@@ -60,6 +60,7 @@ export const POSTGRES_SUITES = [
   'architecture/src/lib/lifecycle/__tests__/lifecycle-artifact-expiry-scope.acceptance.test.ts',
   'architecture/src/lib/persistence/__tests__/artifact-version-lineage.acceptance.test.ts',
   'architecture/src/lib/persistence/__tests__/artifact-run-receipt.acceptance.test.ts',
+  'architecture/src/lib/lifecycle/__tests__/decision-invalidation-visibility.acceptance.test.ts',
 ];
 
 /**
@@ -118,6 +119,11 @@ export const APPLIED_SCHEMA_MANIFEST: {
     // acceptance suite INSERTs and reads it; a no-op migration must fail the
     // run rather than surface as a suite error.
     'artifact_run_receipts',
+    // Created by 2026-08-26_decision_invalidation_dead_letters.sql. The E5
+    // worker INSERTs quarantined poison events here in the same transaction as
+    // the cursor advance, so a missing table is a runtime break, not a test
+    // gap — readback must fail the run.
+    'decision_invalidation_dead_letters',
   ],
   columns: [
     // Added by 2026-06-25_artifact_registry_fk_fix.sql (ADD COLUMN IF NOT EXISTS);

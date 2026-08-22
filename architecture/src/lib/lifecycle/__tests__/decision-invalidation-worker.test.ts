@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { StoredNousEvent } from '../../events/types.js';
 import {
+  DEAD_LETTER_RECALL_DEFAULT_LIMIT,
+  DEAD_LETTER_RECALL_MAX_LIMIT,
   DECISION_EVENT_CLASS,
   DECISION_INVALIDATION_SCHEMA_SQL,
   DECISION_RATIFIED_EVENT_TYPE,
   decisionIdempotencyKey,
+  isTransientInvalidationFailure,
   planDecisionInvalidation,
   projectDecisionInvalidationEvents,
   projectPendingDecisionInvalidations,
@@ -776,10 +781,19 @@ function ledgerClient(opts: {
           dependent_id: e.dependentId, decision_id: e.decisionId, state: e.state,
         })) };
       }
-      // Dead-letter read
+      // Dead-letter read. Honours ORDER BY event_id ASC + LIMIT $2 so the
+      // bounded-read contract is actually exercised rather than assumed.
       if (/FROM decision_invalidation_dead_letters/.test(trimmed)) {
         const proj = String(params[0]);
-        return { rows: (deadLetters.get(proj) ?? []).map((d) => ({
+        // Must be table-qualified: a bare `ORDER BY event_id` resolves to the
+        // ::text output alias and sorts lexicographically.
+        assert.match(trimmed, /ORDER BY dl\.event_id ASC/, 'dead-letter recall must order by the numeric column');
+        assert.match(trimmed, /LIMIT \$2/, 'dead-letter recall must be capped by the database, not in memory');
+        const limit = Number(params[1]);
+        assert.ok(Number.isSafeInteger(limit) && limit > 0, 'recall limit must be a validated positive integer');
+        const ordered = [...(deadLetters.get(proj) ?? [])]
+          .sort((a, b) => (BigInt(a.eventId) < BigInt(b.eventId) ? -1 : BigInt(a.eventId) > BigInt(b.eventId) ? 1 : 0));
+        return { rows: ordered.slice(0, limit).map((d) => ({
           project_id: proj, event_id: d.eventId, reason: d.reason,
         })) };
       }
@@ -995,12 +1009,145 @@ test('fail-closed: a poison event does not silently truncate blast radius of a l
   assert.equal(plan1!.state, 'stale_requires_revalidation', 'plan-1 must be invalidated by DEC-003 supersession');
 });
 
-test('dead-letter table is defined in code-owned schema SQL only (migration is immutable)', () => {
-  // The migration file is immutable (applied). The dead-letter table lives in the
-  // code-owned DECISION_INVALIDATION_SCHEMA_SQL constant, which the worker uses for
-  // schema bootstrap. A forward-only migration proposal is in the final report.
-  assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('decision_invalidation_dead_letters'), 'schema SQL must define dead-letter table');
-  assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('PRIMARY KEY (project_id, event_id)'), 'dead-letter PK must be (project_id, event_id)');
+test('an unknown predecessor halts the batch instead of being quarantined', async () => {
+  // nous_events.id is BIGSERIAL: nextval() runs at INSERT time, before commit,
+  // so a predecessor can hold a LOWER id and still be invisible. Quarantining
+  // this event would be a permanent verdict on a transient condition, and the
+  // cursor advance that accompanies it would step past the in-flight lower id,
+  // excluding it from the graph forever.
+  // Event 2 (DEC-002) is allocated but still uncommitted, so only 1 and 3 are
+  // visible. Event 3 supersedes the invisible DEC-002.
+  const client = ledgerClient({
+    events: [
+      event('1', ratifiedPayload('DEC-001')),
+      event('3', ratifiedPayload('DEC-003', { supersedesId: 'DEC-002' })),
+    ],
+  });
+
+  const run = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100,
+  });
+  assert.equal(run.ok, true, `worker failed: ${run.ok ? '' : run.error}`);
+  if (!run.ok) return;
+  assert.equal(run.quarantined, 0, 'a transient failure must never be dead-lettered');
+  assert.equal(run.halted, true, 'the batch must stop at the transient failure');
+  assert.equal(run.decisionsApplied, 1, 'work completed before the halt still commits');
+  assert.deepEqual(client.deadLetters.get(PROJECT_ID) ?? [], [], 'no dead-letter row may be written');
+
+  // The cursor must stay BELOW the halted event so a later run reselects it —
+  // and, critically, below the in-flight id 2 that has not appeared yet.
+  assert.equal(client.cursor.get(PROJECT_ID), '1', 'cursor must not advance past the halted event');
+
+  // The in-flight writer commits: id 2 becomes visible, still above the cursor.
+  client.pushEvent(event('2', ratifiedPayload('DEC-002')));
+
+  const converge = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100,
+  });
+  assert.equal(converge.ok, true);
+  if (!converge.ok) return;
+  assert.equal(converge.halted, false, 'with the predecessor visible the batch completes');
+  assert.equal(converge.quarantined, 0);
+  assert.equal(converge.decisionsApplied, 2, 'the late predecessor and its successor both apply');
+  assert.equal(client.cursor.get(PROJECT_ID), '3', 'the lane drains to the end after convergence');
+
+  // Ledger order is honoured: the late-committing predecessor is superseded,
+  // not lost.
+  const authorities = client.authorities.get(PROJECT_ID) ?? [];
+  const predecessor = authorities.find((a) => a.decisionId === 'DEC-002');
+  assert.ok(predecessor, 'the late predecessor must reach authority');
+  assert.equal(predecessor!.state, 'superseded');
+  assert.equal(predecessor!.supersededByDecisionId, 'DEC-003');
+});
+
+test('a halted batch does not count unconsumed events as processed', async () => {
+  // eventsProcessed drives the CLI workUnits number. Counting events the
+  // cursor never passed would report progress that did not happen.
+  const events = [
+    event('1', ratifiedPayload('DEC-001')),
+    event('2', ratifiedPayload('DEC-002', { supersedesId: 'DEC-MISSING' })),
+    event('3', ratifiedPayload('DEC-003')),
+  ];
+  const client = ledgerClient({ events });
+
+  const run = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100,
+  });
+  assert.ok(run.ok);
+  assert.equal(run.eventsProcessed, 1, 'only the event below the halt was consumed');
+});
+
+test('deterministic failures still quarantine even though transient ones halt', async () => {
+  // The split must not weaken poison handling: a malformed payload has no
+  // retry that could change the verdict, so it is dead-lettered and skipped.
+  const events = [
+    event('1', ratifiedPayload('DEC-001')),
+    event('2', { notDecision: true }),
+    event('3', ratifiedPayload('DEC-003')),
+  ];
+  const client = ledgerClient({ events });
+
+  const run = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100,
+  });
+  assert.ok(run.ok);
+  assert.equal(run.halted, false, 'a deterministic failure must not halt the lane');
+  assert.equal(run.quarantined, 1);
+  assert.equal(run.decisionsApplied, 2, 'later valid events still apply');
+  assert.equal(client.cursor.get(PROJECT_ID), '3');
+});
+
+test('isTransientInvalidationFailure classifies only unstable absence as transient', () => {
+  assert.equal(isTransientInvalidationFailure('unknown_predecessor'), true);
+  // Everything else is a property of the payload or of committed state, so a
+  // retry cannot change the answer — these must stay poison.
+  for (const deterministic of [
+    'invalid_decision_payload', 'invalid_decision_id', 'invalid_supersedes_id',
+    'invalid_dependent_kind', 'invalid_dependent_id', 'too_many_dependents',
+    'self_supersession', 'supersedes_id_required', 'invalid_traversal_bounds',
+    'dependency_cycle', 'dependency_depth_exceeded', 'dependency_nodes_exceeded',
+    'decision_cycle', 'predecessor_already_superseded', 'decision_id_conflict',
+    'unknown_invalidation_failure',
+  ]) {
+    assert.equal(
+      isTransientInvalidationFailure(deterministic), false,
+      `${deterministic} must not be retried forever`,
+    );
+  }
+});
+
+test('the dead-letter table is created by a forward-only migration, not only code-owned SQL', () => {
+  // The dead-letter INSERT in writeBatch targets a real table. Schema authority
+  // is the migrations directory: the code-owned constant is a bootstrap
+  // convenience with no production caller, so a table defined ONLY there would
+  // fail at runtime with `relation does not exist`. The forward-only migration
+  // is the deployable definition; 2026-08-14 stays immutable.
+  const migrationsDir = fileURLToPath(new URL('../../../../db/migrations/', import.meta.url));
+  const migrations = readdirSync(migrationsDir).filter((name) => name.endsWith('.sql')).sort();
+
+  const creating = migrations.filter((name) =>
+    /CREATE TABLE IF NOT EXISTS decision_invalidation_dead_letters/
+      .test(readFileSync(join(migrationsDir, name), 'utf8')));
+  assert.equal(creating.length, 1, 'exactly one forward-only migration must create the dead-letter table');
+
+  const [migration] = creating;
+  assert.ok(migration > '2026-08-25', `migration ${migration} must sort after the last applied migration`);
+
+  const sql = readFileSync(join(migrationsDir, migration), 'utf8');
+  assert.match(sql, /PRIMARY KEY \(project_id, event_id\)/, 'PK must match the ON CONFLICT target used by writeBatch');
+  assert.match(sql, /event_id BIGINT NOT NULL/, 'event_id must be BIGINT to match nous_events.id');
+
+  // The immutable already-applied migration must not have been edited to add it.
+  const original = readFileSync(join(migrationsDir, '2026-08-14_decision_invalidation.sql'), 'utf8');
+  assert.equal(
+    original.includes('decision_invalidation_dead_letters'),
+    false,
+    'the applied 2026-08-14 migration is immutable and must not define the dead-letter table',
+  );
+
+  // The bootstrap constant stays in sync so schema-bootstrap paths agree.
+  assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('decision_invalidation_dead_letters'));
+  assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('PRIMARY KEY (project_id, event_id)'));
 });
 
 test('recallDecisionInvalidationDeadLetters returns quarantined events with bounded stable codes', async () => {
@@ -1019,6 +1166,7 @@ test('recallDecisionInvalidationDeadLetters returns quarantined events with boun
   assert.equal(result.deadLetters.length, 2);
   assert.deepEqual(result.deadLetters.map((d) => d.eventId), ['2', '3']);
   assert.ok(result.deadLetters.every((d) => /^invalid_decision_id$/.test(d.reason)));
+  assert.equal(result.truncated, false, 'a small result set is not truncated');
   // Raw payload must not leak.
   assert.equal(JSON.stringify(result.deadLetters).includes('notDecision'), false);
   assert.equal(JSON.stringify(result.deadLetters).includes('alsoBad'), false);
@@ -1027,4 +1175,69 @@ test('recallDecisionInvalidationDeadLetters returns quarantined events with boun
 test('recallDecisionInvalidationDeadLetters fails closed on missing project id', async () => {
   const result = await recallDecisionInvalidationDeadLetters({ projectId: '' });
   assert.deepEqual(result, { ok: false, error: 'missing_project_id' });
+});
+
+test('recallDecisionInvalidationDeadLetters caps an unbounded quarantine storm by default', async () => {
+  // A poison storm can quarantine an unbounded number of events. The exported
+  // read must never stream a whole project's dead-letter history into memory.
+  const events = Array.from({ length: DEAD_LETTER_RECALL_MAX_LIMIT + 25 }, (_, index) =>
+    event(String(index + 1), { notDecision: true }));
+  const client = ledgerClient({ events });
+  // Batch limit is capped at 500 per run, so drain in successive runs.
+  for (let run = 0; run < 5; run += 1) {
+    await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 500 });
+  }
+  assert.equal(
+    (client.deadLetters.get(PROJECT_ID) ?? []).length,
+    events.length,
+    'every poison event must be quarantined (retention is a parent-E5 ceiling, not this read)',
+  );
+
+  const capped = await recallDecisionInvalidationDeadLetters({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(capped.ok, true);
+  if (!capped.ok) return;
+  assert.equal(
+    capped.deadLetters.length,
+    DEAD_LETTER_RECALL_DEFAULT_LIMIT,
+    'the default read must be hard-capped, not unbounded',
+  );
+  assert.equal(capped.truncated, true, 'truncation must be reported, never silent');
+  // Deterministic ordering: the cap always returns the same lowest event ids.
+  assert.deepEqual(
+    capped.deadLetters.map((d) => d.eventId),
+    Array.from({ length: DEAD_LETTER_RECALL_DEFAULT_LIMIT }, (_, index) => String(index + 1)),
+    'ordering must be deterministic (event_id ascending) so the cap is stable across calls',
+  );
+
+  const again = await recallDecisionInvalidationDeadLetters({ projectId: PROJECT_ID, client: client as any });
+  assert.ok(again.ok);
+  assert.deepEqual(
+    again.deadLetters.map((d) => d.eventId),
+    capped.deadLetters.map((d) => d.eventId),
+    'repeated capped reads must return identical rows',
+  );
+});
+
+test('recallDecisionInvalidationDeadLetters validates the requested limit and fails closed', async () => {
+  const events = [event('1', { notDecision: true }), event('2', { alsoBad: true })];
+  const client = ledgerClient({ events });
+  await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+
+  const explicit = await recallDecisionInvalidationDeadLetters({
+    projectId: PROJECT_ID, client: client as any, limit: 1,
+  });
+  assert.ok(explicit.ok);
+  assert.deepEqual(explicit.deadLetters.map((d) => d.eventId), ['1']);
+  assert.equal(explicit.truncated, true, 'an explicit cap that hides rows must report truncation');
+
+  for (const limit of [0, -1, 1.5, Number.NaN, DEAD_LETTER_RECALL_MAX_LIMIT + 1]) {
+    const rejected = await recallDecisionInvalidationDeadLetters({
+      projectId: PROJECT_ID, client: client as any, limit,
+    });
+    assert.deepEqual(
+      rejected,
+      { ok: false, error: 'invalid_limit' },
+      `limit ${String(limit)} must be rejected, not silently clamped`,
+    );
+  }
 });
