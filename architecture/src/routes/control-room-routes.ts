@@ -23,7 +23,12 @@ export async function routeControlRoom(req: IncomingMessage, res: ServerResponse
   const path = req.url || '';
 
   if (req.method === 'GET' && path === '/api/control-room/health') {
-    json(req, res, ctx, 200, { ...(ctx.controlRoomHealth(ctx.nousRoot, ctx.activeProjectSlug, ctx.databaseUrl) as object), backup: ctx.backupStatus(ctx.nousRoot) });
+    try {
+      json(req, res, ctx, 200, { ...(ctx.controlRoomHealth(ctx.nousRoot, ctx.activeProjectSlug, ctx.databaseUrl) as object), backup: ctx.backupStatus(ctx.nousRoot) });
+    } catch {
+      // Stable code only: a failed inspection is never reported as a healthy control room.
+      json(req, res, ctx, 503, { state: 'unavailable', reason: 'health_read_failed' });
+    }
     return true;
   }
 

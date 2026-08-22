@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildProjectImportFromPath, detectProjectStack, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, readAuditEvents, controlRoomHealth, backupStatus, migrateLegacyAuditLedger, writeProjectRuntimeProfile, projectRuntimeProfilePath } from '../control-room.js';
+import { buildProjectImportFromPath, detectProjectStack, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, readAuditEvents, readAuditEventsResult, controlRoomHealth, backupStatus, migrateLegacyAuditLedger, writeProjectRuntimeProfile, projectRuntimeProfilePath } from '../control-room.js';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -108,4 +108,46 @@ test('controlRoomHealth keeps read-only safety posture visible', () => {
 test('backupStatus tolerates missing backup directory', () => {
   const root = mkdtempSync(join(tmpdir(), 'nous-backup-'));
   assert.deepEqual(backupStatus(root), { exists: false, count: 0, newest: null, newestAgeHours: null });
+});
+
+test('readAuditEventsResult reports absent, ready, and unreadable ledger states distinctly', () => {
+  const absentRoot = mkdtempSync(join(tmpdir(), 'nous-ledger-absent-'));
+  assert.deepEqual(readAuditEventsResult(absentRoot, 5), { state: 'absent', events: [] });
+
+  const readyRoot = mkdtempSync(join(tmpdir(), 'nous-ledger-ready-'));
+  writeAuditEvent(readyRoot, { source: 'test', eventType: 'health', projectSlug: 'demo', severity: 'low', summary: 'ok' });
+  const ready = readAuditEventsResult(readyRoot, 5);
+  assert.equal(ready.state, 'ready');
+  assert.equal(ready.events.length, 1);
+
+  const brokenRoot = mkdtempSync(join(tmpdir(), 'nous-ledger-broken-'));
+  mkdirSync(join(brokenRoot, 'audit', 'ledger.jsonl'), { recursive: true });
+  assert.deepEqual(readAuditEventsResult(brokenRoot, 5), { state: 'unreadable', events: [] });
+
+  // A broken parent is unreadable, never a legitimately absent ledger.
+  const brokenParent = mkdtempSync(join(tmpdir(), 'nous-ledger-parent-'));
+  writeFileSync(join(brokenParent, 'audit'), 'not a directory');
+  assert.equal(readAuditEventsResult(brokenParent, 5).state, 'unreadable');
+});
+
+test('readAuditEvents marks malformed lines without echoing the raw body', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nous-ledger-malformed-'));
+  mkdirSync(join(root, 'audit'), { recursive: true });
+  writeFileSync(join(root, 'audit', 'ledger.jsonl'), '{"secretToken":"sk-live-leak"\n');
+  const events = readAuditEvents(root, 5);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].malformed, true);
+  assert.equal(events[0].raw, undefined);
+  assert.doesNotMatch(JSON.stringify(events), /sk-live-leak/);
+});
+
+test('controlRoomHealth labels the database as unprobed rather than healthy', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nous-health-db-'));
+  const configured = controlRoomHealth(root, 'demo', 'postgresql://x:y@localhost:5432/db');
+  assert.deepEqual(configured.database, { configured: true, state: 'unprobed' });
+  assert.equal(configured.local.databaseConfigured, true);
+
+  const unconfigured = controlRoomHealth(root, 'demo', '');
+  assert.deepEqual(unconfigured.database, { configured: false, state: 'unconfigured' });
+  assert.equal(unconfigured.local.databaseConfigured, false);
 });
