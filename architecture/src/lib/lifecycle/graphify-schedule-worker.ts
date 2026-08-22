@@ -19,6 +19,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -360,6 +361,14 @@ export function writePreparedBundle(input: {
     try {
       const existing = readFileSync(finalPath);
       if (existing.equals(input.graphJsonBytes)) {
+        // Defence in depth for G3's reclaim, not its correctness condition:
+        // reuse re-establishes this bundle as in-flight work, so refresh mtime
+        // to re-arm the grace window. Liveness is decided by the committed
+        // receipt G3 reads; a failed touch changes nothing.
+        try {
+          const stamp = new Date();
+          utimesSync(finalPath, stamp, stamp);
+        } catch { /* best effort */ }
         return { ok: true, preparedDigest, bundlePath: finalPath };
       }
     } catch {

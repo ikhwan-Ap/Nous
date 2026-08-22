@@ -26,7 +26,9 @@ function state(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function client(row: Record<string, unknown>, events = [EVENT]) {
+type LiveRefs = Record<string, unknown>[] | 'unavailable';
+
+function client(row: Record<string, unknown>, events = [EVENT], liveRefs?: LiveRefs) {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
   return {
     calls,
@@ -35,7 +37,13 @@ function client(row: Record<string, unknown>, events = [EVENT]) {
       const q = sql.trim();
       if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(q) || q.startsWith('SET LOCAL') || q.startsWith('SAVEPOINT') || q.startsWith('RELEASE SAVEPOINT')) return { rows: [] };
       if (q.includes('pg_advisory_xact_lock')) return { rows: [{ locked: true }] };
-      if (q.includes('FROM graphify_build_state')) return { rows: [row] };
+      // The claim select owns the publication transaction; the later reference
+      // sweep must happen only after its COMMIT.
+      if (q.includes('FROM graphify_build_state') && q.includes('FOR UPDATE')) return { rows: [row] };
+      if (q.includes('FROM graphify_build_state')) {
+        if (liveRefs === 'unavailable') throw new Error('reference sweep unavailable');
+        return { rows: liveRefs ?? [row] };
+      }
       if (q.includes('FROM nous_events')) return { rows: events };
       if (q.startsWith('UPDATE graphify_build_state')) return { rows: [{ project_id: 'life-1' }] };
       throw new Error(`unexpected: ${q.slice(0, 80)}`);
@@ -190,27 +198,87 @@ test('G3 prunes stale worker bundles after publication and never removes referen
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
-test('G3 prune preserves a bundle-shaped symlink even when its target looks reclaimable', async (t) => {
+test('G3 prune never traverses a bundle-shaped directory link', async (t) => {
   const f = fixture();
   try {
-    // Target lives outside `bundles/` so only the link is an examined entry. Its
-    // bytes are unreferenced and aged: nothing but the link check protects it.
     const target = aged(bundle(join(f.root, 'linked-target'), '{"nodes":[{"id":"linked"}],"links":[]}'));
     const link = join(bundlesOf(f.root), '7'.repeat(64));
     try {
-      // 'junction' is the only dir link Windows grants without elevation or
-      // Developer Mode; it behaves as a reparse point on POSIX-style checks too.
       symlinkSync(target, link, 'junction');
     } catch (error) {
-      t.skip(`dir symlink/junction creation unavailable: ${(error as NodeJS.ErrnoException).code}`);
+      t.skip(`directory link creation unavailable: ${(error as NodeJS.ErrnoException).code}`);
       return;
     }
-    const db = client(state({ prepared_digest: digest(f.bytes) }));
-    const result = await publishPreparedGraphify(input(f.root, db));
-    assert.equal(result.ok, true);
-    // The link is never traversed and never unlinked, so the target survives.
+    // On this Windows host a junction is both `isSymbolicLink()` and *not*
+    // `isDirectory()`: the directory check rejects it before the retained
+    // symlink guard. Test the real guarantee (never follow), not a false claim
+    // that the symlink guard is load-bearing here.
+    const st = lstatSync(link);
+    assert.ok(st.isSymbolicLink() && !st.isDirectory());
+    const res1 = await publishPreparedGraphify(input(f.root, client(state({ prepared_digest: digest(f.bytes) }))));
+    assert.equal(res1.ok, true);
     assert.equal(lstatSync(link).isSymbolicLink(), true);
     assert.equal(existsSync(join(target, 'graph.json')), true);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('G3 prune preserves an aged receipt live in another project row sharing the slug', async () => {
+  const f = fixture();
+  const fp = '1'.repeat(64);
+  const body = '{"nodes":[{"id":"second-project"}],"links":[]}';
+  const live = aged(bundle(join(bundlesOf(f.root), fp), body));
+  try {
+    const db = client(state({ prepared_digest: digest(f.bytes) }), [EVENT], [
+      { prepared_fingerprint: fp, prepared_digest: digest(Buffer.from(body)), last_published_digest: null },
+    ]);
+    const res2 = await publishPreparedGraphify(input(f.root, db));
+    assert.equal(res2.ok, true);
+    assert.equal(existsSync(live), true, 'a cross-row live receipt must not be reclaimed by mtime');
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('G3 skips prune on unavailable live references without changing its committed result', async () => {
+  const f = fixture();
+  const stale = aged(bundle(join(bundlesOf(f.root), 'f'.repeat(64)), '{"nodes":[{"id":"stale"}],"links":[]}'));
+  try {
+    const db = client(state({ prepared_digest: digest(f.bytes) }), [EVENT], 'unavailable');
+    const result = await publishPreparedGraphify(input(f.root, db));
+    assert.deepEqual(result, { ok: true, status: 'published', workUnits: 1, cursorLastEventId: '7', digest: digest(f.bytes) });
+    assert.equal(existsSync(stale), true);
+    const sqls = db.calls.map((call) => call.sql.trim());
+    const commit = sqls.indexOf('COMMIT');
+    const sweep = sqls.findIndex((sql) => sql.includes('FROM graphify_build_state') && !sql.includes('FOR UPDATE'));
+    assert.ok(commit >= 0 && sweep > commit, 'the fallible sweep must occur only after COMMIT');
+    assert.ok(!sqls.includes('ROLLBACK'), 'a post-commit prune failure must never roll back publication');
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('G3 skips prune once live references exceed its bounded cap', async () => {
+  const f = fixture();
+  const stale = aged(bundle(join(bundlesOf(f.root), 'f'.repeat(64)), '{"nodes":[{"id":"stale"}],"links":[]}'));
+  try {
+    const refs = Array.from({ length: 501 }, () => ({ prepared_fingerprint: null, prepared_digest: null, last_published_digest: null }));
+    const res3 = await publishPreparedGraphify(input(f.root, client(state({ prepared_digest: digest(f.bytes) }), [EVENT], refs)));
+    assert.equal(res3.ok, true);
+    assert.equal(existsSync(stale), true, 'unbounded reference sweep must fail closed');
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('G3 retains a file-symlink bundle case when the host permits it', async (t) => {
+  const f = fixture();
+  try {
+    const dir = join(bundlesOf(f.root), '8'.repeat(64));
+    const target = join(f.root, 'outside.json');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(target, '{"nodes":[{"id":"outside"}],"links":[]}');
+    try { symlinkSync(target, join(dir, 'graph.json'), 'file'); } catch (error) {
+      t.skip(`file symlink creation unavailable on this host: ${(error as NodeJS.ErrnoException).code}`);
+      return;
+    }
+    aged(dir);
+    const res4 = await publishPreparedGraphify(input(f.root, client(state({ prepared_digest: digest(f.bytes) }))));
+    assert.equal(res4.ok, true);
+    assert.equal(existsSync(dir), true);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
