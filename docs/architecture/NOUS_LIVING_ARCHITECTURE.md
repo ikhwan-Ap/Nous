@@ -34,6 +34,7 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   │     payload_janitor → expires disposable artifact payloads
   │     graphify_schedule   → prepared fingerprint/digest receipt
   │     graphify_publication → publish bundle, reconcile annotations, advance cursor
+  │     orientation_projection → bounded file projection for SessionStart delivery
   │     main_resume   → current bounded resume slice published to projection
   │     Achievement is not a worker lane: atomic core exists; trusted candidate producer still blocked.
   │
@@ -57,7 +58,7 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
 | Host (Claude Code) | Agent loop, models, native tools, permissions, cancellation, worktrees | Nous persistence or lifecycle policy |
 | Lifecycle core (`lib/lifecycle/`) | Contracts, validation, identity, authority, safety, freshness | Host-specific execution |
 | PostgreSQL | Immutable events and authoritative operational projections | Raw prompts, transcripts, stdout/stderr, source bodies, secrets |
-| One-shot worker CLI (`cli/lifecycle-worker.ts`, `lib/lifecycle/*-worker.ts`) | Run selected bounded projection, invalidation, workspace_projection, milestone, retention, janitor, Graphify schedule/publication, and main-resume lanes once; atomic achievement core is not a lane and is not yet fed by a trusted candidate producer | Repetition, scheduling, PM authority, evidence publication/recovery, context compilation, or unconstrained autonomous work |
+| One-shot worker CLI (`cli/lifecycle-worker.ts`, `lib/lifecycle/*-worker.ts`) | Run selected bounded projection, invalidation, workspace_projection, milestone, retention, janitor, Graphify schedule/publication, orientation-projection, and main-resume lanes once; atomic achievement core is not a lane and is not yet fed by a trusted candidate producer | Repetition, scheduling, PM authority, evidence publication/recovery, full context compilation, or unconstrained autonomous work |
 | Evidence layer | Resolvable immutable artifacts under `runtime/evidence/` plus bounded PostgreSQL identity, claim, digest, receipt, lineage, and retention metadata | Lifecycle authority, unrestricted raw output, or self-verification |
 | Project knowledge (target; implementation pending) | Typed project-scoped concepts/assertions, provenance, freshness facets, correction/supersession, and reviewed taxonomy | Decisions, implementation truth, conversation memory, or global domain vocabulary |
 | Memory (`lib/persistence/memory-hybrid.ts`) | Bounded continuity and provenance-bound checkpoints | Project knowledge or current PASS proof |
@@ -128,7 +129,7 @@ Playwright-based CDP is confined to `architecture/src/lib/browser/` (`engine.ts`
 
 ## Local website control room first; Tauri later
 
-The existing local React website is the first control-room target. Current accepted resume is the published main-resume summary: the deterministic worker derives and publishes a bounded capsule, projection stores it, and SessionStart delivers that precomputed digest-bound summary (DoD D7). Richer progress-board projections, Resume action, local launcher, worker health, and notifications remain target pending UI integration (PRD R12). Hooks never spawn processes.
+The existing local React website is the first control-room target. Control-room v1 now uses independent live queries, truthful KPI/checklist runtime states, and only the existing bounded project/import and Graphify actions; this is an integrated UI slice, not full website acceptance. Current accepted resume is the published main-resume summary: the deterministic worker derives and publishes a bounded capsule, projection stores it, and SessionStart delivers that precomputed digest-bound summary (DoD D7). A separate orientation projection worker and file-only SessionStart adapter are also integrated, but their worker-produced bytes still require one genuine-host end-to-end proof. Authoritative progress/checkpoint projection, Resume action, local launcher, worker health, and notifications remain open. Hooks never spawn processes.
 
 Fresh start remains available with no usable checkpoint. When resume continues, Claude Code revalidates repository, authority, blockers, evidence, and state digest before continuing. Tauri may later package the proven website experience over the same backend/projections; it is not the first control-room dependency and never becomes a second authority.
 
@@ -157,7 +158,7 @@ These mechanisms are ratified architecture but remain implementation/acceptance 
 
 ## Lazy workspace and runtime publication
 
-`nous-workspace/` is a readable navigation/control bundle, not a second store. Current `project_ensure` still scaffolds `WORKSPACE.md` plus extra dirs. Target bootstrap (pending) creates only `README.md` and `INDEX.md` when needed; existing canonical documents remain in place and generated views stay digest-bound non-authoritative projections. Optional paths are lazy.
+`nous-workspace/` is a readable navigation/control bundle, not a second store. Current `project_ensure` creates only `README.md` and `INDEX.md` when needed; existing canonical documents remain in place and optional paths are lazy. The orientation worker now publishes a digest-bound non-authoritative view, while full W crash-recovery and cross-lane publication acceptance remain open.
 
 Runtime classes are separated under contained project storage: evidence, Graphify, pending registration, quarantine, staging, and cache. Only the owning deterministic one-shot lane creates its fixed relative destination. Hooks and website requests never create folders directly, and caller paths cannot choose destinations. Target publication prepares bounded staging bytes, admits/reserves through short idempotent PostgreSQL transactions, atomically publishes, then finalizes availability; incomplete publication is recoverable and never verified evidence. Current Graphify publication implements that path for graph bundles; evidence publication/recovery remains pending.
 
