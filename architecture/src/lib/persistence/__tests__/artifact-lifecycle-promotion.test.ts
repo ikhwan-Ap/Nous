@@ -24,6 +24,7 @@ type Snapshot = {
   registry: Map<string, RegistryRow>;
   events: Map<string, EventRow>;
   content: Map<string, RegistryRow>;
+  receipts: Map<string, RegistryRow>;
 };
 
 type FakeOptions = {
@@ -33,7 +34,7 @@ type FakeOptions = {
 };
 
 function createFakePool(options: FakeOptions = {}) {
-  const committed: Snapshot = { registry: new Map(), events: new Map(), content: new Map() };
+  const committed: Snapshot = { registry: new Map(), events: new Map(), content: new Map(), receipts: new Map() };
   let pending: Snapshot | null = null;
   let sequence = 1;
   let connectCount = 0;
@@ -60,6 +61,7 @@ function createFakePool(options: FakeOptions = {}) {
               registry: new Map(committed.registry),
               events: new Map(committed.events),
               content: new Map(committed.content),
+              receipts: new Map(committed.receipts),
             };
             return { rows: [] };
           }
@@ -69,6 +71,7 @@ function createFakePool(options: FakeOptions = {}) {
             committed.registry = pending.registry;
             committed.events = pending.events;
             committed.content = pending.content;
+            committed.receipts = pending.receipts;
             pending = null;
             return { rows: [] };
           }
@@ -156,6 +159,29 @@ function createFakePool(options: FakeOptions = {}) {
             const row = active().registry.get(String(params[0]));
             return { rows: row ? [{ content_id: row.content_id }] : [] };
           }
+          if (normalized.startsWith('INSERT INTO artifact_run_receipts')) {
+            const id = String(params[0]);
+            if (active().receipts.has(id)) return { rows: [] };
+            active().receipts.set(id, {
+              id,
+              project_id: String(params[1]),
+              operation_idempotency_key: String(params[2]),
+              validated_input_digest: String(params[3]),
+              run_id: params[4] != null ? String(params[4]) : null,
+              generation: Number(params[5]),
+              artifact_id: String(params[6]),
+              content_id: params[7] != null ? String(params[7]) : null,
+            });
+            return { rows: [{ id }], rowCount: 1 };
+          }
+          if (normalized.startsWith('SELECT') && normalized.includes('FROM artifact_run_receipts')) {
+            const key = String(params[0]);
+            const digest = String(params[1]);
+            const found = [...active().receipts.values()].find(
+              (row) => row.operation_idempotency_key === key && row.validated_input_digest === digest,
+            );
+            return { rows: found ? [found] : [] };
+          }
           if (normalized.startsWith('INSERT INTO nous_events')) {
             if (options.eventError) throw new Error(options.eventError);
             const key = String(params[0]);
@@ -229,7 +255,7 @@ function artifactOnDisk(): { root: string; input: PromotionInput; abs: string } 
 }
 
 function assertTransactionOrder(calls: string[]) {
-  assert.deepEqual(calls.slice(0, 13), [
+  assert.deepEqual(calls.slice(0, 15), [
     'BEGIN',
     'SELECT id FROM projects WHERE slug = $1 LIMIT 1',
     'SELECT pg_advisory_xact_lock(hashtext($1))',
@@ -242,6 +268,8 @@ function assertTransactionOrder(calls: string[]) {
     'INSERT INTO artifact_registry ( id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata, content_id, supersedes_artifact_id ) VALUES ($1,$2,$3,$1,\'lifecycle\',\'canonical_pointer\',\'promoted\',$4,$5,$6,NULL,$7::jsonb,$8,$9) ON CONFLICT (id) DO NOTHING RETURNING id',
     'SELECT project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata, content_id FROM artifact_registry WHERE id = $1',
     'INSERT INTO nous_events ( idempotency_key, host_event_id, project_id, event_type, event_class, source, subject_type, subject_id, task_id, run_id, session_id, causation_id, correlation_id, generation, trust_level, payload, occurred_at, received_at, created_at ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,COALESCE($17::timestamptz,NOW()),COALESCE($18::timestamptz,NOW()),COALESCE($18::timestamptz,NOW())) ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id',
+    'SELECT content_id FROM artifact_registry WHERE id = $1',
+    'INSERT INTO artifact_run_receipts ( id, project_id, operation_idempotency_key, validated_input_digest, run_id, generation, artifact_id, content_id ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING RETURNING id',
     'COMMIT',
   ]);
 }

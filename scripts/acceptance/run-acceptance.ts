@@ -59,6 +59,7 @@ export const POSTGRES_SUITES = [
   'architecture/src/lib/integrations/__tests__/orientation-projection.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/lifecycle-artifact-expiry-scope.acceptance.test.ts',
   'architecture/src/lib/persistence/__tests__/artifact-version-lineage.acceptance.test.ts',
+  'architecture/src/lib/persistence/__tests__/artifact-run-receipt.acceptance.test.ts',
 ];
 
 /**
@@ -113,6 +114,10 @@ export const APPLIED_SCHEMA_MANIFEST: {
     // acceptance suite INSERTs and reads it, so a no-op migration must fail the
     // run rather than surface as a suite error.
     'orientation_projection_receipts',
+    // Created by 2026-08-25_artifact_run_receipts.sql. The E1-c run-receipt
+    // acceptance suite INSERTs and reads it; a no-op migration must fail the
+    // run rather than surface as a suite error.
+    'artifact_run_receipts',
   ],
   columns: [
     // Added by 2026-06-25_artifact_registry_fk_fix.sql (ADD COLUMN IF NOT EXISTS);
@@ -134,6 +139,9 @@ export const APPLIED_SCHEMA_MANIFEST: {
     { table: 'orchestration_submissions', column: 'lease_holder_id' },
     { table: 'orchestration_submissions', column: 'lease_epoch' },
     { table: 'orchestration_submissions', column: 'lease_expires_at' },
+    // Added by 2026-08-25_artifact_run_receipts.sql. The E1-c acceptance suite
+    // reads this column; a no-op migration leaves the table present but wrong.
+    { table: 'artifact_run_receipts', column: 'validated_input_digest' },
   ],
 };
 
