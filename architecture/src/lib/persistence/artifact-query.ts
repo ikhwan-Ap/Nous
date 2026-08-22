@@ -37,6 +37,16 @@ export const ARTIFACT_EVENT_SELECT_COLUMNS = [
   'created_at',
 ] as const;
 
+export const ARTIFACT_DETAIL_SQL = `SELECT ar.id, ar.project_slug, ar.job_id, ar.job_type, ar.artifact_type,
+              ar.lifecycle_state, ar.path, ar.content_id, ar.digest, ar.size_bytes,
+              ar.retention_until, ar.metadata, ar.created_at, ar.updated_at,
+              aci.digest AS content_digest, aci.size_bytes AS content_size_bytes,
+              aci.digest_algorithm AS content_digest_algorithm,
+              aci.digest_algorithm_version AS content_digest_algorithm_version
+       FROM artifact_registry ar
+       LEFT JOIN artifact_content_identity aci ON aci.id = ar.content_id AND aci.project_id = ar.project_id
+      WHERE ar.id = $1`;
+
 /** Build the full artifact list SQL (stable export for SELECT/DDL parity tests). */
 export function buildArtifactListQuery(where: string, limitParam: string): string {
   return `SELECT ${ARTIFACT_LIST_SELECT_COLUMNS.join(', ')}
@@ -135,9 +145,29 @@ function optionalMetadataString(
   return typeof value === 'string' && value.trim() ? value : null;
 }
 
+function optionalContentString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null;
+}
+
+export type ArtifactDetailWithContentIdentity = ArtifactDetail & {
+  contentId: string | null;
+  digestAlgorithm: string | null;
+  digestAlgorithmVersion: string | null;
+};
+
 /** Map migration-backed rows to the stable frontend detail contract. */
-export function mapArtifactDetail(row: any, eventRows: any[]): ArtifactDetail {
+export function mapArtifactDetail(row: any, eventRows: any[]): ArtifactDetailWithContentIdentity {
   const metadata = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+  const contentId = optionalContentString(row.content_id);
+  const joinedDigest = optionalContentString(row.content_digest);
+  const joinedAlgorithm = optionalContentString(row.content_digest_algorithm);
+  const joinedVersion = optionalContentString(row.content_digest_algorithm_version);
+  const joinedSize = row.content_size_bytes == null ? null : Number(row.content_size_bytes);
+  const contentBacked = contentId !== null;
+  const digest = contentBacked ? joinedDigest : (row.digest ?? null);
+  const sizeBytes = contentBacked
+    ? (Number.isFinite(joinedSize) ? joinedSize : null)
+    : (row.size_bytes ?? null);
   return {
     id: row.id,
     artifactType: row.artifact_type,
@@ -148,8 +178,8 @@ export function mapArtifactDetail(row: any, eventRows: any[]): ArtifactDetail {
     sourceCommit: optionalMetadataString(metadata, 'source_commit', 'sourceCommit'),
     sourceBranch: optionalMetadataString(metadata, 'source_branch', 'sourceBranch'),
     generatedBy: optionalMetadataString(metadata, 'generated_by', 'generatedBy'),
-    digest: row.digest ?? null,
-    sizeBytes: row.size_bytes ?? null,
+    digest,
+    sizeBytes,
     projectSlug: row.project_slug ?? null,
     jobId: row.job_id ?? null,
     jobType: row.job_type ?? null,
@@ -171,21 +201,21 @@ export function mapArtifactDetail(row: any, eventRows: any[]): ArtifactDetail {
         createdAt: toIso(event.created_at) || '',
       };
     }),
+    contentId,
+    digestAlgorithm: contentBacked ? joinedAlgorithm : null,
+    digestAlgorithmVersion: contentBacked ? joinedVersion : null,
   };
 }
 
 /**
  * Get single artifact detail with lifecycle events.
  */
-export async function getArtifactDetail(id: string): Promise<ArtifactDetail | null> {
+export async function getArtifactDetail(id: string): Promise<ArtifactDetailWithContentIdentity | null> {
   const pool = await getPool();
   if (!pool) return null;
   const client = await (pool as any).connect();
   try {
-    const { rows } = await client.query(
-      `SELECT * FROM artifact_registry WHERE id = $1`,
-      [id],
-    );
+    const { rows } = await client.query(ARTIFACT_DETAIL_SQL, [id]);
     if (!rows[0]) return null;
 
     const events = await client.query(

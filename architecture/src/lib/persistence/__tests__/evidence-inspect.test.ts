@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFil
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createArtifactRegistry } from '../artifact-registry.js';
+import { mapArtifactDetail } from '../artifact-query.js';
 import {
   classifyFreshness,
   computeMaySupportClaim,
@@ -55,6 +56,9 @@ function promotedRow(partial: {
   path: string;
   digest?: string | null;
   sizeBytes?: number | null;
+  digestAlgorithm?: string | null;
+  digestAlgorithmVersion?: string | null;
+  contentId?: string | null;
   projectSlug?: string | null;
   lifecycleState?: string | null;
   metadata?: Record<string, unknown> | null;
@@ -68,6 +72,9 @@ function promotedRow(partial: {
     path: partial.path,
     digest: partial.digest ?? null,
     sizeBytes: partial.sizeBytes ?? null,
+    digestAlgorithm: Object.hasOwn(partial, 'digestAlgorithm') ? partial.digestAlgorithm ?? null : 'sha256',
+    digestAlgorithmVersion: Object.hasOwn(partial, 'digestAlgorithmVersion') ? partial.digestAlgorithmVersion ?? null : '1',
+    contentId: Object.hasOwn(partial, 'contentId') ? partial.contentId ?? null : 'cnt_1',
     projectSlug: partial.projectSlug ?? 'nous',
     lifecycleState: partial.lifecycleState ?? 'promoted',
     promotedAt: partial.promotedAt ?? now,
@@ -546,6 +553,9 @@ test('artifactId soft-fails without lookup; promoted stale stays maySupportClaim
           path: pointer,
           digest,
           sizeBytes,
+          contentId: 'cnt-1',
+          digestAlgorithm: 'sha256',
+          digestAlgorithmVersion: '1',
           lifecycleState: 'promoted',
           promotedAt: old.toISOString(),
           createdAt: old.toISOString(),
@@ -576,6 +586,9 @@ test('artifactId soft-fails without lookup; promoted stale stays maySupportClaim
           path: pointer,
           digest,
           sizeBytes,
+          contentId: 'cnt-1',
+          digestAlgorithm: 'sha256',
+          digestAlgorithmVersion: '1',
           lifecycleState: 'promoted',
           promotedAt: old.toISOString(),
           createdAt: old.toISOString(),
@@ -1039,6 +1052,174 @@ test('resolveCanonicalArtifactPointer fails closed when an ancestor junction esc
     symlinkSync(otherRuntime, join(root, 'projects', 'nous', 'runtime'), 'junction');
     const pointer = `nous://project/nous/runtime/${encodeURIComponent('evidence/final-report.md')}`;
     assert.equal(resolveCanonicalArtifactPointer(root, pointer, 'nous'), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('legacy null content_id verifies matching bytes without claiming content identity', async () => {
+  const root = tempNousRoot();
+  try {
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const result = await inspectEvidence(
+      { artifactId: 'art-1', projectSlug: 'nous', claimClass: 'historical' },
+      {
+        nousRoot: root,
+        artifactRegistry: createArtifactRegistry(root, root),
+        lookupArtifact: async () => promotedRow({
+          path: file.pointer,
+          digest: file.digest,
+          sizeBytes: file.sizeBytes,
+          contentId: null,
+          digestAlgorithm: null,
+          digestAlgorithmVersion: null,
+        }),
+        now: new Date(),
+      },
+    );
+    assert.equal(result.exists, true);
+    assert.equal(result.artifactId, 'art-1');
+    assert.equal(result.maySupportClaim, true);
+    assert.match(result.notes.join(' '), /legacy null content_id: bytes verified without content identity claimed/i);
+    assert.doesNotMatch(result.notes.join(' '), /sha256 v1 claimed/i);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('content-backed lookup with missing joined identity fails closed rather than becoming legacy', async () => {
+  const root = tempNousRoot();
+  try {
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const mapped = mapArtifactDetail({
+      id: 'art-1',
+      project_slug: 'nous',
+      job_id: null,
+      job_type: null,
+      artifact_type: 'canonical_pointer',
+      lifecycle_state: 'promoted',
+      path: file.pointer,
+      content_id: 'cnt_missing',
+      digest: file.digest,
+      size_bytes: file.sizeBytes,
+      content_digest: null,
+      content_size_bytes: null,
+      content_digest_algorithm: null,
+      content_digest_algorithm_version: null,
+      retention_until: null,
+      metadata: { trustLabel: 'inspected_pointer', freshness: 'current' },
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }, []);
+    const result = await inspectEvidence(
+      { artifactId: 'art-1', projectSlug: 'nous', claimClass: 'historical' },
+      {
+        nousRoot: root,
+        artifactRegistry: createArtifactRegistry(root, root),
+        lookupArtifact: async () => mapped,
+        now: new Date(),
+      },
+    );
+    assert.equal(result.exists, false);
+    assert.equal(result.freshness, 'missing');
+    assert.equal(result.maySupportClaim, false);
+    assert.doesNotMatch(result.notes.join(' '), /legacy null content_id/i);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('artifactId algorithm comes from content identity, not a hardcoded default', async () => {
+  const root = tempNousRoot();
+  try {
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const result = await inspectEvidence(
+      { artifactId: 'art-1', projectSlug: 'nous', claimClass: 'historical' },
+      {
+        nousRoot: root,
+        artifactRegistry: createArtifactRegistry(root, root),
+        lookupArtifact: async () => promotedRow({
+          path: file.pointer,
+          digest: file.digest,
+          sizeBytes: file.sizeBytes,
+          contentId: 'cnt_shared',
+          digestAlgorithm: null,
+          digestAlgorithmVersion: null,
+        }),
+      },
+    );
+    assert.equal(result.exists, false);
+    assert.equal(result.freshness, 'missing');
+    assert.match(result.notes.join(' '), /algorithm|content identity/i);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('artifactId with a non-sha256 identity fails closed without treating bytes as verified', async () => {
+  const root = tempNousRoot();
+  try {
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const wrongAlgo = await inspectEvidence(
+      { artifactId: 'art-1', projectSlug: 'nous', claimClass: 'historical' },
+      {
+        nousRoot: root,
+        artifactRegistry: createArtifactRegistry(root, root),
+        lookupArtifact: async () => promotedRow({
+          path: file.pointer,
+          digest: file.digest,
+          sizeBytes: file.sizeBytes,
+          digestAlgorithm: 'md5',
+        }),
+      },
+    );
+    const wrongVersion = await inspectEvidence(
+      { artifactId: 'art-1', projectSlug: 'nous', claimClass: 'historical' },
+      {
+        nousRoot: root,
+        artifactRegistry: createArtifactRegistry(root, root),
+        lookupArtifact: async () => promotedRow({
+          path: file.pointer,
+          digest: file.digest,
+          sizeBytes: file.sizeBytes,
+          digestAlgorithmVersion: '2',
+        }),
+      },
+    );
+    assert.equal(wrongAlgo.exists, false);
+    assert.equal(wrongAlgo.freshness, 'missing');
+    assert.equal(wrongAlgo.maySupportClaim, false);
+    assert.equal(wrongVersion.exists, false);
+    assert.equal(wrongVersion.freshness, 'missing');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('artifactId keeps content identity separate from artifact identity on verified inspect', async () => {
+  const root = tempNousRoot();
+  try {
+    const file = writeCanonicalArtifact(root, 'nous', 'runtime', 'evidence/final-report.md', 'hello\n');
+    const result = await inspectEvidence(
+      { artifactId: 'art-1', projectSlug: 'nous', claimClass: 'historical' },
+      {
+        nousRoot: root,
+        artifactRegistry: createArtifactRegistry(root, root),
+        lookupArtifact: async () => promotedRow({
+          id: 'art-1',
+          path: file.pointer,
+          digest: file.digest,
+          sizeBytes: file.sizeBytes,
+          contentId: 'cnt_shared',
+          digestAlgorithm: 'sha256',
+          digestAlgorithmVersion: '1',
+        }),
+        now: new Date(),
+      },
+    );
+    assert.equal(result.exists, true);
+    assert.equal(result.artifactId, 'art-1');
+    assert.notEqual(result.artifactId, 'cnt_shared');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

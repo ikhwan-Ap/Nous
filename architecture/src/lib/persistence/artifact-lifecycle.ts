@@ -16,11 +16,14 @@ import {
   getPool,
   withClient,
   resolveProjectId,
-  computeFileDigest,
-  getFileSizeBytes,
   computeRetentionUntil,
   type PersistResult,
 } from './executor-persistence-internal.js';
+import {
+  artifactContentIdentityFromDigest,
+  hashArtifactBytes,
+  verifyArtifactContent,
+} from './artifact-content-identity.js';
 import { nousBus } from '../events/bus.js';
 import { appendNousEvent } from '../events/store.js';
 import {
@@ -127,6 +130,72 @@ async function assertArtifactIdentityUnchanged(
 /** Count of newly inserted rows, tolerant of both pg (rowCount) and fake clients (rows). */
 function insertedCountOf(result: any): number {
   return Number(result?.rowCount ?? result?.rows?.length ?? 0);
+}
+
+function readRawArtifactBytes(filePath: string): Buffer | null {
+  try {
+    if (!existsSync(filePath)) return null;
+    return readFileSync(filePath);
+  } catch {
+    return null;
+  }
+}
+
+async function persistArtifactContentIdentity(
+  client: ArtifactQueryClient,
+  projectId: string,
+  digest: string,
+  sizeBytes: number,
+): Promise<string> {
+  const identity = artifactContentIdentityFromDigest(projectId, digest, sizeBytes);
+  // Serialize same digest admissions before mismatch SELECT under READ COMMITTED.
+  await client.query(
+    'SELECT pg_advisory_xact_lock(hashtext($1))',
+    [`nous:artifact-content-identity:v1:${projectId}:${identity.algorithm}:${identity.algorithmVersion}:${identity.digest}`],
+  );
+  const existing = await client.query(
+    `SELECT id, digest_algorithm, digest_algorithm_version, digest, size_bytes
+       FROM artifact_content_identity
+      WHERE project_id = $1
+        AND digest_algorithm = $2
+        AND digest_algorithm_version = $3
+        AND digest = $4`,
+    [projectId, identity.algorithm, identity.algorithmVersion, identity.digest],
+  );
+  if (existing.rows.length > 0) {
+    const match = existing.rows.find((row: any) => Number(row.size_bytes) === sizeBytes);
+    if (!match || existing.rows.some((row: any) => Number(row.size_bytes) !== sizeBytes)) {
+      throw new ArtifactIdentityConflictError();
+    }
+    return String(match.id);
+  }
+  await client.query(
+    `INSERT INTO artifact_content_identity (
+       id, project_id, digest_algorithm, digest_algorithm_version, digest, size_bytes
+     ) VALUES ($1,$2,$3,$4,$5,$6)
+     ON CONFLICT (project_id, digest_algorithm, digest_algorithm_version, digest, size_bytes) DO NOTHING
+     RETURNING id`,
+    [identity.id, projectId, identity.algorithm, identity.algorithmVersion, identity.digest, identity.sizeBytes],
+  );
+  const found = await client.query(
+    `SELECT id, digest_algorithm, digest_algorithm_version, digest, size_bytes
+       FROM artifact_content_identity
+      WHERE project_id = $1
+        AND digest_algorithm = $2
+        AND digest_algorithm_version = $3
+        AND digest = $4
+        AND size_bytes = $5`,
+    [projectId, identity.algorithm, identity.algorithmVersion, identity.digest, identity.sizeBytes],
+  );
+  const row = found.rows[0];
+  if (
+    !row
+    || row.digest_algorithm !== identity.algorithm
+    || row.digest_algorithm_version !== identity.algorithmVersion
+    || row.digest !== identity.digest
+    || Number(row.size_bytes) !== sizeBytes
+  ) throw new ArtifactIdentityConflictError();
+  return String(row.id);
 }
 
 // ── Plan lifecycle ──────────────────────────────────────────────
@@ -305,22 +374,28 @@ async function registerArtifactPointerWithClient(
     if (!resolvedProjectId) throw new Error('project_not_registered');
     const artifactId = input.artifactId ?? `art_${createHash('sha256').update(`${input.projectSlug}\0${input.pointer}\0${input.digest}`).digest('hex').slice(0, 32)}`;
     const metadata = pointerMetadata(input);
+    const contentId = await persistArtifactContentIdentity(
+      client,
+      resolvedProjectId,
+      input.digest,
+      input.byteSize,
+    );
     const inserted = await client.query(
       `INSERT INTO artifact_registry (
          id, project_id, project_slug, job_id, job_type, artifact_type,
-         lifecycle_state, path, digest, size_bytes, retention_until, metadata
-       ) VALUES ($1,$2,$3,$1,'lifecycle','canonical_pointer','promoted',$4,$5,$6,NULL,$7::jsonb)
+         lifecycle_state, path, digest, size_bytes, retention_until, metadata, content_id
+       ) VALUES ($1,$2,$3,$1,'lifecycle','canonical_pointer','promoted',$4,$5,$6,NULL,$7::jsonb,$8)
        ON CONFLICT (id) DO NOTHING
        RETURNING id`,
-      [artifactId, resolvedProjectId, input.projectSlug, input.pointer, input.digest, input.byteSize, JSON.stringify(metadata)],
+      [artifactId, resolvedProjectId, input.projectSlug, input.pointer, input.digest, input.byteSize, JSON.stringify(metadata), contentId],
     );
     const persisted = await client.query(
       `SELECT project_slug, job_id, job_type, artifact_type, lifecycle_state,
-              path, digest, size_bytes, retention_until, metadata
+              path, digest, size_bytes, retention_until, metadata, content_id
        FROM artifact_registry WHERE id = $1`,
       [artifactId],
     );
-    const row = persisted.rows[0];
+    let row = persisted.rows[0];
     const storedMetadata = typeof row?.metadata === 'string' ? JSON.parse(row.metadata) : row?.metadata;
     if (
       !row
@@ -339,6 +414,19 @@ async function registerArtifactPointerWithClient(
       || storedMetadata?.trustLabel !== metadata.trustLabel
       || Object.keys(storedMetadata ?? {}).length !== Object.keys(metadata).length
     ) throw new ArtifactIdentityConflictError();
+    if (row.content_id == null) {
+      const linked = await client.query(
+        `UPDATE artifact_registry SET content_id = $2
+          WHERE id = $1 AND content_id IS NULL
+          RETURNING content_id`,
+        [artifactId, contentId],
+      );
+      row = linked.rows[0] ?? (await client.query(
+        'SELECT content_id FROM artifact_registry WHERE id = $1',
+        [artifactId],
+      )).rows[0];
+    }
+    if (row?.content_id !== contentId) throw new ArtifactIdentityConflictError();
     return { ok: true, artifactId, status: insertedCountOf(inserted) ? 'registered' : 'deduped' };
   } catch (error) {
     return { ok: false, error: boundedRegistrationError(error) };
@@ -424,8 +512,7 @@ function readVerifiedArtifact(nousRoot: string, input: PromotionInput): Buffer |
     if (!stat.isFile() || stat.isSymbolicLink()) return null;
     const bytes = readFileSync(absolute);
     if (bytes.length > 256 * 1024) return null;
-    const digest = createHash('sha256').update(bytes).digest('hex');
-    return digest === input.digest && bytes.length === input.byteSize ? bytes : null;
+    return verifyArtifactContent(bytes, { digest: input.digest, sizeBytes: input.byteSize }) ? bytes : null;
   } catch {
     return null;
   }
@@ -550,7 +637,10 @@ export async function promoteVerifiedArtifact(
       client,
       projectId,
     );
-    if (!registration.ok) throw new Error(registration.error);
+    if (!registration.ok) {
+      if (registration.error === 'artifact_identity_conflict') throw new ArtifactIdentityConflictError();
+      throw new Error(registration.error);
+    }
     const event: EventPersistResult = await appendNousEvent(envelope, { client });
     if (!event.ok) throw new Error(event.error);
     if (event.status === 'deduped') {
@@ -640,8 +730,10 @@ export async function registerPatchBackups(
     for (const pr of patchResults) {
       if (!pr.applied || !pr.reason?.startsWith('backup:')) continue;
       const backupPath = pr.reason.slice('backup:'.length);
-      const digest = computeFileDigest(backupPath);
-      const sizeBytes = getFileSizeBytes(backupPath);
+      const bytes = readRawArtifactBytes(backupPath);
+      const hashed = bytes ? hashArtifactBytes(bytes) : null;
+      const digest = hashed?.digest ?? null;
+      const sizeBytes = hashed?.sizeBytes ?? null;
       const retentionUntil = computeRetentionUntil('patch_backup');
       const identity: ArtifactIdentityInput = {
         projectSlug,
@@ -656,11 +748,16 @@ export async function registerPatchBackups(
 
       await assertArtifactIdentityUnchanged(client, artifactId, identity);
 
+      if (!projectId) throw new Error('project_not_registered');
+      const contentId = digest != null && sizeBytes != null
+        ? await persistArtifactContentIdentity(client, projectId, digest, sizeBytes)
+        : null;
+
       const inserted = await client.query(
-        `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata)
-         VALUES ($1, $2, $3, $4, $5, 'patch_backup', 'generated', $6, $7, $8, $9, $10::jsonb)
+        `INSERT INTO artifact_registry (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata, content_id)
+         VALUES ($1, $2, $3, $4, $5, 'patch_backup', 'generated', $6, $7, $8, $9, $10::jsonb, $11)
          ON CONFLICT (id) DO NOTHING`,
-        [artifactId, projectId, projectSlug, jobId, 'executor_jobs', backupPath, digest, sizeBytes, retentionUntil, JSON.stringify({ source_file: pr.path, job_table: 'executor_jobs' })],
+        [artifactId, projectId, projectSlug, jobId, 'executor_jobs', backupPath, digest, sizeBytes, retentionUntil, JSON.stringify({ source_file: pr.path, job_table: 'executor_jobs' }), contentId],
       );
       if (insertedCountOf(inserted) === 0) continue; // Exact retry — registry row already present.
 

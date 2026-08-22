@@ -4,11 +4,14 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  ARTIFACT_DETAIL_SQL,
   ARTIFACT_EVENT_SELECT_COLUMNS,
   ARTIFACT_LIST_SELECT_COLUMNS,
   buildArtifactListQuery,
+  getArtifactDetail,
   mapArtifactDetail,
 } from '../artifact-query.js';
+import { __setPoolForTesting } from '../executor-persistence-internal.js';
 
 /** Resolve from this file so tests pass whether cwd is repo root or architecture/. */
 const MIGRATIONS_DIR = fileURLToPath(
@@ -209,4 +212,104 @@ test('artifact detail mapper returns stable nulls for absent optional metadata',
     metadata: {},
     createdAt: '2026-08-17T00:00:00.000Z',
   });
+});
+
+test('getArtifactDetail left joins content identity through artifact_registry.content_id', async () => {
+  const queries: string[] = [];
+  __setPoolForTesting({
+    connect: async () => ({
+      query: async (sql: string) => {
+        queries.push(sql.replace(/\s+/g, ' ').trim());
+        return sql.includes('artifact_registry') ? { rows: [] } : { rows: [] };
+      },
+      release() {},
+    }),
+  } as any);
+  try {
+    assert.equal(await getArtifactDetail('art_1'), null);
+    assert.match(
+      ARTIFACT_DETAIL_SQL.replace(/\s+/g, ' '),
+      /FROM artifact_registry ar LEFT JOIN artifact_content_identity aci ON aci\.id = ar\.content_id AND aci\.project_id = ar\.project_id/i,
+    );
+    assert.match(
+      queries[0],
+      /FROM artifact_registry ar LEFT JOIN artifact_content_identity aci ON aci\.id = ar\.content_id AND aci\.project_id = ar\.project_id/i,
+    );
+  } finally {
+    __setPoolForTesting(null);
+  }
+});
+
+test('content-backed detail maps authoritative joined digest, size, and algorithm', () => {
+  const contentDigest = 'b'.repeat(64);
+  const detail = mapArtifactDetail({
+    id: 'art_1',
+    project_slug: 'nous',
+    job_id: 'job_1',
+    job_type: 'lifecycle',
+    artifact_type: 'canonical_pointer',
+    lifecycle_state: 'promoted',
+    path: 'nous://project/nous/runtime/evidence%2Freport.md',
+    content_id: 'cnt_1',
+    digest: 'a'.repeat(64),
+    size_bytes: 1,
+    content_digest: contentDigest,
+    content_size_bytes: 42,
+    content_digest_algorithm: 'sha256',
+    content_digest_algorithm_version: '1',
+    retention_until: null,
+    metadata: {},
+    created_at: '2026-08-17T00:00:00.000Z',
+    updated_at: '2026-08-17T00:00:00.000Z',
+  }, []);
+  const inspectRow = detail as typeof detail & {
+    contentId: string | null;
+    digestAlgorithm: string | null;
+    digestAlgorithmVersion: string | null;
+  };
+  assert.equal(detail.digest, contentDigest);
+  assert.equal(detail.sizeBytes, 42);
+  assert.equal(inspectRow.contentId, 'cnt_1');
+  assert.equal(inspectRow.digestAlgorithm, 'sha256');
+  assert.equal(inspectRow.digestAlgorithmVersion, '1');
+});
+
+test('true legacy null content_id keeps registry digest and makes no identity claim', () => {
+  const detail = mapArtifactDetail({
+    id: 'art_legacy', project_slug: 'nous', job_id: null, job_type: null,
+    artifact_type: 'manual', lifecycle_state: 'promoted', path: 'nous://project/nous/runtime/evidence%2Flegacy.md',
+    content_id: null, digest: 'a'.repeat(64), size_bytes: 42,
+    retention_until: null, metadata: {}, created_at: '2026-08-17T00:00:00.000Z', updated_at: '2026-08-17T00:00:00.000Z',
+  }, []);
+  const inspectRow = detail as typeof detail & {
+    contentId: string | null;
+    digestAlgorithm: string | null;
+    digestAlgorithmVersion: string | null;
+  };
+  assert.equal(detail.digest, 'a'.repeat(64));
+  assert.equal(detail.sizeBytes, 42);
+  assert.equal(inspectRow.contentId, null);
+  assert.equal(inspectRow.digestAlgorithm, null);
+  assert.equal(inspectRow.digestAlgorithmVersion, null);
+});
+
+test('content-backed detail with missing joined identity never falls back to registry digest', () => {
+  const detail = mapArtifactDetail({
+    id: 'art_dangling', project_slug: 'nous', job_id: null, job_type: null,
+    artifact_type: 'canonical_pointer', lifecycle_state: 'promoted', path: 'nous://project/nous/runtime/evidence%2Fdangling.md',
+    content_id: 'cnt_missing', digest: 'a'.repeat(64), size_bytes: 42,
+    content_digest: null, content_size_bytes: null,
+    content_digest_algorithm: null, content_digest_algorithm_version: null,
+    retention_until: null, metadata: {}, created_at: '2026-08-17T00:00:00.000Z', updated_at: '2026-08-17T00:00:00.000Z',
+  }, []);
+  const inspectRow = detail as typeof detail & {
+    contentId: string | null;
+    digestAlgorithm: string | null;
+    digestAlgorithmVersion: string | null;
+  };
+  assert.equal(inspectRow.contentId, 'cnt_missing');
+  assert.equal(detail.digest, null);
+  assert.equal(detail.sizeBytes, null);
+  assert.equal(inspectRow.digestAlgorithm, null);
+  assert.equal(inspectRow.digestAlgorithmVersion, null);
 });

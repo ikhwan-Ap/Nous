@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -22,6 +23,7 @@ type EventRow = { id: string; params: unknown[] };
 type Snapshot = {
   registry: Map<string, RegistryRow>;
   events: Map<string, EventRow>;
+  content: Map<string, RegistryRow>;
 };
 
 type FakeOptions = {
@@ -31,7 +33,7 @@ type FakeOptions = {
 };
 
 function createFakePool(options: FakeOptions = {}) {
-  const committed: Snapshot = { registry: new Map(), events: new Map() };
+  const committed: Snapshot = { registry: new Map(), events: new Map(), content: new Map() };
   let pending: Snapshot | null = null;
   let sequence = 1;
   let connectCount = 0;
@@ -52,10 +54,12 @@ function createFakePool(options: FakeOptions = {}) {
           calls.push(normalized);
           queryParams.push(params);
           const active = () => pending ?? committed;
+          if (/pg_advisory_xact_lock/.test(normalized)) return { rows: [] };
           if (normalized === 'BEGIN') {
             pending = {
               registry: new Map(committed.registry),
               events: new Map(committed.events),
+              content: new Map(committed.content),
             };
             return { rows: [] };
           }
@@ -64,6 +68,7 @@ function createFakePool(options: FakeOptions = {}) {
             if (!pending) throw new Error('commit_without_begin');
             committed.registry = pending.registry;
             committed.events = pending.events;
+            committed.content = pending.content;
             pending = null;
             return { rows: [] };
           }
@@ -76,6 +81,32 @@ function createFakePool(options: FakeOptions = {}) {
           }
           if (normalized.startsWith('INSERT INTO projects')) {
             throw new Error('project_insert_forbidden');
+          }
+          if (normalized.startsWith('INSERT INTO artifact_content_identity')) {
+            const digest = String(params[4]);
+            const existing = [...active().content.values()].find(
+              (row) => row.project_id === params[1] && row.digest_algorithm === params[2]
+                && row.digest_algorithm_version === params[3] && row.digest === digest
+                && Number(row.size_bytes) === Number(params[5]),
+            );
+            if (existing) return { rows: [] };
+            const row = {
+              id: String(params[0]),
+              project_id: params[1],
+              digest_algorithm: params[2],
+              digest_algorithm_version: params[3],
+              digest,
+              size_bytes: params[5],
+            };
+            active().content.set(row.id, row);
+            return { rows: [{ id: row.id }] };
+          }
+          if (normalized.startsWith('SELECT') && normalized.includes('FROM artifact_content_identity')) {
+            const rows = [...active().content.values()].filter(
+              (item) => item.project_id === params[0] && item.digest_algorithm === params[1]
+                && item.digest_algorithm_version === params[2] && item.digest === params[3],
+            );
+            return { rows };
           }
           if (normalized.startsWith('INSERT INTO artifact_registry')) {
             const id = String(params[0]);
@@ -93,12 +124,23 @@ function createFakePool(options: FakeOptions = {}) {
               size_bytes: params[5],
               retention_until: null,
               metadata: params[6],
+              content_id: params[7],
             });
             return { rows: [{ id }] };
           }
           if (normalized.startsWith('SELECT project_slug, job_id, job_type, artifact_type')) {
             const row = active().registry.get(String(params[0]));
             return { rows: row ? [row] : [] };
+          }
+          if (normalized.startsWith('UPDATE artifact_registry SET content_id')) {
+            const row = active().registry.get(String(params[0]));
+            if (!row || row.content_id != null) return { rows: [] };
+            row.content_id = params[1];
+            return { rows: [{ content_id: row.content_id }] };
+          }
+          if (normalized.startsWith('SELECT content_id FROM artifact_registry WHERE id')) {
+            const row = active().registry.get(String(params[0]));
+            return { rows: row ? [{ content_id: row.content_id }] : [] };
           }
           if (normalized.startsWith('INSERT INTO nous_events')) {
             if (options.eventError) throw new Error(options.eventError);
@@ -173,11 +215,15 @@ function artifactOnDisk(): { root: string; input: PromotionInput; abs: string } 
 }
 
 function assertTransactionOrder(calls: string[]) {
-  assert.deepEqual(calls.slice(0, 7), [
+  assert.deepEqual(calls.slice(0, 11), [
     'BEGIN',
     'SELECT id FROM projects WHERE slug = $1 LIMIT 1',
-    'INSERT INTO artifact_registry ( id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata ) VALUES ($1,$2,$3,$1,\'lifecycle\',\'canonical_pointer\',\'promoted\',$4,$5,$6,NULL,$7::jsonb) ON CONFLICT (id) DO NOTHING RETURNING id',
-    'SELECT project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata FROM artifact_registry WHERE id = $1',
+    'SELECT pg_advisory_xact_lock(hashtext($1))',
+    'SELECT id, digest_algorithm, digest_algorithm_version, digest, size_bytes FROM artifact_content_identity WHERE project_id = $1 AND digest_algorithm = $2 AND digest_algorithm_version = $3 AND digest = $4',
+    'INSERT INTO artifact_content_identity ( id, project_id, digest_algorithm, digest_algorithm_version, digest, size_bytes ) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (project_id, digest_algorithm, digest_algorithm_version, digest, size_bytes) DO NOTHING RETURNING id',
+    'SELECT id, digest_algorithm, digest_algorithm_version, digest, size_bytes FROM artifact_content_identity WHERE project_id = $1 AND digest_algorithm = $2 AND digest_algorithm_version = $3 AND digest = $4 AND size_bytes = $5',
+    'INSERT INTO artifact_registry ( id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata, content_id ) VALUES ($1,$2,$3,$1,\'lifecycle\',\'canonical_pointer\',\'promoted\',$4,$5,$6,NULL,$7::jsonb,$8) ON CONFLICT (id) DO NOTHING RETURNING id',
+    'SELECT project_slug, job_id, job_type, artifact_type, lifecycle_state, path, digest, size_bytes, retention_until, metadata, content_id FROM artifact_registry WHERE id = $1',
     'INSERT INTO nous_events ( idempotency_key, host_event_id, project_id, event_type, event_class, source, subject_type, subject_id, task_id, run_id, session_id, causation_id, correlation_id, generation, trust_level, payload, occurred_at, received_at, created_at ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,COALESCE($17::timestamptz,NOW()),COALESCE($18::timestamptz,NOW()),COALESCE($18::timestamptz,NOW())) ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id',
     'COMMIT',
   ]);
@@ -509,6 +555,104 @@ test('event payload is exact bounded promotion metadata and excludes raw content
     assert.ok(registry);
     assert.equal(registry.project_id, 'project-uuid-1');
     assert.equal(registry.project_slug, disk.input.projectSlug);
+  } finally {
+    rmSync(disk.root, { recursive: true, force: true });
+  }
+});
+
+test('promoteVerifiedArtifact hashes invalid utf8 as raw bytes and records content identity separately', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'nous-promotion-raw-'));
+  const rel = 'evidence/binary.bin';
+  const contents = Buffer.from([0xff, 0xfe, 0x00, 0x80, 0xfd]);
+  const abs = join(root, 'projects', 'proj', 'runtime', ...rel.split('/'));
+  mkdirSync(dirname(abs), { recursive: true });
+  writeFileSync(abs, contents);
+  const utf8Digest = createHash('sha256').update(contents.toString('utf8')).digest('hex');
+  const rawDigest = createHash('sha256').update(contents).digest('hex');
+  const pool = createFakePool({ projectId: 'project-uuid-1' });
+  try {
+    const result = await promoteVerifiedArtifact({
+      nousRoot: root,
+      projectId: 'project-uuid-1',
+      projectSlug: 'proj',
+      artifactId: 'art-verified-raw',
+      pointer: `nous://project/proj/runtime/${encodeURIComponent(rel)}`,
+      digest: rawDigest,
+      byteSize: contents.byteLength,
+      artifactClass: 'canonical_report',
+      freshness: 'current',
+      eventId: 'artifact-promotion-raw',
+    }, pool);
+    assert.equal(result.ok, true);
+    assert.notEqual(rawDigest, utf8Digest);
+    assert.equal(pool.snapshot().content.size, 1);
+    const content = [...pool.snapshot().content.values()][0];
+    assert.equal(content.digest, rawDigest);
+    assert.notEqual(content.digest, utf8Digest);
+    assert.equal(content.size_bytes, contents.byteLength);
+    assert.equal(content.digest_algorithm, 'sha256');
+    assert.equal(content.digest_algorithm_version, '1');
+    assert.notEqual(content.id, 'art-verified-raw');
+    assert.notEqual(content.id, 'artifact-promotion-raw');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('matching bytes reuse one content identity while artifact, event, and run ids stay separate', async () => {
+  const disk = artifactOnDisk();
+  const copyRel = 'evidence/copy.md';
+  const copyAbs = join(disk.root, 'projects', 'proj', 'runtime', ...copyRel.split('/'));
+  mkdirSync(dirname(copyAbs), { recursive: true });
+  writeFileSync(copyAbs, readFileSync(disk.abs));
+  const pool = createFakePool({ projectId: 'project-uuid-1' });
+  try {
+    const first = await promoteVerifiedArtifact(disk.input, pool);
+    const second = await promoteVerifiedArtifact({
+      ...disk.input,
+      artifactId: 'art-verified-2',
+      pointer: `nous://project/proj/runtime/${encodeURIComponent(copyRel)}`,
+      eventId: 'artifact-promotion-2',
+    }, pool);
+    assert.equal(first.ok, true);
+    assert.equal(second.ok, true);
+    assert.equal(pool.snapshot().registry.size, 2);
+    assert.equal(pool.snapshot().events.size, 2);
+    assert.equal(pool.snapshot().content.size, 1);
+    const contentId = [...pool.snapshot().content.keys()][0];
+    assert.equal(pool.snapshot().registry.has(contentId), false);
+    assert.equal(pool.snapshot().events.has(contentId), false);
+    assert.notEqual(disk.input.artifactId, disk.input.eventId);
+    assert.notEqual(contentId, disk.input.artifactId);
+    assert.notEqual(contentId, disk.input.eventId);
+  } finally {
+    rmSync(disk.root, { recursive: true, force: true });
+  }
+});
+
+test('digest match with size mismatch fails closed and publishes neither pointer nor event', async () => {
+  const disk = artifactOnDisk();
+  const pool = createFakePool({ projectId: 'project-uuid-1' });
+  try {
+    const first = await promoteVerifiedArtifact(disk.input, pool);
+    assert.equal(first.ok, true);
+    const existing = [...pool.snapshot().content.values()][0];
+    existing.size_bytes = Number(existing.size_bytes) + 1;
+    const copyRel = 'evidence/copy.md';
+    const copyAbs = join(disk.root, 'projects', 'proj', 'runtime', ...copyRel.split('/'));
+    mkdirSync(dirname(copyAbs), { recursive: true });
+    writeFileSync(copyAbs, readFileSync(disk.abs));
+    const second = await promoteVerifiedArtifact({
+      ...disk.input,
+      artifactId: 'art-verified-2',
+      pointer: `nous://project/proj/runtime/${encodeURIComponent(copyRel)}`,
+      eventId: 'artifact-promotion-2',
+    }, pool);
+    assert.deepEqual(second, { ok: false, error: 'artifact_identity_conflict' });
+    assert.equal(pool.snapshot().registry.size, 1);
+    assert.equal(pool.snapshot().events.size, 1);
+    assert.equal(pool.snapshot().content.size, 1);
+    assert.equal(pool.calls.at(-1), 'ROLLBACK');
   } finally {
     rmSync(disk.root, { recursive: true, force: true });
   }
