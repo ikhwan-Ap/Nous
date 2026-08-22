@@ -11,6 +11,8 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -699,6 +701,24 @@ test('preparedDigest is sha256 of final complete raw graph.json bytes', () => {
   });
   assert.equal(r.ok, true);
   if (r.ok) assert.equal(r.preparedDigest, expected);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('bundle reuse is idempotent and re-arms the reclaim grace window', () => {
+  const root = mkdtempSync(join(tmpdir(), 'g2-reuse-'));
+  const fp = 'c'.repeat(64);
+  const bytes = Buffer.from('{"nodes":[{"id":"n1"}],"links":[]}\n');
+  const path = join(root, 'projects', 'slug', 'runtime', 'graphify', 'bundles', fp, 'graph.json');
+  const first = writePreparedBundle({ nousRoot: root, registeredProjectSlug: 'slug', preparedFingerprint: fp, graphJsonBytes: bytes });
+  assert.equal(first.ok, true);
+  // Age the bundle past any reclaim grace, then re-prepare identical bytes.
+  const old = new Date(Date.now() - 6 * 60 * 60 * 1000);
+  utimesSync(path, old, old);
+  const reused = writePreparedBundle({ nousRoot: root, registeredProjectSlug: 'slug', preparedFingerprint: fp, graphJsonBytes: bytes });
+  assert.equal(reused.ok, true);
+  if (reused.ok && first.ok) assert.equal(reused.preparedDigest, first.preparedDigest);
+  assert.equal(readFileSync(path).equals(bytes), true);
+  assert.ok(statSync(path).mtimeMs > old.getTime() + 60_000, 'reuse must refresh mtime so the bundle is not age-reclaimed mid-flight');
   rmSync(root, { recursive: true, force: true });
 });
 

@@ -173,44 +173,96 @@ function defaultReplaceCanonical(args: { canonicalPath: string; bytes: Buffer })
 export const GRAPHIFY_PRUNE_MAX_ENTRIES = 500;
 
 /**
- * Grace before an unreferenced bundle may be reclaimed. G2 writes bundles with
- * no transaction and no advisory lock (`writePreparedBundle`), and this prune
- * necessarily runs after COMMIT — which is exactly when the transaction-scoped
- * advisory lock is released. So a concurrent prepare can land a bundle that this
- * run's snapshot cannot know about. The grace does not make that race impossible,
- * only unlikely and recoverable: a prepare would have to outlive the whole window,
- * and a bundle reclaimed anyway is not lost work — the next publication reads a
- * missing `graph.json`, fails closed as `graphify_bundle_unreadable` with no state
- * advanced, and G2 deterministically re-prepares the same bytes.
+ * Grace before an unreferenced bundle may be reclaimed. Liveness is decided by
+ * the committed receipts read in `collectLiveBundleRefs`, so the grace now covers
+ * only the narrow window in which a bundle exists on disk but its receipt is not
+ * yet committed (or was committed after this run's sweep). It is a second line of
+ * defence, not the reference.
  *
- * ponytail: mtime is inferred liveness, not a reference. Ceiling — a prepare
- * stalled longer than the window is reclaimed and must be redone. Upgrade path:
- * durable digest→bundle references (retained `prepared_fingerprint` history or a
- * bundle reference table) so the prune consults recorded references instead of
- * inferring reachability from file timestamps.
+ * ponytail: the sweep + grace pair does not make the prune provably race-free.
+ * Ceiling — a prepare that reuses an existing aged bundle and stalls past the
+ * window before committing its receipt can still be reclaimed. `writePreparedBundle`
+ * refreshes mtime on reuse to shrink that window, but it is defence-in-depth, not
+ * the correctness condition. Upgrade path: a durable bundle reference table
+ * written in the same transaction as the receipt, so reachability is read rather
+ * than inferred from timestamps at all.
  */
 export const GRAPHIFY_PRUNE_GRACE_MS = 60 * 60 * 1000;
 
+/**
+ * Bounded live receipts read per prune. `graphify_build_state` is keyed by
+ * lifecycle project while `bundles/` is keyed by slug, so several projects share
+ * one directory and every live receipt in the table is a potential reference.
+ * More rows than this and the prune fails closed rather than guessing.
+ */
+export const GRAPHIFY_PRUNE_MAX_LIVE_REFS = 500;
+
 type PruneScope = {
   bundlesDir: string;
-  keepFingerprint: string;
+  keepFingerprints: ReadonlySet<string>;
   keepDigests: ReadonlySet<string>;
 };
 
 /**
+ * Read every currently live bundle reference across all projects: each row's
+ * unconsumed prepared receipt plus its published digest. Returns `null` —
+ * meaning "prune nothing" — on any query failure or once the bounded row cap is
+ * exceeded, so uncertainty never authorises a delete. Runs after COMMIT on the
+ * same connection but outside the transaction, so it can never roll back or
+ * alter the publication that already succeeded.
+ */
+async function collectLiveBundleRefs(
+  client: QueryClient,
+): Promise<{ fingerprints: Set<string>; digests: Set<string> } | null> {
+  let rows: Record<string, unknown>[];
+  try {
+    const live = await client.query(
+      `SELECT prepared_fingerprint, prepared_digest, last_published_digest
+         FROM graphify_build_state
+        WHERE prepared_fingerprint IS NOT NULL
+           OR prepared_digest IS NOT NULL
+           OR last_published_digest IS NOT NULL
+        LIMIT $1`,
+      [GRAPHIFY_PRUNE_MAX_LIVE_REFS + 1],
+    );
+    rows = live.rows ?? [];
+  } catch {
+    return null;
+  }
+  if (rows.length > GRAPHIFY_PRUNE_MAX_LIVE_REFS) return null;
+  const fingerprints = new Set<string>();
+  const digests = new Set<string>();
+  for (const row of rows) {
+    for (const [key, sink] of [
+      ['prepared_fingerprint', fingerprints],
+      ['prepared_digest', digests],
+      ['last_published_digest', digests],
+    ] as const) {
+      const value = row[key];
+      if (value === null || value === undefined) continue;
+      if (typeof value !== 'string' || !SHA256_RE.test(value.trim())) return null;
+      sink.add(value.trim());
+    }
+  }
+  return { fingerprints, digests };
+}
+
+/**
  * Reclaim stale worker-owned bundle directories after a committed publication.
  *
- * There is no stored digest→bundle mapping (`prepared_fingerprint` is nulled by
- * the same UPDATE that advances `last_published_digest`), so a bundle's identity
- * is READ from its own bytes: a prepared digest is by definition the sha256 of a
- * bundle's `graph.json`. A directory is removed only when it is provably none of
- * the referenced bundles and provably worker-owned:
+ * References come from `collectLiveBundleRefs`: every live receipt across the
+ * whole table, because build state is keyed by lifecycle project while `bundles/`
+ * is keyed by slug. A bundle's identity is additionally READ from its own bytes —
+ * a prepared digest is by definition the sha256 of a bundle's `graph.json` — so a
+ * bundle stays protected by digest even after its own fingerprint was nulled.
+ * A directory is removed only when it is provably none of the referenced bundles
+ * and provably worker-owned:
  *   - `bundles/` is derived from nousRoot + normalized slug, never a caller path;
  *   - `lstat` says both entries are real, non-symlink dir/file (Dirent flags are
  *     not trusted: before libuv 1.49 a Windows junction reports isDirectory());
  *   - its name is a 64-char lowercase hex fingerprint this worker would write;
  *   - it contains exactly `graph.json` and nothing else;
- *   - neither its name nor its content digest is referenced;
+ *   - neither its name nor its content digest is referenced by ANY live receipt;
  *   - its bytes settled longer ago than any prepare could still be in flight.
  * Anything unrecognized is preserved. Cleanup never fails the publication: the
  * transaction is already committed and disk reclamation is not authority.
@@ -224,7 +276,7 @@ function pruneStaleBundles(args: PruneScope & { nowMs: number }): void {
   }
   if (entries.length > GRAPHIFY_PRUNE_MAX_ENTRIES) return;
   for (const entry of entries) {
-    if (!SHA256_RE.test(entry.name) || entry.name === args.keepFingerprint) continue;
+    if (!SHA256_RE.test(entry.name) || args.keepFingerprints.has(entry.name)) continue;
     const dir = join(args.bundlesDir, entry.name);
     try {
       const dirStat = lstatSync(dir);
@@ -264,8 +316,6 @@ export async function publishPreparedGraphify(
   const reconcile = opts.reconcile ?? reconcileCore;
   const replaceCanonical = opts.replaceCanonical ?? defaultReplaceCanonical;
   const now = opts.now ?? (() => new Date());
-
-  let prune: PruneScope | undefined;
 
   const tx = await withNousEventClient(async (client): Promise<GraphifyPublishResult> => {
     await client.query('BEGIN');
@@ -433,20 +483,38 @@ export async function publishPreparedGraphify(
       if ((advanced.rows ?? []).length !== 1) fail('graphify_publish_state_conflict');
 
       await client.query('COMMIT');
-      // Reclaim is deferred past this try/catch: its `catch` performs ROLLBACK +
-      // canonical restore, which are only correct before COMMIT.
-      prune = {
-        bundlesDir: join(graphifyDir, 'bundles'),
-        keepFingerprint: preparedFingerprint,
-        keepDigests: new Set(lastPublishedDigest ? [preparedDigest, lastPublishedDigest] : [preparedDigest]),
-      };
-      return {
+      // Past COMMIT nothing may compensate: drop the canonical restore so the
+      // catch below can never revert published bytes.
+      restore = null;
+      const published: GraphifyPublishResult = {
         ok: true,
         status: 'published',
         workUnits: candidate.eventCount,
         cursorLastEventId: candidate.lastEventId === '0' ? cursor : candidate.lastEventId,
         digest: preparedDigest,
       };
+      // Reclaim runs here — after COMMIT, still on this connection so live
+      // references are readable — but is fully contained: any failure leaves
+      // the committed publication and its result untouched.
+      try {
+        const live = await collectLiveBundleRefs(client);
+        if (live) {
+          // This row's own references: the UPDATE above nulled the receipt, so
+          // the sweep can no longer see them.
+          live.fingerprints.add(preparedFingerprint);
+          live.digests.add(preparedDigest);
+          if (lastPublishedDigest) live.digests.add(lastPublishedDigest);
+          pruneStaleBundles({
+            bundlesDir: join(graphifyDir, 'bundles'),
+            keepFingerprints: live.fingerprints,
+            keepDigests: live.digests,
+            nowMs: now().getTime(),
+          });
+        }
+      } catch {
+        /* reclamation is never authority; the publication already committed */
+      }
+      return published;
     } catch (error) {
       await client.query('ROLLBACK').catch(() => undefined);
       restore?.();
@@ -454,17 +522,7 @@ export async function publishPreparedGraphify(
     }
   }, databaseUrl, opts.client);
 
-  if (tx.ok) {
-    if (prune) {
-      pruneStaleBundles({
-        bundlesDir: prune.bundlesDir,
-        keepFingerprint: prune.keepFingerprint,
-        keepDigests: prune.keepDigests,
-        nowMs: now().getTime(),
-      });
-    }
-    return tx.value;
-  }
+  if (tx.ok) return tx.value;
   return {
     ok: false,
     error: STABLE_PUBLISH_ERRORS.has(tx.error) ? tx.error : 'graphify_publish_failed',
