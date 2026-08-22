@@ -159,10 +159,16 @@ export function ArtifactsPage() {
     return () => listAbortRef.current?.abort();
   }, [loadArtifacts]);
 
-  // Reset detail/selection safely on project change: a stale detail from the
-  // prior project scope must not survive the switch. Bumping the generation
-  // also invalidates any in-flight detail fetch from the old project.
+  // Reset list, detail, and selection on project change. The list must be
+  // cleared too, not just the detail: the catch below deliberately preserves
+  // prior rows through a transient failure, so leaving them in place across a
+  // switch would render project A's artifacts under project B whenever B's
+  // fetch fails. Rows and their query verdict are dropped together, so an empty
+  // list can never inherit the previous project's status. Bumping the
+  // generation invalidates any in-flight detail fetch from the old project.
   useEffect(() => {
+    setArtifacts([]);
+    setQueryStatus('loading');
     setDetail(null);
     setShowDetail(false);
     setDetailError('');
@@ -325,7 +331,6 @@ export function ArtifactsPage() {
                     return (
                       <tr
                         key={art.id}
-                        aria-selected={isSelected}
                         className={`border-b hover:bg-muted/50 ${isSelected ? 'bg-muted/60' : ''}`}
                       >
                         <td className="p-2 font-mono text-xs">{art.id.slice(0, 12)}…</td>
