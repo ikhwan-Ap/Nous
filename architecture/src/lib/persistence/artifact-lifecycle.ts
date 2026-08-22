@@ -550,7 +550,17 @@ export async function registerArtifactPointer(
   }
 }
 
-function canonicalArtifactPath(nousRoot: string, projectSlug: string, pointer: string): string | null {
+/**
+ * Map a canonical `nous://project/<slug>/(runtime|nous-workspace)/<encoded>`
+ * pointer to its contained absolute filesystem path, or null if the pointer is
+ * malformed, belongs to another project, or escapes the project root.
+ *
+ * Exported because artifact_registry.path stores this URI verbatim for
+ * canonical_pointer rows, so any consumer that needs the BYTES (the payload
+ * janitor) must decode it through exactly this function. A second decoder
+ * would be a second containment policy, and the two would drift.
+ */
+export function canonicalArtifactPath(nousRoot: string, projectSlug: string, pointer: string): string | null {
   if (!isCanonicalProjectPointer(pointer, projectSlug)) return null;
   const prefix = `nous://project/${projectSlug}/`;
   const match = /^(runtime|nous-workspace)\/([^?#]+)$/.exec(pointer.slice(prefix.length));
