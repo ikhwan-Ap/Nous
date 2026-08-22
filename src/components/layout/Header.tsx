@@ -17,7 +17,7 @@ import { switchProjectWithConfirm } from '@/lib/lifecycle';
 import { useAppStore } from '@/stores/appStore';
 import { getPageMeta } from '@/config';
 import type { ProjectListResponse } from '@/types';
-import { SHELL_HEADER_HEIGHT, SHELL_PANE_INSET } from '@/lib/shell-design';
+import { SHELL_HEADER_HEIGHT, SHELL_PANE_INSET, headerHeadingLevel } from '@/lib/shell-design';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 
@@ -43,6 +43,8 @@ export function Header() {
   }, []);
 
   const meta = getPageMeta(location.pathname);
+  // Pages that own an <h1> keep it; the header steps down to <h2> there.
+  const HeadingTag = motion[headerHeadingLevel(location.pathname)];
 
   const handleRefresh = () => {
     queryClient.invalidateQueries();
@@ -68,7 +70,7 @@ export function Header() {
     >
       <div className="flex min-w-0 items-center gap-4">
         <div className="min-w-0">
-          <motion.h1
+          <HeadingTag
             key={meta.title}
             initial={{ opacity: 0, y: -5 }}
             animate={{ opacity: 1, y: 0 }}
@@ -76,7 +78,7 @@ export function Header() {
             className="truncate text-sm font-semibold text-foreground"
           >
             {meta.title}
-          </motion.h1>
+          </HeadingTag>
           {meta.subtitle && (
             <motion.p
               key={meta.subtitle}

@@ -3,12 +3,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { describe } from 'node:test';
 import {
+  ROUTES_WITH_PAGE_HEADING,
   SHELL_HEADER_HEIGHT,
   SHELL_MIN_WIDTH,
   SHELL_PANE_INSET,
   SHELL_SIDEBAR_COLLAPSED,
   SHELL_SIDEBAR_EXPANDED,
   describeNavItem,
+  headerHeadingLevel,
   shouldCollapseSidebar,
   shouldShowNarrowViewportNotice,
 } from './shell-design';
@@ -171,6 +173,63 @@ describe('navigation accessibility', () => {
     assert.match(sidebar(), /<nav\s+aria-label="[^"]+"/s);
     assert.doesNotMatch(sidebar(), /<motion\.aside\s+aria-label=/s);
     assert.match(layout(), /<main[^>]*aria-label=|aria-labelledby=/s);
+  });
+});
+
+describe('one document heading per route', () => {
+  test('the header yields h1 to routes whose page owns one', () => {
+    // RED: the header rendered an unconditional h1, so '/', '/tasks',
+    // '/control-room', and the 404 shipped two competing document headings.
+    assert.equal(headerHeadingLevel('/'), 'h2');
+    assert.equal(headerHeadingLevel('/tasks'), 'h2');
+    assert.equal(headerHeadingLevel('/control-room'), 'h2');
+  });
+
+  test('the header stays h1 where no page heading exists', () => {
+    for (const path of ['/chat', '/health', '/alerts', '/storage', '/graphify', '/artifacts', '/smoke']) {
+      assert.equal(headerHeadingLevel(path), 'h1', `${path} has no page h1; header must supply it`);
+    }
+  });
+
+  test('an unmatched path defers to the 404 page heading', () => {
+    // NotFound renders its own h1 for anything the router does not match.
+    assert.equal(headerHeadingLevel('/nonexistent'), 'h2');
+    assert.equal(headerHeadingLevel('/tasks/deep/link'), 'h2', 'nested route still renders the tasks page');
+  });
+
+  test('Header renders the level as a tag instead of hardcoding h1', () => {
+    const source = header();
+    assert.match(source, /headerHeadingLevel/);
+    assert.doesNotMatch(source, /motion\.h1/, 'heading tag must be route-derived');
+  });
+
+  test('the declared page-heading routes match the actual page sources', () => {
+    // Drift guard: keeps ROUTES_WITH_PAGE_HEADING honest without importing TSX.
+    const pageFor: Record<string, string> = {
+      '/': 'DashboardPage.tsx',
+      '/chat': 'ChatPage.tsx',
+      '/tasks': 'tasks/index.tsx',
+      '/health': 'health/index.tsx',
+      '/alerts': 'alerts/index.tsx',
+      '/storage': 'storage/index.tsx',
+      '/graphify': 'graphify/index.tsx',
+      '/artifacts': 'artifacts/index.tsx',
+      '/smoke': 'smoke/index.tsx',
+      '/control-room': 'control-room/index.tsx',
+    };
+
+    for (const [path, file] of Object.entries(pageFor)) {
+      const source = readFileSync(join(root, 'src', 'pages', ...file.split('/')), 'utf8');
+      const ownsHeading = /<h1[\s>]/.test(source);
+      assert.equal(
+        ROUTES_WITH_PAGE_HEADING.has(path),
+        ownsHeading,
+        `${file} ${ownsHeading ? 'renders' : 'does not render'} an h1; ROUTES_WITH_PAGE_HEADING disagrees for ${path}`,
+      );
+    }
+
+    const notFound = readFileSync(join(root, 'src', 'pages', 'NotFound.tsx'), 'utf8');
+    assert.match(notFound, /<h1[\s>]/, 'the 404 page must own its heading for the fallback to be correct');
   });
 });
 

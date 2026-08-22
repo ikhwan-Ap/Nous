@@ -15,6 +15,41 @@ export function shouldCollapseSidebar(width: number): boolean {
   return width < SHELL_COMPACT_WIDTH;
 }
 
+/**
+ * Routes whose page component renders its own <h1>.
+ * Kept honest by a drift guard in shell-design.test.ts that reads the pages.
+ */
+export const ROUTES_WITH_PAGE_HEADING: ReadonlySet<string> = new Set([
+  '/',
+  '/tasks',
+  '/control-room',
+]);
+
+/**
+ * Heading tag for the route title in the header.
+ * A page that owns an <h1> gets it; the header then steps down to <h2> so
+ * each route exposes exactly one document heading. Unmatched paths render
+ * NotFound, which owns an <h1>, so they step down too.
+ */
+export function headerHeadingLevel(pathname: string): 'h1' | 'h2' {
+  if (ROUTES_WITH_PAGE_HEADING.has(pathname)) return 'h2';
+  // Known route without its own heading: the header supplies the h1.
+  if (KNOWN_HEADER_HEADING_ROUTES.has(pathname)) return 'h1';
+  // Nested path under a page-heading route (e.g. /tasks/123) or a 404.
+  return 'h2';
+}
+
+/** Routes that rely on the header for their document heading. */
+const KNOWN_HEADER_HEADING_ROUTES: ReadonlySet<string> = new Set([
+  '/chat',
+  '/health',
+  '/alerts',
+  '/storage',
+  '/graphify',
+  '/artifacts',
+  '/smoke',
+]);
+
 export interface NavItemState {
   label: string;
   collapsed: boolean;
