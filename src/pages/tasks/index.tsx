@@ -342,6 +342,11 @@ export function TasksPage() {
     {} as Record<TaskStatus, BrowserTask[]>,
   );
 
+  // Fail closed on an unresolved identity. The query is gated off until a
+  // project is known, so it never reports isLoading here -- without this the
+  // page would render "0 tasks" and the empty-queue copy, asserting a queue is
+  // empty when it has not been allowed to ask.
+  if (!activeProject) return <LoadingSkeleton type="list" count={5} />;
   if (tasksQuery.isLoading) return <LoadingSkeleton type="list" count={5} />;
   if (tasksQuery.isError) {
     return <ErrorAlert title="Tasks unavailable" message={describeApiFailure(tasksQuery.error)} />;

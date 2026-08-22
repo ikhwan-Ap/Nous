@@ -91,11 +91,30 @@ test('tasks empty state is a truthful read-only projection, not a selection-to-i
   const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
   const { renderToString } = await import('react-dom/server');
   const { TasksPage } = await import('../pages/tasks');
+  const { useAuthStore } = await import('../stores/authStore');
+
+  // The queue is project-scoped: the seed must use the real key
+  // ['browser-tasks-list', activeProject, filter], and the page only renders a
+  // queue once a project identity resolves (it fails closed otherwise). Under
+  // renderToString zustand reads its SERVER snapshot — the getInitialState()
+  // object — so setting the field on that stable object is what supplies the
+  // identity here. A project-less seed would leave this asserting the
+  // fail-closed state instead of the legitimately-empty one.
+  const PROJECT = 'test-project';
+  const initial = useAuthStore.getInitialState() as { activeProject: string | null };
+  const previousProject = initial.activeProject;
+  initial.activeProject = PROJECT;
+
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(['browser-tasks-list', 'all'], { tasks: [], count: 0 });
-  const html = renderToString(
-    React.createElement(QueryClientProvider, { client }, React.createElement(TasksPage)),
-  );
+  client.setQueryData(['browser-tasks-list', PROJECT, 'all'], { tasks: [], count: 0 });
+  let html: string;
+  try {
+    html = renderToString(
+      React.createElement(QueryClientProvider, { client }, React.createElement(TasksPage)),
+    );
+  } finally {
+    initial.activeProject = previousProject;
+  }
   assert.match(html, /read-only projection/);
   assert.match(html, /trusted host workflow/);
   assert.doesNotMatch(html, /converted to instructions/);

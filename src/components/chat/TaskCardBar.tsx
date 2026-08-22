@@ -250,9 +250,15 @@ function TaskDetailModal({
 
 export function TaskCardBar() {
   const [page, setPage] = useState(0);
-  const [selectedTask, setSelectedTask] = useState<BrowserTask | null>(null);
+  // Selection carries the project identity it was made under. A post-paint
+  // effect cannot prevent the frame that renders between the switch and the
+  // cleanup, so the guard has to be part of the render decision itself.
+  const [selection, setSelection] = useState<{ task: BrowserTask; project: string | null } | null>(null);
 
   const activeProject = useAuthStore((s) => s.activeProject);
+  // Identity match, not list membership: the current list may still hold the
+  // prior project's rows mid-refetch, so it cannot vouch for this task.
+  const selectedTask = selection && selection.project === activeProject ? selection.task : null;
 
   const tasksQuery = useQuery({
     queryKey: ['browser-tasks-list', activeProject, 'chat-bar'],
@@ -261,11 +267,10 @@ export function TaskCardBar() {
     refetchInterval: 15_000,
   });
 
-  // A task selected under the prior project must not stay open across a
-  // switch: its instruction and status belong to a scope the server no longer
-  // vouches for. Paging resets with it.
+  // The render guard above already hides a stale selection; this drops the
+  // retained object and resets paging once the switch settles.
   useEffect(() => {
-    setSelectedTask(null);
+    setSelection(null);
     setPage(0);
   }, [activeProject]);
 
@@ -322,7 +327,7 @@ export function TaskCardBar() {
                 key={task.id}
                 task={task}
                 latestEvent={latestEvent}
-                onOpen={() => setSelectedTask(task)}
+                onOpen={() => setSelection({ task, project: activeProject })}
               />
             );
           })}
@@ -361,7 +366,7 @@ export function TaskCardBar() {
       </div>
 
       {selectedTask && (
-        <TaskDetailModal task={selectedTask} activeProject={activeProject} onClose={() => setSelectedTask(null)} />
+        <TaskDetailModal task={selectedTask} activeProject={activeProject} onClose={() => setSelection(null)} />
       )}
     </>
   );
