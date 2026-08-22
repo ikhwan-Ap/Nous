@@ -10,6 +10,7 @@ import {
   graphLegend,
   graphSummary,
   kindStyle,
+  nodeSelection,
   type GraphifyInput,
   type GraphifyViewDto,
 } from '../pages/graphify/graphify-model';
@@ -29,7 +30,7 @@ const viewDto = (over: Partial<GraphifyViewDto> = {}): GraphifyViewDto => ({
     { id: 'b', label: 'B', kind: 'test' },
   ],
   edges: [{ id: 'e1', source: 'a', target: 'b', kind: 'imports' }],
-  truncated: { nodes: false, edges: false },
+  truncated: { nodes: 0, edges: 0 },
   mayTreatAsPassProof: false,
   ...over,
 });
@@ -187,10 +188,10 @@ test('with no active project the graph is not requested and renders nothing', ()
 
 test('truncation and provenance are disclosed, and the graph never claims to be proof', () => {
   const model = buildGraphifyModel(
-    input({ view: { data: viewDto({ truncated: { nodes: true, edges: false } }) } }),
+    input({ view: { data: viewDto({ truncated: { nodes: 7, edges: 0 } }) } }),
   );
   assert.ok(model.view.truncatedNote, 'a truncated payload must be disclosed');
-  assert.match(model.view.truncatedNote ?? '', /truncat/i);
+  assert.match(model.view.truncatedNote ?? '', /truncat|omit/i);
 
   const provenance = Object.fromEntries(model.view.provenance.map((p) => [p.label, p.value]));
   assert.equal(provenance.Digest, 'sha256:abcdef0123456789');
@@ -201,6 +202,34 @@ test('truncation and provenance are disclosed, and the graph never claims to be 
   assert.equal(bare.Digest, DASH);
   assert.equal(bare['Built at'], DASH);
   assert.equal(noDigest.view.truncatedNote, null);
+});
+
+test('omission counts are numeric, and zero omissions produce no note', () => {
+  // The live service sends counts, not flags. Zero is a real answer meaning
+  // "nothing was omitted", so it must not be disclosed as truncation.
+  const none = buildGraphifyModel(input({ view: { data: viewDto({ truncated: { nodes: 0, edges: 0 } }) } }));
+  assert.equal(none.view.truncatedNote, null, 'zero omissions is not truncation');
+});
+
+test('the exact omission counts the service reported are preserved, never bucketed', () => {
+  const note = (nodes: number, edges: number) =>
+    buildGraphifyModel(input({ view: { data: viewDto({ truncated: { nodes, edges } }) } })).view
+      .truncatedNote ?? '';
+
+  // Each side is reported with its own number; neither is rounded or merged.
+  assert.match(note(7, 0), /7 nodes/);
+  assert.doesNotMatch(note(7, 0), /edge/i, 'a zero edge omission must not be listed');
+
+  assert.match(note(0, 3), /3 edges/);
+  assert.doesNotMatch(note(0, 3), /node/i, 'a zero node omission must not be listed');
+
+  const both = note(12, 340);
+  assert.match(both, /12 nodes/);
+  assert.match(both, /340 edges/);
+
+  // A single omission reads as singular, and large counts stay exact (no "many"/"500+").
+  assert.match(note(1, 0), /\b1 node\b/);
+  assert.match(note(1234, 0), /1234 nodes/);
 });
 
 test('the backend view state drives the local runtime state', () => {
@@ -284,4 +313,26 @@ test('the graph canvas is destroyed on project change and unmount, and is not a 
 
   assert.match(source, /role="img"/);
   assert.match(source, /aria-label/);
+});
+
+test('a tapped node yields a selection descriptor without mutating the payload', () => {
+  // Task #361 owns the shared inspector contract, so nothing is published here.
+  // This only proves the descriptor a later wiring can forward is derivable and pure.
+  const view = viewDto();
+  const before = JSON.stringify(view);
+
+  assert.deepEqual(nodeSelection(view, 'a'), { id: 'a', label: 'A', kind: 'module', path: 'src/a.ts' });
+  // An absent path stays absent rather than becoming an empty string.
+  assert.deepEqual(nodeSelection(view, 'b'), { id: 'b', label: 'B', kind: 'test' });
+  // An id outside the bounded payload selects nothing.
+  assert.equal(nodeSelection(view, 'not-in-payload'), undefined);
+
+  assert.equal(JSON.stringify(view), before, 'selection must not mutate the payload');
+});
+
+test('the graph view accepts an optional selection handler and stays read-only without one', () => {
+  const source = readGraphView();
+  // Optional: the pane must render today with no consumer wired.
+  assert.match(source, /onSelectNode\?:/, 'the selection handler must be optional');
+  assert.match(source, /autoungrabify/, 'the graph stays non-editable');
 });

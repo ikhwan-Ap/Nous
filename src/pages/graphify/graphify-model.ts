@@ -35,7 +35,8 @@ export interface GraphifyViewDto {
   freshness: 'fresh' | 'stale' | 'missing';
   nodes: GraphifyViewNode[];
   edges: GraphifyViewEdge[];
-  truncated: { nodes: boolean; edges: boolean };
+  /** Omission counts, not flags: how many nodes/edges the service left out. 0 means none. */
+  truncated: { nodes: number; edges: number };
   mayTreatAsPassProof: false;
 }
 
@@ -99,6 +100,24 @@ const count = (value: number | undefined): string => (value === undefined ? DASH
 
 const text = (value: string | null | undefined): string => (value ? value : DASH);
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/**
+ * Discloses how much the service left out, using the counts it actually sent.
+ * Zero omissions is a complete view, not truncation, so it produces no note; a
+ * side that omitted nothing is not listed. Counts are never bucketed or rounded.
+ */
+function truncationNote(truncated: GraphifyViewDto['truncated'] | undefined): string | null {
+  if (!truncated) return null;
+  const omitted = [
+    truncated.nodes > 0 ? plural(truncated.nodes, 'node') : null,
+    truncated.edges > 0 ? plural(truncated.edges, 'edge') : null,
+  ].filter((part): part is string => part !== null);
+  return omitted.length === 0
+    ? null
+    : `Bounded view: ${omitted.join(' and ')} omitted by the service.`;
+}
+
 export function buildGraphifyModel(input: GraphifyInput): GraphifyModel {
   const projectList = authoritative(input.projects);
   const slugs = (projectList?.projects ?? projectList?.known ?? []).map((p) => p.slug);
@@ -127,11 +146,7 @@ export function buildGraphifyModel(input: GraphifyInput): GraphifyModel {
             ? 'empty'
             : 'live';
 
-  const truncated = view?.truncated;
-  const truncatedNote =
-    truncated && (truncated.nodes || truncated.edges)
-      ? `Bounded view: ${[truncated.nodes && 'nodes', truncated.edges && 'edges'].filter(Boolean).join(' and ')} truncated by the service.`
-      : null;
+  const truncatedNote = truncationNote(view?.truncated);
 
   const statusRows: GraphifyRow[] = [
     { label: 'Version', value: text(status?.version) },
@@ -266,12 +281,22 @@ export function graphLegend(view: GraphifyViewDto): Array<{ kind: string; count:
     .map(([kind, count]) => ({ kind, count, ...kindStyle(kind) }));
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
 /** Text equivalent of the canvas: a canvas alone is not accessible. */
 export function graphSummary(view: GraphifyViewDto): string {
   const kinds = graphLegend(view)
     .map((l) => `${l.count} ${l.kind}`)
     .join(', ');
   return `${plural(view.nodes.length, 'node')} and ${plural(view.edges.length, 'edge')}${kinds ? ` (${kinds})` : ''}.`;
+}
+
+/** What a tapped node is, drawn only from the bounded payload. */
+export type NodeSelection = GraphifyViewNode;
+
+/**
+ * Resolves a tapped node id against the payload the pane already rendered.
+ * Pure and non-mutating, so wiring the shared inspector later (Task #361 owns
+ * that contract) is a call site change only — nothing is published from here.
+ */
+export function nodeSelection(view: GraphifyViewDto, id: string): NodeSelection | undefined {
+  return view.nodes.find((n) => n.id === id);
 }
