@@ -10,8 +10,10 @@ import {
   planDecisionInvalidation,
   projectDecisionInvalidationEvents,
   projectPendingDecisionInvalidations,
+  quarantineReason,
   recallActiveDecisionAuthorities,
   recallDecisionAuthority,
+  recallDecisionInvalidationDeadLetters,
   type DecisionAuthorityRow,
   type DecisionDependencyEdgeRow,
   type RatifiedDecisionEventInput,
@@ -351,9 +353,18 @@ test('projectDecisionInvalidationEvents with events sorted out of order still co
   assert.equal(result.state.authorities.find((a) => a.decisionId === 'DEC-001')?.state, 'superseded');
 });
 
-test('invalid payload fails batch with error', () => {
+test('invalid payload is quarantined with a bounded stable code, not thrown', () => {
   const events = [event('1', { notDecision: true })];
-  assert.throws(() => projectDecisionInvalidationEvents(events, emptyState()), /invalid_decision_id/);
+  const result = projectDecisionInvalidationEvents(events, emptyState());
+  // Poison events are quarantined, not thrown — the cursor must advance past them
+  // so later valid events are not permanently stalled.
+  assert.equal(result.applied, 0);
+  assert.equal(result.quarantined.length, 1);
+  assert.equal(result.quarantined[0].eventId, '1');
+  assert.match(result.quarantined[0].reason, /^invalid_decision_id$/);
+  assert.equal(result.lastEventId, '1', 'cursor advances past the poison event');
+  // Raw payload must not leak into the dead-letter reason.
+  assert.equal(result.quarantined[0].reason.includes('notDecision'), false);
 });
 
 test('projectPendingDecisionInvalidations uses worker-owned cursor, not consumed_at', async () => {
@@ -405,6 +416,7 @@ test('projectPendingDecisionInvalidations uses worker-owned cursor, not consumed
       if (/UPDATE decision_authority_store/.test(trimmed)) return { rows: [] };
       if (/INSERT INTO decision_dependency_edges/.test(trimmed)) return { rows: [] };
       if (/INSERT INTO decision_invalidation_cursor/.test(trimmed)) return { rows: [] };
+      if (/INSERT INTO decision_invalidation_dead_letters/.test(trimmed)) return { rows: [] };
       throw new Error(`unexpected query: ${sql}`);
     },
   };
@@ -659,4 +671,360 @@ test('idempotency key is stable per project-decision pair', () => {
   assert.equal(key4, key1);
   assert.notEqual(key1, key2);
   assert.notEqual(key1, key3);
+});
+
+// ---------------------------------------------------------------------------
+// E5: poison-event quarantine — a single malformed event must not permanently
+// stall unrelated later events. The worker must advance its cursor past a
+// quarantined poison event, record a bounded stable dead-letter code (never
+// raw payload/driver text or IDs), and allow later valid events to process.
+// ---------------------------------------------------------------------------
+
+test('quarantineReason maps raw errors with IDs/paths to bounded stable categories', () => {
+  // Cycle errors contain decision IDs and cycle paths — must be collapsed to category.
+  assert.equal(quarantineReason('dependency_cycle:DEC-001->DEC-002->DEC-001'), 'dependency_cycle');
+  assert.equal(quarantineReason('decision_cycle:DEC-001->DEC-002->DEC-001'), 'decision_cycle');
+  assert.equal(quarantineReason('predecessor_already_superseded:DEC-001:DEC-002'), 'predecessor_already_superseded');
+  assert.equal(quarantineReason('decision_id_conflict:DEC-001'), 'decision_id_conflict');
+  // Depth/node exceeded carry a count — collapsed to category.
+  assert.equal(quarantineReason('dependency_depth_exceeded:2'), 'dependency_depth_exceeded');
+  assert.equal(quarantineReason('dependency_nodes_exceeded:2'), 'dependency_nodes_exceeded');
+  // Bounded codes with no suffix pass through directly.
+  assert.equal(quarantineReason('invalid_decision_id'), 'invalid_decision_id');
+  assert.equal(quarantineReason('invalid_decision_payload'), 'invalid_decision_payload');
+  assert.equal(quarantineReason('unknown_predecessor'), 'unknown_predecessor');
+  assert.equal(quarantineReason('self_supersession'), 'self_supersession');
+  // Unknown prefix fails closed to a generic bounded category, never raw text.
+  assert.equal(quarantineReason('some_unknown_error:with:colons'), 'unknown_invalidation_failure');
+});
+
+/**
+ * Fake client that serves events from a ledger keyed by id, persists cursor
+ * and dead-letter rows into in-memory maps, and simulates SELECT ... FOR UPDATE.
+ * Exposes internal maps for test seeding (edges, authorities).
+ */
+function ledgerClient(opts: {
+  events: StoredNousEvent[];
+}) {
+  const cursor = new Map<string, string>([['nous', '0']]);
+  const deadLetters = new Map<string, { eventId: string; reason: string }[]>();
+  const authorities = new Map<string, DecisionAuthorityRow[]>();
+  const edges = new Map<string, DecisionDependencyEdgeRow[]>();
+  let events = [...opts.events];
+
+  return {
+    cursor,
+    deadLetters,
+    authorities,
+    edges,
+    /** Push a new event into the simulated ledger (for multi-run tests). */
+    pushEvent(e: StoredNousEvent) { events.push(e); },
+    async query(sql: string, params: unknown[] = []) {
+      const trimmed = sql.trim();
+      if (trimmed === 'BEGIN' || trimmed === 'COMMIT' || trimmed === 'ROLLBACK') return { rows: [] };
+      if (trimmed === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
+      if (/^SELECT pg_advisory_xact_lock/.test(trimmed)) return { rows: [] };
+      // Cursor read
+      if (/FROM decision_invalidation_cursor/.test(trimmed) && /FOR UPDATE/.test(trimmed)) {
+        const proj = String(params[0]);
+        return { rows: [{ last_event_id: cursor.get(proj) ?? '0' }] };
+      }
+      // Event select: WHERE id > $cursor LIMIT N
+      if (/FROM nous_events e/.test(trimmed) && /e\.id > \$4::bigint/.test(trimmed)) {
+        const proj = String(params[0]);
+        const afterId = String(params[3]);
+        const limit = Number(params[4]);
+        const sorted = [...events].sort((a, b) => BigInt(a.id) < BigInt(b.id) ? -1 : 1);
+        const filtered = sorted.filter((e) => BigInt(e.id) > BigInt(afterId) && e.projectId === proj);
+        return { rows: filtered.slice(0, limit).map((e) => ({
+          id: e.id,
+          event_type: e.eventType,
+          source: e.source,
+          subject_type: e.subjectType,
+          subject_id: e.subjectId,
+          task_id: e.taskId,
+          session_id: e.sessionId,
+          payload: e.payload,
+          created_at: e.createdAt,
+          consumed_at: e.consumedAt,
+          idempotency_key: e.idempotencyKey,
+          host_event_id: e.hostEventId,
+          project_id: e.projectId,
+          run_id: e.runId,
+          event_class: e.eventClass,
+          causation_id: e.causationId,
+          correlation_id: e.correlationId,
+          generation: e.generation,
+          trust_level: e.trustLevel,
+          received_at: e.receivedAt,
+        })) };
+      }
+      // State reads
+      if (/FROM decision_authority_store/.test(trimmed)) {
+        const proj = String(params[0]);
+        return { rows: (authorities.get(proj) ?? []).map((a) => ({
+          project_id: a.projectId, decision_id: a.decisionId, event_id: a.eventId,
+          idempotency_key: a.idempotencyKey, state: a.state,
+          supersedes_decision_id: a.supersedesDecisionId,
+          superseded_by_decision_id: a.supersededByDecisionId, rationale: a.rationale,
+        })) };
+      }
+      if (/FROM decision_dependency_edges/.test(trimmed)) {
+        const proj = String(params[0]);
+        return { rows: (edges.get(proj) ?? []).map((e) => ({
+          project_id: e.projectId, dependent_kind: e.dependentKind,
+          dependent_id: e.dependentId, decision_id: e.decisionId, state: e.state,
+        })) };
+      }
+      // Dead-letter read
+      if (/FROM decision_invalidation_dead_letters/.test(trimmed)) {
+        const proj = String(params[0]);
+        return { rows: (deadLetters.get(proj) ?? []).map((d) => ({
+          project_id: proj, event_id: d.eventId, reason: d.reason,
+        })) };
+      }
+      // Authority upsert
+      if (/INSERT INTO decision_authority_store/.test(trimmed)) {
+        const proj = String(params[0]);
+        const list = authorities.get(proj) ?? [];
+        const idx = list.findIndex((a) => a.decisionId === String(params[1]));
+        const row: DecisionAuthorityRow = {
+          projectId: proj, decisionId: String(params[1]), eventId: String(params[2]),
+          idempotencyKey: String(params[3]), state: String(params[4]) as 'active' | 'superseded',
+          supersedesDecisionId: params[5] ? String(params[5]) : null,
+          supersededByDecisionId: params[6] ? String(params[6]) : null,
+          rationale: String(params[7]),
+        };
+        if (idx >= 0) list[idx] = row; else list.push(row);
+        authorities.set(proj, list);
+        return { rows: [] };
+      }
+      // Predecessor mark
+      if (/UPDATE decision_authority_store[\s\S]*SET state = 'superseded'/.test(trimmed)) {
+        const proj = String(params[0]);
+        const list = authorities.get(proj) ?? [];
+        const idx = list.findIndex((a) => a.decisionId === String(params[1]));
+        if (idx >= 0) {
+          list[idx].state = 'superseded';
+          list[idx].supersededByDecisionId = String(params[2]);
+        }
+        return { rows: [] };
+      }
+      // Edge upsert
+      if (/INSERT INTO decision_dependency_edges/.test(trimmed)) {
+        const proj = String(params[0]);
+        const list = edges.get(proj) ?? [];
+        const edge: DecisionDependencyEdgeRow = {
+          projectId: proj, dependentKind: String(params[1]) as DecisionDependencyEdgeRow['dependentKind'],
+          dependentId: String(params[2]), decisionId: String(params[3]), state: String(params[4]) as 'active',
+        };
+        const idx = list.findIndex((e) =>
+          e.dependentKind === edge.dependentKind && e.dependentId === edge.dependentId && e.decisionId === edge.decisionId);
+        if (idx >= 0) list[idx] = edge; else list.push(edge);
+        edges.set(proj, list);
+        return { rows: [] };
+      }
+      // Cursor advance
+      if (/INSERT INTO decision_invalidation_cursor/.test(trimmed)) {
+        const proj = String(params[0]);
+        cursor.set(proj, String(params[1]));
+        return { rows: [] };
+      }
+      // Dead-letter insert
+      if (/INSERT INTO decision_invalidation_dead_letters/.test(trimmed)) {
+        const proj = String(params[0]);
+        const list = deadLetters.get(proj) ?? [];
+        const eventId = String(params[1]);
+        // ON CONFLICT DO NOTHING — exact replay is inert.
+        if (!list.some((d) => d.eventId === eventId)) {
+          list.push({ eventId, reason: String(params[2]) });
+        }
+        deadLetters.set(proj, list);
+        return { rows: [] };
+      }
+      throw new Error(`unexpected query: ${sql}`);
+    },
+  };
+}
+
+test('poison event mid-batch does not permanently stall later valid events (cursor advances past poison)', async () => {
+  // Event 1 is valid; event 2 is a poison (invalid decision id); event 3 is valid.
+  const events = [
+    event('1', ratifiedPayload('DEC-001', { dependents: [{ kind: 'plan', id: 'plan-1' }] })),
+    event('2', { notDecision: true }),
+    event('3', ratifiedPayload('DEC-003', { dependents: [{ kind: 'evidence', id: 'ev-3' }] })),
+  ];
+  const client = ledgerClient({ events });
+
+  // First run: batch limit 3. The poison event must not abort the whole batch.
+  // DEC-001 applies; event 2 is quarantined with a bounded code; DEC-003 applies.
+  const first = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100,
+  });
+  assert.equal(first.ok, true, `first run failed: ${first.ok ? '' : first.error}`);
+  if (!first.ok) return;
+  assert.equal(first.eventsProcessed, 3, 'all 3 events must be counted as processed');
+  assert.equal(first.decisionsApplied, 2, 'DEC-001 + DEC-003 applied, poison skipped');
+  assert.equal(first.quarantined, 1, 'one poison event quarantined');
+
+  // Cursor must have advanced PAST the poison event — to event 3, not stuck at 1.
+  assert.equal(client.cursor.get(PROJECT_ID), '3', 'cursor must advance past poison to last event id');
+
+  // The poison event must be recorded in the dead-letter table with a bounded code.
+  const dl = client.deadLetters.get(PROJECT_ID) ?? [];
+  assert.equal(dl.length, 1);
+  assert.equal(dl[0].eventId, '2');
+  assert.match(dl[0].reason, /^invalid_decision_id$/, 'reason must be a bounded stable code, not raw payload text');
+  // The raw payload must NOT leak into the dead-letter reason.
+  assert.equal(dl[0].reason.includes('notDecision'), false, 'raw payload must not leak');
+
+  // Second run: no new events — replay below cursor is inert.
+  const second = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100,
+  });
+  assert.equal(second.ok, true);
+  if (!second.ok) return;
+  assert.equal(second.eventsProcessed, 0);
+  assert.equal(second.quarantined, 0);
+});
+
+test('replay after poison quarantine does not re-quarantine the same event (idempotent dead-letter)', async () => {
+  // Cursor already advanced past event 2 in the previous test's scenario.
+  // A replay must not reselect or re-quarantine an already-quarantined event.
+  const events = [
+    event('1', ratifiedPayload('DEC-001')),
+    event('2', { notDecision: true }),
+    event('3', ratifiedPayload('DEC-003')),
+  ];
+  const client = ledgerClient({ events });
+
+  // Run once to quarantine event 2 and advance cursor to 3.
+  await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+  const dlAfterFirst = (client.deadLetters.get(PROJECT_ID) ?? []).length;
+
+  // Run again — cursor is at 3, so nothing is reselected.
+  const second = await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+  assert.equal(second.ok, true);
+  if (!second.ok) return;
+  assert.equal(second.quarantined, 0, 'replay must not re-quarantine');
+  assert.equal((client.deadLetters.get(PROJECT_ID) ?? []).length, dlAfterFirst, 'dead-letter count must not grow');
+});
+
+test('concurrent workers serialize via advisory lock and do not double-process (cursor guard)', async () => {
+  const events = [
+    event('1', ratifiedPayload('DEC-001')),
+    event('2', ratifiedPayload('DEC-002')),
+  ];
+  const client = ledgerClient({ events });
+
+  // Run twice in sequence (the advisory lock serializes real concurrent runs;
+  // the cursor guard ensures the second run finds nothing new).
+  const first = await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+  assert.equal(first.decisionsApplied, 2);
+
+  const second = await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+  assert.equal(second.ok, true);
+  if (!second.ok) return;
+  assert.equal(second.eventsProcessed, 0, 'second run must find no new events — cursor advanced');
+  assert.equal(second.decisionsApplied, 0);
+});
+
+test('a poison event with a dependency cycle reason is quarantined with a bounded code, not raw edge text', async () => {
+  // DEC-001 has a self-cycle edge. Superseding it triggers collectReachableDependents
+  // which fails with dependency_cycle:DEC-001->DEC-001. The dead-letter reason must be
+  // a bounded stable category code, not the raw cycle path with IDs.
+  const cycleEdge: DecisionDependencyEdgeRow = {
+    projectId: PROJECT_ID, dependentKind: 'decision', dependentId: 'DEC-001',
+    decisionId: 'DEC-001', state: 'active',
+  };
+
+  // Only event 1 in the first batch — event 2 will be added after the cycle is injected.
+  const client = ledgerClient({ events: [event('1', ratifiedPayload('DEC-001'))] });
+
+  // Run event 1 first to establish DEC-001 authority.
+  const firstRun = await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+  assert.equal(firstRun.ok, true);
+
+  // Now inject the self-cycle edge into the fake client's edge store.
+  const existing = client.edges.get(PROJECT_ID) ?? [];
+  existing.push(cycleEdge);
+  client.edges.set(PROJECT_ID, existing);
+
+  // Add event 2 (supersedes DEC-001) to the ledger and run again.
+  client.pushEvent(event('2', ratifiedPayload('DEC-002', { supersedesId: 'DEC-001' })));
+
+  const secondRun = await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+  assert.equal(secondRun.ok, true, `cycle must not crash the worker: ${secondRun.ok ? '' : secondRun.error}`);
+  if (!secondRun.ok) return;
+  assert.equal(secondRun.quarantined, 1, 'the cycle-triggering event must be quarantined');
+  const dl = client.deadLetters.get(PROJECT_ID) ?? [];
+  const cycleDl = dl.find((d) => d.eventId === '2');
+  assert.ok(cycleDl, 'event 2 must have a dead-letter entry');
+  assert.equal(cycleDl!.reason, 'dependency_cycle', 'reason must be a bounded category code');
+  // No IDs or cycle path details must leak into the dead-letter reason.
+  assert.equal(cycleDl!.reason.includes('DEC-001'), false, 'no decision IDs in reason');
+  assert.equal(cycleDl!.reason.includes('->'), false, 'no cycle path in reason');
+  assert.equal(cycleDl!.reason.includes('Error:'), false, 'no driver text in reason');
+});
+
+test('fail-closed: a poison event does not silently truncate blast radius of a later valid supersession', async () => {
+  // Event 1: DEC-001 with a plan dependent.
+  // Event 2: poison (invalid).
+  // Event 3: DEC-003 supersedes DEC-001 — its blast radius (plan-1) must be invalidated
+  //          correctly. The poison event must not cause the worker to skip event 3 or
+  //          silently skip the invalidation of plan-1.
+  const events = [
+    event('1', ratifiedPayload('DEC-001', { dependents: [{ kind: 'plan', id: 'plan-1' }] })),
+    event('2', { notDecision: true }),
+    event('3', ratifiedPayload('DEC-003', { supersedesId: 'DEC-001', dependents: [] })),
+  ];
+  const client = ledgerClient({ events });
+
+  const result = await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.decisionsApplied, 2, 'DEC-001 and DEC-003 applied');
+  assert.equal(result.quarantined, 1, 'poison event 2 quarantined');
+
+  // Verify plan-1 was invalidated (blast radius not truncated).
+  const projEdges = client.edges.get(PROJECT_ID) ?? [];
+  const plan1 = projEdges.find((e) => e.dependentId === 'plan-1');
+  assert.ok(plan1, 'plan-1 edge must exist');
+  assert.equal(plan1!.state, 'stale_requires_revalidation', 'plan-1 must be invalidated by DEC-003 supersession');
+});
+
+test('dead-letter table is defined in code-owned schema SQL only (migration is immutable)', () => {
+  // The migration file is immutable (applied). The dead-letter table lives in the
+  // code-owned DECISION_INVALIDATION_SCHEMA_SQL constant, which the worker uses for
+  // schema bootstrap. A forward-only migration proposal is in the final report.
+  assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('decision_invalidation_dead_letters'), 'schema SQL must define dead-letter table');
+  assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('PRIMARY KEY (project_id, event_id)'), 'dead-letter PK must be (project_id, event_id)');
+});
+
+test('recallDecisionInvalidationDeadLetters returns quarantined events with bounded stable codes', async () => {
+  // Seed the dead-letter table via the worker, then recall.
+  const events = [
+    event('1', ratifiedPayload('DEC-001')),
+    event('2', { notDecision: true }),
+    event('3', { alsoBad: true }),
+  ];
+  const client = ledgerClient({ events });
+  await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+
+  const result = await recallDecisionInvalidationDeadLetters({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.deadLetters.length, 2);
+  assert.deepEqual(result.deadLetters.map((d) => d.eventId), ['2', '3']);
+  assert.ok(result.deadLetters.every((d) => /^invalid_decision_id$/.test(d.reason)));
+  // Raw payload must not leak.
+  assert.equal(JSON.stringify(result.deadLetters).includes('notDecision'), false);
+  assert.equal(JSON.stringify(result.deadLetters).includes('alsoBad'), false);
+});
+
+test('recallDecisionInvalidationDeadLetters fails closed on missing project id', async () => {
+  const result = await recallDecisionInvalidationDeadLetters({ projectId: '' });
+  assert.deepEqual(result, { ok: false, error: 'missing_project_id' });
 });

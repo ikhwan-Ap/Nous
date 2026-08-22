@@ -29,6 +29,7 @@ function deps(
             eventsProcessed: 1,
             decisionsApplied: 1,
             deduped: 0,
+            quarantined: 0,
             lastEventId: '12',
           };
     },
