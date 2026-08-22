@@ -58,6 +58,7 @@ export const POSTGRES_SUITES = [
   'architecture/src/lib/browser-tasks/__tests__/browser-tasks-concurrency.test.ts',
   'architecture/src/lib/integrations/__tests__/orientation-projection.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/lifecycle-artifact-expiry-scope.acceptance.test.ts',
+  'architecture/src/lib/persistence/__tests__/artifact-version-lineage.acceptance.test.ts',
 ];
 
 /**

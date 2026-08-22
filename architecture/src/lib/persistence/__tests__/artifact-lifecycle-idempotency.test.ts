@@ -97,6 +97,23 @@ function createFakePool(options: { failEventInsertMessage?: string; projectSlugs
             );
             return { rows };
           }
+          if (s.startsWith('SELECT id FROM artifact_registry WHERE id')) {
+            const row = active().registry.get(String(params[0]));
+            return { rows: row ? [{ id: row.id }] : [] };
+          }
+          // Retire the current version of one canonical pointer. Mirrors the
+          // partial unique index: at most one promoted pointer row per
+          // (project, path), so at most one row can ever be returned here.
+          if (s.startsWith("UPDATE artifact_registry SET lifecycle_state = 'superseded'")) {
+            const retired = [...active().registry.values()].filter(
+              (row) => row.project_id === params[0] && row.path === params[1]
+                && row.artifact_type === 'canonical_pointer'
+                && row.lifecycle_state === 'promoted'
+                && row.id !== params[2],
+            );
+            for (const row of retired) row.lifecycle_state = 'superseded';
+            return { rows: retired.map((row) => ({ id: row.id })) };
+          }
           if (s.startsWith('INSERT INTO artifact_registry')) {
             const id = String(params[0]);
             if (active().registry.has(id)) return { rows: [] };
