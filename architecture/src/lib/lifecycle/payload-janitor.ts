@@ -294,7 +294,7 @@ export async function projectPendingPayloadDeletion(opts: {
           const path = row.path ? String(row.path) : '';
           scanned++;
           try {
-            const ref = await client.query(ARTIFACT_REFERENCED_SQL, [id, jobId, path, projectId]);
+            const ref = await client.query(ARTIFACT_REFERENCED_SQL, [id, path, projectId]);
             if (ref.rows && ref.rows.length > 0) {
               payloadsSkippedReferenced++;
               continue;

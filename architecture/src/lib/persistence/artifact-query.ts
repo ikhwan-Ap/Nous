@@ -45,7 +45,7 @@ export const ARTIFACT_DETAIL_SQL = `SELECT ar.id, ar.project_slug, ar.job_id, ar
               aci.digest_algorithm_version AS content_digest_algorithm_version
        FROM artifact_registry ar
        LEFT JOIN artifact_content_identity aci ON aci.id = ar.content_id AND aci.project_id = ar.project_id
-      WHERE ar.id = $1`;
+      WHERE ar.id = $1 AND ar.project_slug = $2`;
 
 /** Build the full artifact list SQL (stable export for SELECT/DDL parity tests). */
 export function buildArtifactListQuery(where: string, limitParam: string): string {
@@ -209,13 +209,22 @@ export function mapArtifactDetail(row: any, eventRows: any[]): ArtifactDetailWit
 
 /**
  * Get single artifact detail with lifecycle events.
+ *
+ * `projectSlug` is the caller's TRUSTED project scope, never a caller-supplied
+ * argument: an artifact id alone is guessable/replayable, and the evidence spec
+ * forbids cross-project evidence leakage. An id outside the scope resolves to
+ * null — indistinguishable from "no such artifact", so scoping leaks nothing.
  */
-export async function getArtifactDetail(id: string): Promise<ArtifactDetailWithContentIdentity | null> {
+export async function getArtifactDetail(
+  id: string,
+  projectSlug: string,
+): Promise<ArtifactDetailWithContentIdentity | null> {
+  if (!projectSlug) return null;
   const pool = await getPool();
   if (!pool) return null;
   const client = await (pool as any).connect();
   try {
-    const { rows } = await client.query(ARTIFACT_DETAIL_SQL, [id]);
+    const { rows } = await client.query(ARTIFACT_DETAIL_SQL, [id, projectSlug]);
     if (!rows[0]) return null;
 
     const events = await client.query(

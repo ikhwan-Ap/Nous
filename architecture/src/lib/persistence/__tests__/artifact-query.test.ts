@@ -226,7 +226,7 @@ test('getArtifactDetail left joins content identity through artifact_registry.co
     }),
   } as any);
   try {
-    assert.equal(await getArtifactDetail('art_1'), null);
+    assert.equal(await getArtifactDetail('art_1', 'nous'), null);
     assert.match(
       ARTIFACT_DETAIL_SQL.replace(/\s+/g, ' '),
       /FROM artifact_registry ar LEFT JOIN artifact_content_identity aci ON aci\.id = ar\.content_id AND aci\.project_id = ar\.project_id/i,
@@ -235,6 +235,33 @@ test('getArtifactDetail left joins content identity through artifact_registry.co
       queries[0],
       /FROM artifact_registry ar LEFT JOIN artifact_content_identity aci ON aci\.id = ar\.content_id AND aci\.project_id = ar\.project_id/i,
     );
+  } finally {
+    __setPoolForTesting(null);
+  }
+});
+
+test('getArtifactDetail scopes the lookup to the trusted project slug', async () => {
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  __setPoolForTesting({
+    connect: async () => ({
+      query: async (sql: string, params: unknown[] = []) => {
+        calls.push({ sql: sql.replace(/\s+/g, ' ').trim(), params });
+        return { rows: [] };
+      },
+      release() {},
+    }),
+  } as any);
+  try {
+    await getArtifactDetail('art_1', 'nous');
+    // Both the id AND the trusted slug must reach the server: an id-only WHERE
+    // would return another project's evidence to whoever can guess an id.
+    assert.match(calls[0].sql, /WHERE ar\.id = \$1 AND ar\.project_slug = \$2/i);
+    assert.deepEqual(calls[0].params, ['art_1', 'nous']);
+
+    // An empty scope resolves to null without querying at all — fail closed.
+    calls.length = 0;
+    assert.equal(await getArtifactDetail('art_1', ''), null);
+    assert.equal(calls.length, 0, 'a missing trusted scope must never reach the database');
   } finally {
     __setPoolForTesting(null);
   }

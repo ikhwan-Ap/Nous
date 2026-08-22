@@ -489,7 +489,8 @@ export function createEvidenceHandler(ctx: McpHandlerContext): McpToolHandler {
         nousRoot: ctx.nousRoot,
         artifactRegistry: ctx.artifactRegistry,
         lookupArtifact: async (id) => {
-          try { return await getArtifactDetail(id); } catch { return null; }
+          // Trusted context slug, not args.projectSlug: callers cannot select scope.
+          try { return await getArtifactDetail(id, ctx.projectSlug); } catch { return null; }
         },
       });
     }
@@ -543,7 +544,8 @@ export function createMemoryHandler(ctx: McpHandlerContext): McpToolHandler {
       }, {
         ...dependencies,
         lookupArtifact: async (id) => {
-          try { return await getArtifactDetail(id); } catch { return null; }
+          // Trusted context slug, not args.projectSlug: callers cannot select scope.
+          try { return await getArtifactDetail(id, ctx.projectSlug); } catch { return null; }
         },
       });
     }

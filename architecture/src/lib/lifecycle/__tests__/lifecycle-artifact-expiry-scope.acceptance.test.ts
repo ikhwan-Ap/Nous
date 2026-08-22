@@ -1,0 +1,197 @@
+/**
+ * E1-a acceptance: lifecycle artifact retention and project-scoped detail
+ * against the disposable acceptance PostgreSQL.
+ *
+ * Two defects this suite pins, both invisible to mock-backed unit tests
+ * because only a real server enforces CHECK constraints and only a real
+ * two-project dataset can leak across a project boundary:
+ *
+ *  1. `chk_artifact_events_job_type` never learned `'lifecycle'`. The
+ *     2026-08-18 migration widened `artifact_registry` only, so a registered
+ *     lifecycle pointer expires into an artifact_events INSERT that violates
+ *     the CHECK. Both worker lanes run that INSERT inside a transaction, so
+ *     the failure is not per-row: it poisons the whole batch.
+ *  2. `getArtifactDetail(id)` looked artifacts up by primary key alone. The
+ *     evidence spec forbids cross-project evidence leakage, so an id from
+ *     another project must resolve to null under the trusted slug.
+ */
+
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import pg from 'pg';
+import { projectPendingRetention } from '../retention-worker.js';
+import { projectPendingPayloadDeletion } from '../payload-janitor.js';
+import { getArtifactDetail } from '../../persistence/artifact-query.js';
+import { __setPoolForTesting } from '../../persistence/executor-persistence-internal.js';
+
+const databaseUrl = process.env.NOUS_ACCEPTANCE_DATABASE_URL;
+const skip = databaseUrl ? false : 'isolated acceptance database not configured';
+
+/** Insert one project + executor job + registered lifecycle artifact pointer. */
+async function seedLifecycleArtifact(client: pg.Client, opts: {
+  projectId: string;
+  projectSlug: string;
+  jobId: string;
+  artifactId: string;
+  path: string;
+  /** Already past its retention window when true. */
+  expired: boolean;
+}): Promise<void> {
+  await client.query('INSERT INTO projects (id, slug, name) VALUES ($1, $2, $3)', [
+    opts.projectId, opts.projectSlug, `E1-a ${opts.projectSlug}`,
+  ]);
+  await client.query(
+    'INSERT INTO executor_jobs (id, project_id, project_slug, task, status) VALUES ($1, $2, $3, $4, $5)',
+    [opts.jobId, opts.projectId, opts.projectSlug, 'e1a acceptance', 'finished'],
+  );
+  await client.query(
+    `INSERT INTO artifact_registry
+       (id, project_id, project_slug, job_id, job_type, artifact_type, lifecycle_state, path, retention_until)
+     VALUES ($1, $2, $3, $4, 'lifecycle', 'evidence', 'generated', $5, $6)`,
+    [
+      opts.artifactId, opts.projectId, opts.projectSlug, opts.jobId, opts.path,
+      opts.expired ? new Date(Date.now() - 86_400_000) : new Date(Date.now() + 86_400_000),
+    ],
+  );
+}
+
+async function dropProject(client: pg.Client, projectId: string, projectSlug: string): Promise<void> {
+  await client.query(
+    'DELETE FROM artifact_events WHERE artifact_id IN (SELECT id FROM artifact_registry WHERE project_slug = $1)',
+    [projectSlug],
+  ).catch(() => undefined);
+  await client.query('DELETE FROM artifact_registry WHERE project_slug = $1', [projectSlug]).catch(() => undefined);
+  await client.query('DELETE FROM executor_jobs WHERE project_slug = $1', [projectSlug]).catch(() => undefined);
+  await client.query('DELETE FROM projects WHERE id = $1', [projectId]).catch(() => undefined);
+}
+
+test('retention expires a lifecycle-owned artifact and records its history event', {
+  skip,
+}, async () => {
+  assert.ok(databaseUrl);
+  const suffix = randomUUID().slice(0, 8);
+  const projectId = randomUUID();
+  const projectSlug = `e1a-ret-${suffix}`;
+  const artifactId = `e1a-art-${suffix}`;
+  const nousRoot = join(tmpdir(), `nous-e1a-${suffix}`);
+  const relativePath = join('projects', projectSlug, 'runtime', 'evidence', 'report.md');
+  const absolutePath = join(nousRoot, relativePath);
+  mkdirSync(dirname(absolutePath), { recursive: true });
+  writeFileSync(absolutePath, `e1a payload ${suffix}\n`, 'utf8');
+
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  await observer.connect();
+  try {
+    await seedLifecycleArtifact(observer, {
+      projectId, projectSlug, jobId: `e1a-job-${suffix}`, artifactId,
+      path: absolutePath, expired: true,
+    });
+
+    // Defect 1: the artifact_events CHECK still excludes 'lifecycle', so this
+    // batch aborts its transaction instead of expiring the pointer.
+    const retention = await projectPendingRetention({
+      projectId: projectSlug,
+      databaseUrl,
+      limit: 10,
+    });
+    assert.equal(retention.ok, true, `retention lane failed: ${JSON.stringify(retention)}`);
+    assert.ok(retention.ok);
+    assert.deepEqual(retention.errors, [], 'retention must expire lifecycle artifacts without error codes');
+    assert.equal(retention.expiredRegistry, 1);
+    assert.equal(retention.payloadsPendingDeletion, 1);
+
+    const state = await observer.query('SELECT lifecycle_state FROM artifact_registry WHERE id = $1', [artifactId]);
+    assert.equal(state.rows[0]?.lifecycle_state, 'expired');
+
+    const events = await observer.query(
+      `SELECT job_type, event_type, metadata->>'payload_status' AS payload_status
+         FROM artifact_events WHERE artifact_id = $1`,
+      [artifactId],
+    );
+    assert.equal(events.rows.length, 1, 'exactly one deterministic expiry event');
+    assert.equal(events.rows[0].job_type, 'lifecycle', 'the lifecycle job_type must survive the CHECK');
+    assert.equal(events.rows[0].event_type, 'expired');
+    assert.equal(events.rows[0].payload_status, 'pending_deletion');
+
+    // The janitor consumes the same lifecycle job_type on its terminal event.
+    const janitor = await projectPendingPayloadDeletion({
+      projectId: projectSlug,
+      nousRoot,
+      databaseUrl,
+      limit: 10,
+    });
+    assert.equal(janitor.ok, true, `janitor lane failed: ${JSON.stringify(janitor)}`);
+    assert.ok(janitor.ok);
+    assert.deepEqual(janitor.errors, [], 'janitor must delete lifecycle payloads without error codes');
+    assert.equal(janitor.payloadsDeleted, 1);
+    assert.equal(existsSync(absolutePath), false, 'payload bytes are unlinked');
+
+    const terminal = await observer.query(
+      `SELECT job_type FROM artifact_events WHERE artifact_id = $1 AND event_type = 'payload_deleted'`,
+      [artifactId],
+    );
+    assert.equal(terminal.rows.length, 1);
+    assert.equal(terminal.rows[0].job_type, 'lifecycle');
+
+    // Registry row and history stay durable after payload deletion.
+    const durable = await observer.query('SELECT id FROM artifact_registry WHERE id = $1', [artifactId]);
+    assert.equal(durable.rows.length, 1, 'registry row is never deleted by the janitor');
+  } finally {
+    await dropProject(observer, projectId, projectSlug);
+    await observer.end().catch(() => undefined);
+    rmSync(nousRoot, { recursive: true, force: true });
+  }
+});
+
+test('artifact detail resolves only within the trusted project scope', {
+  skip,
+}, async () => {
+  assert.ok(databaseUrl);
+  const suffix = randomUUID().slice(0, 8);
+  const ownId = randomUUID();
+  const otherId = randomUUID();
+  const ownSlug = `e1a-own-${suffix}`;
+  const otherSlug = `e1a-other-${suffix}`;
+  const ownArtifact = `e1a-own-art-${suffix}`;
+  const otherArtifact = `e1a-other-art-${suffix}`;
+
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  await observer.connect();
+  const pool = new pg.Pool({ connectionString: databaseUrl, max: 2 });
+  __setPoolForTesting(pool as unknown as Parameters<typeof __setPoolForTesting>[0]);
+  try {
+    await seedLifecycleArtifact(observer, {
+      projectId: ownId, projectSlug: ownSlug, jobId: `e1a-own-job-${suffix}`,
+      artifactId: ownArtifact, path: 'evidence/own.md', expired: false,
+    });
+    await seedLifecycleArtifact(observer, {
+      projectId: otherId, projectSlug: otherSlug, jobId: `e1a-other-job-${suffix}`,
+      artifactId: otherArtifact, path: 'evidence/other.md', expired: false,
+    });
+
+    const own = await getArtifactDetail(ownArtifact, ownSlug);
+    assert.ok(own, 'an in-scope artifact still resolves');
+    assert.equal(own.id, ownArtifact);
+    assert.equal(own.projectSlug, ownSlug);
+
+    // Defect 2: keying on the primary key alone leaks another project's
+    // evidence metadata to whoever can guess or replay an id.
+    const leaked = await getArtifactDetail(otherArtifact, ownSlug);
+    assert.equal(leaked, null, 'another project’s artifact must not resolve under the trusted slug');
+
+    // The same id remains readable under its own trusted scope.
+    const other = await getArtifactDetail(otherArtifact, otherSlug);
+    assert.ok(other);
+    assert.equal(other.projectSlug, otherSlug);
+  } finally {
+    __setPoolForTesting(null);
+    await pool.end().catch(() => undefined);
+    await dropProject(observer, ownId, ownSlug);
+    await dropProject(observer, otherId, otherSlug);
+    await observer.end().catch(() => undefined);
+  }
+});
