@@ -1,3 +1,5 @@
+import { getPageMeta } from '@/config';
+
 export const SHELL_SIDEBAR_EXPANDED = 232;
 export const SHELL_SIDEBAR_COLLAPSED = 60;
 export const SHELL_HEADER_HEIGHT = 52;
@@ -49,6 +51,103 @@ const KNOWN_HEADER_HEADING_ROUTES: ReadonlySet<string> = new Set([
   '/artifacts',
   '/smoke',
 ]);
+
+/** Shown wherever the UI would otherwise imply the frontend can dispatch work. */
+export const HOST_DISPATCH_UNAVAILABLE = 'Host dispatch is not connected.';
+
+export interface WorkspaceRootState {
+  activeProject: string | null;
+  projects: readonly { slug: string; label?: string }[];
+}
+
+export interface WorkspaceRootDescription {
+  available: boolean;
+  label: string;
+  /** Switchable-project count, or '' when the service projected no list. */
+  detail: string;
+}
+
+/** Names the workspace tree root from projected identity only. */
+export function describeWorkspaceRoot({ activeProject, projects }: WorkspaceRootState): WorkspaceRootDescription {
+  if (!activeProject) return { available: false, label: 'No project projected', detail: '' };
+  const active = projects.find((project) => project.slug === activeProject);
+  return {
+    available: true,
+    label: active?.label || activeProject,
+    detail: projects.length ? `${projects.length} project${projects.length === 1 ? '' : 's'}` : '',
+  };
+}
+
+export interface HeaderTool {
+  id: 'inspector' | 'diff';
+  label: string;
+  available: boolean;
+  /** Present exactly when the tool is unavailable, so the UI can say why. */
+  unavailableReason?: string;
+}
+
+/** Canvases whose page already projects per-item context worth inspecting. */
+const ROUTES_WITH_INSPECTABLE_CONTEXT: ReadonlySet<string> = new Set([
+  '/chat',
+  '/tasks',
+  '/graphify',
+  '/artifacts',
+]);
+
+export function isKnownCanvasRoute(pathname: string): boolean {
+  return getPageMeta(pathname).title !== 'Nous';
+}
+
+/** Contextual header actions for the active canvas. Actions only — never routes. */
+export function describeHeaderTools(pathname: string): HeaderTool[] {
+  if (!isKnownCanvasRoute(pathname)) return [];
+  const inspectable = ROUTES_WITH_INSPECTABLE_CONTEXT.has(pathname);
+
+  return [
+    {
+      id: 'inspector',
+      label: 'Context inspector',
+      available: inspectable,
+      ...(inspectable ? {} : { unavailableReason: 'This canvas projects no per-item context.' }),
+    },
+    {
+      id: 'diff',
+      label: 'Diff',
+      available: false,
+      unavailableReason: 'No diff projection exists yet.',
+    },
+  ];
+}
+
+/**
+ * Whether the inspector is actually on screen.
+ * Compact widths have no room to dock, and a canvas without projected
+ * context must not hold an empty panel open across navigation.
+ */
+export function shouldDockInspector(
+  { open, available, compact }: { open: boolean; available: boolean; compact: boolean },
+): boolean {
+  return open && available && !compact;
+}
+
+export interface InspectorDescription {
+  title: string;
+  summary: string;
+  readOnly: true;
+  chat: { enabled: false; notice: string };
+}
+
+/** Read-only context panel derived from route metadata the shell already owns. */
+export function describeInspector(pathname: string): InspectorDescription {
+  const meta = getPageMeta(pathname);
+  const known = isKnownCanvasRoute(pathname);
+  return {
+    title: known ? meta.title : 'No context projected',
+    summary: known ? meta.subtitle : 'This path matches no projected canvas.',
+    readOnly: true,
+    chat: { enabled: false, notice: HOST_DISPATCH_UNAVAILABLE },
+  };
+}
 
 export interface NavItemState {
   label: string;

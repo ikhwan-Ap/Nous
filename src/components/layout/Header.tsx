@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { FolderGit2, ChevronDown, Moon, Sun, RefreshCw } from 'lucide-react';
+import { FolderGit2, ChevronDown, Moon, Sun, RefreshCw, PanelRight, GitCompare } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -17,9 +17,13 @@ import { switchProjectWithConfirm } from '@/lib/lifecycle';
 import { useAppStore } from '@/stores/appStore';
 import { getPageMeta } from '@/config';
 import type { ProjectListResponse } from '@/types';
-import { SHELL_HEADER_HEIGHT, SHELL_PANE_INSET, headerHeadingLevel } from '@/lib/shell-design';
+import { SHELL_HEADER_HEIGHT, SHELL_PANE_INSET, describeHeaderTools, headerHeadingLevel } from '@/lib/shell-design';
+import { useLayoutStore } from '@/stores/layoutStore';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
+
+const TOOL_ICONS = { inspector: PanelRight, diff: GitCompare } as const;
 
 export function Header() {
   const location = useLocation();
@@ -45,6 +49,9 @@ export function Header() {
   const meta = getPageMeta(location.pathname);
   // Pages that own an <h1> keep it; the header steps down to <h2> there.
   const HeadingTag = motion[headerHeadingLevel(location.pathname)];
+  const tools = describeHeaderTools(location.pathname);
+  const inspectorOpen = useLayoutStore((s) => s.inspectorOpen);
+  const toggleInspector = useLayoutStore((s) => s.toggleInspector);
 
   const handleRefresh = () => {
     queryClient.invalidateQueries();
@@ -125,6 +132,38 @@ export function Header() {
       </div>
 
       <div className="flex items-center gap-2">
+        <TooltipProvider delayDuration={0}>
+          {tools.map((tool) => {
+            const Icon = TOOL_ICONS[tool.id];
+            const pressed = tool.id === 'inspector' ? inspectorOpen : false;
+            return (
+              <Tooltip key={tool.id}>
+                <TooltipTrigger asChild>
+                  {/* aria-disabled, not `disabled`: the control keeps focus so a
+                      keyboard user can reach the reason it is unavailable. */}
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className={`h-8 w-8 rounded-[var(--radius)] hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring ${
+                      tool.available
+                        ? 'text-muted-foreground hover:text-foreground'
+                        : 'cursor-not-allowed text-muted-foreground/50 hover:bg-transparent'
+                    }`}
+                    aria-disabled={!tool.available}
+                    aria-pressed={tool.available && tool.id === 'inspector' ? pressed : undefined}
+                    aria-label={tool.available ? tool.label : `${tool.label} unavailable: ${tool.unavailableReason}`}
+                    onClick={tool.available && tool.id === 'inspector' ? toggleInspector : undefined}
+                  >
+                    <Icon aria-hidden="true" className="h-[18px] w-[18px]" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {tool.available ? tool.label : `${tool.label} — ${tool.unavailableReason}`}
+                </TooltipContent>
+              </Tooltip>
+            );
+          })}
+        </TooltipProvider>
         <Button
           variant="ghost"
           size="icon"
