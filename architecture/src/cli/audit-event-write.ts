@@ -8,25 +8,55 @@
  * keeps ONE canonical project-scoped source and leaves the aggregate a pure projection.
  *
  * The event arrives on stdin as JSON so nothing ever lands in a command line or process table.
+ * Stdin is bounded to 1 MiB; Windows PowerShell 5.1 UTF-8 BOM is stripped before parsing.
  */
 import 'dotenv/config';
-import { readFileSync } from 'node:fs';
+import { stdin } from 'node:process';
 import { validateAuditEvent, writeAuditEvent } from '../lib/reporting/control-room.js';
 import { DEFAULTS } from '../lib/core/runtime-config.js';
 
 const SUMMARY_MAX = 320;
+const STDIN_MAX_BYTES = 1_048_576; // 1 MiB hard cap
 
 function fail(reason: string): never {
-  // Never echo the submitted event back: a malformed payload may still carry secrets.
   console.error(`AUDIT_EVENT_REJECTED: ${reason}`);
   process.exit(2);
 }
 
+// Read stdin with a 1 MiB byte cap using Node's stdin stream, which works reliably
+// across environments (including Windows PowerShell pipes).
+async function readStdinBounded(): Promise<string> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+
+  return new Promise<string>((resolve, reject) => {
+    const onData = (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > STDIN_MAX_BYTES) {
+        stdin.removeListener('data', onData);
+        stdin.destroy();
+        reject(new Error('STDIN_EXCEEDED'));
+        return;
+      }
+      chunks.push(chunk);
+    };
+
+    stdin.on('data', onData);
+    stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    stdin.on('error', () => reject(new Error('STDIN_READ_ERROR')));
+  });
+}
+
 let raw: string;
 try {
-  raw = readFileSync(0, 'utf8');
+  raw = await readStdinBounded();
 } catch {
   fail('event JSON must be supplied on stdin');
+}
+
+// Strip exactly one leading UTF-8 BOM (U+FEFF) that Windows PowerShell 5.1 prepends.
+if (raw.charCodeAt(0) === 0xFEFF) {
+  raw = raw.slice(1);
 }
 
 let parsed: Record<string, unknown>;
