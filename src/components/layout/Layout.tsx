@@ -61,8 +61,9 @@ export function Layout() {
   }, [compactMode, setCollapsed]);
 
   // A selection belongs to one item on one route of one project. Leaving
-  // either drops it: the route guard alone would miss a project switch,
-  // which keeps the pathname but replaces everything the ids refer to.
+  // either drops it. This effect is the cleanup, not the guard: it runs
+  // after paint, so describeInspector re-checks both identities at render
+  // time to keep the intervening frame from showing a stale item.
   useEffect(() => {
     setSelection(null);
   }, [location.pathname, activeProject, setSelection]);
@@ -129,6 +130,7 @@ export function Layout() {
                 <InspectorPanel
                   pathname={location.pathname}
                   selection={selection}
+                  activeProject={activeProject}
                   onClose={() => setInspectorOpen(false)}
                 />
               </ResizablePanel>

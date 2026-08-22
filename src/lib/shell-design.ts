@@ -132,23 +132,37 @@ export function shouldDockInspector(
 
 /**
  * A read-only item a canvas projected into the shell.
- * `route` is the canvas that produced it and is what makes the selection
- * safe to hold transiently: the panel renders it only back on that route.
+ * `route` and `project` are the full identity of where it came from, and are
+ * what make the selection safe to hold transiently: the panel renders it
+ * only back on that same route of that same project.
  */
 export interface InspectorSelection {
   route: string;
+  /** The active project slug the item was selected under. */
+  project: string;
   /** What the canvas calls this kind of item, e.g. 'Node' or 'Task'. */
   kind: string;
   id: string;
   rows: readonly { label: string; value: string }[];
 }
 
+/**
+ * Most rows the docked inspector shows for one item.
+ * Sized for the compact panel: beyond this the list is capped and the
+ * overflow is disclosed rather than silently clipped.
+ */
+export const INSPECTOR_MAX_ROWS = 12;
+
 export interface InspectorDescription {
-  /** 'item' only while a selection from this very route is held. */
+  /** 'item' only while a selection from this very route and project is held. */
   scope: 'canvas' | 'item';
   title: string;
   summary: string;
   details: { label: string; value: string }[];
+  /** True when the canvas projected more rows than the panel will show. */
+  truncated: boolean;
+  /** Present exactly when truncated, so the panel can state what was dropped. */
+  truncatedNotice?: string;
   readOnly: true;
   chat: { enabled: false; notice: string };
 }
@@ -163,13 +177,18 @@ const CANVAS_DETAIL: Record<string, string> = {
 
 /**
  * Read-only panel describing the active canvas, or one item it selected.
- * A selection is honoured only back on the route that produced it, so a
- * stale one falls through to canvas detail rather than attributing one
- * canvas's data to another. Either scope stays read-only.
+ *
+ * A selection is honoured only back on the route AND project that produced
+ * it. Both halves are checked here, at render time, because clearing the
+ * selection in an effect necessarily runs after paint — a project switch
+ * would otherwise show one frame of the old project's item under the new
+ * project's identity. An unresolved identity on either side fails closed to
+ * canvas scope. Either scope stays read-only.
  */
 export function describeInspector(
   pathname: string,
   selection: InspectorSelection | null = null,
+  activeProject: string | null = null,
 ): InspectorDescription {
   const chat = { enabled: false, notice: HOST_DISPATCH_UNAVAILABLE } as const;
   const meta = getPageMeta(pathname);
@@ -179,19 +198,36 @@ export function describeInspector(
       title: 'No context projected',
       summary: 'This path matches no projected canvas.',
       details: [],
+      truncated: false,
       readOnly: true,
       chat,
     };
   }
 
   const details = [{ label: 'Route', value: pathname }];
+  const belongsHere = selection !== null
+    && selection.route === pathname
+    // Both identities must be resolved before either can be compared.
+    && !!activeProject
+    && !!selection.project
+    && selection.project === activeProject;
 
-  if (selection && selection.route === pathname) {
+  if (belongsHere) {
+    const shown = selection.rows.slice(0, INSPECTOR_MAX_ROWS);
+    const dropped = selection.rows.length - shown.length;
+
     return {
       scope: 'item',
       title: `${selection.kind} — ${selection.id}`,
       summary: `Read-only detail for one selected item on ${meta.title}.`,
-      details: [...details, ...selection.rows],
+      details: [...details, ...shown],
+      truncated: dropped > 0,
+      ...(dropped > 0
+        ? {
+          truncatedNotice:
+              `Showing ${shown.length} of ${selection.rows.length} projected rows.`,
+        }
+        : {}),
       readOnly: true,
       chat,
     };
@@ -205,6 +241,7 @@ export function describeInspector(
     title: `${meta.title} — canvas details`,
     summary: 'Read-only detail for the whole canvas. No item is selected.',
     details,
+    truncated: false,
     readOnly: true,
     chat,
   };

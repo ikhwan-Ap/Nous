@@ -5,6 +5,7 @@ import test, { describe } from 'node:test';
 import type { InspectorSelection } from './shell-design';
 import {
   HOST_DISPATCH_UNAVAILABLE,
+  INSPECTOR_MAX_ROWS,
   ROUTES_WITH_PAGE_HEADING,
   SHELL_HEADER_HEIGHT,
   SHELL_MIN_WIDTH,
@@ -440,15 +441,17 @@ describe('read-only inspector', () => {
 });
 
 describe('transient item selection', () => {
+  const PROJECT = 'warehouse';
   const graphNode: InspectorSelection = {
     route: '/graphify',
+    project: PROJECT,
     kind: 'Node',
     id: 'src/lib/api.ts',
     rows: [{ label: 'Kind', value: 'module' }],
   };
 
-  test('a selection on its own route scopes the panel to the item', () => {
-    const inspector = describeInspector('/graphify', graphNode);
+  test('a selection on its own route and project scopes the panel to the item', () => {
+    const inspector = describeInspector('/graphify', graphNode, PROJECT);
     assert.equal(inspector.scope, 'item');
     assert.match(inspector.title, /src\/lib\/api\.ts/, 'the panel must name the selected item');
     assert.match(inspector.title, /Node/, 'the panel must name what kind of item it is');
@@ -464,7 +467,7 @@ describe('transient item selection', () => {
     // RED: a selection left in transient state would render its rows against
     // an unrelated canvas, attributing one route's data to another.
     for (const path of ['/tasks', '/chat', '/artifacts']) {
-      const inspector = describeInspector(path, graphNode);
+      const inspector = describeInspector(path, graphNode, PROJECT);
       assert.equal(inspector.scope, 'canvas', `${path} must ignore a /graphify selection`);
       assert.doesNotMatch(inspector.title, /src\/lib\/api\.ts/);
       for (const row of inspector.details) {
@@ -473,8 +476,32 @@ describe('transient item selection', () => {
     }
   });
 
+  test('a selection from another project never renders, even on the same route', () => {
+    // RED: the clearing effect runs after render, so a project switch showed
+    // one frame of the previous project's item under the new project's
+    // identity. The route matches — only the project tells them apart.
+    const inspector = describeInspector('/graphify', graphNode, 'other-project');
+    assert.equal(inspector.scope, 'canvas', 'a foreign project must fail closed to canvas scope');
+    assert.doesNotMatch(inspector.title, /src\/lib\/api\.ts/);
+    for (const row of inspector.details) {
+      assert.notEqual(row.value, 'module', 'no foreign-project row may render');
+    }
+  });
+
+  test('an unresolved project fails closed rather than rendering the item', () => {
+    // Before bootstrap resolves there is no identity to match against, so a
+    // held selection cannot be proven to belong to what is on screen.
+    for (const project of [null, undefined, '']) {
+      const inspector = describeInspector('/graphify', graphNode, project as string | null);
+      assert.equal(inspector.scope, 'canvas', `project ${JSON.stringify(project)} must fail closed`);
+    }
+    // A selection that never carried an identity is equally unprovable.
+    const identityless = { ...graphNode, project: '' };
+    assert.equal(describeInspector('/graphify', identityless, PROJECT).scope, 'canvas');
+  });
+
   test('a null selection falls back to the truthful canvas details', () => {
-    const fallback = describeInspector('/graphify', null);
+    const fallback = describeInspector('/graphify', null, PROJECT);
     assert.deepEqual(fallback, describeInspector('/graphify'),
       'no selection must be identical to the canvas-only projection');
     assert.equal(fallback.scope, 'canvas');
@@ -483,14 +510,19 @@ describe('transient item selection', () => {
 
   test('a selection on an unmatched path claims no context at all', () => {
     // A route the shell does not project cannot host a truthful item panel.
-    const inspector = describeInspector('/nonexistent', { ...graphNode, route: '/nonexistent' });
+    const stale = { ...graphNode, route: '/nonexistent' };
+    const inspector = describeInspector('/nonexistent', stale, PROJECT);
     assert.equal(inspector.scope, 'canvas');
     assert.equal(inspector.title, 'No context projected');
     assert.deepEqual(inspector.details, []);
   });
 
   test('a selection with no projected rows still states the route it belongs to', () => {
-    const bare = describeInspector('/tasks', { route: '/tasks', kind: 'Task', id: 'T-1', rows: [] });
+    const bare = describeInspector(
+      '/tasks',
+      { route: '/tasks', project: PROJECT, kind: 'Task', id: 'T-1', rows: [] },
+      PROJECT,
+    );
     assert.equal(bare.scope, 'item');
     const route = bare.details.find((row) => row.label === 'Route');
     assert.equal(route?.value, '/tasks', 'item scope must stay unambiguous about its canvas');
@@ -498,10 +530,58 @@ describe('transient item selection', () => {
 
   test('item scope stays read-only with the composer still closed', () => {
     // RED: selection is a read path; it must not unlock dispatch.
-    const inspector = describeInspector('/graphify', graphNode);
+    const inspector = describeInspector('/graphify', graphNode, PROJECT);
     assert.equal(inspector.readOnly, true);
     assert.equal(inspector.chat.enabled, false);
     assert.equal(inspector.chat.notice, HOST_DISPATCH_UNAVAILABLE);
+  });
+
+  test('item rows are bounded and truncation is disclosed, never silently clipped', () => {
+    // RED: an unbounded row list would overflow the compact inspector and
+    // either clip rows with no notice or hand the panel a second scroll owner.
+    const many = Array.from({ length: INSPECTOR_MAX_ROWS + 7 }, (_, i) => ({
+      label: `Row ${i}`,
+      value: `v${i}`,
+    }));
+    const inspector = describeInspector('/graphify', { ...graphNode, rows: many }, PROJECT);
+    const projected = inspector.details.filter((row) => row.label !== 'Route');
+    assert.equal(projected.length, INSPECTOR_MAX_ROWS, 'rows must be capped at the declared bound');
+    assert.ok(inspector.truncated, 'the panel must admit rows were dropped');
+    assert.match(inspector.truncatedNotice ?? '', new RegExp(String(many.length)),
+      'the notice must state how many rows the canvas actually projected');
+
+    const exact = describeInspector(
+      '/graphify',
+      { ...graphNode, rows: many.slice(0, INSPECTOR_MAX_ROWS) },
+      PROJECT,
+    );
+    assert.equal(exact.truncated, false, 'a list at the cap is complete, not truncated');
+    assert.equal(exact.truncatedNotice, undefined, 'no notice without truncation');
+  });
+
+  test('duplicate row labels stay distinguishable as React keys', () => {
+    // RED: the panel keyed rows by label alone, so two rows sharing a label
+    // collided and React dropped one from an ordered read-only list.
+    const dupes = [{ label: 'Path', value: 'a.ts' }, { label: 'Path', value: 'b.ts' }];
+    const inspector = describeInspector('/graphify', { ...graphNode, rows: dupes }, PROJECT);
+    const values = inspector.details.filter((r) => r.label === 'Path').map((r) => r.value);
+    assert.deepEqual(values, ['a.ts', 'b.ts'], 'both same-labelled rows must survive the contract');
+
+    const source = inspectorPanel();
+    assert.doesNotMatch(source, /key=\{row\.label\}/, 'label alone is not a unique key');
+    assert.match(source, /\.map\(\(row,\s*(\w+)\)[\s\S]{0,200}?key=\{`?\$\{?\1/,
+      'the ordered list must key by index to stay collision-safe');
+  });
+
+  test('only the inner details list scrolls, never the aside or the shell pane', () => {
+    const source = inspectorPanel();
+    // The aside is a flex column; a scroll region here would compete with the
+    // work pane for shell scroll ownership.
+    assert.doesNotMatch(source, /<aside[^>]*overflow-y-auto/s, 'the aside must not scroll');
+    assert.match(source, /<dl[^>]*overflow-y-auto/s, 'the bounded row list owns its own overflow');
+    assert.equal((source.match(/overflow-y-auto/g) ?? []).length, 1,
+      'exactly one scroll region inside the inspector');
+    assert.match(source, /min-h-0/, 'a flex child needs min-h-0 to bound instead of grow');
   });
 
   test('selection is transient shell state with a single clearing setter', () => {
@@ -510,6 +590,17 @@ describe('transient item selection', () => {
     assert.match(store, /setSelection/, 'one setter both selects and clears');
     assert.doesNotMatch(store, /persist|localStorage|sessionStorage/,
       'selection must not survive a reload');
+  });
+
+  test('the render-time guard reads the authoritative project, not a copy', () => {
+    // Clearing on switch is necessary but not sufficient: effects run after
+    // paint. Layout must hand describeInspector the live activeProject so the
+    // stale frame is impossible, and read it from the one authoritative store.
+    const source = layout();
+    assert.match(source, /useAuthStore\(\(s\) => s\.activeProject\)/,
+      'Layout must read the authoritative project identity');
+    assert.match(source, /<InspectorPanel[\s\S]*?activeProject=\{activeProject\}[\s\S]*?\/>/,
+      'the panel must receive the live project to match against');
   });
 
   test('route and active-project switches clear the selection', () => {
@@ -603,8 +694,11 @@ describe('shell composition contract', () => {
     const panes = layout().match(/overflow-y-auto/g) ?? [];
     assert.equal(panes.length, 1, 'the work pane stays the only shell scroll owner');
     assert.match(layout(), /ResizablePanelGroup/, 'dock with the installed resizable primitive');
-    assert.doesNotMatch(inspectorPanel(), /overflow-y-auto/,
-      'the inspector is bounded content, not a second scroll region');
+    // The inspector itself is bounded content. Its one internal scroll region
+    // is the capped row list, which is nested inside the panel and so never
+    // competes with the work pane for shell scroll ownership.
+    assert.doesNotMatch(inspectorPanel(), /<aside[^>]*overflow-y-auto/s,
+      'the inspector panel is not a second shell scroll region');
     // react-resizable-panels wraps each panel in a div that defaults to
     // `overflow: auto`; left alone it becomes a competing scroll owner.
     const docked = layout().match(/<ResizablePanel\b[^>]*>/gs) ?? [];
