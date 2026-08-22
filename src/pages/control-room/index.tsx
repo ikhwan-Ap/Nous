@@ -18,7 +18,7 @@ import { ControlRoomChecklist } from '@/components/shared/ControlRoomChecklist';
 import { ControlRoomStatusGrid } from '@/components/shared/ControlRoomStatusGrid';
 import { ErrorAlert } from '@/components/shared/ErrorAlert';
 import { LoadingSkeleton } from '@/components/shared/LoadingSkeleton';
-import { buildControlRoomModel, type QueryState } from './control-room-model';
+import { buildControlRoomModel, isSyntheticPayload, unknownCount, type QueryState } from './control-room-model';
 import { ImportProjectCard } from './ImportProjectCard';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -34,6 +34,25 @@ function toQueryState<T>(query: { data?: T; isLoading: boolean; error: unknown }
 
 function boundedPage(page: number, itemCount: number, pageSize: number): number {
   return Math.min(page, Math.max(0, Math.ceil(itemCount / pageSize) - 1));
+}
+
+// Synthetic DB-unavailable bodies are not authority: render them as unavailable, never as data.
+function live<T>(data: T | undefined): T | undefined {
+  return isSyntheticPayload(data) ? undefined : data;
+}
+
+const UNAVAILABLE = 'Authority unavailable';
+const NO_PROJECT = 'No active project';
+
+// A project-scoped query that never ran is not the backend failing, so it must not read as unavailable.
+function sectionMessage(
+  query: { data?: unknown; isLoading: boolean; error: unknown },
+  emptyLabel: string,
+  scopeReady = true,
+): string {
+  if (query.error) return describeApiFailure(query.error);
+  if (!scopeReady) return NO_PROJECT;
+  return isSyntheticPayload(query.data) || query.data === undefined ? UNAVAILABLE : emptyLabel;
 }
 
 export function ControlRoomPage() {
@@ -108,10 +127,15 @@ export function ControlRoomPage() {
     lifecycle: toQueryState(lifecycleQuery),
   });
 
-  const projectsList = projectsQuery.data?.projects ?? projectsQuery.data?.known ?? [];
-  const sessionsList = sessionsQuery.data?.sessions ?? [];
-  const auditEvents = auditQuery.data?.events ?? [];
-  const riskLogs = riskQuery.data?.logs ?? [];
+  // Loading and "no project selected" are not the backend failing: keep them distinct from unavailable.
+  const graphifyStatusText = graphifyQuery.isLoading ? 'Loading…' : activeProject ? UNAVAILABLE : NO_PROJECT;
+  const projectsData = live(projectsQuery.data);
+  const graphifyData = live(graphifyQuery.data);
+  const healthData = live(healthQuery.data);
+  const projectsList = projectsData?.projects ?? projectsData?.known ?? [];
+  const sessionsList = live(sessionsQuery.data)?.sessions ?? [];
+  const auditEvents = live(auditQuery.data)?.events ?? [];
+  const riskLogs = live(riskQuery.data)?.logs ?? [];
   const auditPage = boundedPage(auditPageIndex, auditEvents.length, PAGE_SIZE);
   const riskPage = boundedPage(riskPageIndex, riskLogs.length, PAGE_SIZE);
 
@@ -122,7 +146,7 @@ export function ControlRoomPage() {
         <div className="mt-2 flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 id="control-room-heading" className="text-2xl font-semibold tracking-tight">
-              {activeProject || 'Unavailable'}
+              {activeProject || NO_PROJECT}
             </h1>
             <p className="mt-1 text-sm text-muted-foreground">Live contracts, explicit gaps, and bounded operator actions.</p>
           </div>
@@ -142,7 +166,7 @@ export function ControlRoomPage() {
 
       {/* Import Project */}
       <ImportProjectCard
-        projectsRoot={projectsQuery.data?.projectsRoot || ''}
+        projectsRoot={projectsData?.projectsRoot || ''}
         onImportSuccess={async () => {
           await queryClient.invalidateQueries();
         }}
@@ -183,12 +207,12 @@ export function ControlRoomPage() {
             <Card className="bg-muted">
               <CardContent className="pt-6">
                 <div className="text-sm font-semibold">Status</div>
-                {graphifyQuery.data ? (
-                  <span className={`inline-block px-2 py-1 rounded text-xs ${graphifyQuery.data.available ? 'bg-emerald-500 text-white' : 'bg-muted text-muted-foreground'}`}>
-                    {graphifyQuery.data.available ? 'Available' : 'Not Built'}
+                {graphifyData ? (
+                  <span className={`inline-block px-2 py-1 rounded text-xs ${graphifyData.available ? 'bg-emerald-500 text-white' : 'bg-muted text-muted-foreground'}`}>
+                    {graphifyData.available ? 'Available' : 'Not Built'}
                   </span>
                 ) : (
-                  <span className="inline-block px-2 py-1 bg-muted text-muted-foreground rounded text-xs">—</span>
+                  <span className="inline-block px-2 py-1 bg-muted text-muted-foreground rounded text-xs">{graphifyStatusText}</span>
                 )}
               </CardContent>
             </Card>
@@ -196,7 +220,7 @@ export function ControlRoomPage() {
               <CardContent className="pt-6">
                 <div className="text-sm font-semibold">Overview</div>
                 <div className="text-xs text-muted-foreground">
-                  {graphifyQuery.data ? `${graphifyQuery.data.nodes ?? 0} nodes, ${graphifyQuery.data.edges ?? 0} edges` : '—'}
+                  {graphifyData ? `${unknownCount(graphifyData.nodes)} nodes, ${unknownCount(graphifyData.edges)} edges` : graphifyStatusText}
                 </div>
               </CardContent>
             </Card>
@@ -229,12 +253,12 @@ export function ControlRoomPage() {
           <CardTitle>Local Health</CardTitle>
         </CardHeader>
         <CardContent>
-          {healthQuery.data ? (
+          {healthData ? (
             <>
               <div className="overflow-x-auto mb-4">
                 <table className="w-full text-sm">
                   <tbody>
-                    <tr className="border-b"><td className="p-2">Status</td><td className="p-2"><span className={`px-2 py-1 rounded text-xs ${healthQuery.data.status === 'ok' ? 'bg-green-500 text-white' : 'bg-yellow-500 text-white'}`}>{healthQuery.data.status ?? '—'}</span></td></tr>
+                    <tr className="border-b"><td className="p-2">Status</td><td className="p-2"><span className={`px-2 py-1 rounded text-xs ${healthData.status === 'ok' ? 'bg-green-500 text-white' : 'bg-yellow-500 text-white'}`}>{healthData.status ?? '—'}</span></td></tr>
                     <tr className="border-b"><td className="p-2">Active Project</td><td className="p-2">{activeProject || '—'}</td></tr>
                   </tbody>
                 </table>
@@ -243,13 +267,13 @@ export function ControlRoomPage() {
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <tbody>
-                    <tr className="border-b"><td className="p-2">Database Configured</td><td className="p-2"><span className={`px-2 py-1 rounded text-xs ${healthQuery.data.local?.databaseConfigured ? 'bg-green-500 text-white' : 'bg-red-500 text-white'}`}>{healthQuery.data.local?.databaseConfigured ? 'yes' : 'no'}</span></td></tr>
-                    <tr className="border-b"><td className="p-2">Audit Directory</td><td className="p-2"><span className={`px-2 py-1 rounded text-xs ${healthQuery.data.local?.auditDirectory ? 'bg-green-500 text-white' : 'bg-red-500 text-white'}`}>{healthQuery.data.local?.auditDirectory ? 'yes' : 'no'}</span></td></tr>
-                    <tr className="border-b"><td className="p-2">Backup Directory</td><td className="p-2"><span className={`px-2 py-1 rounded text-xs ${healthQuery.data.local?.backupDirectory ? 'bg-green-500 text-white' : 'bg-red-500 text-white'}`}>{healthQuery.data.local?.backupDirectory ? 'yes' : 'no'}</span></td></tr>
-                    <tr className="border-b"><td className="p-2">n8n Workflow Directory</td><td className="p-2"><span className={`px-2 py-1 rounded text-xs ${healthQuery.data.local?.n8nWorkflowDirectory ? 'bg-green-500 text-white' : 'bg-red-500 text-white'}`}>{healthQuery.data.local?.n8nWorkflowDirectory ? 'yes' : 'no'}</span></td></tr>
-                    <tr className="border-b"><td className="p-2">Backup Count</td><td className="p-2 font-mono">{healthQuery.data.backup?.count ?? '—'}</td></tr>
-                    <tr className="border-b"><td className="p-2">Backup Newest</td><td className="p-2 text-xs">{healthQuery.data.backup?.newest ?? '—'}</td></tr>
-                    <tr className="border-b"><td className="p-2">Backup Age (h)</td><td className="p-2 font-mono">{healthQuery.data.backup?.newestAgeHours != null ? Math.round(healthQuery.data.backup.newestAgeHours) : '—'}</td></tr>
+                    <tr className="border-b"><td className="p-2">Database Configured</td><td className="p-2"><span className={`px-2 py-1 rounded text-xs ${healthData.local?.databaseConfigured ? 'bg-green-500 text-white' : 'bg-red-500 text-white'}`}>{healthData.local?.databaseConfigured ? 'yes' : 'no'}</span></td></tr>
+                    <tr className="border-b"><td className="p-2">Audit Directory</td><td className="p-2"><span className={`px-2 py-1 rounded text-xs ${healthData.local?.auditDirectory ? 'bg-green-500 text-white' : 'bg-red-500 text-white'}`}>{healthData.local?.auditDirectory ? 'yes' : 'no'}</span></td></tr>
+                    <tr className="border-b"><td className="p-2">Backup Directory</td><td className="p-2"><span className={`px-2 py-1 rounded text-xs ${healthData.local?.backupDirectory ? 'bg-green-500 text-white' : 'bg-red-500 text-white'}`}>{healthData.local?.backupDirectory ? 'yes' : 'no'}</span></td></tr>
+                    <tr className="border-b"><td className="p-2">n8n Workflow Directory</td><td className="p-2"><span className={`px-2 py-1 rounded text-xs ${healthData.local?.n8nWorkflowDirectory ? 'bg-green-500 text-white' : 'bg-red-500 text-white'}`}>{healthData.local?.n8nWorkflowDirectory ? 'yes' : 'no'}</span></td></tr>
+                    <tr className="border-b"><td className="p-2">Backup Count</td><td className="p-2 font-mono">{unknownCount(healthData.backup?.count)}</td></tr>
+                    <tr className="border-b"><td className="p-2">Backup Newest</td><td className="p-2 text-xs">{healthData.backup?.newest ?? '—'}</td></tr>
+                    <tr className="border-b"><td className="p-2">Backup Age (h)</td><td className="p-2 font-mono">{healthData.backup?.newestAgeHours != null ? Math.round(healthData.backup.newestAgeHours) : '—'}</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -257,7 +281,7 @@ export function ControlRoomPage() {
           ) : healthQuery.isLoading ? (
             <LoadingSkeleton type="table" count={3} />
           ) : (
-            <p className="text-sm text-muted-foreground">{healthQuery.error ? describeApiFailure(healthQuery.error) : 'No health data'}</p>
+            <p className="text-sm text-muted-foreground">{sectionMessage(healthQuery, 'No health data')}</p>
           )}
         </CardContent>
       </Card>
@@ -286,7 +310,7 @@ export function ControlRoomPage() {
           ) : projectsQuery.isLoading ? (
             <LoadingSkeleton type="table" count={2} />
           ) : (
-            <p className="text-sm text-muted-foreground">{projectsQuery.error ? describeApiFailure(projectsQuery.error) : 'No projects'}</p>
+            <p className="text-sm text-muted-foreground">{sectionMessage(projectsQuery, 'No projects')}</p>
           )}
         </CardContent>
       </Card>
@@ -315,7 +339,7 @@ export function ControlRoomPage() {
           ) : sessionsQuery.isLoading ? (
             <LoadingSkeleton type="table" count={2} />
           ) : (
-            <p className="text-sm text-muted-foreground">{sessionsQuery.error ? describeApiFailure(sessionsQuery.error) : 'No sessions'}</p>
+            <p className="text-sm text-muted-foreground">{sectionMessage(sessionsQuery, 'No sessions', Boolean(activeProject))}</p>
           )}
         </CardContent>
       </Card>
@@ -361,7 +385,7 @@ export function ControlRoomPage() {
           ) : auditQuery.isLoading ? (
             <LoadingSkeleton type="table" count={3} />
           ) : (
-            <p className="text-sm text-muted-foreground">{auditQuery.error ? describeApiFailure(auditQuery.error) : 'No audit events'}</p>
+            <p className="text-sm text-muted-foreground">{sectionMessage(auditQuery, 'No audit events', Boolean(activeProject))}</p>
           )}
         </CardContent>
       </Card>
@@ -408,7 +432,7 @@ export function ControlRoomPage() {
           ) : riskQuery.isLoading ? (
             <LoadingSkeleton type="table" count={3} />
           ) : (
-            <p className="text-sm text-muted-foreground">{riskQuery.error ? describeApiFailure(riskQuery.error) : 'No risk logs'}</p>
+            <p className="text-sm text-muted-foreground">{sectionMessage(riskQuery, 'No risk logs', Boolean(activeProject))}</p>
           )}
         </CardContent>
       </Card>

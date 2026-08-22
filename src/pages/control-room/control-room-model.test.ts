@@ -67,6 +67,58 @@ test('projection unavailable and stale remain explicit', () => {
   );
 });
 
+test('database-unavailable synthetic payloads remain unavailable instead of live empty data', () => {
+  const input = base();
+  input.projects = { data: { projects: [{ slug: 'hermes', label: 'Hermes' }] } };
+  input.sessions = { data: { sessions: [] } };
+  Object.assign(input.projects.data!, { schemaReady: false, warning: 'database unavailable' });
+  Object.assign(input.sessions.data!, { schemaReady: false, warning: 'database unavailable' });
+
+  const model = buildControlRoomModel(input);
+  assert.deepEqual(
+    model.kpis.filter((item) => ['Projects', 'Sessions'].includes(item.label)).map(({ label, value, state }) => [label, value, state]),
+    [['Projects', null, 'unavailable'], ['Sessions', null, 'unavailable']],
+  );
+  assert.equal(model.sections.find((section) => section.id === 'projects')?.state, 'unavailable');
+});
+
+test('a section never reports empty while one of its feeds has no authority', () => {
+  const input = base();
+  input.risk = { data: { logs: [], schemaReady: false } as never };
+  input.sessions = { data: { sessions: [], schemaReady: false } as never };
+
+  const model = buildControlRoomModel(input);
+  assert.equal(model.sections.find((section) => section.id === 'governance')?.state, 'unavailable');
+  assert.equal(model.sections.find((section) => section.id === 'projects')?.state, 'unavailable');
+});
+
+test('lifecycle counts vanish when lifecycle authority is not authoritative', () => {
+  const input = base();
+  Object.assign(input.lifecycle.data!, { schemaReady: false });
+
+  const model = buildControlRoomModel(input);
+  assert.deepEqual(
+    model.kpis.filter((item) => ['Open tasks', 'Blocked'].includes(item.label)).map(({ label, value, state }) => [label, value, state]),
+    [['Open tasks', null, 'unavailable'], ['Blocked', null, 'unavailable']],
+  );
+  assert.equal(model.sections[0].items[0].detail, 'No authoritative projection available');
+});
+
+test('a section reports error when any feed errors', () => {
+  const input = base();
+  input.risk = { error: 'offline' };
+
+  assert.equal(buildControlRoomModel(input).sections.find((section) => section.id === 'governance')?.state, 'error');
+});
+
+test('optional Graphify counts remain unknown rather than zero', () => {
+  const input = base();
+  input.graphify = { data: { available: true } };
+
+  const integration = buildControlRoomModel(input).sections.find((section) => section.id === 'integrations');
+  assert.equal(integration?.items[0].detail, 'unknown nodes, unknown edges');
+});
+
 test('only bounded project and graphify operations advertise mutation', () => {
   const items = buildControlRoomModel(base()).sections.flatMap((section) => section.items);
   assert.deepEqual(
