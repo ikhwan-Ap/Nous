@@ -275,7 +275,8 @@ async function seedSupersededPointerPair(client: pg.Client, opts: {
   projectSlug: string;
   v1: string;
   v2: string;
-  pointer: string;
+  /** EXACT production shape: registerArtifactPointer binds `path` to the
+   *  nous://project/<slug>/runtime/<encoded> URI, never a filesystem path. */
   v1Path: string;
   v2Path: string;
 }): Promise<void> {
@@ -314,10 +315,15 @@ test('a superseded canonical pointer is collectable despite its own receipt and 
   const v1 = `e1-sup-v1-${suffix}`;
   const v2 = `e1-sup-v2-${suffix}`;
   const nousRoot = join(tmpdir(), `nous-e1-sup-${suffix}`);
-  const v1Rel = join('projects', projectSlug, 'runtime', 'evidence', 'report-v1.md');
-  const v2Rel = join('projects', projectSlug, 'runtime', 'evidence', 'report-v2.md');
-  const v1Abs = join(nousRoot, v1Rel);
-  const v2Abs = join(nousRoot, v2Rel);
+  // Production stores the POINTER URI in artifact_registry.path. Seeding an
+  // absolute filesystem path here (as this suite first did) masks the real
+  // integration: the janitor would resolve a nous:// string as a path, fail
+  // containment, and collect nothing while every DB-level assertion passed.
+  const v1Pointer = `nous://project/${projectSlug}/runtime/${encodeURIComponent('evidence/report-v1.md')}`;
+  const v2Pointer = `nous://project/${projectSlug}/runtime/${encodeURIComponent('evidence/report-v2.md')}`;
+  // The canonical mapping those URIs must resolve to.
+  const v1Abs = join(nousRoot, 'projects', projectSlug, 'runtime', 'evidence', 'report-v1.md');
+  const v2Abs = join(nousRoot, 'projects', projectSlug, 'runtime', 'evidence', 'report-v2.md');
   mkdirSync(dirname(v1Abs), { recursive: true });
   writeFileSync(v1Abs, `superseded v1 ${suffix}\n`, 'utf8');
   writeFileSync(v2Abs, `current v2 ${suffix}\n`, 'utf8');
@@ -327,8 +333,7 @@ test('a superseded canonical pointer is collectable despite its own receipt and 
   try {
     await seedSupersededPointerPair(observer, {
       projectId, projectSlug, v1, v2,
-      pointer: `nous://project/${projectSlug}/runtime/report.md`,
-      v1Path: v1Abs, v2Path: v2Abs,
+      v1Path: v1Pointer, v2Path: v2Pointer,
     });
     // Age the predecessor past the superseded candidacy gate.
     await observer.query(
@@ -366,8 +371,12 @@ test('a superseded canonical pointer is collectable despite its own receipt and 
       projectId: projectSlug, nousRoot, databaseUrl, limit: 10 });
     assert.ok(janitor.ok, `janitor failed: ${JSON.stringify(janitor)}`);
     assert.deepEqual(janitor.errors, []);
+    assert.equal(
+      janitor.payloadsSkippedNotContained, 0,
+      'a nous:// pointer must be decoded to its canonical path, not resolved as one',
+    );
     assert.equal(janitor.payloadsDeleted, 1);
-    assert.equal(existsSync(v1Abs), false, 'superseded bytes are collected');
+    assert.equal(existsSync(v1Abs), false, 'bytes are collected AT THE CANONICAL MAPPED PATH');
     assert.equal(existsSync(v2Abs), true, 'the current version keeps its bytes');
 
     // Metadata lineage and the receipt tombstone SURVIVE the body deletion.

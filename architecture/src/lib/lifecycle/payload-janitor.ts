@@ -64,6 +64,7 @@
 import { existsSync, realpathSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { normalizeProjectSlug } from '../persistence/project-ensure.js';
+import { canonicalArtifactPath } from '../persistence/artifact-lifecycle.js';
 import { withNousEventClient } from '../events/store.js';
 import {
   ARTIFACT_REFERENCE_TABLES,
@@ -110,6 +111,7 @@ type CandidateRow = {
   path: string;
   job_id: string | null;
   job_type: string | null;
+  artifact_type: string | null;
 };
 
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
@@ -123,7 +125,7 @@ const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
  * removes the row, so out-of-root payloads are not rescanned forever.
  */
 const CANDIDATE_SQL = `
-SELECT id, path, job_id, job_type FROM artifact_registry
+SELECT id, path, job_id, job_type, artifact_type FROM artifact_registry
 WHERE project_slug = $1
   AND lifecycle_state = 'expired'
   AND payload_deleted_at IS NULL
@@ -238,6 +240,7 @@ function containedPayloadPath(
   nousRoot: string,
   projectId: string,
   rawPath: string,
+  artifactType?: string | null,
 ): { ok: true; absolute: string } | { ok: false; error: string } {
   if (!rawPath) return { ok: false, error: 'payload_path_not_contained' };
   let slug: string;
@@ -247,7 +250,26 @@ function containedPayloadPath(
     return { ok: false, error: 'invalid_project_slug' };
   }
   const evidenceRootAbs = resolve(nousRoot, 'projects', slug, 'runtime', 'evidence');
-  const targetAbs = isAbsolute(rawPath) ? resolve(rawPath) : resolve(nousRoot, rawPath);
+
+  // canonical_pointer rows store a nous:// URI in `path`, not a filesystem
+  // path (registerArtifactPointer binds the column to input.pointer). Feeding
+  // that string to resolve() produces a nonsense path that always fails
+  // containment, so pointer payloads were never collected — expired forever,
+  // bytes never reclaimed. Decode through the SAME canonicalArtifactPath the
+  // promotion path uses: one decoder, one containment policy, no drift.
+  //
+  // canonicalArtifactPath fails closed on a malformed URI, on traversal or
+  // re-encoding tricks, and — because the slug is baked into the required
+  // prefix — on a pointer belonging to any other project. A caller-supplied
+  // URI therefore cannot select a path outside this project's root.
+  let targetAbs: string;
+  if (artifactType === 'canonical_pointer') {
+    const decoded = canonicalArtifactPath(nousRoot, slug, rawPath);
+    if (!decoded) return { ok: false, error: 'payload_path_not_contained' };
+    targetAbs = decoded;
+  } else {
+    targetAbs = isAbsolute(rawPath) ? resolve(rawPath) : resolve(nousRoot, rawPath);
+  }
   const lexicalRel = relative(evidenceRootAbs, targetAbs);
   if (lexicalRel === '' || isAbsolute(lexicalRel) || lexicalRel === '..' || lexicalRel.startsWith('..' + sep)) {
     return { ok: false, error: 'payload_path_not_contained' };
@@ -353,7 +375,7 @@ export async function projectPendingPayloadDeletion(opts: {
               payloadsSkippedReferenced++;
               continue;
             }
-            const contained = containedPayloadPath(nousRoot, projectId, path);
+            const contained = containedPayloadPath(nousRoot, projectId, path, row.artifact_type);
             if (!contained.ok) {
               errors.push(contained.error);
               // Honest non-deleted terminal: this janitor must never unlink

@@ -516,3 +516,124 @@ test('a payload skipped as not-contained is NEVER tombstoned', async () => {
   const tomb = client.calls.find((c) => tombstoneMatch.test(c.sql.trim()));
   assert.equal(tomb, undefined, 'the bytes still exist; claiming otherwise would be a false tombstone');
 });
+
+// ===================================================================
+// canonical_pointer rows store a nous:// URI in `path`, not a filesystem
+// path. Resolving it as one always failed containment, so pointer payloads
+// expired forever without a single byte being reclaimed.
+// ===================================================================
+
+/** Build a janitor run over one canonical_pointer candidate. */
+async function runPointer(pointer: string, nousRoot: string, projectId = PROJECT_ID) {
+  const client = fakeClient([
+    {
+      match: candidateMatch,
+      respond: () => ({ rows: [{ ...candidateRow, path: pointer, artifact_type: 'canonical_pointer' }] }),
+    },
+    { match: referenceMatch, respond: () => ({ rows: [] }) },
+  ]);
+  const result = await projectPendingPayloadDeletion({
+    projectId, nousRoot, client: client as any,
+  });
+  return { result, client };
+}
+
+test('a canonical nous:// pointer is decoded to its contained path and unlinked', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nous-janitor-uri-'));
+  const abs = join(dir, 'projects', PROJECT_ID, 'runtime', 'evidence', 'report.md');
+  mkdirSync(dirname(abs), { recursive: true });
+  writeFileSync(abs, 'pointer payload');
+  try {
+    const pointer = `nous://project/${PROJECT_ID}/runtime/${encodeURIComponent('evidence/report.md')}`;
+    const { result } = await runPointer(pointer, dir);
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.payloadsSkippedNotContained, 0, 'the URI must not be resolved as a path');
+    assert.equal(result.payloadsDeleted, 1);
+    assert.equal(existsSync(abs), false, 'bytes removed at the canonical mapped path');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a malformed pointer URI fails closed and unlinks nothing', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nous-janitor-bad-'));
+  try {
+    for (const bad of [
+      `nous://project/${PROJECT_ID}/runtime/`,            // no path segment
+      `nous://project/${PROJECT_ID}/secrets/x.md`,        // not runtime|nous-workspace
+      `nous://project/${PROJECT_ID}/runtime/a/b.md`,      // unencoded separator
+      'https://example.com/evil.md',                      // not a nous pointer
+    ]) {
+      const { result } = await runPointer(bad, dir);
+      assert.equal(result.ok, true);
+      if (!result.ok) return;
+      assert.equal(result.payloadsDeleted, 0, `must not delete for: ${bad}`);
+      assert.equal(result.payloadsSkippedNotContained, 1, `must fail closed for: ${bad}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a pointer naming ANOTHER project is rejected, not followed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nous-janitor-xproj-'));
+  // Real bytes exist under the OTHER project — a followed pointer would
+  // delete another project's evidence.
+  const victim = join(dir, 'projects', 'victim', 'runtime', 'evidence', 'secret.md');
+  mkdirSync(dirname(victim), { recursive: true });
+  writeFileSync(victim, 'another project payload');
+  try {
+    const pointer = `nous://project/victim/runtime/${encodeURIComponent('evidence/secret.md')}`;
+    const { result } = await runPointer(pointer, dir, PROJECT_ID);
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.payloadsDeleted, 0);
+    assert.equal(result.payloadsSkippedNotContained, 1);
+    assert.equal(existsSync(victim), true, 'cross-project evidence must survive');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('traversal and encoded-traversal pointers cannot escape the project root', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nous-janitor-trav-'));
+  const outside = join(dir, 'outside.md');
+  writeFileSync(outside, 'must not be touched');
+  try {
+    for (const rel of ['../../../outside.md', '..%2F..%2F..%2Foutside.md', './evidence/../../outside.md']) {
+      const pointer = `nous://project/${PROJECT_ID}/runtime/${encodeURIComponent(rel)}`;
+      const { result } = await runPointer(pointer, dir);
+      assert.equal(result.ok, true);
+      if (!result.ok) return;
+      assert.equal(result.payloadsDeleted, 0, `must not delete for: ${rel}`);
+      assert.equal(existsSync(outside), true, `bytes outside the root must survive: ${rel}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an ordinary evidence path keeps its existing relative/absolute behaviour', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nous-janitor-plain-'));
+  const rel = join('projects', PROJECT_ID, 'runtime', 'evidence', 'plain.md');
+  const abs = join(dir, rel);
+  mkdirSync(dirname(abs), { recursive: true });
+  writeFileSync(abs, 'ordinary payload');
+  try {
+    // artifact_type is NOT canonical_pointer: the URI decode must not engage.
+    const client = fakeClient([
+      { match: candidateMatch, respond: () => ({ rows: [{ ...candidateRow, path: rel, artifact_type: 'evidence' }] }) },
+      { match: referenceMatch, respond: () => ({ rows: [] }) },
+    ]);
+    const result = await projectPendingPayloadDeletion({
+      projectId: PROJECT_ID, nousRoot: dir, client: client as any,
+    });
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.payloadsDeleted, 1, 'non-pointer rows are unaffected by this change');
+    assert.equal(existsSync(abs), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
