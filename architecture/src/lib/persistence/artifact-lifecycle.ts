@@ -374,10 +374,6 @@ async function resolveExistingProjectId(client: ArtifactQueryClient, projectSlug
  * out-of-order rerun silently demote newer evidence. So an id already present
  * short-circuits before any state change.
  */
-function supersessionEventId(predecessorId: string, successorId: string): string {
-  return `artevt_supersession:${createHash('sha256').update(`${predecessorId}\0${successorId}`).digest('hex').slice(0, 32)}`;
-}
-
 async function supersedePriorPointerVersion(
   client: ArtifactQueryClient,
   projectId: string,
@@ -738,11 +734,18 @@ export async function promoteVerifiedArtifact(
 
 /**
  * Promote artifact from 'generated' → 'promoted'. Call when artifact is accepted to evidence/knowledge.
+ *
+ * Scoped to executor/advisor/patch_backup artifacts: canonical_pointer rows are
+ * promoted-at-insert by registerArtifactPointer and never pass through here. The
+ * WHERE guard keeps this UPDATE off the partial unique index
+ * uq_artifact_registry_current_pointer, so a stray call cannot violate the
+ * one-current-version-per-pointer invariant.
  */
 export async function promoteArtifact(artifactId: string, jobId: string, metadata?: Record<string, unknown>): Promise<PersistResult> {
   return withClient(async (client) => {
     await client.query(
-      `UPDATE artifact_registry SET lifecycle_state='promoted', updated_at=now() WHERE id=$1`,
+      `UPDATE artifact_registry SET lifecycle_state='promoted', updated_at=now()
+        WHERE id=$1 AND artifact_type <> 'canonical_pointer'`,
       [artifactId],
     );
     await client.query(
