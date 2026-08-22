@@ -168,6 +168,13 @@ test('graphify_publication lane runs after graphify_schedule directly and throug
       calls.push({ lane: 'graphify_publication', input });
       return { ok: true as const, status: 'published' as const, workUnits: 1, cursorLastEventId: '1', digest: PUB };
     },
+    projectOrientation: async () => ({
+      ok: true as const,
+      status: 'deduped' as const,
+      workUnits: 0,
+      inputDigest: `sha256:${'a'.repeat(64)}`,
+      markdownDigest: `sha256:${'b'.repeat(64)}`,
+    }),
     projectMainResume: async () => ({ ok: true as const, status: 'published' as const, workUnits: 0 }),
   } as unknown as LifecycleWorkerDeps;
 
