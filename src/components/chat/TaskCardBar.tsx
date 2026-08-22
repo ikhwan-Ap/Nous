@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import {
   Activity,
@@ -20,7 +20,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { fetchWithAuth } from '@/lib/api';
+import { describeApiFailure, fetchWithAuth } from '@/lib/api';
+import { useAuthStore } from '@/stores/authStore';
 
 type TaskStatus = 'pending' | 'in_progress' | 'done' | 'problem' | 'blocked' | 'cancelled';
 
@@ -151,10 +152,19 @@ function eventIcon(eventType: string) {
   return <Clock className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0 mt-0.5" />;
 }
 
-function TaskDetailModal({ task, onClose }: { task: BrowserTask; onClose: () => void }) {
+function TaskDetailModal({
+  task,
+  activeProject,
+  onClose,
+}: {
+  task: BrowserTask;
+  activeProject: string | null;
+  onClose: () => void;
+}) {
   const activityQuery = useQuery({
-    queryKey: ['browser-task-activity', task.id, 'full'],
+    queryKey: ['browser-task-activity', activeProject, task.id, 'full'],
     queryFn: () => fetchWithAuth<ActivityResponse>(`/api/browser-tasks/${task.id}/activity?limit=100`),
+    enabled: Boolean(activeProject),
     refetchInterval: terminalStatuses.has(task.status) ? false : 10_000,
   });
 
@@ -197,7 +207,7 @@ function TaskDetailModal({ task, onClose }: { task: BrowserTask; onClose: () => 
 
             {activityQuery.isError && (
               <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-                {activityQuery.error.message}
+                {describeApiFailure(activityQuery.error)}
               </div>
             )}
 
@@ -242,11 +252,22 @@ export function TaskCardBar() {
   const [page, setPage] = useState(0);
   const [selectedTask, setSelectedTask] = useState<BrowserTask | null>(null);
 
+  const activeProject = useAuthStore((s) => s.activeProject);
+
   const tasksQuery = useQuery({
-    queryKey: ['browser-tasks-list', 'chat-bar'],
+    queryKey: ['browser-tasks-list', activeProject, 'chat-bar'],
     queryFn: () => fetchWithAuth<TasksResponse>('/api/browser-tasks?limit=50'),
+    enabled: Boolean(activeProject),
     refetchInterval: 15_000,
   });
+
+  // A task selected under the prior project must not stay open across a
+  // switch: its instruction and status belong to a scope the server no longer
+  // vouches for. Paging resets with it.
+  useEffect(() => {
+    setSelectedTask(null);
+    setPage(0);
+  }, [activeProject]);
 
   const allTasks = (tasksQuery.data?.tasks || [])
     .slice()
@@ -262,8 +283,9 @@ export function TaskCardBar() {
 
   const activityQueries = useQueries({
     queries: tasks.map((task) => ({
-      queryKey: ['browser-task-activity', task.id, 'latest'],
+      queryKey: ['browser-task-activity', activeProject, task.id, 'latest'],
       queryFn: () => fetchWithAuth<ActivityResponse>(`/api/browser-tasks/${task.id}/activity?limit=1`),
+      enabled: Boolean(activeProject),
       refetchInterval: terminalStatuses.has(task.status) ? false : 15_000,
       staleTime: 10_000,
     })),
@@ -282,7 +304,7 @@ export function TaskCardBar() {
   if (tasksQuery.isError) {
     return (
       <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-        {tasksQuery.error.message}
+        {describeApiFailure(tasksQuery.error)}
       </div>
     );
   }
@@ -339,7 +361,7 @@ export function TaskCardBar() {
       </div>
 
       {selectedTask && (
-        <TaskDetailModal task={selectedTask} onClose={() => setSelectedTask(null)} />
+        <TaskDetailModal task={selectedTask} activeProject={activeProject} onClose={() => setSelectedTask(null)} />
       )}
     </>
   );
