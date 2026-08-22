@@ -8,7 +8,13 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { useLayoutStore } from '@/stores/layoutStore';
 import { navGroups, shouldShowAdvancedGroup } from '@/config';
 import { fetchWithAuth } from '@/lib/api';
-import { SHELL_HEADER_HEIGHT, SHELL_SIDEBAR_COLLAPSED, SHELL_SIDEBAR_EXPANDED } from '@/lib/shell-design';
+import {
+  SHELL_HEADER_HEIGHT,
+  SHELL_PANE_INSET,
+  SHELL_SIDEBAR_COLLAPSED,
+  SHELL_SIDEBAR_EXPANDED,
+  describeNavItem,
+} from '@/lib/shell-design';
 
 function useNavBadges() {
   const taskQuery = useQuery({
@@ -48,10 +54,13 @@ export function Sidebar({ compactMode }: { compactMode: boolean }) {
           className="fixed left-0 top-0 z-50 flex h-dvh flex-col border-r border-border bg-card transition-[width] duration-200 ease-out"
           style={{ width: isCollapsed ? SHELL_SIDEBAR_COLLAPSED : SHELL_SIDEBAR_EXPANDED }}
         >
-          <div className="flex items-center border-b border-border px-3" style={{ height: SHELL_HEADER_HEIGHT }}>
+          <div
+            className="flex items-center border-b border-border"
+            style={{ height: SHELL_HEADER_HEIGHT, paddingInline: SHELL_PANE_INSET - 4 }}
+          >
             <motion.div className="flex items-center gap-3 min-w-0" layout>
               <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-[var(--radius)] bg-primary">
-                <Sparkles className="h-4 w-4 text-primary-foreground" />
+                <Sparkles aria-hidden="true" className="h-4 w-4 text-primary-foreground" />
               </div>
               <AnimatePresence>
                 {!isCollapsed && (
@@ -62,9 +71,10 @@ export function Sidebar({ compactMode }: { compactMode: boolean }) {
                     transition={{ duration: 0.2 }}
                     className="overflow-hidden whitespace-nowrap"
                   >
-                    <h1 className="text-lg font-bold text-foreground">
+                    {/* Brand mark, not a heading — the header owns the page h1. */}
+                    <span className="text-lg font-bold text-foreground">
                       Nous
-                    </h1>
+                    </span>
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -74,16 +84,21 @@ export function Sidebar({ compactMode }: { compactMode: boolean }) {
               <Button
                 variant="ghost"
                 size="icon"
-                className="ml-auto flex h-7 w-7 rounded-[var(--radius)] text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="ml-auto flex h-7 w-7 rounded-[var(--radius)] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={toggleCollapsed}
                 aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                aria-expanded={!isCollapsed}
               >
                 {isCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
               </Button>
             )}
           </div>
 
-          <nav className="flex-1 space-y-0.5 overflow-y-auto px-2.5 py-2 scrollbar-thin">
+          <nav
+            aria-label="Primary"
+            className="flex-1 space-y-0.5 overflow-y-auto py-2 scrollbar-thin"
+            style={{ paddingInline: SHELL_PANE_INSET - 6 }}
+          >
             {navGroups.map((group) => {
               const groupOpen = !group.advanced || advancedOpen || isCollapsed;
               const headerContent = (
@@ -101,9 +116,14 @@ export function Sidebar({ compactMode }: { compactMode: boolean }) {
                     )}
                   </AnimatePresence>
                   {!isCollapsed && group.advanced && (
-                    <ChevronDown className={`ml-auto h-3 w-3 text-muted-foreground transition-transform ${advancedOpen ? 'rotate-180' : ''}`} />
+                    <ChevronDown aria-hidden="true" className={`ml-auto h-3 w-3 text-muted-foreground transition-transform ${advancedOpen ? 'rotate-180' : ''}`} />
                   )}
-                  {isCollapsed && <div className="w-6 h-px bg-border mx-auto" />}
+                  {isCollapsed && (
+                    <>
+                      <span className="sr-only">{group.label}</span>
+                      <div className="w-6 h-px bg-border mx-auto" aria-hidden="true" />
+                    </>
+                  )}
                 </>
               );
 
@@ -113,9 +133,11 @@ export function Sidebar({ compactMode }: { compactMode: boolean }) {
                   <button
                     type="button"
                     onClick={() => setAdvancedManualOpen((open) => !open)}
-                    className="mb-2 flex w-full items-center gap-2 cursor-pointer"
+                    className="mb-2 flex w-full items-center gap-2 rounded-[var(--radius)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     style={{ padding: isCollapsed ? undefined : '0 0.5rem' }}
-                    aria-expanded={advancedOpen}
+                    // The collapsed rail always renders its items, so report
+                    // what is actually on screen.
+                    aria-expanded={groupOpen}
                   >
                     {headerContent}
                   </button>
@@ -128,11 +150,19 @@ export function Sidebar({ compactMode }: { compactMode: boolean }) {
                 {groupOpen && group.items.map((item) => {
                   const Icon = item.icon;
                   const isActive = item.path === '/' ? location.pathname === '/' : location.pathname === item.path || location.pathname.startsWith(item.path + '/');
+                  const nav = describeNavItem({
+                    label: item.label,
+                    collapsed: isCollapsed,
+                    badge: item.badge === 'task-count' ? badges['task-count'] : null,
+                  });
 
                   const linkContent = (
                     <NavLink
                       to={item.path}
+                      // NavLink emits aria-current="page" from its own match.
+                      aria-label={nav.ariaLabel}
                       className={`group relative flex min-h-9 items-center gap-2.5 rounded-[var(--radius)] px-2.5 py-2 transition-colors
+                        focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring
                         ${isCollapsed ? 'justify-center' : ''}
                         ${
                           isActive
@@ -141,10 +171,16 @@ export function Sidebar({ compactMode }: { compactMode: boolean }) {
                         }`}
                     >
                       <span className="relative flex-shrink-0">
-                        <Icon className={`w-[18px] h-[18px] ${isActive ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground'}`} />
+                        <Icon aria-hidden="true" className={`w-[18px] h-[18px] ${isActive ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground'}`} />
+                        {nav.showsBadgeDot && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute -right-1 -top-0.5 h-2 w-2 rounded-full bg-primary ring-2 ring-card"
+                          />
+                        )}
                       </span>
                       <AnimatePresence>
-                        {!isCollapsed && (
+                        {nav.showsInlineLabel && (
                           <motion.span
                             variants={navItemVariants}
                             initial="collapsed"
@@ -156,8 +192,11 @@ export function Sidebar({ compactMode }: { compactMode: boolean }) {
                           </motion.span>
                         )}
                       </AnimatePresence>
-                      {!isCollapsed && item.badge === 'task-count' && badges['task-count'] && (
-                        <span className="ml-auto flex-shrink-0 min-w-[20px] h-5 px-1.5 rounded-full bg-primary text-primary-foreground text-[11px] font-semibold flex items-center justify-center">
+                      {nav.showsCountBadge && (
+                        <span
+                          aria-hidden="true"
+                          className="ml-auto flex-shrink-0 min-w-[20px] h-5 px-1.5 rounded-full bg-primary text-primary-foreground text-[11px] font-semibold flex items-center justify-center"
+                        >
                           {badges['task-count']}
                         </span>
                       )}
@@ -175,7 +214,7 @@ export function Sidebar({ compactMode }: { compactMode: boolean }) {
                     <Tooltip key={item.id}>
                       <TooltipTrigger asChild>{linkContent}</TooltipTrigger>
                       <TooltipContent side="right" className="flex items-center gap-2">
-                        {item.label}
+                        {nav.ariaLabel ?? item.label}
                       </TooltipContent>
                     </Tooltip>
                   ) : (

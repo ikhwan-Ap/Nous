@@ -1,5 +1,16 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const appSource = () => readFileSync(join(process.cwd(), 'src', 'App.tsx'), 'utf8');
+
+/** Route paths declared in App.tsx, wildcard excluded. */
+function declaredRoutes(): string[] {
+  return [...appSource().matchAll(/<Route\s+path="([^"]+)"/g)]
+    .map((m) => m[1])
+    .filter((p) => p !== '*');
+}
 
 // Pure helpers to test before DOM/Sidebar changes land.
 // These exercise the config shape and group logic, not React rendering.
@@ -14,11 +25,9 @@ describe('navigation groups', () => {
 
   test('every route except wildcard is in a group exactly once', async () => {
     const { navGroups } = await import('../config');
-    // App.tsx routes (excluding wildcard): read from this test's data
-    const appRoutes = [
-      '/', '/chat', '/tasks', '/health', '/alerts', '/storage',
-      '/graphify', '/artifacts', '/smoke', '/control-room',
-    ];
+    // Read the real router so a new route cannot land unreachable from nav.
+    const appRoutes = declaredRoutes();
+    assert.ok(appRoutes.length > 0, 'App.tsx must declare routes');
 
     const navPaths: string[] = [];
     for (const g of navGroups) {
@@ -115,6 +124,32 @@ describe('navigation groups', () => {
         assert.ok(!paths.has(item.path), `duplicate nav item path: ${item.path}`);
         paths.add(item.path);
       }
+    }
+  });
+});
+
+describe('route frame titles', () => {
+  test('every declared route has its own header meta', async () => {
+    // RED: a route without meta fell back to a bare "Nous" title, so the
+    // header lost hierarchy on exactly the pages the operator navigated to.
+    const { getPageMeta } = await import('../config');
+    for (const path of declaredRoutes()) {
+      const meta = getPageMeta(path);
+      assert.notEqual(meta.title, 'Nous', `route ${path} falls back to the generic title`);
+      assert.ok(meta.subtitle.length > 0, `route ${path} has no subtitle`);
+    }
+  });
+
+  test('unknown paths still degrade to a safe title', async () => {
+    const { getPageMeta } = await import('../config');
+    assert.equal(getPageMeta('/nonexistent').title, 'Nous');
+  });
+
+  test('nav labels and page titles agree', async () => {
+    const { allNavItems, getPageMeta } = await import('../config');
+    for (const item of allNavItems) {
+      assert.equal(getPageMeta(item.path).title, item.label,
+        `nav label and header title disagree for ${item.path}`);
     }
   });
 });

@@ -5,8 +5,10 @@ import test, { describe } from 'node:test';
 import {
   SHELL_HEADER_HEIGHT,
   SHELL_MIN_WIDTH,
+  SHELL_PANE_INSET,
   SHELL_SIDEBAR_COLLAPSED,
   SHELL_SIDEBAR_EXPANDED,
+  describeNavItem,
   shouldCollapseSidebar,
   shouldShowNarrowViewportNotice,
 } from './shell-design';
@@ -86,5 +88,116 @@ describe('shell source contract', () => {
     assert.match(source, /github\.com\/ahmadrosid\/nakama/);
     assert.match(source, /Copyright \(c\) 2026 ahmadrosid/);
     assert.match(source, /MIT License/);
+  });
+});
+
+describe('one operator hierarchy', () => {
+  test('header and work pane share the single pane inset instead of ad-hoc padding', () => {
+    // RED: Layout hardcoded `p-4 lg:p-5` while Header used `px-4`, so the
+    // route frame and the header gutter drifted apart at large widths.
+    assert.equal(SHELL_PANE_INSET, 16);
+    assert.match(layout(), /SHELL_PANE_INSET/);
+    assert.match(header(), /SHELL_PANE_INSET/);
+    assert.doesNotMatch(layout(), /\bp-4 lg:p-5\b/);
+  });
+
+  test('sidebar rail aligns to the same inset as the panes it borders', () => {
+    assert.match(sidebar(), /SHELL_PANE_INSET/);
+  });
+
+  test('the work pane is the only shell scroll region', () => {
+    // Exactly one scroll owner keeps the header and sidebar pinned.
+    const panes = layout().match(/overflow-y-auto/g) ?? [];
+    assert.equal(panes.length, 1, 'Layout must declare exactly one scrolling pane');
+    assert.match(layout(), /data-shell-scroll-pane/);
+  });
+});
+
+describe('navigation accessibility', () => {
+  test('describeNavItem exposes the label as the collapsed accessible name', () => {
+    const collapsed = describeNavItem({ label: 'Alerts', collapsed: true, badge: null });
+    assert.equal(collapsed.showsInlineLabel, false);
+    assert.equal(collapsed.ariaLabel, 'Alerts', 'collapsed rail must keep an accessible name');
+
+    const expanded = describeNavItem({ label: 'Alerts', collapsed: false, badge: null });
+    assert.equal(expanded.showsInlineLabel, true);
+    assert.equal(expanded.ariaLabel, undefined, 'visible text is already the accessible name');
+  });
+
+  test('a badge count stays discoverable when the rail is collapsed', () => {
+    // RED: the badge was rendered only when expanded, so collapsing the
+    // sidebar silently dropped pending-work count from the whole shell.
+    const collapsed = describeNavItem({ label: 'Browser Task Queue', collapsed: true, badge: 3 });
+    assert.equal(collapsed.ariaLabel, 'Browser Task Queue, 3 pending');
+    assert.equal(collapsed.showsCountBadge, false, 'no room for a number on the rail');
+    assert.equal(collapsed.showsBadgeDot, true, 'a dot must still signal pending work');
+  });
+
+  test('an expanded badge number is announced, not left as a bare digit', () => {
+    // The visible "3" is decorative; the link carries the meaning.
+    const expanded = describeNavItem({ label: 'Browser Task Queue', collapsed: false, badge: 3 });
+    assert.equal(expanded.showsCountBadge, true);
+    assert.equal(expanded.showsBadgeDot, false);
+    assert.equal(expanded.ariaLabel, 'Browser Task Queue, 3 pending');
+  });
+
+  test('a zero or absent badge never renders an indicator', () => {
+    for (const badge of [null, 0]) {
+      const item = describeNavItem({ label: 'Alerts', collapsed: false, badge });
+      assert.equal(item.showsCountBadge, false, `badge ${badge} must not render`);
+      assert.equal(item.showsBadgeDot, false);
+    }
+  });
+
+  test('the collapsed rail keeps group labels reachable as tooltips', () => {
+    const source = sidebar();
+    assert.match(source, /TooltipContent/);
+    // RED: collapsed groups rendered a bare divider with no accessible name.
+    assert.match(source, /aria-label=\{group\.label\}|<span className="sr-only">\{group\.label\}/);
+  });
+
+  test('nav marks the active route via NavLink rather than a hand-set attribute', () => {
+    const source = sidebar();
+    // NavLink derives aria-current="page" from its own match; setting it by
+    // hand is discarded, so the shell must not fake it.
+    assert.match(source, /<NavLink/);
+    assert.doesNotMatch(source, /aria-current=\{/, 'let NavLink own aria-current');
+    assert.match(source, /focus-visible:/, 'nav items need a visible keyboard focus ring');
+  });
+
+  test('landmarks are labelled so the rail and route frame are distinguishable', () => {
+    // The <nav> is the labelled landmark; the <aside> wrapping it must not
+    // add a second competing name for the same region.
+    assert.match(sidebar(), /<nav\s+aria-label="[^"]+"/s);
+    assert.doesNotMatch(sidebar(), /<motion\.aside\s+aria-label=/s);
+    assert.match(layout(), /<main[^>]*aria-label=|aria-labelledby=/s);
+  });
+});
+
+describe('semantic token discipline', () => {
+  test('the shell paints from semantic tokens, not raw palette colors', () => {
+    for (const source of [layout(), sidebar(), header()]) {
+      assert.doesNotMatch(source, /\b(?:bg|text|border)-(?:slate|gray|zinc|neutral|amber|blue)-\d{2,3}\b/);
+    }
+  });
+
+  test('no page-specific dark-mode overrides remain for unused palette classes', () => {
+    // RED: index.css shipped ~25 `.dark .text-slate-*` !important rules for
+    // classes no component uses anymore. Only the slider needs bg-white.
+    const source = css();
+    const overrides = source.match(/^\.dark \.[a-z-]+.*!important;/gm) ?? [];
+    assert.ok(overrides.length <= 1, `expected the override block to be dead code, found:\n${overrides.join('\n')}`);
+    assert.doesNotMatch(source, /--override-(?:bg|surface|border|text|muted-text)/);
+  });
+
+  test('scrollbar styling follows the theme instead of fixed light-mode greys', () => {
+    // RED: the thumb was hardcoded #cbd5e1, invisible on the dark surface.
+    const source = css();
+    assert.doesNotMatch(source, /#cbd5e1|#94a3b8/);
+    assert.match(source, /scrollbar-thin[^}]*\{[^}]*hsl\(var\(--/s);
+  });
+
+  test('line-clamp comes from the framework, not a hand-rolled copy', () => {
+    assert.doesNotMatch(css(), /-webkit-line-clamp/);
   });
 });
