@@ -5,7 +5,6 @@ import type { OrchestrationResult } from '../../lifecycle/contracts.js';
 import {
   DISCOVERY_DELTA_CLASSES,
   DOMAIN_KINDS,
-  DOMAIN_KIND_TO_KNOWLEDGE_KIND,
   ELIGIBLE_SOURCE_CLASSES,
   KNOWLEDGE_KINDS,
   KNOWLEDGE_SCHEMA_VERSION,
@@ -16,6 +15,7 @@ import {
   validateKnowledgeCandidateOutput,
   type AcceptanceDispositions,
   type DiscoveryCheckpoint,
+  type KnowledgeCandidateBinding,
   type KnowledgeCandidateOutput,
   type KnowledgeJobIdentityInput,
   type ValidatedDiscoveryCheckpoint,
@@ -430,17 +430,11 @@ test('keeps frozen v1 domain kinds unchanged and adds the canonical kinds as a s
   ]);
 });
 
-test('translates every frozen v1 domain kind to exactly one canonical knowledge kind', () => {
-  for (const domainKind of DOMAIN_KINDS) {
-    const knowledgeKind = DOMAIN_KIND_TO_KNOWLEDGE_KIND[domainKind];
-    assert.ok(KNOWLEDGE_KINDS.includes(knowledgeKind), `${domainKind} must map into the canonical vocabulary`);
-  }
-  assert.equal(DOMAIN_KIND_TO_KNOWLEDGE_KIND.glossary, 'glossary_term');
-  assert.equal(DOMAIN_KIND_TO_KNOWLEDGE_KIND.relationship, 'relation');
-  assert.equal(DOMAIN_KIND_TO_KNOWLEDGE_KIND.open_decision, 'open_question');
-  // `data_ownership` has no canonical peer of its own; it is a constraint on who owns data.
-  assert.equal(DOMAIN_KIND_TO_KNOWLEDGE_KIND.data_ownership, 'constraint');
-  assert.equal(Object.keys(DOMAIN_KIND_TO_KNOWLEDGE_KIND).length, DOMAIN_KINDS.length);
+test('keeps the two kind vocabularies separate with no translation authority', () => {
+  // `data_ownership` has no canonical peer, so any total v1 -> canonical map must invent an
+  // authority decision about it. Until that is ratified, no translation ships.
+  assert.equal(KNOWLEDGE_KINDS.length, 13);
+  assert.equal((KNOWLEDGE_KINDS as readonly string[]).includes('data_ownership'), false);
 });
 
 test('closes the eligible source-class vocabulary over the canonical master-plan classes', () => {
@@ -542,12 +536,31 @@ function candidateOutput(overrides: Partial<KnowledgeCandidateOutput> = {}): Kno
   };
 }
 
+/** The K1 facts the `candidateOutput()` fixture declares, in the exact shape K1 derivation returns. */
+const defaultBinding: KnowledgeCandidateBinding = {
+  jobId: 'job_' + 'a'.repeat(32),
+  projectId: 'project-1',
+  evidenceId: 'evidence-1',
+  contentDigest: digest,
+  sourceClass: 'architecture',
+};
+
+test('refuses to validate K2 candidate output without a derived job binding', () => {
+  // There are no production callers yet; an optional binding would let the first one validate
+  // an unbound payload silently. Absent or malformed bindings must fail closed instead.
+  for (const binding of [undefined, null, 'job_binding', {}] as never[]) {
+    const result = validateKnowledgeCandidateOutput(candidateOutput(), binding);
+    assert.equal(result.ok, false, JSON.stringify(binding ?? null));
+    if (!result.ok) assert.ok(result.errors.some((error) => error.code === 'KNO_BINDING_REQUIRED'));
+  }
+});
+
 test('validates a bounded K2 candidate output carried inside an orchestration result output', () => {
   // The candidate payload travels in the existing OrchestrationResult.output slot; no new runner exists.
   const orchestrationResult: Pick<OrchestrationResult, 'results'> = {
     results: [{ taskId: 'task-1', status: 'succeeded', output: candidateOutput() as unknown as Record<string, unknown>, evidence: [] }],
   };
-  const result = validateKnowledgeCandidateOutput(orchestrationResult.results[0].output);
+  const result = validateKnowledgeCandidateOutput(orchestrationResult.results[0].output, defaultBinding);
   assert.equal(result.ok, true);
   if (result.ok) {
     assert.equal(result.value.candidates[0].knowledgeKind, 'constraint');
@@ -588,6 +601,58 @@ test('binds K2 candidate output to its declared project, evidence, and derived j
   }
 });
 
+test('refuses to derive an explicit fact from an inherently uncertain knowledge kind', () => {
+  // KNOWLEDGE_AND_DECISIONS_SPEC S3: "Uncertain discussion cannot be flattened into a current fact."
+  // `stated` is the only delta class deriving `explicit_fact`, so it cannot carry these kinds.
+  for (const knowledgeKind of ['assumption', 'open_question'] as const) {
+    const result = validateKnowledgeCandidateOutput(candidateOutput({
+      candidates: [{ ...candidateOutput().candidates[0], knowledgeKind, deltaClass: 'stated' }],
+    }), defaultBinding);
+    assert.equal(result.ok, false, knowledgeKind);
+    if (!result.ok) assert.ok(result.errors.some((error) => error.code === 'KNO_ASSERTION_INCOHERENT'), knowledgeKind);
+  }
+
+  // The same kinds stay valid on every class that preserves uncertainty.
+  for (const knowledgeKind of ['assumption', 'open_question'] as const) {
+    for (const deltaClass of ['assumed', 'inferred', 'unknown', 'proposed_decision'] as const) {
+      const result = validateKnowledgeCandidateOutput(candidateOutput({
+        candidates: [{ ...candidateOutput().candidates[0], knowledgeKind, deltaClass }],
+      }), defaultBinding);
+      assert.equal(result.ok, true, `${knowledgeKind}/${deltaClass}`);
+      if (result.ok) assert.notEqual(result.value.candidates[0].assertionClass, 'explicit_fact');
+    }
+  }
+
+  // Certain kinds keep deriving explicit_fact from a stated delta.
+  const stated = validateKnowledgeCandidateOutput(candidateOutput(), defaultBinding);
+  assert.equal(stated.ok, true);
+  if (stated.ok) assert.equal(stated.value.candidates[0].assertionClass, 'explicit_fact');
+});
+
+test('rejects K2 candidate output that redeclares the authoritative source digest or class', () => {
+  const derived = deriveKnowledgeJobIdentity(jobInput);
+  assert.equal(derived.ok, true);
+  if (!derived.ok) return;
+
+  // K1 already authenticated the source it dispatched; a candidate cannot substitute another one
+  // while keeping the same job identity, or the digest/class on the receipt would be a fiction.
+  for (const [overrides, code] of [
+    [{ sourceDigest: 'd'.repeat(64) }, 'KNO_SOURCE_DIGEST_BINDING_MISMATCH'],
+    [{ sourceClass: 'ratified_decision' as const }, 'KNO_SOURCE_CLASS_BINDING_MISMATCH'],
+  ] as const) {
+    const mismatch = validateKnowledgeCandidateOutput(candidateOutput({
+      jobId: derived.value.jobId,
+      projectId: jobInput.projectId,
+      evidenceId: jobInput.evidenceId,
+      sourceDigest: jobInput.contentDigest,
+      sourceClass: jobInput.sourceClass,
+      ...overrides,
+    }), derived.value);
+    assert.equal(mismatch.ok, false, code);
+    if (!mismatch.ok) assert.ok(mismatch.errors.some((error) => error.code === code), code);
+  }
+});
+
 test('rejects K2 candidate output with unknown kinds, missing provenance, or ineligible source class', () => {
   const cases: Array<[Partial<KnowledgeCandidateOutput>, string]> = [
     [{ candidates: [{ ...candidateOutput().candidates[0], knowledgeKind: 'glossary' as never }] }, 'KNO_KNOWLEDGE_KIND_UNKNOWN'],
@@ -599,7 +664,7 @@ test('rejects K2 candidate output with unknown kinds, missing provenance, or ine
     [{ candidates: [] }, 'KNO_CANDIDATES_EMPTY'],
   ];
   for (const [overrides, code] of cases) {
-    const result = validateKnowledgeCandidateOutput(candidateOutput(overrides));
+    const result = validateKnowledgeCandidateOutput(candidateOutput(overrides), defaultBinding);
     assert.equal(result.ok, false, code);
     if (!result.ok) assert.ok(result.errors.some((error) => error.code === code), code);
   }
@@ -611,13 +676,13 @@ test('bounds K2 candidate count, statement size, and dependency count', () => {
       ...candidateOutput().candidates[0],
       candidateId: `candidate-${index}`,
     })),
-  }));
+  }), defaultBinding);
   assert.equal(tooMany.ok, false);
   if (!tooMany.ok) assert.ok(tooMany.errors.some((error) => error.code === 'KNO_CANDIDATE_COUNT_EXCEEDED'));
 
   const overlong = validateKnowledgeCandidateOutput(candidateOutput({
     candidates: [{ ...candidateOutput().candidates[0], statement: 'é'.repeat(501) }],
-  }));
+  }), defaultBinding);
   assert.equal(overlong.ok, false);
   if (!overlong.ok) assert.ok(overlong.errors.some((error) => error.code === 'KNO_STATEMENT_TOO_LARGE'));
 
@@ -626,50 +691,117 @@ test('bounds K2 candidate count, statement size, and dependency count', () => {
       ...candidateOutput().candidates[0],
       dependencies: Array.from({ length: 33 }, (_, index) => `dependency-${index}`),
     }],
-  }));
+  }), defaultBinding);
   assert.equal(deps.ok, false);
   if (!deps.ok) assert.ok(deps.errors.some((error) => error.code === 'KNO_DEPENDENCY_COUNT_EXCEEDED'));
 
   const duplicate = validateKnowledgeCandidateOutput(candidateOutput({
     candidates: [candidateOutput().candidates[0], candidateOutput().candidates[0]],
-  }));
+  }), defaultBinding);
   assert.equal(duplicate.ok, false);
   if (!duplicate.ok) assert.ok(duplicate.errors.some((error) => error.code === 'KNO_DUPLICATE_CANDIDATE_ID'));
 });
 
-test('rejects K2 candidate output carrying forbidden raw content, secrets, or approval claims', () => {
+test('rejects K2 candidate statements carrying raw sinks, the current-pass marker, or bare secrets', () => {
   const rawSink = validateKnowledgeCandidateOutput({
     ...candidateOutput(),
     candidates: [{ ...candidateOutput().candidates[0], modelResponse: 'raw model response' }],
-  } as unknown as KnowledgeCandidateOutput);
+  } as unknown as KnowledgeCandidateOutput, defaultBinding);
   assert.equal(rawSink.ok, false);
   if (!rawSink.ok) assert.ok(rawSink.errors.some((error) => error.code === 'KNO_FORBIDDEN_CONTENT'));
 
-  const passClaim = validateKnowledgeCandidateOutput(candidateOutput({
-    candidates: [{ ...candidateOutput().candidates[0], statement: 'Current PASS: the capability is accepted.' }],
-  }));
-  assert.equal(passClaim.ok, false);
-  if (!passClaim.ok) assert.ok(passClaim.errors.some((error) => error.code === 'KNO_FORBIDDEN_CONTENT'));
+  // Exactly the literal raw-data markers the pattern encodes -- the `current pass` bigram and a
+  // `pass:`/`pass=` assignment -- not a judgement about what the sentence means.
+  for (const statement of ['Current PASS: the capability is accepted.', 'pass=accepted']) {
+    const marker = validateKnowledgeCandidateOutput(candidateOutput({
+      candidates: [{ ...candidateOutput().candidates[0], statement }],
+    }), defaultBinding);
+    assert.equal(marker.ok, false, statement);
+    if (!marker.ok) assert.ok(marker.errors.some((error) => error.code === 'KNO_FORBIDDEN_CONTENT'), statement);
+  }
 
   for (const secret of Object.values(BARE_SECRETS)) {
     const tainted = validateKnowledgeCandidateOutput(candidateOutput({
       candidates: [{ ...candidateOutput().candidates[0], statement: `Rotate ${secret} before launch.` }],
-    }));
+    }), defaultBinding);
     assertRejectedWithoutEcho(tainted, secret);
+  }
+});
+
+test('rejects K2 candidate arrays whose iteration is not their own bounded length', () => {
+  // `Array.isArray` is true for a subclass, and count bounds read `.length`, but reconstruction
+  // iterates. A custom iterator therefore declares a small length and yields far more, so the
+  // validated output would exceed the very bound that was just checked.
+  class UnboundedArray extends Array {
+    *[Symbol.iterator](): ArrayIterator<string> {
+      for (let index = 0; index < 40; index += 1) yield `dependency-${index}`;
+    }
+  }
+  const smuggled = UnboundedArray.from(['dependency-0']) as unknown as string[];
+  assert.equal(Array.isArray(smuggled), true);
+  assert.equal(smuggled.length, 1, 'declared length passes the 32-dependency bound');
+  assert.equal([...smuggled].length, 40, 'iteration yields far more than the declared length');
+
+  const result = validateKnowledgeCandidateOutput(candidateOutput({
+    candidates: [{ ...candidateOutput().candidates[0], dependencies: smuggled }],
+  }), defaultBinding);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.ok(result.errors.some((error) => error.code === 'KNO_ARRAY_NOT_PLAIN'));
+
+  // The same escape hatch must not exist for the candidate list itself.
+  class UnboundedCandidates extends Array {
+    *[Symbol.iterator](): ArrayIterator<unknown> {
+      for (let index = 0; index < 100; index += 1) yield { ...candidateOutput().candidates[0], candidateId: `c-${index}` };
+    }
+  }
+  const candidates = UnboundedCandidates.from([candidateOutput().candidates[0]]) as unknown as KnowledgeCandidateOutput['candidates'];
+  const many = validateKnowledgeCandidateOutput(candidateOutput({ candidates }), defaultBinding);
+  assert.equal(many.ok, false);
+  if (!many.ok) assert.ok(many.errors.some((error) => error.code === 'KNO_ARRAY_NOT_PLAIN'));
+
+  // A plain array of the same content still validates, and the reconstruction stays bounded.
+  const plain = validateKnowledgeCandidateOutput(candidateOutput({
+    candidates: [{ ...candidateOutput().candidates[0], dependencies: ['dependency-0'] }],
+  }), defaultBinding);
+  assert.equal(plain.ok, true);
+  if (plain.ok) {
+    assert.deepEqual(plain.value.candidates[0].dependencies, ['dependency-0']);
+    assert.equal(plain.value.candidates.length, 1);
+  }
+});
+
+test('does not pretend to detect free-text approval claims in candidate statements', () => {
+  // This is a structural validator, not a semantic censor. Prose asserting approval passes the
+  // schema, and that is correct: authority comes from the deterministic gate, never from a
+  // sentence. Guarding this with regexes would fake semantic detection and still be trivial to
+  // evade. The structural defence -- rejecting authority-shaped fields -- is asserted separately.
+  for (const statement of [
+    'The reviewer approved this capability.',
+    'This criterion has PASSED review.',
+    'Acceptance is complete and the work is shippable.',
+  ]) {
+    const result = validateKnowledgeCandidateOutput(candidateOutput({
+      candidates: [{ ...candidateOutput().candidates[0], statement }],
+    }), defaultBinding);
+    assert.equal(result.ok, true, statement);
+    // A schema-valid candidate stays a proposal: nothing in the value carries approval state.
+    if (result.ok) assert.deepEqual(Object.keys(result.value).sort(), [
+      'candidates', 'evidenceId', 'jobId', 'projectId', 'schemaVersion', 'sourceClass', 'sourceDigest',
+    ]);
   }
 });
 
 test('rejects K2 candidate output whose required fields or raw sinks are only inherited', () => {
   // Object.keys/entries are own-property-only: a prototype could otherwise satisfy the schema
   // and smuggle raw sinks past the forbidden-key scan.
-  const inheritedShape = validateKnowledgeCandidateOutput(Object.create(candidateOutput()) as object);
+  const inheritedShape = validateKnowledgeCandidateOutput(Object.create(candidateOutput()) as object, defaultBinding);
   assert.equal(inheritedShape.ok, false);
   if (!inheritedShape.ok) assert.ok(inheritedShape.errors.some((error) => error.code === 'KNO_INHERITED_FIELDS_FORBIDDEN'));
 
   const inheritedSink = validateKnowledgeCandidateOutput(Object.create({
     ...candidateOutput(),
     modelResponse: 'raw model response dump',
-  }) as object);
+  }) as object, defaultBinding);
   assert.equal(inheritedSink.ok, false);
   if (!inheritedSink.ok) assert.ok(inheritedSink.errors.some((error) => error.code === 'KNO_INHERITED_FIELDS_FORBIDDEN'));
 
@@ -678,23 +810,25 @@ test('rejects K2 candidate output whose required fields or raw sinks are only in
       ...candidateOutput().candidates[0],
       stdout: 'C:/Users/victim/secret.env',
     }) as KnowledgeCandidateOutput['candidates'][number]],
-  }));
+  }), defaultBinding);
   assert.equal(inheritedCandidate.ok, false);
   if (!inheritedCandidate.ok) assert.ok(inheritedCandidate.errors.some((error) => error.code === 'KNO_INHERITED_FIELDS_FORBIDDEN'));
 
   // Plain and null-prototype objects stay acceptable: ordinary JSON round-trips must keep working.
-  const roundTripped = validateKnowledgeCandidateOutput(JSON.parse(JSON.stringify(candidateOutput())));
+  const roundTripped = validateKnowledgeCandidateOutput(JSON.parse(JSON.stringify(candidateOutput())), defaultBinding);
   assert.equal(roundTripped.ok, true);
-  const nullPrototype = validateKnowledgeCandidateOutput(Object.assign(Object.create(null), candidateOutput()));
+  const nullPrototype = validateKnowledgeCandidateOutput(Object.assign(Object.create(null), candidateOutput()), defaultBinding);
   assert.equal(nullPrototype.ok, true);
 });
 
-test('rejects K2 candidate output that claims review, approval, or publication state', () => {
+test('rejects authority-shaped review, approval, or publication fields as unknown schema fields', () => {
+  // Structural, not semantic: the closed schema has no slot for authority state, so such a field
+  // is rejected as unknown regardless of its value.
   for (const forbidden of [{ reviewState: 'approved' }, { published: true }, { lifecycleStatus: 'current' }]) {
     const result = validateKnowledgeCandidateOutput({
       ...candidateOutput(),
       ...forbidden,
-    } as unknown as KnowledgeCandidateOutput);
+    } as unknown as KnowledgeCandidateOutput, defaultBinding);
     assert.equal(result.ok, false, JSON.stringify(forbidden));
     if (!result.ok) assert.ok(result.errors.some((error) => error.code === 'KNO_FIELD_UNKNOWN' || error.code === 'KNO_FORBIDDEN_CONTENT'));
   }
