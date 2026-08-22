@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
+import { runGraphifyBuild } from '../graphify.js';
+
+// The ad-hoc (HTTP / user-triggered) build writes into projects/<slug>/runtime/graphify,
+// which is the SAME lifecycle-owned directory that holds bundles/<preparedFingerprint>/graph.json
+// staged by the Graphify schedule worker and read later by the publication worker.
+// This test pins the isolation invariant: an ad-hoc build must never clean content it does not own.
+
+// Locate the pinned @sentropic/graphify CLI in an ancestor node_modules (worktrees reuse the
+// primary checkout's tree, so cwd is not a reliable root).
+function resolveNousRootWithCli(): string {
+  let dir = dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 10; i += 1) {
+    if (existsSync(join(dir, 'node_modules', '@sentropic', 'graphify', 'dist', 'cli.js'))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  throw new Error('@sentropic/graphify CLI not found in any ancestor node_modules');
+}
+
+const PREPARED_FINGERPRINT = 'a'.repeat(64);
+const BUNDLE_GRAPH = JSON.stringify({ nodes: [{ id: 'lifecycle-prepared' }], links: [] });
+
+test('ad-hoc graphify build preserves lifecycle-owned bundles under runtime/graphify', async () => {
+  const cliRoot = resolveNousRootWithCli();
+  const workspace = mkdtempSync(join(tmpdir(), 'graphify-isolation-'));
+  const nousRoot = join(workspace, 'nous');
+  const app = join(workspace, 'app');
+
+  // Minimal external project to scan (small enough to skip the .graphifyignore preflight gate).
+  mkdirSync(join(app, 'src'), { recursive: true });
+  writeFileSync(join(app, 'src', 'a.ts'), 'export const a = 1;\n');
+  writeFileSync(join(app, 'src', 'b.ts'), 'import { a } from "./a.js";\nexport const b = a + 1;\n');
+
+  // Seed a prepared lifecycle bundle plus an unrelated worker-owned sibling file.
+  const runtimeGraphifyDir = join(nousRoot, 'projects', 'app', 'runtime', 'graphify');
+  const bundleGraph = join(runtimeGraphifyDir, 'bundles', PREPARED_FINGERPRINT, 'graph.json');
+  mkdirSync(dirname(bundleGraph), { recursive: true });
+  writeFileSync(bundleGraph, BUNDLE_GRAPH);
+  const workerOwned = join(runtimeGraphifyDir, 'publication-state.json');
+  writeFileSync(workerOwned, '{"state":"prepared"}');
+
+  const previousNousRoot = process.env.NOUS_ROOT;
+  process.env.NOUS_ROOT = cliRoot;
+  let result: Awaited<ReturnType<typeof runGraphifyBuild>>;
+  try {
+    result = await runGraphifyBuild(nousRoot, app, 'app', 300000);
+  } finally {
+    if (previousNousRoot === undefined) delete process.env.NOUS_ROOT;
+    else process.env.NOUS_ROOT = previousNousRoot;
+  }
+
+  // The prepared bundle and other worker-owned content must survive byte-for-byte.
+  assert.equal(existsSync(bundleGraph), true, 'prepared lifecycle bundle was destroyed by an ad-hoc build');
+  assert.equal(readFileSync(bundleGraph, 'utf8'), BUNDLE_GRAPH);
+  assert.equal(readFileSync(workerOwned, 'utf8'), '{"state":"prepared"}');
+
+  // The ad-hoc build still publishes its own artifacts and keeps its public return contract.
+  assert.equal(result.runtimePath, runtimeGraphifyDir);
+  assert.equal(existsSync(join(runtimeGraphifyDir, 'graph.json')), true);
+  assert.equal(result.slug, 'app');
+  assert.ok(result.nodes > 0, 'expected a non-empty graph from the ad-hoc build');
+});
+
+test('ad-hoc artifact copy replaces its own files instead of cleaning the destination', () => {
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'graphify.ts'), 'utf8');
+  const copyFn = source.slice(source.indexOf('function copyGraphifyArtifacts'));
+  const body = copyFn.slice(0, copyFn.indexOf('\n}\n'));
+  assert.doesNotMatch(body, /rmSync\(toDir/, 'copyGraphifyArtifacts must not wipe the lifecycle-owned destination');
+});
