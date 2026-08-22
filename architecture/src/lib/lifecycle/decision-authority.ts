@@ -2,18 +2,27 @@
  * Task 366 — Decision authority eligibility and premise invalidation (pure logic).
  *
  * Free of any database I/O and of any second decision graph: dependency
- * traversal is delegated to `invalidation.ts`, whose vocabulary
+ * reachability is delegated to `invalidation.ts`, whose vocabulary
  * (`DecisionDependentKind`, `STALE_REQUIRES_REVALIDATION`) this module reuses.
- * It owns only the rules that module does not:
+ * It owns only the rules that module does not.
  *
- *  - Who may act. Tier A ratifies and promotes; tier B promotes only; tier C
- *    holds no authority. An LLM-backed actor is never authority (core rule 4),
- *    and a producer never closes its own output (no self-PASS, core rule 3).
- *  - What a withdrawal means. Supersession redirects dependents at a named
- *    replacement; revocation withdraws the basis with nothing to revalidate
- *    against. Both mark dependents stale — neither deletes them.
- *  - What a changed premise touches. Only edges that explicitly declare that
- *    premise, never the transitive decision graph.
+ * Tier grades the *decision*, not the actor
+ * (`docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md` §5):
+ *
+ *   Tier A → bounded mechanical/local execution choice; the trusted host may
+ *            choose inside frozen bounds, and it "normally remains
+ *            implementation/Git history rather than durable decision authority".
+ *   Tier B → project product/design decision; the user or an explicitly
+ *            delegated authorized local reviewer ratifies.
+ *   Tier C → high impact; explicit authorized approval required. "Auto mode,
+ *            subagents, ordinary reviewers, and inferred delegation cannot
+ *            bypass it."
+ *
+ * Authorization is therefore two independent axes: the decision's `tier` and
+ * the actor's `clearance`. Holding the mechanical lane never confers authority
+ * over a decision graded above it, and a Tier A choice never mints durable
+ * authority. Per spec, "caller arguments cannot claim a role": a delegation is
+ * only as wide as its explicit tier list, and an absent list grants nothing.
  *
  * Outputs are *intents*. Persisting them is the worker's job, not this module's.
  */
@@ -27,38 +36,46 @@ import {
   type DependencyTraversalBounds,
 } from './invalidation.js';
 
-/** Ordered strongest-first. Eligibility is a lookup, never a comparison on tier order. */
-export const AUTHORITY_TIERS = ['A', 'B', 'C'] as const;
-export type AuthorityTier = (typeof AUTHORITY_TIERS)[number];
+/** Risk/authority class of the decision itself. Ordered lowest-impact first. */
+export const DECISION_TIERS = ['A', 'B', 'C'] as const;
+export type DecisionTier = (typeof DECISION_TIERS)[number];
+
+/** What the actor is authorized as. Not a rank — eligibility is a lookup. */
+export const ACTOR_CLEARANCES = ['host', 'delegate', 'user'] as const;
+export type ActorClearance = (typeof ACTOR_CLEARANCES)[number];
 
 export const AUTHORITY_ACTS = ['promote', 'ratify'] as const;
 export type AuthorityAct = (typeof AUTHORITY_ACTS)[number];
 
-/**
- * Explicit eligibility table. Tier C is present with an empty set so that an
- * added tier must state its acts rather than inherit them.
- */
-const TIER_ELIGIBILITY: Record<AuthorityTier, readonly AuthorityAct[]> = {
-  A: ['promote', 'ratify'],
-  B: ['promote'],
-  C: [],
-};
-
 export type AuthorityActor = {
   actorId: string;
-  tier: AuthorityTier;
+  clearance: ActorClearance;
+  /** Auto mode or a subagent: no human in the loop. Cannot satisfy Tier C. */
+  automatic: boolean;
   /** True when the actor's judgement originates from a model. Never authority. */
   llmBacked: boolean;
+  /**
+   * Explicit, authority-class-scoped delegation. Meaningful only for the
+   * `delegate` clearance; an absent or empty list delegates nothing, so
+   * delegation can never be inferred.
+   */
+  delegatedTiers?: readonly DecisionTier[];
 };
 
-export type AuthorityDecision = { ok: true } | { ok: false; error: string };
-
-/** A premise is one of the kinds a dependent can rest on — the same vocabulary, aliased not copied. */
-export const PREMISE_KINDS = DECISION_DEPENDENT_KINDS;
-export type PremiseKind = DecisionDependentKind;
+export type AuthorityDecision =
+  | {
+      ok: true;
+      /**
+       * Whether this act produces durable decision authority. False for a
+       * proposal and for a Tier A mechanical choice, which stays implementation
+       * history unless another record must depend on it.
+       */
+      durableAuthority: boolean;
+    }
+  | { ok: false; error: string };
 
 /** A typed reference to the thing a dependent rests on. Kind is part of identity. */
-export type PremiseRef = { kind: PremiseKind; id: string };
+export type PremiseRef = { kind: DecisionDependentKind; id: string };
 
 export type PremiseLink = {
   dependentKind: DecisionDependentKind;
@@ -66,49 +83,120 @@ export type PremiseLink = {
   premise: PremiseRef;
 };
 
-export const INVALIDATION_REASONS = ['superseded', 'revoked', 'premise_changed'] as const;
-export type InvalidationReason = (typeof INVALIDATION_REASONS)[number];
+export type InvalidationReason = 'superseded' | 'revoked' | 'premise_changed';
 
 /** A deterministic request to mark one dependent stale. Not a write. */
 export type InvalidationIntent = {
   dependentKind: DecisionDependentKind;
   dependentId: string;
+  /**
+   * The authority edge being invalidated. With `dependentKind`/`dependentId`
+   * this completes the worker's edge primary key
+   * `(project_id, dependent_kind, dependent_id, decision_id)`. Null when the
+   * dependency is on a non-decision premise, which is not an authority edge.
+   */
+  decisionId: string | null;
   state: typeof STALE_REQUIRES_REVALIDATION;
   reason: InvalidationReason;
-  /** What changed. `decision` for a transition, the premise ref for a premise change. */
+  /** The root that changed. Preserved unchanged across transitive hops. */
   cause: PremiseRef;
 };
 
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
-const MAX_PREMISE_LINKS = 500;
+
+/**
+ * Mirrors `MAX_DEPENDENTS` in invalidation.ts, which caps the dependents a
+ * single ratified-decision payload may declare. Applied here as the default
+ * traversal cap so a withdrawal cannot exceed the blast radius the ingest path
+ * would ever admit. Kept as a local literal because invalidation.ts does not
+ * export its own.
+ */
+export const MAX_TRANSITION_DEPENDENTS = 200;
 
 function validId(value: unknown): value is string {
   return typeof value === 'string' && ID_RE.test(value);
 }
 
 /**
- * Single authority gate. Denial reasons are checked in a fixed order — LLM,
- * then self-PASS, then tier — so a caller gets one stable code, not whichever
- * check happened to run first.
+ * No repository-wide canonical-case contract exists for identifiers (ID_RE
+ * accepts mixed case everywhere and no store normalizes), so identity
+ * comparison folds case rather than trusting the caller's spelling — otherwise
+ * `Worker-1` reviewing `worker-1` would slip past the self-PASS gate.
+ * Deliberately narrower than a validation change: only equality normalizes,
+ * the accepted id charset is untouched.
+ *
+ * ponytail: case-fold at comparison only; a repo-wide canonical id contract
+ * would supersede this, add when one is ratified.
+ */
+function sameIdentity(left: string, right: string): boolean {
+  return left.toLowerCase() === right.toLowerCase();
+}
+
+/**
+ * Which clearances may ratify a decision of each tier. Tier A admits the host
+ * because it is a bounded mechanical choice; Tier C omits `host` entirely so no
+ * automatic implementer lane can reach high-impact authority.
+ */
+const RATIFY_CLEARANCES: Record<DecisionTier, readonly ActorClearance[]> = {
+  A: ['host', 'delegate', 'user'],
+  B: ['delegate', 'user'],
+  C: ['delegate', 'user'],
+};
+
+/** Tiers whose ratification requires a human in the loop. */
+const EXPLICIT_APPROVAL_TIERS: readonly DecisionTier[] = ['C'];
+
+/**
+ * The single authority gate. Denial precedence is fixed — LLM, then self-PASS,
+ * then clearance/delegation — so a caller gets one stable code rather than
+ * whichever check happened to run first.
+ *
+ * Proposing (`promote`) is open to any validated non-LLM, non-producer actor at
+ * any tier: a proposal is not a ratification and mints no authority.
  */
 export function evaluateAuthority(input: {
   act: AuthorityAct;
+  tier: DecisionTier;
   actor: AuthorityActor;
   /** Who produced the artifact under judgement. */
   producerId: string;
 }): AuthorityDecision {
-  if (!validId(input.actor?.actorId)) return { ok: false, error: 'invalid_actor_id' };
+  const actor = input.actor;
+  if (!validId(actor?.actorId)) return { ok: false, error: 'invalid_actor_id' };
   if (!validId(input.producerId)) return { ok: false, error: 'invalid_producer_id' };
-  if (typeof input.actor.llmBacked !== 'boolean') return { ok: false, error: 'invalid_actor_llm_flag' };
-  if (!(AUTHORITY_TIERS as readonly string[]).includes(input.actor.tier)) return { ok: false, error: 'unknown_tier' };
+  if (typeof actor.llmBacked !== 'boolean') return { ok: false, error: 'invalid_actor_llm_flag' };
+  if (typeof actor.automatic !== 'boolean') return { ok: false, error: 'invalid_actor_automatic_flag' };
+  if (!(DECISION_TIERS as readonly string[]).includes(input.tier)) return { ok: false, error: 'unknown_tier' };
   if (!(AUTHORITY_ACTS as readonly string[]).includes(input.act)) return { ok: false, error: 'unknown_act' };
-
-  if (input.actor.llmBacked) return { ok: false, error: 'llm_authority_forbidden' };
-  if (input.actor.actorId === input.producerId) return { ok: false, error: 'producer_self_authority' };
-  if (!TIER_ELIGIBILITY[input.actor.tier].includes(input.act)) {
-    return { ok: false, error: `tier_not_eligible:${input.actor.tier}:${input.act}` };
+  if (!(ACTOR_CLEARANCES as readonly string[]).includes(actor.clearance)) {
+    return { ok: false, error: 'unknown_clearance' };
   }
-  return { ok: true };
+  if (
+    actor.delegatedTiers !== undefined
+    && (!Array.isArray(actor.delegatedTiers)
+      || actor.delegatedTiers.some((tier) => !(DECISION_TIERS as readonly string[]).includes(tier)))
+  ) {
+    return { ok: false, error: 'invalid_delegated_tiers' };
+  }
+
+  if (actor.llmBacked) return { ok: false, error: 'llm_authority_forbidden' };
+  if (sameIdentity(actor.actorId, input.producerId)) return { ok: false, error: 'producer_self_authority' };
+
+  if (input.act === 'promote') return { ok: true, durableAuthority: false };
+
+  if (EXPLICIT_APPROVAL_TIERS.includes(input.tier) && actor.automatic) {
+    return { ok: false, error: `automatic_actor_forbidden:${input.tier}` };
+  }
+  if (!RATIFY_CLEARANCES[input.tier].includes(actor.clearance)) {
+    return { ok: false, error: `insufficient_clearance:${input.tier}:${actor.clearance}` };
+  }
+  // A delegation is exactly its explicit tier list; absent means nothing.
+  if (actor.clearance === 'delegate' && !(actor.delegatedTiers ?? []).includes(input.tier)) {
+    return { ok: false, error: `delegation_not_scoped:${input.tier}` };
+  }
+
+  // Tier A stays implementation/Git history rather than durable authority.
+  return { ok: true, durableAuthority: input.tier !== 'A' };
 }
 
 export const AUTHORITY_TRANSITIONS = ['supersede', 'revoke'] as const;
@@ -119,14 +207,14 @@ export type AuthorityTransitionEffect = {
   /**
    * `revoked` has no representation in the worker's current authority CHECK
    * (`active`/`superseded`); this module leads the schema deliberately.
-   * ponytail: pure state only — persisting `revoked` needs a migration the
-   * task scope excludes; add when the invalidation worker consumes these intents.
+   * ponytail: pure state only — persisting `revoked` needs a migration this
+   * task excludes, add when the invalidation worker consumes these intents.
    */
   nextState: 'superseded' | 'revoked';
   /**
-   * The replacement authority. Set only by supersession. `null` under revocation
-   * is the load-bearing difference: the basis is gone, not replaced, so dependents
-   * have nothing to revalidate against and cannot be re-pointed at a successor.
+   * The replacement authority. Set only by supersession. Null under revocation
+   * is the load-bearing difference: the basis is gone, not replaced, so
+   * dependents have nothing to revalidate against.
    */
   supersededByDecisionId: string | null;
   intents: InvalidationIntent[];
@@ -137,11 +225,14 @@ export type AuthorityTransitionPlan =
   | { ok: false; error: string };
 
 /**
- * Plans a withdrawal of decision authority. Both transitions are `ratify` acts,
- * so tier C, LLM actors, and producers are refused before any blast radius is
- * computed. Dependents are resolved by the existing reachability traversal and
- * a traversal failure propagates: an under-invalidated set would leave stale
- * authority readable as current.
+ * Plans a withdrawal of decision authority. Both transitions are `ratify` acts
+ * on a decision of the given tier, so an under-cleared, automatic, LLM-backed,
+ * or producer actor is refused before any blast radius is computed.
+ *
+ * Traversal is bounded by default at MAX_TRANSITION_DEPENDENTS. A caller may
+ * tighten that cap but not raise it, and an exceeded bound is rejected rather
+ * than truncated: a partial blast radius would leave stale authority readable
+ * as current.
  *
  * ponytail: state transition + intents only; persistence, idempotency keys, and
  * event projection stay in the invalidation worker.
@@ -149,6 +240,7 @@ export type AuthorityTransitionPlan =
 export function planAuthorityTransition(input: {
   transition: AuthorityTransition;
   decisionId: string;
+  tier: DecisionTier;
   replacementId?: string;
   edges: DecisionDependencyEdge[];
   actor: AuthorityActor;
@@ -160,14 +252,19 @@ export function planAuthorityTransition(input: {
     return { ok: false, error: 'unknown_transition' };
   }
 
-  const authorized = evaluateAuthority({ act: 'ratify', actor: input.actor, producerId: input.producerId });
+  const authorized = evaluateAuthority({
+    act: 'ratify',
+    tier: input.tier,
+    actor: input.actor,
+    producerId: input.producerId,
+  });
   if (!authorized.ok) return authorized;
 
   const replacementId = input.replacementId ?? null;
   if (input.transition === 'supersede') {
     if (replacementId === null) return { ok: false, error: 'replacement_required' };
     if (!validId(replacementId)) return { ok: false, error: 'invalid_replacement_id' };
-    if (replacementId === input.decisionId) return { ok: false, error: 'self_supersession' };
+    if (sameIdentity(replacementId, input.decisionId)) return { ok: false, error: 'self_supersession' };
   } else if (replacementId !== null) {
     return { ok: false, error: 'replacement_forbidden' };
   }
@@ -185,8 +282,27 @@ export function planAuthorityTransition(input: {
     if (!validId(edge.decisionId)) return { ok: false, error: 'invalid_decision_id' };
   }
 
-  const reachable = collectReachableDependents(input.edges, input.decisionId, input.bounds);
+  const requested = input.bounds?.maxNodes;
+  if (requested !== undefined && requested > MAX_TRANSITION_DEPENDENTS) {
+    return { ok: false, error: `traversal_bounds_exceed_cap:${MAX_TRANSITION_DEPENDENTS}` };
+  }
+  const bounds: DependencyTraversalBounds = {
+    ...input.bounds,
+    maxNodes: requested ?? MAX_TRANSITION_DEPENDENTS,
+  };
+
+  const reachable = collectReachableDependents(input.edges, input.decisionId, bounds);
   if (!reachable.ok) return { ok: false, error: reachable.error };
+
+  // A replacement inside its own predecessor's blast radius would be installed
+  // as the new authority and marked stale under it in the same transition.
+  // Fail closed: the caller must pick a replacement outside the radius.
+  if (replacementId !== null) {
+    const conflicted = reachable.invalidated.some(
+      (dependent) => dependent.dependentKind === 'decision' && sameIdentity(dependent.dependentId, replacementId),
+    );
+    if (conflicted) return { ok: false, error: `replacement_reachable_as_dependent:${replacementId}` };
+  }
 
   const reason: InvalidationReason = input.transition === 'supersede' ? 'superseded' : 'revoked';
   const cause: PremiseRef = { kind: 'decision', id: input.decisionId };
@@ -199,6 +315,9 @@ export function planAuthorityTransition(input: {
       intents: reachable.invalidated.map((dependent) => ({
         dependentKind: dependent.dependentKind,
         dependentId: dependent.dependentId,
+        // The edge's own authority, which is the transitive parent rather than
+        // the root once traversal descends. Required to address the edge row.
+        decisionId: dependent.decisionId,
         state: STALE_REQUIRES_REVALIDATION,
         reason,
         cause,
@@ -224,17 +343,23 @@ export function planPremiseChangeInvalidation(input: {
   links: PremiseLink[];
   changed: PremiseRef;
 }): PremiseChangePlan {
-  if (!(PREMISE_KINDS as readonly string[]).includes(input.changed?.kind)) {
+  if (!(DECISION_DEPENDENT_KINDS as readonly string[]).includes(input.changed?.kind)) {
     return { ok: false, error: 'invalid_premise_kind' };
   }
   if (!validId(input.changed.id)) return { ok: false, error: 'invalid_premise_id' };
   if (!Array.isArray(input.links)) return { ok: false, error: 'invalid_premise_links' };
-  if (input.links.length > MAX_PREMISE_LINKS) return { ok: false, error: 'too_many_premise_links' };
+  if (input.links.length > MAX_TRANSITION_DEPENDENTS) {
+    return { ok: false, error: `too_many_premise_links:${MAX_TRANSITION_DEPENDENTS}` };
+  }
+
+  // A decision premise is an authority edge and carries its edge PK; any other
+  // premise kind is not, so the intent addresses no edge row.
+  const edgeAuthority = input.changed.kind === 'decision' ? input.changed.id : null;
 
   const matched: InvalidationIntent[] = [];
   const seen = new Set<string>();
   for (const link of input.links) {
-    if (!(PREMISE_KINDS as readonly string[]).includes(link?.premise?.kind)) {
+    if (!(DECISION_DEPENDENT_KINDS as readonly string[]).includes(link?.premise?.kind)) {
       return { ok: false, error: 'invalid_premise_kind' };
     }
     if (!validId(link.premise.id)) return { ok: false, error: 'invalid_premise_id' };
@@ -244,12 +369,16 @@ export function planPremiseChangeInvalidation(input: {
     if (!validId(link.dependentId)) return { ok: false, error: 'invalid_dependent_id' };
     if (link.premise.kind !== input.changed.kind || link.premise.id !== input.changed.id) continue;
 
+    // Safe to collapse: every intent here shares one premise, so duplicates
+    // would differ in no field. The transition path must not dedupe this way,
+    // since there the authority edge varies per dependent.
     const key = `${link.dependentKind}\0${link.dependentId}`;
     if (seen.has(key)) continue;
     seen.add(key);
     matched.push({
       dependentKind: link.dependentKind,
       dependentId: link.dependentId,
+      decisionId: edgeAuthority,
       state: STALE_REQUIRES_REVALIDATION,
       reason: 'premise_changed',
       cause: { kind: input.changed.kind, id: input.changed.id },
