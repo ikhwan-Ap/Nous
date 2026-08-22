@@ -130,12 +130,22 @@ export function shouldDockInspector(
   return open && available && !compact;
 }
 
+/**
+ * A read-only item a canvas projected into the shell.
+ * `route` is the canvas that produced it and is what makes the selection
+ * safe to hold transiently: the panel renders it only back on that route.
+ */
+export interface InspectorSelection {
+  route: string;
+  /** What the canvas calls this kind of item, e.g. 'Node' or 'Task'. */
+  kind: string;
+  id: string;
+  rows: readonly { label: string; value: string }[];
+}
+
 export interface InspectorDescription {
-  /**
-   * Always 'canvas': no route exposes a selection contract yet, so the panel
-   * describes the active canvas and never claims a selected item.
-   */
-  scope: 'canvas';
+  /** 'item' only while a selection from this very route is held. */
+  scope: 'canvas' | 'item';
   title: string;
   summary: string;
   details: { label: string; value: string }[];
@@ -152,12 +162,16 @@ const CANVAS_DETAIL: Record<string, string> = {
 };
 
 /**
- * Read-only panel describing the active canvas.
- * Scope is deliberately canvas-level: the shell has no selection contract to
- * read, so the panel states what the route projects rather than implying a
- * selected node exists.
+ * Read-only panel describing the active canvas, or one item it selected.
+ * A selection is honoured only back on the route that produced it, so a
+ * stale one falls through to canvas detail rather than attributing one
+ * canvas's data to another. Either scope stays read-only.
  */
-export function describeInspector(pathname: string): InspectorDescription {
+export function describeInspector(
+  pathname: string,
+  selection: InspectorSelection | null = null,
+): InspectorDescription {
+  const chat = { enabled: false, notice: HOST_DISPATCH_UNAVAILABLE } as const;
   const meta = getPageMeta(pathname);
   if (!isKnownCanvasRoute(pathname)) {
     return {
@@ -166,11 +180,23 @@ export function describeInspector(pathname: string): InspectorDescription {
       summary: 'This path matches no projected canvas.',
       details: [],
       readOnly: true,
-      chat: { enabled: false, notice: HOST_DISPATCH_UNAVAILABLE },
+      chat,
     };
   }
 
   const details = [{ label: 'Route', value: pathname }];
+
+  if (selection && selection.route === pathname) {
+    return {
+      scope: 'item',
+      title: `${selection.kind} — ${selection.id}`,
+      summary: `Read-only detail for one selected item on ${meta.title}.`,
+      details: [...details, ...selection.rows],
+      readOnly: true,
+      chat,
+    };
+  }
+
   const projects = CANVAS_DETAIL[pathname];
   if (projects) details.push({ label: 'Projects', value: projects });
 
@@ -180,7 +206,7 @@ export function describeInspector(pathname: string): InspectorDescription {
     summary: 'Read-only detail for the whole canvas. No item is selected.',
     details,
     readOnly: true,
-    chat: { enabled: false, notice: HOST_DISPATCH_UNAVAILABLE },
+    chat,
   };
 }
 
