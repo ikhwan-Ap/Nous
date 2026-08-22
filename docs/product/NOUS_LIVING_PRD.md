@@ -2,8 +2,8 @@
 
 **Status:** Living product compass
 **Version:** 0.6
-**Updated:** 2026-08-21
-**Implementation authority:** approved Nous stable-MVP master plan (operator-owned, outside Git)
+**Updated:** 2026-08-22
+**Implementation authority:** tracked [`../plans/NOUS_MASTER_PLAN.md`](../plans/NOUS_MASTER_PLAN.md), with the operator plan path retained only as a compatibility mirror
 **Companion acceptance contract:** [`NOUS_DEFINITION_OF_DONE.md`](./NOUS_DEFINITION_OF_DONE.md)
 **Canonical architecture specifications:**
 - Multi-project continuity: [`../architecture/NOUS_MULTI_PROJECT_CONTINUITY.md`](../architecture/NOUS_MULTI_PROJECT_CONTINUITY.md)
@@ -220,7 +220,7 @@ Status key: **Available** -- implemented, test evidence present. **Gate-blocked*
 |---|---|---|
 | R1 — Versioned lifecycle identities | Available | Contracts, events, projections, achievement core |
 | R2 — Durable host observations | Gate-blocked | Code + dedicated-DB binding complete; hook activation is final operator gate |
-| R3 — Host-native execution | Gate-blocked | Orchestrate + submit_result (plan validation, lease/generation fencing) are implemented; deterministic capsule identity/compiler and native Claude Code host proof remain pending |
+| R3 — Host-native execution | Gate-blocked | Orchestrate + submit_result and one genuine Claude Code receipt path are proven within the F1 ceiling; deterministic task-capsule identity/compiler, persisted host-agent identity, and full release acceptance remain pending |
 | R4 — Evidence-backed projection | Gate-blocked | Event ledger + projectors live; trusted achievement producer remains unwired |
 | R5 — Decision invalidation | Available | Supersession chain, authority-aware recall |
 | R6 — Verified resume | Available | Main-resume production path, digest-token verification, once-per-digest dedupe |
@@ -229,10 +229,10 @@ Status key: **Available** -- implemented, test evidence present. **Gate-blocked*
 | R9 — Minimal MCP surface | Gate-blocked | Current 12-contract surface is live but must pass keep/merge/move/delete necessity audit; legacy branded tools remain non-selectable |
 | R10 — Native context economy | Post-MVP | Direction ratified; native token/context saver design and acceptance are not implemented; Omni is historical only |
 | R11 — Multi-host portability | Post-MVP | Deferred until native lifecycle, website control room, and CLI detection are accepted |
-| R12 — Local website control room | Gate-blocked | React exists, but truthful progress/discussion/checkpoint projections and bounded Claude Code Resume launch are not integrated; Tauri is later packaging |
+| R12 — Local website control room | Gate-blocked | Control-room v1 is live-wired with independent endpoint states, truthful KPI/checklist rendering, and bounded existing actions at `58b5e3b`; authoritative progress/checkpoint projection and bounded Claude Code Resume launch remain open, while Tauri stays later packaging |
 | R13/K0 — Knowledge foundation | Available | Frozen v1 discovery contracts, truthful evidence inspection, bounded receipt construction, and project-bound atomic pointer/event promotion passed focused and isolated-PostgreSQL proof; this is not a knowledge store or distiller |
 | R13/K1–K4 — Evidence-to-knowledge lifecycle | Post-MVP | Eligibility jobs, typed distiller, review/projection, granular invalidation/retrieval, decision authority expansion, and project-aware interpretation are not implemented |
-| R14 — Lazy workspace/runtime boundary | Post-MVP | Boundary is ratified; minimal bootstrap, lazy lane-owned paths, generated views, and crash-recoverable publication are not accepted end to end |
+| R14 — Lazy workspace/runtime boundary | Gate-blocked | Minimal `README.md`/`INDEX.md` bootstrap, artifact content identity, and orientation view publication are integrated incremental slices; full crash recovery, cross-lane publication, and end-to-end acceptance remain open |
 
 ## 7. Moat hypothesis
 

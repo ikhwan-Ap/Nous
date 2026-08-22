@@ -2,9 +2,9 @@
 
 **Status:** Living acceptance contract
 **Version:** 0.6
-**Updated:** 2026-08-21
+**Updated:** 2026-08-22
 **Product intent:** [`NOUS_LIVING_PRD.md`](./NOUS_LIVING_PRD.md)
-**Implementation authority:** approved Nous stable-MVP master plan (operator-owned, outside Git)
+**Implementation authority:** tracked [`../plans/NOUS_MASTER_PLAN.md`](../plans/NOUS_MASTER_PLAN.md), with the operator plan path retained only as a compatibility mirror
 **Canonical architecture specifications:**
 - Multi-project continuity: [`../architecture/NOUS_MULTI_PROJECT_CONTINUITY.md`](../architecture/NOUS_MULTI_PROJECT_CONTINUITY.md)
 - Evidence and acceptance: [`../architecture/NOUS_EVIDENCE_SPEC.md`](../architecture/NOUS_EVIDENCE_SPEC.md)
@@ -54,13 +54,13 @@ Each checklist item carries one status. Status is determined by live code and ve
 - `[~]` -- Implemented, acceptance pending: code and unit/focused tests are green; isolated-PostgreSQL integration or native-host gate not yet closed.
 - `[ ]` -- Pending: implementation incomplete, gate not started, or blocked.
 
-The current-status table below is the single progress report. Detailed lists in later sections are reusable acceptance criteria; their checkbox marks are templates for the next gate record and do not override the table. A release decision remains conjunctive: every required capability row for the target horizon must be `[x]`. No percentage; any required `[~]` or `[ ]` blocks release.
+The current-status table below is a capability-level acceptance summary subordinate to the tracked master plan. Detailed lists in later sections are reusable acceptance criteria; their checkbox marks are templates for the next gate record and do not independently promote status. A release decision remains conjunctive: every required capability row for the target horizon must be `[x]`. No percentage; any required `[~]` or `[ ]` blocks release.
 
 ### 3.1 Capability status at current checkpoint
 
 | Capability | Status | Blocker |
 |---|---|---|
-| D1 — Contracts and public boundary | `[x]` | Checkpoint `89dc450` accepted the then-current neutral audience surface; current catalog remains subject to caller-backed keep/merge/move/delete audit with no required count |
+| D1 — Contracts and public boundary | `[x]` | Released baseline `89dc450` accepted the then-current neutral audience surface; current catalog remains subject to caller-backed keep/merge/move/delete audit with no required count |
 | D2 — Durable event and projection authority | `[~]` | Dedicated hook DB binding live; hook activation is final operator gate |
 | D3 — Plan, execution, result, and race fencing | `[~]` | One genuine Claude Code receipt traversed dispatch→registration→result→event→projection at checkpoint `ead4b221`; hostAgentId is validated-at-seam but not persisted, runId registration check is self-referential, and hook activation remains separate |
 | D4 — Evidence-backed achievement | `[~]` | Atomic core + workspace repair live; trusted candidate producer remains unwired |
@@ -69,9 +69,9 @@ The current-status table below is the single progress report. Detailed lists in 
 | D7 — Verified resume | `[x]` | Main-resume publish→project→SessionStart production path live; digest+token+dedup verified |
 | D8 — Graphify source lifecycle | `[~]` | Prepare/publication/reconcile/hint code + unit/PG tests exist; polyglot-profile acceptance and remaining D8 proof (capsule hint consumption, native/integrated gate) remain open |
 | D9 — Historical Omni disposition | `[~]` | Metadata-only v0.7.4 experiment evidence remains valid history; Omni is excluded from target architecture and awaits safe cleanup audit |
-| D10 — Runtime and documentation coherence | `[~]` | React retained for the website, CDP corrected, branded proxy/account runtime removed, and current MCP catalog is awaiting necessity audit plus final integrated regression |
-| D11 — Final local acceptance | `[ ]` | UJI EKO production seams and exact recall pass, but the real corpus cannot prove current-plan continuity or superseded exclusion while current authority remains outside Git and no genuine superseded control exists; hook activation remains a separate final runtime gate |
-| K0 — Knowledge foundation | `[x]` | Frozen v1 contracts, truthful evidence inspection, bounded receipt, atomic project-bound pointer+event promotion, exact replay/conflict rollback, zero-raw durable scan, 20 fresh migrations, and isolated PostgreSQL 1/1 passed |
+| D10 — Runtime and documentation coherence | `[~]` | Control-room v1 is live-wired at `58b5e3b` with independent endpoint states and bounded existing actions; the current MCP catalog still awaits necessity adjudication and broader website/release acceptance remains open |
+| D11 — Final local acceptance | `[ ]` | UJI EKO production seams and exact recall pass, and the master plan is now tracked; current-plan continuity, a genuine superseded control, integrated orientation delivery, and the remaining release gates are still open |
+| K0 — Knowledge foundation | `[x]` | Frozen v1 contracts, truthful evidence inspection, bounded receipt, atomic project-bound pointer+event promotion, exact replay/conflict rollback, zero-raw durable scan, and guarded isolated PostgreSQL proof passed; later artifact-identity and orientation-receipt migrations are integrated sub-slices, not K1–K4 acceptance |
 | K1–K4 — Evidence-to-knowledge lifecycle | `[ ]` | Post-stable product horizon; eligibility jobs, typed distiller, review/projection, invalidation/retrieval, and project-aware interpretation are not implemented |
 
 ## 4. Global release invariants
