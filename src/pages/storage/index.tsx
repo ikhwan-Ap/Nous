@@ -1,7 +1,7 @@
 // Storage Page - DB storage summary, audit events, install info
 
 import { useQuery } from '@tanstack/react-query';
-import { fetchWithAuth, withProjectSlug } from '@/lib/api';
+import { describeApiFailure, fetchWithAuth, withProjectSlug } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import { KpiCard } from '@/components/shared/KpiCard';
 import { StatusBadge } from '@/components/shared/StatusBadge';
@@ -11,23 +11,48 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Database, HardDrive, FileText } from 'lucide-react';
 
+interface AuditEvent {
+  ts?: string | number;
+  source?: string;
+  eventType?: string;
+  severity?: string;
+  summary?: string;
+}
+
+interface StorageSummary {
+  db?: { sessions?: number | null; riskLogs?: number | null; feedback?: number | null; alerts?: number | null };
+  file?: { auditEvents?: number | null };
+}
+
+interface StorageControl {
+  local?: Record<string, boolean>;
+  backup?: { count?: number };
+  safe?: boolean;
+}
+
+interface HealthData {
+  status?: string;
+  runtime?: string;
+  mode?: string;
+}
+
 export function StoragePage() {
   const activeProject = useAuthStore((s) => s.activeProject);
 
   const controlQuery = useQuery({
     queryKey: ['storage-control'],
-    queryFn: () => fetchWithAuth('/api/control-room/health'),
+    queryFn: () => fetchWithAuth<StorageControl>('/api/control-room/health'),
   });
 
   const healthQuery = useQuery({
     queryKey: ['storage-health'],
-    queryFn: () => fetchWithAuth('/api/health'),
+    queryFn: () => fetchWithAuth<HealthData>('/api/health'),
   });
 
   const auditQuery = useQuery({
     queryKey: ['storage-audit', activeProject],
     queryFn: () =>
-      fetchWithAuth<{ events: any[] }>(
+      fetchWithAuth<{ events: AuditEvent[]; ledger?: 'ready' | 'absent' }>(
         withProjectSlug('/api/audit/events?limit=50')
       ),
     enabled: !!activeProject,
@@ -35,53 +60,57 @@ export function StoragePage() {
 
   const summaryQuery = useQuery({
     queryKey: ['storage-summary', activeProject],
-    queryFn: () =>
-      fetchWithAuth<any>(withProjectSlug('/api/storage/summary')),
+    queryFn: () => fetchWithAuth<StorageSummary>(withProjectSlug('/api/storage/summary')),
     enabled: !!activeProject,
   });
 
-  const isLoading = controlQuery.isLoading || auditQuery.isLoading || summaryQuery.isLoading;
-  const isError = controlQuery.isError || summaryQuery.isError;
-
-  if (isLoading) return <LoadingSkeleton type="card" count={3} />;
-  if (isError)
-    return <ErrorAlert message={controlQuery.error?.message || summaryQuery.error?.message || 'Failed to load storage'} />;
-
-  const control = controlQuery.data;
-  const local = (control as any)?.local || {};
-  const summary = (summaryQuery.data as any)?.summary || summaryQuery.data || {};
-  const dbCounts = summary.db || {};
-  const fileCounts = summary.file || {};
-  const health = healthQuery.data as any;
-  const events = (auditQuery.data?.events || []).slice(0, 10);
+  // Each feed owns its panel. A dead local dependency must not erase current data
+  // from another one or read as an empty/successful result.
+  const control = controlQuery.isSuccess ? controlQuery.data : null;
+  const local = control?.local ?? {};
+  const summary = summaryQuery.isSuccess ? summaryQuery.data : null;
+  const dbCounts = summary?.db ?? {};
+  const fileCounts = summary?.file ?? {};
+  const events = auditQuery.isSuccess ? (auditQuery.data?.events ?? []).slice(0, 10) : null;
+  const unavailable = (query: { isError: boolean }, value: number | null | undefined): string =>
+    query.isError ? 'Unavailable' : value != null ? String(value) : '—';
+  const flagStatus = (query: { isError: boolean }, value: boolean | undefined) => {
+    if (query.isError) return <StatusBadge status="Unavailable" variant="warning" />;
+    if (value === undefined) return <StatusBadge status="—" variant="neutral" />;
+    return <StatusBadge status={value ? 'YES' : 'NO'} variant={value ? 'success' : 'error'} />;
+  };
 
   const storageTable = [
-    { source: 'workspace_sessions (DB)', count: dbCounts.sessions ?? '—' },
-    { source: 'risk_heuristic_logs (DB)', count: dbCounts.riskLogs ?? '—' },
-    { source: 'feedback (DB)', count: dbCounts.feedback ?? '—' },
-    { source: 'alerts (DB)', count: dbCounts.alerts ?? '—' },
-    { source: `projects/${activeProject}/runtime/audit/ledger.jsonl`, count: fileCounts.auditEvents ?? '—' },
+    { source: 'workspace_sessions (DB)', count: unavailable(summaryQuery, dbCounts.sessions) },
+    { source: 'risk_heuristic_logs (DB)', count: unavailable(summaryQuery, dbCounts.riskLogs) },
+    { source: 'feedback (DB)', count: unavailable(summaryQuery, dbCounts.feedback) },
+    { source: 'alerts (DB)', count: unavailable(summaryQuery, dbCounts.alerts) },
+    { source: `projects/${activeProject}/runtime/audit/ledger.jsonl`, count: unavailable(summaryQuery, fileCounts.auditEvents) },
   ];
 
   const installTable = [
-    { label: 'DB Configured', value: local.databaseConfigured },
-    { label: 'Audit Directory', value: local.auditDirectory },
-    { label: 'Backup Directory', value: local.backupDirectory },
-    { label: 'n8n Workflow Directory', value: local.n8nWorkflowDirectory },
-    { label: 'Backup Count', value: (control as any)?.backup?.count ?? 0 },
-    { label: 'Safe Mode', value: (control as any)?.safe },
+    { label: 'DB Configured', value: flagStatus(controlQuery, control ? local.databaseConfigured : undefined) },
+    { label: 'Audit Directory', value: flagStatus(controlQuery, control ? local.auditDirectory : undefined) },
+    { label: 'Backup Directory', value: flagStatus(controlQuery, control ? local.backupDirectory : undefined) },
+    { label: 'n8n Workflow Directory', value: flagStatus(controlQuery, control ? local.n8nWorkflowDirectory : undefined) },
+    { label: 'Backup Count', value: unavailable(controlQuery, control?.backup?.count) },
+    { label: 'Safe Mode', value: flagStatus(controlQuery, control?.safe) },
   ];
 
   return (
     <div className="space-y-6">
       {/* KPI Row */}
       <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-5">
-        <KpiCard label="Audit Events" value={fileCounts.auditEvents ?? '—'} icon={<FileText className="w-4 h-4" />} />
-        <KpiCard label="Sessions" value={dbCounts.sessions ?? '—'} icon={<Database className="w-4 h-4" />} />
-        <KpiCard label="Risk Logs" value={dbCounts.riskLogs ?? '—'} />
-        <KpiCard label="Alerts" value={dbCounts.alerts ?? '—'} />
-        <KpiCard label="Feedback" value={dbCounts.feedback ?? '—'} />
+        <KpiCard label="Audit Events" value={unavailable(summaryQuery, fileCounts.auditEvents)} icon={<FileText className="w-4 h-4" />} />
+        <KpiCard label="Sessions" value={unavailable(summaryQuery, dbCounts.sessions)} icon={<Database className="w-4 h-4" />} />
+        <KpiCard label="Risk Logs" value={unavailable(summaryQuery, dbCounts.riskLogs)} />
+        <KpiCard label="Alerts" value={unavailable(summaryQuery, dbCounts.alerts)} />
+        <KpiCard label="Feedback" value={unavailable(summaryQuery, dbCounts.feedback)} />
       </div>
+
+      {summaryQuery.isError && (
+        <ErrorAlert title="Storage counts unavailable" message={describeApiFailure(summaryQuery.error)} />
+      )}
 
       {/* Storage Table */}
       <Card>
@@ -116,6 +145,10 @@ export function StoragePage() {
         </CardContent>
       </Card>
 
+      {controlQuery.isError && (
+        <ErrorAlert title="Install inspection unavailable" message={describeApiFailure(controlQuery.error)} />
+      )}
+
       {/* Install Info */}
       <Card>
         <CardHeader>
@@ -127,16 +160,7 @@ export function StoragePage() {
               {installTable.map((row) => (
                 <TableRow key={row.label}>
                   <TableCell className="font-semibold">{row.label}</TableCell>
-                  <TableCell>
-                    {typeof row.value === 'boolean' ? (
-                      <StatusBadge
-                        status={row.value ? 'YES' : 'NO'}
-                        variant={row.value ? 'success' : 'error'}
-                      />
-                    ) : (
-                      row.value
-                    )}
-                  </TableCell>
+                  <TableCell>{row.value}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -190,9 +214,17 @@ export function StoragePage() {
         <Card>
           <CardHeader><CardTitle className="text-base">Storage Status</CardTitle></CardHeader>
           <CardContent className="text-sm space-y-1">
-            <p>Health: <StatusBadge status={health?.status || 'unknown'} variant={health?.status === 'ok' ? 'success' : 'warning'} /></p>
-            <p>Runtime: <span className="font-mono text-xs">{health?.runtime || '—'}</span></p>
-            <p>Mode: <span className="font-mono text-xs">{health?.mode || '—'}</span></p>
+            {healthQuery.isError ? (
+              <ErrorAlert title="Health Unavailable" message={describeApiFailure(healthQuery.error)} />
+            ) : !healthQuery.isSuccess ? (
+              <LoadingSkeleton type="list" count={1} />
+            ) : (
+              <>
+                <p>Health: <StatusBadge status={healthQuery.data.status ?? '—'} variant={healthQuery.data.status === 'ok' ? 'success' : 'warning'} /></p>
+                <p>Runtime: <span className="font-mono text-xs">{healthQuery.data.runtime ?? '—'}</span></p>
+                <p>Mode: <span className="font-mono text-xs">{healthQuery.data.mode ?? '—'}</span></p>
+              </>
+            )}
           </CardContent>
         </Card>
         <Card>
@@ -218,7 +250,20 @@ export function StoragePage() {
       </div>
 
       {/* Recent Audit Events */}
-      {events.length > 0 && (
+      {!auditQuery.isError && !auditQuery.isSuccess ? (
+        <LoadingSkeleton type="list" count={3} />
+      ) : auditQuery.isError ? (
+        <ErrorAlert title="Audit events unavailable" message={describeApiFailure(auditQuery.error)} />
+      ) : events?.length === 0 ? (
+        <Card>
+          <CardHeader><CardTitle>Recent Audit Events</CardTitle></CardHeader>
+          <CardContent>
+            <p className="py-4 text-sm text-muted-foreground">
+              {auditQuery.data.ledger === 'absent' ? 'No audit events have been recorded yet.' : 'No audit events match this project.'}
+            </p>
+          </CardContent>
+        </Card>
+      ) : (
         <Card>
           <CardHeader>
             <CardTitle>Recent Audit Events (10 terakhir)</CardTitle>
@@ -235,14 +280,14 @@ export function StoragePage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {events.map((e, i) => (
+                {events?.map((e, i) => (
                   <TableRow key={i}>
                     <TableCell className="text-xs">{e.ts}</TableCell>
                     <TableCell>{e.source}</TableCell>
                     <TableCell>{e.eventType}</TableCell>
                     <TableCell>
                       <StatusBadge
-                        status={e.severity}
+                        status={e.severity ?? 'unknown'}
                         variant={
                           e.severity === 'error' ? 'error' :
                           e.severity === 'warn' ? 'warning' : 'success'
