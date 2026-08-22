@@ -15,10 +15,45 @@
  *  - A worker-owned per-project cursor (`decision_invalidation_cursor`)
  *    is the only position. The shared `nous_events.consumed_at` column
  *    is NEVER consumed or written here.
- *  - Unknown predecessors, self-supersession, and supersession cycles
- *    fail closed before any write (the whole batch rolls back).
+ *  - Deterministic failures (malformed payload, dependency/supersession
+ *    cycle, id conflict) fail closed per event: the event is quarantined
+ *    with a bounded stable code and the cursor advances past it, so one
+ *    poison event cannot stall the project's whole stream.
+ *  - An unknown predecessor is NOT deterministic — see the commit-visibility
+ *    note below — so it halts the batch instead, leaving the cursor below
+ *    the event. Infrastructure errors still roll the batch back.
  *  - A SUPERSEDES transition marks exactly the graph-reachable dependents
  *    `stale_requires_revalidation` and never deletes history.
+ *
+ * Commit visibility (why `unknown_predecessor` may never be quarantined):
+ *   `nous_events.id` is BIGSERIAL, and nextval() is evaluated during INSERT —
+ *   before the inserting transaction is assigned an xid and long before it
+ *   commits. Id allocation order is therefore INDEPENDENT of commit order: a
+ *   writer can take id 10, stall, and commit after another writer takes id 11
+ *   and commits. A reader selecting `id > cursor` then sees 11 without ever
+ *   seeing 10.
+ *
+ *   So an absent predecessor has two indistinguishable causes: it genuinely
+ *   does not exist, or it exists and is not yet committed. Quarantining is a
+ *   permanent verdict, and the cursor advance that goes with it would move
+ *   past the in-flight lower id — excluding it from the authority graph
+ *   forever, silently. `unknown_predecessor` is therefore classified as
+ *   TRANSIENT: the batch halts before that event with the cursor left below
+ *   it, and everything already applied in the batch still commits. A later
+ *   run reselects the event alongside the now-visible predecessor, applies
+ *   both in ledger order, and converges.
+ *
+ * ponytail: convergence relies on the predecessor eventually committing. A
+ *   supersession whose predecessor never arrives (producer crashed after
+ *   allocating an id, or the reference is simply wrong) halts that project's
+ *   lane indefinitely rather than failing loudly — the lane stalls, which is
+ *   at least visible as a non-advancing cursor, instead of losing data. The
+ *   proper fix is a settled-watermark barrier (track the highest visible id
+ *   plus pg_snapshot_xmax, and consume only once pg_snapshot_xmin passes it),
+ *   which makes absence provably stable and lets a genuinely-missing
+ *   predecessor be quarantined safely. That needs new cursor state and xid
+ *   wraparound handling; add it when E5's parent acceptance ratifies a
+ *   stall-detection contract.
  */
 
 import {
@@ -88,7 +123,7 @@ CREATE TABLE IF NOT EXISTS decision_invalidation_dead_letters (
   PRIMARY KEY (project_id, event_id)
 );
 CREATE INDEX IF NOT EXISTS idx_decision_invalidation_dead_letters_project
-  ON decision_invalidation_dead_letters (project_id, created_at DESC);
+  ON decision_invalidation_dead_letters (project_id, event_id);
 `;
 
 export type DecisionAuthorityRow = StoredDecisionAuthority & {
@@ -158,6 +193,23 @@ export function quarantineReason(rawError: string): string {
   }
   // Unknown prefix: fail closed to a generic bounded category, never raw text.
   return 'unknown_invalidation_failure';
+}
+
+/**
+ * Bounded codes that are NOT a durable verdict about the event.
+ *
+ * `unknown_predecessor` means only "no such decision is visible to this
+ * transaction". Because BIGSERIAL ids are allocated before commit, the
+ * predecessor may hold a lower id and still be in flight, so the absence is
+ * not stable. Quarantining it — and advancing the cursor past it — would
+ * permanently exclude that in-flight event once it commits below the cursor.
+ * Every other bounded code is a property of the event's own payload or of
+ * already-committed state, and so cannot change on a retry.
+ */
+const TRANSIENT_INVALIDATION_REASONS: ReadonlySet<string> = new Set(['unknown_predecessor']);
+
+export function isTransientInvalidationFailure(reason: string): boolean {
+  return TRANSIENT_INVALIDATION_REASONS.has(reason);
 }
 
 export function decisionIdempotencyKey(projectId: string, decisionId: string): string {
@@ -322,12 +374,16 @@ function applyWritesToState(
  * event to the running in-memory state so that a batch containing both a
  * predecessor and its replacement converges.
  *
- * A poison event (malformed payload, dependency cycle, unknown predecessor,
- * or other fail-closed reason) is quarantined with a bounded stable code —
- * never raw payload/driver text or IDs. The cursor still advances past it so
- * later valid events are not permanently stalled. The blast radius of later
- * valid events is never silently truncated: quarantine isolates the poison
- * event only.
+ * A deterministically poison event (malformed payload, dependency cycle, id
+ * conflict) is quarantined with a bounded stable code — never raw
+ * payload/driver text or IDs. The cursor still advances past it so later valid
+ * events are not permanently stalled, and their blast radius is never silently
+ * truncated: quarantine isolates the poison event only.
+ *
+ * A TRANSIENT failure (`unknown_predecessor`) instead sets `halted` and stops
+ * the batch at that event, leaving `lastEventId` below it. Writes already
+ * accumulated stay valid and must still be committed; the halted event is
+ * retried by a later run once the missing lower id becomes visible.
  */
 export function projectDecisionInvalidationEvents(
   events: StoredNousEvent[],
@@ -341,6 +397,8 @@ export function projectDecisionInvalidationEvents(
   state: { authorities: DecisionAuthorityRow[]; edges: DecisionDependencyEdgeRow[] };
   applied: number;
   deduped: number;
+  /** True when a transient failure stopped the batch early, leaving the cursor below that event. */
+  halted: boolean;
   lastEventId: string;
 } {
   const state = {
@@ -354,6 +412,7 @@ export function projectDecisionInvalidationEvents(
   const quarantined: QuarantinedEvent[] = [];
   let applied = 0;
   let deduped = 0;
+  let halted = false;
   let lastEventId = '0';
 
   for (const event of [...events].sort((left, right) =>
@@ -363,11 +422,21 @@ export function projectDecisionInvalidationEvents(
       state,
     );
     if (!plan.ok) {
-      // Quarantine the poison event: record a bounded stable code (no IDs/paths)
-      // and advance the cursor past it. Later valid events in the same batch
-      // still process — the blast radius of a later valid supersession is never
-      // silently truncated by an earlier poison event.
-      quarantined.push({ eventId: event.id, reason: quarantineReason(plan.error) });
+      const reason = quarantineReason(plan.error);
+      if (isTransientInvalidationFailure(reason)) {
+        // Not a verdict — the predecessor may simply not be committed yet
+        // (BIGSERIAL ids are allocated before commit; see the module header).
+        // Halt HERE, leaving the cursor below this event, so a later run
+        // reselects it once the lower id becomes visible. Everything applied
+        // earlier in this batch still commits.
+        halted = true;
+        break;
+      }
+      // Deterministic failure: quarantine with a bounded stable code (no
+      // IDs/paths) and advance past it. Later valid events in the same batch
+      // still process — the blast radius of a later valid supersession is
+      // never silently truncated by an earlier poison event.
+      quarantined.push({ eventId: event.id, reason });
       lastEventId = event.id;
       continue;
     }
@@ -395,6 +464,7 @@ export function projectDecisionInvalidationEvents(
     state,
     applied,
     deduped,
+    halted,
     lastEventId,
   };
 }
@@ -408,6 +478,8 @@ export type DecisionInvalidationBatchResult =
       decisionsApplied: number;
       deduped: number;
       quarantined: number;
+      /** A transient failure stopped the batch early; the cursor stayed below that event. */
+      halted: boolean;
       lastEventId: string;
     }
   | { ok: false; error: string };
@@ -482,32 +554,72 @@ export type DecisionInvalidationDeadLetterRow = {
   reason: string;
 };
 
+/** Default page size for a dead-letter read when the caller names none. */
+export const DEAD_LETTER_RECALL_DEFAULT_LIMIT = 100;
+/** Hard ceiling: no caller may request an unbounded dead-letter read. */
+export const DEAD_LETTER_RECALL_MAX_LIMIT = 500;
+
 /**
  * Recall quarantined poison events for a project. A failed event remains
  * auditable with a bounded stable code — never raw payload/driver text or IDs.
- * Ordered by event id ascending so the audit trail is deterministic.
+ *
+ * Bounded by default: a poison storm can quarantine an unbounded number of
+ * events, so this read is always capped and never streams a project's whole
+ * quarantine history into memory. `truncated` reports when rows were withheld,
+ * so a caller can never mistake a capped page for the complete set. Ordering is
+ * event_id ascending, making the capped page deterministic across calls.
+ *
+ * An out-of-range limit is rejected rather than clamped: silently returning
+ * fewer rows than asked for is how a caller ends up trusting a partial audit.
+ *
+ * ponytail: no pagination cursor and no retention/eviction policy. There is no
+ * ratified contract for dead-letter retention, so rows accumulate until an
+ * operator removes them and only the first page is reachable. Add a keyset
+ * cursor (event_id > $after) and a retention lane when E5's parent acceptance
+ * ratifies a retention contract.
  */
 export async function recallDecisionInvalidationDeadLetters(opts: {
   projectId: string;
+  limit?: number;
   databaseUrl?: string;
   client?: QueryClient;
-}): Promise<{ ok: true; deadLetters: DecisionInvalidationDeadLetterRow[] } | { ok: false; error: string }> {
+}): Promise<
+  | { ok: true; deadLetters: DecisionInvalidationDeadLetterRow[]; truncated: boolean }
+  | { ok: false; error: string }
+> {
   if (!opts.projectId) return { ok: false, error: 'missing_project_id' };
+  const limit = opts.limit ?? DEAD_LETTER_RECALL_DEFAULT_LIMIT;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > DEAD_LETTER_RECALL_MAX_LIMIT) {
+    return { ok: false, error: 'invalid_limit' };
+  }
   const result = await withNousEventClient(async (client) => {
+    // The table is aliased and ORDER BY is qualified as `dl.event_id` on
+    // purpose. PostgreSQL resolves a bare ORDER BY name against the OUTPUT
+    // column list first, so `event_id::text AS event_id` + `ORDER BY event_id`
+    // sorts the TEXT projection: '10' < '2' < '3'. With a cap applied, that
+    // does not merely reorder the page — it returns the wrong rows entirely.
+    // Qualifying with the alias forces the numeric BIGINT column.
+    //
+    // One row over the cap distinguishes "exactly full" from "more remain".
     const rows = await client.query(
-      `SELECT project_id, event_id::text AS event_id, reason
-       FROM decision_invalidation_dead_letters
-       WHERE project_id = $1
-       ORDER BY event_id ASC`,
-      [opts.projectId],
+      `SELECT dl.project_id, dl.event_id::text AS event_id, dl.reason
+       FROM decision_invalidation_dead_letters dl
+       WHERE dl.project_id = $1
+       ORDER BY dl.event_id ASC
+       LIMIT $2`,
+      [opts.projectId, limit + 1],
     );
-    return rows.rows.map((row): DecisionInvalidationDeadLetterRow => ({
-      projectId: String(row.project_id),
-      eventId: String(row.event_id),
-      reason: String(row.reason),
-    }));
+    return {
+      truncated: rows.rows.length > limit,
+      deadLetters: rows.rows.slice(0, limit).map((row): DecisionInvalidationDeadLetterRow => ({
+        projectId: String(row.project_id),
+        eventId: String(row.event_id),
+        reason: String(row.reason),
+      })),
+    };
   }, opts.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '', opts.client);
-  return result.ok ? { ok: true, deadLetters: result.value } : result;
+  if (!result.ok) return result;
+  return { ok: true, deadLetters: result.value.deadLetters, truncated: result.value.truncated };
 }
 
 async function loadStoredState(client: QueryClient, projectId: string): Promise<{
@@ -660,7 +772,10 @@ export async function projectPendingDecisionInvalidations(opts: {
       const events = selected.rows.map(normalizeStoredNousEvent);
       if (events.length === 0) {
         await client.query('COMMIT');
-        return { eventsProcessed: 0, decisionsApplied: 0, deduped: 0, quarantined: 0, lastEventId: cursor };
+        return {
+          eventsProcessed: 0, decisionsApplied: 0, deduped: 0,
+          quarantined: 0, halted: false, lastEventId: cursor,
+        };
       }
 
       for (const event of events) {
@@ -671,10 +786,17 @@ export async function projectPendingDecisionInvalidations(opts: {
       await writeBatch(client, projectId, writes);
       await client.query('COMMIT');
       return {
-        eventsProcessed: events.length,
+        // When a transient failure halts the batch, the events at and after
+        // that point were NOT consumed — the cursor stayed below them and a
+        // later run reselects them. Counting them as processed would report
+        // progress the cursor never made.
+        eventsProcessed: writes.halted
+          ? writes.applied + writes.deduped + writes.quarantined.length
+          : events.length,
         decisionsApplied: writes.applied,
         deduped: writes.deduped,
         quarantined: writes.quarantined.length,
+        halted: writes.halted,
         lastEventId: writes.lastEventId,
       };
     } catch (error) {

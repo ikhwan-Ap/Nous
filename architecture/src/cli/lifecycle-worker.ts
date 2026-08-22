@@ -154,10 +154,15 @@ export async function runLifecycleWorkerOnce(
           databaseUrl: input.databaseUrl,
           limit,
         });
+        // Quarantined events are dead-lettered, not applied. Reporting only
+        // `ok` + eventsProcessed made a batch that dead-lettered EVERY event
+        // look like healthy throughput. Surface the count, and mark a run that
+        // quarantined anything as degraded so it is visibly not a clean pass.
         lanes.push({
           lane,
-          status: result.ok ? 'ok' : 'failed',
+          status: result.ok ? (result.quarantined > 0 ? 'degraded' : 'ok') : 'failed',
           workUnits: result.ok ? result.eventsProcessed : 0,
+          ...(result.ok ? { quarantined: result.quarantined } : {}),
         });
       } else if (lane === 'milestone') {
         const result = await deps.projectMilestones({
@@ -278,6 +283,9 @@ export async function runLifecycleWorkerOnce(
   if (crashed || anyFailed) {
     return { ok: false, error: crashed ? 'lifecycle_worker_crashed' : 'lifecycle_worker_failed', lanes };
   }
+  // `degraded` keeps ok=true: the run made correct, committed progress and the
+  // scheduler should not treat it as a failure to retry. The signal lives in
+  // the lane rows so a quarantine storm is visible rather than silent.
   return { ok: true, lanes };
 }
 
