@@ -61,6 +61,38 @@ async function insertDecisionEvent(
   return String(rows[0].id);
 }
 
+/**
+ * Run the worker until it stops making progress.
+ *
+ * The watermark is observe-then-consume: a run that first sees new events
+ * records the watermark and consumes nothing, so a single call is never
+ * enough to drain. Looping to quiescence is what a scheduler does anyway.
+ * Returns the aggregate so callers can assert on totals.
+ */
+async function drain(
+  projectId: string,
+  client: pg.Client,
+  maxRuns = 10,
+): Promise<{ applied: number; quarantined: number; halted: boolean; runs: number }> {
+  let applied = 0;
+  let quarantined = 0;
+  let halted = false;
+  let runs = 0;
+  for (; runs < maxRuns; runs += 1) {
+    const result = await projectPendingDecisionInvalidations({
+      projectId, client: client as never, limit: 100,
+    });
+    assert.equal(result.ok, true, `worker failed: ${result.ok ? '' : result.error}`);
+    if (!result.ok) break;
+    applied += result.decisionsApplied;
+    quarantined += result.quarantined;
+    halted = result.halted;
+    // Quiescent: no work done and nothing waiting.
+    if (result.eventsProcessed === 0 && !result.halted) break;
+  }
+  return { applied, quarantined, halted, runs };
+}
+
 async function cleanup(client: pg.Client, projectId: string): Promise<void> {
   for (const sql of [
     'DELETE FROM decision_invalidation_dead_letters WHERE project_id = $1',
@@ -102,14 +134,10 @@ test('a late-committing predecessor is applied, not lost below an advanced curso
     // The worker runs while DEC-EARLY is allocated-but-invisible. It must not
     // quarantine DEC-LATE, and must not advance the cursor past the in-flight
     // lower id — doing either loses DEC-EARLY forever once it commits.
-    const during = await projectPendingDecisionInvalidations({
-      projectId, client: worker as never, limit: 100,
-    });
-    assert.equal(during.ok, true, `worker failed: ${during.ok ? '' : during.error}`);
-    if (!during.ok) return;
+    const during = await drain(projectId, worker);
     assert.equal(during.quarantined, 0, 'in-flight invisibility is not a semantic verdict');
-    assert.equal(during.halted, true, 'the batch must halt at the transient failure');
-    assert.equal(during.decisionsApplied, 0, 'nothing was applicable yet');
+    assert.equal(during.applied, 0, 'nothing was applicable yet');
+    assert.equal(during.halted, true, 'a lane with unconsumed events must not look idle');
 
     const cursorDuring = await observer.query(
       'SELECT last_event_id::text AS id FROM decision_invalidation_cursor WHERE project_id = $1',
@@ -123,19 +151,7 @@ test('a late-committing predecessor is applied, not lost below an advanced curso
 
     // --- The in-flight writer finally commits. ---
     await slowWriter.query('COMMIT');
-
-    // Drain. Both events must now be applied; neither may be lost or quarantined.
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const drained = await projectPendingDecisionInvalidations({
-        projectId, client: worker as never, limit: 100,
-      });
-      assert.equal(drained.ok, true, `drain failed: ${drained.ok ? '' : drained.error}`);
-      const { rows } = await observer.query(
-        'SELECT COUNT(*)::int AS count FROM decision_authority_store WHERE project_id = $1',
-        [projectId],
-      );
-      if (rows[0].count === 2) break;
-    }
+    await drain(projectId, worker);
 
     const authorities = await observer.query(
       `SELECT decision_id, state, superseded_by_decision_id
@@ -165,11 +181,17 @@ test('a late-committing predecessor is applied, not lost below an advanced curso
   }
 });
 
-test('a halted batch still commits the work it completed before the transient failure', {
+test('an INDEPENDENT in-flight lower id is not skipped by a committed higher id', {
   skip,
 }, async () => {
   assert.ok(databaseUrl);
-  const projectId = `e5-part-${randomUUID().slice(0, 8)}`;
+  // The general case, and the one a predecessor-reference hold cannot reach.
+  // DEC-SOLO does not participate in any supersession — nothing about DEC-AHEAD
+  // refers to it, so nothing in the batch can notice it is missing. Without a
+  // watermark the worker consumes DEC-AHEAD, advances the cursor past the id
+  // DEC-SOLO already holds, and DEC-SOLO is excluded from the graph forever
+  // with no error and no dead letter.
+  const projectId = `e5-indep-${randomUUID().slice(0, 8)}`;
 
   const observer = new pg.Client({ connectionString: databaseUrl });
   const slowWriter = new pg.Client({ connectionString: databaseUrl });
@@ -177,61 +199,107 @@ test('a halted batch still commits the work it completed before the transient fa
   await Promise.all([observer.connect(), slowWriter.connect(), worker.connect()]);
 
   try {
-    // DEC-OK is committed and independently valid. DEC-HELD is in flight.
-    // DEC-DEP supersedes DEC-HELD and is committed above both.
-    await insertDecisionEvent(observer, projectId, ratified('DEC-OK'));
     await slowWriter.query('BEGIN');
-    await insertDecisionEvent(slowWriter, projectId, ratified('DEC-HELD'));
-    await insertDecisionEvent(observer, projectId, ratified('DEC-DEP', { supersedesId: 'DEC-HELD' }));
+    const lowId = await insertDecisionEvent(slowWriter, projectId, ratified('DEC-SOLO'));
+    const highId = await insertDecisionEvent(observer, projectId, ratified('DEC-AHEAD'));
+    assert.ok(BigInt(highId) > BigInt(lowId), 'the committed event must have the higher id');
 
-    const during = await projectPendingDecisionInvalidations({
-      projectId, client: worker as never, limit: 100,
-    });
-    assert.equal(during.ok, true, `worker failed: ${during.ok ? '' : during.error}`);
-    if (!during.ok) return;
-    assert.equal(during.halted, true);
-    assert.equal(during.decisionsApplied, 1, 'work completed before the halt must not be discarded');
-    assert.equal(during.quarantined, 0);
+    // Drain to quiescence: even given every chance to consume, the worker must
+    // not cross the in-flight id.
+    await drain(projectId, worker);
 
-    // DEC-OK is durable, and the cursor sits exactly at it.
-    const applied = await observer.query(
-      'SELECT decision_id FROM decision_authority_store WHERE project_id = $1',
+    // The cursor must not pass the in-flight id. Nothing references DEC-SOLO,
+    // so only a watermark can hold this line.
+    const cursorDuring = await observer.query(
+      'SELECT last_event_id::text AS id FROM decision_invalidation_cursor WHERE project_id = $1',
       [projectId],
     );
-    assert.deepEqual(applied.rows.map((row) => row.decision_id), ['DEC-OK']);
+    const advancedTo = cursorDuring.rows[0]?.id ?? '0';
+    assert.ok(
+      BigInt(advancedTo) < BigInt(lowId),
+      `cursor advanced to ${advancedTo}, past in-flight id ${lowId} — DEC-SOLO would be lost forever`,
+    );
 
     await slowWriter.query('COMMIT');
+    await drain(projectId, worker);
 
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const drained = await projectPendingDecisionInvalidations({
-        projectId, client: worker as never, limit: 100,
-      });
-      assert.equal(drained.ok, true, `drain failed: ${drained.ok ? '' : drained.error}`);
-      const { rows } = await observer.query(
-        'SELECT COUNT(*)::int AS count FROM decision_authority_store WHERE project_id = $1',
-        [projectId],
-      );
-      if (rows[0].count === 3) break;
-    }
-
-    const final = await observer.query(
-      'SELECT decision_id, state FROM decision_authority_store WHERE project_id = $1 ORDER BY decision_id ASC',
+    const authorities = await observer.query(
+      'SELECT decision_id FROM decision_authority_store WHERE project_id = $1 ORDER BY decision_id ASC',
       [projectId],
     );
-    assert.deepEqual(final.rows.map((row) => row.decision_id), ['DEC-DEP', 'DEC-HELD', 'DEC-OK']);
-    assert.equal(
-      final.rows.find((row) => row.decision_id === 'DEC-HELD').state,
-      'superseded',
-      'convergence must apply the held predecessor and then its successor',
+    assert.deepEqual(
+      authorities.rows.map((row) => row.decision_id),
+      ['DEC-AHEAD', 'DEC-SOLO'],
+      'an unreferenced late-committing event must still reach authority',
     );
-    // DEC-OK must not have been applied twice or disturbed by the retry.
-    assert.equal(final.rows.find((row) => row.decision_id === 'DEC-OK').state, 'active');
+
+    const dead = await recallDecisionInvalidationDeadLetters({ projectId, client: worker as never });
+    assert.ok(dead.ok);
+    assert.deepEqual(dead.deadLetters, [], 'no quarantine may result from a visibility gap');
   } finally {
     await slowWriter.query('ROLLBACK').catch(() => undefined);
     await cleanup(observer, projectId);
     await Promise.all([
       observer.end().catch(() => undefined),
       slowWriter.end().catch(() => undefined),
+      worker.end().catch(() => undefined),
+    ]);
+  }
+});
+
+test('a halted batch commits its completed work and stays visibly stuck', {
+  skip,
+}, async () => {
+  assert.ok(databaseUrl);
+  const projectId = `e5-part-${randomUUID().slice(0, 8)}`;
+
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  const worker = new pg.Client({ connectionString: databaseUrl });
+  await Promise.all([observer.connect(), worker.connect()]);
+
+  try {
+    // All three are committed, so the watermark settles over the whole range —
+    // the halt here is purely semantic, not a visibility wait. DEC-DEP names a
+    // predecessor that does not exist at all, which is what a genuinely broken
+    // reference looks like once the watermark has removed the in-flight excuse.
+    await insertDecisionEvent(observer, projectId, ratified('DEC-OK'));
+    await insertDecisionEvent(observer, projectId, ratified('DEC-DEP', { supersedesId: 'DEC-ABSENT' }));
+
+    const during = await drain(projectId, worker);
+    assert.equal(during.halted, true, 'the lane must report itself stuck, not idle');
+    assert.equal(during.applied, 1, 'work completed before the halt must not be discarded');
+    assert.equal(during.quarantined, 0, 'a halt is not a verdict, so nothing is dead-lettered');
+
+    // DEC-OK is durable even though the batch could not finish, and the cursor
+    // sits at it — below the halted event, which stays reselectable.
+    const applied = await observer.query(
+      'SELECT decision_id FROM decision_authority_store WHERE project_id = $1',
+      [projectId],
+    );
+    assert.deepEqual(applied.rows.map((row) => row.decision_id), ['DEC-OK']);
+
+    // Re-running must not double-apply DEC-OK or invent a verdict for DEC-DEP.
+    // This is the ponytail ceiling in the module header: an absent predecessor
+    // stalls the lane visibly rather than losing data.
+    const again = await drain(projectId, worker);
+    assert.equal(again.halted, true, 'the stall persists and stays visible');
+    assert.equal(again.applied, 0);
+    assert.equal(again.quarantined, 0);
+
+    const final = await observer.query(
+      'SELECT decision_id, state FROM decision_authority_store WHERE project_id = $1',
+      [projectId],
+    );
+    assert.deepEqual(final.rows.map((row) => row.decision_id), ['DEC-OK'], 'no duplicate authority rows');
+    assert.equal(final.rows[0].state, 'active');
+
+    const dead = await recallDecisionInvalidationDeadLetters({ projectId, client: worker as never });
+    assert.ok(dead.ok);
+    assert.deepEqual(dead.deadLetters, [], 'a stalled lane must not be silently drained into dead letters');
+  } finally {
+    await cleanup(observer, projectId);
+    await Promise.all([
+      observer.end().catch(() => undefined),
       worker.end().catch(() => undefined),
     ]);
   }
@@ -267,12 +335,8 @@ test('an empty stream and a first run are inert, and a restart resumes from the 
 
     // Now a real event, consumed by a "restart" using a fresh connection.
     await insertDecisionEvent(observer, projectId, ratified('DEC-BOOT'));
-    const first = await projectPendingDecisionInvalidations({
-      projectId, client: worker as never, limit: 100,
-    });
-    assert.equal(first.ok, true);
-    if (!first.ok) return;
-    assert.equal(first.decisionsApplied, 1);
+    const first = await drain(projectId, worker);
+    assert.equal(first.applied, 1);
 
     const restarted = new pg.Client({ connectionString: databaseUrl });
     await restarted.connect();
@@ -337,14 +401,7 @@ test('bounded dead-letter recall orders numerically, not lexicographically', {
     // Ledger ids are server-assigned; sort numerically to get the true order.
     const expected = [...poisonIds].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0));
 
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const run = await projectPendingDecisionInvalidations({
-        projectId, client: worker as never, limit: 100,
-      });
-      assert.equal(run.ok, true, `worker failed: ${run.ok ? '' : run.error}`);
-      if (!run.ok) return;
-      if (run.eventsProcessed === 0) break;
-    }
+    await drain(projectId, worker);
 
     const full = await recallDecisionInvalidationDeadLetters({ projectId, client: worker as never });
     assert.ok(full.ok);
@@ -384,21 +441,8 @@ test('poison quarantine and cursor advance commit atomically, and replay is iner
     await insertDecisionEvent(observer, projectId, ratified('DEC-C'));
 
     // Drain to the settled watermark.
-    let quarantined = 0;
-    for (let attempt = 0; attempt < 40; attempt += 1) {
-      const run = await projectPendingDecisionInvalidations({
-        projectId, client: worker as never, limit: 100,
-      });
-      assert.equal(run.ok, true, `worker failed: ${run.ok ? '' : run.error}`);
-      if (!run.ok) return;
-      quarantined += run.quarantined;
-      const { rows } = await observer.query(
-        'SELECT COUNT(*)::int AS count FROM decision_authority_store WHERE project_id = $1',
-        [projectId],
-      );
-      if (rows[0].count === 2) break;
-    }
-    assert.equal(quarantined, 1, 'exactly the poison event is quarantined');
+    const drained = await drain(projectId, worker);
+    assert.equal(drained.quarantined, 1, 'exactly the poison event is quarantined');
 
     // The poison event did not stall its siblings.
     const authorities = await observer.query(

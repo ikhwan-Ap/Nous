@@ -25,35 +25,39 @@
  *  - A SUPERSEDES transition marks exactly the graph-reachable dependents
  *    `stale_requires_revalidation` and never deletes history.
  *
- * Commit visibility (why `unknown_predecessor` may never be quarantined):
+ * Commit visibility (the settled watermark):
  *   `nous_events.id` is BIGSERIAL, and nextval() is evaluated during INSERT —
  *   before the inserting transaction is assigned an xid and long before it
  *   commits. Id allocation order is therefore INDEPENDENT of commit order: a
  *   writer can take id 10, stall, and commit after another writer takes id 11
  *   and commits. A reader selecting `id > cursor` then sees 11 without ever
- *   seeing 10.
+ *   seeing 10, advances the cursor to 11, and when 10 commits it lands below
+ *   the cursor and is excluded from the graph forever — silently.
  *
- *   So an absent predecessor has two indistinguishable causes: it genuinely
- *   does not exist, or it exists and is not yet committed. Quarantining is a
- *   permanent verdict, and the cursor advance that goes with it would move
- *   past the in-flight lower id — excluding it from the authority graph
- *   forever, silently. `unknown_predecessor` is therefore classified as
- *   TRANSIENT: the batch halts before that event with the cursor left below
- *   it, and everything already applied in the batch still commits. A later
- *   run reselects the event alongside the now-visible predecessor, applies
- *   both in ledger order, and converges.
+ *   This is not confined to supersession chains. An event nothing in the
+ *   batch references cannot be noticed as missing by any consistency check,
+ *   so per-event reasoning cannot close the gap. The worker therefore never
+ *   consumes the live tail. It records a watermark — the highest visible id
+ *   plus pg_snapshot_xmax at that instant — and consumes only up to it once
+ *   pg_snapshot_xmin has reached that xmax, proving every transaction then in
+ *   flight has ended. No id at or below a settled watermark can still appear,
+ *   so absence below it is stable. An unsettled watermark is never
+ *   re-observed, or a steady write stream would reset the settle clock and
+ *   starve the lane.
  *
- * ponytail: convergence relies on the predecessor eventually committing. A
- *   supersession whose predecessor never arrives (producer crashed after
- *   allocating an id, or the reference is simply wrong) halts that project's
- *   lane indefinitely rather than failing loudly — the lane stalls, which is
- *   at least visible as a non-advancing cursor, instead of losing data. The
- *   proper fix is a settled-watermark barrier (track the highest visible id
- *   plus pg_snapshot_xmax, and consume only once pg_snapshot_xmin passes it),
- *   which makes absence provably stable and lets a genuinely-missing
- *   predecessor be quarantined safely. That needs new cursor state and xid
- *   wraparound handling; add it when E5's parent acceptance ratifies a
- *   stall-detection contract.
+ *   `unknown_predecessor` remains classified TRANSIENT on top of that. The
+ *   watermark makes a missing predecessor genuinely absent rather than merely
+ *   invisible, but batches are bounded by `limit`, so a predecessor can still
+ *   sit in the next batch. Halting (cursor left below the event) is the
+ *   cheap, always-correct response; the run's earlier writes still commit.
+ *
+ * ponytail: a supersession whose predecessor never arrives at all (bad
+ *   reference, or a producer that crashed after allocating an id) halts that
+ *   project's lane indefinitely rather than failing loudly. The lane stalls
+ *   visibly — `halted` is reported and the cursor stops advancing — instead
+ *   of losing data, which is the right direction, but it is not a
+ *   stall-detection contract. Add a bounded halt-age or attempt count that
+ *   escalates to quarantine when E5's parent acceptance ratifies one.
  */
 
 import {
@@ -115,6 +119,9 @@ CREATE TABLE IF NOT EXISTS decision_invalidation_cursor (
   last_event_id BIGINT NOT NULL DEFAULT 0,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE decision_invalidation_cursor
+  ADD COLUMN IF NOT EXISTS watermark_event_id BIGINT NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS watermark_snapshot_xmax xid8;
 CREATE TABLE IF NOT EXISTS decision_invalidation_dead_letters (
   project_id TEXT NOT NULL,
   event_id BIGINT NOT NULL,
@@ -753,10 +760,72 @@ export async function projectPendingDecisionInvalidations(opts: {
       await client.query("SELECT pg_advisory_xact_lock(hashtext('nous:decision-invalidation:v1'))");
 
       const cursorRows = await client.query(
-        'SELECT last_event_id::text AS last_event_id FROM decision_invalidation_cursor WHERE project_id = $1 FOR UPDATE',
+        `SELECT last_event_id::text AS last_event_id,
+                watermark_event_id::text AS watermark_event_id,
+                watermark_snapshot_xmax,
+                (watermark_snapshot_xmax IS NOT NULL
+                  AND pg_snapshot_xmin(pg_current_snapshot()) >= watermark_snapshot_xmax) AS settled
+         FROM decision_invalidation_cursor WHERE project_id = $1 FOR UPDATE`,
         [projectId],
       );
       const cursor = cursorRows.rows[0]?.last_event_id ?? '0';
+      const storedWatermark = cursorRows.rows[0]?.watermark_event_id ?? '0';
+      const observed = cursorRows.rows[0]?.watermark_snapshot_xmax ?? null;
+
+      // Consume only up to a SETTLED watermark. Below it, absence is stable:
+      // every transaction in flight when the watermark was observed has since
+      // ended, so no lower id can still materialise. Consuming the live tail
+      // instead would advance the cursor past ids that are allocated but not
+      // yet committed, losing them permanently (see the module header).
+      const watermark = cursorRows.rows[0]?.settled === true ? storedWatermark : '0';
+
+      // Re-observe only when the current watermark is fully drained. Refreshing
+      // an unsettled watermark on every run would reset the settle clock and
+      // starve the lane under a steady write stream.
+      let pendingAbove = false;
+      if (observed === null || BigInt(cursor) >= BigInt(storedWatermark)) {
+        const probe = await client.query(
+          `SELECT COALESCE(MAX(e.id), 0)::text AS max_id,
+                  pg_snapshot_xmax(pg_current_snapshot()) AS xmax
+           FROM nous_events e
+           WHERE e.project_id = $1 AND e.event_class = $2 AND e.event_type = $3`,
+          [projectId, DECISION_EVENT_CLASS, DECISION_RATIFIED_EVENT_TYPE],
+        );
+        const nextWatermark = String(probe.rows[0]?.max_id ?? '0');
+        pendingAbove = BigInt(nextWatermark) > BigInt(cursor);
+        // A watermark never moves backwards: the settled range already proven
+        // safe must stay consumable even if the probe races a cleanup.
+        if (BigInt(nextWatermark) > BigInt(storedWatermark)) {
+          await client.query(
+            `INSERT INTO decision_invalidation_cursor
+               (project_id, last_event_id, watermark_event_id, watermark_snapshot_xmax, updated_at)
+             VALUES ($1, $2::bigint, $3::bigint, $4, NOW())
+             ON CONFLICT (project_id) DO UPDATE SET
+               watermark_event_id = EXCLUDED.watermark_event_id,
+               watermark_snapshot_xmax = EXCLUDED.watermark_snapshot_xmax,
+               updated_at = NOW()`,
+            [projectId, cursor, nextWatermark, probe.rows[0]?.xmax ?? null],
+          );
+        }
+      } else {
+        // An undrained watermark is itself proof that events await consumption.
+        pendingAbove = true;
+      }
+
+      if (BigInt(watermark) <= BigInt(cursor)) {
+        // Nothing is provably safe to consume yet. Commit so the watermark
+        // observation above is durable, and let the next run proceed.
+        //
+        // `halted` distinguishes "waiting for the watermark to settle" from
+        // "genuinely idle": both do zero work, but only the first means events
+        // are sitting unconsumed. Without it an operator cannot tell a lane
+        // that is briefly waiting from one that is permanently stuck.
+        await client.query('COMMIT');
+        return {
+          eventsProcessed: 0, decisionsApplied: 0, deduped: 0,
+          quarantined: 0, halted: pendingAbove, lastEventId: cursor,
+        };
+      }
 
       const selected = await client.query(
         `SELECT e.* FROM nous_events e
@@ -764,17 +833,30 @@ export async function projectPendingDecisionInvalidations(opts: {
            AND e.event_class = $2
            AND e.event_type = $3
            AND e.id > $4::bigint
+           AND e.id <= $5::bigint
          ORDER BY e.id ASC
-         LIMIT $5
+         LIMIT $6
          FOR UPDATE OF e`,
-        [projectId, DECISION_EVENT_CLASS, DECISION_RATIFIED_EVENT_TYPE, cursor, limit],
+        [projectId, DECISION_EVENT_CLASS, DECISION_RATIFIED_EVENT_TYPE, cursor, watermark, limit],
       );
       const events = selected.rows.map(normalizeStoredNousEvent);
       if (events.length === 0) {
+        // The settled range holds no matching events; the cursor may still
+        // advance to it, since nothing below it can appear any more.
+        if (BigInt(watermark) > BigInt(cursor)) {
+          await client.query(
+            `INSERT INTO decision_invalidation_cursor (project_id, last_event_id, updated_at)
+             VALUES ($1, $2::bigint, NOW())
+             ON CONFLICT (project_id) DO UPDATE SET
+               last_event_id = EXCLUDED.last_event_id,
+               updated_at = NOW()`,
+            [projectId, watermark],
+          );
+        }
         await client.query('COMMIT');
         return {
           eventsProcessed: 0, decisionsApplied: 0, deduped: 0,
-          quarantined: 0, halted: false, lastEventId: cursor,
+          quarantined: 0, halted: false, lastEventId: watermark,
         };
       }
 
