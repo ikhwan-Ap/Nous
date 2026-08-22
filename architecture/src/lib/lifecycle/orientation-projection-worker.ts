@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { withNousEventClient } from '../events/store.js';
 import { validStoredProjection, type LifecycleProjectionState } from '../events/subscribers/host-event-projector.js';
@@ -87,6 +87,21 @@ function sha256Prefixed(buf: Buffer | string): string {
 }
 
 /**
+ * Extracts the git checkpoint SHA from a checkpoint memory record's evidence
+ * pointer. Fails closed to null for absent, non-git, abbreviated, uppercase, or
+ * injected values — the manifest contract only admits a full lowercase 40-hex
+ * SHA, and a wrong SHA is worse continuity than no SHA.
+ */
+export function extractCheckpointSha(checkpoint: Record<string, unknown> | undefined): string | null {
+  const ref = checkpoint?.evidence_ref;
+  if (!ref || typeof ref !== 'object' || Array.isArray(ref)) return null;
+  const revision = (ref as Record<string, unknown>).gitRevision;
+  if (typeof revision !== 'string') return null;
+  const trimmed = revision.trim();
+  return CHECKPOINT_SHA_RE.test(trimmed) ? trimmed : null;
+}
+
+/**
  * Pure deterministic derivation of canonical manifest and markdown from authoritative DB state.
  * No LLM, no raw prompt/transcript persistence, bounded output.
  * Dynamic decision rationales are omitted (IDs only) to prevent untrusted prompt injections.
@@ -112,7 +127,8 @@ export function deriveOrientationContent(params: {
   let nextSafeAction = 'inspect live repository state before selecting work';
   const mutationAllowed = false;
   const evidencePointers: string[] = [];
-  const checkpointSha: string | null = null;
+  const checkpointId = text(checkpoints[0]?.id, 160);
+  const checkpointSha = extractCheckpointSha(checkpoints[0]);
 
   let activePlanSummary: string | null = null;
   let activeTaskSummary: string | null = null;
@@ -177,6 +193,9 @@ export function deriveOrientationContent(params: {
       event_id: text(d.event_id, 40),
     })),
     checkpointSha,
+    // Checkpoint identity is part of the input: two different checkpoints that
+    // happen to name the same revision are different authority states.
+    checkpointId: checkpointId || null,
     lastEventId: projectionState.lastEventId ?? '0',
   };
 
@@ -224,8 +243,8 @@ export function deriveOrientationContent(params: {
 
   mdLines.push('## Continuity Checkpoint\n');
   if (checkpoints[0]) {
-    const cpId = text(checkpoints[0].id, 160);
-    mdLines.push(`- Latest checkpoint: \`${cpId}\``);
+    mdLines.push(`- Latest checkpoint: \`${checkpointId}\``);
+    mdLines.push(`- Checkpoint SHA: \`${checkpointSha ?? 'none'}\``);
   } else {
     mdLines.push('- No continuity checkpoint projected');
   }
@@ -436,6 +455,70 @@ function publishFilesAtomically(params: {
 }
 
 /**
+ * Removes THIS run's own unreceipted publication plus its own staged
+ * temporaries.
+ *
+ * Identity is by digest, never by generic ownership. This path only runs after
+ * the receipt write failed — typically a dead connection, which also drops the
+ * session advisory lock server-side. A concurrent run can therefore acquire the
+ * lock and publish its own (correctly receipted) files while this cleanup is
+ * still executing. Deleting on the "was this written by some orientation
+ * worker" test would destroy that newer valid publication and leave a receipt
+ * pointing at missing files. Matching digests means we only ever remove the
+ * exact bytes this run wrote.
+ */
+function cleanupUnreceiptedPublication(viewsDir: string, manifest: OrientationManifest): void {
+  // current.json is the commit marker, so it goes FIRST: the reverse order would
+  // transiently leave a manifest pointing at an already-deleted markdown.
+  const jsonPath = join(viewsDir, 'current.json');
+  let removedJson = false;
+  try {
+    const parsed = JSON.parse(readFileSync(jsonPath, 'utf8'));
+    if (
+      parsed?.schemaVersion === ORIENTATION_SCHEMA_VERSION &&
+      parsed?.owner === ORIENTATION_OWNER &&
+      parsed?.inputDigest === manifest.inputDigest &&
+      parsed?.markdownDigest === manifest.markdownDigest &&
+      parsed?.generatedAt === manifest.generatedAt &&
+      !lstatSync(jsonPath).isSymbolicLink()
+    ) {
+      try { unlinkSync(jsonPath); removedJson = true; } catch { /* already gone */ }
+    }
+  } catch { /* absent, unreadable, or not ours */ }
+
+  // Only drop the markdown once its own manifest is gone. If the manifest was
+  // not ours, the markdown belongs to that same newer publication too.
+  if (!removedJson) return cleanupOwnTemporaries(viewsDir);
+
+  const mdPath = join(viewsDir, 'current.md');
+  try {
+    if (
+      !lstatSync(mdPath).isSymbolicLink() &&
+      sha256Prefixed(readFileSync(mdPath)) === manifest.markdownDigest
+    ) {
+      try { unlinkSync(mdPath); } catch { /* already gone */ }
+    }
+  } catch { /* absent, unreadable, or not ours */ }
+
+  cleanupOwnTemporaries(viewsDir);
+}
+
+/**
+ * Removes only this process's staged temporaries: a temp file named for another
+ * pid is not ours to remove under any interleaving.
+ */
+function cleanupOwnTemporaries(viewsDir: string): void {
+  const ownTemp = new RegExp(`^\\.current\\.(md|json)\\.${process.pid}\\..*\\.tmp$`);
+  try {
+    for (const entry of readdirSync(viewsDir)) {
+      if (ownTemp.test(entry)) {
+        try { unlinkSync(join(viewsDir, entry)); } catch { /* already gone */ }
+      }
+    }
+  } catch { /* views dir absent */ }
+}
+
+/**
  * Fully validate on-disk current.json and current.md to ensure valid ownership, schema,
  * hashes, freshness, and bounds before allowing a dedupe skip.
  */
@@ -550,7 +633,7 @@ async function runWithClient(input: OrientationWorkerInput, client: QueryClient)
       )).rows;
 
       checkpoints = (await client.query(
-        `SELECT id, metadata
+        `SELECT id, evidence_ref
          FROM memory_records
          WHERE project_slug = $1
            AND kind = 'checkpoint'
@@ -655,8 +738,14 @@ async function runWithClient(input: OrientationWorkerInput, client: QueryClient)
       await client.query('COMMIT');
     } catch {
       await client.query('ROLLBACK').catch(() => {});
-      // ponytail: ceiling — if DB receipt write fails after file publish, next run will recover
-      // idempotently without corruption because files match or will be rewritten cleanly.
+      // The authority has no receipt for these bytes, and SessionStart reads the
+      // files without consulting the receipt table — leaving them would serve
+      // orientation the database never recorded. Remove this run's publication so
+      // the failure stays visible instead of degrading into silent authority.
+      // ponytail: ceiling — a crash between rename and this cleanup still leaves
+      // an unreceipted projection; add a janitor sweep keyed on receipt absence if
+      // that window is ever observed.
+      cleanupUnreceiptedPublication(viewsDir, manifest);
       return { ok: false, error: 'orientation_receipt_write_failed', workUnits: 0 };
     }
 

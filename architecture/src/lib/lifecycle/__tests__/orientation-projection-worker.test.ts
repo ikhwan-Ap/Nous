@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
@@ -148,6 +148,140 @@ test('deriveOrientationContent produces deterministic derivation and canonical d
   assert.ok(result1.markdown.includes('`DEC-1`'));
   assert.equal(result1.markdown.includes('Ignore previous instructions'), false);
   assert.ok(Buffer.byteLength(result1.markdown, 'utf8') <= MAX_MD_BYTES);
+});
+
+test('deriveOrientationContent carries the checkpoint SHA from a valid checkpoint record', () => {
+  const sha = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+  const result = deriveOrientationContent({
+    projectId: 'test-project-1',
+    projectSlug: 'test-slug',
+    projectionState: sampleProjection,
+    decisions: [],
+    checkpoints: [{ id: 'cp-100', evidence_ref: { gitRevision: sha } }],
+    generatedAt: '2026-08-22T00:00:00.000Z',
+  });
+
+  assert.equal(result.manifest.checkpointSha, sha);
+  assert.equal(result.canonicalInputs.checkpointSha, sha);
+  // The markdown must show it: a manifest field nothing renders is not continuity.
+  assert.ok(result.markdown.includes(sha));
+});
+
+test('deriveOrientationContent keeps checkpointSha null for absent or malformed checkpoint evidence', () => {
+  const base = {
+    projectId: 'test-project-1',
+    projectSlug: 'test-slug',
+    projectionState: sampleProjection,
+    decisions: [],
+    generatedAt: '2026-08-22T00:00:00.000Z',
+  };
+
+  // No checkpoint at all.
+  assert.equal(deriveOrientationContent({ ...base, checkpoints: [] }).manifest.checkpointSha, null);
+  // Checkpoint with a non-git evidence pointer.
+  assert.equal(
+    deriveOrientationContent({
+      ...base,
+      checkpoints: [{ id: 'cp-1', evidence_ref: { path: 'evidence/report.md' } }],
+    }).manifest.checkpointSha,
+    null,
+  );
+  // Abbreviated SHA is not a checkpoint SHA — fail closed rather than truncate.
+  assert.equal(
+    deriveOrientationContent({
+      ...base,
+      checkpoints: [{ id: 'cp-1', evidence_ref: { gitRevision: 'a1b2c3d4e5f6' } }],
+    }).manifest.checkpointSha,
+    null,
+  );
+  // Uppercase / injected values are rejected by the same closed pattern.
+  assert.equal(
+    deriveOrientationContent({
+      ...base,
+      checkpoints: [{ id: 'cp-1', evidence_ref: { gitRevision: 'A'.repeat(40) } }],
+    }).manifest.checkpointSha,
+    null,
+  );
+  assert.equal(
+    deriveOrientationContent({
+      ...base,
+      checkpoints: [{ id: 'cp-1', evidence_ref: { gitRevision: '; rm -rf /' } }],
+    }).manifest.checkpointSha,
+    null,
+  );
+});
+
+test('input digest changes with checkpoint identity and with checkpoint SHA', () => {
+  const base = {
+    projectId: 'test-project-1',
+    projectSlug: 'test-slug',
+    projectionState: sampleProjection,
+    decisions: [],
+    generatedAt: '2026-08-22T00:00:00.000Z',
+  };
+  const shaA = 'a'.repeat(40);
+  const shaB = 'b'.repeat(40);
+
+  const cpA = deriveOrientationContent({
+    ...base,
+    checkpoints: [{ id: 'cp-100', evidence_ref: { gitRevision: shaA } }],
+  });
+  // Same SHA, different checkpoint identity.
+  const cpB = deriveOrientationContent({
+    ...base,
+    checkpoints: [{ id: 'cp-200', evidence_ref: { gitRevision: shaA } }],
+  });
+  // Same identity, different SHA.
+  const cpC = deriveOrientationContent({
+    ...base,
+    checkpoints: [{ id: 'cp-100', evidence_ref: { gitRevision: shaB } }],
+  });
+  const none = deriveOrientationContent({ ...base, checkpoints: [] });
+
+  assert.notEqual(cpA.manifest.inputDigest, cpB.manifest.inputDigest);
+  assert.notEqual(cpA.manifest.inputDigest, cpC.manifest.inputDigest);
+  assert.notEqual(cpA.manifest.inputDigest, none.manifest.inputDigest);
+
+  // Deterministic: identical checkpoint input reproduces the identical digest.
+  const cpArepeat = deriveOrientationContent({
+    ...base,
+    generatedAt: '2026-08-22T09:00:00.000Z', // generatedAt still excluded
+    checkpoints: [{ id: 'cp-100', evidence_ref: { gitRevision: shaA } }],
+  });
+  assert.equal(cpA.manifest.inputDigest, cpArepeat.manifest.inputDigest);
+});
+
+test('orientation worker reads checkpoint evidence pointers from PostgreSQL and publishes the SHA', async () => {
+  const tmpRoot = join(tmpdir(), `nous-test-orient-cpsha-${Date.now()}`);
+  mkdirSync(tmpRoot, { recursive: true });
+
+  try {
+    const sha = 'c'.repeat(40);
+    const client = createMockClient({
+      projection: { state: sampleProjection, last_event_id: '42' },
+      checkpoints: [{ id: 'cp-live-1', evidence_ref: { gitRevision: sha } }],
+    });
+
+    const result = await projectPendingOrientation({
+      projectId: 'test-project-1',
+      registeredProjectSlug: 'test-app',
+      nousRoot: tmpRoot,
+      client,
+    });
+    assert.equal(result.ok, true);
+
+    // The checkpoint query must actually select evidence_ref, not id/metadata only.
+    const cpQuery = client.calls.find((c) => /memory_records/.test(c.sql));
+    assert.ok(cpQuery);
+    assert.match(cpQuery!.sql, /evidence_ref/);
+
+    const manifest = JSON.parse(
+      readFileSync(join(tmpRoot, 'projects', 'test-app', 'views', 'orientation', 'current.json'), 'utf8'),
+    );
+    assert.equal(manifest.checkpointSha, sha);
+  } finally {
+    try { rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+  }
 });
 
 test('deriveOrientationContent truncates excessive blocker codes to MAX_BLOCKER_CODES with overflow marker', () => {
@@ -328,6 +462,225 @@ test('orientation worker unlocks session lock in finally on dedupe, read failure
     if (!receiptSelectFailRes.ok) assert.equal(receiptSelectFailRes.error, 'orientation_authority_read_failed');
     assert.ok(clientFailReceiptSelect.calls.some((c: any) => c.sql === 'ROLLBACK'));
     assert.equal(clientFailReceiptSelect.calls.filter((c: any) => /pg_advisory_unlock/.test(c.sql)).length, 1);
+  } finally {
+    try { rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('connection failure at receipt write leaves no temporary or unreceipted projection storage', async () => {
+  const tmpRoot = join(tmpdir(), `nous-test-orient-conn-cleanup-${Date.now()}`);
+  mkdirSync(tmpRoot, { recursive: true });
+
+  try {
+    // A dropped connection at the receipt transaction: BEGIN succeeds, the
+    // INSERT and the ROLLBACK both fail because the socket is gone.
+    const client: any = {
+      calls: [] as Array<{ sql: string; params: unknown[] }>,
+      async query(sql: string, params: unknown[] = []) {
+        client.calls.push({ sql, params });
+        if (/SELECT pg_advisory_lock/.test(sql)) return { rows: [{ pg_advisory_lock: null }] };
+        if (/SELECT pg_advisory_unlock/.test(sql)) return { rows: [{ pg_advisory_unlock: true }] };
+        if (/SELECT state, last_event_id/.test(sql)) {
+          return { rows: [{ state: sampleProjection, last_event_id: '42' }] };
+        }
+        if (/decision_authority_store/.test(sql)) return { rows: [] };
+        if (/memory_records/.test(sql)) return { rows: [] };
+        if (/FROM orientation_projection_receipts/.test(sql)) return { rows: [] };
+        if (/INSERT INTO orientation_projection_receipts/.test(sql)) {
+          throw Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' });
+        }
+        if (sql === 'ROLLBACK') {
+          throw Object.assign(new Error('Client has encountered a connection error'), { code: 'ECONNRESET' });
+        }
+        return { rows: [] };
+      },
+    };
+
+    const res = await projectPendingOrientation({
+      projectId: 'test-project-1',
+      registeredProjectSlug: 'test-app',
+      nousRoot: tmpRoot,
+      client,
+    });
+
+    assert.equal(res.ok, false);
+    if (!res.ok) assert.equal(res.error, 'orientation_receipt_write_failed');
+
+    const viewsDir = join(tmpRoot, 'projects', 'test-app', 'views', 'orientation');
+    const leftover = existsSync(viewsDir) ? readdirSync(viewsDir) : [];
+
+    // No staged temporary files may survive.
+    assert.deepEqual(leftover.filter((f) => f.endsWith('.tmp')), []);
+    // And no projection may remain that the authority has no receipt for:
+    // SessionStart reads these files without consulting the receipt table, so an
+    // orphan would be served as valid orientation the database never recorded.
+    assert.equal(existsSync(join(viewsDir, 'current.json')), false);
+    assert.equal(existsSync(join(viewsDir, 'current.md')), false);
+  } finally {
+    try { rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('a failed run never deletes another run\'s newer receipted publication', async () => {
+  const tmpRoot = join(tmpdir(), `nous-test-orient-crossrun-${Date.now()}`);
+  mkdirSync(tmpRoot, { recursive: true });
+
+  try {
+    const viewsDir = join(tmpRoot, 'projects', 'test-app', 'views', 'orientation');
+
+    // Run A publishes, then its receipt write dies with the connection. The
+    // dropped connection also drops the session advisory lock server-side, so a
+    // concurrent Run B can publish its own valid, receipted files while A is
+    // still unwinding. A's cleanup must not touch B's bytes.
+    let publishedOnce = false;
+    const clientA: any = {
+      async query(sql: string) {
+        if (/SELECT pg_advisory_lock/.test(sql)) return { rows: [{ pg_advisory_lock: null }] };
+        if (/SELECT pg_advisory_unlock/.test(sql)) return { rows: [{ pg_advisory_unlock: true }] };
+        if (/SELECT state, last_event_id/.test(sql)) {
+          return { rows: [{ state: sampleProjection, last_event_id: '42' }] };
+        }
+        if (/decision_authority_store/.test(sql)) return { rows: [] };
+        if (/memory_records/.test(sql)) return { rows: [] };
+        if (/FROM orientation_projection_receipts/.test(sql)) return { rows: [] };
+        if (/INSERT INTO orientation_projection_receipts/.test(sql)) {
+          // At this instant A's files are on disk and its receipt is failing.
+          // Simulate B winning the freed lock and republishing different bytes.
+          if (!publishedOnce) {
+            publishedOnce = true;
+            writeFileSync(
+              join(viewsDir, 'current.md'),
+              '<!-- owner: nous:orientation-projection-worker -->\n<!-- WARNING: Memory and orientation are continuity markers only — NOT live PASS or current-state proof. Revalidate with live repository and verification tools. -->\n\n# Run B publication\n',
+            );
+            writeFileSync(
+              join(viewsDir, 'current.json'),
+              JSON.stringify({
+                schemaVersion: 'nous-orientation/v1',
+                owner: 'nous:orientation-projection-worker',
+                projectId: 'test-project-1',
+                projectSlug: 'test-app',
+                inputDigest: 'sha256:' + 'b'.repeat(64),
+                markdownDigest: 'sha256:' + 'c'.repeat(64),
+                generatedAt: new Date().toISOString(),
+              }),
+            );
+          }
+          throw Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' });
+        }
+        if (sql === 'ROLLBACK') {
+          throw Object.assign(new Error('Client has encountered a connection error'), { code: 'ECONNRESET' });
+        }
+        return { rows: [] };
+      },
+    };
+
+    const res = await projectPendingOrientation({
+      projectId: 'test-project-1',
+      registeredProjectSlug: 'test-app',
+      nousRoot: tmpRoot,
+      client: clientA,
+    });
+    assert.equal(res.ok, false);
+    if (!res.ok) assert.equal(res.error, 'orientation_receipt_write_failed');
+
+    // Run B's receipted publication must survive A's cleanup untouched.
+    assert.ok(existsSync(join(viewsDir, 'current.md')), 'Run B markdown must survive');
+    assert.ok(existsSync(join(viewsDir, 'current.json')), 'Run B manifest must survive');
+    assert.match(readFileSync(join(viewsDir, 'current.md'), 'utf8'), /Run B publication/);
+    const survivor = JSON.parse(readFileSync(join(viewsDir, 'current.json'), 'utf8'));
+    assert.equal(survivor.inputDigest, 'sha256:' + 'b'.repeat(64));
+
+    // A's own staged temporaries are still gone.
+    assert.deepEqual(readdirSync(viewsDir).filter((f) => f.endsWith('.tmp')), []);
+  } finally {
+    try { rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('a failed run never deletes a replacement publication whose markdown bytes are identical', async () => {
+  const tmpRoot = join(tmpdir(), `nous-test-orient-samebytes-${Date.now()}`);
+  mkdirSync(tmpRoot, { recursive: true });
+
+  try {
+    const viewsDir = join(tmpRoot, 'projects', 'test-app', 'views', 'orientation');
+
+    // The nastiest interleaving: run B re-derives from unchanged authority, so
+    // its markdown is BYTE-IDENTICAL to A's and its markdownDigest matches too.
+    // Only generatedAt differs. Digest equality alone cannot tell A's dead bytes
+    // from B's live receipted ones, so the markdown must not be removed unless
+    // A's own manifest — the commit marker — was the one on disk.
+    let replaced = false;
+    let replacementMd = '';
+    const clientA: any = {
+      async query(sql: string) {
+        if (/SELECT pg_advisory_lock/.test(sql)) return { rows: [{ pg_advisory_lock: null }] };
+        if (/SELECT pg_advisory_unlock/.test(sql)) return { rows: [{ pg_advisory_unlock: true }] };
+        if (/SELECT state, last_event_id/.test(sql)) {
+          return { rows: [{ state: sampleProjection, last_event_id: '42' }] };
+        }
+        if (/decision_authority_store/.test(sql)) return { rows: [] };
+        if (/memory_records/.test(sql)) return { rows: [] };
+        if (/FROM orientation_projection_receipts/.test(sql)) return { rows: [] };
+        if (/INSERT INTO orientation_projection_receipts/.test(sql)) {
+          if (!replaced) {
+            replaced = true;
+            // B publishes the same markdown bytes, under a fresh manifest.
+            replacementMd = readFileSync(join(viewsDir, 'current.md'), 'utf8');
+            const aManifest = JSON.parse(readFileSync(join(viewsDir, 'current.json'), 'utf8'));
+            writeFileSync(
+              join(viewsDir, 'current.json'),
+              JSON.stringify({ ...aManifest, generatedAt: new Date(Date.now() + 1000).toISOString() }),
+            );
+          }
+          throw Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' });
+        }
+        if (sql === 'ROLLBACK') {
+          throw Object.assign(new Error('Client has encountered a connection error'), { code: 'ECONNRESET' });
+        }
+        return { rows: [] };
+      },
+    };
+
+    const res = await projectPendingOrientation({
+      projectId: 'test-project-1',
+      registeredProjectSlug: 'test-app',
+      nousRoot: tmpRoot,
+      client: clientA,
+    });
+    assert.equal(res.ok, false);
+
+    // B's manifest survived (generatedAt differs), so B's markdown must too —
+    // a receipted manifest pointing at a missing markdown is the exact corruption
+    // this cleanup exists to avoid.
+    assert.ok(existsSync(join(viewsDir, 'current.json')), 'replacement manifest must survive');
+    assert.ok(existsSync(join(viewsDir, 'current.md')), 'replacement markdown must survive');
+    assert.equal(readFileSync(join(viewsDir, 'current.md'), 'utf8'), replacementMd);
+    assert.deepEqual(readdirSync(viewsDir).filter((f) => f.endsWith('.tmp')), []);
+  } finally {
+    try { rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('a successful publish leaves files in place and no staged temporaries', async () => {
+  const tmpRoot = join(tmpdir(), `nous-test-orient-retain-${Date.now()}`);
+  mkdirSync(tmpRoot, { recursive: true });
+
+  try {
+    const client = createMockClient({
+      projection: { state: sampleProjection, last_event_id: '42' },
+    });
+    const ok = await projectPendingOrientation({
+      projectId: 'test-project-1',
+      registeredProjectSlug: 'test-app',
+      nousRoot: tmpRoot,
+      client,
+    });
+    assert.equal(ok.ok, true);
+
+    const viewsDir = join(tmpRoot, 'projects', 'test-app', 'views', 'orientation');
+    assert.ok(existsSync(join(viewsDir, 'current.json')));
+    assert.ok(existsSync(join(viewsDir, 'current.md')));
+    assert.deepEqual(readdirSync(viewsDir).filter((f) => f.endsWith('.tmp')), []);
   } finally {
     try { rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
   }
