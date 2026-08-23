@@ -96,17 +96,26 @@ function digestablePlan(record: Pick<
   };
 }
 
+// ponytail: `expectedRunId` is a CONSISTENCY seam, not an authority seam. It is
+// supplied by the same caller and crosses the same trust boundary as `receipt`,
+// so it proves only that the dispatch envelope and the host-produced receipt
+// agree on one run — it does not make either side authoritative, and it does not
+// close D3. Its value is that a run can no longer be read out of the receipt it
+// is supposed to check. When a canonical run/admission record exists, it becomes
+// the source of `expectedRunId`; this call site and its equality check stay as
+// written. Ceiling: caller-asserted intent. Upgrade when that record lands.
 export function toSubmissionRecord(
   projectId: string,
   plan: OrchestrationPlan,
   receipt: HostDispatchReceipt,
+  expectedRunId: string,
 ): StoredOrchestrationSubmission {
   const planValidation = validateOrchestrationPlan(plan);
   if (!planValidation.ok) {
     throw new Error(planValidation.errors.map((item) => item.code).join(','));
   }
   if (!ID_RE.test(projectId)) throw new Error('invalid_project_id');
-  const receiptValidation = validateHostDispatchReceipt(receipt, plan, receipt.runId);
+  const receiptValidation = validateHostDispatchReceipt(receipt, plan, expectedRunId);
   if (!receiptValidation.ok) {
     throw new Error(receiptValidation.errors.map((item) => item.code).join(','));
   }
@@ -116,7 +125,8 @@ export function toSubmissionRecord(
     projectId,
     planId: plan.planId,
     planVersion: plan.planVersion,
-    runId: receipt.runId,
+    // Stored only after validateHostDispatchReceipt proved receipt.runId === expectedRunId.
+    runId: expectedRunId,
     generation: 0,
     leaseEpoch: 0,
     status: 'active',
@@ -302,8 +312,13 @@ function validLeaseInput(
     ttlMs?: number;
   },
 ): boolean {
-  return ID_RE.test(input.projectId)
+  // typeof precedes ID_RE because RegExp.test stringifies: a missing runId would
+  // otherwise be coerced to "undefined", which this character class accepts.
+  return typeof input.projectId === 'string'
+    && ID_RE.test(input.projectId)
+    && typeof input.planId === 'string'
     && ID_RE.test(input.planId)
+    && typeof input.runId === 'string'
     && ID_RE.test(input.runId)
     && typeof input.holderId === 'string'
     && ID_RE.test(input.holderId)
@@ -479,6 +494,7 @@ export async function releaseCoordinatorLease(
 export async function registerActiveSubmission(
   input: {
     projectId: string;
+    runId: string;
     plan: OrchestrationPlan;
     receipt: HostDispatchReceipt;
     coordinatorHolderId: string;
@@ -488,15 +504,17 @@ export async function registerActiveSubmission(
 ): Promise<RegisterSubmissionResult> {
   let record: StoredOrchestrationSubmission;
   try {
+    // The caller's run identity, never the receipt's, seeds the lease identity;
+    // toSubmissionRecord then holds the receipt to that same run.
     if (!validLeaseInput({
       projectId: input.projectId,
       planId: input.receipt?.planId,
-      runId: input.receipt?.runId,
+      runId: input.runId,
       generation: 0,
       holderId: input.coordinatorHolderId,
       ttlMs: input.leaseTtlMs,
     })) throw new Error('invalid_lease_identity');
-    record = toSubmissionRecord(input.projectId, input.plan, input.receipt);
+    record = toSubmissionRecord(input.projectId, input.plan, input.receipt, input.runId);
   } catch (error) {
     return {
       ok: false,

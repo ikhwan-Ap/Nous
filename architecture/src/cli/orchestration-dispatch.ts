@@ -9,8 +9,17 @@ import {
   type RegisterSubmissionResult,
 } from '../lib/persistence/orchestration-submissions.js';
 
+const RUN_ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
+
 type DispatchInput = {
   projectId: string;
+  // ponytail: the dispatch envelope declares the run it believes it dispatched,
+  // so the host-produced receipt is checked against an independently supplied
+  // value instead of against itself. This is same-trust-boundary consistency
+  // intent, NOT authority — the caller supplies both halves. A future canonical
+  // run/admission record replaces where this value comes from without changing
+  // this field or the check downstream.
+  runId: string;
   plan: OrchestrationPlan;
   receipt: HostDispatchReceipt;
   coordinatorHolderId: string;
@@ -59,6 +68,12 @@ export async function runOrchestrationDispatchCli(
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       return failure('invalid_input');
     }
+    // typeof first: RegExp.test would stringify an absent runId to "undefined"
+    // and accept it. The envelope and the receipt must then name the same run.
+    if (typeof input.runId !== 'string' || !RUN_ID_RE.test(input.runId)) {
+      return failure('invalid_input');
+    }
+    if (input.receipt?.runId !== input.runId) return failure('invalid_input');
     const register = options.register ?? registerActiveSubmission;
     const result = await register(input, { databaseUrl });
     if (!result.ok) return failure(result.error);

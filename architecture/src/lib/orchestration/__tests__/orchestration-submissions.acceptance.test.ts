@@ -148,6 +148,7 @@ test('real PostgreSQL: register to resolve to submit persists one durable task e
 
   try {
     const registered = await registerActiveSubmission({
+      runId: id.runId,
       projectId: id.projectId,
       plan: plan(id.planId, id.taskId, secretPrompt),
       receipt: receipt(id.planId, id.runId, id.taskId),
@@ -247,6 +248,7 @@ test('real PostgreSQL: a superseded generation and a stale lease epoch are rejec
 
   try {
     const first = await registerActiveSubmission({
+      runId: id.runId,
       projectId: id.projectId,
       plan: plan(id.planId, id.taskId, 'first dispatch'),
       receipt: receipt(id.planId, id.runId, id.taskId),
@@ -266,6 +268,7 @@ test('real PostgreSQL: a superseded generation and a stale lease epoch are rejec
     // registration. Within a single run the holder IS enforced: the dedupe path
     // rejects a mismatched lease_holder_id with submission_run_conflict.
     const second = await registerActiveSubmission({
+      runId: secondRunId,
       projectId: id.projectId,
       plan: plan(id.planId, secondTaskId, 'second dispatch'),
       receipt: receipt(id.planId, secondRunId, secondTaskId),
@@ -297,6 +300,7 @@ test('real PostgreSQL: a superseded generation and a stale lease epoch are rejec
     // digest, foreign holder → refused. This is what makes the takeover above
     // "generation-scoped" rather than "unowned".
     const foreignSameRun = await registerActiveSubmission({
+      runId: secondRunId,
       projectId: id.projectId,
       plan: plan(id.planId, secondTaskId, 'second dispatch'),
       receipt: receipt(id.planId, secondRunId, secondTaskId),
@@ -367,6 +371,7 @@ test('real PostgreSQL: two concurrent coordinator lease acquisitions elect exact
 
   try {
     const registered = await registerActiveSubmission({
+      runId: id.runId,
       projectId: id.projectId,
       plan: plan(id.planId, id.taskId, 'lease dispatch'),
       receipt: receipt(id.planId, id.runId, id.taskId),
@@ -454,6 +459,7 @@ test('real PostgreSQL: another project cannot resolve or submit against this aut
 
   try {
     const registered = await registerActiveSubmission({
+      runId: id.runId,
       projectId: id.projectId,
       plan: plan(id.planId, id.taskId, 'owned dispatch'),
       receipt: receipt(id.planId, id.runId, id.taskId),
@@ -520,6 +526,7 @@ test('real PostgreSQL: a failed event rolls the whole submission batch back with
 
   try {
     const registered = await registerActiveSubmission({
+      runId: id.runId,
       projectId: id.projectId,
       plan: plan(id.planId, id.taskId, 'rollback dispatch'),
       receipt: receipt(id.planId, id.runId, id.taskId),
