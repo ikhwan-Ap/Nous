@@ -40,7 +40,7 @@ import {
 
 /** Parser/selector versions. Bump a value to force explicit revalidation. */
 export const CLAIM_ANCHOR_PARSER_VERSIONS = {
-  markdown_heading: 'commonmark-heading/3',
+  markdown_heading: 'commonmark-heading/4',
   json_pointer: 'rfc6901-jcs/1',
 } as const;
 
@@ -299,6 +299,12 @@ function parseAtxHeadings(bytes: Buffer): HeadingNode[] {
   let openHtml: HtmlBlock | null = null;
   // Content column of the innermost open list item; 0 at top level.
   let listBase = 0;
+  // A blockquote or list marker is open until the blank line that closes it.
+  // Lines under it are container content — including lazy continuations, which
+  // are not indented yet still belong to the container. Letting one seed a
+  // top-level paragraph would let a following underline promote it into a
+  // heading that truncates the section above.
+  let openContainer = false;
   // Open paragraph run, needed because a setext underline turns the paragraph
   // above it into a heading.
   let paragraphStart = -1;
@@ -368,6 +374,7 @@ function parseAtxHeadings(bytes: Buffer): HeadingNode[] {
     }
     if (blank) {
       paragraphStart = -1;
+      openContainer = false;
       lineStart = nextLine;
       continue;
     }
@@ -377,6 +384,7 @@ function parseAtxHeadings(bytes: Buffer): HeadingNode[] {
     // promote quoted text into a phantom heading.
     if (bytes[start] === 0x3e) {
       paragraphStart = -1;
+      openContainer = true;
       lineStart = nextLine;
       continue;
     }
@@ -441,12 +449,18 @@ function parseAtxHeadings(bytes: Buffer): HeadingNode[] {
     if (column >= 0) {
       listBase = column;
       paragraphStart = -1;
+      openContainer = true;
       lineStart = nextLine;
       continue;
     }
 
-    if (paragraphStart < 0) paragraphStart = start;
-    paragraphEnd = contentEnd;
+    // Plain text. Inside an open container this is container content (a lazy
+    // continuation when unindented), so it must not seed a top-level paragraph
+    // that a later underline could promote.
+    if (!openContainer) {
+      if (paragraphStart < 0) paragraphStart = start;
+      paragraphEnd = contentEnd;
+    }
     lineStart = nextLine;
   }
 
