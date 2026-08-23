@@ -11,6 +11,28 @@ const databaseUrl = process.env.NOUS_ACCEPTANCE_DATABASE_URL;
 const projectId = 'main-resume-acceptance';
 const privateSentinel = 'must-not-persist-main-resume-raw';
 
+/**
+ * Drive the projection lane to quiescence and report how much it consumed.
+ *
+ * The lane is bounded by a settled commit-visibility watermark, so it is
+ * observe-then-consume: the run that first sees new events records the
+ * watermark and consumes nothing, because ids at or below a freshly observed
+ * watermark may still belong to a transaction in flight. A single call is
+ * therefore never enough to drain — which is exactly what a scheduler already
+ * does by running the lane repeatedly.
+ */
+async function drainProjection(url: string): Promise<number> {
+  let processed = 0;
+  for (let run = 0; run < 10; run += 1) {
+    const result = await projectPendingLifecycleEvents({ databaseUrl: url });
+    assert.equal(result.ok, true, `projection failed: ${result.ok ? '' : result.error}`);
+    if (!result.ok) break;
+    processed += result.eventsProcessed;
+    if (result.eventsProcessed === 0 && !result.halted) break;
+  }
+  return processed;
+}
+
 test('production main resume publishes, projects, and delivers once per session digest', {
   skip: databaseUrl ? false : 'isolated acceptance database not configured',
 }, async () => {
@@ -28,11 +50,7 @@ test('production main resume publishes, projects, and delivers once per session 
   });
   assert.equal(bootstrap.status, 'success');
 
-  assert.deepEqual(await projectPendingLifecycleEvents({ databaseUrl }), {
-    ok: true,
-    eventsProcessed: 1,
-    projectsUpdated: 1,
-  });
+  assert.equal(await drainProjection(databaseUrl), 1, 'the session event must reach the projection');
   assert.deepEqual(await projectPendingMainResume({
     projectId,
     registeredProjectSlug: projectId,
@@ -51,11 +69,11 @@ test('production main resume publishes, projects, and delivers once per session 
     status: 'deduped',
     workUnits: 0,
   });
-  assert.deepEqual(await projectPendingLifecycleEvents({ databaseUrl }), {
-    ok: true,
-    eventsProcessed: 1,
-    projectsUpdated: 1,
-  });
+  assert.equal(
+    await drainProjection(databaseUrl),
+    1,
+    'the publication event must reach the projection',
+  );
 
   const input = JSON.stringify({
     hook_event_name: 'SessionStart',

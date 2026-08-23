@@ -145,10 +145,14 @@ export async function runLifecycleWorkerOnce(
           databaseUrl: input.databaseUrl,
           limit,
         });
+        // A lane holding behind an unsettled watermark does zero work, exactly
+        // like an idle one. Surface `halted` so an operator can tell "nothing
+        // to do" from "waiting on commit visibility".
         lanes.push({
           lane,
           status: result.ok ? 'ok' : 'failed',
           workUnits: result.ok ? result.eventsProcessed : 0,
+          ...(result.ok && result.halted ? { halted: true } : {}),
         });
       } else if (lane === 'invalidation') {
         const result = await deps.projectInvalidations({
@@ -183,6 +187,7 @@ export async function runLifecycleWorkerOnce(
           status: !result.ok ? 'failed' : quarantined > 0 ? 'degraded' : 'ok',
           workUnits: result.ok ? result.eventsProcessed : 0,
           ...(quarantined > 0 ? { quarantined } : {}),
+          ...(result.ok && result.halted ? { halted: true } : {}),
         });
       } else if (lane === 'payload_janitor') {
         // Path-bound containment is keyed by the REGISTERED slug, never the

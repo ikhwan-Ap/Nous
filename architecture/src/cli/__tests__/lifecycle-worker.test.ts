@@ -20,7 +20,7 @@ function deps(
       calls.push({ lane: 'projection', input: input ?? {} });
       return failures.projection
         ? { ok: false, error: failures.projection }
-        : { ok: true, eventsProcessed: 2, projectsUpdated: 1 };
+        : { ok: true, eventsProcessed: 2, projectsUpdated: 1, halted: false };
     },
     projectInvalidations: async (input) => {
       calls.push({ lane: 'invalidation', input });
@@ -52,6 +52,7 @@ function deps(
             milestonesWritten: 1,
             deduped: 0,
             quarantined: 0,
+            halted: false,
             lastEventId: '1',
           };
     },
@@ -145,7 +146,7 @@ function milestoneQuarantineDeps(
     ...deps(calls),
     projectMilestones: async (input) => {
       calls.push({ lane: 'milestone', input });
-      return { ok: true, deduped: 0, lastEventId: '9', ...batch };
+      return { ok: true, deduped: 0, halted: false, lastEventId: '9', ...batch };
     },
   };
 }

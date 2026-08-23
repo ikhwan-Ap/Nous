@@ -285,8 +285,21 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   // the table itself is missing. Naming only the watermark columns would mean
   // a dropped or never-created cursor table silently passes both of them. The
   // table entry is what makes those column checks unconditional.
+  //
+  // 16 as of 2026-08-28_ledger_worker_watermarks.sql, which extends the same
+  // watermark to the two remaining ledger workers. Both additions are
+  // migration-created, not bootstrap constants:
+  //   * milestone_projection_cursor comes from 2026-08-16_milestone_projection
+  //     .sql and earns its slot for exactly the structural reason above — it
+  //     is the table the new watermark columns are ALTERed onto, so without it
+  //     a dropped cursor table would silently pass both column checks.
+  //   * lifecycle_projection_watermark is CREATEd by the new migration itself.
+  //     The lifecycle projection lane reads the ledger across projects, so its
+  //     watermark cannot live on a per-project cursor; the lane SELECTs this
+  //     table on every run and fails with `relation does not exist` if the
+  //     migration no-ops.
   assert.ok(
-    APPLIED_SCHEMA_MANIFEST.tables.length <= 14,
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 16,
     `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
   );
 });
