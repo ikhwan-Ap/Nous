@@ -1,0 +1,461 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Readable } from 'node:stream';
+import {
+  readRecentWork,
+  RECENT_WORK_MAX_ENTRIES,
+  RECENT_WORK_MAX_EVIDENCE_PER_ENTRY,
+  sanitizeRecentWorkRow,
+  type RecentWorkEntry,
+} from '../recent-work.js';
+import { resolveLifecycleProjectId } from '../overview.js';
+import { routeLifecycle } from '../../../routes/lifecycle-routes.js';
+
+class MockResponse {
+  statusCode = 0;
+  headers: Record<string, string> = {};
+  body = '';
+  writeHead(statusCode: number, headers: Record<string, string> = {}) {
+    this.statusCode = statusCode;
+    this.headers = headers;
+  }
+  end(body = '') {
+    this.body += String(body);
+  }
+}
+
+function mockRequest(method: string, url: string) {
+  const req = new Readable({ read() { this.push(null); } });
+  Object.assign(req, { method, url, headers: {} });
+  return req as never;
+}
+
+function fakeClient(rows: Record<string, unknown>[]) {
+  const calls: Array<{ sql: string; params?: unknown[] }> = [];
+  return {
+    calls,
+    async query(sql: string, params: unknown[] = []) {
+      calls.push({ sql, params });
+      if (/FROM nous_events/i.test(sql)) {
+        const projectId = params[0] as string;
+        const limit = Number(params[1] ?? 50);
+        const filtered = rows
+          .filter((r) => r.project_id === projectId)
+          .sort((a, b) => Number(b.id) - Number(a.id))
+          .slice(0, limit);
+        return { rows: filtered };
+      }
+      return { rows: [] };
+    },
+  };
+}
+
+test('recent-work: fails closed when project identity is unmapped (never falls back to slug)', async () => {
+  const client = fakeClient([]);
+  const result = await readRecentWork(
+    { projectSlug: 'unmapped-project' },
+    {
+      client,
+      resolveProjectId: (slug) => resolveLifecycleProjectId(slug, { NOUS_PROJECT_SLUG: 'nous', NOUS_PROJECT_ID: 'lifecycle-proj-nous' }),
+    },
+  );
+
+  assert.deepEqual(result, {
+    state: 'unavailable',
+    reason: 'project_identity_unmapped',
+    entries: [],
+  });
+  // Must fail closed without running any database query
+  assert.equal(client.calls.length, 0);
+});
+
+test('recent-work: enforces project isolation with mapped project ID', async () => {
+  const mockRows = [
+    {
+      id: 1,
+      project_id: 'lifecycle-proj-alpha',
+      event_type: 'host:tool:completed',
+      source: 'claude-code-hook',
+      task_id: 'task-1',
+      run_id: 'run-1',
+      session_id: 'sess-1',
+      created_at: new Date('2026-08-20T10:00:00Z'),
+      payload: { toolName: 'Edit', outcome: 'success' },
+    },
+    {
+      id: 2,
+      project_id: 'lifecycle-proj-beta',
+      event_type: 'host:tool:completed',
+      source: 'claude-code-hook',
+      task_id: 'task-2',
+      run_id: 'run-2',
+      session_id: 'sess-2',
+      created_at: new Date('2026-08-20T10:05:00Z'),
+      payload: { toolName: 'Bash', outcome: 'success' },
+    },
+  ];
+
+  const client = fakeClient(mockRows);
+  const result = await readRecentWork(
+    { projectSlug: 'alpha' },
+    {
+      client,
+      resolveProjectId: (slug) => (slug === 'alpha' ? 'lifecycle-proj-alpha' : null),
+    },
+  );
+
+  assert.equal(result.state, 'ready');
+  if (result.state !== 'ready') return;
+  assert.equal(result.entries.length, 1);
+  assert.equal(result.entries[0].id, '1');
+  assert.equal(result.entries[0].taskId, 'task-1');
+  assert.equal(client.calls[0].params?.[0], 'lifecycle-proj-alpha');
+});
+
+test('recent-work: returns entries in newest-first order', async () => {
+  const mockRows = [
+    {
+      id: 10,
+      project_id: 'proj-1',
+      event_type: 'executor:started',
+      created_at: new Date('2026-08-20T10:00:00Z'),
+      payload: { status: 'started' },
+    },
+    {
+      id: 25,
+      project_id: 'proj-1',
+      event_type: 'executor:complete',
+      created_at: new Date('2026-08-20T10:05:00Z'),
+      payload: { status: 'completed', outcome: 'success' },
+    },
+    {
+      id: 15,
+      project_id: 'proj-1',
+      event_type: 'host:tool:completed',
+      created_at: new Date('2026-08-20T10:02:00Z'),
+      payload: { toolName: 'Read', outcome: 'success' },
+    },
+  ];
+
+  const client = fakeClient(mockRows);
+  const result = await readRecentWork(
+    { projectSlug: 'nous' },
+    { client, resolveProjectId: () => 'proj-1' },
+  );
+
+  assert.equal(result.state, 'ready');
+  if (result.state !== 'ready') return;
+  assert.equal(result.entries.length, 3);
+  assert.equal(result.entries[0].id, '25');
+  assert.equal(result.entries[1].id, '15');
+  assert.equal(result.entries[2].id, '10');
+});
+
+test('recent-work: caps results at at most 50 entries', async () => {
+  const mockRows = Array.from({ length: 65 }, (_, i) => ({
+    id: i + 1,
+    project_id: 'proj-1',
+    event_type: 'agent:activity',
+    created_at: new Date(Date.now() - (65 - i) * 1000),
+    payload: { status: 'active' },
+  }));
+
+  const client = fakeClient(mockRows);
+  const result = await readRecentWork(
+    { projectSlug: 'nous', limit: 100 },
+    { client, resolveProjectId: () => 'proj-1' },
+  );
+
+  assert.equal(result.state, 'ready');
+  if (result.state !== 'ready') return;
+  assert.equal(result.entries.length, RECENT_WORK_MAX_ENTRIES);
+  assert.equal(result.entries.length, 50);
+  assert.equal(result.entries[0].id, '65');
+  assert.equal(result.entries[49].id, '16');
+});
+
+test('recent-work: includes optional workerId when present and omits when absent', async () => {
+  const mockRows = [
+    {
+      id: 1,
+      project_id: 'proj-1',
+      event_type: 'executor:complete',
+      created_at: new Date('2026-08-20T10:00:00Z'),
+      payload: { status: 'completed', workerId: 'worker-42' },
+    },
+    {
+      id: 2,
+      project_id: 'proj-1',
+      event_type: 'executor:complete',
+      created_at: new Date('2026-08-20T10:05:00Z'),
+      payload: { status: 'completed' },
+    },
+  ];
+
+  const client = fakeClient(mockRows);
+  const result = await readRecentWork(
+    { projectSlug: 'nous' },
+    { client, resolveProjectId: () => 'proj-1' },
+  );
+
+  assert.equal(result.state, 'ready');
+  if (result.state !== 'ready') return;
+  assert.equal(result.entries[0].id, '2');
+  assert.equal(result.entries[0].workerId, undefined);
+  assert.equal(result.entries[1].id, '1');
+  assert.equal(result.entries[1].workerId, 'worker-42');
+});
+
+test('recent-work: time must be valid ISO or null (never fabricate now or pass raw text)', () => {
+  const validIso = sanitizeRecentWorkRow({
+    id: 1,
+    created_at: '2026-08-20T12:00:00.000Z',
+    event_type: 'host:tool:completed',
+    payload: {},
+  });
+  assert.equal(validIso.time, '2026-08-20T12:00:00.000Z');
+
+  const invalidText = sanitizeRecentWorkRow({
+    id: 2,
+    created_at: 'not-a-valid-date-string',
+    occurred_at: null,
+    event_type: 'host:tool:completed',
+    payload: {},
+  });
+  assert.equal(invalidText.time, null);
+
+  const emptyDate = sanitizeRecentWorkRow({
+    id: 3,
+    created_at: null,
+    occurred_at: undefined,
+    event_type: 'host:tool:completed',
+    payload: {},
+  });
+  assert.equal(emptyDate.time, null);
+});
+
+test('recent-work: duration is bounded and status/outcome use closed vocabulary only', () => {
+  // Closed vocabulary accepted
+  const validEntry = sanitizeRecentWorkRow({
+    id: 1,
+    event_type: 'host:tool:completed',
+    payload: {
+      status: 'completed',
+      outcome: 'success',
+      durationMs: 2500,
+    },
+  });
+  assert.equal(validEntry.status, 'completed');
+  assert.equal(validEntry.outcome, 'success');
+  assert.equal(validEntry.duration, 2500);
+
+  // Hostile / arbitrary status and outcome strings rejected
+  const hostileEntry = sanitizeRecentWorkRow({
+    id: 2,
+    event_type: 'host:tool:completed',
+    payload: {
+      status: '<script>alert(1)</script>',
+      outcome: 'SUPER_ADMIN_BYPASS',
+      durationMs: -500,
+    },
+  });
+  // Arbitrary strings not in closed vocabulary are discarded (fall back to derived or undefined)
+  assert.notEqual(hostileEntry.status, '<script>alert(1)</script>');
+  assert.notEqual(hostileEntry.outcome, 'SUPER_ADMIN_BYPASS');
+  assert.equal(hostileEntry.duration, undefined);
+
+  // Duration exceeding max (e.g. 7 days in ms) discarded
+  const excessiveDuration = sanitizeRecentWorkRow({
+    id: 3,
+    event_type: 'host:tool:completed',
+    payload: {
+      durationMs: 999_999_999_999,
+    },
+  });
+  assert.equal(excessiveDuration.duration, undefined);
+});
+
+test('recent-work: validates evidence pointers with validatePointer and caps count', () => {
+  const row = {
+    id: 1,
+    event_type: 'host:tool:completed',
+    payload: {
+      evidence: [
+        // Valid pointer 1
+        { uri: 'artifact://report-1', trust: 'artifact', freshness: 'current', durable: true, maySupportCurrentState: true },
+        // Valid pointer 2
+        { uri: 'evidence://proof-2', trust: 'evidence', freshness: 'current', durable: true, maySupportCurrentState: true },
+        // Hostile pointer: secret in URI
+        { uri: 'artifact://report?token=ghp_123456789012345678901234567890123456', trust: 'artifact', freshness: 'current', durable: true, maySupportCurrentState: true },
+        // Hostile pointer: invalid scheme
+        { uri: 'https://evil.com/leak', trust: 'artifact', freshness: 'current', durable: true, maySupportCurrentState: true },
+        // Hostile pointer: invalid trust
+        { uri: 'artifact://report-3', trust: 'untrusted_custom', freshness: 'current', durable: true, maySupportCurrentState: true },
+        // Hostile pointer: omni-rewind cannot be durable
+        { uri: 'omni-rewind://state-1', trust: 'ephemeral', freshness: 'current', durable: true, maySupportCurrentState: false },
+        // Valid pointers for cap testing (repeat 10 valid items)
+        ...Array.from({ length: 10 }, (_, i) => ({
+          uri: `artifact://extra-${i}`,
+          trust: 'artifact',
+          freshness: 'current',
+          durable: true,
+          maySupportCurrentState: true,
+        })),
+      ],
+    },
+  };
+
+  const entry = sanitizeRecentWorkRow(row);
+  assert.ok(Array.isArray(entry.evidence));
+  // Must cap at RECENT_WORK_MAX_EVIDENCE_PER_ENTRY (8)
+  assert.equal(entry.evidence.length, RECENT_WORK_MAX_EVIDENCE_PER_ENTRY);
+  assert.equal(entry.evidence.length, 8);
+
+  // Each emitted pointer has ONLY validated scalar fields
+  for (const ptr of entry.evidence) {
+    assert.equal(typeof ptr.uri, 'string');
+    assert.ok(ptr.uri.startsWith('artifact://') || ptr.uri.startsWith('evidence://'));
+    assert.equal(typeof ptr.trust, 'string');
+    assert.equal(typeof ptr.freshness, 'string');
+    assert.equal(typeof ptr.durable, 'boolean');
+    assert.equal(typeof ptr.maySupportCurrentState, 'boolean');
+    assert.equal((ptr as any).payload, undefined);
+  }
+});
+
+test('recent-work: strictly excludes detail bodies, raw payloads, messages, commands, and transcripts', async () => {
+  const mockRows = [
+    {
+      id: 1,
+      project_id: 'proj-1',
+      event_type: 'host:tool:completed',
+      task_id: 'task-99',
+      run_id: 'run-99',
+      session_id: 'sess-99',
+      created_at: new Date('2026-08-20T10:00:00Z'),
+      payload: {
+        toolName: 'Bash',
+        outcome: 'success',
+        durationMs: 142,
+        command: 'cat /etc/passwd',
+        commands: ['rm -rf /tmp', 'ls -la'],
+        message: 'secret raw user prompt message',
+        prompt: 'system prompt instructions',
+        transcript: 'full transcript history',
+        stdout: 'sensitive stdout stream',
+        stderr: 'sensitive stderr stream',
+        diff: '--- a/file\n+++ b/file',
+        toolInput: { cmd: 'dangerous' },
+        toolResponse: { body: 'forbidden content' },
+        evidence: [{ uri: 'artifact://report-1', trust: 'artifact', freshness: 'current', durable: true, maySupportCurrentState: true }],
+      },
+    },
+  ];
+
+  const client = fakeClient(mockRows);
+  const result = await readRecentWork(
+    { projectSlug: 'nous' },
+    { client, resolveProjectId: () => 'proj-1' },
+  );
+
+  assert.equal(result.state, 'ready');
+  if (result.state !== 'ready') return;
+  const entry = result.entries[0] as Record<string, unknown>;
+
+  // Allowed fields
+  assert.equal(entry.id, '1');
+  assert.equal(entry.time, '2026-08-20T10:00:00.000Z');
+  assert.equal(entry.label, 'tool:Bash');
+  assert.equal(entry.outcome, 'success');
+  assert.equal(entry.duration, 142);
+  assert.equal(entry.runId, 'run-99');
+  assert.equal(entry.taskId, 'task-99');
+  assert.equal(entry.sessionId, 'sess-99');
+  assert.ok(Array.isArray(entry.evidence));
+  assert.equal((entry.evidence as any[])[0].uri, 'artifact://report-1');
+
+  // Strictly forbidden fields
+  assert.equal(entry.payload, undefined);
+  assert.equal(entry.command, undefined);
+  assert.equal(entry.commands, undefined);
+  assert.equal(entry.message, undefined);
+  assert.equal(entry.prompt, undefined);
+  assert.equal(entry.transcript, undefined);
+  assert.equal(entry.stdout, undefined);
+  assert.equal(entry.stderr, undefined);
+  assert.equal(entry.diff, undefined);
+  assert.equal(entry.toolInput, undefined);
+  assert.equal(entry.toolResponse, undefined);
+});
+
+test('routes: /api/lifecycle/recent-work serves 200 while /api/workspace/recent-work alias is deleted', async () => {
+  const recentWorkHandler = async () => ({
+    state: 'ready' as const,
+    projectSlug: 'nous',
+    projectId: 'lifecycle-proj-nous',
+    entries: [
+      {
+        id: '1',
+        time: '2026-08-20T10:00:00.000Z',
+        label: 'tool:Edit',
+        outcome: 'success',
+        runId: 'run-1',
+        taskId: 'task-1',
+        sessionId: 'sess-1',
+      },
+    ],
+    items: [],
+    recentWork: [],
+    count: 1,
+  });
+
+  // Primary endpoint handled
+  const reqPrimary = mockRequest('GET', '/api/lifecycle/recent-work?projectSlug=nous');
+  const resPrimary = new MockResponse();
+  const handledPrimary = await routeLifecycle(reqPrimary as never, resPrimary as never, {
+    allowedOrigins: [],
+    activeProjectSlug: 'nous',
+    isKnownProject: (slug) => slug === 'nous',
+    readOverview: async () => ({ state: 'unavailable', reason: 'projection_missing' }),
+    readRecentWork: recentWorkHandler,
+  });
+  assert.equal(handledPrimary, true);
+  assert.equal(resPrimary.statusCode, 200);
+
+  // Deleted alias NOT handled
+  const reqAlias = mockRequest('GET', '/api/workspace/recent-work');
+  const resAlias = new MockResponse();
+  const handledAlias = await routeLifecycle(reqAlias as never, resAlias as never, {
+    allowedOrigins: [],
+    activeProjectSlug: 'nous',
+    isKnownProject: (slug) => slug === 'nous',
+    readOverview: async () => ({ state: 'unavailable', reason: 'projection_missing' }),
+    readRecentWork: recentWorkHandler,
+  });
+  assert.equal(handledAlias, false);
+});
+
+test('routes: recent-work rejects invalid project slug with 400', async () => {
+  const req = mockRequest('GET', '/api/lifecycle/recent-work?projectSlug=invalid%20slug!');
+  const res = new MockResponse();
+
+  const handled = await routeLifecycle(req as never, res as never, {
+    allowedOrigins: [],
+    activeProjectSlug: 'nous',
+    isKnownProject: () => true,
+    readOverview: async () => ({ state: 'unavailable', reason: 'projection_missing' }),
+    readRecentWork: async () => ({
+      state: 'ready',
+      projectSlug: 'nous',
+      projectId: 'nous',
+      entries: [],
+      items: [],
+      recentWork: [],
+      count: 0,
+    }),
+  });
+
+  assert.equal(handled, true);
+  assert.equal(res.statusCode, 400);
+  assert.match(res.body, /invalid_project_slug/);
+});

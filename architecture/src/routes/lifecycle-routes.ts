@@ -1,11 +1,13 @@
 /**
- * Read-only lifecycle overview route.
+ * Read-only lifecycle routes (overview & recent-work).
  * GET /api/lifecycle/overview?projectSlug=<slug>
+ * GET /api/lifecycle/recent-work?projectSlug=<slug>&limit=<limit>
  * Bounded output, stable unavailable reasons, no raw payloads.
  */
 import type { IncomingMessage, ServerResponse } from 'http';
 import { corsHeaders } from '../lib/http/cors.js';
 import type { LifecycleOverviewResult } from '../lib/lifecycle/overview.js';
+import type { RecentWorkResult } from '../lib/lifecycle/recent-work.js';
 
 const SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/;
 
@@ -14,6 +16,7 @@ export interface LifecycleRouteContext {
   activeProjectSlug: string;
   isKnownProject: (slug: string) => boolean;
   readOverview: (input: { projectSlug: string }) => Promise<LifecycleOverviewResult>;
+  readRecentWork?: (input: { projectSlug: string; limit?: number }) => Promise<RecentWorkResult>;
 }
 
 function json(req: IncomingMessage, res: ServerResponse, ctx: LifecycleRouteContext, status: number, payload: unknown) {
@@ -23,23 +26,51 @@ function json(req: IncomingMessage, res: ServerResponse, ctx: LifecycleRouteCont
 
 export async function routeLifecycle(req: IncomingMessage, res: ServerResponse, ctx: LifecycleRouteContext): Promise<boolean> {
   const path = req.url || '';
-  if (req.method !== 'GET' || !(path === '/api/lifecycle/overview' || path.startsWith('/api/lifecycle/overview?'))) return false;
+  if (req.method !== 'GET') return false;
 
-  const url = new URL(path, 'http://localhost');
-  const slug = (url.searchParams.get('projectSlug') || ctx.activeProjectSlug || '').trim();
-  if (!SLUG_RE.test(slug)) {
-    json(req, res, ctx, 400, { state: 'unavailable', reason: 'invalid_project_slug' });
+  if (path === '/api/lifecycle/overview' || path.startsWith('/api/lifecycle/overview?')) {
+    const url = new URL(path, 'http://localhost');
+    const slug = (url.searchParams.get('projectSlug') || ctx.activeProjectSlug || '').trim();
+    if (!SLUG_RE.test(slug)) {
+      json(req, res, ctx, 400, { state: 'unavailable', reason: 'invalid_project_slug' });
+      return true;
+    }
+    if (!ctx.isKnownProject(slug)) {
+      json(req, res, ctx, 200, { state: 'unavailable', reason: 'unknown_project' });
+      return true;
+    }
+    try {
+      json(req, res, ctx, 200, await ctx.readOverview({ projectSlug: slug }));
+    } catch {
+      // Stable code only: never surface connection strings or driver messages.
+      json(req, res, ctx, 503, { state: 'unavailable', reason: 'overview_read_failed' });
+    }
     return true;
   }
-  if (!ctx.isKnownProject(slug)) {
-    json(req, res, ctx, 200, { state: 'unavailable', reason: 'unknown_project' });
+
+  if (path === '/api/lifecycle/recent-work' || path.startsWith('/api/lifecycle/recent-work?')) {
+    const url = new URL(path, 'http://localhost');
+    const slug = (url.searchParams.get('projectSlug') || ctx.activeProjectSlug || '').trim();
+    if (!SLUG_RE.test(slug)) {
+      json(req, res, ctx, 400, { state: 'unavailable', reason: 'invalid_project_slug', entries: [] });
+      return true;
+    }
+    if (!ctx.isKnownProject(slug)) {
+      json(req, res, ctx, 200, { state: 'unavailable', reason: 'unknown_project', entries: [] });
+      return true;
+    }
+    if (!ctx.readRecentWork) {
+      json(req, res, ctx, 503, { state: 'unavailable', reason: 'recent_work_unconfigured', entries: [] });
+      return true;
+    }
+    try {
+      const limit = Number(url.searchParams.get('limit') || '50');
+      json(req, res, ctx, 200, await ctx.readRecentWork({ projectSlug: slug, limit }));
+    } catch {
+      json(req, res, ctx, 503, { state: 'unavailable', reason: 'recent_work_read_failed', entries: [] });
+    }
     return true;
   }
-  try {
-    json(req, res, ctx, 200, await ctx.readOverview({ projectSlug: slug }));
-  } catch {
-    // Stable code only: never surface connection strings or driver messages.
-    json(req, res, ctx, 503, { state: 'unavailable', reason: 'overview_read_failed' });
-  }
-  return true;
+
+  return false;
 }
