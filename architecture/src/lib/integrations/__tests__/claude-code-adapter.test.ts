@@ -32,15 +32,30 @@ test('maps the ratified Claude hook subset to valid lifecycle envelopes', () => 
   assert.deepEqual(fixtures.flatMap((fixture) => mapped(fixture).map((event) => event.type)), expected);
 });
 
-test('captures optional model and bounded tool duration without raw host data', () => {
-  const session = mapped({
+test('SessionStart persists bounded host facts without raw cwd or model', () => {
+  const input: ClaudeHookInput = {
     ...common,
     hook_event_name: 'SessionStart',
     source: 'startup',
     model: 'claude-opus-5',
-  })[0];
-  assert.equal(session.payload.model, 'claude-opus-5');
+    permission_mode: 'acceptEdits',
+  };
+  const session = mapped(input)[0];
+  assert.deepEqual(session.payload, { source: 'startup', permissionMode: 'acceptEdits' });
+  assert.doesNotMatch(JSON.stringify(session), /D:\/repo|claude-opus-5/);
 
+  // Dropping raw fields must not change host-derived identity.
+  const retried = mapClaudeCodeHook(input, { projectId: 'nous', receivedAt: '2026-08-14T11:00:00.000Z' });
+  assert.equal(retried.status, 'mapped');
+  if (retried.status !== 'mapped') return;
+  assert.equal(session.idempotencyKey, retried.envelopes[0].idempotencyKey);
+  assert.equal(session.hostEventId, retried.envelopes[0].hostEventId);
+
+  const other = mapped({ ...input, cwd: 'D:/elsewhere', model: 'claude-haiku-9' })[0];
+  assert.equal(other.idempotencyKey, session.idempotencyKey);
+});
+
+test('captures bounded tool duration without raw host data', () => {
   const tool = mapped({
     ...common,
     hook_event_name: 'PostToolUse',
