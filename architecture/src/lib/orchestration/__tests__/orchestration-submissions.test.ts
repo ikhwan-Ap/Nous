@@ -72,9 +72,27 @@ function lifecycleEvent(
   };
 }
 
+test('submission record rejects a receipt whose run differs from the supplied run', () => {
+  assert.throws(
+    () => toSubmissionRecord('nous', plan(), receipt('run-host'), 'run-envelope'),
+    /LCE_DISPATCH_RUN_MISMATCH/,
+  );
+  // The supplied run is the one that gets stored, and only after equality holds.
+  assert.equal(toSubmissionRecord('nous', plan(), receipt('run-1'), 'run-1').runId, 'run-1');
+});
+
+test('submission record rejects a missing or non-string supplied run', () => {
+  for (const expected of [undefined, null, 123, 'run 1', ''] as unknown[]) {
+    assert.throws(
+      () => toSubmissionRecord('nous', plan(), receipt('run-1'), expected as string),
+      /LCE_DISPATCH_RUN_MISMATCH/,
+    );
+  }
+});
+
 test('submission record replaces prompts with validation-only digests', () => {
   const original = plan('private dispatch prompt');
-  const record = toSubmissionRecord('nous', original, receipt());
+  const record = toSubmissionRecord('nous', original, receipt(), 'run-1');
   const serialized = JSON.stringify(record);
 
   assert.equal(serialized.includes('private dispatch prompt'), false);
@@ -86,7 +104,7 @@ test('submission record replaces prompts with validation-only digests', () => {
 });
 
 test('stored authority rejects legacy task rows containing raw prompts', () => {
-  const record = toSubmissionRecord('nous', plan(), receipt());
+  const record = toSubmissionRecord('nous', plan(), receipt(), 'run-1');
   const legacy = {
     ...record,
     tasks: [{ ...record.tasks[0], prompt: 'private legacy prompt' }],
@@ -97,7 +115,7 @@ test('stored authority rejects legacy task rows containing raw prompts', () => {
 });
 
 test('stored authority rejects tampered capabilities, dependencies, and plan digest', () => {
-  const record = toSubmissionRecord('nous', plan(), receipt());
+  const record = toSubmissionRecord('nous', plan(), receipt(), 'run-1');
   for (const tampered of [
     { ...record, tasks: [{ ...record.tasks[0], capabilityRequirements: ['write'] }] },
     { ...record, tasks: [{ ...record.tasks[0], dependsOn: ['missing-task'] }] },
@@ -135,6 +153,7 @@ test('registration validates receipt then atomically supersedes the active run',
 
   const registered = await registerActiveSubmission({
     projectId: 'nous',
+    runId: 'run-2',
     plan: plan(),
     receipt: receipt('run-2'),
     coordinatorHolderId: 'coordinator-a',
@@ -164,7 +183,7 @@ test('registration validates receipt then atomically supersedes the active run',
 });
 
 test('registration is idempotent for the same active run and rejects invalid receipts before SQL', async () => {
-  const record = toSubmissionRecord('nous', plan(), receipt());
+  const record = toSubmissionRecord('nous', plan(), receipt(), 'run-1');
   let queryCount = 0;
   const client = {
     async query(sql: string) {
@@ -188,7 +207,7 @@ test('registration is idempotent for the same active run and rejects invalid rec
   };
 
   assert.deepEqual(await registerActiveSubmission({
-    projectId: 'nous', plan: plan(), receipt: receipt(),
+    projectId: 'nous', runId: 'run-1', plan: plan(), receipt: receipt(),
     coordinatorHolderId: 'coordinator-a', leaseTtlMs: 300_000,
   }, { client }), {
     ok: true,
@@ -202,6 +221,7 @@ test('registration is idempotent for the same active run and rejects invalid rec
   let invalidQueries = 0;
   const invalid = await registerActiveSubmission({
     projectId: 'nous',
+    runId: 'run-1',
     plan: plan(),
     receipt: { ...receipt(), tasks: [] },
     coordinatorHolderId: 'coordinator-a',
@@ -213,8 +233,37 @@ test('registration is idempotent for the same active run and rejects invalid rec
   assert.equal(queryCount, 4);
 });
 
+test('registration rejects a receipt run that differs from the supplied run before any SQL', async () => {
+  let queries = 0;
+  const client = { query: async () => { queries += 1; return { rows: [] }; } };
+
+  const mismatched = await registerActiveSubmission({
+    projectId: 'nous',
+    runId: 'run-caller',
+    plan: plan(),
+    receipt: receipt('run-host'),
+    coordinatorHolderId: 'coordinator-a',
+    leaseTtlMs: 300_000,
+  }, { client });
+  assert.equal(mismatched.ok, false);
+  if (!mismatched.ok) assert.match(mismatched.error, /LCE_DISPATCH_RUN_MISMATCH/);
+
+  // A missing top-level run is an identity failure, not a regex coercion.
+  const absent = await registerActiveSubmission({
+    projectId: 'nous',
+    plan: plan(),
+    receipt: receipt('run-1'),
+    coordinatorHolderId: 'coordinator-a',
+    leaseTtlMs: 300_000,
+  } as unknown as Parameters<typeof registerActiveSubmission>[0], { client });
+  assert.equal(absent.ok, false);
+  if (!absent.ok) assert.equal(absent.error, 'invalid_lease_identity');
+
+  assert.equal(queries, 0);
+});
+
 test('resolver returns stored active authority rather than echoing the requested run', async () => {
-  const record = { ...toSubmissionRecord('nous', plan(), receipt('run-current')), generation: 7 };
+  const record = { ...toSubmissionRecord('nous', plan(), receipt('run-current'), 'run-current'), generation: 7 };
   const queries: Array<{ sql: string; params?: unknown[] }> = [];
   const resolve = createResolveActiveSubmission({
     client: {
@@ -293,6 +342,7 @@ test('submission authority never falls through to the developer database', async
   try {
     const registered = await registerActiveSubmission({
       projectId: 'nous',
+      runId: 'run-1',
       plan: plan(),
       receipt: receipt(),
       coordinatorHolderId: 'coordinator-a',
@@ -368,6 +418,7 @@ test('coordinator lease rejects non-string holder identity before SQL', async ()
   }, { client }), { ok: false, error: 'invalid_lease_identity' });
   assert.deepEqual(await registerActiveSubmission({
     projectId: 'nous',
+    runId: 'run-1',
     plan: plan(),
     receipt: receipt(),
     coordinatorHolderId: 12345 as unknown as string,
@@ -388,7 +439,7 @@ test('coordinator lease and registration sanitize database errors', async () => 
     ...leaseIdentity(), holderId: 'coordinator-a', ttlMs: 60_000,
   }, { client });
   const registered = await registerActiveSubmission({
-    projectId: 'nous', plan: plan(), receipt: receipt(),
+    projectId: 'nous', runId: 'run-1', plan: plan(), receipt: receipt(),
     coordinatorHolderId: 'coordinator-a', leaseTtlMs: 60_000,
   }, { client });
   assert.deepEqual(acquired, { ok: false, error: 'lease_operation_failed' });
@@ -699,6 +750,7 @@ test('registered authority drives submit_result without persisting host prompts'
 
   const registered = await registerActiveSubmission({
     projectId: 'nous',
+    runId: 'run-1',
     plan: plan('private dispatch prompt'),
     receipt: receipt(),
     coordinatorHolderId: 'coordinator-a',

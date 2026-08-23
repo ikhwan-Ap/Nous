@@ -5,6 +5,7 @@ import { runOrchestrationDispatchCli } from '../orchestration-dispatch.js';
 
 const input = {
   projectId: 'nous',
+  runId: 'run-1',
   plan: {
     schemaVersion: '1',
     planId: 'plan-1',
@@ -83,6 +84,40 @@ test('dispatch CLI fails loudly without database authority or with malformed inp
     register,
     closePool: async () => undefined,
   }), {
+    exitCode: 1,
+    stdout: '',
+    stderr: 'orchestration_dispatch_failed:invalid_input\n',
+  });
+  assert.equal(called, false);
+});
+
+test('dispatch CLI rejects a missing top-level run and an envelope/receipt run mismatch before register', async () => {
+  let called = false;
+  const register = async (): Promise<RegisterSubmissionResult> => {
+    called = true;
+    return { ok: false, error: 'must_not_run' };
+  };
+  const run = (value: unknown) => runOrchestrationDispatchCli(JSON.stringify(value), {
+    databaseUrl: 'postgres://isolated-test',
+    register,
+    closePool: async () => undefined,
+  });
+
+  // Absent / non-string runId must fail invalid_input, not be coerced by a regex.
+  for (const runId of [undefined, null, 123, '', 'run 1']) {
+    const { runId: _drop, ...rest } = input;
+    assert.deepEqual(
+      await run(runId === undefined ? rest : { ...rest, runId }),
+      {
+        exitCode: 1,
+        stdout: '',
+        stderr: 'orchestration_dispatch_failed:invalid_input\n',
+      },
+    );
+  }
+
+  // Envelope run and host receipt run must agree before anything is registered.
+  assert.deepEqual(await run({ ...input, runId: 'run-envelope' }), {
     exitCode: 1,
     stdout: '',
     stderr: 'orchestration_dispatch_failed:invalid_input\n',
