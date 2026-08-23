@@ -867,6 +867,65 @@ test('a genuine undefined_table (42P01) still reports the missing table', async 
   assert.deepEqual(result.errors, ['reference_table_missing:advisor_stages']);
 });
 
+// --- C8. live occupancy: never unlink a file a current version still uses ---
+
+test('the reference probe treats a live row at the SAME path as occupancy', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSecondScanMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [] }) },
+  ], { updateResult: { rows: [{ id: 'art_1' }] } });
+  await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  const probe = client.calls.find((c) => artRecheckMatch.test(c.sql.trim()))!;
+  // Supersession is the SAME pointer with a changed digest, so predecessor and
+  // successor rows share one path and one file. Without this branch the
+  // janitor unlinks the CURRENT version's verified bytes.
+  assert.match(
+    probe.sql,
+    /a\.path = \$2[\s\S]*a\.id <> \$1[\s\S]*a\.lifecycle_state NOT IN \('superseded', 'expired'\)/,
+    'a live row at the same path must block collection',
+  );
+  // Project-scoped: an identical path under another project must neither
+  // block nor authorize collection here.
+  assert.match(probe.sql, /a\.project_slug = \$3/, 'occupancy is trusted-project scoped');
+});
+
+test('occupancy does not cross-project overmatch', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSecondScanMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [] }) },
+  ], { updateResult: { rows: [{ id: 'art_1' }] } });
+  await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  const probe = client.calls.find((c) => artRecheckMatch.test(c.sql.trim()))!;
+  // Every occupancy predicate must sit inside one parenthesised branch that
+  // carries the project scope; a path-only match would let another project's
+  // identical path decide this project's collection.
+  const branch = /\(SELECT 1 FROM artifact_registry a\b[\s\S]*?LIMIT 1\)/.exec(probe.sql)?.[0] ?? '';
+  assert.ok(branch, 'occupancy branch must exist');
+  assert.match(branch, /a\.project_slug = \$3/);
+  assert.match(branch, /a\.path = \$2/);
+});
+
+test('a candidate does not count ITSELF as occupancy', async () => {
+  const client = fakeClient([
+    { match: memSelectMatch, respond: () => ({ rows: [] }) },
+    { match: artSecondScanMatch, respond: () => ({ rows: [] }) },
+    { match: artSelectMatch, respond: () => ({ rows: [artRow] }) },
+    { match: artRecheckMatch, respond: () => ({ rows: [] }) },
+  ], { updateResult: { rows: [{ id: 'art_1' }] } });
+  const result = await projectPendingRetention({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  // Self-exclusion is what keeps ordinary (non-shared-path) candidates
+  // collectable at all — without `a.id <> $1` every row blocks itself forever.
+  assert.equal(result.marked, 1, 'a row must not block its own collection');
+  const probe = client.calls.find((c) => artRecheckMatch.test(c.sql.trim()))!;
+  assert.match(probe.sql, /a\.id <> \$1/);
+});
+
 test('grace boundary is derived from the persisted class, never a bare interval literal', async () => {
   const client = fakeClient([
     { match: memSelectMatch, respond: () => ({ rows: [] }) },

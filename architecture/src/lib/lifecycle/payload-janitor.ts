@@ -42,6 +42,28 @@
  *    event NOT EXISTS guards — deleted AND skipped_not_contained — make
  *    the row leave the candidate set).
  *
+ * Live-occupancy ceiling (ponytail: separate locks, narrowed not closed):
+ *   The occupancy branch in ARTIFACT_REFERENCED_SQL is what stops this lane
+ *   unlinking a file the CURRENT version still occupies (same-path
+ *   supersession — see that branch). It is re-evaluated in the same
+ *   transaction as the unlink decision, but this lane holds
+ *   nous:payload_janitor:v1 while the retention lane holds nous:retention:v1
+ *   and registerArtifactPointer takes neither. A promotion committing in the
+ *   window between our recheck and unlinkSync() is therefore not observed.
+ *   That window is sub-second and the recheck closes the durable case (a
+ *   promoted row is visible to every later run), but the residual race is
+ *   REAL. Closing it needs the promotion path to take a shared lock, which is
+ *   outside this task's declared scope; recorded here rather than widened.
+ *
+ * Unlink retry ceiling (ponytail: not in declared E1 criteria):
+ *   A non-ENOENT unlink failure (EBUSY/EPERM/EACCES — on Windows an open
+ *   handle is the common case) records the stable code payload_unlink_error
+ *   and leaves the row a candidate for the next run. There is no bounded
+ *   retry/backoff here because retry policy is not part of the declared E1
+ *   retention criteria, and the natural rescan already provides eventual
+ *   progress without new machinery. Add one only if a real workload shows
+ *   rows stalling.
+ *
  * Concurrency ceiling (ponytail: no cross-resource atomicity exists):
  *   DB state and filesystem unlink() cannot share one transaction. Writers of
  *   the reference tables (decision-invalidation-worker.ts,

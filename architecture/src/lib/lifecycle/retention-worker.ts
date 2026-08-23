@@ -48,12 +48,25 @@
  *       superseded_pointer   — a canonical pointer retired by 2026-08-24
  *                              lineage. These were previously UNREACHABLE:
  *                              the candidate predicate only looked at
- *                              'generated', so a replaced pointer's bytes were
- *                              retained forever. Candidacy is aged from
- *                              `superseded_at`, never `updated_at`: this lane's
- *                              own mark/unmark writes touch updated_at, so
- *                              reading it would let the lane reset the clock it
- *                              is evaluating.
+ *                              'generated', so a retired pointer row never
+ *                              reached a terminal retention state at all.
+ *                              Candidacy is aged from superseded_at, never
+ *                              updated_at: this lane's own mark/unmark writes
+ *                              touch updated_at, so reading it would let the
+ *                              lane reset the clock it is evaluating.
+ *
+ *                              SCOPE, precisely: this class bounds METADATA
+ *                              lifecycle — it lets a retired row reach expiry
+ *                              and carry an explicit disposition instead of
+ *                              sitting in 'superseded' forever. It does NOT
+ *                              reclaim payload bytes, because in the current
+ *                              model there are none to reclaim: supersession
+ *                              is the SAME pointer with a changed digest, so
+ *                              v2's bytes overwrote v1's in place and both
+ *                              rows name one file. The live-occupancy branch
+ *                              in ARTIFACT_REFERENCED_SQL is what keeps that
+ *                              shared file safe. Byte growth at a canonical
+ *                              pointer is bounded by overwrite, not by GC.
  *
  *     TWO PHASES, unchanged: the second scan sets lifecycle_state → 'expired'
  *     + a deterministic-id artifact_events row recording
@@ -226,11 +239,12 @@ LIMIT $3
  *    long-standing aged-out path).
  *  - superseded_pointer: a canonical pointer retired by 2026-08-24 lineage.
  *    These were previously unreachable — the candidate predicate only looked
- *    at 'generated', so a replaced pointer's bytes were retained forever.
- *    They are collected under their OWN class rather than by widening the
- *    generated predicate, because "replaced" and "aged out" justify different
- *    grace periods and a reader of the marked row must be able to tell which
- *    rule applied.
+ *    at 'generated', so a retired row never reached a terminal state. This
+ *    class bounds METADATA lifecycle only; it does not free payload bytes
+ *    (same-path supersession overwrites in place — see the module header).
+ *    It is a distinct class rather than a widening of the generated predicate
+ *    because "replaced" and "aged out" justify different grace periods and a
+ *    reader of the marked row must be able to tell which rule applied.
  *
  * The class is computed here and persisted by the mark, so the boundary a row
  * is later judged against is the one that was in force when it was marked.
@@ -421,13 +435,13 @@ SELECT 1 FROM (
   -- that FK is the whole protection the lineage needs, because this lane never
   -- deletes rows. It collects BYTES.
   --
-  -- A successor does not read its predecessor's bytes; it has its own. The
-  -- edge is metadata, and it is permanent, so blocking byte collection on its
-  -- mere existence retains every superseded predecessor's payload forever —
-  -- the second of the two permanent blocks that made superseded_pointer inert.
-  -- After collection the edge still resolves, now to a row carrying a
-  -- payload_deleted_at tombstone: lineage intact, disposition explicit,
-  -- bytes reclaimed. That is exactly the tombstone contract.
+  -- The edge is metadata and it is permanent, so blocking on its mere
+  -- existence kept every retired row out of a terminal state forever — the
+  -- second of the two permanent blocks that made superseded_pointer inert.
+  -- After expiry the edge still resolves, now to a row with an explicit
+  -- disposition: lineage intact, state terminal. Whether the BYTES go is not
+  -- this branch's business — the live-occupancy branch below decides that,
+  -- and in the same-path model it always answers "they stay".
   --
   -- What this branch DOES still guard: a successor pointing at a predecessor
   -- that is somehow NOT retired. That is an inconsistent state (supersession
@@ -437,6 +451,33 @@ SELECT 1 FROM (
     WHERE successor.project_slug = $3
       AND successor.supersedes_artifact_id = $1
       AND predecessor.lifecycle_state NOT IN ('superseded', 'expired')
+    LIMIT 1)
+  UNION ALL
+  -- LIVE OCCUPANCY. This is the one that prevents data loss.
+  --
+  -- Supersession does NOT create a second file. registerArtifactPointer
+  -- derives the artifact id from (slug, pointer, digest), so changed bytes at
+  -- the SAME canonical pointer produce a new ROW whose path column is
+  -- byte-identical to its predecessor's. Both versions name ONE file, and
+  -- the current version's bytes are what live there — the old bytes were
+  -- overwritten in place, not moved aside.
+  --
+  -- Collecting the superseded row's payload therefore unlinks the CURRENT
+  -- verified evidence body. Confirmed against live PostgreSQL through the
+  -- production registerArtifactPointer path: v1 superseded, v2 promoted, one
+  -- shared path, janitor reported payloadsDeleted=1 and v2's bytes were gone.
+  --
+  -- So: if ANY row in this trusted project still points at this exact path and
+  -- is not itself retired, the file is occupied and must never be unlinked.
+  -- Scoped by project_slug (the trusted identity this lane is invoked with) so
+  -- an identical path under another project can neither block nor authorize
+  -- collection here. The a.id <> $1 predicate lets the candidate ignore itself.
+  (SELECT 1 FROM artifact_registry a
+    WHERE a.project_slug = $3
+      AND a.path = $2
+      AND a.id <> $1
+      AND a.lifecycle_state NOT IN ('superseded', 'expired')
+      AND a.payload_deleted_at IS NULL
     LIMIT 1)
 ) refs
 LIMIT 1
