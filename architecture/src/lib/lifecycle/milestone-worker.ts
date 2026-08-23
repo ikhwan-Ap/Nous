@@ -10,7 +10,9 @@
  * Design (mirrors decision-invalidation-worker.ts):
  *  - LLM-free, deterministic, idempotent. Replay of the same event is inert.
  *  - Worker-owned per-project cursor (`milestone_projection_cursor`) is the
- *    only position; nous_events.consumed_at is NEVER touched.
+ *    only position; nous_events.consumed_at is NEVER touched. The cursor
+ *    advances only up to a SETTLED commit-visibility watermark — see
+ *    `ledger-watermark.ts` for why an id-ordered read alone loses events.
  *  - Milestone rows reuse the EXISTING memory_records table (same
  *    idempotency_key unique index that memory_retain uses). No new memory
  *    table. The worker writes directly via withNousEventClient (worker-
@@ -32,6 +34,12 @@ import { normalizeStoredNousEvent, withNousEventClient } from '../events/store.j
 import type { StoredNousEvent } from '../events/types.js';
 import { findForbiddenPayloadKey } from '../lifecycle/contracts.js';
 import { redactSecrets } from '../security/redaction.js';
+import {
+  planWatermarkConsumption,
+  watermarkDrained,
+  WATERMARK_CURSOR_SELECT_SQL,
+  WATERMARK_PROBE_SELECT_SQL,
+} from './ledger-watermark.js';
 
 export const MILESTONE_SUMMARY_MAX_CHARS = 500;
 
@@ -41,6 +49,9 @@ CREATE TABLE IF NOT EXISTS milestone_projection_cursor (
   last_event_id BIGINT NOT NULL DEFAULT 0,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE milestone_projection_cursor
+  ADD COLUMN IF NOT EXISTS watermark_event_id BIGINT NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS watermark_snapshot_xmax xid8;
 `;
 
 /** Event types that COULD produce a milestone (noise filtering happens in classify). */
@@ -105,15 +116,13 @@ export type MilestonePlan =
  *   worker has no absence-derived code, so it needs no transient class.
  *   `projectMilestoneEvents` is pinned to that property by test.
  *
- * ponytail: the general skip-ahead loss is NOT solved here and is not specific
- *   to quarantine — the valid path advances the cursor identically, so a batch
- *   that sees id 11 while 10 is in flight loses 10 whether 11 was written or
- *   quarantined. The fix is the same settled-watermark barrier E5 deferred
- *   (track highest visible id plus pg_snapshot_xmax; consume only once
- *   pg_snapshot_xmin passes it), which needs NEW cursor columns and xid
- *   wraparound handling. That is a migration, and migrations are owned by the
- *   active E5 correction — add it there, once, for every ledger worker rather
- *   than forking a second policy here.
+ *   The general skip-ahead loss — a batch that sees id 11 while 10 is still in
+ *   flight loses 10 whether 11 was written or quarantined, because the valid
+ *   path advances the cursor identically — is now closed by the settled
+ *   watermark in `ledger-watermark.ts`. `projectPendingMilestones` consumes
+ *   only up to a range every then-in-flight transaction has left, so absence
+ *   below the cursor is stable and quarantine-and-advance stays safe on top of
+ *   it, for the same reason it always was.
  */
 export const MILESTONE_QUARANTINE_REASONS = [
   'missing_project_id',
@@ -143,6 +152,13 @@ export type MilestoneBatchResult =
       milestonesWritten: number;
       deduped: number;
       quarantined: number;
+      /**
+       * Events are waiting but none were provably safe to consume — the lane
+       * is holding behind an unsettled watermark. Zero work is otherwise
+       * indistinguishable from an idle lane, and an operator must be able to
+       * tell "nothing to do" from "waiting".
+       */
+      halted: boolean;
       lastEventId: string;
     }
   | { ok: false; error: string };
@@ -451,25 +467,87 @@ export async function projectPendingMilestones(opts: {
       await client.query("SELECT pg_advisory_xact_lock(hashtext('nous:milestone:v1'))");
 
       const cursorRows = await client.query(
-        'SELECT last_event_id::text AS last_event_id FROM milestone_projection_cursor WHERE project_id = $1 FOR UPDATE',
+        `SELECT last_event_id::text AS last_event_id,
+                ${WATERMARK_CURSOR_SELECT_SQL}
+         FROM milestone_projection_cursor WHERE project_id = $1 FOR UPDATE`,
         [projectId],
       );
       const cursor = cursorRows.rows[0]?.last_event_id ?? '0';
+      const storedWatermark = cursorRows.rows[0]?.watermark_event_id ?? '0';
+      const observed = cursorRows.rows[0]?.watermark_snapshot_xmax != null;
+      const settled = cursorRows.rows[0]?.settled === true;
+
+      // Re-observe only when the current watermark is fully drained. Refreshing
+      // an unsettled watermark on every run would reset the settle clock and
+      // starve the lane under a steady write stream.
+      let probedMax: string | null = null;
+      let probedXmax: unknown = null;
+      if (watermarkDrained(cursor, storedWatermark, observed)) {
+        const probe = await client.query(
+          `SELECT ${WATERMARK_PROBE_SELECT_SQL}
+           FROM nous_events e
+           WHERE e.project_id = $1 AND e.event_type = ANY($2::varchar[])`,
+          [projectId, [...MILESTONE_MEANINGFUL_EVENT_TYPES]],
+        );
+        probedMax = String(probe.rows[0]?.max_id ?? '0');
+        probedXmax = probe.rows[0]?.xmax ?? null;
+      }
+      const plan = planWatermarkConsumption({ cursor, storedWatermark, settled, probedMax });
+      if (plan.persist) {
+        await client.query(
+          `INSERT INTO milestone_projection_cursor
+             (project_id, last_event_id, watermark_event_id, watermark_snapshot_xmax, updated_at)
+           VALUES ($1, $2::bigint, $3::bigint, $4, NOW())
+           ON CONFLICT (project_id) DO UPDATE SET
+             watermark_event_id = EXCLUDED.watermark_event_id,
+             watermark_snapshot_xmax = EXCLUDED.watermark_snapshot_xmax,
+             updated_at = NOW()`,
+          [projectId, cursor, probedMax, probedXmax],
+        );
+      }
+
+      // Consume only up to a SETTLED watermark. Below it, absence is stable:
+      // every transaction in flight when the watermark was observed has since
+      // ended, so no lower id can still materialise. Consuming the live tail
+      // instead would advance the cursor past ids that are allocated but not
+      // yet committed, losing them permanently (see ledger-watermark.ts).
+      if (BigInt(plan.consumeTo) <= BigInt(cursor)) {
+        // Commit so the watermark observation above is durable.
+        await client.query('COMMIT');
+        return {
+          eventsProcessed: 0, milestonesWritten: 0, deduped: 0,
+          quarantined: 0, halted: plan.pendingAbove, lastEventId: cursor,
+        };
+      }
 
       const selected = await client.query(
         `SELECT e.* FROM nous_events e
          WHERE e.project_id = $1
            AND e.event_type = ANY($2::varchar[])
            AND e.id > $3::bigint
+           AND e.id <= $4::bigint
          ORDER BY e.id ASC
-         LIMIT $4
+         LIMIT $5
          FOR UPDATE OF e`,
-        [projectId, [...MILESTONE_MEANINGFUL_EVENT_TYPES], cursor, limit],
+        [projectId, [...MILESTONE_MEANINGFUL_EVENT_TYPES], cursor, plan.consumeTo, limit],
       );
       const events = selected.rows.map(normalizeStoredNousEvent);
       if (events.length === 0) {
+        // The settled range holds no matching events; the cursor may still
+        // advance to it, since nothing below it can appear any more.
+        await client.query(
+          `INSERT INTO milestone_projection_cursor (project_id, last_event_id, updated_at)
+           VALUES ($1, $2::bigint, NOW())
+           ON CONFLICT (project_id) DO UPDATE SET
+             last_event_id = EXCLUDED.last_event_id,
+             updated_at = NOW()`,
+          [projectId, plan.consumeTo],
+        );
         await client.query('COMMIT');
-        return { eventsProcessed: 0, milestonesWritten: 0, deduped: 0, quarantined: 0, lastEventId: cursor };
+        return {
+          eventsProcessed: 0, milestonesWritten: 0, deduped: 0,
+          quarantined: 0, halted: false, lastEventId: plan.consumeTo,
+        };
       }
 
       for (const event of events) {
@@ -544,6 +622,9 @@ export async function projectPendingMilestones(opts: {
         milestonesWritten,
         deduped: projected.deduped,
         quarantined: projected.quarantined,
+        // A batch capped by `limit` leaves the rest of the settled range for
+        // the next run: still work waiting, so not idle.
+        halted: BigInt(projected.lastEventId) < BigInt(plan.consumeTo),
         lastEventId: projected.lastEventId,
       };
     } catch (error) {

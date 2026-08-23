@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { StoredNousEvent } from '../../events/types.js';
@@ -475,10 +476,20 @@ test('projectPendingMilestones uses worker-owned cursor, not consumed_at', async
       if (trimmed === 'BEGIN' || trimmed === 'COMMIT' || trimmed === 'ROLLBACK') return { rows: [] };
       if (trimmed === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
       if (/^SELECT pg_advisory_xact_lock/.test(trimmed)) return { rows: [] };
+      // Every event in this fake is already committed, so the watermark is
+      // settled at the highest id. Real commit-visibility behaviour (an
+      // allocated-but-invisible lower id) is unmodellable in memory and is
+      // proven in the PostgreSQL acceptance suite.
       if (/FROM milestone_projection_cursor/.test(trimmed)) {
-        return { rows: [{ last_event_id: '0' }] };
+        return { rows: [{
+          last_event_id: '0',
+          watermark_event_id: '1',
+          watermark_snapshot_xmax: '100',
+          settled: true,
+        }] };
       }
       if (/FROM nous_events/.test(trimmed)) {
+        if (/pg_snapshot_xmax/.test(trimmed)) return { rows: [{ max_id: '1', xmax: '100' }] };
         return { rows: [{
           id: '1',
           event_type: 'lifecycle:task:updated',
@@ -560,8 +571,16 @@ test('projectPendingMilestones commits (never rolls back) past a poison event an
     async query(sql: string, params: unknown[] = []) {
       calls.push({ sql, params });
       const trimmed = sql.trim();
-      if (/FROM milestone_projection_cursor/.test(trimmed)) return { rows: [{ last_event_id: '0' }] };
+      if (/FROM milestone_projection_cursor/.test(trimmed)) {
+        return { rows: [{
+          last_event_id: '0',
+          watermark_event_id: '2',
+          watermark_snapshot_xmax: '100',
+          settled: true,
+        }] };
+      }
       if (/FROM nous_events/.test(trimmed)) {
+        if (/pg_snapshot_xmax/.test(trimmed)) return { rows: [{ max_id: '2', xmax: '100' }] };
         return { rows: [
           row('1', 'lifecycle:decision:ratified', unrenderablePayload()),
           row('2', 'lifecycle:task:updated', { status: 'completed', planId: 'p', planVersion: 'v1' }),
@@ -603,6 +622,179 @@ test('projectPendingMilestones rejects missing project id before side effects', 
   assert.match(result.error, /missing_project_id/);
 });
 
+// --- settled commit-visibility watermark ---
+
+/**
+ * Cursor/ledger fake with an explicitly controllable watermark, so the
+ * consume-only-up-to-settled rule can be pinned without a database.
+ */
+function watermarkClient(opts: {
+  cursor: string;
+  watermarkEventId: string;
+  settled: boolean;
+  observed?: boolean;
+  eventIds: string[];
+}) {
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const maxId = opts.eventIds.reduce((max, id) => (BigInt(id) > BigInt(max) ? id : max), '0');
+  return {
+    calls,
+    async query(sql: string, params: unknown[] = []) {
+      calls.push({ sql, params });
+      const trimmed = sql.trim();
+      if (trimmed === 'BEGIN' || trimmed === 'COMMIT' || trimmed === 'ROLLBACK') return { rows: [] };
+      if (trimmed === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
+      if (/^SELECT pg_advisory_xact_lock/.test(trimmed)) return { rows: [] };
+      if (/FROM milestone_projection_cursor/.test(trimmed)) {
+        return { rows: [{
+          last_event_id: opts.cursor,
+          watermark_event_id: opts.watermarkEventId,
+          watermark_snapshot_xmax: (opts.observed ?? true) ? '100' : null,
+          settled: opts.settled,
+        }] };
+      }
+      if (/FROM nous_events/.test(trimmed)) {
+        if (/pg_snapshot_xmax/.test(trimmed)) return { rows: [{ max_id: maxId, xmax: '200' }] };
+        const after = BigInt(String(params[2]));
+        const upTo = BigInt(String(params[3]));
+        return { rows: opts.eventIds
+          .filter((id) => BigInt(id) > after && BigInt(id) <= upTo)
+          .map((id) => ({
+            id,
+            event_type: 'lifecycle:task:updated',
+            source: 'nous-worker',
+            subject_type: 'task',
+            subject_id: `task-${id}`,
+            task_id: `task-${id}`,
+            session_id: 'sess-1',
+            payload: { status: 'completed', planId: 'p', planVersion: 'v1' },
+            created_at: '2026-08-16T10:00:00.000Z',
+            consumed_at: null,
+            idempotency_key: null,
+            host_event_id: null,
+            project_id: PROJECT_ID,
+            run_id: null,
+            event_class: 'ACTION_EVENT',
+            causation_id: null,
+            correlation_id: 'corr-1',
+            generation: 1,
+            trust_level: 'high',
+            received_at: '2026-08-16T10:00:00.000Z',
+          })) };
+      }
+      if (/INSERT INTO memory_records/.test(trimmed)) return { rows: [{ id: `mem_${randomUUID()}` }] };
+      if (/SELECT id FROM memory_records/.test(trimmed)) return { rows: [{ id: 'mem_1' }] };
+      if (/INSERT INTO memory_outbox/.test(trimmed)) return { rows: [] };
+      if (/INSERT INTO milestone_projection_cursor/.test(trimmed)) return { rows: [] };
+      throw new Error(`unexpected query: ${sql}`);
+    },
+  };
+}
+
+test('an UNSETTLED watermark consumes nothing and never advances the cursor', async () => {
+  // The whole point of the barrier: ids at or below an unsettled watermark may
+  // still belong to a transaction in flight, so consuming the range could
+  // advance the cursor past an id that has not committed yet — losing it
+  // forever. Waiting is the only safe move.
+  const client = watermarkClient({
+    cursor: '0', watermarkEventId: '5', settled: false, eventIds: ['1', '2', '5'],
+  });
+  const result = await projectPendingMilestones({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.eventsProcessed, 0, 'nothing below an unsettled watermark is provably safe');
+  assert.equal(result.milestonesWritten, 0);
+  assert.equal(result.lastEventId, '0', 'the cursor must not move');
+  assert.equal(result.halted, true, 'a lane with unconsumed events must not look idle');
+
+  const sqls = client.calls.map((call) => call.sql.trim());
+  assert.equal(
+    sqls.some((sql) => /INSERT INTO milestone_projection_cursor/.test(sql) && !/watermark_event_id = EXCLUDED/.test(sql)),
+    false,
+    'no cursor advance may be issued while the watermark is unsettled',
+  );
+  assert.ok(sqls.includes('COMMIT'), 'the run still commits so the observation is durable');
+});
+
+test('an unsettled watermark is NOT re-observed, or a busy stream starves the lane', async () => {
+  // Refreshing the watermark every run would push its xmax forward forever, so
+  // pg_snapshot_xmin would never catch up and the lane would never consume.
+  const client = watermarkClient({
+    cursor: '0', watermarkEventId: '5', settled: false, eventIds: ['1', '5', '9'],
+  });
+  await projectPendingMilestones({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(
+    client.calls.some((call) => /pg_snapshot_xmax/.test(call.sql)),
+    false,
+    'an undrained watermark must not be re-probed',
+  );
+});
+
+test('a SETTLED watermark bounds the select and the cursor stops at it', async () => {
+  // Events above the watermark exist and are visible, but were allocated after
+  // the settle proof — so they are left for the next run rather than consumed.
+  const client = watermarkClient({
+    cursor: '0', watermarkEventId: '2', settled: true, eventIds: ['1', '2', '7'],
+  });
+  const result = await projectPendingMilestones({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.eventsProcessed, 2, 'only the settled range is consumed');
+  assert.equal(result.lastEventId, '2', 'the cursor stops exactly at the watermark');
+
+  const select = client.calls.find((call) =>
+    /FROM nous_events/.test(call.sql) && !/pg_snapshot_xmax/.test(call.sql));
+  assert.ok(select);
+  assert.match(select.sql, /e\.id <= \$4::bigint/, 'the select must be bounded by the watermark, not open-ended');
+  assert.equal(String(select.params[3]), '2');
+});
+
+test('a drained watermark is re-probed and persisted without moving the cursor', async () => {
+  const client = watermarkClient({
+    cursor: '5', watermarkEventId: '5', settled: true, eventIds: ['5', '9'],
+  });
+  const result = await projectPendingMilestones({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.eventsProcessed, 0, 'the fresh watermark is not consumable on the run that observes it');
+  assert.equal(result.lastEventId, '5', 'observation must never advance the cursor');
+  assert.equal(result.halted, true, 'id 9 is waiting, so the lane is not idle');
+
+  const observe = client.calls.find((call) =>
+    /INSERT INTO milestone_projection_cursor/.test(call.sql) && /watermark_event_id = EXCLUDED/.test(call.sql));
+  assert.ok(observe, 'a drained watermark must be refreshed');
+  assert.equal(String(observe.params[1]), '5', 'the observation writes back the UNCHANGED cursor');
+  assert.equal(String(observe.params[2]), '9');
+});
+
+test('an empty settled range advances the cursor without a milestone write', async () => {
+  // Nothing below a settled watermark can still appear, so the cursor may skip
+  // the whole range — otherwise a lane with only noise events never progresses.
+  const client = watermarkClient({
+    cursor: '0', watermarkEventId: '4', settled: true, eventIds: [],
+  });
+  const result = await projectPendingMilestones({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.lastEventId, '4');
+  assert.equal(result.halted, false, 'a fully drained lane is genuinely idle');
+  assert.equal(result.milestonesWritten, 0);
+});
+
+test('a watermark never regresses below a range already proven safe', async () => {
+  // If a probe races a retention/cleanup lane the observed max can drop. The
+  // settled range must stay consumable, so a lower probe is not persisted.
+  const client = watermarkClient({
+    cursor: '9', watermarkEventId: '9', settled: true, eventIds: ['7'],
+  });
+  await projectPendingMilestones({ projectId: PROJECT_ID, client: client as any });
+  assert.equal(
+    client.calls.some((call) => /watermark_event_id = EXCLUDED/.test(call.sql)),
+    false,
+    'a lower probe must not overwrite a higher settled watermark',
+  );
+});
+
 // --- schema SQL ---
 
 test('schema SQL matches migration file and reuses memory_records', () => {
@@ -614,6 +806,27 @@ test('schema SQL matches migration file and reuses memory_records', () => {
   assert.ok(migration.includes('milestone_projection_cursor'));
   // Does NOT create a new memory table — reuses existing memory_records
   assert.equal(MILESTONE_SCHEMA_SQL.includes('CREATE TABLE IF NOT EXISTS memory_records'), false);
+});
+
+test('watermark columns are declared in code schema and a forward-only migration', () => {
+  // The ALTER is forward-only: it must live in its own file, never by editing
+  // the already-applied 2026-08-16 migration.
+  const original = readFileSync(
+    new URL('../../../../db/migrations/2026-08-16_milestone_projection.sql', import.meta.url),
+    'utf8',
+  );
+  assert.equal(original.includes('watermark_event_id'), false, 'an applied migration must not be edited');
+
+  const forward = readFileSync(
+    new URL('../../../../db/migrations/2026-08-28_ledger_worker_watermarks.sql', import.meta.url),
+    'utf8',
+  );
+  assert.match(forward, /ALTER TABLE milestone_projection_cursor/);
+  assert.match(forward, /ADD COLUMN IF NOT EXISTS watermark_event_id BIGINT NOT NULL DEFAULT 0/);
+  // xid8, not xid/bigint/text: pg_snapshot_xmin/xmax return 64-bit
+  // non-wrapping values, so a plain >= stays correct.
+  assert.match(forward, /ADD COLUMN IF NOT EXISTS watermark_snapshot_xmax xid8/);
+  assert.ok(MILESTONE_SCHEMA_SQL.includes('watermark_snapshot_xmax xid8'));
 });
 
 test('meaningful event types include task, decision, session, evidence', () => {

@@ -2,8 +2,25 @@ import { computeResumeDigest } from '../../context/context-lock.js';
 import { MAIN_RESUME_CAPSULE_MAX_TOKENS } from '../../context/resume-renderer.js';
 import { countTokens } from '../../context/tokenizer.js';
 import { validateLifecyclePlan, type LifecyclePlan } from '../../lifecycle/contracts.js';
+import {
+  planWatermarkConsumption,
+  watermarkDrained,
+  WATERMARK_CURSOR_SELECT_SQL,
+  WATERMARK_PROBE_SELECT_SQL,
+} from '../../lifecycle/ledger-watermark.js';
 import { normalizeStoredNousEvent, withNousEventClient } from '../store.js';
 import type { StoredNousEvent } from '../types.js';
+
+/**
+ * The lane key for this worker's commit-visibility watermark.
+ *
+ * This lane reads the ledger ACROSS projects in one batch and splits by
+ * project_id afterwards, so a per-project watermark could not bound the
+ * select. The watermark is therefore a single row keyed by a constant — the
+ * primary key makes forking it impossible, and the advisory lock this worker
+ * already takes serializes writers to it.
+ */
+export const LIFECYCLE_PROJECTION_WATERMARK_LANE = 'lifecycle_projection' as const;
 
 export const LIFECYCLE_PROJECTION_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS lifecycle_projection_state (
@@ -11,6 +28,12 @@ CREATE TABLE IF NOT EXISTS lifecycle_projection_state (
   schema_version VARCHAR(20) NOT NULL,
   last_event_id BIGINT NOT NULL DEFAULT 0,
   state JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS lifecycle_projection_watermark (
+  lane TEXT PRIMARY KEY,
+  watermark_event_id BIGINT NOT NULL DEFAULT 0,
+  watermark_snapshot_xmax xid8,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 `;
@@ -325,11 +348,27 @@ export async function rebuildLifecycleProjection(
   return result.ok ? { ok: true, ...result.value } : { ok: false, error: result.error };
 }
 
+/**
+ * Consume the next cross-project batch of lifecycle events.
+ *
+ * Bounded by a SETTLED commit-visibility watermark (see
+ * `../../lifecycle/ledger-watermark.ts`): without it, a batch that sees id 11
+ * while id 10 is still in flight advances the project cursor past 10, and 10 is
+ * excluded from lifecycle authority forever once it commits. Because this lane
+ * projects plan/task/session state, that loss is silent authority corruption,
+ * not merely a missing convenience row.
+ *
+ * `halted` reports "events are waiting but none were provably safe to consume".
+ * Zero work is otherwise indistinguishable from an idle lane.
+ */
 export async function projectPendingLifecycleEvents(opts: {
   databaseUrl?: string;
   limit?: number;
   client?: QueryClient;
-} = {}): Promise<{ ok: true; eventsProcessed: number; projectsUpdated: number } | { ok: false; error: string }> {
+} = {}): Promise<
+  | { ok: true; eventsProcessed: number; projectsUpdated: number; halted: boolean }
+  | { ok: false; error: string }
+> {
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
   const databaseUrl = opts.databaseUrl ?? process.env.NOUS_WORKER_DATABASE_URL ?? '';
   const result = await withNousEventClient(async (client) => {
@@ -337,17 +376,70 @@ export async function projectPendingLifecycleEvents(opts: {
     try {
       await client.query("SET LOCAL lock_timeout = '5s'");
       await client.query("SELECT pg_advisory_xact_lock(hashtext('nous:lifecycle-projector:v1'))");
+
+      const watermarkRows = await client.query(
+        `SELECT ${WATERMARK_CURSOR_SELECT_SQL}
+         FROM lifecycle_projection_watermark WHERE lane = $1 FOR UPDATE`,
+        [LIFECYCLE_PROJECTION_WATERMARK_LANE],
+      );
+      const storedWatermark = watermarkRows.rows[0]?.watermark_event_id ?? '0';
+      const observed = watermarkRows.rows[0]?.watermark_snapshot_xmax != null;
+      const settled = watermarkRows.rows[0]?.settled === true;
+
+      // An observed-but-unsettled watermark bounds events that are known to be
+      // waiting. Re-observing it here would reset the settle clock on every run
+      // and starve the lane under a steady write stream, so this returns
+      // without probing — visibly waiting rather than idle.
+      if (observed && !settled) {
+        await client.query('COMMIT');
+        return { eventsProcessed: 0, projectsUpdated: 0, halted: true };
+      }
+
+      // This lane's per-project cursors live in lifecycle_projection_state, so
+      // "drained" cannot be read off one cursor value — it is exactly "the
+      // bounded select returned no rows", evaluated below.
       const selected = await client.query(
         `SELECT e.* FROM nous_events e
          LEFT JOIN lifecycle_projection_state p ON p.project_id = e.project_id
          WHERE e.event_class IS NOT NULL
            AND e.project_id IS NOT NULL
            AND e.id > COALESCE(p.last_event_id, 0)
+           AND e.id <= $1::bigint
          ORDER BY e.id ASC
-         LIMIT $1
+         LIMIT $2
          FOR UPDATE OF e`,
-        [limit],
+        [storedWatermark, limit],
       );
+
+      if (selected.rows.length === 0) {
+        // The settled range is drained, so a fresh watermark may be observed.
+        const probe = await client.query(
+          `SELECT ${WATERMARK_PROBE_SELECT_SQL}
+           FROM nous_events e
+           WHERE e.event_class IS NOT NULL AND e.project_id IS NOT NULL`,
+        );
+        const probedMax = String(probe.rows[0]?.max_id ?? '0');
+        // Once drained, the shared watermark IS this lane's position, so it is
+        // both the regression floor and the "anything above?" comparison point.
+        const plan = planWatermarkConsumption({
+          cursor: storedWatermark, storedWatermark, settled: true, probedMax,
+        });
+        if (plan.persist) {
+          await client.query(
+            `INSERT INTO lifecycle_projection_watermark
+               (lane, watermark_event_id, watermark_snapshot_xmax, updated_at)
+             VALUES ($1, $2::bigint, $3, NOW())
+             ON CONFLICT (lane) DO UPDATE SET
+               watermark_event_id = EXCLUDED.watermark_event_id,
+               watermark_snapshot_xmax = EXCLUDED.watermark_snapshot_xmax,
+               updated_at = NOW()`,
+            [LIFECYCLE_PROJECTION_WATERMARK_LANE, probedMax, probe.rows[0]?.xmax ?? null],
+          );
+        }
+        await client.query('COMMIT');
+        return { eventsProcessed: 0, projectsUpdated: 0, halted: plan.pendingAbove };
+      }
+
       const events = selected.rows.map(normalizeStoredNousEvent);
       const byProject = new Map<string, StoredNousEvent[]>();
       for (const event of events) {
@@ -381,7 +473,13 @@ export async function projectPendingLifecycleEvents(opts: {
       }
 
       await client.query('COMMIT');
-      return { eventsProcessed: events.length, projectsUpdated: byProject.size };
+      // A batch capped by `limit` leaves the rest of the settled range for the
+      // next run: still work waiting, so not idle.
+      return {
+        eventsProcessed: events.length,
+        projectsUpdated: byProject.size,
+        halted: selected.rows.length >= limit,
+      };
     } catch (error) {
       await client.query('ROLLBACK').catch(() => undefined);
       throw error;
