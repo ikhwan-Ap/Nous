@@ -24,6 +24,8 @@
     --input: 45 12% 87%;
     --ring: 26 90% 37%;
     --radius: 0.625rem;
+    /* One token owns side-column motion so panels cannot drift apart. */
+    --shell-panel-transition: 180ms cubic-bezier(0.4, 0, 0.2, 1);
     --sidebar-background: 0 0% 100%;
     --sidebar-foreground: 60 3% 12%;
     --sidebar-primary: 26 90% 37%;
@@ -121,6 +123,12 @@
 /* Keep interaction motion narrow so layout and colors do not animate accidentally. */
 button, a, input, select, textarea {
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease;
+}
+
+/* Side columns animate their width only. The reduced-motion block below
+   flattens this to an instant change like every other transition. */
+.shell-panel {
+  transition: width var(--shell-panel-transition);
 }
 
 @media (prefers-reduced-motion: reduce) {

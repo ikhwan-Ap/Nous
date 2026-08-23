@@ -1,3 +1,5 @@
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import type { PanelDescription } from '@/lib/shell-design';
 import { describeSessionProgress, describeTaskStatus, type SessionGroups, type SessionTask, type StatusTone } from '@/lib/work-canvas';
 
 const TONE_DOT: Record<StatusTone, string> = {
@@ -52,6 +54,8 @@ export function SessionPanel({
   loading,
   unavailable,
   compact = false,
+  panel,
+  onToggleCollapsed,
 }: {
   groups: SessionGroups;
   selectedId: string | null;
@@ -61,8 +65,31 @@ export function SessionPanel({
   unavailable: boolean;
   /** Narrow viewport: the list becomes a strip above the canvas, not a column. */
   compact?: boolean;
+  /** Resolved by the shell contract; absent means the panel is always expanded. */
+  panel?: PanelDescription;
+  onToggleCollapsed?: () => void;
 }) {
   const empty = !loading && !unavailable && groups.now.length === 0 && groups.earlier.length === 0;
+  const collapsed = Boolean(panel?.collapsed) && !compact;
+  const toggleLabel = panel?.toggleLabel ?? 'Collapse work list';
+  const toggle = onToggleCollapsed && (
+    <button
+      type="button"
+      onClick={onToggleCollapsed}
+      aria-expanded={!collapsed}
+      // The compact branch renders a strip, not #work-list. Pointing at a
+      // region that branch never mounts would announce a control over
+      // nothing, so the reference is omitted exactly where the target is.
+      aria-controls={compact ? undefined : 'work-list'}
+      aria-label={toggleLabel}
+      title={toggleLabel}
+      className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {collapsed
+        ? <PanelLeftOpen aria-hidden="true" className="h-4 w-4" />
+        : <PanelLeftClose aria-hidden="true" className="h-4 w-4" />}
+    </button>
+  );
 
   if (compact) {
     // Open work first — at this width only a few rows fit, and finished work is
@@ -100,13 +127,46 @@ export function SessionPanel({
     );
   }
 
+  if (collapsed) {
+    // A rail, not a disappearance: every open item keeps a reachable target,
+    // named by the work itself so the way back never depends on memory.
+    return (
+      <div className="flex h-full flex-col items-center border-r border-border bg-muted/30">
+        <div className="flex h-12 flex-none items-center">{toggle}</div>
+        <ul id="work-list" className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto py-1 scrollbar-none">
+          {[...groups.now, ...groups.earlier].map((task) => {
+            const status = describeTaskStatus(task);
+            const selected = task.id === selectedId;
+            return (
+              <li key={task.id}>
+                <button
+                  type="button"
+                  onClick={() => onSelect(task)}
+                  aria-current={selected ? 'true' : undefined}
+                  aria-label={task.instruction}
+                  title={`${task.instruction} — ${status.line}`}
+                  className={`flex h-7 w-7 items-center justify-center rounded-[var(--radius)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    selected ? 'bg-accent' : 'hover:bg-muted/60'
+                  }`}
+                >
+                  <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${TONE_DOT[status.tone]}`} />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full flex-col border-r border-border bg-muted/30">
-      <div className="flex h-12 flex-none items-center border-b border-border px-4">
-        <span className="truncate text-[13px] font-medium text-muted-foreground">{workspaceLabel}</span>
+      <div className="flex h-12 flex-none items-center gap-2 border-b border-border pl-4 pr-2">
+        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-muted-foreground">{workspaceLabel}</span>
+        {toggle}
       </div>
 
-      <div className="min-h-0 flex-1">
+      <div id="work-list" className="min-h-0 flex-1">
         {loading && <p className="px-4 py-3 text-xs text-muted-foreground">Loading work…</p>}
         {unavailable && <p className="px-4 py-3 text-xs text-muted-foreground">Work is unavailable right now.</p>}
         {empty && <p className="px-4 py-3 text-xs text-muted-foreground">No work yet.</p>}

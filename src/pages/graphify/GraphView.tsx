@@ -17,10 +17,13 @@ import {
 export function GraphView({
   view,
   projectSlug,
+  expanded = false,
   onSelectNode,
 }: {
   view: GraphifyViewDto;
   projectSlug: string;
+  /** Focus mode: the graph takes the height the reclaimed columns gave back. */
+  expanded?: boolean;
   /**
    * Optional: notified when a node is tapped. The page wires this to the
    * shell inspector; the pane still renders read-only without a consumer.
@@ -28,6 +31,7 @@ export function GraphView({
   onSelectNode?: (node: NodeSelection) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
+  const cyRef = useRef<cytoscape.Core | null>(null);
 
   // Read through a ref so changing the callback never rebuilds or re-layouts the graph.
   const onSelectNodeRef = useRef(onSelectNode);
@@ -85,10 +89,31 @@ export function GraphView({
       if (selected) onSelectNodeRef.current?.(selected);
     });
 
+    cyRef.current = cy;
+
     // Tear down on project change and unmount so no previous graph survives.
-    return () => cy.destroy();
+    return () => {
+      cyRef.current = null;
+      cy.destroy();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- view contents are summarized by projectSlug + digest
   }, [projectSlug, digest]);
+
+  // Focus changes the container's height, and Cytoscape only reads that on
+  // demand — without this the graph stays laid out for the old box.
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      // Re-read at fire time rather than capturing: a project or digest change
+      // inside this window destroys the instance this effect started with, and
+      // this is a separate effect so its cleanup is not ordered against the
+      // rebuild's. The ref holds whatever graph is current, or null.
+      const cy = cyRef.current;
+      if (!cy || cy.destroyed()) return;
+      cy.resize();
+      cy.fit(undefined, 20);
+    }, 220); // after the panel transition, so the box is its final size
+    return () => window.clearTimeout(id);
+  }, [expanded]);
 
   const legend = graphLegend(view);
   const summary = graphSummary(view);
@@ -99,7 +124,9 @@ export function GraphView({
         ref={container}
         role="img"
         aria-label={`Structure graph for ${projectSlug}: ${summary}`}
-        className="h-[320px] w-full rounded-md border border-border bg-muted/30"
+        className={`w-full rounded-md border border-border bg-muted/30 transition-[height] duration-200 ${
+          expanded ? 'h-[calc(100dvh-260px)] min-h-[320px]' : 'h-[320px]'
+        }`}
       />
       <p className="text-sm text-muted-foreground">{summary}</p>
       {legend.length > 0 && (
