@@ -1,8 +1,14 @@
 import { useState } from 'react';
-import { X } from 'lucide-react';
+import { PanelRightClose, PanelRightOpen, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { describeInspector, type InspectorSelection, type InspectorTabId } from '@/lib/shell-design';
+import {
+  SHELL_INSPECTOR_WIDTH,
+  describeInspector,
+  type InspectorSelection,
+  type InspectorTabId,
+  type PanelDescription,
+} from '@/lib/shell-design';
 import { TaskEvidence } from './TaskEvidence';
 
 /**
@@ -12,23 +18,65 @@ import { TaskEvidence } from './TaskEvidence';
  * behind them, and nothing here mutates lifecycle state.
  */
 export function InspectorPanel(
-  { pathname, selection = null, activeProject = null, onClose }: {
+  { pathname, selection = null, activeProject = null, panel, onToggleCollapsed, onClose }: {
     pathname: string;
     selection?: InspectorSelection | null;
     activeProject?: string | null;
+    /** Resolved by the shell contract; absent means the panel is always expanded. */
+    panel?: PanelDescription;
+    onToggleCollapsed?: () => void;
     onClose: () => void;
   },
 ) {
   const inspector = describeInspector(pathname, selection, activeProject);
   const [tab, setTab] = useState<InspectorTabId>('detail');
   const active = inspector.tabs.some((t) => t.id === tab) ? tab : 'detail';
+  const collapsed = Boolean(panel?.collapsed);
+  const toggleLabel = panel?.toggleLabel ?? 'Collapse details';
+  const toggle = onToggleCollapsed && (
+    <button
+      type="button"
+      onClick={onToggleCollapsed}
+      aria-expanded={!collapsed}
+      // Only while the region is actually rendered — a dangling reference is
+      // worse than none.
+      aria-controls={collapsed ? undefined : 'inspector-body'}
+      aria-label={toggleLabel}
+      title={toggleLabel}
+      className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {collapsed
+        ? <PanelRightOpen aria-hidden="true" className="h-4 w-4" />
+        : <PanelRightClose aria-hidden="true" className="h-4 w-4" />}
+    </button>
+  );
+
+  if (collapsed) {
+    // A reopen strip. The item stays selected underneath, so reopening returns
+    // to the same details rather than starting over.
+    return (
+      <aside
+        aria-label="Details"
+        className="shell-panel flex h-full flex-none flex-col items-center border-l border-border bg-muted/30"
+        style={{ width: panel?.width }}
+      >
+        <div className="flex h-12 flex-none items-center">{toggle}</div>
+      </aside>
+    );
+  }
 
   return (
     <aside
       aria-label="Details"
-      className="flex h-full w-[312px] flex-none flex-col border-l border-border bg-muted/30"
+      className="shell-panel flex h-full flex-none flex-col border-l border-border bg-muted/30"
+      style={{ width: panel?.width ?? SHELL_INSPECTOR_WIDTH }}
     >
-      <Tabs value={active} onValueChange={(value) => setTab(value as InspectorTabId)} className="min-h-0 flex-1 gap-0">
+      <Tabs
+        id="inspector-body"
+        value={active}
+        onValueChange={(value) => setTab(value as InspectorTabId)}
+        className="min-h-0 flex-1 gap-0"
+      >
         <div className="flex h-12 flex-none items-end border-b border-border px-2">
           <TabsList aria-label="Details sections" className="h-full rounded-none bg-transparent p-0">
             {inspector.tabs.map((t) => (
@@ -41,15 +89,18 @@ export function InspectorPanel(
               </TabsTrigger>
             ))}
           </TabsList>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="ml-auto mb-1.5 h-7 w-7 flex-shrink-0 rounded-[var(--radius)] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={onClose}
-            aria-label="Close details"
-          >
-            <X aria-hidden="true" className="h-4 w-4" />
-          </Button>
+          <span className="ml-auto mb-1.5 flex flex-none items-center gap-0.5">
+            {toggle}
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7 flex-shrink-0 rounded-[var(--radius)] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={onClose}
+              aria-label="Close details"
+            >
+              <X aria-hidden="true" className="h-4 w-4" />
+            </Button>
+          </span>
         </div>
 
         <TabsContent value="detail" className="min-h-0 flex-1 overflow-y-auto scrollbar-thin p-4">

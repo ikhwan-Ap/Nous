@@ -17,7 +17,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { useLayoutStore } from '@/stores/layoutStore';
 import { fetchWithAuth } from '@/lib/api';
 import { taskSelection } from '@/lib/inspector-selection';
-import { SHELL_SESSIONS_WIDTH, describeWorkspaceRoot } from '@/lib/shell-design';
+import { SHELL_SESSIONS_WIDTH, describeWorkspaceRoot, type PanelDescription } from '@/lib/shell-design';
 import { SessionPanel } from '@/components/workspace/SessionPanel';
 import {
   ACTIVITY_MAX_STEPS,
@@ -82,7 +82,11 @@ function Timeline({ taskId, activeProject }: { taskId: string; activeProject: st
 export function WorkPage() {
   // The shell owns viewport width, so the canvas is told rather than measuring
   // it a second time and risking disagreement about what is on screen.
-  const { compact } = useOutletContext<{ compact: boolean }>() ?? { compact: false };
+  const { compact, work, onToggleWork } = useOutletContext<{
+    compact: boolean;
+    work?: PanelDescription;
+    onToggleWork?: () => void;
+  }>() ?? { compact: false };
   const activeProject = useAuthStore((s) => s.activeProject);
   const projects = useAuthStore((s) => s.projects);
   const setSelection = useLayoutStore((s) => s.setSelection);
@@ -123,6 +127,8 @@ export function WorkPage() {
       loading={!activeProject || tasksQuery.isLoading}
       unavailable={tasksQuery.isError}
       compact={compact}
+      panel={work}
+      onToggleCollapsed={onToggleWork}
     />
   );
 
@@ -134,7 +140,7 @@ export function WorkPage() {
       {compact ? (
         <div className="flex-none">{panel}</div>
       ) : (
-        <div className="h-full flex-none" style={{ width: SHELL_SESSIONS_WIDTH }}>
+        <div className="shell-panel h-full flex-none overflow-hidden" style={{ width: work?.width ?? SHELL_SESSIONS_WIDTH }}>
           {panel}
         </div>
       )}

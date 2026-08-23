@@ -4,6 +4,7 @@
 // present another feed as healthy, and unknown values render as an em dash.
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Maximize2, Minimize2 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { useLayoutStore } from '@/stores/layoutStore';
 import { fetchWithAuth, describeApiFailure } from '@/lib/api';
@@ -49,6 +50,10 @@ function FeedBadge({ state }: { state: RuntimeState }) {
 export function GraphifyPage() {
   const activeProject = useAuthStore((s) => s.activeProject);
   const setSelection = useLayoutStore((s) => s.setSelection);
+  // Focus is layout only: it minimises the side columns so the graph gets the
+  // width. It changes nothing about what the graph is allowed to claim.
+  const focusMode = useLayoutStore((s) => s.focusMode);
+  const toggleFocus = useLayoutStore((s) => s.toggleFocus);
   const queryClient = useQueryClient();
 
   const projectsQuery = useQuery({
@@ -132,7 +137,21 @@ export function GraphifyPage() {
         <Card>
           <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
             <CardTitle id="graphify-graph-heading">Structure graph</CardTitle>
-            <FeedBadge state={model.view.state} />
+            <span className="flex items-center gap-2">
+              <FeedBadge state={model.view.state} />
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={toggleFocus}
+                aria-pressed={focusMode}
+                className="gap-1.5"
+              >
+                {focusMode
+                  ? <Minimize2 aria-hidden="true" className="h-3.5 w-3.5" />
+                  : <Maximize2 aria-hidden="true" className="h-3.5 w-3.5" />}
+                {focusMode ? 'Exit focus' : 'Focus'}
+              </Button>
+            </span>
           </CardHeader>
           <CardContent className="space-y-3">
             {view ? (
@@ -143,6 +162,7 @@ export function GraphifyPage() {
               <GraphView
                 view={view}
                 projectSlug={view.projectSlug}
+                expanded={focusMode}
                 onSelectNode={(node) => setSelection(graphifyNodeSelection(node, activeProject))}
               />
             ) : (

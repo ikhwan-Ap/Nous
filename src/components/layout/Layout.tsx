@@ -12,6 +12,7 @@ import {
   SHELL_RAIL_WIDTH,
   SHELL_SESSIONS_WIDTH,
   describeInspector,
+  describeShellPanels,
   isKnownCanvasRoute,
   shouldCollapseSessions,
   shouldShowNarrowViewportNotice,
@@ -38,21 +39,36 @@ export function Layout() {
   const compact = shouldCollapseSessions(viewportWidth);
   const selection = useLayoutStore((s) => s.selection);
   const setSelection = useLayoutStore((s) => s.setSelection);
+  const workCollapsed = useLayoutStore((s) => s.workCollapsed);
+  const inspectorCollapsed = useLayoutStore((s) => s.inspectorCollapsed);
+  const focusMode = useLayoutStore((s) => s.focusMode);
+  const toggleWorkCollapsed = useLayoutStore((s) => s.toggleWorkCollapsed);
+  const toggleInspectorCollapsed = useLayoutStore((s) => s.toggleInspectorCollapsed);
+  const setFocusMode = useLayoutStore((s) => s.setFocusMode);
   const activeProject = useAuthStore((s) => s.activeProject);
 
   // The inspector docks only where the shell knows the canvas and the viewport
   // has room beside it. Resolved before render, so nothing on screen can
   // disagree with what the shell decided.
   const inspector = describeInspector(location.pathname, selection, activeProject);
-  const showInspector = !compact && isKnownCanvasRoute(location.pathname) && inspector.scope === 'item';
+  const panels = describeShellPanels({
+    compact,
+    focusMode,
+    workCollapsed,
+    inspectorCollapsed,
+    inspectorAvailable: isKnownCanvasRoute(location.pathname) && inspector.scope === 'item',
+  });
 
   // A selection belongs to one item on one route of one project. Leaving
   // either drops it. This effect is the cleanup, not the guard: it runs
   // after paint, so describeInspector re-checks both identities at render
   // time to keep the intervening frame from showing a stale item.
+  // Focus is temporary in the same sense: it belongs to the canvas that was
+  // being read, so it does not follow the operator to the next route.
   useEffect(() => {
     setSelection(null);
-  }, [location.pathname, activeProject, setSelection]);
+    setFocusMode(false);
+  }, [location.pathname, activeProject, setSelection, setFocusMode]);
 
   if (shouldShowNarrowViewportNotice(viewportWidth)) {
     return (
@@ -78,13 +94,22 @@ export function Layout() {
             aria-label="Workspace"
             className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden scrollbar-thin"
           >
-            <Outlet context={{ compact, inset: SHELL_PANE_INSET }} />
+            <Outlet
+              context={{
+                compact,
+                inset: SHELL_PANE_INSET,
+                work: panels.work,
+                onToggleWork: toggleWorkCollapsed,
+              }}
+            />
           </main>
-          {showInspector && (
+          {panels.inspector.visible && (
             <InspectorPanel
               pathname={location.pathname}
               selection={selection}
               activeProject={activeProject}
+              panel={panels.inspector}
+              onToggleCollapsed={toggleInspectorCollapsed}
               onClose={() => setSelection(null)}
             />
           )}
