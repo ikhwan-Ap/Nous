@@ -581,6 +581,51 @@ test('every thematic break spelling is a leaf block, not an underline', () => {
   }
 });
 
+test('a lazy continuation line does not escape its container', () => {
+  // A line under `> quoted` or `- item` belongs to that container. Treating it
+  // as top-level paragraph text lets a following underline promote it into a
+  // heading that truncates the section above.
+  for (const opener of ['> quoted', '- item']) {
+    for (const underline of ['---', '===']) {
+      const doc = `# Doc\n\n## Evidence\n\n${opener}\nlazy text\n${underline}\n\nORIGINAL CLAIM\n\n## Retention\n\nr\n`;
+      const label = `${opener} + ${underline}`;
+      assert.equal(resolveClaimSelector(bytesOf(doc), mdSelector(['Doc', 'lazy text'])).ok, false, label);
+      const anchor = bound(doc, mdSelector(['Doc', 'Evidence']));
+      assert.ok(doc.slice(anchor.byteRangeHint.start, anchor.byteRangeHint.end).includes('ORIGINAL CLAIM'), label);
+      assert.deepEqual(
+        evaluateClaimAnchor(anchor, bytesOf(doc.replace('ORIGINAL CLAIM', 'REVERSED CLAIM'))),
+        { outcome: 'stale', requiresRevalidation: true, detail: 'selected_digest_changed' },
+        label,
+      );
+    }
+  }
+});
+
+test('a blank line closes the container, so the next paragraph is top level again', () => {
+  // Container state must not leak past the blank line that ends it.
+  const doc = '# Doc\n\n> quoted\n\nEvidence\n---\n\nbody\n';
+  assert.equal(resolveClaimSelector(bytesOf(doc), mdSelector(['Doc', 'Evidence'])).ok, true);
+  const afterList = '# Doc\n\n- item\n\nEvidence\n---\n\nbody\n';
+  assert.equal(resolveClaimSelector(bytesOf(afterList), mdSelector(['Doc', 'Evidence'])).ok, true);
+});
+
+test('the thematic-break branch clears any open paragraph', () => {
+  // A break between a paragraph and an underline must stop the promotion:
+  // if the branch forgot to reset, `Evidence` would become a heading.
+  const doc = '# Doc\n\n## Section\n\nEvidence\n***\n---\n\nORIGINAL\n\n## Retention\n\nr\n';
+  assert.equal(resolveClaimSelector(bytesOf(doc), mdSelector(['Doc', 'Evidence'])).ok, false);
+  const anchor = bound(doc, mdSelector(['Doc', 'Section']));
+  assert.ok(doc.slice(anchor.byteRangeHint.start, anchor.byteRangeHint.end).includes('ORIGINAL'));
+  assert.equal(evaluateClaimAnchor(anchor, bytesOf(doc.replace('ORIGINAL', 'REVERSED'))).outcome, 'stale');
+});
+
+test('the markdown parser version is pinned to an exact literal', () => {
+  // Asserted against a literal, not the constant, so a bump must be deliberate.
+  assert.equal(CLAIM_ANCHOR_PARSER_VERSIONS.markdown_heading, 'commonmark-heading/4');
+  assert.equal(CLAIM_ANCHOR_PARSER_VERSIONS.json_pointer, 'rfc6901-jcs/1');
+  assert.equal(bound(MD, mdSelector(['Nous'])).parserVersion, 'commonmark-heading/4');
+});
+
 test('a dash underline still makes a real setext heading out of a paragraph', () => {
   // The fix must not suppress legitimate setext: `paragraph` + `---` is a heading.
   const doc = '# Doc\n\nEvidence\n---\n\nbody\n\n## Retention\n\nr\n';
