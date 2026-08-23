@@ -102,11 +102,9 @@ export function mapClaudeCodeHook(input: ClaudeHookInput, options: AdapterOption
           subjectType: 'host_session',
           subjectId: input.session_id,
           payload: {
+            // Raw cwd (an absolute host path) and model are host facts, not bounded
+            // lifecycle state; `cwd` stays an input for file hashing only.
             source: id(input.source, 'unknown'),
-            cwd: id(input.cwd, ''),
-            ...(typeof input.model === 'string' && input.model
-              ? { model: id(input.model, 'unknown') }
-              : {}),
             ...(typeof input.permission_mode === 'string' ? { permissionMode: input.permission_mode } : {}),
           },
         })] };

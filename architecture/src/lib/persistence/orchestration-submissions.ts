@@ -720,8 +720,12 @@ export function createAppendSubmissionEventsAtomically(
 export function createResolveActiveSubmission(
   opts: { databaseUrl?: string; client?: QueryClient } = {},
 ): SubmitResultDependencies['resolveActiveSubmission'] {
-  return async ({ projectId, planId }) => {
-    if (!ID_RE.test(projectId) || !ID_RE.test(planId)) {
+  return async ({ projectId, planId, runId }) => {
+    // ponytail: runId is validated as caller identity only. The stored active row
+    // stays the sole authority, so binding the supplied runId to the returned one
+    // remains submit-result's `run_not_current` check, not a WHERE clause here.
+    if (!ID_RE.test(projectId) || !ID_RE.test(planId)
+      || typeof runId !== 'string' || !ID_RE.test(runId)) {
       throw new Error('invalid_submission_identity');
     }
     const result = await withNousEventClient(async (client) => {

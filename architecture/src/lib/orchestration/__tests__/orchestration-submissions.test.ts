@@ -258,6 +258,20 @@ test('resolver returns stored active authority rather than echoing the requested
   assert.deepEqual(queries[0].params, ['nous', 'plan-1']);
 });
 
+test('resolver rejects an invalid supplied runId before querying the database', async () => {
+  let queries = 0;
+  const resolve = createResolveActiveSubmission({
+    client: { query: async () => { queries += 1; return { rows: [] }; } },
+  });
+  for (const runId of ['', 'run 1', 'run/1', 'r'.repeat(161), 123 as unknown as string]) {
+    await assert.rejects(
+      resolve({ projectId: 'nous', planId: 'plan-1', runId }),
+      /invalid_submission_identity/,
+    );
+  }
+  assert.equal(queries, 0);
+});
+
 test('resolver fails closed for missing rows and corrupt stored authority', async () => {
   const missing = createResolveActiveSubmission({
     client: { query: async () => ({ rows: [] }) },
