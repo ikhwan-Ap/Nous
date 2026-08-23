@@ -543,6 +543,56 @@ test('an underline without a paragraph above it is not a heading', () => {
   assert.equal(resolveClaimSelector(bytesOf('# Doc\n\n```\nGhost\n---\n```\n'), mdSelector(['Doc', 'Ghost'])).ok, false);
 });
 
+test('consecutive thematic breaks do not become a phantom setext heading', () => {
+  const doc = '# Doc\n\n## Evidence\n\n---\n---\n\nORIGINAL CLAIM TEXT\n\n## Retention\n\nr\n';
+  // A thematic break is a leaf block, so the second break has no paragraph to
+  // promote. Treating it as an underline would truncate Evidence at the break.
+  assert.equal(resolveClaimSelector(bytesOf(doc), mdSelector(['Doc', '---'])).ok, false);
+  const anchor = bound(doc, mdSelector(['Doc', 'Evidence']));
+  assert.ok(doc.slice(anchor.byteRangeHint.start, anchor.byteRangeHint.end).includes('ORIGINAL CLAIM TEXT'));
+  assert.deepEqual(evaluateClaimAnchor(anchor, bytesOf(doc.replace('ORIGINAL CLAIM TEXT', 'REVERSED CLAIM TEXT'))), {
+    outcome: 'stale',
+    requiresRevalidation: true,
+    detail: 'selected_digest_changed',
+  });
+});
+
+test('blockquote content does not seed a phantom setext heading', () => {
+  for (const underline of ['---', '===']) {
+    const doc = `# Doc\n\n## Evidence\n\n> quoted\n${underline}\n\nORIGINAL CLAIM TEXT\n\n## Retention\n\nr\n`;
+    assert.equal(resolveClaimSelector(bytesOf(doc), mdSelector(['Doc', '> quoted'])).ok, false, underline);
+    assert.equal(resolveClaimSelector(bytesOf(doc), mdSelector(['Doc', 'quoted'])).ok, false, underline);
+    const anchor = bound(doc, mdSelector(['Doc', 'Evidence']));
+    assert.ok(doc.slice(anchor.byteRangeHint.start, anchor.byteRangeHint.end).includes('ORIGINAL CLAIM TEXT'), underline);
+    assert.deepEqual(
+      evaluateClaimAnchor(anchor, bytesOf(doc.replace('ORIGINAL CLAIM TEXT', 'REVERSED CLAIM TEXT'))),
+      { outcome: 'stale', requiresRevalidation: true, detail: 'selected_digest_changed' },
+      underline,
+    );
+  }
+});
+
+test('every thematic break spelling is a leaf block, not an underline', () => {
+  for (const brk of ['***', '___', '- - -', '* * *', '_____', '---   ', ' - - - ']) {
+    const doc = `# Doc\n\n## Evidence\n\n${brk}\n${brk}\n\nORIGINAL\n\n## Retention\n\nr\n`;
+    const anchor = bound(doc, mdSelector(['Doc', 'Evidence']));
+    assert.ok(doc.slice(anchor.byteRangeHint.start, anchor.byteRangeHint.end).includes('ORIGINAL'), brk);
+    assert.equal(evaluateClaimAnchor(anchor, bytesOf(doc.replace('ORIGINAL', 'REVERSED'))).outcome, 'stale', brk);
+  }
+});
+
+test('a dash underline still makes a real setext heading out of a paragraph', () => {
+  // The fix must not suppress legitimate setext: `paragraph` + `---` is a heading.
+  const doc = '# Doc\n\nEvidence\n---\n\nbody\n\n## Retention\n\nr\n';
+  const result = resolveClaimSelector(bytesOf(doc), mdSelector(['Doc', 'Evidence']));
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.ok(doc.slice(result.byteRangeHint.start, result.byteRangeHint.end).includes('body'));
+  assert.ok(!doc.slice(result.byteRangeHint.start, result.byteRangeHint.end).includes('## Retention'));
+  // A single `-` underline is also valid setext.
+  assert.equal(resolveClaimSelector(bytesOf('# Doc\n\nEvidence\n-\n\nbody\n'), mdSelector(['Doc', 'Evidence'])).ok, true);
+});
+
 // --- HTML blocks ---------------------------------------------------------------
 
 /** An ATX-looking line quoted inside an HTML block must stay content. */

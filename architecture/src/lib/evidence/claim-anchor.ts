@@ -18,10 +18,12 @@
  * are never returned, stored on the record, or embedded in a detail string.
  *
  * ponytail: the markdown parser covers ATX and setext headings, fenced code,
- * HTML blocks (CommonMark conditions 1-7), and list-item indentation — the
- * constructs that can otherwise hide or fake a heading. Blockquoted headings
- * (`> ## x`) are deliberately NOT structure: they resolve as `unavailable`,
- * which is fail-closed, and no repo document anchors into one. OpenAPI,
+ * HTML blocks (CommonMark conditions 1-7), thematic breaks, blockquote
+ * suppression, and list-item indentation — the constructs that can otherwise
+ * hide or fake a heading. Blockquote contents are skipped entirely rather than
+ * parsed as a nested document: quoted headings (`> ## x`) resolve as
+ * `unavailable`, which is fail-closed, and quoted text can no longer be
+ * promoted into a phantom setext heading. OpenAPI,
  * source-symbol, and test-report classes arrive with their own parser versions
  * when those lanes land. The I-JSON gate checks number fidelity but not
  * duplicate keys (last wins) or lone surrogates; both are deterministic, so
@@ -38,7 +40,7 @@ import {
 
 /** Parser/selector versions. Bump a value to force explicit revalidation. */
 export const CLAIM_ANCHOR_PARSER_VERSIONS = {
-  markdown_heading: 'commonmark-heading/2',
+  markdown_heading: 'commonmark-heading/3',
   json_pointer: 'rfc6901-jcs/1',
 } as const;
 
@@ -238,6 +240,27 @@ function htmlBlockStart(line: string, inParagraph: boolean): HtmlBlock | null {
 }
 
 /**
+ * Thematic break: three or more `-`, `*`, or `_`, optionally separated by
+ * spaces or tabs, and nothing else on the line.
+ *
+ * This is a leaf block, so it can never be a setext underline and never leaves
+ * a paragraph open. Without it a `---` line following another `---` (or any
+ * other non-paragraph leaf) would be read as an underline, inventing a heading
+ * that truncates the section above and lets a later edit read as `qualified`.
+ */
+function isThematicBreak(bytes: Buffer, start: number, end: number): boolean {
+  const char = bytes[start];
+  if (char !== 0x2d && char !== 0x2a && char !== 0x5f) return false;
+  let count = 0;
+  for (let cursor = start; cursor < end; cursor += 1) {
+    const code = bytes[cursor];
+    if (code === char) count += 1;
+    else if (!isSpace(code)) return false;
+  }
+  return count >= 3;
+}
+
+/**
  * Setext underline level: 1 for a run of `=`, 2 for a run of `-`, else 0.
  * A single `-` is also a valid level-2 underline, which is why an ambiguous
  * `Text` / `---` pair must be seen as a heading rather than a thematic break.
@@ -349,6 +372,15 @@ function parseAtxHeadings(bytes: Buffer): HeadingNode[] {
       continue;
     }
 
+    // A blockquote marker: its content is a nested container, not this
+    // document's paragraph text. Leaving it open would let a following `---`
+    // promote quoted text into a phantom heading.
+    if (bytes[start] === 0x3e) {
+      paragraphStart = -1;
+      lineStart = nextLine;
+      continue;
+    }
+
     // An HTML block start suppresses everything it covers.
     if (bytes[start] === 0x3c) {
       const html = htmlBlockStart(bytes.subarray(start, contentEnd).toString('utf8'), paragraphStart >= 0);
@@ -386,10 +418,19 @@ function parseAtxHeadings(bytes: Buffer): HeadingNode[] {
     }
 
     // Setext underline: a run of `=` or `-` closing the paragraph above it.
+    // With no open paragraph the line is a leaf block (a `-` run is a thematic
+    // break), so nothing is promoted and no paragraph is left open.
     const underline = setextLevel(bytes, start, contentEnd);
     if (underline > 0 && paragraphStart >= 0) {
       const text = bytes.subarray(paragraphStart, paragraphEnd).toString('utf8').trim();
       headings.push({ level: underline, text, start: paragraphStart, end: total });
+      paragraphStart = -1;
+      lineStart = nextLine;
+      continue;
+    }
+
+    // Any other thematic break spelling (`***`, `___`, `- - -`) is a leaf too.
+    if (isThematicBreak(bytes, start, contentEnd)) {
       paragraphStart = -1;
       lineStart = nextLine;
       continue;
