@@ -90,6 +90,36 @@ test('browser task list keeps the bounded default for missing or non-numeric lim
   }
 });
 
+test('browser task evidence caps its query and reports the total', async () => {
+  queries.length = 0;
+  const originalConnect = FakePool.prototype.connect;
+  FakePool.prototype.connect = async function () {
+    return {
+      query: async (sql: string, params?: unknown[]) => {
+        queries.push({ sql, params });
+        if (sql.includes('FROM browser_tasks')) {
+          return { rows: [{ id: 'task-1', selection_id: 'sel-1', instruction: 'do', status: 'pending', created_by: 'host', created_at: new Date(), updated_at: new Date() }] };
+        }
+        if (sql.includes('COUNT(*)')) return { rows: [{ count: '3' }] };
+        return { rows: [] };
+      },
+      release: () => {},
+    };
+  };
+  try {
+    const response = new MockResponse();
+    const handled = await routeBrowserTasks(mockRequest('GET', '/api/browser-tasks/task-1/evidence?limit=999'), response as never, context);
+    assert.equal(handled, true);
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(JSON.parse(response.body), { selections: [], count: 3 });
+    const selectionQuery = queries.find((q) => q.sql.includes('FROM browser_selections') && q.sql.includes('LIMIT'));
+    assert.ok(selectionQuery, 'evidence must be bounded in the store query');
+    assert.equal(selectionQuery!.params?.at(-1), 50, 'the route caps caller input before the store query');
+  } finally {
+    FakePool.prototype.connect = originalConnect;
+  }
+});
+
 test('browser task activity queries events with project scope', async () => {
   queries.length = 0;
   const originalConnect = FakePool.prototype.connect;

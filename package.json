@@ -13,7 +13,7 @@
     "nous:worker": "tsx architecture/src/cli/lifecycle-worker.ts",
     "claude:hook:ingest": "tsx architecture/src/cli/claude-hook-ingest.ts",
     "nous:v2:server": "tsx architecture/src/server.ts",
-    "test": "tsx --test architecture/src/**/__tests__/*.test.ts architecture/src/__tests__/guards/*.test.ts \"src/lib/*.test.ts\" \"src/pages/control-room/*.test.ts\"",
+    "test": "tsx --test architecture/src/**/__tests__/*.test.ts architecture/src/__tests__/guards/*.test.ts \"src/lib/*.test.ts\"",
     "security:audit": "tsx scripts/security-audit.ts",
     "security:permissions": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/enforce-file-permissions.ps1",
     "security:permissions:fix": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/enforce-file-permissions.ps1 -Fix",

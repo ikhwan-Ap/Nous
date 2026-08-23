@@ -19,6 +19,12 @@
  */
 
 import type { InspectorSelection } from './shell-design';
+import { describeSessionProgress, describeTaskStatus, type SessionTask } from './work-canvas';
+
+/** Statuses the canvas contract speaks. Anything else drops its row. */
+const KNOWN_STATUSES: ReadonlySet<string> = new Set([
+  'pending', 'in_progress', 'blocked', 'problem', 'done', 'cancelled',
+]);
 
 /** Longest single row value. Beyond this the panel becomes a text dump. */
 const MAX_VALUE = 160;
@@ -112,7 +118,7 @@ export function graphifyNodeSelection(
 ): InspectorSelection | null {
   if (!project) return null;
   return {
-    route: '/graphify',
+    route: '/structure',
     project,
     kind: 'Node',
     id: node.id,
@@ -146,7 +152,7 @@ export function artifactSelection(
   const jobType = text(artifact.jobType);
   const size = count(artifact.sizeBytes);
   return {
-    route: '/artifacts',
+    route: '/evidence',
     project,
     kind: 'Artifact',
     id: artifact.id,
@@ -172,38 +178,45 @@ export function artifactSelection(
   };
 }
 
+/** Priority in human copy. An unrecognised value is dropped, never echoed. */
+const PRIORITY_COPY: Record<string, string> = { low: 'Low', normal: 'Normal', high: 'High' };
+
 /**
- * A selected queue task, from the fields the queue already renders. Evidence
- * and activity are separately fetched project-scoped feeds; neither their
- * contents nor their authority is projected here. The owner session id is
- * deliberately omitted: the panel names no session.
+ * A selected queue task, in the same human copy the canvas speaks.
+ *
+ * Status and progress come from the work-canvas contract so the panel and the
+ * list can never disagree, and an unrecognised token drops its row rather than
+ * leaking a backend enum. Lock state, aggregator case, executor job and
+ * selection id are internal bookkeeping: they name nothing a person acts on,
+ * so they are not projected. Evidence and activity are separately fetched
+ * project-scoped feeds; neither their contents nor their authority appears
+ * here, and the owner session id is deliberately omitted.
  */
 export function taskSelection(
   task: TaskSelectable,
   project: string | null,
 ): InspectorSelection | null {
   if (!project) return null;
-  const index = count(task.stepIndex);
-  const total = count(task.stepTotal);
+  // Asked WITHOUT currentStep: the status line prefers a running step, and the
+  // Step row already carries that. An unknown token yields no row at all.
+  const status = KNOWN_STATUSES.has(task.status)
+    ? describeTaskStatus({ status: task.status } as SessionTask).line
+    : null;
   return {
-    route: '/tasks',
+    route: '/',
     project,
     kind: 'Task',
     id: task.id,
     rows: rows([
       ['Instruction', task.instruction],
-      ['Status', task.status],
-      ['Priority', task.priority],
+      ['Status', status],
+      ['Priority', PRIORITY_COPY[task.priority] ?? null],
       ['Agent', task.assignedAgentName],
-      ['Lock', task.lockStatus],
-      ['Lock expires', task.lockExpiresAt],
       ['Step', task.currentStep],
-      // Half a count is not a count: "2 / —" would read as a known total.
-      // Compared against null, not truthiness — step 0 of 5 is real progress.
-      ['Progress', index !== null && total !== null ? `${index} / ${total}` : null],
-      ['Aggregator case', task.aggregatorCaseId],
-      ['Executor job', task.executorJobId],
-      ['Selection', task.selectionId],
+      // Half a count is not a count: a known index with an unknown total would
+      // read as real progress. Step 0 of 5 is legitimate, so the contract
+      // compares against null rather than truthiness.
+      ['Progress', describeSessionProgress(task as SessionTask)],
     ]),
   };
 }

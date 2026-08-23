@@ -1,19 +1,15 @@
 import { useEffect } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from '@/lib/queryClient';
 import { Layout } from '@/components/layout/Layout';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
-import { DashboardPage } from '@/pages/DashboardPage';
+import { WorkPage } from '@/pages/WorkPage';
 import { HealthPage } from '@/pages/health';
 import { AlertsPage } from '@/pages/alerts';
-import { StoragePage } from '@/pages/storage';
 import { GraphifyPage } from '@/pages/graphify';
 import { ArtifactsPage } from '@/pages/artifacts';
 import { SmokePage } from '@/pages/smoke';
-import { ControlRoomPage } from '@/pages/control-room';
-import { ChatPage } from '@/pages/ChatPage';
-import { TasksPage } from '@/pages/tasks';
 import NotFound from '@/pages/NotFound';
 import { useAppStore } from '@/stores/appStore';
 import { useAuthStore } from '@/stores/authStore';
@@ -60,16 +56,17 @@ function BootstrappedApp() {
         <ErrorBoundary>
           <Routes>
             <Route element={<Layout />}>
-              <Route path="/" element={<DashboardPage />} />
-              <Route path="/chat" element={<ChatPage />} />
-              <Route path="/tasks" element={<TasksPage />} />
+              <Route path="/" element={<WorkPage />} />
+              <Route path="/evidence" element={<ArtifactsPage />} />
+              <Route path="/structure" element={<GraphifyPage />} />
+              {/* Retained secondary surfaces: deep-linkable, out of the main flow. */}
               <Route path="/health" element={<HealthPage />} />
               <Route path="/alerts" element={<AlertsPage />} />
-              <Route path="/storage" element={<StoragePage />} />
-              <Route path="/graphify" element={<GraphifyPage />} />
-              <Route path="/artifacts" element={<ArtifactsPage />} />
-              <Route path="/smoke" element={<SmokePage />} />
-              <Route path="/control-room" element={<ControlRoomPage />} />
+              <Route path="/checks" element={<SmokePage />} />
+              <Route path="/tasks" element={<Navigate replace to="/" />} />
+              <Route path="/artifacts" element={<Navigate replace to="/evidence" />} />
+              <Route path="/graphify" element={<Navigate replace to="/structure" />} />
+              <Route path="/smoke" element={<Navigate replace to="/checks" />} />
               <Route path="*" element={<NotFound />} />
             </Route>
           </Routes>

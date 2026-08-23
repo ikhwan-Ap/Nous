@@ -75,7 +75,7 @@ test('next safe action reads lifecycle tasks, not browser adapter tasks, and off
 
 test('quiet lifecycle state offers evidence review', () => {
   const action = nextSafeAction({ health: { status: 'ok' }, alerts: [], lifecycle: ready([]) });
-  assert.equal(action.to, '/artifacts');
+  assert.equal(action.to, '/evidence');
 });
 
 test('lifecycle task summary uses byStatus aggregates, not capped open list', () => {

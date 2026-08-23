@@ -319,11 +319,16 @@ test('the graphify page renders no raw HTML, no iframe, and no Tree HTML surface
   }
 });
 
-test('the graphify page keeps the header h1 and states its non-authoritative standing', () => {
+test('the structure page owns one heading and states its non-authoritative standing', () => {
+  // The shell route header was removed in v14, so the page owns its heading.
   const source = readPage();
-  assert.doesNotMatch(source, /<h1[\s>]/, 'the shell header owns the document h1 for /graphify');
-  assert.ok(source.includes('structure-only and read-only'));
-  assert.ok(source.includes('non-authoritative'));
+  assert.equal((source.match(/<h1[\s>]/g) ?? []).length, 1, 'the page must own exactly one <h1>');
+  // The boundary must still be stated in copy a person reads, whatever wording
+  // carries it: structure hints are never acceptance proof.
+  assert.match(source, /Never proof|non-authoritative/i,
+    'the page must state that structure is not proof');
+  assert.match(source, /remains the authority|read-only/i,
+    'the page must name where authority actually lives');
 });
 
 test('the graph canvas is destroyed on project change and unmount, and is not a bare canvas', () => {
