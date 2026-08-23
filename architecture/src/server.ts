@@ -35,6 +35,7 @@ import { routeProjectImport } from './routes/project-import-routes.js';
 import { routeEvents } from './routes/events-routes.js';
 import { routeLifecycle } from './routes/lifecycle-routes.js';
 import { readLifecycleOverview } from './lib/lifecycle/overview.js';
+import { readRecentWork } from './lib/lifecycle/recent-work.js';
 import { ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger } from './lib/events/index.js';
 import { ensureBrowserSelectionsTable, cleanupOldSelections } from './lib/browser/index.js';
 import { ensureBrowserTasksTable, reconcileStaleLocks } from './lib/browser-tasks/index.js';
@@ -423,6 +424,7 @@ const server = createServer((req, res) => {
     activeProjectSlug,
     isKnownProject,
     readOverview: (input) => readLifecycleOverview(input, { databaseUrl: env.NOUS_DATABASE_URL }),
+    readRecentWork: (input) => readRecentWork(input, { databaseUrl: env.NOUS_DATABASE_URL }),
   })) return;
   if (await routeGovernanceData(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
