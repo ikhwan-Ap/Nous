@@ -18,12 +18,20 @@
 --
 --  2. SUPERSEDED CANONICAL POINTERS ARE ORPHANED. 2026-08-24 retires a prior
 --     pointer version to lifecycle_state='superseded', but the retention
---     candidate SELECT only looks at 'generated'. A superseded pointer's bytes
---     are consequently retained forever. They become candidates here under an
+--     candidate SELECT only looks at 'generated', so a retired row never
+--     reaches a terminal retention state — it sits in 'superseded' forever
+--     with no explicit disposition. It becomes a candidate here under an
 --     EXPLICIT class policy (see retention_class below) rather than by
---     widening the generated-only predicate, because a superseded pointer is
---     collectable for a different reason than an expired intermediate: it was
+--     widening the generated-only predicate, because a superseded pointer
+--     qualifies for a different reason than an expired intermediate: it was
 --     replaced, not aged out.
+--
+--     SCOPE: this bounds METADATA lifecycle, not payload bytes. Supersession
+--     is the same canonical pointer with a changed digest, so the new version
+--     overwrote the old bytes IN PLACE and both rows name one file. There are
+--     no distinct predecessor bytes to reclaim, and the live-occupancy check
+--     in the retention worker's reference probe is what keeps that shared
+--     file from being unlinked out from under the current version.
 --
 --  3. NO TOMBSTONE. After the janitor unlinks the bytes, the registry row
 --     keeps `path` and `digest` pointing at content that no longer exists,
