@@ -1,10 +1,10 @@
 # Nous — Active Product Plan
 
-- **Status:** P0/P0.5, G1.5, G2, and bounded F1 are accepted; W/E1 and E5 have reviewed integrated slices with real PostgreSQL proof; orientation delivery and the adaptive D0 website shell are integrated; parent W/E1/E5 and website acceptance remain open at their recorded ceilings
+- **Status:** P0/P0.5, G1.5, G2, and bounded F1 are accepted; W/E1 and E5 have reviewed integrated slices with real PostgreSQL proof; E2 claim anchors, decision authority contracts, and the logic-only E3 admission gate are integrated; the v14 D0 orchestration workspace and its adaptive modes are integrated with acceptance open; parent W/E1/E3/E4/E5, knowledge, context, host controls, and release acceptance remain open at their recorded ceilings
 - **Updated:** 2026-08-23
 - **Repository:** `D:\App\laragon\www\JS-Project\hermes`
 - **Released baseline:** `89dc450` on `main`
-- **Current pushed product checkpoint:** `ded2026` on `fix/workspace-regressions`; the compact recovery ledger records the exact full SHA and remaining parent-lane ceilings
+- **Current pushed product checkpoint:** `381da040e28fd7f9fe5606ecffe195bce793010b` on `fix/workspace-regressions`; this plan and Git ancestry state the current checkpoint directly, while the compact recovery ledger records remaining parent-lane ceilings only and may lag the branch head
 - **Development branch:** `fix/workspace-regressions`
 - **Achieved history:** [`achieved-2026-08-19-nous-stable-mvp-history.md`](./achieved-2026-08-19-nous-stable-mvp-history.md)
 - **Flow audit:** `projects/hermes/runtime/evidence/lifecycle-mvp/flow-audit-2026-08-20/NOUS_END_TO_END_FLOW_AUDIT.md`
@@ -171,8 +171,8 @@ registered/selected project
 RESUME CHECKPOINT
 website or host selects project + checkpoint
   → validate local resume intent
-  → launch/bind Claude Code at the registered project root
-  → SessionStart delivers the precomputed bounded resume
+  → launch/bind the selected registered harness adapter at the project root
+  → the adapter delivers the precomputed bounded continuation
   → revalidate plan/task, decisions, blockers, evidence, repository, and digest
   → current: continue from next safe action
      stale/conflict/unavailable: orient and discuss instead of auto-running
@@ -181,7 +181,7 @@ website or host selects project + checkpoint
 
 Missing, stale, blocked, or rejected checkpoints do not prevent fresh-start orientation. Starting fresh does not erase project history; current authority may still be surfaced as context, while the user may explicitly reformulate the outcome and supersede old plans through normal lifecycle decisions.
 
-The first control-room UX is the existing local website, not Tauri. A Resume action submits only project/checkpoint/state-digest intent to a tightly bounded local launcher. The backend chooses the fixed Claude Code executable and registered root; callers cannot supply arbitrary commands, executables, paths, environment, model/provider configuration, or credentials. Claude Code owns execution. Hooks do not spawn processes: SessionStart binds and delivers resume, while other hooks remain bounded sensors. Tauri is considered only after the website flow and lifecycle are accepted.
+The first orchestration UX is the existing local website, not Tauri. A Continue action submits only trusted project/run/checkpoint/state-digest intent to the selected registered adapter. The H0 local host will own fixed adapter launch semantics and the registered root; callers cannot supply arbitrary commands, executables, paths, environment, model/provider configuration, or credentials. The harness owns its native execution internals. Hooks do not spawn processes: adapter-specific startup hooks may bind and deliver prepared continuation, while other hooks remain bounded sensors. Tauri is considered only after the website flow and lifecycle are accepted.
 
 ### 3.4 Shared candidate-to-knowledge lifecycle
 
@@ -226,13 +226,13 @@ Only affected records are redispatched for structured revision through the selec
 - **Live repo/runtime/tests:** final authority for current implementation claims.
 - **Graphify:** current source structure only; never business meaning, decisions, or PASS proof. Detail: [`NOUS_CONTEXT_AND_CACHE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md).
 - **Memory:** bounded continuity and authority pointers; never a second knowledge store. Detail: [`NOUS_MULTI_PROJECT_CONTINUITY.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_MULTI_PROJECT_CONTINUITY.md).
-- **Reference-host execution:** Claude Code natively transports frozen capsules through Agent/Workflow and returns bounded structured results through the trusted-host contract. A second coding-CLI adapter is deferred until after lifecycle acceptance, Tauri, and CLI detection.
+- **Nous orchestration and continuity:** owns canonical project/run/task/session identity, work DAGs, lifecycle transitions, checkpoints, evidence, and bounded context across harness changes. Canonical Nous session/execution IDs are distinct from adapter-native process, session, and worker handles; the current Claude reference mapper still uses native `session_id` directly, so generic identity mapping remains open under H0.
+- **Harness adapters (H0 target):** will translate bounded capabilities for an installed coding harness—start, live input, optional native resume, events, and cancel/stop. Current code proves Claude Code hook ingestion and bounded startup delivery only; generic launch/input/resume/cancel transport remains open. Claude Code is the first proven reference, not the product boundary; other harnesses may later implement the same capability contract.
 - **Deterministic validator/store:** owns schema, bounds, redaction, project binding, identity, provenance, dependencies, and allowed publication transitions.
-- **Hooks:** bounded sensors and delivery only; no evidence-body read, coding-CLI dispatch, Graphify build, or broad scan.
-- **SessionStart:** reads a precomputed orientation; it never analyzes the project.
-- **Policy and host permissions:** final enforcement. Knowledge can narrow handling or raise risk, never broaden permission or lower risk.
-- **Coding CLI host (Claude Code first):** owns its agent/model runtime, credentials, native tools, permissions, cancellation, worktrees, and adapter invocation.
-- **UI/Tauri:** later consumer of the same APIs; never another authority.
+- **Hooks:** bounded sensors and delivery only; no evidence-body read, Graphify build, broad scan, or independent orchestration authority.
+- **Adapter startup delivery** (Claude Code: `SessionStart`): reads a precomputed orientation; it never analyzes the project.
+- **Harness runtime and permissions:** the selected harness owns its model loop, credentials, native tools, permissions, private session state, and process-level cancellation semantics; Nous never reimplements those internals.
+- **Local host transport:** web/dev uses the local Nous backend; Tauri uses a desktop transport over the same adapter contract. Both may host the selected harness process for Nous, but neither becomes a second lifecycle authority.
 - **Omni:** historical default-off experiment only; excluded from the target architecture and native token saver, pending a dedicated safe cleanup decision.
 
 ## 5. Ratified overall lifecycle flow
@@ -242,7 +242,7 @@ This is the shared top-level journey for both greenfield and existing projects. 
 ```text
 1. User states an idea, problem, change, or desired outcome
    ↓
-2. Claude Code identifies the target project and orients from current Nous state
+2. Nous binds the target project and orients the selected coding harness from current lifecycle state
    ↓
 3. Existing project? Revalidate PRD, plan, decisions, blockers, evidence, and checkpoint
    Greenfield? Run bounded discovery with the user
@@ -253,13 +253,13 @@ This is the shared top-level journey for both greenfield and existing projects. 
    ↓
 6. User ratifies product direction and authority-bearing decisions
    ↓
-7. Claude Code prepares the plan, task DAG, scopes, dependencies, and acceptance
+7. Nous prepares and owns the plan, task DAG, scopes, dependencies, and acceptance
    ↓
-8. `orchestrate` validates the host-supplied structure; it does not execute
+8. `orchestrate` validates the lifecycle-bound structure; it does not execute
    ↓
 9. A generation- and dependency-bound task capsule is frozen
    ↓
-10. Claude Code dispatches Agent/Workflow/subagents and owns execution
+10. The selected harness adapter executes the bounded work with its native runtime
    ↓
 11. A bounded structured result and evidence pointers return through `submit_result`
    ↓
@@ -271,7 +271,7 @@ This is the shared top-level journey for both greenfield and existing projects. 
 14. Acceptance not met? Keep work open/blocked with the next safe action
     Acceptance met? Record the atomic achievement/checkpoint transition
    ↓
-15. SessionStart delivers one precomputed bounded resume to the next Claude Code session
+15. The adapter delivers one precomputed bounded resume to the next harness session
    ↓
 16. The next session revalidates current state and continues from the active project
 ```
@@ -335,7 +335,7 @@ Historical copies under `.claude/worktrees/*` are not production source and neve
 
 ## 8. Current program order and implementation DAG
 
-`89dc450` remains the released baseline on `main`; `58b5e3b6bb394bc0a620292a3deb293b41bfe8a7` is the latest pushed product checkpoint before this plan checkpoint on `fix/workspace-regressions`. The recovery ledger records the current branch head and exact fan-out base. Later work cannot rewrite or retroactively downgrade either checkpoint's recorded evidence.
+`89dc450` remains the released baseline on `main`; `381da040e28fd7f9fe5606ecffe195bce793010b` is the latest pushed product checkpoint on `fix/workspace-regressions`, with `c296e20d499004cd021269922c417d77bd1df4b0` (H0 prerequisites), `08251edaf69061f2b9e6df4a201871982f97392b` (E3 admission gate), `487b0917061fccee400491f51f82ce15a0b82f6c` (bounded recent work), and `58b5e3b6bb394bc0a620292a3deb293b41bfe8a7` (control room) as earlier checkpoints in that ancestry. Git ancestry is the authority for both; the recovery ledger is recovery metadata that may lag the branch head. Later work cannot rewrite or retroactively downgrade either checkpoint's recorded evidence.
 
 Status vocabulary is evidence-sensitive:
 
@@ -344,7 +344,7 @@ Status vocabulary is evidence-sensitive:
 - **`[o] operator-gated`** — code is ready but activation requires an explicit human decision;
 - **`[ ] open`** — required implementation or evidence is absent.
 
-Current accepted capabilities are D1, D5, D6, D7, K0, and bounded F1. W/E1, orientation delivery, and control-room v1 are integrated sub-slices with explicit remaining ceilings; D2 and D4 remain operator-gated, while D11 and K1–K4 remain open. The Definition of Done owns criterion-level detail.
+Current accepted capabilities are D1, D5, D6, D7, K0, and bounded F1. W/E1, orientation delivery, and the v14 orchestration workspace are integrated sub-slices with explicit remaining ceilings; D2 and D4 remain operator-gated, while D11 and K1–K4 remain open. The Definition of Done owns criterion-level detail.
 
 | Order | Lane | State | Outcome |
 |---:|---|---|---|
@@ -355,20 +355,21 @@ Current accepted capabilities are D1, D5, D6, D7, K0, and bounded F1. W/E1, orie
 | 4 | **G1.5 — Acceptance honesty hardening** | **APPROVED; RELEASE PIN PENDING** | Separate real-PostgreSQL proof from logic/mock suites, verify applied schema, reject migration-order cycles, and fail closed on concurrent/local-cluster cleanup hazards. The harness is independently reviewed; acceptance is not durable release history until curated into a reviewed checkpoint commit. |
 | 5 | **F0/K0 — Safety, contracts, trustworthy-source foundation** | **`[x] integrated`** | Frozen v1 contracts, authority prerequisites, and verified project-bound source promotion exist; this is foundation only, not a knowledge store or semantic executor. |
 | 6 | **G2 — Live PostgreSQL submission proof** | **APPROVED; RELEASE PIN PENDING** | Real registration/resolve/submit/append, stale-generation rejection, one-winner coordinator lease contention, and schema/migration parity are proven on the isolated cluster and independently reviewed (Task #305). This proves lifecycle persistence only; it does not prove native host execution, and it is not durable release history until curated into a reviewed checkpoint commit. |
-| 7 | **F1 — Native Claude Code host proof** | **ACCEPTED WITH BOUNDED CEILING (Task #319)** | One genuine Claude Code host-produced receipt traversed the production dispatch, registration, fenced result, event, and projection path on checkpoint `ead4b22190a20c8a43d10881869480d19d99180d`; independent review returned Spec PASS / Quality APPROVED. `hostAgentId` was validated at the dispatch seam but is not persisted, and registration's `runId` comparison is self-referential. Hook activation remains a separate explicit operator gate. |
-| 8 | **W/E1 — Workspace and artifact identity slices** | **REVIEWED INTEGRATED SLICES; PARENT ACCEPTANCE OPEN** | Through `e3fc322`, Nous has minimal lazy bootstrap, raw-byte SHA-256/size identity, canonical-pointer lineage, artifact event integrity, and separate operation/run receipt identity. Guarded PostgreSQL acceptance applied 25 migrations and passed 9/9 suites. Full W crash-recovery/publication behavior and remaining E1 correction/tombstone/retention acceptance stay open. |
-| 9 | **O0 — Orientation projection delivery** | **INTEGRATED; END-TO-END PROOF OPEN** | Checkpoint `8c9182c` ships the one-shot projection worker and file-only SessionStart adapter. A single guarded DB-produced projection → genuine host delivery run remains required. |
-| 10 | **K1 — Existing-document eligibility and durable jobs** | **BLOCKED BY E1 CLOSURE + F1** | Deterministically decide what may receive bounded host-owned semantic work; ineligible input creates no dispatch. |
-| 11 | **K2 — Native semantic capsule and batch review** | **BLOCKED BY K1 + F1** | Use the proven Claude Code host flow for bounded typed candidate work and deterministic validation; no Nous model/provider policy. |
+| 7 | **F1 — Reference-harness proof** | **ACCEPTED WITH BOUNDED CEILING (Task #319)** | One genuine Claude Code-produced receipt proved the generic dispatch, registration, fenced result, event, and projection path on checkpoint `ead4b22190a20c8a43d10881869480d19d99180d`; independent review returned Spec PASS / Quality APPROVED. This proves one adapter path, not a Claude-only product boundary. `hostAgentId` was validated at the dispatch seam but is not persisted, and registration's `runId` comparison is self-referential. Hook activation remains a separate explicit operator gate. |
+| 8 | **W/E1/E2 — Workspace and evidence foundations** | **REVIEWED INTEGRATED SLICES; PARENT ACCEPTANCE OPEN** | Nous has minimal lazy bootstrap, raw-byte SHA-256/size identity, canonical-pointer lineage, operation/run receipts, retention/tombstones, and bounded claim anchors. Full W crash-recovery/publication and E3/E4 authority/confidentiality acceptance stay open. |
+| 9 | **O0 — Orientation projection delivery** | **INTEGRATED; FULL COMPILER OPEN** | The one-shot projection worker and file-only SessionStart adapter deliver bounded orientation. Native resume is optional: Nous continuity carries only current goals, decisions, tasks, evidence pointers, checkpoints, and next action—not a copied full transcript or private harness state. |
+| 10 | **K1 — Existing-document eligibility and durable jobs** | **BLOCKED BY EVIDENCE AUTHORITY + F1** | Deterministically decide what may receive bounded semantic work; ineligible input creates no adapter dispatch. |
+| 11 | **K2 — Harness-neutral semantic capsule and batch review** | **BLOCKED BY K1 + F1** | Send one bounded typed candidate capsule through the selected adapter and deterministically validate the result; no Nous model/provider policy. |
 | 12 | **K3 — Canonical lifecycle and invalidation** | **BLOCKED BY K2 + D + E5** | Publish/version/correct/supersede/invalidate independently addressable records. |
 | 13 | **K4 — Truth resolution and bounded consumers** | **BLOCKED BY K3** | Serve knowledge to answers/orientation/capsules with deterministic fallback before activation. |
-| 14 | **F2 — Curated lifecycle checkpoint** | **BLOCKED BY K4 + F1** | Local tests/build, isolated PostgreSQL, native proof, shadow corpus, review, exact-file curation. |
-| 15 | **D0 — Redesigned local control room** | **ADAPTIVE WEBSITE SHELL INTEGRATED; PRODUCT ACCEPTANCE OPEN** | Through `788fb94`, Nous has truthful backend availability, Dashboard/Storage/Artifacts and React-Cytoscape surfaces, a compact workspace/tool tree, contextual header, existing-route adaptive canvas, and a canvas-level read-only inspector. Per-item selection, trusted host dispatch/mini-chat, interactive CDP control, and full website operator-flow acceptance remain open. |
-| 16 | **D1 — Tauri operator shell** | **AFTER WEBSITE ACCEPTANCE** | Package the accepted control room and add bounded process health, project registration, trusted environment/CLI detection, and local notifications over the same APIs. |
-| 17 | **D2 — CLI detector** | **AFTER TAURI ACCEPTANCE** | Detect coding CLI availability/capability without invoking inference or reading provider, account, credential, or model configuration. |
-| 18 | **P1 — Cross-CLI portability** | **AFTER CLI DETECTOR; POST-MVP** | Prove one second coding-host adapter against the accepted Claude Code lifecycle contract while the host retains execution ownership. |
-| 19 | **R0 — Release closure** | **BLOCKED BY REQUIRED MVP SURFACES** | Run local-only acceptance, packaging, full static/runtime gates, secrets scan, independent review, and curated current documentation. |
-| 20 | **O1 — Omni cleanup / rebrand** | **SEPARATE / LATER** | Audit and safely remove obsolete Omni target-architecture claims/code without rewriting historical evidence; product-facing rename remains an independent decision. |
+| 14 | **F2 — Curated lifecycle checkpoint** | **BLOCKED BY K4 + F1** | Local tests/build, isolated PostgreSQL, adapter proof, shadow corpus, review, exact-file curation. |
+| 15 | **D0 — Orchestration workspace** | **V14 BASE + ADAPTIVE MODES INTEGRATED; ACCEPTANCE OPEN** | The website is the first presentation of Nous-owned runs, tasks, lifecycle, evidence, Graphify, and continuity. The v14 shell (`39e2a59`) and adaptive workspace modes (`381da04`) are integrated: dashboard/control-room framing is removed and controls stay capability-gated until the local adapter path is wired. Website acceptance, H0 harness controls, and interactive CDP remain open; no Tauri packaging is implied. |
+| 16 | **H0 — Local harness controls** | **PREREQUISITE SLICES INTEGRATED; TRANSPORT OPEN PENDING WEBSITE ACCEPTANCE** | Target one trusted local adapter contract for starting work, continuing a live process, optional native resume, bounded input/events, and stop/cancel. Two prerequisites landed at `c296e20`: submission identity now rejects a malformed supplied `runId`, and the Claude `SessionStart` durable payload omits raw `cwd` and `model`, keeping `cwd` as a transient input for changed-path hashing only. Generic launch/input/resume/cancel transport and parent-child run persistence remain open, so H0 is not complete; supplied-`runId` binding to the stored active row stays `submit_result`'s `run_not_current` check. Nous owns continuity; full transcript capture is neither required nor permitted. |
+| 17 | **D1 — Tauri operator shell** | **AFTER H0 WEB/DEV CONTRACT** | Package the same accepted UI and local adapter contract in Tauri; add bounded process health, project registration, and local notifications without redefining lifecycle authority. |
+| 18 | **D2 — Harness detector** | **PARALLEL AFTER H0 CONTRACT FREEZE** | Detect installed coding harnesses and bounded capabilities without inference or reading provider, account, credential, or model configuration. |
+| 19 | **P1 — Cross-harness portability** | **AFTER DETECTOR** | Prove one second adapter against the Nous lifecycle/continuity contract. Harness-specific runtime internals stay behind the adapter; the product contract remains vendor-neutral. |
+| 20 | **R0 — Release closure** | **BLOCKED BY REQUIRED MVP SURFACES** | Run local-only acceptance, packaging, full static/runtime gates, secrets scan, independent review, and curated current documentation. |
+| 21 | **O1 — Omni cleanup / rebrand** | **SEPARATE / LATER** | Audit and safely remove obsolete Omni target-architecture claims/code without rewriting historical evidence; product-facing rename remains an independent decision. |
 
 ### 8.1 P0 executable capsule order
 
@@ -386,17 +387,18 @@ P0 does not design an adapter framework or retain a replacement gateway. Cross-C
 The ratified architecture is delivered in this strict order; later lanes cannot expand P0/F1 or bypass the isolated persistence gate:
 
 ```text
-G0 P0/P0.5 gateway + dead-history cleanup (accepted worktree checkpoint)
+G0 P0/P0.5 gateway + dead-history cleanup
   → G1.5 acceptance honesty hardening
   → G2 live PostgreSQL submission/lease/generation proof
-  → G1 native Claude Code host/operator proof
+  → F1 one reference-harness proof
   → post-G2 evidence/decision/knowledge/workspace/continuity lanes
   → deterministic context compiler/cache + Graphify/workers
-  → redesigned local control room
-  → Tauri operator shell
-  → CLI detector
-  → optional second host adapter
-  → release closure
+  → D0 orchestration workspace
+  → H0 shared local harness controls
+  ├─→ D1 Tauri packaging
+  ├─→ D2 installed-harness capability detection
+  └─→ P1 second adapter portability proof
+      → release closure
 ```
 
 #### G0 — P0 deletion and LLM-free boundary
@@ -430,19 +432,19 @@ The native Claude Code host proof (Task #319, G1/F1) remains required before the
 
 #### G1 — F1 native Claude Code host proof
 
-One real reference-host path must compose the existing validated seams rather than introduce another executor:
+One real reference-adapter path must compose the existing validated seams rather than introduce another agent runtime:
 
 ```text
-host-supplied validated plan
-  → [target, pending host-verifiable task context]
-  → Claude Code Agent/Workflow execution
+Nous lifecycle-bound plan
+  → bounded, host-verifiable task context
+  → selected harness executes with its native runtime
   → generation/lease/dependency-fenced submit_result
   → immutable lifecycle event
   → one-shot projection/evidence/checkpoint/resume workers
-  → SessionStart delivery and current-state revalidation
+  → bounded continuation delivery and current-state revalidation
 ```
 
-The host produces the receipt and owns Agent/Workflow execution, models, tools, permissions, cancellation, and worktrees. Nous consumes the existing stdin receipt seam, validates/registers/fences it, accepts bounded results, and projects durable state. No lane may add a Nous-side Agent/Workflow spawner.
+The adapter hosts the selected harness and returns a bounded receipt; the harness retains its model loop, tools, permissions, and private session state. Nous validates/registers/fences results and projects durable lifecycle state. Claude Code proved this path first through Agent/Workflow and SessionStart, but those are adapter-specific mechanisms rather than the product contract. No lane may add a second Nous-owned model/tool loop.
 
 The current task-capsule builder and Graphify capsule-hint assembler have no production dispatch caller. Pin that orphan with a guard; do not manufacture a caller. At G1 exit, default to deleting the builders unless the real host proof demonstrates a host-produced capsule identity that Nous can verify. Only then may their digest/scope/dependency checks be folded into result admission. Nous must never invent and self-validate the identity.
 
@@ -464,16 +466,16 @@ All migrations and integrated behavior run only through the guarded fresh local 
 
 1. **E1 — artifact identity, deduplication, repeat runs, supersession, and retention:** reviewed slices through `e3fc322` integrate raw-byte SHA-256 + exact-size identity, project-scoped event integrity, canonical-pointer version lineage, and separate operation/run receipt identity. Guarded PostgreSQL acceptance passed 9/9 suites with 25 migrations. Full E1 remains open for the remaining correction/tombstone/retention acceptance criteria; no partial slice promotes the parent lane. Detail: [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_EVIDENCE_SPEC.md).
 2. **E2 — claim anchors and granular drift:** frozen CommonMark/JSON Pointer/JCS-when-valid/native-symbol selectors, context digest, fail-closed ambiguity, parser-version revalidation. Detail: [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_EVIDENCE_SPEC.md).
-3. **E3 — evidence authority:** producer/proposer/inspector/reviewer/promoter/evaluator separation and Tier A/B/C admission. Detail: [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_EVIDENCE_SPEC.md).
+3. **E3 — evidence authority:** producer/proposer/inspector/reviewer/promoter/evaluator separation and Tier A/B/C admission. The pure admission/closure gate is integrated at `08251ed` (`admitEvidence`, `closeCriterion`, frozen role/tier/verdict vocabularies) with focused tests. It is logic only: no production caller, no persistence dependency, and no acceptance registration. Parent E3 remains open for the promoter transaction, durable persistence, correction lineage, and idempotency. Detail: [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_EVIDENCE_SPEC.md).
 4. **E4 — confidentiality/disclosure:** four storage classes, metadata-default access, deterministic sanitizer derivation, prohibited-body destruction, digest-only stable-MVP browser evidence. Detail: [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_EVIDENCE_SPEC.md).
-5. **E5 — dependency graph/blast radius:** reviewed slices through `ded2026` integrate deterministic bounded traversal, poison-event quarantine, atomic dead-letter/cursor persistence, xid8 settled-watermark protection against out-of-commit-order `BIGSERIAL` visibility, bounded numeric recall, and truthful degraded/halted CLI reporting. Guarded PostgreSQL acceptance passed 10/10 suites with 26 migrations, including 6/6 real concurrency/quarantine assertions. Parent E5 remains open for halt-age escalation, dead-letter retention/keyset continuation, bounded resumable `invalidation_pending`, aggregate digest shortcut, and parser/runner/inspector/sanitizer version invalidation. Detail: [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_EVIDENCE_SPEC.md).
+5. **E5 — dependency graph/blast radius:** reviewed slices integrated through `a69547e` (traversal and quarantine landed at `ded2026`; the settled xid8 watermark extended to the milestone and lifecycle lanes at `a69547e`) provide deterministic bounded traversal, poison-event quarantine, atomic dead-letter/cursor persistence, xid8 settled-watermark protection against out-of-commit-order `BIGSERIAL` visibility, bounded numeric recall, and truthful degraded/halted CLI reporting. Guarded PostgreSQL acceptance passed 10/10 suites with 26 migrations, including 6/6 real concurrency/quarantine assertions. Parent E5 remains open for halt-age escalation, dead-letter retention/keyset continuation, bounded resumable `invalidation_pending`, aggregate digest shortcut, and parser/runner/inspector/sanitizer version invalidation. Detail: [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_EVIDENCE_SPEC.md).
 
 E1 establishes body/identity primitives before E2–E4 promotion. E3 requires E1/E2 inspection contracts. E5 consumes the stable identities from E1–E4 and the decision lane. Independent fixtures may be developed in parallel, but publication/invalidation acceptance follows those dependencies.
 
 #### Post-G2 knowledge and decision lanes (K1–K4 & D)
 
 - **K1 eligibility/jobs:** deterministic accepted-source eligibility, stable project/evidence/digest/class job identity, source recheck, bounded cursor/lease; ineligible input creates no host dispatch.
-- **K2 semantic capsule/review:** the proven native Claude Code host receives one bounded frozen candidate capsule; deterministic validation and grouped review return typed proposals only. No Nous inference/provider/model policy.
+- **K2 semantic capsule/review:** the selected harness adapter receives one bounded frozen candidate capsule; deterministic validation and grouped review return typed proposals only. Claude Code is the proven first adapter, not a required runtime. No Nous inference/provider/model policy.
 - **K3 canonical lifecycle/invalidation:** stable scoped identity, exact duplicate/alias/related/conflict/new classification, referentially atomic composition, correction/merge/split/supersession, freshness facets, and E5 dependency propagation. Detail: [`docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md).
 - **K4 resolver/consumers:** exact project/task/authority-first resolution, task-relevant drift, deterministic fallback, bounded orientation/task consumption, and no similarity authority.
 - **D — decision authority:** append-only Tier A/B/C decision lineage, typed premises, explicit conflict/supersession/revocation, short atomic transaction, and E5 invalidation root. Detail: [`docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md).
@@ -488,11 +490,13 @@ K1 → K2 → K3 → K4 is serial at acceptance boundaries. E1–E4 supply trust
 
 W may begin after G2 but must be green before evidence/Graphify publication claims acceptance. CC waits for K3/D/E5 stable authority records; CACHE waits for deterministic CC parity. K4 consumes CC only after its own exact resolver gate passes.
 
-#### Website and explicit deferrals
+#### Orchestration workspace, local harnesses, and explicit deferrals
 
-The website is last: it consumes accepted PostgreSQL projections for progress/proof, review attention, evidence/knowledge/decision state, checkpoint Fresh Start/Resume, worker/recovery health, and cache observability; it never creates a second authority or accepts arbitrary process/path/provider input. Tauri only packages the accepted website later.
+The website is the first Nous operator surface, not a passive final dashboard. It consumes accepted PostgreSQL projections and talks to one trusted local host adapter for execution controls. Tauri later packages the same UI and adapter contract. Nous owns orchestration, lifecycle continuity, checkpoints, evidence, and bounded context; the selected harness supplies its native model/tool runtime. Hosting a harness process does not create a second runner because Nous does not implement another agent loop.
 
-Before website work, run an early task-surface authority gate:
+`continue` means continue the work, not copy an entire previous session. While a process is live, the adapter may relay input over its active channel. After it stops, native harness resume is optional; otherwise Nous starts a new run from bounded current goals, decisions, task state, evidence pointers, checkpoint, and next action. Private in-memory state and full transcripts are neither required nor ingested.
+
+Before wiring workspace controls, run an early task-surface authority gate:
 - Lifecycle tasks come only from the trusted project-scoped lifecycle projection.
 - `browser_tasks` is a separately labelled optional browser-adapter queue only if its live caller survives audit; it never appears eligible as lifecycle work.
 - Every task, evidence, and activity read must validate trusted session binding and `project_id`.
@@ -532,16 +536,16 @@ The semantic field set is frozen before storage design. DDL and physical indexes
 - `schemaVersion: 1`;
 - separate validated `projectId` and registered `projectSlug`; neither may be coerced into the other;
 - stable record/delta identity, assertion class, domain kind, bounded statement, source/evidence identity and digest, dependencies, governing decision references, state, and predecessor/successor identity;
-- coding-CLI-produced candidates carry adapter/protocol/capsule/result-contract identities; provider, account, API-key, model, and prompt-routing identities are forbidden Nous fields; confidence is metadata only;
+- coding-CLI-produced knowledge candidates carry adapter/protocol/capsule/result-contract identities; provider, account, API-key, model, and prompt-routing identities are forbidden knowledge fields; confidence is metadata only;
 - discovery input classes are `stated | assumed | inferred | unknown | proposed_decision` and deterministically map to `explicit_fact | inference | unknown`; `proposed_decision` maps to `unknown` + `decision_required`, never a ratified decision;
 - at most 64 deltas per checkpoint, 1,000 UTF-8 bytes per normalized statement, 32 dependencies per delta, and 64 KiB for the complete validated checkpoint;
-- forbidden durable fields/values include raw prompt, transcript, source body/quote, coding-CLI request/raw response, internal model/provider/account/API-key metadata, stdout, stderr, secret, credential, token, broad machine path, or current-PASS claim;
+- forbidden durable knowledge fields/values include raw prompt, transcript, source body/quote, coding-CLI request/raw response, internal model/provider/account/API-key metadata, stdout, stderr, secret, credential, token, broad machine path, or current-PASS claim. The Claude `SessionStart` mapping stopped persisting optional `model` and raw `cwd` at `c296e20`, retaining source plus optional `permissionMode`; `cwd` remains a transient hook input used only to resolve and hash changed paths. Remaining H0 transport work must hold that boundary for every new durable field;
 - no knowledge payload is stored in `memory_records`, `lifecycle_projection_state`, or dormant `decision_candidates`; K3 must use a separate bounded projection/history without generic raw `content` columns.
 
 ### 9.3 First-release source and inference boundaries
 
 - K1 eligibility, outside this sprint, begins only with current project-bound canonical evidence classes for accepted discovery checkpoints, PRD/requirement, architecture, schema/API contract, and ratified decision records. Live source bodies and Graphify output are not free-form semantic evidence; Graphify remains a digest-bound structural hint. Each class needs an explicit event and source recheck before a coding-CLI capsule may be dispatched.
-- K2 first reuses the accepted native Claude Code reference flow: one frozen bounded capsule goes through Agent/Workflow dispatch, and one bounded structured result returns through `submit_result`. Nous defines no inference runner and no provider, account, API-key, model, alias, lineup, routing, refusal, or model-retry policy. Timeout, cancellation, capsule identity, result bounds, and deterministic validation remain host/lifecycle concerns.
+- K2 first reuses the accepted reference-adapter flow: one frozen bounded capsule goes through the selected harness's native execution mechanism, and one bounded structured result returns through `submit_result`. Nous defines no model/tool runner and no provider, account, API-key, model, alias, lineup, routing, refusal, or model-retry policy. Timeout, cancellation, capsule identity, result bounds, and deterministic validation remain adapter/lifecycle concerns.
 - Semantic candidate production is host-owned work; review is rendered through justified authority/evidence boundaries and a lifecycle skill procedure. Publication mutation remains a trusted PM/host lifecycle transition. The current 12-contract MCP catalog is audited under [`NOUS_MULTI_PROJECT_CONTINUITY.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_MULTI_PROJECT_CONTINUITY.md) §8 and may shrink; no knowledge work may preserve or add a facade without a live caller and acceptance. A second coding-CLI adapter is deferred until after lifecycle acceptance, Tauri, and the CLI detector.
 - PostgreSQL owns committed authority; deterministic validation owns admissibility. A rejected transition never reaches PostgreSQL, and a failed transaction exposes no partial authority.
 
@@ -623,7 +627,7 @@ A–D, F, and L may be implemented in isolated worktrees/capsules; overlapping s
 
 ### 10.1 Mandatory checkpoint-wave execution
 
-**Fan-out base rule:** use the full pushed integration SHA recorded in `.superpowers/sdd/progress.md`; never infer it from prose or a dirty working tree. Product source must not remain uncommitted between waves; reviewed green slices are committed and pushed promptly so independent lanes can consume them. Push to the working branch is a durability checkpoint, not merge, release, deployment, or acceptance.
+**Fan-out base rule:** use the full pushed integration SHA verified from Git ancestry for `fix/workspace-regressions`; never infer it from prose, a dirty working tree, or a recovery ledger that may lag the branch head. Product source must not remain uncommitted between waves; reviewed green slices are committed and pushed promptly so independent lanes can consume them. Push to the working branch is a durability checkpoint, not merge, release, deployment, or acceptance.
 
 Large roadmap phases execute as reviewed checkpoint waves:
 
@@ -669,13 +673,13 @@ The master plan carries the cross-wave checklist; the active wave file carries e
 - [x] G2 live PostgreSQL submission/fencing proof
 - [x] F0/K0 trustworthy-source foundation
 - [x] F1 native-host proof within its recorded ceiling
-- [~] W/E1 reviewed slices through `e3fc322`; parent acceptance open at remaining W recovery and E1 correction/tombstone/retention criteria
-- [~] O0 orientation worker + genuine SessionStart consumption (`fec2d06`); full context compiler remains open
-- [~] D0 adaptive website shell through `788fb94`; per-item context, trusted host dispatch, CDP interaction, and website acceptance remain open
-- [~] E5 traversal/quarantine/watermark slice through `ded2026`; parent acceptance open at the recorded ceilings
-- [ ] E1 closure
-- [ ] E2 claim anchors
-- [ ] E3 evidence authority
+- [~] W/E1 reviewed workspace/artifact slices; parent W publication recovery and full E1 acceptance ceiling remain open
+- [~] O0 bounded orientation delivery; full context compiler remains open
+- [~] D0 v14 orchestration workspace base and adaptive modes integrated at `381da04`; local harness controls, CDP interaction, and website acceptance remain open
+- [~] E5 traversal/quarantine/watermark integrated through `a69547e`; parent acceptance remains open at the recorded ceilings
+- [ ] E1 parent closure
+- [~] E2 claim-anchor implementation integrated; broader evidence-authority acceptance remains open under E3/E4
+- [~] E3 admission/closure gate integrated at `08251ed` as logic only, with no production caller or acceptance registration; promoter transaction, persistence, correction lineage, and idempotency remain open
 - [ ] E4 confidentiality/disclosure
 - [ ] D decision authority completion
 - [ ] E5 parent closure (integrated traversal/quarantine/watermark slice does not close remaining criteria)
@@ -687,12 +691,13 @@ The master plan carries the cross-wave checklist; the active wave file carries e
 - [ ] CACHE compiled-context cache
 - [ ] D8 Graphify acceptance closure
 - [ ] D0 website acceptance
-- [ ] D1 Tauri shell
-- [ ] D2 CLI detector
-- [ ] P1 second host
+- [~] H0 prerequisites integrated at `c296e20` (strict supplied-`runId` validation; `SessionStart` payload free of raw `cwd`/`model`); shared local harness controls, generic launch/input/resume/cancel transport, parent-child run persistence, and bounded activity remain open
+- [ ] D1 Tauri shell over the same adapter contract
+- [ ] D2 harness capability detector
+- [ ] P1 second harness adapter
 - [ ] R0 release closure
 
-`[x]` means the named lane/ceiling is accepted, `[~]` means an integrated partial slice with explicit remaining work, and `[ ]` means open. The detailed checklist for the currently executing wave lives at `.superpowers/sdd/waves/<full-base-sha>/wave.md`; each capsule entry owns its paths, RED/GREEN/integration checks, review state, commit, evidence pointer, and next action. `.superpowers/sdd/progress.md` is the compact snapshot linking this master checklist to that active detail. The control room may project these statuses but never define them.
+`[x]` means the named lane/ceiling is accepted, `[~]` means an integrated partial slice with explicit remaining work, and `[ ]` means open. The detailed checklist for the currently executing wave lives at `.superpowers/sdd/waves/<full-base-sha>/wave.md`; each capsule entry owns its paths, RED/GREEN/integration checks, review state, commit, evidence pointer, and next action. `.superpowers/sdd/progress.md` is the compact snapshot linking this master checklist to that active detail. The orchestration workspace may project these statuses but never define them.
 
 Full operating law: `docs/superpowers/specs/2026-08-21-checkpoint-wave-execution-design.md`.
 

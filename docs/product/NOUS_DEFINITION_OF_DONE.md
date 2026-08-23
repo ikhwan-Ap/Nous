@@ -1,8 +1,8 @@
 # Nous — Living Definition of Done
 
 **Status:** Living acceptance contract
-**Version:** 0.6
-**Updated:** 2026-08-22
+**Version:** 0.7
+**Updated:** 2026-08-23
 **Product intent:** [`NOUS_LIVING_PRD.md`](./NOUS_LIVING_PRD.md)
 **Implementation authority:** tracked [`../plans/NOUS_MASTER_PLAN.md`](../plans/NOUS_MASTER_PLAN.md), with the operator plan path retained only as a compatibility mirror
 **Canonical architecture specifications:**
@@ -69,8 +69,8 @@ The current-status table below is a capability-level acceptance summary subordin
 | D7 — Verified resume | `[x]` | Main-resume publish→project→SessionStart production path live; digest+token+dedup verified |
 | D8 — Graphify source lifecycle | `[~]` | Prepare/publication/reconcile/hint code + unit/PG tests exist; polyglot-profile acceptance and remaining D8 proof (capsule hint consumption, native/integrated gate) remain open |
 | D9 — Historical Omni disposition | `[~]` | Metadata-only v0.7.4 experiment evidence remains valid history; Omni is excluded from target architecture and awaits safe cleanup audit |
-| D10 — Runtime and documentation coherence | `[~]` | Control-room v1 is live-wired at `58b5e3b` with independent endpoint states and bounded existing actions; the current MCP catalog still awaits necessity adjudication and broader website/release acceptance remains open |
-| D11 — Final local acceptance | `[ ]` | UJI EKO production seams and exact recall pass, and the master plan is now tracked; current-plan continuity, a genuine superseded control, integrated orientation delivery, and the remaining release gates are still open |
+| D10 — Runtime and documentation coherence | `[~]` | The v14 orchestration workspace base and adaptive modes are integrated at `381da04`, with projected surfaces wired and unavailable controls kept closed; the current MCP catalog still awaits necessity adjudication and broader website/release acceptance remains open |
+| D11 — Final local acceptance | `[ ]` | UJI EKO production seams and exact recall pass, and the master plan is now tracked; current-plan continuity, a genuine superseded control, the full context compiler, and the remaining release gates are still open |
 | K0 — Knowledge foundation | `[x]` | Frozen v1 contracts, truthful evidence inspection, bounded receipt, atomic project-bound pointer+event promotion, exact replay/conflict rollback, zero-raw durable scan, and guarded isolated PostgreSQL proof passed; later artifact-identity and orientation-receipt migrations are integrated sub-slices, not K1–K4 acceptance |
 | K1–K4 — Evidence-to-knowledge lifecycle | `[ ]` | Post-stable product horizon; eligibility jobs, typed distiller, review/projection, invalidation/retrieval, and project-aware interpretation are not implemented |
 
@@ -109,7 +109,7 @@ All must remain true at every milestone.
 - [ ] Host-specific translation stays in adapters; shared lifecycle policy remains host-neutral.
 - [ ] New hosts add capability/protocol implementations, not forks of lifecycle authority.
 
-## 5. Stable reference product — Claude Code
+## 5. Stable product — harness-neutral lifecycle with Claude Code reference proof
 
 The first complete product horizon is done when D1–D8 and D10–D11 close together. D9 records historical experiment disposition only: Omni remains disabled, is not a target dependency, and may be removed after a safe cleanup audit without rewriting accepted evidence history.
 
@@ -124,7 +124,7 @@ The first complete product horizon is done when D1–D8 and D10–D11 close toge
 
 ### D2 — Durable event and projection authority
 
-- [ ] Supported Claude Code host events map to bounded validated envelopes.
+- [ ] Each supported adapter maps its declared host events to bounded validated envelopes; the completed Claude Code mapping is the first reference proof, not a core requirement for every harness.
 - [ ] Dedicated hook DB/project binding has no developer-DB or hardcoded-project fallback.
 - [ ] Retry appends one effective event and reports dedupe honestly.
 - [ ] Projectors serialize per authority boundary, do not skip ledger rows, and atomically commit state plus cursor.
@@ -138,11 +138,11 @@ The first complete product horizon is done when D1–D8 and D10–D11 close toge
 - [ ] One validated active plan contains requirements, tasks, DAG, capabilities, constraints, review policy, stop conditions, and acceptance.
 - [ ] One coordinator lease owns `(project, plan, run, generation)`; renewal/takeover is row-locked and monotonic.
 - [ ] Each task receives a frozen capsule with declared scope and dependency fingerprints.
-- [ ] Claude Code Agent/Workflow owns spawn, model, permissions, cancellation, and worktree.
+- [ ] The selected harness owns its native model/tool loop, permissions, process cancellation semantics, and isolation; Nous owns canonical orchestration identity and lifecycle.
 - [ ] `submit_result` rejects unknown task, wrong capsule, stale generation/epoch, duplicate conflicting result, or invalid evidence pointer.
 - [ ] Exact retry is inert; cancellation and partial failure remain distinct terminal outcomes.
 
-**Proof:** fake-host races and one native Claude Code run.
+**Proof:** fake-adapter races plus the completed Claude Code reference run; release requires one accepted adapter path, while portability later requires a second heterogeneous adapter.
 
 ### D4 — Evidence-backed achievement
 
@@ -181,16 +181,16 @@ The first complete product horizon is done when D1–D8 and D10–D11 close toge
 
 - [ ] A registered project can enter the canonical lifecycle through fresh orientation/discovery without a checkpoint; a missing, stale, blocked, or rejected checkpoint never blocks this path.
 - [ ] A local website can display project-scoped progress, pending/running/blocked/failed/discussion-required state, checkpoint class, worker health, notifications, and next safe action from bounded PostgreSQL projections; progress is visibly distinct from verification and achievement.
-- [ ] Website Resume submits only project/checkpoint/expected-digest intent to a bounded local launcher; callers cannot supply arbitrary command, executable, root, environment, model/provider setting, or credential.
+- [ ] Website Continue submits only trusted project/run/checkpoint/expected-digest intent to a bounded registered adapter; callers cannot supply arbitrary command, executable, root, environment, model/provider setting, or credential.
 - [ ] Lifecycle task progress comes only from the trusted project-scoped lifecycle projection. Any retained browser-adapter queue is separately labelled, cannot appear eligible as lifecycle work, and applies explicit stale-row retention/disposition.
 - [ ] Task, evidence, and activity reads validate trusted project/binding plus `projectId`; no process-global project switch or task-ID-only lookup can cross projects, and terminal `failed` work is not counted open or resurrected.
-- [ ] Claude Code owns the resumed process and revalidates current repository, plan/task, decisions, blockers, evidence, and state digest before continuing; stale state opens orientation/discussion rather than auto-execution.
-- [ ] Hooks never spawn Claude Code or workers; SessionStart only binds/delivers precomputed resume, and host/website/explicit OS scheduler may invoke the one-shot worker.
+- [ ] Nous supplies bounded current work state; the selected harness revalidates repository, plan/task, decisions, blockers, evidence, and state digest before continuing. Native session resume is optional, and stale state opens orientation/discussion rather than auto-execution.
+- [ ] Hooks never start harnesses or workers; adapter-specific startup delivery only binds/delivers precomputed continuation, and the local host or explicit OS scheduler may invoke one-shot workers.
 - [ ] An open non-running task creates a project-scoped `pause` checkpoint with `maySupportPass: false` before switch; running cross-project work requires a separate session.
 - [ ] A production worker derives bounded resume input from current projected authority and checkpoint metadata without reading raw checkpoint content.
 - [ ] Publication identity binds project, rendered digest, source-state digest, and renderer/publication version.
 - [ ] Projector recomputes the summary digest before accepting state.
-- [ ] SessionStart preserves the normal host-session event.
+- [ ] Adapter startup delivery (Claude Code: `SessionStart`) preserves the normal host-session event.
 - [ ] Full disclaimer plus summary is exactly counted and never exceeds 1,500 tokens.
 - [ ] Final context is rendered before a delivery identity is consumed.
 - [ ] Each `(project, session, digest)` emits at most once; dedupe, corruption, or DB failure emits empty stdout.
@@ -220,7 +220,7 @@ The first complete product horizon is done when D1–D8 and D10–D11 close toge
 
 ### D10 — Runtime and documentation coherence
 
-- [ ] React supports the local website control room without dependency on removed legacy static dashboard paths; Tauri remains optional later packaging over the same APIs/projections.
+- [ ] React supports the local orchestration workspace without removed dashboard paths; web/dev and later Tauri use the same lifecycle and harness-adapter semantics without creating another state model.
 - [ ] Retained JSON APIs match frontend contracts.
 - [ ] Optional CDP accepts only controlled provenance and explicit targets; actions are session/target/origin-bound, scoped, expiring, cancellable, and persist digest-only evidence. Thin Telegram transport remains default-off.
 - [ ] Provider/account/model discovery, aliases/lineups/selection/routing, direct inference, provider URLs/API keys, branded/OpenAI-compatible gateways, and neutral compatibility wrappers are absent from Nous-owned runtime, UI, contracts, and configuration.
@@ -286,7 +286,7 @@ This horizon starts only after the stable checkpoint is recoverable. It is not r
 
 ### K4 — Bounded consumption and project-aware interpretation
 
-- [ ] SessionStart injects only a precomputed bounded orientation projection; it performs no evidence scan, Graphify build, distillation, or model call.
+- [ ] Adapter startup delivery (Claude Code: `SessionStart`) injects only a precomputed bounded orientation projection; it performs no evidence scan, Graphify build, distillation, or model call.
 - [ ] Task capsules retrieve exact project/task/authority links first and enforce item/token caps; stale, unknown, or unrelated records are excluded or labeled for revalidation.
 - [ ] Mission interpretation may consume current validated project knowledge, but deterministic universal safety rules, facade policy, lifecycle authority, and host permissions remain final.
 - [ ] Missing, stale, malformed, low-confidence, or unavailable project knowledge falls back to deterministic behavior and cannot broaden permission or downgrade risk.
@@ -430,3 +430,4 @@ Each update must:
 | 0.4 | 2026-08-20 | Accepted K0 contracts and isolated PostgreSQL promotion proof separately from future K1–K4; fixed deterministic lifecycle execution as a host-scheduled one-shot CLI; recorded removal of the branded proxy/account runtime, exact 12-contract settings alignment, and truthful remaining UJI corpus/hook blockers. |
 | 0.5 | 2026-08-20 | Added pending acceptance for evidence/knowledge/decision isolation, deterministic context compiler and L1/L2 cache, lazy workspace/runtime publication, website-first packaging order, historical-only Omni cleanup, and complete provider/model gateway removal; replaced fixed MCP-count acceptance with caller-backed minimal-surface gates. |
 | 0.6 | 2026-08-21 | Restated D8 as implemented/tested Graphify components with open release/acceptance, without master-plan G2 shorthand or G0–G2 accepted claims. |
+| 0.7 | 2026-08-23 | Restated the stable horizon as harness-neutral with Claude Code as reference adapter proof; neutralized adapter startup delivery wording, refreshed the D10 workspace status to the v14 review slice, and corrected the D11 open ceiling to the full context compiler. |

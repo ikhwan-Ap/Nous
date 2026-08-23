@@ -1,6 +1,6 @@
 # Nous — Living Architecture
 
-Status: living reference, matches `NOUS_LIVING_PRD.md` v0.6 and `NOUS_DEFINITION_OF_DONE.md` v0.6. Canonical detail specifications:
+Status: living reference, matches `NOUS_LIVING_PRD.md` v0.7 and `NOUS_DEFINITION_OF_DONE.md` v0.7. Canonical detail specifications:
 - Multi-project continuity, workspace boundaries, outage, and worker scheduling: [`NOUS_MULTI_PROJECT_CONTINUITY.md`](./NOUS_MULTI_PROJECT_CONTINUITY.md)
 - Evidence deduplication, claim anchors, authority, confidentiality, invalidation, and supersession: [`NOUS_EVIDENCE_SPEC.md`](./NOUS_EVIDENCE_SPEC.md)
 - Multi-project mission interpretation, typed knowledge identity/granularity/freshness, and decision authority: [`NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](./NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md)
@@ -8,7 +8,7 @@ Status: living reference, matches `NOUS_LIVING_PRD.md` v0.6 and `NOUS_DEFINITION
 
 ## Thesis
 
-Nous is a **durable lifecycle and context control plane for agentic software work**. The host (Claude Code today) executes the work. Nous makes it continuable, inspectable, governable, and portable across sessions and hosts without replacing the agent loop, models, tools, permissions, or worktree runtime.
+Nous is a **durable orchestration, lifecycle, and context control plane for agentic software work**. Nous owns canonical work identity and continuity; the selected coding harness executes through a bounded adapter. Claude Code is the first proven reference adapter, not the product boundary. Nous does not replace a harness's model/tool loop, permissions, or private runtime state.
 
 ```
 Intent → ratified plan → bounded task capsules → host-native execution
@@ -19,8 +19,8 @@ Intent → ratified plan → bounded task capsules → host-native execution
 ## Data flow
 
 ```
-Host (Claude Code)
-  │ hooks (fast observers, dedicated database URL)
+Selected harness (Claude Code reference adapter shown today)
+  │ adapter events (fast, bounded, dedicated database binding)
   ▼
 Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   │
@@ -34,7 +34,7 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   │     payload_janitor → expires disposable artifact payloads
   │     graphify_schedule   → prepared fingerprint/digest receipt
   │     graphify_publication → publish bundle, reconcile annotations, advance cursor
-  │     orientation_projection → bounded file projection for SessionStart delivery
+  │     orientation_projection → bounded file projection for adapter startup delivery
   │     main_resume   → current bounded resume slice published to projection
   │     Achievement is not a worker lane: atomic core exists; trusted candidate producer still blocked.
   │
@@ -55,7 +55,8 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
 
 | Layer | Owns | Must not own |
 |---|---|---|
-| Host (Claude Code) | Agent loop, models, native tools, permissions, cancellation, worktrees | Nous persistence or lifecycle policy |
+| Selected coding harness | Native model/tool loop, credentials, permissions, process behavior, and private runtime state | Nous persistence, orchestration identity, or lifecycle policy |
+| Harness adapter/local host | Registered launch semantics, capability translation, bounded event/result transport, native-handle mapping | A second model/tool loop or lifecycle authority |
 | Lifecycle core (`lib/lifecycle/`) | Contracts, validation, identity, authority, safety, freshness | Host-specific execution |
 | PostgreSQL | Immutable events and authoritative operational projections | Raw prompts, transcripts, stdout/stderr, source bodies, secrets |
 | One-shot worker CLI (`cli/lifecycle-worker.ts`, `lib/lifecycle/*-worker.ts`) | Run selected bounded projection, invalidation, workspace_projection, milestone, retention, janitor, Graphify schedule/publication, orientation-projection, and main-resume lanes once; atomic achievement core is not a lane and is not yet fed by a trusted candidate producer | Repetition, scheduling, PM authority, evidence publication/recovery, full context compilation, or unconstrained autonomous work |
@@ -65,8 +66,8 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
 | Graphify (`lib/integrations/graphify.ts`) | Replaceable source structure and freshness | Decisions, memory, or acceptance proof |
 | Omni (`lib/integrations/omni-*.ts`) | Historical default-off experiment pending safe cleanup | Target token saver, production dependency, or lifecycle authority |
 | Browser (`lib/browser/`) | Playwright CDP mechanics, evidence capture | Lifecycle authority or an automatic MCP entitlement |
-| Local website | First projected-state control room and bounded Resume intent | Direct database mutation, arbitrary process launch, or second authority |
-| Tauri shell (later) | Optional packaging of the accepted website experience | First control-room dependency or second backend authority |
+| Local website | First projected-state orchestration workspace and bounded Continue intent | Direct database mutation, arbitrary process launch, or second authority |
+| Tauri shell (later) | Optional packaging of the accepted website experience | First orchestration-workspace dependency or second backend authority |
 
 ## PostgreSQL topology
 
@@ -127,15 +128,15 @@ The existing Omni files and metadata-only v0.7.4 corpus are retained only as acc
 
 Playwright-based CDP is confined to `architecture/src/lib/browser/` (`engine.ts`, `store.ts`, `evidence.ts`, `url-policy.ts`) and is never the default runtime. Stable MVP accepts only controlled disposable browser provenance, explicit real target IDs, session/target/origin-bound scoped approval with expiry, per-target mutation locking, cancellation, post-redirect origin validation, and digest-only evidence; it never attaches implicitly to the first or an arbitrary user tab and never persists raw page text, DOM, storage, or screenshots. Browser capabilities remain an optional host-native adapter rather than a second lifecycle authority or an automatically entitled public MCP contract. Stable MVP deliberately supports one server-owned disposable target per session: a temp profile and loopback debug port are created server-side, Playwright's page is matched to the exact CDP target ID, mutations require scoped expiring origin-bound approval, evidence is digest-only, and cancellation closes the owned context and removes the profile. The React direct-control panel remains fail-closed; browser task status is separately visible. Rich multi-target recovery and the Tauri control-room experience remain post-stable.
 
-## Local website control room first; Tauri later
+## Local orchestration workspace first; Tauri later
 
-The existing local React website is the first control-room target. Control-room v1 now uses independent live queries, truthful KPI/checklist runtime states, and only the existing bounded project/import and Graphify actions; this is an integrated UI slice, not full website acceptance. Current accepted resume is the published main-resume summary: the deterministic worker derives and publishes a bounded capsule, projection stores it, and SessionStart delivers that precomputed digest-bound summary (DoD D7). A separate orientation projection worker and file-only SessionStart adapter are also integrated, but their worker-produced bytes still require one genuine-host end-to-end proof. Authoritative progress/checkpoint projection, Resume action, local launcher, worker health, and notifications remain open. Hooks never spawn processes.
+The existing local React website is the first orchestration-workspace target. The v14 base and adaptive workspace modes are integrated at `381da04` with acceptance still open; they use projected work/evidence/structure data and keep unavailable execution controls closed. Current accepted continuation is the published main-resume summary: a deterministic worker derives and publishes a bounded capsule, projection stores it, and the Claude reference adapter delivers that digest-bound summary through SessionStart. Generic adapter launch, live input, native resume, cancellation, canonical-to-native handle mapping, worker health, and notifications remain H0 work. Hooks never start harnesses.
 
-Fresh start remains available with no usable checkpoint. When resume continues, Claude Code revalidates repository, authority, blockers, evidence, and state digest before continuing. Tauri may later package the proven website experience over the same backend/projections; it is not the first control-room dependency and never becomes a second authority.
+Fresh start remains available with no usable checkpoint. On Continue, the selected harness revalidates repository, authority, blockers, evidence, and state digest. A live process may continue over its adapter channel; otherwise native resume is optional and Nous may start a new run from bounded continuation state. Tauri later packages the proven website and adapter contract; it is not the first workspace dependency and never becomes a second authority.
 
 ## Graphify: code structure only
 
-Graphify (`architecture/src/lib/integrations/graphify.ts`, `@sentropic/graphify@^0.15.0` pinned as devDependency) produces replaceable code-structure graphs. Annotation persistence, `graphify_schedule` prepare, `graphify_publication` reconcile, and digest-bound hint reads exist with unit tests; isolated PostgreSQL covers publication/reconciliation. That is implemented/tested code, not a closed release/acceptance gate. Do not use master-plan lane IDs as Graphify slice names. Polyglot-profile acceptance and remaining D8 proof (including capsule consumption of digest-bound hints after the deleted task-capsule builder, plus native/integrated host proof) remain open. Published annotations yield bounded node/path/digest hints only — never the raw graph body — and Nous never builds a task capsule from them. `mayTreatAsPassProof` is always `false`. Missing or stale graphs degrade structure hints without blocking live `repo_*` verification.
+Graphify (`architecture/src/lib/integrations/graphify.ts`, `@sentropic/graphify@0.15.0` pinned exactly as devDependency) produces replaceable code-structure graphs. Annotation persistence, `graphify_schedule` prepare, `graphify_publication` reconcile, and digest-bound hint reads exist with unit tests; isolated PostgreSQL covers publication/reconciliation. That is implemented/tested code, not a closed release/acceptance gate. Do not use master-plan lane IDs as Graphify slice names. Polyglot-profile acceptance and remaining D8 proof (including capsule consumption of digest-bound hints after the deleted task-capsule builder, plus native/integrated host proof) remain open. Published annotations yield bounded node/path/digest hints only — never the raw graph body — and Nous never builds a task capsule from them. `mayTreatAsPassProof` is always `false`. Missing or stale graphs degrade structure hints without blocking live `repo_*` verification.
 
 ## Main resume today; deterministic context compiler target
 
@@ -177,6 +178,6 @@ Evidence is stored as bounded metadata plus contained pointers (`nous://`, `arti
 - Entry: `scripts/acceptance/run-acceptance.ts` — orchestrator that applies `architecture/db/migrations/` in filename order, then runs integration suites.
 - Guard: `scripts/acceptance/guard.ts` — requires `NOUS_ACCEPTANCE_DATABASE_URL` to resolve to exactly `127.0.0.1:55433/nous_acceptance` (`localhost` and `::1` are rejected) and to differ from `NOUS_DATABASE_URL` and `NOUS_WORKER_DATABASE_URL`. A missing migration file is a hard abort.
 - Disposable PG: `scripts/acceptance/local-pg.ts` — loopback port 55433, creates and destroys a temp data directory.
-- Suites (12 total, reported with provenance, never flattened): 5 PostgreSQL (artifact-promotion, orchestration-submissions, main-resume-delivery, Graphify publication/reconciliation, browser-task concurrency) + 7 logic (memory-hybrid, lifecycle-event-persistence, orchestration-submissions, host-event-projector, decision-invalidation-worker, lifecycle-achievement, milestone-worker). PostgreSQL counts never include logic suites.
+- Suites (18 total, reported with provenance, never flattened): 11 PostgreSQL (artifact-promotion, orchestration-submissions, main-resume-delivery, Graphify publication/reconciliation, browser-task concurrency, orientation-projection, artifact-expiry-scope, artifact-version-lineage, artifact-run-receipt, decision-invalidation-visibility, ledger-worker-visibility) + 7 logic (memory-hybrid, lifecycle-event-persistence, orchestration-submissions, host-event-projector, decision-invalidation-worker, lifecycle-achievement, milestone-worker). PostgreSQL counts never include logic suites.
 - Full: canonical `npm test` package script runs the maintained architecture guards/tests (and any frontend suites owned by that package script); the real-PG acceptance harness remains separate. Do not claim frontend discovery before #327 finishes.
 - No GitHub Actions or Docker acceptance is required; verification completes locally before push.

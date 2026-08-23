@@ -1,8 +1,8 @@
 # Nous — Living Product Requirements Document
 
 **Status:** Living product compass
-**Version:** 0.6
-**Updated:** 2026-08-22
+**Version:** 0.7
+**Updated:** 2026-08-23
 **Implementation authority:** tracked [`../plans/NOUS_MASTER_PLAN.md`](../plans/NOUS_MASTER_PLAN.md), with the operator plan path retained only as a compatibility mirror
 **Companion acceptance contract:** [`NOUS_DEFINITION_OF_DONE.md`](./NOUS_DEFINITION_OF_DONE.md)
 **Canonical architecture specifications:**
@@ -15,7 +15,7 @@
 
 ## 1. Product thesis
 
-Nous is a **durable lifecycle and context control plane for agentic software work**. It attaches to capable coding-agent hosts—first Claude Code, later other CLI/SDK hosts—without replacing their agent loop, models, tools, permissions, cancellation, or worktree runtime.
+Nous is a **durable orchestration, lifecycle, and context control plane for agentic software work**. It owns canonical work identity and continuity while using capable coding harnesses—Claude Code first, later other CLI/SDK adapters—for native model/tool execution. It does not replace their model loop, tools, permissions, cancellation semantics, or private runtime state.
 
 A host executes the work. Nous makes the work **continuable, inspectable, governable, and portable** across agents, sessions, hosts, and time.
 
@@ -51,9 +51,9 @@ A mature Nous installation lets a person open any supported agent host and conti
 4. Thin adapters capture bounded lifecycle facts; raw prompts, transcripts, source bodies, and command output do not become durable lifecycle state.
 5. Deterministic workers project current state, invalidate stale assumptions, manage retention, and produce verified continuity. The atomic achievement core remains fail-closed until a trusted producer supplies current dependency fingerprints.
 6. Graphify supplies replaceable source-structure hints; live repository inspection remains current-state authority.
-7. A local website control room pulls projected PostgreSQL state so progress, pending work, blockers, discussion-required items, checkpoints, worker health, notifications, and next safe actions remain visible.
-8. A person may start fresh or ask the local website/host to resume a selected checkpoint in Claude Code. Resume always revalidates current authority, repository, evidence, and state digest before work continues.
-9. A later session—or eventually a different compatible host—receives a concise verified resume with current authority, known gaps, and the next safe action.
+7. A local orchestration workspace pulls projected PostgreSQL state so progress, pending work, blockers, discussion-required items, checkpoints, worker health, notifications, and next safe actions remain visible.
+8. A person may start fresh or ask the local website/host to continue a selected checkpoint through any compatible harness adapter. Continuation always revalidates current authority, repository, evidence, and state digest before work continues.
+9. A later session or different compatible harness receives concise bounded continuation state: current authority, known gaps, checkpoint, and next safe action—not a copied full transcript or private runtime state.
 10. A plan becomes achieved only when current evidence closes every required gate. Claims do not become true because an LLM, memory record, graph, progress indicator, checkpoint, or old report says so.
 
 The lifecycle task queue (plan, capsule, execute, evidence, achievement, resume) is the core flow. Browser task orchestration through the optional CDP adapter is a parallel host-owned concern scoped to explicit named sessions/targets; it does not add another lifecycle authority or justify a public contract without a distinct audited caller.
@@ -92,7 +92,7 @@ The user should spend less time re-explaining context, policing stale assumption
 
 ## 4. Product principles
 
-1. **Host executes; Nous remembers and verifies.**
+1. **Nous orchestrates and preserves continuity; the selected harness executes.**
 2. **One lifecycle authority, many adapters.** PostgreSQL is authoritative durable state; files and foreign SQLite stores are not competing authorities.
 3. **Live reality outranks continuity.** Live repo/runtime > Graphify structure > inspected evidence > memory continuity.
 4. **Evidence before achievement.** Progress, confidence, judge output, and old PASS labels do not close acceptance.
@@ -104,7 +104,7 @@ The user should spend less time re-explaining context, policing stale assumption
 10. **Deletion over duplication.** A host-native capability is not rebuilt as a Nous subsystem without demonstrated need.
 11. **Multi-project without cross-project authority.** Folder discovery may auto-bind one registered project, but every lifecycle record and cache remains project-scoped; other-project knowledge is discussion input only.
 12. **No sacred surface count.** Existing MCP functions and worker lanes survive only when a current caller, correct owner, isolation boundary, and acceptance prove their necessity.
-13. **Website before packaging.** Prove the local control-room and Resume experience in the website before considering Tauri packaging.
+13. **Website before packaging.** Prove the local orchestration-workspace and Continue experience in the website before considering Tauri packaging.
 
 ## 5. Product architecture and ownership
 
@@ -125,8 +125,8 @@ The user should spend less time re-explaining context, policing stale assumption
 | Knowledge distiller | Bounded LLM-assisted extraction of typed candidates with provenance, confidence, and explicit inference labels | Publishing authority, silent fact promotion, or raw prompt/source persistence |
 | Graphify | Replaceable source structure and freshness | Decisions, business semantics, memory, or acceptance proof |
 | Omni | Historical default-off experiment pending safe cleanup | Target token saver, production dependency, or lifecycle authority |
-| Local website | First projected-state control room and bounded Resume intent | Direct authority mutation, arbitrary process launch, or a second backend |
-| Future Tauri shell | Optional packaging of the accepted website experience | First control-room dependency or a second backend authority |
+| Local website | First projected-state orchestration workspace and bounded Continue intent | Direct authority mutation, arbitrary process launch, or a second backend |
+| Future Tauri shell | Optional packaging of the accepted website experience | First orchestration-workspace dependency or a second backend authority |
 
 ## 6. Required product capabilities
 
@@ -178,7 +178,7 @@ After the reference host is stable, a second heterogeneous host must implement f
 
 ### R12 — Operable local product
 
-The local website first visualizes project-scoped progress, pending/running/blocked/failed/discussion-required state, checkpoints, next safe action, worker/recovery health, and notifications from PostgreSQL projections. Lifecycle tasks come only from the trusted lifecycle projection. Any retained browser-adapter queue is labelled and filtered as a separate optional queue and cannot appear eligible as lifecycle work. It may submit bounded user intents such as Resume, but Claude Code remains executor and revalidates current state. Tauri may later package the accepted website experience without creating another state model.
+The local website first presents project-scoped progress, pending/running/blocked/failed/discussion-required state, checkpoints, next safe action, worker/recovery health, and notifications from PostgreSQL projections. Lifecycle tasks come only from the trusted lifecycle projection. Any retained browser-adapter queue is labelled and filtered as a separate optional queue and cannot appear eligible as lifecycle work. After H0, it may submit bounded Continue intents through the selected registered harness adapter; that harness revalidates current state. Tauri later packages the same accepted UI and adapter semantics without creating another state model.
 
 ### R13 — Evidence-to-knowledge lifecycle
 
@@ -228,8 +228,8 @@ Status key: **Available** -- implemented, test evidence present. **Gate-blocked*
 | R8 — Graphify structure hints | Gate-blocked | Prepare/publication/reconcile/hint code + unit tests exist; isolated PostgreSQL covers publication/reconciliation. Implemented tests are not a release gate. Polyglot-profile acceptance and remaining D8 proof stay open |
 | R9 — Minimal MCP surface | Gate-blocked | Current 12-contract surface is live but must pass keep/merge/move/delete necessity audit; legacy branded tools remain non-selectable |
 | R10 — Native context economy | Post-MVP | Direction ratified; native token/context saver design and acceptance are not implemented; Omni is historical only |
-| R11 — Multi-host portability | Post-MVP | Deferred until native lifecycle, website control room, and CLI detection are accepted |
-| R12 — Local website control room | Gate-blocked | Control-room v1 is live-wired with independent endpoint states, truthful KPI/checklist rendering, and bounded existing actions at `58b5e3b`; authoritative progress/checkpoint projection and bounded Claude Code Resume launch remain open, while Tauri stays later packaging |
+| R11 — Multi-host portability | Post-MVP | Deferred until native lifecycle, the website orchestration workspace, and CLI detection are accepted |
+| R12 — Local orchestration workspace | Gate-blocked | The v14 web/dev base and adaptive workspace modes are integrated at `381da04`. Projected work/evidence/structure surfaces are wired; H0 selected-adapter Continue controls, bounded activity, and final website acceptance remain open. Tauri stays later packaging of the same contract. |
 | R13/K0 — Knowledge foundation | Available | Frozen v1 discovery contracts, truthful evidence inspection, bounded receipt construction, and project-bound atomic pointer/event promotion passed focused and isolated-PostgreSQL proof; this is not a knowledge store or distiller |
 | R13/K1–K4 — Evidence-to-knowledge lifecycle | Post-MVP | Eligibility jobs, typed distiller, review/projection, granular invalidation/retrieval, decision authority expansion, and project-aware interpretation are not implemented |
 | R14 — Lazy workspace/runtime boundary | Gate-blocked | Minimal `README.md`/`INDEX.md` bootstrap, artifact content identity, and orientation view publication are integrated incremental slices; full crash recovery, cross-lane publication, and end-to-end acceptance remain open |
@@ -266,7 +266,7 @@ This model remains trustworthy only when every record carries provenance and fre
 
 ### 7.7 What is not the moat
 
-- A wrapper around Claude Code.
+- A thin wrapper whose value is only launching Claude Code or another harness.
 - A large MCP catalog.
 - Prompt or transcript accumulation.
 - A proprietary source-code graph.
@@ -279,7 +279,7 @@ This model remains trustworthy only when every record carries provenance and fre
 
 - Lifecycle, decisions, evidence, verified resume, context capsules, host adapters, and deterministic workers are core.
 - Deterministic worker lanes run as bounded one-shot CLI invocations selected by a host or external scheduler; Nous does not own a resident worker service or scheduler.
-- React is retained for the local website control room first; Tauri is optional later packaging of the accepted website experience.
+- React is retained for the local orchestration workspace first; Tauri is optional later packaging of the accepted website experience.
 - Stable MVP includes an optional controlled CDP adapter with explicit target identity, scoped expiring approvals/actions, cancellation, origin revalidation, and digest-only evidence. It is not the default runtime or a new lifecycle authority; richer multi-target recovery and Tauri operation remain later-horizon work.
 - Telegram remains a thin default-off notification/transport adapter.
 - Graphify remains replaceable source structure.
@@ -295,12 +295,12 @@ This model remains trustworthy only when every record carries provenance and fre
 
 | Horizon | User-visible outcome | Product proof |
 |---|---|---|
-| Stable reference | Claude Code work survives sessions with evidence-backed achievement and verified resume | One closed native host demonstration on isolated PostgreSQL |
+| Stable reference | Work survives sessions with evidence-backed achievement and bounded continuation | One closed Claude Code reference-adapter demonstration on isolated PostgreSQL |
 | Project-aware continuity | Inspected evidence becomes validated, invalidatable domain knowledge without project-specific global hardcodes | One representative project corpus produces reviewed typed records, source-change invalidation, bounded orientation, and task-scoped retrieval with zero raw durable leakage |
-| Portable core | Lifecycle contracts no longer assume Claude-specific execution | Frozen fixtures plus second heterogeneous fake/real host parity |
-| Multi-host product | Another CLI/SDK host can execute the same bounded plan/result flow | Cross-host lease, cancellation, stale-result, restart, and resume tests |
-| Local control room | User can inspect progress/proof, review attention, and send bounded Fresh Start/Resume intents through the local website | Website reads projected state and launches fixed Claude Code intent; no duplicated backend truth |
-| Optional packaging | Accepted website control-room experience can later run inside Tauri | Same APIs/projections and authority; no second state model |
+| Portable core | Lifecycle contracts do not assume harness-specific execution | Frozen fixtures plus second heterogeneous fake/real adapter parity |
+| Multi-harness product | Another CLI/SDK harness can execute the same bounded plan/result flow | Cross-adapter lease, cancellation, stale-result, restart, and continuation tests |
+| Local orchestration workspace | User can inspect progress/proof, review attention, and send bounded Fresh Start/Continue intents through the local website | Website reads projected state and invokes only the selected registered adapter; no duplicated backend truth |
+| Optional packaging | Accepted website orchestration-workspace experience can later run inside Tauri | Same APIs/projections and authority; no second state model |
 | Orchestrated browser | Named CDP sessions/targets participate in lifecycle and approvals | Scoped action/evidence/redaction/restart proof |
 | Measured runtime evolution | Bottleneck-specific Rust components replace Node incrementally | Benchmarked benefit, fixture parity, shadow mode, reversible cutover |
 
@@ -365,3 +365,4 @@ Release history uses two long-lived branches only: `main` identifies the latest 
 | 0.4 | 2026-08-20 | Recorded delivered K0 contracts and atomic verified-source promotion separately from future K1–K4; fixed workers as host-scheduled one-shot CLIs; removed the branded proxy/account runtime from core while retaining neutral configured-provider discovery; kept final UJI corpus controls open. |
 | 0.5 | 2026-08-20 | Ratified evidence/knowledge/decision isolation, deterministic context compiler with bounded L1/L2 cache, lazy workspace/runtime ownership, website-first control room, historical-only Omni, and complete provider/model gateway removal while preserving implementation status as pending where unbuilt. |
 | 0.6 | 2026-08-21 | Corrected R3: orchestrate/submit seams are implemented, frozen capsule identity/compiler and native-host proof remain pending. Named Graphify implemented/tested code separately from open D8 acceptance without master-plan G2 shorthand. |
+| 0.7 | 2026-08-23 | Restated the product boundary as harness-neutral with Claude Code as the first reference adapter: Nous owns canonical identity and continuity, continuation replaces host-specific resume framing, and R12 became the local orchestration workspace with H0 adapter controls pending. |

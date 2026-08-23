@@ -1,12 +1,12 @@
 # Claude Code Host Adapter Contract V1
 
 **Schema version:** `1`
-**Status:** Frozen for MVP implementation
-**Scope:** Nous adapter for Claude Code as the sole MVP execution host
+**Status:** Frozen reference-adapter contract
+**Scope:** Claude Code-specific proof and hook mapping; the governing product architecture is the harness-neutral lifecycle/adapter boundary in `NOUS_MASTER_PLAN.md` (H0 target, generic transport pending). This document cannot make Claude Code mandatory for Nous.
 
 ## Authority boundary
 
-Claude Code owns agent loop, native Agent/Workflow invocation, model selection, permissions, cancellation, worktree creation/cleanup, tool execution, and transcript storage. Nous owns plan/task/acceptance authority, durable event ledger, operational state projection, evidence pointers, artifact lifecycle, decision/checkpoint memory, and verified resume/staleness detection.
+This is the first adapter-specific proof, not the generic product contract. Claude Code owns its agent loop, native Agent/Workflow invocation, model selection, permissions, cancellation, worktree creation/cleanup, tool execution, and transcript storage. Nous owns orchestration identity, plan/task/acceptance authority, durable event ledger, operational state projection, evidence pointers, artifact lifecycle, decision/checkpoint continuity, and verified continuation/staleness detection. Other harnesses may expose different native capabilities behind the target harness-neutral adapter boundary.
 
 Nous never takes over permissions, creates a second worktree for a host-owned run, persists raw transcript bodies, or claims execution authority the host already owns.
 
@@ -29,7 +29,7 @@ Only these hooks are wired in Task 1:
 
 | Claude Code hook | Nous event | Captured fields | Excluded |
 |---|---|---|---|
-| `SessionStart` | `host:session:started` | `session_id`, `cwd`, source matcher, `model` if present | raw env, working-tree diff |
+| `SessionStart` | `host:session:started` | `session_id`, source matcher, `permission_mode` if present | raw `cwd`, `model`, raw env, working-tree diff |
 | `PostToolUse` | `host:tool:completed` | `tool_name`, `duration_ms`, `tool_use_id`, bounded changed-path list + digests | `tool_response`/`tool_result`, raw stdout/stderr |
 | Successful `Edit`/`Write` | `host:file:changed` | `file_path`, content SHA-256, timestamp | file content |
 | `SubagentStop` | `host:agent:run:finished` | `agent_id`, `agent_type`, structured result/artifact pointers | subagent transcript |
@@ -43,7 +43,8 @@ Per the master plan, host fields not guaranteed by Claude Code must be Nous-gene
 
 - `permission_mode`: optional, absorbed only when present
 - `effort`: optional, absorbed only when present
-- `model` on `SessionStart`: optional, not guaranteed
+- `model` on `SessionStart`: not guaranteed by the host and never persisted; it is dropped at the mapper rather than stored
+- `cwd` on `SessionStart`: never persisted. It remains a hook input used transiently to resolve and hash changed `Edit`/`Write` paths, and only the resulting bounded relative path plus digest may become durable
 - Stop hook has no official `stop_reason` field — Nous derives synthetic status from documented fields
 
 ## Not captured in V1
@@ -90,5 +91,5 @@ Hook activation in `.claude/settings.json` is not part of Task 1. Task 1 deliver
 - Contract tests: `architecture/src/lib/lifecycle/__tests__/lifecycle-contracts.test.ts`
 - Core vocabulary: `NOUS_LIFECYCLE_CONTRACT_V1.md`
 - Pointer rules: `NOUS_ARTIFACT_POINTER_V1.md`
-- Implementation plan Task 1: approved operator-owned Nous stable-MVP master plan (outside Git)
+- Implementation plan: tracked `../NOUS_MASTER_PLAN.md`; the operator plan path is a compatibility mirror only
 - Official hook reference: `https://code.claude.com/docs/en/hooks`
