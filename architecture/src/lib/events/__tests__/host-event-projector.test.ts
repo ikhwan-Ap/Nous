@@ -286,6 +286,14 @@ test('fresh rebuild equals incremental replay and duplicate replay is inert', ()
   assert.deepEqual(duplicate, { ok: true, state: incremental.state, applied: 0 });
 });
 
+/**
+ * Every row this fake serves is already "committed", so the watermark is
+ * always settled and sits at the highest id — an in-memory fake cannot model
+ * an allocated-but-invisible id at all. The uncommitted-visibility behaviour
+ * is proven in the real-PostgreSQL acceptance suite; what these tests pin is
+ * that the lane reads the watermark, bounds its select by it, and never
+ * consumes past it.
+ */
 function transactionClient(
   rows: Array<Record<string, unknown>>,
   failUpsert = false,
@@ -293,6 +301,7 @@ function transactionClient(
   rebuildRows: Array<Record<string, unknown>> = [],
 ) {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const maxId = rows.reduce((max, row) => (BigInt(String(row.id)) > BigInt(max) ? String(row.id) : max), '0');
   return {
     calls,
     async query(sql: string, params: unknown[] = []) {
@@ -301,10 +310,21 @@ function transactionClient(
       if (normalized === 'BEGIN' || normalized === 'COMMIT' || normalized === 'ROLLBACK') return { rows: [] };
       if (normalized === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
       if (/^SELECT pg_advisory_xact_lock/.test(normalized)) return { rows: [] };
+      if (/FROM lifecycle_projection_watermark/.test(normalized)) {
+        return { rows: [{ watermark_event_id: maxId, watermark_snapshot_xmax: '100', settled: true }] };
+      }
+      // Watermark probe — checked before the generic ledger select branch.
+      if (/pg_snapshot_xmax/.test(normalized)) {
+        return { rows: [{ max_id: maxId, xmax: '100' }] };
+      }
       if (/^SELECT e\.\* FROM nous_events/.test(normalized)) {
-        return { rows: /WHERE e\.project_id = \$1/.test(normalized) ? rebuildRows : rows };
+        if (/WHERE e\.project_id = \$1/.test(normalized)) return { rows: rebuildRows };
+        // Honour the watermark bound so a test cannot pass by ignoring it.
+        const upTo = BigInt(String(params[0]));
+        return { rows: rows.filter((row) => BigInt(String(row.id)) <= upTo) };
       }
       if (/^SELECT state, last_event_id::text AS last_event_id FROM lifecycle_projection_state/.test(normalized)) return { rows: storedRows };
+      if (/^INSERT INTO lifecycle_projection_watermark/.test(normalized)) return { rows: [] };
       if (/^INSERT INTO lifecycle_projection_state/.test(normalized)) {
         if (failUpsert) throw new Error('projection write failed');
         return { rows: [] };
@@ -437,7 +457,7 @@ test('stored JSON projection must match its relational cursor and project identi
 test('projection cursor commits with state without consuming the shared event queue', async () => {
   const client = transactionClient([pendingRow]);
   const result = await projectPendingLifecycleEvents({ client });
-  assert.deepEqual(result, { ok: true, eventsProcessed: 1, projectsUpdated: 1 });
+  assert.deepEqual(result, { ok: true, eventsProcessed: 1, projectsUpdated: 1, halted: false });
   const sql = client.calls.map((call) => call.sql.trim());
   const upsert = sql.findIndex((item) => /^INSERT INTO lifecycle_projection_state/.test(item));
   assert.ok(upsert >= 0);
@@ -577,6 +597,144 @@ test('projection schema and migration remain aligned', () => {
     assert.ok(LIFECYCLE_PROJECTION_SCHEMA_SQL.includes(fragment));
     assert.ok(migration.includes(fragment));
   }
+});
+
+// --- settled commit-visibility watermark ---
+
+/**
+ * Watermark-aware fake with an explicitly controllable settle state. Real
+ * commit visibility (an allocated-but-invisible lower id) cannot be modelled
+ * in memory and is proven in the PostgreSQL acceptance suite; what these pin
+ * is that the lane reads the watermark, bounds its select by it, and never
+ * consumes or re-observes when it must wait.
+ */
+function watermarkClient(opts: {
+  watermarkEventId: string;
+  settled: boolean;
+  observed?: boolean;
+  rows?: Array<Record<string, unknown>>;
+  probedMax?: string;
+}) {
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const rows = opts.rows ?? [];
+  return {
+    calls,
+    async query(sql: string, params: unknown[] = []) {
+      calls.push({ sql, params });
+      const normalized = sql.trim();
+      if (normalized === 'BEGIN' || normalized === 'COMMIT' || normalized === 'ROLLBACK') return { rows: [] };
+      if (normalized === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
+      if (/^SELECT pg_advisory_xact_lock/.test(normalized)) return { rows: [] };
+      if (/FROM lifecycle_projection_watermark/.test(normalized)) {
+        return { rows: [{
+          watermark_event_id: opts.watermarkEventId,
+          watermark_snapshot_xmax: (opts.observed ?? true) ? '100' : null,
+          settled: opts.settled,
+        }] };
+      }
+      if (/pg_snapshot_xmax/.test(normalized)) {
+        return { rows: [{ max_id: opts.probedMax ?? opts.watermarkEventId, xmax: '200' }] };
+      }
+      if (/^SELECT e\.\* FROM nous_events/.test(normalized)) {
+        const upTo = BigInt(String(params[0]));
+        return { rows: rows.filter((row) => BigInt(String(row.id)) <= upTo) };
+      }
+      if (/^SELECT state, last_event_id::text AS last_event_id FROM lifecycle_projection_state/.test(normalized)) return { rows: [] };
+      if (/^INSERT INTO lifecycle_projection_watermark/.test(normalized)) return { rows: [] };
+      if (/^INSERT INTO lifecycle_projection_state/.test(normalized)) return { rows: [] };
+      throw new Error(`unexpected query: ${normalized}`);
+    },
+  };
+}
+
+test('an UNSETTLED watermark projects nothing and does not touch projection state', async () => {
+  // Ids at or below an unsettled watermark may still belong to an in-flight
+  // transaction. Projecting the range would advance each project cursor past an
+  // id that has not committed, dropping it from lifecycle AUTHORITY forever.
+  const client = watermarkClient({
+    watermarkEventId: '5', settled: false, rows: [pendingRow],
+  });
+  const result = await projectPendingLifecycleEvents({ client });
+  assert.deepEqual(result, { ok: true, eventsProcessed: 0, projectsUpdated: 0, halted: true });
+
+  const sql = client.calls.map((call) => call.sql.trim());
+  assert.equal(
+    sql.some((item) => /^INSERT INTO lifecycle_projection_state/.test(item)),
+    false,
+    'no projection state may be written while the watermark is unsettled',
+  );
+  assert.equal(
+    sql.some((item) => /^SELECT e\.\* FROM nous_events/.test(item)),
+    false,
+    'an unsettled lane must not even select the ledger',
+  );
+  assert.ok(sql.includes('COMMIT'));
+});
+
+test('an unsettled watermark is NOT re-observed, or a busy stream starves the lane', async () => {
+  // Re-probing every run pushes xmax forward forever, so pg_snapshot_xmin never
+  // catches up and the lane never consumes anything.
+  const client = watermarkClient({ watermarkEventId: '5', settled: false, rows: [pendingRow] });
+  await projectPendingLifecycleEvents({ client });
+  assert.equal(
+    client.calls.some((call) => /pg_snapshot_xmax/.test(call.sql)),
+    false,
+    'an undrained watermark must not be re-probed',
+  );
+});
+
+test('the ledger select is bounded by the settled watermark, never open-ended', async () => {
+  const client = watermarkClient({
+    watermarkEventId: '1', settled: true, rows: [pendingRow, { ...pendingRow, id: '9' }],
+  });
+  const result = await projectPendingLifecycleEvents({ client });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.eventsProcessed, 1, 'only the settled range is projected');
+
+  const select = client.calls.find((call) => /^SELECT e\.\* FROM nous_events/.test(call.sql.trim()));
+  assert.ok(select);
+  assert.match(select.sql, /e\.id <= \$1::bigint/, 'the select must carry the watermark bound');
+  assert.equal(String(select.params[0]), '1');
+});
+
+test('a drained settled range re-probes and persists only a forward watermark', async () => {
+  const advanced = watermarkClient({ watermarkEventId: '5', settled: true, probedMax: '9' });
+  const result = await projectPendingLifecycleEvents({ client: advanced });
+  assert.deepEqual(result, { ok: true, eventsProcessed: 0, projectsUpdated: 0, halted: true });
+  const observe = advanced.calls.find((call) => /^INSERT INTO lifecycle_projection_watermark/.test(call.sql.trim()));
+  assert.ok(observe, 'a drained watermark must be refreshed');
+  assert.equal(String(observe.params[1]), '9');
+
+  // A probe that races a cleanup can report a LOWER max. The range already
+  // proven safe must stay consumable, so a regression is never persisted.
+  const regressed = watermarkClient({ watermarkEventId: '9', settled: true, probedMax: '7' });
+  const idle = await projectPendingLifecycleEvents({ client: regressed });
+  assert.deepEqual(idle, { ok: true, eventsProcessed: 0, projectsUpdated: 0, halted: false });
+  assert.equal(
+    regressed.calls.some((call) => /^INSERT INTO lifecycle_projection_watermark/.test(call.sql.trim())),
+    false,
+    'a watermark must never regress',
+  );
+});
+
+test('watermark table is declared in code schema and a forward-only migration', () => {
+  const original = readFileSync(
+    new URL('../../../../db/migrations/2026-08-14_lifecycle_operational_projection.sql', import.meta.url),
+    'utf8',
+  );
+  assert.equal(original.includes('watermark'), false, 'an applied migration must not be edited');
+
+  const forward = readFileSync(
+    new URL('../../../../db/migrations/2026-08-28_ledger_worker_watermarks.sql', import.meta.url),
+    'utf8',
+  );
+  assert.match(forward, /CREATE TABLE IF NOT EXISTS lifecycle_projection_watermark/);
+  // xid8, not xid/bigint/text: pg_snapshot_xmin/xmax return 64-bit
+  // non-wrapping values, so a plain >= stays correct for the cluster lifetime.
+  assert.match(forward, /watermark_snapshot_xmax xid8/);
+  assert.ok(LIFECYCLE_PROJECTION_SCHEMA_SQL.includes('lifecycle_projection_watermark'));
+  assert.ok(LIFECYCLE_PROJECTION_SCHEMA_SQL.includes('watermark_snapshot_xmax xid8'));
 });
 
 test('projection failure rolls back and leaves events unconsumed', async () => {

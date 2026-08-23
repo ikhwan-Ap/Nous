@@ -61,6 +61,7 @@ export const POSTGRES_SUITES = [
   'architecture/src/lib/persistence/__tests__/artifact-version-lineage.acceptance.test.ts',
   'architecture/src/lib/persistence/__tests__/artifact-run-receipt.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/decision-invalidation-visibility.acceptance.test.ts',
+  'architecture/src/lib/lifecycle/__tests__/ledger-worker-visibility.acceptance.test.ts',
 ];
 
 /**
@@ -130,6 +131,17 @@ export const APPLIED_SCHEMA_MANIFEST: {
     // table named here a dropped cursor table would silently mask both
     // watermark checks rather than fail the run.
     'decision_invalidation_cursor',
+    // Created by 2026-08-16_milestone_projection.sql. Same reason as the
+    // decision cursor above: it is the table Task 367's watermark columns are
+    // ALTERed onto, and a column assertion is skipped when its table is
+    // missing — without the table named here a dropped cursor table would
+    // silently mask both watermark checks instead of failing the run.
+    'milestone_projection_cursor',
+    // Created by 2026-08-28_ledger_worker_watermarks.sql. The lifecycle
+    // projection lane reads the ledger ACROSS projects, so its watermark
+    // cannot be a column on a per-project cursor; it is this single-row table.
+    // The lane SELECTs it on every run, so a missing table is a runtime break.
+    'lifecycle_projection_watermark',
   ],
   columns: [
     // Added by 2026-06-25_artifact_registry_fk_fix.sql (ADD COLUMN IF NOT EXISTS);
@@ -164,6 +176,19 @@ export const APPLIED_SCHEMA_MANIFEST: {
     // particular is not a type an accidental hand-patch would reproduce.
     { table: 'decision_invalidation_cursor', column: 'watermark_event_id' },
     { table: 'decision_invalidation_cursor', column: 'watermark_snapshot_xmax' },
+    // Added by 2026-08-28_ledger_worker_watermarks.sql onto the cursor table
+    // 2026-08-16 created — the same commit-visibility barrier, now on the
+    // milestone lane. Its cursor SELECT reads both columns and computes
+    // `settled` from watermark_snapshot_xmax on every run, so a no-op ALTER
+    // leaves milestone_projection_cursor present but the lane broken at
+    // runtime. xid8 in particular is not a type a hand-patch would reproduce.
+    { table: 'milestone_projection_cursor', column: 'watermark_event_id' },
+    { table: 'milestone_projection_cursor', column: 'watermark_snapshot_xmax' },
+    // The lifecycle projection lane's watermark row. Named explicitly because
+    // a CREATE TABLE IF NOT EXISTS against a pre-existing table of the wrong
+    // shape is exactly the present-but-wrong drift this manifest catches.
+    { table: 'lifecycle_projection_watermark', column: 'watermark_event_id' },
+    { table: 'lifecycle_projection_watermark', column: 'watermark_snapshot_xmax' },
     // Added by 2026-08-27_artifact_retention_closure.sql. The E1 retention
     // two-scan boundary and payload tombstone live on these columns; a no-op
     // migration would leave retention silently single-scan.
