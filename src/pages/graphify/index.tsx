@@ -107,25 +107,24 @@ export function GraphifyPage() {
 
   return (
     <div className="space-y-6">
-      <p className="text-sm text-muted-foreground">
-        Published Graphify structure is non-authoritative.
-        {' '}This view is structure-only and read-only.
-        {' '}Native repo and LSP tools remain current authority.
-      </p>
+      <div>
+        <h1 className="text-base font-medium text-foreground">Structure</h1>
+        <p className="mt-1 text-[13px] text-muted-foreground">
+          Structure hints only, bound to the last published index. Never proof — the repo itself
+          remains the authority.
+        </p>
+      </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      {/* One status line, not a card grid: these are readings of a single index,
+          and each keeps its own badge so one stale feed cannot borrow another's
+          freshness. */}
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px]">
         {model.kpis.map((item) => (
-          <Card key={item.label}>
-            <CardContent className="pt-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">{item.label}</span>
-                <FeedBadge state={item.state} />
-              </div>
-              <p className="mt-1 truncate text-lg font-semibold" title={item.value}>
-                {item.value}
-              </p>
-            </CardContent>
-          </Card>
+          <span key={item.label} className="flex items-center gap-1.5">
+            <span className="text-muted-foreground">{item.label}</span>
+            <span className="font-medium text-foreground" title={item.value}>{item.value}</span>
+            <FeedBadge state={item.state} />
+          </span>
         ))}
       </div>
 

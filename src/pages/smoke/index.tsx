@@ -4,7 +4,6 @@ import { useQuery } from '@tanstack/react-query';
 import { fetchWithAuth, withProjectSlug } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import type { SmokeSummaryResponse, SmokeChecklistV2, SmokeRoute } from '@/types';
-import { KpiCard } from '@/components/shared/KpiCard';
 import { ErrorAlert } from '@/components/shared/ErrorAlert';
 import { LoadingSkeleton } from '@/components/shared/LoadingSkeleton';
 import { SmokeRuntimeProbe } from './SmokeRuntimeProbe';
@@ -57,12 +56,15 @@ export function SmokePage() {
 
   return (
     <div className="space-y-6">
-      {/* KPI Row */}
-      <div className="grid gap-4 md:grid-cols-4">
-        <KpiCard label="Routes" value={`${passedCount} / ${failedCount}`} />
-        <KpiCard label="Checklist" value={`${checkedItems} / ${totalItems}`} />
-        <KpiCard label="Sections" value={checklist?.sections?.length ?? 0} />
-        <KpiCard label="Judge" value={judgeVerdict ?? 'N/A'} />
+      <div>
+        <h1 className="text-base font-medium text-foreground">Release checks</h1>
+        {/* Progress reads as a sentence; a missing verdict says so rather than
+            rendering "N/A". */}
+        <p className="mt-1 text-[13px] text-muted-foreground">
+          {passedCount} passed · {failedCount} failed · checklist {checkedItems} of {totalItems} ·{' '}
+          {checklist?.sections?.length ?? 0} sections
+          {judgeVerdict ? ` · verdict ${judgeVerdict}` : ' · no verdict yet'}
+        </p>
       </div>
 
       {smokeQuery.error ? (

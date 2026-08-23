@@ -46,10 +46,10 @@ const UNRESOLVED: (string | null)[] = [null, ''];
  * rules — identity, bounds, fail-closed, stringification — are asserted once.
  */
 const PRODUCERS: [name: string, route: string, build: (project: string | null) => ReturnType<typeof graphifyNodeSelection>][] = [
-  ['graphify', '/graphify', (project) =>
+  ['graphify', '/structure', (project) =>
     graphifyNodeSelection({ id: 'src/lib/api.ts', label: 'api.ts', kind: 'module', path: 'src/lib/api.ts' }, project)],
-  ['artifacts', '/artifacts', (project) => artifactSelection(fullArtifact(), project)],
-  ['tasks', '/tasks', (project) => taskSelection(fullTask(), project)],
+  ['artifacts', '/evidence', (project) => artifactSelection(fullArtifact(), project)],
+  ['tasks', '/', (project) => taskSelection(fullTask(), project)],
 ];
 
 /**
@@ -307,16 +307,36 @@ test('artifact null fields drop their rows instead of rendering a placeholder', 
 
 // --- Browser tasks --------------------------------------------------------
 
-test('a task selection projects the queue fields already rendered', () => {
+test('a task selection projects the queue fields already rendered, in human copy', () => {
   const selection = taskSelection(fullTask(), PROJECT)!;
   assert.equal(selection.kind, 'Task');
   assert.equal(selection.id, 'task-1');
-  assert.equal(valueOf(selection.rows, 'Status'), 'in_progress');
-  assert.equal(valueOf(selection.rows, 'Priority'), 'high');
-  assert.equal(valueOf(selection.rows, 'Lock'), 'claimed');
+  // RED: the panel rendered `in_progress` and `claimed` verbatim — backend
+  // enums leaking into user-visible copy.
+  assert.equal(valueOf(selection.rows, 'Status'), 'Working');
+  assert.equal(valueOf(selection.rows, 'Priority'), 'High');
   assert.equal(valueOf(selection.rows, 'Step'), 'navigate');
-  assert.equal(valueOf(selection.rows, 'Progress'), '2 / 5');
+  assert.equal(valueOf(selection.rows, 'Progress'), 'Step 2 of 5');
   assert.equal(valueOf(selection.rows, 'Instruction'), 'Collect the pricing table');
+});
+
+test('no backend enum, cursor id, or lock bookkeeping reaches the panel', () => {
+  // RED: Lock/Lock expires/Aggregator case/Executor job/Selection projected
+  // internal bookkeeping and opaque ids that mean nothing to a person.
+  const selection = taskSelection(fullTask(), PROJECT)!;
+  for (const label of ['Lock', 'Lock expires', 'Aggregator case', 'Executor job', 'Selection']) {
+    assert.equal(valueOf(selection.rows, label), undefined,
+      `${label} is internal bookkeeping and must not be projected`);
+  }
+  for (const row of selection.rows) {
+    assert.doesNotMatch(row.value, /_/, `row ${row.label} leaks an underscored backend token`);
+  }
+});
+
+test('an unrecognised status or priority is dropped rather than echoed raw', () => {
+  const odd = taskSelection(fullTask({ status: 'quantum_flux', priority: 'urgent-ish' }), PROJECT)!;
+  assert.equal(valueOf(odd.rows, 'Status'), undefined, 'never echo an unknown status token');
+  assert.equal(valueOf(odd.rows, 'Priority'), undefined, 'never echo an unknown priority token');
 });
 
 test('a partial step count projects no progress row', () => {
@@ -339,7 +359,7 @@ test('progress reports only step counts the service actually measured', () => {
   }
   // Step zero of five is real progress, not an absent count.
   assert.equal(valueOf(taskSelection(fullTask({ stepIndex: 0 }), PROJECT)!.rows, 'Progress'),
-    '0 / 5', 'a zero index must not be mistaken for no value');
+    'Step 0 of 5', 'a zero index must not be mistaken for no value');
 });
 
 test('a task selection invents no evidence authority, chat, or session claim', () => {
@@ -392,15 +412,16 @@ test('the artifacts page selects on view and clears when the detail closes', () 
   assert.match(close, /setSelection\(null\)/, 'closing the detail must drop the selection');
 });
 
-test('the tasks page replaces the selection on expand and clears it on collapse', () => {
-  const page = readSrc('pages', 'tasks', 'index.tsx');
+test('the work canvas builds its selection with the tested producer', () => {
+  const page = readSrc('pages', 'WorkPage.tsx');
   assert.match(page, /taskSelection\(/, 'selection must be built by the tested producer');
-  assert.match(page, /setSelection\(null\)/, 'collapsing the row must drop the selection');
+  assert.match(page, /useAuthStore\(\(s\) => s\.activeProject\)/,
+    'the selection must bind the authoritative project identity');
 });
 
 test('no producer page mutates lifecycle state to project a selection', () => {
   // Selection is a read path: no page may gain a write to publish one.
-  for (const parts of [['pages', 'graphify', 'index.tsx'], ['pages', 'artifacts', 'index.tsx'], ['pages', 'tasks', 'index.tsx']]) {
+  for (const parts of [['pages', 'graphify', 'index.tsx'], ['pages', 'artifacts', 'index.tsx'], ['pages', 'WorkPage.tsx']]) {
     const page = readSrc(...parts);
     const selectionCalls = page.match(/setSelection\([\s\S]{0,200}?\)/g) ?? [];
     for (const call of selectionCalls) {

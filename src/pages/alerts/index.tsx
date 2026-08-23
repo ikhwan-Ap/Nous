@@ -5,7 +5,6 @@ import { useQuery } from '@tanstack/react-query';
 import { fetchWithAuth, withProjectSlug } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import type { AlertsResponse } from '@/types';
-import { KpiCard } from '@/components/shared/KpiCard';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ErrorAlert } from '@/components/shared/ErrorAlert';
 import { LoadingSkeleton } from '@/components/shared/LoadingSkeleton';
@@ -85,13 +84,14 @@ export function AlertsPage() {
 
   return (
     <div className="space-y-6">
-      {/* KPI Row */}
-      <div className="grid gap-4 md:grid-cols-5">
-        <KpiCard label="Open" value={kpis.open} />
-        <KpiCard label="Acknowledged" value={kpis.acknowledged} />
-        <KpiCard label="Critical" value={kpis.critical} />
-        <KpiCard label="High" value={kpis.high} />
-        <KpiCard label="Total" value={kpis.total} />
+      <div>
+        <h1 className="text-base font-medium text-foreground">Alerts</h1>
+        {/* One status line rather than a card grid: these are five readings of
+            the same list, not five independent measures. */}
+        <p className="mt-1 text-[13px] text-muted-foreground">
+          {kpis.open} open · {kpis.acknowledged} acknowledged · {kpis.critical} critical · {kpis.high} high ·{' '}
+          {kpis.total} total
+        </p>
       </div>
 
       {/* Filters */}

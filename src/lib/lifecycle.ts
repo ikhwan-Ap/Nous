@@ -102,7 +102,7 @@ export function nextSafeAction(snapshot: LifecycleSnapshot): SafeAction {
     return { label: 'Resolve blocked lifecycle tasks in the current plan.' };
   }
   if (summary && summary.open > 0) return { label: 'Continue the open lifecycle tasks in the current plan.' };
-  return { label: 'Review current evidence before claiming completion.', to: '/artifacts' };
+  return { label: 'Review current evidence before claiming completion.', to: '/evidence' };
 }
 
 /**

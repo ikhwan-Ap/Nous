@@ -3,7 +3,13 @@
 // each feed carries its own runtime state, and nothing here proves acceptance.
 
 import type { GraphifyStatus, ProjectListResponse } from '@/types';
-import { isSyntheticPayload } from '@/pages/control-room/control-room-model';
+
+// Routes answer 200 with a synthetic body plus `schemaReady: false` when the
+// database is down. That body is not authority, so it must never read as live
+// or as a valid empty result.
+export function isSyntheticPayload(data: unknown): boolean {
+  return typeof data === 'object' && data !== null && (data as { schemaReady?: unknown }).schemaReady === false;
+}
 
 export type RuntimeState = 'loading' | 'live' | 'empty' | 'unavailable' | 'stale' | 'error';
 
