@@ -16,7 +16,6 @@ import { artifactSelection } from '@/lib/inspector-selection';
 import { useAuthStore } from '@/stores/authStore';
 import { useLayoutStore } from '@/stores/layoutStore';
 import type { ArtifactListItem, ArtifactDetail } from '@/types';
-import { KpiCard } from '@/components/shared/KpiCard';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ErrorAlert } from '@/components/shared/ErrorAlert';
 import { LoadingSkeleton } from '@/components/shared/LoadingSkeleton';
@@ -30,7 +29,6 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Package, CheckCircle, AlertCircle } from 'lucide-react';
 
 // Local detail shape: the frontend ArtifactDetail type predates the
 // content-identity join. These fields arrive from the live detail endpoint but
@@ -232,23 +230,15 @@ export function ArtifactsPage() {
 
   return (
     <div className="space-y-6">
-      {/* KPI Row — counts are the BOUNDED slice (limit=100), not a complete total. */}
-      <div className="grid gap-4 md:grid-cols-4">
-        <KpiCard label="Shown Artifacts" value={artifacts.length} icon={<Package className="w-4 h-4" />} />
-        <KpiCard
-          label="Generated"
-          value={artifacts.filter((a) => a.lifecycleState === 'generated').length}
-        />
-        <KpiCard
-          label="Promoted"
-          value={artifacts.filter((a) => a.lifecycleState === 'promoted').length}
-          icon={<CheckCircle className="w-4 h-4" />}
-        />
-        <KpiCard
-          label="Expired"
-          value={artifacts.filter((a) => a.lifecycleState === 'expired').length}
-          icon={<AlertCircle className="w-4 h-4" />}
-        />
+      {/* Counts are the BOUNDED slice (limit=100), not a complete total, so the
+          line says "shown" rather than implying a registry-wide figure. */}
+      <div>
+        <h1 className="text-base font-medium text-foreground">Evidence</h1>
+        <p className="mt-1 text-[13px] text-muted-foreground">
+          {artifacts.length} shown · {artifacts.filter((a) => a.lifecycleState === 'generated').length} generated ·{' '}
+          {artifacts.filter((a) => a.lifecycleState === 'promoted').length} promoted ·{' '}
+          {artifacts.filter((a) => a.lifecycleState === 'expired').length} expired
+        </p>
       </div>
 
       {/* Unavailable / error banner (dismissible; queryStatus stays authoritative) */}

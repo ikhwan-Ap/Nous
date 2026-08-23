@@ -264,19 +264,26 @@ export async function attachSelectionToTask(
   }
 }
 
+export const MAX_TASK_SELECTIONS = 50;
+
 export async function getSelectionsByTask(
   taskId: string,
   projectSlug: string,
+  limit = MAX_TASK_SELECTIONS,
   databaseUrl = process.env.NOUS_DATABASE_URL || '',
-): Promise<{ ok: true; selections: BrowserSelection[] } | { ok: false; error: ReturnType<typeof browserError> }> {
+): Promise<{ ok: true; selections: BrowserSelection[]; count: number } | { ok: false; error: ReturnType<typeof browserError> }> {
   if (!projectSlug?.trim()) return { ok: false, error: browserError('BROWSER_INVALID_ARGUMENT', 'projectSlug is required', 'getSelectionsByTask') };
   const pool = getPool(databaseUrl);
   if (!pool) return { ok: false, error: browserError('BROWSER_DB_UNAVAILABLE', 'NOUS_DATABASE_URL not set', 'getSelectionsByTask') };
   let client: any = null;
   try {
     client = await pool.connect();
-    const result = await client.query(`SELECT * FROM browser_selections WHERE task_id = $1 AND project_slug = $2 ORDER BY created_at DESC`, [taskId, projectSlug]);
-    return { ok: true, selections: (result.rows ?? []).map(normalizeSelectionRow) };
+    const cappedLimit = Number.isFinite(limit) ? Math.max(1, Math.min(MAX_TASK_SELECTIONS, limit)) : MAX_TASK_SELECTIONS;
+    const [result, total] = await Promise.all([
+      client.query(`SELECT * FROM browser_selections WHERE task_id = $1 AND project_slug = $2 ORDER BY created_at DESC LIMIT $3`, [taskId, projectSlug, cappedLimit]),
+      client.query(`SELECT COUNT(*) FROM browser_selections WHERE task_id = $1 AND project_slug = $2`, [taskId, projectSlug]),
+    ]);
+    return { ok: true, selections: (result.rows ?? []).map(normalizeSelectionRow), count: Number(total.rows?.[0]?.count ?? 0) };
   } catch (err) {
     return { ok: false, error: browserError('BROWSER_SELECTION_STORE_FAILED', err instanceof Error ? err.message : String(err), 'getSelectionsByTask') };
   } finally {

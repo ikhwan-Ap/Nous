@@ -25,11 +25,12 @@ const readSrc = (...parts: string[]) => readFileSync(join(srcDir, ...parts), 'ut
 
 const PAGE = readSrc('pages', 'artifacts', 'index.tsx');
 
-test('artifacts page does not render its own document h1 (the shell header owns it)', () => {
-  // /artifacts is in KNOWN_HEADER_HEADING_ROUTES (shell-design.ts), so the
-  // Header renders the single <h1>. A page <h1> would break the one-heading
-  // invariant asserted by shell-design.test.ts.
-  assert.doesNotMatch(PAGE, /<h1[\s>]/, 'the artifacts page must not render an <h1>');
+test('artifacts page owns exactly one document heading', () => {
+  // The shell route header was removed in v14, so the page itself is the only
+  // heading source. Exactly one <h1>: none would leave the route unnamed, and
+  // more than one would break the single-heading invariant.
+  assert.equal((PAGE.match(/<h1[\s>]/g) ?? []).length, 1,
+    'the artifacts page must own exactly one <h1>');
 });
 
 test('artifacts page does not leak raw backend messages, paths, or secrets', () => {

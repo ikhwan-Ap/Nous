@@ -2,7 +2,6 @@ import { useQuery } from '@tanstack/react-query';
 import { fetchWithAuth, withProjectSlug } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import type { HealthResponse, GatesResponse } from '@/types';
-import { KpiCard } from '@/components/shared/KpiCard';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ErrorAlert } from '@/components/shared/ErrorAlert';
 import { LoadingSkeleton } from '@/components/shared/LoadingSkeleton';
@@ -21,7 +20,6 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
-import { Activity, Shield, Server, Cpu } from 'lucide-react';
 
 export function HealthPage() {
   const activeProject = useAuthStore((s) => s.activeProject);
@@ -51,16 +49,15 @@ export function HealthPage() {
 
   return (
     <div className="space-y-6">
-      <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-5">
-        <KpiCard label="Status" value={h?.status ?? 'Err'} icon={<Activity className="w-4 h-4" />} />
-        <KpiCard label="Runtime" value={h?.runtime ?? 'Err'} icon={<Server className="w-4 h-4" />} />
-        <KpiCard label="Mode" value={h?.mode ?? 'Err'} icon={<Cpu className="w-4 h-4" />} />
-        <KpiCard
-          label="Autonomous"
-          value={h?.autonomousExecution ? 'ON' : 'OFF'}
-          icon={<Shield className="w-4 h-4" />}
-        />
-        <KpiCard label="Project" value={activeProject ?? 'Unavailable'} />
+      <div>
+        <h1 className="text-base font-medium text-foreground">Health</h1>
+        {/* A status line, not a card grid: these read as one sentence about
+            one service. An absent value says so rather than showing "Err". */}
+        <p className="mt-1 text-[13px] text-muted-foreground">
+          {h?.status ?? 'Status unavailable'} · {h?.runtime ?? 'runtime unknown'} · {h?.mode ?? 'mode unknown'} ·{' '}
+          autonomous execution {h?.autonomousExecution ? 'on' : 'off'}
+          {activeProject ? ` · ${activeProject}` : ''}
+        </p>
       </div>
 
       <Card>

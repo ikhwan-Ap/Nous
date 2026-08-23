@@ -115,25 +115,30 @@ test('browser-tasks route context has projectSlug and passes to store', () => {
   assert.ok(routesSrc.includes('ctx.projectSlug'), 'routes must use ctx.projectSlug');
 });
 
+function taskSubrouteBlock(source: string, subroute: 'evidence' | 'activity'): string {
+  const start = source.indexOf(`if (segments.length === 4 && req.method === 'GET' && segments[3] === '${subroute}') {`);
+  assert.ok(start >= 0, `${subroute} handler must exist`);
+  const next = source.indexOf("\n  if (segments.length === 4", start + 1);
+  return source.slice(start, next < 0 ? source.length : next);
+}
+
 test('evidence and activity routes enforce project scope via getTask auth check', () => {
   const routesSrc = readFileSync(new URL('../../routes/browser-tasks-routes.ts', import.meta.url), 'utf8');
-  assert.ok(routesSrc.includes('getSelectionsByTask') && routesSrc.includes('getEventsByTask'));
-  // Evidence route: must call getTask(taskId, ctx.projectSlug) before getSelectionsByTask
-  // Skip the import, find the actual call (has opening paren)
-  const firstImport = routesSrc.indexOf('getSelectionsByTask');
-  const seIdx = routesSrc.indexOf('getSelectionsByTask', firstImport + 1);
-  const preSel = routesSrc.slice(Math.max(0, seIdx - 300), seIdx);
-  assert.ok(preSel.includes('getTask') && preSel.includes('projectSlug'),
-    'evidence route must auth task via getTask before querying selections');
-  // Activity route: same pattern — skip import, find actual call
-  const firstEvImport = routesSrc.indexOf('getEventsByTask');
-  const evIdx = routesSrc.indexOf('getEventsByTask', firstEvImport + 1);
-  // The activity handler calls getTask(taskId, ctx.projectSlug, ...) before getEventsByTask
-  const nearEv = routesSrc.slice(Math.max(0, evIdx - 400), evIdx + 50);
-  assert.ok(
-    nearEv.includes('ctx.projectSlug'),
-    `activity route must reference ctx.projectSlug near getEventsByTask call. Found: ${nearEv.includes('projectSlug')}`,
-  );
+  const evidence = taskSubrouteBlock(routesSrc, 'evidence');
+  assert.match(evidence, /getTask\(taskId, ctx\.projectSlug, ctx\.databaseUrl\)/,
+    'evidence handler must authorise the task in the current project');
+  assert.match(evidence, /getSelectionsByTask\(taskId, ctx\.projectSlug,/,
+    'evidence query must retain current-project scope');
+  assert.ok(evidence.indexOf('getTask(') < evidence.indexOf('getSelectionsByTask('),
+    'evidence handler must authorise before querying selections');
+
+  const activity = taskSubrouteBlock(routesSrc, 'activity');
+  assert.match(activity, /getTask\(taskId, ctx\.projectSlug, ctx\.databaseUrl\)/,
+    'activity handler must authorise the task in the current project');
+  assert.match(activity, /getEventsByTask\(taskId, \{[^}]*projectSlug: ctx\.projectSlug/s,
+    'activity query must retain current-project scope');
+  assert.ok(activity.indexOf('getTask(') < activity.indexOf('getEventsByTask('),
+    'activity handler must authorise before querying events');
 });
 
 // -- Gap 6: Disconnect-all reachability --

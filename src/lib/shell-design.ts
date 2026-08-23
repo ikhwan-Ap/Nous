@@ -1,59 +1,59 @@
-import { getPageMeta } from '@/config';
+import type { LucideIcon } from 'lucide-react';
+import { FolderKanban, Network, Package } from 'lucide-react';
 
-export const SHELL_SIDEBAR_EXPANDED = 232;
-export const SHELL_SIDEBAR_COLLAPSED = 60;
-export const SHELL_HEADER_HEIGHT = 52;
+/** Icon strip for sections. Holds icons only, so it stays narrow. */
+export const SHELL_RAIL_WIDTH = 52;
+/** Work/session panel. The approved width, unchanged from the prior shell. */
+export const SHELL_SESSIONS_WIDTH = 232;
 export const SHELL_MIN_WIDTH = 640;
 export const SHELL_COMPACT_WIDTH = 1024;
 
-/** Single gutter shared by the header, the sidebar rail, and the work pane. */
+/** Single gutter shared by the rail, the work panel, and the canvas. */
 export const SHELL_PANE_INSET = 16;
 
 export function shouldShowNarrowViewportNotice(width: number): boolean {
   return width < SHELL_MIN_WIDTH;
 }
 
-export function shouldCollapseSidebar(width: number): boolean {
+/** Below this the work panel collapses into the rail; the canvas keeps the width. */
+export function shouldCollapseSessions(width: number): boolean {
   return width < SHELL_COMPACT_WIDTH;
 }
 
-/**
- * Routes whose page component renders its own <h1>.
- * Kept honest by a drift guard in shell-design.test.ts that reads the pages.
- */
-export const ROUTES_WITH_PAGE_HEADING: ReadonlySet<string> = new Set([
-  '/',
-  '/tasks',
-  '/control-room',
-]);
-
-/**
- * Heading tag for the route title in the header.
- * A page that owns an <h1> gets it; the header then steps down to <h2> so
- * each route exposes exactly one document heading. Unmatched paths render
- * NotFound, which owns an <h1>, so they step down too.
- */
-export function headerHeadingLevel(pathname: string): 'h1' | 'h2' {
-  if (ROUTES_WITH_PAGE_HEADING.has(pathname)) return 'h2';
-  // Known route without its own heading: the header supplies the h1.
-  if (KNOWN_HEADER_HEADING_ROUTES.has(pathname)) return 'h1';
-  // Nested path under a page-heading route (e.g. /tasks/123) or a 404.
-  return 'h2';
-}
-
-/** Routes that rely on the header for their document heading. */
-const KNOWN_HEADER_HEADING_ROUTES: ReadonlySet<string> = new Set([
-  '/chat',
-  '/health',
-  '/alerts',
-  '/storage',
-  '/graphify',
-  '/artifacts',
-  '/smoke',
-]);
-
 /** Shown wherever the UI would otherwise imply the frontend can dispatch work. */
 export const HOST_DISPATCH_UNAVAILABLE = 'Host dispatch is not connected.';
+
+export interface RailSection {
+  id: string;
+  /** Spoken name. The rail shows an icon, so this is the accessible name. */
+  label: string;
+  icon: LucideIcon;
+  path: string;
+}
+
+/**
+ * Sections behind the icon rail. Work is the canvas; the rest are the
+ * retained secondary surfaces, kept deep-linkable but out of the main flow.
+ * Every path is route-backed — the rail invents no destination.
+ */
+export const RAIL_SECTIONS: readonly RailSection[] = [
+  { id: 'work', label: 'Work', icon: FolderKanban, path: '/' },
+  { id: 'evidence', label: 'Evidence', icon: Package, path: '/evidence' },
+  { id: 'structure', label: 'Structure', icon: Network, path: '/structure' },
+];
+
+export interface RailSectionDescription {
+  label: string;
+  /** True only on this section's own route, so the rail cannot mislabel itself. */
+  current: boolean;
+}
+
+export function describeRailSection(section: RailSection, pathname: string): RailSectionDescription {
+  return {
+    label: section.label,
+    current: section.path === '/' ? pathname === '/' : pathname.startsWith(section.path),
+  };
+}
 
 export interface WorkspaceRootState {
   activeProject: string | null;
@@ -63,71 +63,19 @@ export interface WorkspaceRootState {
 export interface WorkspaceRootDescription {
   available: boolean;
   label: string;
-  /** Switchable-project count, or '' when the service projected no list. */
+  /** Kept for the tooltip; the shell states identity, never a switcher. */
   detail: string;
 }
 
-/** Names the workspace tree root from projected identity only. */
+/** Names the workspace from projected identity only. The window is the project. */
 export function describeWorkspaceRoot({ activeProject, projects }: WorkspaceRootState): WorkspaceRootDescription {
   if (!activeProject) return { available: false, label: 'No project projected', detail: '' };
   const active = projects.find((project) => project.slug === activeProject);
   return {
     available: true,
     label: active?.label || activeProject,
-    detail: projects.length ? `${projects.length} project${projects.length === 1 ? '' : 's'}` : '',
+    detail: '',
   };
-}
-
-export interface HeaderTool {
-  id: 'inspector' | 'diff';
-  label: string;
-  available: boolean;
-  /** Present exactly when the tool is unavailable, so the UI can say why. */
-  unavailableReason?: string;
-}
-
-/** Canvases with canvas-level detail worth showing beside the work pane. */
-const ROUTES_WITH_CANVAS_DETAIL: ReadonlySet<string> = new Set([
-  '/chat',
-  '/tasks',
-  '/graphify',
-  '/artifacts',
-]);
-
-export function isKnownCanvasRoute(pathname: string): boolean {
-  return getPageMeta(pathname).title !== 'Nous';
-}
-
-/** Contextual header actions for the active canvas. Actions only — never routes. */
-export function describeHeaderTools(pathname: string): HeaderTool[] {
-  if (!isKnownCanvasRoute(pathname)) return [];
-  const inspectable = ROUTES_WITH_CANVAS_DETAIL.has(pathname);
-
-  return [
-    {
-      id: 'inspector',
-      label: 'Canvas details',
-      available: inspectable,
-      ...(inspectable ? {} : { unavailableReason: 'This canvas has no extra detail to show.' }),
-    },
-    {
-      id: 'diff',
-      label: 'Diff',
-      available: false,
-      unavailableReason: 'No diff projection exists yet.',
-    },
-  ];
-}
-
-/**
- * Whether the inspector is actually on screen.
- * Compact widths have no room to dock, and a canvas without projected
- * context must not hold an empty panel open across navigation.
- */
-export function shouldDockInspector(
-  { open, available, compact }: { open: boolean; available: boolean; compact: boolean },
-): boolean {
-  return open && available && !compact;
 }
 
 /**
@@ -149,11 +97,17 @@ export interface InspectorSelection {
 /**
  * Most canvas-projected rows the docked inspector shows for one item.
  * Counts only the caller's `rows`; the shell's own Route row is added on top
- * of the cap, so the rendered list can be one longer. Sized for the compact
- * panel: beyond this the caller's rows are capped and the overflow is
- * disclosed rather than silently clipped.
+ * of the cap, so the rendered list can be one longer.
  */
 export const INSPECTOR_MAX_ROWS = 12;
+
+/** Inspector tabs, offered only where the route actually projects that data. */
+export type InspectorTabId = 'detail' | 'evidence';
+
+export interface InspectorTab {
+  id: InspectorTabId;
+  label: string;
+}
 
 export interface InspectorDescription {
   /** 'item' only while a selection from this very route and project is held. */
@@ -161,6 +115,8 @@ export interface InspectorDescription {
   title: string;
   summary: string;
   details: { label: string; value: string }[];
+  /** Tabs with real data behind them. Never a tab that would open empty. */
+  tabs: InspectorTab[];
   /** True when the canvas projected more rows than the panel will show. */
   truncated: boolean;
   /** Present exactly when truncated, so the panel can state what was dropped. */
@@ -169,13 +125,25 @@ export interface InspectorDescription {
   chat: { enabled: false; notice: string };
 }
 
-/** What each canvas actually projects, beyond the header's own title/subtitle. */
-const CANVAS_DETAIL: Record<string, string> = {
-  '/chat': 'Delegated browser tasks and their projected status. Direct browser control stays closed.',
-  '/tasks': 'Queued browser tasks with their lifecycle status and evidence pointers.',
-  '/graphify': 'Structural node and path hints bound to the last published digest.',
-  '/artifacts': 'Evidence artifacts with content digests and lifecycle lineage.',
+/** Canvases the shell knows, and what each one actually projects. */
+const CANVAS_DETAIL: Record<string, { title: string; projects: string }> = {
+  '/': {
+    title: 'Work',
+    projects: 'Queued work with its status and recorded activity.',
+  },
+  '/structure': {
+    title: 'Structure',
+    projects: 'Code-structure hints bound to the last published index. Never proof.',
+  },
+  '/evidence': {
+    title: 'Evidence',
+    projects: 'Stored evidence with content digests and lineage.',
+  },
 };
+
+export function isKnownCanvasRoute(pathname: string): boolean {
+  return pathname in CANVAS_DETAIL;
+}
 
 /**
  * Read-only panel describing the active canvas, or one item it selected.
@@ -193,20 +161,20 @@ export function describeInspector(
   activeProject: string | null = null,
 ): InspectorDescription {
   const chat = { enabled: false, notice: HOST_DISPATCH_UNAVAILABLE } as const;
-  const meta = getPageMeta(pathname);
-  if (!isKnownCanvasRoute(pathname)) {
+  const canvas = CANVAS_DETAIL[pathname];
+  if (!canvas) {
     return {
       scope: 'canvas',
-      title: 'No context projected',
+      title: 'Nothing to show',
       summary: 'This path matches no projected canvas.',
       details: [],
+      tabs: [],
       truncated: false,
       readOnly: true,
       chat,
     };
   }
 
-  const details = [{ label: 'Route', value: pathname }];
   const belongsHere = selection !== null
     && selection.route === pathname
     // Both identities must be resolved before either can be compared.
@@ -217,67 +185,33 @@ export function describeInspector(
   if (belongsHere) {
     const shown = selection.rows.slice(0, INSPECTOR_MAX_ROWS);
     const dropped = selection.rows.length - shown.length;
+    // Evidence is a real per-task feed; it is offered only there.
+    const tabs: InspectorTab[] = [{ id: 'detail', label: 'Detail' }];
+    if (pathname === '/') tabs.push({ id: 'evidence', label: 'Evidence' });
 
     return {
       scope: 'item',
-      title: `${selection.kind} — ${selection.id}`,
-      summary: `Read-only detail for one selected item on ${meta.title}.`,
-      details: [...details, ...shown],
+      title: selection.id,
+      summary: `${selection.kind} · read-only`,
+      details: shown,
+      tabs,
       truncated: dropped > 0,
       ...(dropped > 0
-        ? {
-          truncatedNotice:
-              `Showing ${shown.length} of ${selection.rows.length} projected rows.`,
-        }
+        ? { truncatedNotice: `Showing ${shown.length} of ${selection.rows.length} details.` }
         : {}),
       readOnly: true,
       chat,
     };
   }
 
-  const projects = CANVAS_DETAIL[pathname];
-  if (projects) details.push({ label: 'Projects', value: projects });
-
   return {
     scope: 'canvas',
-    title: `${meta.title} — canvas details`,
-    summary: 'Read-only detail for the whole canvas. No item is selected.',
-    details,
+    title: canvas.title,
+    summary: canvas.projects,
+    details: [],
+    tabs: [],
     truncated: false,
     readOnly: true,
     chat,
-  };
-}
-
-export interface NavItemState {
-  label: string;
-  collapsed: boolean;
-  /** Pending-work count, or null when the item carries no badge. */
-  badge: number | null;
-}
-
-export interface NavItemDescription {
-  showsInlineLabel: boolean;
-  showsCountBadge: boolean;
-  showsBadgeDot: boolean;
-  /** Set only when the visible content is not a sufficient accessible name. */
-  ariaLabel: string | undefined;
-}
-
-/**
- * Decides what a single nav item renders and how it is announced.
- * Collapsed rail has no room for text, so the label moves to aria-label;
- * a count that cannot be shown still surfaces as a dot plus the spoken count.
- */
-export function describeNavItem({ label, collapsed, badge }: NavItemState): NavItemDescription {
-  const pending = badge != null && badge > 0;
-  const spoken = pending ? `${label}, ${badge} pending` : label;
-
-  return {
-    showsInlineLabel: !collapsed,
-    showsCountBadge: pending && !collapsed,
-    showsBadgeDot: pending && collapsed,
-    // Expanded items without a badge already read correctly from their text.
-    ariaLabel: collapsed || pending ? spoken : undefined,
   };
 }

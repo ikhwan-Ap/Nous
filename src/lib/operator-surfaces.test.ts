@@ -45,8 +45,10 @@ test('graphify UI is structure-only and has no unsupported query, build, import,
   ]) {
     assert.equal(source.includes(token), false, `graphify page must not contain "${token}"`);
   }
-  assert.ok(source.includes('structure-only and read-only'));
-  assert.ok(source.includes('non-authoritative'));
+  // Assert the boundary is stated, not one exact sentence: structure is a hint,
+  // never acceptance proof, and authority lives in the repo.
+  assert.match(source, /Never proof|non-authoritative/i);
+  assert.match(source, /remains the authority|read-only/i);
   const { GraphifyPage } = await import('../pages/graphify');
   assert.equal(typeof GraphifyPage, 'function');
 });

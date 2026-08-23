@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { corsHeaders } from '../lib/http/cors.js';
 import { listTasks, getTask } from '../lib/browser-tasks/store.js';
 import type { TaskStatus } from '../lib/browser-tasks/types.js';
-import { getSelectionsByTask } from '../lib/browser/store.js';
+import { getSelectionsByTask, MAX_TASK_SELECTIONS } from '../lib/browser/store.js';
 import { getEventsByTask } from '../lib/events/store.js';
 
 export interface BrowserTasksRouteContext {
@@ -70,9 +70,11 @@ export async function routeBrowserTasks(
   if (segments.length === 4 && req.method === 'GET' && segments[3] === 'evidence') {
     const taskCheck = await getTask(taskId, ctx.projectSlug, ctx.databaseUrl);
     if (!taskCheck.ok || !taskCheck.task) { json(res, req, ctx, 404, { error: { code: 'TASK_NOT_FOUND', message: 'Task not found in project' } }); return true; }
-    const result = await getSelectionsByTask(taskId, ctx.projectSlug, ctx.databaseUrl);
+    const parsedLimit = parseInt(new URL(url, 'http://x').searchParams.get('limit') || String(MAX_TASK_SELECTIONS), 10);
+    const limit = Number.isFinite(parsedLimit) ? Math.max(1, Math.min(MAX_TASK_SELECTIONS, parsedLimit)) : MAX_TASK_SELECTIONS;
+    const result = await getSelectionsByTask(taskId, ctx.projectSlug, limit, ctx.databaseUrl);
     if (result.ok) {
-      json(res, req, ctx, 200, { selections: result.selections, count: result.selections.length });
+      json(res, req, ctx, 200, { selections: result.selections, count: result.count });
     } else {
       json(res, req, ctx, 503, { error: result.error });
     }

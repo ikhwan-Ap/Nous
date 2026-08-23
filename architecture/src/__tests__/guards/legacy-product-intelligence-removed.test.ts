@@ -167,8 +167,11 @@ test('frontend does not expose the removed advisor runtime', () => {
     join(ROOT, 'src/pages/smoke/SmokeJudgeVerdict.tsx'),
     'utf8',
   );
-  const storage = readFileSync(join(ROOT, 'src/pages/storage/index.tsx'), 'utf8');
-  const controlRoom = readFileSync(join(ROOT, 'src/pages/control-room/index.tsx'), 'utf8');
+  // A surface that no longer exists cannot expose the advisor runtime, so an
+  // absent file satisfies the guard outright rather than failing to open.
+  const gone = (path: string) => (existsSync(join(ROOT, path)) ? readFileSync(join(ROOT, path), 'utf8') : '');
+  const storage = gone('src/pages/storage/index.tsx');
+  const controlRoom = gone('src/pages/control-room/index.tsx');
   assert.doesNotMatch(types, /AdvisorJobSummary|AdvisorJobsResponse/);
   assert.doesNotMatch(types, /TokenMetricSummary|TokenMetricsResponse/);
   assert.doesNotMatch(artifacts, /['"]advisor['"]/);
