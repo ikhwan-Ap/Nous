@@ -249,6 +249,52 @@ test('an artifact selection invents no url, promotion date, or lineage edge', ()
   }
 });
 
+test('an asymmetric job identity never renders a literal "null"', () => {
+  // RED: Job composed `${jobId} (${jobType})` before normalizing either half,
+  // so a row whose id was null but whose type was present rendered the string
+  // "null (graphify_publication)" — a value no field ever carried.
+  const noId = artifactSelection(fullArtifact({ jobId: null }), PROJECT)!;
+  assert.equal(valueOf(noId.rows, 'Job'), undefined,
+    'with no job id there is no job to name, whatever the type says');
+
+  const noType = artifactSelection(fullArtifact({ jobType: null }), PROJECT)!;
+  assert.equal(valueOf(noType.rows, 'Job'), 'job-9', 'a known id stands alone without its type');
+});
+
+test('a malformed job field is normalized away rather than composed into the row', () => {
+  // The payload is remote: a field typed as a string may still arrive as an
+  // object, and it must not reach the panel through a template literal.
+  const badType = artifactSelection(
+    fullArtifact({ jobType: { nested: true } as unknown as string }),
+    PROJECT,
+  )!;
+  assert.equal(valueOf(badType.rows, 'Job'), 'job-9', 'a valid id survives a malformed type');
+
+  const badId = artifactSelection(
+    fullArtifact({ jobId: { nested: true } as unknown as string }),
+    PROJECT,
+  )!;
+  assert.equal(valueOf(badId.rows, 'Job'), undefined, 'a malformed id names no job');
+});
+
+test('a size row appears only for a finite byte count the registry actually sent', () => {
+  // RED: the `== null` guard let NaN, Infinity, and objects through, so the
+  // panel rendered "NaN bytes" / "[object Object] bytes" as if measured.
+  for (const sizeBytes of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const selection = artifactSelection(fullArtifact({ sizeBytes }), PROJECT)!;
+    assert.equal(valueOf(selection.rows, 'Size'), undefined,
+      `${String(sizeBytes)} is not a byte count`);
+  }
+  for (const sizeBytes of [{} as unknown as number, '2048' as unknown as number]) {
+    const selection = artifactSelection(fullArtifact({ sizeBytes }), PROJECT)!;
+    assert.equal(valueOf(selection.rows, 'Size'), undefined,
+      'only a number the registry sent may be reported as a size');
+  }
+  // A real count still renders, including the legitimate zero-byte artifact.
+  assert.equal(valueOf(artifactSelection(fullArtifact({ sizeBytes: 0 }), PROJECT)!.rows, 'Size'),
+    '0 bytes', 'an empty artifact has a known size of zero');
+});
+
 test('artifact null fields drop their rows instead of rendering a placeholder', () => {
   const sparse = artifactSelection(
     fullArtifact({ jobId: null, jobType: null, sizeBytes: null, digest: null, retentionUntil: null }),
@@ -279,6 +325,21 @@ test('a partial step count projects no progress row', () => {
   assert.equal(valueOf(partial.rows, 'Progress'), undefined);
   const none = taskSelection(fullTask({ stepIndex: null, stepTotal: null }), PROJECT)!;
   assert.equal(valueOf(none.rows, 'Progress'), undefined);
+});
+
+test('progress reports only step counts the service actually measured', () => {
+  // Same trust boundary as the artifact size: a step count promised as a
+  // number must be one, so a numeric string or a non-finite value reports no
+  // progress rather than an authoritative-looking "2 / 5".
+  for (const bad of ['2' as unknown as number, Number.NaN, {} as unknown as number]) {
+    assert.equal(valueOf(taskSelection(fullTask({ stepIndex: bad }), PROJECT)!.rows, 'Progress'),
+      undefined, 'a malformed step index measures nothing');
+    assert.equal(valueOf(taskSelection(fullTask({ stepTotal: bad }), PROJECT)!.rows, 'Progress'),
+      undefined, 'a malformed step total measures nothing');
+  }
+  // Step zero of five is real progress, not an absent count.
+  assert.equal(valueOf(taskSelection(fullTask({ stepIndex: 0 }), PROJECT)!.rows, 'Progress'),
+    '0 / 5', 'a zero index must not be mistaken for no value');
 });
 
 test('a task selection invents no evidence authority, chat, or session claim', () => {

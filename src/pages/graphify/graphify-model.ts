@@ -309,8 +309,8 @@ export type NodeSelection = GraphifyViewNode;
 
 /**
  * Resolves a tapped node id against the payload the pane already rendered.
- * Pure and non-mutating, so wiring the shared inspector later (Task #361 owns
- * that contract) is a call site change only — nothing is published from here.
+ * Pure and non-mutating: the page turns this into an inspector selection, so
+ * nothing is published from here.
  */
 export function nodeSelection(view: GraphifyViewDto, id: string): NodeSelection | undefined {
   return view.nodes.find((n) => n.id === id);

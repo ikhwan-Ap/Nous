@@ -38,6 +38,16 @@ function text(value: unknown): string | null {
   return trimmed.length > MAX_VALUE ? `${trimmed.slice(0, MAX_VALUE - 1)}…` : trimmed;
 }
 
+/**
+ * A DTO field the contract promises as a number, or null to drop the row.
+ * Stricter than text() on purpose: a measurement must be a measurement the
+ * service actually took. A numeric string is unvalidated remote input, and
+ * NaN/Infinity are the absence of a value wearing a number's type.
+ */
+function count(value: unknown): string | null {
+  return typeof value === 'number' && Number.isFinite(value) ? String(value) : null;
+}
+
 /** Keeps only the rows whose source field actually carried a value. */
 function rows(entries: readonly (readonly [string, unknown])[]): Row[] {
   const kept: Row[] = [];
@@ -128,6 +138,13 @@ export function artifactSelection(
   if (!project) return null;
   const algorithm = text(artifact.digestAlgorithm);
   const version = text(artifact.digestAlgorithmVersion);
+  // Every half of a composed row is normalized BEFORE composition. Building the
+  // string first and normalizing after would let one malformed or absent half
+  // through inside a value that looks whole: a null id beside a present type
+  // renders "null (worker_evidence)", which no field ever carried.
+  const jobId = text(artifact.jobId);
+  const jobType = text(artifact.jobType);
+  const size = count(artifact.sizeBytes);
   return {
     route: '/artifacts',
     project,
@@ -138,9 +155,12 @@ export function artifactSelection(
     rows: rows([
       ['Type', artifact.artifactType],
       ['State', artifact.lifecycleState],
-      ['Job', artifact.jobType ? `${artifact.jobId} (${artifact.jobType})` : artifact.jobId],
+      // No id means no job to name, whatever the type claims.
+      ['Job', jobId && jobType ? `${jobId} (${jobType})` : jobId],
       // The raw byte count the registry sent, not a rounded restatement of it.
-      ['Size', artifact.sizeBytes == null ? null : `${artifact.sizeBytes} bytes`],
+      // count() has already rejected NaN, Infinity, and non-numbers, so only a
+      // real measurement reaches the panel; zero is a legitimate size.
+      ['Size', size === null ? null : `${size} bytes`],
       ['Digest', artifact.digest],
       ['Digest algorithm', algorithm && version ? `${algorithm} v${version}` : algorithm],
       ['Pointer path', artifact.path],
@@ -163,8 +183,8 @@ export function taskSelection(
   project: string | null,
 ): InspectorSelection | null {
   if (!project) return null;
-  const index = text(task.stepIndex);
-  const total = text(task.stepTotal);
+  const index = count(task.stepIndex);
+  const total = count(task.stepTotal);
   return {
     route: '/tasks',
     project,
@@ -179,7 +199,8 @@ export function taskSelection(
       ['Lock expires', task.lockExpiresAt],
       ['Step', task.currentStep],
       // Half a count is not a count: "2 / —" would read as a known total.
-      ['Progress', index && total ? `${index} / ${total}` : null],
+      // Compared against null, not truthiness — step 0 of 5 is real progress.
+      ['Progress', index !== null && total !== null ? `${index} / ${total}` : null],
       ['Aggregator case', task.aggregatorCaseId],
       ['Executor job', task.executorJobId],
       ['Selection', task.selectionId],
