@@ -8,6 +8,10 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { corsHeaders } from '../lib/http/cors.js';
 import type { LifecycleOverviewResult } from '../lib/lifecycle/overview.js';
 import type { RecentWorkResult } from '../lib/lifecycle/recent-work.js';
+import {
+  readLifecycleWorkspaceProjection,
+  type LifecycleWorkspaceProjectionResult,
+} from '../lib/lifecycle/workspace-projection.js';
 
 const SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/;
 
@@ -17,6 +21,7 @@ export interface LifecycleRouteContext {
   isKnownProject: (slug: string) => boolean;
   readOverview: (input: { projectSlug: string }) => Promise<LifecycleOverviewResult>;
   readRecentWork?: (input: { projectSlug: string; limit?: number }) => Promise<RecentWorkResult>;
+  readWorkspaceProjection?: (input: { projectSlug: string }) => Promise<LifecycleWorkspaceProjectionResult>;
 }
 
 function json(req: IncomingMessage, res: ServerResponse, ctx: LifecycleRouteContext, status: number, payload: unknown) {
@@ -44,6 +49,29 @@ export async function routeLifecycle(req: IncomingMessage, res: ServerResponse, 
     } catch {
       // Stable code only: never surface connection strings or driver messages.
       json(req, res, ctx, 503, { state: 'unavailable', reason: 'overview_read_failed' });
+    }
+    return true;
+  }
+
+  if (path === '/api/lifecycle/workspace-projection' || path.startsWith('/api/lifecycle/workspace-projection?')) {
+    const url = new URL(path, 'http://localhost');
+    const slug = (url.searchParams.get('projectSlug') || ctx.activeProjectSlug || '').trim();
+    if (!SLUG_RE.test(slug)) {
+      json(req, res, ctx, 400, { state: 'unavailable', reason: 'invalid_project_slug' });
+      return true;
+    }
+    if (!ctx.isKnownProject(slug)) {
+      json(req, res, ctx, 200, { state: 'unavailable', reason: 'unknown_project' });
+      return true;
+    }
+    if (slug !== ctx.activeProjectSlug) {
+      json(req, res, ctx, 403, { state: 'unavailable', reason: 'active_project_mismatch' });
+      return true;
+    }
+    try {
+      json(req, res, ctx, 200, await (ctx.readWorkspaceProjection ?? readLifecycleWorkspaceProjection)({ projectSlug: ctx.activeProjectSlug }));
+    } catch {
+      json(req, res, ctx, 503, { state: 'unavailable', reason: 'workspace_projection_read_failed' });
     }
     return true;
   }
