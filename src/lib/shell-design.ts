@@ -5,6 +5,12 @@ import { FolderKanban, Network, Package } from 'lucide-react';
 export const SHELL_RAIL_WIDTH = 52;
 /** Work/session panel. The approved width, unchanged from the prior shell. */
 export const SHELL_SESSIONS_WIDTH = 232;
+/** Collapsed work panel: still a rail, so the way back stays on screen. */
+export const SHELL_SESSIONS_COLLAPSED_WIDTH = 44;
+/** Docked inspector. The approved width, unchanged. */
+export const SHELL_INSPECTOR_WIDTH = 312;
+/** Collapsed inspector: a reopen strip, never a disappearance. */
+export const SHELL_INSPECTOR_COLLAPSED_WIDTH = 44;
 export const SHELL_MIN_WIDTH = 640;
 export const SHELL_COMPACT_WIDTH = 1024;
 
@@ -22,6 +28,80 @@ export function shouldCollapseSessions(width: number): boolean {
 
 /** Shown wherever the UI would otherwise imply the frontend can dispatch work. */
 export const HOST_DISPATCH_UNAVAILABLE = 'Host dispatch is not connected.';
+
+/**
+ * What the operator has asked of the side columns.
+ * `focusMode` is deliberately separate from the two collapse flags: focus is a
+ * temporary override, so leaving it must restore the arrangement the operator
+ * chose rather than whatever focus wrote over it.
+ */
+export interface ShellPanelState {
+  compact: boolean;
+  focusMode: boolean;
+  workCollapsed: boolean;
+  inspectorCollapsed: boolean;
+  /** False when the canvas projected no item, so no inspector is claimed. */
+  inspectorAvailable: boolean;
+}
+
+export interface PanelDescription {
+  visible: boolean;
+  collapsed: boolean;
+  /** 0 when the panel reserves no fixed column (compact strip, or absent). */
+  width: number;
+  /** Compact only: the work list rides above the canvas instead of beside it. */
+  asStrip: boolean;
+  toggleLabel: string;
+}
+
+export interface ShellPanelsDescription {
+  work: PanelDescription;
+  inspector: PanelDescription;
+  focus: { active: boolean; toggleLabel: string };
+}
+
+/**
+ * Resolves the two side columns for one render.
+ *
+ * Focus collapses both columns for its duration without mutating the
+ * operator's own collapse flags, so exiting focus returns the shell to
+ * exactly the arrangement it had. Compact viewports keep their existing
+ * behaviour: the work list is a strip and the docked inspector is absent.
+ */
+export function describeShellPanels(state: ShellPanelState): ShellPanelsDescription {
+  const workCollapsed = state.focusMode || state.workCollapsed;
+  const inspectorCollapsed = state.focusMode || state.inspectorCollapsed;
+  const inspectorVisible = !state.compact && state.inspectorAvailable;
+
+  return {
+    work: {
+      visible: true,
+      collapsed: workCollapsed,
+      asStrip: state.compact,
+      width: state.compact
+        ? 0
+        : workCollapsed
+          ? SHELL_SESSIONS_COLLAPSED_WIDTH
+          : SHELL_SESSIONS_WIDTH,
+      toggleLabel: workCollapsed ? 'Expand work list' : 'Collapse work list',
+    },
+    inspector: {
+      visible: inspectorVisible,
+      collapsed: inspectorCollapsed,
+      asStrip: false,
+      width: !inspectorVisible
+        ? 0
+        : inspectorCollapsed
+          ? SHELL_INSPECTOR_COLLAPSED_WIDTH
+          : SHELL_INSPECTOR_WIDTH,
+      toggleLabel: inspectorCollapsed ? 'Expand details' : 'Collapse details',
+    },
+    focus: {
+      active: state.focusMode,
+      toggleLabel: state.focusMode ? 'Exit focus' : 'Focus the canvas',
+    },
+  };
+}
 
 export interface RailSection {
   id: string;
