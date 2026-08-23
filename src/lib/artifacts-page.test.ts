@@ -214,16 +214,19 @@ test('f2: list fetch must be cancellable via AbortController on reload/switch', 
 });
 
 test('f3: detail generation must bump inside openDetail and guard finally', () => {
-  // Matches the callback by name, not by its parameter list or dependency
-  // array: what this test guards is the generation bump and the guarded
-  // finally, and pinning the signature made an unrelated call-site change
-  // (passing the row instead of its id) read as a regression.
-  const openDetailBody = PAGE.match(/const openDetail = useCallback\(async \([\s\S]*?\}, \[[^\]]*\]\);/);
-  assert.ok(openDetailBody, 'openDetail useCallback must exist');
-  assert.match(openDetailBody[0], /\bactiveProject\b/,
-    'openDetail must still depend on the active project identity');
-  assert.match(openDetailBody[0], /detailGenRef\.current\s*\+=\s*1/, 'detailGenRef must be bumped inside openDetail before the fetch');
-  assert.match(openDetailBody[0], /if\s*\(\s*detailGenRef\.current\s*!==\s*gen\s*\)\s*return;[\s\S]*finally/, 'finally must be guarded so a stale request does not clear newer loading');
+  // Matches the callback by name rather than by its parameter list, so an
+  // unrelated call-site change (passing the row instead of its id) does not
+  // read as a regression. The dependency array is captured SEPARATELY: a stale
+  // closure over activeProject is exactly the cross-project bug this file
+  // exists to prevent, and asserting the identifier merely appears somewhere
+  // in the body would pass even if the deps were emptied.
+  const openDetail = PAGE.match(/const openDetail = useCallback\(async \([\s\S]*?\}, \[([^\]]*)\]\);/);
+  assert.ok(openDetail, 'openDetail useCallback must exist');
+  const deps = openDetail[1].split(',').map((d) => d.trim()).filter(Boolean);
+  assert.ok(deps.includes('activeProject'),
+    `openDetail must list activeProject in its dependency array, got [${deps.join(', ')}]`);
+  assert.match(openDetail[0], /detailGenRef\.current\s*\+=\s*1/, 'detailGenRef must be bumped inside openDetail before the fetch');
+  assert.match(openDetail[0], /if\s*\(\s*detailGenRef\.current\s*!==\s*gen\s*\)\s*return;[\s\S]*finally/, 'finally must be guarded so a stale request does not clear newer loading');
 });
 
 test('f4: list catch must NOT clear prior artifacts on transient error', () => {

@@ -344,8 +344,9 @@ test('the graph canvas is destroyed on project change and unmount, and is not a 
 });
 
 test('a tapped node yields a selection descriptor without mutating the payload', () => {
-  // Task #361 owns the shared inspector contract, so nothing is published here.
-  // This only proves the descriptor a later wiring can forward is derivable and pure.
+  // The shared inspector contract lives in shell-design and the producer in
+  // inspector-selection; this only proves the descriptor they forward is
+  // derivable from the rendered payload and pure.
   const view = viewDto();
   const before = JSON.stringify(view);
 
