@@ -4,7 +4,7 @@
 - **Updated:** 2026-08-24
 - **Repository:** `D:\App\laragon\www\JS-Project\hermes`
 - **Released baseline:** `89dc450` on `main`
-- **Current pushed product checkpoint:** `aaf92f405248542b8a1f368ac04c9beffb4d9677` on `fix/workspace-regressions`; this plan and Git ancestry state the current checkpoint directly, while the compact recovery ledger records remaining parent-lane ceilings only and may lag the branch head
+- **Current pushed product checkpoint:** `77747baca2518b76209525335c5ea344a982a520` on `fix/workspace-regressions` (E5 halt-age escalation `0a0c085`, K1 eligibility core `6785eef`, lifecycle acceptance mapping `45ccd44`, then the five reviewed v14 page slices: attention `630e3fd`, acceptance gates `b689664`, health `a543d51`, graphify drilldown `a8badf6`, evidence ledger `77747ba`); this plan and Git ancestry state the current checkpoint directly, while the compact recovery ledger records remaining parent-lane ceilings only and may lag the branch head
 - **Development branch:** `fix/workspace-regressions`
 - **Achieved history:** [`achieved-2026-08-19-nous-stable-mvp-history.md`](./achieved-2026-08-19-nous-stable-mvp-history.md)
 - **Flow audit:** `projects/hermes/runtime/evidence/lifecycle-mvp/flow-audit-2026-08-20/NOUS_END_TO_END_FLOW_AUDIT.md`
