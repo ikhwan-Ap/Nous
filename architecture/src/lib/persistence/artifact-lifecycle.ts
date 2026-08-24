@@ -342,7 +342,31 @@ function pointerMetadata(input: ArtifactPointerInput): Record<string, unknown> {
   };
 }
 
-type InternalArtifactPointerInput = ArtifactPointerInput & { artifactId?: string };
+/**
+ * A correction is a supersession that additionally declares the retired
+ * predecessor DEFECTIVE. It is admitted through the same pointer path but
+ * carries an explicit `corrects` edge and a bounded reason. `correctsArtifactId`
+ * is the exact predecessor identity the caller intends to fix — the admission
+ * fails closed unless that id is precisely the version this registration
+ * retires, so a correction can never point at the wrong or a stale predecessor.
+ */
+export const CORRECTION_REASONS = [
+  'wrong_binding',
+  'defective_content',
+  'wrong_project_scope',
+  'superseded_defect',
+] as const;
+export type CorrectionReason = (typeof CORRECTION_REASONS)[number];
+
+export type CorrectionInput = {
+  correctsArtifactId: string;
+  correctionReason: CorrectionReason;
+};
+
+type InternalArtifactPointerInput = ArtifactPointerInput & {
+  artifactId?: string;
+  correction?: CorrectionInput;
+};
 
 function validArtifactPointerInput(input: ArtifactPointerInput): boolean {
   return (
@@ -447,19 +471,43 @@ async function registerArtifactPointerWithClient(
       input.pointer,
       artifactId,
     );
+    // A correction is admitted only when this registration actually retires the
+    // exact predecessor the caller named. A first registration (nothing retired)
+    // or a mismatched predecessor id cannot carry a corrects edge — it would
+    // point at a version this admission did not supersede. supersedesId is null
+    // on an exact rerun too, so the corrects edge is written once (with the
+    // insert) and the rerun reuses the persisted row, verified by readback.
+    const correction = input.correction ?? null;
+    if (correction) {
+      if (!CORRECTION_REASONS.includes(correction.correctionReason)) {
+        return { ok: false, error: 'invalid_correction' };
+      }
+      const replay = insertedCountOf(await client.query(
+        'SELECT id FROM artifact_registry WHERE id = $1', [artifactId],
+      )) > 0;
+      // On a genuine (non-replay) correction admission the retired predecessor
+      // MUST be the named one. On a replay nothing is retired, so this check is
+      // deferred to the readback of the already-persisted correction edge.
+      if (!replay && supersedesId !== correction.correctsArtifactId) {
+        return { ok: false, error: 'correction_predecessor_mismatch' };
+      }
+    }
+    const correctsId = correction ? correction.correctsArtifactId : null;
+    const correctionReason = correction ? correction.correctionReason : null;
     const inserted = await client.query(
       `INSERT INTO artifact_registry (
          id, project_id, project_slug, job_id, job_type, artifact_type,
          lifecycle_state, path, digest, size_bytes, retention_until, metadata, content_id,
-         supersedes_artifact_id
-       ) VALUES ($1,$2,$3,$1,'lifecycle','canonical_pointer','promoted',$4,$5,$6,NULL,$7::jsonb,$8,$9)
+         supersedes_artifact_id, corrects_artifact_id, correction_reason
+       ) VALUES ($1,$2,$3,$1,'lifecycle','canonical_pointer','promoted',$4,$5,$6,NULL,$7::jsonb,$8,$9,$10,$11)
        ON CONFLICT (id) DO NOTHING
        RETURNING id`,
-      [artifactId, resolvedProjectId, input.projectSlug, input.pointer, input.digest, input.byteSize, JSON.stringify(metadata), contentId, supersedesId],
+      [artifactId, resolvedProjectId, input.projectSlug, input.pointer, input.digest, input.byteSize, JSON.stringify(metadata), contentId, supersedesId, correctsId, correctionReason],
     );
     const persisted = await client.query(
       `SELECT project_slug, job_id, job_type, artifact_type, lifecycle_state,
-              path, digest, size_bytes, retention_until, metadata, content_id
+              path, digest, size_bytes, retention_until, metadata, content_id,
+              corrects_artifact_id, correction_reason
        FROM artifact_registry WHERE id = $1`,
       [artifactId],
     );
@@ -483,6 +531,11 @@ async function registerArtifactPointerWithClient(
       || storedMetadata?.boundedSummary !== metadata.boundedSummary
       || storedMetadata?.trustLabel !== metadata.trustLabel
       || Object.keys(storedMetadata ?? {}).length !== Object.keys(metadata).length
+      // The persisted correction edge is immutable: an exact rerun must find the
+      // same (corrects id, reason) it first admitted, and a plain re-register
+      // must never find a stray correction edge on the same identity.
+      || (row.corrects_artifact_id ?? null) !== correctsId
+      || (row.correction_reason ?? null) !== correctionReason
     ) throw new ArtifactIdentityConflictError();
     if (row.content_id == null) {
       const linked = await client.query(
@@ -544,6 +597,54 @@ export async function registerArtifactPointer(
     return result;
   } catch (error) {
     await client?.query('ROLLBACK').catch(() => undefined);
+    return { ok: false, error: boundedRegistrationError(error) };
+  } finally {
+    client?.release?.();
+  }
+}
+
+/**
+ * Register a canonical-pointer version as a CORRECTION of a named predecessor.
+ *
+ * Identical admission to registerArtifactPointer, plus an explicit corrects edge
+ * and bounded reason. Fails closed unless this registration retires exactly the
+ * predecessor named in `correctsArtifactId`, so a correction can never bind to a
+ * version it did not supersede. An exact rerun (same bytes, same predecessor,
+ * same reason) is inert — no new row, no duplicate edge.
+ */
+export async function registerCorrectedArtifactPointer(
+  input: ArtifactPointerInput & CorrectionInput,
+  poolOverride?: { connect(): Promise<any> },
+): Promise<
+  | { ok: true; artifactId: string; status: 'registered' | 'deduped' }
+  | { ok: false; error: string }
+> {
+  if (!validArtifactPointerInput(input)) return { ok: false, error: 'invalid_artifact_pointer' };
+  if (!ID_RE.test(input.correctsArtifactId) || !CORRECTION_REASONS.includes(input.correctionReason)) {
+    return { ok: false, error: 'invalid_correction' };
+  }
+  const pool = poolOverride ?? await getPool();
+  if (!pool) return { ok: false, error: 'no_database_url' };
+  let client: ArtifactQueryClient | null = null;
+  try {
+    client = await pool.connect();
+    const currentClient = client!;
+    await currentClient.query('BEGIN');
+    const result = await registerArtifactPointerWithClient(
+      { ...input, correction: { correctsArtifactId: input.correctsArtifactId, correctionReason: input.correctionReason } },
+      currentClient,
+    );
+    if (!result.ok) {
+      if (result.error === 'artifact_identity_conflict') throw new ArtifactIdentityConflictError();
+      throw new Error(result.error);
+    }
+    await currentClient.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client?.query('ROLLBACK').catch(() => undefined);
+    if (error instanceof Error && (error.message === 'correction_predecessor_mismatch' || error.message === 'invalid_correction')) {
+      return { ok: false, error: error.message };
+    }
     return { ok: false, error: boundedRegistrationError(error) };
   } finally {
     client?.release?.();

@@ -59,6 +59,7 @@ export const POSTGRES_SUITES = [
   'architecture/src/lib/integrations/__tests__/orientation-projection.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/lifecycle-artifact-expiry-scope.acceptance.test.ts',
   'architecture/src/lib/persistence/__tests__/artifact-version-lineage.acceptance.test.ts',
+  'architecture/src/lib/persistence/__tests__/artifact-correction-lineage.acceptance.test.ts',
   'architecture/src/lib/persistence/__tests__/artifact-run-receipt.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/decision-invalidation-visibility.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/ledger-worker-visibility.acceptance.test.ts',
@@ -203,6 +204,11 @@ export const APPLIED_SCHEMA_MANIFEST: {
     // The superseded candidacy clock. Without it the superseded_pointer class
     // silently selects nothing (the predicate requires it NOT NULL).
     { table: 'artifact_registry', column: 'superseded_at' },
+    // Added by 2026-08-30_artifact_correction_lineage.sql. The E1 correction
+    // acceptance suite reads both columns to prove a correction is distinct from
+    // ordinary supersession; a no-op ALTER leaves the table present but wrong.
+    { table: 'artifact_registry', column: 'corrects_artifact_id' },
+    { table: 'artifact_registry', column: 'correction_reason' },
   ],
 };
 
