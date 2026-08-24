@@ -104,15 +104,29 @@ async function awaitSolePageTarget(port: number): Promise<{ id: string; url: str
   throw new Error(`sole page target not observed: ${last}`);
 }
 
-/** Owner shutdown: close page/context (interrupts in-flight ops), then delete the profile. */
+/**
+ * Owner shutdown: close page/context (interrupts in-flight ops), then delete
+ * the profile.
+ *
+ * The browser process releases its profile handles slightly after `close()`
+ * resolves, so on Windows the first unlink can still hit EBUSY/EPERM. The
+ * bounded outer loop retries without multiplying `rm`'s recursive retry budget.
+ * A profile that survives the whole budget is a real leak of an owned disposable
+ * resource, so it is reported instead of being swallowed — silent failure is
+ * what let stale profiles accumulate.
+ */
 async function teardown(s: Pick<StoredSession, 'context' | 'browser' | 'page' | 'profileDir'>): Promise<void> {
   try { await s.page.close({ runBeforeUnload: false }); } catch { /* already gone */ }
   try { await s.context.close(); } catch { /* already gone */ }
   try { await s.browser?.close(); } catch { /* persistent context owns shutdown */ }
+  let last: unknown;
   for (let i = 0; i < 6; i++) {
     try { await rm(s.profileDir, { recursive: true, force: true }); return; }
-    catch { await new Promise(r => setTimeout(r, 250)); }
+    catch (e) { last = e; await new Promise(r => setTimeout(r, 250)); }
   }
+  // Bounded diagnostic: error code only, no raw filesystem body or message.
+  const code = (last as NodeJS.ErrnoException | undefined)?.code ?? 'UNKNOWN';
+  console.error('browser profile cleanup failed', { code });
 }
 
 // ── Locks ──
