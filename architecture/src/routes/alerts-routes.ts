@@ -35,8 +35,16 @@ async function handleListAlerts(req: IncomingMessage, res: ServerResponse, ctx: 
     const url = new URL(req.url || '', 'http://localhost');
     const severity = url.searchParams.get('severity') || undefined;
     const status = url.searchParams.get('status') || undefined;
-    const projectSlug = url.searchParams.get('projectSlug') || undefined;
     const limit = Math.min(Number(url.searchParams.get('limit') || '50'), 200);
+    // Scope comes from the server's active project, never the query: a caller
+    // must not be able to select which project's alerts it reads. With no
+    // server-owned scope we fail closed rather than listing every project.
+    const projectSlug = ctx.activeProjectSlug?.trim() || '';
+    if (!projectSlug) {
+      res.writeHead(503, { ...headers, 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'project_scope_unavailable' }, alerts: [] }));
+      return;
+    }
     const alerts = await ctx.listAlerts(ctx.databaseUrl, { severity, status, projectSlug, limit });
     res.writeHead(200, { ...headers, 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ alerts, count: alerts.length }));
@@ -120,7 +128,8 @@ async function handleAcknowledgeAll(req: IncomingMessage, res: ServerResponse, c
     const statusFilter = url.searchParams.get('status') || undefined;
     const body = await readJson(req, ctx.maxBodyBytes).catch(() => ({})) as { acknowledgedBy?: unknown; projectSlug?: unknown };
     const ackBy = typeof body.acknowledgedBy === 'string' ? body.acknowledgedBy.slice(0, 120) : 'dashboard-bulk';
-    const projectSlug = (typeof body.projectSlug === 'string' && body.projectSlug) ? body.projectSlug : ctx.activeProjectSlug;
+    // A body-supplied projectSlug must not select whose alerts get acknowledged.
+    const projectSlug = ctx.activeProjectSlug;
     let projectId: string | null = null;
     if (projectSlug && ctx.resolveProjectId) {
       projectId = await ctx.resolveProjectId(projectSlug);
