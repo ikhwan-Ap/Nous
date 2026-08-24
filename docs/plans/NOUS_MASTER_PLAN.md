@@ -1,10 +1,10 @@
 # Nous — Active Product Plan
 
-- **Status:** P0/P0.5, G1.5, G2, and bounded F1 are accepted; W/E1 and E5 have reviewed integrated slices with real PostgreSQL proof; E2 claim anchors, decision authority contracts, and the logic-only E3 admission gate are integrated; the v14 D0 orchestration workspace and its adaptive modes are integrated with acceptance open; parent W/E1/E3/E4/E5, knowledge, context, host controls, and release acceptance remain open at their recorded ceilings
-- **Updated:** 2026-08-23
+- **Status:** P0/P0.5, G1.5, G2, and bounded F1 are accepted; W/E1 and E5 have reviewed integrated slices with real PostgreSQL proof; E2 claim anchors and logic-only E3 admission, E4 ingestion-admission, and D authority-planning slices are integrated; the v14 D0 orchestration workspace and its adaptive modes are integrated with acceptance open; parent W/E1/E3/E4/D/E5, knowledge, context, host controls, and release acceptance remain open at their recorded ceilings
+- **Updated:** 2026-08-24
 - **Repository:** `D:\App\laragon\www\JS-Project\hermes`
 - **Released baseline:** `89dc450` on `main`
-- **Current pushed product checkpoint:** `381da040e28fd7f9fe5606ecffe195bce793010b` on `fix/workspace-regressions`; this plan and Git ancestry state the current checkpoint directly, while the compact recovery ledger records remaining parent-lane ceilings only and may lag the branch head
+- **Current pushed product checkpoint:** `e9fcc0b4485aee7a150be17d24ead6424d26a2b7` on `fix/workspace-regressions`; this plan and Git ancestry state the current checkpoint directly, while the compact recovery ledger records remaining parent-lane ceilings only and may lag the branch head
 - **Development branch:** `fix/workspace-regressions`
 - **Achieved history:** [`achieved-2026-08-19-nous-stable-mvp-history.md`](./achieved-2026-08-19-nous-stable-mvp-history.md)
 - **Flow audit:** `projects/hermes/runtime/evidence/lifecycle-mvp/flow-audit-2026-08-20/NOUS_END_TO_END_FLOW_AUDIT.md`
@@ -464,10 +464,10 @@ All migrations and integrated behavior run only through the guarded fresh local 
 
 #### Post-G2 evidence lanes (E1–E5)
 
-1. **E1 — artifact identity, deduplication, repeat runs, supersession, and retention:** reviewed slices through `e3fc322` integrate raw-byte SHA-256 + exact-size identity, project-scoped event integrity, canonical-pointer version lineage, and separate operation/run receipt identity. Guarded PostgreSQL acceptance passed 9/9 suites with 25 migrations. Full E1 remains open for the remaining correction/tombstone/retention acceptance criteria; no partial slice promotes the parent lane. Detail: [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_EVIDENCE_SPEC.md).
+1. **E1 — artifact identity, deduplication, repeat runs, supersession, and retention:** reviewed slices through `3f7349e` integrate raw-byte SHA-256 + exact-size identity, project-scoped event integrity, canonical-pointer version lineage, separate operation/run receipt identity, and reference-safe tombstone/retention closure via `2026-08-27_artifact_retention_closure.sql`. The recorded 9/9-suite, 25-migration PostgreSQL proof predates that closure and must be rerun against the current migration set. Full E1 remains open only for distinct correction lineage and current guarded PostgreSQL parent acceptance; no partial slice promotes the parent lane. Detail: [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_EVIDENCE_SPEC.md).
 2. **E2 — claim anchors and granular drift:** frozen CommonMark/JSON Pointer/JCS-when-valid/native-symbol selectors, context digest, fail-closed ambiguity, parser-version revalidation. Detail: [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_EVIDENCE_SPEC.md).
 3. **E3 — evidence authority:** producer/proposer/inspector/reviewer/promoter/evaluator separation and Tier A/B/C admission. The pure admission/closure gate is integrated at `08251ed` (`admitEvidence`, `closeCriterion`, frozen role/tier/verdict vocabularies) with focused tests. It is logic only: no production caller, no persistence dependency, and no acceptance registration. Parent E3 remains open for the promoter transaction, durable persistence, correction lineage, and idempotency. Detail: [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_EVIDENCE_SPEC.md).
-4. **E4 — confidentiality/disclosure:** four storage classes, metadata-default access, deterministic sanitizer derivation, prohibited-body destruction, digest-only stable-MVP browser evidence. Detail: [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_EVIDENCE_SPEC.md).
+4. **E4 — confidentiality/disclosure:** checkpoint `6136f82` integrates four bounded ingestion behaviors (distinct from `artifactClass`), metadata bounds, allowlist destruction verdicts, and deterministic sanitizer-receipt derivation with focused tests. It remains logic only: no production caller or persistence. Metadata-default access, execution of prohibited-body destruction, and digest-only stable-MVP browser evidence remain open. Detail: [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_EVIDENCE_SPEC.md).
 5. **E5 — dependency graph/blast radius:** reviewed slices integrated through `a69547e` (traversal and quarantine landed at `ded2026`; the settled xid8 watermark extended to the milestone and lifecycle lanes at `a69547e`) provide deterministic bounded traversal, poison-event quarantine, atomic dead-letter/cursor persistence, xid8 settled-watermark protection against out-of-commit-order `BIGSERIAL` visibility, bounded numeric recall, and truthful degraded/halted CLI reporting. Guarded PostgreSQL acceptance passed 10/10 suites with 26 migrations, including 6/6 real concurrency/quarantine assertions. Parent E5 remains open for halt-age escalation, dead-letter retention/keyset continuation, bounded resumable `invalidation_pending`, aggregate digest shortcut, and parser/runner/inspector/sanitizer version invalidation. Detail: [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_EVIDENCE_SPEC.md).
 
 E1 establishes body/identity primitives before E2–E4 promotion. E3 requires E1/E2 inspection contracts. E5 consumes the stable identities from E1–E4 and the decision lane. Independent fixtures may be developed in parallel, but publication/invalidation acceptance follows those dependencies.
@@ -478,7 +478,7 @@ E1 establishes body/identity primitives before E2–E4 promotion. E3 requires E1
 - **K2 semantic capsule/review:** the selected harness adapter receives one bounded frozen candidate capsule; deterministic validation and grouped review return typed proposals only. Claude Code is the proven first adapter, not a required runtime. No Nous inference/provider/model policy.
 - **K3 canonical lifecycle/invalidation:** stable scoped identity, exact duplicate/alias/related/conflict/new classification, referentially atomic composition, correction/merge/split/supersession, freshness facets, and E5 dependency propagation. Detail: [`docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md).
 - **K4 resolver/consumers:** exact project/task/authority-first resolution, task-relevant drift, deterministic fallback, bounded orientation/task consumption, and no similarity authority.
-- **D — decision authority:** append-only Tier A/B/C decision lineage, typed premises, explicit conflict/supersession/revocation, short atomic transaction, and E5 invalidation root. Detail: [`docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md).
+- **D — decision authority:** checkpoints `ffef3b4`, `276f983`, `649e759`, and `fbafcc8` integrate Tier/clearance eligibility, authority-transition planning, and premise-change invalidation as intent-producing logic. Durable append-only Tier A/B/C lineage, typed premise persistence, explicit conflict/supersession/revocation, the short atomic transaction, and E5 invalidation-root wiring remain open. Detail: [`docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](D:/App/laragon/www/JS-Project/hermes/docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md).
 
 K1 → K2 → K3 → K4 is serial at acceptance boundaries. E1–E4 supply trusted source/evidence contracts to K1/K2; D and E5 must be available before K3 current publication; K4 waits for K3.
 
@@ -673,15 +673,15 @@ The master plan carries the cross-wave checklist; the active wave file carries e
 - [x] G2 live PostgreSQL submission/fencing proof
 - [x] F0/K0 trustworthy-source foundation
 - [x] F1 native-host proof within its recorded ceiling
-- [~] W/E1 reviewed workspace/artifact slices; parent W publication recovery and full E1 acceptance ceiling remain open
+- [~] W/E1 reviewed workspace/artifact slices; bounded lifecycle workspace projection is integrated at `e9fcc0b`, while parent W publication recovery and E1 correction-lineage/current-PostgreSQL acceptance remain open
 - [~] O0 bounded orientation delivery; full context compiler remains open
 - [~] D0 v14 orchestration workspace base and adaptive modes integrated at `381da04`; local harness controls, CDP interaction, and website acceptance remain open
 - [~] E5 traversal/quarantine/watermark integrated through `a69547e`; parent acceptance remains open at the recorded ceilings
-- [ ] E1 parent closure
+- [ ] E1 parent closure (distinct correction lineage and current guarded PostgreSQL acceptance remain)
 - [~] E2 claim-anchor implementation integrated; broader evidence-authority acceptance remains open under E3/E4
-- [~] E3 admission/closure gate integrated at `08251ed` as logic only, with no production caller or acceptance registration; promoter transaction, persistence, correction lineage, and idempotency remain open
-- [ ] E4 confidentiality/disclosure
-- [ ] D decision authority completion
+- [~] E3 admission/closure gate integrated at `08251ed` as logic only, with no production caller or acceptance registration; promoter transaction, persistence, correction-lineage handoff, and idempotency remain open
+- [~] E4 ingestion admission and sanitizer derivation integrated at `6136f82` as logic only; production caller, persistence, metadata-default access, destruction execution, and digest-only browser evidence remain open
+- [~] D tier/clearance eligibility, authority transitions, and premise-change invalidation integrated through `fbafcc8` as intent-producing logic only; durable lineage/premise persistence, atomic transaction, and E5 invalidation-root wiring remain open
 - [ ] E5 parent closure (integrated traversal/quarantine/watermark slice does not close remaining criteria)
 - [ ] K1 eligibility/jobs
 - [ ] K2 semantic capsule/review
