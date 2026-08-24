@@ -36,8 +36,11 @@ export async function routeArtifacts(req: IncomingMessage, res: ServerResponse, 
   if (req.method === 'GET' && path.startsWith('/api/artifacts')) {
     try {
       const url = new URL(path, 'http://localhost');
+      // Scope comes from the server's active project, never the URL/query -- the
+      // same rule the detail read already follows. A `projectSlug`/`project`
+      // query is accepted by the URL parser but deliberately ignored here.
       const artifacts = await ctx.listArtifacts({
-        projectSlug: url.searchParams.get('projectSlug') ?? url.searchParams.get('project') ?? ctx.activeProjectSlug ?? undefined,
+        projectSlug: ctx.activeProjectSlug,
         type: url.searchParams.get('type') ?? undefined,
         state: url.searchParams.get('state') ?? undefined,
         jobId: url.searchParams.get('job_id') ?? undefined,

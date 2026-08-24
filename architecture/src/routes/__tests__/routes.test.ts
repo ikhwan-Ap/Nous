@@ -101,7 +101,9 @@ function trackedBodyRequest(method: string, url: string, body: unknown) {
 test('routes: events stream emits executor SSE payloads', async () => {
   const req = mockRequest('GET', '/api/events/stream') as Readable;
   const res = new MockResponse();
-  const handled = await routeEvents(req as never, res as never, { allowedOrigins: [] });
+  // The stream is bound to the server-owned active project, and only events
+  // carrying that same explicit project binding are delivered.
+  const handled = await routeEvents(req as never, res as never, { allowedOrigins: [], activeProjectSlug: 'nous' });
 
   assert.equal(handled, true);
   assert.equal(res.statusCode, 200);
@@ -112,8 +114,9 @@ test('routes: events stream emits executor SSE payloads', async () => {
     source: 'executor-pool',
     subjectType: 'executor_job',
     subjectId: 'job-1',
+    projectId: 'nous',
     payload: { jobId: 'job-1', status: 'finished' },
-  });
+  } as never);
 
   assert.match(res.body, /data: /);
   assert.match(res.body, /executor:complete/);

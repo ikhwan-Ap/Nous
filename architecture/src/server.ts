@@ -418,7 +418,7 @@ const server = createServer((req, res) => {
       knownProjects: listKnownProjects().map(p => typeof p === 'string' ? p : p.slug),
     }),
   })) return;
-  if (await routeEvents(req, res, { allowedOrigins: ALLOWED_ORIGINS })) return;
+  if (await routeEvents(req, res, { allowedOrigins: ALLOWED_ORIGINS, activeProjectSlug })) return;
   if (await routeLifecycle(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     activeProjectSlug,
