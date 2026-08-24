@@ -649,3 +649,40 @@ export function validateOmniExperimentRecord(record: OmniExperimentRecord): Cont
   validateOmniRecordShared(record as OmniRecordLike, errors);
   return errors.length ? fail(errors) : ok();
 }
+
+/**
+ * H0 host-control vocabulary. These types carry only canonical Nous identity
+ * and bounded host-control state; native process/session handles stay adapter-private.
+ */
+export type HostControlCapabilities = {
+  connected: boolean;
+  controls: {
+    start: boolean;
+    stop: boolean;
+    liveInput: boolean;
+    nativeResume: boolean;
+  };
+  reason: 'host_unavailable' | null;
+};
+
+export type CanonicalHostExecution = {
+  projectId: string;
+  sessionId: string;
+  executionId: string;
+  taskId: string;
+  state: 'admitted' | 'running' | 'terminal';
+};
+
+export type HostControlEvent = {
+  projectId: string;
+  sessionId: string;
+  executionId: string;
+  occurredAt: string;
+} & (
+  | { type: 'acknowledged'; data: { status: 'accepted' | 'duplicate' } }
+  | { type: 'heartbeat'; data: { sequence?: number } }
+  | { type: 'progress'; data: { completedSteps: number; totalSteps?: number; phase?: 'starting' | 'running' | 'waiting' } }
+  | { type: 'result'; data: { outcome: 'succeeded' | 'failed' | 'blocked' | 'cancelled' } }
+  | { type: 'cancelled'; data: { reason?: 'requested' | 'host' | 'timeout' } }
+  | { type: 'failed'; data: { code: string } }
+);

@@ -34,6 +34,10 @@ import { routeBrowseDirs } from './routes/browse-dirs-routes.js';
 import { routeProjectImport } from './routes/project-import-routes.js';
 import { routeEvents } from './routes/events-routes.js';
 import { routeLifecycle } from './routes/lifecycle-routes.js';
+import { routeHostControl } from './routes/host-control-routes.js';
+import { createHostControlService } from './lib/integrations/host-control-adapter.js';
+import { createCanonicalExecutionResolver } from './lib/persistence/host-control-executions.js';
+import { resolveLifecycleProjectId } from './lib/lifecycle/project-identity.js';
 import { readLifecycleOverview } from './lib/lifecycle/overview.js';
 import { readRecentWork } from './lib/lifecycle/recent-work.js';
 import { ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger } from './lib/events/index.js';
@@ -318,7 +322,7 @@ function controlRoomDbUnavailable(err: unknown): boolean {
   return isMissingRelationError(err) || /NOUS_DATABASE_URL is required|connection|ECONNREFUSED|password authentication failed/i.test(msg);
 }
 
-const PROTECTED_PREFIXES = ['/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/browser', '/api/browser-tasks', '/api/reconcile', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n', '/api/lifecycle', '/api/events'];
+const PROTECTED_PREFIXES = ['/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/browser', '/api/browser-tasks', '/api/reconcile', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n', '/api/lifecycle', '/api/events', '/api/host-control'];
 
 function requiresProtection(url: string): boolean {
   return PROTECTED_PREFIXES.some((prefix) => url.startsWith(prefix));
@@ -465,6 +469,27 @@ const server = createServer((req, res) => {
     readOverview: (input) => readLifecycleOverview(input, { databaseUrl: env.NOUS_DATABASE_URL }),
     readRecentWork: (input) => readRecentWork(input, { databaseUrl: env.NOUS_DATABASE_URL }),
   })) return;
+  // H0 host-control seam. Scope is server-owned on every request: the project
+  // id comes from the active slug's registered lifecycle identity and the
+  // session from the resolved workspace session, so a request body can name
+  // neither. No adapter is bound in web/dev yet, so the service advertises
+  // fail-closed capabilities rather than pretending a host is reachable.
+  if ((req.url || '').startsWith('/api/host-control')) {
+    const activeProjectId = resolveLifecycleProjectId(requestProject) ?? '';
+    const resolved = await resolveSession(req, null, { autoInit: false });
+    if (await routeHostControl(req, res, {
+      allowedOrigins: ALLOWED_ORIGINS,
+      maxBodyBytes: MAX_BODY_BYTES,
+      activeProjectId,
+      activeSessionId: resolved.sessionToken ?? '',
+      service: createHostControlService({
+        resolveCanonicalExecution: createCanonicalExecutionResolver({
+          sessionId: resolved.sessionToken ?? '',
+          databaseUrl: env.NOUS_DATABASE_URL,
+        }),
+      }),
+    })) return;
+  }
   if (await routeGovernanceData(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     maxBodyBytes: MAX_BODY_BYTES,
