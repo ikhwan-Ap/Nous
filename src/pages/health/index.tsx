@@ -1,28 +1,27 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchWithAuth, withProjectSlug } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
-import type { HealthResponse, GatesResponse } from '@/types';
-import { StatusBadge } from '@/components/shared/StatusBadge';
-import { ErrorAlert } from '@/components/shared/ErrorAlert';
-import { LoadingSkeleton } from '@/components/shared/LoadingSkeleton';
+import type { GatesResponse, HealthResponse } from '@/types';
+import { MaterialSymbol } from '@/components/shared/MaterialSymbol';
+import { SolidBadge } from '@/components/shared/SolidBadge';
 import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import { Badge } from '@/components/ui/badge';
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { buildHealthModel, badgeVariant, type HealthSubsystem } from './health-model';
 
+/**
+ * A bounded live status surface. It deliberately shows source facts rather than
+ * synthesising a score: operators can open a subsystem to learn what it means.
+ */
 export function HealthPage() {
   const activeProject = useAuthStore((s) => s.activeProject);
+  const [selected, setSelected] = useState<HealthSubsystem | null>(null);
 
   const healthQuery = useQuery({
     queryKey: ['health'],
@@ -36,145 +35,135 @@ export function HealthPage() {
     enabled: !!activeProject,
   });
 
-  if (healthQuery.isLoading) return <LoadingSkeleton type="card" count={3} />;
-  if (healthQuery.isError)
-    return (
-      <ErrorAlert
-        title="Gagal memuat health"
-        message={healthQuery.error?.message || 'Unknown error'}
-      />
-    );
-
-  const h = healthQuery.data;
+  const model = buildHealthModel({
+    activeProject,
+    health: {
+      data: healthQuery.data,
+      loading: healthQuery.isLoading,
+      error: healthQuery.isError ? healthQuery.error?.message || 'Health feed unavailable' : undefined,
+    },
+    gates: {
+      data: gatesQuery.data,
+      loading: gatesQuery.isLoading,
+      error: gatesQuery.isError ? gatesQuery.error?.message || 'Gates feed unavailable' : undefined,
+    },
+  });
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-base font-medium text-foreground">Health</h1>
-        {/* A status line, not a card grid: these read as one sentence about
-            one service. An absent value says so rather than showing "Err". */}
-        <p className="mt-1 text-[13px] text-muted-foreground">
-          {h?.status ?? 'Status unavailable'} · {h?.runtime ?? 'runtime unknown'} · {h?.mode ?? 'mode unknown'} ·{' '}
-          autonomous execution {h?.autonomousExecution ? 'on' : 'off'}
-          {activeProject ? ` · ${activeProject}` : ''}
-        </p>
+    <section className="space-y-5" aria-labelledby="health-page-title">
+      <header className="border-b border-border pb-4">
+        <div className="flex items-start gap-3">
+          <span
+            className="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
+            aria-hidden="true"
+          >
+            <MaterialSymbol name="check_circle" size={19} />
+          </span>
+          <div className="min-w-0">
+            <h1 id="health-page-title" className="text-base font-semibold text-foreground">
+              Runtime health
+            </h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {model.summary}
+            </p>
+          </div>
+        </div>
+      </header>
+
+      <div className="overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+        {model.subsystems.map((subsystem, index) => (
+          <button
+            key={subsystem.id}
+            type="button"
+            onClick={() => setSelected(subsystem)}
+            aria-haspopup="dialog"
+            aria-label={`View ${subsystem.title} details`}
+            className={`group grid w-full grid-cols-[2.25rem_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:grid-cols-[2.25rem_minmax(0,1.25fr)_auto_minmax(0,1fr)] xl:grid-cols-[2.25rem_minmax(10rem,1.25fr)_auto_repeat(3,minmax(0,1fr))] ${index > 0 ? 'border-t border-border' : ''}`}
+          >
+            <span
+              className="inline-flex size-8 items-center justify-center rounded-md bg-muted text-muted-foreground transition-colors group-hover:bg-background"
+              aria-hidden="true"
+            >
+              <MaterialSymbol name={subsystem.icon} size={18} />
+            </span>
+            <span className="min-w-0 text-sm font-semibold text-foreground">
+              {subsystem.title}
+            </span>
+            <SolidBadge variant={badgeVariant(subsystem.state)}>
+              {subsystem.statusLabel}
+            </SolidBadge>
+            {subsystem.facts.map((fact, factIndex) => (
+              <span
+                key={fact.label}
+                className={`${factIndex === 0 ? 'hidden md:block' : 'hidden xl:block'} min-w-0 text-xs`}
+              >
+                <span className="block truncate text-muted-foreground">{fact.label}</span>
+                <span className="block truncate font-medium text-foreground" title={fact.value}>
+                  {fact.value}
+                </span>
+              </span>
+            ))}
+            <span className="sr-only">Open for a plain-language explanation and all facts.</span>
+          </button>
+        ))}
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Gate Status</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {gatesQuery.isLoading ? (
-            <LoadingSkeleton type="table" count={3} />
-          ) : gatesQuery.isError ? (
-            <ErrorAlert
-              title="Gagal memuat gates"
-              message={gatesQuery.error?.message || 'Unknown error'}
-            />
-          ) : gatesQuery.data ? (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div>
-                <h3 className="font-semibold mb-3">Global</h3>
-                {gatesQuery.data.global?.length > 0 ? (
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Gate</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead>Level</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {gatesQuery.data.global.map((gate) => (
-                        <TableRow key={gate.name}>
-                          <TableCell className="font-medium">{gate.name}</TableCell>
-                          <TableCell>
-                            <Badge variant="outline">{gate.status}</Badge>
-                          </TableCell>
-                          <TableCell>
-                            <StatusBadge status={gate.level} />
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                ) : (
-                  <p className="text-sm text-muted-foreground">
-                    No global gates configured
-                  </p>
-                )}
-              </div>
+      {healthQuery.data?.note ? (
+        <p className="border-l-2 border-border pl-3 text-sm text-muted-foreground">
+          <span className="font-medium text-foreground">Server note:</span>{' '}
+          {healthQuery.data.note}
+        </p>
+      ) : null}
 
-              <div>
-                <h3 className="font-semibold mb-3">Project: {activeProject}</h3>
-                {gatesQuery.data.project?.length > 0 ? (
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Gate</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead>Level</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {gatesQuery.data.project.map((gate) => (
-                        <TableRow key={gate.name}>
-                          <TableCell className="font-medium">{gate.name}</TableCell>
-                          <TableCell>
-                            <Badge variant="outline">{gate.status}</Badge>
-                          </TableCell>
-                          <TableCell>
-                            <StatusBadge status={gate.level} />
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                ) : (
-                  <p className="text-sm text-muted-foreground">
-                    No gates configured for this project
-                  </p>
-                )}
-              </div>
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">No gate data</p>
-          )}
-        </CardContent>
-      </Card>
+      <Dialog
+        open={selected !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelected(null);
+        }}
+      >
+        <DialogContent showCloseButton={false} className="gap-5 p-5 sm:max-w-md">
+          {selected ? (
+            <>
+              <DialogHeader className="pr-8 text-left">
+                <div className="mb-1 flex items-center gap-2">
+                  <span
+                    className="inline-flex size-8 items-center justify-center rounded-md bg-muted text-muted-foreground"
+                    aria-hidden="true"
+                  >
+                    <MaterialSymbol name={selected.icon} size={18} />
+                  </span>
+                  <SolidBadge variant={badgeVariant(selected.state)}>
+                    {selected.statusLabel}
+                  </SolidBadge>
+                </div>
+                <DialogTitle>{selected.title}</DialogTitle>
+                <DialogDescription>{selected.meaning}</DialogDescription>
+              </DialogHeader>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Active Assistant Layers</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {h?.assistantLayers?.length ? (
-            <div className="flex flex-wrap gap-2">
-              {h.assistantLayers.map((layer) => (
-                <Badge key={layer} variant="secondary">
-                  {layer}
-                </Badge>
-              ))}
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              No assistant layers active
-            </p>
-          )}
-        </CardContent>
-      </Card>
+              <dl className="divide-y divide-border rounded-md border border-border text-sm">
+                {selected.facts.map((fact) => (
+                  <div
+                    key={fact.label}
+                    className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-4 px-3 py-2.5"
+                  >
+                    <dt className="text-muted-foreground">{fact.label}</dt>
+                    <dd className="break-words text-right font-medium text-foreground">
+                      {fact.value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
 
-      {h?.note && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Server Note</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm">{h.note}</p>
-          </CardContent>
-        </Card>
-      )}
-    </div>
+              <DialogClose
+                aria-label="Close details"
+                className="absolute top-3 right-3 inline-flex size-8 items-center justify-center rounded-md border border-border bg-background text-lg leading-none text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                ×
+              </DialogClose>
+            </>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+    </section>
   );
 }
