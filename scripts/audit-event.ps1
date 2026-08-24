@@ -56,13 +56,39 @@ function Write-NousAuditEvent {
     $slug = Resolve-NousProjectSlug -ProjectSlug $ProjectSlug
     if ($slug) { $event.projectSlug = $slug }
 
-    $cli = Join-Path $RepoRoot 'architecture\src\cli\audit-event-write.ts'
+    # -RepoRoot is the caller's explicit workspace. Resolve it to an absolute path so a
+    # relative value cannot re-anchor to whatever directory the caller happened to run from.
+    $resolvedRoot = (Resolve-Path -LiteralPath $RepoRoot -ErrorAction Stop).ProviderPath
+    $cli = Join-Path $resolvedRoot 'architecture\src\cli\audit-event-write.ts'
     $json = $event | ConvertTo-Json -Depth 6 -Compress
 
-    # The CLI reports its own bounded rejection reason on stderr; surface a failure
-    # rather than pretending the event was recorded.
-    $json | & npx --no tsx $cli
-    if ($LASTEXITCODE -ne 0) {
-        throw "Audit event rejected (exit $LASTEXITCODE); see AUDIT_EVENT_REJECTED above."
+    # audit-event-write.ts resolves the workspace as `NOUS_ROOT || process.cwd()`. Passing
+    # only the CLI path left that cwd fallback in charge, so a maintenance script invoked
+    # from outside the repo (a scheduled backup or log rotation) wrote its ledger under the
+    # caller's working directory instead of under -RepoRoot.
+    #
+    # -RepoRoot replaces that cwd fallback only. An ambient NOUS_ROOT still wins, matching
+    # how every other CLI in the workspace treats it as the explicit override; overriding it
+    # here would re-root callers that deliberately point at another workspace.
+    #
+    # PowerShell 5.1 has no per-process environment for `&`, so the assignment is scoped by
+    # save/restore rather than left set on the session.
+    $hadRoot = -not [string]::IsNullOrEmpty($env:NOUS_ROOT)
+    $priorRoot = $env:NOUS_ROOT
+    try {
+        if (-not $hadRoot) { $env:NOUS_ROOT = $resolvedRoot }
+
+        # The CLI reports its own bounded rejection reason on stderr; surface a failure
+        # rather than pretending the event was recorded.
+        $json | & npx --no tsx $cli
+        if ($LASTEXITCODE -ne 0) {
+            throw "Audit event rejected (exit $LASTEXITCODE); see AUDIT_EVENT_REJECTED above."
+        }
+    }
+    finally {
+        # Restore exactly what was there before, including the unset case: leaving a
+        # permanent NOUS_ROOT behind would silently re-root every later call in the session.
+        if ($hadRoot) { $env:NOUS_ROOT = $priorRoot }
+        else { Remove-Item Env:NOUS_ROOT -ErrorAction SilentlyContinue }
     }
 }
