@@ -102,3 +102,123 @@ test('host-control persistence resolver adds no schema or migration of its own',
   assert.doesNotMatch(resolver, /UPDATE /i);
   assert.doesNotMatch(resolver, /DELETE /i);
 });
+
+/**
+ * Claude reference adapter honesty.
+ *
+ * The whole value of the capability flags is that a false one means "the host
+ * genuinely cannot do this". A future edit that flips stop/liveInput/
+ * nativeResume to true without a real host API would turn the seam into a
+ * confident lie, so the honest shape is pinned here rather than left to review.
+ */
+const CLAUDE_ADAPTER = readFileSync(
+  join(ROOT, 'architecture/src/lib/integrations/claude-host-control-adapter.ts'),
+  'utf8',
+);
+
+/**
+ * Slices the declaration a guard is about, failing loudly when its marker is
+ * absent.
+ *
+ * Without the index assertion this is a silent-vacuity trap: `indexOf` returns
+ * -1 on a rename, `slice(-1)` yields the file's LAST CHARACTER, and every
+ * `doesNotMatch` below then passes against a one-character string. The guard
+ * would report green while checking nothing at all — so a rename plus a newly
+ * added `prompt` field would sail through. Asserting the marker exists is what
+ * makes these forbidden-field tests non-vacuous, and the non-empty block check
+ * catches a present marker whose terminator moved.
+ */
+function declarationBlock(source: string, marker: string, terminator: string): string {
+  const index = source.indexOf(marker);
+  assert.ok(
+    index >= 0,
+    `guard marker ${JSON.stringify(marker)} not found; a rename must update this guard rather than silently voiding it`,
+  );
+  const [block] = source.slice(index).split(terminator);
+  assert.ok(
+    block.length > marker.length,
+    `guard marker ${JSON.stringify(marker)} produced an empty block; check its ${JSON.stringify(terminator)} terminator`,
+  );
+  return block;
+}
+
+test('the Claude reference adapter advertises only genuinely supported controls', () => {
+  const block = declarationBlock(CLAUDE_ADAPTER, 'export const CLAUDE_HOST_CONTROL_CONTROLS', '});');
+  assert.match(block, /start:\s*true/);
+  assert.match(block, /stop:\s*false/);
+  assert.match(block, /liveInput:\s*false/);
+  assert.match(block, /nativeResume:\s*false/);
+});
+
+test('the Claude reference adapter never chooses host-owned execution parameters', () => {
+  // The start intent is the only thing Nous hands the host. Its shape is the
+  // enforcement point: no field may exist for a prompt, a model, or any other
+  // host-owned decision.
+  const intent = declarationBlock(CLAUDE_ADAPTER, 'export type ClaudeStartIntent', '};');
+  for (const forbidden of [
+    /\bprompt\b/i,
+    /\btranscript\b/i,
+    /\bmodel\b/i,
+    /\bprovider\b/i,
+    /\bcommand\b/i,
+    /\bexecutable\b/i,
+    /\bcwd\b/i,
+    /\bworktree\b/i,
+    /\bapiKey\b/i,
+    /\bcredential/i,
+    /\bpermission/i,
+  ]) {
+    assert.doesNotMatch(intent, forbidden, `start intent must not carry ${forbidden}`);
+  }
+  // Nous does not spawn the host: delivery is injected, never executed here.
+  assert.doesNotMatch(CLAUDE_ADAPTER, /child_process|spawn\(|exec\(/);
+  assert.doesNotMatch(CLAUDE_ADAPTER, /@anthropic-ai\//);
+});
+
+test('a renamed declaration fails these guards instead of voiding them', () => {
+  // The regression this pins: with a bare `indexOf`/`slice`, renaming either
+  // declaration made `slice(-1)` return one character, and every forbidden-field
+  // assertion passed against it. Here the rename must FAIL loudly.
+  const renamed = CLAUDE_ADAPTER
+    .replace(/ClaudeStartIntent/g, 'ClaudeLaunchIntent')
+    .replace(/CLAUDE_HOST_CONTROL_CONTROLS/g, 'CLAUDE_CONTROLS_V2');
+
+  for (const [marker, terminator] of [
+    ['export type ClaudeStartIntent', '};'],
+    ['export const CLAUDE_HOST_CONTROL_CONTROLS', '});'],
+  ] as const) {
+    assert.throws(
+      () => declarationBlock(renamed, marker, terminator),
+      /not found/,
+      `${marker} must fail closed when renamed`,
+    );
+  }
+
+  // And a present marker whose terminator moved must not yield an empty block.
+  assert.throws(
+    () => declarationBlock(CLAUDE_ADAPTER, 'export type ClaudeStartIntent', 'export type ClaudeStartIntent'),
+    /empty block/,
+  );
+});
+
+test('fake-host adapter tests are never labelled native proof', () => {
+  // The unit suite drives the adapter with in-process fakes. It must say so,
+  // and it must not spawn a host — otherwise a reader could cite it as
+  // evidence that a real Claude Code process was involved.
+  const unit = readFileSync(
+    join(ROOT, 'architecture/src/lib/integrations/__tests__/claude-host-control-adapter.test.ts'),
+    'utf8',
+  );
+  assert.match(unit, /NOT NATIVE PROOF/);
+  assert.doesNotMatch(unit, /child_process|spawnSync/);
+
+  // The genuine gate must stay opt-in: CLI presence alone must never start a
+  // real billable process during an ordinary test run.
+  const native = readFileSync(
+    join(ROOT, 'architecture/src/lib/integrations/__tests__/claude-host-control-native.acceptance.test.ts'),
+    'utf8',
+  );
+  assert.match(native, /NOUS_GENUINE_HOST_ACCEPTANCE/);
+  assert.match(native, /skip: gate\.run \? false : gate\.reason/);
+  assert.match(native, /spawnSync/);
+});
