@@ -21,6 +21,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import pg from 'pg';
 import type { LifecycleEventEnvelope, OrchestrationPlan } from '../../lifecycle/contracts.js';
@@ -78,7 +79,7 @@ function receipt(planId: string, runId: string, taskId: string): HostDispatchRec
     planId,
     planVersion: 'v1',
     runId,
-    tasks: [{ taskId, hostAgentId: `acc-agent-${taskId}` }],
+    tasks: [{ taskId, hostAgentId: `acc-agent-${taskId}`, executionId: `acc-execution-${taskId}` }],
   };
 }
 
@@ -128,6 +129,7 @@ async function observerFor(projectIds: string[]): Promise<{
       const errors: unknown[] = [];
       for (const sql of [
         'DELETE FROM nous_events WHERE project_id = ANY($1::text[])',
+        'DELETE FROM orchestration_executions WHERE project_id = ANY($1::text[])',
         'DELETE FROM orchestration_submissions WHERE project_id = ANY($1::text[])',
       ]) {
         await client.query(sql, [projectIds]).catch((err) => errors.push(err));
@@ -175,6 +177,19 @@ test('real PostgreSQL: register to resolve to submit persists one durable task e
     assert.equal(resolved.runId, id.runId);
     assert.equal(resolved.generation, 1);
     assert.equal(resolved.leaseEpoch, 1);
+
+    const executions = await observer.query(
+      `SELECT execution_id, parent_execution_id, state, task_id
+         FROM orchestration_executions
+        WHERE project_id = $1 AND plan_id = $2 AND run_id = $3`,
+      [id.projectId, id.planId, id.runId],
+    );
+    assert.deepEqual(executions.rows, [{
+      execution_id: `acc-execution-${id.taskId}`,
+      parent_execution_id: null,
+      state: 'dispatched',
+      task_id: id.taskId,
+    }]);
 
     const input = {
       projectId: id.projectId,
@@ -359,6 +374,268 @@ test('real PostgreSQL: a superseded generation and a stale lease epoch are rejec
       appendEventsAtomically: append,
     });
     assert.deepEqual(staleSubmit, { ok: false, status: 'failed', error: 'run_not_current' });
+  } finally {
+    await close();
+  }
+});
+
+test('real PostgreSQL: an exact retry still dedupes after a lease release and takeover bumped the epoch', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const id = ids('epoch-retry');
+  const { client: observer, close } = await observerFor([id.projectId]);
+
+  try {
+    const dispatch = {
+      runId: id.runId,
+      projectId: id.projectId,
+      plan: plan(id.planId, id.taskId, 'epoch retry dispatch'),
+      receipt: receipt(id.planId, id.runId, id.taskId),
+      coordinatorHolderId: id.holderA,
+      leaseTtlMs: 300_000,
+    };
+    const registered = await registerActiveSubmission(dispatch, { databaseUrl });
+    assert.equal(registered.ok, true);
+    if (!registered.ok) return;
+    assert.equal(registered.leaseEpoch, 1);
+
+    const identity = {
+      projectId: id.projectId,
+      planId: id.planId,
+      runId: id.runId,
+      generation: registered.generation,
+    };
+    assert.equal((await releaseCoordinatorLease(
+      { ...identity, holderId: id.holderA, leaseEpoch: registered.leaseEpoch },
+      { databaseUrl },
+    )).ok, true);
+    const reacquired = await acquireCoordinatorLease(
+      { ...identity, holderId: id.holderA, ttlMs: 300_000 },
+      { databaseUrl },
+    );
+    assert.equal(reacquired.ok, true);
+    if (!reacquired.ok) return;
+    assert.equal(reacquired.lease.leaseEpoch, 2, 'takeover must bump the submission epoch');
+
+    // The identity rows still describe the same run/generation, so the exact
+    // retry must dedupe. A lease epoch in the execution key would conflict here.
+    const retried = await registerActiveSubmission(dispatch, { databaseUrl });
+    assert.deepEqual(
+      retried.ok === true
+        ? { ok: true, status: retried.status, generation: retried.generation, leaseEpoch: retried.leaseEpoch }
+        : retried,
+      { ok: true, status: 'deduped', generation: registered.generation, leaseEpoch: 2 },
+    );
+
+    const rows = await observer.query(
+      `SELECT COUNT(*)::int AS count FROM orchestration_executions
+        WHERE project_id = $1 AND plan_id = $2 AND run_id = $3`,
+      [id.projectId, id.planId, id.runId],
+    );
+    assert.equal(rows.rows[0].count, 1, 'a deduped retry must not duplicate identity rows');
+  } finally {
+    await close();
+  }
+});
+
+test('real PostgreSQL: one bulk insert persists a parent-child execution batch and rejects an unknown parent', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const id = ids('lineage');
+  const childTaskId = `${id.taskId}-child`;
+  const { client: observer, close } = await observerFor([id.projectId]);
+
+  try {
+    const twoTaskPlan: OrchestrationPlan = {
+      ...plan(id.planId, id.taskId, 'parent dispatch'),
+      tasks: [
+        plan(id.planId, id.taskId, 'parent dispatch').tasks[0],
+        { ...plan(id.planId, id.taskId, 'parent dispatch').tasks[0], taskId: childTaskId },
+      ],
+    };
+    // Child listed FIRST: the self-FK is satisfied only because registration
+    // orders parents before children, not because the receipt happened to.
+    const lineageReceipt: HostDispatchReceipt = {
+      ...receipt(id.planId, id.runId, id.taskId),
+      tasks: [
+        {
+          taskId: childTaskId,
+          hostAgentId: `acc-agent-${childTaskId}`,
+          executionId: `acc-execution-${childTaskId}`,
+          parentExecutionId: `acc-execution-${id.taskId}`,
+        },
+        {
+          taskId: id.taskId,
+          hostAgentId: `acc-agent-${id.taskId}`,
+          executionId: `acc-execution-${id.taskId}`,
+        },
+      ],
+    };
+
+    const registered = await registerActiveSubmission({
+      runId: id.runId,
+      projectId: id.projectId,
+      plan: twoTaskPlan,
+      receipt: lineageReceipt,
+      coordinatorHolderId: id.holderA,
+      leaseTtlMs: 300_000,
+    }, { databaseUrl });
+    assert.equal(registered.ok, true, JSON.stringify(registered));
+    if (!registered.ok) return;
+
+    const rows = await observer.query(
+      `SELECT task_id, execution_id, parent_execution_id
+         FROM orchestration_executions
+        WHERE project_id = $1 ORDER BY task_id`,
+      [id.projectId],
+    );
+    assert.deepEqual(rows.rows, [
+      { task_id: id.taskId, execution_id: `acc-execution-${id.taskId}`, parent_execution_id: null },
+      {
+        task_id: childTaskId,
+        execution_id: `acc-execution-${childTaskId}`,
+        parent_execution_id: `acc-execution-${id.taskId}`,
+      },
+    ]);
+
+    // A parent outside the batch is refused before any SQL, so the bulk insert
+    // can never write a dangling lineage row.
+    const orphan = await registerActiveSubmission({
+      runId: `${id.runId}-orphan`,
+      projectId: id.projectId,
+      plan: plan(id.planId, id.taskId, 'orphan dispatch'),
+      receipt: {
+        ...receipt(id.planId, `${id.runId}-orphan`, id.taskId),
+        tasks: [{
+          taskId: id.taskId,
+          hostAgentId: `acc-agent-${id.taskId}`,
+          executionId: `acc-execution-orphan-${id.taskId}`,
+          parentExecutionId: `acc-execution-${id.taskId}`,
+        }],
+      },
+      coordinatorHolderId: id.holderB,
+      leaseTtlMs: 300_000,
+    }, { databaseUrl });
+    assert.deepEqual(orphan, { ok: false, error: 'invalid_execution_parentage' });
+
+    const after = await observer.query(
+      'SELECT COUNT(*)::int AS count FROM orchestration_executions WHERE project_id = $1',
+      [id.projectId],
+    );
+    assert.equal(after.rows[0].count, 2, 'a refused dispatch must persist no identity rows');
+  } finally {
+    await close();
+  }
+});
+
+test('real PostgreSQL: reapplying the migration is inert and never supersedes post-migration active runs', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const id = ids('reapply');
+  const { client: observer, close } = await observerFor([id.projectId]);
+
+  try {
+    // A healthy POST-migration active run, with its identity rows.
+    const registered = await registerActiveSubmission({
+      runId: id.runId,
+      projectId: id.projectId,
+      plan: plan(id.planId, id.taskId, 'reapply dispatch'),
+      receipt: receipt(id.planId, id.runId, id.taskId),
+      coordinatorHolderId: id.holderA,
+      leaseTtlMs: 300_000,
+    }, { databaseUrl });
+    assert.equal(registered.ok, true, JSON.stringify(registered));
+    if (!registered.ok) return;
+
+    const before = await observer.query(
+      `SELECT status, updated_at FROM orchestration_submissions
+        WHERE project_id = $1 AND run_id = $2`,
+      [id.projectId, id.runId],
+    );
+    assert.equal(before.rows[0].status, 'active');
+
+    // Reapply the migration file verbatim, exactly as the runner would. The
+    // table already exists, so the whole first-install block must no-op.
+    const migrationSql = readFileSync(
+      new URL('../../../../db/migrations/2026-08-29_orchestration_execution_identity.sql', import.meta.url),
+      'utf8',
+    );
+    await observer.query(migrationSql);
+
+    const after = await observer.query(
+      `SELECT status, updated_at FROM orchestration_submissions
+        WHERE project_id = $1 AND run_id = $2`,
+      [id.projectId, id.runId],
+    );
+    assert.equal(after.rows[0].status, 'active', 'a reapply must not supersede a healthy active run');
+    assert.deepEqual(after.rows, before.rows, 'a reapply must not touch the submission row at all');
+
+    // And the run is still usable: authority resolves and submit still works.
+    const resolved = await createResolveActiveSubmission({ databaseUrl })({
+      projectId: id.projectId,
+      planId: id.planId,
+      runId: id.runId,
+    });
+    assert.ok(resolved, 'the active run must survive a migration reapply');
+    assert.equal(resolved.runId, id.runId);
+  } finally {
+    await close();
+  }
+});
+
+test('real PostgreSQL: a pre-migration active submission is superseded rather than adopted or silently conflicted', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const id = ids('legacy');
+  const { client: observer, close } = await observerFor([id.projectId]);
+
+  try {
+    // A row exactly as it would exist from BEFORE this migration: active
+    // authority with no identity rows, because the migration creates none.
+    await observer.query(
+      `INSERT INTO orchestration_submissions (
+         project_id, plan_id, plan_version, run_id, generation, status,
+         schema_version, plan_digest, capability_requirements, isolation_mode,
+         review_policy, stop_conditions, task_graph,
+         lease_holder_id, lease_epoch, lease_expires_at
+       ) VALUES (
+         $1,$2,'v1',$3,1,'active','1',$4,'[]'::jsonb,'worktree',
+         '{"requireReview":true,"judgeMode":"heuristic"}'::jsonb,
+         '["blocked"]'::jsonb,'[]'::jsonb,
+         $5,1,clock_timestamp() + interval '300 seconds'
+       )`,
+      [id.projectId, id.planId, id.runId, 'a'.repeat(64), id.holderA],
+    );
+
+    // The migration's rollout statement, replayed against this legacy row.
+    await observer.query(
+      "UPDATE orchestration_submissions SET status = 'superseded', updated_at = NOW() WHERE status = 'active' AND project_id = $1",
+      [id.projectId],
+    );
+    const legacy = await observer.query(
+      'SELECT status FROM orchestration_submissions WHERE project_id = $1 AND run_id = $2',
+      [id.projectId, id.runId],
+    );
+    assert.equal(legacy.rows[0].status, 'superseded', 'legacy active runs must be superseded, never adopted');
+
+    // No identity rows were invented for it: adoption would have to infer
+    // execution IDs, which is exactly what the rollout refuses to do.
+    const adopted = await observer.query(
+      'SELECT COUNT(*)::int AS count FROM orchestration_executions WHERE project_id = $1',
+      [id.projectId],
+    );
+    assert.equal(adopted.rows[0].count, 0, 'rollout must never infer execution identity');
+
+    // A fresh dispatch for the same plan then registers cleanly at the next
+    // generation, so the fail-closed policy is recoverable, not a dead end.
+    const registered = await registerActiveSubmission({
+      runId: `${id.runId}-next`,
+      projectId: id.projectId,
+      plan: plan(id.planId, id.taskId, 'post-migration dispatch'),
+      receipt: receipt(id.planId, `${id.runId}-next`, id.taskId),
+      coordinatorHolderId: id.holderB,
+      leaseTtlMs: 300_000,
+    }, { databaseUrl });
+    assert.equal(registered.ok, true, JSON.stringify(registered));
+    if (!registered.ok) return;
+    assert.equal(registered.status, 'registered');
+    assert.equal(registered.generation, 2);
   } finally {
     await close();
   }
@@ -609,6 +886,19 @@ test('real PostgreSQL: applied migration provides the submission/lease/idempoten
     // Raw host prompts have no column at all.
     assert.equal([...applied.keys()].some((name) => /prompt/i.test(name)), false);
 
+    const executionColumns = await observer.query(
+      `SELECT column_name FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'orchestration_executions'`,
+    );
+    const executionNames = executionColumns.rows.map((row) => row.column_name);
+    for (const column of [
+      'project_id', 'plan_id', 'run_id', 'generation',
+      'task_id', 'execution_id', 'parent_execution_id', 'state',
+    ]) assert.ok(executionNames.includes(column), `execution table is missing ${column}`);
+    // Execution identity is run/generation metadata, never lease ownership.
+    assert.equal(executionNames.includes('lease_epoch'), false);
+    assert.equal(executionNames.some((name) => /prompt|transcript|source|command|env|cwd|model|provider|account|stdout|stderr|secret|evidence|check|achievement/i.test(name)), false);
+
     const indexes = await observer.query(
       "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'orchestration_submissions'",
     );
@@ -636,6 +926,7 @@ test('real PostgreSQL: applied migration provides the submission/lease/idempoten
     // The harness manifest must actually guard these objects, otherwise a
     // silently no-op conditional ALTER still reports a passing run.
     assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes('orchestration_submissions'));
+    assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes('orchestration_executions'));
     const manifestColumns = APPLIED_SCHEMA_MANIFEST.columns.map((c) => `${c.table}.${c.column}`);
     for (const column of ['lease_holder_id', 'lease_epoch', 'lease_expires_at']) {
       assert.ok(

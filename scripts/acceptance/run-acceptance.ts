@@ -114,6 +114,10 @@ export const APPLIED_SCHEMA_MANIFEST: {
     'graphify_build_state',
     'main_resume_deliveries',
     'orchestration_submissions',
+    // Created by 2026-08-29_orchestration_execution_identity.sql. The execution
+    // receipt accepts only host-derived identity lineage, so a missing table
+    // must fail applied-schema readback before any PostgreSQL suite can report.
+    'orchestration_executions',
     // Created by 2026-08-22_orientation_projection_receipt.sql. The orientation
     // acceptance suite INSERTs and reads it, so a no-op migration must fail the
     // run rather than surface as a suite error.

@@ -32,6 +32,7 @@ function fakeClaudeDispatch(
     tasks: plan.tasks.map((task) => ({
       taskId: task.taskId,
       hostAgentId: `agent-${task.taskId}`,
+      executionId: `execution-${task.taskId}`,
     })),
   };
 }
@@ -123,10 +124,12 @@ test('fake Claude host completes implementation and review with replay-inert lif
       {
         taskId: 'implement',
         hostAgentId: 'agent-implement',
+        executionId: 'execution-implement',
       },
       {
         taskId: 'review',
         hostAgentId: 'agent-review',
+        executionId: 'execution-review',
       },
     ],
   });
@@ -164,8 +167,8 @@ test('fake Claude host completes implementation and review with replay-inert lif
     validateHostDispatchReceipt({
       ...dispatch,
       tasks: [
-        { taskId: 'implement', hostAgentId: 123 },
-        { taskId: 'review', hostAgentId: '123' },
+        { taskId: 'implement', hostAgentId: 123, executionId: 'execution-implement' },
+        { taskId: 'review', hostAgentId: '123', executionId: 'execution-review' },
       ],
     } as unknown as HostDispatchReceipt, planned.plan, 'run-1').ok,
     false,
