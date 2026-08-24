@@ -70,6 +70,9 @@ export const POSTGRES_SUITES = [
   // against fake rows; only a real server can prove that the generation-scoped
   // join actually excludes a superseded generation on live data.
   'architecture/src/lib/persistence/__tests__/host-control-executions.acceptance.test.ts',
+  // The joined W lane: the filesystem state machine and the reservation
+  // adapter driven together against a real database and real bytes.
+  'architecture/src/lib/evidence/__tests__/evidence-publication-worker.acceptance.test.ts',
 ];
 
 /**

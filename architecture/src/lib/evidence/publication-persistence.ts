@@ -78,6 +78,59 @@ function validBody(digest: unknown, sizeBytes: unknown): boolean {
 }
 
 /**
+ * The same unfinalized listing as the contract method below, but RAISING.
+ *
+ * `listUnfinalized` cannot report failure: its contract return type is a bare
+ * array, so the adapter must turn an unreadable authority into `[]`. For the
+ * recovery core that is the right call — recovery is best-effort and a
+ * fabricated list would be worse than no work.
+ *
+ * But a WORKER lane reports health, and there `[]` is a lie with consequences:
+ * a query that never ran becomes "no backlog", which becomes a clean green
+ * pass over an untouched backlog. The distinction is not hypothetical — the
+ * `project_id` column is UUID, so a caller passing a slug raises
+ * `invalid input syntax for type uuid` and silently reports idle.
+ *
+ * So the failure channel is a SEPARATE function rather than a changed return
+ * type: the contract method keeps the exact best-effort semantics the recovery
+ * core was proven against, and a caller that must distinguish "empty" from
+ * "broken" opts into this one instead.
+ */
+export async function listUnfinalizedStrict(
+  client: QueryClient,
+  projectId: string,
+): Promise<Array<Extract<EvidenceReservation, { ok: true }>>> {
+  if (typeof projectId !== 'string' || !ID_RE.test(projectId)) {
+    throw new Error('invalid_project_identity');
+  }
+  // Deliberately unguarded: a driver error propagates to the caller instead of
+  // becoming an empty backlog.
+  const result = await client.query(
+    `SELECT id, project_id, operation_id, digest, size_bytes
+       FROM evidence_publication_reservations
+      WHERE project_id = $1 AND state = 'reserved'
+      ORDER BY created_at, id
+      LIMIT 200`,
+    [projectId],
+  );
+  const reservations: Array<Extract<EvidenceReservation, { ok: true }>> = [];
+  for (const row of result.rows ?? []) {
+    const sizeBytes = toSizeBytes(row.size_bytes);
+    if (sizeBytes === null || typeof row.digest !== 'string' || !DIGEST_RE.test(row.digest)) continue;
+    reservations.push({
+      ok: true,
+      reservationId: String(row.id),
+      projectId: String(row.project_id),
+      operationId: String(row.operation_id),
+      digest: row.digest,
+      sizeBytes,
+      deduped: false,
+    });
+  }
+  return reservations;
+}
+
+/**
  * Bind the injected persistence contract to a PostgreSQL client.
  *
  * The client is supplied by the caller (pool, transaction client, or double);

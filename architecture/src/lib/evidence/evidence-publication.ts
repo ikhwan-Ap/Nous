@@ -47,9 +47,11 @@
  *
  * ponytail: PostgreSQL remains the promoter/authority and this module never
  * opens a connection — reserve/finalize/read arrive as injected typed callbacks.
- * The persistence adapter that backs them does not exist yet (see the schema
- * ceiling note at the bottom of this file), so the filesystem state machine is
- * proven here against fake persistence and is NOT yet wired to a live lane.
+ * `publication-persistence.ts` now binds those callbacks to the real
+ * `evidence_publication_reservations` table and `publication-worker.ts`
+ * composes the two into the live lane, so this state machine is proven twice:
+ * against fakes here, and against real PostgreSQL + a real filesystem there.
+ * See the schema ceiling note at the bottom for what remains open.
  */
 
 import { createHash } from 'node:crypto';
@@ -166,7 +168,7 @@ export function evidenceBodyRelativePath(projectSlug: string, digest: string): s
   return `projects/${projectSlug}/runtime/evidence/${digest.slice(0, 2)}/${digest}.bin`;
 }
 
-function evidenceBodyAbsolutePath(nousRoot: string, projectSlug: string, digest: string): string {
+export function evidenceBodyAbsolutePath(nousRoot: string, projectSlug: string, digest: string): string {
   return resolve(
     nousRoot,
     'projects',
@@ -255,6 +257,38 @@ function inspectDestination(nousRoot: string, absolute: string, digest: string):
   } catch {
     return { state: 'occupied_by_unknown' };
   }
+}
+
+/**
+ * Read-only destination grade for one (slug, digest), for callers that must
+ * decide what a reservation NEEDS before acting on it.
+ *
+ * Additive and deliberately read-only: it exposes the same verdict
+ * `publishEvidenceBody`/`recoverEvidencePublications` already compute
+ * internally, so a composing worker can classify a reservation without
+ * re-deriving the reparse-point walk or the digest check — the two places a
+ * second implementation would drift.
+ *
+ * `invalid_identity` is a SEPARATE outcome rather than a new `DestinationState`
+ * variant, so the two state machines above keep the exact three-way union they
+ * were proven against. Malformed identity fails closed here: it is never
+ * publishable and never verified.
+ */
+export type EvidenceDestinationGrade = DestinationState['state'] | 'invalid_identity';
+
+export function classifyEvidenceDestination(
+  nousRoot: string,
+  projectSlug: string,
+  digest: string,
+): EvidenceDestinationGrade {
+  if (typeof nousRoot !== 'string' || !nousRoot) return 'invalid_identity';
+  if (typeof projectSlug !== 'string' || !SLUG_RE.test(projectSlug)) return 'invalid_identity';
+  if (typeof digest !== 'string' || !DIGEST_RE.test(digest)) return 'invalid_identity';
+  return inspectDestination(
+    nousRoot,
+    evidenceBodyAbsolutePath(nousRoot, projectSlug, digest),
+    digest,
+  ).state;
 }
 
 /**
@@ -675,25 +709,29 @@ export function reclaimEvidenceStage(
 }
 
 /**
- * SCHEMA CEILING (persistence adapter gap).
+ * SCHEMA CEILING — closed for this module's own state machine.
  *
- * No adapter binds these callbacks to PostgreSQL yet, and one cannot be written
- * without a schema change this lane is not permitted to make:
+ * The two gaps that previously kept this module off a live lane are closed by
+ * `2026-09-02_knowledge_job_persistence.sql` section 3 and bound by
+ * `publication-persistence.ts`:
  *
- *   - `artifact_registry.lifecycle_state` is `generated → promoted → expired →
- *     archived → superseded`. There is no `reserved` state and no
- *     `finalized_at`/`available_at` column, so "admitted but not yet available"
- *     is inexpressible. Reusing `generated` would make a reserved-but-unpublished
- *     row indistinguishable from a normal generated artifact, which would let a
- *     reader treat unfinalized bytes as evidence — exactly what finalize exists
- *     to prevent.
- *   - There is no unique key on (project_id, operation_id), so `reserve` has no
- *     idempotency anchor at the database level; idempotency currently lives only
- *     in this module's read-then-reserve, which is not crash-atomic.
- *   - `evidence_bindings.lifecycle_state` is `current | superseded` only, so a
- *     binding cannot be held pending finalize either.
+ *   - `evidence_publication_reservations.state` expresses reserved (admitted,
+ *     NOT available) distinctly from finalized (available), which
+ *     `artifact_registry.lifecycle_state` could not — reusing `generated` would
+ *     have made a reserved row indistinguishable from a normal generated
+ *     artifact, letting a reader treat unfinalized bytes as evidence.
+ *   - `uq_evidence_publication_op (project_id, operation_id)` is the
+ *     crash-atomic idempotency anchor `reserve` lacked; idempotency no longer
+ *     rests on this module's read-then-reserve alone.
  *
- * Until the execution-identity lane adds a reserved/finalize-availability state
- * plus an operation-identity unique key, this module is proven against injected
- * fakes and must not be wired into a live worker lane.
+ * This module is unchanged by that: it still opens no connection and still
+ * takes reserve/finalize/read as injected callbacks, so it is proven both
+ * against fakes here and against real PostgreSQL through `publication-worker
+ * .ts`. Whoever supplies the callbacks remains the authority.
+ *
+ * REMAINING CEILING. `evidence_bindings.lifecycle_state` is still
+ * `current | superseded` only, so a BINDING cannot be held pending finalize.
+ * A finalized reservation therefore proves the body is available; it does not
+ * by itself bind that body to a claim. Binding admission stays the promoter's
+ * separate transaction, and this lane must not be read as having performed it.
  */
