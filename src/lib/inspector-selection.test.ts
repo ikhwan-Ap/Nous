@@ -408,7 +408,10 @@ test('the graphify page hands GraphView a selection handler bound to the live pr
 test('the artifacts page selects on view and clears when the detail closes', () => {
   const page = readSrc('pages', 'artifacts', 'index.tsx');
   assert.match(page, /artifactSelection\(/, 'selection must be built by the tested producer');
-  const close = page.match(/const closeDetail = \(\) => \{[\s\S]*?\};/)?.[0] ?? '';
+  const close = page.match(
+    /const (?:close|collapse)Detail = (?:useCallback\()?\(\) => \{[\s\S]*?\n  \}/,
+  )?.[0];
+  assert.ok(close, 'the artifacts page must expose a single detail-dismiss handler');
   assert.match(close, /setSelection\(null\)/, 'closing the detail must drop the selection');
 });
 
