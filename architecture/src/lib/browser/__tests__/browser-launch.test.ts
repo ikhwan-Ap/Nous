@@ -8,7 +8,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -25,10 +25,35 @@ import { routeBrowser } from '../../../routes/browser-routes.js';
 const CHROMIUM_AVAILABLE = existsSync(chromium.executablePath());
 const PROFILE_PREFIX = 'nous-cdp-';
 
-function profileDirs(): string[] {
-  return readdirSync(tmpdir(), { withFileTypes: true })
+/**
+ * Point the engine's temp root at a directory this test owns.
+ *
+ * `connectBrowser` allocates its profile under `os.tmpdir()`, which is shared
+ * with every other process on the machine. Scanning that shared root makes any
+ * concurrent `nous-cdp-*` profile — another worktree, a parallel test process,
+ * a stale orphan — look like this session's leaked profile. Owning the root
+ * keeps the cleanup assertion bounded to the profile this session created.
+ */
+function createOwnedTmp(): { root: string; restore: () => void } {
+  const original = { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR };
+  const root = mkdtempSync(join(tmpdir(), 'nous-launch-owned-'));
+  process.env.TEMP = process.env.TMP = process.env.TMPDIR = root;
+  return {
+    root,
+    restore: () => {
+      for (const [key, value] of Object.entries(original)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+    },
+  };
+}
+
+function profileDirs(root: string): string[] {
+  return readdirSync(root, { withFileTypes: true })
     .filter(d => d.isDirectory() && d.name.startsWith(PROFILE_PREFIX))
-    .map(d => join(tmpdir(), d.name));
+    .map(d => join(root, d.name));
 }
 
 // ── Public API shape: no caller provenance ──
@@ -114,39 +139,50 @@ test('POST /api/browser/connect rejects legacy attach body', async () => {
 // ── Real controlled launch ──
 
 test('connectBrowser launches one owned target and disconnect cleans up', { skip: !CHROMIUM_AVAILABLE }, async () => {
-  const before = new Set(profileDirs());
-  const result = await connectBrowser({ nousRoot: process.cwd(), projectSlug: 'nous' });
-  assert.equal(result.ok, true, `launch must succeed: ${result.ok ? '' : result.error.message}`);
-  if (!result.ok) return;
-
+  const owned = createOwnedTmp();
   try {
-    assert.equal(result.targets.length, 1, 'exactly one page target');
-    assert.match(result.targets[0]!.targetId, /^[0-9A-F]{16,}$/i, 'targetId must be the real CDP target id');
-    const listed = browserStatus('nous').sessions.find(s => s.sessionId === result.sessionId);
-    assert.ok(listed, 'session must be listed while connected');
-    assert.ok(profileDirs().some(d => !before.has(d)), 'a disposable profile must exist while connected');
-  } finally {
-    const dc = await disconnectBrowser({ sessionId: result.sessionId, projectSlug: 'nous' });
-    assert.equal(dc.ok, true);
-  }
+    const result = await connectBrowser({ nousRoot: process.cwd(), projectSlug: 'nous' });
+    assert.equal(result.ok, true, `launch must succeed: ${result.ok ? '' : result.error.message}`);
+    if (!result.ok) return;
 
-  assert.equal(getSessionTargets(result.sessionId, 'nous'), null, 'session removed after disconnect');
-  assert.deepEqual(profileDirs().filter(d => !before.has(d)), [], 'disposable profile deleted after disconnect');
+    try {
+      assert.equal(result.targets.length, 1, 'exactly one page target');
+      assert.match(result.targets[0]!.targetId, /^[0-9A-F]{16,}$/i, 'targetId must be the real CDP target id');
+      const listed = browserStatus('nous').sessions.find(s => s.sessionId === result.sessionId);
+      assert.ok(listed, 'session must be listed while connected');
+      assert.equal(profileDirs(owned.root).length, 1, 'exactly one disposable profile while connected');
+    } finally {
+      const dc = await disconnectBrowser({ sessionId: result.sessionId, projectSlug: 'nous' });
+      assert.equal(dc.ok, true);
+    }
+
+    assert.equal(getSessionTargets(result.sessionId, 'nous'), null, 'session removed after disconnect');
+    assert.deepEqual(profileDirs(owned.root), [], 'disposable profile deleted after disconnect');
+  } finally {
+    resetEngineSessions();
+    owned.restore();
+  }
 });
 
 test('cancelSession removes session and locks synchronously, then closes the browser', { skip: !CHROMIUM_AVAILABLE }, async () => {
-  const before = new Set(profileDirs());
-  const result = await connectBrowser({ nousRoot: process.cwd(), projectSlug: 'nous' });
-  assert.equal(result.ok, true);
-  if (!result.ok) return;
+  const owned = createOwnedTmp();
+  try {
+    const result = await connectBrowser({ nousRoot: process.cwd(), projectSlug: 'nous' });
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
 
-  cancelSession(result.sessionId);
-  assert.equal(getSessionTargets(result.sessionId, 'nous'), null, 'session gone immediately after cancel returns');
-  assert.equal(browserStatus('nous').sessions.some(s => s.sessionId === result.sessionId), false);
+    cancelSession(result.sessionId);
+    assert.equal(getSessionTargets(result.sessionId, 'nous'), null, 'session gone immediately after cancel returns');
+    assert.equal(browserStatus('nous').sessions.some(s => s.sessionId === result.sessionId), false);
 
-  for (let i = 0; i < 40 && profileDirs().some(d => !before.has(d)); i++) {
-    await new Promise(r => setTimeout(r, 250));
+    // cancelSession tears down asynchronously, so the profile disappears after
+    // the call returns rather than during it.
+    for (let i = 0; i < 40 && profileDirs(owned.root).length > 0; i++) {
+      await new Promise(r => setTimeout(r, 250));
+    }
+    assert.deepEqual(profileDirs(owned.root), [], 'cancel must close the context and delete the profile');
+  } finally {
+    resetEngineSessions();
+    owned.restore();
   }
-  assert.deepEqual(profileDirs().filter(d => !before.has(d)), [], 'cancel must close the context and delete the profile');
-  resetEngineSessions();
 });
