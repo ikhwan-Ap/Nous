@@ -365,6 +365,56 @@ function verifyExistingFileOwnership(filePath: string, kind: 'json' | 'md'): boo
 }
 
 /**
+ * Filesystem identity of one published file: the (device, inode) pair that
+ * `rename` carries over from the staged file onto the target path.
+ *
+ * This is the only evidence that distinguishes "the bytes THIS attempt renamed
+ * into place" from "bytes that merely hash the same". Two runs deriving from
+ * unchanged authority produce byte-identical markdown, so a digest match proves
+ * nothing about which run owns the file currently at the path.
+ */
+type FileIdentity = { dev: string; ino: string };
+
+type PublishedIdentity = { md: FileIdentity | null; json: FileIdentity | null };
+
+/**
+ * Records the identity of a staged file immediately before it is renamed into
+ * place. Taken on the staged path rather than the target: reading it after the
+ * rename would race with a concurrent publisher replacing the target, which is
+ * precisely the interleaving this guards against.
+ *
+ * Returns null when identity cannot be established (inode 0 on filesystems that
+ * do not report one). A null identity is never provable later, so cleanup will
+ * decline to unlink rather than guess.
+ */
+function captureFileIdentity(filePath: string): FileIdentity | null {
+  try {
+    const st = statSync(filePath, { bigint: true });
+    if (st.ino === 0n) return null;
+    return { dev: st.dev.toString(), ino: st.ino.toString() };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True only when the file currently at `filePath` is the exact filesystem object
+ * this run renamed into place. Fails closed on symlinks, non-files, missing
+ * identity, and any stat error.
+ */
+function isSamePublishedFile(filePath: string, expected: FileIdentity | null): boolean {
+  if (!expected) return false;
+  try {
+    const st = lstatSync(filePath, { bigint: true });
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+    if (st.ino === 0n) return false;
+    return st.dev.toString() === expected.dev && st.ino.toString() === expected.ino;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Stage and atomically publish markdown first, manifest last.
  * Fail closed if symlinks, foreign files, or corrupted staged files are detected.
  */
@@ -375,7 +425,7 @@ function publishFilesAtomically(params: {
   projectId: string;
   markdown: string;
   manifest: OrientationManifest;
-}): { ok: true } | { ok: false; error: string } {
+}): { ok: true; published: PublishedIdentity } | { ok: false; error: string } {
   const { nousRoot, viewsDir, markdown, manifest } = params;
 
   // Validate containment before creating directory
@@ -442,11 +492,16 @@ function publishFilesAtomically(params: {
       throw new Error('staged_json_validation_failed');
     }
 
-    // 3. Atomic replace: markdown FIRST, manifest LAST as commit marker
+    // 3. Atomic replace: markdown FIRST, manifest LAST as commit marker.
+    // Identity is captured on each staged file before its rename — rename carries
+    // the inode onto the target, so this names the exact object this run publishes
+    // without racing a concurrent publisher for the target path.
+    const mdIdentity = captureFileIdentity(stagedMdPath);
     renameSync(stagedMdPath, mdPath);
+    const jsonIdentity = captureFileIdentity(stagedJsonPath);
     renameSync(stagedJsonPath, jsonPath);
 
-    return { ok: true };
+    return { ok: true, published: { md: mdIdentity, json: jsonIdentity } };
   } catch (err: any) {
     try { unlinkSync(stagedMdPath); } catch {}
     try { unlinkSync(stagedJsonPath); } catch {}
@@ -458,47 +513,71 @@ function publishFilesAtomically(params: {
  * Removes THIS run's own unreceipted publication plus its own staged
  * temporaries.
  *
- * Identity is by digest, never by generic ownership. This path only runs after
- * the receipt write failed — typically a dead connection, which also drops the
- * session advisory lock server-side. A concurrent run can therefore acquire the
- * lock and publish its own (correctly receipted) files while this cleanup is
- * still executing. Deleting on the "was this written by some orientation
- * worker" test would destroy that newer valid publication and leave a receipt
- * pointing at missing files. Matching digests means we only ever remove the
- * exact bytes this run wrote.
+ * Ownership is proven by filesystem identity — the (device, inode) pair this run
+ * renamed into place — never by digest or by generic owner markers. This path
+ * only runs after the receipt write failed, typically a dead connection, which
+ * also drops the session advisory lock server-side. A concurrent run can
+ * therefore acquire the lock and publish while this cleanup executes.
+ *
+ * Digest equality cannot stand in for ownership: a concurrent run re-deriving
+ * from unchanged authority produces byte-identical markdown, and the real
+ * publish order renames markdown FIRST and the manifest LAST. That leaves a
+ * window where this run's own manifest is still on disk beneath a markdown the
+ * other run already replaced. Unlinking on a digest match would delete that live
+ * markdown, and the other run would then commit a receipt whose manifest points
+ * at a missing current.md. Only an inode match proves the file at the path is
+ * still the object this attempt published.
  */
-function cleanupUnreceiptedPublication(viewsDir: string, manifest: OrientationManifest): void {
+function cleanupUnreceiptedPublication(
+  viewsDir: string,
+  manifest: OrientationManifest,
+  published: PublishedIdentity,
+): void {
   // current.json is the commit marker, so it goes FIRST: the reverse order would
   // transiently leave a manifest pointing at an already-deleted markdown.
   const jsonPath = join(viewsDir, 'current.json');
-  let removedJson = false;
-  try {
-    const parsed = JSON.parse(readFileSync(jsonPath, 'utf8'));
-    if (
-      parsed?.schemaVersion === ORIENTATION_SCHEMA_VERSION &&
-      parsed?.owner === ORIENTATION_OWNER &&
-      parsed?.inputDigest === manifest.inputDigest &&
-      parsed?.markdownDigest === manifest.markdownDigest &&
-      parsed?.generatedAt === manifest.generatedAt &&
-      !lstatSync(jsonPath).isSymbolicLink()
-    ) {
-      try { unlinkSync(jsonPath); removedJson = true; } catch { /* already gone */ }
-    }
-  } catch { /* absent, unreadable, or not ours */ }
-
-  // Only drop the markdown once its own manifest is gone. If the manifest was
-  // not ours, the markdown belongs to that same newer publication too.
-  if (!removedJson) return cleanupOwnTemporaries(viewsDir);
-
   const mdPath = join(viewsDir, 'current.md');
-  try {
-    if (
-      !lstatSync(mdPath).isSymbolicLink() &&
-      sha256Prefixed(readFileSync(mdPath)) === manifest.markdownDigest
-    ) {
-      try { unlinkSync(mdPath); } catch { /* already gone */ }
-    }
-  } catch { /* absent, unreadable, or not ours */ }
+
+  // Establish ownership of BOTH files before removing either. Deciding the
+  // markdown afterwards would read an inode the json unlink cannot affect, but
+  // ordering the checks first keeps the two decisions from drifting apart.
+  const ownsJson = isSamePublishedFile(jsonPath, published.json);
+  const ownsMd = isSamePublishedFile(mdPath, published.md);
+
+  let removedJson = false;
+  if (ownsJson) {
+    // Content still has to agree: an identical inode carrying unexpected bytes
+    // means something rewrote the file in place, and that is not ours to delete.
+    try {
+      const parsed = JSON.parse(readFileSync(jsonPath, 'utf8'));
+      if (
+        parsed?.schemaVersion === ORIENTATION_SCHEMA_VERSION &&
+        parsed?.owner === ORIENTATION_OWNER &&
+        parsed?.inputDigest === manifest.inputDigest &&
+        parsed?.markdownDigest === manifest.markdownDigest &&
+        parsed?.generatedAt === manifest.generatedAt
+      ) {
+        try { unlinkSync(jsonPath); removedJson = true; } catch { /* already gone */ }
+      }
+    } catch { /* absent, unreadable, or rewritten — leave it */ }
+  }
+
+  // Two independent conditions must both hold before the markdown goes.
+  //
+  // `removedJson` — no manifest may be left referencing it. If the manifest on
+  // disk was not ours, it belongs to a concurrent run whose markdown this may be.
+  //
+  // `ownsMd` — the file at the path must still be the object this run renamed
+  // there. The manifest being ours does not imply the markdown still is: markdown
+  // is published first, so a concurrent run replaces it strictly earlier, and
+  // matching digests cannot distinguish its bytes from ours.
+  if (removedJson && ownsMd) {
+    try {
+      if (sha256Prefixed(readFileSync(mdPath)) === manifest.markdownDigest) {
+        try { unlinkSync(mdPath); } catch { /* already gone */ }
+      }
+    } catch { /* absent, unreadable, or rewritten — leave it */ }
+  }
 
   cleanupOwnTemporaries(viewsDir);
 }
@@ -745,7 +824,7 @@ async function runWithClient(input: OrientationWorkerInput, client: QueryClient)
       // ponytail: ceiling — a crash between rename and this cleanup still leaves
       // an unreceipted projection; add a janitor sweep keyed on receipt absence if
       // that window is ever observed.
-      cleanupUnreceiptedPublication(viewsDir, manifest);
+      cleanupUnreceiptedPublication(viewsDir, manifest, publishRes.published);
       return { ok: false, error: 'orientation_receipt_write_failed', workUnits: 0 };
     }
 
