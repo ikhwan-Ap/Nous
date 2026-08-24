@@ -103,6 +103,20 @@ function normalizeTaskRow(row: Record<string, unknown>): BrowserTask {
 /** Subquery fragment for resolving project slug to UUID atomically in SQL. */
 const PROJECT_SLUG_SELECT = `(SELECT id FROM projects WHERE slug = `;
 
+/**
+ * The project scope to stamp on an event emitted for `task`.
+ *
+ * Every mutating statement here constrains `project_id` to the slug's registered
+ * row, so a returned row is the database's own proof that this slug owns the
+ * task — the argument alone never is. The stamp is the slug rather than the row
+ * UUID because that is what `nous_events.project_id` carries and what an SSE
+ * stream compares against; returns undefined when the row carries no project,
+ * leaving the event undeliverable instead of guessing a scope.
+ */
+function eventProjectBinding(task: BrowserTask, provenSlug: string): string | undefined {
+  return task.projectId ? provenSlug : undefined;
+}
+
 function dbError(message: string, where: string, code = 'TASK_STORE_FAILED'): TaskStoreError {
   return { ok: false, error: { code, message, where } };
 }
@@ -135,6 +149,7 @@ export async function createTask(
       subjectType: 'browser_task',
       subjectId: task.id,
       taskId: task.id,
+      projectId: eventProjectBinding(task, input.projectSlug),
       payload: { taskId: task.id, selectionId: task.selectionId, instruction: task.instruction.slice(0, 500) },
     }).catch((err) => {
       console.error('task created event emit failed', err instanceof Error ? err.message : String(err));
@@ -183,6 +198,7 @@ export async function claimTask(
       subjectType: 'browser_task',
       subjectId: task.id,
       taskId: task.id,
+      projectId: eventProjectBinding(task, input.projectSlug),
       payload: { taskId: task.id, agentId: input.agentId, agentName: input.agentName, sessionId: input.sessionId, lockExpiresAt },
     }).catch((err) => {
       console.error('task claimed event emit failed', err instanceof Error ? err.message : String(err));
