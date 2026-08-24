@@ -74,6 +74,11 @@ export const POSTGRES_SUITES = [
   // The joined W lane: the filesystem state machine and the reservation
   // adapter driven together against a real database and real bytes.
   'architecture/src/lib/evidence/__tests__/evidence-publication-worker.acceptance.test.ts',
+  // The K1 PRODUCTION SEAM: promotion emits the eligible event in the same
+  // transaction as the binding admission, and the knowledge lane consumes it.
+  // Distinct from the sibling job-persistence suite, which proves the lease and
+  // cursor fencing but never exercises a producer or the anti-join selection.
+  'architecture/src/lib/knowledge/__tests__/knowledge-eligible-event.acceptance.test.ts',
 ];
 
 /**
@@ -175,6 +180,23 @@ export const APPLIED_SCHEMA_MANIFEST: {
     //     loud, which is exactly the drift readback must catch.
     'knowledge_jobs',
     'knowledge_job_cursor',
+    // Created by 2026-09-03_knowledge_capsule_identity.sql. The K2 fenced write
+    // is one INSERT ... SELECT against knowledge_jobs, so the first dispatch
+    // dies on `relation does not exist` rather than failing at readback. It is
+    // a DIFFERENT identity from the job that carries it — a job answers "who
+    // may work on this", a capsule row answers "what was actually sent" — and
+    // it is keyed strictly finer, by (project, job, operation). Without it no
+    // result arriving after a crash or takeover can be matched back to the
+    // capsule that requested it.
+    'knowledge_capsule_identity',
+    // Created by 2026-09-04_knowledge_eligible_quarantine.sql. The K1 eligible
+    // lane ANTI-JOINS it in the WHERE clause of its selection on every pass, so
+    // a no-op migration fails at runtime with `relation does not exist` on the
+    // first run rather than at readback. It also carries the only durable
+    // record of a settled refusal: without it, residual poison the SQL
+    // prefilter cannot express is reselected forever and starves valid work out
+    // of the bounded batch window.
+    'knowledge_eligible_quarantine',
     // Created by the same migration, section 3. It closes the SCHEMA CEILING in
     // evidence-publication.ts: it is the ONLY place a reserved-but-not-yet-
     // available body can be expressed, and the only database-level idempotency
@@ -285,6 +307,20 @@ export const APPLIED_SCHEMA_MANIFEST: {
     // CREATE TABLE IF NOT EXISTS against a pre-existing wrong-shaped table from
     // passing as a working cursor.
     { table: 'knowledge_job_cursor', column: 'last_job_id' },
+    // K2's capsule identity and its lease fence. The identity pair proves WHAT
+    // was dispatched (capsule_digest is the full sha256 behind the 128-bit
+    // capsule_id, so a prefix collision cannot admit a result addressed to a
+    // different capsule); the fence quartet proves UNDER WHAT AUTHORITY. Naming
+    // them keeps a CREATE TABLE IF NOT EXISTS against a pre-existing
+    // wrong-shaped table from passing readback while supersession control and
+    // straggler rejection silently stop being enforceable.
+    { table: 'knowledge_capsule_identity', column: 'capsule_id' },
+    { table: 'knowledge_capsule_identity', column: 'capsule_digest' },
+    { table: 'knowledge_capsule_identity', column: 'operation_id' },
+    { table: 'knowledge_capsule_identity', column: 'lease_id' },
+    { table: 'knowledge_capsule_identity', column: 'attempt' },
+    { table: 'knowledge_capsule_identity', column: 'lease_epoch' },
+    { table: 'knowledge_capsule_identity', column: 'generation' },
     // The reserved/finalized availability distinction and its timestamp — the
     // exact pair artifact_registry.lifecycle_state could not express. Without
     // them a reserved body would be indistinguishable from an available one,

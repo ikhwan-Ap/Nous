@@ -17,6 +17,7 @@ import {
   runEvidencePublicationOnce,
   runEvidenceRecoveryOnce,
 } from '../lib/evidence/publication-worker.js';
+import { projectPendingKnowledgeEligibility } from '../lib/knowledge/eligible-worker.js';
 import { projectRoot } from '../lib/core/domain.js';
 import { normalizeProjectSlug } from '../lib/persistence/project-ensure.js';
 
@@ -38,7 +39,8 @@ export type LifecycleWorkerLane =
   // A routinely scheduled lane must never be the thing that marks a body
   // poison, which is exactly what merging them would produce.
   | 'evidence_publication'
-  | 'evidence_recovery';
+  | 'evidence_recovery'
+  | 'knowledge';
 
 export type LifecycleWorkerDeps = {
   projectLifecycle: typeof projectPendingLifecycleEvents;
@@ -53,6 +55,7 @@ export type LifecycleWorkerDeps = {
   projectOrientation: typeof projectPendingOrientation;
   projectEvidencePublication: typeof runEvidencePublicationOnce;
   projectEvidenceRecovery: typeof runEvidenceRecoveryOnce;
+  projectKnowledge: typeof projectPendingKnowledgeEligibility;
 };
 
 type LifecycleWorkerLaneResult = {
@@ -88,6 +91,7 @@ const DEFAULT_DEPS: LifecycleWorkerDeps = {
   projectOrientation: projectPendingOrientation,
   projectEvidencePublication: runEvidencePublicationOnce,
   projectEvidenceRecovery: runEvidenceRecoveryOnce,
+  projectKnowledge: projectPendingKnowledgeEligibility,
 };
 const LANES: LifecycleWorkerLane[] = [
   'projection',
@@ -105,6 +109,9 @@ const LANES: LifecycleWorkerLane[] = [
   // never reaches the grading pass at all.
   'evidence_publication',
   'evidence_recovery',
+  // Runs last: it consumes eligible events the promotion path emitted, so a
+  // pass that just admitted evidence can enqueue it without waiting a cycle.
+  'knowledge',
 ];
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 
@@ -148,7 +155,10 @@ export async function runLifecycleWorkerOnce(
     // Path-bound containment is keyed by the REGISTERED slug, exactly like the
     // payload janitor: the evidence destination is derived from it.
     || input.lane === 'evidence_publication'
-    || input.lane === 'evidence_recovery';
+    || input.lane === 'evidence_recovery'
+    // The knowledge lane resolves the slug to projects.id itself, so the slug
+    // — not the TEXT lifecycle id — is its required scope input.
+    || input.lane === 'knowledge';
   let registeredProjectSlug = '';
   if (needsSlug && input.registeredProjectSlug) {
     try {
@@ -336,6 +346,25 @@ export async function runLifecycleWorkerOnce(
           status: result.ok ? 'ok' : 'failed',
           workUnits: result.ok ? result.workUnits : 0,
         });
+      } else if (lane === 'knowledge') {
+        // K1: consume eligible events and drive recheck -> classify -> enqueue.
+        // Scoped by the REGISTERED SLUG, which the lane resolves to projects.id
+        // itself: knowledge_jobs.project_id is a UUID FK, whereas the lifecycle
+        // projectId is a TEXT key. Passing the latter would fail every run.
+        // A quarantined event is a bounded skip, so a fully quarantined batch
+        // reports `degraded` rather than looking clean.
+        const result = await deps.projectKnowledge({
+          databaseUrl: input.databaseUrl,
+          registeredProjectSlug,
+          limit,
+        });
+        const quarantined = result.ok ? result.quarantined : 0;
+        lanes.push({
+          lane,
+          status: !result.ok ? 'failed' : quarantined > 0 ? 'degraded' : 'ok',
+          workUnits: result.ok ? result.workUnits : 0,
+          ...(quarantined > 0 ? { quarantined } : {}),
+        });
       } else {
         const result = await deps.repairWorkspace({
           nousRoot: input.nousRoot,
@@ -400,6 +429,16 @@ export async function runLifecycleWorkerCli(
   }
   const lifecycleProjectId = env.NOUS_PROJECT_ID ?? '';
   const registeredProjectSlug = env.NOUS_PROJECT_SLUG ?? '';
+  // The knowledge lane needs only the registered slug: it resolves projects.id
+  // itself and never consumes the TEXT lifecycle id. Checked separately rather
+  // than folded into the condition below, which also demands a lifecycle id.
+  if (parsed.lane === 'knowledge' && !registeredProjectSlug) {
+    return {
+      exitCode: 1,
+      stdout: '{"ok":false,"error":"invalid_worker_input","lanes":[]}\n',
+      stderr: '',
+    };
+  }
   if ((parsed.lane === 'graphify_schedule' || parsed.lane === 'graphify_publication' || parsed.lane === 'main_resume' || parsed.lane === 'orientation_projection' || parsed.lane === 'evidence_publication' || parsed.lane === 'evidence_recovery') && (!lifecycleProjectId || !registeredProjectSlug)) {
     return {
       exitCode: 1,
