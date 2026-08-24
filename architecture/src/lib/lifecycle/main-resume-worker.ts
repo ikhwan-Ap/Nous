@@ -2,11 +2,17 @@ import { appendNousEvent, withNousEventClient } from '../events/store.js';
 import type { EventPersistResult } from '../events/types.js';
 import { validStoredProjection, type LifecycleProjectionState } from '../events/subscribers/host-event-projector.js';
 import { computeResumeDigest } from '../context/context-lock.js';
-import type { MainAgentResumeInput } from '../context/resume-renderer.js';
+import { renderMainAgentResumeFullText, type MainAgentResumeInput } from '../context/resume-renderer.js';
 import { ID_RE, type LifecycleEventEnvelope } from './contracts.js';
 import { buildMainResumePublication, publishMainResume } from './main-resume-publication.js';
 
 const MAX_ACTIVE_DECISIONS = 3;
+
+/**
+ * Source-digest schema version. Bump only when the semantic source shape below
+ * changes; a bump republishes exactly once, then settles.
+ */
+const MAIN_RESUME_SOURCE_VERSION = '2' as const;
 
 type QueryClient = {
   query(sql: string, params?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
@@ -88,6 +94,41 @@ function deriveResumeInput(
   return input;
 }
 
+/**
+ * Bounded semantic source identity for one resume publication.
+ *
+ * Deliberately excludes the lifecycle projection cursor (`last_event_id`). The
+ * projection consumes `lifecycle:main_resume:published`, so that cursor advances
+ * as a direct result of this worker publishing. Digesting it would make every
+ * publication its own next input: each `lifecycle-worker --lane all` cycle would
+ * observe a "changed" source and emit another resume indefinitely, with no
+ * semantic plan/task/decision/checkpoint change. A worker must never digest its
+ * own publication cursor.
+ *
+ * Instead the digest covers the bounded semantic inputs that actually determine
+ * the capsule, including the rendered source text itself. That keeps in-place
+ * metadata edits (a rewritten decision rationale, a retitled checkpoint) visible
+ * even when ids and event ids are unchanged, while identity-only churn is inert.
+ */
+function computeSourceDigest(
+  resumeInput: MainAgentResumeInput,
+  decisions: Array<Record<string, unknown>>,
+  checkpoints: Array<Record<string, unknown>>,
+): string {
+  const rendered = renderMainAgentResumeFullText(resumeInput);
+  return computeResumeDigest(JSON.stringify({
+    sourceVersion: MAIN_RESUME_SOURCE_VERSION,
+    // Rendered semantic source: covers plan/task/blockers/decision rationale/
+    // checkpoint title/next action, so in-place field edits are detected.
+    renderedSource: rendered.text,
+    renderedDroppedDecisions: rendered.droppedDecisionCount,
+    // Stable authority identities, so a same-text row swap is still a change.
+    decisionIds: decisions.map((row) => text(row.decision_id, 160)).filter(Boolean),
+    decisionEventIds: decisions.map((row) => text(row.event_id, 40)).filter(Boolean),
+    checkpointId: checkpoints[0] ? text(checkpoints[0].id, 160) : '',
+  }));
+}
+
 async function runWithClient(input: MainResumeWorkerInput, client: QueryClient): Promise<MainResumeWorkerResult> {
   let projectionRow: Record<string, unknown>;
   let decisions: Array<Record<string, unknown>>;
@@ -128,15 +169,11 @@ async function runWithClient(input: MainResumeWorkerInput, client: QueryClient):
     return { ok: false, error: 'main_resume_read_failed', workUnits: 0 };
   }
 
-  const sourceDigest = computeResumeDigest(JSON.stringify({
-    projectionEventId: String(projectionRow.last_event_id),
-    decisionEventIds: decisions.map((row) => text(row.event_id, 40)).filter(Boolean),
-    checkpointId: checkpoints[0] ? text(checkpoints[0].id, 160) : '',
-  }));
+  const resumeInput = deriveResumeInput(projectionRow.state as LifecycleProjectionState, decisions, checkpoints);
   const built = buildMainResumePublication({
     projectId: input.projectId,
-    sourceDigest,
-    resumeInput: deriveResumeInput(projectionRow.state as LifecycleProjectionState, decisions, checkpoints),
+    sourceDigest: computeSourceDigest(resumeInput, decisions, checkpoints),
+    resumeInput,
   });
   if (!built.ok) return { ok: false, error: built.error, workUnits: 0 };
 
