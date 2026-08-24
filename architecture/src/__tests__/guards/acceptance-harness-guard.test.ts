@@ -349,8 +349,19 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   // sent" — and it is keyed strictly finer, by (project, job, operation).
   // Without it no result arriving after a crash or takeover can be matched
   // back to the capsule that requested it.
+  //
+  // 25 as of 2026-09-04_knowledge_eligible_quarantine.sql, which CREATEs
+  // knowledge_eligible_quarantine. It is migration-created, not a bootstrap
+  // constant, and it is not merely observability: the K1 eligible lane
+  // ANTI-JOINS it in the WHERE clause of its selection on every pass, so a
+  // no-op migration fails at runtime with `relation does not exist` on the
+  // first run rather than at readback. It also carries the only durable record
+  // of a settled refusal — without it, residual poison the SQL prefilter cannot
+  // express is reselected forever and starves valid work out of the bounded
+  // batch window, which is a live starvation bug rather than a degraded
+  // projection.
   assert.ok(
-    APPLIED_SCHEMA_MANIFEST.tables.length <= 24,
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 25,
     `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
   );
   // These tables are migration-created and transaction-critical; naming them
@@ -364,6 +375,7 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
     'knowledge_job_cursor',
     'evidence_publication_reservations',
     'knowledge_capsule_identity',
+    'knowledge_eligible_quarantine',
   ]) {
     assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes(table), table);
   }

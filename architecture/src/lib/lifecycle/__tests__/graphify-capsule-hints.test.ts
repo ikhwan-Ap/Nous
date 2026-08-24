@@ -197,6 +197,8 @@ test('graphify_publication lane runs after graphify_schedule directly and throug
         finalized: 0, quarantined: 0, deferred: 0, remaining: 0, stageReclaimed: 0,
       };
     },
+    // Idle K1 lane, present for the same reason as the W lanes above.
+    projectKnowledge: async () => ({ ok: true as const, status: 'ok' as const, workUnits: 0, quarantined: 0 }),
   } as unknown as LifecycleWorkerDeps;
 
   const all = await runLifecycleWorkerOnce({

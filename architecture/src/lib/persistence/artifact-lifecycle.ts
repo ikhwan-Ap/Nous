@@ -33,6 +33,7 @@ import {
   type LifecycleEventEnvelope,
 } from '../lifecycle/contracts.js';
 import type { EventPersistResult } from '../events/types.js';
+import { emitKnowledgeEligibleEvent } from '../knowledge/eligible-emit.js';
 import { containsBareSecret } from '../security/redaction.js';
 import {
   persistRunReceipt,
@@ -1147,12 +1148,33 @@ export async function promoteVerifiedArtifact(
     receiptInput.contentId = regRow.rows[0]?.content_id ? String(regRow.rows[0].content_id) : null;
     if (input.evidenceBinding) {
       if (receiptInput.contentId === null) throw new EvidenceBindingConflictError();
-      await persistEvidenceBindingWithClient(
-        client,
+      // Bound to a const so the append closure below carries the narrowed,
+      // non-null transaction client rather than the reassignable handle.
+      const bindingClient = client;
+      const binding = await persistEvidenceBindingWithClient(
+        bindingClient,
         input.evidenceBinding,
         { projectId: input.projectId, artifactId: input.artifactId, eventId: input.eventId, correction: input.correction },
         receiptInput.contentId,
       );
+      // K1 seam: announce that a finalized, current binding became eligible for
+      // bounded semantic work. Emitted HERE — after the binding is admitted and
+      // before COMMIT — so the announcement and the admission are atomic. A
+      // correction or new §7 version has a different binding id and therefore
+      // emits a distinct event; an exact retry derives the same identity and is
+      // inert; an ineligible class emits nothing at all.
+      const eligible = await emitKnowledgeEligibleEvent(
+        {
+          projectId: input.projectId,
+          evidenceBindingId: binding.id,
+          contentDigest: input.digest,
+          sizeBytes: input.byteSize,
+          artifactClass: input.artifactClass,
+          occurredAt,
+        },
+        { append: (envelope) => appendNousEvent(envelope, { client: bindingClient }) },
+      );
+      if (!eligible.ok) throw new Error(eligible.error);
     }
     const receipt = await persistRunReceipt(client, receiptInput);
     if (!receipt.ok) {

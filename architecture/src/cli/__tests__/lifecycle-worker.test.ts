@@ -11,7 +11,7 @@ type WorkerCall = { lane: string; input: Record<string, unknown> };
 
 function deps(
   calls: WorkerCall[],
-  failures: Partial<Record<'projection' | 'invalidation' | 'workspace_projection' | 'milestone' | 'retention' | 'payload_janitor' | 'graphify_schedule' | 'graphify_publication' | 'main_resume' | 'orientation_projection' | 'evidence_publication' | 'evidence_recovery', string>> = {},
+  failures: Partial<Record<'projection' | 'invalidation' | 'workspace_projection' | 'milestone' | 'retention' | 'payload_janitor' | 'graphify_schedule' | 'graphify_publication' | 'main_resume' | 'orientation_projection' | 'evidence_publication' | 'evidence_recovery' | 'knowledge', string>> = {},
   quarantined?: number,
   halted = false,
 ): LifecycleWorkerDeps {
@@ -163,6 +163,12 @@ function deps(
             remaining: 0,
             stageReclaimed: 0,
           };
+    },
+    projectKnowledge: async (input) => {
+      calls.push({ lane: 'knowledge', input });
+      return failures.knowledge
+        ? { ok: false, error: failures.knowledge as never }
+        : { ok: true, status: 'ok', workUnits: 1, quarantined: 0 };
     },
   };
 }
@@ -451,9 +457,10 @@ test('lifecycle worker runs mature lanes once in deterministic order with bounde
     'main_resume',
     'evidence_publication',
     'evidence_recovery',
+    'knowledge',
   ]);
   assert.equal(result.lanes.every((lane) => lane.status === 'ok'), true);
-  assert.equal(calls.length, 12);
+  assert.equal(calls.length, 13);
   assert.deepEqual(calls.slice(0, 6), [
     {
       lane: 'projection',
@@ -546,6 +553,7 @@ test('lifecycle worker dispatches main_resume directly and includes it in all', 
     'main_resume',
     'evidence_publication',
     'evidence_recovery',
+    'knowledge',
   ]);
 });
 
@@ -566,6 +574,105 @@ test('lifecycle worker CLI accepts --lane orientation_projection only with lifec
     NOUS_PROJECT_SLUG: 'nous',
   }, deps([]));
   assert.equal(missingId.exitCode, 1);
+});
+
+test('lifecycle worker dispatches knowledge with the REGISTERED SLUG, not the lifecycle id', async () => {
+  const directCalls: WorkerCall[] = [];
+  const direct = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    // The lifecycle projectId is a TEXT key (slug-like), NOT a projects.id UUID.
+    projectId: 'life-1',
+    registeredProjectSlug: 'nous',
+    lane: 'knowledge',
+    limit: 25,
+  }, deps(directCalls));
+  assert.deepEqual(direct, {
+    ok: true,
+    lanes: [{ lane: 'knowledge', status: 'ok', workUnits: 1 }],
+  });
+  // knowledge_jobs.project_id is a UUID FK to projects(id). The lane therefore
+  // receives the REGISTERED SLUG and resolves it to that UUID itself; handing
+  // it the TEXT lifecycle id would make `--lane all` fail on every real run.
+  assert.deepEqual(directCalls[0], {
+    lane: 'knowledge',
+    input: {
+      databaseUrl: 'postgres://isolated-test',
+      registeredProjectSlug: 'nous',
+      limit: 25,
+    },
+  });
+
+  const missingSlug = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'life-1',
+    lane: 'knowledge',
+    limit: 25,
+  }, deps([]));
+  assert.deepEqual(missingSlug, { ok: false, error: 'invalid_worker_input', lanes: [] });
+});
+
+test('knowledge lane runs inside --lane all driven by realistic slug env', async () => {
+  // The regression this pins: a real `--lane all` invocation supplies a TEXT
+  // NOUS_PROJECT_ID and a registered slug. If the knowledge lane consumed the
+  // former as a UUID it would fail the whole run.
+  const calls: WorkerCall[] = [];
+  const cli = await runLifecycleWorkerCli(['--lane', 'all'], {
+    NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+    NOUS_ROOT: 'D:/repo',
+    NOUS_PROJECT_ID: 'nous',
+    NOUS_PROJECT_SLUG: 'nous',
+  }, deps(calls));
+  assert.equal(cli.exitCode, 0, `all-lane run must succeed: ${cli.stdout}${cli.stderr}`);
+  const parsed = JSON.parse(cli.stdout) as { ok: boolean; lanes: { lane: string; status: string }[] };
+  assert.equal(parsed.ok, true);
+  const knowledge = parsed.lanes.find((lane) => lane.lane === 'knowledge');
+  assert.ok(knowledge, 'the knowledge lane must participate in --lane all');
+  assert.equal(knowledge.status, 'ok');
+  const knowledgeCall = calls.find((call) => call.lane === 'knowledge');
+  assert.ok(knowledgeCall);
+  assert.equal(knowledgeCall.input.registeredProjectSlug, 'nous');
+  // The TEXT lifecycle id must never be smuggled in as the project scope.
+  assert.equal('projectId' in knowledgeCall.input, false);
+});
+
+test('knowledge lane reports a quarantined batch as degraded, not clean', async () => {
+  const calls: WorkerCall[] = [];
+  const result = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'life-1',
+    registeredProjectSlug: 'nous',
+    lane: 'knowledge',
+    limit: 25,
+  }, {
+    ...deps(calls),
+    projectKnowledge: async () => ({ ok: true, status: 'degraded', workUnits: 0, quarantined: 3 }),
+  });
+  // ok stays true: the pass committed correct progress and must not be retried.
+  assert.deepEqual(result, {
+    ok: true,
+    lanes: [{ lane: 'knowledge', status: 'degraded', workUnits: 0, quarantined: 3 }],
+  });
+});
+
+test('knowledge lane failure does not leak a driver error into the result', async () => {
+  const calls: WorkerCall[] = [];
+  const result = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'life-1',
+    registeredProjectSlug: 'nous',
+    lane: 'knowledge',
+    limit: 25,
+  }, {
+    ...deps(calls),
+    projectKnowledge: async () => ({ ok: false, error: 'knowledge_enqueue_failed' }),
+  });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.lanes, [{ lane: 'knowledge', status: 'failed', workUnits: 0 }]);
+  assert.equal(JSON.stringify(result).includes('postgres://'), false);
 });
 
 test('lifecycle worker dispatches orientation_projection directly and includes it in all', async () => {
@@ -660,8 +767,9 @@ test('lifecycle worker continues independent lanes but returns stable failure de
     ['main_resume', 'ok'],
     ['evidence_publication', 'ok'],
     ['evidence_recovery', 'ok'],
+    ['knowledge', 'ok'],
   ]);
-  assert.equal(calls.length, 12);
+  assert.equal(calls.length, 13);
   assert.equal(JSON.stringify(result).includes('secret-host'), false);
   assert.equal(result.error, 'lifecycle_worker_failed');
 });
@@ -692,6 +800,7 @@ test('lifecycle worker runs milestone lane in deterministic order with bounded i
     'main_resume',
     'evidence_publication',
     'evidence_recovery',
+    'knowledge',
   ]);
   assert.equal(result.lanes.every((lane) => lane.status === 'ok'), true);
   assert.deepEqual(calls[3], {
