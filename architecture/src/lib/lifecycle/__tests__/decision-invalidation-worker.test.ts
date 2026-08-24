@@ -809,18 +809,27 @@ function ledgerClient(opts: {
           dependent_id: e.dependentId, decision_id: e.decisionId, state: e.state,
         })) };
       }
-      // Dead-letter read. Honours ORDER BY event_id ASC + LIMIT $2 so the
-      // bounded-read contract is actually exercised rather than assumed.
+      // Dead-letter read. Honours ORDER BY event_id ASC + LIMIT and, when a
+      // keyset cursor is supplied, the numeric `dl.event_id > $2::bigint`
+      // predicate — so the bounded, resumable contract is exercised, not assumed.
       if (/FROM decision_invalidation_dead_letters/.test(trimmed)) {
         const proj = String(params[0]);
         // Must be table-qualified: a bare `ORDER BY event_id` resolves to the
         // ::text output alias and sorts lexicographically.
         assert.match(trimmed, /ORDER BY dl\.event_id ASC/, 'dead-letter recall must order by the numeric column');
-        assert.match(trimmed, /LIMIT \$2/, 'dead-letter recall must be capped by the database, not in memory');
-        const limit = Number(params[1]);
+        const hasCursor = /dl\.event_id > \$2::bigint/.test(trimmed);
+        // The LIMIT bind index shifts by one when the keyset predicate takes $2.
+        assert.match(
+          trimmed,
+          hasCursor ? /LIMIT \$3/ : /LIMIT \$2/,
+          'dead-letter recall must be capped by the database, not in memory',
+        );
+        const afterId = hasCursor ? String(params[1]) : null;
+        const limit = Number(params[hasCursor ? 2 : 1]);
         assert.ok(Number.isSafeInteger(limit) && limit > 0, 'recall limit must be a validated positive integer');
         const ordered = [...(deadLetters.get(proj) ?? [])]
-          .sort((a, b) => (BigInt(a.eventId) < BigInt(b.eventId) ? -1 : BigInt(a.eventId) > BigInt(b.eventId) ? 1 : 0));
+          .sort((a, b) => (BigInt(a.eventId) < BigInt(b.eventId) ? -1 : BigInt(a.eventId) > BigInt(b.eventId) ? 1 : 0))
+          .filter((d) => afterId === null || BigInt(d.eventId) > BigInt(afterId));
         return { rows: ordered.slice(0, limit).map((d) => ({
           project_id: proj, event_id: d.eventId, reason: d.reason,
         })) };
@@ -1273,6 +1282,68 @@ test('recallDecisionInvalidationDeadLetters validates the requested limit and fa
       rejected,
       { ok: false, error: 'invalid_limit' },
       `limit ${String(limit)} must be rejected, not silently clamped`,
+    );
+  }
+});
+
+test('recallDecisionInvalidationDeadLetters resumes from a keyset cursor without gaps or duplicates', async () => {
+  // Quarantine 5 poison events. Paging with limit 2 must walk the whole set in
+  // ascending event_id order, using the previous page's nextCursor as afterId.
+  const events = Array.from({ length: 5 }, (_, index) => event(String(index + 1), { notDecision: true }));
+  const client = ledgerClient({ events });
+  await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+
+  const page1 = await recallDecisionInvalidationDeadLetters({ projectId: PROJECT_ID, client: client as any, limit: 2 });
+  assert.ok(page1.ok);
+  if (!page1.ok) return;
+  assert.deepEqual(page1.deadLetters.map((d) => d.eventId), ['1', '2']);
+  assert.equal(page1.truncated, true, 'more rows remain, so the page is truncated');
+  assert.equal(page1.nextCursor, '2', 'nextCursor is the last returned event id when truncated');
+
+  const page2 = await recallDecisionInvalidationDeadLetters({
+    projectId: PROJECT_ID, client: client as any, limit: 2, afterId: page1.nextCursor,
+  });
+  assert.ok(page2.ok);
+  if (!page2.ok) return;
+  assert.deepEqual(page2.deadLetters.map((d) => d.eventId), ['3', '4'], 'the cursor excludes the last row of page 1');
+  assert.equal(page2.truncated, true);
+  assert.equal(page2.nextCursor, '4');
+
+  const page3 = await recallDecisionInvalidationDeadLetters({
+    projectId: PROJECT_ID, client: client as any, limit: 2, afterId: page2.nextCursor,
+  });
+  assert.ok(page3.ok);
+  if (!page3.ok) return;
+  assert.deepEqual(page3.deadLetters.map((d) => d.eventId), ['5'], 'the final short page holds the remainder');
+  assert.equal(page3.truncated, false, 'the last page is not truncated');
+  assert.equal(page3.nextCursor, null, 'no nextCursor once the set is exhausted');
+});
+
+test('recallDecisionInvalidationDeadLetters omits nextCursor unless the page is truncated', async () => {
+  const events = [event('1', { notDecision: true }), event('2', { alsoBad: true })];
+  const client = ledgerClient({ events });
+  await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+
+  const full = await recallDecisionInvalidationDeadLetters({ projectId: PROJECT_ID, client: client as any });
+  assert.ok(full.ok);
+  if (!full.ok) return;
+  assert.equal(full.truncated, false);
+  assert.equal(full.nextCursor, null, 'a complete page must not hand back a cursor that would re-read nothing');
+});
+
+test('recallDecisionInvalidationDeadLetters rejects a malformed keyset cursor and never leaks payload', async () => {
+  const events = [event('1', { notDecision: true }), event('2', { alsoBad: true })];
+  const client = ledgerClient({ events });
+  await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+
+  for (const afterId of ['', 'abc', '1.5', '-1', '0x1', ' 1', '1 ']) {
+    const rejected = await recallDecisionInvalidationDeadLetters({
+      projectId: PROJECT_ID, client: client as any, afterId,
+    });
+    assert.deepEqual(
+      rejected,
+      { ok: false, error: 'invalid_cursor' },
+      `afterId ${JSON.stringify(afterId)} must be rejected as an unstable cursor`,
     );
   }
 });

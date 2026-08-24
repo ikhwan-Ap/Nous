@@ -579,19 +579,27 @@ export const DEAD_LETTER_RECALL_MAX_LIMIT = 500;
  * An out-of-range limit is rejected rather than clamped: silently returning
  * fewer rows than asked for is how a caller ends up trusting a partial audit.
  *
- * ponytail: no pagination cursor and no retention/eviction policy. There is no
- * ratified contract for dead-letter retention, so rows accumulate until an
- * operator removes them and only the first page is reachable. Add a keyset
- * cursor (event_id > $after) and a retention lane when E5's parent acceptance
- * ratifies a retention contract.
+ * Keyset continuation: pass the previous page's `nextCursor` as `afterId` to
+ * resume. The predicate is `dl.event_id > $after` on the numeric BIGINT column,
+ * so paging is gap-free and duplicate-free even as new rows quarantine below the
+ * cursor. `nextCursor` is the last returned row's event id, and ONLY when the
+ * page is truncated — a complete page returns `null` so a caller never re-reads
+ * an empty tail. The cursor is validated as a bare digit string (no sign, radix,
+ * decimal, or whitespace) so it maps cleanly onto ::bigint and cannot smuggle
+ * expression text into the predicate.
+ *
+ * ponytail: no retention/eviction policy — rows accumulate until an operator
+ * removes them. Add a retention lane when E5's parent acceptance ratifies a
+ * dead-letter retention contract.
  */
 export async function recallDecisionInvalidationDeadLetters(opts: {
   projectId: string;
   limit?: number;
+  afterId?: string;
   databaseUrl?: string;
   client?: QueryClient;
 }): Promise<
-  | { ok: true; deadLetters: DecisionInvalidationDeadLetterRow[]; truncated: boolean }
+  | { ok: true; deadLetters: DecisionInvalidationDeadLetterRow[]; truncated: boolean; nextCursor: string | null }
   | { ok: false; error: string }
 > {
   if (!opts.projectId) return { ok: false, error: 'missing_project_id' };
@@ -599,6 +607,10 @@ export async function recallDecisionInvalidationDeadLetters(opts: {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > DEAD_LETTER_RECALL_MAX_LIMIT) {
     return { ok: false, error: 'invalid_limit' };
   }
+  if (opts.afterId !== undefined && !EVENT_ID_RE.test(opts.afterId)) {
+    return { ok: false, error: 'invalid_cursor' };
+  }
+  const afterId = opts.afterId;
   const result = await withNousEventClient(async (client) => {
     // The table is aliased and ORDER BY is qualified as `dl.event_id` on
     // purpose. PostgreSQL resolves a bare ORDER BY name against the OUTPUT
@@ -608,25 +620,42 @@ export async function recallDecisionInvalidationDeadLetters(opts: {
     // Qualifying with the alias forces the numeric BIGINT column.
     //
     // One row over the cap distinguishes "exactly full" from "more remain".
-    const rows = await client.query(
-      `SELECT dl.project_id, dl.event_id::text AS event_id, dl.reason
-       FROM decision_invalidation_dead_letters dl
-       WHERE dl.project_id = $1
-       ORDER BY dl.event_id ASC
-       LIMIT $2`,
-      [opts.projectId, limit + 1],
-    );
+    const sql = afterId === undefined
+      ? `SELECT dl.project_id, dl.event_id::text AS event_id, dl.reason
+         FROM decision_invalidation_dead_letters dl
+         WHERE dl.project_id = $1
+         ORDER BY dl.event_id ASC
+         LIMIT $2`
+      : `SELECT dl.project_id, dl.event_id::text AS event_id, dl.reason
+         FROM decision_invalidation_dead_letters dl
+         WHERE dl.project_id = $1
+           AND dl.event_id > $2::bigint
+         ORDER BY dl.event_id ASC
+         LIMIT $3`;
+    const params = afterId === undefined
+      ? [opts.projectId, limit + 1]
+      : [opts.projectId, afterId, limit + 1];
+    const rows = await client.query(sql, params);
+    const truncated = rows.rows.length > limit;
+    const deadLetters = rows.rows.slice(0, limit).map((row): DecisionInvalidationDeadLetterRow => ({
+      projectId: String(row.project_id),
+      eventId: String(row.event_id),
+      reason: String(row.reason),
+    }));
     return {
-      truncated: rows.rows.length > limit,
-      deadLetters: rows.rows.slice(0, limit).map((row): DecisionInvalidationDeadLetterRow => ({
-        projectId: String(row.project_id),
-        eventId: String(row.event_id),
-        reason: String(row.reason),
-      })),
+      truncated,
+      deadLetters,
+      // A cursor only when rows were withheld — the last returned id resumes the walk.
+      nextCursor: truncated ? deadLetters[deadLetters.length - 1].eventId : null,
     };
   }, opts.databaseUrl ?? process.env.NOUS_DATABASE_URL ?? '', opts.client);
   if (!result.ok) return result;
-  return { ok: true, deadLetters: result.value.deadLetters, truncated: result.value.truncated };
+  return {
+    ok: true,
+    deadLetters: result.value.deadLetters,
+    truncated: result.value.truncated,
+    nextCursor: result.value.nextCursor,
+  };
 }
 
 async function loadStoredState(client: QueryClient, projectId: string): Promise<{
