@@ -32,6 +32,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import pg from 'pg';
 import {
+  UNKNOWN_PREDECESSOR_HALT_MAX_ATTEMPTS,
   projectPendingDecisionInvalidations,
   recallDecisionInvalidationDeadLetters,
 } from '../decision-invalidation-worker.js';
@@ -247,7 +248,7 @@ test('an INDEPENDENT in-flight lower id is not skipped by a committed higher id'
   }
 });
 
-test('a halted batch commits its completed work and stays visibly stuck', {
+test('a sub-threshold halt commits completed work and remains transient before escalation', {
   skip,
 }, async () => {
   assert.ok(databaseUrl);
@@ -262,29 +263,43 @@ test('a halted batch commits its completed work and stays visibly stuck', {
     // the halt here is purely semantic, not a visibility wait. DEC-DEP names a
     // predecessor that does not exist at all, which is what a genuinely broken
     // reference looks like once the watermark has removed the in-flight excuse.
+    //
+    // Task 410 makes this halt bounded: after a bounded age OR attempt count it
+    // escalates to a terminal dead letter. This test pins the BEFORE-escalation
+    // behaviour — the first halt commits completed work and stays transient
+    // (no verdict, no dead letter) — while the escalation itself is proven by
+    // the dedicated bounded-escalation tests below. One worker run only, so the
+    // attempt counter cannot reach the threshold here.
     await insertDecisionEvent(observer, projectId, ratified('DEC-OK'));
     await insertDecisionEvent(observer, projectId, ratified('DEC-DEP', { supersedesId: 'DEC-ABSENT' }));
 
-    const during = await drain(projectId, worker);
-    assert.equal(during.halted, true, 'the lane must report itself stuck, not idle');
-    assert.equal(during.applied, 1, 'work completed before the halt must not be discarded');
-    assert.equal(during.quarantined, 0, 'a halt is not a verdict, so nothing is dead-lettered');
+    // Observe-then-consume: the first call records the watermark, the second
+    // consumes DEC-OK and halts on DEC-DEP with attempts = 1 (< threshold).
+    await projectPendingDecisionInvalidations({ projectId, client: worker as never, limit: 100 });
+    const during = await projectPendingDecisionInvalidations({ projectId, client: worker as never, limit: 100 });
+    assert.ok(during.ok);
+    if (!during.ok) return;
+    assert.equal(during.halted, true, 'the first halt reports itself stuck, not idle');
+    assert.equal(during.decisionsApplied, 1, 'work completed before the halt must not be discarded');
+    assert.equal(during.quarantined, 0, 'a first halt is not a verdict, so nothing is dead-lettered');
 
     // DEC-OK is durable even though the batch could not finish, and the cursor
-    // sits at it — below the halted event, which stays reselectable.
+    // sits at it — below the halted event, which stays reselectable. The halt
+    // is persisted restart-safely on the cursor row.
     const applied = await observer.query(
       'SELECT decision_id FROM decision_authority_store WHERE project_id = $1',
       [projectId],
     );
     assert.deepEqual(applied.rows.map((row) => row.decision_id), ['DEC-OK']);
-
-    // Re-running must not double-apply DEC-OK or invent a verdict for DEC-DEP.
-    // This is the ponytail ceiling in the module header: an absent predecessor
-    // stalls the lane visibly rather than losing data.
-    const again = await drain(projectId, worker);
-    assert.equal(again.halted, true, 'the stall persists and stays visible');
-    assert.equal(again.applied, 0);
-    assert.equal(again.quarantined, 0);
+    const haltRow = await observer.query(
+      `SELECT halted_event_id::text AS halted_id, halted_attempts,
+              halted_first_seen_at IS NOT NULL AS has_first_seen
+         FROM decision_invalidation_cursor WHERE project_id = $1`,
+      [projectId],
+    );
+    assert.ok(haltRow.rows[0].halted_id, 'the stuck event id is recorded on the cursor row');
+    assert.equal(Number(haltRow.rows[0].halted_attempts), 1, 'the first halt records attempt 1, below the threshold');
+    assert.equal(haltRow.rows[0].has_first_seen, true, 'a DB first-seen timestamp anchors the age clock');
 
     const final = await observer.query(
       'SELECT decision_id, state FROM decision_authority_store WHERE project_id = $1',
@@ -295,13 +310,256 @@ test('a halted batch commits its completed work and stays visibly stuck', {
 
     const dead = await recallDecisionInvalidationDeadLetters({ projectId, client: worker as never });
     assert.ok(dead.ok);
-    assert.deepEqual(dead.deadLetters, [], 'a stalled lane must not be silently drained into dead letters');
+    assert.deepEqual(dead.deadLetters, [], 'a sub-threshold halt must not be drained into dead letters');
   } finally {
     await cleanup(observer, projectId);
     await Promise.all([
       observer.end().catch(() => undefined),
       worker.end().catch(() => undefined),
     ]);
+  }
+});
+
+test('a genuinely absent predecessor escalates to a bounded terminal dead letter and unblocks the lane', {
+  skip,
+}, async () => {
+  assert.ok(databaseUrl);
+  const projectId = `e5-halt-${randomUUID().slice(0, 8)}`;
+
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  const worker = new pg.Client({ connectionString: databaseUrl });
+  await Promise.all([observer.connect(), worker.connect()]);
+
+  try {
+    // All committed, so the watermark settles over the whole range: the halt is
+    // purely semantic. DEC-STUCK names a predecessor that will never commit, so
+    // no run can converge — exactly the indefinite stall Task 410 bounds. A
+    // later valid event must proceed once the stuck event is dead-lettered.
+    await insertDecisionEvent(observer, projectId, ratified('DEC-OK'));
+    await insertDecisionEvent(observer, projectId, ratified('DEC-STUCK', { supersedesId: 'DEC-GONE' }));
+    await insertDecisionEvent(observer, projectId, ratified('DEC-AFTER'));
+
+    // Drive discrete runs so the DB-authoritative attempt counter is exercised.
+    // Each drain() loops to quiescence but the halt state persists between them.
+    let terminalRun = -1;
+    let deadLettered = 0;
+    for (let run = 0; run < UNKNOWN_PREDECESSOR_HALT_MAX_ATTEMPTS + 2; run += 1) {
+      const outcome = await drain(projectId, worker, 3);
+      deadLettered += outcome.quarantined;
+      if (outcome.quarantined > 0) { terminalRun = run; break; }
+      assert.equal(outcome.halted, true, `run ${run} must stay halted until escalation fires`);
+
+      const cursorRow = await observer.query(
+        `SELECT last_event_id::text AS id, halted_event_id::text AS halted_id, halted_attempts,
+                halted_first_seen_at IS NOT NULL AS has_first_seen
+           FROM decision_invalidation_cursor WHERE project_id = $1`,
+        [projectId],
+      );
+      assert.ok(cursorRow.rows[0], 'the halt must be persisted on the cursor row');
+      assert.ok(cursorRow.rows[0].halted_id, 'the stuck event id is recorded restart-safely');
+      assert.equal(cursorRow.rows[0].has_first_seen, true, 'a DB first-seen timestamp anchors the age clock');
+      assert.ok(Number(cursorRow.rows[0].halted_attempts) >= 1);
+    }
+
+    assert.equal(deadLettered, 1, 'exactly the stuck event is escalated');
+    assert.ok(terminalRun >= 1, 'escalation is bounded but not immediate');
+
+    // The dead letter carries the bounded terminal reason, no raw text.
+    const dead = await observer.query(
+      'SELECT event_id::text AS event_id, reason FROM decision_invalidation_dead_letters WHERE project_id = $1',
+      [projectId],
+    );
+    assert.equal(dead.rows.length, 1);
+    assert.equal(dead.rows[0].reason, 'unknown_predecessor_halt_expired');
+
+    // The lane advanced past the stuck event and cleared its halt metadata.
+    const cleared = await observer.query(
+      'SELECT halted_event_id, halted_attempts FROM decision_invalidation_cursor WHERE project_id = $1',
+      [projectId],
+    );
+    assert.equal(cleared.rows[0].halted_event_id, null, 'halt metadata clears on terminal advance');
+    assert.equal(Number(cleared.rows[0].halted_attempts), 0);
+
+    // DEC-AFTER now applies — the lane is no longer blocked.
+    await drain(projectId, worker);
+    const authorities = await observer.query(
+      'SELECT decision_id FROM decision_authority_store WHERE project_id = $1 ORDER BY decision_id ASC',
+      [projectId],
+    );
+    assert.deepEqual(
+      authorities.rows.map((row) => row.decision_id),
+      ['DEC-AFTER', 'DEC-OK'],
+      'work below and above the escalated event both reach authority',
+    );
+
+    // Replay is inert: no duplicate dead letters.
+    const replay = await projectPendingDecisionInvalidations({ projectId, client: worker as never, limit: 100 });
+    assert.ok(replay.ok);
+    if (!replay.ok) return;
+    assert.equal(replay.quarantined, 0, 'replay must not re-escalate');
+    const deadAfter = await observer.query(
+      'SELECT COUNT(*)::int AS count FROM decision_invalidation_dead_letters WHERE project_id = $1',
+      [projectId],
+    );
+    assert.equal(deadAfter.rows[0].count, 1, 'terminal dead letter must not duplicate');
+  } finally {
+    await cleanup(observer, projectId);
+    await Promise.all([observer.end().catch(() => undefined), worker.end().catch(() => undefined)]);
+  }
+});
+
+test('a backlog larger than the batch limit never rewinds the cursor and still escalates', {
+  skip,
+}, async () => {
+  assert.ok(databaseUrl);
+  // The regression: with a backlog below the stuck event larger than one batch,
+  // the stuck event becomes the FIRST event of its own batch, so the planner
+  // consumes nothing and reports lastEventId '0'. Persisting that verbatim
+  // rewinds the cursor to the start of the stream, reprocesses already-applied
+  // events, and resets the halt clock on every run — escalation never fires.
+  const projectId = `e5-halt-batch-${randomUUID().slice(0, 8)}`;
+
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  const worker = new pg.Client({ connectionString: databaseUrl });
+  await Promise.all([observer.connect(), worker.connect()]);
+
+  try {
+    const firstId = await insertDecisionEvent(observer, projectId, ratified('DEC-ONE'));
+    await insertDecisionEvent(observer, projectId, ratified('DEC-TWO'));
+    const stuckId = await insertDecisionEvent(observer, projectId, ratified('DEC-STUCK', { supersedesId: 'DEC-GONE' }));
+    await insertDecisionEvent(observer, projectId, ratified('DEC-TAIL'));
+
+    const cursorNow = async (): Promise<string> => {
+      const rows = await observer.query(
+        'SELECT last_event_id::text AS id FROM decision_invalidation_cursor WHERE project_id = $1',
+        [projectId],
+      );
+      return rows.rows[0]?.id ?? '0';
+    };
+
+    // Batch limit 1: consume the two applicable events one run at a time.
+    for (let run = 0; run < 3; run += 1) {
+      await projectPendingDecisionInvalidations({ projectId, client: worker as never, limit: 1 });
+    }
+    const beforeHalt = await cursorNow();
+    assert.ok(
+      BigInt(beforeHalt) >= BigInt(firstId),
+      `cursor ${beforeHalt} must have consumed the applicable backlog`,
+    );
+
+    // Every subsequent run selects only the stuck event and halts on it.
+    let escalated = false;
+    for (let run = 0; run < 8; run += 1) {
+      const outcome = await projectPendingDecisionInvalidations({ projectId, client: worker as never, limit: 1 });
+      assert.ok(outcome.ok);
+      if (!outcome.ok) return;
+
+      const observedCursor = await cursorNow();
+      assert.ok(
+        BigInt(observedCursor) >= BigInt(beforeHalt),
+        `run ${run} rewound the cursor from ${beforeHalt} to ${observedCursor} — consumed events would be reprocessed and the halt clock reset`,
+      );
+
+      if (outcome.quarantined > 0) { escalated = true; break; }
+      assert.equal(outcome.halted, true, `run ${run} must stay halted on the stuck event`);
+      assert.equal(outcome.decisionsApplied, 0, 'already-applied events must not be reprocessed');
+    }
+
+    assert.equal(escalated, true, 'escalation must fire even when the backlog exceeds the batch limit');
+    const dead = await observer.query(
+      'SELECT event_id::text AS event_id, reason FROM decision_invalidation_dead_letters WHERE project_id = $1',
+      [projectId],
+    );
+    assert.deepEqual(dead.rows.map((row) => row.event_id), [stuckId]);
+    assert.deepEqual(dead.rows.map((row) => row.reason), ['unknown_predecessor_halt_expired']);
+
+    // Authority rows are not duplicated by any reprocessing.
+    const authorities = await observer.query(
+      'SELECT decision_id FROM decision_authority_store WHERE project_id = $1 ORDER BY decision_id ASC',
+      [projectId],
+    );
+    assert.deepEqual(authorities.rows.map((row) => row.decision_id), ['DEC-ONE', 'DEC-TWO']);
+
+    // The lane is unblocked: the trailing event applies.
+    await drain(projectId, worker);
+    const afterTail = await observer.query(
+      'SELECT decision_id FROM decision_authority_store WHERE project_id = $1 ORDER BY decision_id ASC',
+      [projectId],
+    );
+    assert.deepEqual(
+      afterTail.rows.map((row) => row.decision_id),
+      ['DEC-ONE', 'DEC-TAIL', 'DEC-TWO'],
+      'the event after the escalated one proceeds',
+    );
+  } finally {
+    await cleanup(observer, projectId);
+    await Promise.all([observer.end().catch(() => undefined), worker.end().catch(() => undefined)]);
+  }
+});
+
+test('an elapsed DB-clock halt age escalates before the bounded attempt fallback', {
+  skip,
+}, async () => {
+  assert.ok(databaseUrl);
+  const projectId = `e5-halt-age-${randomUUID().slice(0, 8)}`;
+
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  const worker = new pg.Client({ connectionString: databaseUrl });
+  await Promise.all([observer.connect(), worker.connect()]);
+
+  try {
+    await insertDecisionEvent(observer, projectId, ratified('DEC-STUCK', { supersedesId: 'DEC-GONE' }));
+
+    // Observe then process: the second call records the first halt with attempts
+    // = 1. The timestamp comes from the worker SQL now(), never the test clock.
+    await projectPendingDecisionInvalidations({ projectId, client: worker as never, limit: 100 });
+    const firstHalt = await projectPendingDecisionInvalidations({ projectId, client: worker as never, limit: 100 });
+    assert.ok(firstHalt.ok);
+    if (!firstHalt.ok) return;
+    assert.equal(firstHalt.halted, true);
+
+    const persisted = await observer.query(
+      `SELECT halted_event_id::text AS halted_id, halted_attempts,
+              halted_first_seen_at IS NOT NULL AS has_first_seen
+         FROM decision_invalidation_cursor WHERE project_id = $1`,
+      [projectId],
+    );
+    assert.equal(persisted.rows[0].halted_id !== null, true);
+    assert.equal(Number(persisted.rows[0].halted_attempts), 1);
+    assert.equal(persisted.rows[0].has_first_seen, true);
+
+    // Advance only the DATABASE timestamp past the worker's bounded age. This
+    // uses PostgreSQL now(), so the test never supplies a caller wall-clock.
+    await observer.query(
+      `UPDATE decision_invalidation_cursor
+       SET halted_first_seen_at = now() - interval '1 day'
+       WHERE project_id = $1`,
+      [projectId],
+    );
+
+    // Attempt 2 is below the fallback (max 3); the elapsed DB age must fire.
+    const expired = await projectPendingDecisionInvalidations({ projectId, client: worker as never, limit: 100 });
+    assert.ok(expired.ok);
+    if (!expired.ok) return;
+    assert.equal(expired.halted, false);
+    assert.equal(expired.quarantined, 1);
+    assert.equal(expired.lastEventId !== '0', true);
+
+    const dead = await observer.query(
+      'SELECT reason FROM decision_invalidation_dead_letters WHERE project_id = $1',
+      [projectId],
+    );
+    assert.deepEqual(dead.rows.map((row) => row.reason), ['unknown_predecessor_halt_expired']);
+    const cleared = await observer.query(
+      'SELECT halted_event_id, halted_first_seen_at, halted_attempts FROM decision_invalidation_cursor WHERE project_id = $1',
+      [projectId],
+    );
+    assert.equal(cleared.rows[0].halted_event_id, null);
+    assert.equal(cleared.rows[0].halted_first_seen_at, null);
+    assert.equal(Number(cleared.rows[0].halted_attempts), 0);
+  } finally {
+    await cleanup(observer, projectId);
+    await Promise.all([observer.end().catch(() => undefined), worker.end().catch(() => undefined)]);
   }
 });
 

@@ -719,8 +719,10 @@ test('quarantineReason maps raw errors with IDs/paths to bounded stable categori
  */
 function ledgerClient(opts: {
   events: StoredNousEvent[];
+  expireHaltAge?: boolean;
 }) {
   const cursor = new Map<string, string>([['nous', '0']]);
+  const halted = new Map<string, { eventId: string; attempts: number }>();
   const deadLetters = new Map<string, { eventId: string; reason: string }[]>();
   const authorities = new Map<string, DecisionAuthorityRow[]>();
   const edges = new Map<string, DecisionDependencyEdgeRow[]>();
@@ -728,6 +730,7 @@ function ledgerClient(opts: {
 
   return {
     cursor,
+    halted,
     deadLetters,
     authorities,
     edges,
@@ -751,6 +754,13 @@ function ledgerClient(opts: {
           watermark_event_id: maxId,
           watermark_snapshot_xmax: '100',
           settled: true,
+          halted_event_id: halted.get(proj)?.eventId ?? null,
+          // Age is measured only against a persisted halt: a first-seen
+          // timestamp exists only once a prior run recorded the halt. When
+          // expireHaltAge is set, that persisted timestamp is already elapsed.
+          halted_first_seen_at: halted.has(proj) && opts.expireHaltAge ? '2000-01-01T00:00:00.000Z' : null,
+          halt_age_expired: halted.has(proj) && opts.expireHaltAge === true,
+          halted_attempts: halted.get(proj)?.attempts ?? 0,
         }] };
       }
       // Watermark probe
@@ -880,6 +890,34 @@ function ledgerClient(opts: {
         && /watermark_event_id = EXCLUDED/.test(trimmed)) {
         const proj = String(params[0]);
         if (!cursor.has(proj)) cursor.set(proj, String(params[1]));
+        return { rows: [] };
+      }
+      // Terminal halt escalation — advances the cursor and clears halt metadata.
+      if (/INSERT INTO decision_invalidation_cursor/.test(trimmed)
+        && /halted_event_id = NULL/.test(trimmed)) {
+        const proj = String(params[0]);
+        cursor.set(proj, String(params[1]));
+        halted.delete(proj);
+        return { rows: [] };
+      }
+      // Halt persistence — records the stuck event id and attempt count, must
+      // NOT advance last_event_id past the halted event, and must never rewind
+      // it below already-consumed events. Models the SQL literally: the cursor
+      // only holds its existing value when the statement says GREATEST.
+      if (/INSERT INTO decision_invalidation_cursor/.test(trimmed)
+        && /halted_event_id = EXCLUDED/.test(trimmed)) {
+        const proj = String(params[0]);
+        const incoming = String(params[1]);
+        const existing = cursor.get(proj) ?? '0';
+        const nonRegressing = /GREATEST/.test(trimmed) && BigInt(existing) > BigInt(incoming);
+        cursor.set(proj, nonRegressing ? existing : incoming);
+        halted.set(proj, { eventId: String(params[2]), attempts: Number(params[3]) });
+        return { rows: [] };
+      }
+      // Halt clear on advance.
+      if (/UPDATE decision_invalidation_cursor[\s\S]*halted_event_id = NULL/.test(trimmed)) {
+        const proj = String(params[0]);
+        halted.delete(proj);
         return { rows: [] };
       }
       // Cursor advance
@@ -1121,6 +1159,119 @@ test('a halted batch does not count unconsumed events as processed', async () =>
   assert.equal(run.eventsProcessed, 1, 'only the event below the halt was consumed');
 });
 
+test('an unknown predecessor escalates once at the bounded retry threshold and unblocks later events', async () => {
+  const events = [
+    event('1', ratifiedPayload('DEC-001')),
+    event('2', ratifiedPayload('DEC-002', { supersedesId: 'DEC-MISSING' })),
+    event('3', ratifiedPayload('DEC-003')),
+  ];
+  const client = ledgerClient({ events });
+
+  const first = await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+  assert.ok(first.ok);
+  assert.equal(first.halted, true);
+  assert.equal(client.cursor.get(PROJECT_ID), '1');
+  assert.deepEqual(client.halted.get(PROJECT_ID), { eventId: '2', attempts: 1 });
+  assert.deepEqual(client.deadLetters.get(PROJECT_ID) ?? [], []);
+
+  const second = await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+  assert.ok(second.ok);
+  assert.equal(second.halted, true);
+  assert.deepEqual(client.halted.get(PROJECT_ID), { eventId: '2', attempts: 2 });
+
+  const expired = await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+  assert.ok(expired.ok);
+  assert.equal(expired.halted, false, 'terminal quarantine unblocks the lane');
+  assert.equal(expired.quarantined, 1);
+  assert.equal(expired.lastEventId, '2');
+  assert.equal(client.cursor.get(PROJECT_ID), '2');
+  assert.equal(client.halted.has(PROJECT_ID), false, 'terminal cursor advance clears halt metadata');
+  assert.deepEqual(client.deadLetters.get(PROJECT_ID), [{ eventId: '2', reason: 'unknown_predecessor_halt_expired' }]);
+
+  const resumed = await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+  assert.ok(resumed.ok);
+  assert.equal(resumed.halted, false);
+  assert.equal(resumed.decisionsApplied, 1, 'later events proceed after terminal quarantine');
+  assert.equal(client.cursor.get(PROJECT_ID), '3');
+});
+
+test('a halt in a later batch never rewinds the cursor and still escalates at the threshold', async () => {
+  // Backlog larger than the batch limit. With limit 1 the stuck event is the
+  // FIRST event of its own batch, so the pure planner consumes nothing and
+  // reports lastEventId '0'. Persisting that verbatim would rewind the cursor
+  // to 0, re-select already-applied events on the next run, clear the halt
+  // metadata because that run does not halt, and loop forever without ever
+  // reaching the escalation threshold.
+  const events = [
+    event('1', ratifiedPayload('DEC-001')),
+    event('2', ratifiedPayload('DEC-002')),
+    event('3', ratifiedPayload('DEC-003', { supersedesId: 'DEC-MISSING' })),
+    event('4', ratifiedPayload('DEC-004')),
+  ];
+  const client = ledgerClient({ events });
+
+  // Drain the two applicable events one batch at a time.
+  await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 1 });
+  await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 1 });
+  assert.equal(client.cursor.get(PROJECT_ID), '2', 'both applicable events consumed');
+
+  // Now every run selects only the stuck event and halts on it.
+  let escalatedRun = -1;
+  for (let run = 0; run < 6; run += 1) {
+    const outcome = await projectPendingDecisionInvalidations({
+      projectId: PROJECT_ID, client: client as any, limit: 1,
+    });
+    assert.ok(outcome.ok);
+    if (!outcome.ok) return;
+    assert.equal(
+      client.cursor.get(PROJECT_ID) === '0', false,
+      `run ${run} rewound the cursor to 0 — already-applied events would be reprocessed and the halt clock reset`,
+    );
+    if (outcome.quarantined > 0) { escalatedRun = run; break; }
+    assert.equal(outcome.halted, true, `run ${run} must stay halted on the stuck event`);
+    assert.equal(client.cursor.get(PROJECT_ID), '2', 'the cursor holds below the stuck event, never regressing');
+    assert.equal(client.halted.get(PROJECT_ID)?.eventId, '3');
+    assert.equal(client.halted.get(PROJECT_ID)?.attempts, run + 1, 'attempts accumulate across batches');
+  }
+
+  assert.ok(escalatedRun >= 0, 'escalation must eventually fire for a backlog larger than the batch limit');
+  assert.deepEqual(client.deadLetters.get(PROJECT_ID), [{ eventId: '3', reason: 'unknown_predecessor_halt_expired' }]);
+  assert.equal(client.cursor.get(PROJECT_ID), '3', 'the terminal advance moves past the stuck event');
+
+  // The lane is unblocked and the trailing event applies.
+  const resumed = await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 1 });
+  assert.ok(resumed.ok);
+  if (!resumed.ok) return;
+  assert.equal(resumed.decisionsApplied, 1);
+  assert.equal(client.cursor.get(PROJECT_ID), '4');
+});
+
+test('an elapsed DB-clock halt age expires before the retry threshold', async () => {
+  // MAX_ATTEMPTS is 3, so attempts alone cannot fire on run 2. Age must.
+  const client = ledgerClient({
+    events: [
+      event('1', ratifiedPayload('DEC-001')),
+      event('2', ratifiedPayload('DEC-002', { supersedesId: 'DEC-MISSING' })),
+    ],
+    expireHaltAge: true,
+  });
+
+  // Run 1 persists the halt (attempts = 1); age is not yet elapsed because no
+  // first-seen timestamp exists until this run records it.
+  const first = await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+  assert.ok(first.ok);
+  assert.equal(first.halted, true);
+  assert.deepEqual(client.halted.get(PROJECT_ID), { eventId: '2', attempts: 1 });
+
+  // Run 2: attempts would be 2 (< 3), but the persisted first-seen is elapsed.
+  const expired = await projectPendingDecisionInvalidations({ projectId: PROJECT_ID, client: client as any, limit: 100 });
+  assert.ok(expired.ok);
+  assert.equal(expired.halted, false, 'DB-authoritative age expires the persisted halt before the attempt bound');
+  assert.equal(expired.quarantined, 1);
+  assert.equal(client.cursor.get(PROJECT_ID), '2');
+  assert.deepEqual(client.deadLetters.get(PROJECT_ID), [{ eventId: '2', reason: 'unknown_predecessor_halt_expired' }]);
+});
+
 test('deterministic failures still quarantine even though transient ones halt', async () => {
   // The split must not weaken poison handling: a malformed payload has no
   // retry that could change the verdict, so it is dead-lettered and skipped.
@@ -1192,6 +1343,24 @@ test('the dead-letter table is created by a forward-only migration, not only cod
   // The bootstrap constant stays in sync so schema-bootstrap paths agree.
   assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('decision_invalidation_dead_letters'));
   assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('PRIMARY KEY (project_id, event_id)'));
+});
+
+test('halt escalation cursor metadata is created by one forward-only migration after 2026-08-30', () => {
+  const migrationsDir = fileURLToPath(new URL('../../../../db/migrations/', import.meta.url));
+  const migrations = readdirSync(migrationsDir).filter((name) => name.endsWith('.sql')).sort();
+  const matching = migrations.filter((name) => {
+    const sql = readFileSync(join(migrationsDir, name), 'utf8');
+    return /ADD COLUMN IF NOT EXISTS halted_event_id BIGINT/.test(sql)
+      && /ADD COLUMN IF NOT EXISTS halted_first_seen_at TIMESTAMPTZ/.test(sql)
+      && /ADD COLUMN IF NOT EXISTS halted_attempts INTEGER NOT NULL DEFAULT 0/.test(sql);
+  });
+
+  assert.deepEqual(matching, ['2026-08-31_decision_invalidation_halt_escalation.sql']);
+  const sql = readFileSync(join(migrationsDir, matching[0]), 'utf8');
+  assert.match(sql, /ALTER TABLE decision_invalidation_cursor/);
+  assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('halted_event_id BIGINT'));
+  assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('halted_first_seen_at TIMESTAMPTZ'));
+  assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('halted_attempts INTEGER NOT NULL DEFAULT 0'));
 });
 
 test('recallDecisionInvalidationDeadLetters returns quarantined events with bounded stable codes', async () => {

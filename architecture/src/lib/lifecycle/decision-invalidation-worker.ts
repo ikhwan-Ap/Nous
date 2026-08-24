@@ -121,7 +121,10 @@ CREATE TABLE IF NOT EXISTS decision_invalidation_cursor (
 );
 ALTER TABLE decision_invalidation_cursor
   ADD COLUMN IF NOT EXISTS watermark_event_id BIGINT NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS watermark_snapshot_xmax xid8;
+  ADD COLUMN IF NOT EXISTS watermark_snapshot_xmax xid8,
+  ADD COLUMN IF NOT EXISTS halted_event_id BIGINT,
+  ADD COLUMN IF NOT EXISTS halted_first_seen_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS halted_attempts INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS decision_invalidation_dead_letters (
   project_id TEXT NOT NULL,
   event_id BIGINT NOT NULL,
@@ -218,6 +221,24 @@ const TRANSIENT_INVALIDATION_REASONS: ReadonlySet<string> = new Set(['unknown_pr
 export function isTransientInvalidationFailure(reason: string): boolean {
   return TRANSIENT_INVALIDATION_REASONS.has(reason);
 }
+
+/**
+ * Terminal reason recorded when a transient `unknown_predecessor` halt is
+ * escalated to a dead letter. Bounded stable code, never raw text/IDs — it
+ * marks the point at which the lane stops waiting for a predecessor that never
+ * committed and advances past the stuck event so later events can proceed.
+ */
+export const UNKNOWN_PREDECESSOR_HALT_EXPIRED = 'unknown_predecessor_halt_expired' as const;
+
+/**
+ * Bounded escalation thresholds. Either fires:
+ *   * after this many worker runs have halted on the SAME event, or
+ *   * once the DB-authoritative age of the first halt reaches this bound.
+ * Both are measured server-side (attempt count persisted on the cursor row,
+ * age from now() - halted_first_seen_at) so a worker restart cannot reset them.
+ */
+export const UNKNOWN_PREDECESSOR_HALT_MAX_ATTEMPTS = 3;
+export const UNKNOWN_PREDECESSOR_HALT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
 export function decisionIdempotencyKey(projectId: string, decisionId: string): string {
   return `decision-ratified:${projectId}:${decisionId}`;
@@ -792,14 +813,22 @@ export async function projectPendingDecisionInvalidations(opts: {
         `SELECT last_event_id::text AS last_event_id,
                 watermark_event_id::text AS watermark_event_id,
                 watermark_snapshot_xmax,
+                halted_event_id::text AS halted_event_id,
+                halted_attempts,
+                (halted_first_seen_at IS NOT NULL
+                  AND now() - halted_first_seen_at
+                      >= make_interval(secs => $2::double precision / 1000)) AS halt_age_expired,
                 (watermark_snapshot_xmax IS NOT NULL
                   AND pg_snapshot_xmin(pg_current_snapshot()) >= watermark_snapshot_xmax) AS settled
          FROM decision_invalidation_cursor WHERE project_id = $1 FOR UPDATE`,
-        [projectId],
+        [projectId, UNKNOWN_PREDECESSOR_HALT_MAX_AGE_MS],
       );
       const cursor = cursorRows.rows[0]?.last_event_id ?? '0';
       const storedWatermark = cursorRows.rows[0]?.watermark_event_id ?? '0';
       const observed = cursorRows.rows[0]?.watermark_snapshot_xmax ?? null;
+      const haltedEventId = cursorRows.rows[0]?.halted_event_id ?? null;
+      const haltedAttempts = Number(cursorRows.rows[0]?.halted_attempts ?? 0);
+      const haltAgeExpired = cursorRows.rows[0]?.halt_age_expired === true;
 
       // Consume only up to a SETTLED watermark. Below it, absence is stable:
       // every transaction in flight when the watermark was observed has since
@@ -874,10 +903,14 @@ export async function projectPendingDecisionInvalidations(opts: {
         // advance to it, since nothing below it can appear any more.
         if (BigInt(watermark) > BigInt(cursor)) {
           await client.query(
-            `INSERT INTO decision_invalidation_cursor (project_id, last_event_id, updated_at)
-             VALUES ($1, $2::bigint, NOW())
+            `INSERT INTO decision_invalidation_cursor
+               (project_id, last_event_id, halted_event_id, halted_first_seen_at, halted_attempts, updated_at)
+             VALUES ($1, $2::bigint, NULL, NULL, 0, NOW())
              ON CONFLICT (project_id) DO UPDATE SET
                last_event_id = EXCLUDED.last_event_id,
+               halted_event_id = NULL,
+               halted_first_seen_at = NULL,
+               halted_attempts = 0,
                updated_at = NOW()`,
             [projectId, watermark],
           );
@@ -895,15 +928,110 @@ export async function projectPendingDecisionInvalidations(opts: {
       const stored = await loadStoredState(client, projectId);
       const writes = projectDecisionInvalidationEvents(events, stored);
       await writeBatch(client, projectId, writes);
+
+      if (writes.halted) {
+        // The pure planner stopped at the first transient (unknown_predecessor)
+        // event, leaving lastEventId at the last event it consumed below the
+        // halt. The halted event is the next selected id above it — the batch
+        // is already sorted ascending and bounded by the settled watermark.
+        const stuckEventId = events
+          .map((event) => event.id)
+          .filter((id) => BigInt(id) > BigInt(writes.lastEventId))
+          .sort((left, right) => (BigInt(left) < BigInt(right) ? -1 : 1))[0];
+
+        // Restart-safe attempt accounting on the DB-authoritative cursor row.
+        // A halt on the same event increments; a halt on a new event (or none
+        // recorded) resets first_seen to now() and the counter to 1.
+        const sameEvent = haltedEventId !== null && stuckEventId === haltedEventId;
+        const nextAttempts = sameEvent ? haltedAttempts + 1 : 1;
+        const attemptsExpired = nextAttempts >= UNKNOWN_PREDECESSOR_HALT_MAX_ATTEMPTS;
+        // Age only counts once a halt is already persisted for this event.
+        const ageExpired = sameEvent && haltAgeExpired;
+
+        if (attemptsExpired || ageExpired) {
+          // Terminal: dead-letter the stuck event with a bounded reason and
+          // advance the cursor past it, in this same transaction as the batch
+          // writes. Clearing the halt columns lets the lane proceed.
+          await client.query(
+            `INSERT INTO decision_invalidation_dead_letters (project_id, event_id, reason, created_at)
+             VALUES ($1, $2::bigint, $3, NOW())
+             ON CONFLICT (project_id, event_id) DO NOTHING`,
+            [projectId, stuckEventId, UNKNOWN_PREDECESSOR_HALT_EXPIRED],
+          );
+          await client.query(
+            `INSERT INTO decision_invalidation_cursor
+               (project_id, last_event_id, halted_event_id, halted_first_seen_at, halted_attempts, updated_at)
+             VALUES ($1, $2::bigint, NULL, NULL, 0, NOW())
+             ON CONFLICT (project_id) DO UPDATE SET
+               last_event_id = EXCLUDED.last_event_id,
+               halted_event_id = NULL,
+               halted_first_seen_at = NULL,
+               halted_attempts = 0,
+               updated_at = NOW()`,
+            [projectId, stuckEventId],
+          );
+          await client.query('COMMIT');
+          return {
+            eventsProcessed: writes.applied + writes.deduped + writes.quarantined.length + 1,
+            decisionsApplied: writes.applied,
+            deduped: writes.deduped,
+            quarantined: writes.quarantined.length + 1,
+            halted: false,
+            lastEventId: stuckEventId,
+          };
+        }
+
+        // Not yet expired: persist/refresh the halt clock and counter so the
+        // next run (even after a restart) resumes the same bounded escalation.
+        // last_event_id must never regress. When the stuck event is the FIRST
+        // of its batch the planner consumed nothing and reports '0'; writing
+        // that verbatim would rewind the cursor to the start of the stream,
+        // re-select already-applied events on the next run, and — because that
+        // run would not halt — clear the halt metadata, resetting the
+        // escalation clock forever. That is reachable whenever the backlog
+        // below the stuck event exceeds one batch. GREATEST pins the cursor to
+        // the furthest position already proven consumed.
+        await client.query(
+          `INSERT INTO decision_invalidation_cursor
+             (project_id, last_event_id, halted_event_id, halted_first_seen_at, halted_attempts, updated_at)
+           VALUES ($1, $2::bigint, $3::bigint, now(), $4, NOW())
+           ON CONFLICT (project_id) DO UPDATE SET
+             last_event_id = GREATEST(decision_invalidation_cursor.last_event_id, EXCLUDED.last_event_id),
+             halted_event_id = EXCLUDED.halted_event_id,
+             halted_first_seen_at = CASE WHEN $5 THEN decision_invalidation_cursor.halted_first_seen_at ELSE now() END,
+             halted_attempts = EXCLUDED.halted_attempts,
+             updated_at = NOW()`,
+          [projectId, writes.lastEventId, stuckEventId, nextAttempts, sameEvent],
+        );
+        await client.query('COMMIT');
+        return {
+          // When a transient failure halts the batch, the events at and after
+          // that point were NOT consumed — the cursor stayed below them and a
+          // later run reselects them. Counting them as processed would report
+          // progress the cursor never made.
+          eventsProcessed: writes.applied + writes.deduped + writes.quarantined.length,
+          decisionsApplied: writes.applied,
+          deduped: writes.deduped,
+          quarantined: writes.quarantined.length,
+          halted: true,
+          lastEventId: writes.lastEventId,
+        };
+      }
+
+      // Not halted. If the lane had a recorded halt (e.g. the predecessor
+      // finally arrived and the batch advanced), clear the halt metadata so a
+      // future halt starts a fresh bounded escalation.
+      if (haltedEventId !== null) {
+        await client.query(
+          `UPDATE decision_invalidation_cursor
+           SET halted_event_id = NULL, halted_first_seen_at = NULL, halted_attempts = 0
+           WHERE project_id = $1`,
+          [projectId],
+        );
+      }
       await client.query('COMMIT');
       return {
-        // When a transient failure halts the batch, the events at and after
-        // that point were NOT consumed — the cursor stayed below them and a
-        // later run reselects them. Counting them as processed would report
-        // progress the cursor never made.
-        eventsProcessed: writes.halted
-          ? writes.applied + writes.deduped + writes.quarantined.length
-          : events.length,
+        eventsProcessed: events.length,
         decisionsApplied: writes.applied,
         deduped: writes.deduped,
         quarantined: writes.quarantined.length,

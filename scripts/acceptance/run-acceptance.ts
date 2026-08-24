@@ -177,6 +177,16 @@ export const APPLIED_SCHEMA_MANIFEST: {
     // particular is not a type an accidental hand-patch would reproduce.
     { table: 'decision_invalidation_cursor', column: 'watermark_event_id' },
     { table: 'decision_invalidation_cursor', column: 'watermark_snapshot_xmax' },
+    // Added by 2026-08-31_decision_invalidation_halt_escalation.sql onto the
+    // same cursor table. These carry the restart-safe halt-age escalation for a
+    // transient unknown_predecessor: the worker reads halted_event_id /
+    // halted_attempts and computes DB-clock age from halted_first_seen_at on
+    // every run, so a no-op ALTER leaves the table present but the escalation
+    // path broken at runtime — exactly the present-but-wrong drift this
+    // manifest catches.
+    { table: 'decision_invalidation_cursor', column: 'halted_event_id' },
+    { table: 'decision_invalidation_cursor', column: 'halted_first_seen_at' },
+    { table: 'decision_invalidation_cursor', column: 'halted_attempts' },
     // Added by 2026-08-28_ledger_worker_watermarks.sql onto the cursor table
     // 2026-08-16 created — the same commit-visibility barrier, now on the
     // milestone lane. Its cursor SELECT reads both columns and computes
