@@ -23,6 +23,63 @@ export type WorkspaceIdentity = {
   projects: Project[];
 };
 
+/** The trusted header the service resolves the active project from. */
+export const SESSION_HEADER = 'X-Nous-Session';
+
+/**
+ * Browser session identity.
+ *
+ * The service binds an active project to whatever session a request declares.
+ * Sending nothing makes every tab anonymous, so they all collapse onto the
+ * configured default project. The browser therefore owns exactly one opaque
+ * token per browser session: minted from Web Crypto, kept in sessionStorage so
+ * it survives a reload but never outlives the session, and derived from nothing
+ * the caller supplies. It carries no meaning -- the server binds meaning to it.
+ */
+const SESSION_STORAGE_KEY = 'nous.session';
+const SESSION_TOKEN_BYTES = 16;
+/** Hex only: header-safe by construction, and bounded on both ends. */
+const SESSION_TOKEN_SHAPE = /^[0-9a-f]{32,64}$/;
+
+/** sessionStorage is absent server-side and throws when the browser blocks it. */
+function sessionStore(): Storage | null {
+  try {
+    const store = (globalThis as { sessionStorage?: Storage }).sessionStorage;
+    return store ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function mintSessionToken(): string | null {
+  const webCrypto = (globalThis as { crypto?: Crypto }).crypto;
+  if (!webCrypto || typeof webCrypto.getRandomValues !== 'function') return null;
+  const bytes = webCrypto.getRandomValues(new Uint8Array(SESSION_TOKEN_BYTES));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * The stable token for this browser session, or null when it cannot be made
+ * stable. Fails closed: an unbound request is better than one carrying a token
+ * that changes under the operator, which would silently re-scope their work.
+ */
+export function browserSessionToken(): string | null {
+  const store = sessionStore();
+  if (!store) return null;
+
+  try {
+    const existing = store.getItem(SESSION_STORAGE_KEY);
+    if (typeof existing === 'string' && SESSION_TOKEN_SHAPE.test(existing)) return existing;
+
+    const minted = mintSessionToken();
+    if (!minted) return null;
+    store.setItem(SESSION_STORAGE_KEY, minted);
+    return minted;
+  } catch {
+    return null;
+  }
+}
+
 export function getCurrentProject(): string | null {
   return useAuthStore.getState().activeProject;
 }
@@ -35,7 +92,9 @@ export function withProjectSlug(url: string, slug?: string | null): string {
 }
 
 export function authHeaders(extra?: Record<string, string>): Record<string, string> {
-  return { ...extra };
+  const session = browserSessionToken();
+  // No browser credential is ever attached; the session is an opaque scope, not proof.
+  return session ? { ...extra, [SESSION_HEADER]: session } : { ...extra };
 }
 
 export function describeApiFailure(error: unknown): string {
@@ -71,11 +130,13 @@ export async function loadWorkspaceIdentity(): Promise<WorkspaceIdentity> {
 
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   const fullUrl = url.startsWith('http') ? url : `${config.api.baseUrl}${url}`;
+  // Session binding belongs to the transport: every request, including a project
+  // switch, is scoped by the same token so no call can escape this browser session.
   const res = await fetch(fullUrl, {
     ...options,
-    headers: {
-      ...(options.headers || {}),
-    },
+    headers: authHeaders(
+      options.headers ? Object.fromEntries(new Headers(options.headers as HeadersInit).entries()) : undefined,
+    ),
   });
 
   if (res.status === 401) throw new ApiError(401, 'unauthorized');
