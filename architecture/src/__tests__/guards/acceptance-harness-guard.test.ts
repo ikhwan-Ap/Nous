@@ -320,8 +320,25 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   // runtime with `relation does not exist` on the first dispatch, so readback
   // must catch it here. The table is metadata-only — it carries dispatch
   // lineage and no check, evidence, or achievement state.
+  //
+  // 23 as of 2026-09-02_knowledge_job_persistence.sql. All three are CREATEd by
+  // that migration — none is a bootstrap constant — and each fails at runtime,
+  // not at readback, if the migration no-ops:
+  //   * knowledge_jobs carries the derived K1 job identity AND the lease fence.
+  //     The worker re-states holder/epoch/generation/live-expiry in the WHERE
+  //     clause of every mutating statement, so without the table the first
+  //     enqueue dies on `relation does not exist`.
+  //   * knowledge_job_cursor is the durable restart position, written in the
+  //     SAME transaction as the completion fence. Its absence is the quiet
+  //     case: the lane would appear to work while never recording progress,
+  //     which is exactly the present-but-wrong drift readback exists to catch.
+  //   * evidence_publication_reservations is the ONLY place a reserved-but-not-
+  //     yet-available body can be expressed, and the only database-level
+  //     idempotency anchor for (project, operation). It is a separate table
+  //     rather than new artifact_registry columns precisely so a reserved row
+  //     can never be mistaken for a promoted artifact.
   assert.ok(
-    APPLIED_SCHEMA_MANIFEST.tables.length <= 20,
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 23,
     `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
   );
   // These tables are migration-created and transaction-critical; naming them
@@ -331,6 +348,9 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
     'evidence_binding_events',
     'evidence_admission_receipts',
     'orchestration_executions',
+    'knowledge_jobs',
+    'knowledge_job_cursor',
+    'evidence_publication_reservations',
   ]) {
     assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes(table), table);
   }
