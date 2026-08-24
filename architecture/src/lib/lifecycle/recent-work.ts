@@ -10,7 +10,7 @@
  */
 import { withNousEventClient } from '../events/store.js';
 import { resolveLifecycleProjectId } from './overview.js';
-import { validatePointer, type EvidencePointer } from './contracts.js';
+import { ID_RE, validatePointer, type EvidencePointer } from './contracts.js';
 
 export const RECENT_WORK_MAX_ENTRIES = 50;
 export const RECENT_WORK_MAX_EVIDENCE_PER_ENTRY = 8;
@@ -78,7 +78,58 @@ export type RecentWorkDeps = {
   databaseUrl?: string;
   client?: QueryClient;
   resolveProjectId?: (slug: string) => string | null;
+  /** Environment pairing source. Defaults to process.env. */
+  env?: { NOUS_PROJECT_SLUG?: string; NOUS_PROJECT_ID?: string };
 };
+
+/**
+ * Registered project slugs are the trust anchor for cross-project identity.
+ * Matches the shape enforced at the route boundary and by contracts ID_RE.
+ */
+const REGISTERED_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/;
+
+/**
+ * Slug → lifecycle project id proven by PostgreSQL project registration.
+ *
+ * The env pair (NOUS_PROJECT_SLUG/NOUS_PROJECT_ID) only ever describes the one
+ * startup project, so it cannot answer for the other registered projects the
+ * workspace routes legitimately serve. `projects.slug` is UNIQUE and is the
+ * registration authority, so a row there is the durable proof that the slug is
+ * a real project rather than caller-supplied text.
+ *
+ * Identity is still never assumed: the slug is shape-checked before any query,
+ * an unregistered slug resolves to null, and the lifecycle key is returned only
+ * when it satisfies the same ID_RE the writers validate against. This mirrors
+ * the `e.project_id = $3` branch that lifecycle events are stamped with by
+ * lifecycle-worker for non-graphify lanes.
+ *
+ * ponytail: ceiling — no durable column pairs a slug with a *distinct*
+ * lifecycle project id today, so a registered project can only be served under
+ * the key its own events carry. Upgrade path: read an explicit
+ * projects.lifecycle_project_id once such a column exists, instead of relying
+ * on the registered slug being the stamped key.
+ */
+export async function resolveRegisteredLifecycleProjectId(
+  slug: string,
+  client: QueryClient,
+  env: { NOUS_PROJECT_SLUG?: string; NOUS_PROJECT_ID?: string } = process.env,
+): Promise<string | null> {
+  // Env pairing stays authoritative for the startup project, which is the only
+  // case where the lifecycle id may legitimately differ from the slug.
+  const envMapped = resolveLifecycleProjectId(slug, env);
+  if (envMapped) return envMapped;
+
+  const candidate = slug.trim();
+  if (!REGISTERED_SLUG_RE.test(candidate)) return null;
+
+  const registered = await client.query(
+    `SELECT slug AS project_id FROM projects WHERE slug = $1 LIMIT 1`,
+    [candidate],
+  );
+  const projectId = registered.rows?.[0]?.project_id;
+  if (typeof projectId !== 'string' || !ID_RE.test(projectId)) return null;
+  return projectId;
+}
 
 function toIso(value: unknown): string | null {
   if (!value) return null;
@@ -224,14 +275,26 @@ export async function readRecentWork(
   input: { projectSlug: string; limit?: number },
   deps: RecentWorkDeps = {},
 ): Promise<RecentWorkResult> {
-  const resolve = deps.resolveProjectId ?? ((slug: string) => resolveLifecycleProjectId(slug));
-  const projectId = resolve(input.projectSlug);
-  if (!projectId) {
-    return { state: 'unavailable', reason: 'project_identity_unmapped', entries: [] };
+  // An explicitly injected resolver stays fully authoritative and is applied
+  // before any connection is opened, so an unmapped project never touches the DB.
+  if (deps.resolveProjectId) {
+    const injected = deps.resolveProjectId(input.projectSlug);
+    if (!injected) {
+      return { state: 'unavailable', reason: 'project_identity_unmapped', entries: [] };
+    }
   }
   const limit = Math.max(1, Math.min(Number(input.limit) || RECENT_WORK_MAX_ENTRIES, RECENT_WORK_MAX_ENTRIES));
 
   const result = await withNousEventClient(async (client): Promise<RecentWorkResult> => {
+    // Identity must be proven against the registration authority, not assumed
+    // from the requested slug, so cross-project reads stay impossible.
+    const projectId = deps.resolveProjectId
+      ? deps.resolveProjectId(input.projectSlug)
+      : await resolveRegisteredLifecycleProjectId(input.projectSlug, client, deps.env ?? process.env);
+    if (!projectId) {
+      return { state: 'unavailable', reason: 'project_identity_unmapped', entries: [] };
+    }
+
     const queryResult = await client.query(
       `SELECT id, event_type, source, subject_type, subject_id, task_id, run_id, session_id,
               payload, occurred_at, created_at, project_id
