@@ -176,6 +176,27 @@ test('graphify_publication lane runs after graphify_schedule directly and throug
       markdownDigest: `sha256:${'b'.repeat(64)}`,
     }),
     projectMainResume: async () => ({ ok: true as const, status: 'published' as const, workUnits: 0 }),
+    // Idle W lanes. Present so `lane: 'all'` exercises the real registry: an
+    // absent dep is a lane_exception, which would fail this test for a reason
+    // that has nothing to do with graphify ordering.
+    projectEvidencePublication: async (input: Record<string, unknown>) => {
+      calls.push({ lane: 'evidence_publication', input });
+      return {
+        ok: true as const,
+        contract: 'evidence_publication_worker/v1' as const,
+        lane: 'evidence_publication' as const,
+        finalized: 0, quarantined: 0, deferred: 0, remaining: 0, stageReclaimed: 0,
+      };
+    },
+    projectEvidenceRecovery: async (input: Record<string, unknown>) => {
+      calls.push({ lane: 'evidence_recovery', input });
+      return {
+        ok: true as const,
+        contract: 'evidence_publication_worker/v1' as const,
+        lane: 'evidence_recovery' as const,
+        finalized: 0, quarantined: 0, deferred: 0, remaining: 0, stageReclaimed: 0,
+      };
+    },
   } as unknown as LifecycleWorkerDeps;
 
   const all = await runLifecycleWorkerOnce({
@@ -183,7 +204,13 @@ test('graphify_publication lane runs after graphify_schedule directly and throug
     registeredProjectSlug: 'nous', lane: 'all', limit: 10,
   }, deps);
   assert.equal(all.ok, true);
-  assert.deepEqual(calls.map((call) => call.lane), ['graphify_schedule', 'graphify_publication']);
+  // Scoped to the graphify pair on purpose: this test owns their ORDER, not
+  // the registry's membership, so an unrelated lane joining `all` must not
+  // fail it.
+  assert.deepEqual(
+    calls.map((call) => call.lane).filter((lane) => lane.startsWith('graphify_')),
+    ['graphify_schedule', 'graphify_publication'],
+  );
   assert.equal(all.lanes.map((lane) => lane.lane).indexOf('graphify_publication'),
     all.lanes.map((lane) => lane.lane).indexOf('graphify_schedule') + 1);
 

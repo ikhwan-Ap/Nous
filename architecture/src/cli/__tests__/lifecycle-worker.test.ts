@@ -11,7 +11,7 @@ type WorkerCall = { lane: string; input: Record<string, unknown> };
 
 function deps(
   calls: WorkerCall[],
-  failures: Partial<Record<'projection' | 'invalidation' | 'workspace_projection' | 'milestone' | 'retention' | 'payload_janitor' | 'graphify_schedule' | 'graphify_publication' | 'main_resume' | 'orientation_projection', string>> = {},
+  failures: Partial<Record<'projection' | 'invalidation' | 'workspace_projection' | 'milestone' | 'retention' | 'payload_janitor' | 'graphify_schedule' | 'graphify_publication' | 'main_resume' | 'orientation_projection' | 'evidence_publication' | 'evidence_recovery', string>> = {},
   quarantined?: number,
   halted = false,
 ): LifecycleWorkerDeps {
@@ -134,8 +134,207 @@ function deps(
         ? { ok: false, error: failures.main_resume, workUnits: 0 }
         : { ok: true, status: 'published', workUnits: 1 };
     },
+    projectEvidencePublication: async (input, opts) => {
+      calls.push({ lane: 'evidence_publication', input: { ...input, ...opts } });
+      return failures.evidence_publication
+        ? { ok: false, error: failures.evidence_publication }
+        : {
+            ok: true,
+            contract: 'evidence_publication_worker/v1',
+            lane: 'evidence_publication',
+            finalized: 1,
+            quarantined: 0,
+            deferred: 0,
+            remaining: 0,
+            stageReclaimed: 0,
+          };
+    },
+    projectEvidenceRecovery: async (input, opts) => {
+      calls.push({ lane: 'evidence_recovery', input: { ...input, ...opts } });
+      return failures.evidence_recovery
+        ? { ok: false, error: failures.evidence_recovery }
+        : {
+            ok: true,
+            contract: 'evidence_publication_worker/v1',
+            lane: 'evidence_recovery',
+            finalized: 1,
+            quarantined: 0,
+            deferred: 0,
+            remaining: 0,
+            stageReclaimed: 0,
+          };
+    },
   };
 }
+
+/** Evidence deps whose pass quarantined or left a backlog. */
+function evidenceDeps(
+  calls: WorkerCall[],
+  batch: { finalized: number; quarantined: number; deferred: number; remaining: number },
+): LifecycleWorkerDeps {
+  return {
+    ...deps(calls),
+    projectEvidenceRecovery: async (input, opts) => {
+      calls.push({ lane: 'evidence_recovery', input: { ...input, ...opts } });
+      return {
+        ok: true,
+        contract: 'evidence_publication_worker/v1',
+        lane: 'evidence_recovery',
+        stageReclaimed: 0,
+        ...batch,
+      };
+    },
+  };
+}
+
+test('evidence lanes are dispatched with the identity split and a bounded limit', async () => {
+  const calls: WorkerCall[] = [];
+  const result = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'life-1',
+    registeredProjectSlug: 'nous',
+    lane: 'evidence_publication',
+    limit: 25,
+  }, deps(calls));
+
+  assert.deepEqual(result, {
+    ok: true,
+    lanes: [{ lane: 'evidence_publication', status: 'ok', workUnits: 1 }],
+  });
+  assert.equal(calls.length, 1);
+  // projectId keys the reservation rows; the REGISTERED slug derives the
+  // contained on-disk destination. Collapsing them would let one project's
+  // reservations resolve against another's directory.
+  assert.deepEqual(calls[0], {
+    lane: 'evidence_publication',
+    input: {
+      nousRoot: 'D:/repo',
+      projectId: 'life-1',
+      projectSlug: 'nous',
+      limit: 25,
+      databaseUrl: 'postgres://isolated-test',
+    },
+  });
+  // The scheduled pass carries NO source bytes: it can finalize what is
+  // already verified on disk, never invent bytes it did not publish.
+  assert.equal('bodies' in calls[0].input, false);
+});
+
+test('evidence recovery lane surfaces quarantine as degraded, never as a clean pass', async () => {
+  const calls: WorkerCall[] = [];
+  const result = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'life-1',
+    registeredProjectSlug: 'nous',
+    lane: 'evidence_recovery',
+    limit: 10,
+  }, evidenceDeps(calls, { finalized: 2, quarantined: 1, deferred: 0, remaining: 0 }));
+
+  const lane = result.lanes.find((entry) => entry.lane === 'evidence_recovery');
+  assert.ok(lane);
+  assert.equal(lane.quarantined, 1, 'quarantine must be reported, never silently dropped');
+  assert.equal(lane.status, 'degraded', 'partial progress is degraded, not ok and not failed');
+  assert.equal(lane.workUnits, 2);
+  // Degraded keeps ok=true: the pass made correct, committed progress.
+  assert.equal(result.ok, true);
+});
+
+test('an evidence pass that did not drain reports halted rather than looking idle', async () => {
+  const backlog: WorkerCall[] = [];
+  const bounded = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'life-1',
+    registeredProjectSlug: 'nous',
+    lane: 'evidence_recovery',
+    limit: 10,
+  }, evidenceDeps(backlog, { finalized: 0, quarantined: 0, deferred: 0, remaining: 7 }));
+  assert.equal(bounded.lanes[0].halted, true, 'a bounded pass with a backlog has not drained');
+  assert.equal(bounded.lanes[0].workUnits, 0);
+
+  // Deferred work is equally invisible otherwise: zero finalized and zero
+  // quarantined is indistinguishable from an idle lane without this.
+  const deferred: WorkerCall[] = [];
+  const waiting = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'life-1',
+    registeredProjectSlug: 'nous',
+    lane: 'evidence_recovery',
+    limit: 10,
+  }, evidenceDeps(deferred, { finalized: 0, quarantined: 0, deferred: 3, remaining: 0 }));
+  assert.equal(waiting.lanes[0].halted, true, 'deferred work means the lane is waiting, not idle');
+
+  // A genuinely drained pass is NOT halted.
+  const drained: WorkerCall[] = [];
+  const clean = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'life-1',
+    registeredProjectSlug: 'nous',
+    lane: 'evidence_recovery',
+    limit: 10,
+  }, evidenceDeps(drained, { finalized: 4, quarantined: 0, deferred: 0, remaining: 0 }));
+  assert.equal(clean.lanes[0].halted, undefined);
+  assert.equal(clean.lanes[0].status, 'ok');
+});
+
+test('evidence lanes refuse to run without both the lifecycle id and the registered slug', async () => {
+  for (const lane of ['evidence_publication', 'evidence_recovery'] as const) {
+    const missingSlug = await runLifecycleWorkerOnce({
+      databaseUrl: 'postgres://isolated-test',
+      nousRoot: 'D:/repo',
+      projectId: 'life-1',
+      lane,
+      limit: 10,
+    }, deps([]));
+    assert.equal(missingSlug.ok, false, `${lane} must require the registered slug`);
+    if (!missingSlug.ok) assert.equal(missingSlug.error, 'invalid_worker_input');
+
+    const missingId = await runLifecycleWorkerOnce({
+      databaseUrl: 'postgres://isolated-test',
+      nousRoot: 'D:/repo',
+      projectId: '',
+      registeredProjectSlug: 'nous',
+      lane,
+      limit: 10,
+    }, deps([]));
+    assert.equal(missingId.ok, false, `${lane} must require the lifecycle project id`);
+
+    const cli = await runLifecycleWorkerCli(['--lane', lane], {
+      NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+      NOUS_ROOT: 'D:/repo',
+      NOUS_PROJECT_SLUG: 'nous',
+    }, deps([]));
+    assert.equal(cli.exitCode, 1, `${lane} CLI must fail closed without NOUS_PROJECT_ID`);
+
+    const ok = await runLifecycleWorkerCli(['--lane', lane], {
+      NOUS_WORKER_DATABASE_URL: 'postgres://isolated-test',
+      NOUS_ROOT: 'D:/repo',
+      NOUS_PROJECT_ID: 'life-1',
+      NOUS_PROJECT_SLUG: 'nous',
+    }, deps([]));
+    assert.equal(ok.exitCode, 0, `${lane} CLI must accept a fully paired identity`);
+  }
+});
+
+test('a failing evidence lane never leaks driver detail into the worker report', async () => {
+  const calls: WorkerCall[] = [];
+  const result = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'life-1',
+    registeredProjectSlug: 'nous',
+    lane: 'evidence_recovery',
+    limit: 10,
+  }, deps(calls, { evidence_recovery: 'password failed at secret-host' }));
+
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.lanes, [{ lane: 'evidence_recovery', status: 'failed', workUnits: 0 }]);
+  assert.equal(JSON.stringify(result).includes('secret-host'), false);
+});
 
 /** Milestone deps whose batch reports quarantined events. */
 function milestoneQuarantineDeps(
@@ -250,9 +449,11 @@ test('lifecycle worker runs mature lanes once in deterministic order with bounde
     'graphify_publication',
     'orientation_projection',
     'main_resume',
+    'evidence_publication',
+    'evidence_recovery',
   ]);
   assert.equal(result.lanes.every((lane) => lane.status === 'ok'), true);
-  assert.equal(calls.length, 10);
+  assert.equal(calls.length, 12);
   assert.deepEqual(calls.slice(0, 6), [
     {
       lane: 'projection',
@@ -343,6 +544,8 @@ test('lifecycle worker dispatches main_resume directly and includes it in all', 
     'graphify_publication',
     'orientation_projection',
     'main_resume',
+    'evidence_publication',
+    'evidence_recovery',
   ]);
 });
 
@@ -455,8 +658,10 @@ test('lifecycle worker continues independent lanes but returns stable failure de
     ['graphify_publication', 'ok'],
     ['orientation_projection', 'ok'],
     ['main_resume', 'ok'],
+    ['evidence_publication', 'ok'],
+    ['evidence_recovery', 'ok'],
   ]);
-  assert.equal(calls.length, 10);
+  assert.equal(calls.length, 12);
   assert.equal(JSON.stringify(result).includes('secret-host'), false);
   assert.equal(result.error, 'lifecycle_worker_failed');
 });
@@ -485,6 +690,8 @@ test('lifecycle worker runs milestone lane in deterministic order with bounded i
     'graphify_publication',
     'orientation_projection',
     'main_resume',
+    'evidence_publication',
+    'evidence_recovery',
   ]);
   assert.equal(result.lanes.every((lane) => lane.status === 'ok'), true);
   assert.deepEqual(calls[3], {

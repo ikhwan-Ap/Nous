@@ -13,6 +13,10 @@ import { projectPendingGraphifySchedule } from '../lib/lifecycle/graphify-schedu
 import { publishPreparedGraphify } from '../lib/lifecycle/graphify-publication-worker.js';
 import { projectPendingMainResume } from '../lib/lifecycle/main-resume-worker.js';
 import { projectPendingOrientation } from '../lib/lifecycle/orientation-projection-worker.js';
+import {
+  runEvidencePublicationOnce,
+  runEvidenceRecoveryOnce,
+} from '../lib/evidence/publication-worker.js';
 import { projectRoot } from '../lib/core/domain.js';
 import { normalizeProjectSlug } from '../lib/persistence/project-ensure.js';
 
@@ -26,7 +30,15 @@ export type LifecycleWorkerLane =
   | 'graphify_schedule'
   | 'graphify_publication'
   | 'main_resume'
-  | 'orientation_projection';
+  | 'orientation_projection'
+  // W. Two lanes rather than one because they answer different questions and
+  // must be schedulable apart: `evidence_publication` is forward completion
+  // only (finalize what is already verified, quarantine nothing), while
+  // `evidence_recovery` is the grading pass that republishes or quarantines.
+  // A routinely scheduled lane must never be the thing that marks a body
+  // poison, which is exactly what merging them would produce.
+  | 'evidence_publication'
+  | 'evidence_recovery';
 
 export type LifecycleWorkerDeps = {
   projectLifecycle: typeof projectPendingLifecycleEvents;
@@ -39,6 +51,8 @@ export type LifecycleWorkerDeps = {
   projectGraphifyPublication: typeof publishPreparedGraphify;
   projectMainResume: typeof projectPendingMainResume;
   projectOrientation: typeof projectPendingOrientation;
+  projectEvidencePublication: typeof runEvidencePublicationOnce;
+  projectEvidenceRecovery: typeof runEvidenceRecoveryOnce;
 };
 
 type LifecycleWorkerLaneResult = {
@@ -72,6 +86,8 @@ const DEFAULT_DEPS: LifecycleWorkerDeps = {
   projectGraphifyPublication: publishPreparedGraphify,
   projectMainResume: projectPendingMainResume,
   projectOrientation: projectPendingOrientation,
+  projectEvidencePublication: runEvidencePublicationOnce,
+  projectEvidenceRecovery: runEvidenceRecoveryOnce,
 };
 const LANES: LifecycleWorkerLane[] = [
   'projection',
@@ -84,6 +100,11 @@ const LANES: LifecycleWorkerLane[] = [
   'graphify_publication',
   'orientation_projection',
   'main_resume',
+  // Publication BEFORE recovery: completing an already-verified body is the
+  // cheap, non-destructive resolution, so anything the forward lane can settle
+  // never reaches the grading pass at all.
+  'evidence_publication',
+  'evidence_recovery',
 ];
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 
@@ -105,6 +126,10 @@ export async function runLifecycleWorkerOnce(
     || input.lane === 'graphify_publication'
     || input.lane === 'main_resume'
     || input.lane === 'orientation_projection'
+    // Reservations are keyed by project id; a pass without one could only
+    // either do nothing or read another project's rows.
+    || input.lane === 'evidence_publication'
+    || input.lane === 'evidence_recovery'
     || input.lane === 'all';
   const projectId = input.projectId ?? '';
   if (
@@ -119,7 +144,11 @@ export async function runLifecycleWorkerOnce(
     || input.lane === 'graphify_publication'
     || input.lane === 'payload_janitor'
     || input.lane === 'main_resume'
-    || input.lane === 'orientation_projection';
+    || input.lane === 'orientation_projection'
+    // Path-bound containment is keyed by the REGISTERED slug, exactly like the
+    // payload janitor: the evidence destination is derived from it.
+    || input.lane === 'evidence_publication'
+    || input.lane === 'evidence_recovery';
   let registeredProjectSlug = '';
   if (needsSlug && input.registeredProjectSlug) {
     try {
@@ -226,6 +255,39 @@ export async function runLifecycleWorkerOnce(
           lane,
           status: result.ok ? 'ok' : 'failed',
           workUnits: result.ok ? result.workUnits : 0,
+        });
+      } else if (lane === 'evidence_publication' || lane === 'evidence_recovery') {
+        // The identity split is the same one graphify uses and must never be
+        // collapsed: `projectId` keys the reservation rows, while the
+        // registered slug derives the contained destination on disk.
+        //
+        // No bodies are supplied here on purpose. Source bytes live with the
+        // caller that produced them, and this scheduled pass holds none — so
+        // it can finalize what is already verified on disk and defer the rest,
+        // but it can never invent bytes for a reservation it did not publish.
+        const run = lane === 'evidence_publication'
+          ? deps.projectEvidencePublication
+          : deps.projectEvidenceRecovery;
+        const result = await run({
+          nousRoot: input.nousRoot,
+          projectId: input.projectId,
+          projectSlug: registeredProjectSlug,
+          limit,
+        }, { databaseUrl: input.databaseUrl });
+        const quarantined = result.ok ? result.quarantined : 0;
+        lanes.push({
+          lane,
+          // Quarantine means a body could not be proven and will never be
+          // finalized without review. The pass still committed real progress,
+          // so it is degraded rather than failed — but it must never look
+          // like a clean run.
+          status: !result.ok ? 'failed' : quarantined > 0 ? 'degraded' : 'ok',
+          workUnits: result.ok ? result.finalized : 0,
+          ...(quarantined > 0 ? { quarantined } : {}),
+          // A pass that reached its bound, or that deferred work it could not
+          // settle, has NOT drained. Without this an operator reading
+          // `workUnits: 0` cannot tell an idle lane from a stuck backlog.
+          ...(result.ok && (result.remaining > 0 || result.deferred > 0) ? { halted: true } : {}),
         });
       } else if (lane === 'main_resume') {
         const result = await deps.projectMainResume({
@@ -338,7 +400,7 @@ export async function runLifecycleWorkerCli(
   }
   const lifecycleProjectId = env.NOUS_PROJECT_ID ?? '';
   const registeredProjectSlug = env.NOUS_PROJECT_SLUG ?? '';
-  if ((parsed.lane === 'graphify_schedule' || parsed.lane === 'graphify_publication' || parsed.lane === 'main_resume' || parsed.lane === 'orientation_projection') && (!lifecycleProjectId || !registeredProjectSlug)) {
+  if ((parsed.lane === 'graphify_schedule' || parsed.lane === 'graphify_publication' || parsed.lane === 'main_resume' || parsed.lane === 'orientation_projection' || parsed.lane === 'evidence_publication' || parsed.lane === 'evidence_recovery') && (!lifecycleProjectId || !registeredProjectSlug)) {
     return {
       exitCode: 1,
       stdout: '{"ok":false,"error":"invalid_worker_input","lanes":[]}\n',
