@@ -10,6 +10,8 @@ import {
   graphLegend,
   graphSummary,
   kindStyle,
+  nodeConnections,
+  nodeContents,
   nodeSelection,
   type GraphifyInput,
   type GraphifyViewDto,
@@ -369,4 +371,73 @@ test('the graph view accepts an optional selection handler and stays read-only w
   // Optional: the pane must render today with no consumer wired.
   assert.match(source, /onSelectNode\?:/, 'the selection handler must be optional');
   assert.match(source, /autoungrabify/, 'the graph stays non-editable');
+});
+
+// A DTO with typed edges: server.js imports two peers and calls a third; util.ts
+// is only a target, so it has no outgoing connection and no verified contents.
+const connectedDto = (over: Partial<GraphifyViewDto> = {}): GraphifyViewDto =>
+  viewDto({
+    nodes: [
+      { id: 'server', label: 'server.js', kind: 'entry', path: 'src/server.js' },
+      { id: 'http', label: 'http.js', kind: 'module' },
+      { id: 'router', label: 'router.js', kind: 'module' },
+      { id: 'logger', label: 'logger.js', kind: 'module' },
+      { id: 'util', label: 'util.ts', kind: 'module' },
+    ],
+    edges: [
+      { id: 'e1', source: 'server', target: 'http', kind: 'imports' },
+      { id: 'e2', source: 'server', target: 'router', kind: 'imports' },
+      { id: 'e3', source: 'server', target: 'logger', kind: 'calls' },
+      { id: 'e4', source: 'router', target: 'util', kind: 'imports' },
+    ],
+    ...over,
+  });
+
+test('a focused node exposes its typed direct edges as connections, never as children', () => {
+  const view = connectedDto();
+  const conns = nodeConnections(view, 'server');
+  // Exactly the edges incident to server, each carrying its relation and direction.
+  assert.equal(conns.length, 3);
+  const byNeighbour = Object.fromEntries(conns.map((c) => [c.node.id, c]));
+  assert.equal(byNeighbour.http.relation, 'imports');
+  assert.equal(byNeighbour.http.direction, 'out');
+  assert.equal(byNeighbour.logger.relation, 'calls');
+  // Incoming edges are peers too: util->router means router is a connection of util.
+  const utilConns = nodeConnections(view, 'util');
+  assert.equal(utilConns.length, 1);
+  assert.equal(utilConns[0].node.id, 'router');
+  assert.equal(utilConns[0].direction, 'in');
+});
+
+test('connections resolve to real payload nodes and synthesise nothing', () => {
+  const view = connectedDto();
+  for (const c of nodeConnections(view, 'server')) {
+    assert.ok(view.nodes.some((n) => n.id === c.node.id), 'a connection must be a real node');
+  }
+  // A node absent from the payload has no connections rather than inventing them.
+  assert.deepEqual(nodeConnections(view, 'not-in-payload'), []);
+});
+
+test('contents stays empty until the DTO publishes an explicit verified hierarchy field', () => {
+  // The current frozen DTO has nodes and typed flat edges only. Every edge is a
+  // peer relation; a string label such as "contains" cannot invent a hierarchy.
+  const flat = connectedDto();
+  assert.deepEqual(nodeContents(flat, 'server'), []);
+  const misleading = connectedDto({
+    edges: [{ id: 'c1', source: 'server', target: 'http', kind: 'contains' }],
+  });
+  assert.deepEqual(nodeContents(misleading, 'server'), []);
+});
+
+test('the graph view offers Connections and Contents modes with a truthful empty and a way back', () => {
+  const source = readGraphView();
+  // Connections is the default surface.
+  assert.match(source, /Connections/, 'the view must offer a Connections mode');
+  assert.match(source, /Contents/, 'the view must offer a Contents mode');
+  // The truthful empty state for a node with no verified hierarchy.
+  assert.match(source, /No deeper structure projected/,
+    'an unverified hierarchy must say so, not fabricate children');
+  // A breadcrumb / back affordance to leave a focused node.
+  assert.match(source, /nodeConnections/, 'connections come from the model, not the canvas');
+  assert.match(source, /nodeContents/, 'contents come from the model, not the canvas');
 });
