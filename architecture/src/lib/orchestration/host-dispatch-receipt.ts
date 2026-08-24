@@ -16,8 +16,32 @@ export type HostDispatchReceipt = {
   tasks: Array<{
     taskId: string;
     hostAgentId: string;
+    executionId: string;
+    parentExecutionId?: string;
   }>;
 };
+
+function executionIdError(
+  task: HostDispatchReceipt['tasks'][number],
+  runId: string,
+): 'LCE_DISPATCH_EXECUTION_INVALID' | 'LCE_DISPATCH_PARENT_INVALID' | null {
+  if (
+    typeof task.executionId !== 'string'
+    || !ID_RE.test(task.executionId)
+    || task.executionId === task.taskId
+    || task.executionId === runId
+    || task.executionId === task.hostAgentId
+  ) return 'LCE_DISPATCH_EXECUTION_INVALID';
+  if (
+    task.parentExecutionId !== undefined
+    && (
+      typeof task.parentExecutionId !== 'string'
+      || !ID_RE.test(task.parentExecutionId)
+      || task.parentExecutionId === task.executionId
+    )
+  ) return 'LCE_DISPATCH_PARENT_INVALID';
+  return null;
+}
 
 export function validateHostDispatchReceipt(
   receipt: HostDispatchReceipt,
@@ -84,6 +108,7 @@ export function validateHostDispatchReceipt(
     const expected = new Set(plan.tasks.map((task) => task.taskId));
     const taskIds = new Set<string>();
     const agentIds = new Set<string>();
+    const executionIds = new Set<string>();
     for (const task of receipt.tasks) {
       if (!task || typeof task !== 'object' || Array.isArray(task)) {
         errors.push({
@@ -125,6 +150,38 @@ export function validateHostDispatchReceipt(
         });
       } else {
         agentIds.add(task.hostAgentId);
+      }
+      const executionError = executionIdError(task, runId);
+      if (executionError) {
+        errors.push({
+          code: executionError,
+          field: task.taskId,
+          message: executionError === 'LCE_DISPATCH_EXECUTION_INVALID'
+            ? 'dispatch receipt execution id must be canonical and distinct from native ids'
+            : 'dispatch receipt parent execution id must be an explicit distinct host fact',
+        });
+      } else if (executionIds.has(task.executionId)) {
+        errors.push({
+          code: 'LCE_DISPATCH_EXECUTION_DUPLICATE',
+          field: task.taskId,
+          message: 'execution id must be unique per dispatched task',
+        });
+      } else {
+        executionIds.add(task.executionId);
+      }
+      if (typeof task.executionId === 'string' && agentIds.has(task.executionId)) {
+        errors.push({
+          code: 'LCE_DISPATCH_EXECUTION_NATIVE_ALIAS',
+          field: task.taskId,
+          message: 'execution id must not alias a host agent id',
+        });
+      }
+      if (typeof task.hostAgentId === 'string' && executionIds.has(task.hostAgentId)) {
+        errors.push({
+          code: 'LCE_DISPATCH_EXECUTION_NATIVE_ALIAS',
+          field: task.taskId,
+          message: 'host agent id must not alias an execution id',
+        });
       }
     }
     for (const taskId of expected) {

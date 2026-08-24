@@ -312,13 +312,26 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   //     its absence is unrecoverable rather than merely degraded.
   //   * evidence_admission_receipts holds the bounded E3/E4 verdict, which is
   //     the only durable record that admission was actually gated.
+  //
+  // 20 as of 2026-08-29_orchestration_execution_identity.sql, which CREATEs
+  // orchestration_executions. It is migration-created, not a bootstrap
+  // constant, and registration INSERTs one identity row per dispatched task in
+  // the same transaction as the submission row: a no-op migration fails at
+  // runtime with `relation does not exist` on the first dispatch, so readback
+  // must catch it here. The table is metadata-only — it carries dispatch
+  // lineage and no check, evidence, or achievement state.
   assert.ok(
-    APPLIED_SCHEMA_MANIFEST.tables.length <= 19,
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 20,
     `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
   );
-  // The three evidence tables are migration-created and transaction-critical;
-  // naming them here keeps the cap increase honest rather than a bare number.
-  for (const table of ['evidence_bindings', 'evidence_binding_events', 'evidence_admission_receipts']) {
+  // These tables are migration-created and transaction-critical; naming them
+  // here keeps each cap increase honest rather than a bare number.
+  for (const table of [
+    'evidence_bindings',
+    'evidence_binding_events',
+    'evidence_admission_receipts',
+    'orchestration_executions',
+  ]) {
     assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes(table), table);
   }
 });

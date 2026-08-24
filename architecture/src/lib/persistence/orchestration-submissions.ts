@@ -47,6 +47,12 @@ export type StoredOrchestrationSubmission = StoredOrchestrationAuthority & {
   status: 'active' | 'superseded' | 'terminal';
 };
 
+export type StoredExecutionIdentity = {
+  executionId: string;
+  parentExecutionId: string | null;
+  state: 'dispatched';
+};
+
 export type StoredAuthorityValidation =
   | { ok: true }
   | { ok: false; error: string };
@@ -57,6 +63,27 @@ export type StoredAuthorityValidation =
 // A duplicate SQL constant here had no runtime caller and could only drift out
 // of sync with the migrations that actually build the table; the acceptance
 // suite now reads the APPLIED schema back from PostgreSQL instead.
+
+export function validateStoredExecutionIdentity(
+  execution: unknown,
+): StoredAuthorityValidation {
+  const value = execution && typeof execution === 'object' && !Array.isArray(execution)
+    ? execution as Record<string, unknown>
+    : null;
+  if (
+    !value
+    || Object.keys(value).some((key) => !['executionId', 'parentExecutionId', 'state'].includes(key))
+    || typeof value.executionId !== 'string'
+    || !ID_RE.test(value.executionId)
+    || (value.parentExecutionId !== null && (
+      typeof value.parentExecutionId !== 'string'
+      || !ID_RE.test(value.parentExecutionId)
+      || value.parentExecutionId === value.executionId
+    ))
+    || value.state !== 'dispatched'
+  ) return { ok: false, error: 'corrupt_orchestration_execution' };
+  return { ok: true };
+}
 
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -350,6 +377,64 @@ function normalizeLease(row: Record<string, unknown>): CoordinatorLeaseGrant | n
   };
 }
 
+function executionRows(
+  record: StoredOrchestrationSubmission,
+  receipt: HostDispatchReceipt,
+): Array<StoredExecutionIdentity & { taskId: string }> | null {
+  const rows = receipt.tasks.map((task) => ({
+    taskId: task.taskId,
+    executionId: task.executionId,
+    parentExecutionId: task.parentExecutionId ?? null,
+    state: 'dispatched' as const,
+  }));
+  const byExecutionId = new Map(rows.map((row) => [row.executionId, row]));
+  if (
+    byExecutionId.size !== rows.length
+    || rows.some((row) => !record.tasks.some((task) => task.taskId === row.taskId)
+      || !validateStoredExecutionIdentity({
+        executionId: row.executionId,
+        parentExecutionId: row.parentExecutionId,
+        state: row.state,
+      }).ok)
+  ) return null;
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const ordered: typeof rows = [];
+  const visit = (row: typeof rows[number]): boolean => {
+    if (visiting.has(row.executionId)) return false;
+    if (visited.has(row.executionId)) return true;
+    visiting.add(row.executionId);
+    if (row.parentExecutionId) {
+      const parent = byExecutionId.get(row.parentExecutionId);
+      if (!parent || !visit(parent)) return false;
+    }
+    visiting.delete(row.executionId);
+    visited.add(row.executionId);
+    ordered.push(row);
+    return true;
+  };
+  return rows.every(visit) ? ordered : null;
+}
+
+function sameExecutionRows(
+  stored: Array<Record<string, unknown>>,
+  expected: Array<StoredExecutionIdentity & { taskId: string }>,
+): boolean {
+  const normalize = (row: Record<string, unknown>) => JSON.stringify([
+    row.task_id ?? row.taskId,
+    row.execution_id ?? row.executionId,
+    row.parent_execution_id ?? row.parentExecutionId,
+    row.state,
+  ]);
+  return stored.length === expected.length
+    && stored.map(normalize).sort().join('\n') === expected.map((row) => normalize({
+      taskId: row.taskId,
+      executionId: row.executionId,
+      parentExecutionId: row.parentExecutionId,
+      state: row.state,
+    })).sort().join('\n');
+}
+
 async function withCoordinatorLease(
   identity: CoordinatorLeaseIdentity,
   opts: { databaseUrl?: string; client?: QueryClient },
@@ -503,6 +588,7 @@ export async function registerActiveSubmission(
   opts: { databaseUrl?: string; client?: QueryClient } = {},
 ): Promise<RegisterSubmissionResult> {
   let record: StoredOrchestrationSubmission;
+  let executions: Array<StoredExecutionIdentity & { taskId: string }>;
   try {
     // The caller's run identity, never the receipt's, seeds the lease identity;
     // toSubmissionRecord then holds the receipt to that same run.
@@ -515,6 +601,9 @@ export async function registerActiveSubmission(
       ttlMs: input.leaseTtlMs,
     })) throw new Error('invalid_lease_identity');
     record = toSubmissionRecord(input.projectId, input.plan, input.receipt, input.runId);
+    executions = executionRows(record, input.receipt) ?? (() => {
+      throw new Error('invalid_execution_parentage');
+    })();
   } catch (error) {
     return {
       ok: false,
@@ -551,6 +640,16 @@ export async function registerActiveSubmission(
           || !Number.isSafeInteger(generation)
           || generation < 0
         ) throw new Error('submission_run_conflict');
+        const existingExecutions = await client.query(
+          `SELECT task_id, execution_id, parent_execution_id, state
+             FROM orchestration_executions
+            WHERE project_id = $1 AND plan_id = $2 AND run_id = $3
+              AND generation = $4`,
+          [record.projectId, record.planId, record.runId, generation],
+        );
+        if (!sameExecutionRows(existingExecutions.rows, executions)) {
+          throw new Error('submission_run_conflict');
+        }
         await client.query('COMMIT');
         return {
           status: 'deduped' as const,
@@ -610,6 +709,28 @@ export async function registerActiveSubmission(
         ...inserted.rows[0],
       });
       if (!lease) throw new Error('invalid_initial_lease');
+      // One bounded statement instead of up to 100 sequential round trips while
+      // the global advisory lock is held. `executions` is already parent-before
+      // -child ordered, which the self-FK needs; unnest preserves array order.
+      await client.query(
+        `INSERT INTO orchestration_executions (
+           project_id, plan_id, generation,
+           run_id, task_id, execution_id, parent_execution_id, state
+         )
+         SELECT $1, $2, $3, $4, task_id, execution_id, parent_execution_id, state
+           FROM unnest($5::text[], $6::text[], $7::text[], $8::text[])
+             AS t(task_id, execution_id, parent_execution_id, state)`,
+        [
+          record.projectId,
+          record.planId,
+          generation,
+          record.runId,
+          executions.map((execution) => execution.taskId),
+          executions.map((execution) => execution.executionId),
+          executions.map((execution) => execution.parentExecutionId),
+          executions.map((execution) => execution.state),
+        ],
+      );
       await client.query('COMMIT');
       return {
         status: 'registered' as const,

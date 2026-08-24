@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { type OrchestrationPlan } from '../../lifecycle/contracts.js';
-import type { HostDispatchReceipt } from '../host-dispatch-receipt.js';
+import {
+  validateHostDispatchReceipt,
+  type HostDispatchReceipt,
+} from '../host-dispatch-receipt.js';
 import { submitOrchestrationResult } from '../submit-result.js';
 import type { LifecycleEventEnvelope } from '../../lifecycle/contracts.js';
 import {
@@ -13,6 +16,7 @@ import {
   releaseCoordinatorLease,
   renewCoordinatorLease,
   toSubmissionRecord,
+  validateStoredExecutionIdentity,
   validateStoredOrchestrationAuthority,
 } from '../../persistence/orchestration-submissions.js';
 
@@ -42,7 +46,7 @@ function receipt(runId = 'run-1'): HostDispatchReceipt {
     planId: 'plan-1',
     planVersion: 'v1',
     runId,
-    tasks: [{ taskId: 'task-1', hostAgentId: 'agent-1' }],
+    tasks: [{ taskId: 'task-1', hostAgentId: 'agent-1', executionId: 'execution-1' }],
   };
 }
 
@@ -71,6 +75,42 @@ function lifecycleEvent(
     payload: { planId: 'plan-1', planVersion: 'v1', status: 'completed' },
   };
 }
+
+test('dispatch receipt accepts canonical execution identity and explicit parent fact', () => {
+  const child = {
+    ...receipt(),
+    tasks: [{
+      taskId: 'task-1',
+      hostAgentId: 'agent-native-1',
+      executionId: 'execution-1',
+      parentExecutionId: 'execution-parent-1',
+    }],
+  };
+
+  assert.deepEqual(validateHostDispatchReceipt(child, plan(), 'run-1'), { ok: true });
+  assert.equal(child.tasks[0].executionId === child.tasks[0].taskId, false);
+  assert.equal(child.tasks[0].executionId === child.runId, false);
+});
+
+test('dispatch receipt rejects missing, native-alias, and malformed parent execution facts', () => {
+  for (const task of [
+    { taskId: 'task-1', hostAgentId: 'agent-1' },
+    { taskId: 'task-1', hostAgentId: 'agent-1', executionId: 'task-1' },
+    { taskId: 'task-1', hostAgentId: 'agent-1', executionId: 'run-1' },
+    { taskId: 'task-1', hostAgentId: 'agent-1', executionId: 'execution-1', parentExecutionId: 'execution-1' },
+    { taskId: 'task-1', hostAgentId: 'agent-1', executionId: 'execution-1', parentExecutionId: 123 },
+  ]) {
+    assert.equal(validateHostDispatchReceipt({ ...receipt(), tasks: [task] } as HostDispatchReceipt, plan(), 'run-1').ok, false);
+  }
+  const twoTaskPlan = { ...plan(), tasks: [...plan().tasks, { ...plan().tasks[0], taskId: 'task-2' }] };
+  assert.equal(validateHostDispatchReceipt({
+    ...receipt(),
+    tasks: [
+      { taskId: 'task-1', hostAgentId: 'agent-1', executionId: 'agent-2' },
+      { taskId: 'task-2', hostAgentId: 'agent-2', executionId: 'execution-2' },
+    ],
+  }, twoTaskPlan, 'run-1').ok, false);
+});
 
 test('submission record rejects a receipt whose run differs from the supplied run', () => {
   assert.throws(
@@ -101,6 +141,210 @@ test('submission record replaces prompts with validation-only digests', () => {
   assert.match(record.planDigest, /^[a-f0-9]{64}$/);
   assert.deepEqual(validateStoredOrchestrationAuthority(record), { ok: true });
   assert.equal('prompt' in record.tasks[0], false);
+});
+
+test('submission registration persists only host-derived canonical execution metadata', async () => {
+  const calls: Array<{ sql: string; params?: unknown[] }> = [];
+  const client = {
+    async query(sql: string, params?: unknown[]) {
+      calls.push({ sql, params });
+      if (sql.includes('WHERE project_id = $1 AND plan_id = $2 AND run_id = $3')) return { rows: [] };
+      if (sql.includes('COALESCE(MAX(generation), 0) + 1')) return { rows: [{ generation: 1 }] };
+      if (sql.includes('INSERT INTO orchestration_submissions')) {
+        return { rows: [{ lease_epoch: 1, lease_expires_at: '2026-08-16T12:05:00.000Z' }] };
+      }
+      return { rows: [] };
+    },
+  };
+  const registered = await registerActiveSubmission({
+    projectId: 'nous',
+    runId: 'run-1',
+    plan: plan(),
+    receipt: receipt(),
+    coordinatorHolderId: 'coordinator-a',
+    leaseTtlMs: 300_000,
+  }, { client });
+
+  assert.equal(registered.ok, true);
+  const insert = calls.find(({ sql }) => sql.includes('INSERT INTO orchestration_executions'));
+  assert.ok(insert);
+  assert.deepEqual(insert.params, [
+    'nous', 'plan-1', 1, 'run-1', ['task-1'], ['execution-1'], [null], ['dispatched'],
+  ]);
+  assert.doesNotMatch(insert.sql, /lease_epoch/);
+  assert.equal(JSON.stringify(insert).match(/prompt|transcript|command|env|cwd|model|provider|account|stdout|stderr|secret/i), null);
+});
+
+test('registration writes the maximum task batch in one bounded statement', async () => {
+  const size = 100; // validateStoredOrchestrationAuthority caps tasks at 100.
+  const tasks = Array.from({ length: size }, (_, index) => ({
+    ...plan().tasks[0],
+    taskId: `task-${index}`,
+  }));
+  // Each task's parent is the previous one, so the chain is at maximum depth
+  // and the insert order must still place every parent before its child.
+  const receiptTasks = Array.from({ length: size }, (_, index) => ({
+    taskId: `task-${index}`,
+    hostAgentId: `agent-${index}`,
+    executionId: `execution-${index}`,
+    ...(index === 0 ? {} : { parentExecutionId: `execution-${index - 1}` }),
+  }));
+  const inserts: Array<{ sql: string; params?: unknown[] }> = [];
+  const registered = await registerActiveSubmission({
+    projectId: 'nous',
+    runId: 'run-1',
+    plan: { ...plan(), tasks },
+    receipt: { ...receipt(), tasks: receiptTasks },
+    coordinatorHolderId: 'coordinator-a',
+    leaseTtlMs: 300_000,
+  }, {
+    client: {
+      async query(sql: string, params?: unknown[]) {
+        if (sql.includes('INSERT INTO orchestration_executions')) inserts.push({ sql, params });
+        if (sql.includes('WHERE project_id = $1 AND plan_id = $2 AND run_id = $3')) return { rows: [] };
+        if (sql.includes('COALESCE(MAX(generation), 0) + 1')) return { rows: [{ generation: 1 }] };
+        if (sql.includes('INSERT INTO orchestration_submissions')) {
+          return { rows: [{ lease_epoch: 1, lease_expires_at: '2026-08-16T12:05:00.000Z' }] };
+        }
+        return { rows: [] };
+      },
+    },
+  });
+
+  assert.equal(registered.ok, true, JSON.stringify(registered));
+  // The whole batch is ONE round trip, not 100 sequential awaits under the
+  // global advisory lock.
+  assert.equal(inserts.length, 1);
+  const [taskIds, executionIds, parents] = inserts[0].params!.slice(4) as string[][];
+  assert.equal(taskIds.length, size);
+  assert.equal(executionIds.length, size);
+  // Parents precede children in the emitted order, which is what the self-FK
+  // requires within a single statement.
+  for (const [index, parent] of parents.entries()) {
+    if (parent === null) continue;
+    assert.ok(
+      executionIds.indexOf(parent) < index,
+      `parent ${parent} must be inserted before its child at ${index}`,
+    );
+  }
+  // Values stay parameterized; nothing is interpolated into the SQL text.
+  assert.equal(/execution-\d/.test(inserts[0].sql), false);
+});
+
+test('submission registration rejects unknown and cyclic host parent execution facts before SQL', async () => {
+  for (const tasks of [
+    [{ taskId: 'task-1', hostAgentId: 'agent-1', executionId: 'execution-1', parentExecutionId: 'execution-missing' }],
+    [
+      { taskId: 'task-1', hostAgentId: 'agent-1', executionId: 'execution-1', parentExecutionId: 'execution-2' },
+      { taskId: 'task-2', hostAgentId: 'agent-2', executionId: 'execution-2', parentExecutionId: 'execution-1' },
+    ],
+  ]) {
+    let queries = 0;
+    const submitted = await registerActiveSubmission({
+      projectId: 'nous',
+      runId: 'run-1',
+      plan: tasks.length === 1 ? plan() : { ...plan(), tasks: [...plan().tasks, { ...plan().tasks[0], taskId: 'task-2' }] },
+      receipt: { ...receipt(), tasks },
+      coordinatorHolderId: 'coordinator-a',
+      leaseTtlMs: 300_000,
+    }, { client: { query: async () => { queries += 1; return { rows: [] }; } } });
+    assert.deepEqual(submitted, { ok: false, error: 'invalid_execution_parentage' });
+    assert.equal(queries, 0);
+  }
+});
+
+test('registration dedupes an exact retry after a lease takeover bumped the epoch', async () => {
+  const record = toSubmissionRecord('nous', plan(), receipt(), 'run-1');
+  // Dispatched at epoch 1; the lease was then released and re-acquired, so the
+  // submission row now carries epoch 2 while the identity rows still describe
+  // the same run and generation. Execution identity is run/generation metadata,
+  // so an exact retry must dedupe rather than conflict.
+  const stored = [{
+    task_id: 'task-1',
+    execution_id: 'execution-1',
+    parent_execution_id: null,
+    state: 'dispatched',
+    generation: 1,
+    lease_epoch: 1,
+  }];
+  const registered = await registerActiveSubmission({
+    projectId: 'nous', runId: 'run-1', plan: plan(), receipt: receipt(),
+    coordinatorHolderId: 'coordinator-b', leaseTtlMs: 300_000,
+  }, {
+    client: {
+      async query(sql: string, params: unknown[] = []) {
+        if (sql.includes('FROM orchestration_executions')) {
+          // Faithful filter: every identity column the query actually binds.
+          return {
+            rows: stored.filter((row) => Number(params[3]) === row.generation
+              && (params.length < 5 || Number(params[4]) === row.lease_epoch)),
+          };
+        }
+        if (sql.includes('WHERE project_id = $1 AND plan_id = $2 AND run_id = $3')) {
+          return { rows: [{
+            plan_version: record.planVersion,
+            plan_digest: record.planDigest,
+            generation: 1,
+            lease_holder_id: 'coordinator-b',
+            lease_epoch: 2,
+            lease_expires_at: '2026-08-16T12:05:00.000Z',
+            lease_live: true,
+            status: 'active',
+          }] };
+        }
+        return { rows: [] };
+      },
+    },
+  });
+
+  assert.deepEqual(registered, {
+    ok: true,
+    status: 'deduped',
+    runId: 'run-1',
+    generation: 1,
+    leaseEpoch: 2,
+    leaseExpiresAt: '2026-08-16T12:05:00.000Z',
+  });
+});
+
+test('registration rejects a conflicting replay before committing', async () => {
+  const record = toSubmissionRecord('nous', plan(), receipt(), 'run-1');
+  const registered = await registerActiveSubmission({
+    projectId: 'nous', runId: 'run-1', plan: plan(), receipt: receipt(),
+    coordinatorHolderId: 'coordinator-a', leaseTtlMs: 300_000,
+  }, {
+    client: {
+      async query(sql: string) {
+        if (sql.includes('WHERE project_id = $1 AND plan_id = $2 AND run_id = $3')) {
+          return { rows: [{
+            plan_version: record.planVersion, plan_digest: record.planDigest,
+            generation: 1, lease_holder_id: 'coordinator-a', lease_epoch: 1,
+            lease_expires_at: '2026-08-16T12:05:00.000Z', lease_live: true, status: 'active',
+          }] };
+        }
+        if (sql.includes('FROM orchestration_executions')) {
+          return { rows: [{
+            task_id: 'task-1', execution_id: 'execution-conflict', parent_execution_id: null, state: 'dispatched',
+          }] };
+        }
+        return { rows: [] };
+      },
+    },
+  });
+  assert.deepEqual(registered, { ok: false, error: 'submission_run_conflict' });
+});
+
+test('stored execution identity rejects self-parenting and disallowed metadata', () => {
+  for (const execution of [
+    { executionId: 'execution-1', parentExecutionId: 'execution-1', state: 'dispatched' },
+    { executionId: 'execution-1', parentExecutionId: null, state: 'completed' },
+    { executionId: 'execution-1', parentExecutionId: null, state: 'dispatched', prompt: 'forbidden' },
+  ]) {
+    assert.deepEqual(validateStoredExecutionIdentity(execution), {
+      ok: false,
+      error: 'corrupt_orchestration_execution',
+    });
+  }
 });
 
 test('stored authority rejects legacy task rows containing raw prompts', () => {
@@ -175,6 +419,7 @@ test('registration validates receipt then atomically supersedes the active run',
     'SELECT COALESCE(MAX(generation), 0)',
     'UPDATE orchestration_submissions SET',
     'INSERT INTO orchestration_submissions',
+    'INSERT INTO orchestration_executions',
     'COMMIT',
   ]);
   const insert = calls.find(({ sql }) => sql.includes('INSERT INTO orchestration_submissions'));
@@ -188,6 +433,11 @@ test('registration is idempotent for the same active run and rejects invalid rec
   const client = {
     async query(sql: string) {
       queryCount += 1;
+      if (sql.includes('FROM orchestration_executions')) {
+        return { rows: [{
+          task_id: 'task-1', execution_id: 'execution-1', parent_execution_id: null, state: 'dispatched',
+        }] };
+      }
       if (sql.includes('WHERE project_id = $1 AND plan_id = $2 AND run_id = $3')) {
         return {
           rows: [{
@@ -230,7 +480,7 @@ test('registration is idempotent for the same active run and rejects invalid rec
   assert.equal(invalid.ok, false);
   if (!invalid.ok) assert.match(invalid.error, /LCE_DISPATCH_TASK_MISSING/);
   assert.equal(invalidQueries, 0);
-  assert.equal(queryCount, 4);
+  assert.equal(queryCount, 5);
 });
 
 test('registration rejects a receipt run that differs from the supplied run before any SQL', async () => {
@@ -370,6 +620,10 @@ test('submission schema and migrations preserve authority and coordinator lease 
     new URL('../../../../db/migrations/2026-08-16_coordinator_lease.sql', import.meta.url),
     'utf8',
   );
+  const executionMigration = readFileSync(
+    new URL('../../../../db/migrations/2026-08-29_orchestration_execution_identity.sql', import.meta.url),
+    'utf8',
+  );
   // The migrations are the sole authority for this table's DDL. Static text
   // checks are a cheap first line; the real proof that these objects EXIST is
   // the applied-schema readback in orchestration-submissions.acceptance.test.ts.
@@ -390,8 +644,29 @@ test('submission schema and migrations preserve authority and coordinator lease 
   ]) {
     assert.match(leaseMigration, pattern);
   }
+  assert.match(executionMigration, /CREATE TABLE orchestration_executions/);
+  assert.match(executionMigration, /FOREIGN KEY \(project_id, plan_id, run_id, generation, parent_execution_id\)/);
+  assert.match(executionMigration, /CHECK \(parent_execution_id IS NULL OR parent_execution_id <> execution_id\)/);
+  assert.match(executionMigration, /state VARCHAR\(20\) NOT NULL CHECK \(state = 'dispatched'\)/);
+  // Execution identity is run/generation metadata. A lease epoch in the key
+  // would make an exact retry conflict after any lease takeover.
+  assert.doesNotMatch(executionMigration, /lease_epoch/);
+  // There is no applied-migrations table in this repo, so every migration must
+  // be reapply-safe. Creation and the one-time legacy supersede are guarded
+  // TOGETHER by first install: an unguarded supersede paired with idempotent
+  // DDL would let a reapply kill healthy post-migration active runs.
+  assert.match(executionMigration, /IF to_regclass\('public\.orchestration_executions'\) IS NOT NULL THEN\s+RETURN;/);
+  const guard = /DO \$\$[\s\S]*CREATE TABLE orchestration_executions[\s\S]*UPDATE orchestration_submissions[\s\S]*SET status = 'superseded'[\s\S]*WHERE status = 'active';[\s\S]*END \$\$;/;
+  assert.match(executionMigration, guard);
+  // The supersede must live INSIDE the first-install guard, never after it.
+  assert.equal(
+    executionMigration.indexOf('END $$;') > executionMigration.indexOf("SET status = 'superseded'"),
+    true,
+    'legacy supersede must be inside the first-install guard',
+  );
   assert.doesNotMatch(authorityMigration, /^\s*prompt\w*\s+/mi);
   assert.doesNotMatch(leaseMigration, /^\s*prompt\w*\s+/mi);
+  assert.doesNotMatch(executionMigration, /^\s*(prompt|transcript|source|command|env|cwd|model|provider|account|stdout|stderr|secret|evidence|check|achievement)[a-z_]*\s+(TEXT|VARCHAR|JSONB)/mi);
 });
 
 function leaseIdentity() {

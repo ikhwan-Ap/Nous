@@ -28,7 +28,7 @@ const input = {
     planId: 'plan-1',
     planVersion: 'v1',
     runId: 'run-1',
-    tasks: [{ taskId: 'task-1', hostAgentId: 'agent-1' }],
+    tasks: [{ taskId: 'task-1', hostAgentId: 'agent-1', executionId: 'execution-1' }],
   },
   coordinatorHolderId: 'coordinator-a',
   leaseTtlMs: 300_000,

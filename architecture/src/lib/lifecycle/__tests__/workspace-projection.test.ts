@@ -109,8 +109,8 @@ function submissionRow(
     planVersion: identity.planVersion,
     runId: identity.runId,
     tasks: [
-      { taskId: 'task-agent', hostAgentId: 'agent-1' },
-      { taskId: 'task-review', hostAgentId: 'agent-2' },
+      { taskId: 'task-agent', hostAgentId: 'agent-1', executionId: 'execution-task-agent' },
+      { taskId: 'task-review', hostAgentId: 'agent-2', executionId: 'execution-task-review' },
     ],
   }, identity.runId);
 
@@ -158,7 +158,7 @@ function secondSubmissionRow() {
     planId: 'plan-2',
     planVersion: 'v1',
     runId: 'run-2',
-    tasks: [{ taskId: 'task-agent', hostAgentId: 'agent-9' }],
+    tasks: [{ taskId: 'task-agent', hostAgentId: 'agent-9', executionId: 'execution-task-agent' }],
   }, 'run-2');
 
   return {
@@ -314,7 +314,7 @@ test('workspace projection never reads a task status across a different plan ver
     planId: 'plan-1',
     planVersion: 'v2',
     runId: 'run-1',
-    tasks: [{ taskId: 'task-agent', hostAgentId: 'agent-1' }],
+    tasks: [{ taskId: 'task-agent', hostAgentId: 'agent-1', executionId: 'execution-task-agent' }],
   }, 'run-1');
   const v2 = submissionRow({
     plan_version: authority.planVersion,
