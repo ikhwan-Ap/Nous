@@ -55,6 +55,12 @@ export interface UpdateTaskStatusInput {
 
 export interface ActivityEventInput {
   taskId: string;
+  /**
+   * Server-owned project that the caller has already proven owns `taskId`.
+   * Optional so existing callers keep compiling; when absent the event persists
+   * without a scope and is therefore never delivered to a project stream.
+   */
+  projectSlug?: string;
   agentId?: string;
   agentName?: string;
   type: 'thinking' | 'tool_call' | 'status' | 'finding' | 'done' | 'problem';

@@ -30,6 +30,26 @@ export type NousEventSubjectType =
   | 'agent_task'
   | 'system';
 
+/**
+ * Project identity as it is stamped on `nous_events.project_id` and compared by
+ * the SSE route: the registered project *slug*, not the `projects.id` UUID.
+ * Same shape the lifecycle lane validates against (contracts `ID_RE`).
+ */
+const PROJECT_BINDING_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
+
+/**
+ * Narrows an untrusted value to a usable project binding, or `undefined`.
+ *
+ * A binding that does not survive this check is dropped rather than repaired:
+ * an event with no scope is invisible, which is the safe failure, whereas a
+ * half-trusted scope would be delivered to a project that never owned it.
+ */
+export function toTrustedProjectBinding(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return PROJECT_BINDING_RE.test(trimmed) ? trimmed : undefined;
+}
+
 export interface NousEventInput<TPayload extends Record<string, unknown> = Record<string, unknown>> {
   eventType: NousEventType;
   source: NousEventSource;
@@ -39,6 +59,13 @@ export interface NousEventInput<TPayload extends Record<string, unknown> = Recor
   taskId?: string;
   sessionId?: string;
   createdAt?: Date;
+  /**
+   * Server-owned project scope. Producers must derive this from a trusted
+   * record (a stored row, an owned session) — never from request input, which
+   * would let a caller choose its own audience. Absent means "not deliverable
+   * to any project stream", which is the intended fail-closed default.
+   */
+  projectId?: string;
 }
 
 export type PersistableNousEvent<TPayload extends Record<string, unknown> = Record<string, unknown>> =

@@ -11,6 +11,10 @@ export async function appendActivityEvent(
     subjectType: 'browser_task',
     subjectId: input.taskId,
     taskId: input.taskId,
+    // Supplied by a caller that has already authorised the task in this project
+    // (the same `getTask` check the activity route performs). Omitted when the
+    // caller cannot prove it, which leaves the event durable but undeliverable.
+    projectId: input.projectSlug,
     payload: {
       taskId: input.taskId,
       agentId: input.agentId ?? null,

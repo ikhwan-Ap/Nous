@@ -236,7 +236,10 @@ export async function connectBrowser(opts: BrowserConnectOptions): Promise<{ ok:
   const targets = new Map<string, StoredTarget>([[targetId, { targetId, page, url: targetUrl }]]);
   sessions.set(sessionId, { sessionId, projectSlug: opts.projectSlug, context, browser, page, profileDir, targets, connectedAt: new Date(), nonce, cancelled: false });
 
-  emitNousEvent({ eventType: 'browser:selection:created', source: 'browser-engine', subjectType: 'browser_selection', subjectId: sessionId, sessionId, payload: { sessionId, targetCount: 1, targets: [{ targetId, url: stripSensitiveQueryParams(targetUrl) }] } }).catch(()=>{});
+  // The session's project comes from the host-owned connect options and is the
+  // same scope every later action is checked against, so it is the trusted
+  // binding for anything this session emits.
+  emitNousEvent({ eventType: 'browser:selection:created', source: 'browser-engine', subjectType: 'browser_selection', subjectId: sessionId, sessionId, projectId: opts.projectSlug, payload: { sessionId, targetCount: 1, targets: [{ targetId, url: stripSensitiveQueryParams(targetUrl) }] } }).catch(()=>{});
 
   // ponytail: one target per session is the deliberate MVP ceiling; add multi-target
   // binding when a PM-approved flow needs more than one owned tab.
@@ -251,7 +254,9 @@ async function handleSelection(p: { selector: string; textContent?: string; oute
   const r = await insertSelection(input);
   if (!r.ok) throw new BrowserToolFailure(r.error.code, r.error.message, r.error.where, r.error.hint, r.error.details);
   const safePageUrl = stripSensitiveQueryParams(r.selection.pageUrl);
-  emitNousEvent({ eventType: 'browser:selection:created', source: 'browser-engine', subjectType: 'browser_selection', subjectId: r.selection.id, sessionId: sid, payload: { selectionId: r.selection.id, selector: r.selection.selector, summary: buildSummary(r.selection.selector, safePageUrl, r.selection.pageTitle), textDigest, domDigest } }).catch(()=>{});
+  // `reqSession` above already proved this session belongs to `projectSlug`;
+  // binding to anything else here would cross a boundary the lookup enforced.
+  emitNousEvent({ eventType: 'browser:selection:created', source: 'browser-engine', subjectType: 'browser_selection', subjectId: r.selection.id, sessionId: sid, projectId: session.projectSlug, payload: { selectionId: r.selection.id, selector: r.selection.selector, summary: buildSummary(r.selection.selector, safePageUrl, r.selection.pageTitle), textDigest, domDigest } }).catch(()=>{});
 }
 
 // ── Disconnect / cancel ──

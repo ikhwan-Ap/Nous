@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { PersistableNousEvent } from './types.js';
-import { isLifecycleEvent } from './types.js';
+import { isLifecycleEvent, toTrustedProjectBinding } from './types.js';
 
 export type NousBusEvent = {
   id?: string;
@@ -25,6 +25,21 @@ export type NousBusEvent = {
 };
 
 type BroadcastInput = PersistableNousEvent & { id?: string };
+
+/**
+ * Returns the legacy event with only a trustworthy project binding left on it.
+ *
+ * The common case — no binding at all — returns the event untouched, so an
+ * unbound broadcast keeps its exact original shape.
+ */
+function scrubLegacyProjectBinding(event: BroadcastInput): NousBusEvent {
+  const raw = (event as { projectId?: unknown }).projectId;
+  if (raw === undefined) return event as NousBusEvent;
+  const trusted = toTrustedProjectBinding(raw);
+  if (trusted !== undefined) return { ...event, projectId: trusted } as NousBusEvent;
+  const { projectId: _dropped, ...rest } = event as BroadcastInput & { projectId?: unknown };
+  return rest as NousBusEvent;
+}
 
 class NousEventBus extends EventEmitter {
   private static instance: NousEventBus | null = null;
@@ -60,7 +75,13 @@ class NousEventBus extends EventEmitter {
           occurredAt: event.occurredAt,
           receivedAt: event.receivedAt,
         }
-      : event;
+      : // A legacy event's binding is re-validated here rather than forwarded as
+        // given. `broadcast` is reachable from any producer, so this is the last
+        // point where an unusable scope can be dropped before subscribers treat
+        // it as a delivery decision. An unusable binding is deleted rather than
+        // set to undefined, so an unbound event stays byte-identical to what the
+        // producer passed and existing subscribers see no new key.
+        scrubLegacyProjectBinding(event);
     this.emit(normalized.eventType, normalized);
     this.emit('*', normalized);
   }

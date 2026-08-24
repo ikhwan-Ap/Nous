@@ -2,7 +2,7 @@ import pg from 'pg';
 import { validateEventEnvelope } from '../lifecycle/contracts.js';
 import type { EventPersistResult, NousEventInput, PendingEventsResult, PersistableNousEvent, StoredNousEvent } from './types.js';
 import { enforcePayloadCap, redactPayload } from './redact.js';
-import { isNousEventType, isLifecycleEvent } from './types.js';
+import { isNousEventType, isLifecycleEvent, toTrustedProjectBinding } from './types.js';
 
 const { Pool } = pg;
 
@@ -197,7 +197,9 @@ export async function appendNousEvent(
   } : {
     idempotencyKey: null,
     hostEventId: null,
-    projectId: null,
+    // Validated, never taken on faith: an unusable binding is stored as NULL so
+    // the event stays undeliverable instead of landing in someone else's scope.
+    projectId: toTrustedProjectBinding(event.projectId) ?? null,
     eventType: event.eventType,
     eventClass: null,
     source: event.source,
