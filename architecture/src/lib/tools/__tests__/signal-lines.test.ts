@@ -7,7 +7,7 @@ import {
   PRESERVED_SIGNALS_DELIMITER,
   SIGNAL_PROOF_VERSION,
   verifyNoRequiredSignalLoss,
-} from '../omni-signal-sandwich.js';
+} from '../signal-lines.js';
 
 function countOccurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;

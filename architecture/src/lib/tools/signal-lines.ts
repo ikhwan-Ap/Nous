@@ -1,7 +1,7 @@
-// Part B — pure signal-sandwich extractor (rev 8).
-// Deterministic, LLM-free, zero I/O. Signal AUTHORITY for Omni distillation is
-// this module — never the Omni binary. Wired into runOmniExperiment via
-// verifyNoRequiredSignalLoss.
+// Pure signal-line extractor and sandwich composer (rev 8).
+// Deterministic, LLM-free, zero I/O. This module is required-signal AUTHORITY
+// for any distillation of captured command output — never the distiller itself.
+// Callers prove no signal was lost via verifyNoRequiredSignalLoss.
 //
 // rev8 forge-resistance rule: grouped warning multiplicity is NEVER granted
 // from distilled marker text alone. composeSandwich returns an immutable,
@@ -93,6 +93,12 @@ export const CONTEXT_WINDOW = 2;
 export const MAX_MISSING_DETAILS = 100;
 export const WARNING_GROUP_RE = /^(.*) \[nous x(\d+)\]$/;
 export const SIGNAL_PROOF_VERSION = 2 as const;
+/**
+ * Frozen hash-domain separator. These exact bytes are mixed into every group
+ * marker and proof binding, so the literal is behavior, not a name: changing it
+ * would silently invalidate previously derived markers and bindings. It is
+ * retained verbatim from the module's original home for exact compatibility.
+ */
 export const SIGNAL_PROOF_SCHEME = 'omni-signal-proof' as const;
 /** Marker derivation scheme version bumped for rev10 rawDigest binding. */
 export const MARKER_DERIVATION_VERSION = 'v2' as const;

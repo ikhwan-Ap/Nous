@@ -25,10 +25,13 @@ const DELETED_PATHS = [
   'config/telegram-controller.json',
 ];
 
+// architecture/src/cli/omni-experiment-run.ts was a production caller here until
+// the Omni experiment runtime was deleted; a file that no longer exists cannot
+// import the conversational runtime. Its absence is enforced by
+// legacy-experiment-runtime-removed.test.ts, so this list only names files that still exist.
 const PRODUCTION_FILES = [
   'architecture/src/lib/core/runtime-config.ts',
   'architecture/src/lib/conversation/workspace-state.ts',
-  'architecture/src/cli/omni-experiment-run.ts',
   'architecture/src/server.ts',
 ];
 

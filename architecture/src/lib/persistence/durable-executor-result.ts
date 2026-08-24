@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { enforcePayloadCap, redactPayload } from '../events/redact.js';
-import { isRequiredSignalLine } from '../integrations/omni-signal-sandwich.js';
+import { isRequiredSignalLine } from '../tools/signal-lines.js';
 import { findForbiddenPayloadKey } from '../lifecycle/contracts.js';
 
 type RecordValue = Record<string, unknown>;
