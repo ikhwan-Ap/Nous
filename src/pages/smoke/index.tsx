@@ -9,6 +9,7 @@ import { LoadingSkeleton } from '@/components/shared/LoadingSkeleton';
 import { SmokeRuntimeProbe } from './SmokeRuntimeProbe';
 import { SmokeChecklist } from './SmokeChecklist';
 import { SmokeJudgeVerdict } from './SmokeJudgeVerdict';
+import { SmokeAcceptanceGates } from './SmokeAcceptanceGates';
 
 export function SmokePage() {
   const activeProject = useAuthStore((s) => s.activeProject);
@@ -71,6 +72,8 @@ export function SmokePage() {
         <ErrorAlert message={smokeQuery.error.message} />
       ) : (
         <>
+          <SmokeAcceptanceGates summary={data} checklist={checklist} />
+
           {/* Runtime Probe Routes */}
           {routeEntries.length > 0 && (
             <SmokeRuntimeProbe routeEntries={routeEntries} runtimeProbe={runtimeProbe} />
