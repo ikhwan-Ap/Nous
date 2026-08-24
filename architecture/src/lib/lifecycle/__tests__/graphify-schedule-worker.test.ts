@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, parse, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import {
@@ -761,7 +761,214 @@ test('Graphify ESM/WASM tiny fixture executes inside worker via public API only'
   assert.ok(raw.byteLength > 2);
   const parsed = JSON.parse(raw.toString('utf8'));
   assert.ok(Array.isArray(parsed.nodes) || Array.isArray(parsed.graph?.nodes) || typeof parsed === 'object');
+  // Non-vacuous: the ESM/WASM tree-sitter path must actually extract the
+  // fixture's declaration, not merely emit a well-formed empty envelope.
+  const nodes: Array<{ source_file?: string }> = Array.isArray(parsed.nodes)
+    ? parsed.nodes
+    : (parsed.graph?.nodes ?? []);
+  assert.ok(
+    nodes.some((n) => n?.source_file === 'hello.ts'),
+    `WASM extraction produced no node for the fixture: ${JSON.stringify(parsed).slice(0, 400)}`,
+  );
   rmSync(staging, { recursive: true, force: true });
+});
+
+test('prepare resolves Graphify for a nested project root with no node_modules of its own', async () => {
+  // AGENTS.md forbids per-worktree installs: a nested/worktree root legitimately
+  // has no node_modules of its own and must reuse the trusted checkout's tree.
+  const staging = mkdtempSync(join(tmpdir(), 'g2-anc-'));
+  writeFileSync(join(staging, 'hello.ts'), 'export function hello() { return 1; }\n');
+  const outPath = join(staging, 'graph.json');
+  const nestedRoot = resolve(process.cwd(), 'architecture');
+  assert.equal(
+    existsSync(join(nestedRoot, 'node_modules')),
+    false,
+    'fixture precondition: nested root must have no node_modules of its own',
+  );
+  const { runPrepareInWorker } = await import('../graphify-schedule-worker.js');
+  const r = await runPrepareInWorker({
+    mode: 'graphify',
+    stagingDir: staging,
+    nousRoot: nestedRoot,
+    outPath,
+    timeoutMs: 60_000,
+  });
+  assert.equal(r.ok, true, `trusted resolution failed: ${JSON.stringify(r)}`);
+  assert.ok(existsSync(outPath));
+  rmSync(staging, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------------------
+// Trust-bounded Graphify package resolution (deterministic, synthetic trees).
+// These never consult the real machine layout, so absence cannot be masked by
+// whatever happens to live above the developer's temp or home directory.
+// ---------------------------------------------------------------------------
+
+function fakeGraphifyPackage(root: string, version: string): string {
+  const dir = join(root, 'node_modules', '@sentropic', 'graphify');
+  mkdirSync(join(dir, 'dist'), { recursive: true });
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@sentropic/graphify', version }));
+  writeFileSync(join(dir, 'dist', 'index.js'), 'export const detect = () => ({ files: {} });\n');
+  return dir;
+}
+
+function fakeCheckout(root: string): string {
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'nous' }));
+  return root;
+}
+
+/**
+ * Build a git-linked worktree the way git does: a `.git` FILE in the worktree
+ * pointing at `<primary>/.git/worktrees/<name>`, and a `gitdir` reverse pointer
+ * in that admin directory pointing back at the worktree's `.git` file.
+ */
+function fakeLinkedWorktree(
+  primary: string,
+  name: string,
+  opts: { relativePointer?: boolean; reversePointsTo?: string | null } = {},
+): string {
+  const worktree = fakeCheckout(join(primary, '.claude', 'worktrees', name));
+  const adminDir = join(primary, '.git', 'worktrees', name);
+  mkdirSync(adminDir, { recursive: true });
+  const pointer = opts.relativePointer
+    ? relative(worktree, adminDir)
+    : adminDir;
+  writeFileSync(join(worktree, '.git'), `gitdir: ${pointer}\n`);
+  const reverse = opts.reversePointsTo === undefined
+    ? join(worktree, '.git')
+    : opts.reversePointsTo;
+  if (reverse !== null) writeFileSync(join(adminDir, 'gitdir'), `${reverse}\n`);
+  return worktree;
+}
+
+test('trusted roots for a linked worktree are exactly the worktree root and its primary checkout', async () => {
+  const { deriveTrustedRoots } = await import('../graphify-prepare-worker.js');
+  const box = mkdtempSync(join(tmpdir(), 'g2-trust-'));
+  const primary = fakeCheckout(join(box, 'hermes'));
+  const worktree = fakeLinkedWorktree(primary, 'agent-x');
+
+  const roots = deriveTrustedRoots(join(worktree, 'architecture', 'src', 'lib', 'lifecycle'));
+  assert.deepEqual(roots, [worktree, primary]);
+  // The intermediate plumbing directories are never trusted search roots.
+  assert.equal(roots.includes(join(primary, '.claude')), false);
+  assert.equal(roots.includes(join(primary, '.claude', 'worktrees')), false);
+  rmSync(box, { recursive: true, force: true });
+});
+
+test('a worktree without node_modules resolves the primary checkout package', async () => {
+  const { deriveTrustedRoots, resolveGraphifyPackageDirIn } = await import('../graphify-prepare-worker.js');
+  const box = mkdtempSync(join(tmpdir(), 'g2-reuse-anc-'));
+  const primary = fakeCheckout(join(box, 'hermes'));
+  const worktree = fakeLinkedWorktree(primary, 'agent-x');
+  const expected = fakeGraphifyPackage(primary, '0.15.0');
+
+  const found = resolveGraphifyPackageDirIn(deriveTrustedRoots(join(worktree, 'architecture', 'src')));
+  assert.equal(found, expected);
+  rmSync(box, { recursive: true, force: true });
+});
+
+test('a relative gitdir pointer resolves against the checkout, not process.cwd()', async () => {
+  const { deriveTrustedRoots } = await import('../graphify-prepare-worker.js');
+  const box = mkdtempSync(join(tmpdir(), 'g2-relptr-'));
+  const primary = fakeCheckout(join(box, 'hermes'));
+  const worktree = fakeLinkedWorktree(primary, 'agent-x', { relativePointer: true });
+  // Precondition: the pointer really is relative, and the test process cwd is
+  // somewhere else entirely — so resolving against cwd cannot reach `primary`.
+  const pointer = readFileSync(join(worktree, '.git'), 'utf8');
+  assert.match(pointer, /gitdir:\s*\.\.[\\/]/, 'fixture must write a relative pointer');
+  assert.notEqual(resolve(process.cwd()), primary);
+
+  assert.deepEqual(deriveTrustedRoots(join(worktree, 'architecture', 'src')), [worktree, primary]);
+  rmSync(box, { recursive: true, force: true });
+});
+
+test('a worktree whose admin directory has no reverse gitdir pointer is not trusted', async () => {
+  const { deriveTrustedRoots } = await import('../graphify-prepare-worker.js');
+  const box = mkdtempSync(join(tmpdir(), 'g2-norev-'));
+  const primary = fakeCheckout(join(box, 'hermes'));
+  // A stray or copied `.git` file is far likelier than a real attack; without
+  // the reverse pointer it must not confer trust on the claimed primary.
+  const worktree = fakeLinkedWorktree(primary, 'agent-x', { reversePointsTo: null });
+  fakeGraphifyPackage(primary, '0.15.0');
+
+  assert.deepEqual(deriveTrustedRoots(join(worktree, 'architecture', 'src')), [worktree]);
+  rmSync(box, { recursive: true, force: true });
+});
+
+test('a checkout claiming an unrelated primary is rejected by the reverse pointer', async () => {
+  const { deriveTrustedRoots, resolveGraphifyPackageDirIn } = await import('../graphify-prepare-worker.js');
+  const box = mkdtempSync(join(tmpdir(), 'g2-hijack-'));
+  const victim = fakeCheckout(join(box, 'hermes'));
+  const attacker = fakeCheckout(join(box, 'attacker'));
+  fakeGraphifyPackage(attacker, '0.15.0');
+  // The attacker's admin dir has the right SHAPE and a reverse pointer, but the
+  // reverse pointer names a different worktree — so the claim does not match.
+  const worktree = fakeLinkedWorktree(victim, 'agent-x');
+  const attackerAdmin = join(attacker, '.git', 'worktrees', 'agent-x');
+  mkdirSync(attackerAdmin, { recursive: true });
+  writeFileSync(join(attackerAdmin, 'gitdir'), `${join(box, 'someone-else', '.git')}\n`);
+  writeFileSync(join(worktree, '.git'), `gitdir: ${attackerAdmin}\n`);
+
+  const roots = deriveTrustedRoots(join(worktree, 'architecture', 'src'));
+  assert.deepEqual(roots, [worktree], 'a mismatched reverse pointer must not add a trusted root');
+  assert.equal(
+    resolveGraphifyPackageDirIn(roots),
+    null,
+    "the attacker's same-version package must never become executable",
+  );
+  rmSync(box, { recursive: true, force: true });
+});
+
+test('a traversal gitdir pointer without the worktrees admin shape is rejected', async () => {
+  const { deriveTrustedRoots } = await import('../graphify-prepare-worker.js');
+  const box = mkdtempSync(join(tmpdir(), 'g2-traverse-'));
+  const primary = fakeCheckout(join(box, 'hermes'));
+  const worktree = fakeCheckout(join(primary, '.claude', 'worktrees', 'agent-x'));
+  fakeGraphifyPackage(box, '0.15.0');
+  // `..` segments aimed at the shared parent: three-levels-up would name `box`
+  // as primary. The admin-shape requirement must reject it before that.
+  writeFileSync(join(worktree, '.git'), 'gitdir: ../../../../.git/elsewhere/agent-x\n');
+
+  assert.deepEqual(deriveTrustedRoots(join(worktree, 'architecture', 'src')), [worktree]);
+  rmSync(box, { recursive: true, force: true });
+});
+
+test('a same-version Graphify above the trust boundary is rejected, never executed', async () => {
+  const { deriveTrustedRoots, resolveGraphifyPackageDirIn } = await import('../graphify-prepare-worker.js');
+  const box = mkdtempSync(join(tmpdir(), 'g2-outside-'));
+  // Version-pin parity is deliberate: the pin must not be what saves us here.
+  const intruder = fakeGraphifyPackage(box, '0.15.0');
+  assert.ok(existsSync(join(intruder, 'package.json')), 'fixture must plant a same-version package');
+  const primary = fakeCheckout(join(box, 'hermes'));
+
+  const roots = deriveTrustedRoots(join(primary, 'architecture', 'src'));
+  assert.deepEqual(roots, [primary], 'a standalone checkout trusts only itself');
+  assert.equal(
+    resolveGraphifyPackageDirIn(roots),
+    null,
+    'resolution must not escape the checkout to load a package it does not own',
+  );
+  rmSync(box, { recursive: true, force: true });
+});
+
+test('absence fails closed regardless of what lives above the trusted roots', async () => {
+  const { resolveGraphifyPackageDirIn } = await import('../graphify-prepare-worker.js');
+  const box = mkdtempSync(join(tmpdir(), 'g2-absent-'));
+  const primary = fakeCheckout(join(box, 'hermes'));
+  // Synthetic roots only: the verdict cannot depend on the real temp/home tree.
+  assert.equal(resolveGraphifyPackageDirIn([primary]), null);
+  assert.equal(resolveGraphifyPackageDirIn([]), null);
+  rmSync(box, { recursive: true, force: true });
+});
+
+test('code-root discovery terminates at the filesystem root on this platform', async () => {
+  const { findCodeRoot } = await import('../graphify-prepare-worker.js');
+  // parse().root is the platform root: 'D:\\' on Windows, '/' on POSIX. A
+  // non-terminating walk would hang here rather than return.
+  const platformRoot = parse(resolve(tmpdir())).root;
+  const nowhere = join(platformRoot, 'nous-no-such-dir-4f2a', 'deeper', 'still');
+  assert.equal(findCodeRoot(nowhere), null);
 });
 
 test('schedule worker source never spawns child_process or Graphify CLI', () => {
