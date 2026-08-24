@@ -298,10 +298,29 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   //     watermark cannot live on a per-project cursor; the lane SELECTs this
   //     table on every run and fails with `relation does not exist` if the
   //     migration no-ops.
+  //
+  // 19 as of 2026-09-01_evidence_binding_admission.sql. All three are CREATEd by
+  // that migration and all three are written inside the promoteVerifiedArtifact
+  // transaction, so a no-op leaves promotion failing at runtime rather than at
+  // readback. They are named individually rather than as one representative
+  // because they are three separate identities, not one table's columns:
+  //   * evidence_bindings carries binding identity — distinct from artifact,
+  //     content, operation, and run-receipt identity — and is the row the
+  //     current/history projection groups on.
+  //   * evidence_binding_events is the append-only log the rebuild replays; it
+  //     is the only source that can reproduce grouping without the bodies, so
+  //     its absence is unrecoverable rather than merely degraded.
+  //   * evidence_admission_receipts holds the bounded E3/E4 verdict, which is
+  //     the only durable record that admission was actually gated.
   assert.ok(
-    APPLIED_SCHEMA_MANIFEST.tables.length <= 16,
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 19,
     `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
   );
+  // The three evidence tables are migration-created and transaction-critical;
+  // naming them here keeps the cap increase honest rather than a bare number.
+  for (const table of ['evidence_bindings', 'evidence_binding_events', 'evidence_admission_receipts']) {
+    assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes(table), table);
+  }
 });
 
 test('applied-schema manifest includes Graphify prepared-receipt columns and not bootstrap-only nous_events fields', () => {

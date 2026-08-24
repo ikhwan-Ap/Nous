@@ -61,6 +61,7 @@ export const POSTGRES_SUITES = [
   'architecture/src/lib/persistence/__tests__/artifact-version-lineage.acceptance.test.ts',
   'architecture/src/lib/persistence/__tests__/artifact-correction-lineage.acceptance.test.ts',
   'architecture/src/lib/persistence/__tests__/artifact-run-receipt.acceptance.test.ts',
+  'architecture/src/lib/persistence/__tests__/evidence-binding-promotion.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/decision-invalidation-visibility.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/ledger-worker-visibility.acceptance.test.ts',
 ];
@@ -121,6 +122,11 @@ export const APPLIED_SCHEMA_MANIFEST: {
     // acceptance suite INSERTs and reads it; a no-op migration must fail the
     // run rather than surface as a suite error.
     'artifact_run_receipts',
+    // Created by 2026-09-01_evidence_binding_admission.sql. Task 399's
+    // production-promoter acceptance suite requires all three durable tables.
+    'evidence_bindings',
+    'evidence_binding_events',
+    'evidence_admission_receipts',
     // Created by 2026-08-26_decision_invalidation_dead_letters.sql. The E5
     // worker INSERTs quarantined poison events here in the same transaction as
     // the cursor advance, so a missing table is a runtime break, not a test
@@ -219,6 +225,21 @@ export const APPLIED_SCHEMA_MANIFEST: {
     // ordinary supersession; a no-op ALTER leaves the table present but wrong.
     { table: 'artifact_registry', column: 'corrects_artifact_id' },
     { table: 'artifact_registry', column: 'correction_reason' },
+    // Task 399 writes these inside promoteVerifiedArtifact; table existence on
+    // its own cannot prove the isolated binding/admission contract is usable.
+    { table: 'evidence_bindings', column: 'supersedes_binding_id' },
+    { table: 'evidence_bindings', column: 'corrects_binding_id' },
+    // NOUS_EVIDENCE_SPEC §7 binding-identity context. These are what make a
+    // changed selector/dependency/contract version a NEW evidence version
+    // instead of a dedupe onto stale provenance, so a no-op migration that
+    // leaves the table present without them is a silent correctness failure.
+    { table: 'evidence_bindings', column: 'anchor_selected_digest' },
+    { table: 'evidence_bindings', column: 'dependency_fingerprint' },
+    { table: 'evidence_bindings', column: 'contract_version' },
+    { table: 'evidence_binding_events', column: 'claim_id' },
+    { table: 'evidence_binding_events', column: 'proof_role' },
+    { table: 'evidence_admission_receipts', column: 'sanitizer_derivation_digest' },
+    { table: 'evidence_admission_receipts', column: 'anchor_outcome' },
   ],
 };
 
