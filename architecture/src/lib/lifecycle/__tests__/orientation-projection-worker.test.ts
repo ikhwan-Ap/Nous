@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
@@ -655,6 +655,90 @@ test('a failed run never deletes a replacement publication whose markdown bytes 
     assert.ok(existsSync(join(viewsDir, 'current.json')), 'replacement manifest must survive');
     assert.ok(existsSync(join(viewsDir, 'current.md')), 'replacement markdown must survive');
     assert.equal(readFileSync(join(viewsDir, 'current.md'), 'utf8'), replacementMd);
+    assert.deepEqual(readdirSync(viewsDir).filter((f) => f.endsWith('.tmp')), []);
+  } finally {
+    try { rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('a failed run never unlinks a concurrent publication that renamed identical markdown before its manifest', async () => {
+  const tmpRoot = join(tmpdir(), `nous-test-orient-mdfirst-${Date.now()}`);
+  mkdirSync(tmpRoot, { recursive: true });
+
+  try {
+    const viewsDir = join(tmpRoot, 'projects', 'test-app', 'views', 'orientation');
+    const mdPath = join(viewsDir, 'current.md');
+    const jsonPath = join(viewsDir, 'current.json');
+
+    // The real publication order is markdown FIRST, manifest LAST — so there is a
+    // window in which run B's markdown is already in place while A's own manifest
+    // is still the one on disk. Run B re-derives from unchanged authority, so its
+    // markdown bytes (and markdownDigest) are IDENTICAL to A's.
+    //
+    // A therefore sees: its own manifest (every field matches) plus a markdown
+    // whose digest matches. Digest equality is not identity: those bytes are B's
+    // file, not A's. If A unlinks both, B then renames its manifest in and commits
+    // its receipt — leaving a receipted manifest pointing at a missing current.md.
+    let stagedByB = '';
+    let bMarkdownBytes: Buffer | null = null;
+    let bManifest: Record<string, unknown> | null = null;
+
+    const clientA: any = {
+      async query(sql: string) {
+        if (/SELECT pg_advisory_lock/.test(sql)) return { rows: [{ pg_advisory_lock: null }] };
+        if (/SELECT pg_advisory_unlock/.test(sql)) return { rows: [{ pg_advisory_unlock: true }] };
+        if (/SELECT state, last_event_id/.test(sql)) {
+          return { rows: [{ state: sampleProjection, last_event_id: '42' }] };
+        }
+        if (/decision_authority_store/.test(sql)) return { rows: [] };
+        if (/memory_records/.test(sql)) return { rows: [] };
+        if (/FROM orientation_projection_receipts/.test(sql)) return { rows: [] };
+        if (/INSERT INTO orientation_projection_receipts/.test(sql)) {
+          throw Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' });
+        }
+        if (sql === 'ROLLBACK') {
+          // A's connection is gone, which also dropped its session advisory lock.
+          // B wins the freed lock and performs step 3a of its atomic publish:
+          // rename its staged markdown over current.md. B has NOT yet renamed its
+          // manifest, so A's manifest is still the one on disk.
+          if (!bMarkdownBytes) {
+            bMarkdownBytes = readFileSync(mdPath);
+            const aManifest = JSON.parse(readFileSync(jsonPath, 'utf8'));
+            bManifest = { ...aManifest, generatedAt: new Date(Date.now() + 1000).toISOString() };
+            // Staged outside viewsDir under a foreign name: this is B's file, and a
+            // rename (not an in-place write) is what the real publisher performs.
+            stagedByB = join(tmpRoot, `.b-staged-current.md.${Date.now()}.tmp`);
+            writeFileSync(stagedByB, bMarkdownBytes);
+            renameSync(stagedByB, mdPath);
+          }
+          throw Object.assign(new Error('Client has encountered a connection error'), { code: 'ECONNRESET' });
+        }
+        return { rows: [] };
+      },
+    };
+
+    const res = await projectPendingOrientation({
+      projectId: 'test-project-1',
+      registeredProjectSlug: 'test-app',
+      nousRoot: tmpRoot,
+      client: clientA,
+    });
+    assert.equal(res.ok, false);
+    if (!res.ok) assert.equal(res.error, 'orientation_receipt_write_failed');
+
+    // A's cleanup has now run. B's markdown must still be on disk: A may only
+    // remove bytes it can prove are its own attempt, and a matching digest cannot
+    // prove that.
+    assert.ok(existsSync(mdPath), 'concurrent run B markdown must survive A cleanup');
+    assert.deepEqual(readFileSync(mdPath), bMarkdownBytes, 'B markdown bytes must be intact');
+
+    // B now completes step 3b — renaming its manifest in — and commits its receipt.
+    writeFileSync(jsonPath, JSON.stringify(bManifest));
+
+    // B's receipted publication must be complete: a manifest whose markdown is
+    // missing is precisely the corruption this cleanup exists to avoid.
+    assert.ok(existsSync(jsonPath), 'B manifest must be present');
+    assert.ok(existsSync(mdPath), 'B receipted manifest must not point at a missing markdown');
     assert.deepEqual(readdirSync(viewsDir).filter((f) => f.endsWith('.tmp')), []);
   } finally {
     try { rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
