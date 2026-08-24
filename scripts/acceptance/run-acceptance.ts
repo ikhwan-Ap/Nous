@@ -64,6 +64,8 @@ export const POSTGRES_SUITES = [
   'architecture/src/lib/persistence/__tests__/evidence-binding-promotion.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/decision-invalidation-visibility.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/ledger-worker-visibility.acceptance.test.ts',
+  'architecture/src/lib/knowledge/__tests__/knowledge-job-persistence.acceptance.test.ts',
+  'architecture/src/lib/evidence/__tests__/evidence-publication-persistence.acceptance.test.ts',
 ];
 
 /**
@@ -153,6 +155,24 @@ export const APPLIED_SCHEMA_MANIFEST: {
     // cannot be a column on a per-project cursor; it is this single-row table.
     // The lane SELECTs it on every run, so a missing table is a runtime break.
     'lifecycle_projection_watermark',
+    // Created by 2026-09-02_knowledge_job_persistence.sql. The K1 worker
+    // INSERTs the durable job and advances the cursor in the same transaction
+    // as the completion fence, so a no-op migration fails at runtime with
+    // `relation does not exist` on the first enqueue rather than at readback.
+    // Both are named because they are two identities, not one table's columns:
+    //   * knowledge_jobs carries the derived job identity and the lease fence;
+    //     without it no K1 work can be claimed at all.
+    //   * knowledge_job_cursor is the durable restart position; its absence is
+    //     silent (the lane would simply never record progress) rather than
+    //     loud, which is exactly the drift readback must catch.
+    'knowledge_jobs',
+    'knowledge_job_cursor',
+    // Created by the same migration, section 3. It closes the SCHEMA CEILING in
+    // evidence-publication.ts: it is the ONLY place a reserved-but-not-yet-
+    // available body can be expressed, and the only database-level idempotency
+    // anchor for (project, operation). Without it the crash-safe publication
+    // core cannot be wired live at all.
+    'evidence_publication_reservations',
   ],
   columns: [
     // Added by 2026-06-25_artifact_registry_fk_fix.sql (ADD COLUMN IF NOT EXISTS);
@@ -244,6 +264,26 @@ export const APPLIED_SCHEMA_MANIFEST: {
     { table: 'evidence_binding_events', column: 'proof_role' },
     { table: 'evidence_admission_receipts', column: 'sanitizer_derivation_digest' },
     { table: 'evidence_admission_receipts', column: 'anchor_outcome' },
+    // Added by 2026-09-02_knowledge_job_persistence.sql. These are the K1 lease
+    // fence: the worker re-states holder + epoch + generation + live expiry in
+    // the WHERE clause of every mutating statement, so a no-op migration would
+    // leave knowledge_jobs present while one-winner election and stale-lease
+    // rejection silently stopped being enforceable.
+    { table: 'knowledge_jobs', column: 'lease_holder_id' },
+    { table: 'knowledge_jobs', column: 'lease_epoch' },
+    { table: 'knowledge_jobs', column: 'lease_expires_at' },
+    { table: 'knowledge_jobs', column: 'generation' },
+    // The durable restart position itself. Naming it keeps a
+    // CREATE TABLE IF NOT EXISTS against a pre-existing wrong-shaped table from
+    // passing as a working cursor.
+    { table: 'knowledge_job_cursor', column: 'last_job_id' },
+    // The reserved/finalized availability distinction and its timestamp — the
+    // exact pair artifact_registry.lifecycle_state could not express. Without
+    // them a reserved body would be indistinguishable from an available one,
+    // which is the failure finalize exists to prevent.
+    { table: 'evidence_publication_reservations', column: 'state' },
+    { table: 'evidence_publication_reservations', column: 'finalized_at' },
+    { table: 'evidence_publication_reservations', column: 'operation_id' },
   ],
 };
 
