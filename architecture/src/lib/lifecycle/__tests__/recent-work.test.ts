@@ -3,6 +3,7 @@ import test from 'node:test';
 import { Readable } from 'node:stream';
 import {
   readRecentWork,
+  resolveRegisteredLifecycleProjectId,
   RECENT_WORK_MAX_ENTRIES,
   RECENT_WORK_MAX_EVIDENCE_PER_ENTRY,
   sanitizeRecentWorkRow,
@@ -458,4 +459,134 @@ test('routes: recent-work rejects invalid project slug with 400', async () => {
   assert.equal(handled, true);
   assert.equal(res.statusCode, 400);
   assert.match(res.body, /invalid_project_slug/);
+});
+
+// --- Multi-project Recent Work identity (DB registration authority) ---------
+//
+// Regression: the default resolver only mapped the single env-paired project
+// (NOUS_PROJECT_SLUG/NOUS_PROJECT_ID). server.ts passes a database URL only, so
+// every OTHER registered project that lifecycle-routes accepts as a known slug
+// resolved to null and Recent Work returned project_identity_unmapped forever.
+
+/**
+ * Registry-backed client: `projects` is the registration authority (slug UNIQUE),
+ * and lifecycle rows in nous_events are keyed by the TEXT project_id the
+ * worker/hook stamped. Mirrors the real two-space identity split.
+ */
+function registryClient(opts: {
+  registeredSlugs: string[];
+  events?: Record<string, unknown>[];
+}) {
+  const calls: Array<{ sql: string; params?: unknown[] }> = [];
+  return {
+    calls,
+    async query(sql: string, params: unknown[] = []) {
+      calls.push({ sql, params });
+      if (/FROM projects/i.test(sql)) {
+        const slug = String(params[0] ?? '');
+        return { rows: opts.registeredSlugs.includes(slug) ? [{ project_id: slug }] : [] };
+      }
+      if (/FROM nous_events/i.test(sql)) {
+        const projectId = params[0] as string;
+        const limit = Number(params[1] ?? 50);
+        return {
+          rows: (opts.events ?? [])
+            .filter((r) => r.project_id === projectId)
+            .sort((a, b) => Number(b.id) - Number(a.id))
+            .slice(0, limit),
+        };
+      }
+      return { rows: [] };
+    },
+  };
+}
+
+test('recent-work: resolves a registered non-env project through the database registry', async () => {
+  // Two registered projects; the environment pairs only `nous`.
+  const client = registryClient({
+    registeredSlugs: ['nous', 'hermes'],
+    events: [
+      { id: 7, project_id: 'hermes', event_type: 'host:tool:completed', created_at: new Date('2026-08-20T10:00:00Z'), payload: { toolName: 'Edit', outcome: 'success' } },
+      { id: 9, project_id: 'nous', event_type: 'host:tool:completed', created_at: new Date('2026-08-20T10:01:00Z'), payload: { toolName: 'Bash', outcome: 'success' } },
+    ],
+  });
+
+  const result = await readRecentWork(
+    { projectSlug: 'hermes' },
+    { client, env: { NOUS_PROJECT_SLUG: 'nous', NOUS_PROJECT_ID: 'nous' } },
+  );
+
+  assert.equal(result.state, 'ready');
+  if (result.state !== 'ready') return;
+  assert.equal(result.projectSlug, 'hermes');
+  assert.equal(result.projectId, 'hermes');
+  // Strict scoping: only the requested project's events, never the env project's.
+  assert.equal(result.entries.length, 1);
+  assert.equal(result.entries[0].id, '7');
+});
+
+test('recent-work: env-paired project still resolves without consulting the registry', async () => {
+  const client = registryClient({
+    registeredSlugs: ['nous', 'hermes'],
+    events: [{ id: 3, project_id: 'lifecycle-proj-nous', event_type: 'executor:complete', created_at: new Date('2026-08-20T10:00:00Z'), payload: { outcome: 'success' } }],
+  });
+
+  const result = await readRecentWork(
+    { projectSlug: 'nous' },
+    { client, env: { NOUS_PROJECT_SLUG: 'nous', NOUS_PROJECT_ID: 'lifecycle-proj-nous' } },
+  );
+
+  assert.equal(result.state, 'ready');
+  if (result.state !== 'ready') return;
+  // Env pairing wins, so the distinct lifecycle id is preserved (never the slug).
+  assert.equal(result.projectId, 'lifecycle-proj-nous');
+  assert.equal(result.entries.length, 1);
+  assert.equal(client.calls.some((c) => /FROM projects/i.test(c.sql)), false);
+});
+
+test('recent-work: rejects an unregistered project instead of trusting the slug', async () => {
+  const client = registryClient({ registeredSlugs: ['nous', 'hermes'] });
+
+  const result = await readRecentWork(
+    { projectSlug: 'not-registered' },
+    { client, env: { NOUS_PROJECT_SLUG: 'nous', NOUS_PROJECT_ID: 'nous' } },
+  );
+
+  assert.deepEqual(result, {
+    state: 'unavailable',
+    reason: 'project_identity_unmapped',
+    entries: [],
+  });
+  // Fails closed: never reads events for an unproven identity.
+  assert.equal(client.calls.some((c) => /FROM nous_events/i.test(c.sql)), false);
+});
+
+test('resolveRegisteredLifecycleProjectId: proves identity via registration, bounded and fail-closed', async () => {
+  const client = registryClient({ registeredSlugs: ['hermes'] });
+
+  assert.equal(await resolveRegisteredLifecycleProjectId('hermes', client, {}), 'hermes');
+  assert.equal(await resolveRegisteredLifecycleProjectId('ghost', client, {}), null);
+  // Malformed slugs are rejected before any query runs.
+  const before = client.calls.length;
+  assert.equal(await resolveRegisteredLifecycleProjectId('bad slug!', client, {}), null);
+  assert.equal(await resolveRegisteredLifecycleProjectId('', client, {}), null);
+  assert.equal(client.calls.length, before);
+});
+
+test('recent-work: a registry read failure fails closed rather than guessing identity', async () => {
+  const calls: Array<{ sql: string }> = [];
+  const client = {
+    async query(sql: string) {
+      calls.push({ sql });
+      if (/FROM projects/i.test(sql)) throw new Error('registry unavailable');
+      return { rows: [] };
+    },
+  };
+
+  const result = await readRecentWork({ projectSlug: 'hermes' }, { client, env: {} });
+
+  assert.equal(result.state, 'unavailable');
+  if (result.state !== 'unavailable') return;
+  assert.equal(result.entries.length, 0);
+  assert.equal(calls.some((c) => /FROM nous_events/i.test(c.sql)), false);
 });
