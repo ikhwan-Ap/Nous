@@ -159,3 +159,63 @@ export function projectionAgeState(
   if (isNaN(age)) return 'unknown';
   return age <= PROJECTION_STALE_MS ? 'fresh' : 'stale';
 }
+
+/**
+ * Lifecycle workspace projection checklist entry shape as projected to consumers.
+ */
+export interface WorkspaceChecklistEntry {
+  planId: string;
+  planVersion: string;
+  acceptanceId: string;
+  requirementId: string;
+  required: boolean;
+  verificationOwner: 'agent_verifiable' | 'operator_required';
+  status: string;
+  closure: 'open' | 'candidate';
+  closureReason: string;
+  candidateEvidenceRefs?: Array<{ uri: string; trust: string; freshness: string; durable: boolean; maySupportCurrentState: boolean }>;
+  isCandidate: boolean;
+  isVerified: boolean;
+}
+
+export interface WorkspaceProjectionPayload {
+  project: { slug: string; id: string };
+  cursor: { lastEventId: string; updatedAt: string | null };
+  tasks: Array<Record<string, unknown>>;
+  dependsOn: Array<Record<string, unknown>>;
+  checklist: Array<{
+    planId: string;
+    planVersion: string;
+    acceptanceId: string;
+    requirementId: string;
+    required: boolean;
+    verificationOwner: 'agent_verifiable' | 'operator_required';
+    status: string;
+    closure: 'open' | 'candidate';
+    closureReason: string;
+    candidateEvidenceRefs?: Array<{ uri: string; trust: string; freshness: string; durable: boolean; maySupportCurrentState: boolean }>;
+  }>;
+  truncation: {
+    plans: { truncated: boolean; omitted: number };
+    tasks: { truncated: boolean; omitted: number };
+    dependsOn: { truncated: boolean; omitted: number };
+    checklist: { truncated: boolean; omitted: number };
+  };
+  capabilities: {
+    orchestrationSubmission:
+      | { state: 'ready'; plans: Array<{ planId: string; planVersion: string; runId: string; generation: number }> }
+      | { state: 'unavailable'; reason: string };
+    evidenceExistence: { state: 'unavailable'; reason: string };
+  };
+}
+
+export function mapWorkspaceProjectionToChecklist(
+  projection: WorkspaceProjectionPayload,
+): WorkspaceChecklistEntry[] {
+  return projection.checklist.map((item) => ({
+    ...item,
+    isCandidate: item.closure === 'candidate',
+    // Candidate closure is NEVER accepted/verified closed: evidence existence is unverified.
+    isVerified: false,
+  }));
+}

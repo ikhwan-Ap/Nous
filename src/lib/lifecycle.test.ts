@@ -6,6 +6,7 @@ import {
   switchProjectWithConfirm,
   resolveProjectId,
   projectionAgeState,
+  mapWorkspaceProjectionToChecklist,
 } from './lifecycle';
 
 const ready = (open: Array<{ taskId: string; status: string }>) => ({
@@ -180,4 +181,59 @@ test('projection age within threshold reports fresh', () => {
 
 test('projection age with no timestamp reports unknown', () => {
   assert.equal(projectionAgeState(null, new Date('2026-08-18T12:00:00Z')), 'unknown');
+});
+
+// --- Canonical lifecycle workspace projection contract mapping ---
+
+test('mapWorkspaceProjectionToChecklist items correctly handles candidate and open closures', () => {
+  const projection: import('./lifecycle').WorkspaceProjectionPayload = {
+    project: { slug: 'nous', id: 'lifecycle-proj-nous' },
+    cursor: { lastEventId: '12', updatedAt: '2026-08-24T00:00:00.000Z' },
+    tasks: [],
+    dependsOn: [],
+    checklist: [
+      {
+        planId: 'plan-1',
+        planVersion: 'v1',
+        acceptanceId: 'check-1',
+        requirementId: 'req-1',
+        required: true,
+        verificationOwner: 'agent_verifiable',
+        status: 'verified',
+        closure: 'candidate',
+        closureReason: 'evidence_body_existence_not_persisted',
+        candidateEvidenceRefs: [{ uri: 'artifact://verified-1', trust: 'artifact', freshness: 'current', durable: true, maySupportCurrentState: true }],
+      },
+      {
+        planId: 'plan-1',
+        planVersion: 'v1',
+        acceptanceId: 'check-2',
+        requirementId: 'req-1',
+        required: true,
+        verificationOwner: 'operator_required',
+        status: 'open',
+        closure: 'open',
+        closureReason: 'criterion_not_verified',
+      },
+    ],
+    truncation: {
+      plans: { truncated: false, omitted: 0 },
+      tasks: { truncated: false, omitted: 0 },
+      dependsOn: { truncated: false, omitted: 0 },
+      checklist: { truncated: false, omitted: 0 },
+    },
+    capabilities: {
+      orchestrationSubmission: { state: 'ready', plans: [] },
+      evidenceExistence: { state: 'unavailable', reason: 'evidence_body_existence_not_persisted' },
+    },
+  };
+
+  const checklistItems = mapWorkspaceProjectionToChecklist(projection);
+  assert.equal(checklistItems.length, 2);
+  assert.equal(checklistItems[0].acceptanceId, 'check-1');
+  assert.equal(checklistItems[0].isCandidate, true);
+  assert.equal(checklistItems[0].isVerified, false); // candidate is NOT verified acceptance
+  assert.equal(checklistItems[1].acceptanceId, 'check-2');
+  assert.equal(checklistItems[1].isCandidate, false);
+  assert.equal(checklistItems[1].isVerified, false);
 });
