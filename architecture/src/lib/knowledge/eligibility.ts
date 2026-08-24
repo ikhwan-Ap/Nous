@@ -180,6 +180,17 @@ function validRecheck(value: unknown): value is EvidenceRecheckReceipt {
 }
 
 /**
+ * The same closed metadata gate `classifyK1Eligibility` applies, exported so a
+ * producer can refuse a malformed request BEFORE it spends a database read.
+ * Sharing the one definition keeps the pre-query guard and the final gate from
+ * drifting apart; the gate below still re-validates, so this is defence in
+ * depth rather than a trusted shortcut.
+ */
+export function isAcceptedEvidenceMetadata(value: unknown): value is AcceptedEvidenceMetadata {
+  return validMetadata(value);
+}
+
+/**
  * Deterministic K1 eligibility decision over verified evidence metadata and an
  * already-computed recheck receipt. Emits a bounded host-dispatch intent only
  * when the source is eligible AND the recheck verdict is a clean `verified`
