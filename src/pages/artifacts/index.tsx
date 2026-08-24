@@ -1,34 +1,49 @@
-// Artifacts Page — contract-first artifact registry (read-only)
+// Evidence Page — contract-first artifact registry (read-only)
 //
 // Reads the LIVE artifact API surface:
 //   GET /api/artifacts?projectSlug=…&type=…&state=…&limit=…
 //   GET /api/artifacts/:id            (server-scoped to the active project)
 //
+// Layout: a dense ledger where each row discloses its own detail INLINE, so an
+// operator auditing evidence never loses the surrounding rows to an overlay.
+//
 // The detail mapper (architecture/src/lib/persistence/artifact-query.ts)
-// returns url:null and promotedAt:null (no such columns) and, when the
-// artifact is content-backed, exposes digestAlgorithm/digestAlgorithmVersion
-// from the artifact_content_identity join. The version-lineage edge is NOT
-// selected by the detail SQL, so lineage is never invented here.
+// returns url:null and promotedAt:null (no such columns) and, when the artifact
+// is content-backed, exposes digestAlgorithm/digestAlgorithmVersion from the
+// artifact_content_identity join. The version-lineage edge is NOT selected by
+// the detail SQL, so lineage is never invented here. All presentation rules
+// live in ./evidence-model, where they are unit-tested.
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useId } from 'react';
 import { fetchWithAuth, withProjectSlug, describeApiFailure } from '@/lib/api';
 import { artifactSelection } from '@/lib/inspector-selection';
 import { useAuthStore } from '@/stores/authStore';
 import { useLayoutStore } from '@/stores/layoutStore';
 import type { ArtifactListItem, ArtifactDetail } from '@/types';
-import { StatusBadge } from '@/components/shared/StatusBadge';
+import { MaterialSymbol } from '@/components/shared/MaterialSymbol';
+import { SolidBadge } from '@/components/shared/SolidBadge';
 import { ErrorAlert } from '@/components/shared/ErrorAlert';
 import { LoadingSkeleton } from '@/components/shared/LoadingSkeleton';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import {
+  DASH,
+  LIST_LIMIT,
+  UNAVAILABLE_CAPABILITIES,
+  detailFacts,
+  formatBytes,
+  formatDate,
+  historyEntries,
+  lineageNote,
+  retentionInfo,
+  shortDigest,
+  shortId,
+  stateIcon,
+  stateVariant,
+  summarise,
+  type RetentionTone,
+} from './evidence-model';
 
 // Local detail shape: the frontend ArtifactDetail type predates the
 // content-identity join. These fields arrive from the live detail endpoint but
@@ -43,61 +58,29 @@ type ArtifactDetailWithContent = ArtifactDetail & {
 // All-option must use a distinct non-empty sentinel (see alerts/index.tsx).
 const ALL = 'all';
 
-const typeOptions = [ALL, 'executor_pool', 'worker_evidence', 'patch_backup', 'canonical_pointer'];
-const stateOptions = [ALL, 'generated', 'verified', 'active', 'promoted', 'released', 'superseded', 'archived', 'expired', 'stale'];
+// Only values the backend actually writes are offered. A filter that can never
+// match reads as "no evidence exists" when it really means "never written".
+const typeOptions = [ALL, 'canonical_pointer', 'patch_backup'];
+const stateOptions = [ALL, 'generated', 'promoted', 'superseded', 'archived', 'expired'];
 
-const EM_DASH = '—';
-const LIST_LIMIT = 100;
-
-function formatBytes(bytes: number | null | undefined) {
-  if (bytes == null) return EM_DASH;
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function retentionLabel(until: string | null | undefined) {
-  if (!until) return EM_DASH;
-  const d = new Date(until);
-  const ms = d.getTime();
-  // Guard against a malformed timestamp: NaN must render as unavailable, never
-  // "NaNd left".
-  if (!Number.isFinite(ms)) return EM_DASH;
-  const now = Date.now();
-  const diff = ms - now;
-  if (diff < 0) return 'EXPIRED';
-  const days = Math.ceil(diff / (1000 * 60 * 60 * 24));
-  return `${days}d left`;
-}
-
-// Mirrors StatusBadge's variant union without importing the shared type, so
-// the result is compile-checked against the exact literals StatusBadge accepts.
-type BadgeVariant = 'success' | 'warning' | 'error' | 'info' | 'neutral' | 'active' | 'inactive';
-
-function getStateVariant(state: string): BadgeVariant {
-  switch (state) {
-    case 'generated': return 'info';
-    case 'verified':
-    case 'active':
-    case 'released': return 'success';
-    case 'promoted': return 'success';
-    case 'superseded': return 'neutral';
-    case 'archived': return 'neutral';
-    case 'expired': return 'error';
-    case 'stale': return 'warning';
-    default: return 'neutral';
-  }
-}
-
-// superseded is retired (E1-b), promoted is current — visually distinct without
-// inventing a lineage edge the endpoint does not expose.
-function lineageNote(state: string | undefined | null): string | null {
-  if (state === 'superseded') return 'Retired predecessor version';
-  if (state === 'promoted') return 'Current version';
-  return null;
-}
+const RETENTION_TONE: Record<RetentionTone, string> = {
+  danger: 'text-red-600 dark:text-red-400 font-medium',
+  warning: 'text-amber-600 dark:text-amber-400 font-medium',
+  neutral: 'text-muted-foreground',
+  none: 'text-muted-foreground',
+};
 
 type QueryStatus = 'idle' | 'loading' | 'succeeded' | 'failed';
+
+/** One label/value pair in the expanded detail grid. */
+function Fact({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</dt>
+      <dd className={`mt-0.5 text-[13px] text-foreground ${mono ? 'font-mono break-all' : ''}`}>{value}</dd>
+    </div>
+  );
+}
 
 export function ArtifactsPage() {
   const activeProject = useAuthStore((s) => s.activeProject);
@@ -108,12 +91,11 @@ export function ArtifactsPage() {
   const [detailLoading, setDetailLoading] = useState(false);
   // Dismissible presentation of the list error. The authoritative queryStatus
   // is separate so dismissing the banner cannot collapse a failed-but-empty
-  // response into a legitimate "No artifacts found".
+  // response into a legitimate "No evidence found".
   const [error, setError] = useState('');
   const [detailError, setDetailError] = useState('');
   const [filterType, setFilterType] = useState(ALL);
   const [filterState, setFilterState] = useState(ALL);
-  const [showDetail, setShowDetail] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Generation counter: bumped on project change AND on every openDetail call.
   // An in-flight fetch whose generation no longer matches is dropped, so a slow
@@ -123,6 +105,8 @@ export function ArtifactsPage() {
   // AbortController for the list fetch: a slow response from a prior
   // project/filter must not overwrite the current view after a switch.
   const listAbortRef = useRef<AbortController | null>(null);
+  // Stable prefix so each row's disclosure button can point at its own region.
+  const panelPrefix = useId();
 
   const loadArtifacts = useCallback(async () => {
     // Abort any in-flight list request before issuing a new one.
@@ -151,7 +135,7 @@ export function ArtifactsPage() {
       setQueryStatus('failed');
       // Preserve prior valid artifacts on a transient error; do not clear.
     } finally {
-      if (!controller.signal.aborted) setQueryStatus((s) => s === 'loading' ? 'idle' : s);
+      if (!controller.signal.aborted) setQueryStatus((s) => (s === 'loading' ? 'idle' : s));
     }
   }, [activeProject, filterType, filterState]);
 
@@ -161,7 +145,7 @@ export function ArtifactsPage() {
   }, [loadArtifacts]);
 
   // Reset list, detail, and selection on project change. The list must be
-  // cleared too, not just the detail: the catch below deliberately preserves
+  // cleared too, not just the detail: the catch above deliberately preserves
   // prior rows through a transient failure, so leaving them in place across a
   // switch would render project A's artifacts under project B whenever B's
   // fetch fails. Rows and their query verdict are dropped together, so an empty
@@ -171,7 +155,6 @@ export function ArtifactsPage() {
     setArtifacts([]);
     setQueryStatus('loading');
     setDetail(null);
-    setShowDetail(false);
     setDetailError('');
     setSelectedId(null);
     detailGenRef.current += 1;
@@ -190,7 +173,6 @@ export function ArtifactsPage() {
     setDetailError('');
     setDetail(null);
     setSelectedId(id);
-    setShowDetail(true);
     setSelection(artifactSelection(artifact, activeProject));
     try {
       const d = await fetchWithAuth<ArtifactDetailWithContent>(
@@ -204,7 +186,7 @@ export function ArtifactsPage() {
       setSelection(artifactSelection(d, activeProject));
     } catch (err: unknown) {
       if (detailGenRef.current !== gen) return;
-      // A detail failure is a LOCAL panel failure; it must not erase or pollute
+      // A detail failure is a LOCAL row failure; it must not erase or pollute
       // the list, which still holds its own valid data. The list-derived
       // selection stays: those rows came from the list and are still true.
       setDetailError(describeApiFailure(err));
@@ -214,46 +196,71 @@ export function ArtifactsPage() {
     }
   }, [activeProject, setSelection]);
 
-  const closeDetail = () => {
-    setShowDetail(false);
+  const collapseDetail = useCallback(() => {
+    detailGenRef.current += 1;
     setDetail(null);
     setDetailError('');
+    setDetailLoading(false);
     setSelectedId(null);
     setSelection(null);
-  };
+  }, [setSelection]);
+
+  const toggleRow = useCallback((artifact: ArtifactListItem) => {
+    if (selectedId === artifact.id) collapseDetail();
+    else openDetail(artifact);
+  }, [selectedId, collapseDetail, openDetail]);
 
   // --- Loading: distinct from empty/unavailable/error ---
   if (queryStatus === 'loading') return <LoadingSkeleton type="card" count={3} />;
 
   const failed = queryStatus === 'failed';
-  const note = lineageNote;
+  const summary = summarise(artifacts);
+  const COLUMNS = 8;
 
   return (
-    <div className="space-y-6">
-      {/* Counts are the BOUNDED slice (limit=100), not a complete total, so the
-          line says "shown" rather than implying a registry-wide figure. */}
-      <div>
-        <h1 className="text-base font-medium text-foreground">Evidence</h1>
-        <p className="mt-1 text-[13px] text-muted-foreground">
-          {artifacts.length} shown · {artifacts.filter((a) => a.lifecycleState === 'generated').length} generated ·{' '}
-          {artifacts.filter((a) => a.lifecycleState === 'promoted').length} promoted ·{' '}
-          {artifacts.filter((a) => a.lifecycleState === 'expired').length} expired
-        </p>
-      </div>
+    <div className="space-y-5">
+      {/* Header. Counts describe the BOUNDED slice, never a registry total. */}
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="flex items-center gap-2 text-base font-medium text-foreground">
+            <MaterialSymbol name="inventory_2" size={18} className="text-muted-foreground" />
+            Evidence
+          </h1>
+          <p className="mt-1 text-[13px] text-muted-foreground">
+            Immutable artifact registry for{' '}
+            <span className="font-mono text-foreground">{activeProject || DASH}</span>. Read-only —
+            no lifecycle action is exposed by this endpoint.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {summary.states.map((s) => (
+            <SolidBadge key={s.state} variant={s.variant} className="gap-1">
+              <MaterialSymbol name={s.icon} size={12} />
+              {s.count} {s.state}
+            </SolidBadge>
+          ))}
+          {summary.expiringSoon > 0 && (
+            <SolidBadge variant="warning" className="gap-1">
+              <MaterialSymbol name="schedule" size={12} />
+              {summary.expiringSoon} expiring soon
+            </SolidBadge>
+          )}
+        </div>
+      </header>
 
       {/* Unavailable / error banner (dismissible; queryStatus stays authoritative) */}
-      {error && (
-        <ErrorAlert message={error} onDismiss={() => setError('')} />
-      )}
+      {error && <ErrorAlert message={error} onDismiss={() => setError('')} />}
 
       {/* Filters */}
-      <Card>
-        <CardContent className="pt-6">
-          <div className="flex flex-wrap gap-3 items-end">
+      <Card className="py-4">
+        <CardContent className="px-4">
+          <div className="flex flex-wrap items-end gap-3">
             <div className="w-[180px]">
-              <label className="text-xs mb-1 block">Type</label>
+              <label className="mb-1 block text-xs text-muted-foreground" htmlFor="evidence-type">
+                Type
+              </label>
               <Select value={filterType} onValueChange={(v) => setFilterType(v)}>
-                <SelectTrigger>
+                <SelectTrigger id="evidence-type">
                   <SelectValue placeholder="All types" />
                 </SelectTrigger>
                 <SelectContent>
@@ -266,9 +273,11 @@ export function ArtifactsPage() {
               </Select>
             </div>
             <div className="w-[180px]">
-              <label className="text-xs mb-1 block">State</label>
+              <label className="mb-1 block text-xs text-muted-foreground" htmlFor="evidence-state">
+                State
+              </label>
               <Select value={filterState} onValueChange={(v) => setFilterState(v)}>
-                <SelectTrigger>
+                <SelectTrigger id="evidence-state">
                   <SelectValue placeholder="All states" />
                 </SelectTrigger>
                 <SelectContent>
@@ -280,229 +289,245 @@ export function ArtifactsPage() {
                 </SelectContent>
               </Select>
             </div>
-            <Button variant="ghost" size="sm" onClick={loadArtifacts}>
+            <Button variant="outline" size="sm" onClick={loadArtifacts}>
               Reload
             </Button>
-            <span className="text-xs text-muted-foreground">
-              Project: {activeProject || EM_DASH}
-            </span>
+            <p className="ml-auto max-w-[26rem] text-[11px] leading-relaxed text-muted-foreground">
+              Showing the first {LIST_LIMIT} records — a bounded slice, not a registry total. This
+              endpoint exposes no pagination.
+            </p>
           </div>
         </CardContent>
       </Card>
 
-      {/* Table */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Artifact Registry</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <p className="text-sm text-muted-foreground mb-4">
-            Showing the first {LIST_LIMIT} artifacts (bounded slice; no pagination is exposed by this
-            endpoint). Registry states are generated, promoted, released, superseded, or expired. A
-            superseded version is a retired predecessor — the version-lineage edge is not exposed
-            here. Retention marks eligible records expired; the separate payload janitor removes only
-            contained, unreferenced files.
-          </p>
-          <div className="overflow-x-auto">
-            <table
-              aria-label="Artifact registry"
-              className="w-full text-sm"
-            >
-              <thead>
-                <tr className="border-b">
-                  <th className="text-left p-2">ID</th>
-                  <th className="text-left p-2">Type</th>
-                  <th className="text-left p-2">State</th>
-                  <th className="text-left p-2">Lineage</th>
-                  <th className="text-left p-2">Job</th>
-                  <th className="text-left p-2">Size</th>
-                  <th className="text-left p-2">Retention</th>
-                  <th className="text-left p-2">Created</th>
-                  <th className="p-2"><span className="sr-only">Actions</span></th>
+      {/* Ledger */}
+      <Card className="overflow-hidden py-0">
+        <div className="overflow-x-auto">
+          <table aria-label="Evidence ledger" className="w-full text-sm">
+            <caption className="sr-only">
+              Artifact registry for the active project. Each row expands in place to show its
+              recorded detail and lifecycle history.
+            </caption>
+            <thead>
+              <tr className="border-b bg-muted/40 text-[11px] uppercase tracking-wide text-muted-foreground">
+                <th scope="col" className="w-8 p-0" />
+                <th scope="col" className="p-2 pl-1 text-left font-medium">ID</th>
+                <th scope="col" className="p-2 text-left font-medium">Type</th>
+                <th scope="col" className="p-2 text-left font-medium">State</th>
+                <th scope="col" className="p-2 text-left font-medium">Digest</th>
+                <th scope="col" className="p-2 text-right font-medium">Size</th>
+                <th scope="col" className="p-2 text-left font-medium">Retention</th>
+                <th scope="col" className="p-2 text-left font-medium">Created</th>
+              </tr>
+            </thead>
+            <tbody>
+              {artifacts.length === 0 ? (
+                <tr>
+                  <td colSpan={COLUMNS} className="p-10 text-center">
+                    <MaterialSymbol
+                      name={failed ? 'cancel' : 'inventory_2'}
+                      size={28}
+                      className="mx-auto mb-2 text-muted-foreground/50"
+                    />
+                    <p className="text-sm font-medium text-foreground">
+                      {failed ? 'Evidence unavailable' : 'No evidence recorded'}
+                    </p>
+                    <p className="mt-1 text-[13px] text-muted-foreground">
+                      {failed
+                        ? 'The registry could not be read. The list above is not a verdict on what exists.'
+                        : 'No artifact matches the current filters for this project.'}
+                    </p>
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {artifacts.length === 0 ? (
-                  <tr>
-                    <td colSpan={9} className="text-center text-muted-foreground p-4">
-                      {failed ? 'Unavailable' : 'No artifacts found'}
-                    </td>
-                  </tr>
-                ) : (
-                  artifacts.map((art) => {
-                    const isSelected = selectedId === art.id;
-                    return (
-                      <tr
-                        key={art.id}
-                        className={`border-b hover:bg-muted/50 ${isSelected ? 'bg-muted/60' : ''}`}
-                      >
-                        <td className="p-2 font-mono text-xs">{art.id.slice(0, 12)}…</td>
-                        <td className="p-2">
-                          <StatusBadge status={art.artifactType} variant="neutral" />
-                        </td>
-                        <td className="p-2">
-                          <StatusBadge
-                            status={art.lifecycleState}
-                            variant={getStateVariant(art.lifecycleState)}
-                          />
-                        </td>
-                        <td className="p-2 text-xs">{note(art.lifecycleState) || EM_DASH}</td>
-                        <td className="p-2 text-xs">
-                          {art.jobId ? art.jobId.slice(0, 8) + '…' : EM_DASH}
-                        </td>
-                        <td className="p-2 text-xs">{formatBytes(art.sizeBytes)}</td>
-                        <td className="p-2 text-xs">{retentionLabel(art.retentionUntil)}</td>
-                        <td className="p-2 text-xs">
-                          {art.createdAt ? new Date(art.createdAt).toLocaleDateString() : EM_DASH}
-                        </td>
-                        <td className="p-2">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            aria-label={`View artifact ${art.id}`}
-                            onClick={() => openDetail(art)}
+              ) : (
+                artifacts.map((art) => {
+                  const isOpen = selectedId === art.id;
+                  const retention = retentionInfo(art.retentionUntil);
+                  const note = lineageNote(art.lifecycleState);
+                  const panelId = `${panelPrefix}-${art.id}`;
+                  return [
+                    <tr
+                      key={art.id}
+                      className={`border-b transition-colors ${isOpen ? 'bg-muted/60' : 'hover:bg-muted/30'}`}
+                    >
+                      <td className="p-0 pl-1 align-middle">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 w-7 p-0 text-muted-foreground"
+                          aria-expanded={isOpen}
+                          aria-controls={panelId}
+                          aria-label={`${isOpen ? 'Hide' : 'View'} details for artifact ${art.id}`}
+                          onClick={() => toggleRow(art)}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`inline-block transition-transform ${isOpen ? 'rotate-90' : ''}`}
                           >
-                            View
-                          </Button>
+                            ›
+                          </span>
+                        </Button>
+                      </td>
+                      <td className="p-2 pl-1 font-mono text-xs text-foreground">{shortId(art.id)}</td>
+                      <td className="p-2 text-xs text-muted-foreground">{art.artifactType || DASH}</td>
+                      <td className="p-2">
+                        <SolidBadge variant={stateVariant(art.lifecycleState)} className="gap-1">
+                          <MaterialSymbol name={stateIcon(art.lifecycleState)} size={12} />
+                          {art.lifecycleState}
+                        </SolidBadge>
+                        {note && <span className="ml-2 text-[11px] text-muted-foreground">{note}</span>}
+                      </td>
+                      <td className="p-2 font-mono text-xs text-muted-foreground">
+                        {shortDigest(art.digest)}
+                      </td>
+                      <td className="p-2 text-right text-xs tabular-nums text-muted-foreground">
+                        {formatBytes(art.sizeBytes)}
+                      </td>
+                      <td className={`p-2 text-xs ${RETENTION_TONE[retention.tone]}`}>
+                        {retention.label}
+                      </td>
+                      <td className="p-2 text-xs text-muted-foreground">{formatDate(art.createdAt)}</td>
+                    </tr>,
+                    isOpen && (
+                      // The detail is a row INSIDE the table, spanning every
+                      // column, so opening it never covers the ledger.
+                      <tr key={`${art.id}-detail`} className="border-b bg-muted/20">
+                        <td colSpan={COLUMNS} className="p-0">
+                          <div id={panelId} className="border-l-2 border-primary/60 px-4 py-4">
+                            {detailLoading ? (
+                              <LoadingSkeleton type="card" count={1} />
+                            ) : detailError ? (
+                              <ErrorAlert
+                                title="Detail unavailable"
+                                message={detailError}
+                              />
+                            ) : detail && detail.id === art.id ? (
+                              <DetailBody detail={detail} />
+                            ) : null}
+                          </div>
                         </td>
                       </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </CardContent>
+                    ),
+                  ];
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       </Card>
 
-      {/* Detail Dialog (Radix: role=dialog, focus trap, Esc-to-close) */}
-      <Dialog open={showDetail} onOpenChange={(open) => { if (!open) closeDetail(); }}>
-        <DialogContent
-          className="max-w-4xl max-h-[90vh] overflow-auto"
-          aria-label="Artifact detail"
-        >
-          {/* Hoist the header (DialogTitle/DialogDescription) above the branch
-              conditionals so loading and error branches also carry an accessible
-              name. DialogDescription is rendered only when a real note exists. */}
-          <DialogHeader>
-            <DialogTitle>Artifact {detail?.id ?? selectedId ?? EM_DASH}</DialogTitle>
-            {detail && note(detail.lifecycleState) && (
-              <DialogDescription>{note(detail.lifecycleState)}</DialogDescription>
-            )}
-          </DialogHeader>
-
-          {detailLoading ? (
-            <LoadingSkeleton type="card" count={3} />
-          ) : detailError ? (
-            <ErrorAlert message={detailError} />
-          ) : detail ? (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <p className="text-xs text-muted-foreground">Type</p>
-                  <StatusBadge status={detail.artifactType} variant="neutral" />
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">State</p>
-                  <StatusBadge
-                    status={detail.lifecycleState}
-                    variant={getStateVariant(detail.lifecycleState)}
+      {/* Capabilities an evidence surface is expected to offer, and the exact
+          contract reason each is absent. Declared rather than omitted so an
+          operator can tell "not built" from "hidden behind a filter" — and
+          never illustrated with sample data. */}
+      <section aria-labelledby="evidence-unavailable" className="space-y-2">
+        <h2 id="evidence-unavailable" className="text-[13px] font-medium text-foreground">
+          Not available from this contract
+        </h2>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {UNAVAILABLE_CAPABILITIES.map((capability) => (
+            <Card key={capability.key} className="border-dashed py-3 shadow-none">
+              <CardContent className="px-4">
+                <div className="flex items-start gap-3">
+                  <MaterialSymbol
+                    name={capability.icon}
+                    size={18}
+                    className="mt-0.5 shrink-0 text-muted-foreground/60"
                   />
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">Project</p>
-                  <p>{detail.projectSlug || EM_DASH}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">Job</p>
-                  <p className="font-mono text-xs">
-                    {detail.jobId ? `${detail.jobId.slice(0, 8)}…` : EM_DASH}
-                    {detail.jobType ? ` (${detail.jobType})` : ''}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">Size</p>
-                  <p>{formatBytes(detail.sizeBytes)}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">Retention</p>
-                  <p>{retentionLabel(detail.retentionUntil)}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">Digest</p>
-                  <p className="font-mono text-xs break-all">{detail.digest || EM_DASH}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">Digest Algorithm</p>
-                  <p className="font-mono text-xs">
-                    {detail.digestAlgorithm
-                      ? `${detail.digestAlgorithm}${detail.digestAlgorithmVersion ? ` v${detail.digestAlgorithmVersion}` : ''}`
-                      : EM_DASH}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">Source Branch</p>
-                  <p className="font-mono text-xs">{detail.sourceBranch || EM_DASH}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">Source Commit</p>
-                  <p className="font-mono text-xs">{detail.sourceCommit || EM_DASH}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">Generated By</p>
-                  <p className="text-xs">{detail.generatedBy || EM_DASH}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">Promoted At</p>
-                  {/* promotedAt is always null (no column); do not invent a date. */}
-                  <p className="text-xs">{detail.promotedAt || EM_DASH}</p>
-                </div>
-              </div>
-
-              <div>
-                <p className="text-xs text-muted-foreground">Pointer Path</p>
-                <p className="font-mono text-xs break-all">{detail.path || EM_DASH}</p>
-              </div>
-
-              {detail.metadata && Object.keys(detail.metadata).length > 0 && (
-                <div>
-                  <p className="text-xs text-muted-foreground mb-1">Metadata</p>
-                  <pre className="bg-muted p-2 rounded text-xs overflow-auto max-h-40">
-                    {JSON.stringify(detail.metadata, null, 2)}
-                  </pre>
-                </div>
-              )}
-
-              {detail.events && detail.events.length > 0 && (
-                <div>
-                  <h3 className="font-semibold text-sm mb-2">Lifecycle Events</h3>
-                  <div className="space-y-2">
-                    {detail.events.map((evt, i) => (
-                      <div key={i} className="border-l-2 border-muted pl-3 py-1">
-                        <div className="text-xs text-muted-foreground">
-                          {evt.createdAt ? new Date(evt.createdAt).toLocaleString() : EM_DASH}
-                        </div>
-                        <div className="flex items-center gap-2 mt-1">
-                          <StatusBadge status={evt.eventType} variant="neutral" />
-                          {(evt.fromState || evt.toState) && (
-                            <span className="text-xs">
-                              {evt.fromState || EM_DASH} → {evt.toState || EM_DASH}
-                            </span>
-                          )}
-                        </div>
-                        {evt.reason && <p className="text-xs mt-1">{evt.reason}</p>}
-                      </div>
-                    ))}
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[13px] font-medium text-foreground">
+                        {capability.title}
+                      </span>
+                      <SolidBadge variant="neutral">Unavailable</SolidBadge>
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      {capability.reason}
+                    </p>
                   </div>
                 </div>
-              )}
-            </div>
-          ) : null}
-          <div className="flex justify-end pt-2">
-            <Button variant="ghost" onClick={closeDetail}>Close</Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/** The expanded body for one artifact: recorded facts plus lifecycle history. */
+function DetailBody({ detail }: { detail: ArtifactDetailWithContent }) {
+  const facts = detailFacts(detail);
+  const history = historyEntries(detail.events);
+  const note = lineageNote(detail.lifecycleState);
+
+  return (
+    <div className="space-y-4">
+      {note && (
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <MaterialSymbol name={stateIcon(detail.lifecycleState)} size={14} />
+          {note} — the registry state alone shows currency; the lineage edge linking versions is not
+          exposed by this endpoint.
+        </p>
+      )}
+
+      {facts.length > 0 && (
+        <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
+          {facts
+            .filter((f) => !f.wide)
+            .map((fact) => (
+              <Fact key={fact.label} label={fact.label} value={fact.value} mono={fact.mono} />
+            ))}
+          {facts
+            .filter((f) => f.wide)
+            .map((fact) => (
+              <div key={fact.label} className="sm:col-span-2 lg:col-span-3">
+                <Fact label={fact.label} value={fact.value} mono={fact.mono} />
+              </div>
+            ))}
+        </dl>
+      )}
+
+      <div>
+        <h3 className="mb-2 text-[11px] uppercase tracking-wide text-muted-foreground">
+          Lifecycle history
+        </h3>
+        {history.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            No lifecycle event is recorded for this artifact.
+          </p>
+        ) : (
+          <ol className="space-y-2 border-l border-border pl-4">
+            {history.map((entry, i) => (
+              <li key={i} className="relative">
+                <span
+                  aria-hidden="true"
+                  className="absolute -left-[21px] top-1.5 h-2 w-2 rounded-full bg-border ring-2 ring-background"
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <SolidBadge variant={entry.variant} className="gap-1">
+                    <MaterialSymbol name={entry.icon} size={12} />
+                    {entry.eventType}
+                  </SolidBadge>
+                  {entry.transition && (
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      {entry.transition}
+                    </span>
+                  )}
+                  <span className="ml-auto text-[11px] text-muted-foreground">{entry.when}</span>
+                </div>
+                {(entry.actor || entry.reason) && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {entry.actor && <span className="font-medium">{entry.actor}</span>}
+                    {entry.actor && entry.reason && ' · '}
+                    {entry.reason}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
     </div>
   );
 }
