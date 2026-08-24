@@ -22,6 +22,7 @@ import {
   verifyAppliedSchema,
 } from '../../../../scripts/acceptance/run-acceptance.js';
 import { childStdio } from '../../../../scripts/acceptance/local-pg.js';
+import { KNOWLEDGE_CAPSULE_IDENTITY_COLUMNS } from '../../lib/knowledge/capsule-persistence.js';
 
 test('acceptance harness is local-only and has no Docker dependency', () => {
   const guard = readFileSync(new URL('../../../../scripts/acceptance/guard.ts', import.meta.url), 'utf8');
@@ -337,8 +338,19 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   //     idempotency anchor for (project, operation). It is a separate table
   //     rather than new artifact_registry columns precisely so a reserved row
   //     can never be mistaken for a promoted artifact.
+  //
+  // 24 as of 2026-09-03_knowledge_capsule_identity.sql, which CREATEs
+  // knowledge_capsule_identity. It is migration-created, not a bootstrap
+  // constant, and it fails at runtime rather than at readback: the K2 fenced
+  // write is one INSERT ... SELECT against knowledge_jobs, so the first
+  // dispatch dies on `relation does not exist`. It earns its own slot rather
+  // than riding on knowledge_jobs because it is a DIFFERENT identity — a job
+  // answers "who may work on this", a capsule row answers "what was actually
+  // sent" — and it is keyed strictly finer, by (project, job, operation).
+  // Without it no result arriving after a crash or takeover can be matched
+  // back to the capsule that requested it.
   assert.ok(
-    APPLIED_SCHEMA_MANIFEST.tables.length <= 23,
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 24,
     `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
   );
   // These tables are migration-created and transaction-critical; naming them
@@ -351,9 +363,62 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
     'knowledge_jobs',
     'knowledge_job_cursor',
     'evidence_publication_reservations',
+    'knowledge_capsule_identity',
   ]) {
     assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes(table), table);
   }
+});
+
+test('the K2 capsule identity manifest names the exact durable table and its lease fence', () => {
+  // The durable surface is frozen at thirteen columns by
+  // KNOWLEDGE_CAPSULE_IDENTITY_COLUMNS, and the acceptance suite asserts the
+  // APPLIED table against that list. This guard is the half that needs no
+  // database: it proves the manifest names the table and the four fence
+  // columns, so a no-op migration cannot pass readback while supersession
+  // control and straggler rejection silently stop being enforceable.
+  assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes('knowledge_capsule_identity'));
+  const columns = APPLIED_SCHEMA_MANIFEST.columns
+    .filter((c) => c.table === 'knowledge_capsule_identity')
+    .map((c) => c.column)
+    .sort();
+  assert.deepEqual(columns, [
+    'attempt', 'capsule_digest', 'capsule_id', 'generation',
+    'lease_epoch', 'lease_id', 'operation_id',
+  ]);
+  // Every manifest column must be a real column of the frozen durable surface.
+  for (const column of columns) {
+    assert.ok(
+      (KNOWLEDGE_CAPSULE_IDENTITY_COLUMNS as readonly string[]).includes(column),
+      `${column} is not part of the frozen capsule identity surface`,
+    );
+  }
+  // The frozen surface itself carries no raw sink, whatever a column is named.
+  assert.equal(KNOWLEDGE_CAPSULE_IDENTITY_COLUMNS.length, 13);
+  for (const column of KNOWLEDGE_CAPSULE_IDENTITY_COLUMNS) {
+    assert.doesNotMatch(
+      column,
+      /prompt|transcript|stdout|stderr|body|result|proposal|statement|provider|account|model|credential|secret|token|password|path|payload/i,
+      `column ${column} names a forbidden raw sink`,
+    );
+  }
+});
+
+test('the K2 capsule identity migration is forward-only and owns no raw sink', () => {
+  const sql = readFileSync(
+    new URL('../../../../architecture/db/migrations/2026-09-03_knowledge_capsule_identity.sql', import.meta.url),
+    'utf8',
+  );
+  // Forward-only: it CREATEs and additively ALTERs, and drops nothing durable.
+  // (DROP TRIGGER IF EXISTS before CREATE TRIGGER is the established
+  // re-runnable idiom and is not a durable drop.)
+  assert.doesNotMatch(sql, /DROP\s+TABLE|DROP\s+COLUMN|ALTER\s+COLUMN|TRUNCATE/i);
+  // Cross-project isolation is structural, by composite FK — not a convention.
+  assert.match(sql, /FOREIGN KEY \(job_id, project_id\) REFERENCES knowledge_jobs\(job_id, project_id\)/);
+  // The identity/fence rules are enforced by the database, not only the adapter.
+  assert.match(sql, /knowledge_capsule_identity_forward_only/);
+  assert.match(sql, /attempt <= OLD\.attempt/);
+  // No durable column may be a raw sink.
+  assert.doesNotMatch(sql, /^\s*(?:capsule_body|source_body|prompt|transcript|result|proposals?|statement|provider|model|payload|path)\s/im);
 });
 
 test('applied-schema manifest includes Graphify prepared-receipt columns and not bootstrap-only nous_events fields', () => {

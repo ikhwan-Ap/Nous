@@ -65,6 +65,7 @@ export const POSTGRES_SUITES = [
   'architecture/src/lib/lifecycle/__tests__/decision-invalidation-visibility.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/ledger-worker-visibility.acceptance.test.ts',
   'architecture/src/lib/knowledge/__tests__/knowledge-job-persistence.acceptance.test.ts',
+  'architecture/src/lib/knowledge/__tests__/knowledge-capsule-identity.acceptance.test.ts',
   'architecture/src/lib/evidence/__tests__/evidence-publication-persistence.acceptance.test.ts',
   // H0 canonical-execution resolver. The sibling logic suite asserts SQL text
   // against fake rows; only a real server can prove that the generation-scoped
