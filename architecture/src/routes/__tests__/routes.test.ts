@@ -18,6 +18,7 @@ import { routeBrowser } from '../browser-routes.js';
 import { routeBrowserTasks } from '../browser-tasks-routes.js';
 import { routeEvents } from '../events-routes.js';
 import { nousBus } from '../../lib/events/bus.js';
+import { createSessionProjectBindingStore } from '../../lib/server/session-project-binding.js';
 
 const sourceRoot = join(import.meta.dirname, '..');
 
@@ -36,7 +37,9 @@ test('server initializes browser tasks schema once before reconciliation', () =>
 test('server SSE route is behind existing auth prefixes and generic 500s stay bounded', () => {
   const source = readFileSync(join(sourceRoot, '..', 'server.ts'), 'utf8');
   assert.match(source, /PROTECTED_PREFIXES = \[[^\]]*\/api\/events/);
-  assert.match(source, /cleanupOldSelections\([^)]*activeProjectSlug/);
+  // Startup serves no request, so it has no session: it must scope cleanup to
+  // the configured project identity and never invent one.
+  assert.match(source, /cleanupOldSelections\([^)]*configuredProjectSlug/);
   assert.doesNotMatch(source, /cleanupOldSelections\([^)]*\|\| 'nous'/);
   const catchIdx = source.indexOf("})().catch((err) => {");
   assert.ok(catchIdx > 0);
@@ -299,15 +302,16 @@ test('routes: project intel graphify status and build preserve responses', async
 });
 
 test('routes: governance health and project handlers preserve responses', async () => {
-  let activeProjectSlug = 'nous';
+  // The active project is bound per session, not per process: this context
+  // carries the same bounded store the server wires in.
+  const sessionBindings = createSessionProjectBindingStore();
   const ctx = {
     allowedOrigins: [],
-    databaseUrl: 'postgres://local',
+    databaseUrl: '',
     nousRoot: 'root',
     defaultProjectSlug: 'nous',
     maxBodyBytes: 1024,
-    getActiveProjectSlug: () => activeProjectSlug,
-    setActiveProjectSlug: (slug: string) => { activeProjectSlug = slug; },
+    sessionBindings,
     projectProfile: () => ({ gates: [{ name: 'Runtime', status: 'NOT_ENABLED', level: 'r' as const, dynamic: 'runtime' }] }),
     runtimeStateSummary: () => ({ runtime: 'NOT_ENABLED', mode: 'READ_ONLY', autonomousExecution: false, writeAccess: false }),
     runtimeLabel: () => 'NOT_ENABLED',
@@ -319,6 +323,7 @@ test('routes: governance health and project handlers preserve responses', async 
     switchWorkspaceProject: async (_token: string, slug: string) => ({ activeProject: slug, activeBranch: null, eventSource: 'test' }),
     extractSessionToken: () => 's',
   };
+  const activeProjectFor = (token: string) => sessionBindings.get(token) ?? 'nous';
 
   const healthRes = new MockResponse();
   const healthHandled = await routeGovernance(mockRequest('GET', '/api/health'), healthRes as never, ctx);
@@ -331,7 +336,8 @@ test('routes: governance health and project handlers preserve responses', async 
   const switchHandled = await routeGovernance(mockRequest('POST', '/api/project', { slug: 'sample-project', confirm: true }), switchRes as never, ctx);
   assert.equal(switchHandled, true);
   assert.equal(switchRes.statusCode, 200);
-  assert.equal(activeProjectSlug, 'sample-project');
+  // The switch lands on the requesting session's binding, not a shared global.
+  assert.equal(activeProjectFor('s'), 'sample-project');
 });
 
 test('routes: dashboard smoke, shell, static, and settings handlers preserve responses', async () => {

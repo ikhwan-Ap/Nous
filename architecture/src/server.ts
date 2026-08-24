@@ -40,10 +40,18 @@ import { ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger } from '
 import { ensureBrowserSelectionsTable, cleanupOldSelections } from './lib/browser/index.js';
 import { ensureBrowserTasksTable, reconcileStaleLocks } from './lib/browser-tasks/index.js';
 import { drainAllBrowsersForShutdown } from './lib/browser/engine.js';
+import { createSessionProjectBindingStore, resolveSessionProjectSlug } from './lib/server/session-project-binding.js';
 
 const env: ServerEnv = parseServerEnv(process.env);
 
-let activeProjectSlug = env.NOUS_PROJECT_SLUG;
+/**
+ * The server's configured project. Immutable: it is the scope for requests that
+ * carry no session identity, and it is never rewritten by a project switch.
+ * A switch binds the requesting *session*, so two concurrent sessions cannot
+ * re-scope each other's reads.
+ */
+const configuredProjectSlug = env.NOUS_PROJECT_SLUG;
+const sessionBindings = createSessionProjectBindingStore();
 const n8nStatusCache = { at: 0, ttlMs: 10_000, value: null as null | object };
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -139,12 +147,14 @@ async function resolveSession(
   const source = inferEventSource(req, body);
   const explicitSlug = body && typeof body.projectSlug === 'string' ? body.projectSlug.trim() : '';
   const token = extractSessionToken(req, body);
+  // Without a DB the caller's own in-process binding is the only scope it has.
+  const memoryScope = sessionBindings.get(token || '') || configuredProjectSlug;
 
   if (!env.NOUS_DATABASE_URL) {
-    if (explicitSlug && explicitSlug !== activeProjectSlug) {
+    if (explicitSlug && explicitSlug !== memoryScope) {
       throw new HttpError(503, 'project scope override requested but workspace DB is unavailable');
     }
-    return { sessionToken: null, projectSlug: activeProjectSlug, source, session: null, reason: 'db_unavailable' };
+    return { sessionToken: token, projectSlug: memoryScope, source, session: null, reason: 'db_unavailable' };
   }
 
   if (token) {
@@ -173,7 +183,7 @@ async function resolveSession(
       const session = await initWorkspaceSession({
         databaseUrl: env.NOUS_DATABASE_URL,
         source,
-        projectSlug: explicitSlug || activeProjectSlug,
+        projectSlug: explicitSlug || memoryScope,
         nousRoot: env.NOUS_ROOT,
       });
       // sessionId here is the DB id; we expose session_token via separate endpoint if needed.
@@ -183,11 +193,28 @@ async function resolveSession(
     }
   }
 
-  // Final fallback: explicit slug if provided AND known, else global
+  // Final fallback: explicit slug if provided AND known, else this session's scope
   if (explicitSlug && !isKnownProject(explicitSlug)) {
     throw new HttpError(409, `unknown project '${explicitSlug}'`);
   }
-  return { sessionToken: null, projectSlug: explicitSlug || activeProjectSlug, source, session: null, reason: 'fallback_global' };
+  return { sessionToken: token, projectSlug: explicitSlug || memoryScope, source, session: null, reason: 'fallback_global' };
+}
+
+/**
+ * The active project for one request, bound to its session. Route contexts are
+ * built per request from this value; nothing captures a shared mutable slug.
+ */
+async function requestProjectSlug(req: import('http').IncomingMessage): Promise<string> {
+  const resolved = await resolveSessionProjectSlug({
+    sessionToken: extractSessionToken(req, null),
+    defaultProjectSlug: configuredProjectSlug,
+    bindings: sessionBindings,
+    isKnownProject,
+    lookupDurableSession: env.NOUS_DATABASE_URL
+      ? async (token) => getWorkspaceSession(token, env.NOUS_DATABASE_URL)
+      : undefined,
+  });
+  return resolved.projectSlug;
 }
 
 function wantsDebug(req: import('http').IncomingMessage): boolean {
@@ -375,14 +402,26 @@ const server = createServer((req, res) => {
       return;
     }
   }
+  // Resolved once per request and passed down; every route below is scoped to
+  // the requesting session, never to a value another session left behind.
+  const requestProject = await requestProjectSlug(req);
   if (await routeGovernance(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     databaseUrl: env.NOUS_DATABASE_URL,
     nousRoot: env.NOUS_ROOT,
-    defaultProjectSlug: DEFAULTS.PROJECT_SLUG,
+    defaultProjectSlug: configuredProjectSlug,
     maxBodyBytes: MAX_BODY_BYTES,
-    getActiveProjectSlug: () => activeProjectSlug,
-    setActiveProjectSlug: (slug) => { activeProjectSlug = slug; },
+    sessionBindings,
+    lookupWorkspaceSession: (token, databaseUrl) => getWorkspaceSession(token, databaseUrl),
+    initWorkspaceSession: async (slug) => {
+      const session = await initWorkspaceSession({
+        databaseUrl: env.NOUS_DATABASE_URL,
+        source: inferEventSource(req, null),
+        projectSlug: slug,
+        nousRoot: env.NOUS_ROOT,
+      });
+      return { sessionToken: session.sessionToken, activeProject: session.activeProject };
+    },
     projectProfile,
     runtimeStateSummary,
     runtimeLabel,
@@ -397,7 +436,7 @@ const server = createServer((req, res) => {
   if (await routeDashboard(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     maxBodyBytes: MAX_BODY_BYTES,
-    activeProjectSlug,
+    activeProjectSlug: requestProject,
     defaultProjectSlug: DEFAULTS.PROJECT_SLUG,
     smokeSummaryPayload: (slug: string) => smokeSummaryPayload(slug, NOUS_REPO_ROOT),
     smokeChecklistSummary,
@@ -414,14 +453,14 @@ const server = createServer((req, res) => {
       maxMessageChars: MAX_MESSAGE_CHARS,
       trustProxy: TRUST_PROXY,
       protectedPrefixes: PROTECTED_PREFIXES,
-      activeProjectSlug,
+      activeProjectSlug: requestProject,
       knownProjects: listKnownProjects().map(p => typeof p === 'string' ? p : p.slug),
     }),
   })) return;
-  if (await routeEvents(req, res, { allowedOrigins: ALLOWED_ORIGINS, activeProjectSlug })) return;
+  if (await routeEvents(req, res, { allowedOrigins: ALLOWED_ORIGINS, activeProjectSlug: requestProject })) return;
   if (await routeLifecycle(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
-    activeProjectSlug,
+    activeProjectSlug: requestProject,
     isKnownProject,
     readOverview: (input) => readLifecycleOverview(input, { databaseUrl: env.NOUS_DATABASE_URL }),
     readRecentWork: (input) => readRecentWork(input, { databaseUrl: env.NOUS_DATABASE_URL }),
@@ -431,7 +470,7 @@ const server = createServer((req, res) => {
     maxBodyBytes: MAX_BODY_BYTES,
     nousRoot: env.NOUS_ROOT,
     databaseUrl: env.NOUS_DATABASE_URL,
-    activeProjectSlug,
+    activeProjectSlug: requestProject,
     defaultProjectSlug: DEFAULTS.PROJECT_SLUG,
     mutationRateLimited,
     controlRoomDbUnavailable,
@@ -455,7 +494,7 @@ const server = createServer((req, res) => {
     allowedOrigins: ALLOWED_ORIGINS,
     nousRoot: env.NOUS_ROOT,
     databaseUrl: env.NOUS_DATABASE_URL,
-    activeProjectSlug,
+    activeProjectSlug: requestProject,
     n8nBaseUrl: env.N8N_BASE_URL,
     n8nApiKey: env.N8N_API_KEY,
     n8nStatusCache,
@@ -463,13 +502,13 @@ const server = createServer((req, res) => {
     backupStatus,
     controlRoomDbUnavailable,
   })) return;
-  if (await routeBrowser(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.NOUS_DATABASE_URL, nousRoot: env.NOUS_ROOT, projectSlug: activeProjectSlug, maxBodyBytes: MAX_BODY_BYTES })) return;
-  if (await routeBrowserTasks(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.NOUS_DATABASE_URL, maxBodyBytes: MAX_BODY_BYTES, projectSlug: activeProjectSlug })) return;
+  if (await routeBrowser(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.NOUS_DATABASE_URL, nousRoot: env.NOUS_ROOT, projectSlug: requestProject, maxBodyBytes: MAX_BODY_BYTES })) return;
+  if (await routeBrowserTasks(req, res, { allowedOrigins: ALLOWED_ORIGINS, databaseUrl: env.NOUS_DATABASE_URL, maxBodyBytes: MAX_BODY_BYTES, projectSlug: requestProject })) return;
   // â”€â”€ Executor pool routes (extracted to routes/executor-pool-routes.ts) â”€â”€
   if (await routeExecutor(req, res, { allowedOrigins: ALLOWED_ORIGINS })) return;
   if (await routeArtifacts(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
-    activeProjectSlug,
+    activeProjectSlug: requestProject,
     listArtifacts,
     getArtifactDetail,
   })) return;
@@ -478,7 +517,7 @@ const server = createServer((req, res) => {
     maxBodyBytes: MAX_BODY_BYTES,
     nousRoot: env.NOUS_ROOT,
     databaseUrl: env.NOUS_DATABASE_URL,
-    activeProjectSlug,
+    activeProjectSlug: requestProject,
     mutationRateLimited,
     controlRoomDbUnavailable,
     projectLabel,
@@ -501,7 +540,7 @@ const server = createServer((req, res) => {
     nousRoot: env.NOUS_ROOT,
     nousRepoRoot: NOUS_REPO_ROOT,
     databaseUrl: env.NOUS_DATABASE_URL,
-    activeProjectSlug,
+    activeProjectSlug: requestProject,
     mutationRateLimited,
     projectRoot,
     defaultProjectRepoRoot,
@@ -520,7 +559,7 @@ const server = createServer((req, res) => {
   // â”€â”€ Alerts routes (extracted to routes/alerts-routes.ts) â”€â”€
   if (await routeAlerts(req, res, {
     databaseUrl: env.NOUS_DATABASE_URL,
-    activeProjectSlug,
+    activeProjectSlug: requestProject,
     maxBodyBytes: MAX_BODY_BYTES,
     allowedOrigins: ALLOWED_ORIGINS,
     listAlerts,
@@ -559,11 +598,13 @@ server.listen(port, env.NOUS_V2_BIND, () => {
   });
   void ensureBrowserSelectionsTable(env.NOUS_DATABASE_URL).then((result) => {
     if (!result.ok && process.env.NOUS_DEBUG) console.error('Browser selections schema init failed', result.error);
-    // Cleanup old selections on startup (7-day retention)
-    if (!activeProjectSlug?.trim()) {
+    // Cleanup old selections on startup (7-day retention). Startup serves no
+    // request and so has no session: the configured project is the only
+    // identity it may use.
+    if (!configuredProjectSlug?.trim()) {
       if (process.env.NOUS_DEBUG) console.error('Browser selection cleanup skipped: project identity absent');
     } else {
-      void cleanupOldSelections(NOUS_REPO_ROOT, activeProjectSlug, 7, env.NOUS_DATABASE_URL).then((cleanup) => {
+      void cleanupOldSelections(NOUS_REPO_ROOT, configuredProjectSlug, 7, env.NOUS_DATABASE_URL).then((cleanup) => {
         if (cleanup.ok && cleanup.deleted > 0) console.log(`Browser selection cleanup: ${cleanup.deleted} old entries removed`);
       });
     }
@@ -589,7 +630,8 @@ server.listen(port, env.NOUS_V2_BIND, () => {
     mode: rt.mode,
     autonomousExecution: rt.autonomousExecution,
     writeAccess: rt.writeAccess,
-    activeProject: activeProjectSlug,
+    configuredProject: configuredProjectSlug,
+    projectScope: 'per-session (in-process bindings do not survive a restart)',
     assistantLayers: ['code-source-search', 'ownership-gate-resolver', 'domain-guard', 'project-switch'],
     auth: API_TOKEN ? 'token_required' : 'open_localhost',
     allowedOrigins: ALLOWED_ORIGINS.length ? ALLOWED_ORIGINS : 'none (no browser CORS)',
