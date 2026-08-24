@@ -727,6 +727,37 @@ function ledgerClient(opts: {
   const authorities = new Map<string, DecisionAuthorityRow[]>();
   const edges = new Map<string, DecisionDependencyEdgeRow[]>();
   let events = [...opts.events];
+  type LedgerSnapshot = {
+    cursor: Map<string, string>;
+    halted: Map<string, { eventId: string; attempts: number }>;
+    deadLetters: Map<string, { eventId: string; reason: string }[]>;
+    authorities: Map<string, DecisionAuthorityRow[]>;
+    edges: Map<string, DecisionDependencyEdgeRow[]>;
+  };
+  let transactionSnapshot: LedgerSnapshot | null = null;
+
+  const cloneRows = <T extends object>(source: Map<string, T[]>): Map<string, T[]> =>
+    new Map([...source].map(([key, rows]) => [key, rows.map((row) => ({ ...row }))]));
+  const restoreRows = <T extends object>(target: Map<string, T[]>, source: Map<string, T[]>): void => {
+    target.clear();
+    for (const [key, rows] of source) target.set(key, rows.map((row) => ({ ...row })));
+  };
+  const captureTransaction = (): LedgerSnapshot => ({
+    cursor: new Map(cursor),
+    halted: new Map([...halted].map(([key, value]) => [key, { ...value }])),
+    deadLetters: cloneRows(deadLetters),
+    authorities: cloneRows(authorities),
+    edges: cloneRows(edges),
+  });
+  const rollbackTransaction = (snapshot: LedgerSnapshot): void => {
+    cursor.clear();
+    for (const [key, value] of snapshot.cursor) cursor.set(key, value);
+    halted.clear();
+    for (const [key, value] of snapshot.halted) halted.set(key, { ...value });
+    restoreRows(deadLetters, snapshot.deadLetters);
+    restoreRows(authorities, snapshot.authorities);
+    restoreRows(edges, snapshot.edges);
+  };
 
   return {
     cursor,
@@ -738,7 +769,21 @@ function ledgerClient(opts: {
     pushEvent(e: StoredNousEvent) { events.push(e); },
     async query(sql: string, params: unknown[] = []) {
       const trimmed = sql.trim();
-      if (trimmed === 'BEGIN' || trimmed === 'COMMIT' || trimmed === 'ROLLBACK') return { rows: [] };
+      if (trimmed === 'BEGIN') {
+        assert.equal(transactionSnapshot, null, 'fake client supports one transaction at a time');
+        transactionSnapshot = captureTransaction();
+        return { rows: [] };
+      }
+      if (trimmed === 'COMMIT') {
+        assert.ok(transactionSnapshot, 'commit must close an open transaction');
+        transactionSnapshot = null;
+        return { rows: [] };
+      }
+      if (trimmed === 'ROLLBACK') {
+        if (transactionSnapshot) rollbackTransaction(transactionSnapshot);
+        transactionSnapshot = null;
+        return { rows: [] };
+      }
       if (trimmed === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
       if (/^SELECT pg_advisory_xact_lock/.test(trimmed)) return { rows: [] };
       // Cursor read. All events in this fake are already "committed", so the
@@ -942,6 +987,63 @@ function ledgerClient(opts: {
     },
   };
 }
+
+test('a fresh worker run completes a cascade interrupted before its cursor commit', async () => {
+  // The replacement authority, predecessor mark, and stale-dependent edge form
+  // one cascade. Interrupt after the predecessor mark, then construct a fresh
+  // worker run over the same durable state: the interrupted transaction must
+  // leave no partial cascade for replay to mistake as complete.
+  const client = ledgerClient({
+    events: [event('2', ratifiedPayload('DEC-002', { supersedesId: 'DEC-001' }))],
+  });
+  client.authorities.set(PROJECT_ID, [{
+    projectId: PROJECT_ID,
+    decisionId: 'DEC-001',
+    eventId: '1',
+    idempotencyKey: decisionIdempotencyKey(PROJECT_ID, 'DEC-001'),
+    state: 'active',
+    supersedesDecisionId: null,
+    supersededByDecisionId: null,
+    rationale: 'Original decision',
+  }]);
+  client.edges.set(PROJECT_ID, [{
+    projectId: PROJECT_ID,
+    dependentKind: 'plan',
+    dependentId: 'plan-1',
+    decisionId: 'DEC-001',
+    state: 'active',
+  }]);
+
+  const originalQuery = client.query;
+  let interrupted = false;
+  client.query = async (sql: string, params: unknown[] = []) => {
+    const result = await originalQuery(sql, params);
+    if (!interrupted && /UPDATE decision_authority_store[\s\S]*SET state = 'superseded'/.test(sql.trim())) {
+      interrupted = true;
+      throw new Error('simulated mid-cascade interruption');
+    }
+    return result;
+  };
+
+  const interruptedRun = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100,
+  });
+  assert.equal(interruptedRun.ok, false, 'the injected interruption must abort the first run');
+  assert.equal(client.cursor.get(PROJECT_ID), '0', 'an interrupted cascade must not advance its cursor');
+
+  const resumed = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100,
+  });
+  assert.equal(resumed.ok, true, `fresh worker run failed: ${resumed.ok ? '' : resumed.error}`);
+  if (!resumed.ok) return;
+  assert.equal(resumed.decisionsApplied, 1, 'the replacement event must replay after rollback');
+  assert.equal(client.cursor.get(PROJECT_ID), '2', 'the completed cascade advances the cursor once');
+  assert.equal(
+    client.edges.get(PROJECT_ID)?.find((edge) => edge.dependentId === 'plan-1')?.state,
+    'stale_requires_revalidation',
+    'replay must complete the downstream invalidation rather than dedupe a partial cascade',
+  );
+});
 
 test('poison event mid-batch does not permanently stall later valid events (cursor advances past poison)', async () => {
   // Event 1 is valid; event 2 is a poison (invalid decision id); event 3 is valid.
