@@ -45,11 +45,14 @@
  * returned, because their messages can carry a connection string, a credential,
  * or a host path.
  *
- * ponytail: the integration ceiling is the K1 persistence lane and a genuine H0
- * adapter. Until K1 persists capsule identity, `recordCapsuleIdentity` /
- * `readExpectedCapsule` are supplied by the caller and durability is only as
- * strong as that implementation; until a real adapter is bound, dispatch is
- * structurally exercised but never actually executed.
+ * ponytail: the remaining integration ceiling is a genuine H0 adapter. Until a
+ * real adapter is bound, dispatch is structurally exercised but never actually
+ * executed. The persistence half of that ceiling is CLOSED:
+ * `capsule-persistence.ts` implements `recordCapsuleIdentity` /
+ * `readExpectedCapsule` against durable PostgreSQL with a database-side current
+ * lease fence, and `capsule-dispatch.ts` composes the two. This module still
+ * owns no schema and takes both callbacks injected, so a caller may substitute
+ * its own — durability is then only as strong as that implementation.
  */
 
 import {
