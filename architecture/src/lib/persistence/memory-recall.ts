@@ -9,7 +9,7 @@
    * Shared helpers/types are imported from memory-records.js.
    */
 
-  import { resolveLifecycleProjectId } from '../lifecycle/overview.js';
+  import { resolveRegisteredLifecycleProjectId } from '../lifecycle/project-identity.js';
   import {
     clampLimit,
     forgetDisabledReject,
@@ -32,7 +32,30 @@
     type MemoryHitView,
     type MemoryHybridDeps,
     type MemoryKind,
+    type MemoryQueryClient,
   } from './memory-records.js';
+
+  /**
+   * Slug → lifecycle project id for the decision-authority gate.
+   *
+   * An unresolved slug must stay `null`. Coercing it to `''` used to read the
+   * authority store under an empty global identity, which both crosses the
+   * project boundary and reports as `missing_project_id` — indistinguishable
+   * from a real outage. Callers keep the two cases separately annotated.
+   */
+  async function resolveMemoryLifecycleProjectId(
+    projectSlug: string,
+    deps: MemoryHybridDeps,
+    client: MemoryQueryClient,
+  ): Promise<string | null> {
+    if (deps.resolveLifecycleProjectId) return deps.resolveLifecycleProjectId(projectSlug);
+    return resolveRegisteredLifecycleProjectId(projectSlug, client);
+  }
+
+  /** Distinct from an authority-store outage: identity itself is unknown. */
+  function unmappedIdentityNote(projectSlug: string, surface: string): string {
+    return `Excluded decision-class hit(s): "${projectSlug}" has no registered lifecycle project identity — decision authority cannot be verified, so ${surface} are continuity only, never current authority proof.`;
+  }
 
   export type MemoryRecallInput = {
     query?: string;
@@ -118,18 +141,23 @@
       // same snapshot into every page gate. This keeps one consistent gating
       // authority across pages (no N+1, no cross-page drift) and lets us emit
       // exactly one aggregated warning for the whole recall.
-      const authorityRead = await readProjectDecisionAuthorities({
-        projectId: (deps.resolveLifecycleProjectId ?? resolveLifecycleProjectId)(projectSlug) ?? '',
-        client,
-      });
-      const authorities = authorityRead.ok
+      const lifecycleProjectId = await resolveMemoryLifecycleProjectId(projectSlug, deps, client);
+      // Unmapped identity never reaches the authority store: an empty project id
+      // is not a global scope, it is an unanswerable question. Fail closed with
+      // its own annotation instead of borrowing the outage message.
+      const authorityRead = lifecycleProjectId
+        ? await readProjectDecisionAuthorities({ projectId: lifecycleProjectId, client })
+        : null;
+      const authorities = authorityRead?.ok
         ? authorityRead.authorities
         : null;
-      const gateWarnings: string[] = authorityRead.ok
-        ? []
-        : [
-            `Excluded decision-class hit(s): decision authority lookup failed (${authorityRead.error}) — memory is continuity only, not current authority proof.`,
-          ];
+      const gateWarnings: string[] = authorityRead === null
+        ? [unmappedIdentityNote(projectSlug, 'hits')]
+        : authorityRead.ok
+          ? []
+          : [
+              `Excluded decision-class hit(s): decision authority lookup failed (${authorityRead.error}) — memory is continuity only, not current authority proof.`,
+            ];
 
       while (collected.length < limit && offset < scanCap) {
         const fetch = Math.min(Math.max(limit, limit * 2 - collected.length), scanCap - offset);
@@ -167,7 +195,7 @@
         if (offset >= scanCap && collected.length < limit) hitScanCap = true;
       }
 
-      if (authorityRead.ok && excludedDecisions > 0) {
+      if (authorityRead?.ok && excludedDecisions > 0) {
         gateWarnings.push(
           `Excluded ${excludedDecisions} decision-class hit(s): extracted authority ID(s) not resolvable as active — memory recall does not serve superseded/unknown decision continuity.`,
         );
@@ -294,11 +322,11 @@
       // Gate lastDecisions through the same active-only authority check used by
       // recall; briefings are non-decision and are never dropped here. The
       // authority snapshot is read once for the whole status call and reused.
-      const authorityRead = await readProjectDecisionAuthorities({
-        projectId: (deps.resolveLifecycleProjectId ?? resolveLifecycleProjectId)(projectSlug) ?? '',
-        client,
-      });
-      const authorities = authorityRead.ok
+      const lifecycleProjectId = await resolveMemoryLifecycleProjectId(projectSlug, deps, client);
+      const authorityRead = lifecycleProjectId
+        ? await readProjectDecisionAuthorities({ projectId: lifecycleProjectId, client })
+        : null;
+      const authorities = authorityRead?.ok
         ? authorityRead.authorities
         : null;
       const gate = await gateDecisionRows({
@@ -338,16 +366,22 @@
           MEMORY_CONTINUITY_NOTES,
           'Outbox lag is for fan-out observability; V1 target=postgres.',
           'lastDecisions/lastBriefings are continuity snapshots — not PASS proof.',
-          ...(authorityRead.ok && gate.excluded > 0
+          ...(authorityRead?.ok && gate.excluded > 0
             ? [`Excluded ${gate.excluded} decision-class hit(s): extracted authority ID(s) not resolvable as active — memory recall does not serve superseded/unknown decision continuity.`]
             : []),
-          ...(!authorityRead.ok
+          ...(authorityRead === null
+            ? [unmappedIdentityNote(projectSlug, 'lastDecisions')]
+            : []),
+          ...(authorityRead !== null && !authorityRead.ok
             ? [`Excluded decision-class hit(s): decision authority lookup failed (${authorityRead.error}) — lastDecisions are continuity only, not current authority proof.`]
             : []),
-          ...(authorityRead.ok && gate.excluded > 0
+          ...(authorityRead?.ok && gate.excluded > 0
             ? [`lastDecisions underfilled: ${eligibleDecisions.length} eligible decision hit(s) after authority gating in the recent window.`]
             : []),
-          ...(!authorityRead.ok
+          ...(authorityRead === null
+            ? [`lastDecisions underfilled: "${projectSlug}" has no registered lifecycle project identity.`]
+            : []),
+          ...(authorityRead !== null && !authorityRead.ok
             ? [`lastDecisions underfilled: authority lookup failed — ${authorityRead.error}`]
             : []),
         ],

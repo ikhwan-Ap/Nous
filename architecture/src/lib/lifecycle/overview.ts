@@ -7,12 +7,20 @@
  * current durable schema cannot answer reliably is reported as an explicit
  * `unavailable` capability rather than guessed or read from JSONL.
  */
-import { ID_RE } from '../lifecycle/contracts.js';
 import { withNousEventClient } from '../events/store.js';
+import {
+  resolveLifecycleProjectId,
+  resolveRegisteredLifecycleProjectId,
+  type ProjectIdentityEnv,
+} from './project-identity.js';
 import {
   validStoredProjection,
   type LifecycleProjectionState,
 } from '../events/subscribers/host-event-projector.js';
+
+// Canonical identity resolution lives in project-identity.js so every read
+// surface shares one resolver. Re-exported here for existing importers.
+export { resolveLifecycleProjectId, resolveRegisteredLifecycleProjectId };
 
 export const OVERVIEW_SUMMARY_MAX_CHARS = 600;
 export const OVERVIEW_MAX_PLANS = 5;
@@ -93,22 +101,9 @@ export type LifecycleOverviewDeps = {
   client?: QueryClient;
   /** Slug → lifecycle project id. Must fail closed (null) when unmapped. */
   resolveProjectId?: (slug: string) => string | null;
+  /** Environment pairing source. Defaults to process.env. */
+  env?: ProjectIdentityEnv;
 };
-
-/**
- * Canonical slug → lifecycle project id mapping. The lifecycle event/state key
- * is a separate identity from the registered project slug, so it is only
- * resolved when the environment explicitly pairs the two. Never assume equality.
- */
-export function resolveLifecycleProjectId(
-  slug: string,
-  env: { NOUS_PROJECT_SLUG?: string; NOUS_PROJECT_ID?: string } = process.env,
-): string | null {
-  const registered = (env.NOUS_PROJECT_SLUG ?? '').trim();
-  const projectId = (env.NOUS_PROJECT_ID ?? '').trim();
-  if (!registered || !projectId || registered !== slug) return null;
-  return ID_RE.test(projectId) ? projectId : null;
-}
 
 function toIso(value: unknown): string | null {
   if (!value) return null;
@@ -181,11 +176,20 @@ export async function readLifecycleOverview(
   input: { projectSlug: string },
   deps: LifecycleOverviewDeps = {},
 ): Promise<LifecycleOverviewResult> {
-  const resolve = deps.resolveProjectId ?? ((slug: string) => resolveLifecycleProjectId(slug));
-  const projectId = resolve(input.projectSlug);
-  if (!projectId) return { state: 'unavailable', reason: 'project_identity_unmapped' };
+  // An explicitly injected resolver stays fully authoritative and is applied
+  // before any connection is opened, so an unmapped project never touches the DB.
+  if (deps.resolveProjectId && !deps.resolveProjectId(input.projectSlug)) {
+    return { state: 'unavailable', reason: 'project_identity_unmapped' };
+  }
 
   const read = await withNousEventClient(async (client): Promise<LifecycleOverviewResult> => {
+    // Identity must be proven against the registration authority, not assumed
+    // from the requested slug, so cross-project reads stay impossible.
+    const projectId = deps.resolveProjectId
+      ? deps.resolveProjectId(input.projectSlug)
+      : await resolveRegisteredLifecycleProjectId(input.projectSlug, client, deps.env ?? process.env);
+    if (!projectId) return { state: 'unavailable', reason: 'project_identity_unmapped' };
+
     const projection = await client.query(
       `SELECT state, last_event_id::text AS last_event_id, updated_at
        FROM lifecycle_projection_state

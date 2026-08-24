@@ -13,7 +13,10 @@ import {
   type AcceptanceCriterion,
   type EvidencePointer,
 } from './contracts.js';
-import { resolveLifecycleProjectId } from './overview.js';
+import {
+  resolveRegisteredLifecycleProjectId,
+  type ProjectIdentityEnv,
+} from './project-identity.js';
 import {
   validStoredProjection,
   type LifecycleProjectionState,
@@ -109,6 +112,8 @@ export type LifecycleWorkspaceProjectionDeps = {
   databaseUrl?: string;
   client?: QueryClient;
   resolveProjectId?: (slug: string) => string | null;
+  /** Environment pairing source. Defaults to process.env. */
+  env?: ProjectIdentityEnv;
 };
 
 type SubmissionCapability = LifecycleWorkspaceProjection['capabilities']['orchestrationSubmission'];
@@ -334,11 +339,20 @@ export async function readLifecycleWorkspaceProjection(
   input: { projectSlug: string },
   deps: LifecycleWorkspaceProjectionDeps = {},
 ): Promise<LifecycleWorkspaceProjectionResult> {
-  const resolve = deps.resolveProjectId ?? ((slug: string) => resolveLifecycleProjectId(slug));
-  const projectId = resolve(input.projectSlug);
-  if (!projectId) return { state: 'unavailable', reason: 'project_identity_unmapped' };
+  // An explicitly injected resolver stays fully authoritative and is applied
+  // before any connection is opened, so an unmapped project never touches the DB.
+  if (deps.resolveProjectId && !deps.resolveProjectId(input.projectSlug)) {
+    return { state: 'unavailable', reason: 'project_identity_unmapped' };
+  }
 
   const result = await withNousEventClient(async (client): Promise<LifecycleWorkspaceProjectionResult> => {
+    // Identity must be proven against the registration authority, not assumed
+    // from the requested slug, so cross-project reads stay impossible.
+    const projectId = deps.resolveProjectId
+      ? deps.resolveProjectId(input.projectSlug)
+      : await resolveRegisteredLifecycleProjectId(input.projectSlug, client, deps.env ?? process.env);
+    if (!projectId) return { state: 'unavailable', reason: 'project_identity_unmapped' };
+
     const projection = await client.query(
       `SELECT state, last_event_id::text AS last_event_id, updated_at
        FROM lifecycle_projection_state WHERE project_id = $1`,

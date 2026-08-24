@@ -9,8 +9,12 @@
  * stdout/stderr, or source diffs.
  */
 import { withNousEventClient } from '../events/store.js';
-import { resolveLifecycleProjectId } from './overview.js';
-import { ID_RE, validatePointer, type EvidencePointer } from './contracts.js';
+import { resolveRegisteredLifecycleProjectId } from './project-identity.js';
+import { validatePointer, type EvidencePointer } from './contracts.js';
+
+// Canonical identity resolution is shared with the sibling lifecycle read
+// surfaces; re-exported here for existing importers.
+export { resolveRegisteredLifecycleProjectId };
 
 export const RECENT_WORK_MAX_ENTRIES = 50;
 export const RECENT_WORK_MAX_EVIDENCE_PER_ENTRY = 8;
@@ -81,55 +85,6 @@ export type RecentWorkDeps = {
   /** Environment pairing source. Defaults to process.env. */
   env?: { NOUS_PROJECT_SLUG?: string; NOUS_PROJECT_ID?: string };
 };
-
-/**
- * Registered project slugs are the trust anchor for cross-project identity.
- * Matches the shape enforced at the route boundary and by contracts ID_RE.
- */
-const REGISTERED_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/;
-
-/**
- * Slug → lifecycle project id proven by PostgreSQL project registration.
- *
- * The env pair (NOUS_PROJECT_SLUG/NOUS_PROJECT_ID) only ever describes the one
- * startup project, so it cannot answer for the other registered projects the
- * workspace routes legitimately serve. `projects.slug` is UNIQUE and is the
- * registration authority, so a row there is the durable proof that the slug is
- * a real project rather than caller-supplied text.
- *
- * Identity is still never assumed: the slug is shape-checked before any query,
- * an unregistered slug resolves to null, and the lifecycle key is returned only
- * when it satisfies the same ID_RE the writers validate against. This mirrors
- * the `e.project_id = $3` branch that lifecycle events are stamped with by
- * lifecycle-worker for non-graphify lanes.
- *
- * ponytail: ceiling — no durable column pairs a slug with a *distinct*
- * lifecycle project id today, so a registered project can only be served under
- * the key its own events carry. Upgrade path: read an explicit
- * projects.lifecycle_project_id once such a column exists, instead of relying
- * on the registered slug being the stamped key.
- */
-export async function resolveRegisteredLifecycleProjectId(
-  slug: string,
-  client: QueryClient,
-  env: { NOUS_PROJECT_SLUG?: string; NOUS_PROJECT_ID?: string } = process.env,
-): Promise<string | null> {
-  // Env pairing stays authoritative for the startup project, which is the only
-  // case where the lifecycle id may legitimately differ from the slug.
-  const envMapped = resolveLifecycleProjectId(slug, env);
-  if (envMapped) return envMapped;
-
-  const candidate = slug.trim();
-  if (!REGISTERED_SLUG_RE.test(candidate)) return null;
-
-  const registered = await client.query(
-    `SELECT slug AS project_id FROM projects WHERE slug = $1 LIMIT 1`,
-    [candidate],
-  );
-  const projectId = registered.rows?.[0]?.project_id;
-  if (typeof projectId !== 'string' || !ID_RE.test(projectId)) return null;
-  return projectId;
-}
 
 function toIso(value: unknown): string | null {
   if (!value) return null;
