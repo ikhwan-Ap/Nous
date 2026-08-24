@@ -310,6 +310,46 @@ export function graphSummary(view: GraphifyViewDto): string {
   return `${plural(view.nodes.length, 'node')} and ${plural(view.edges.length, 'edge')}${kinds ? ` (${kinds})` : ''}.`;
 }
 
+/** A peer reached from a focused node, with the typed edge that reaches it. */
+export interface NodeConnection {
+  node: GraphifyViewNode;
+  relation: string;
+  /** 'out' when the focused node is the edge source, 'in' when it is the target. */
+  direction: 'in' | 'out';
+}
+
+/**
+ * Typed direct edges incident to a node, resolved against the rendered payload.
+ * These are peers — related nodes, never children — so both directions count and
+ * every edge is a peer relation. A node absent from the payload, or one no edge
+ * touches, yields nothing rather than inventing a neighbour.
+ */
+export function nodeConnections(view: GraphifyViewDto, id: string): NodeConnection[] {
+  const byId = new Map(view.nodes.map((n) => [n.id, n]));
+  if (!byId.has(id)) return [];
+  const out: NodeConnection[] = [];
+  for (const edge of view.edges) {
+    const [self, other, direction] =
+      edge.source === id ? [edge.source, edge.target, 'out' as const]
+      : edge.target === id ? [edge.target, edge.source, 'in' as const]
+      : [undefined, undefined, undefined];
+    if (self === undefined) continue;
+    const node = byId.get(other);
+    if (node) out.push({ node, relation: edge.kind, direction });
+  }
+  return out;
+}
+
+/**
+ * The frozen flat view DTO contains no hierarchy/child field. Consequently its
+ * edges are all peer relations — including an edge whose producer happened to
+ * label it "contains" — and Contents remains truthfully empty until the backend
+ * publishes a distinct verified hierarchy contract.
+ */
+export function nodeContents(_view: GraphifyViewDto, _id: string): GraphifyViewNode[] {
+  return [];
+}
+
 /** What a tapped node is, drawn only from the bounded payload. */
 export type NodeSelection = GraphifyViewNode;
 
