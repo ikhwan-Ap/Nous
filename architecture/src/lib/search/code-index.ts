@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { extname, join, relative } from 'path';
+import { SYMBOL_INDEX_TRAVERSAL } from './search-config.js';
 
 /** Read-only, bounded symbol index over a registered project root. */
 export type CodeSymbolKind = 'permission' | 'schema_model' | 'route_guard' | 'enum_value';
@@ -24,9 +25,9 @@ const EMPTY_INDEX: CodeIndex = {
   fileCount: 0,
 };
 
-const CODE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.php', '.prisma']);
-const MAX_FILE_SIZE = 600_000;
-const SKIP_DIRS = new Set(['node_modules', '.next', 'dist', 'build', '.git', 'coverage', 'generated', 'vendor']);
+const CODE_EXTS = new Set<string>(SYMBOL_INDEX_TRAVERSAL.extensions);
+const MAX_FILE_SIZE = SYMBOL_INDEX_TRAVERSAL.maxFileSize;
+const SKIP_DIRS = new Set<string>(SYMBOL_INDEX_TRAVERSAL.skipDirectories);
 const PERMISSION_ACTION = /^(read|create|update|delete|manage|export|approve|view|assign|process|cancel|close|open|print)$/;
 
 function walkCode(root: string, depth: number, out: string[]): void {
@@ -38,7 +39,7 @@ function walkCode(root: string, depth: number, out: string[]): void {
     let stat;
     try { stat = statSync(full); } catch { continue; }
     if (stat.isDirectory()) {
-      if (depth < 6) walkCode(full, depth + 1, out);
+      if (depth < SYMBOL_INDEX_TRAVERSAL.maxDepth) walkCode(full, depth + 1, out);
     } else if (CODE_EXTS.has(extname(name).toLowerCase()) && stat.size <= MAX_FILE_SIZE) {
       out.push(full);
     }

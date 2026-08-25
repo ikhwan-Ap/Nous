@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
 import { join, relative } from 'path';
+import { MARKDOWN_INDEX_TRAVERSAL } from './search-config.js';
 
 export type MdIndexEntry = {
   path: string;
@@ -28,7 +29,7 @@ export type MdIndex = {
   entries: MdIndexEntry[];
 };
 
-const DEFAULT_IGNORES = new Set(['node_modules', '.git', '.next', 'dist', 'build']);
+const DEFAULT_IGNORES = new Set<string>(MARKDOWN_INDEX_TRAVERSAL.skipDirectories);
 
 function walkMd(root: string, out: string[] = []): string[] {
   if (!existsSync(root)) return out;
