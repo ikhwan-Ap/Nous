@@ -108,6 +108,15 @@ export const POSTGRES_SUITES = [
   // summary through real composition edges, and reconciliation consuming the
   // state the EXISTING E5 worker wrote without ever restoring it.
   'architecture/src/lib/knowledge/__tests__/knowledge-parent-lifecycle.acceptance.test.ts',
+  // K4 ORIENTATION OVERVIEW — the bounded read-only caller. The sibling logic
+  // suite proves the statement text against a fake client; only a real server
+  // can prove the three claims that are properties of live data rather than of
+  // emitted strings: that the DISABLED path issues zero statements against a
+  // live connection, that a foreign project's real rows are excluded
+  // structurally by the uuid scope rather than by convention, and that a real
+  // 65-record project resolves exactly 64 identities while disclosing the
+  // sentinel — never a 65th read.
+  'architecture/src/lib/knowledge/__tests__/knowledge-orientation-overview.acceptance.test.ts',
 ];
 
 /**
