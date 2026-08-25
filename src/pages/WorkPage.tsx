@@ -10,7 +10,7 @@
 // Starting, continuing and cancelling work all require the trusted host seam,
 // which is not wired. The composer states that instead of offering a control.
 
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/authStore';
@@ -23,12 +23,47 @@ import {
   ACTIVITY_MAX_STEPS,
   describeActivityStep,
   describeComposer,
+  describeLogAnchor,
+  isNearBottom,
   describeSessionProgress,
   describeTaskStatus,
   groupSessions,
+  orderActivityForLog,
   type ActivityEvent,
   type SessionTask,
+  type ToolIcon,
 } from '@/lib/work-canvas';
+
+/**
+ * One inline glyph per projected icon key. The projection chooses the key from
+ * a bounded table, so an unrecognised tool lands on `tool` rather than asking
+ * for a glyph that does not exist.
+ */
+const TOOL_ICON_PATHS: Record<ToolIcon, string> = {
+  read: 'M4 19V5h16v14zM8 9h8M8 13h6',
+  write: 'm14 5 5 5M4 20l3.5-.8L19 7.7a2 2 0 0 0-2.8-2.8L4.8 16.4z',
+  search: 'M11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14zm5-2 4 4',
+  list: 'M3 6h18M5 10h14M8 14h8M10 18h4',
+  run: 'm7 8 4 4-4 4M13 16h4',
+  tool: 'M14.7 6.3a4 4 0 0 1-5 5L5 16v3h3l4.7-4.7a4 4 0 0 1 5-5z',
+};
+
+function ToolGlyph({ icon }: { icon: ToolIcon }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-3.5 w-3.5 flex-none"
+    >
+      <path d={TOOL_ICON_PATHS[icon]} />
+    </svg>
+  );
+}
 
 interface TasksResponse {
   tasks: SessionTask[];
@@ -50,31 +85,112 @@ function Timeline({ taskId, activeProject }: { taskId: string; activeProject: st
     refetchIntervalInBackground: false,
   });
 
-  if (activityQuery.isLoading) return <p className="text-[13px] text-muted-foreground">Loading activity…</p>;
-  if (activityQuery.isError) return <p className="text-[13px] text-muted-foreground">Activity is unavailable right now.</p>;
+  // The route returns newest-first; the projection keeps the newest window and
+  // flips it so this log reads oldest → newest and appends at the end.
+  const events = orderActivityForLog(activityQuery.data?.events ?? []);
 
-  const events = (activityQuery.data?.events ?? []).slice(0, ACTIVITY_MAX_STEPS);
-  if (events.length === 0) return <p className="text-[13px] text-muted-foreground">Nothing recorded yet.</p>;
+  // Reading oldest → newest means the interesting end is the BOTTOM, so the
+  // log must be moved there rather than opening on ancient history.
+  const logRef = useRef<HTMLOListElement | null>(null);
+  // Whether the operator was reading the end. Starts pinned so the first paint
+  // lands on the latest event. A ref, not state: it is read inside the layout
+  // effect and must never itself cause a render.
+  const pinnedRef = useRef(true);
+  const lastTaskRef = useRef<string | null>(null);
+  const lastLatestRef = useRef<string | null>(null);
 
+  const latestId = events.length ? events[events.length - 1].id : null;
+
+  // Layout effect, not effect: the scroll is applied in the same frame as the
+  // rows that made it necessary, so the newest event is never briefly shown
+  // scrolled to the wrong place.
+  useLayoutEffect(() => {
+    const log = logRef.current;
+    if (!log) return;
+
+    const taskChanged = lastTaskRef.current !== taskId;
+    const appended = latestId !== null && latestId !== lastLatestRef.current;
+    // A task change resets the pin: opening work means following it.
+    if (taskChanged) pinnedRef.current = true;
+
+    const anchor = describeLogAnchor({ taskChanged, pinned: pinnedRef.current, appended });
+    lastTaskRef.current = taskId;
+    lastLatestRef.current = latestId;
+
+    if (anchor === 'hold-position') return;
+    log.scrollTop = log.scrollHeight;
+  }, [taskId, latestId, events.length]);
+
+  // The pin follows the operator: scrolling up stops the log from chasing new
+  // activity, scrolling back to the end resumes it.
+  const handleScroll = () => {
+    const log = logRef.current;
+    if (log) pinnedRef.current = isNearBottom(log);
+  };
+
+  // The log owns the only scroll in the canvas, and it keeps that role in every
+  // state — so loading, failure and emptiness are spoken inside it rather than
+  // replacing it with a bare paragraph that would move the scroll boundary.
+  let body: ReactNode;
+  if (activityQuery.isLoading) {
+    body = <li className="text-[13px] text-muted-foreground">Loading activity…</li>;
+  } else if (activityQuery.isError) {
+    body = <li className="text-[13px] text-muted-foreground">Activity is unavailable right now.</li>;
+  } else if (events.length === 0) {
+    body = <li className="text-[13px] text-muted-foreground">Nothing recorded yet.</li>;
+  } else {
+    body = (
+      <>
+        {events.map((event, i) => {
+          const step = describeActivityStep(event, now);
+          return (
+            <li key={event.id} className="flex gap-4">
+              <span aria-hidden="true" className="flex flex-none flex-col items-center pt-2">
+                <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/50" />
+                {i < events.length - 1 && <span className="w-px flex-1 bg-border" />}
+              </span>
+              <span className="min-w-0 flex-1 pb-5">
+                {/* The message is bounded by character count, not by layout: a
+                    200-char URL or digest has no spaces to break at, so it must
+                    be allowed to break mid-token or it widens the whole canvas. */}
+                <span className="block break-words text-sm leading-relaxed text-foreground">{step.line}</span>
+                {step.detail && (
+                  <span className="mt-0.5 block break-words font-mono text-[11.5px] text-muted-foreground">
+                    {step.detail}
+                  </span>
+                )}
+                {step.tool && (
+                  <span className="mt-1.5 flex items-center gap-2 text-[12px] text-muted-foreground">
+                    <ToolGlyph icon={step.tool.icon} />
+                    <span className="flex-none">{step.tool.name}</span>
+                    {/* The producer's own bounded summary of what the tool was
+                        pointed at. It is opaque free text, shown as a label and
+                        never parsed or linked. */}
+                    {step.tool.target && (
+                      <span className="min-w-0 truncate font-mono text-[11.5px]">{step.tool.target}</span>
+                    )}
+                  </span>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </>
+    );
+  }
+
+  // Bottom padding clears the composer floating above the log, so the newest
+  // step is never parked underneath it.
   return (
-    <ol className="flex flex-col">
-      {events.map((event, i) => {
-        const step = describeActivityStep(event, now);
-        return (
-          <li key={event.id} className="flex gap-4">
-            <span aria-hidden="true" className="flex flex-none flex-col items-center pt-2">
-              <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/50" />
-              {i < events.length - 1 && <span className="w-px flex-1 bg-border" />}
-            </span>
-            <span className="min-w-0 flex-1 pb-5">
-              <span className="block text-sm leading-relaxed text-foreground">{step.line}</span>
-              {step.detail && (
-                <span className="mt-0.5 block font-mono text-[11.5px] text-muted-foreground">{step.detail}</span>
-              )}
-            </span>
-          </li>
-        );
-      })}
+    <ol
+      ref={logRef}
+      onScroll={handleScroll}
+      role="log"
+      aria-label="Work activity"
+      aria-live="polite"
+      className="min-h-0 flex-1 overflow-y-auto px-8 pb-[124px] pt-6 scrollbar-thin"
+    >
+      {body}
     </ol>
   );
 }
@@ -145,30 +261,38 @@ export function WorkPage() {
         </div>
       )}
 
-      <div className="flex min-w-0 flex-1 flex-col px-8 pt-8">
+      {/* The canvas is a chat surface: a fixed request line, one scrolling
+          activity log, and a composer floating inset over it. The canvas itself
+          never scrolls — the log is the sole scroll owner. */}
+      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         {selected ? (
           <>
-            <p className="text-[11px] uppercase tracking-wide text-muted-foreground/70">The work</p>
-            <h1 className="mt-2 max-w-[600px] text-base leading-relaxed text-foreground">{selected.instruction}</h1>
-            <p className="mt-2 text-[13px] text-muted-foreground">
-              {progress ? `${status?.line} · ${progress}` : status?.line}
-            </p>
-
-            <div className="mt-8 max-w-[600px]">
-              <Timeline taskId={selected.id} activeProject={activeProject} />
+            <div className="flex-none px-8 pt-8">
+              <p className="text-[11px] uppercase tracking-wide text-muted-foreground/70">The work</p>
+              <h1 className="mt-2 max-w-[600px] text-base leading-relaxed text-foreground">{selected.instruction}</h1>
+              <p className="mt-2 text-[13px] text-muted-foreground">
+                {progress ? `${status?.line} · ${progress}` : status?.line}
+              </p>
             </div>
+
+            {/* Keyed by task: selecting other work is a different log, not new
+                entries in this one. Without the remount the live region would
+                announce the replaced history as if it had just happened. */}
+            <Timeline key={selected.id} taskId={selected.id} activeProject={activeProject} />
           </>
         ) : (
-          <>
+          <div className="flex-none px-8 pt-8">
             <h1 className="text-base font-medium text-foreground">No work yet</h1>
             <p className="mt-2 max-w-[520px] text-[13px] leading-relaxed text-muted-foreground">
               Work started from the host appears here with its progress and activity.
             </p>
-          </>
+          </div>
         )}
 
-        <div className="mt-auto max-w-[600px] pb-8 pt-6">
-          <div className="flex items-center gap-3 rounded-xl border border-border bg-muted/40 px-4 py-3">
+        {/* The overlay lane spans the canvas but passes clicks through, so only
+            the control itself is interactive and the log stays readable under it. */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-8 pb-6">
+          <div className="pointer-events-auto flex w-full max-w-[600px] items-center gap-3 rounded-xl border border-border bg-card/95 px-4 py-3 shadow-sm backdrop-blur">
             <label htmlFor="work-composer" className="sr-only">
               Say something
             </label>
