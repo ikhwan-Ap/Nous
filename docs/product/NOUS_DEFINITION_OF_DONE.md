@@ -68,7 +68,7 @@ The current-status table below is a capability-level acceptance summary subordin
 | D6 — Memory, retention, and artifacts | `[x]` | Milestone continuity + reference-safe retention + payload janitor live |
 | D7 — Verified resume | `[x]` | Main-resume publish→project→SessionStart production path live; digest+token+dedup verified |
 | D8 — Graphify source lifecycle | `[~]` | Prepare/publication/reconcile/hint code + unit/PG tests exist; polyglot-profile acceptance and remaining D8 proof (capsule hint consumption, native/integrated gate) remain open |
-| D9 — Historical Omni disposition | `[~]` | The dormant runtime is deleted at `64bcdc5` with an absence guard; metadata-only v0.7.4 experiment evidence remains valid history, and the frozen v1 contract plus the fail-closed `omni-rewind://` pointer path are retained deliberately. Omni-named documentation and the product-facing rebrand decision remain open |
+| D9 — Historical Omni disposition | `[~]` | The dormant runtime is deleted at `64bcdc5` with an absence guard, and the documentation cleanup is now done and guarded by `legacy-branding-docs-removed.test.ts`; metadata-only v0.7.4 experiment evidence remains valid history, and the frozen v1 contract plus the fail-closed `omni-rewind://` pointer path are retained deliberately. Open: evidence-corpus historical labelling and the inbound-reference/settings reactivation scan. The product-facing rebrand remains a separate user decision |
 | D10 — Runtime and documentation coherence | `[~]` | The v14 orchestration workspace base and adaptive modes are integrated at `381da04` and extended through `4260cfd` by the operator workspace views and operator rail, with projected surfaces wired and unavailable controls kept closed; the current MCP catalog still awaits necessity adjudication and broader website/release acceptance remains open |
 | D11 — Final local acceptance | `[ ]` | UJI EKO production seams and exact recall pass, and the master plan is now tracked; current-plan continuity, a genuine superseded control, the full context compiler, and the remaining release gates are still open |
 | K0 — Knowledge foundation | `[x]` | Frozen v1 contracts, truthful evidence inspection, bounded receipt, atomic project-bound pointer+event promotion, exact replay/conflict rollback, zero-raw durable scan, and guarded isolated PostgreSQL proof passed; later artifact-identity and orientation-receipt migrations are integrated sub-slices, not K1–K4 acceptance |
@@ -87,14 +87,14 @@ All must remain true at every milestone.
 - [ ] Hosts own execution, permissions, cancellation, models, native tools, and isolation.
 - [ ] Nous owns durable lifecycle identities, events, projected state, decisions, evidence links, invalidation, and checkpoints.
 - [ ] PostgreSQL is the only Nous lifecycle persistence authority.
-- [ ] LLM, memory, Graphify, Omni, progress percentage, or old evidence cannot independently close acceptance.
+- [ ] LLM, memory, Graphify, progress percentage, or old evidence cannot independently close acceptance.
 
 ### Privacy and boundedness
 
 - [ ] Raw prompt, transcript, stdout, stderr, source bodies, credentials, and secrets are absent from durable lifecycle state, memory, canonical evidence, corpus rows, PostgreSQL result JSON, and Git.
 - [ ] Evidence storage enforces closed `metadata_only`, `durable_bounded`, `ephemeral_input`, and `prohibited` behavior; prohibited bodies are destroyed rather than retained in quarantine, and metadata is the default disclosure surface.
 - [ ] Stored summaries, payloads, identities, retries, scopes, and retention are bounded.
-- [ ] Hooks remain fast observers and never run LLM, Graphify, Omni, orchestration, achievement, retention, or broad scans synchronously.
+- [ ] Hooks remain fast observers and never run LLM, Graphify, orchestration, achievement, retention, or broad scans synchronously.
 - [ ] Subagents receive task-scoped capsules and cannot perform unrestricted global recall.
 
 ### Correctness and recovery
@@ -114,11 +114,11 @@ All must remain true at every milestone.
 
 ## 5. Stable product — harness-neutral lifecycle with Claude Code reference proof
 
-The first complete product horizon is done when D1–D8 and D10–D11 close together. D9 records historical experiment disposition only: Omni remains disabled, is not a target dependency, and may be removed after a safe cleanup audit without rewriting accepted evidence history.
+The first complete product horizon is done when D1–D8 and D10–D11 close together. D9 records historical experiment disposition only: the Omni runtime is deleted, is not a target dependency, and its remaining historical evidence is never rewritten.
 
 ### D1 — Contracts and public boundary
 
-- [ ] Lifecycle, host adapter, artifact pointer, and Omni experiment contracts match executable schemas.
+- [ ] Lifecycle, host adapter, and artifact pointer contracts match executable schemas. The frozen Omni experiment contract is historical and is matched only by the retained record validator.
 - [ ] Unknown versions, duplicate identities, invalid state transitions, unresolved evidence, and forbidden payloads fail closed.
 - [ ] Runtime exposes only the tools/modes that survive the source-backed MCP necessity audit; removed branded, legacy, duplicate, compatibility-only, and no-caller surfaces cannot re-enter through arguments or startup configuration.
 - [ ] Contract, catalog, policy, handler, documentation, and runtime counts stay derived from one current surface rather than a retained historical capability ledger; no particular count is required.
@@ -214,10 +214,12 @@ The first complete product horizon is done when D1–D8 and D10–D11 close toge
 
 ### D9 — Historical Omni disposition
 
-- [x] Omni remains disabled and excluded from target workers, hooks, MCP, context compilation/cache, token economy, acceptance, and production dependencies; the dormant runtime is deleted at `64bcdc5` and `legacy-experiment-runtime-removed.test.ts` guards the banned identifiers and deleted paths.
+- [x] The experiment runtime is deleted at `64bcdc5` and excluded from target workers, hooks, MCP, context compilation/cache, token economy, acceptance, and production dependencies; `legacy-experiment-runtime-removed.test.ts` guards the banned identifiers and deleted paths.
+- [x] Safe cleanup removed obsolete **documentation** claims without running `omni init`, restoring triggers, or retaining raw attempt/SQLite data. The current-product wording is gone from the README, docs index, living architecture, context/cache spec, host adapter contract, and the governance skills; `legacy-branding-docs-removed.test.ts` holds the docs/skills surface to a justified historical/compatibility allowlist and rejects any prose that describes the runtime as an activatable worker. The retained `omni-rewind://` pointer scheme and frozen v1 contract are deliberate fail-closed/historical surfaces and were not cleanup targets.
 - [ ] Accepted metadata-only experiment evidence remains labelled historical and is not rewritten or presented as current product capability.
-- [ ] Safe cleanup removes obsolete **documentation** claims without running `omni init`, restoring triggers, or retaining raw attempt/SQLite data. Runtime deletion is done; the retained `omni-rewind://` pointer scheme and frozen v1 contract are deliberate fail-closed/historical surfaces and are not cleanup targets. The product-facing rebrand remains a separate user decision.
 - [ ] No inbound reference, settings path, or compatibility wrapper can reactivate Omni or treat its verdict as authority/PASS.
+
+**Remaining ceiling:** exactly two items. The evidence-corpus labelling check and the inbound-reference/settings reactivation scan are unverified here — the docs cleanup neither inspected the evidence corpus nor proved the settings surface. The product-facing rebrand of the retained historical identifiers stays a separate user decision and is not a cleanup target.
 
 **Proof:** caller/reference/settings scan, removal regression, historical-evidence link check, and zero-raw durable-store assertions.
 
@@ -305,7 +307,7 @@ Marks below record the accepted state at pushed checkpoint `4260cfd`. The parent
 
 ### K5 — Deterministic context compiler and cache economy
 
-- [ ] Compiler produces deterministic `orientation`, frozen `task`, and capped `expansion` contexts from exact same-project identities/dependencies without compile-time LLM/provider/model/Omni calls.
+- [ ] Compiler produces deterministic `orientation`, frozen `task`, and capped `expansion` contexts from exact same-project identities/dependencies without compile-time LLM/provider/model calls.
 - [ ] Priority budgeting removes optional context first; mandatory project/task/acceptance/blocker/scope/conflict overflow returns `context_overflow` and cannot execute.
 - [ ] Authority layers and implementation drift remain labelled; current-code claims require native live verification.
 - [ ] L1 bounded in-memory and L2 bounded PostgreSQL compiled caches use SHA-256 keys over project, generation, purpose, selected identities/digests, source state, compiler/renderer/schema, and limits.
@@ -386,7 +388,7 @@ Any one rejects “done” for the affected horizon:
 - exact retry changes state twice or a conflicting retry is silently accepted;
 - stale generation/lease/capsule result is accepted;
 - hook blocks host execution or uses a shared/developer DB fallback;
-- LLM/Omni/Graphify/memory closes acceptance;
+- LLM/Graphify/memory closes acceptance;
 - a cleanup deletes unresolved evidence, authority, user-owned config, or untracked data;
 - tests are green but an open Critical/Important finding remains;
 - a release requires undocumented manual repair;
@@ -440,3 +442,4 @@ Each update must:
 | 0.6 | 2026-08-21 | Restated D8 as implemented/tested Graphify components with open release/acceptance, without master-plan G2 shorthand or G0–G2 accepted claims. |
 | 0.7 | 2026-08-23 | Restated the stable horizon as harness-neutral with Claude Code as reference adapter proof; neutralized adapter startup delivery wording, refreshed the D10 workspace status to the v14 review slice, and corrected the D11 open ceiling to the full context compiler. |
 | 0.8 | 2026-08-25 | Split the K1–K4 capability row into per-lane statuses at pushed checkpoint `4260cfd` and recorded accepted K1/K2/K3 criteria with explicit open remainders, keeping every parent lane `[~]` or `[ ]`; recorded K3's reviewer-gated ceiling and marked the K4 representative-corpus and default-on criteria as unsatisfiable from K3 evidence; accepted the Omni runtime-deletion invariant while leaving documentation cleanup and rebrand open; scoped the minimal-surface invariant and the no-caller rejection condition to public contracts rather than reviewer-gated internal persistence; and refreshed D7/D9/D10 for the host-control seam and operator workspace chain. |
+| 0.9 | 2026-08-25 | Closed the D9 documentation-cleanup criterion: removed current-product Omni wording and the deleted integration module path from the README, docs index, living architecture, context/cache spec, host adapter contract, and governance skills, restating the boundary as historical rather than as a disabled worker that could be switched on. Recorded D9's exact remaining ceiling as two criteria — evidence-corpus historical labelling and the inbound-reference/settings reactivation scan — keeping the parent `[~]`. Added `legacy-branding-docs-removed.test.ts` to hold the docs/skills surface to a justified allowlist, and retired the third-party UI design-reference attribution after provenance showed no distributed derived material remained. |

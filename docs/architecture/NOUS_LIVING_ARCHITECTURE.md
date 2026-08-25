@@ -64,7 +64,6 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
 | Project knowledge (target; implementation pending) | Typed project-scoped concepts/assertions, provenance, freshness facets, correction/supersession, and reviewed taxonomy | Decisions, implementation truth, conversation memory, or global domain vocabulary |
 | Memory (`lib/persistence/memory-hybrid.ts`) | Bounded continuity and provenance-bound checkpoints | Project knowledge or current PASS proof |
 | Graphify (`lib/integrations/graphify.ts`) | Replaceable source structure and freshness | Decisions, memory, or acceptance proof |
-| Omni (`lib/integrations/omni-*.ts`) | Historical default-off experiment pending safe cleanup | Target token saver, production dependency, or lifecycle authority |
 | Browser (`lib/browser/`) | Playwright CDP mechanics, evidence capture | Lifecycle authority or an automatic MCP entitlement |
 | Local website | First projected-state orchestration workspace and bounded Continue intent | Direct database mutation, arbitrary process launch, or second authority |
 | Tauri shell (later) | Optional packaging of the accepted website experience | First orchestration-workspace dependency or second backend authority |
@@ -76,7 +75,7 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   - `NOUS_DATABASE_URL` — developer/server DB (events, projection, memory, artifacts). Shared pool via `pg` (`lib/events/store.ts`, `lib/persistence/executor-persistence-internal.ts`).
   - `NOUS_WORKER_DATABASE_URL` — mandatory explicit for `npm run nous:worker`. Workers **never** fall back to the developer URL. Fail-closed: absent = refused start.
   - `NOUS_HOOK_DATABASE_URL` — activation-gated. Hooks **never** read developer or worker DBs. Absent = hook delivery degrades silently, zero side effect on host.
-- The only retained SQLite appearance is non-authoritative: Omni shadow scratch databases are ephemeral/internal; Nous never queries them, and only validated metadata reaches PostgreSQL.
+- No SQLite database remains in the runtime. The one historical exception was scratch storage belonging to the deleted experiment runtime; the only surviving trace is the `ephemeral_sqlite` storage literal in the frozen experiment record validator, which accepts historical records and never opens a database.
 
 ## Current MCP audit baseline
 
@@ -115,14 +114,9 @@ The `orchestrate` facade (`lib/orchestration/plan-provider.ts`) validates a host
 | Corrupt projection | `validStoredProjection` detects cursor/state/schema mismatch; fails closed. Projection is rebuildable from the event ledger. |
 | Graphify missing or stale | Structure hints degrade (`freshness: missing` or `stale_risk`). Live `repo_*` tools remain current-state authority. |
 | Memory authority lookup fails | Decision-class hits excluded from recall/status. Continuity hits still served with explicit non-authoritative label. |
-| Omni disabled | Non-blocking shadow evaluation; no production behavior depends on it. |
 | Stale generation or lease | `submit_result` and achievement reject with explicit error codes. Capsule-identity rejection remains pending. |
 | Exact retry | Idempotency keys make retries inert (`ON CONFLICT DO NOTHING`). Changed-input retry on same key returns `idempotency_conflict`. |
 | MCP tool error | Return tool error; no autonomous fallback execution. |
-
-## Omni: historical experiment, not target architecture
-
-The existing Omni files and metadata-only v0.7.4 corpus are retained only as accepted experiment history pending a safe cleanup audit. No production behavior, token/context saving, hook, MCP function, worker authority, or acceptance depends on Omni. New integration or activation is forbidden. Cleanup may remove obsolete runtime code and current-facing claims without rewriting historical evidence.
 
 ## CDP: optional stable-MVP adapter
 
@@ -144,7 +138,7 @@ The current deterministic worker (`architecture/src/lib/lifecycle/main-resume-wo
 
 This is the accepted current slice, not the complete target compiler. The target remains pending implementation and adds three deterministic purposes—small `orientation`, frozen `task`, and capped on-demand `expansion`—selected from exact project/task/checkpoint identities and typed dependencies. It preserves decision, normative/descriptive knowledge, evidence, implementation observation, Graphify hint, and continuity labels rather than flattening them. Mandatory project/task/acceptance/blocker/scope/conflict context never silently truncates; overflow fails closed and requires task split or explicit continuation. Live repository/runtime/compiler/tests remain final for current-code claims.
 
-Compiled results are rebuildable projections. The target cache is L1 bounded in-process LRU/promise deduplication plus L2 bounded PostgreSQL compiled payload keyed by lowercase SHA-256 over project, binding generation, purpose, task/checkpoint/capsule, exact selected identities/versions/digests, source-state digest, compiler/renderer/schema versions, and limits profile. Any dependency/generation/version change misses naturally. Cache is never authority, cannot survive an authority outage as executable context, and has no Redis, filesystem payload cache, provider/model tokenizer, or Omni dependency.
+Compiled results are rebuildable projections. The target cache is L1 bounded in-process LRU/promise deduplication plus L2 bounded PostgreSQL compiled payload keyed by lowercase SHA-256 over project, binding generation, purpose, task/checkpoint/capsule, exact selected identities/versions/digests, source-state digest, compiler/renderer/schema versions, and limits profile. Any dependency/generation/version change misses naturally. Cache is never authority, cannot survive an authority outage as executable context, and has no Redis, filesystem payload cache, or provider/model tokenizer dependency.
 
 ## Evidence, knowledge, and decision target laws
 

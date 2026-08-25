@@ -8,14 +8,14 @@
 - **Outputs:** Deterministic `orientation`, `task`, and `expansion` compiled contexts; L1 memory cache; L2 PostgreSQL content-addressed compiled-context rows; Graphify publication bundles
 - **Authority:** PostgreSQL stores authoritative ingredients; context cache and Graphify indices store disposable/rebuildable projections
 - **Failure behavior:** Authority unavailability yields no invented execution context; cache corruption or miss triggers deterministic recompilation; mandatory context overflow fails closed (`context_overflow`); Graphify failure degrades structure hints without blocking live repo verification
-- **Acceptance:** Full DoD ladder validation for context compilation, cache, and graph publication against isolated PostgreSQL without model/provider/Omni dependencies or raw secret/body leakage
-- **Non-goals:** No compile-time LLM summarizer or context rewriting; no provider/model tokenizers or context-window configurations in Nous; no Redis or filesystem payload caches; no Omni dependencies; no Graphify semantic or PASS authority
+- **Acceptance:** Full DoD ladder validation for context compilation, cache, and graph publication against isolated PostgreSQL without model/provider dependencies or raw secret/body leakage
+- **Non-goals:** No compile-time LLM summarizer or context rewriting; no provider/model tokenizers or context-window configurations in Nous; no Redis or filesystem payload caches; no Graphify semantic or PASS authority
 
 ---
 
 ## 1. Deterministic context compiler and native token-economy law
 
-The context compiler deterministically assembles the smallest current, authoritative, task-relevant context for the trusted active project. It is not conversational memory, an LLM summarizer at compile time, a provider/model gateway, an execution engine, or a permission authority. It never invokes/selects a model/provider and has no Omni dependency.
+The context compiler deterministically assembles the smallest current, authoritative, task-relevant context for the trusted active project. It is not conversational memory, an LLM summarizer at compile time, a provider/model gateway, an execution engine, or a permission authority. It never invokes/selects a model/provider.
 
 There are three closed output purposes:
 
@@ -64,7 +64,7 @@ Compilation validates every selected ID belongs to the active project. Cross-pro
 
 Control-room observability shows mandatory/supporting counts, budget usage, dropped optional categories, continuation/overflow, stale exclusions, and the exact inclusion path (for example task → criterion → rule). It never exposes raw body by default or portrays excluded/unresolved context as verified.
 
-Acceptance fixtures must prove at minimum: deterministic same-input output/digest; orientation/task/expansion remain distinct; exact identity selection excludes unrelated records in a large project; authority labels and task-relevant drift survive rendering; duplicate references emit one record with multiple reasons; stale summary is omitted while current children remain; optional tiers shrink before mandatory; mandatory overflow blocks execution; qualified input blocks only affected action; stale/conflict/unavailable mandatory input cannot compile execution; expansion is generation/cap bound with continuation; current-code claims require live verification; cache key changes on every authority/dependency/generation/version change; cache loss changes no truth; model/provider/Omni are absent; raw bodies/secrets are absent; content cannot inject lifecycle instructions; cross-project IDs reject and precedent remains discussion-only; and UI inclusion/exclusion accounting matches the compiled result.
+Acceptance fixtures must prove at minimum: deterministic same-input output/digest; orientation/task/expansion remain distinct; exact identity selection excludes unrelated records in a large project; authority labels and task-relevant drift survive rendering; duplicate references emit one record with multiple reasons; stale summary is omitted while current children remain; optional tiers shrink before mandatory; mandatory overflow blocks execution; qualified input blocks only affected action; stale/conflict/unavailable mandatory input cannot compile execution; expansion is generation/cap bound with continuation; current-code claims require live verification; cache key changes on every authority/dependency/generation/version change; cache loss changes no truth; model/provider dependencies are absent; raw bodies/secrets are absent; content cannot inject lifecycle instructions; cross-project IDs reject and precedent remains discussion-only; and UI inclusion/exclusion accounting matches the compiled result.
 
 ## 2. Compiled-context cache and eviction law
 
@@ -73,7 +73,7 @@ PostgreSQL stores the authoritative ingredients; context cache stores only a reb
 ```text
 L1 = bounded process-memory cache/promise dedupe
 L2 = bounded PostgreSQL compiled-context cache shared across local processes/sessions
-no Redis, filesystem payload cache, provider/model cache, or Omni dependency
+no Redis, filesystem payload cache, or provider/model cache
 ```
 
 The content-addressed cache key is lowercase SHA-256 over trusted `projectId`, binding generation, output purpose, task/checkpoint/capsule identity, source-state/dependency digest, sorted selected record IDs/versions/digests and inclusion reasons, compiler/renderer/schema versions, and limits profile. User prompt text, arbitrary query text, filenames alone, or model identity never form cache authority. Any authority, dependency, generation, purpose, version, or limits change creates a new key; old entries become unreachable for current use and are janitored later rather than mutated into a new result.
@@ -111,7 +111,7 @@ Failure remains fail-closed for authority:
 
 Cache observability exposes bounded L1/L2 hit/miss/recompile/stale-reject counts, stored entry/byte totals, and cleanup eligibility without treating metrics as evidence. Website/debug surfaces never expose payload bodies by default. Acceptance performance reports become evidence only through the normal separate evidence lifecycle.
 
-Acceptance fixtures must prove at minimum: same manifest yields the same key/output; authority/dependency/generation/purpose/compiler/renderer/limits changes miss; L1 loss and L2 deletion change no compiled truth; L2 survives process restart; concurrent equal compile dedupes idempotently and digest disagreement conflicts; stale/wrong-project entries reject; authority outage cannot use cached execution context; cache failure with healthy authority compiles uncached; payload forbids raw data/secrets; eviction removes only cache; old generations/versions clean first; usage tracking does not write on every hit; no Redis/filesystem/model/Omni dependency exists; and cached versus uncached compilation has byte-for-byte parity.
+Acceptance fixtures must prove at minimum: same manifest yields the same key/output; authority/dependency/generation/purpose/compiler/renderer/limits changes miss; L1 loss and L2 deletion change no compiled truth; L2 survives process restart; concurrent equal compile dedupes idempotently and digest disagreement conflicts; stale/wrong-project entries reject; authority outage cannot use cached execution context; cache failure with healthy authority compiles uncached; payload forbids raw data/secrets; eviction removes only cache; old generations/versions clean first; usage tracking does not write on every hit; no Redis/filesystem/model dependency exists; and cached versus uncached compilation has byte-for-byte parity.
 
 ## 3. Graphify isolation, convergence, and context bundle law
 

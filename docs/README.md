@@ -38,4 +38,12 @@ Current product documentation. No historical ledgers or superseded plans are adv
 | `plans/contracts/NOUS_LIFECYCLE_CONTRACT_V1.md` | Lifecycle contract (v1) |
 | `plans/contracts/CLAUDE_CODE_HOST_ADAPTER_V1.md` | Claude Code host adapter contract |
 | `plans/contracts/NOUS_ARTIFACT_POINTER_V1.md` | Artifact pointer contract |
-| `plans/contracts/OMNI_EXPERIMENT_CONTRACT_V1.md` | Omni experiment contract |
+
+## Frozen history
+
+Retained as a historical record of a retired experiment, not as current
+product surface. The runtime it described was deleted at `64bcdc5`.
+
+| Document | Purpose |
+|---|---|
+| `plans/contracts/OMNI_EXPERIMENT_CONTRACT_V1.md` | Frozen v1 contract for the deleted experiment runtime |
