@@ -100,6 +100,14 @@ export const POSTGRES_SUITES = [
   // continuing to serve it as current. Only live data can prove that; the
   // sibling logic suite can only prove the statement's text.
   'architecture/src/lib/knowledge/__tests__/knowledge-resolution.acceptance.test.ts',
+  // K3 PARENT LIFECYCLE. It is the only suite that drives the whole parent
+  // closure end to end on live data: durable lineage actually retiring a record,
+  // a committed retirement refusing to be revived by a later plan, a merge
+  // preserving every source, scoped aliases failing closed on ambiguity, and —
+  // the two claims that cannot be faked — a changed CHILD staling its parent
+  // summary through real composition edges, and reconciliation consuming the
+  // state the EXISTING E5 worker wrote without ever restoring it.
+  'architecture/src/lib/knowledge/__tests__/knowledge-parent-lifecycle.acceptance.test.ts',
 ];
 
 /**
@@ -249,6 +257,23 @@ export const APPLIED_SCHEMA_MANIFEST: {
     //     been refused would succeed.
     'knowledge_publications',
     'knowledge_relations',
+    // Created by 2026-09-07_knowledge_lineage_alias_freshness.sql. THREE slots
+    // because they are three identities with three different failure modes:
+    //   * knowledge_lineage_edges is the append-only act that RETIRES a record.
+    //     Its absence is loud — the persistence statement's revival CTE dies on
+    //     the first plan — but the quieter consequence matters more: without it
+    //     `superseded` and `revoked` are unreachable states, and every retired
+    //     record would keep resolving as current authority forever.
+    //   * knowledge_aliases carries the scoped versioned lookup vocabulary and
+    //     the partial unique index that makes ambiguity a database refusal. Its
+    //     absence would silently disable that refusal rather than fail loudly.
+    //   * knowledge_freshness_state is the durable four-facet projection and the
+    //     parent-summary composition watermark. Its absence is the quietest
+    //     failure of all: reconciliation would report success having persisted
+    //     nothing, and every stale parent would read as current.
+    'knowledge_lineage_edges',
+    'knowledge_aliases',
+    'knowledge_freshness_state',
   ],
   columns: [
     // Added by 2026-06-25_artifact_registry_fk_fix.sql (ADD COLUMN IF NOT EXISTS);

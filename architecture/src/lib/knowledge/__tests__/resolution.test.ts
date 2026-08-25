@@ -53,6 +53,11 @@ function request(overrides: Partial<KnowledgeResolutionRequest> = {}): Knowledge
 /** One fabricated result row shaped exactly like the resolver's final SELECT. */
 function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
+    // The project-identity gate: the UUID and slug named one registered
+    // project. Present on every fixture because a row that omits it reads as a
+    // mismatch and fails closed — which is the intended behaviour, and is
+    // asserted directly by the containment test below.
+    scope_found: '1',
     record_found: '1',
     max_admitted_version: 1,
     authority_variants: '1',
@@ -70,6 +75,11 @@ function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     reviewer_id: 'k3r-reviewer-1',
     reviewer_clearance: 'user',
     durable_authority: true,
+    // The policy that WROTE the row. The durable_authority cross-check is
+    // pinned to it, so a fixture without one reads as a row written under an
+    // unknown policy and fails closed — which is the intended behaviour, and is
+    // asserted directly by the contract-version test below.
+    contract_version: 'knowledge_publication/v1',
     governing_decision_id: null,
     batch_id: 'k3r-batch-1',
     normalized_statement: 'A purchase order authorizes procurement.',
@@ -221,8 +231,15 @@ test('the resolver statement is project-scoped at every durable hop', () => {
   assert.match(sql, /knowledge_record_versions[\s\S]*?project_id = \$2::uuid/);
   assert.match(sql, /knowledge_publications[\s\S]*?project_id = \$2::uuid/);
   assert.match(sql, /knowledge_relations[\s\S]*?project_id = \$2::uuid/);
-  assert.match(sql, /decision_dependency_edges[\s\S]*?project_id = \$4::text/);
-  assert.match(sql, /decision_authority_store[\s\S]*?project_id = \$4::text/);
+  // The E5 hops are scoped by the DERIVED slug rather than the raw $4
+  // parameter. Reading them through `scope.slug` is strictly stronger: $4 alone
+  // is whatever the caller passed, while `scope.slug` only exists when that
+  // slug and the UUID were proven to name one registered project.
+  assert.match(sql, /decision_dependency_edges[\s\S]*?project_id = scope\.slug/);
+  assert.match(sql, /decision_authority_store[\s\S]*?project_id = scope\.slug/);
+  // And $4 is still what the scope gate itself matches on, so the caller's slug
+  // is proven rather than ignored.
+  assert.match(sql, /FROM projects[\s\S]*?p\.slug = \$4::text/);
   assert.match(sql, /context_id = \$3::text/);
 });
 
@@ -516,6 +533,181 @@ test('a durable_authority flag disagreeing with its tier is corrupt, both ways',
   }
 });
 
+test('a record RETIRED by durable lineage is never served as current', async () => {
+  // K3-D makes a record historical by writing an immutable lineage edge. The
+  // resolver is what a consumer actually reads, so a resolver blind to lineage
+  // would keep serving a superseded record as `current` — the retirement would
+  // be recorded and simultaneously have no effect on the one path that matters.
+  //
+  // `superseded` and `revoked` are already in the usable-state vocabulary; this
+  // reuses the same lineage semantics rather than inventing a second notion.
+  const superseded = await resolveCurrentKnowledge(
+    clientOf([row({ lineage_state: 'superseded' })]) as never,
+    request(),
+  );
+  assert.ok(superseded.ok, `a retired record still resolves, it is not an error: ${JSON.stringify(superseded)}`);
+  assert.equal(superseded.resolved.usableState, 'superseded');
+  assert.equal(superseded.resolved.reason, 'record_superseded_by_lineage');
+  assert.equal(superseded.resolved.authoritative, false);
+
+  const revoked = await resolveCurrentKnowledge(
+    clientOf([row({ lineage_state: 'revoked' })]) as never,
+    request(),
+  );
+  assert.ok(revoked.ok);
+  assert.equal(revoked.resolved.usableState, 'revoked');
+  assert.equal(revoked.resolved.reason, 'record_revoked_by_lineage');
+  assert.equal(revoked.resolved.authoritative, false);
+});
+
+test('lineage retirement OUTRANKS every lesser degradation', async () => {
+  // A retired record must not be reported as merely stale or conflicted: the
+  // retirement is the stronger, terminal fact about it. Freshness already ranks
+  // lineage above every facet; the resolver must agree.
+  const retiredAndStale = await resolveCurrentKnowledge(
+    clientOf([row({
+      lineage_state: 'superseded',
+      conflict_relations: '1',
+      governing_decision_id: 'DEC-1',
+      edge_found: '1',
+      edge_state: 'stale_requires_revalidation',
+      authority_found: '1',
+      authority_state: 'active',
+    })]) as never,
+    request(),
+  );
+  assert.ok(retiredAndStale.ok);
+  assert.equal(retiredAndStale.resolved.usableState, 'superseded');
+});
+
+test('an ACTIVE lineage state resolves normally', async () => {
+  // The gate must be the retirement, not the presence of the column.
+  const active = await resolveCurrentKnowledge(
+    clientOf([row({ lineage_state: 'active' })]) as never,
+    request(),
+  );
+  assert.ok(active.ok);
+  assert.equal(active.resolved.usableState, 'current');
+
+  // A record with no lineage act at all is likewise current: absence of an edge
+  // is not a retirement.
+  const none = await resolveCurrentKnowledge(clientOf([row({ lineage_state: null })]) as never, request());
+  assert.ok(none.ok);
+  assert.equal(none.resolved.usableState, 'current');
+});
+
+test('the resolver never contradicts PERSISTED freshness', async () => {
+  // Reconciliation records what committed dependency state implies about a
+  // record — including parent-summary staleness, which is derived from the
+  // composition baseline and is invisible to the resolver's own inputs. A
+  // consumer reads the RESOLVER, so a record recorded stale in the projection
+  // and simultaneously served as `current` would make the whole freshness lane
+  // decorative.
+  for (const [persisted, expected] of [
+    ['stale', 'stale'],
+    ['conflict', 'conflict'],
+    ['qualified', 'qualified'],
+    ['review_required', 'review_required'],
+    ['reconciliation_pending', 'reconciliation_pending'],
+  ] as const) {
+    const result = await resolveCurrentKnowledge(
+      clientOf([row({ freshness_usable_state: persisted })]) as never,
+      request(),
+    );
+    assert.ok(result.ok, `persisted ${persisted} must still resolve: ${JSON.stringify(result)}`);
+    assert.equal(result.resolved.usableState, expected);
+    assert.equal(result.resolved.authoritative, false);
+  }
+});
+
+test('the resolver takes the WORSE of its own verdict and persisted freshness', async () => {
+  // Neither source is authoritative over the other: the projection sees derived
+  // composition staleness the resolver cannot, and the resolver sees live
+  // dependency state that may have moved since the last pass. Taking the worse
+  // of the two is the only combination that cannot report a degraded record as
+  // healthy in either direction.
+  const resolverWorse = await resolveCurrentKnowledge(
+    clientOf([row({ freshness_usable_state: 'qualified', conflict_relations: '1' })]) as never,
+    request(),
+  );
+  assert.ok(resolverWorse.ok);
+  assert.equal(resolverWorse.resolved.usableState, 'conflict', 'a live conflict outranks a milder projection');
+
+  const projectionWorse = await resolveCurrentKnowledge(
+    clientOf([row({ freshness_usable_state: 'conflict', tier: 'A', durable_authority: false })]) as never,
+    request(),
+  );
+  assert.ok(projectionWorse.ok);
+  assert.equal(projectionWorse.resolved.usableState, 'conflict', 'a worse projection outranks a milder live verdict');
+});
+
+test('a record never reconciled resolves on live facts alone', async () => {
+  // Absence of a projection row is not a degraded state: it means no pass has
+  // visited the record yet. Reporting it stale would make every newly published
+  // record spuriously degraded until a worker ran.
+  const result = await resolveCurrentKnowledge(
+    clientOf([row({ freshness_usable_state: null })]) as never,
+    request(),
+  );
+  assert.ok(result.ok);
+  assert.equal(result.resolved.usableState, 'current');
+});
+
+test('an unrecognized persisted freshness value fails closed', async () => {
+  const result = await resolveCurrentKnowledge(
+    clientOf([row({ freshness_usable_state: 'not_a_state' })]) as never,
+    request(),
+  );
+  assert.equal(result.ok, false, 'corrupt projection state must not be read as current');
+});
+
+test('the resolver reads durable lineage from the SHARED lineage table', async () => {
+  const { RESOLVE_CURRENT_KNOWLEDGE_SQL } = await import('../resolution.js');
+  assert.match(RESOLVE_CURRENT_KNOWLEDGE_SQL, /knowledge_lineage_edges/);
+  // Scoped like every other durable hop in this statement.
+  assert.match(RESOLVE_CURRENT_KNOWLEDGE_SQL, /knowledge_lineage_edges[\s\S]*?project_id = \$2::uuid/);
+});
+
+test('the tier cross-check uses the row CONTRACT VERSION, not a hardcoded policy', async () => {
+  // The versioned policy existed but nothing consumed it: the row check called a
+  // hardcoded `tier !== 'A'` instead, so the migration's promise that "a later
+  // tier-policy change must not retroactively restate what a past publication
+  // claimed" was unenforceable — the reader had no way to know which policy
+  // wrote the row.
+  //
+  // A row written under a contract this reader does not implement cannot be
+  // judged: neither accepted at face value nor declared corrupt on the strength
+  // of a rule that was not in force. It fails closed.
+  const unknownContract = await resolveCurrentKnowledge(
+    clientOf([row({ contract_version: 'knowledge_publication/v99' })]) as never,
+    request(),
+  );
+  assert.equal(unknownContract.ok, false, 'an unknown publication contract must fail closed');
+  assert.ok(!unknownContract.ok && unknownContract.error === 'resolution_failed');
+
+  // A row with NO contract version at all is equally unjudgeable.
+  const missingContract = await resolveCurrentKnowledge(
+    clientOf([row({ contract_version: null })]) as never,
+    request(),
+  );
+  assert.equal(missingContract.ok, false, 'a row with no recorded contract must fail closed');
+
+  // And the known contract still resolves, so the gate is the version and not
+  // an unconditional refusal.
+  const known = await resolveCurrentKnowledge(
+    clientOf([row({ contract_version: 'knowledge_publication/v1' })]) as never,
+    request(),
+  );
+  assert.ok(known.ok, `a row under the known contract must resolve: ${JSON.stringify(known)}`);
+});
+
+test('the resolver SELECTs contract_version on both the current and history paths', async () => {
+  // The policy can only be applied to a column the statements actually read.
+  const { RESOLVE_CURRENT_KNOWLEDGE_SQL, KNOWLEDGE_PUBLICATION_HISTORY_SQL } = await import('../resolution.js');
+  assert.match(RESOLVE_CURRENT_KNOWLEDGE_SQL, /contract_version/, 'the current-resolution statement must read contract_version');
+  assert.match(KNOWLEDGE_PUBLICATION_HISTORY_SQL, /contract_version/, 'the history statement must read contract_version');
+});
+
 test('a tier consistent with its durable_authority flag still resolves', async () => {
   const tierA = await resolveRow({ tier: 'A', durable_authority: false });
   assert.ok(tierA.ok);
@@ -537,6 +729,7 @@ test('history rejects a publication row whose tier and durable_authority disagre
     reviewer_id: 'r1',
     reviewer_clearance: 'user',
     durable_authority: true,
+    contract_version: 'knowledge_publication/v1',
     governing_decision_id: null,
     batch_id: 'b1',
     ...overrides,
@@ -586,8 +779,8 @@ test('the resolved projection exposes exactly the frozen key set and no raw sink
 test('historical publications remain queryable behind the current one', async () => {
   const capture: { sql?: string; params?: unknown[] } = {};
   const client = clientOf([
-    { publication_id: `kpub_${'b'.repeat(32)}`, version_no: 2, tier: 'B', reviewer_id: 'r2', reviewer_clearance: 'user', durable_authority: true, governing_decision_id: null, batch_id: 'b2' },
-    { publication_id: `kpub_${'a'.repeat(32)}`, version_no: 1, tier: 'B', reviewer_id: 'r1', reviewer_clearance: 'user', durable_authority: true, governing_decision_id: 'DEC-1', batch_id: 'b1' },
+    { publication_id: `kpub_${'b'.repeat(32)}`, version_no: 2, tier: 'B', reviewer_id: 'r2', reviewer_clearance: 'user', durable_authority: true, contract_version: 'knowledge_publication/v1', governing_decision_id: null, batch_id: 'b2' },
+    { publication_id: `kpub_${'a'.repeat(32)}`, version_no: 1, tier: 'B', reviewer_id: 'r1', reviewer_clearance: 'user', durable_authority: true, contract_version: 'knowledge_publication/v1', governing_decision_id: 'DEC-1', batch_id: 'b1' },
   ], capture);
   const result = await listKnowledgePublicationHistory(client as never, request());
   assert.ok(result.ok);
@@ -620,6 +813,51 @@ test('history refuses an invalid request and a failed query without leaking deta
   const failed = await listKnowledgePublicationHistory(broken as never, request());
   assert.equal(failed.ok, false);
   assert.ok(!failed.ok && failed.error === 'resolution_failed');
+});
+
+test('the UUID and the slug are PROVEN to name the same project before E5 is read', async () => {
+  // THE CONTAINMENT SEAM, on the read side. The resolver takes a UUID
+  // `projectId` for the knowledge tables and a TEXT `projectSlug` for E5's
+  // `decision_dependency_edges` / `decision_authority_store`. Nothing proved the
+  // pair named one project, so a mismatched pair read knowledge rows from the
+  // real project while reading FRESHNESS from another — where no edge exists.
+  //
+  // That failure is silent and it fails OPEN: with no edge and no authority row
+  // found for a record that has no governing decision, every dependency gate is
+  // skipped and the record resolves as `current`. A caller supplying the wrong
+  // slug would be told a stale record is current authority.
+  assert.match(RESOLVE_CURRENT_KNOWLEDGE_SQL, /FROM projects/);
+
+  // A pair that resolves no scope row must fail closed rather than resolve.
+  const result = await resolveCurrentKnowledge(
+    clientOf([row({ scope_found: '0' })]) as never,
+    request({ projectSlug: 'some-other-project' }),
+  );
+  assert.equal(result.ok, false);
+  assert.ok(!result.ok && result.error === 'project_identity_mismatch');
+});
+
+test('the tier/durable-authority policy is versioned, not assumed timeless', async () => {
+  // The migration says durable_authority is "RECORDED rather than recomputed by
+  // readers" so "a later tier-policy change must not retroactively restate what
+  // a past publication claimed". The resolver ALSO cross-checks the flag against
+  // today's policy. Both are right, and they only coexist because the policy is
+  // pinned to a CONTRACT VERSION the row carries: the cross-check applies to
+  // rows written under a policy the reader knows, and a row written under an
+  // unknown future policy is refused rather than silently reinterpreted.
+  const { KNOWLEDGE_TIER_POLICY_VERSIONS, durableAuthorityMatchesPolicy } = await import('../resolution.js');
+
+  // Today's policy: Tier A is not durable authority, B and C are.
+  assert.ok(KNOWLEDGE_TIER_POLICY_VERSIONS['knowledge_publication/v1']);
+  assert.equal(durableAuthorityMatchesPolicy('knowledge_publication/v1', 'A', false), true);
+  assert.equal(durableAuthorityMatchesPolicy('knowledge_publication/v1', 'A', true), false);
+  assert.equal(durableAuthorityMatchesPolicy('knowledge_publication/v1', 'B', true), true);
+
+  // A row written under a contract this reader does not know cannot be judged.
+  // It must fail closed rather than be validated against a policy that was not
+  // in force when it was written.
+  assert.equal(durableAuthorityMatchesPolicy('knowledge_publication/v99', 'A', true), false);
+  assert.equal(durableAuthorityMatchesPolicy('knowledge_publication/v99', 'B', true), false);
 });
 
 test('a corrupt history row fails the whole listing closed', async () => {
