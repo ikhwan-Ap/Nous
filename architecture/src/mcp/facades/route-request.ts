@@ -74,8 +74,6 @@ export function createRouteRequestHandler(
         question,
         hits,
         monorepoRoot: ctx.monorepoRoot,
-        nousRoot: ctx.nousRoot,
-        projectSlug: ctx.projectSlug,
       });
     }
     throw new Error('mode must be one of detect, classify, reconcile');
