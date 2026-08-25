@@ -2,6 +2,7 @@ import type {
   McpHandlerContext,
   McpToolHandler,
 } from '../handler-context.js';
+import { missionKnowledgeAdvisoryFor } from './mission-knowledge.js';
 import { classifyMission } from '../../lib/tools/mission-classifier.js';
 import { classifyProjectContext, type SubjectProject } from '../../lib/tools/project-context-router.js';
 import { reconcileHighRisk } from '../../lib/tools/reconcile.js';
@@ -37,7 +38,12 @@ export function createRouteRequestHandler(
     const question = String(args.question ?? '').trim();
     if (!question) throw new Error('question is required');
     if (args.mode === 'detect') {
-      const mission = classifyMission(question, { projectSlug: ctx.projectSlug });
+      // Advisory only, and default-off. Detect is the only route mode that
+      // classifies a mission, so it is the only one that consults knowledge.
+      const mission = classifyMission(question, {
+        projectSlug: ctx.projectSlug,
+        knowledge: missionKnowledgeAdvisoryFor(ctx),
+      });
       return detectSignal({
         question,
         inputSize: question.length,
