@@ -1,8 +1,13 @@
 // SmokeRuntimeProbe - Runtime probe routes table
+//
+// Uses the same SolidBadge vocabulary as the rest of the Acceptance surface.
+// The tinted shared StatusBadge renders destructive-on-dark at ~2.4:1, below
+// the WCAG AA floor for UI text, so a FAIL verdict was the least readable cell
+// in the table — exactly the one an operator must not miss.
 
 import type { SmokeRoute } from '@/types';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { StatusBadge } from '@/components/shared/StatusBadge';
+import { SolidBadge, type SolidBadgeVariant } from '@/components/shared/SolidBadge';
 
 interface Props {
   routeEntries: [string, SmokeRoute][];
@@ -16,10 +21,13 @@ export function SmokeRuntimeProbe({ routeEntries, runtimeProbe }: Props) {
       (!route.apiErrors || route.apiErrors.length === 0) &&
       (!route.pageErrors || route.pageErrors.length === 0) &&
       !route.pickerStuck;
-    if (ready) return { variant: 'success' as const, text: 'PASS' };
-    if (route.pickerStuck) return { variant: 'warning' as const, text: 'STUCK' };
-    return { variant: 'error' as const, text: 'FAIL' };
+    if (ready) return { variant: 'success' as SolidBadgeVariant, text: 'PASS' };
+    if (route.pickerStuck) return { variant: 'warning' as SolidBadgeVariant, text: 'STUCK' };
+    return { variant: 'danger' as SolidBadgeVariant, text: 'FAIL' };
   };
+
+  /** A non-zero error count is danger; zero is a real, neutral measurement. */
+  const countVariant = (count: number): SolidBadgeVariant => (count > 0 ? 'danger' : 'neutral');
 
   return (
     <Card>
@@ -46,19 +54,17 @@ export function SmokeRuntimeProbe({ routeEntries, runtimeProbe }: Props) {
                     <td className="p-2 font-mono text-xs">{name}</td>
                     <td className="p-2">{route.apiCallCount ?? 0}</td>
                     <td className="p-2">
-                      <StatusBadge
-                        status={`${route.apiErrors?.length ?? 0}`}
-                        variant={route.apiErrors && route.apiErrors.length > 0 ? 'error' : 'neutral'}
-                      />
+                      <SolidBadge variant={countVariant(route.apiErrors?.length ?? 0)}>
+                        {route.apiErrors?.length ?? 0}
+                      </SolidBadge>
                     </td>
                     <td className="p-2">
-                      <StatusBadge
-                        status={`${route.pageErrors?.length ?? 0}`}
-                        variant={route.pageErrors && route.pageErrors.length > 0 ? 'error' : 'neutral'}
-                      />
+                      <SolidBadge variant={countVariant(route.pageErrors?.length ?? 0)}>
+                        {route.pageErrors?.length ?? 0}
+                      </SolidBadge>
                     </td>
                     <td className="p-2">
-                      <StatusBadge status={status.text} variant={status.variant} />
+                      <SolidBadge variant={status.variant}>{status.text}</SolidBadge>
                     </td>
                   </tr>
                 );

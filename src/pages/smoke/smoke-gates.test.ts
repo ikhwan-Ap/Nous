@@ -109,12 +109,15 @@ test('verdict gate: a recorded FAIL blocks acceptance', () => {
   assert.equal(g.status, 'fail');
 });
 
-test('checklist gate passes only when all items checked, with count evidence', () => {
+test('checklist gate discloses counts but never passes, since the source is hand-edited', () => {
+  // The Markdown file is mutable and operator-edited, so ticking every box is
+  // an operator claim rather than agent evidence. It fails closed.
   const g = byId(
     buildSmokeGates({ checklist: checklist({ totalItems: 3, checkedItems: 3 }) }).gates,
     'checklist'
   );
-  assert.equal(g.state, 'pass');
+  assert.notEqual(g.state, 'pass');
+  assert.equal(g.manualRequired, true);
   assert.match(g.currentEvidence, /3\/3 items/);
 });
 
@@ -137,7 +140,10 @@ test('signoff gate is blocked/required when no sign-off is recorded and unprojec
   const g = byId(buildSmokeGates({ checklist: checklist() }).gates, 'operator-signoff');
   assert.equal(g.state, 'blocked');
   assert.equal(g.status, 'required');
-  assert.equal(g.manualRequired, null);
+  // A sign-off is manual by the shape of its own DTO field (section.signoff is
+  // an operator-written record), so manualRequired is a known true rather than
+  // an unprojected null. The AUTHORITY behind it is still not projected.
+  assert.equal(g.manualRequired, true);
   assert.equal(g.authority, UNAVAILABLE);
   assert.equal(g.expectedEvidence, UNAVAILABLE);
   assert.equal(g.nextAction, UNAVAILABLE);
@@ -153,8 +159,10 @@ test('signoff gate passes only on a recorded PASS decision', () => {
   const g = byId(buildSmokeGates({ checklist: c }).gates, 'operator-signoff');
   assert.equal(g.state, 'pass');
   assert.equal(g.status, 'signed');
-  assert.match(g.currentEvidence, /verdict PASS/);
-  assert.match(g.currentEvidence, /by me/);
+  // Evidence now discloses every recorded verdict by section, so a later
+  // BLOCKED cannot hide behind an earlier PASS. See signoff-aggregation.test.ts.
+  assert.match(g.currentEvidence, /final/);
+  assert.match(g.currentEvidence, /PASS/);
 });
 
 test('signoff gate is blocked on a recorded BLOCKED decision', () => {

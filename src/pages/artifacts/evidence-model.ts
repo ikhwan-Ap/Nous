@@ -33,6 +33,13 @@ export const RETENTION_WARNING_DAYS = 7;
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
+/** A trimmed non-empty string, or null. Absence and blankness are the same. */
+function present(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
 // ---------------------------------------------------------------------------
 // Scalar formatters
 // ---------------------------------------------------------------------------
@@ -274,11 +281,157 @@ export function summarise(rows: readonly Summarisable[]): LedgerSummary {
 }
 
 // ---------------------------------------------------------------------------
+// View projections (Ledger / Map / Checklist)
+// ---------------------------------------------------------------------------
+
+export type EvidenceViewKey = 'ledger' | 'map' | 'checklist';
+
+export interface EvidenceView {
+  key: EvidenceViewKey;
+  label: string;
+  icon: MaterialSymbolName;
+}
+
+/**
+ * The three views the operator can switch between.
+ *
+ * All three are projections of the SAME rows the list endpoint returned — the
+ * page fetches once and re-presents that one slice. A view that fetched its own
+ * data could disagree with its neighbours about what evidence exists.
+ */
+export const EVIDENCE_VIEWS: readonly EvidenceView[] = [
+  { key: 'ledger', label: 'Ledger', icon: 'checklist' },
+  { key: 'map', label: 'Map', icon: 'hub' },
+  { key: 'checklist', label: 'Checklist', icon: 'inventory_2' },
+];
+
+/**
+ * The one-line description beside the view switch.
+ * Every variant counts the rows actually returned; none implies a registry
+ * total, because the endpoint exposes no total to report.
+ */
+export function viewDescription(view: EvidenceViewKey, summary: LedgerSummary): string {
+  const rows = `${summary.shown} ${summary.shown === 1 ? 'artifact' : 'artifacts'}`;
+  const slice = summary.bounded ? `first ${LIST_LIMIT}` : 'returned slice';
+  switch (view) {
+    case 'map':
+      return `Lifecycle states across the ${slice} · ${rows}`;
+    case 'checklist':
+      return `Recorded contract fields per artifact · ${rows}`;
+    default:
+      return `Ledger of the ${slice} · ${rows}`;
+  }
+}
+
+export interface EvidenceMapNode {
+  state: string;
+  count: number;
+  variant: SolidBadgeVariant;
+  icon: MaterialSymbolName;
+}
+
+export interface EvidenceMapProjection {
+  nodes: EvidenceMapNode[];
+  /** Rows projected. Equal to the slice size, never a registry total. */
+  total: number;
+  /**
+   * Always false against the live contract: ARTIFACT_DETAIL_SQL does not select
+   * supersedes_artifact_id / corrects_artifact_id, so the version-lineage edge
+   * never leaves the server and cannot be drawn.
+   */
+  lineageEdgesAvailable: false;
+  note: string;
+}
+
+/**
+ * The Map view: the same rows grouped by the lifecycle state each one actually
+ * carries. It is deliberately a grouping, not a graph — drawing artifact-to-
+ * artifact edges would require a lineage relation this contract does not expose.
+ */
+export function evidenceMap(rows: readonly Summarisable[]): EvidenceMapProjection {
+  const summary = summarise(rows);
+  return {
+    nodes: summary.states.map(({ state, count, variant, icon }) => ({ state, count, variant, icon })),
+    total: summary.shown,
+    lineageEdgesAvailable: false,
+    note:
+      'Grouped by recorded lifecycle state. No edge is drawn between artifacts: the detail query does not select the version-lineage relation, so no predecessor or successor is knowable here.',
+  };
+}
+
+export interface EvidenceCheck {
+  label: string;
+  /** True only when the contract carried a usable value for this field. */
+  recorded: boolean;
+  value: string;
+}
+
+export interface EvidenceChecklistEntry {
+  id: string;
+  state: string;
+  icon: MaterialSymbolName;
+  variant: SolidBadgeVariant;
+  checks: EvidenceCheck[];
+  note: string;
+}
+
+interface ChecklistRow extends Summarisable {
+  id: string;
+  artifactType?: string | null;
+  digest?: string | null;
+  sizeBytes?: number | null;
+  createdAt?: string | null;
+}
+
+/**
+ * The Checklist view: for each returned artifact, which fields of the contract
+ * are actually recorded.
+ *
+ * This is a completeness report about the REGISTRY RECORD, never an acceptance
+ * verdict. An absent field is "not recorded" — it is not a failed check, and it
+ * never reads as PASS or FAIL, because no acceptance criteria source is joined
+ * to the artifact registry at all.
+ */
+export function evidenceChecklist(rows: readonly ChecklistRow[]): EvidenceChecklistEntry[] {
+  return rows.map((row) => {
+    const digest = present(row.digest);
+    const size =
+      typeof row.sizeBytes === 'number' && Number.isFinite(row.sizeBytes) && row.sizeBytes >= 0
+        ? formatBytes(row.sizeBytes)
+        : null;
+    const retention = retentionInfo(row.retentionUntil);
+    const created = row.createdAt ? formatDate(row.createdAt) : null;
+    const type = present(row.artifactType);
+
+    const checks: EvidenceCheck[] = [
+      { label: 'Type', recorded: type !== null, value: type ?? DASH },
+      { label: 'Digest', recorded: digest !== null, value: digest ? shortDigest(digest) : DASH },
+      { label: 'Size', recorded: size !== null, value: size ?? DASH },
+      {
+        label: 'Retention',
+        recorded: retention.label !== DASH,
+        value: retention.label,
+      },
+      { label: 'Created', recorded: created !== null && created !== DASH, value: created ?? DASH },
+    ];
+
+    return {
+      id: row.id,
+      state: row.lifecycleState,
+      icon: stateIcon(row.lifecycleState),
+      variant: stateVariant(row.lifecycleState),
+      checks,
+      note: 'Which fields the registry recorded for this artifact. A recorded field is not acceptance.',
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Capabilities the live contract does not back
 // ---------------------------------------------------------------------------
 
 export interface CapabilityNote {
-  key: 'checklist' | 'map';
+  key: 'lineage' | 'acceptance';
   icon: MaterialSymbolName;
   title: string;
   /** Why it is unavailable, stated against the live contract. */
@@ -286,29 +439,30 @@ export interface CapabilityNote {
 }
 
 /**
- * Views an evidence page is often expected to offer, and the contract reason
- * each one cannot be drawn here.
+ * Capabilities an evidence page is often expected to offer, and the exact
+ * contract reason each one cannot be provided here.
  *
- * These stay declared-and-unavailable rather than omitted so an operator can
- * see that the capability was considered and is genuinely absent, instead of
- * wondering whether it is hidden behind a filter. Rendering either of them
- * with sample nodes or sample criteria would put illustrative data on a
+ * The Map and Checklist views ARE built (from the returned rows), but neither
+ * can carry these two facts. They stay declared-and-unavailable rather than
+ * omitted so an operator can see the capability was considered and is genuinely
+ * absent, instead of wondering whether it is hidden behind a filter. Drawing
+ * either from sample nodes or sample criteria would put illustrative data on a
  * production evidence surface, which is exactly what must never happen.
  */
 export const UNAVAILABLE_CAPABILITIES: readonly CapabilityNote[] = [
   {
-    key: 'checklist',
-    icon: 'checklist',
-    title: 'Verification checklist',
+    key: 'lineage',
+    icon: 'hub',
+    title: 'Version lineage edges',
     reason:
-      'No acceptance-criteria source is joined to the artifact registry, so no per-artifact checklist can be derived.',
+      'The artifact detail query does not select the supersedes/corrects relation, so no predecessor or successor artifact can be named and the map draws no edge between artifacts.',
   },
   {
-    key: 'map',
-    icon: 'hub',
-    title: 'Relationship map',
+    key: 'acceptance',
+    icon: 'checklist',
+    title: 'Acceptance criteria',
     reason:
-      'The artifact detail query does not select a version-lineage edge, so no relationship graph can be drawn.',
+      'No acceptance-criteria source is joined to the artifact registry, so the checklist reports which contract fields were recorded and never whether an artifact closes a criterion.',
   },
 ];
 
@@ -339,12 +493,6 @@ interface DetailLike {
   generatedBy?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
-}
-
-function present(value: string | null | undefined): string | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  return trimmed ? trimmed : null;
 }
 
 /**
