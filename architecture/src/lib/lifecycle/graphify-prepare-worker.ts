@@ -1,7 +1,16 @@
 /**
  * G2 prepare worker_thread entry. Public Graphify API only:
- *   detect → await extract → buildFromJson(extraction,{root:stagingDir}) → toJson(graph,{},outPath)
+ *   detect → await extract → buildFromJson(extraction,{root:stagingDir})
+ *          → cluster(graph) → toJson(graph,communities,outPath)
  * No child_process / CLI. Loaded as a worker file (tsx-compatible via parent).
+ *
+ * `cluster()` is the package's deterministic Louvain pass (it seeds the partition
+ * with `randomWalk:false` and a constant rng, then canonicalises), so the same
+ * graph always yields the same communities and the published bytes stay
+ * digest-stable. Passing its result to `toJson` is what stamps `community` /
+ * `community_name` onto every node; the previous `{}` placeholder wrote a graph
+ * in which every node's community was null, which reads as "no structure found"
+ * rather than "clustering never ran".
  */
 import { parentPort, workerData } from 'node:worker_threads';
 import { createRequire } from 'node:module';
@@ -162,10 +171,12 @@ async function run(): Promise<Msg> {
   const detect = mod.detect as (root: string) => { files: Record<string, string[]> };
   const extract = mod.extract as (paths: string[]) => Promise<unknown>;
   const buildFromJson = mod.buildFromJson as (extraction: unknown, opts: { root: string }) => unknown;
+  const cluster = mod.cluster as (graph: unknown) => Map<number, string[]>;
   const toJson = mod.toJson as (graph: unknown, communities: unknown, outPath: string) => boolean;
 
   if (typeof detect !== 'function' || typeof extract !== 'function'
-    || typeof buildFromJson !== 'function' || typeof toJson !== 'function') {
+    || typeof buildFromJson !== 'function' || typeof cluster !== 'function'
+    || typeof toJson !== 'function') {
     return { ok: false, error: 'graphify_api_incomplete' };
   }
 
@@ -176,7 +187,19 @@ async function run(): Promise<Msg> {
   }
   const extraction = await extract(paths);
   const graph = buildFromJson(extraction, { root: data.stagingDir });
-  const written = toJson(graph, {}, data.outPath);
+
+  // Clustering is load-bearing for the published community metadata, so a
+  // failure here is its own stable error rather than a fallback to `{}`: a graph
+  // written with no communities is indistinguishable from one where clustering
+  // legitimately found none, and would be published as if it were complete.
+  let communities: Map<number, string[]>;
+  try {
+    communities = cluster(graph);
+  } catch {
+    return { ok: false, error: 'graphify_prepare_cluster_failed' };
+  }
+
+  const written = toJson(graph, communities, data.outPath);
   if (written === false) return { ok: false, error: 'graphify_prepare_tojson_failed' };
   return { ok: true, outPath: data.outPath };
 }

@@ -62,7 +62,7 @@ function readGraphifyFreshness(outDir: string): {
   } catch {
     // ignore stat failure; treat as missing freshness info
   }
-  // Native lifecycle signal (0.17.x): .graphify/branch.json carries a stale flag.
+  // Native lifecycle signal (0.15.x): .graphify/branch.json carries a stale flag.
   let lifecycleStale: boolean | undefined;
   let lifecycleReason: string | null | undefined;
   const branchPath = join(outDir, 'branch.json');
@@ -90,7 +90,7 @@ export interface GraphifyQueryResult {
 
 function graphifyBin(): string {
   if (process.env.GRAPHIFY_BIN) return process.env.GRAPHIFY_BIN;
-  // Prefer the pinned local @sentropic/graphify (0.17.x) shipped as a Nous devDependency.
+  // Prefer the pinned local @sentropic/graphify (0.15.x) shipped as a Nous devDependency.
   // Falls back to the legacy global 0.8.37 binary only if the local one is missing.
   const nousRoot = process.env.NOUS_ROOT || process.cwd();
   const localBinName = process.platform === 'win32' ? 'graphify.cmd' : 'graphify';
@@ -99,7 +99,7 @@ function graphifyBin(): string {
   return join(process.env.USERPROFILE || process.env.HOME || '.', '.local', 'bin', 'graphify.exe');
 }
 
-// Resolve the Graphify CLI entry. The 0.17.x npm package ships an ESM entry at
+// Resolve the Graphify CLI entry. The 0.15.x npm package ships an ESM entry at
 // node_modules/@sentropic/graphify/dist/cli.js. Invoking that JS directly with the
 // current node binary avoids the Windows `.cmd` shim, which fails execFile with
 // `spawn EINVAL` (execFile does not use a shell). Returns { cmd, baseArgs }.
@@ -179,8 +179,6 @@ function resolveWorkspacePath(nousRoot: string, inputPath: string): string {
 }
 
 export async function checkGraphifyStatus(nousRoot?: string, projectSlug?: string): Promise<GraphifyStatus> {
-  // Exact, never a range: the prepare worker refuses any version but the pin,
-  // so a caret hint would walk the operator into graphify_version_mismatch.
   const installHint = 'npm install --save-dev @sentropic/graphify@0.17.1';
   if (!graphifyAvailable()) {
     return { available: false, version: null, installHint, error: 'Graphify CLI not resolvable. Run: ' + installHint };
@@ -201,7 +199,18 @@ export async function checkGraphifyStatus(nousRoot?: string, projectSlug?: strin
       try {
         const raw = readFileSync(graphPath, 'utf8');
         const graph = JSON.parse(raw) as { nodes?: unknown[]; links?: unknown[] };
-        if (Array.isArray(graph.nodes)) stats.nodes = graph.nodes.length;
+        if (Array.isArray(graph.nodes)) {
+          stats.nodes = graph.nodes.length;
+          // Same node-membership rule as the MCP status contract, so the pane and
+          // the tool never disagree about how many communities exist.
+          const distinct = new Set<number>();
+          for (const entry of graph.nodes) {
+            if (!entry || typeof entry !== 'object') continue;
+            const id = viewCommunityId((entry as Record<string, unknown>).community);
+            if (id !== undefined) distinct.add(id);
+          }
+          stats.communities = distinct.size;
+        }
         if (Array.isArray(graph.links)) stats.edges = graph.links.length;
       } catch {
         // ignore stats failure
@@ -419,6 +428,8 @@ export type GraphifyStatusMcpResult = {
   lifecycleReason?: string | null;
   nodes: number | null;
   edges: number | null;
+  /** Distinct usable producer communities, or null when no graph could be read. */
+  communities: number | null;
   outDir: string;
   paths: {
     graphPath: string;
@@ -443,10 +454,23 @@ export function mcpGraphifyStatus(nousRoot: string, projectSlug: string): Graphi
   ];
   let nodes: number | null = null;
   let edges: number | null = null;
+  let communities: number | null = null;
   if (paths.graphExists) {
     try {
       const graph = JSON.parse(readFileSync(paths.graphPath, 'utf8')) as { nodes?: unknown[]; links?: unknown[] };
-      if (Array.isArray(graph.nodes)) nodes = graph.nodes.length;
+      if (Array.isArray(graph.nodes)) {
+        nodes = graph.nodes.length;
+        // Counted from node membership, never from `graph.community_labels`: a
+        // label map can carry stale or orphan entries for communities no node is
+        // in, which would report structure the producer did not actually find.
+        const distinct = new Set<number>();
+        for (const entry of graph.nodes) {
+          if (!entry || typeof entry !== 'object') continue;
+          const id = viewCommunityId((entry as Record<string, unknown>).community);
+          if (id !== undefined) distinct.add(id);
+        }
+        communities = distinct.size;
+      }
       if (Array.isArray(graph.links)) edges = graph.links.length;
     } catch {
       notes.push('graph.json present but unreadable JSON');
@@ -469,6 +493,7 @@ export function mcpGraphifyStatus(nousRoot: string, projectSlug: string): Graphi
     lifecycleReason: freshnessRaw.lifecycleReason ?? null,
     nodes,
     edges,
+    communities,
     outDir,
     paths: {
       graphPath: paths.graphPath,
@@ -529,7 +554,7 @@ function nodeStringField(node: Record<string, unknown>, key: string): string | u
 function summarizeNode(node: Record<string, unknown>): GraphifyQueryNodeSummary {
   const id = nodeStringField(node, 'id') || nodeStringField(node, 'source_file') || nodeStringField(node, 'path') || nodeStringField(node, 'label') || 'unknown';
   const label = nodeStringField(node, 'label');
-  // `source_file` is the 0.17 producer's file binding (GraphNode.source_file);
+  // `source_file` is the 0.15 producer's file binding (GraphNode.source_file);
   // the remaining names are legacy 0.8.x graphs still on disk.
   const path = nodeStringField(node, 'source_file')
     || nodeStringField(node, 'path')
@@ -663,7 +688,7 @@ export function mcpGraphifyQuery(nousRoot: string, input: GraphifyQueryMcpInput)
     const target = typeof link.target === 'string' ? link.target : typeof link.to === 'string' ? link.to : '';
     if (!source || !target) continue;
     if (!idSet.has(source) && !idSet.has(target)) continue;
-    // `relation` is the 0.17 producer's typed edge (GraphEdge.relation); label/type
+    // `relation` is the 0.15 producer's typed edge (GraphEdge.relation); label/type
     // are legacy 0.8.x names.
     const label = typeof link.relation === 'string' ? link.relation
       : typeof link.label === 'string' ? link.label
@@ -705,18 +730,77 @@ export function mcpGraphifyQuery(nousRoot: string, input: GraphifyQueryMcpInput)
  */
 export const GRAPHIFY_VIEW_MAX_NODES = 500;
 export const GRAPHIFY_VIEW_MAX_EDGES = 1000;
+/**
+ * Cap on the emitted community list. Communities are far coarser than nodes, so
+ * a much smaller bound still describes the graph; anything past it is reported
+ * as `communities.truncated` rather than silently dropped.
+ */
+export const GRAPHIFY_VIEW_MAX_COMMUNITIES = 64;
 export const GRAPHIFY_VIEW_MAX_GRAPH_BYTES = 16 * 1024 * 1024;
 const VIEW_MAX_ID_CHARS = 240;
 const VIEW_MAX_LABEL_CHARS = 200;
 const VIEW_MAX_KIND_CHARS = 64;
 const VIEW_MAX_PATH_CHARS = 240;
+const VIEW_MAX_COMMUNITY_LABEL_CHARS = 120;
+
+/**
+ * `source_file` values the 0.15 adapters stamp as adapter provenance rather than
+ * a repository path. `commitNode`/`branchNode` write the literal `git`, `prNode`
+ * writes `gh`, and the conversations builder writes `conversations` — none of
+ * which name a file. They clear the relative-path bounds, so without this filter
+ * the pane would tell an operator a file called `git` exists. Matched only as a
+ * whole value, so a real `src/git.ts` is untouched.
+ */
+const VIEW_PROVENANCE_SENTINEL_PATHS = new Set(['git', 'gh', 'conversations']);
 const VIEW_STRUCTURAL_FALLBACK_KIND = 'node';
 const VIEW_STRUCTURAL_FALLBACK_EDGE_KIND = 'edge';
 const VIEW_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/;
 const VIEW_CONTROL_RE = /[\x00-\x1f\x7f]/;
 
-export type GraphifyViewNode = { id: string; label: string; kind: string; path?: string };
+export type GraphifyViewNode = {
+  id: string;
+  label: string;
+  kind: string;
+  path?: string;
+  /**
+   * The producer's community id (`GraphNode.community`), present only when the
+   * producer stamped a usable one. Absent means "no community published" — it is
+   * never defaulted to 0, which would invent a cluster the producer never found.
+   */
+  community?: number;
+};
 export type GraphifyViewEdge = { id: string; source: string; target: string; kind: string };
+
+/**
+ * One detected community, sized over the whole graph.
+ *
+ * `size` is producer truth — the members the parsed graph actually holds — while
+ * `present` counts only the members that survived the node cap. They are reported
+ * separately and deliberately never reconciled: collapsing them would let a
+ * truncated payload read as the full community.
+ */
+export type GraphifyViewCommunity = {
+  id: number;
+  /** Producer label from `graph.community_labels`, or null when absent/unbounded. */
+  label: string | null;
+  /** Members in the whole graph, counted before truncation. */
+  size: number;
+  /** Members actually carried by this payload. `present <= size`. */
+  present: number;
+};
+
+export type GraphifyViewCommunities = {
+  /** Communities in the whole graph, counted before any cap. */
+  total: number;
+  /** Bounded list, largest first; `truncated` says how many are not listed. */
+  items: GraphifyViewCommunity[];
+  /** Communities the list cap left out. */
+  truncated: number;
+  /** Members dropped by the node cap, summed across every community. */
+  omitted: number;
+  /** False whenever any community member was omitted from the payload. */
+  membershipComplete: boolean;
+};
 
 export type GraphifyView = {
   state: 'live' | 'empty' | 'stale';
@@ -727,6 +811,8 @@ export type GraphifyView = {
   nodes: GraphifyViewNode[];
   edges: GraphifyViewEdge[];
   truncated: { nodes: number; edges: number };
+  /** Community truth computed over the parsed graph, before node/edge truncation. */
+  communities: GraphifyViewCommunities;
   mayTreatAsPassProof: false;
 };
 
@@ -755,7 +841,27 @@ function viewPath(value: unknown): string | undefined {
   if (raw.startsWith('/') || raw.includes('\\') || /^[A-Za-z]:/.test(raw)) return undefined;
   const path = raw.replace(/^\.\//, '');
   if (!path || path.split('/').some((part) => !part || part === '.' || part === '..')) return undefined;
+  // Adapter provenance is not a file binding. Compared as a whole value, so a
+  // real path that merely starts with the token (`src/git.ts`) still passes.
+  if (VIEW_PROVENANCE_SENTINEL_PATHS.has(path)) return undefined;
   return path;
+}
+
+/**
+ * A usable producer community id: a non-negative safe integer only.
+ *
+ * Anything else — a float, a negative, a numeric string — is refused rather than
+ * coerced, because a laundered id would group unrelated nodes under a cluster the
+ * producer never emitted.
+ */
+function viewCommunityId(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return undefined;
+  return value;
+}
+
+/** Bounded community label, or null when the producer supplied none we can trust. */
+function viewCommunityLabel(value: unknown): string | null {
+  return viewScalar(value, VIEW_MAX_COMMUNITY_LABEL_CHARS) ?? null;
 }
 
 function viewId(value: unknown): string | undefined {
@@ -789,6 +895,7 @@ export function graphifyViewDto(nousRoot: string, projectSlug: unknown): Graphif
         nodes: [],
         edges: [],
         truncated: { nodes: 0, edges: 0 },
+        communities: { total: 0, items: [], truncated: 0, omitted: 0, membershipComplete: true },
         mayTreatAsPassProof: false,
       },
     };
@@ -806,10 +913,17 @@ export function graphifyViewDto(nousRoot: string, projectSlug: unknown): Graphif
 
   let rawNodes: unknown;
   let rawLinks: unknown;
+  let rawCommunityLabels: unknown;
   try {
-    const parsed = JSON.parse(bytes.toString('utf8')) as { nodes?: unknown; links?: unknown };
+    const parsed = JSON.parse(bytes.toString('utf8')) as {
+      nodes?: unknown;
+      links?: unknown;
+      graph?: { community_labels?: unknown };
+    };
     rawNodes = parsed?.nodes;
     rawLinks = parsed?.links ?? [];
+    // Producer schema: labels live on the graph block, keyed by community id.
+    rawCommunityLabels = parsed?.graph?.community_labels;
   } catch {
     return { ok: false, reason: 'graphify_view_graph_unreadable' };
   }
@@ -842,13 +956,51 @@ export function graphifyViewDto(nousRoot: string, projectSlug: unknown): Graphif
       // `source_file` is the producer's file binding; it passes the same
       // relative-path bounds as the legacy `path`, so a rejected value stays absent.
       ...((p) => (p ? { path: p } : {}))(viewPath(node.source_file) ?? viewPath(node.path)),
+      // Absent stays absent: an unusable community id must not become 0.
+      ...((c) => (c === undefined ? {} : { community: c }))(viewCommunityId(node.community)),
     });
   }
 
   // Deterministic order and deterministic caps: sort before truncating.
   allNodes.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+  // Community truth is tallied over every parsed node — BEFORE the cap below —
+  // so a truncated payload cannot report the caps' shape as the graph's.
+  const communitySizes = new Map<number, number>();
+  for (const node of allNodes) {
+    if (node.community === undefined) continue;
+    communitySizes.set(node.community, (communitySizes.get(node.community) ?? 0) + 1);
+  }
+
   const nodes = allNodes.slice(0, GRAPHIFY_VIEW_MAX_NODES);
   const keptIds = new Set(nodes.map((n) => n.id));
+
+  // What the payload actually carries, counted separately and never reconciled
+  // with `size` — the gap between them is the omission we must disclose.
+  const communityPresent = new Map<number, number>();
+  for (const node of nodes) {
+    if (node.community === undefined) continue;
+    communityPresent.set(node.community, (communityPresent.get(node.community) ?? 0) + 1);
+  }
+
+  const labelSource = rawCommunityLabels && typeof rawCommunityLabels === 'object'
+    ? rawCommunityLabels as Record<string, unknown>
+    : {};
+  const allCommunities: GraphifyViewCommunity[] = [...communitySizes.entries()]
+    .map(([id, size]) => ({
+      id,
+      label: viewCommunityLabel(labelSource[String(id)]),
+      size,
+      present: communityPresent.get(id) ?? 0,
+    }))
+    // Largest first so a capped list keeps the most structurally significant
+    // communities; ties break by id so the selection is deterministic.
+    .sort((a, b) => (b.size - a.size) || (a.id - b.id));
+
+  const communityItems = allCommunities.slice(0, GRAPHIFY_VIEW_MAX_COMMUNITIES);
+  // Listing order is by size, but reading order is by id: a stable, scannable list.
+  communityItems.sort((a, b) => a.id - b.id);
+  const communityOmitted = allCommunities.reduce((sum, c) => sum + (c.size - c.present), 0);
 
   const seenEdges = new Set<string>();
   const allEdges: GraphifyViewEdge[] = [];
@@ -904,6 +1056,15 @@ export function graphifyViewDto(nousRoot: string, projectSlug: unknown): Graphif
         nodes: allNodes.length - nodes.length,
         edges: truncatedEdges,
       },
+      communities: {
+        total: allCommunities.length,
+        items: communityItems,
+        truncated: allCommunities.length - communityItems.length,
+        omitted: communityOmitted,
+        // Any omitted member makes the payload's membership incomplete, whatever
+        // the community list itself managed to report.
+        membershipComplete: communityOmitted === 0,
+      },
       mayTreatAsPassProof: false,
     },
   };
@@ -950,6 +1111,17 @@ export function generateGraphifyNotes(
     else byType.other.push(entry);
   }
 
+  // Singular node category → the plural key `counts` reports. Without this the
+  // increment below targets a key that does not exist on `counts`, so every
+  // reported count stays 0 no matter how many notes were actually written.
+  const COUNT_KEY: Record<string, keyof typeof counts> = {
+    module: 'modules',
+    route: 'routes',
+    component: 'components',
+    service: 'services',
+    callflow: 'callflows',
+  };
+
   function writeNodeDir(category: string, entries: Array<Record<string, string>>): void {
     const dir = join(notesDir, category);
     mkdirSync(dir, { recursive: true });
@@ -977,7 +1149,8 @@ export function generateGraphifyNotes(
       if (!existsSync(dirname(filePath))) mkdirSync(dirname(filePath), { recursive: true });
       writeFileSync(filePath, md, 'utf8');
       files.push(relative(notesDir, filePath));
-      (counts as Record<string, number>)[category] += 1;
+      const countKey = COUNT_KEY[category];
+      if (countKey) counts[countKey] += 1;
     }
   }
 
@@ -992,13 +1165,24 @@ export function generateGraphifyNotes(
     indexMd += `## Graph Report\n\n${firstParagraphs}\n\n`;
   }
 
-  const categories: Array<keyof typeof counts> = ['modules', 'routes', 'components', 'services', 'callflows'];
-  for (const category of categories) {
-    indexMd += `## ${category.charAt(0).toUpperCase() + category.slice(1)}\n\n`;
-    for (const entry of byType[category]) {
+  // `counts` is keyed in the plural, `byType` in the singular. Indexing one with
+  // the other's key yields undefined and throws on iteration, so the pairing is
+  // explicit rather than derived from a single list of names.
+  const categories: Array<{ heading: string; nodeType: keyof typeof byType }> = [
+    { heading: 'Modules', nodeType: 'module' },
+    { heading: 'Routes', nodeType: 'route' },
+    { heading: 'Components', nodeType: 'component' },
+    { heading: 'Services', nodeType: 'service' },
+    { heading: 'Callflows', nodeType: 'callflow' },
+  ];
+  for (const { heading, nodeType } of categories) {
+    indexMd += `## ${heading}\n\n`;
+    for (const entry of byType[nodeType]) {
       const lbl = entry.label || entry.id || 'unknown';
       const safeLabel = lbl.replace(/[/\\:*?"<>|]/g, '_').slice(0, 120);
-      indexMd += `- [[${category}/${safeLabel}|${lbl}]]\n`;
+      // Links must address the directory writeNodeDir actually creates, which is
+      // named for the singular node category, not the plural heading.
+      indexMd += `- [[${nodeType}/${safeLabel}|${lbl}]]\n`;
     }
   }
 

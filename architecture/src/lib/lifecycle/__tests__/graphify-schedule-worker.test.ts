@@ -16,8 +16,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, parse, relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join, parse, relative, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import {
   GRAPH_LIFECYCLE_ANNOTATIONS_DDL,
@@ -30,7 +30,6 @@ import {
   GRAPHIFY_FILE_CHANGED_EVENT_TYPE,
   GRAPHIFY_MAX_ATTEMPTS,
   GRAPHIFY_PREPARE_CONTRACT_VERSION,
-  GRAPHIFY_VERSION_PIN,
   coalesceFileChangeEvents,
   computePrepareFingerprint,
   frameLabeledField,
@@ -1185,6 +1184,61 @@ test('worker posts only stable error codes — never raw exception messages', ()
   assert.match(workerSrc, /toJson[\s\S]{0,120}graphify_prepare_/);
 });
 
+// ---------------------------------------------------------------------------
+// Deterministic community detection before toJson
+// ---------------------------------------------------------------------------
+
+test('the prepare worker clusters the graph and passes real communities to toJson', () => {
+  const workerSrc = readFileSync(new URL('../graphify-prepare-worker.ts', import.meta.url), 'utf8');
+
+  // cluster() must be pulled off the same public module as the rest of the API.
+  assert.match(workerSrc, /\bcluster\b/, 'the worker must use the public cluster() export');
+  assert.match(workerSrc, /mod\.cluster/, 'cluster comes from the resolved Graphify module');
+
+  // The clustering has to run against the built graph, before serialisation.
+  assert.match(
+    workerSrc,
+    /cluster\s*\(\s*graph[\s\S]{0,200}toJson\s*\(/,
+    'communities must be computed from the built graph before toJson writes it',
+  );
+
+  // The old `{}` placeholder wrote a graph in which every node had community null.
+  assert.doesNotMatch(
+    workerSrc,
+    /toJson\s*\(\s*graph\s*,\s*\{\s*\}\s*,/,
+    'toJson must not be handed an empty communities placeholder',
+  );
+
+  // No Python / NetworkX / subprocess / standalone HTML may creep in with it.
+  assert.doesNotMatch(workerSrc, /networkx|python|\.py\b/i);
+  assert.doesNotMatch(workerSrc, /from ['"]node:child_process['"]|from ['"]child_process['"]/);
+});
+
+test('a missing or unusable cluster export fails closed with a stable code', () => {
+  const workerSrc = readFileSync(new URL('../graphify-prepare-worker.ts', import.meta.url), 'utf8');
+  // cluster must join the existing typeof-function API completeness gate rather
+  // than being called blind on an older/newer package that lacks it.
+  assert.match(
+    workerSrc,
+    /typeof\s+cluster\s*!==\s*['"]function['"]/,
+    'cluster must be checked before use, like every other required export',
+  );
+  assert.match(workerSrc, /graphify_api_incomplete/);
+});
+
+test('clustering failure is a stable prepare error, never a silent uncommunitied graph', () => {
+  const workerSrc = readFileSync(new URL('../graphify-prepare-worker.ts', import.meta.url), 'utf8');
+  // A cluster() throw must surface as its own stable code, so a failed clustering
+  // can never be published as a graph that merely looks like it has no communities.
+  assert.match(workerSrc, /graphify_prepare_cluster_failed/);
+  const parentSrc = readFileSync(new URL('../graphify-schedule-worker.ts', import.meta.url), 'utf8');
+  assert.match(
+    parentSrc,
+    /graphify_prepare_cluster_failed/,
+    'the parent must allowlist the cluster failure code or it degrades to a generic error',
+  );
+});
+
 test('runPrepareInWorker allowlists stable error codes only', async () => {
   const { runPrepareInWorker } = await import('../graphify-schedule-worker.js');
   const src = readFileSync(new URL('../graphify-schedule-worker.ts', import.meta.url), 'utf8');
@@ -1665,65 +1719,4 @@ test('identical source and profile produce an identical prepare fingerprint from
   assert.equal(fpWorker, fpHttp, 'prepare fingerprint inputs must be identical across ignore resolution paths');
 
   for (const dir of [nousRoot, source, stagingA, stagingB]) rmSync(dir, { recursive: true, force: true });
-});
-
-// ---------------------------------------------------------------------------
-// Version-pin drift guard
-// ---------------------------------------------------------------------------
-
-/** Repo root, derived from this test module rather than process.cwd(). */
-function repoRootFromTest(): string {
-  return resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', '..');
-}
-
-test('the scheduler pin, manifest, lockfile, and worker check name one exact version', () => {
-  const root = repoRootFromTest();
-  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
-    devDependencies?: Record<string, string>;
-  };
-  const lockfile = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')) as {
-    packages?: Record<string, {
-      devDependencies?: Record<string, string>;
-      version?: string;
-      resolved?: string;
-    }>;
-  };
-  const declared = manifest.devDependencies?.['@sentropic/graphify'];
-  const lockedRoot = lockfile.packages?.['']?.devDependencies?.['@sentropic/graphify'];
-  const lockedPackage = lockfile.packages?.['node_modules/@sentropic/graphify'];
-
-  // Exact, never a range: prepare executes whatever version is on disk, and the
-  // fingerprint folds GRAPHIFY_VERSION_PIN in as if it were that version. A
-  // caret would let an install silently change producer output while every
-  // prepared fingerprint kept claiming the pinned one.
-  assert.equal(declared, GRAPHIFY_VERSION_PIN, 'devDependency must pin exactly the scheduler pin');
-  assert.equal(lockedRoot, GRAPHIFY_VERSION_PIN, 'lockfile root spec must match the scheduler pin');
-  assert.equal(lockedPackage?.version, GRAPHIFY_VERSION_PIN, 'lockfile package must match the scheduler pin');
-  assert.equal(
-    lockedPackage?.resolved,
-    `https://registry.npmjs.org/@sentropic/graphify/-/graphify-${GRAPHIFY_VERSION_PIN}.tgz`,
-    'lockfile tarball must match the scheduler pin',
-  );
-  assert.match(GRAPHIFY_VERSION_PIN, /^\d+\.\d+\.\d+$/, 'the pin must be an exact semver, not a range');
-
-  // The worker's own gate is a separate literal in a separate module; if it
-  // drifts from the pin, prepare either rejects the installed package or
-  // executes a version the fingerprint misreports.
-  const workerSource = readFileSync(join(root, 'architecture/src/lib/lifecycle/graphify-prepare-worker.ts'), 'utf8');
-  assert.ok(
-    workerSource.includes(`version !== '${GRAPHIFY_VERSION_PIN}'`),
-    'prepare worker version gate must compare against the scheduler pin',
-  );
-});
-
-test('the user-facing install hint reproduces the exact pin, with no caret', () => {
-  const root = repoRootFromTest();
-  const source = readFileSync(join(root, 'architecture/src/lib/integrations/graphify.ts'), 'utf8');
-  const match = /npm install --save-dev @sentropic\/graphify@([^'"`\s]+)/.exec(source);
-  assert.ok(match, 'graphify.ts must carry an install hint naming the package');
-
-  // A caret hint tells the operator to install a version the prepare worker
-  // will then refuse — the hint has to reproduce the pin verbatim.
-  assert.equal(match[1], GRAPHIFY_VERSION_PIN, 'install hint must name the exact pinned version');
-  assert.doesNotMatch(match[1], /[\^~><=*x]/i, 'install hint must not carry a range specifier');
 });

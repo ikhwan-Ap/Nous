@@ -24,6 +24,32 @@ export interface GraphifyViewNode {
   label: string;
   kind: string;
   path?: string;
+  /** Producer community id, only when the backend published a sound one. */
+  community?: number;
+}
+
+/** One bounded community summary, computed by the backend before node truncation. */
+export interface GraphifyViewCommunity {
+  id: number;
+  /** Producer label after the backend's scalar bounds, or null when absent/refused. */
+  label: string | null;
+  /** Members in the whole parsed graph. */
+  size: number;
+  /** Members this capped DTO actually carries. */
+  present: number;
+}
+
+/**
+ * Digest-covered community metadata. `size` is full graph truth; `present` is
+ * what the payload holds. Consumers must compare both before presenting a member
+ * list as complete rather than treating the capped nodes as the whole community.
+ */
+export interface GraphifyViewCommunities {
+  total: number;
+  items: GraphifyViewCommunity[];
+  truncated: number;
+  omitted: number;
+  membershipComplete: boolean;
 }
 
 export interface GraphifyViewEdge {
@@ -44,6 +70,8 @@ export interface GraphifyViewDto {
   edges: GraphifyViewEdge[];
   /** Omission counts, not flags: how many nodes/edges the service left out. 0 means none. */
   truncated: { nodes: number; edges: number };
+  /** Community truth and explicit membership omissions from the same digest-covered DTO. */
+  communities: GraphifyViewCommunities;
   mayTreatAsPassProof: false;
 }
 
@@ -341,13 +369,34 @@ export function nodeConnections(view: GraphifyViewDto, id: string): NodeConnecti
 }
 
 /**
- * The frozen flat view DTO contains no hierarchy/child field. Consequently its
- * edges are all peer relations — including an edge whose producer happened to
- * label it "contains" — and Contents remains truthfully empty until the backend
- * publishes a distinct verified hierarchy contract.
+ * Returns a community's members only when the bounded DTO itself proves that all
+ * of them are present. This is deliberately stricter than filtering node ids:
+ * `membershipComplete` rejects any graph-wide membership omission, and the local
+ * `size === present === rendered.length` check makes a malformed/inconsistent DTO
+ * fail closed rather than presenting a partial cluster as Contents.
+ *
+ * The backend has already capped the community list, so we only accept a listed
+ * community. An id in a node alone is not a separate authority channel.
  */
-export function nodeContents(_view: GraphifyViewDto, _id: string): GraphifyViewNode[] {
-  return [];
+export function communityMembers(view: GraphifyViewDto, communityId: number): GraphifyViewNode[] {
+  const summary = view.communities.items.find((community) => community.id === communityId);
+  if (!summary || !view.communities.membershipComplete) return [];
+  if (summary.size !== summary.present || summary.size < 1) return [];
+  const members = view.nodes
+    .filter((node) => node.community === communityId)
+    .sort((a, b) => a.id.localeCompare(b.id));
+  return members.length === summary.size ? members : [];
+}
+
+/**
+ * Contents is verified community membership, not an interpretation of a flat
+ * graph edge. A `contains` relation alone still proves nothing about hierarchy.
+ * The centre is already the selected node, so it is omitted from its own list.
+ */
+export function nodeContents(view: GraphifyViewDto, id: string): GraphifyViewNode[] {
+  const node = view.nodes.find((candidate) => candidate.id === id);
+  if (!node || node.community === undefined) return [];
+  return communityMembers(view, node.community).filter((member) => member.id !== id);
 }
 
 /** Undirected adjacency over the published edges. The DTO proves no direction of containment. */
@@ -385,6 +434,139 @@ export function graphFocusTrail(view: GraphifyViewDto, focusIds: readonly string
     }
   }
   return trail.map((id) => byId.get(id)!);
+}
+
+/**
+ * A focus transition's disclosed relation. Canvas and connection transitions are
+ * edges; a community Contents row is a different, verified relation and must say
+ * so rather than laundering it through the adjacency-only trail helper.
+ */
+export type GraphFocusNavigation =
+  | 'edge'
+  | { kind: 'community-member'; communityId: number };
+
+/**
+ * One retained crumb: the node id plus the relation that reached it.
+ *
+ * The relation must be stored, not inferred. A bare id list loses the difference
+ * between an edge walk and a verified community-member transition, so the only
+ * way to re-reduce it is the adjacency rule — which erases the member exception
+ * on the next render. Carrying `via` keeps the stored trail self-describing.
+ */
+export interface FocusCrumb {
+  id: string;
+  via: GraphFocusNavigation;
+}
+
+/**
+ * Whether a crumb's declared relation is still provable against THIS payload.
+ *
+ * Re-checked on every reduction rather than trusted from state: a republished
+ * DTO can withdraw the membership that made a transition legal, and a stale
+ * claim must fail closed to the adjacency rule instead of persisting.
+ */
+function retains(view: GraphifyViewDto, previousId: string, crumb: FocusCrumb): boolean {
+  if (crumb.via === 'edge') return isAdjacent(view, previousId, crumb.id);
+  return communityMembers(view, crumb.via.communityId).some((node) => node.id === crumb.id);
+}
+
+/**
+ * The canonical reduction over relation-carrying crumbs. Same three rules as
+ * `graphFocusTrail` — revisit truncates, unprovable transition restarts, absent
+ * id is dropped — except that a crumb whose stored relation the payload still
+ * verifies is retained without requiring an edge. Idempotent, so re-running it
+ * every render cannot erode a trail that is already minimal.
+ */
+function reduceCrumbs(view: GraphifyViewDto, crumbs: readonly FocusCrumb[]): FocusCrumb[] {
+  const byId = new Map(view.nodes.map((n) => [n.id, n]));
+  const trail: FocusCrumb[] = [];
+  for (const crumb of crumbs) {
+    if (!byId.has(crumb.id)) continue;
+    const seen = trail.findIndex((entry) => entry.id === crumb.id);
+    if (seen >= 0) {
+      trail.length = seen + 1; // truncate back to the crumb, never duplicate it
+    } else if (trail.length > 0 && retains(view, trail[trail.length - 1].id, crumb)) {
+      trail.push(crumb);
+    } else {
+      trail.length = 0;
+      trail.push(crumb);
+    }
+  }
+  return trail;
+}
+
+/**
+ * The rendered breadcrumb, reduced from stored crumbs. This is what the view
+ * calls on every render: it honours a verified member transition instead of
+ * re-deriving adjacency for it, while still dropping any crumb the current
+ * payload can no longer prove.
+ */
+export function graphFocusTrailFromCrumbs(
+  view: GraphifyViewDto,
+  crumbs: readonly FocusCrumb[],
+): GraphifyViewNode[] {
+  const byId = new Map(view.nodes.map((n) => [n.id, n]));
+  return reduceCrumbs(view, crumbs).map((crumb) => byId.get(crumb.id)!);
+}
+
+/**
+ * Record a focus transition as reduced crumbs. The relation is stored alongside
+ * the id so the render-time reduction can reach the same conclusion this
+ * transition did. An unverifiable membership claim, or a target absent from the
+ * payload, leaves the current valid trail intact rather than jumping somewhere
+ * the payload cannot justify.
+ */
+export function graphFocusNavigationCrumbs(
+  view: GraphifyViewDto,
+  crumbs: readonly FocusCrumb[],
+  targetId: string,
+  navigation: GraphFocusNavigation,
+): FocusCrumb[] {
+  const current = reduceCrumbs(view, crumbs);
+  if (!view.nodes.some((node) => node.id === targetId)) return current;
+  if (navigation !== 'edge'
+    && !communityMembers(view, navigation.communityId).some((node) => node.id === targetId)) {
+    return current;
+  }
+  return reduceCrumbs(view, [...current, { id: targetId, via: navigation }]);
+}
+
+/**
+ * Reduce a focus transition while retaining a current breadcrumb for verified
+ * community membership. Ordinary non-adjacent navigation delegates unchanged to
+ * `graphFocusTrail` and starts fresh; only a target returned by `communityMembers`
+ * can use the exceptional member relation. An invalid request leaves the current
+ * valid trail intact, which is safer than silently jumping to an unrelated node.
+ *
+ * Retained for callers that hold bare ids. A component that renders the trail
+ * must store `FocusCrumb`s and use `graphFocusTrailFromCrumbs`, because the
+ * relation this returns cannot be recovered from the ids alone.
+ */
+export function graphFocusNavigationTrail(
+  view: GraphifyViewDto,
+  focusIds: readonly string[],
+  targetId: string,
+  navigation: GraphFocusNavigation,
+): GraphifyViewNode[] {
+  const target = view.nodes.find((node) => node.id === targetId);
+  if (!target) return graphFocusTrail(view, focusIds);
+
+  if (navigation !== 'edge') {
+    const members = communityMembers(view, navigation.communityId);
+    if (members.some((node) => node.id === targetId)) {
+      // Revisit keeps the existing no-duplicate invariant; a new verified member
+      // is appended without pretending the preceding crumb has an edge to it.
+      // Do NOT pass that appended id list back through graphFocusTrail: its
+      // adjacency reducer would correctly reset a non-edge transition, defeating
+      // this explicit verified-membership exception.
+      const current = graphFocusTrail(view, focusIds);
+      const seen = current.findIndex((node) => node.id === targetId);
+      return seen >= 0 ? current.slice(0, seen + 1) : [...current, target];
+    }
+    return graphFocusTrail(view, focusIds);
+  }
+
+  return graphFocusTrail(view, [...focusIds, targetId]);
 }
 
 /**

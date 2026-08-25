@@ -24,7 +24,13 @@ const MINI_GRAPH = {
   ],
 };
 
-function writeMiniGraph(root: string, slug: string, graph = MINI_GRAPH): string {
+type GraphFixture = {
+  graph?: Record<string, unknown>;
+  nodes: Array<Record<string, unknown>>;
+  links: Array<Record<string, unknown>>;
+};
+
+function writeMiniGraph(root: string, slug: string, graph: GraphFixture = MINI_GRAPH): string {
   const dir = join(root, 'projects', slug, 'runtime', 'graphify');
   mkdirSync(dir, { recursive: true });
   const graphPath = join(dir, 'graph.json');
@@ -68,6 +74,27 @@ test('graphify_status marks stale_risk for old graph.json mtime', () => {
   const status = mcpGraphifyStatus(root, 'old');
   assert.equal(status.exists, true);
   assert.equal(status.freshness, 'stale_risk');
+  assert.equal(status.mayTreatAsPassProof, false);
+});
+
+test('graphify status counts producer communities instead of leaving its existing DTO field unknown', () => {
+  const root = mkdtempSync(join(tmpdir(), 'graphify-mcp-communities-'));
+  writeMiniGraph(root, 'app', {
+    // `toJson` writes community on each node; graph.community_labels gives names,
+    // but duplicate/empty label entries must not inflate the structural count.
+    graph: { community_labels: { '0': 'Runtime', '1': 'Support', '99': 'orphan label' } },
+    nodes: [
+      { id: 'a', label: 'a', file_type: 'code', source_file: 'src/a.ts', community: 0 },
+      { id: 'b', label: 'b', file_type: 'code', source_file: 'src/b.ts', community: 0 },
+      { id: 'c', label: 'c', file_type: 'code', source_file: 'src/c.ts', community: 1 },
+      { id: 'bad', label: 'bad', file_type: 'code', source_file: 'src/bad.ts', community: -1 },
+    ],
+    links: [],
+  });
+
+  const status = mcpGraphifyStatus(root, 'app');
+  assert.equal(status.communities, 2,
+    'the status count must come from usable node membership, not labels or an invented default');
   assert.equal(status.mayTreatAsPassProof, false);
 });
 
