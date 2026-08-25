@@ -329,7 +329,7 @@ SELECT 1 FROM (
   UNION ALL
   (SELECT 1 FROM decision_dependency_edges
     WHERE project_id = $1 AND state = 'active'
-      AND dependent_kind IN ('plan', 'checkpoint', 'capsule', 'decision', 'evidence')
+      AND dependent_kind IN ('plan', 'checkpoint', 'capsule', 'decision', 'evidence', 'knowledge')
       AND dependent_id = $2
     LIMIT 1)
   UNION ALL

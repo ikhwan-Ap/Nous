@@ -28,6 +28,12 @@ import {
   KNOWLEDGE_RECORD_COLUMNS,
   KNOWLEDGE_RECORD_VERSION_COLUMNS,
 } from '../../lib/knowledge/canonical-identity.js';
+import {
+  KNOWLEDGE_PUBLICATION_COLUMNS,
+  KNOWLEDGE_RELATION_COLUMNS,
+  PUBLISH_KNOWLEDGE_VERSION_SQL,
+} from '../../lib/knowledge/publication.js';
+import { DECISION_DEPENDENT_KINDS } from '../../lib/lifecycle/invalidation.js';
 
 test('acceptance harness is local-only and has no Docker dependency', () => {
   const guard = readFileSync(new URL('../../../../scripts/acceptance/guard.ts', import.meta.url), 'utf8');
@@ -377,8 +383,24 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   //     absence is the quiet case: identities would still be created while
   //     every assertion silently vanished, which is precisely the
   //     present-but-wrong drift readback exists to catch.
+  //
+  // 29 as of 2026-09-06_knowledge_publication.sql, which CREATEs both
+  // knowledge_publications and knowledge_relations. TWO slots for the same
+  // reason as the pair above — two identities, two failure modes:
+  //   * knowledge_publications is the reviewed act that turns an admitted
+  //     version into accepted meaning. It is a SEPARATE table from the version
+  //     precisely so the producer that wrote a statement cannot be one UPDATE
+  //     away from ratifying it. Its absence is loud: the publication
+  //     statement's priorpub CTE dies on the first publish.
+  //   * knowledge_relations is the typed composition surface. Its absence is
+  //     the quiet case, and the dangerous one: publications would still be
+  //     written while every composition edge vanished, and the recursive cycle
+  //     gate would find nothing to walk — so a publication that should have
+  //     been refused as cyclic would succeed.
+  // No third slot is added for the dependency graph: K3-B writes into E5's
+  // existing decision_dependency_edges rather than creating a second graph.
   assert.ok(
-    APPLIED_SCHEMA_MANIFEST.tables.length <= 27,
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 29,
     `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
   );
   // These tables are migration-created and transaction-critical; naming them
@@ -395,9 +417,99 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
     'knowledge_eligible_quarantine',
     'knowledge_records',
     'knowledge_record_versions',
+    'knowledge_publications',
+    'knowledge_relations',
   ]) {
     assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes(table), table);
   }
+});
+
+test('the K3 publication manifest names the authority a publication carried', () => {
+  // The durable surfaces are frozen by KNOWLEDGE_PUBLICATION_COLUMNS and
+  // KNOWLEDGE_RELATION_COLUMNS, and the acceptance suite asserts the APPLIED
+  // tables against them EXACTLY, both ways. This guard is the half that needs
+  // no database: it proves the manifest names the authority fields, so a no-op
+  // migration cannot pass readback while producer self-PASS and tier grading
+  // silently stop being enforceable.
+  const publicationColumns = APPLIED_SCHEMA_MANIFEST.columns
+    .filter((c) => c.table === 'knowledge_publications').map((c) => c.column).sort();
+  assert.deepEqual(publicationColumns, [
+    'durable_authority', 'governing_decision_id', 'operation_id',
+    'producer_id', 'reviewer_clearance', 'reviewer_id', 'tier',
+  ]);
+
+  const relationColumns = APPLIED_SCHEMA_MANIFEST.columns
+    .filter((c) => c.table === 'knowledge_relations').map((c) => c.column).sort();
+  assert.deepEqual(relationColumns, ['relation_type', 'required', 'target_knowledge_id']);
+
+  // Every manifest column must be a real column of a frozen durable surface.
+  for (const column of publicationColumns) {
+    assert.ok((KNOWLEDGE_PUBLICATION_COLUMNS as readonly string[]).includes(column), column);
+  }
+  for (const column of relationColumns) {
+    assert.ok((KNOWLEDGE_RELATION_COLUMNS as readonly string[]).includes(column), column);
+  }
+
+  // The frozen surfaces carry no raw sink, whatever a column is named. Note
+  // there is no `rationale` column at all: S5 keeps bounded rationale on the
+  // DECISION, and knowledge references decision IDs rather than duplicating it.
+  assert.equal(KNOWLEDGE_PUBLICATION_COLUMNS.length, 14);
+  assert.equal(KNOWLEDGE_RELATION_COLUMNS.length, 7);
+  for (const column of [...KNOWLEDGE_PUBLICATION_COLUMNS, ...KNOWLEDGE_RELATION_COLUMNS]) {
+    assert.doesNotMatch(
+      column,
+      /prompt|transcript|stdout|stderr|_body|content|rationale|proposal|statement|provider|account|model|credential|secret|token|password|path|payload|cwd/i,
+      `column ${column} names a forbidden raw sink`,
+    );
+  }
+});
+
+test('the K3 publication migration is forward-only and enforces its law in the database', () => {
+  const sql = readFileSync(
+    new URL('../../../../architecture/db/migrations/2026-09-06_knowledge_publication.sql', import.meta.url),
+    'utf8',
+  );
+  // Forward-only for durable data. The one DROP CONSTRAINT is a CHECK being
+  // widened in place — PostgreSQL cannot widen a CHECK any other way — and it
+  // is re-ADDed in the same transaction with a strictly LARGER accepted set,
+  // so no row can fail it and no unconstrained window exists.
+  assert.doesNotMatch(sql, /DROP\s+TABLE|DROP\s+COLUMN|ALTER\s+COLUMN|TRUNCATE/i);
+  assert.doesNotMatch(sql, /DELETE\s+FROM|UPDATE\s+decision_dependency_edges\s+SET/i);
+
+  // Publication may only name a version that was genuinely admitted, in this
+  // project — authority resting on a nonexistent statement is not authority.
+  assert.match(sql, /REFERENCES knowledge_record_versions \(knowledge_id, version_no\)/);
+  assert.match(sql, /REFERENCES knowledge_records \(knowledge_id, project_id\)/);
+  // Producer self-PASS is refused by the DATABASE, not only by the gate.
+  assert.match(sql, /CHECK \(reviewer_id <> producer_id\)/);
+  // Both relation endpoints are project-contained, which is what makes "no
+  // dangling edge may survive" a structural property rather than a promise.
+  assert.match(sql, /fk_knowledge_relations_source/);
+  assert.match(sql, /fk_knowledge_relations_target/);
+  // Append-only, enforced by trigger for both surfaces.
+  assert.match(sql, /BEFORE UPDATE OR DELETE ON knowledge_publications/);
+  assert.match(sql, /BEFORE UPDATE OR DELETE ON knowledge_relations/);
+
+  // ONE dependency graph. The migration EXTENDS E5's existing dependent-kind
+  // CHECK and creates no parallel knowledge-only edge table.
+  assert.match(sql, /dependent_kind IN \('plan', 'checkpoint', 'capsule', 'decision', 'evidence', 'knowledge'\)/);
+  assert.doesNotMatch(sql, /CREATE TABLE[\s\S]*knowledge_dependency_edges/i);
+
+  // No durable column may be a generic raw sink.
+  assert.doesNotMatch(sql, /^\s*(?:raw_\w+|source_body|content|body|prompt|transcript|stdout|stderr|payload|credential|rationale)\s+(?:TEXT|CHAR|VARCHAR|BYTEA|JSONB?)/im);
+});
+
+test('K3 publication reuses the E5 graph instead of creating a second one', () => {
+  // The claim that matters most in this slice, asserted against the frozen
+  // statement: the dependency edge goes into E5's EXISTING table, under the
+  // kind the migration added, and nothing here creates a table.
+  assert.match(PUBLISH_KNOWLEDGE_VERSION_SQL, /INSERT INTO decision_dependency_edges/);
+  assert.match(PUBLISH_KNOWLEDGE_VERSION_SQL, /'knowledge'/);
+  assert.doesNotMatch(PUBLISH_KNOWLEDGE_VERSION_SQL, /CREATE TABLE/i);
+  // And the TypeScript vocabulary agrees with the database CHECK, so a
+  // knowledge edge the statement writes is one the worker will also traverse.
+  assert.ok((DECISION_DEPENDENT_KINDS as readonly string[]).includes('knowledge'));
+  assert.equal(DECISION_DEPENDENT_KINDS.length, 6);
 });
 
 test('the K2 capsule identity manifest names the exact durable table and its lease fence', () => {

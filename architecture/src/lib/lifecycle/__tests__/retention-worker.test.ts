@@ -441,8 +441,12 @@ test('memory recheck probes plan/task/acceptance/checkpoint/decision/job/capsule
   assert.match(sql, /FROM orchestration_submissions/, 'active plan/task_graph');
   assert.match(sql, /status = 'active'/, 'only ACTIVE submissions block');
   assert.match(sql, /FROM decision_dependency_edges/, 'active decision/capsule/evidence deps');
-  assert.match(sql, /dependent_kind IN \('plan', 'checkpoint', 'capsule', 'decision', 'evidence'\)/,
-    'capsule + evidence + plan dependent kinds');
+  // `knowledge` joined the vocabulary with K3-B. It belongs in the reference
+  // scan for the same reason every other kind does: a published knowledge
+  // record resting on a decision is a live reference, and omitting it here
+  // would let retention delete a payload something current still depends on.
+  assert.match(sql, /dependent_kind IN \('plan', 'checkpoint', 'capsule', 'decision', 'evidence', 'knowledge'\)/,
+    'capsule + evidence + plan + knowledge dependent kinds');
   assert.match(sql, /FROM executor_jobs/, 'running executor jobs');
   assert.match(sql, /status IN \('queued', 'running'\)/, 'only non-terminal jobs block');
   assert.match(sql, /FROM advisor_jobs/, 'running advisor jobs');

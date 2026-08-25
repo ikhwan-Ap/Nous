@@ -84,6 +84,13 @@ export const POSTGRES_SUITES = [
   // real lease TAKEOVER through to admission, so it is the only place the
   // straggler fence and the inert-retry watermark can be proven live.
   'architecture/src/lib/knowledge/__tests__/knowledge-canonical-identity.acceptance.test.ts',
+  // K3-B reviewed publication, typed composition, and the E5 dependency edge.
+  // It is the only suite that drives a publication through to a REAL
+  // decision_dependency_edges row and then supersedes the governing decision,
+  // so it is the only place the "one graph, not two" claim can be proven live:
+  // the existing E5 worker marks a knowledge dependent stale with no
+  // knowledge-specific code in the path.
+  'architecture/src/lib/knowledge/__tests__/knowledge-publication.acceptance.test.ts',
 ];
 
 /**
@@ -221,6 +228,18 @@ export const APPLIED_SCHEMA_MANIFEST: {
     //     present-but-wrong drift readback exists to catch.
     'knowledge_records',
     'knowledge_record_versions',
+    // Created by 2026-09-06_knowledge_publication.sql. TWO slots because they
+    // are two identities with two different failure modes:
+    //   * knowledge_publications is the reviewed act that turns an admitted
+    //     version into accepted meaning. Its absence is loud — the publication
+    //     statement's priorpub CTE dies on the first publish.
+    //   * knowledge_relations is the typed composition surface. Its absence is
+    //     the quiet case: publications would still be written while every
+    //     composition edge silently vanished, and the recursive cycle gate
+    //     would then find nothing to walk — a publication that should have
+    //     been refused would succeed.
+    'knowledge_publications',
+    'knowledge_relations',
   ],
   columns: [
     // Added by 2026-06-25_artifact_registry_fk_fix.sql (ADD COLUMN IF NOT EXISTS);
@@ -369,6 +388,30 @@ export const APPLIED_SCHEMA_MANIFEST: {
     { table: 'knowledge_record_versions', column: 'assertion_class' },
     { table: 'knowledge_record_versions', column: 'operation_id' },
     { table: 'knowledge_record_versions', column: 'capsule_id' },
+    // Added by 2026-09-06_knowledge_publication.sql. The authority a
+    // publication CARRIED, which is the whole reason the table is separate
+    // from the version it publishes: without these a publication row could not
+    // record who ratified it, at what tier, or whether it minted durable
+    // authority — and a no-op migration would leave the table present while
+    // producer self-PASS silently stopped being refusable.
+    { table: 'knowledge_publications', column: 'tier' },
+    { table: 'knowledge_publications', column: 'reviewer_id' },
+    { table: 'knowledge_publications', column: 'reviewer_clearance' },
+    { table: 'knowledge_publications', column: 'producer_id' },
+    { table: 'knowledge_publications', column: 'durable_authority' },
+    // The E5 join point. A publication that names a governing decision writes
+    // a dependency edge in the same statement; without this column no record
+    // could rest on a decision at all and the invalidation lane would have
+    // nothing to traverse.
+    { table: 'knowledge_publications', column: 'governing_decision_id' },
+    { table: 'knowledge_publications', column: 'operation_id' },
+    // The typed composition surface. `relation_type` and `required` are the
+    // pair that makes an edge a structural parent/child rather than a
+    // best-effort link, and required-reference atomicity is meaningless
+    // without them.
+    { table: 'knowledge_relations', column: 'relation_type' },
+    { table: 'knowledge_relations', column: 'target_knowledge_id' },
+    { table: 'knowledge_relations', column: 'required' },
   ],
 };
 
