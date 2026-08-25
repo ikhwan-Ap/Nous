@@ -29,7 +29,8 @@ What that means concretely:
 
 - Core lifecycle identities, durable events, projections, decision invalidation, bounded memory/retention, and verified resume have implemented production paths with test evidence.
 - Evidence publication, Graphify structure, the knowledge lanes, the local workspace UI, and harness controls are integrated slices with acceptance still open at recorded ceilings.
-- Knowledge lane **K4 has a default-off production orientation consumer** through `7b02c81`. Only when `NOUS_ORIENTATION_KNOWLEDGE_OVERVIEW_ENABLED` is explicitly enabled does the scheduled lane build a bounded overview, validate its private durable project binding, and make counts, attention, truncation disclosure, and a digest available to SessionStart. Guarded-PostgreSQL proof, task-context consumption, representative-corpus measurement, and activation remain open; nothing semantic is default-on.
+- Knowledge lane **K4 has default-off production consumers** through `8f0aafa`, plus guarded disposable-PostgreSQL caller proof at `e374d36843da05ef68d46e2b9f42d70d03786618`. The proof covers default-off zero SQL, project isolation, the 64-plus-sentinel ceiling with no 65th resolution, and deterministic read-only behavior. Task-context consumption, representative-corpus measurement, activation thresholds, and any default-on decision remain open.
+- K5 has an accepted orientation-only pure compiler core at `0288fa97325924804aad4be546990b8ca130e716`. A pure K4→K5 seam at `9d953985e472c47b9e5a50eca6122fd81050f852` now validates source structure but refuses every non-empty overview as `authority_class_undecided`; production mapping waits for source-native normative/descriptive authority. Resolver/caller/delivery integration, frozen `task`, capped `expansion`, compiled-context cache, and parent acceptance remain open.
 - Achievement stays fail-closed: the atomic core exists, but no trusted candidate producer is wired, so verified plans remain open rather than being guessed into `achieved`.
 
 Per-capability status lives in [`docs/product/NOUS_DEFINITION_OF_DONE.md`](docs/product/NOUS_DEFINITION_OF_DONE.md); execution order lives in [`docs/plans/NOUS_MASTER_PLAN.md`](docs/plans/NOUS_MASTER_PLAN.md). Those documents are authoritative over this one.
@@ -245,7 +246,7 @@ npm run nous:worker -- --lane projection
 npm run project:bootstrap
 ```
 
-The local workspace serves `/` for active work, `/evidence` for proof artifacts, and `/structure` for source structure, with `/health`, `/alerts`, and `/checks` retained as deep-linkable secondary surfaces. Controls whose backing seam is not connected stay visibly disabled rather than pretending to work.
+The local workspace serves `/` for active work, `/evidence` for proof artifacts, and `/structure` for source structure, with `/health`, `/alerts`, and `/checks` retained as deep-linkable secondary surfaces. Controls whose backing seam is not connected stay visibly disabled rather than pretending to work. [`docs/design/mockups/nous-product-workspace.html`](docs/design/mockups/nous-product-workspace.html) is the approved product UI target; the current React implementation is partial and does not yet satisfy that mockup or D0 website acceptance.
 
 ### Acceptance runs — read this first
 
@@ -271,11 +272,11 @@ Stated plainly, because overstating them is the failure mode this project exists
 **Not available today**
 
 - **No generic harness control.** The Claude adapter declares `start` only; `stop`, `liveInput`, and `nativeResume` are all `false`, and no adapter is bound at server startup, so live capabilities report unavailable. Generic launch, input, resume, and cancel transport remain open work.
-- **No default-on semantic intelligence.** K4 truth resolution, the bounded knowledge overview, and its production orientation caller exist, but task-context retrieval/compiler consumption, live mission-advisory consumption, representative-corpus proof, measurement, and activation gates are unbuilt.
+- **No default-on semantic intelligence.** K4 truth resolution, the bounded knowledge overview, its production orientation caller, and the read-only mission-advisory consumers exist, but both consumer paths are independently default-off; task-context retrieval/compiler consumption, representative-corpus proof, measurement, and activation gates remain unbuilt.
 - **No frozen task-capsule compiler.** Nous does not yet produce the task-scoped context package or capsule identity that a host could execute against; the deleted legacy builder must not be restored without the required authority and dependency bindings.
 - **No automatic achievement.** Blocked until a trusted producer supplies current dependency fingerprints.
 - **No automatic knowledge ratification.** Publication, lineage retirement, and alias acceptance each require a reviewer identity that database constraints refuse to let a worker mint for itself. These stay human-driven by design.
-- **No deterministic context compiler.** Verified resume publishes a bounded capsule today; the three-purpose `orientation`/`task`/`expansion` compiler with its L1/L2 cache is designed but not implemented.
+- **No complete three-purpose context compiler.** An orientation-only pure compiler core exists at `0288fa97325924804aad4be546990b8ca130e716`; it has no resolver, production caller, delivery integration, `task` or `expansion` compiler, L1/L2 cache, persistence, or PostgreSQL/cache-parity proof.
 - **No multi-harness proof.** Claude Code is the only proven reference adapter. A second heterogeneous adapter is deferred until lifecycle acceptance closes.
 - **No Tauri packaging.** Optional later packaging of an accepted website experience, never a second authority.
 
