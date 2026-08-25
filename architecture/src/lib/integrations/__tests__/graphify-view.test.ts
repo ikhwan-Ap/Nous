@@ -388,11 +388,14 @@ test('kind stays graphify structural vocabulary and never asserts semantic autho
   assert.doesNotMatch(JSON.stringify(view), /"(pass|accepted|verified|approved)":\s*true/i);
 });
 
-// --- (C) the real @sentropic/graphify 0.15 producer schema ----------------------
+// --- (C) the real @sentropic/graphify 0.17 producer schema ----------------------
 
 /**
- * Verbatim `toJson` output from @sentropic/graphify 0.15.0, captured from a real
- * `graphify update` run over a two-file TypeScript source tree.
+ * Characterization fixture for the exact @sentropic/graphify 0.17.1 pin. Its
+ * `toJson` envelope (`directed`/`multigraph`/`graph`/`topology_signature`/
+ * `nodes`/`links`/`hyperedges`) and the node/link fields below were verified
+ * against the 0.17.1 public API before carrying this two-file source fixture
+ * forward, rather than reusing synthetic DTO field names.
  *
  * This is the schema the view DTO actually has to read. Nodes carry
  * `file_type` + `source_file` (with `node_type` only when an ontology profile

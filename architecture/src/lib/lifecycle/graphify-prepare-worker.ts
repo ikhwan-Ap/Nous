@@ -153,7 +153,7 @@ async function run(): Promise<Msg> {
   } catch {
     return { ok: false, error: 'graphify_package_unreadable' };
   }
-  if (version !== '0.15.0') return { ok: false, error: 'graphify_version_mismatch' };
+  if (version !== '0.17.1') return { ok: false, error: 'graphify_version_mismatch' };
 
   const entryJs = join(pkgDir, 'dist', 'index.js');
   if (!existsSync(entryJs)) return { ok: false, error: 'graphify_entry_missing' };

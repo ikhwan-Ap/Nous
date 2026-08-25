@@ -45,7 +45,7 @@ const input = (over: Partial<GraphifyInput> = {}): GraphifyInput => ({
   status: {
     data: {
       available: true,
-      version: '0.15.0',
+      version: '0.17.1',
       nodes: 2,
       edges: 1,
       communities: 1,
@@ -83,7 +83,7 @@ test('absent structural metrics render as an em dash, never an invented zero', (
 
 test('an explicit zero count is reported as zero and reads as empty, not as missing data', () => {
   const model = buildGraphifyModel(
-    input({ status: { data: { available: true, version: '0.15.0', nodes: 0, edges: 0 } } }),
+    input({ status: { data: { available: true, version: '0.17.1', nodes: 0, edges: 0 } } }),
   );
   assert.equal(row(model, 'Nodes').value, '0');
   assert.equal(model.status.state, 'empty');
