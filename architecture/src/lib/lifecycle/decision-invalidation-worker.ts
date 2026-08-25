@@ -62,6 +62,7 @@
 
 import {
   applySupersession,
+  DECISION_DEPENDENT_KINDS,
   parseRatifiedDecisionPayload,
   resolveAuthorityChain,
   STALE_REQUIRES_REVALIDATION,
@@ -102,7 +103,7 @@ CREATE INDEX IF NOT EXISTS idx_decision_authority_superseded_by
   WHERE superseded_by_decision_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS decision_dependency_edges (
   project_id TEXT NOT NULL,
-  dependent_kind TEXT NOT NULL CHECK (dependent_kind IN ('plan', 'checkpoint', 'capsule', 'decision', 'evidence')),
+  dependent_kind TEXT NOT NULL CHECK (dependent_kind IN ('plan', 'checkpoint', 'capsule', 'decision', 'evidence', 'knowledge')),
   dependent_id TEXT NOT NULL,
   decision_id TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'stale_requires_revalidation')),
@@ -175,7 +176,7 @@ export type InvalidationPlan =
   | { ok: true; deduped: boolean; writes: InvalidationWrites | null }
   | { ok: false; error: string };
 
-const DEPENDENT_KINDS: readonly DecisionDependentKind[] = ['plan', 'checkpoint', 'capsule', 'decision', 'evidence'];
+const DEPENDENT_KINDS: readonly DecisionDependentKind[] = DECISION_DEPENDENT_KINDS;
 const EVENT_ID_RE = /^\d+$/;
 
 /**

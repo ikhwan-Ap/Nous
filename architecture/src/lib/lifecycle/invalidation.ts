@@ -18,7 +18,19 @@
 export const STALE_REQUIRES_REVALIDATION = 'stale_requires_revalidation' as const;
 export const DECISION_RATIFIED_EVENT_TYPE = 'lifecycle:decision:ratified' as const;
 
-export const DECISION_DEPENDENT_KINDS = ['plan', 'checkpoint', 'capsule', 'decision', 'evidence'] as const;
+/**
+ * The kinds of thing that may depend on a decision.
+ *
+ * `knowledge` was added by K3-B (2026-09-06_knowledge_publication.sql) so a
+ * published knowledge record naming a governing decision becomes an ordinary
+ * dependent in THIS graph, rather than the seed of a parallel knowledge-only
+ * one. A second graph would mean a revoked decision invalidated its plan
+ * dependents through one traversal and its knowledge dependents through
+ * another — two cursors, two quarantine paths, and two chances to disagree
+ * about blast radius. Only `decision` is traversed transitively; the rest,
+ * including `knowledge`, are leaves.
+ */
+export const DECISION_DEPENDENT_KINDS = ['plan', 'checkpoint', 'capsule', 'decision', 'evidence', 'knowledge'] as const;
 export type DecisionDependentKind = (typeof DECISION_DEPENDENT_KINDS)[number];
 
 export type DecisionDependencyEdge = {
