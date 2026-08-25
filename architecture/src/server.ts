@@ -245,10 +245,17 @@ function resolveOrigin(req: import('http').IncomingMessage): string | null {
   return ALLOWED_ORIGINS.includes(origin) ? origin : null;
 }
 
+/**
+ * Mirrors the common helper's allowance. `X-Nous-Session` is not CORS-safelisted,
+ * so a cross-origin browser preflights it here too and drops the real request
+ * unless this OPTIONS short-circuit names it.
+ */
+const ALLOWED_REQUEST_HEADERS = 'Content-Type, Authorization, X-Nous-Session';
+
 function corsHeaders(req: import('http').IncomingMessage, extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': ALLOWED_REQUEST_HEADERS,
     Vary: 'Origin',
     ...extra,
   };
