@@ -61,7 +61,7 @@ You are inside the Nous workspace. MCP server `nous-governance` exposes determin
 - Do not commit/stage unless PM explicitly asks.
 - Match runtime shell (PowerShell on this workspace).
 - `NOUS_AUTONOMOUS_ENABLED=true` allows autonomous execution but PM is final decision gate.
-- High-risk actions (stock cutover, RBAC change, schema change, tenant isolation) remain blocked.
+- High-risk actions (stock cutover, RBAC change, schema change, tenant isolation) are refused by policy, but Nous does not enforce that refusal. The host permission system is the enforcement point for tool execution, and PM remains the approval authority. Nous classification of such actions (`authorize_action` action/mission verdicts) is advisory and non-authoritative: it never blocks a host tool call and never substitutes for PM approval. The only refusal Nous itself enforces is on its own mutating contract surface, where a mutating facade mode is denied without a trusted startup grant.
 
 ## References
 
