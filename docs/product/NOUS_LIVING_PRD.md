@@ -1,8 +1,8 @@
 # Nous — Living Product Requirements Document
 
 **Status:** Living product compass
-**Version:** 0.7
-**Updated:** 2026-08-23
+**Version:** 0.8
+**Updated:** 2026-08-25
 **Implementation authority:** tracked [`../plans/NOUS_MASTER_PLAN.md`](../plans/NOUS_MASTER_PLAN.md), with the operator plan path retained only as a compatibility mirror
 **Companion acceptance contract:** [`NOUS_DEFINITION_OF_DONE.md`](./NOUS_DEFINITION_OF_DONE.md)
 **Canonical architecture specifications:**
@@ -117,14 +117,14 @@ The user should spend less time re-explaining context, policing stale assumption
 | MCP/SDK/CLI | Explicit query and control boundary | Duplicated implementations of core policy |
 | Lifecycle core | Contracts, validation, identity, authority, safety, freshness | Host-specific execution |
 | PostgreSQL | Immutable events and authoritative operational projections | Raw prompts, transcripts, stdout/stderr, source bodies, secrets |
-| Workers | Deterministic one-shot lifecycle automation (projection, invalidation, evidence publication/recovery, milestones, retention, janitor, Graphify scheduling/publication, context compilation) plus a separately bounded asynchronous semantic distiller; achievement core awaits a trusted candidate producer | Scheduling themselves, PM/semantic authority, hook-latency analysis, or unconstrained autonomous work |
+| Workers | Deterministic one-shot lifecycle automation (projection, invalidation, evidence publication/recovery, milestones, retention, janitor, Graphify scheduling/publication, knowledge eligibility, knowledge freshness reconciliation, and future context compilation) plus a separately bounded asynchronous semantic distiller; achievement core awaits a trusted candidate producer | Scheduling themselves, PM/semantic authority, ratifying or publishing knowledge, hook-latency analysis, or unconstrained autonomous work |
 | Nous Workspace | Minimal lazy human-readable control bundle, canonical-document pointers, final referenced reports, and digest-bound generated views | Proof payloads, chat dumps, source graph, duplicated canonical documents, or database authority |
 | Evidence layer | Immutable content-addressed artifacts under `runtime/evidence/` plus bounded PostgreSQL identity, claim, receipt, lineage, and retention metadata | Lifecycle authority, unrestricted raw output, or self-verification |
 | Memory | Bounded continuity and provenance-bound checkpoints | Current PASS proof or unreviewed project semantics |
 | Project knowledge | Validated domain vocabulary, entities, workflows, constraints, architecture drivers, risks, and open decisions projected from evidence | Raw source storage, current-repo authority, policy, or approval |
 | Knowledge distiller | Bounded LLM-assisted extraction of typed candidates with provenance, confidence, and explicit inference labels | Publishing authority, silent fact promotion, or raw prompt/source persistence |
 | Graphify | Replaceable source structure and freshness | Decisions, business semantics, memory, or acceptance proof |
-| Omni | Historical default-off experiment pending safe cleanup | Target token saver, production dependency, or lifecycle authority |
+| Omni | Historical experiment evidence and a frozen v1 contract; the runtime is deleted and guarded, and only the fail-closed `omni-rewind://` pointer path remains in lifecycle contracts | Target token saver, production dependency, or lifecycle authority |
 | Local website | First projected-state orchestration workspace and bounded Continue intent | Direct authority mutation, arbitrary process launch, or a second backend |
 | Future Tauri shell | Optional packaging of the accepted website experience | First orchestration-workspace dependency or a second backend authority |
 
@@ -164,7 +164,9 @@ Graphify may annotate lifecycle records through opaque node references and graph
 
 ### R9 — Minimal justified public control plane
 
-The current runtime has 12 neutral logical contracts, but the product requires the smallest coherent surface—not a fixed count. Every tool and mode must have a live caller/outcome, correct owner, unique responsibility, no domain hardcode, trusted project isolation, and tested failure semantics. Otherwise it is merged, moved, deleted, or deferred. Capabilities that belong to hooks, workers, core, host-native execution, or the website do not reappear as public tool sprawl.
+The current runtime has 12 neutral logical contracts, but the product requires the smallest coherent surface—not a fixed count. Every **public tool and mode** must have a live caller/outcome, correct owner, unique responsibility, no domain hardcode, trusted project isolation, and tested failure semantics. Otherwise it is merged, moved, deleted, or deferred. Capabilities that belong to hooks, workers, core, host-native execution, or the website do not reappear as public tool sprawl.
+
+This necessity test scopes the public control plane. It does not govern internal reviewer-gated persistence: knowledge publication, lineage retirement, and alias acceptance each require a reviewer identity that an automatic caller cannot lawfully mint, so their lack of a scheduled caller is the intended authority boundary rather than dead surface.
 
 ### R10 — Native deterministic context economy
 
@@ -229,10 +231,13 @@ Status key: **Available** -- implemented, test evidence present. **Gate-blocked*
 | R9 — Minimal MCP surface | Gate-blocked | Current 12-contract surface is live but must pass keep/merge/move/delete necessity audit; legacy branded tools remain non-selectable |
 | R10 — Native context economy | Post-MVP | Direction ratified; native token/context saver design and acceptance are not implemented; Omni is historical only |
 | R11 — Multi-host portability | Post-MVP | Deferred until native lifecycle, the website orchestration workspace, and CLI detection are accepted |
-| R12 — Local orchestration workspace | Gate-blocked | The v14 web/dev base and adaptive workspace modes are integrated at `381da04`. Projected work/evidence/structure surfaces are wired; H0 selected-adapter Continue controls, bounded activity, and final website acceptance remain open. Tauri stays later packaging of the same contract. |
+| R12 — Local orchestration workspace | Gate-blocked | The v14 web/dev base and adaptive workspace modes are integrated at `381da04`, extended through `4260cfd` by the activity workspace, bounded Graphify neighborhood focus, ported operator workspace views, and the operator rail with build-freshness and shell runtime proof. Projected work/evidence/structure surfaces are wired and routing collapsed to primary `/`, `/evidence`, `/structure` with secondary deep links retained. H0 selected-adapter Continue controls, bounded activity, and final website acceptance remain open. Tauri stays later packaging of the same contract. |
 | R13/K0 — Knowledge foundation | Available | Frozen v1 discovery contracts, truthful evidence inspection, bounded receipt construction, and project-bound atomic pointer/event promotion passed focused and isolated-PostgreSQL proof; this is not a knowledge store or distiller |
-| R13/K1–K4 — Evidence-to-knowledge lifecycle | Post-MVP | Eligibility jobs, typed distiller, review/projection, granular invalidation/retrieval, decision authority expansion, and project-aware interpretation are not implemented |
-| R14 — Lazy workspace/runtime boundary | Gate-blocked | Minimal `README.md`/`INDEX.md` bootstrap, artifact content identity, and orientation view publication are integrated incremental slices; full crash recovery, cross-lane publication, and end-to-end acceptance remain open |
+| R13/K1 — Eligibility and durable jobs | Gate-blocked | Deterministic eligibility, durable jobs/leases/cursors, evidence recheck, and quarantine are integrated with a live `knowledge` lane, and the eligible-event seam is wired inside `promoteVerifiedArtifact`; that promotion function has no non-test caller, so the upstream production producer and parent acceptance remain open |
+| R13/K2 — Bounded semantic capsule | Gate-blocked | Frozen capsule core, result validation, and durable capsule identity are proven; the dispatch transport has no production caller and fails closed as `unavailable`, so no candidate is produced through a live host today |
+| R13/K3 — Canonical knowledge lifecycle | Gate-blocked | Canonical identity, reviewed publication, exact current-version resolution, append-only lineage, scoped aliases, and durable four-facet freshness are integrated and independently accepted on guarded PostgreSQL at `4260cfd`. Publication, lineage retirement, and alias acceptance are reviewer-gated and remain host/PM-driven; nothing is ratified automatically |
+| R13/K4 — Truth resolution and bounded consumers | Post-MVP | Authority-first single-record resolution exists; task-capsule retrieval, item/token caps, project-aware interpretation, representative-corpus proof, and measured activation gates are not implemented and nothing is default-on |
+| R14 — Lazy workspace/runtime boundary | Gate-blocked | Minimal `README.md`/`INDEX.md` bootstrap, artifact content identity, orientation view publication, and scheduled evidence publication/recovery lanes with digest-addressed durable staging are integrated incremental slices; an originating publication producer, cross-lane publication, and end-to-end acceptance remain open |
 
 ## 7. Moat hypothesis
 
@@ -283,7 +288,7 @@ This model remains trustworthy only when every record carries provenance and fre
 - Stable MVP includes an optional controlled CDP adapter with explicit target identity, scoped expiring approvals/actions, cancellation, origin revalidation, and digest-only evidence. It is not the default runtime or a new lifecycle authority; richer multi-target recovery and Tauri operation remain later-horizon work.
 - Telegram remains a thin default-off notification/transport adapter.
 - Graphify remains replaceable source structure.
-- Omni is historical default-off experiment evidence pending safe cleanup and has no target promotion path or production dependency.
+- Omni's runtime is deleted and guarded; historical evidence, the frozen v1 contract, and the fail-closed `omni-rewind://` pointer path remain. Omni-named documentation and the product-facing rebrand are open decisions with no target promotion path or production dependency.
 
 ### Outside core
 
@@ -366,3 +371,4 @@ Release history uses two long-lived branches only: `main` identifies the latest 
 | 0.5 | 2026-08-20 | Ratified evidence/knowledge/decision isolation, deterministic context compiler with bounded L1/L2 cache, lazy workspace/runtime ownership, website-first control room, historical-only Omni, and complete provider/model gateway removal while preserving implementation status as pending where unbuilt. |
 | 0.6 | 2026-08-21 | Corrected R3: orchestrate/submit seams are implemented, frozen capsule identity/compiler and native-host proof remain pending. Named Graphify implemented/tested code separately from open D8 acceptance without master-plan G2 shorthand. |
 | 0.7 | 2026-08-23 | Restated the product boundary as harness-neutral with Claude Code as the first reference adapter: Nous owns canonical identity and continuity, continuation replaces host-specific resume framing, and R12 became the local orchestration workspace with H0 adapter controls pending. |
+| 0.8 | 2026-08-25 | Split the R13 knowledge row into truthful per-lane K1/K2/K3/K4 statuses at pushed checkpoint `4260cfd`, recording K3 as gate-blocked only to its committed reviewer-gated ceiling and K4 as unimplemented with nothing default-on; recorded the deleted Omni runtime against retained historical/contract/pointer surfaces; added the knowledge worker lanes; refreshed R12 for the operator workspace frontend chain and R14 for the scheduled evidence publication/recovery lanes; and scoped the R9 minimal-surface rule to the public control plane rather than reviewer-gated internal persistence. |
