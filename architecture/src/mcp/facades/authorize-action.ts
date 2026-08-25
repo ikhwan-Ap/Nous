@@ -3,6 +3,7 @@ import type {
   McpToolHandler,
 } from '../handler-context.js';
 import { runtimeStateSummary } from '../../lib/core/runtime-state.js';
+import { missionKnowledgeAdvisoryFor } from './mission-knowledge.js';
 import { cliGate } from '../../lib/tools/action-gate.js';
 import { classifyMission } from '../../lib/tools/mission-classifier.js';
 
@@ -68,8 +69,15 @@ export function createAuthorizeActionHandler(
     if (args.mode === 'mission') {
       const question = String(args.question ?? '').trim();
       if (!question) throw new Error('question is required');
+      // Advisory only, and default-off: `knowledge` is undefined unless the
+      // orientation manifest flag is explicitly set, in which case the
+      // classifier's proven ratchet may raise the floor to activation and
+      // nothing more. It can never lower a verdict or clear an activation.
       return {
-        ...classifyMission(question, { projectSlug: ctx.projectSlug }),
+        ...classifyMission(question, {
+          projectSlug: ctx.projectSlug,
+          knowledge: missionKnowledgeAdvisoryFor(ctx),
+        }),
         advisory: AUTHORIZE_ACTION_ADVISORY,
       };
     }
