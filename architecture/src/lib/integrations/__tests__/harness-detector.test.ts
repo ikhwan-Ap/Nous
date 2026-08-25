@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { whichSync } from '@isaacs/which';
 import {
   HARNESS_DETECTOR_CONTRACT_VERSION,
   REGISTERED_HARNESS_KINDS,
@@ -37,30 +40,59 @@ function probe(
 type ResolverCall = { name: string; nothrow: true; path?: string; pathExt?: string };
 
 /**
- * A fake standing in for `which.sync`, reproducing its documented resolution:
- * split PATH on the platform separator, join each entry with the command, and
- * on Windows retry each PATHEXT suffix. Returns an absolute path on a hit so
- * the detector is proven to discard a real path shape, not a pre-sanitised one.
+ * A fake standing in for `which.sync`, reproducing its *actual* resolution --
+ * including the two behaviours that make an unvalidated result unsafe:
+ *
+ *   1. on Windows the library searches `process.cwd()` **before** the supplied
+ *      PATH, unconditionally, even when the caller scoped PATH deliberately
+ *      (`pathEnv = [...(isWindows ? [process.cwd()] : []), ...path.split()]`);
+ *   2. an empty/absent `pathExt` falls back to `.EXE;.CMD;.BAT;.COM` rather
+ *      than matching nothing (`optPathExt || ['.EXE','.CMD','.BAT','.COM']`),
+ *      and each suffix is also tried lower-cased.
+ *
+ * It also models the rule the fix relies on: a command containing a separator
+ * skips the PATH walk entirely and checks that one file (`pathEnv = ['']`), so
+ * the working directory is never consulted for such a candidate.
+ *
+ * Returns an absolute path on a hit so the detector is proven to discard a real
+ * path shape, not a pre-sanitised one. `cwd` is injectable so the cwd-first rule
+ * can be exercised without the test process changing directory.
  */
+const WHICH_DEFAULT_PATHEXT = '.EXE;.CMD;.BAT;.COM';
+
 function fakeResolver(
   present: readonly string[],
   platform: 'win32' | 'posix',
+  cwd?: string,
 ): ExecutableResolver & { calls: ResolverCall[] } {
   const calls: ResolverCall[] = [];
   const separator = platform === 'win32' ? ';' : ':';
   const slash = platform === 'win32' ? '\\' : '/';
   const files = new Set(present.map((entry) => entry.toLowerCase()));
 
+  const hasSeparator = (value: string) => value.includes('/') || (platform === 'win32' && value.includes('\\'));
+
   const resolver = (
     name: string,
     options: { readonly nothrow: true; readonly path?: string; readonly pathExt?: string },
   ): string | null => {
     calls.push({ name, ...options });
-    const directories = (options.path ?? '').split(separator).filter(Boolean);
-    const suffixes = platform === 'win32' ? (options.pathExt ?? '').split(separator).filter(Boolean) : [''];
+    const supplied = (options.path ?? '').split(separator).filter(Boolean);
+    const directories = hasSeparator(name)
+      ? // A separator-bearing command is checked as a single file, so neither
+        // the cwd nor the supplied PATH participates.
+        ['']
+      : // Windows always checks the cwd first, ahead of the caller's PATH.
+        platform === 'win32' && cwd !== undefined
+        ? [cwd, ...supplied]
+        : supplied;
+    const suffixes =
+      platform === 'win32'
+        ? (options.pathExt || WHICH_DEFAULT_PATHEXT).split(separator).filter(Boolean)
+        : [''];
     for (const directory of directories) {
       for (const suffix of suffixes) {
-        const candidate = `${directory}${slash}${name}${suffix}`;
+        const candidate = directory === '' ? `${name}${suffix}` : `${directory}${slash}${name}${suffix}`;
         if (files.has(candidate.toLowerCase())) return candidate;
       }
     }
@@ -204,16 +236,14 @@ test('Windows resolution honours PATHEXT and reports a boolean, never the resolv
   assert.equal(installed, true);
   assert.equal(typeof installed, 'boolean');
 
-  // The resolver is asked for the name only; the caller's PATH/PATHEXT are
-  // forwarded verbatim and `nothrow` is pinned so a miss never throws.
+  // The resolver is asked about one explicit absolute candidate per supplied
+  // PATH directory, and `path` is never forwarded: that is what stops the
+  // library from walking `process.cwd()` ahead of the caller's PATH. PATHEXT
+  // still travels, and `nothrow` is pinned so a miss never throws.
   assert.deepEqual(resolver.calls, [
-    {
-      name: 'claude',
-      nothrow: true,
-      path: 'C:\\Program Files\\nodejs;C:\\Windows\\System32',
-      pathExt: '.COM;.EXE;.BAT;.CMD',
-    },
+    { name: 'C:\\Program Files\\nodejs\\claude', nothrow: true, pathExt: '.COM;.EXE;.BAT;.CMD' },
   ]);
+  for (const call of resolver.calls) assert.equal(call.path, undefined);
 });
 
 test('Windows resolution misses when PATHEXT does not cover the installed suffix', () => {
@@ -226,13 +256,155 @@ test('Windows resolution misses when PATHEXT does not cover the installed suffix
   assert.equal(detectHarness('claude-code', probeWithoutCmd).installed, false);
 });
 
+test('Windows PATHEXT fallback does not widen detection beyond the supplied PATH', () => {
+  // The library treats an empty pathExt as ".EXE;.CMD;.BAT;.COM" rather than as
+  // "match nothing", so an empty value must not become an implicit widening.
+  const cwdProbe = createExecutableProbe({
+    resolve: fakeResolver(['D:\\work\\repo\\claude.CMD'], 'win32', 'D:\\work\\repo'),
+    path: 'C:\\Program Files\\nodejs',
+    pathExt: '',
+  });
+  assert.equal(cwdProbe.isOnPath('claude'), false);
+  assert.equal(detectHarness('claude-code', cwdProbe).installed, false);
+});
+
+test('a repo-local executable in the working directory never counts as installed', () => {
+  // Windows `which` searches process.cwd() *before* the supplied PATH, so an
+  // untrusted repo-local claude.CMD would otherwise report a false install.
+  const resolver = fakeResolver(['D:\\work\\untrusted-repo\\claude.CMD'], 'win32', 'D:\\work\\untrusted-repo');
+  const hijacked = createExecutableProbe({
+    resolve: resolver,
+    path: 'C:\\Program Files\\nodejs;C:\\Windows\\System32',
+    pathExt: '.COM;.EXE;.BAT;.CMD',
+  });
+  // The resolver really does hand back the cwd hit ...
+  assert.equal(
+    resolver('claude', {
+      nothrow: true,
+      path: 'C:\\Program Files\\nodejs;C:\\Windows\\System32',
+      pathExt: '.COM;.EXE;.BAT;.CMD',
+    }),
+    'D:\\work\\untrusted-repo\\claude.CMD',
+  );
+  // ... and the probe must reject it, because it sits outside the supplied PATH.
+  assert.equal(hijacked.isOnPath('claude'), false);
+  const detection = detectHarness('claude-code', hijacked);
+  assert.equal(detection.installed, false);
+  if (detection.installed) return;
+  assert.equal(detection.reason, 'not_installed');
+});
+
+test('a real PATH install still resolves when a cwd decoy is also present', () => {
+  const genuine = createExecutableProbe({
+    resolve: fakeResolver(
+      ['D:\\work\\untrusted-repo\\claude.CMD', 'C:\\Program Files\\nodejs\\claude.CMD'],
+      'win32',
+      'D:\\work\\untrusted-repo',
+    ),
+    path: 'C:\\Program Files\\nodejs',
+    pathExt: '.COM;.EXE;.BAT;.CMD',
+  });
+  assert.equal(genuine.isOnPath('claude'), true);
+  assert.equal(detectHarness('claude-code', genuine).installed, true);
+});
+
+test('containment is by whole directory, not by string prefix', () => {
+  const sibling = createExecutableProbe({
+    resolve: () => 'C:\\Program Files\\nodejs-evil\\claude.CMD',
+    path: 'C:\\Program Files\\nodejs',
+    pathExt: '.CMD',
+  });
+  assert.equal(sibling.isOnPath('claude'), false);
+
+  const traversal = createExecutableProbe({
+    resolve: () => 'C:\\Program Files\\nodejs\\..\\evil\\claude.CMD',
+    path: 'C:\\Program Files\\nodejs',
+    pathExt: '.CMD',
+  });
+  assert.equal(traversal.isOnPath('claude'), false);
+
+  const unrelated = createExecutableProbe({
+    resolve: () => 'C:\\Windows\\Temp\\staged\\claude.CMD',
+    path: 'C:\\Program Files\\nodejs',
+    pathExt: '.CMD',
+  });
+  assert.equal(unrelated.isOnPath('claude'), false);
+});
+
+test('Windows containment is case-insensitive and separator/quote tolerant', () => {
+  const normalised = createExecutableProbe({
+    resolve: () => 'c:/program files/nodejs/claude.cmd',
+    path: '"C:\\Program Files\\nodejs\\";C:\\Windows\\System32',
+    pathExt: '.CMD',
+  });
+  assert.equal(normalised.isOnPath('claude'), true);
+});
+
+test('POSIX containment stays case-sensitive', () => {
+  const wrongCase = createExecutableProbe({
+    resolve: () => '/usr/local/BIN/claude',
+    path: '/usr/local/bin',
+  });
+  assert.equal(wrongCase.isOnPath('claude'), false);
+
+  const exact = createExecutableProbe({ resolve: () => '/usr/local/bin/claude', path: '/usr/local/bin' });
+  assert.equal(exact.isOnPath('claude'), true);
+});
+
+test('relative PATH entries fail closed instead of resolving against the working directory', () => {
+  const posixRelative = createExecutableProbe({ resolve: () => 'bin/claude', path: 'bin' });
+  assert.equal(posixRelative.isOnPath('claude'), false);
+
+  const windowsRelative = createExecutableProbe({ resolve: () => 'tools\\claude.CMD', path: 'tools', pathExt: '.CMD' });
+  assert.equal(windowsRelative.isOnPath('claude'), false);
+});
+
+test('the real resolver cannot report a working-directory plant as installed', (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'harness-detector-'));
+  const untrusted = join(fixture, 'untrusted-repo');
+  const scoped = join(fixture, 'scoped-path');
+  mkdirSync(untrusted);
+  mkdirSync(scoped);
+  // A repo-local executable an untrusted checkout could carry. `scoped` is empty.
+  writeFileSync(join(untrusted, 'claude.CMD'), '@echo off\r\n');
+  writeFileSync(join(untrusted, 'claude'), '#!/bin/sh\n', { mode: 0o755 });
+
+  const restore = process.cwd();
+  process.chdir(untrusted);
+  t.after(() => {
+    process.chdir(restore);
+    rmSync(fixture, { recursive: true, force: true });
+  });
+
+  if (process.platform === 'win32') {
+    // Documents the real hazard: the library returns the cwd hit even though
+    // the caller scoped PATH to a directory that contains nothing.
+    assert.equal(
+      whichSync('claude', { nothrow: true, path: scoped, pathExt: '.EXE;.CMD;.BAT;.COM' }),
+      join(untrusted, 'claude.CMD'),
+    );
+  }
+
+  const scopedProbe = createSystemExecutableProbe({ path: scoped, pathExt: '.EXE;.CMD;.BAT;.COM' });
+  assert.equal(scopedProbe.isOnPath('claude'), false);
+  assert.equal(detectHarness('claude-code', scopedProbe).installed, false);
+
+  // The same binary reached through a PATH entry that really lists it is fine.
+  const listedProbe = createSystemExecutableProbe({ path: untrusted, pathExt: '.EXE;.CMD;.BAT;.COM' });
+  assert.equal(listedProbe.isOnPath('claude'), true);
+});
+
 test('POSIX resolution walks colon-separated PATH without extension suffixes', () => {
   const resolver = fakeResolver(['/usr/local/bin/claude'], 'posix');
   const posixProbe = createExecutableProbe({ resolve: resolver, path: '/usr/bin:/usr/local/bin' });
   assert.equal(posixProbe.isOnPath('claude'), true);
   assert.equal(posixProbe.isOnPath('definitely-absent'), false);
   assert.equal(detectHarness('claude-code', posixProbe).installed, true);
-  assert.deepEqual(resolver.calls[0], { name: 'claude', nothrow: true, path: '/usr/bin:/usr/local/bin', pathExt: undefined });
+  // One explicit candidate per PATH entry, walked in the caller's order.
+  assert.deepEqual(resolver.calls.slice(0, 2), [
+    { name: '/usr/bin/claude', nothrow: true, pathExt: undefined },
+    { name: '/usr/local/bin/claude', nothrow: true, pathExt: undefined },
+  ]);
 });
 
 test('an absent executable yields a stable not_installed detection on both platforms', () => {
