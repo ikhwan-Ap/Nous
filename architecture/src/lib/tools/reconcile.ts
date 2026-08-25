@@ -1,9 +1,7 @@
 import type { SearchHit } from '../search/search.js';
 import { getCodeIndex } from '../search/code-index.js';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 
-export type ReconcileVerdict = 'CONFIRMED_BY_CODE' | 'MD_ONLY_UNVERIFIED' | 'CONFLICT_MD_VS_CODE' | 'STALE' | 'NEEDS_EVIDENCE';
+export type ReconcileVerdict = 'CONFIRMED_BY_CODE' | 'MD_ONLY_UNVERIFIED' | 'CONFLICT_MD_VS_CODE';
 export type ReconcileClaim = {
   kind: 'permission';
   value: string;
@@ -27,25 +25,8 @@ const DEFAULT_HIGH_RISK_HINTS: Record<string, RegExp> = {
   notification: /\b(notification|webhook|pii|secret)\b/i,
 };
 
-function highRiskDomains(nousRoot?: string, projectSlug?: string): Record<string, RegExp> {
-  if (!nousRoot || !projectSlug) return DEFAULT_HIGH_RISK_HINTS;
-  const profilePath = join(nousRoot, 'projects', projectSlug, 'runtime', 'profile.json');
-  if (!existsSync(profilePath)) return DEFAULT_HIGH_RISK_HINTS;
-  try {
-    const configured = JSON.parse(readFileSync(profilePath, 'utf8')).highRiskDomains;
-    if (!configured || typeof configured !== 'object') return DEFAULT_HIGH_RISK_HINTS;
-    const result: Record<string, RegExp> = {};
-    for (const [domain, pattern] of Object.entries(configured)) {
-      try { result[domain] = new RegExp(String(pattern), 'i'); } catch { /* invalid project rule */ }
-    }
-    return Object.keys(result).length ? result : DEFAULT_HIGH_RISK_HINTS;
-  } catch {
-    return DEFAULT_HIGH_RISK_HINTS;
-  }
-}
-
-export function classifyHighRisk(question: string, nousRoot?: string, projectSlug?: string): HighRiskDomain | null {
-  for (const [domain, pattern] of Object.entries(highRiskDomains(nousRoot, projectSlug))) {
+export function classifyHighRisk(question: string): HighRiskDomain | null {
+  for (const [domain, pattern] of Object.entries(DEFAULT_HIGH_RISK_HINTS)) {
     if (pattern.test(question)) return domain;
   }
   return null;
@@ -58,10 +39,8 @@ export function reconcileHighRisk(input: {
   question: string;
   hits: SearchHit[];
   monorepoRoot: string;
-  nousRoot?: string;
-  projectSlug?: string;
 }): ReconcileSummary {
-  const domain = classifyHighRisk(input.question, input.nousRoot, input.projectSlug);
+  const domain = classifyHighRisk(input.question);
   if (!domain) return { domain: 'general', applies: false, claims: [], status: 'no_claims', oneLine: '' };
 
   const code = getCodeIndex(input.monorepoRoot);
@@ -103,12 +82,4 @@ export function reconcileHighRisk(input: {
     ? `Status: ${conflicts} documentation claim(s) conflict with current code.`
     : `Status: ${confirmed} confirmed, ${unverified} unverified.`;
   return { domain, applies: true, claims, status, oneLine };
-}
-
-export function formatReconcileDetail(summary: ReconcileSummary, limit = 8): string {
-  if (!summary.applies || !summary.claims.length) return '';
-  const lines = [`Documentation vs code (${summary.domain}):`];
-  for (const claim of summary.claims.slice(0, limit)) lines.push(`- ${claim.kind}=${claim.value} → ${claim.verdict}`);
-  if (summary.claims.length > limit) lines.push(`- ... ${summary.claims.length - limit} more`);
-  return lines.join('\n');
 }

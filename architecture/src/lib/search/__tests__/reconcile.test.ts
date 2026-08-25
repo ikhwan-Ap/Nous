@@ -1,10 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import * as reconcileModule from '../../tools/reconcile.js';
 import { reconcileHighRisk, classifyHighRisk } from '../../tools/reconcile.js';
 import type { SearchHit } from '../search.js';
+
+const RECONCILE_SOURCE = readFileSync(
+  join(process.cwd(), 'architecture/src/lib/tools/reconcile.ts'),
+  'utf8',
+);
 
 function hit(path: string, snippet: string): SearchHit {
   return { path, trust: 'reference', score: 100, size: snippet.length, snippet };
@@ -27,15 +33,66 @@ test('classifyHighRisk uses generic technical defaults', () => {
   assert.equal(classifyHighRisk('explain javascript debounce'), null);
 });
 
-test('classifyHighRisk accepts project-configured domain hints', () => {
-  const root = mkdtempSync(join(tmpdir(), 'nous-reconcile-profile-'));
-  const runtime = join(root, 'projects', 'commerce', 'runtime');
-  mkdirSync(runtime, { recursive: true });
-  writeFileSync(join(runtime, 'profile.json'), JSON.stringify({
-    highRiskDomains: { commerce: '\\b(billing|refund)\\b' },
-  }));
+/** Legacy 3-arg shape, so this file compiles before and after the params drop. */
+const classifyLegacy = classifyHighRisk as unknown as (
+  question: string,
+  nousRoot?: string,
+  projectSlug?: string,
+) => string | null;
 
-  assert.equal(classifyHighRisk('review billing workflow', root, 'commerce'), 'commerce');
+function profileWithHighRiskDomains(domains: unknown): { root: string; slug: string } {
+  const root = mkdtempSync(join(tmpdir(), 'nous-reconcile-profile-'));
+  const slug = 'commerce';
+  const runtime = join(root, 'projects', slug, 'runtime');
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, 'profile.json'), JSON.stringify({ highRiskDomains: domains }));
+  return { root, slug };
+}
+
+test('project profile highRiskDomains no longer changes classification', () => {
+  const { root, slug } = profileWithHighRiskDomains({ commerce: '\\b(billing|refund)\\b' });
+  // Previously 'commerce'; classification is now static-defaults only.
+  assert.equal(classifyLegacy('review billing workflow', root, slug), null);
+  // A default domain still classifies, proving defaults are what remain in force.
+  assert.equal(classifyLegacy('review authorization guard', root, slug), 'authorization');
+});
+
+test('a profile cannot redefine or suppress a built-in default domain', () => {
+  const { root, slug } = profileWithHighRiskDomains({ authorization: '\\b(nothing_matches_here)\\b' });
+  assert.equal(classifyLegacy('review authorization guard', root, slug), 'authorization');
+});
+
+test('reconcile builds no RegExp from profile data and loads no profile file', () => {
+  assert.doesNotMatch(RECONCILE_SOURCE, /new RegExp/);
+  assert.doesNotMatch(RECONCILE_SOURCE, /highRiskDomains/);
+  assert.doesNotMatch(RECONCILE_SOURCE, /profile\.json/);
+  assert.doesNotMatch(RECONCILE_SOURCE, /readFileSync|existsSync/);
+  assert.doesNotMatch(RECONCILE_SOURCE, /from 'node:fs'|from 'node:path'/);
+});
+
+test('reconcileHighRisk no longer accepts nousRoot or projectSlug inputs', () => {
+  assert.doesNotMatch(RECONCILE_SOURCE, /nousRoot/);
+  assert.doesNotMatch(RECONCILE_SOURCE, /projectSlug/);
+});
+
+test('formatReconcileDetail is not exported: it has zero live callers', () => {
+  assert.equal(
+    'formatReconcileDetail' in reconcileModule,
+    false,
+    'formatReconcileDetail has no live caller and must not remain exported',
+  );
+  assert.doesNotMatch(RECONCILE_SOURCE, /formatReconcileDetail/);
+});
+
+test('ReconcileVerdict declares only verdicts the reconciler can emit', () => {
+  // STALE and NEEDS_EVIDENCE were never assigned by reconcileHighRisk; a
+  // narrowed union stops callers from switching on impossible states.
+  const verdictLine = RECONCILE_SOURCE
+    .split('\n')
+    .find((line) => line.includes('export type ReconcileVerdict'));
+  assert.ok(verdictLine, 'ReconcileVerdict declaration must exist');
+  assert.doesNotMatch(verdictLine!, /'STALE'/);
+  assert.doesNotMatch(verdictLine!, /'NEEDS_EVIDENCE'/);
 });
 
 test('reconcile confirms permission claims against project code', () => {
