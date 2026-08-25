@@ -436,6 +436,36 @@ test('routes: /api/lifecycle/recent-work serves 200 while /api/workspace/recent-
   assert.equal(handledAlias, false);
 });
 
+test('routes: recent-work rejects a known project outside the bound session scope', async () => {
+  let reads = 0;
+  const req = mockRequest('GET', '/api/lifecycle/recent-work?projectSlug=hermes');
+  const res = new MockResponse();
+
+  const handled = await routeLifecycle(req as never, res as never, {
+    allowedOrigins: [],
+    activeProjectSlug: 'nous',
+    isKnownProject: (slug) => slug === 'nous' || slug === 'hermes',
+    readOverview: async () => ({ state: 'unavailable', reason: 'projection_missing' }),
+    readRecentWork: async () => {
+      reads += 1;
+      return {
+        state: 'ready',
+        projectSlug: 'hermes',
+        projectId: 'hermes',
+        entries: [],
+        items: [],
+        recentWork: [],
+        count: 0,
+      };
+    },
+  });
+
+  assert.equal(handled, true);
+  assert.equal(res.statusCode, 403);
+  assert.match(res.body, /active_project_mismatch/);
+  assert.equal(reads, 0, 'a mismatched caller slug must never reach the provider');
+});
+
 test('routes: recent-work rejects invalid project slug with 400', async () => {
   const req = mockRequest('GET', '/api/lifecycle/recent-work?projectSlug=invalid%20slug!');
   const res = new MockResponse();

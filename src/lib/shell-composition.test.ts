@@ -188,14 +188,14 @@ describe('icon rail navigation', () => {
 });
 
 describe('the canvas wires only live read contracts', () => {
-  test('it reads the browser-task projection and nothing invented', () => {
+  test('it reads the lifecycle work projection and nothing invented', () => {
     const source = workCanvas();
-    assert.match(source, /\/api\/browser-tasks/, 'the canvas projects real queued work');
+    assert.match(source, /\/api\/lifecycle\/recent-work/,
+      'the canvas projects trusted lifecycle work');
     for (const invented of [
       '/api/runs',
       '/api/agents',
       '/api/orchestration',
-      '/api/browser-tasks/${task.id}/actions',
       '/api/executor-pool/run',
       '/api/browser/screenshot',
       '/api/browser/evidence',
@@ -205,18 +205,25 @@ describe('the canvas wires only live read contracts', () => {
     }
   });
 
+  test('the browser adapter queue is never lifecycle authority on this surface', () => {
+    // The browser adapter is an optional trusted adapter (AGENTS.md rule 11),
+    // not the lifecycle authority for what work exists.
+    assert.equal(workCanvas().includes('/api/browser-tasks'), false,
+      'the adapter queue must not back the primary Work surface');
+  });
+
   test('the canvas issues no mutation at all', () => {
     assert.doesNotMatch(workCanvas(), /method:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/,
       'every wired contract here is read-only');
   });
 
-  test('browser-task scope stays server-owned: no caller-supplied slug', () => {
-    // browser-tasks-routes.ts binds the project from the server's own active
-    // project and ignores caller input (AGENTS.md: caller arguments cannot
-    // select project binding).
+  test('the lifecycle read carries the slug its route resolves from', () => {
+    // Unlike browser-tasks (server-owned scope), lifecycle-routes.ts reads
+    // `projectSlug` off the query string, and still proves that identity
+    // against its own registration authority before returning anything.
     const source = workCanvas();
-    const calls = source.match(/withProjectSlug\([^)]*browser-tasks[^)]*\)/g) ?? [];
-    assert.deepEqual(calls, [], 'browser-task URLs must not carry a caller slug');
+    assert.match(source, /withProjectSlug\([^)]*recent-work[^)]*\)/,
+      'the recent-work URL must carry the project slug the route requires');
   });
 
   test('project identity gates the read instead of rendering an empty queue', () => {

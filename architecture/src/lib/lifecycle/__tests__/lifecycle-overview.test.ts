@@ -266,6 +266,20 @@ test('lifecycle route serves a bounded overview and rejects unknown slugs with a
   assert.equal(badRes.statusCode, 400);
   assert.deepEqual(JSON.parse(badRes.body), { state: 'unavailable', reason: 'invalid_project_slug' });
 
+  let mismatchedReads = 0;
+  const mismatchRes = new MockResponse();
+  await routeLifecycle(mockRequest('GET', '/api/lifecycle/overview?projectSlug=hermes'), mismatchRes as never, {
+    ...ctx,
+    isKnownProject: (slug: string) => slug === 'nous' || slug === 'hermes',
+    readOverview: async () => {
+      mismatchedReads += 1;
+      return { state: 'unavailable' as const, reason: 'projection_missing' as const };
+    },
+  });
+  assert.equal(mismatchRes.statusCode, 403);
+  assert.deepEqual(JSON.parse(mismatchRes.body), { state: 'unavailable', reason: 'active_project_mismatch' });
+  assert.equal(mismatchedReads, 0, 'a caller slug outside the bound session must never reach the provider');
+
   const missRes = new MockResponse();
   assert.equal(await routeLifecycle(mockRequest('POST', '/api/lifecycle/overview'), missRes as never, ctx), false);
   assert.equal(await routeLifecycle(mockRequest('GET', '/api/other'), missRes as never, ctx), false);

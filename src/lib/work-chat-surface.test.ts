@@ -70,44 +70,45 @@ describe('the composer is pinned inset, not a footer slab', () => {
   });
 });
 
-describe('a tool row states what ran and against what', () => {
-  test('the surface renders the projected tool row fields', () => {
+describe('a log line states what happened, from carried fields only', () => {
+  test('the surface renders the projected step fields', () => {
     const source = workCanvas();
-    assert.match(source, /step\.tool/, 'the canvas draws the projected tool row');
-    assert.match(source, /\{step\.tool\.target\}/, 'the row names its target');
+    assert.match(source, /step\.line/, 'the canvas draws the projected sentence');
+    assert.match(source, /step\.detail/, 'the machine detail sits beside it');
   });
 
-  test('the icon is chosen from the projection, not guessed from raw text', () => {
-    assert.match(workCanvas(), /TOOL_ICON|toolIcon|icon\]/,
-      'the glyph comes from the bounded projected icon key');
+  test('the line comes from the tested projection, not from raw payload text', () => {
+    assert.match(workCanvas(), /describeLifecycleWorkStep/,
+      'the sentence comes from the bounded projection');
   });
 
-  test('no duration or state is rendered, because the DTO carries none', () => {
-    // ActivityEventInput declares no timing field and appendActivityEvent
-    // writes none, so any duration on screen would be invented.
+  test('no duration or state is invented beyond what the projection measured', () => {
+    // The recent-work DTO carries a duration only when the service measured
+    // one, and describeWorkDuration already refuses anything unmeasured. The
+    // canvas must not compute its own timing on top of that.
     const source = workCanvas();
-    for (const invented of ['step.tool.state', 'durationMs', 'duration', 'elapsedMs']) {
-      assert.equal(source.includes(invented), false, `${invented} is not in the activity contract`);
+    for (const invented of ['durationMs', 'elapsedMs', 'Date.now() -', 'performance.now']) {
+      assert.equal(source.includes(invented), false, `${invented} would invent timing the DTO never carried`);
     }
   });
 });
 
-describe('the log belongs to one task and does not re-announce another’s history', () => {
-  test('the log remounts per task instead of swapping content in place', () => {
+describe('the log belongs to one selection and does not re-announce another’s history', () => {
+  test('the log remounts per selection instead of swapping content in place', () => {
     // RED: switching work replaced every child of a live region that persisted
     // across the change, so a screen reader announced the whole replaced
     // history as if it had just happened.
     const source = workCanvas();
     assert.match(source, /<Timeline[^>]*\bkey=\{[^}]*\}/s,
-      'the timeline must be keyed by task so React remounts it');
-    assert.match(source, /key=\{(?:selected\.id|taskId)\}/,
-      'the key must be the task identity');
+      'the timeline must be keyed so React remounts it');
+    assert.match(source, /key=\{selected\.id\}/,
+      'the key must be the selected work identity');
   });
 
-  test('the query is still scoped to the task and project it renders', () => {
+  test('the lifecycle read stays scoped to the project it renders', () => {
     const source = workCanvas();
-    assert.match(source, /queryKey:\s*\[['"]task-activity['"],\s*activeProject,\s*taskId\]/,
-      'a remount must not widen the cache key');
+    assert.match(source, /queryKey:\s*\[['"]lifecycle-work['"],\s*activeProject\]/,
+      'a remount must not widen the cache key across projects');
   });
 });
 
@@ -126,36 +127,39 @@ describe('remote text wraps instead of widening the canvas', () => {
   test('the timeline row cannot be widened by its content', () => {
     // The growing column is a flex child: without an explicit min-width it
     // refuses to shrink below its content and pushes the canvas sideways.
-    // Bind the assertion to the element that actually wraps the step body,
-    // not to any `min-w-0` anywhere in the file.
+    // Bind the assertion to the element that actually WRAPS the step body —
+    // its direct parent — rather than to whichever `min-w-0` happens to sit
+    // nearest in the source, which would also match decorative siblings.
     const source = workCanvas();
-    const stepBody = source.match(/className="([^"]*)"(?=[\s\S]{0,400}?\{step\.line\})/)?.[1] ?? '';
+    const stepBody = source.match(
+      /<span className="([^"]*)">\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<span className="[^"]*"[^>]*>\{step\.line\}/,
+    )?.[1] ?? '';
     assert.match(stepBody, /\bmin-w-0\b/, 'the column holding the step must be allowed to shrink');
     assert.match(stepBody, /\bflex-1\b/, 'it is the growing column');
   });
 
-  test('the tool target truncates rather than wrapping to many lines', () => {
-    // Bind to the element that renders the target itself. A file-wide search
-    // for "truncate" would pass on an unrelated element.
+  test('an evidence pointer truncates rather than wrapping to many lines', () => {
+    // Bind to the element that renders the uri itself. A file-wide search for
+    // "truncate" would pass on an unrelated element.
     const source = workCanvas();
-    const target = source.match(/className="([^"]*)"(?=[^<]*\{step\.tool\.target\})/)?.[1] ?? '';
-    assert.match(target, /\btruncate\b/, 'a target is one line, elided');
-    assert.match(target, /\bmin-w-0\b/, 'a truncating flex child needs a min-width of zero to elide');
+    const uri = source.match(/className="([^"]*)"(?=[^<]*\{pointer\.uri\})/)?.[1] ?? '';
+    assert.match(uri, /\btruncate\b/, 'a pointer is one line, elided');
+    assert.match(uri, /\bmin-w-0\b/, 'a truncating flex child needs a min-width of zero to elide');
   });
 });
 
 describe('the surface renders the ordered window, not the raw payload', () => {
   test('the canvas orders through the projection rather than slicing itself', () => {
-    // RED: the canvas did `events.slice(0, MAX)` on a DESC payload, which both
-    // rendered newest-first and made the bound the canvas's business.
+    // RED: the canvas sliced a DESC payload itself, which both rendered
+    // newest-first and made the bound the canvas's business.
     const source = workCanvas();
-    assert.match(source, /orderActivityForLog/, 'ordering and bounding belong to the projection');
-    assert.doesNotMatch(source, /\.slice\(0,\s*ACTIVITY_MAX_STEPS\)/,
+    assert.match(source, /orderLifecycleWorkForLog/, 'ordering and bounding belong to the projection');
+    assert.doesNotMatch(source, /\.slice\(0,\s*LIFECYCLE_WORK_MAX_ENTRIES\)/,
       'the canvas must not re-implement the bound');
   });
 
   test('the request still asks for no more than the rendered bound', () => {
-    assert.match(workCanvas(), /limit=\$\{ACTIVITY_MAX_STEPS\}/);
+    assert.match(workCanvas(), /limit=\$\{LIFECYCLE_WORK_MAX_ENTRIES\}/);
   });
 });
 
@@ -180,13 +184,13 @@ describe('the log shows the latest activity without yanking the reader', () => {
     assert.match(workCanvas(), /onScroll=\{/, 'the log tracks the operator’s position');
   });
 
-  test('the effect reacts to appended activity and task identity', () => {
+  test('the effect reacts to appended activity and selection identity', () => {
     // Both inputs must be in the dependency list or the anchor decision is
     // made from stale values.
     const source = workCanvas();
     const deps = source.match(/\}, \[[^\]]*\]\);/g)?.join('\n') ?? '';
-    assert.match(deps, /taskId/, 'a task change must re-anchor');
-    assert.match(deps, /events\.length|latestId/, 'an append must be observed');
+    assert.match(deps, /anchorKey/, 'a selection change must re-anchor');
+    assert.match(deps, /ordered\.length|latestId/, 'an append must be observed');
   });
 
   test('the ref is attached to the scrolling log element itself', () => {

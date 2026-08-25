@@ -147,8 +147,11 @@ function serveDist(): Promise<TestServer> {
         ? { activeProject: 'nous', known: [{ slug: 'nous', label: 'nous' }] }
         : path === '/api/session'
           ? { projectSlug: 'nous', sessionToken: 'browser-test' }
-          : path === '/api/browser-tasks'
-            ? { tasks: [], count: 0 }
+          // The primary Work surface reads the lifecycle projection. A READY
+          // read with no entries is what makes the shell render its empty
+          // state; an unavailable one would render the failure branch instead.
+          : path === '/api/lifecycle/recent-work'
+            ? { state: 'ready', projectSlug: 'nous', projectId: 'nous-nous', entries: [], count: 0 }
             : {};
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
