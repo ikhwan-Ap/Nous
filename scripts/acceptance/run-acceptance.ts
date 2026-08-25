@@ -91,6 +91,15 @@ export const POSTGRES_SUITES = [
   // the existing E5 worker marks a knowledge dependent stale with no
   // knowledge-specific code in the path.
   'architecture/src/lib/knowledge/__tests__/knowledge-publication.acceptance.test.ts',
+  // K3→K4 current published-version resolution. It is the only suite that
+  // READS the durable authority chain end to end and asserts what a consumer
+  // would be served: that an admitted-but-unpublished version never resolves,
+  // that a newer publication supersedes an older one while history stays
+  // queryable, and — the claim that matters most — that after the EXISTING E5
+  // worker stales a knowledge dependent, resolution reports `stale` instead of
+  // continuing to serve it as current. Only live data can prove that; the
+  // sibling logic suite can only prove the statement's text.
+  'architecture/src/lib/knowledge/__tests__/knowledge-resolution.acceptance.test.ts',
 ];
 
 /**
