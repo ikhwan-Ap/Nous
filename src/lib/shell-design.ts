@@ -113,7 +113,7 @@ export interface RailSection {
 }
 
 /**
- * Sections behind the icon rail, in the approved v15 order. Work is the
+ * Sections behind the icon rail, in the approved order. Work is the
  * canvas; the rest are the retained secondary surfaces.
  *
  * The rail is the shell's only navigation — there is no header and no grouped
@@ -138,7 +138,7 @@ export interface ThemeToggleDescription {
   label: string;
 }
 
-/** The rail closes with the theme toggle (approved v15). */
+/** The rail closes with the theme toggle. */
 export function describeThemeToggle(theme: Theme): ThemeToggleDescription {
   const next: Theme = theme === 'dark' ? 'light' : 'dark';
   return { next, label: `Switch to ${next} theme` };

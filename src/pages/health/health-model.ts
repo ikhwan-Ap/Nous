@@ -260,7 +260,7 @@ function gatesSubsystem(input: HealthModelInput): HealthSubsystem {
 }
 
 /**
- * Project binding. The v15 mockup shows a binding card; the one fact behind it
+ * Project binding. The approved mockup shows a binding card; the one fact behind it
  * that genuinely exists is which project this session is bound to. The
  * mockup's "Scope: session-trusted" has no field and is not rendered.
  *

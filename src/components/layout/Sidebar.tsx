@@ -12,7 +12,7 @@ import {
   describeWorkspaceRoot,
 } from '@/lib/shell-design';
 
-/** The static four-point mark. It never animates (v14 decision 2). */
+/** The static four-point mark. It never animates: motion would read as activity. */
 function NousMark() {
   return (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" role="img" aria-label="Nous">
@@ -87,7 +87,7 @@ export function Sidebar() {
           })}
         </nav>
 
-        {/* The rail closes with the theme toggle (approved v15). It names the
+        {/* The rail closes with the theme toggle. It names the
             theme it would switch to, so the action is never ambiguous, and it
             drives the persisted store rather than local state. */}
         <Tooltip>

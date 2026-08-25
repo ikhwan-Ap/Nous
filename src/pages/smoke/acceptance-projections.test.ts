@@ -1,5 +1,5 @@
 /**
- * Acceptance surface projections (v15 mockup: Checklist / Map + detail).
+ * Acceptance surface projections (mockup: Checklist / Map + detail).
  *
  * The mockup splits checks into an "Automated gate · agent evidence required"
  * group and an "Operator gate · manual, fail-closed" group, and offers a Map of
@@ -52,7 +52,7 @@ const checklist = (over: Partial<SmokeChecklistV2> = {}): SmokeChecklistV2 => ({
 // Views
 // ---------------------------------------------------------------------------
 
-test('the two v15 acceptance views are offered, Checklist first', () => {
+test('the two acceptance views are offered, Checklist first', () => {
   assert.deepEqual(ACCEPTANCE_VIEWS.map((v) => v.key), ['checklist', 'map']);
   const names = Object.keys(MATERIAL_SYMBOLS);
   for (const view of ACCEPTANCE_VIEWS) {

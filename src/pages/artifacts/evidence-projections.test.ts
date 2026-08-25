@@ -1,7 +1,7 @@
 /**
- * Evidence view projections (v15 mockup: Ledger / Map / Checklist).
+ * Evidence view projections (mockup: Ledger / Map / Checklist).
  *
- * The v15 mockup offers three views of evidence. This suite pins the rule that
+ * The approved mockup offers three views of evidence. This suite pins the rule that
  * makes that safe: all three are projections of THE SAME canonical rows the
  * list endpoint returned. None of them may introduce a fact the contract does
  * not carry — in particular the version-lineage edge, which
@@ -39,7 +39,7 @@ const row = (over: Record<string, unknown> = {}) => ({
 // The view set itself
 // ---------------------------------------------------------------------------
 
-test('the three v15 evidence views are offered, with Ledger first', () => {
+test('the three evidence views are offered, with Ledger first', () => {
   const keys = EVIDENCE_VIEWS.map((v) => v.key);
   assert.deepEqual(keys, ['ledger', 'map', 'checklist']);
   assert.equal(EVIDENCE_VIEWS[0].key, 'ledger', 'Ledger is the default view');

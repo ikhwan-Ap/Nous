@@ -1,7 +1,7 @@
 /**
- * Work chat surface contract (v15 product workspace).
+ * Work chat surface contract (product workspace).
  *
- * The approved v15 mockup reshapes the work canvas into a chat-shaped surface:
+ * The approved mockup reshapes the work canvas into a chat-shaped surface:
  * a request line, one semantic activity log that owns the only scroll, tool
  * rows that state what ran and against what, and a composer that floats inset
  * over the log rather than sitting in a footer slab.
@@ -52,7 +52,7 @@ describe('one semantic activity log owns the canvas scroll', () => {
 describe('the composer is pinned inset, not a footer slab', () => {
   test('it floats over the log rather than consuming layout height', () => {
     // RED: `mt-auto` in flow pushed the log up and produced a grey slab that
-    // the v15 review rejected.
+    // the design review rejected.
     const source = workCanvas();
     assert.match(source, /absolute[^"]*bottom-/, 'the composer is positioned over the log');
     assert.doesNotMatch(source, /mt-auto[^"]*pb-8/, 'the footer slab is gone');

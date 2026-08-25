@@ -215,8 +215,8 @@ test('unbacked capabilities are declared unavailable with a contract reason', ()
 test('page presents the unbacked capabilities as unavailable, with no sample data', () => {
   assert.match(PAGE, /UNAVAILABLE_CAPABILITIES/, 'the page must render the declared-unavailable capabilities');
   assert.match(PAGE, /Unavailable|Not available/i, 'the unavailable state must be stated in words');
-  // The v17 explorer mock drew a relationship map from invented nodes and the
-  // Graphify "contents" view used explicitly illustrative children. Neither may
+  // A superseded explorer mock drew a relationship map from invented nodes and
+  // the Graphify "contents" view used explicitly illustrative children. Neither may
   // reach a production evidence surface.
   //
   // Matched against the page with comments stripped: what must never ship is
@@ -307,7 +307,7 @@ test('historyEntries tolerates a missing or malformed events array', () => {
 // ---------------------------------------------------------------------------
 
 test('artifacts page owns exactly one document heading', () => {
-  // The shell route header was removed in v14, so the page itself is the only
+  // The shell route header was removed in the rail recomposition, so the page is the only
   // heading source. Exactly one <h1>: none would leave the route unnamed, and
   // more than one would break the single-heading invariant.
   assert.equal((PAGE.match(/<h1[\s>]/g) ?? []).length, 1,

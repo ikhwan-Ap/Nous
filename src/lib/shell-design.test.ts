@@ -1,5 +1,5 @@
 /**
- * Shell contract, v14.
+ * Shell contract.
  *
  * What survived the recomposition: the semantic token discipline, one shell
  * scroll owner, the narrow-viewport fail-closed notice, and the route+project
@@ -34,7 +34,7 @@ const layoutStore = () => readFileSync(join(root, 'src', 'stores', 'layoutStore.
 const inspectorPanel = () => readFileSync(join(root, 'src', 'components', 'workspace', 'InspectorPanel.tsx'), 'utf8');
 
 describe('desktop shell dimensions', () => {
-  test('uses the approved v14 column widths', () => {
+  test('uses the approved column widths', () => {
     assert.equal(SHELL_SESSIONS_WIDTH, 232);
     assert.equal(SHELL_RAIL_WIDTH, 52);
     assert.equal(SHELL_MIN_WIDTH, 640);

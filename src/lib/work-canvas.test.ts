@@ -1,5 +1,5 @@
 /**
- * Work-canvas contract (v14 orchestration workspace).
+ * Work-canvas contract (orchestration workspace).
  *
  * The canvas projects ONLY what the live read contracts carry:
  *   GET /api/browser-tasks                    → the session list
@@ -82,7 +82,7 @@ describe('status reads as a sentence, never as a backend enum', () => {
   });
 
   test('degraded and waiting states stay distinguishable from plain failure', () => {
-    // v14 decision 10: a green/red binary would misreport the middle state.
+    // A green/red binary would misreport the middle state.
     const tones = new Set(
       (['pending', 'in_progress', 'blocked', 'problem', 'done', 'cancelled'] as const)
         .map((status) => describeTaskStatus(task({ status })).tone),
@@ -130,7 +130,7 @@ describe('progress is a sentence, never a percentage', () => {
 
   test('progress never renders as a percentage', () => {
     const progress = describeSessionProgress(task({ stepIndex: 1, stepTotal: 4 }));
-    assert.doesNotMatch(progress ?? '', /%/, 'v14 decision 7: progress is a sentence');
+    assert.doesNotMatch(progress ?? '', /%/, 'progress is a sentence, not a percentage');
   });
 });
 

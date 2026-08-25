@@ -1,5 +1,5 @@
 /**
- * v14 shell composition contract.
+ * Shell composition contract.
  *
  * The shell is four columns: a narrow icon rail for sections, a 232px
  * work/session panel, the canvas, and a contextual inspector. There is no
@@ -31,7 +31,7 @@ const config = () => readSrc('config.ts');
 const workCanvas = () => readSrc('pages', 'WorkPage.tsx');
 const taskEvidence = () => readSrc('components', 'workspace', 'TaskEvidence.tsx');
 
-describe('v14 column composition', () => {
+describe('column composition', () => {
   test('the rail is narrow and the work panel keeps the approved 232px', () => {
     assert.equal(SHELL_SESSIONS_WIDTH, 232);
     assert.ok(SHELL_RAIL_WIDTH >= 48 && SHELL_RAIL_WIDTH <= 64,
@@ -137,7 +137,7 @@ describe('rejected dashboard and operator surfaces are gone', () => {
 });
 
 describe('icon rail navigation', () => {
-  test('retained legacy paths redirect to their v14 surfaces', () => {
+  test('retained legacy paths redirect to their current surfaces', () => {
     const source = app();
     for (const [from, to] of [
       ['/tasks', '/'],

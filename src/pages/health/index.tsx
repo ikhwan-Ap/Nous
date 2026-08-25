@@ -77,7 +77,7 @@ export function HealthPage() {
         </div>
       </header>
 
-      {/* Subsystem cards (v15). Each card carries its own icon, a status pill,
+      {/* Subsystem cards. Each card carries its own icon, a status pill,
           and only facts a live feed actually projected. A card with no live
           source is not drawn at all rather than filled with a plausible value. */}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">

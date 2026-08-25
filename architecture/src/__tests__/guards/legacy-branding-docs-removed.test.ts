@@ -31,7 +31,7 @@ import { join } from 'node:path';
  *    not `no-scrollbar`, not one shimmer keyframe. Upstream is Tailwind v4
  *    `@theme` on Bun; this tree is Tailwind v3 `@tailwind` directives with
  *    shadcn HSL tokens. The shell the notice described is also gone — the
- *    route header it named was deleted in the v14/v15 recomposition.
+ *    route header it named was deleted in the later shell recomposition.
  *
  *    Attribution for material that is not distributed is not a legal
  *    obligation; it is a false provenance claim about our own work. MIT §1
@@ -163,6 +163,41 @@ test('the omni-rewind compatibility scheme stays documented as fail-closed', () 
   const pointer = readFileSync(join(ROOT, 'docs/plans/contracts/NOUS_ARTIFACT_POINTER_V1.md'), 'utf8');
   assert.match(pointer, /omni-rewind:\/\//, 'the compatibility pointer scheme stays specified');
   assert.match(pointer, /durable:\s*false/, 'omni-rewind pointers stay non-durable');
+});
+
+/**
+ * Docs this guard owns. Plan history and frozen specs are deliberately out of
+ * scope: `NOUS_MASTER_PLAN.md` records which commit integrated which slice, and
+ * that is ancestry, not a version badge on the current product.
+ */
+const VERSION_LABEL_SCOPE = [
+  'README.md',
+  'docs/README.md',
+  'docs/architecture/NOUS_LIVING_ARCHITECTURE.md',
+  'docs/architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md',
+  'docs/plans/contracts/CLAUDE_CODE_HOST_ADAPTER_V1.md',
+  'docs/product/NOUS_DEFINITION_OF_DONE.md',
+  'skills/governance/nous-lifecycle/SKILL.md',
+  'skills/governance/nous-memory/SKILL.md',
+];
+
+test('owned docs carry no obsolete workspace version label as current identity', () => {
+  // `v14`/`v15` were review-checkpoint names, not releases. On the current
+  // surface they read as a product version that no longer means anything.
+  // Dated change-log rows are exempt: they record what was true on their date,
+  // and rewriting them would falsify the history they exist to preserve.
+  const offenders: string[] = [];
+  for (const rel of VERSION_LABEL_SCOPE) {
+    const lines = readFileSync(join(ROOT, rel), 'utf8').split('\n');
+    let inChangeLog = false;
+    for (const [index, line] of lines.entries()) {
+      if (/^##\s+\d*\.?\s*Change log/i.test(line)) inChangeLog = true;
+      else if (/^##\s/.test(line)) inChangeLog = false;
+      if (inChangeLog) continue;
+      if (/\bv1[45]\b/i.test(line)) offenders.push(`${rel}:${index + 1}`);
+    }
+  }
+  assert.deepEqual(offenders, [], 'obsolete v14/v15 labels must not present as current version identity');
 });
 
 test('no Nakama branding or attribution survives anywhere in the current tree', () => {

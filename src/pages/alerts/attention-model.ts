@@ -1,12 +1,12 @@
 // Attention page model — pure, DOM-free projection of the live alerts DTO into
-// the v15 operator surfaces (ranked Queue, Map, bounded detail drawer).
+// the operator surfaces (ranked Queue, Map, bounded detail drawer).
 //
 // The live contract is architecture/src/routes/alerts-routes.ts:
 //   GET /api/alerts?severity=&status=&limit=  →  { alerts: Alert[], count }
 // and Alert carries ONLY: id, severity, status, source, event_type, summary,
 // detail, created_at, acknowledged_by.
 //
-// The v15 mockup additionally shows an authority column ("agent · review"),
+// The approved mockup additionally shows an authority column ("agent · review"),
 // an expected-evidence row, a current pointer and a next safe action. None of
 // those has a backing field, so each is projected as an explicit unavailable
 // rather than invented. The one derived value that IS honest is the ranking,

@@ -1,5 +1,5 @@
 /**
- * Operator page structure guards for the four v15 surfaces.
+ * Operator page structure guards for the four operator surfaces.
  *
  * Source-text guards in the established convention of this repo (node:test +
  * readFileSync; there is no DOM harness). These pin structural facts that the
