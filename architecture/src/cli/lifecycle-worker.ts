@@ -19,6 +19,7 @@ import {
 } from '../lib/evidence/publication-worker.js';
 import { projectPendingKnowledgeEligibility } from '../lib/knowledge/eligible-worker.js';
 import { projectPendingKnowledgeFreshness } from '../lib/knowledge/reconciliation-worker.js';
+import { resolveOrientationKnowledgeOverview } from '../lib/knowledge/orientation-overview.js';
 import { projectRoot } from '../lib/core/domain.js';
 import { normalizeProjectSlug } from '../lib/persistence/project-ensure.js';
 
@@ -63,6 +64,16 @@ export type LifecycleWorkerDeps = {
   projectEvidenceRecovery: typeof runEvidenceRecoveryOnce;
   projectKnowledge: typeof projectPendingKnowledgeEligibility;
   projectKnowledgeReconciliation: typeof projectPendingKnowledgeFreshness;
+  /**
+   * K4. Builds the bounded knowledge overview the orientation worker publishes.
+   *
+   * Injected as a dependency rather than called inline so the orientation lane
+   * stays testable without a knowledge fixture, and so the lifecycle worker
+   * never imports the resolution graph into its own decision path. It is
+   * default-off inside the resolver itself, so an unconfigured deployment gets
+   * exactly today's behavior.
+   */
+  resolveKnowledgeOverview: typeof resolveOrientationKnowledgeOverview;
 };
 
 type LifecycleWorkerLaneResult = {
@@ -100,6 +111,7 @@ const DEFAULT_DEPS: LifecycleWorkerDeps = {
   projectEvidenceRecovery: runEvidenceRecoveryOnce,
   projectKnowledge: projectPendingKnowledgeEligibility,
   projectKnowledgeReconciliation: projectPendingKnowledgeFreshness,
+  resolveKnowledgeOverview: resolveOrientationKnowledgeOverview,
 };
 const LANES: LifecycleWorkerLane[] = [
   'projection',
@@ -279,11 +291,53 @@ export async function runLifecycleWorkerOnce(
           workUnits: result.ok ? result.scanned : 0,
         });
       } else if (lane === 'orientation_projection') {
+        // K4. The overview is built HERE, before delivery, because the
+        // orientation worker sits on the SessionStart path and K4 requires that
+        // path to inject "only a precomputed bounded orientation projection".
+        // The worker therefore resolves nothing; it receives a finished value.
+        //
+        // Fail-soft on purpose, and only here. Orientation is lifecycle
+        // continuity; the overview is an OPTIONAL, non-authoritative summary
+        // that ratifies nothing and widens no permission. A knowledge lane that
+        // is unreachable, unregistered, or simply switched off must not make
+        // lifecycle orientation unavailable — so a refusal degrades to the same
+        // `null` the manifest already publishes today, and the lane proceeds.
+        //
+        // The resolver is fail-closed internally: every unavailable, empty, and
+        // malformed path already returns null rather than a partial body. This
+        // catch covers only an unexpected throw, which must not be louder than
+        // the deliberate refusals it sits beside.
+        let resolvedOverview: {
+          overview: unknown;
+          knowledgeProjectId: string;
+          listingTruncated: boolean;
+        } | null = null;
+        try {
+          resolvedOverview = await deps.resolveKnowledgeOverview({
+            databaseUrl: input.databaseUrl,
+            // Lifecycle identity is TEXT and stays TEXT. The caller resolves the
+            // REGISTERED SLUG to the durable `projects.id` itself and returns
+            // that binding alongside the body; the two identifier spaces are
+            // never required to be equal.
+            lifecycleProjectId: input.projectId,
+            registeredProjectSlug,
+          });
+        } catch {
+          resolvedOverview = null;
+        }
         const result = await deps.projectOrientation({
           projectId: input.projectId,
           registeredProjectSlug,
           nousRoot: input.nousRoot,
           databaseUrl: input.databaseUrl,
+          // Passed through as-is. The worker treats absent and null
+          // identically — both derive a manifest whose `knowledgeOverview` is
+          // explicitly null — so no coercion is needed or wanted here.
+          knowledgeOverview: resolvedOverview?.overview,
+          // The private durable binding. The worker validates the body against
+          // it and then drops it: it reaches neither manifest nor markdown.
+          knowledgeProjectId: resolvedOverview?.knowledgeProjectId,
+          knowledgeListingTruncated: resolvedOverview?.listingTruncated,
         });
         lanes.push({
           lane,

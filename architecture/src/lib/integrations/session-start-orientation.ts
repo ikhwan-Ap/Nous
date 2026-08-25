@@ -47,28 +47,37 @@ export type OrientationKnowledgeAttention = (typeof ORIENTATION_KNOWLEDGE_ATTENT
 export const ORIENTATION_KNOWLEDGE_TRUNCATION_REASONS = ['item_cap', 'byte_cap'] as const;
 export type OrientationKnowledgeTruncationReason = (typeof ORIENTATION_KNOWLEDGE_TRUNCATION_REASONS)[number];
 
-/** The EXACT accepted surface, frozen. Asserted both ways by the suite. */
+/**
+ * The EXACT accepted surface, frozen. Asserted both ways by the suite.
+ *
+ * No `projectId`. The overview body is bound to the durable knowledge UUID and
+ * this manifest to the lifecycle TEXT id — different identifier spaces that are
+ * never equal in production. That binding is proven by the projection worker
+ * BEFORE publication; this hook is deliberately DB-free and cannot re-derive it,
+ * so the delivered summary carries no raw project identity at all.
+ */
 export const ORIENTATION_KNOWLEDGE_SUMMARY_KEYS = [
-  'contractVersion', 'projectId', 'attention',
+  'contractVersion', 'attention',
   'consideredCount', 'authoritativeCount', 'degradedCount',
-  'truncated', 'truncationReason', 'overviewDigest',
+  'truncated', 'truncationReason', 'listingTruncated', 'overviewDigest',
 ] as const;
 export type OrientationKnowledgeSummaryKey = (typeof ORIENTATION_KNOWLEDGE_SUMMARY_KEYS)[number];
 
 /**
- * Counts, one attention word, and a digest. No record identity, no statement,
- * no label, no local key, no path — a startup surface carries how much and how
- * bad, never what the project says.
+ * Counts, one attention word, bounded disclosure, and a digest. No record
+ * identity, no statement, no label, no local key, no path, no project id — a
+ * startup surface carries how much and how bad, never what the project says.
  */
 export type OrientationKnowledgeSummary = {
   contractVersion: typeof ORIENTATION_KNOWLEDGE_CONTRACT;
-  projectId: string;
   attention: OrientationKnowledgeAttention;
   consideredCount: number;
   authoritativeCount: number;
   degradedCount: number;
   truncated: boolean;
   truncationReason: OrientationKnowledgeTruncationReason | null;
+  /** The candidate listing was bounded: more records exist than were considered. */
+  listingTruncated: boolean;
   overviewDigest: string;
 };
 
@@ -159,11 +168,15 @@ function isBoundedCount(value: unknown): value is number {
  * markdown while silently dropping a malformed summary would inject a
  * projection whose published numbers no consumer could trust.
  *
- * `expectedProjectId` is the manifest's own project identity, already validated
- * by the caller. Binding the summary to it is what stops another project's
- * knowledge counts from being delivered into this project's session.
+ * The cross-project binding is NOT re-checked here, because this hook cannot:
+ * it opens no database, so it cannot resolve the registered slug to the durable
+ * `projects.id` the overview body was built under. That proof belongs to the
+ * projection worker, which holds the trusted binding and refuses to publish an
+ * unproven or foreign body at all. What this validator enforces is that the
+ * delivered summary is well-formed, internally consistent, bounded, and carries
+ * no raw project identity of either identifier space.
  */
-function validKnowledgeOverviewSummary(value: unknown, expectedProjectId: string): boolean {
+function validKnowledgeOverviewSummary(value: unknown): boolean {
   if (!isPlainRecord(value)) return false;
 
   // Exactly the accepted keys, both ways: an unexpected key is either a contract
@@ -176,10 +189,10 @@ function validKnowledgeOverviewSummary(value: unknown, expectedProjectId: string
 
   if (value.contractVersion !== ORIENTATION_KNOWLEDGE_CONTRACT) return false;
 
-  // Project binding, against the manifest identity rather than caller input.
-  if (typeof value.projectId !== 'string' || value.projectId !== expectedProjectId) return false;
-
   if (typeof value.attention !== 'string' || !KNOWLEDGE_ATTENTION_SET.has(value.attention)) return false;
+  // Bounded-scan disclosure. A non-boolean here is a malformed contract, and an
+  // absent one is caught by the exact-key check above.
+  if (typeof value.listingTruncated !== 'boolean') return false;
 
   if (
     !isBoundedCount(value.consideredCount)
@@ -385,17 +398,12 @@ export function validateOrientationManifest(
     return { ok: false, reason: 'invalid_schema' };
   }
   if (m.knowledgeOverview !== null) {
-    // A summary bound to another project is a binding failure, not a shape
-    // failure, and is reported as the same `project_mismatch` every other
-    // cross-project manifest defect uses.
-    if (
-      isPlainRecord(m.knowledgeOverview)
-      && typeof m.knowledgeOverview.projectId === 'string'
-      && m.knowledgeOverview.projectId !== m.projectId
-    ) {
-      return { ok: false, reason: 'project_mismatch' };
-    }
-    if (!validKnowledgeOverviewSummary(m.knowledgeOverview, m.projectId)) {
+    // A summary carrying ANY project identity is refused on shape: the accepted
+    // contract has no such field, the worker strips it after proving the durable
+    // binding, and a value appearing here is either a stale producer or an
+    // injected one. The exact-key check inside also catches it; failing here
+    // keeps the intent legible.
+    if (!validKnowledgeOverviewSummary(m.knowledgeOverview)) {
       return { ok: false, reason: 'invalid_schema' };
     }
   }

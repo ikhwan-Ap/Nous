@@ -1213,6 +1213,11 @@ const knowledgeBase = {
   decisions: [] as Array<Record<string, unknown>>,
   checkpoints: [] as Array<Record<string, unknown>>,
   generatedAt: '2026-08-22T00:00:00.000Z',
+  // The private durable binding the scheduled caller resolves from the slug.
+  // Supplied by default so each test below exercises its own subject rather
+  // than re-proving the binding; the tests that mean to probe the binding
+  // override it explicitly.
+  knowledgeProjectId: KNOWLEDGE_PROJECT_ID,
 };
 
 test('the orientation manifest declares a null knowledge overview when none is supplied, and says so in the markdown', () => {
@@ -1336,11 +1341,68 @@ test('a blocked knowledge overview never becomes lifecycle authority', () => {
   assert.equal(calm.manifest.state, without.manifest.state);
 });
 
+test('a lifecycle TEXT manifest publishes a slug-resolved UUID overview only through a private matching binding', () => {
+  const lifecycleProjectId = 'life-1';
+  const overview = realOverview([truthAnswer({ n: 1 })]);
+
+  const derived = deriveOrientationContent({
+    ...knowledgeBase,
+    projectId: lifecycleProjectId,
+    knowledgeOverview: overview,
+    // This binding is scheduler-to-worker input. It proves that the UUID in the
+    // body came from the same registered project as the lifecycle TEXT id; it
+    // MUST NOT reach the manifest or SessionStart markdown.
+    knowledgeProjectId: KNOWLEDGE_PROJECT_ID,
+  } as any);
+
+  assert.equal(derived.manifest.projectId, lifecycleProjectId);
+  assert.ok(derived.manifest.knowledgeOverview);
+  const delivered = JSON.stringify(derived.manifest) + derived.markdown;
+  assert.equal(delivered.includes(KNOWLEDGE_PROJECT_ID), false, 'durable UUID must remain private');
+  assert.equal(Object.hasOwn(derived.manifest.knowledgeOverview!, 'projectId'), false, 'summary must not expose an identity');
+
+  for (const binding of [undefined, FOREIGN_PROJECT_ID]) {
+    assert.throws(
+      () => deriveOrientationContent({
+        ...knowledgeBase,
+        projectId: lifecycleProjectId,
+        knowledgeOverview: overview,
+        knowledgeProjectId: binding,
+      } as any),
+      /orientation_knowledge_overview_invalid/,
+      'missing or foreign durable binding must fail closed before publication',
+    );
+  }
+});
+
+test('a candidate-cap sentinel is disclosed without changing the builder body', () => {
+  const overview = realOverview(Array.from({ length: 64 }, (_, n) => truthAnswer({ n: n + 1 })));
+  // The REAL builder has already made its own item-cap decision. The listing
+  // sentinel is separate scheduler metadata: the worker must disclose that the
+  // candidate scan was bounded while neither adding a 65th answer nor mutating
+  // the producer body or its own truncation reason.
+  const before = JSON.stringify(overview);
+  const derived = deriveOrientationContent({
+    ...knowledgeBase,
+    knowledgeOverview: overview,
+    knowledgeProjectId: KNOWLEDGE_PROJECT_ID,
+    knowledgeListingTruncated: true,
+  } as any);
+
+  assert.equal(JSON.stringify(overview), before, 'the accepted builder body must stay untouched');
+  assert.equal(derived.manifest.knowledgeOverview?.listingTruncated, true);
+  assert.match(derived.markdown, /Candidate listing truncated: `true`/);
+});
+
 test('an overview bound to another project is refused rather than published', () => {
   const foreign = realOverview([truthAnswer({ n: 1, projectId: FOREIGN_PROJECT_ID })], FOREIGN_PROJECT_ID);
 
   assert.throws(
-    () => deriveOrientationContent({ ...knowledgeBase, knowledgeOverview: foreign }),
+    () => deriveOrientationContent({
+      ...knowledgeBase,
+      knowledgeOverview: foreign,
+      knowledgeProjectId: KNOWLEDGE_PROJECT_ID,
+    } as any),
     /orientation_knowledge_overview_invalid/,
   );
 });
@@ -1427,6 +1489,7 @@ test('the orientation worker publishes a supplied overview summary and refuses a
       nousRoot: tmpRoot,
       client,
       knowledgeOverview: overview,
+      knowledgeProjectId: KNOWLEDGE_PROJECT_ID,
     });
     assert.equal(result.ok, true);
 
@@ -1455,7 +1518,10 @@ test('the orientation worker publishes a supplied overview summary and refuses a
         registeredProjectSlug: 'test-app',
         nousRoot: foreignRoot,
         client: foreignClient,
+        // A body built under a DIFFERENT durable project than the binding the
+        // scheduler resolved for this slug. The mismatch is the whole point.
         knowledgeOverview: realOverview([truthAnswer({ n: 1, projectId: FOREIGN_PROJECT_ID })], FOREIGN_PROJECT_ID),
+        knowledgeProjectId: KNOWLEDGE_PROJECT_ID,
       });
       assert.equal(foreign.ok, false);
       if (!foreign.ok) assert.match(foreign.error, /orientation_knowledge_overview_invalid/);
