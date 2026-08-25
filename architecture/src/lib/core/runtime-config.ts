@@ -32,6 +32,14 @@ export const sharedEnvSchema = z.object({
   NOUS_ROOT:                       z.string().min(1).default(process.cwd()),
   NOUS_DATABASE_URL:               z.string().optional().default(''),
   NOUS_PROJECT_SLUG:               z.string().min(1, 'NOUS_PROJECT_SLUG is required'),
+  // The lifecycle event/state key paired with NOUS_PROJECT_SLUG. Declared here
+  // because Zod strips undeclared keys: without it, server-side callers of
+  // resolveRegisteredLifecycleProjectId lose the authoritative env pair that
+  // lifecycle-worker (which reads process.env directly) stamps events with, and
+  // silently fall back to the slug. Optional and never defaulted — an absent id
+  // means "not mapped", which the resolver already fails closed on. It is NOT a
+  // UUID and carries no projects.id semantics.
+  NOUS_PROJECT_ID:                 z.string().min(1).optional(),
   N8N_BASE_URL:                      z.string().optional().default(DEFAULTS.N8N_BASE_URL),
   N8N_API_KEY:                       z.string().optional().default(''),
 });

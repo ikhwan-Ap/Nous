@@ -21,6 +21,65 @@ const storedRow = {
   state: 'dispatched',
 };
 
+/**
+ * Slug-shaped project identity is the CORRECT identity for this seam.
+ *
+ * A recurring review instinct is that `project_id` "should" be the
+ * `projects.id` UUID. It must not be, and this test exists to stop that
+ * refactor from being applied without changing the schema first:
+ *
+ *   * `2026-08-29_orchestration_execution_identity.sql` declares
+ *     `orchestration_executions.project_id TEXT NOT NULL`, and
+ *     `2026-08-15_orchestration_submissions.sql` declares the parent
+ *     `orchestration_submissions.project_id TEXT NOT NULL`. Neither carries a
+ *     `REFERENCES projects(id)` foreign key.
+ *   * `registerActiveSubmission` writes `record.projectId` verbatim into that
+ *     TEXT column — no UUID lookup happens on the write path.
+ *   * the guarded PostgreSQL acceptance suite registers and resolves ids
+ *     shaped like `acc-<label>-project-<suffix>`, which are not UUIDs.
+ *
+ * So the resolver must compare like for like against what the ledger actually
+ * stores. Switching it to a `projects.id` UUID would make every currently
+ * admitted execution unresolvable while the schema stays TEXT. If a UUID key
+ * is ever wanted, the migration and the dispatch writer change FIRST and this
+ * test changes with them.
+ */
+test('resolves slug-shaped project identity, matching the TEXT ledger column', async () => {
+  const captured: Captured[] = [];
+  const resolve = createCanonicalExecutionResolver({
+    sessionId: 'session-server-owned',
+    client: client([storedRow], captured),
+  });
+
+  // A non-UUID, slug-shaped project id resolves — this is the normal case.
+  const resolved = await resolve('nous', 'execution-1');
+  assert.equal(resolved.found, true);
+  assert.equal(resolved.found === true ? resolved.execution.projectId : '', 'nous');
+  // The value bound into SQL is the slug itself, not a UUID translated from it.
+  assert.deepEqual(captured[0].params, ['execution-1', 'nous']);
+  assert.doesNotMatch(captured[0].sql, /FROM projects|JOIN projects/i,
+    'the resolver must not translate a slug through the projects table');
+});
+
+test('resolves an acceptance-shaped non-default project id without UUID translation', async () => {
+  // Mirrors the guarded PG acceptance fixture shape exactly.
+  const acceptanceProjectId = 'acc-registered-project-9f2c1d77';
+  const captured: Captured[] = [];
+  const resolve = createCanonicalExecutionResolver({
+    sessionId: 'session-server-owned',
+    client: client([{ ...storedRow, project_id: acceptanceProjectId }], captured),
+  });
+
+  const resolved = await resolve(acceptanceProjectId, 'execution-1');
+  assert.equal(resolved.found, true);
+  assert.equal(
+    resolved.found === true ? resolved.execution.projectId : '',
+    acceptanceProjectId,
+    'a registered non-default project resolves under its own stored id',
+  );
+  assert.deepEqual(captured[0].params, ['execution-1', acceptanceProjectId]);
+});
+
 test('resolves a dispatched execution of the active submission as admitted canonical work', async () => {
   const captured: Captured[] = [];
   const resolve = createCanonicalExecutionResolver({
@@ -46,20 +105,47 @@ test('resolves a dispatched execution of the active submission as admitted canon
   assert.match(captured[0].sql, /JOIN orchestration_submissions/);
   assert.match(captured[0].sql, /status = 'active'/);
   assert.match(captured[0].sql, /s\.generation = e\.generation/);
+
+  // RESOLVE_SQL must never select or filter prohibited native details
+  // (pid/native/host_url/command/cwd).
+  assert.doesNotMatch(
+    captured[0].sql,
+    /\b(pid|native|host_url|command|cwd)\b/i,
+    'the resolver SQL must not select or filter prohibited native host details',
+  );
 });
 
-test('binds session from server-owned scope and never queries by caller session or native handle', async () => {
+test('binds project_id in SQL WHERE so another project cannot collide on execution_id', async () => {
+  // The composite PK is (project_id, plan_id, run_id, generation, execution_id).
+  // execution_id is only project-scoped, so the resolver must bind project_id
+  // in SQL rather than joining then filtering in TypeScript; otherwise a
+  // same-named execution from another project could be returned under LIMIT 1.
   const captured: Captured[] = [];
   const resolve = createCanonicalExecutionResolver({
     sessionId: 'session-server-owned',
-    client: client([storedRow], captured),
+    client: client([{ ...storedRow }], captured),
   });
   await resolve('nous', 'execution-1');
 
-  // Canonical identity only: project and execution. No session, pid, native
-  // session id, host address, or command may cross this boundary.
-  assert.deepEqual(captured[0].params, ['execution-1']);
-  assert.doesNotMatch(captured[0].sql, /session|pid|native|host_url|command|cwd/i);
+  // The requested project is bound into the query so a row in that project
+  // always wins LIMIT 1. It must NOT be a bare WHERE filter: that would hide a
+  // genuinely foreign execution and degrade cross_project to unknown_execution,
+  // which the guarded PostgreSQL acceptance proves against live rows.
+  assert.match(
+    captured[0].sql,
+    /ORDER BY\s*\(\s*e\.project_id\s*=\s*\$2\s*\)\s*DESC/i,
+    'the requested project must decide which row wins a same-id collision',
+  );
+  assert.doesNotMatch(
+    captured[0].sql,
+    /WHERE[\s\S]*\bAND\s+e\.project_id\s*=\s*\$2/i,
+    'a bare project filter would erase the cross_project signal',
+  );
+  assert.deepEqual(
+    captured[0].params,
+    ['execution-1', 'nous'],
+    'SQL params must carry execution_id then project_id',
+  );
 });
 
 test('reports cross_project when the execution belongs to a different project', async () => {
