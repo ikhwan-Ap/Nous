@@ -1,0 +1,289 @@
+/**
+ * Work chat surface contract (v15 product workspace).
+ *
+ * The approved v15 mockup reshapes the work canvas into a chat-shaped surface:
+ * a request line, one semantic activity log that owns the only scroll, tool
+ * rows that state what ran and against what, and a composer that floats inset
+ * over the log rather than sitting in a footer slab.
+ *
+ * Two boundaries survive the reshape unchanged:
+ *   1. Nothing raw reaches the screen. Prompts, transcripts, stdout/stderr and
+ *      source bodies are not rendered — only bounded, projected labels.
+ *   2. Nothing implies authority the backend refuses. The composer is disabled
+ *      and says so without promising a future unlock, and the removed
+ *      screenshot endpoint stays removed.
+ *
+ * Source-text assertions in the established convention (node:test +
+ * readFileSync), because the repo runner has no DOM library.
+ */
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test, { describe } from 'node:test';
+import { HOST_NOT_CONNECTED, describeComposer } from './work-canvas';
+
+const root = process.cwd();
+const readSrc = (...parts: string[]) => readFileSync(join(root, 'src', ...parts), 'utf8');
+
+const workCanvas = () => readSrc('pages', 'WorkPage.tsx');
+
+describe('one semantic activity log owns the canvas scroll', () => {
+  test('the log is a labelled live region, not an anonymous div', () => {
+    const source = workCanvas();
+    assert.match(source, /role="log"/, 'the activity stream is a log landmark');
+    assert.match(source, /aria-label="Work activity"/);
+    assert.match(source, /aria-live="polite"/, 'appended steps must be announced');
+  });
+
+  test('exactly one scroll region exists inside the canvas', () => {
+    // RED: a footer slab plus a scrolling list produced two nested scroll
+    // owners, so the composer and the log fought over the wheel.
+    const scrollers = workCanvas().match(/overflow-y-auto/g) ?? [];
+    assert.equal(scrollers.length, 1, `the log is the sole scroll owner, found ${scrollers.length}`);
+  });
+
+  test('the canvas itself does not scroll behind the log', () => {
+    assert.doesNotMatch(workCanvas(), /className="[^"]*\boverflow-auto\b/,
+      'a second scroll container would detach the composer from the log');
+  });
+});
+
+describe('the composer is pinned inset, not a footer slab', () => {
+  test('it floats over the log rather than consuming layout height', () => {
+    // RED: `mt-auto` in flow pushed the log up and produced a grey slab that
+    // the v15 review rejected.
+    const source = workCanvas();
+    assert.match(source, /absolute[^"]*bottom-/, 'the composer is positioned over the log');
+    assert.doesNotMatch(source, /mt-auto[^"]*pb-8/, 'the footer slab is gone');
+  });
+
+  test('the log reserves room so the last step is never hidden under it', () => {
+    assert.match(workCanvas(), /pb-\[(?:9|1\d)\d(?:px)?\]|pb-2[4-9]|pb-3\d/,
+      'the scroll padding must clear the floating composer');
+  });
+
+  test('the composer never captures pointer events outside its own control', () => {
+    const source = workCanvas();
+    assert.match(source, /pointer-events-none/, 'the overlay lane must not eat clicks on the log');
+    assert.match(source, /pointer-events-auto/, 'the control itself stays interactive');
+  });
+});
+
+describe('a tool row states what ran and against what', () => {
+  test('the surface renders the projected tool row fields', () => {
+    const source = workCanvas();
+    assert.match(source, /step\.tool/, 'the canvas draws the projected tool row');
+    assert.match(source, /\{step\.tool\.target\}/, 'the row names its target');
+  });
+
+  test('the icon is chosen from the projection, not guessed from raw text', () => {
+    assert.match(workCanvas(), /TOOL_ICON|toolIcon|icon\]/,
+      'the glyph comes from the bounded projected icon key');
+  });
+
+  test('no duration or state is rendered, because the DTO carries none', () => {
+    // ActivityEventInput declares no timing field and appendActivityEvent
+    // writes none, so any duration on screen would be invented.
+    const source = workCanvas();
+    for (const invented of ['step.tool.state', 'durationMs', 'duration', 'elapsedMs']) {
+      assert.equal(source.includes(invented), false, `${invented} is not in the activity contract`);
+    }
+  });
+});
+
+describe('the log belongs to one task and does not re-announce another’s history', () => {
+  test('the log remounts per task instead of swapping content in place', () => {
+    // RED: switching work replaced every child of a live region that persisted
+    // across the change, so a screen reader announced the whole replaced
+    // history as if it had just happened.
+    const source = workCanvas();
+    assert.match(source, /<Timeline[^>]*\bkey=\{[^}]*\}/s,
+      'the timeline must be keyed by task so React remounts it');
+    assert.match(source, /key=\{(?:selected\.id|taskId)\}/,
+      'the key must be the task identity');
+  });
+
+  test('the query is still scoped to the task and project it renders', () => {
+    const source = workCanvas();
+    assert.match(source, /queryKey:\s*\[['"]task-activity['"],\s*activeProject,\s*taskId\]/,
+      'a remount must not widen the cache key');
+  });
+});
+
+describe('remote text wraps instead of widening the canvas', () => {
+  test('the activity sentence breaks an unbroken remote string', () => {
+    // RED: a bounded-but-unbroken 200-char message (a URL, a digest, a minified
+    // line) overflowed the log by ~370px at both supported widths, because a
+    // character bound is not a layout bound.
+    const source = workCanvas();
+    // The element that renders the sentence, whatever order its classes are in.
+    const line = source.match(/className="[^"]*"(?=[^<]*\{step\.line\})/)?.[0] ?? '';
+    assert.match(line, /break-words|break-all|overflow-wrap/,
+      'the sentence must wrap mid-token when the remote text has no spaces');
+  });
+
+  test('the timeline row cannot be widened by its content', () => {
+    // The growing column is a flex child: without an explicit min-width it
+    // refuses to shrink below its content and pushes the canvas sideways.
+    // Bind the assertion to the element that actually wraps the step body,
+    // not to any `min-w-0` anywhere in the file.
+    const source = workCanvas();
+    const stepBody = source.match(/className="([^"]*)"(?=[\s\S]{0,400}?\{step\.line\})/)?.[1] ?? '';
+    assert.match(stepBody, /\bmin-w-0\b/, 'the column holding the step must be allowed to shrink');
+    assert.match(stepBody, /\bflex-1\b/, 'it is the growing column');
+  });
+
+  test('the tool target truncates rather than wrapping to many lines', () => {
+    // Bind to the element that renders the target itself. A file-wide search
+    // for "truncate" would pass on an unrelated element.
+    const source = workCanvas();
+    const target = source.match(/className="([^"]*)"(?=[^<]*\{step\.tool\.target\})/)?.[1] ?? '';
+    assert.match(target, /\btruncate\b/, 'a target is one line, elided');
+    assert.match(target, /\bmin-w-0\b/, 'a truncating flex child needs a min-width of zero to elide');
+  });
+});
+
+describe('the surface renders the ordered window, not the raw payload', () => {
+  test('the canvas orders through the projection rather than slicing itself', () => {
+    // RED: the canvas did `events.slice(0, MAX)` on a DESC payload, which both
+    // rendered newest-first and made the bound the canvas's business.
+    const source = workCanvas();
+    assert.match(source, /orderActivityForLog/, 'ordering and bounding belong to the projection');
+    assert.doesNotMatch(source, /\.slice\(0,\s*ACTIVITY_MAX_STEPS\)/,
+      'the canvas must not re-implement the bound');
+  });
+
+  test('the request still asks for no more than the rendered bound', () => {
+    assert.match(workCanvas(), /limit=\$\{ACTIVITY_MAX_STEPS\}/);
+  });
+});
+
+describe('the log shows the latest activity without yanking the reader', () => {
+  test('the canvas anchors through the projection, not ad-hoc scroll math', () => {
+    // RED: the log rendered oldest → newest with no scroll management at all,
+    // so it opened on ancient history and never revealed appended activity.
+    const source = workCanvas();
+    assert.match(source, /describeLogAnchor/, 'the decision belongs to the tested projection');
+    assert.match(source, /isNearBottom/, 'pinning is measured, not assumed');
+  });
+
+  test('it scrolls by assigning scrollTop rather than hijacking focus', () => {
+    // scrollIntoView moves focus context and can scroll ancestor panes; the
+    // log must move only its own viewport.
+    const source = workCanvas();
+    assert.match(source, /scrollTop\s*=/, 'the log sets its own scroll offset');
+    assert.doesNotMatch(source, /scrollIntoView/, 'never scroll the shell to reach a log row');
+  });
+
+  test('the pin is remeasured on scroll so reading upward unpins', () => {
+    assert.match(workCanvas(), /onScroll=\{/, 'the log tracks the operator’s position');
+  });
+
+  test('the effect reacts to appended activity and task identity', () => {
+    // Both inputs must be in the dependency list or the anchor decision is
+    // made from stale values.
+    const source = workCanvas();
+    const deps = source.match(/\}, \[[^\]]*\]\);/g)?.join('\n') ?? '';
+    assert.match(deps, /taskId/, 'a task change must re-anchor');
+    assert.match(deps, /events\.length|latestId/, 'an append must be observed');
+  });
+
+  test('the ref is attached to the scrolling log element itself', () => {
+    const source = workCanvas();
+    const logTag = source.match(/<ol[\s\S]*?>/)?.[0] ?? '';
+    assert.match(logTag, /ref=\{/, 'the anchor needs the element that actually scrolls');
+    assert.match(logTag, /role="log"/, 'and that element is the log');
+  });
+});
+
+describe('safety claims in comments match what the contract guarantees', () => {
+  test('no comment claims the tool target is intrinsically a path', () => {
+    // toolInputSummary is a producer-supplied summary string, bounded and
+    // redacted by whoever emitted it. It is not structurally a file path, and
+    // claiming so would overstate what the frontend can rely on.
+    const source = workCanvas() + readSrc('lib', 'work-canvas.ts');
+    const comments = source.match(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g)?.join('\n') ?? '';
+    for (const overclaim of [
+      /target is (?:always |necessarily )?a (?:file )?path/i,
+      /guaranteed to be a path/i,
+      /safe because it is a path/i,
+    ]) {
+      assert.doesNotMatch(comments, overclaim, 'do not claim path semantics the DTO does not promise');
+    }
+  });
+});
+
+describe('nothing raw reaches the screen', () => {
+  test('no prompt, transcript, stdout, stderr or source body is rendered', () => {
+    const source = workCanvas();
+    for (const raw of [
+      'toolOutputSummary',
+      'outerHtml',
+      'textContent',
+      'stdout',
+      'stderr',
+      'transcript',
+      'prompt',
+      'dangerouslySetInnerHTML',
+    ]) {
+      assert.equal(source.includes(raw), false, `${raw} must never be projected onto the canvas`);
+    }
+  });
+
+  test('the removed screenshot and evidence-file endpoints stay removed', () => {
+    const source = workCanvas();
+    for (const gone of ['/api/browser/screenshot', '/api/browser/evidence']) {
+      assert.equal(source.includes(gone), false, `${gone} returns 410; the canvas must not call it`);
+    }
+  });
+
+  test('the canvas still issues no mutation', () => {
+    assert.doesNotMatch(workCanvas(), /method:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/);
+  });
+});
+
+describe('disabled copy is truthful and promises nothing', () => {
+  test('the composer states the boundary without pledging an unlock', () => {
+    const source = workCanvas();
+    assert.match(source, /composer\.hint/, 'the copy comes from the model, not a literal');
+    for (const promise of [
+      'will unlock',
+      'unlocks',
+      'once connected',
+      'coming soon',
+      'not yet available',
+      'for now',
+    ]) {
+      assert.equal(source.toLowerCase().includes(promise), false,
+        `"${promise}" promises a future the contract does not guarantee`);
+    }
+  });
+
+  test('the model hint itself makes no forward-looking promise', () => {
+    assert.doesNotMatch(HOST_NOT_CONNECTED, /will|soon|yet|once/i);
+    assert.equal(describeComposer().enabled, false);
+  });
+
+  test('the disabled control is announced, not merely greyed', () => {
+    const source = workCanvas();
+    assert.match(source, /disabled/);
+    assert.match(source, /aria-describedby="work-composer-hint"/,
+      'the reason must be reachable by a screen reader');
+  });
+});
+
+describe('the header mode slot is consumed, not redesigned', () => {
+  test('the canvas takes shell state through the existing outlet props', () => {
+    const source = workCanvas();
+    assert.match(source, /useOutletContext/, 'shell state arrives through the existing seam');
+    assert.match(source, /compact/);
+    assert.doesNotMatch(source, /from '@\/components\/layout\/(?:Header|Sidebar)'/,
+      'the canvas must not import or redesign shell chrome');
+  });
+
+  test('the canvas measures no viewport of its own', () => {
+    assert.doesNotMatch(workCanvas(), /window\.(?:innerWidth|matchMedia)|resize/,
+      'the shell owns width; a second measurement would disagree');
+  });
+});

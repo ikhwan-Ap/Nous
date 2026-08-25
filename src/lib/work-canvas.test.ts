@@ -20,12 +20,16 @@ import test, { describe } from 'node:test';
 import {
   ACTIVITY_MAX_STEPS,
   HOST_NOT_CONNECTED,
+  LOG_PIN_THRESHOLD_PX,
   SESSION_GROUP_MAX,
+  describeLogAnchor,
+  isNearBottom,
   describeActivityStep,
   describeComposer,
   describeSessionProgress,
   describeTaskStatus,
   groupSessions,
+  orderActivityForLog,
   type SessionTask,
 } from './work-canvas';
 
@@ -281,6 +285,278 @@ describe('the timeline speaks twice: a sentence and small machine detail', () =>
   test('the timeline is capped so one task cannot render five hundred rows', () => {
     assert.ok(ACTIVITY_MAX_STEPS > 0 && ACTIVITY_MAX_STEPS <= 100,
       'the backend caps activity at 500; the canvas must cap far lower');
+  });
+});
+
+describe('a tool call reads as an icon, an action, a safe target and a state', () => {
+  const toolEvent = (payload: Record<string, unknown>, over: Record<string, unknown> = {}) => ({
+    id: 'e-tool',
+    eventType: 'agent:activity',
+    source: 'agent',
+    payload: { type: 'tool_call', message: 'Read the session module', ...payload },
+    createdAt: ago(30_000),
+    ...over,
+  });
+
+  test('a recorded tool call is projected as a tool row, not a bare sentence', () => {
+    // RED: the canvas rendered every event identically, so a tool call was
+    // indistinguishable from a status line and its target was invisible.
+    const step = describeActivityStep(toolEvent({ toolName: 'read', toolInputSummary: 'auth/session.ts' }), NOW);
+    assert.ok(step.tool, 'a tool_call event must carry a tool row');
+    assert.equal(step.tool?.name, 'read');
+    assert.equal(step.tool?.target, 'auth/session.ts');
+  });
+
+  test('every tool row names an icon the surface can actually draw', () => {
+    for (const [name, icon] of [
+      ['read', 'read'],
+      ['grep', 'search'],
+      ['glob', 'list'],
+      ['write', 'write'],
+      ['edit', 'write'],
+      ['bash', 'run'],
+    ] as const) {
+      const step = describeActivityStep(toolEvent({ toolName: name }), NOW);
+      assert.equal(step.tool?.icon, icon, `${name} must map to the ${icon} glyph`);
+    }
+  });
+
+  test('an unrecognised tool still draws, with the neutral glyph', () => {
+    const step = describeActivityStep(toolEvent({ toolName: 'some.future.tool' }), NOW);
+    assert.equal(step.tool?.icon, 'tool', 'an unknown tool falls back rather than vanishing');
+  });
+
+  test('a non-tool event carries no tool row', () => {
+    const step = describeActivityStep(toolEvent({ toolName: 'read' }, { payload: { type: 'status', message: 'Working' } }), NOW);
+    assert.equal(step.tool, null, 'only a tool call renders a tool row');
+  });
+
+  test('the target is bounded and never a raw stdout or source body', () => {
+    // The payload summaries are remote and may carry an entire file.
+    const step = describeActivityStep(
+      toolEvent({ toolName: 'bash', toolInputSummary: 'x'.repeat(900) }),
+      NOW,
+    );
+    assert.ok((step.tool?.target?.length ?? 0) <= 80, 'a target is a label, not a payload dump');
+  });
+
+  test('a non-string target is dropped rather than stringified', () => {
+    const step = describeActivityStep(toolEvent({ toolName: 'read', toolInputSummary: { path: 'a.ts' } }), NOW);
+    assert.equal(step.tool?.target, null, 'never render [object Object] as a target');
+  });
+
+  test('the tool name is not repeated in the detail line beside its own row', () => {
+    // RED: rendering showed "read · 8m ago" immediately above a tool row that
+    // also said "read", so the same word appeared twice per step.
+    const step = describeActivityStep(toolEvent({ toolName: 'read', toolInputSummary: 'auth/session.ts' }), NOW);
+    assert.equal(step.tool?.name, 'read', 'the row still owns the tool name');
+    assert.doesNotMatch(step.detail, /read/, 'the detail line must not echo the tool row');
+    assert.match(step.detail, /ago|just now/, 'the detail keeps the elapsed time');
+  });
+
+  test('a non-tool event still carries its tool name as machine detail', () => {
+    // Only a tool_call renders a row, so a status event with a recorded tool
+    // would otherwise lose that detail entirely.
+    const step = describeActivityStep(
+      toolEvent({}, { payload: { type: 'status', message: 'Working', toolName: 'browser.read' } }),
+      NOW,
+    );
+    assert.equal(step.tool, null);
+    assert.match(step.detail, /browser\.read/, 'with no row to carry it, the detail keeps the tool');
+  });
+
+  test('tool output is never projected as a target', () => {
+    // Output summaries are transcript-shaped: they belong to no visible field.
+    const step = describeActivityStep(
+      toolEvent({ toolName: 'read', toolOutputSummary: 'export const secret = 1' }),
+      NOW,
+    );
+    assert.equal(step.tool?.target, null);
+    assert.doesNotMatch(JSON.stringify(step), /export const secret/,
+      'no projected field may carry tool output');
+  });
+});
+
+describe('the retained window is the newest, and it reads oldest to newest', () => {
+  // The activity route is ORDER BY created_at DESC, id DESC with a LIMIT, so
+  // the server hands back newest-first.
+  const descending = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `e-${i}`,
+      eventType: 'agent:activity',
+      source: 'agent',
+      payload: { message: `step ${i}` },
+      createdAt: ago(i * 60_000),
+    }));
+
+  test('a payload longer than the bound keeps the NEWEST steps, not the oldest', () => {
+    // RED: reversing before bounding would have retained the oldest 40 of 50
+    // and silently dropped everything that just happened.
+    const ordered = orderActivityForLog(descending(50));
+    assert.equal(ordered.length, ACTIVITY_MAX_STEPS);
+    assert.equal(ordered.at(-1)?.id, 'e-0', 'the newest event must survive');
+    assert.equal(ordered[0]?.id, `e-${ACTIVITY_MAX_STEPS - 1}`, 'the window ends at the bound');
+    assert.equal(ordered.some((e) => e.id === 'e-49'), false, 'the oldest beyond the bound is dropped');
+  });
+
+  test('the retained window is reversed so a log appends at the end', () => {
+    // RED: rendering the DESC payload as-is put the newest step at the TOP of
+    // an aria-live log, so every update announced above what was already read.
+    const ordered = orderActivityForLog(descending(3));
+    assert.deepEqual(ordered.map((e) => e.id), ['e-2', 'e-1', 'e-0']);
+    const times = ordered.map((e) => Date.parse(e.createdAt));
+    assert.deepEqual([...times].sort((a, b) => a - b), times, 'oldest first, newest last');
+  });
+
+  test('a short payload is ordered without being padded or truncated', () => {
+    assert.equal(orderActivityForLog(descending(3)).length, 3);
+    assert.deepEqual(orderActivityForLog([]), []);
+  });
+
+  test('ordering does not mutate the caller’s array', () => {
+    const input = descending(4);
+    const before = input.map((e) => e.id);
+    orderActivityForLog(input);
+    assert.deepEqual(input.map((e) => e.id), before, 'the query cache must not be reordered in place');
+  });
+});
+
+describe('the log opens at the latest activity and follows only when asked', () => {
+  const metrics = (over: Partial<{ scrollTop: number; clientHeight: number; scrollHeight: number }> = {}) => ({
+    scrollTop: 900,
+    clientHeight: 400,
+    scrollHeight: 1300,
+    ...over,
+  });
+
+  test('a log scrolled to the end is near the bottom', () => {
+    assert.equal(isNearBottom(metrics()), true);
+  });
+
+  test('a few pixels of drift still counts as reading the newest', () => {
+    // Sub-pixel layout and rounding leave a small gap that is not intent.
+    assert.equal(isNearBottom(metrics({ scrollTop: 900 - LOG_PIN_THRESHOLD_PX })), true);
+  });
+
+  test('deliberate upward reading is not near the bottom', () => {
+    assert.equal(isNearBottom(metrics({ scrollTop: 200 })), false);
+  });
+
+  test('content shorter than the viewport is always near the bottom', () => {
+    // Nothing to scroll: the newest event is already on screen.
+    assert.equal(isNearBottom(metrics({ scrollTop: 0, scrollHeight: 120, clientHeight: 400 })), true);
+  });
+
+  test('unreadable metrics fail toward showing the newest activity', () => {
+    for (const broken of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.equal(isNearBottom(metrics({ scrollTop: broken })), true,
+        'when the position cannot be read, do not silently hide live activity');
+    }
+  });
+
+  test('switching task jumps to that task’s latest event', () => {
+    // RED: the log opened at the OLDEST event, so an operator selecting work
+    // landed on ancient history and had to scroll to find what is happening.
+    assert.equal(
+      describeLogAnchor({ taskChanged: true, pinned: false, appended: false }),
+      'jump-to-latest',
+      'a new task always opens at its latest event, whatever the previous pin was',
+    );
+  });
+
+  test('a task change wins even when the previous log was scrolled up', () => {
+    assert.equal(
+      describeLogAnchor({ taskChanged: true, pinned: false, appended: true }),
+      'jump-to-latest',
+    );
+  });
+
+  test('new activity follows the end while the operator is reading the end', () => {
+    assert.equal(
+      describeLogAnchor({ taskChanged: false, pinned: true, appended: true }),
+      'follow-latest',
+    );
+  });
+
+  test('new activity never yanks an operator who scrolled up', () => {
+    // RED: appending while the operator read older steps would jump the
+    // viewport to the bottom mid-sentence.
+    assert.equal(
+      describeLogAnchor({ taskChanged: false, pinned: false, appended: true }),
+      'hold-position',
+    );
+  });
+
+  test('a refetch that appends nothing never moves the viewport', () => {
+    for (const pinned of [true, false]) {
+      assert.equal(
+        describeLogAnchor({ taskChanged: false, pinned, appended: false }),
+        'hold-position',
+        'polling must not re-scroll a stationary log',
+      );
+    }
+  });
+});
+
+describe('no synthetic duration is invented for a tool call', () => {
+  const toolCall = (payload: Record<string, unknown>) =>
+    describeActivityStep(
+      {
+        id: 'e-d',
+        eventType: 'agent:activity',
+        source: 'agent',
+        payload: { type: 'tool_call', message: 'Read a file', toolName: 'read', ...payload },
+        createdAt: ago(30_000),
+      },
+      NOW,
+    );
+
+  test('the projected row models no duration at all', () => {
+    // RED: the row carried a `state` field fed by `payload.durationMs`, a field
+    // ActivityEventInput does not declare and appendActivityEvent never writes.
+    // A field the producer cannot emit must not shape the contract.
+    const row = toolCall({}).tool as unknown as Record<string, unknown>;
+    assert.ok(row, 'a tool call still projects a row');
+    for (const invented of ['state', 'duration', 'durationMs', 'elapsed', 'took']) {
+      assert.equal(invented in row, false, `the row must model no ${invented}`);
+    }
+  });
+
+  test('a durationMs a caller invents is ignored rather than displayed', () => {
+    const row = toolCall({ durationMs: 1_140 });
+    assert.doesNotMatch(JSON.stringify(row), /1140|1\.1s/, 'an undeclared field must not reach the surface');
+  });
+
+  test('the row still carries only what the DTO declares', () => {
+    const row = toolCall({ toolInputSummary: 'auth/session.ts' }).tool!;
+    assert.deepEqual(Object.keys(row).sort(), ['icon', 'name', 'target']);
+  });
+});
+
+describe('the icon table cannot be reached through the prototype chain', () => {
+  const iconFor = (toolName: string) =>
+    describeActivityStep(
+      {
+        id: 'e-p',
+        eventType: 'agent:activity',
+        source: 'agent',
+        payload: { type: 'tool_call', message: 'x', toolName },
+        createdAt: ago(1_000),
+      },
+      NOW,
+    ).tool?.icon;
+
+  test('a prototype key resolves to the neutral glyph, never an inherited value', () => {
+    // RED: `TOOL_ICONS[key] ?? 'tool'` answered for 'constructor', 'toString'
+    // and '__proto__' with inherited members, so a remote toolName could put a
+    // function — or Object.prototype — where an icon key belongs.
+    for (const hostile of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+      assert.equal(iconFor(hostile), 'tool', `${hostile} must fall back to the neutral glyph`);
+    }
+  });
+
+  test('a real tool still resolves through the table', () => {
+    assert.equal(iconFor('grep'), 'search');
   });
 });
 

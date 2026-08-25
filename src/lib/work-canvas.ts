@@ -170,11 +170,100 @@ const EVENT_COPY: Record<string, string> = {
   'executor:failed': 'The run did not finish',
 };
 
+/**
+ * The glyphs the surface can actually draw. A bounded key rather than a raw
+ * tool name, so an unrecognised tool degrades to a neutral mark instead of
+ * asking the canvas to render an icon that does not exist.
+ */
+export type ToolIcon = 'read' | 'write' | 'search' | 'list' | 'run' | 'tool';
+
+/** Longest tool target label. A target is a label, not a payload dump. */
+const MAX_TARGET = 80;
+
+/**
+ * Live tool names, as `appendActivityEvent` records them, mapped to a glyph.
+ * Prototype-free: the lookup key is remote text, and a null prototype means
+ * there is no inherited member for it to reach even by mistake.
+ */
+const TOOL_ICONS: Record<string, ToolIcon> = Object.assign(Object.create(null), {
+  read: 'read',
+  write: 'write',
+  edit: 'write',
+  grep: 'search',
+  search: 'search',
+  glob: 'list',
+  list: 'list',
+  bash: 'run',
+  run: 'run',
+});
+
+/**
+ * One tool call, projected into the three things the contract can actually
+ * support: which glyph, what ran, and against what.
+ *
+ * There is deliberately no duration or state field. `ActivityEventInput`
+ * declares no timing, and `appendActivityEvent` writes none, so any elapsed
+ * time on screen would be invented rather than measured.
+ *
+ * The tool's OUTPUT is absent for a different reason: output summaries are
+ * transcript-shaped and belong to no visible field.
+ */
+export interface ToolRow {
+  icon: ToolIcon;
+  /** The action, lowercased, as recorded. */
+  name: string;
+  /**
+   * The producer's own bounded summary of what the tool was pointed at,
+   * re-bounded here for layout. This is free text the emitting agent chose and
+   * redacted — it often looks like a path, but nothing in the contract
+   * guarantees that, so it is treated as an opaque label and never parsed.
+   */
+  target: string | null;
+}
+
 export interface ActivityStep {
   /** The human sentence, at reading size. */
   line: string;
   /** Small machine detail beside it: tool and elapsed time, when both are real. */
   detail: string;
+  /** The tool row when this step recorded a tool call, else null. */
+  tool: ToolRow | null;
+}
+
+/**
+ * The tool row for one event, or null when the event did not record a tool
+ * call. Only the INPUT summary can become a target: the output summary carries
+ * command results and file bodies, which never reach the screen.
+ */
+function describeToolRow(payload: Record<string, unknown>): ToolRow | null {
+  if (payload.type !== 'tool_call') return null;
+  const name = text(payload.toolName, 40);
+  if (!name) return null;
+  const key = name.toLowerCase();
+  // The key is remote text, so the table is consulted by own-property only:
+  // a plain object still inherits `constructor`, `toString` and friends, and
+  // an inherited member is not an icon.
+  return {
+    icon: Object.hasOwn(TOOL_ICONS, key) ? TOOL_ICONS[key] : 'tool',
+    name: key,
+    target: text(payload.toolInputSummary, MAX_TARGET),
+  };
+}
+
+/**
+ * The bounded, readable window of one task's activity.
+ *
+ * The route is `ORDER BY created_at DESC, id DESC LIMIT n`, so the payload
+ * arrives newest-first. Both steps here matter and their order matters:
+ * bound FIRST to keep the newest `ACTIVITY_MAX_STEPS`, then reverse so the
+ * result reads oldest → newest. Reversing first would retain the oldest
+ * events and silently drop everything that just happened.
+ *
+ * Reading oldest → newest is what lets the surface be an `aria-live` log:
+ * new work appends at the end instead of pushing in above what was read.
+ */
+export function orderActivityForLog(events: readonly ActivityEvent[]): ActivityEvent[] {
+  return events.slice(0, ACTIVITY_MAX_STEPS).reverse();
 }
 
 /** Elapsed time as a short phrase, or '' when the timestamp is unreadable. */
@@ -192,18 +281,82 @@ function elapsed(value: unknown, now: Date): string {
  * One timeline step, spoken twice: a sentence a person reads, and small
  * machine detail beside it. A recorded message beats the generic sentence;
  * an unknown event type is reported generically rather than echoed.
+ *
+ * When the step renders a tool row, that row already names the tool — so the
+ * detail line carries the time alone rather than saying the same word twice.
  */
 export function describeActivityStep(event: ActivityEvent, now: Date): ActivityStep {
   const payload = (event.payload ?? {}) as Record<string, unknown>;
   const message = text(payload.message);
   const line = message ?? EVENT_COPY[event.eventType] ?? 'Recorded an update';
-  const tool = text(payload.toolName, 40);
+  const row = describeToolRow(payload);
+  const tool = row ? null : text(payload.toolName, 40);
   const when = elapsed(event.createdAt, now);
 
   return {
     line,
     detail: [tool, when].filter(Boolean).join(' · '),
+    tool: row,
   };
+}
+
+/**
+ * How close to the end still counts as "reading the newest".
+ *
+ * Wide enough to absorb sub-pixel layout and the last row's margin, narrow
+ * enough that a deliberate scroll upward unpins immediately.
+ */
+export const LOG_PIN_THRESHOLD_PX = 48;
+
+/** The three numbers that describe a scroll position. No DOM types involved. */
+export interface ScrollMetrics {
+  scrollTop: number;
+  clientHeight: number;
+  scrollHeight: number;
+}
+
+/**
+ * Whether the viewport is close enough to the end to be following live
+ * activity. Content shorter than the viewport is always "at the end" — there
+ * is nothing to scroll and the newest event is already visible.
+ *
+ * Unreadable numbers fail toward TRUE: the cost of a stray scroll-to-end is a
+ * moved viewport, while the cost of the opposite mistake is live activity that
+ * silently never appears.
+ */
+export function isNearBottom(metrics: ScrollMetrics): boolean {
+  const { scrollTop, clientHeight, scrollHeight } = metrics;
+  if (![scrollTop, clientHeight, scrollHeight].every(Number.isFinite)) return true;
+  if (scrollHeight <= clientHeight) return true;
+  return scrollHeight - clientHeight - scrollTop <= LOG_PIN_THRESHOLD_PX;
+}
+
+/** What the log should do with its viewport after a render. */
+export type LogAnchor = 'jump-to-latest' | 'follow-latest' | 'hold-position';
+
+export interface LogAnchorInput {
+  /** The rendered task is not the one rendered last time. */
+  taskChanged: boolean;
+  /** The operator was reading the end before this render. */
+  pinned: boolean;
+  /** This render added activity that was not there before. */
+  appended: boolean;
+}
+
+/**
+ * The anchoring decision, kept here so it can be tested as arithmetic rather
+ * than through a browser.
+ *
+ * Task identity outranks everything: opening work means seeing what is
+ * happening now, regardless of where the previous log was parked. Otherwise
+ * the log follows new activity only for an operator already at the end —
+ * anyone reading further up keeps their place, because being yanked
+ * mid-sentence is worse than missing a line that is still one scroll away.
+ */
+export function describeLogAnchor({ taskChanged, pinned, appended }: LogAnchorInput): LogAnchor {
+  if (taskChanged) return 'jump-to-latest';
+  if (appended && pinned) return 'follow-latest';
+  return 'hold-position';
 }
 
 /**
