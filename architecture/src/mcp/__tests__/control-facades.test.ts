@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  AUTHORIZE_ACTION_ADVISORY,
   AUTHORIZE_ACTION_TOOL,
   createAuthorizeActionHandler,
 } from '../facades/authorize-action.js';
@@ -8,6 +9,8 @@ import {
   ROUTE_REQUEST_TOOL,
   createRouteRequestHandler,
 } from '../facades/route-request.js';
+import { cliGate } from '../../lib/tools/action-gate.js';
+import { classifyMission } from '../../lib/tools/mission-classifier.js';
 import type { McpHandlerContext } from '../handler-context.js';
 import { createToolRegistry } from '../tool-registry.js';
 
@@ -48,16 +51,94 @@ test('authorize_action evaluates actions without project-specific flow maps', as
 
   assert.deepEqual(
     await facade({ mode: 'action', action: 'git status' }),
-    { verdict: 'allowed', input: 'git status' },
+    {
+      verdict: 'allowed',
+      input: 'git status',
+      advisory: AUTHORIZE_ACTION_ADVISORY,
+    },
   );
   assert.deepEqual(
     await facade({ mode: 'action', action: 'npm install left-pad' }),
-    { verdict: 'needs_pm_review', input: 'npm install left-pad' },
+    {
+      verdict: 'needs_pm_review',
+      input: 'npm install left-pad',
+      advisory: AUTHORIZE_ACTION_ADVISORY,
+    },
   );
   assert.deepEqual(
     await facade({ mode: 'action', action: 'review repository' }),
-    { verdict: 'allowed', input: 'review repository' },
+    {
+      verdict: 'allowed',
+      input: 'review repository',
+      advisory: AUTHORIZE_ACTION_ADVISORY,
+    },
   );
+});
+
+// A verdict string alone reads like an enforcement decision. Per AGENTS.md the
+// host permission system owns enforcement and PM owns approval, so both
+// classifying modes must carry that fact in-band rather than by convention.
+test('authorize_action marks action and mission verdicts advisory, unenforced, and host-owned', async () => {
+  const facade = createAuthorizeActionHandler(fakeContext());
+
+  assert.deepEqual(AUTHORIZE_ACTION_ADVISORY, {
+    authoritative: false,
+    enforced: false,
+    enforcementAuthority: 'host_permission_system',
+    approvalAuthority: 'pm',
+  });
+
+  const action = await facade({
+    mode: 'action',
+    action: 'update RBAC role mapping',
+  }) as Record<string, unknown>;
+  assert.deepEqual(action.advisory, AUTHORIZE_ACTION_ADVISORY);
+
+  const mission = await facade({
+    mode: 'mission',
+    question: 'execute the Nous framework migration',
+  }) as Record<string, unknown>;
+  assert.deepEqual(mission.advisory, AUTHORIZE_ACTION_ADVISORY);
+});
+
+// The advisory block is metadata only: stripping it must reproduce byte-for-byte
+// what the underlying deterministic classifiers return, so verdict semantics are
+// provably unchanged rather than merely asserted against hand-picked values.
+test('authorize_action advisory metadata leaves verdict semantics unchanged', async () => {
+  const ctx = fakeContext();
+  const facade = createAuthorizeActionHandler(ctx);
+
+  for (const action of [
+    'git status',
+    'npm install left-pad',
+    'rm -rf /',
+    'update RBAC role mapping',
+  ]) {
+    const { advisory, ...rest } = await facade({
+      mode: 'action',
+      action,
+    }) as Record<string, unknown>;
+    assert.deepEqual(rest, { verdict: cliGate(action), input: action }, action);
+    assert.deepEqual(advisory, AUTHORIZE_ACTION_ADVISORY, action);
+  }
+
+  for (const question of [
+    'review architecture',
+    'execute the Nous framework migration',
+    'implement Laravel middleware role permission change',
+    'apply the tenant isolation schema migration',
+  ]) {
+    const { advisory, ...rest } = await facade({
+      mode: 'mission',
+      question,
+    }) as Record<string, unknown>;
+    assert.deepEqual(
+      rest,
+      classifyMission(question, { projectSlug: ctx.projectSlug }),
+      question,
+    );
+    assert.deepEqual(advisory, AUTHORIZE_ACTION_ADVISORY, question);
+  }
 });
 
 test('authorize_action directly supports mission and runtime modes', async () => {
@@ -66,6 +147,15 @@ test('authorize_action directly supports mission and runtime modes', async () =>
   const runtime = await facade({ mode: 'runtime' });
   assert.equal(typeof mission, 'object');
   assert.equal(typeof runtime, 'object');
+});
+
+// Runtime state is a state report, not a classification verdict, so it must not
+// grow the advisory block.
+test('authorize_action leaves runtime state reporting untouched', async () => {
+  const facade = createAuthorizeActionHandler(fakeContext());
+  const runtime = await facade({ mode: 'runtime' }) as Record<string, unknown>;
+  assert.equal('advisory' in runtime, false);
+  assert.equal(typeof runtime.runtime, 'string');
 });
 
 test('authorize_action ignores caller-controlled PM approval', async () => {

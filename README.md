@@ -1,73 +1,318 @@
 # Nous
 
-**Host-agnostic lifecycle sidecar and control plane for agentic software work.**
+**A durable lifecycle, orchestration, and context control plane for agentic software work.**
 
-Status: stable MVP checkpoint in progress. Nous currently operates with Claude Code as its reference host; PostgreSQL is the sole authoritative lifecycle store.
+Nous attaches to a capable coding harness without replacing its agent loop, models, tools, permissions, or cancellation. The harness executes the work. Nous makes that work **continuable, inspectable, governable, and portable** across agents, sessions, and time.
 
-## What Nous is
+> Leave the session, not the work. Change the agent, not the project memory.
 
-Nous attaches to capable coding-agent hosts without replacing their agent loop, models, tools, permissions, or cancellation. The host executes the work. Nous makes the work **continuable, inspectable, governable, and portable** across agents, sessions, and time.
+## Why it exists
 
+Coding agents are good at doing work and bad at remembering what was authorized, what is actually finished, and what proof exists. Every new session restarts from a chat transcript that nobody can verify.
+
+Nous answers the questions a transcript cannot:
+
+- What was authorized, and by whom?
+- What is actually active, blocked, stale, or achieved?
+- Which evidence supports that state right now?
+- Which decisions govern it today?
+- What is the smallest context the next agent can safely resume from?
+- Does any of this survive changing the harness?
+
+The product is not another AI coding CLI. It is the layer underneath one.
+
+## Current status
+
+**This is not a stable release.** Nous is under active development, and no release acceptance gate has closed.
+
+What that means concretely:
+
+- Core lifecycle identities, durable events, projections, decision invalidation, bounded memory/retention, and verified resume have implemented production paths with test evidence.
+- Evidence publication, Graphify structure, the knowledge lanes, the local workspace UI, and harness controls are integrated slices with acceptance still open at recorded ceilings.
+- Knowledge lane **K4 is in progress**. Nothing semantic is default-on.
+- Achievement stays fail-closed: the atomic core exists, but no trusted candidate producer is wired, so verified plans remain open rather than being guessed into `achieved`.
+
+Per-capability status lives in [`docs/product/NOUS_DEFINITION_OF_DONE.md`](docs/product/NOUS_DEFINITION_OF_DONE.md); execution order lives in [`docs/plans/NOUS_MASTER_PLAN.md`](docs/plans/NOUS_MASTER_PLAN.md). Those documents are authoritative over this one.
+
+## Core capabilities
+
+| Capability | What it does |
+|---|---|
+| Versioned lifecycle | Stable identities for plan, requirement, acceptance, task, run, session, evidence, decision, and generation, with bounded blocker and approval state |
+| Durable event ledger | Idempotent, immutable events in PostgreSQL; the lifecycle projection is rebuildable from the ledger |
+| Deterministic workers | One-shot CLI lanes that project state, invalidate stale claims, publish evidence, manage retention, and reconcile knowledge freshness |
+| Decision authority | Immutable project-scoped decision lineages that supersede rather than erase, with authority-aware recall |
+| Blast-radius invalidation | Typed dependency edges mark dependents stale when a plan, repository, evidence, or governing decision moves |
+| Verified resume | One bounded continuity capsule per project/session/digest, capped and redacted, delivered at most once until the host supports acknowledgment |
+| Evidence layer | Immutable content-addressed artifacts plus bounded PostgreSQL identity, claim, receipt, lineage, and retention metadata |
+| Neutral MCP surface | 12 audited contracts with fixed audiences; caller arguments cannot select trust, audience, or approval |
+| Structure hints | Graphify supplies replaceable, digest-bound source structure that never proves acceptance |
+| Local workspace | A React app reading projected PostgreSQL state, with unavailable controls kept visibly closed |
+
+## How it works
+
+### End-to-end lifecycle
+
+```mermaid
+flowchart TD
+    A["Person states an outcome<br/>and keeps final authority"] --> B["Plan validated by Nous<br/>task DAG, deps, acceptance criteria"]
+    B --> D["Harness executes natively<br/>its own models, tools, permissions"]
+    D --> E["Adapter emits bounded facts<br/>no prompts, transcripts, or raw output"]
+    E --> F[("nous_events<br/>immutable, idempotent")]
+    F --> G["Deterministic worker lanes<br/>project, invalidate, publish, reconcile"]
+    G --> H["Projected state<br/>active, blocked, stale, verified"]
+    H --> I{"Does current evidence<br/>close every required gate?"}
+    I -->|No| J["Visible blocker<br/>with reason and next action"]
+    I -->|Yes| K["Evidence-backed achievement"]
+    J --> L["Checkpoint + next safe action"]
+    K --> L
+    L --> M["Resume: revalidate repo,<br/>authority, evidence, digests"]
+    M --> B
 ```
-Intent -> ratified plan -> bounded task capsules -> host-native execution
-       -> durable events -> projected state -> evidence-backed achievement
-       -> verified resume -> next safe action
+
+Fresh start and checkpoint continuation are equal entry modes. Resume accelerates continuation but never blocks starting from orientation when no usable checkpoint exists.
+
+### Authority boundary
+
+The single most important property is who owns what. Nous never becomes a second agent runtime, and the harness never becomes a second source of truth.
+
+```mermaid
+flowchart LR
+    subgraph HOST["Harness — owns execution"]
+        H1["Agent loop and models"]
+        H2["Native tools"]
+        H3["Permissions and cancellation"]
+        H4["Worktrees and processes"]
+        H5["Private runtime state"]
+    end
+
+    subgraph ADAPTER["Adapter — owns translation only"]
+        AD1["Capability declaration"]
+        AD2["Bounded event transport"]
+        AD3["Bounded result submission"]
+    end
+
+    subgraph NOUS["Nous — owns continuity"]
+        N1["Contracts, identity, validation"]
+        N2["Immutable events and projections"]
+        N3["Decisions and invalidation"]
+        N4["Evidence links and freshness"]
+        N5["Checkpoints and resume"]
+    end
+
+    HOST --> ADAPTER --> NOUS
+    NOUS -.->|"bounded capsules,<br/>never a second agent loop"| HOST
 ```
 
-## Architecture boundaries
+Neither side may cross the line: the harness must not own Nous persistence or lifecycle policy, and Nous must not own a model/tool loop, credentials, or permissions.
+
+### Why a plan does not become "achieved" easily
+
+```mermaid
+stateDiagram-v2
+    [*] --> proposed
+    proposed --> approved: plan ratified
+    approved --> active: execution admitted
+    active --> blocked: blocker recorded
+    blocked --> active: blocker cleared
+    active --> verified: focused evidence resolves
+    verified --> stale: dependency fingerprint moves
+    stale --> active: revalidated against live source
+    verified --> achieved: every required gate closed by current evidence
+    proposed --> superseded: newer plan replaces it
+    approved --> superseded: newer plan replaces it
+    active --> superseded: newer plan replaces it
+    achieved --> [*]
+    superseded --> [*]
+
+    note right of achieved
+        Fail-closed today.
+        No trusted candidate producer
+        is wired, so plans stay open
+        rather than being guessed
+        into achievement.
+    end note
+```
+
+Progress indicators, confidence scores, LLM judgements, memory records, graph output, and old PASS labels are inputs to acceptance — never substitutes for it.
+
+## Architecture
+
+### Ownership
 
 | Layer | Owns | Must not own |
 |---|---|---|
-| Host (Claude Code) | Agent loop, models, native tools, permissions, cancellation, worktrees | Nous persistence or lifecycle policy |
-| MCP surface | Exactly 12 neutral contracts with fixed audiences | Duplicated core policy or tool sprawl |
-| Skills/hooks/workers | Procedure, bounded sensor facts, deterministic async automation | LLM calls (hooks), a second plan tree (skills), PM authority (workers) |
-| PostgreSQL | Immutable events and authoritative operational projections | Raw prompts, transcripts, source bodies, secrets |
-| Graphify | Replaceable source structure | Decisions, memory, or acceptance proof |
-| CDP | Optional server-owned disposable one-target adapter; direct-control UI remains fail-closed | Default runtime or arbitrary user-tab attachment |
+| Harness (Claude Code is the first reference) | Agent loop, models, native tools, permissions, cancellation, worktrees | Nous persistence or lifecycle policy |
+| Harness adapter | Capability translation, bounded event/result transport | A second model loop or lifecycle authority |
+| Lifecycle core | Contracts, validation, identity, authority, safety, freshness | Harness-specific execution |
+| MCP surface | 12 neutral contracts with fixed audiences | Duplicated core policy or tool sprawl |
+| Worker CLI | Running one selected bounded lane once | Scheduling itself, PM authority, autonomous work |
+| PostgreSQL | Immutable events and authoritative projections | Raw prompts, transcripts, source bodies, secrets |
+| Memory | Bounded continuity with authority pointers | Project knowledge or current PASS proof |
+| Graphify | Replaceable source structure and freshness | Decisions, memory, or acceptance proof |
+| CDP adapter | Optional server-owned disposable browser target with digest-only evidence | Default runtime or arbitrary user-tab attachment |
+| Local website | Projected-state workspace and bounded intent | Direct database mutation or a second backend |
+
+### Persistence
+
+PostgreSQL is the **only** lifecycle persistence authority — no SQLite, file store, or foreign store competes. Three deliberately non-interchangeable connection strings enforce isolation:
+
+| Variable | Used by | Fail-closed behavior |
+|---|---|---|
+| `NOUS_DATABASE_URL` | Server and developer tooling | Event store fails closed; no invented state |
+| `NOUS_WORKER_DATABASE_URL` | `npm run nous:worker` | Absent means the worker refuses to start; never falls back to the developer URL |
+| `NOUS_HOOK_DATABASE_URL` | Activation-gated hooks | Absent means hook delivery degrades silently with zero side effect on the harness |
+
+### No raw durable data
+
+These are explicitly absent from durable PostgreSQL state, memory records, canonical evidence, and committed artifacts:
+
+- Raw prompts, transcripts, and assistant messages
+- stdout, stderr, and raw command output
+- Source code bodies
+- Credentials, tokens, API keys, and secrets
+
+Evidence is stored as bounded metadata plus contained pointers carrying project, trust, freshness, digest/size, claim, lineage, and durability. A forbidden-key traversal rejects offending payloads at the contract boundary, output is redacted at every boundary, and lifecycle event payloads are capped at 10 KiB.
+
+### Worker lanes
+
+`lifecycle-worker` is a deterministic **one-shot** CLI. It never schedules itself; a harness or external scheduler owns repetition. The current lanes are:
+
+`projection`, `invalidation`, `workspace_projection`, `milestone`, `retention`, `payload_janitor`, `graphify_schedule`, `graphify_publication`, `orientation_projection`, `main_resume`, `evidence_publication`, `evidence_recovery`, `knowledge`, `knowledge_reconciliation`.
+
+Lane order is deliberate — for example, `knowledge_reconciliation` runs after `invalidation` so it reads the staleness verdict that lane just wrote.
+
+### MCP surface
+
+12 logical contracts, audited rather than fixed. Trusted startup selects the audience; caller arguments never do.
+
+| Contract | Audience | Responsibility |
+|---|---|---|
+| `route_request` | Diagnostic | Deterministic request classification |
+| `authorize_action` | Default agent | Action, mission, and runtime gates |
+| `workspace` | Default agent | Project bootstrap and task summaries |
+| `authority` | Default agent | Decision authority and bounded governance search |
+| `answer_guard` | Default agent | Deterministic critic and retrieval failure response |
+| `repo` | Default agent | Live repository reads |
+| `graph` | Default agent | Graphify structure reads |
+| `evidence` | Default agent | Evidence inspection and promotion |
+| `memory` | Default agent | Continuity recall, status, and checkpoints |
+| `orchestrate` | Default agent | Validates host-supplied plans; does not execute them |
+| `submit_result` | Host adapter | Accepts bounded trusted-host results |
+| `job_status` | Default agent | Executor job lifecycle and progress |
 
 ## Quick start
 
+Requires Node.js with npm and a reachable PostgreSQL instance.
+
 ```bash
-# Install
 npm install
-
-# Configure trusted startup values (never put secrets in the browser)
-copy .env.example .env
-# Set NOUS_ROOT, NOUS_PROJECT_SLUG, a 32+ character NOUS_V2_API_TOKEN,
-# and the PostgreSQL URL/explicit lifecycle identity required for your local project.
-
-# Typecheck
-npm run typecheck
-
-# Run tests
-npm test
-
-# Start the local development server and frontend
-npm run dev
-
-# Build
-npm run build
 ```
 
-## Security boundaries
+Configure trusted startup values. Never put secrets in the browser.
 
-- No raw prompts, transcripts, stdout/stderr, source bodies, or secrets persist to durable lifecycle state, memory, or Git.
-- PostgreSQL (not filesystem SQLite) is the authority.
-- Caller arguments cannot select trust, audience, or approval.
-- `answer_guard` is mandatory; `submit_result` is trusted-host-only.
-- Hooks are fast observers: no LLM, Graphify, or orchestration. Local hook activation remains a final operator-controlled gate.
-- Subagents receive task-scoped capsules with explicit scope and dependency fingerprints.
-- Local PostgreSQL acceptance uses only the guarded disposable workflow in `scripts/acceptance/README.md`; never point it at a developer or production database.
+```bash
+cp .env.example .env
+```
 
-## Docs map
+At minimum set `NOUS_ROOT`, `NOUS_PROJECT_SLUG`, `NOUS_PROJECT_ID`, `NOUS_DATABASE_URL`, and a random `NOUS_V2_API_TOKEN` of at least 32 characters. `.env.example` documents the common startup variables, including the separate worker and hook database URLs; bounded server limits also have safe defaults in runtime configuration.
+
+```bash
+# Static gates
+npm run typecheck
+npm test
+
+# Backend on 127.0.0.1:4500 plus the Vite frontend on 127.0.0.1:4501
+npm run dev
+
+# Production build
+npm run build
+
+# Typecheck, build, and test in one pass
+npm run smoke:prod
+```
+
+Other entry points:
+
+```bash
+# Serve the neutral MCP surface
+npm run nous:mcp
+
+# Run one deterministic worker lane once
+npm run nous:worker -- --lane projection
+
+# Register a project
+npm run project:bootstrap
+```
+
+The local workspace serves `/` for active work, `/evidence` for proof artifacts, and `/structure` for source structure, with `/health`, `/alerts`, and `/checks` retained as deep-linkable secondary surfaces. Controls whose backing seam is not connected stay visibly disabled rather than pretending to work.
+
+### Acceptance runs — read this first
+
+> **Warning:** lifecycle acceptance mutates schema. It must only ever run against a disposable local cluster on `127.0.0.1:55433`. Never point it at a developer or production database.
+
+The guard refuses to connect unless `NOUS_ACCEPTANCE_DATABASE_URL` resolves to exactly `127.0.0.1:55433/nous_acceptance` and differs from both `NOUS_DATABASE_URL` and `NOUS_WORKER_DATABASE_URL`. `localhost` and `::1` are rejected. The harness never reads `.env`.
+
+```bash
+npx tsx scripts/acceptance/local-pg.ts start
+NOUS_ACCEPTANCE_DATABASE_URL=postgresql://nous_acceptance:nous_acceptance_password@127.0.0.1:55433/nous_acceptance \
+  npx tsx scripts/acceptance/run-acceptance.ts
+npx tsx scripts/acceptance/local-pg.ts stop
+```
+
+`stop` destroys the throwaway data directory. Always run it, including after failed runs. Full procedure and fail-closed invariants: [`scripts/acceptance/README.md`](scripts/acceptance/README.md).
+
+Verification is local by design. No GitHub Actions or Docker acceptance is required.
+
+## Limitations and roadmap
+
+Stated plainly, because overstating them is the failure mode this project exists to prevent.
+
+**Not available today**
+
+- **No generic harness control.** The Claude adapter declares `start` only; `stop`, `liveInput`, and `nativeResume` are all `false`, and no adapter is bound at server startup, so live capabilities report unavailable. Generic launch, input, resume, and cancel transport remain open work.
+- **No default-on semantic intelligence.** K4 truth resolution and the bounded knowledge overview exist, but knowledge-capsule retrieval, item/token caps, mission-interpretation consumption, and measured activation gates are unbuilt. No representative-corpus proof may be claimed.
+- **No frozen task-capsule compiler.** Nous does not yet produce the task-scoped context package or capsule identity that a host could execute against; the deleted legacy builder must not be restored without the required authority and dependency bindings.
+- **No automatic achievement.** Blocked until a trusted producer supplies current dependency fingerprints.
+- **No automatic knowledge ratification.** Publication, lineage retirement, and alias acceptance each require a reviewer identity that database constraints refuse to let a worker mint for itself. These stay human-driven by design.
+- **No deterministic context compiler.** Verified resume publishes a bounded capsule today; the three-purpose `orientation`/`task`/`expansion` compiler with its L1/L2 cache is designed but not implemented.
+- **No multi-harness proof.** Claude Code is the only proven reference adapter. A second heterogeneous adapter is deferred until lifecycle acceptance closes.
+- **No Tauri packaging.** Optional later packaging of an accepted website experience, never a second authority.
+
+**In progress**
+
+- **K4** — bounded truth resolution and consumers on top of the accepted K3 resolver.
+- **H0** — local harness controls, the seam that would make launch, input, resume, and cancel real.
+- **Website acceptance** — the local workspace is integrated with its acceptance gate still open.
+- **Evidence and workspace publication** — crash-recoverable lanes exist; an originating production producer and cross-lane acceptance remain open.
+
+**Out of scope**
+
+Nous does not become an OS, terminal emulator, model provider, account manager, credential vault, model-routing gateway, or universal autonomous agent. Provider and model gateway scope was deliberately removed rather than retained.
+
+## Documentation
 
 | Document | Purpose |
 |---|---|
-| `docs/product/NOUS_LIVING_PRD.md` | Product intent and boundaries |
-| `docs/product/NOUS_DEFINITION_OF_DONE.md` | Acceptance contract |
-| `docs/architecture/NOUS_LIVING_ARCHITECTURE.md` | Current architecture reference |
-| `docs/mcp/MCP_LAYER_FOLDERS.md` | Workspace folder layout |
-| `docs/plans/contracts/` | Versioned host, lifecycle, and artifact contracts |
-| `scripts/acceptance/README.md` | Guarded disposable PostgreSQL acceptance |
-| `AGENTS.md` | Agent instructions and governance |
-| `CLAUDE.md` | Pointer to AGENTS.md |
+| [`docs/README.md`](docs/README.md) | Documentation index |
+| [`docs/product/NOUS_LIVING_PRD.md`](docs/product/NOUS_LIVING_PRD.md) | Product intent, boundaries, and success measures |
+| [`docs/product/NOUS_DEFINITION_OF_DONE.md`](docs/product/NOUS_DEFINITION_OF_DONE.md) | Acceptance contract and evidence ladder |
+| [`docs/plans/NOUS_MASTER_PLAN.md`](docs/plans/NOUS_MASTER_PLAN.md) | Authoritative implementation sequence and lane status |
+| [`docs/architecture/NOUS_LIVING_ARCHITECTURE.md`](docs/architecture/NOUS_LIVING_ARCHITECTURE.md) | Current runtime architecture reference |
+| [`docs/architecture/NOUS_MULTI_PROJECT_CONTINUITY.md`](docs/architecture/NOUS_MULTI_PROJECT_CONTINUITY.md) | Continuity, workspace boundaries, outage, and scheduling |
+| [`docs/architecture/NOUS_EVIDENCE_SPEC.md`](docs/architecture/NOUS_EVIDENCE_SPEC.md) | Evidence identity, claim anchors, authority, and invalidation |
+| [`docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md) | Typed knowledge identity, freshness, and decision authority |
+| [`docs/architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md`](docs/architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md) | Deterministic context compiler and compiled-context cache |
+| [`docs/mcp/MCP_LAYER_FOLDERS.md`](docs/mcp/MCP_LAYER_FOLDERS.md) | Agent-owned workspace folder layout |
+| [`docs/plans/contracts/`](docs/plans/contracts/) | Versioned host, lifecycle, and artifact contracts |
+| [`scripts/acceptance/README.md`](scripts/acceptance/README.md) | Guarded disposable PostgreSQL acceptance |
+| [`AGENTS.md`](AGENTS.md) | Agent instructions and governance rules |
+
+## Contributing
+
+Read [`AGENTS.md`](AGENTS.md) first — it carries the governance rules, delivery-channel boundaries, and evidence precedence that every change is held to.
+
+Two rules matter more than the rest:
+
+1. **Evidence before achievement.** "Implemented", "tests pass", and "an agent said PASS" are inputs to done, not synonyms for it.
+2. **Live reality outranks continuity.** Live repository and runtime beat structure hints, which beat inspected evidence, which beats memory. Verify current-state claims against live source.
