@@ -590,3 +590,182 @@ test('recent-work: a registry read failure fails closed rather than guessing ide
   assert.equal(result.entries.length, 0);
   assert.equal(calls.some((c) => /FROM nous_events/i.test(c.sql)), false);
 });
+
+// --- Live host-execution vocabulary (truthful projection) -------------------
+//
+// Regression: the host-control adapter persists `host:execution:*` events whose
+// result payload outcome is drawn from the contract vocabulary
+// `succeeded | failed | blocked | cancelled` (contracts.ts HostControlEvent).
+// The recent-work closed allowlist only knew `success`, and no suffix rule
+// covered `:cancelled`, so a real finished or cancelled execution projected
+// with NEITHER status nor outcome — a bounded read that silently drops the one
+// fact the row exists to report. The fix widens the closed vocabulary to the
+// wording the host actually emits; it must never invent, rename, or normalize.
+
+test('recent-work: live host result outcome "succeeded" is preserved verbatim, never normalized', () => {
+  const entry = sanitizeRecentWorkRow({
+    id: 1,
+    event_type: 'host:execution:result',
+    payload: { outcome: 'succeeded' },
+  });
+
+  // The host's own wording survives the bounded read.
+  assert.equal(entry.outcome, 'succeeded');
+  // Never rewritten into the adjacent legacy token.
+  assert.notEqual(entry.outcome, 'success');
+  // A result event reports an outcome; it must not fabricate a status.
+  assert.equal(entry.status, undefined);
+
+  // The pre-existing `success` token stays accepted for older rows.
+  const legacy = sanitizeRecentWorkRow({
+    id: 2,
+    event_type: 'host:tool:completed',
+    payload: { outcome: 'success' },
+  });
+  assert.equal(legacy.outcome, 'success');
+});
+
+test('recent-work: host:execution:cancelled projects a truthful cancelled status', () => {
+  // The cancelled event carries only a bounded `reason`; the cancellation fact
+  // lives in the event type and must be projected from it.
+  const cancelled = sanitizeRecentWorkRow({
+    id: 3,
+    event_type: 'host:execution:cancelled',
+    payload: { reason: 'requested' },
+  });
+  assert.equal(cancelled.status, 'cancelled');
+  // `reason` is not an outcome and must not be promoted into one.
+  assert.equal(cancelled.outcome, undefined);
+
+  // A result event reporting the cancelled outcome keeps it as an outcome.
+  const cancelledOutcome = sanitizeRecentWorkRow({
+    id: 4,
+    event_type: 'host:execution:result',
+    payload: { outcome: 'cancelled' },
+  });
+  assert.equal(cancelledOutcome.outcome, 'cancelled');
+});
+
+test('recent-work: existing result outcomes blocked and failed stay projected (regression)', () => {
+  const blocked = sanitizeRecentWorkRow({
+    id: 5,
+    event_type: 'host:execution:result',
+    payload: { outcome: 'blocked' },
+  });
+  assert.equal(blocked.outcome, 'blocked');
+
+  const failed = sanitizeRecentWorkRow({
+    id: 6,
+    event_type: 'host:execution:result',
+    payload: { outcome: 'failed' },
+  });
+  assert.equal(failed.outcome, 'failed');
+
+  // The suffix rules that already existed keep working unchanged.
+  assert.equal(
+    sanitizeRecentWorkRow({ id: 7, event_type: 'host:execution:failed', payload: { code: 'E_HOST' } }).status,
+    'failed',
+  );
+  assert.equal(
+    sanitizeRecentWorkRow({ id: 8, event_type: 'executor:blocked', payload: {} }).status,
+    'blocked',
+  );
+});
+
+test('recent-work: off-vocabulary and hostile outcomes stay rejected after widening', () => {
+  for (const hostile of [
+    'succeeded_ADMIN',
+    'succeeded; DROP TABLE nous_events',
+    'cancelled_all_billing',
+    '<script>alert(1)</script>',
+    'SUPER_ADMIN_BYPASS',
+    'partially succeeded',
+  ]) {
+    const entry = sanitizeRecentWorkRow({
+      id: 9,
+      event_type: 'host:execution:result',
+      payload: { outcome: hostile },
+    });
+    assert.equal(entry.outcome, undefined, `hostile outcome leaked: ${hostile}`);
+  }
+
+  // Widening the outcome vocabulary must not widen the status vocabulary.
+  const hostileStatus = sanitizeRecentWorkRow({
+    id: 10,
+    event_type: 'host:execution:result',
+    payload: { status: 'succeeded_by_decree' },
+  });
+  assert.equal(hostileStatus.status, undefined);
+});
+
+test('recent-work: progress events never fabricate a status or outcome', () => {
+  const progress = sanitizeRecentWorkRow({
+    id: 11,
+    event_type: 'host:execution:progress',
+    payload: { completedSteps: 2, totalSteps: 5, phase: 'running' },
+  });
+
+  // `phase` is host progress detail, not a lifecycle status claim.
+  assert.equal(progress.status, undefined);
+  assert.equal(progress.outcome, undefined);
+
+  // Heartbeats are equally silent about how the work ended.
+  const heartbeat = sanitizeRecentWorkRow({
+    id: 12,
+    event_type: 'host:execution:heartbeat',
+    payload: { sequence: 3 },
+  });
+  assert.equal(heartbeat.status, undefined);
+  assert.equal(heartbeat.outcome, undefined);
+});
+
+test('recent-work: bounded read projects live host execution rows truthfully end to end', async () => {
+  const client = fakeClient([
+    {
+      id: 41,
+      project_id: 'proj-1',
+      event_type: 'host:execution:result',
+      run_id: 'run-41',
+      created_at: new Date('2026-08-20T10:00:00Z'),
+      payload: { outcome: 'succeeded' },
+    },
+    {
+      id: 42,
+      project_id: 'proj-1',
+      event_type: 'host:execution:cancelled',
+      run_id: 'run-42',
+      created_at: new Date('2026-08-20T10:01:00Z'),
+      payload: { reason: 'requested' },
+    },
+    {
+      id: 43,
+      project_id: 'proj-1',
+      event_type: 'host:execution:progress',
+      run_id: 'run-43',
+      created_at: new Date('2026-08-20T10:02:00Z'),
+      payload: { completedSteps: 1, totalSteps: 4, phase: 'running' },
+    },
+  ]);
+
+  const result = await readRecentWork(
+    { projectSlug: 'nous' },
+    { client, resolveProjectId: () => 'proj-1' },
+  );
+
+  assert.equal(result.state, 'ready');
+  if (result.state !== 'ready') return;
+  const byId = new Map<string, RecentWorkEntry>(result.entries.map((e) => [e.id, e]));
+
+  assert.equal(byId.get('41')?.outcome, 'succeeded');
+  assert.equal(byId.get('42')?.status, 'cancelled');
+  assert.equal(byId.get('43')?.status, undefined);
+  assert.equal(byId.get('43')?.outcome, undefined);
+
+  // The widened vocabulary changes projection only, never the payload boundary.
+  for (const entry of result.entries as unknown as Record<string, unknown>[]) {
+    assert.equal(entry.payload, undefined);
+    assert.equal(entry.reason, undefined);
+    assert.equal(entry.phase, undefined);
+    assert.equal(entry.completedSteps, undefined);
+  }
+});
