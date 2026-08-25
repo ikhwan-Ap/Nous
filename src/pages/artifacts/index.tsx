@@ -14,7 +14,7 @@
 // the detail SQL, so lineage is never invented here. All presentation rules
 // live in ./evidence-model, where they are unit-tested.
 
-import { useState, useEffect, useCallback, useRef, useId } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, useId } from 'react';
 import { fetchWithAuth, withProjectSlug, describeApiFailure } from '@/lib/api';
 import { artifactSelection } from '@/lib/inspector-selection';
 import { useAuthStore } from '@/stores/authStore';
@@ -29,9 +29,12 @@ import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
   DASH,
+  EVIDENCE_VIEWS,
   LIST_LIMIT,
   UNAVAILABLE_CAPABILITIES,
   detailFacts,
+  evidenceChecklist,
+  evidenceMap,
   formatBytes,
   formatDate,
   historyEntries,
@@ -42,6 +45,8 @@ import {
   stateIcon,
   stateVariant,
   summarise,
+  viewDescription,
+  type EvidenceViewKey,
   type RetentionTone,
 } from './evidence-model';
 
@@ -97,6 +102,9 @@ export function ArtifactsPage() {
   const [filterType, setFilterType] = useState(ALL);
   const [filterState, setFilterState] = useState(ALL);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Which projection of the SAME fetched rows is on screen. Switching a view
+  // never refetches: all three must agree about what evidence exists.
+  const [view, setView] = useState<EvidenceViewKey>('ledger');
   // Generation counter: bumped on project change AND on every openDetail call.
   // An in-flight fetch whose generation no longer matches is dropped, so a slow
   // prior response (different project OR a superseded detail selection) cannot
@@ -210,9 +218,12 @@ export function ArtifactsPage() {
     else openDetail(artifact);
   }, [selectedId, collapseDetail, openDetail]);
 
-  // --- Loading: distinct from empty/unavailable/error ---
-  if (queryStatus === 'loading') return <LoadingSkeleton type="card" count={3} />;
+  // The Map and Checklist are re-presentations of `artifacts` — the one slice
+  // already fetched above. Neither issues a request of its own.
+  const map = useMemo(() => evidenceMap(artifacts), [artifacts]);
+  const checklist = useMemo(() => evidenceChecklist(artifacts), [artifacts]);
 
+  const loading = queryStatus === 'loading';
   const failed = queryStatus === 'failed';
   const summary = summarise(artifacts);
   const COLUMNS = 8;
@@ -300,7 +311,128 @@ export function ArtifactsPage() {
         </CardContent>
       </Card>
 
-      {/* Ledger */}
+      {/* View switch: three projections of the one fetched slice. */}
+      <div className="flex flex-wrap items-center gap-3">
+        {/* Plain toggle buttons, not tabs — see the note in alerts/index.tsx:
+            a partial tab pattern (no tabpanel, no roving focus) is worse for
+            assistive tech than an honest pressed button group. */}
+        <div
+          role="group"
+          aria-label="Evidence view"
+          className="inline-flex rounded-md border border-border p-0.5"
+        >
+          {EVIDENCE_VIEWS.map((v) => (
+            <button
+              key={v.key}
+              type="button"
+              aria-pressed={view === v.key}
+              onClick={() => setView(v.key)}
+              className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                view === v.key ? 'bg-muted text-foreground' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <MaterialSymbol name={v.icon} size={14} />
+              {v.label}
+            </button>
+          ))}
+        </div>
+        <p className="text-xs text-muted-foreground">{viewDescription(view, summary)}</p>
+      </div>
+
+      {loading ? (
+        <LoadingSkeleton type="card" count={3} />
+      ) : view === 'map' ? (
+        /* Map: the same rows grouped by recorded lifecycle state. No edge is
+           drawn — the lineage relation never leaves the server. */
+        <Card className="py-0" role="region" aria-label="Evidence map">
+          <CardContent className="px-4 py-5">
+            {map.nodes.length === 0 ? (
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                {failed
+                  ? 'The registry could not be read, so no state grouping can be shown.'
+                  : 'No artifact matches the current filters for this project.'}
+              </p>
+            ) : (
+              <ul className="space-y-2.5">
+                {map.nodes.map((node) => (
+                  <li key={node.state} className="flex items-center gap-3">
+                    <span className="flex w-40 shrink-0 items-center gap-1.5 text-xs text-foreground">
+                      <MaterialSymbol
+                        name={node.icon}
+                        size={14}
+                        className="shrink-0 text-muted-foreground"
+                      />
+                      <span className="truncate">{node.state}</span>
+                    </span>
+                    <span className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
+                      <span
+                        className="block h-full rounded-full bg-primary/70"
+                        style={{ width: `${map.total > 0 ? (node.count / map.total) * 100 : 0}%` }}
+                      />
+                    </span>
+                    <SolidBadge variant={node.variant}>{node.count}</SolidBadge>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="mt-4 border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">
+              {map.note}
+            </p>
+          </CardContent>
+        </Card>
+      ) : view === 'checklist' ? (
+        /* Checklist: which contract fields each returned artifact records.
+           A missing field is "not recorded" — never a failed criterion. */
+        <Card className="overflow-hidden py-0" role="region" aria-label="Evidence checklist">
+          {checklist.length === 0 ? (
+            <CardContent className="px-4 py-10 text-center">
+              <p className="text-sm text-muted-foreground">
+                {failed
+                  ? 'The registry could not be read, so no field report can be shown.'
+                  : 'No artifact matches the current filters for this project.'}
+              </p>
+            </CardContent>
+          ) : (
+            <ul className="divide-y divide-border">
+              {checklist.map((entry) => (
+                <li key={entry.id} className="px-4 py-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <MaterialSymbol
+                      name={entry.icon}
+                      size={15}
+                      className="shrink-0 text-muted-foreground"
+                    />
+                    <span className="font-mono text-xs text-foreground">{shortId(entry.id, 20)}</span>
+                    <SolidBadge variant={entry.variant}>{entry.state}</SolidBadge>
+                  </div>
+                  <ul className="mt-2 flex flex-wrap gap-x-5 gap-y-1.5">
+                    {entry.checks.map((check) => (
+                      <li key={check.label} className="flex items-center gap-1.5 text-xs">
+                        <MaterialSymbol
+                          name={check.recorded ? 'check_circle' : 'cancel'}
+                          size={13}
+                          className={
+                            check.recorded ? 'text-emerald-600' : 'text-muted-foreground/50'
+                          }
+                        />
+                        <span className="text-muted-foreground">{check.label}</span>
+                        <span
+                          className={
+                            check.recorded ? 'text-foreground' : 'text-muted-foreground/70 italic'
+                          }
+                        >
+                          {check.recorded ? check.value : 'not recorded'}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      ) : (
+      /* Ledger */
       <Card className="overflow-hidden py-0">
         <div className="overflow-x-auto">
           <table aria-label="Evidence ledger" className="w-full text-sm">
@@ -415,6 +547,7 @@ export function ArtifactsPage() {
           </table>
         </div>
       </Card>
+      )}
 
       {/* Capabilities an evidence surface is expected to offer, and the exact
           contract reason each is absent. Declared rather than omitted so an

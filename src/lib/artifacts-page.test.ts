@@ -195,14 +195,16 @@ test('summarise keeps an unrecognised state visible rather than dropping it', ()
 // Model: unbacked capabilities are declared unavailable, never illustrated
 // ---------------------------------------------------------------------------
 
-test('checklist and map are declared unavailable with a contract reason', () => {
-  // VERIFIED against the live backend: /api/smoke/checklist is a project-scoped
-  // Markdown smoke checklist with no artifact reference, and the lineage
-  // columns (supersedes_artifact_id / corrects_artifact_id) exist in the DB but
-  // are NOT selected by ARTIFACT_DETAIL_SQL and never leave the server. Neither
-  // view can be drawn from artifact data, so both must say so.
+test('unbacked capabilities are declared unavailable with a contract reason', () => {
+  // VERIFIED against the live backend: the lineage columns
+  // (supersedes_artifact_id / corrects_artifact_id) exist in the DB but are NOT
+  // selected by ARTIFACT_DETAIL_SQL and never leave the server, and no
+  // acceptance-criteria source is joined to the artifact registry at all.
+  //
+  // The Map and Checklist VIEWS are drawn (from the returned rows), but neither
+  // can carry these two facts, so both stay declared-and-unavailable.
   const keys = UNAVAILABLE_CAPABILITIES.map((c) => c.key);
-  assert.deepEqual([...keys].sort(), ['checklist', 'map']);
+  assert.deepEqual([...keys].sort(), ['acceptance', 'lineage']);
   const names = Object.keys(MATERIAL_SYMBOLS);
   for (const capability of UNAVAILABLE_CAPABILITIES) {
     assert.ok(capability.reason.trim().length > 20, `${capability.key} must explain WHY it is unavailable`);
@@ -371,10 +373,18 @@ test('artifacts page superseded state is visibly distinct, without inventing lin
   assert.match(PAGE, /superseded|lineageNote/, 'recognizes the superseded lifecycle state');
   assert.match(PAGE, /lineage|unavailable|not exposed|not available/i,
     'labels the lineage capability honestly rather than inventing it');
-  assert.doesNotMatch(PAGE, /supersedesArtifactId|supersedes_artifact_id|predecessorId|correctsArtifactId/,
+  // Matched against code with comments stripped: what must never ship is a
+  // RENDERED lineage edge. Prose naming the unselected columns to explain why
+  // no edge exists is the documentation of that rule, not a breach of it.
+  const pageCode = PAGE.replace(/\/\/[^\n]*/g, '').replace(/\{\/\*[\s\S]*?\*\/\}/g, '');
+  const modelCode = MODEL.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(pageCode, /supersedesArtifactId|supersedes_artifact_id|predecessorId|correctsArtifactId/,
     'must not invent a lineage edge the endpoint does not expose');
-  assert.doesNotMatch(MODEL, /supersedesArtifactId|supersedes_artifact_id|predecessorId/,
+  assert.doesNotMatch(modelCode, /supersedesArtifactId|supersedes_artifact_id|predecessorId/,
     'the model must not invent a lineage edge either');
+  // The map must positively declare that it draws no edge.
+  assert.match(MODEL, /lineageEdgesAvailable:\s*false/,
+    'the map projection must declare the lineage edge unavailable');
 });
 
 test('artifacts page exposes content-identity digest/algorithm from the detail contract', () => {
@@ -389,13 +399,27 @@ test('artifacts page ledger is a real accessible table', () => {
   assert.match(PAGE, /<table|TableBody|TableRow/, 'renders a real table, not divs');
   assert.match(PAGE, /aria-label|caption|aria-describedby/, 'provides an accessible name for the table');
   assert.doesNotMatch(PAGE, /role=["']button["']/, 'no role=button on rows (semantically invalid)');
-  assert.doesNotMatch(PAGE, /aria-pressed/, 'no aria-pressed on rows (not a toggle)');
-  // aria-selected is only valid where the role supports it. A plain <tr> has
-  // role=row WITHOUT selection support.
-  assert.doesNotMatch(PAGE, /aria-selected/, 'no aria-selected on a plain <tr>');
+  // aria-pressed is invalid on a <tr> (a row is not a toggle) but IS the
+  // correct idiom for the Ledger/Map/Checklist view buttons, so the ban is
+  // scoped to the row tags rather than the whole file.
   for (const tag of PAGE.match(/<tr[\s\S]*?>/g) ?? []) {
+    assert.doesNotMatch(tag, /aria-pressed/, 'no aria-pressed on rows (not a toggle)');
+  }
+  // aria-selected is only valid where the role supports it. A plain <tr> has
+  // role=row WITHOUT selection support — but role=tab DOES require it, so the
+  // check is scoped to the row tags rather than banning the attribute outright.
+  for (const tag of PAGE.match(/<tr[\s\S]*?>/g) ?? []) {
+    assert.doesNotMatch(tag, /aria-selected/, 'no aria-selected on a plain <tr>');
     assert.doesNotMatch(tag, /onClick=/, 'no onClick on a <tr> opening tag; use the dedicated control');
   }
+  // aria-selected requires a role that supports selection (tab/option/row in a
+  // grid). The view switch is a plain pressed-button group, so the attribute
+  // must not appear at all — and if a tab pattern is ever introduced it must
+  // bring a real tabpanel with it.
+  assert.doesNotMatch(PAGE, /aria-selected/,
+    'the view switch uses aria-pressed buttons; aria-selected implies unimplemented tab semantics');
+  assert.doesNotMatch(PAGE, /role=["']tab["']/,
+    'role=tab would require an owned tabpanel and roving keyboard focus');
 });
 
 test('detail expands INLINE and never covers the ledger with an overlay', () => {

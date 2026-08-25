@@ -41,8 +41,18 @@ export interface HealthSubsystem {
   meaning: string;
 }
 
+/**
+ * The live /api/health body carries `activeProject`, resolved server-side from
+ * the session binding (architecture/src/routes/governance-routes.ts). The
+ * shared HealthResponse type predates that field, so it is read defensively
+ * here rather than by editing src/types.ts, which other lanes also consume.
+ */
+export type HealthResponseWithBinding = HealthResponse & {
+  activeProject?: string | null;
+};
+
 export interface HealthFeed {
-  data?: HealthResponse;
+  data?: HealthResponseWithBinding;
   loading?: boolean;
   error?: string;
 }
@@ -249,6 +259,94 @@ function gatesSubsystem(input: HealthModelInput): HealthSubsystem {
   };
 }
 
+/**
+ * Project binding. The v15 mockup shows a binding card; the one fact behind it
+ * that genuinely exists is which project this session is bound to. The
+ * mockup's "Scope: session-trusted" has no field and is not rendered.
+ *
+ * Note what this card deliberately does NOT do: it never reports a host
+ * connection or write access. `autonomousExecution` is a policy switch, not a
+ * connectivity fact, and no /api/health field describes an adapter link — so
+ * the mockup's Host adapter, Browser, Lifecycle DB, Evidence, Graphify and
+ * Milestone worker cards have no live source and are not fabricated here.
+ */
+function bindingSubsystem(input: HealthModelInput): HealthSubsystem {
+  const selected = (input.activeProject ?? '').trim();
+  const serverProject = (input.health.data?.activeProject ?? '').trim();
+  const serverConfirmed = !input.health.error && serverProject.length > 0;
+
+  // Comparison is only meaningful when BOTH sides actually named a project.
+  // An absent client selection is not a disagreement with the server, and an
+  // absent value must never be interpolated into quoted operator copy.
+  const agrees = serverConfirmed && selected.length > 0 && serverProject === selected;
+  const conflicts = serverConfirmed && selected.length > 0 && serverProject !== selected;
+
+  // Only the server can confirm a binding. A slug that exists only in the
+  // client store is an unverified selection, and a slug that disagrees with the
+  // server is actively stale — neither may render as a healthy green "Bound".
+  let state: SubsystemState;
+  let statusLabel: string;
+  if (!selected && !serverConfirmed) {
+    state = 'unavailable';
+    statusLabel = STATE_LABEL.unavailable;
+  } else if (agrees) {
+    state = 'operational';
+    statusLabel = 'Bound';
+  } else if (conflicts) {
+    state = 'degraded';
+    statusLabel = 'Mismatched';
+  } else if (serverConfirmed) {
+    // Server reports a binding while this browser holds no selection — a real
+    // startup/reset state, and a present fact rather than a conflict.
+    state = 'limited';
+    statusLabel = 'Server bound';
+  } else {
+    state = 'limited';
+    statusLabel = 'Unconfirmed';
+  }
+
+  const facts: HealthFact[] = [
+    // This row is the selection held in THIS browser. Borrowing the server's
+    // value here would disguise the absence of a client selection.
+    { label: 'Project', value: selected || DASH },
+    {
+      label: 'Server binding',
+      value: serverConfirmed ? serverProject : DASH,
+    },
+  ];
+
+  // Every sentence below states only what the health response proves. It does
+  // not claim request-level scoping authority: dashboard/smoke routes resolve a
+  // project as `body.projectSlug || activeProjectSlug || defaultProjectSlug`
+  // (architecture/src/routes/dashboard-routes.ts), so an explicit projectSlug
+  // on a request does override the session binding.
+  let meaning: string;
+  if (agrees) {
+    meaning =
+      'The service reports this session bound to the same project shown here, so the selection in this browser matches the binding the service reports.';
+  } else if (conflicts) {
+    meaning = `This browser has "${selected}" selected but the service reports "${serverProject}". The two disagree, so the selection shown here does not match the session binding the service reports.`;
+  } else if (serverConfirmed) {
+    meaning = `No project is selected in this browser. The service reports this session bound to ${serverProject}, which is the binding project-scoped views fall back to until a project is selected here.`;
+  } else if (state === 'limited') {
+    meaning =
+      'This project is selected in this browser only. The service did not report an active project, so the binding is not confirmed and no server authority is claimed for it.';
+  } else {
+    meaning =
+      'No project is selected and the service reported no active project, so project-scoped feeds are not requested.';
+  }
+
+  return {
+    id: 'binding',
+    title: 'Project binding',
+    icon: 'inventory_2',
+    state,
+    statusLabel,
+    facts,
+    meaning,
+  };
+}
+
 /** Compose the live health model. Feeds fail locally and never poison peers. */
 export function buildHealthModel(input: HealthModelInput): HealthModel {
   const h = input.health.data;
@@ -266,6 +364,7 @@ export function buildHealthModel(input: HealthModelInput): HealthModel {
     summary,
     subsystems: [
       runtimeSubsystem(input),
+      bindingSubsystem(input),
       gatesSubsystem(input),
       autonomousSubsystem(input),
       assistantSubsystem(input),

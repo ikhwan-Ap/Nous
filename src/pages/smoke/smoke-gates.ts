@@ -7,7 +7,8 @@
 //   `unavailable` value, not fabricated and not silently omitted.
 // - "verdict" from the judge file is a recorded result, never acceptance itself.
 
-import type { SmokeSummaryResponse, SmokeChecklistV2, SmokeRoute } from '@/types';
+import type { SmokeSummaryResponse, SmokeChecklistV2, SmokeSection, SmokeRoute } from '@/types';
+import type { MaterialSymbolName } from '@/components/shared/MaterialSymbol';
 
 /** Placeholder shown wherever a live DTO does not project a value. */
 export const UNAVAILABLE = 'Unavailable — not projected';
@@ -166,7 +167,14 @@ function verdictGate(summary?: SmokeSummaryResponse): SmokeGate {
   };
 }
 
-/** Checklist-completion gate: PASS only when items exist and all are checked. */
+/**
+ * Markdown checklist completion.
+ *
+ * The source is a mutable file an operator edits by hand and toggles through
+ * the UI, so ticking every box is a MANUAL claim, never recorded agent
+ * evidence. It is therefore marked manual and fails closed: the real counts are
+ * disclosed, but the gate never reads as passed.
+ */
 function checklistGate(checklist?: SmokeChecklistV2): SmokeGate {
   const total = checklist?.totalItems ?? 0;
   const checked = checklist?.checkedItems ?? 0;
@@ -183,35 +191,103 @@ function checklistGate(checklist?: SmokeChecklistV2): SmokeGate {
       expectedEvidence: UNAVAILABLE,
       currentEvidence: UNAVAILABLE,
       nextAction: UNAVAILABLE,
-      manualRequired: null,
+      // Manual by source: this gate reads a hand-edited Markdown file.
+      manualRequired: true,
     };
   }
   const complete = checked === total;
   const current = path ? `${checked}/${total} items · ${path}` : `${checked}/${total} items`;
   return {
     id: 'checklist',
-    title: 'Smoke checklist completion',
-    state: complete ? 'pass' : 'pending',
-    status: complete ? 'verified' : 'in progress',
+    title: 'Manual checklist completion',
+    // Fails closed even at 100%: hand-ticked boxes in a mutable file are an
+    // operator's claim, not recorded evidence, so this never reads as passed.
+    state: 'pending',
+    status: complete ? 'operator-claimed' : 'in progress',
     authority: UNAVAILABLE,
     taskRun: UNAVAILABLE,
     lead: complete
-      ? 'This check passed. Every checklist item has been marked done.'
-      : 'Not complete yet: some checklist items are still unchecked.',
+      ? 'Every box in the manual checklist is ticked. This is an operator claim recorded in a mutable Markdown file, not agent evidence, so it does not close acceptance.'
+      : 'Not complete yet: some manual checklist items are still unchecked.',
     expectedEvidence: UNAVAILABLE,
     currentEvidence: current,
     nextAction: UNAVAILABLE,
-    manualRequired: null,
+    manualRequired: true,
   };
 }
 
-/** Operator sign-off gate: manual authority; PASS only on a recorded PASS verdict. */
+/**
+ * The only verdict strings this build recognises as decisions.
+ *
+ * The sign-off value is FREE-FORM: smoke-checklist.ts stores whatever follows
+ * "- Verdict:" verbatim, and the signoff route accepts any string. So a typed
+ * "pass", "Passed", or "looks good" reaches this model unvalidated and must
+ * never be echoed into a badge that reads as a decision.
+ */
+const CANONICAL_PASS = 'PASS';
+const CANONICAL_CLOSING = ['BLOCKED', 'FAIL'] as const;
+
+/** Every status the sign-off badge may ever display. */
+export const SIGNOFF_STATUSES = ['signed', 'blocked', 'required', 'unrecognised'] as const;
+export type SignoffStatus = (typeof SIGNOFF_STATUSES)[number];
+
+/** How many recorded verdicts the evidence line names before truncating. */
+const EVIDENCE_DISCLOSURE_CAP = 4;
+
+interface RecordedVerdict {
+  sectionId: string;
+  raw: string;
+  canonical: 'pass' | 'closing' | null;
+}
+
+/**
+ * Every verdict recorded across every section, classified.
+ * A blank, dash, or placeholder is NOT a verdict — it is the absence of one,
+ * and is dropped rather than counted as an unrecognised decision.
+ */
+function recordedVerdicts(sections: readonly SmokeSection[]): RecordedVerdict[] {
+  const PLACEHOLDER = /^(|-|—|–|n\/a|na|tbd|tbc|pending)$/i;
+  const out: RecordedVerdict[] = [];
+  for (const section of sections) {
+    const raw = (section.signoff?.verdict ?? '').trim();
+    if (!raw || PLACEHOLDER.test(raw)) continue;
+    const canonical =
+      raw === CANONICAL_PASS
+        ? 'pass'
+        : (CANONICAL_CLOSING as readonly string[]).includes(raw)
+          ? 'closing'
+          : null;
+    out.push({ sectionId: section.id, raw, canonical });
+  }
+  return out;
+}
+
+/** A bounded disclosure of what every section actually recorded. */
+function describeVerdicts(verdicts: readonly RecordedVerdict[]): string {
+  const shown = verdicts.slice(0, EVIDENCE_DISCLOSURE_CAP).map((v) => {
+    const label = `${v.sectionId}: ${v.raw}`;
+    return v.canonical === null ? `${label} (unrecognised)` : label;
+  });
+  const remaining = verdicts.length - shown.length;
+  return remaining > 0 ? `${shown.join(' · ')} · +${remaining} more` : shown.join(' · ');
+}
+
+/**
+ * Operator sign-off gate: manual authority, aggregated conservatively.
+ *
+ * Aggregation rules, in order:
+ *   1. Any BLOCKED/FAIL anywhere dominates — a blocker recorded in a later
+ *      section must not be hidden by an earlier PASS.
+ *   2. Any unrecognised free-form verdict prevents a pass, because this build
+ *      cannot know what it meant.
+ *   3. PASS only when at least one verdict is recorded and every recorded
+ *      verdict is exactly PASS.
+ */
 function signoffGate(checklist?: SmokeChecklistV2): SmokeGate {
   const sections = checklist?.sections ?? [];
   const signoffs = sections
     .map((s) => s.signoff)
     .filter((s): s is Record<string, string> => Boolean(s && Object.keys(s).length > 0));
-  const withVerdict = signoffs.find((s) => s.verdict);
   if (signoffs.length === 0) {
     return {
       id: 'operator-signoff',
@@ -220,37 +296,56 @@ function signoffGate(checklist?: SmokeChecklistV2): SmokeGate {
       status: 'required',
       authority: UNAVAILABLE,
       taskRun: UNAVAILABLE,
-      lead: 'Not available: the current checklist DTO does not project a manual-required field or an operator authority.',
+      lead: 'Not available: no operator sign-off is recorded. A sign-off is an operator decision, so this stays closed until one exists.',
       expectedEvidence: UNAVAILABLE,
       currentEvidence: 'None provided',
       nextAction: UNAVAILABLE,
-      manualRequired: null,
+      // A sign-off is manual by the shape of its own DTO field (section.signoff
+      // is an operator-written record), not by inference about authority.
+      manualRequired: true,
     };
   }
-  const verdict = withVerdict?.verdict ?? '';
-  const isPass = verdict === 'PASS';
-  const isBlocked = verdict === 'BLOCKED';
-  const tester = withVerdict?.tester;
-  const date = withVerdict?.date;
-  const current = [verdict ? `verdict ${verdict}` : 'verdict —', tester ? `by ${tester}` : null, date || null]
-    .filter(Boolean)
-    .join(' · ');
+  const verdicts = recordedVerdicts(sections);
+  const closing = verdicts.filter((v) => v.canonical === 'closing');
+  const unrecognised = verdicts.filter((v) => v.canonical === null);
+  const passes = verdicts.filter((v) => v.canonical === 'pass');
+
+  // A blocker anywhere dominates; then anything this build cannot interpret;
+  // only an all-PASS set closes.
+  const allPass = verdicts.length > 0 && passes.length === verdicts.length;
+  const state: GateState = closing.length > 0 ? 'blocked' : allPass ? 'pass' : 'pending';
+  const status: SignoffStatus =
+    closing.length > 0
+      ? 'blocked'
+      : allPass
+        ? 'signed'
+        : unrecognised.length > 0
+          ? 'unrecognised'
+          : 'required';
+
+  const current = verdicts.length > 0 ? describeVerdicts(verdicts) : 'None provided';
+
+  const lead =
+    closing.length > 0
+      ? `A closing decision (${closing.map((v) => v.raw).join(', ')}) is recorded, so release cannot proceed regardless of any PASS recorded elsewhere.`
+      : allPass
+        ? 'Every recorded sign-off verdict is PASS. This is an operator decision, not automated evidence.'
+        : unrecognised.length > 0
+          ? 'A sign-off value was recorded that this build does not recognise as a decision. The verdict field is free text, so only an exact PASS, BLOCKED, or FAIL is treated as canonical.'
+          : 'A sign-off exists but records no canonical decision yet.';
+
   return {
     id: 'operator-signoff',
     title: 'Operator sign-off',
-    state: isPass ? 'pass' : isBlocked ? 'blocked' : 'pending',
-    status: isPass ? 'signed' : isBlocked ? 'blocked' : verdict ? verdict.toLowerCase() : 'required',
+    state,
+    status,
     authority: UNAVAILABLE,
     taskRun: UNAVAILABLE,
-    lead: isPass
-      ? 'A PASS sign-off was recorded in the checklist data.'
-      : isBlocked
-        ? 'A BLOCKED decision was recorded in the checklist data; release cannot proceed.'
-        : 'A sign-off exists but does not yet record a PASS decision.',
+    lead,
     expectedEvidence: UNAVAILABLE,
     currentEvidence: current,
     nextAction: UNAVAILABLE,
-    manualRequired: null,
+    manualRequired: true,
   };
 }
 
@@ -268,5 +363,170 @@ export function buildSmokeGates(input: SmokeGatesInput): SmokeGatesModel {
     pending: gates.filter((g) => g.state === 'pending').length,
     blocked: gates.filter((g) => g.state === 'blocked').length,
     verdict: readVerdict(summary),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// v15 view projections (Checklist / Map)
+// ---------------------------------------------------------------------------
+
+export type AcceptanceViewKey = 'checklist' | 'map';
+
+export interface AcceptanceView {
+  key: AcceptanceViewKey;
+  label: string;
+  icon: MaterialSymbolName;
+}
+
+/** Checklist is the default: the grouped checks are the working surface. */
+export const ACCEPTANCE_VIEWS: readonly AcceptanceView[] = [
+  { key: 'checklist', label: 'Checklist', icon: 'checklist' },
+  { key: 'map', label: 'Map', icon: 'hub' },
+];
+
+export interface AcceptanceGroup {
+  id: string;
+  label: string;
+  /** True for the operator gate: manual authority, fail-closed. */
+  manual: boolean;
+  description: string;
+  gates: SmokeGate[];
+}
+
+/**
+ * Split the gates into the mockup's two gate groups.
+ *
+ * Membership is decided by `manualRequired`, which a gate sets only from its
+ * own DTO shape — never from a guess about who "should" own a check. A manual
+ * gate is fail-closed: with nothing recorded it stays blocked rather than
+ * defaulting to pass.
+ */
+export function acceptanceGroups(model: SmokeGatesModel): AcceptanceGroup[] {
+  const manual = model.gates.filter((g) => g.manualRequired === true);
+  const automated = model.gates.filter((g) => g.manualRequired !== true);
+  return [
+    {
+      id: 'automated',
+      label: 'Automated gate · agent evidence required',
+      manual: false,
+      description:
+        'Each check closes only on recorded evidence from a live run. A passed check is verified; it never means the plan is achieved.',
+      gates: automated,
+    },
+    {
+      id: 'operator',
+      label: 'Operator gate · manual, fail-closed',
+      manual: true,
+      description:
+        'These require an operator decision. With nothing recorded they stay closed — no check here is ever marked passed on the operator’s behalf.',
+      gates: manual,
+    },
+  ];
+}
+
+export interface AcceptanceMapNode {
+  state: GateState;
+  label: string;
+  count: number;
+}
+
+export interface AcceptanceMapProjection {
+  nodes: AcceptanceMapNode[];
+  total: number;
+  /**
+   * Always false: the smoke DTO carries no task pointer and no evidence
+   * reference, so the mockup's task → check+owner → evidence edges cannot be
+   * drawn from live data.
+   */
+  edgesAvailable: false;
+  note: string;
+}
+
+const GATE_STATE_LABEL: Record<GateState, string> = {
+  pass: 'verified',
+  pending: 'open',
+  blocked: 'blocked',
+};
+
+/**
+ * The Map view: the same gates grouped by the state each one is actually in.
+ * Every gate appears exactly once, so the node counts always total the gates.
+ */
+export function acceptanceMap(model: SmokeGatesModel): AcceptanceMapProjection {
+  const order: GateState[] = ['pass', 'pending', 'blocked'];
+  const nodes = order
+    .map((state) => ({
+      state,
+      label: GATE_STATE_LABEL[state],
+      count: model.gates.filter((g) => g.state === state).length,
+    }))
+    .filter((n) => n.count > 0);
+
+  return {
+    nodes,
+    total: model.gates.length,
+    edgesAvailable: false,
+    note:
+      'Grouped by the state each check is actually in. The task pointer and the evidence reference are not projected by this contract, so no edge is drawn between them.',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Manual release checks (the mutable Markdown checklist)
+// ---------------------------------------------------------------------------
+
+export interface ManualReleaseChecks {
+  title: string;
+  /** False when no checklist file is projected at all. */
+  available: boolean;
+  /** The source file is operator-editable, so its state is not authority. */
+  mutable: boolean;
+  total: number;
+  checked: number;
+  complete: boolean;
+  sections: SmokeSection[];
+  path: string | null;
+  mtime: string | null;
+  note: string;
+}
+
+/**
+ * The Markdown smoke checklist, presented for what it is.
+ *
+ * This file is edited by hand and toggled through the UI, so it is a manual
+ * release aid — NOT a canonical acceptance DAG and never an acceptance verdict.
+ * "Complete" here is a fact about the file's checkboxes only.
+ */
+export function manualReleaseChecks(checklist?: SmokeChecklistV2): ManualReleaseChecks {
+  const title = 'Manual release checks';
+  if (!checklist?.exists) {
+    return {
+      title,
+      available: false,
+      mutable: true,
+      total: 0,
+      checked: 0,
+      complete: false,
+      sections: [],
+      path: checklist?.path ?? null,
+      mtime: checklist?.mtime ?? null,
+      note: `${UNAVAILABLE}: no release checklist file is recorded for this project.`,
+    };
+  }
+
+  const total = checklist.totalItems ?? 0;
+  const checked = checklist.checkedItems ?? 0;
+  return {
+    title,
+    available: true,
+    mutable: true,
+    total,
+    checked,
+    complete: total > 0 && checked === total,
+    sections: checklist.sections ?? [],
+    path: checklist.path,
+    mtime: checklist.mtime,
+    note:
+      'A mutable Markdown file that operators edit directly. It records what a human checked by hand; it is not a canonical lifecycle projection.',
   };
 }
