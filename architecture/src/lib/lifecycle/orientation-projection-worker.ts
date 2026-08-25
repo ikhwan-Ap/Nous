@@ -77,23 +77,38 @@ export type OrientationKnowledgeAttention = (typeof ORIENTATION_KNOWLEDGE_ATTENT
 export const ORIENTATION_KNOWLEDGE_TRUNCATION_REASONS = ['item_cap', 'byte_cap'] as const;
 export type OrientationKnowledgeTruncationReason = (typeof ORIENTATION_KNOWLEDGE_TRUNCATION_REASONS)[number];
 
-/** The EXACT serialized surface, frozen. Asserted both ways by the suite. */
+/**
+ * The EXACT serialized surface, frozen. Asserted both ways by the suite.
+ *
+ * `projectId` is deliberately ABSENT. The overview body is bound to the durable
+ * knowledge UUID, while this manifest is bound to the lifecycle TEXT id — two
+ * different identifier spaces that are never equal in production. Publishing the
+ * UUID here would either force a false equality check or leak a raw durable
+ * identity into SessionStart delivery. The binding is proven BEFORE publication
+ * against `knowledgeProjectId`, and only counts, one attention word, bounded
+ * disclosure, and a digest survive into the delivered summary.
+ */
 export const ORIENTATION_KNOWLEDGE_SUMMARY_KEYS = [
-  'contractVersion', 'projectId', 'attention',
+  'contractVersion', 'attention',
   'consideredCount', 'authoritativeCount', 'degradedCount',
-  'truncated', 'truncationReason', 'overviewDigest',
+  'truncated', 'truncationReason', 'listingTruncated', 'overviewDigest',
 ] as const;
 export type OrientationKnowledgeSummaryKey = (typeof ORIENTATION_KNOWLEDGE_SUMMARY_KEYS)[number];
 
 export type OrientationKnowledgeSummary = {
   contractVersion: typeof ORIENTATION_KNOWLEDGE_CONTRACT;
-  projectId: string;
   attention: OrientationKnowledgeAttention;
   consideredCount: number;
   authoritativeCount: number;
   degradedCount: number;
   truncated: boolean;
   truncationReason: OrientationKnowledgeTruncationReason | null;
+  /**
+   * True when the scheduled candidate LISTING was itself bounded — more records
+   * exist than the pass resolved. Distinct from `truncated`, which is the
+   * producer's own decision about the body it built.
+   */
+  listingTruncated: boolean;
   /** Fingerprint of the accepted overview body. A digest is not the thing it fingerprints. */
   overviewDigest: string;
 };
@@ -134,6 +149,13 @@ export type OrientationWorkerInput = {
    * knowledge resolution graph into the lifecycle worker for no runtime gain.
    */
   knowledgeOverview?: unknown;
+  /**
+   * The durable `projects.id` binding for that overview. Required whenever an
+   * overview is supplied; never published into the manifest or markdown.
+   */
+  knowledgeProjectId?: unknown;
+  /** Scheduler disclosure that the bounded candidate listing hit its window. */
+  knowledgeListingTruncated?: unknown;
 };
 
 export type OrientationWorkerResult =
@@ -194,6 +216,15 @@ const OVERVIEW_BODY_KEYS = [
 const OVERVIEW_ANSWER_CEILING = 4_096;
 const OVERVIEW_BODY_MAX_BYTES = 16 * 1024;
 
+/**
+ * The durable `projects.id` form the overview body binds to.
+ *
+ * Deliberately stricter than the lifecycle `ID_RE` above: those are different
+ * identifier spaces, and accepting a lifecycle TEXT id as a knowledge binding
+ * would defeat the very check this constant exists to enforce.
+ */
+const KNOWLEDGE_PROJECT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const KNOWLEDGE_ATTENTION_SET = new Set<string>(ORIENTATION_KNOWLEDGE_ATTENTION_STATES);
 const KNOWLEDGE_TRUNCATION_SET = new Set<string>(ORIENTATION_KNOWLEDGE_TRUNCATION_REASONS);
 
@@ -250,10 +281,20 @@ function refuseKnowledgeOverview(): never {
  */
 export function summarizeKnowledgeOverview(
   overview: unknown,
-  projectId: string,
+  knowledgeProjectId: string,
+  listingTruncated = false,
 ): OrientationKnowledgeSummary {
   if (!isPlainRecord(overview)) refuseKnowledgeOverview();
   const body: Record<string, unknown> = overview;
+
+  // The TRUSTED durable binding, supplied by the scheduled caller that resolved
+  // the registered slug to `projects.id`. It must be a real UUID: an absent,
+  // empty, or malformed binding means nothing proved this body belongs to this
+  // project, and an unproven overview is refused rather than published.
+  if (typeof knowledgeProjectId !== 'string' || !KNOWLEDGE_PROJECT_UUID_RE.test(knowledgeProjectId)) {
+    refuseKnowledgeOverview();
+  }
+  if (typeof listingTruncated !== 'boolean') refuseKnowledgeOverview();
 
   // Exactly the producer's keys — asserted both ways.
   const ownKeys = Object.keys(body);
@@ -264,9 +305,13 @@ export function summarizeKnowledgeOverview(
 
   if (body.contractVersion !== ORIENTATION_KNOWLEDGE_CONTRACT) refuseKnowledgeOverview();
 
-  // The project binding. Compared to the manifest's own project identity, so a
-  // foreign overview can never be published under this project's orientation.
-  if (typeof body.projectId !== 'string' || body.projectId !== projectId) refuseKnowledgeOverview();
+  // The project binding, compared against the TRUSTED durable UUID rather than
+  // the lifecycle TEXT id. This is what stops another project's knowledge from
+  // being published under this project's orientation, and it is checked here —
+  // before the identity is dropped from everything that gets delivered.
+  if (typeof body.projectId !== 'string' || body.projectId !== knowledgeProjectId) {
+    refuseKnowledgeOverview();
+  }
 
   // The producer emits arrays here. They do not cross into the manifest, but an
   // overview whose `items` is not an array was not built by the producer.
@@ -310,13 +355,14 @@ export function summarizeKnowledgeOverview(
 
   return {
     contractVersion: ORIENTATION_KNOWLEDGE_CONTRACT,
-    projectId: body.projectId as string,
+    // No `projectId`: the binding was proven above and is not delivered.
     attention: attention as OrientationKnowledgeAttention,
     consideredCount: consideredCount as number,
     authoritativeCount: authoritativeCount as number,
     degradedCount: degradedCount as number,
     truncated,
     truncationReason: (truncated ? truncationReason : null) as OrientationKnowledgeTruncationReason | null,
+    listingTruncated,
     // The digest is taken over the ACCEPTED body, so it identifies exactly the
     // overview these numbers came from. A fixed-width fingerprint is metadata;
     // the text it fingerprints never crosses.
@@ -338,6 +384,17 @@ export function deriveOrientationContent(params: {
   generatedAt?: string;
   /** A precomputed bounded overview, already built elsewhere. Never resolved here. */
   knowledgeOverview?: unknown;
+  /**
+   * The durable `projects.id` the supplied overview was built under, resolved
+   * from the registered slug by the scheduled caller.
+   *
+   * Required whenever an overview is supplied, and never published: it proves
+   * the body belongs to this registered project without asking the lifecycle
+   * TEXT id to equal a knowledge UUID.
+   */
+  knowledgeProjectId?: unknown;
+  /** Scheduler disclosure that the candidate listing was itself bounded. */
+  knowledgeListingTruncated?: unknown;
 }): {
   manifest: OrientationManifest;
   markdown: string;
@@ -347,9 +404,17 @@ export function deriveOrientationContent(params: {
 
   // Refused before any lifecycle derivation runs: a bad overview must not
   // produce a half-built manifest, and the throw propagates to the worker.
+  //
+  // The binding is the DURABLE knowledge UUID, never `projectId` — this manifest
+  // is bound to the lifecycle TEXT identity, and conflating the two is exactly
+  // the defect this argument exists to prevent.
   const knowledgeOverview = params.knowledgeOverview === undefined || params.knowledgeOverview === null
     ? null
-    : summarizeKnowledgeOverview(params.knowledgeOverview, projectId);
+    : summarizeKnowledgeOverview(
+        params.knowledgeOverview,
+        params.knowledgeProjectId as string,
+        params.knowledgeListingTruncated === true,
+      );
 
   let state: OrientationState = 'unknown';
   let authorityGeneration = 0;
@@ -492,6 +557,9 @@ export function deriveOrientationContent(params: {
     mdLines.push(`- Truncated: \`${knowledgeOverview.truncated}\`${
       knowledgeOverview.truncationReason ? ` (\`${knowledgeOverview.truncationReason}\`)` : ''
     }`);
+    // Disclosed separately from the producer's own cap: this says the candidate
+    // SCAN was bounded, so more records exist than were considered at all.
+    mdLines.push(`- Candidate listing truncated: \`${knowledgeOverview.listingTruncated}\``);
     mdLines.push(`- Overview digest: \`${knowledgeOverview.overviewDigest}\``);
     mdLines.push('');
     mdLines.push(
@@ -1014,6 +1082,8 @@ async function runWithClient(input: OrientationWorkerInput, client: QueryClient)
         // the K4 "precomputed" requirement, enforced by the absence of any
         // resolution call rather than by a comment.
         knowledgeOverview: input.knowledgeOverview,
+        knowledgeProjectId: input.knowledgeProjectId,
+        knowledgeListingTruncated: input.knowledgeListingTruncated,
       });
     } catch (err: any) {
       // A refused overview fails the whole publication rather than degrading it.

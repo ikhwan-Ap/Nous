@@ -28,10 +28,6 @@ function makeValidManifest(opts: Partial<OrientationManifest> = {}): Orientation
   const rawJsonDigest = 'sha256:' + 'a'.repeat(64);
   const mdDigest = sha256(Buffer.from(md, 'utf8'));
 
-  // The knowledge summary is bound to the manifest's own project identity, so
-  // the default must follow an overridden projectId. A fixture whose summary
-  // named a different project would be testing the binding failure everywhere,
-  // rather than in the one test that means to.
   const projectId = opts.projectId ?? 'p-123';
 
   return {
@@ -53,7 +49,7 @@ function makeValidManifest(opts: Partial<OrientationManifest> = {}): Orientation
     // The bounded knowledge overview summary is part of the manifest contract.
     // A fixture that omitted it would be asserting against a manifest the
     // producer can no longer write.
-    knowledgeOverview: makeValidKnowledgeSummary({ projectId }),
+    knowledgeOverview: makeValidKnowledgeSummary(),
     ...opts,
   };
 }
@@ -68,13 +64,13 @@ function makeValidKnowledgeSummary(
 ): OrientationKnowledgeSummary {
   return {
     contractVersion: 'knowledge_overview/v1',
-    projectId: 'p-123',
     attention: 'review',
     consideredCount: 4,
     authoritativeCount: 3,
     degradedCount: 1,
     truncated: false,
     truncationReason: null,
+    listingTruncated: false,
     overviewDigest: 'sha256:' + 'c'.repeat(64),
     ...overrides,
   };
@@ -557,7 +553,7 @@ test('the hook accepts a bounded knowledge overview summary and delivers the pub
       markdownDigest: sha256(Buffer.from(mdContent, 'utf8')),
       projectId: 'hermes-proj',
       projectSlug: 'hermes',
-      knowledgeOverview: makeValidKnowledgeSummary({ projectId: 'hermes-proj' }),
+      knowledgeOverview: makeValidKnowledgeSummary(),
     });
 
     writeFileSync(join(viewsDir, 'current.json'), JSON.stringify(manifest), 'utf8');
@@ -601,14 +597,29 @@ test('an explicitly null knowledge overview is valid; an absent one is not', () 
   if (!absentRes.ok) assert.equal(absentRes.reason, 'invalid_schema');
 });
 
-test('a knowledge overview bound to another project fails the project binding', () => {
-  const foreign = makeValidManifest({
-    projectId: 'p-123',
-    knowledgeOverview: makeValidKnowledgeSummary({ projectId: 'some-other-project' }),
+test('the hook accepts a TEXT lifecycle project id without a durable knowledge UUID in the delivered summary', () => {
+  const manifest = makeValidManifest({
+    projectId: 'life-1',
+    knowledgeOverview: makeValidKnowledgeSummary(),
   });
-  const res = validateOrientationManifest(foreign, 'hermes');
+  const res = validateOrientationManifest(manifest, 'hermes');
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    // The scheduled worker validated the private UUID binding before publication.
+    // SessionStart stays DB-free and receives only counts/digest — never either
+    // the lifecycle TEXT key or the durable knowledge UUID inside the summary.
+    assert.equal(Object.hasOwn(res.manifest.knowledgeOverview!, 'projectId'), false);
+  }
+});
+
+test('a knowledge overview carrying any raw project identity fails closed', () => {
+  const leaked = {
+    ...makeValidKnowledgeSummary(),
+    projectId: 'some-other-project',
+  };
+  const res = validateOrientationManifest(makeValidManifest({ knowledgeOverview: leaked as any }), 'hermes');
   assert.equal(res.ok, false);
-  if (!res.ok) assert.equal(res.reason, 'project_mismatch');
+  if (!res.ok) assert.equal(res.reason, 'invalid_schema');
 });
 
 test('a malformed, unbounded, or internally inconsistent knowledge overview fails closed', () => {

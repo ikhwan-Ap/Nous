@@ -6,6 +6,7 @@ import {
   runLifecycleWorkerOnce,
   type LifecycleWorkerDeps,
 } from '../lifecycle-worker.js';
+import { buildKnowledgeOverview } from '../../lib/knowledge/knowledge-overview.js';
 
 type WorkerCall = { lane: string; input: Record<string, unknown> };
 
@@ -176,6 +177,10 @@ function deps(
         ? { ok: false, error: failures.knowledge_reconciliation as never }
         : { ok: true, status: 'ok', workUnits: 1, degraded: 0, truncated: false };
     },
+    // K4 default for the shared stub: no overview. It matches the resolver's own
+    // default-off behavior, so every existing lane assertion keeps describing
+    // exactly what an unconfigured deployment does.
+    resolveKnowledgeOverview: async () => null,
   };
 }
 
@@ -1535,4 +1540,107 @@ test('a degraded invalidation lane is visible in CLI stdout and keeps exit code 
   const lane = parsed.lanes.find((entry: { lane: string }) => entry.lane === 'invalidation');
   assert.equal(lane.status, 'degraded');
   assert.equal(lane.quarantined, 3);
+});
+
+// ============================================================
+// K4 — the orientation lane supplies a real bounded knowledge overview
+// ============================================================
+
+/**
+ * The seam these close. `projectPendingOrientation` has always ACCEPTED a
+ * precomputed overview, and both K4 producers were accepted and proven — but the
+ * lane never built one, so every live projection published
+ * `knowledgeOverview: null` no matter what the project knew. These tests pin the
+ * lane's half of the wiring: that a resolver is invoked with the lane's own
+ * trusted scope, that whatever it returns reaches the worker verbatim, and that
+ * a failure to produce one degrades to null rather than failing the lane.
+ */
+
+test('the orientation lane resolves a bounded knowledge overview and hands it to the worker', async () => {
+  const calls: WorkerCall[] = [];
+  const resolverCalls: Array<Record<string, unknown>> = [];
+  const overviewDeps = deps(calls);
+  // A GENUINE producer output, not a hand-shaped stand-in: the lane must carry
+  // the real contract value through untouched. The lane never inspects it, which
+  // is exactly the property under test.
+  const knowledgeProjectId = '11111111-2222-3333-4444-555555555555';
+  const built = buildKnowledgeOverview({ projectId: knowledgeProjectId, answers: [] });
+  assert.ok(built.ok);
+  const overview = built.value;
+  overviewDeps.resolveKnowledgeOverview = async (input) => {
+    resolverCalls.push(input as unknown as Record<string, unknown>);
+    return { overview, knowledgeProjectId, listingTruncated: false };
+  };
+
+  const result = await runLifecycleWorkerOnce({
+    databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo',
+    projectId: 'life-1',
+    registeredProjectSlug: 'nous',
+    lane: 'orientation_projection',
+    limit: 25,
+  }, overviewDeps);
+  assert.equal(result.ok, true);
+
+  // The resolver ran with the lane's OWN trusted scope — both identifier spaces,
+  // and the worker-scoped URL. Nothing here is caller-selected.
+  assert.equal(resolverCalls.length, 1);
+  assert.equal(resolverCalls[0].lifecycleProjectId, 'life-1');
+  assert.equal(resolverCalls[0].registeredProjectSlug, 'nous');
+  assert.equal(resolverCalls[0].databaseUrl, 'postgres://isolated-test');
+
+  // And the produced overview reached the worker verbatim.
+  const orientation = calls.find((c) => c.lane === 'orientation_projection');
+  assert.ok(orientation);
+  assert.equal(orientation!.input.knowledgeOverview, overview);
+  assert.equal(orientation!.input.knowledgeProjectId, knowledgeProjectId);
+  assert.equal(orientation!.input.knowledgeListingTruncated, false);
+});
+
+test('an overview resolver that returns null or throws still lets orientation publish', async () => {
+  const resolvers: Array<[string, () => Promise<unknown>]> = [
+    ['null', async () => null],
+    ['throwing', async () => { throw new Error('knowledge unavailable'); }],
+  ];
+
+  for (const [label, resolver] of resolvers) {
+    const calls: WorkerCall[] = [];
+    const overviewDeps = deps(calls);
+    overviewDeps.resolveKnowledgeOverview = resolver as never;
+
+    const result = await runLifecycleWorkerOnce({
+      databaseUrl: 'postgres://isolated-test',
+      nousRoot: 'D:/repo',
+      projectId: 'life-1',
+      registeredProjectSlug: 'nous',
+      lane: 'orientation_projection',
+      limit: 25,
+    }, overviewDeps);
+
+    // Orientation is lifecycle continuity and must not become unavailable
+    // because an OPTIONAL, non-authoritative knowledge summary could not be
+    // built. The lane publishes without it.
+    assert.equal(result.ok, true, 'a ' + label + ' overview resolver must not fail the lane');
+    const orientation = calls.find((c) => c.lane === 'orientation_projection');
+    assert.ok(orientation, 'the worker still ran for a ' + label + ' resolver');
+    assert.equal(
+      orientation!.input.knowledgeOverview ?? null,
+      null,
+      'a ' + label + ' resolver must yield no overview, never a partial one',
+    );
+  }
+});
+
+test('the orientation lane never lets a knowledge overview decide lifecycle scheduling', () => {
+  const src = readFileSync(new URL('../lifecycle-worker.ts', import.meta.url), 'utf8');
+  // The overview is an INPUT to a projection, never a gate. A lane that branched
+  // on attention would have turned a display word into scheduling authority.
+  for (const banned of ['attention', 'blocksAcceptance', 'usableState', 'authoritativeCount']) {
+    assert.equal(src.includes(banned), false, 'the lifecycle worker must not branch on ' + banned);
+  }
+  // The worker CLI must not build one itself either: the resolution belongs to
+  // the knowledge lane's own module, behind the dependency seam.
+  for (const banned of ['buildKnowledgeOverview', 'resolveProjectTruth', 'resolveCurrentKnowledge']) {
+    assert.equal(src.includes(banned), false, 'the lifecycle worker must not reference ' + banned);
+  }
 });
