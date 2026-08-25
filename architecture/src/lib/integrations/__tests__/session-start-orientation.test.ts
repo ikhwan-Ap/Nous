@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   loadOrientationManifest,
   validateOrientationManifest,
   formatOrientationContext,
   parseOrientationCliArgs,
   runSessionStartOrientationCli,
+  ORIENTATION_KNOWLEDGE_SUMMARY_KEYS,
+  ORIENTATION_KNOWLEDGE_ATTENTION_STATES,
+  ORIENTATION_KNOWLEDGE_TRUNCATION_REASONS,
+  ORIENTATION_KNOWLEDGE_CONTRACT,
+  type OrientationKnowledgeSummary,
   type OrientationManifest,
 } from '../session-start-orientation.js';
 
@@ -22,10 +28,16 @@ function makeValidManifest(opts: Partial<OrientationManifest> = {}): Orientation
   const rawJsonDigest = 'sha256:' + 'a'.repeat(64);
   const mdDigest = sha256(Buffer.from(md, 'utf8'));
 
+  // The knowledge summary is bound to the manifest's own project identity, so
+  // the default must follow an overridden projectId. A fixture whose summary
+  // named a different project would be testing the binding failure everywhere,
+  // rather than in the one test that means to.
+  const projectId = opts.projectId ?? 'p-123';
+
   return {
     schemaVersion: 'nous-orientation/v1',
     owner: 'nous:orientation-projection-worker',
-    projectId: 'p-123',
+    projectId,
     projectSlug: 'hermes',
     authorityGeneration: 1,
     checkpointSha: '0123456789abcdef0123456789abcdef01234567',
@@ -38,7 +50,33 @@ function makeValidManifest(opts: Partial<OrientationManifest> = {}): Orientation
     inputDigest: rawJsonDigest,
     markdownDigest: mdDigest,
     generatedAt: new Date().toISOString(),
+    // The bounded knowledge overview summary is part of the manifest contract.
+    // A fixture that omitted it would be asserting against a manifest the
+    // producer can no longer write.
+    knowledgeOverview: makeValidKnowledgeSummary({ projectId }),
     ...opts,
+  };
+}
+
+/**
+ * A bounded knowledge overview summary in the exact shape the orientation
+ * projection worker publishes: counts, one attention word, and a digest.
+ * Deliberately carries no record identity, statement, label, or key.
+ */
+function makeValidKnowledgeSummary(
+  overrides: Partial<OrientationKnowledgeSummary> = {},
+): OrientationKnowledgeSummary {
+  return {
+    contractVersion: 'knowledge_overview/v1',
+    projectId: 'p-123',
+    attention: 'review',
+    consideredCount: 4,
+    authoritativeCount: 3,
+    degradedCount: 1,
+    truncated: false,
+    truncationReason: null,
+    overviewDigest: 'sha256:' + 'c'.repeat(64),
+    ...overrides,
   };
 }
 
@@ -488,4 +526,195 @@ test('CLI: SessionStart with valid projection emits camelCase hook payload with 
       },
     });
   });
+});
+
+
+// ---------------------------------------------------------------------------
+// K4 — the SessionStart hook delivers a PRECOMPUTED bounded knowledge overview.
+//
+// NOUS_DEFINITION_OF_DONE.md K4 requires startup delivery to inject "only a
+// precomputed bounded orientation projection" performing "no evidence scan,
+// Graphify build, distillation, or model call". These tests hold the delivery
+// side to that: the summary is read, bounds-checked, and either delivered as
+// already-published bytes or replaced wholesale by the safe fallback.
+// ---------------------------------------------------------------------------
+
+test('the hook accepts a bounded knowledge overview summary and delivers the published markdown verbatim', () => {
+  withTempNousDir((testDir) => {
+    const viewsDir = join(testDir, 'projects', 'hermes', 'views', 'orientation');
+    mkdirSync(viewsDir, { recursive: true });
+
+    const mdContent = [
+      '# Current Orientation',
+      '',
+      '## Project Knowledge Overview',
+      '',
+      '- Attention: review',
+      '- Considered records: 4',
+      '',
+    ].join('\n');
+    const manifest = makeValidManifest({
+      markdownDigest: sha256(Buffer.from(mdContent, 'utf8')),
+      projectId: 'hermes-proj',
+      projectSlug: 'hermes',
+      knowledgeOverview: makeValidKnowledgeSummary({ projectId: 'hermes-proj' }),
+    });
+
+    writeFileSync(join(viewsDir, 'current.json'), JSON.stringify(manifest), 'utf8');
+    writeFileSync(join(viewsDir, 'current.md'), mdContent, 'utf8');
+
+    const result = loadOrientationManifest({
+      nousRoot: testDir,
+      projectSlug: 'hermes',
+      projectId: 'hermes-proj',
+    });
+
+    assert.equal(result.ok, true);
+    if (result.ok) {
+      assert.equal(result.manifest.knowledgeOverview?.attention, 'review');
+      assert.equal(result.manifest.knowledgeOverview?.consideredCount, 4);
+      // The hook delivers the bytes the worker published. It does not render,
+      // summarize, or re-derive anything of its own.
+      assert.equal(result.markdown, mdContent);
+      assert.deepEqual(formatOrientationContext(result), {
+        hookSpecificOutput: {
+          hookEventName: 'SessionStart',
+          additionalContext: mdContent,
+        },
+      });
+    }
+  });
+});
+
+test('an explicitly null knowledge overview is valid; an absent one is not', () => {
+  const none = makeValidManifest({ knowledgeOverview: null });
+  const nullRes = validateOrientationManifest(none, 'hermes');
+  assert.equal(nullRes.ok, true);
+
+  // Absent is refused rather than read as null: "no overview was projected" and
+  // "the field was stripped" are different facts, and a consumer that cannot
+  // tell them apart is being told the calmer of the two.
+  const absent: any = makeValidManifest();
+  delete absent.knowledgeOverview;
+  const absentRes = validateOrientationManifest(absent, 'hermes');
+  assert.equal(absentRes.ok, false);
+  if (!absentRes.ok) assert.equal(absentRes.reason, 'invalid_schema');
+});
+
+test('a knowledge overview bound to another project fails the project binding', () => {
+  const foreign = makeValidManifest({
+    projectId: 'p-123',
+    knowledgeOverview: makeValidKnowledgeSummary({ projectId: 'some-other-project' }),
+  });
+  const res = validateOrientationManifest(foreign, 'hermes');
+  assert.equal(res.ok, false);
+  if (!res.ok) assert.equal(res.reason, 'project_mismatch');
+});
+
+test('a malformed, unbounded, or internally inconsistent knowledge overview fails closed', () => {
+  const cases: Array<[string, unknown]> = [
+    ['wrong contract version', makeValidKnowledgeSummary({ contractVersion: 'knowledge_overview/v2' as any })],
+    ['off-vocabulary attention', makeValidKnowledgeSummary({ attention: 'fine' as any })],
+    ['off-vocabulary truncation reason', makeValidKnowledgeSummary({ truncated: true, truncationReason: 'because' as any })],
+    ['truncated without a reason', makeValidKnowledgeSummary({ truncated: true, truncationReason: null })],
+    ['a reason without truncation', makeValidKnowledgeSummary({ truncated: false, truncationReason: 'item_cap' })],
+    ['non-boolean truncated', makeValidKnowledgeSummary({ truncated: 'no' as any })],
+    ['negative count', makeValidKnowledgeSummary({ degradedCount: -1 })],
+    ['fractional count', makeValidKnowledgeSummary({ consideredCount: 4.5 })],
+    ['counts that do not reconcile', makeValidKnowledgeSummary({ degradedCount: 9 })],
+    ['a malformed digest', makeValidKnowledgeSummary({ overviewDigest: 'sha256:nothex' })],
+    ['an unprefixed digest', makeValidKnowledgeSummary({ overviewDigest: 'c'.repeat(64) })],
+    ['an extra key', { ...makeValidKnowledgeSummary(), extra: 'value' }],
+    ['an array', []],
+    ['a string', 'overview'],
+  ];
+
+  for (const [label, knowledgeOverview] of cases) {
+    const res = validateOrientationManifest(
+      makeValidManifest({ knowledgeOverview: knowledgeOverview as any }),
+      'hermes',
+    );
+    assert.equal(res.ok, false, 'expected refusal for ' + label);
+    if (!res.ok) assert.equal(res.reason, 'invalid_schema', 'wrong reason for ' + label);
+  }
+});
+
+test('a manifest whose knowledge overview is unusable yields the safe fallback, never a partial projection', () => {
+  withTempNousDir((testDir) => {
+    const viewsDir = join(testDir, 'projects', 'hermes', 'views', 'orientation');
+    mkdirSync(viewsDir, { recursive: true });
+
+    const mdContent = '# Orientation with a broken overview';
+    const manifest = makeValidManifest({
+      markdownDigest: sha256(Buffer.from(mdContent, 'utf8')),
+      projectSlug: 'hermes',
+      knowledgeOverview: makeValidKnowledgeSummary({ attention: 'everything is fine' as any }),
+    });
+    writeFileSync(join(viewsDir, 'current.json'), JSON.stringify(manifest), 'utf8');
+    writeFileSync(join(viewsDir, 'current.md'), mdContent, 'utf8');
+
+    const res = loadOrientationManifest({ nousRoot: testDir, projectSlug: 'hermes' });
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.reason, 'invalid_schema');
+      const formatted = formatOrientationContext(res);
+      const context = formatted.hookSpecificOutput!.additionalContext;
+      // The whole projection is replaced, not patched: no markdown, no counts,
+      // and no echo of the value that failed.
+      assert.equal(
+        context,
+        'orientation_invalid_schema: mutation authority not established, inspect live repository/lifecycle authority before mutation;',
+      );
+      assert.equal(context.includes('everything is fine'), false);
+      assert.equal(context.includes('Orientation with a broken overview'), false);
+    }
+  });
+});
+
+test('the hook vocabulary is the producer vocabulary, not a second copy that may drift', async () => {
+  // The hook duplicates these closed lists deliberately, so a SessionStart hook
+  // never loads the knowledge resolution graph to validate four words. The
+  // duplication is only safe while a test proves the copies are equal, and this
+  // is that test: it imports the producer HERE, where cost does not matter.
+  const producer = await import('../../knowledge/knowledge-overview.js');
+
+  assert.deepEqual(
+    [...ORIENTATION_KNOWLEDGE_ATTENTION_STATES],
+    [...producer.OVERVIEW_ATTENTION_STATES],
+  );
+  assert.deepEqual(
+    [...ORIENTATION_KNOWLEDGE_TRUNCATION_REASONS],
+    [...producer.OVERVIEW_TRUNCATION_REASONS],
+  );
+  assert.equal(ORIENTATION_KNOWLEDGE_CONTRACT, producer.K4_KNOWLEDGE_OVERVIEW_CONTRACT);
+
+  // And the delivered summary is strictly narrower than the producer's own
+  // surface: no items, no degraded groups, no record identity of any kind.
+  for (const key of ORIENTATION_KNOWLEDGE_SUMMARY_KEYS) {
+    assert.equal(
+      ['items', 'degraded'].includes(key),
+      false,
+      'the delivered summary must not carry ' + key,
+    );
+  }
+});
+
+test('the SessionStart hook performs no evidence scan, resolution, distillation, or model call', () => {
+  const source = readFileSync(
+    fileURLToPath(new URL('../session-start-orientation.ts', import.meta.url)),
+    'utf8',
+  );
+  for (const banned of [
+    "from 'pg'",
+    'resolveProjectTruth',
+    'resolveCurrentKnowledge',
+    'buildKnowledgeOverview',
+    'knowledge-overview.js',
+    'withNousEventClient',
+    'readdirSync',
+    'spawnSync',
+    'fetch(',
+  ]) {
+    assert.equal(source.includes(banned), false, 'the SessionStart hook must not reference ' + banned);
+  }
 });

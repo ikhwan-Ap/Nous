@@ -37,6 +37,67 @@ const NOUS_POINTER_RE = /^nous:\/\/[a-zA-Z0-9_./:-]{1,200}$/;
 
 export type OrientationState = 'active' | 'blocked' | 'unknown';
 
+/**
+ * K4 — the bounded knowledge overview summary carried in the manifest.
+ *
+ * `NOUS_DEFINITION_OF_DONE.md` K4 requires adapter startup delivery to inject
+ * "only a precomputed bounded orientation projection" that performs "no
+ * evidence scan, Graphify build, distillation, or model call". This worker
+ * therefore never RESOLVES or BUILDS an overview: a caller that already holds
+ * one — produced by the pure K4 overview projection, somewhere that can afford
+ * the work — hands it in, and the worker folds a strictly narrower summary of it
+ * into the manifest, the input digest, and the published markdown.
+ *
+ * WHAT CROSSES, AND WHAT DOES NOT
+ *
+ * `items` and `degraded` are deliberately ABSENT. The producer's items already
+ * carry only metadata, but an orientation manifest is delivered verbatim into a
+ * session at startup, and a list of context ids, knowledge kinds, and local keys
+ * is a corpus rather than an orientation. What a reader needs at startup is: how
+ * much was considered, how much of it is authoritative, how much is degraded,
+ * one word for how bad the worst case is, and a digest that identifies exactly
+ * which overview produced those numbers. That is this type.
+ *
+ * NOT A SECOND AUTHORITY
+ *
+ * `attention` is a DISPLAY word derived upstream from K4 outcomes, which are
+ * themselves a collapse of K3's `usableState`. It decides nothing here: the
+ * lifecycle `state`, `mutationAllowed`, `blockerCodes`, `activeLane`, and
+ * `nextSafeAction` are E5's verdicts and are computed without ever reading this
+ * summary. A `blocked` knowledge overview cannot block lifecycle work, and a
+ * calm one cannot unblock it.
+ */
+export const ORIENTATION_KNOWLEDGE_CONTRACT = 'knowledge_overview/v1' as const;
+
+/** Mirrors `OVERVIEW_ATTENTION_STATES`; equality is asserted by the hook suite. */
+export const ORIENTATION_KNOWLEDGE_ATTENTION_STATES = ['none', 'review', 'reconcile', 'blocked'] as const;
+export type OrientationKnowledgeAttention = (typeof ORIENTATION_KNOWLEDGE_ATTENTION_STATES)[number];
+
+/** Mirrors `OVERVIEW_TRUNCATION_REASONS`; equality is asserted by the hook suite. */
+export const ORIENTATION_KNOWLEDGE_TRUNCATION_REASONS = ['item_cap', 'byte_cap'] as const;
+export type OrientationKnowledgeTruncationReason = (typeof ORIENTATION_KNOWLEDGE_TRUNCATION_REASONS)[number];
+
+/** The EXACT serialized surface, frozen. Asserted both ways by the suite. */
+export const ORIENTATION_KNOWLEDGE_SUMMARY_KEYS = [
+  'contractVersion', 'projectId', 'attention',
+  'consideredCount', 'authoritativeCount', 'degradedCount',
+  'truncated', 'truncationReason', 'overviewDigest',
+] as const;
+export type OrientationKnowledgeSummaryKey = (typeof ORIENTATION_KNOWLEDGE_SUMMARY_KEYS)[number];
+
+export type OrientationKnowledgeSummary = {
+  contractVersion: typeof ORIENTATION_KNOWLEDGE_CONTRACT;
+  projectId: string;
+  attention: OrientationKnowledgeAttention;
+  consideredCount: number;
+  authoritativeCount: number;
+  degradedCount: number;
+  truncated: boolean;
+  truncationReason: OrientationKnowledgeTruncationReason | null;
+  /** Fingerprint of the accepted overview body. A digest is not the thing it fingerprints. */
+  overviewDigest: string;
+};
+
 export type OrientationManifest = {
   schemaVersion: 'nous-orientation/v1';
   owner: 'nous:orientation-projection-worker';
@@ -50,6 +111,8 @@ export type OrientationManifest = {
   nextSafeAction: string;
   mutationAllowed: boolean;
   evidencePointers: string[];
+  /** Null when no overview was projected. Never absent — see the hook validator. */
+  knowledgeOverview: OrientationKnowledgeSummary | null;
   inputDigest: string;
   markdownDigest: string;
   generatedAt: string;
@@ -62,6 +125,15 @@ export type OrientationWorkerInput = {
   databaseUrl?: string;
   client?: QueryClient;
   now?: () => Date;
+  /**
+   * An ALREADY-BUILT bounded knowledge overview, or nothing.
+   *
+   * Typed `unknown` on purpose: the worker validates the shape itself rather
+   * than trusting a compile-time type it cannot enforce at runtime, and typing
+   * it as the producer's `KnowledgeOverview` would require importing the
+   * knowledge resolution graph into the lifecycle worker for no runtime gain.
+   */
+  knowledgeOverview?: unknown;
 };
 
 export type OrientationWorkerResult =
@@ -102,6 +174,157 @@ export function extractCheckpointSha(checkpoint: Record<string, unknown> | undef
 }
 
 /**
+ * Every field the producer's `KnowledgeOverview` serializes, in its own order.
+ *
+ * Named here rather than imported so a SessionStart-adjacent module never pulls
+ * in the knowledge resolution graph. The list is checked EXACTLY — an overview
+ * carrying an unknown key is refused rather than trimmed, because an unexpected
+ * key is either a contract this code has not been taught or an injected one.
+ */
+const OVERVIEW_BODY_KEYS = [
+  'contractVersion', 'projectId', 'items', 'degraded', 'attention',
+  'consideredCount', 'authoritativeCount', 'degradedCount',
+  'truncated', 'truncationReason',
+] as const;
+
+/**
+ * The producer's own scan ceiling, mirrored. Duplicated for the same reason as
+ * the vocabularies above; the hook suite proves the copies agree.
+ */
+const OVERVIEW_ANSWER_CEILING = 4_096;
+const OVERVIEW_BODY_MAX_BYTES = 16 * 1024;
+
+const KNOWLEDGE_ATTENTION_SET = new Set<string>(ORIENTATION_KNOWLEDGE_ATTENTION_STATES);
+const KNOWLEDGE_TRUNCATION_SET = new Set<string>(ORIENTATION_KNOWLEDGE_TRUNCATION_REASONS);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function isCount(value: unknown, max: number): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max;
+}
+
+/**
+ * Refuse a supplied knowledge overview.
+ *
+ * One opaque code for every failure: a caller learns that the overview was
+ * refused, never which probe rejected which field. Declared as a function with
+ * an explicit `never` return so the checks below narrow their operands through
+ * it — an arrow constant would not, and every value after a guard would stay
+ * `unknown`.
+ */
+function refuseKnowledgeOverview(): never {
+  throw new Error('orientation_knowledge_overview_invalid');
+}
+
+/**
+ * Accept a precomputed bounded knowledge overview, or refuse it outright.
+ *
+ * THROWS rather than degrading. Every other input to this function comes from
+ * PostgreSQL under this worker's own queries; the overview is the one value a
+ * CALLER supplies, so it is the one value that can be wrong in a way the worker
+ * did not cause. A malformed overview is a broken producer, and publishing
+ * orientation with the bad part quietly dropped would serve a projection whose
+ * numbers no longer describe any real overview. The worker's caller turns the
+ * throw into `orientation_knowledge_overview_invalid` and publishes nothing.
+ *
+ * Four independent things are checked, and all must hold:
+ *
+ *   SHAPE     exactly the producer's keys, no more and no fewer, on a plain
+ *             object. A prototype-backed object could satisfy the schema from
+ *             its prototype while owning nothing.
+ *   BINDING   the overview's project identity must equal the manifest's. An
+ *             orientation built from another project's knowledge is precisely
+ *             the cross-project leak this binding exists to refuse.
+ *   BOUNDS    counts are safe non-negative integers within the producer's own
+ *             answer ceiling, they reconcile
+ *             (`authoritative + degraded === considered`), the truncation flag
+ *             and reason agree in both directions, and the serialized body is
+ *             within the producer's byte cap. A body past the cap was never
+ *             produced by the bounded projection.
+ *   VOCABULARY `attention` and `truncationReason` are closed sets, checked
+ *             against the copies above.
+ */
+export function summarizeKnowledgeOverview(
+  overview: unknown,
+  projectId: string,
+): OrientationKnowledgeSummary {
+  if (!isPlainRecord(overview)) refuseKnowledgeOverview();
+  const body: Record<string, unknown> = overview;
+
+  // Exactly the producer's keys — asserted both ways.
+  const ownKeys = Object.keys(body);
+  if (ownKeys.length !== OVERVIEW_BODY_KEYS.length) refuseKnowledgeOverview();
+  for (const key of OVERVIEW_BODY_KEYS) {
+    if (!Object.hasOwn(body, key)) refuseKnowledgeOverview();
+  }
+
+  if (body.contractVersion !== ORIENTATION_KNOWLEDGE_CONTRACT) refuseKnowledgeOverview();
+
+  // The project binding. Compared to the manifest's own project identity, so a
+  // foreign overview can never be published under this project's orientation.
+  if (typeof body.projectId !== 'string' || body.projectId !== projectId) refuseKnowledgeOverview();
+
+  // The producer emits arrays here. They do not cross into the manifest, but an
+  // overview whose `items` is not an array was not built by the producer.
+  if (!Array.isArray(body.items) || !Array.isArray(body.degraded)) refuseKnowledgeOverview();
+
+  const attention = body.attention;
+  if (typeof attention !== 'string' || !KNOWLEDGE_ATTENTION_SET.has(attention)) refuseKnowledgeOverview();
+
+  const consideredCount = body.consideredCount;
+  const authoritativeCount = body.authoritativeCount;
+  const degradedCount = body.degradedCount;
+  if (
+    !isCount(consideredCount, OVERVIEW_ANSWER_CEILING)
+    || !isCount(authoritativeCount, OVERVIEW_ANSWER_CEILING)
+    || !isCount(degradedCount, OVERVIEW_ANSWER_CEILING)
+  ) refuseKnowledgeOverview();
+  // The producer's own post-condition, re-checked here rather than trusted:
+  // counts that do not reconcile describe no real scan.
+  if ((authoritativeCount as number) + (degradedCount as number) !== consideredCount) refuseKnowledgeOverview();
+
+  const truncated = body.truncated;
+  const truncationReason = body.truncationReason;
+  if (typeof truncated !== 'boolean') refuseKnowledgeOverview();
+  if (truncated) {
+    if (typeof truncationReason !== 'string' || !KNOWLEDGE_TRUNCATION_SET.has(truncationReason)) refuseKnowledgeOverview();
+  } else if (truncationReason !== null) {
+    // A reason without truncation is an inconsistent body, not a harmless extra.
+    refuseKnowledgeOverview();
+  }
+
+  // The byte cap is enforced on the SERIALIZED body, which is what the producer
+  // capped. `JSON.stringify` can also throw on a circular structure; that is a
+  // refusal too, not a crash escaping into the publish path.
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(body) ?? '';
+  } catch {
+    return refuseKnowledgeOverview();
+  }
+  if (!serialized || Buffer.byteLength(serialized, 'utf8') > OVERVIEW_BODY_MAX_BYTES) refuseKnowledgeOverview();
+
+  return {
+    contractVersion: ORIENTATION_KNOWLEDGE_CONTRACT,
+    projectId: body.projectId as string,
+    attention: attention as OrientationKnowledgeAttention,
+    consideredCount: consideredCount as number,
+    authoritativeCount: authoritativeCount as number,
+    degradedCount: degradedCount as number,
+    truncated,
+    truncationReason: (truncated ? truncationReason : null) as OrientationKnowledgeTruncationReason | null,
+    // The digest is taken over the ACCEPTED body, so it identifies exactly the
+    // overview these numbers came from. A fixed-width fingerprint is metadata;
+    // the text it fingerprints never crosses.
+    overviewDigest: sha256Prefixed(Buffer.from(serialized, 'utf8')),
+  };
+}
+
+/**
  * Pure deterministic derivation of canonical manifest and markdown from authoritative DB state.
  * No LLM, no raw prompt/transcript persistence, bounded output.
  * Dynamic decision rationales are omitted (IDs only) to prevent untrusted prompt injections.
@@ -113,12 +336,20 @@ export function deriveOrientationContent(params: {
   decisions: Array<Record<string, unknown>>;
   checkpoints: Array<Record<string, unknown>>;
   generatedAt?: string;
+  /** A precomputed bounded overview, already built elsewhere. Never resolved here. */
+  knowledgeOverview?: unknown;
 }): {
   manifest: OrientationManifest;
   markdown: string;
   canonicalInputs: Record<string, unknown>;
 } {
   const { projectId, projectSlug, projectionState, decisions, checkpoints } = params;
+
+  // Refused before any lifecycle derivation runs: a bad overview must not
+  // produce a half-built manifest, and the throw propagates to the worker.
+  const knowledgeOverview = params.knowledgeOverview === undefined || params.knowledgeOverview === null
+    ? null
+    : summarizeKnowledgeOverview(params.knowledgeOverview, projectId);
 
   let state: OrientationState = 'unknown';
   let authorityGeneration = 0;
@@ -196,6 +427,12 @@ export function deriveOrientationContent(params: {
     // Checkpoint identity is part of the input: two different checkpoints that
     // happen to name the same revision are different authority states.
     checkpointId: checkpointId || null,
+    // The overview is a real input, so it is inside the digest. Leaving it out
+    // would let a project whose knowledge went from calm to blocked dedupe as
+    // unchanged and keep serving the calmer projection until something else
+    // moved. The summary is used rather than the body: the digest it carries
+    // already distinguishes any two different overviews.
+    knowledgeOverview,
     lastEventId: projectionState.lastEventId ?? '0',
   };
 
@@ -241,6 +478,31 @@ export function deriveOrientationContent(params: {
     mdLines.push('');
   }
 
+  // The knowledge overview, rendered as counts and one attention word.
+  //
+  // The hook injects the MARKDOWN, not the manifest, so a summary that appeared
+  // only in `current.json` would never reach a session. Every value here is
+  // already in the manifest; nothing is derived a second time.
+  mdLines.push('## Project Knowledge Overview\n');
+  if (knowledgeOverview) {
+    mdLines.push(`- Attention: \`${knowledgeOverview.attention}\``);
+    mdLines.push(`- Considered records: \`${knowledgeOverview.consideredCount}\``);
+    mdLines.push(`- Authoritative records: \`${knowledgeOverview.authoritativeCount}\``);
+    mdLines.push(`- Degraded records: \`${knowledgeOverview.degradedCount}\``);
+    mdLines.push(`- Truncated: \`${knowledgeOverview.truncated}\`${
+      knowledgeOverview.truncationReason ? ` (\`${knowledgeOverview.truncationReason}\`)` : ''
+    }`);
+    mdLines.push(`- Overview digest: \`${knowledgeOverview.overviewDigest}\``);
+    mdLines.push('');
+    mdLines.push(
+      '_This overview is a bounded non-authoritative projection of already-published project knowledge. '
+      + 'It establishes no PASS, ratifies nothing, and never widens permission — revalidate with live repository and lifecycle authority._',
+    );
+  } else {
+    mdLines.push('- No bounded knowledge overview projected');
+  }
+  mdLines.push('');
+
   mdLines.push('## Continuity Checkpoint\n');
   if (checkpoints[0]) {
     mdLines.push(`- Latest checkpoint: \`${checkpointId}\``);
@@ -275,6 +537,9 @@ export function deriveOrientationContent(params: {
     nextSafeAction,
     mutationAllowed,
     evidencePointers,
+    // Always present, explicitly null when absent: a consumer must be able to
+    // tell "no overview was projected" from "the field was stripped".
+    knowledgeOverview,
     inputDigest,
     markdownDigest,
     generatedAt,
@@ -745,8 +1010,16 @@ async function runWithClient(input: OrientationWorkerInput, client: QueryClient)
         decisions,
         checkpoints,
         generatedAt,
+        // Already built by the caller. The worker resolves nothing here: this is
+        // the K4 "precomputed" requirement, enforced by the absence of any
+        // resolution call rather than by a comment.
+        knowledgeOverview: input.knowledgeOverview,
       });
     } catch (err: any) {
+      // A refused overview fails the whole publication rather than degrading it.
+      // Nothing has been staged or renamed at this point, so no partial
+      // projection can survive, and the advisory lock is still released by the
+      // enclosing `finally`.
       return { ok: false, error: err?.message || 'orientation_derivation_failed', workUnits: 0 };
     }
 
