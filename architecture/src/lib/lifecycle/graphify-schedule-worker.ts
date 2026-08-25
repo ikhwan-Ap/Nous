@@ -84,6 +84,7 @@ const STABLE_PREPARE_ERRORS = new Set([
   'graphify_prepare_failed',
   'graphify_prepare_timeout_terminated',
   'graphify_prepare_missing_output',
+  'graphify_prepare_cluster_failed',
   'graphify_prepare_tojson_failed',
   'graphify_worker_spawn_failed',
   'graphify_package_missing',

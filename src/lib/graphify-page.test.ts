@@ -6,9 +6,13 @@ import {
   DASH,
   activateDisabled,
   buildGraphifyModel,
+  communityMembers,
   focusNeighborhood,
   graphElements,
+  graphFocusNavigationCrumbs,
+  graphFocusNavigationTrail,
   graphFocusTrail,
+  graphFocusTrailFromCrumbs,
   graphLegend,
   graphSummary,
   kindStyle,
@@ -35,6 +39,7 @@ const viewDto = (over: Partial<GraphifyViewDto> = {}): GraphifyViewDto => ({
   ],
   edges: [{ id: 'e1', source: 'a', target: 'b', kind: 'imports' }],
   truncated: { nodes: 0, edges: 0 },
+  communities: { total: 0, items: [], truncated: 0, omitted: 0, membershipComplete: true },
   mayTreatAsPassProof: false,
   ...over,
 });
@@ -396,6 +401,34 @@ const connectedDto = (over: Partial<GraphifyViewDto> = {}): GraphifyViewDto =>
     ...over,
   });
 
+/**
+ * The connected graph plus verified community membership. `util` shares
+ * community 7 with `server`/`http` but has NO published edge to `http`, so it is
+ * exactly the case where a verified member transition and the adjacency rule
+ * disagree.
+ */
+const clusteredDto = (over: Partial<GraphifyViewDto> = {}): GraphifyViewDto =>
+  connectedDto({
+    nodes: [
+      { id: 'server', label: 'server.js', kind: 'entry', community: 7 },
+      { id: 'http', label: 'http.js', kind: 'module', community: 7 },
+      { id: 'router', label: 'router.js', kind: 'module', community: 9 },
+      { id: 'logger', label: 'logger.js', kind: 'module', community: 9 },
+      { id: 'util', label: 'util.ts', kind: 'module', community: 7 },
+    ],
+    communities: {
+      total: 2,
+      items: [
+        { id: 7, label: 'Runtime', size: 3, present: 3 },
+        { id: 9, label: 'Support', size: 2, present: 2 },
+      ],
+      truncated: 0,
+      omitted: 0,
+      membershipComplete: true,
+    },
+    ...over,
+  });
+
 test('a focused node exposes its typed direct edges as connections, never as children', () => {
   const view = connectedDto();
   const conns = nodeConnections(view, 'server');
@@ -430,6 +463,292 @@ test('contents stays empty until the DTO publishes an explicit verified hierarch
     edges: [{ id: 'c1', source: 'server', target: 'http', kind: 'contains' }],
   });
   assert.deepEqual(nodeContents(misleading, 'server'), []);
+});
+
+test('community contents lists only DTO-verified complete membership', () => {
+  const complete = connectedDto({
+    nodes: [
+      { id: 'server', label: 'server.js', kind: 'entry', community: 7 },
+      { id: 'http', label: 'http.js', kind: 'module', community: 7 },
+      { id: 'router', label: 'router.js', kind: 'module', community: 9 },
+    ],
+    edges: [],
+    communities: {
+      total: 2,
+      items: [
+        { id: 7, label: 'Server', size: 2, present: 2 },
+        { id: 9, label: null, size: 1, present: 1 },
+      ],
+      truncated: 0,
+      omitted: 0,
+      membershipComplete: true,
+    },
+  });
+
+  assert.deepEqual(
+    communityMembers(complete, 7).map((node) => node.id),
+    ['http', 'server'],
+    'members come from the published numeric community ids and sort deterministically',
+  );
+  assert.deepEqual(communityMembers(complete, 9).map((node) => node.id), ['router']);
+  assert.deepEqual(
+    nodeContents(complete, 'server').map((node) => node.id),
+    ['http'],
+    'a node Contents panel shows only its other verified community members',
+  );
+
+  // The payload knows one community is only partial. Even though it carries a
+  // node tagged with the id, treating that as a Contents list would make a
+  // truncated payload masquerade as the full cluster.
+  const partial = connectedDto({
+    nodes: [{ id: 'server', label: 'server.js', kind: 'entry', community: 7 }],
+    edges: [],
+    communities: {
+      total: 1,
+      items: [{ id: 7, label: 'Server', size: 2, present: 1 }],
+      truncated: 0,
+      omitted: 1,
+      membershipComplete: false,
+    },
+  });
+  assert.deepEqual(communityMembers(partial, 7), [],
+    'Contents stays unavailable when the bounded payload cannot prove every member');
+
+  // The DTO must agree with itself: an incorrect present count is not a licence
+  // to invent a member list from nodes alone.
+  const inconsistent = { ...complete, communities: {
+    ...complete.communities,
+    items: [{ id: 7, label: 'Server', size: 3, present: 3 }],
+  } };
+  assert.deepEqual(communityMembers(inconsistent, 7), [],
+    'membership needs matching DTO count and actual rendered nodes');
+});
+
+test('a verified cluster-member drill-down preserves the existing focus breadcrumb without inventing an edge', () => {
+  const view = connectedDto({
+    nodes: [
+      { id: 'server', label: 'server.js', kind: 'entry', community: 7 },
+      { id: 'http', label: 'http.js', kind: 'module', community: 7 },
+      { id: 'router', label: 'router.js', kind: 'module', community: 9 },
+      { id: 'logger', label: 'logger.js', kind: 'module', community: 9 },
+      { id: 'util', label: 'util.ts', kind: 'module', community: 7 },
+    ],
+    communities: {
+      total: 2,
+      items: [
+        { id: 7, label: 'Runtime', size: 3, present: 3 },
+        { id: 9, label: 'Support', size: 2, present: 2 },
+      ],
+      truncated: 0,
+      omitted: 0,
+      membershipComplete: true,
+    },
+  });
+
+  // `http` and `util` are not adjacent in the published edge set. An ordinary
+  // node jump rightly starts over, but a click from the verified Runtime
+  // community Contents is a distinct, explicitly recorded navigation relation.
+  assert.deepEqual(
+    graphFocusNavigationTrail(view, ['server', 'http'], 'util', { kind: 'community-member', communityId: 7 })
+      .map((node) => node.id),
+    ['server', 'http', 'util'],
+    'a verified cluster member retains the operator’s existing breadcrumb',
+  );
+  assert.deepEqual(
+    graphFocusNavigationTrail(view, ['server', 'http'], 'util', 'edge').map((node) => node.id),
+    ['util'],
+    'ordinary non-adjacent canvas navigation remains a fresh trail',
+  );
+
+  // An id that is not a verified member cannot use the exceptional transition.
+  assert.deepEqual(
+    graphFocusNavigationTrail(view, ['server', 'http'], 'router', { kind: 'community-member', communityId: 7 })
+      .map((node) => node.id),
+    ['server', 'http'],
+    'the preserved transition cannot be used to claim unrelated membership',
+  );
+});
+
+test('a stored verified member transition survives the render-time trail reduction', () => {
+  const view = clusteredDto();
+
+  // The component does not render what a click computed: it stores focus state
+  // and re-reduces it on EVERY render. The defect was that the stored verified
+  // community transition was normalized away by the adjacency-only reducer the
+  // next time the component rendered, so the breadcrumb silently collapsed to a
+  // single crumb without the operator navigating anywhere.
+  const stored = graphFocusNavigationCrumbs(
+    view, [], 'server', 'edge',
+  );
+  const walked = graphFocusNavigationCrumbs(view, stored, 'http', 'edge');
+  const jumped = graphFocusNavigationCrumbs(
+    view, walked, 'util', { kind: 'community-member', communityId: 7 },
+  );
+
+  assert.deepEqual(
+    graphFocusTrailFromCrumbs(view, jumped).map((node) => node.id),
+    ['server', 'http', 'util'],
+    'a verified member crumb must survive re-reduction at render time',
+  );
+
+  // Idempotent: rendering repeatedly must not erode the trail one crumb at a
+  // time. A reducer that is only correct on its first application is not a fix.
+  for (let i = 0; i < 5; i++) {
+    assert.deepEqual(
+      graphFocusTrailFromCrumbs(view, jumped).map((node) => node.id),
+      ['server', 'http', 'util'],
+      `re-reduction must be stable across renders (pass ${i + 1})`,
+    );
+  }
+});
+
+test('render-time reduction still resets ordinary non-adjacent jumps and invents no hierarchy', () => {
+  const view = clusteredDto();
+  const seed = graphFocusNavigationCrumbs(
+    view,
+    graphFocusNavigationCrumbs(view, [], 'server', 'edge'),
+    'http',
+    'edge',
+  );
+
+  // The exception is scoped to the verified relation. An ordinary jump to a node
+  // sharing no published edge must still start a fresh trail.
+  const plain = graphFocusNavigationCrumbs(view, seed, 'util', 'edge');
+  assert.deepEqual(
+    graphFocusTrailFromCrumbs(view, plain).map((node) => node.id),
+    ['util'],
+    'ordinary non-adjacent navigation must still reset after re-reduction',
+  );
+
+  // Membership is not a licence to claim an arbitrary target: `router` is in
+  // community 9, so a community-7 member transition cannot retain the trail.
+  const unrelated = graphFocusNavigationCrumbs(
+    view, seed, 'router', { kind: 'community-member', communityId: 7 },
+  );
+  assert.deepEqual(
+    graphFocusTrailFromCrumbs(view, unrelated).map((node) => node.id),
+    ['server', 'http'],
+    'an unverified membership claim must not rewrite the trail',
+  );
+
+  // A crumb is never a parent. The retained trail proves visitation order only,
+  // so Contents must stay derived from verified membership, not from the trail.
+  assert.deepEqual(
+    nodeContents(view, 'http').map((node) => node.id),
+    ['server', 'util'],
+    'contents stays community-derived and is unaffected by breadcrumb retention',
+  );
+});
+
+test('a republished payload cannot keep a member crumb that is no longer verified', () => {
+  const view = clusteredDto();
+  const crumbs = graphFocusNavigationCrumbs(
+    view,
+    graphFocusNavigationCrumbs(
+      view, graphFocusNavigationCrumbs(view, [], 'server', 'edge'), 'http', 'edge',
+    ),
+    'util',
+    { kind: 'community-member', communityId: 7 },
+  );
+
+  // Re-reduction on render exists because a republish can invalidate crumbs that
+  // were legal when stored. Membership that the new payload cannot prove must
+  // fail closed to the adjacency rule rather than persisting a stale claim.
+  const republished = clusteredDto({
+    communities: {
+      total: 2,
+      items: [
+        { id: 7, label: 'Runtime', size: 4, present: 3 },
+        { id: 9, label: 'Support', size: 2, present: 2 },
+      ],
+      truncated: 0,
+      omitted: 1,
+      membershipComplete: false,
+    },
+  });
+
+  assert.deepEqual(
+    graphFocusTrailFromCrumbs(republished, crumbs).map((node) => node.id),
+    ['util'],
+    'an unprovable membership crumb must fall back to the adjacency rule',
+  );
+
+  // A node dropped by the republish is not rendered as a phantom crumb.
+  const dropped = clusteredDto({
+    nodes: [
+      { id: 'server', label: 'server.js', kind: 'entry', community: 7 },
+      { id: 'http', label: 'http.js', kind: 'module', community: 7 },
+    ],
+    communities: {
+      total: 1,
+      items: [{ id: 7, label: 'Runtime', size: 2, present: 2 }],
+      truncated: 0,
+      omitted: 0,
+      membershipComplete: true,
+    },
+  });
+  assert.deepEqual(
+    graphFocusTrailFromCrumbs(dropped, crumbs).map((node) => node.id),
+    ['server', 'http'],
+    'ids absent from the republished payload are dropped, not rendered',
+  );
+});
+
+test('stored crumbs stay bounded by the graph, never by the click count', () => {
+  const view = clusteredDto();
+  let crumbs = graphFocusNavigationCrumbs(view, [], 'server', 'edge');
+
+  // Fifty taps on one verified member is still one crumb: the cap must survive
+  // the new relation-carrying state exactly as it did for bare ids.
+  for (let i = 0; i < 50; i++) {
+    crumbs = graphFocusNavigationCrumbs(
+      view, crumbs, 'util', { kind: 'community-member', communityId: 7 },
+    );
+  }
+  assert.ok(
+    crumbs.length <= view.nodes.length,
+    `crumbs must stay bounded by the node count, got ${crumbs.length}`,
+  );
+  assert.deepEqual(
+    graphFocusTrailFromCrumbs(view, crumbs).map((node) => node.id),
+    ['server', 'util'],
+    'repeat member taps collapse to a single crumb',
+  );
+
+  // Oscillating between two verified members must not accumulate either.
+  for (let i = 0; i < 50; i++) {
+    crumbs = graphFocusNavigationCrumbs(
+      view, crumbs, i % 2 === 0 ? 'http' : 'util',
+      { kind: 'community-member', communityId: 7 },
+    );
+  }
+  assert.ok(crumbs.length <= view.nodes.length,
+    `oscillation must stay bounded, got ${crumbs.length}`);
+});
+
+test('the graph view stores the transition relation, not a bare id list', () => {
+  const source = readGraphView();
+  // The defect's root cause: state was a bare string[], so the render-time
+  // reducer could not tell a verified member transition from an ordinary jump
+  // and re-derived adjacency for both.
+  assert.match(source, /graphFocusTrailFromCrumbs/,
+    'the rendered trail must be reduced from relation-carrying crumbs');
+  assert.doesNotMatch(source, /graphFocusTrail\(view,\s*focusIds\)/,
+    'the render must not re-reduce bare ids through the adjacency-only helper');
+  // The bare-id helpers discard the relation, which is what let the render-time
+  // reduction erase a verified transition. The component must not reach for them
+  // again: their return value cannot answer "how was this crumb reached?".
+  assert.doesNotMatch(source, /graphFocusNavigationTrail/,
+    'the component must store crumbs, not a relation-less id trail');
+});
+
+test('the graph view exposes community Contents only through verified membership', () => {
+  const source = readGraphView();
+  assert.match(source, /communityMembers/, 'the canvas must resolve community members through the model');
+  assert.match(source, /Verified membership/, 'the visible Contents surface must explain its proof boundary');
+  assert.match(source, /community-member/, 'member clicks must use their explicit non-edge transition');
+  assert.match(source, /Community/, 'communities need a textual entry point, not canvas color alone');
+  assert.doesNotMatch(source, /community_name/, 'the frontend must not consume unbounded raw producer fields');
 });
 
 test('the graph view offers Connections and Contents modes with a truthful empty and a way back', () => {
@@ -652,9 +971,9 @@ test('the graph view stores the reduced trail, never raw click history', () => {
   // State must be seeded from the model's reduction on every selection path, so
   // the retained array is bounded by the graph, not by how many times a person
   // clicked. A raw append (`[...ids, x]`) would grow without limit.
-  assert.doesNotMatch(source, /\[\s*\.\.\.\s*(ids|focusIds)\s*,/,
+  assert.doesNotMatch(source, /\[\s*\.\.\.\s*(ids|focusIds|crumbs|focusCrumbs)\s*,/,
     'selection must not append raw click history to state');
-  assert.match(source, /focusTrailIds|reduceTrail|graphFocusTrail\(/,
+  assert.match(source, /focusTrailIds|reduceTrail|graphFocusTrail\(|graphFocusNavigationCrumbs\(/,
     'state must be reduced through the model helper');
 
   // One helper owns every focus entry point (canvas tap, peer, crumb).

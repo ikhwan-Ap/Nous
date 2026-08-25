@@ -7,14 +7,17 @@ import cytoscape from 'cytoscape';
 import { MaterialSymbol } from '@/components/shared/MaterialSymbol';
 import { SolidBadge } from '@/components/shared/SolidBadge';
 import {
+  communityMembers,
   focusNeighborhood,
   graphElements,
-  graphFocusTrail,
+  graphFocusNavigationCrumbs,
+  graphFocusTrailFromCrumbs,
   graphLegend,
   graphSummary,
   kindStyle,
   nodeContents,
   nodeSelection,
+  type FocusCrumb,
   type GraphifyViewDto,
   type GraphifyViewNode,
   type NodeSelection,
@@ -50,8 +53,15 @@ export function GraphView({
   // The REDUCED focus trail, not click history. Every entry point writes through
   // the model, so what is retained is bounded by the graph itself: fifty taps on
   // one node remain one crumb, and the array can never exceed the node count.
-  const [focusIds, setFocusIds] = useState<string[]>([]);
+  // Each crumb carries the relation that reached it: the render-time reduction
+  // below cannot re-derive a verified community transition from an id alone, and
+  // would otherwise normalize it away as a non-adjacent jump.
+  const [focusCrumbs, setFocusCrumbs] = useState<FocusCrumb[]>([]);
   const [focusMode, setFocusMode] = useState<FocusMode>('connections');
+  // Community selection is a bounded navigation surface over the digest-covered
+  // DTO. It never replaces or clears node crumbs: choosing a cluster is not an
+  // edge and must not rewrite the operator's existing node journey.
+  const [communityId, setCommunityId] = useState<number | null>(null);
 
   // Read through a ref so changing the callback never rebuilds or re-layouts the graph.
   const onSelectNodeRef = useRef(onSelectNode);
@@ -59,14 +69,24 @@ export function GraphView({
 
   // Re-reduced on render as well: a republished payload can invalidate crumbs
   // that were legal when they were stored, and this is idempotent on a trail
-  // that is already minimal.
-  const trail = graphFocusTrail(view, focusIds);
+  // that is already minimal. Each crumb's stored relation is re-verified against
+  // the current payload, so a withdrawn membership fails closed to adjacency
+  // rather than surviving as a stale claim.
+  const trail = graphFocusTrailFromCrumbs(view, focusCrumbs);
   const focusedNode = trail.length > 0 ? trail[trail.length - 1] : null;
   // The focused node is the centre and the details target, so it is deliberately
   // not repeated among its own peers.
   const neighborhood = focusedNode ? focusNeighborhood(view, focusedNode.id) : undefined;
   const connections = neighborhood?.peers ?? [];
   const contents = focusedNode ? nodeContents(view, focusedNode.id) : [];
+  const selectedCommunity = communityId === null
+    ? undefined
+    : view.communities.items.find((community) => community.id === communityId);
+  // `communityMembers` fails closed for a partial or inconsistent payload, so
+  // this list is suitable for Contents. It is never reconstructed from raw nodes.
+  const selectedCommunityMembers = selectedCommunity
+    ? communityMembers(view, selectedCommunity.id)
+    : [];
 
   /**
    * The single focus transition: canvas tap, peer row, and breadcrumb crumb all
@@ -76,7 +96,24 @@ export function GraphView({
    * id is opaque and may itself contain the delimiter.
    */
   const focusNode = (node: GraphifyViewNode) => {
-    setFocusIds((ids) => graphFocusTrail(view, ids.concat(node.id)).map((n) => n.id));
+    setFocusCrumbs((crumbs) => graphFocusNavigationCrumbs(view, crumbs, node.id, 'edge'));
+    setFocusMode('connections');
+    onSelectNodeRef.current?.(node);
+  };
+
+  /**
+   * A cluster member row declares verified membership, not edge adjacency. Its
+   * dedicated transition retains the current breadcrumb even when the selected
+   * member has no edge to the preceding crumb; canvas/connection navigation still
+   * flows through `focusNode` and keeps the stricter adjacency-only rule.
+   */
+  const focusCommunityMember = (node: GraphifyViewNode, selectedId: number) => {
+    setFocusCrumbs((crumbs) => graphFocusNavigationCrumbs(
+      view,
+      crumbs,
+      node.id,
+      { kind: 'community-member', communityId: selectedId },
+    ));
     setFocusMode('connections');
     onSelectNodeRef.current?.(node);
   };
@@ -209,14 +246,16 @@ export function GraphView({
 
   // A changed publication cannot retain context from the former graph.
   useEffect(() => {
-    setFocusIds([]);
+    setFocusCrumbs([]);
     setFocusMode('connections');
+    setCommunityId(null);
   }, [projectSlug, digest]);
 
   /** Reset graph is the one way back to the whole structure. */
   const resetGraph = () => {
-    setFocusIds([]);
+    setFocusCrumbs([]);
     setFocusMode('connections');
+    setCommunityId(null);
   };
   const legend = graphLegend(view);
   const summary = graphSummary(view);
@@ -245,6 +284,80 @@ export function GraphView({
             </li>
           ))}
         </ul>
+      )}
+
+      {view.communities.items.length > 0 && (
+        <section aria-label="Graph communities" className="rounded-md border border-border bg-muted/20 p-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-medium text-foreground">Communities</h3>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {view.communities.total} detected. Membership is shown only when the bounded payload verifies every member.
+              </p>
+            </div>
+            {(view.communities.truncated > 0 || view.communities.omitted > 0) && (
+              <p className="text-xs text-muted-foreground">
+                {view.communities.truncated > 0 && `${view.communities.truncated} community summaries omitted`}
+                {view.communities.truncated > 0 && view.communities.omitted > 0 && '; '}
+                {view.communities.omitted > 0 && `${view.communities.omitted} member${view.communities.omitted === 1 ? '' : 's'} omitted`}
+              </p>
+            )}
+          </div>
+          <ul className="mt-2 divide-y divide-border rounded-md border border-border bg-background">
+            {view.communities.items.map((community) => {
+              const selected = selectedCommunity?.id === community.id;
+              const complete = view.communities.membershipComplete
+                && community.size === community.present
+                && selectedCommunityMembers.length === community.size;
+              const label = community.label ?? `Community ${community.id}`;
+              return (
+                <li key={community.id}>
+                  <button
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setCommunityId(selected ? null : community.id)}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{label}</span>
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      {community.present}/{community.size} members
+                    </span>
+                  </button>
+                  {selected && (
+                    <div className="border-t border-border px-3 py-2">
+                      {complete ? (
+                        <>
+                          <p className="text-xs text-muted-foreground">
+                            Verified membership. Select a member to inspect its direct node neighbourhood.
+                          </p>
+                          <ul className="mt-2 divide-y divide-border rounded-md border border-border bg-muted/20">
+                            {selectedCommunityMembers.map((member) => (
+                              <li key={member.id}>
+                                <button
+                                  type="button"
+                                  onClick={() => focusCommunityMember(member, community.id)}
+                                  className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                                >
+                                  <MaterialSymbol name="hub" size={14} className="text-muted-foreground" />
+                                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{member.label}</span>
+                                  <SolidBadge variant="neutral">{member.kind}</SolidBadge>
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        </>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">
+                          Membership is incomplete in this bounded payload; Contents are intentionally unavailable.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       )}
 
       {focusedNode && (
