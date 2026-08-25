@@ -58,6 +58,7 @@ import { createHash } from 'node:crypto';
 import {
   closeSync,
   existsSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -184,6 +185,152 @@ function stagingDir(nousRoot: string, projectSlug: string): string {
   return resolve(nousRoot, 'projects', projectSlug, 'runtime', 'staging', EVIDENCE_STAGING_SEGMENT);
 }
 
+/**
+ * Durable source-byte stage, addressed only by the already-validated body
+ * digest. It intentionally contains no operation identity: a reservation is
+ * per operation, but the bytes are shared immutable content. A failed or
+ * indeterminate reservation must therefore never delete this file.
+ */
+export function evidenceSourceStagePath(nousRoot: string, projectSlug: string, digest: string): string {
+  return join(stagingDir(nousRoot, projectSlug), `${digest}.stage`);
+}
+
+/**
+ * The ONE scratch-name producer. Every private temp this lane writes — stage
+ * repair and canonical publish alike — comes from here, and `SCRATCH_RE` below
+ * is derived from the same shape.
+ *
+ * Two independent bugs came from having no single owner of this name. The
+ * matcher required an undotted name while both producers wrote a dot-prefixed
+ * one, so no real orphan was ever eligible for reclamation; and the publish
+ * temp was built from `dirname(canonical)`, which put lane scratch inside the
+ * traversed `runtime/evidence/` tree where nothing reclaims it. Deriving both
+ * the path and the matcher from one function is what stops that drift, and it
+ * is why the tests construct scratch through this helper instead of by hand.
+ *
+ * It always resolves inside the lane's own bounded staging directory, so the
+ * atomic-rename requirement is a property of the design rather than a
+ * coincidence: source stage, scratch, and repair target are siblings, and the
+ * canonical publish rename is a same-directory rename of a staging sibling only
+ * when staging and evidence share a filesystem — which `publishStaged` verifies
+ * and falls back from explicitly.
+ */
+export function evidenceStageScratchPath(
+  nousRoot: string,
+  projectSlug: string,
+  digest: string,
+  pid: number,
+  counter: number,
+): string {
+  return join(stagingDir(nousRoot, projectSlug), `.${digest}.${pid}.${counter}.tmp`);
+}
+
+/** Derived from `evidenceStageScratchPath`; the two must never drift apart. */
+const SCRATCH_RE = /^\.[0-9a-f]{64}\.\d+\.\d+\.tmp$/;
+
+/** Durable shared source stages, addressed purely by digest. */
+const SOURCE_STAGE_RE = /^([0-9a-f]{64})\.stage$/;
+
+type EvidenceSourceStageState =
+  | 'absent'
+  | 'verified'
+  | 'digest_mismatch'
+  | 'size_mismatch'
+  | 'hardlink_or_reparse';
+
+/**
+ * Verify stage integrity from the actual regular-file bytes. A matching name is
+ * never sufficient: the SHA-256 and byte length are the only reuse proof.
+ */
+export function inspectEvidenceSourceStage(
+  nousRoot: string,
+  projectSlug: string,
+  digest: string,
+  sizeBytes: number,
+): { state: EvidenceSourceStageState; path: string } {
+  const staged = evidenceSourceStagePath(nousRoot, projectSlug, digest);
+  if (pathHasReparsePoint(nousRoot, staged)) return { state: 'hardlink_or_reparse', path: staged };
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(staged);
+  } catch {
+    return { state: 'absent', path: staged };
+  }
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) {
+    return { state: 'hardlink_or_reparse', path: staged };
+  }
+  if (stat.size !== sizeBytes) return { state: 'size_mismatch', path: staged };
+  try {
+    return sha256(readFileSync(staged)) === digest
+      ? { state: 'verified', path: staged }
+      : { state: 'digest_mismatch', path: staged };
+  } catch {
+    return { state: 'hardlink_or_reparse', path: staged };
+  }
+}
+
+/**
+ * fsync a regular file or a directory. Windows does not consistently support
+ * directory handles/fsync (EINVAL/EPERM/EBADF); file fsync is mandatory, while
+ * a known Windows directory limitation is bounded to a best-effort no-op. All
+ * other errors fail the caller closed.
+ */
+function fsyncPath(path: string, directory: boolean): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, 'r');
+    fsyncSync(fd);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (directory && process.platform === 'win32' && (code === 'EINVAL' || code === 'EPERM' || code === 'EBADF')) {
+      return true;
+    }
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* already closed */ }
+    }
+  }
+}
+
+/** Write correct caller bytes to a private temp, fsync, then atomically replace the stage. */
+function repairEvidenceSourceStage(
+  nousRoot: string,
+  projectSlug: string,
+  digest: string,
+  bytes: Buffer,
+): string | null {
+  const dir = stagingDir(nousRoot, projectSlug);
+  if (pathHasReparsePoint(nousRoot, dir)) return null;
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    return null;
+  }
+  if (pathHasReparsePoint(nousRoot, dir)) return null;
+  const target = evidenceSourceStagePath(nousRoot, projectSlug, digest);
+  const temporary = evidenceStageScratchPath(nousRoot, projectSlug, digest, process.pid, ++stageCounter);
+  let fd: number | undefined;
+  try {
+    fd = openSync(temporary, 'wx');
+    writeSync(fd, bytes);
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = undefined;
+    renameSync(temporary, target);
+    if (!fsyncPath(dir, true)) return null;
+    return target;
+  } catch {
+    try { rmSync(temporary, { force: true }); } catch { /* best effort */ }
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* best effort */ }
+    }
+  }
+}
+
 function quarantineDir(nousRoot: string, projectSlug: string): string {
   return resolve(
     nousRoot, 'projects', projectSlug, 'runtime', 'quarantine', EVIDENCE_QUARANTINE_SEGMENT,
@@ -294,45 +441,62 @@ export function classifyEvidenceDestination(
 /**
  * Prepare: stage the bytes inside the lane's own directory.
  *
- * `openSync(..., 'wx')` refuses an existing file, so two concurrent runs cannot
- * share a stage. The name carries pid + digest + a counter, keeping the stage
- * bounded per run and trivially attributable during cleanup.
+ * The source stage is stable and digest-addressed, unlike the historical
+ * operation-private `.tmp` scratch file. First inspect the existing stage by
+ * SHA-256 + size; repair it atomically only when the caller has exact correct
+ * bytes. A reservation conflict or indeterminate reserve error never removes
+ * it, because another operation can legitimately share those source bytes.
  */
 let stageCounter = 0;
 function stageBytes(nousRoot: string, projectSlug: string, digest: string, bytes: Buffer): string | null {
-  const dir = stagingDir(nousRoot, projectSlug);
-  if (pathHasReparsePoint(nousRoot, dir)) return null;
-  try {
-    mkdirSync(dir, { recursive: true });
-  } catch {
-    return null;
-  }
-  stageCounter += 1;
-  const staged = join(dir, `${digest}.${process.pid}.${stageCounter}.tmp`);
-  let fd: number;
-  try {
-    fd = openSync(staged, 'wx');
-  } catch {
-    return null;
-  }
-  try {
-    writeSync(fd, bytes);
-    return staged;
-  } catch {
-    try { rmSync(staged, { force: true }); } catch { /* best effort */ }
-    return null;
-  } finally {
-    try { closeSync(fd); } catch { /* already closed */ }
-  }
+  const inspected = inspectEvidenceSourceStage(nousRoot, projectSlug, digest, bytes.byteLength);
+  if (inspected.state === 'verified') return inspected.path;
+  return repairEvidenceSourceStage(nousRoot, projectSlug, digest, bytes);
 }
 
-function discardStage(staged: string | null): void {
-  if (!staged) return;
-  try { rmSync(staged, { force: true }); } catch { /* best effort */ }
+/** Durable digest stages are shared source material; per-operation failures never delete them. */
+function discardStage(_staged: string | null): void {
+  // Deliberately inert, and it must stay that way: this runs on reserve
+  // conflicts and indeterminate reserve errors, where another operation may
+  // legitimately share these exact source bytes and a crashed publisher may
+  // still need them. Bounding durable stages is `reclaimEvidenceStage`'s job,
+  // which deletes one only when reservation facts prove nothing references it.
 }
 
 /**
- * Publish: atomic same-filesystem rename of the staged file onto the canonical
+ * Immediately before same-directory rename, verify the stage's final inode,
+ * size, and SHA-256. This function is synchronous and its caller performs no
+ * await/yield between this check and renameSync, closing the publish TOCTOU.
+ */
+function verifyFinalStageForPublish(
+  nousRoot: string,
+  projectSlug: string,
+  staged: string,
+  digest: string,
+  sizeBytes: number,
+): boolean {
+  if (staged !== evidenceSourceStagePath(nousRoot, projectSlug, digest)) return false;
+  return inspectEvidenceSourceStage(nousRoot, projectSlug, digest, sizeBytes).state === 'verified';
+}
+
+/**
+ * If a source stage changed after reserve, re-establish it from the exact bytes
+ * this publisher already hashed. The repair itself is atomic and fsynced; the
+ * final verification remains immediately adjacent to the canonical rename.
+ */
+function ensureVerifiedSourceStage(
+  nousRoot: string,
+  projectSlug: string,
+  digest: string,
+  bytes: Buffer,
+): string | null {
+  const current = inspectEvidenceSourceStage(nousRoot, projectSlug, digest, bytes.byteLength);
+  if (current.state === 'verified') return current.path;
+  return repairEvidenceSourceStage(nousRoot, projectSlug, digest, bytes);
+}
+
+/**
+ * Publish: atomic rename of a private scratch copy onto the canonical
  * destination.
  *
  * The destination directory is created first so the rename itself is the only
@@ -340,19 +504,99 @@ function discardStage(staged: string | null): void {
  * A concurrent publisher that wins the race leaves a byte-identical file (same
  * digest, content-addressed), so losing the race is not an error: the
  * post-rename re-inspection confirms the expected digest is present either way.
+ *
+ * WHY THE SCRATCH LIVES IN STAGING, NOT BESIDE THE CANONICAL BODY. The source
+ * stage is shared durable recovery material, so it is copied to a private inode
+ * before the rename consumes it. That private copy used to be created in
+ * `dirname(absolute)` — inside `runtime/evidence/`, which is a traversed and
+ * listed surface with no reclaimer. A process killed between create and rename
+ * left a `.tmp` sitting in the canonical tree, where a directory listing would
+ * surface it alongside real evidence and nothing would ever clean it up.
+ * Creating it in the lane's own bounded staging directory instead means a crash
+ * leftover lands where `reclaimEvidenceStage` already looks, and the canonical
+ * tree only ever receives a completed atomic rename.
+ *
+ * Staging and evidence are both under `projects/<slug>/runtime/`, so the rename
+ * is same-filesystem in every supported layout. `EXDEV` is handled explicitly
+ * rather than assumed away: if the two ever land on different devices, a
+ * cross-device rename is not atomic, so this falls back to a destination-side
+ * scratch whose verification and rename stay adjacent, and removes that scratch
+ * on every failure path.
  */
-function publishStaged(nousRoot: string, staged: string, absolute: string, digest: string): boolean {
+function writeVerifiedScratch(
+  source: string,
+  scratch: string,
+  digest: string,
+  sizeBytes: number,
+): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(scratch, 'wx');
+    writeSync(fd, readFileSync(source));
+    fsyncSync(fd);
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* best effort */ }
+    }
+  }
+  const stat = lstatSync(scratch);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size !== sizeBytes) return false;
+  return sha256(readFileSync(scratch)) === digest;
+}
+
+function publishStaged(
+  nousRoot: string,
+  projectSlug: string,
+  staged: string,
+  absolute: string,
+  digest: string,
+  sizeBytes: number,
+): boolean {
   try {
     mkdirSync(dirname(absolute), { recursive: true });
   } catch {
     return false;
   }
   if (pathHasReparsePoint(nousRoot, absolute)) return false;
+  // This final check and renameSync must remain adjacent and synchronous. Do not
+  // insert an await, callback, promise, or yield between them.
+  if (!verifyFinalStageForPublish(nousRoot, projectSlug, staged, digest, sizeBytes)) return false;
+
+  const publishTmp = evidenceStageScratchPath(nousRoot, projectSlug, digest, process.pid, ++stageCounter);
   try {
-    renameSync(staged, absolute);
-    return true;
+    if (!writeVerifiedScratch(staged, publishTmp, digest, sizeBytes)) {
+      try { rmSync(publishTmp, { force: true }); } catch { /* best effort */ }
+      return false;
+    }
+    try {
+      // No await/yield between final integrity verification and atomic rename.
+      renameSync(publishTmp, absolute);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+      // Cross-device: a rename between these two directories would not be
+      // atomic. Fall back to a destination-side scratch so the rename that
+      // publishes is same-directory, keeping verification adjacent to it.
+      try { rmSync(publishTmp, { force: true }); } catch { /* best effort */ }
+      const crossTmp = join(dirname(absolute), `.${digest}.${process.pid}.${++stageCounter}.tmp`);
+      try {
+        if (!writeVerifiedScratch(staged, crossTmp, digest, sizeBytes)) {
+          try { rmSync(crossTmp, { force: true }); } catch { /* best effort */ }
+          return false;
+        }
+        renameSync(crossTmp, absolute);
+      } catch {
+        try { rmSync(crossTmp, { force: true }); } catch { /* best effort */ }
+        return inspectDestination(nousRoot, absolute, digest).state === 'already_published';
+      }
+    }
+    // Durability order: source stage (already fsynced) -> staging parent after
+    // repair rename -> canonical parent after publication rename.
+    return fsyncPath(dirname(absolute), true);
   } catch {
-    // A rival publisher may have landed the identical body first.
+    // A rival publisher may have landed the identical body first. Unknown bytes
+    // are never overwritten and never treated as success. Any private scratch
+    // this attempt created is removed so a failed publish leaves nothing behind.
+    try { rmSync(publishTmp, { force: true }); } catch { /* best effort */ }
     return inspectDestination(nousRoot, absolute, digest).state === 'already_published';
   }
 }
@@ -471,7 +715,18 @@ export async function publishEvidenceBody(
 
   // --- publish ---
   if (staged !== null) {
-    if (!publishStaged(nousRoot, staged, absolute, digest)) {
+    // Reserve was awaited; an attacker or concurrent process could have mutated
+    // the shared stage in that window. Repair from the still-held caller bytes,
+    // then synchronously verify and rename inside publishStaged.
+    const finalSource = ensureVerifiedSourceStage(nousRoot, projectSlug, digest, bytes);
+    if (finalSource === null || !publishStaged(
+      nousRoot,
+      projectSlug,
+      finalSource,
+      absolute,
+      digest,
+      sizeBytes,
+    )) {
       discardStage(staged);
       return fail('publish_failed');
     }
@@ -593,16 +848,34 @@ export async function recoverEvidencePublications(
     }
 
     if (state.state === 'absent') {
-      const bytes = sources.get(reservation.operationId);
-      // Bytes must prove they are the reserved bytes before they may be published.
-      if (!bytes || sha256(bytes) !== reservation.digest || bytes.byteLength !== reservation.sizeBytes) {
+      const callerBytes = sources.get(reservation.operationId);
+      // A caller-provided source must prove it is exactly the reserved content.
+      // When no caller body survived the crash, a durable verified digest stage
+      // is the only acceptable source; recovery never invents or substitutes.
+      if (callerBytes && (sha256(callerBytes) !== reservation.digest || callerBytes.byteLength !== reservation.sizeBytes)) {
         quarantineMarker(nousRoot, projectSlug, reservation);
         quarantined += 1;
         continue;
       }
-      const staged = stageBytes(nousRoot, projectSlug, reservation.digest, bytes);
-      if (staged === null || !publishStaged(nousRoot, staged, absolute, reservation.digest)) {
-        discardStage(staged);
+      const source = callerBytes
+        ? stageBytes(nousRoot, projectSlug, reservation.digest, callerBytes)
+        : inspectEvidenceSourceStage(
+          nousRoot,
+          projectSlug,
+          reservation.digest,
+          reservation.sizeBytes,
+        ).state === 'verified'
+          ? evidenceSourceStagePath(nousRoot, projectSlug, reservation.digest)
+          : null;
+      if (source === null || !publishStaged(
+        nousRoot,
+        projectSlug,
+        source,
+        absolute,
+        reservation.digest,
+        reservation.sizeBytes,
+      )) {
+        discardStage(source);
         quarantineMarker(nousRoot, projectSlug, reservation);
         quarantined += 1;
         continue;
@@ -669,43 +942,140 @@ function quarantineMarker(
   }
 }
 
+export type EvidenceStageReclaimResult = {
+  /** Total files removed; the sum of the two categories below. */
+  removed: number;
+  /** Orphaned private scratch temps removed. */
+  removedScratch: number;
+  /** Durable shared source stages removed; always 0 without reservation facts. */
+  removedStages: number;
+  totalFilesBefore: number;
+  totalBytesBefore: number;
+};
+
+export type EvidenceStageReclaimCeilings = {
+  maxFiles?: number;
+  maxBytes?: number;
+  /**
+   * Digests that an admitted-but-unfinalized reservation may still need as its
+   * only recovery source. Supplying this set is what makes durable stages
+   * eligible at all.
+   *
+   * Its ABSENCE and an EMPTY SET mean different things, deliberately.
+   * `undefined` is "I have no reservation facts", and the lane fails closed by
+   * treating every stage as potentially needed. An empty set is a positive
+   * statement from a caller that did query: "nothing is unfinalized", which
+   * makes every aged unreferenced stage reclaimable. Collapsing the two would
+   * either delete stages a crashed publisher still needs, or grow forever.
+   */
+  protectedDigests?: ReadonlySet<string>;
+};
+
 /**
- * Reclaim orphaned stage files older than `olderThanMs`.
+ * Reclaim this lane's own orphaned artifacts inside its own bounded directory.
  *
- * Only files this lane's own naming scheme produced, inside the lane's own
- * directory, are eligible — anything unrecognized is preserved, matching the
- * "workers do not clean unknown content" rule. Returns the count removed.
+ * TWO CATEGORIES, TWO DIFFERENT SAFETY ARGUMENTS.
+ *
+ * Private scratch (`.<digest>.<pid>.<n>.tmp`) is owned by exactly one attempt.
+ * It is only ever an intermediate: every success path renames it away, so one
+ * that is still present past the age ceiling is by definition abandoned. Age
+ * alone is sufficient to reclaim it.
+ *
+ * Durable source stages (`<digest>.stage`) are the opposite: shared, immutable,
+ * and possibly the ONLY surviving source for a body that is admitted but not
+ * finalized. Age proves nothing about them — an old stage may be exactly the
+ * one a crashed publisher's recovery still needs, and a reservation conflict
+ * must never delete material another operation legitimately shares. So a stage
+ * is eligible only when the caller supplies reservation facts AND its digest is
+ * absent from them. Without facts, no stage is touched.
+ *
+ * That asymmetry is the whole design: it bounds growth on the happy path, where
+ * finalized bodies leave stages nothing references, without turning
+ * shared-stage preservation into eager deletion. Unknown content is never
+ * deleted in either category.
  */
 export function reclaimEvidenceStage(
   nousRoot: string,
   projectSlug: string,
   olderThanMs: number,
   nowMs: number = Date.now(),
-): number {
-  if (typeof projectSlug !== 'string' || !SLUG_RE.test(projectSlug)) return 0;
+  ceilings: EvidenceStageReclaimCeilings = {},
+): EvidenceStageReclaimResult {
+  const empty = {
+    removed: 0, removedScratch: 0, removedStages: 0, totalFilesBefore: 0, totalBytesBefore: 0,
+  };
+  if (typeof projectSlug !== 'string' || !SLUG_RE.test(projectSlug)) return empty;
   const dir = stagingDir(nousRoot, projectSlug);
-  if (pathHasReparsePoint(nousRoot, dir)) return 0;
+  if (pathHasReparsePoint(nousRoot, dir)) return empty;
   let entries: string[];
   try {
     entries = readdirSync(dir);
   } catch {
-    return 0;
+    return empty;
   }
-  let removed = 0;
+
+  type Candidate = { name: string; mtimeMs: number; size: number; stage: boolean };
+  let totalFilesBefore = 0;
+  let totalBytesBefore = 0;
+  const candidates: Candidate[] = [];
+  const protectedDigests = ceilings.protectedDigests;
   for (const name of entries) {
-    if (!/^[0-9a-f]{64}\.\d+\.\d+\.tmp$/.test(name)) continue;
     const full = join(dir, name);
     try {
       const stat = lstatSync(full);
-      if (!stat.isFile() || stat.isSymbolicLink()) continue;
-      if (nowMs - stat.mtimeMs < olderThanMs) continue;
-      rmSync(full, { force: true });
-      removed += 1;
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) continue;
+      // Accounting covers the whole directory, including entries that are not
+      // eligible for deletion: a ceiling that ignored retained bytes would
+      // report a directory as under budget while it grew.
+      totalFilesBefore += 1;
+      totalBytesBefore += stat.size;
+      if (SCRATCH_RE.test(name)) {
+        candidates.push({ name, mtimeMs: stat.mtimeMs, size: stat.size, stage: false });
+        continue;
+      }
+      const stageMatch = SOURCE_STAGE_RE.exec(name);
+      // No facts, or this digest is still referenced: not a candidate at all.
+      if (stageMatch && protectedDigests && !protectedDigests.has(stageMatch[1])) {
+        candidates.push({ name, mtimeMs: stat.mtimeMs, size: stat.size, stage: true });
+      }
     } catch {
-      /* leave anything we cannot prove */
+      /* unknown content remains untouched and is not trusted for accounting */
     }
   }
-  return removed;
+
+  const maxFiles = ceilings.maxFiles ?? Number.MAX_SAFE_INTEGER;
+  const maxBytes = ceilings.maxBytes ?? Number.MAX_SAFE_INTEGER;
+  let retainedFiles = totalFilesBefore;
+  let retainedBytes = totalBytesBefore;
+  let removedScratch = 0;
+  let removedStages = 0;
+  // Oldest first, and scratch before stages at equal age: abandoned scratch is
+  // never useful to anyone, so it is always the cheaper thing to give up.
+  const ordered = candidates.sort((a, b) =>
+    Number(a.stage) - Number(b.stage)
+    || a.mtimeMs - b.mtimeMs
+    || a.name.localeCompare(b.name));
+  for (const candidate of ordered) {
+    const aged = nowMs - candidate.mtimeMs >= olderThanMs;
+    const exceedsCeiling = retainedFiles > maxFiles || retainedBytes > maxBytes;
+    if (!aged && !exceedsCeiling) continue;
+    try {
+      rmSync(join(dir, candidate.name), { force: true });
+      retainedFiles -= 1;
+      retainedBytes -= candidate.size;
+      if (candidate.stage) removedStages += 1;
+      else removedScratch += 1;
+    } catch {
+      /* leave anything we cannot prove or remove */
+    }
+  }
+  return {
+    removed: removedScratch + removedStages,
+    removedScratch,
+    removedStages,
+    totalFilesBefore,
+    totalBytesBefore,
+  };
 }
 
 /**

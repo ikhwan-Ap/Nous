@@ -28,14 +28,23 @@
  */
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import pg from 'pg';
 import { runLifecycleWorkerOnce } from '../../../cli/lifecycle-worker.js';
-import { evidenceBodyRelativePath } from '../evidence-publication.js';
-import { deriveReservationId, listUnfinalizedStrict } from '../publication-persistence.js';
+import {
+  evidenceBodyRelativePath,
+  evidenceSourceStagePath,
+  evidenceStageScratchPath,
+} from '../evidence-publication.js';
+import {
+  EVIDENCE_UNFINALIZED_LIST_LIMIT,
+  deriveReservationId,
+  listUnfinalizedPage,
+  listUnfinalizedStrict,
+} from '../publication-persistence.js';
 import {
   EVIDENCE_PUBLICATION_WORKER_CONTRACT,
   publishEvidenceBatch,
@@ -65,6 +74,13 @@ async function finalizedRows(observer: pg.Client, projectId: string): Promise<Ar
     [projectId],
   );
   return res.rows;
+}
+
+/** Regular files remaining in the lane's own bounded staging directory. */
+function countStagingFiles(nousRoot: string, projectSlug: string): number {
+  const dir = join(nousRoot, 'projects', projectSlug, 'runtime', 'staging', 'evidence-publication');
+  if (!existsSync(dir)) return 0;
+  return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).length;
 }
 
 async function reservationRow(observer: pg.Client, id: string): Promise<Record<string, unknown> | undefined> {
@@ -216,8 +232,10 @@ test('real PostgreSQL: a crash after reserve leaves no available evidence, and r
     );
     assert.throws(() => readFileSync(absoluteBodyPath(nousRoot, projectSlug, digest)));
 
-    // Recovery WITHOUT the source bytes cannot invent them, and must not
-    // finalize a reservation whose bytes are absent.
+    // A durable digest-addressed source stage is the only byte source a
+    // bodiless recovery may trust. Remove it to simulate a legacy/expired
+    // reservation that has neither caller bytes nor a durable source.
+    rmSync(evidenceSourceStagePath(nousRoot, projectSlug, digest));
     const blind = await runEvidenceRecoveryOnce({ nousRoot, projectId, projectSlug }, { client: pool as never });
     assert.equal(blind.ok, true);
     assert.ok(blind.ok);
@@ -228,7 +246,8 @@ test('real PostgreSQL: a crash after reserve leaves no available evidence, and r
     assert.equal(blind.deferred, 1);
     assert.equal(blind.quarantined, 0);
 
-    // Recovery WITH the source bytes republishes and finalizes.
+    // Recovery WITH the source bytes repairs the source stage, then publishes
+    // and finalizes.
     const recovered = await runEvidenceRecoveryOnce({
       nousRoot,
       projectId,
@@ -333,6 +352,50 @@ test('real PostgreSQL: a crash after publish leaves bytes that are not yet evide
       () => true,
       'a recovered reservation must not be able to become unavailable again',
     );
+  } finally {
+    await pool.end().catch(() => undefined);
+    await observer.end().catch(() => undefined);
+    rmSync(nousRoot, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 3b. Durable source staging closes bodiless recovery and reserve-race windows.
+// ---------------------------------------------------------------------------
+
+test('real PostgreSQL: durable digest stage lets a bodiless recovery complete a post-reserve crash', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const suffix = randomUUID().slice(0, 8);
+  const projectId = randomUUID();
+  const projectSlug = `w3b-${suffix}`;
+  const nousRoot = tempRoot(suffix);
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  const pool = new pg.Pool({ connectionString: databaseUrl, max: 3 });
+  await observer.connect();
+  try {
+    await observer.query('INSERT INTO projects (id, slug, name) VALUES ($1, $2, $3)', [projectId, projectSlug, 'W durable source stage']);
+    const bytes = Buffer.from(`durable-source-${suffix}`, 'utf8');
+    const digest = sha256(bytes);
+    const operationId = `op-source-${suffix}`;
+    const stage = evidenceSourceStagePath(nousRoot, projectSlug, digest);
+
+    // The ordinary composed crash point leaves a committed reservation and the
+    // durable source stage, but no canonical body.
+    const crashed = await publishEvidenceBatch({
+      nousRoot, projectId, projectSlug, bodies: [{ operationId, bytes }],
+    }, { client: pool as never, crashAfter: 'admit' });
+    assert.ok(crashed.ok);
+    assert.deepEqual(readFileSync(stage), bytes);
+    assert.throws(() => readFileSync(absoluteBodyPath(nousRoot, projectSlug, digest)));
+
+    // A restarted process that no longer holds caller bytes can still recover
+    // the reserved body from the verified digest-addressed stage.
+    const recovered = await runEvidenceRecoveryOnce({ nousRoot, projectId, projectSlug }, { client: pool as never });
+    assert.ok(recovered.ok);
+    assert.equal(recovered.finalized, 1);
+    assert.deepEqual(readFileSync(absoluteBodyPath(nousRoot, projectSlug, digest)), bytes);
+    assert.deepEqual(readFileSync(stage), bytes, 'source stage remains durable and reusable');
+    assert.equal((await finalizedRows(observer, projectId)).length, 1);
   } finally {
     await pool.end().catch(() => undefined);
     await observer.end().catch(() => undefined);
@@ -612,6 +675,12 @@ test('real PostgreSQL: publication and recovery are both bounded and report what
         { client: pool as never, crashAfter: 'admit' },
       )).ok);
     }
+    // These represent legacy/expired reservations without a durable source
+    // stage. The recovery lane must still report them as deferred when its
+    // caller no longer holds their bytes.
+    for (const body of waiting.slice(1)) {
+      rmSync(evidenceSourceStagePath(nousRoot, projectSlug, sha256(body.bytes)));
+    }
 
     // A pass holding bytes for only ONE of four, bounded to two. The single
     // actionable body publishes; the three that nobody can act on are
@@ -673,6 +742,10 @@ test('real PostgreSQL: an in-flight reservation is deferred, while bytes that do
         { nousRoot, projectId, projectSlug, bodies: [body] },
         { client: pool as never, crashAfter: 'admit' },
       )).ok);
+      // This legacy/expired-source setup specifically proves the scheduled
+      // lane remains inert when it has neither caller bytes nor a verified
+      // durable source stage.
+      rmSync(evidenceSourceStagePath(nousRoot, projectSlug, sha256(body.bytes)));
     }
 
     // A scheduled pass holds NO bytes. Both reservations are legitimately
@@ -829,15 +902,17 @@ test('real PostgreSQL: the recovery lane reclaims only its own aged stage files 
     const stagingDir = join(nousRoot, 'projects', projectSlug, 'runtime', 'staging', 'evidence-publication');
     mkdirSync(stagingDir, { recursive: true });
 
-    // An orphan this lane's own naming scheme produced, aged past the ceiling.
-    const orphan = join(stagingDir, `${'a'.repeat(64)}.4242.1.tmp`);
+    // Built through the lane's own scratch-name producer rather than by hand.
+    // A hand-authored name only proves the test agrees with the matcher, which
+    // is how a dot-prefix mismatch between the two survived unnoticed.
+    const orphan = evidenceStageScratchPath(nousRoot, projectSlug, 'a'.repeat(64), 4242, 1);
     writeFileSync(orphan, 'orphaned stage bytes');
     const aged = Date.now() - 7 * 24 * 60 * 60 * 1000;
     utimesSync(orphan, new Date(aged), new Date(aged));
 
-    // A fresh stage from a run that may still be in flight, and a file this
+    // A fresh scratch from a run that may still be in flight, and a file this
     // lane did not write. Neither may be touched.
-    const fresh = join(stagingDir, `${'b'.repeat(64)}.4243.1.tmp`);
+    const fresh = evidenceStageScratchPath(nousRoot, projectSlug, 'b'.repeat(64), 4243, 1);
     writeFileSync(fresh, 'in-flight stage bytes');
     const foreign = join(stagingDir, 'someone-elses-notes.txt');
     writeFileSync(foreign, 'not ours');
@@ -859,6 +934,241 @@ test('real PostgreSQL: the recovery lane reclaims only its own aged stage files 
     assert.ok(forward.ok);
     assert.equal(forward.stageReclaimed, 0);
     assert.equal(existsSync(fresh), true);
+  } finally {
+    await pool.end().catch(() => undefined);
+    await observer.end().catch(() => undefined);
+    rmSync(nousRoot, { recursive: true, force: true });
+  }
+});
+
+test('real PostgreSQL: durable stages are bounded by real reservation state, never by age alone', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const suffix = randomUUID().slice(0, 8);
+  const projectId = randomUUID();
+  const projectSlug = `w11b-${suffix}`;
+  const nousRoot = tempRoot(suffix);
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  const pool = new pg.Pool({ connectionString: databaseUrl, max: 3 });
+  await observer.connect();
+  try {
+    await observer.query('INSERT INTO projects (id, slug, name) VALUES ($1, $2, $3)', [projectId, projectSlug, 'W stage bounding']);
+
+    // `done` completes fully, so nothing references its stage afterwards.
+    // `stranded` crashes at admit, so its stage is the ONLY surviving source
+    // for a body PostgreSQL still reports as reserved.
+    const done = { operationId: `op-done-${suffix}`, bytes: Buffer.from(`done-${suffix}`, 'utf8') };
+    const stranded = { operationId: `op-stranded-${suffix}`, bytes: Buffer.from(`stranded-${suffix}`, 'utf8') };
+    assert.ok((await publishEvidenceBatch(
+      { nousRoot, projectId, projectSlug, bodies: [done] }, { client: pool as never },
+    )).ok);
+    assert.ok((await publishEvidenceBatch(
+      { nousRoot, projectId, projectSlug, bodies: [stranded] },
+      { client: pool as never, crashAfter: 'admit' },
+    )).ok);
+
+    const doneStage = evidenceSourceStagePath(nousRoot, projectSlug, sha256(done.bytes));
+    const strandedStage = evidenceSourceStagePath(nousRoot, projectSlug, sha256(stranded.bytes));
+    assert.equal(existsSync(doneStage), true);
+    assert.equal(existsSync(strandedStage), true);
+
+    // Age BOTH stages far past the ceiling. Age is the only thing they have in
+    // common, and it must not be what decides their fate.
+    const aged = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    for (const stage of [doneStage, strandedStage]) {
+      utimesSync(stage, new Date(aged), new Date(aged));
+    }
+
+    // PASS 1. The stranded reservation is still open in PostgreSQL, so its
+    // digest is protected for the whole of this pass — including the
+    // reclamation that runs at the end of it. The stage is simultaneously the
+    // oldest thing in the directory and the only source for a reserved body,
+    // which is exactly the case age-based reclamation would get wrong.
+    const pass = await runEvidenceRecoveryOnce({ nousRoot, projectId, projectSlug }, { client: pool as never });
+    assert.ok(pass.ok);
+    assert.equal(pass.finalized, 1, 'the protected stage recovers its body with no caller bytes');
+    assert.deepEqual(
+      readFileSync(absoluteBodyPath(nousRoot, projectSlug, sha256(stranded.bytes))),
+      stranded.bytes,
+    );
+    assert.equal(
+      existsSync(strandedStage),
+      true,
+      'a stage the pass itself just recovered from is retained however old it is',
+    );
+    assert.equal(
+      existsSync(doneStage),
+      false,
+      'a stage no reservation references is reclaimed, so staging cannot grow forever',
+    );
+    assert.equal(pass.stageReclaimed, 1, 'exactly the unreferenced stage is reclaimed');
+
+    // PASS 2. Nothing is unfinalized any more, so the previously protected
+    // stage is now genuinely unreferenced and becomes reclaimable. This is what
+    // makes the protection a delay rather than a permanent leak.
+    const settled = await runEvidenceRecoveryOnce({ nousRoot, projectId, projectSlug }, { client: pool as never });
+    assert.ok(settled.ok);
+    assert.equal(settled.finalized, 0, 'a finalized reservation is no longer recovery work');
+    assert.equal(settled.stageReclaimed, 1, 'the stage is reclaimed once nothing references it');
+    assert.equal(
+      countStagingFiles(nousRoot, projectSlug),
+      0,
+      'durable staging drains completely once every body is available',
+    );
+
+    // Canonical evidence was never touched by any of that reclamation.
+    assert.deepEqual(
+      readFileSync(absoluteBodyPath(nousRoot, projectSlug, sha256(stranded.bytes))),
+      stranded.bytes,
+    );
+    assert.deepEqual(
+      readFileSync(absoluteBodyPath(nousRoot, projectSlug, sha256(done.bytes))),
+      done.bytes,
+    );
+    assert.equal((await finalizedRows(observer, projectId)).length, 2);
+  } finally {
+    await pool.end().catch(() => undefined);
+    await observer.end().catch(() => undefined);
+    rmSync(nousRoot, { recursive: true, force: true });
+  }
+});
+
+test('real PostgreSQL: a reservation backlog past the listing cap never lets a live stage be reclaimed', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const suffix = randomUUID().slice(0, 8);
+  const projectId = randomUUID();
+  const projectSlug = `w11d-${suffix}`;
+  const nousRoot = tempRoot(suffix);
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  const pool = new pg.Pool({ connectionString: databaseUrl, max: 4 });
+  await observer.connect();
+  try {
+    await observer.query('INSERT INTO projects (id, slug, name) VALUES ($1, $2, $3)', [projectId, projectSlug, 'W listing cap']);
+
+    // The listing is capped, so a backlog larger than the cap cannot be a
+    // complete statement of what is reserved. The stage below belongs to a
+    // reservation deliberately placed PAST that cap: it is genuinely live, but
+    // a truncated listing cannot see it, and treating that listing as complete
+    // facts would mark its stage unreferenced and delete the only source for a
+    // body that is still reserved.
+    const stranded = {
+      operationId: `op-past-cap-${suffix}`,
+      bytes: Buffer.from(`past-cap-${suffix}`, 'utf8'),
+    };
+    assert.ok((await publishEvidenceBatch(
+      { nousRoot, projectId, projectSlug, bodies: [stranded] },
+      { client: pool as never, crashAfter: 'admit' },
+    )).ok);
+    const strandedStage = evidenceSourceStagePath(nousRoot, projectSlug, sha256(stranded.bytes));
+    assert.equal(existsSync(strandedStage), true);
+
+    // Order is `created_at, id`, so backdating this row to the far past would
+    // pull it INTO the first page. Everything else is created after it, and the
+    // cap is exceeded, so this row is the one truncation drops.
+    await observer.query(
+      "UPDATE evidence_publication_reservations SET created_at = now() + interval '10 years' WHERE project_id = $1",
+      [projectId],
+    );
+    const filler = Array.from({ length: EVIDENCE_UNFINALIZED_LIST_LIMIT }, (_, index) => ({
+      operationId: `op-filler-${index}-${suffix}`,
+      bytes: Buffer.from(`filler-${index}-${suffix}`, 'utf8'),
+    }));
+    for (let index = 0; index < filler.length; index += 50) {
+      assert.ok((await publishEvidenceBatch(
+        { nousRoot, projectId, projectSlug, bodies: filler.slice(index, index + 50) },
+        { client: pool as never, crashAfter: 'admit' },
+      )).ok);
+    }
+    const reserved = await observer.query(
+      "SELECT count(*)::int AS n FROM evidence_publication_reservations WHERE project_id = $1 AND state = 'reserved'",
+      [projectId],
+    );
+    assert.equal(
+      reserved.rows[0].n,
+      EVIDENCE_UNFINALIZED_LIST_LIMIT + 1,
+      'the backlog must exceed the listing cap for truncation to be real',
+    );
+
+    // Age every stage far past the reclamation ceiling, so age alone would make
+    // all of them eligible and only completeness can save the stranded one.
+    const aged = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const stagingDir = join(nousRoot, 'projects', projectSlug, 'runtime', 'staging', 'evidence-publication');
+    for (const name of readdirSync(stagingDir)) {
+      utimesSync(join(stagingDir, name), new Date(aged), new Date(aged));
+    }
+
+    const pass = await runEvidenceRecoveryOnce({ nousRoot, projectId, projectSlug }, { client: pool as never });
+    assert.ok(pass.ok);
+    assert.equal(
+      existsSync(strandedStage),
+      true,
+      'a reservation the truncated listing could not see must keep its stage',
+    );
+    assert.equal(
+      pass.stageReclaimed,
+      0,
+      'an incomplete listing is not protection facts, so no stage is reclaimable',
+    );
+
+    // The stage is not merely present but still byte-exact, so it remains a
+    // usable recovery source whenever a later pass reaches that reservation.
+    // (This pass cannot reach it: it sorts last in a backlog larger than both
+    // the listing cap and the per-pass batch bound, which is precisely why its
+    // survival had to be guaranteed by completeness rather than by recovery.)
+    assert.deepEqual(readFileSync(strandedStage), stranded.bytes, 'the protected stage is intact');
+    assert.equal(
+      (await observer.query(
+        "SELECT state FROM evidence_publication_reservations WHERE project_id = $1 AND operation_id = $2",
+        [projectId, stranded.operationId],
+      )).rows[0].state,
+      'reserved',
+      'the stranded reservation is still genuinely live, not quietly finalized',
+    );
+  } finally {
+    await pool.end().catch(() => undefined);
+    await observer.end().catch(() => undefined);
+    rmSync(nousRoot, { recursive: true, force: true });
+  }
+});
+
+test('real PostgreSQL: no publish scratch is ever visible in the canonical evidence tree', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const suffix = randomUUID().slice(0, 8);
+  const projectId = randomUUID();
+  const projectSlug = `w11c-${suffix}`;
+  const nousRoot = tempRoot(suffix);
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  const pool = new pg.Pool({ connectionString: databaseUrl, max: 3 });
+  await observer.connect();
+  try {
+    await observer.query('INSERT INTO projects (id, slug, name) VALUES ($1, $2, $3)', [projectId, projectSlug, 'W scratch containment']);
+
+    const bodies = Array.from({ length: 4 }, (_, index) => ({
+      operationId: `op-scratch-${index}-${suffix}`,
+      bytes: Buffer.from(`scratch-body-${index}-${suffix}`, 'utf8'),
+    }));
+    const published = await publishEvidenceBatch({ nousRoot, projectId, projectSlug, bodies }, { client: pool as never });
+    assert.ok(published.ok);
+    assert.equal(published.published, 4);
+
+    // Canonical evidence is traversed and listed by readers. Every fanout must
+    // contain exactly the published bodies — a scratch temp there would be
+    // exposed as if it were evidence, and no lane reclaims that tree.
+    const evidenceRoot = join(nousRoot, 'projects', projectSlug, 'runtime', 'evidence');
+    const names: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) walk(join(dir, entry.name));
+        else names.push(entry.name);
+      }
+    };
+    walk(evidenceRoot);
+    assert.equal(names.length, 4, 'exactly the four published bodies exist');
+    assert.deepEqual(
+      names.filter((name) => !name.endsWith('.bin')),
+      [],
+      'nothing but canonical .bin bodies is reachable under runtime/evidence',
+    );
+    assert.equal((await finalizedRows(observer, projectId)).length, 4);
   } finally {
     await pool.end().catch(() => undefined);
     await observer.end().catch(() => undefined);

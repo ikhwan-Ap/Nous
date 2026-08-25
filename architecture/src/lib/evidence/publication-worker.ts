@@ -54,10 +54,11 @@
  */
 
 import { withNousEventClient } from '../events/store.js';
-import { listUnfinalizedStrict } from './publication-persistence.js';
+import { listUnfinalizedPage, listUnfinalizedStrict } from './publication-persistence.js';
 import {
   EVIDENCE_RECOVERY_MAX_BATCH,
   classifyEvidenceDestination,
+  inspectEvidenceSourceStage,
   publishEvidenceBody,
   recoverEvidencePublications,
   reclaimEvidenceStage,
@@ -456,11 +457,13 @@ export async function runEvidencePublicationOnce(
  * forever.
  *
  * So a reservation whose destination is absent AND for which this caller holds
- * no bytes is withheld from the core and counted as DEFERRED: nobody can act on
- * it yet, and the pass that holds its bytes still can. Every other case is
- * passed through untouched — including bytes that are present but WRONG, which
- * the core must still quarantine, because that is a supplied-and-mismatched
- * body rather than an absent one.
+ * no bytes AND whose durable digest-addressed source stage is not verified is
+ * withheld from the core and counted as DEFERRED: nobody can act on it yet, and
+ * the pass that holds its bytes still can. A verified stage is a local durable
+ * source owned by this lane, so it is actionable even after the caller process
+ * has crashed. Every other case is passed through untouched — including bytes
+ * that are present but WRONG, which the core must still quarantine, because
+ * that is a supplied-and-mismatched body rather than an absent one.
  *
  * `remaining` stays the core's number and therefore counts only actionable work
  * this bounded pass did not reach. `deferred` is what is waiting on bytes. Both
@@ -490,12 +493,37 @@ export async function runEvidenceRecoveryOnce(
     // The filter lives in `listUnfinalized` rather than in a pre-pass so the
     // core still sees ONE list and applies its own bound to it — a second
     // bounding pass here could disagree with the core's `remaining`.
+    // Digests an unfinalized reservation may still need as its only recovery
+    // source. Collected from the SAME listing the recovery decision uses, so
+    // reclamation can never protect a different set than recovery relies on.
+    //
+    // `null` means "no usable facts" and must fail closed. It covers TWO cases
+    // that are equally unsafe to treat as knowledge:
+    //   * the listing never ran, so nothing is known;
+    //   * the listing ran but was TRUNCATED at its cap, so it is a sample. A
+    //     reservation past the cap is live and still needs its stage, but is
+    //     absent from the page — and absence from a sample is not evidence that
+    //     nothing references a digest. Deriving "unreferenced" from a truncated
+    //     listing would delete the only source for a still-reserved body.
+    let reservedDigests: Set<string> | null = null;
     const persistence: EvidencePublicationPersistence = {
       ...real,
       listUnfinalized: async (projectId) => {
         // Strict here too: the core would read a swallowed driver error as an
         // empty backlog and this lane would report a clean recovery pass.
-        const pending = await listUnfinalizedStrict(client as EvidenceWorkerClient, projectId);
+        const page = await listUnfinalizedPage(client as EvidenceWorkerClient, projectId);
+        const pending = page.reservations;
+        if (page.complete) {
+          const seen = new Set<string>();
+          for (const reservation of pending) {
+            if (reservation.ok === true && reservation.projectId === projectId) {
+              seen.add(reservation.digest);
+            }
+          }
+          reservedDigests = seen;
+        } else {
+          reservedDigests = null;
+        }
         const actionable: EvidenceReservation[] = [];
         for (const reservation of pending) {
           if (reservation.ok !== true || reservation.projectId !== projectId) continue;
@@ -503,8 +531,16 @@ export async function runEvidenceRecoveryOnce(
             input.nousRoot, input.projectSlug, reservation.digest,
           );
           if (state === 'absent' && !held.has(reservation.operationId)) {
-            deferred += 1;
-            continue;
+            const hasVerifiedDurableStage = inspectEvidenceSourceStage(
+              input.nousRoot,
+              input.projectSlug,
+              reservation.digest,
+              reservation.sizeBytes,
+            ).state === 'verified';
+            if (!hasVerifiedDurableStage) {
+              deferred += 1;
+              continue;
+            }
           }
           actionable.push(reservation);
         }
@@ -533,10 +569,21 @@ export async function runEvidenceRecoveryOnce(
     // reclaiming first would only ever look at last pass's leftovers anyway.
     // `reclaimEvidenceStage` removes only files matching this lane's own
     // naming scheme, inside its own directory, older than the ceiling.
+    //
+    // The reserved-digest set is what makes durable stages reclaimable at all.
+    // Recovery just finalized everything it could, so a stage whose digest is
+    // no longer in this set belongs to a body that is already available and
+    // needs no source. When the listing never ran OR came back truncated,
+    // `reservedDigests` stays null and the reclaimer is given no facts at all,
+    // which leaves every stage in place.
     const stageReclaimed = reclaimEvidenceStage(
-      input.nousRoot, input.projectSlug, EVIDENCE_STAGE_ORPHAN_MS,
+      input.nousRoot,
+      input.projectSlug,
+      EVIDENCE_STAGE_ORPHAN_MS,
+      Date.now(),
+      reservedDigests === null ? {} : { protectedDigests: reservedDigests },
     );
-    return { deferred, recovered, stageReclaimed };
+    return { deferred, recovered, stageReclaimed: stageReclaimed.removed };
   }, opts.databaseUrl ?? '', opts.client as never);
 
   if (!outcome.ok) {

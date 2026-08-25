@@ -15,21 +15,27 @@ import { createHash } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   EVIDENCE_PUBLICATION_CONTRACT,
   MAX_EVIDENCE_BODY_BYTES,
   evidenceBodyRelativePath,
+  evidenceSourceStagePath,
+  evidenceStageScratchPath,
+  inspectEvidenceSourceStage,
   publishEvidenceBody,
+  reclaimEvidenceStage,
   recoverEvidencePublications,
   type EvidencePublicationPersistence,
   type EvidenceReservation,
@@ -51,6 +57,18 @@ function countFiles(dir: string): number {
     else if (entry.isFile()) total += 1;
   }
   return total;
+}
+
+/** Every regular file name under `dir`, recursively. Absent dir yields none. */
+function collectNames(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  const names: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) names.push(...collectNames(full));
+    else if (entry.isFile()) names.push(entry.name);
+  }
+  return names;
 }
 
 /**
@@ -394,9 +412,10 @@ test('crash AFTER prepare (before reserve) leaves no admitted state and re-runs 
     const evidenceDir = join(root, 'projects', 'proj-a', 'runtime', 'evidence');
     assert.equal(countFiles(evidenceDir), 0, 'no canonical body before admit');
 
-    // The stage is bounded: the crashed run left no unbounded residue.
+    // The failed operation does not delete the digest-addressed durable source
+    // stage; it may be the only correct source after an indeterminate reserve.
     const stagingDir = join(root, 'projects', 'proj-a', 'runtime', 'staging', 'evidence-publication');
-    assert.equal(countFiles(stagingDir), 0, 'staging cleaned after a failed reserve');
+    assert.equal(countFiles(stagingDir), 1, 'durable source stage survives a failed reserve');
 
     // Re-run succeeds end to end.
     db.failReserve = false;
@@ -526,6 +545,324 @@ test('recovery is bounded and does not finalize more than its cap in one pass', 
   }
 });
 
+// --- durable source-byte staging closure -----------------------------------
+
+test('durable digest-addressed source stage survives post-admit bodiless recovery and recovery later publishes caller bytes', async () => {
+  const root = tempRoot('durable-source-stage');
+  try {
+    const db = fakePersistence();
+    const bytes = Buffer.from('durable source bytes', 'utf8');
+    const digest = sha256(bytes);
+    const input = baseInput(root, { bytes, operationId: 'op-source-stage' });
+
+    // A reserve failure is indeterminate from the caller's point of view. The
+    // shared digest-addressed stage must remain; it is not owned by that one
+    // attempted operation and a later recovery with no caller body can reuse it.
+    db.failReserve = true;
+    const failed = await publishEvidenceBody(input, db);
+    assert.equal(failed.ok, false);
+    if (failed.ok !== false) return;
+    assert.equal(failed.error, 'reserve_failed');
+
+    const staged = evidenceSourceStagePath(root, 'proj-a', digest);
+    assert.ok(existsSync(staged), 'the source stage survives an indeterminate reserve outcome');
+    assert.deepEqual(readFileSync(staged), bytes);
+
+    // A durable reservation represents the post-admit crash. No caller source
+    // bytes are offered to recovery; the saved source stage is the only source.
+    db.failReserve = false;
+    const reservation = await db.reserve({
+      projectId: 'proj-a', operationId: 'op-source-stage', digest, sizeBytes: bytes.byteLength,
+    });
+    assert.ok(reservation.ok);
+    const recovered = await recoverEvidencePublications(
+      { nousRoot: root, projectId: 'proj-a', projectSlug: 'proj-a', bodies: [] },
+      db,
+    );
+    assert.equal(recovered.ok, true);
+    if (recovered.ok !== true) return;
+    assert.equal(recovered.finalized, 1);
+    const absolute = join(root, ...evidenceBodyRelativePath('proj-a', digest).split('/'));
+    assert.deepEqual(readFileSync(absolute), bytes);
+    assert.equal(existsSync(staged), true, 'canonical publication does not destroy the durable source stage');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('reuses only a verified digest-addressed source stage and atomically repairs a corrupt stage from caller bytes', async () => {
+  const root = tempRoot('stage-verify-repair');
+  try {
+    const db = fakePersistence();
+    const bytes = Buffer.from('trusted stage bytes', 'utf8');
+    const digest = sha256(bytes);
+    const staged = evidenceSourceStagePath(root, 'proj-a', digest);
+    mkdirSync(join(staged, '..'), { recursive: true });
+    writeFileSync(staged, Buffer.from('attacker bytes', 'utf8'));
+
+    const result = await publishEvidenceBody(baseInput(root, { bytes, operationId: 'op-stage-repair' }), db);
+    assert.equal(result.ok, true);
+    assert.deepEqual(readFileSync(staged), bytes, 'corrupt stage is repaired with exact caller bytes');
+    const inspected = inspectEvidenceSourceStage(root, 'proj-a', digest, bytes.byteLength);
+    assert.equal(inspected.state, 'verified');
+
+    const absolute = join(root, ...evidenceBodyRelativePath('proj-a', digest).split('/'));
+    assert.deepEqual(readFileSync(absolute), bytes, 'attacker bytes never reach canonical evidence');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rejects a hardlinked source stage and repairs it before canonical publication', async () => {
+  const root = tempRoot('stage-hardlink');
+  try {
+    const db = fakePersistence();
+    const bytes = Buffer.from('hardlink protected bytes', 'utf8');
+    const digest = sha256(bytes);
+    const staged = evidenceSourceStagePath(root, 'proj-a', digest);
+    const foreign = join(root, 'foreign-link.bin');
+    mkdirSync(join(staged, '..'), { recursive: true });
+    writeFileSync(staged, bytes);
+    try {
+      linkSync(staged, foreign);
+    } catch {
+      // A filesystem without hardlink support cannot prove this platform branch.
+      return;
+    }
+
+    assert.equal(inspectEvidenceSourceStage(root, 'proj-a', digest, bytes.byteLength).state, 'hardlink_or_reparse');
+    const result = await publishEvidenceBody(baseInput(root, { bytes, operationId: 'op-hardlink-repair' }), db);
+    assert.equal(result.ok, true);
+    assert.equal(lstatSync(staged).nlink, 1, 'repair replaces the shared inode with a private staged file');
+    const absolute = join(root, ...evidenceBodyRelativePath('proj-a', digest).split('/'));
+    assert.deepEqual(readFileSync(absolute), bytes);
+    assert.deepEqual(readFileSync(foreign), bytes, 'foreign hardlink remains untouched');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('deterministic post-reserve source-stage mutation cannot finalize attacker bytes', async () => {
+  const root = tempRoot('stage-race');
+  try {
+    const db = fakePersistence();
+    const bytes = Buffer.from('legitimate reserved bytes', 'utf8');
+    const digest = sha256(bytes);
+    const input = baseInput(root, { bytes, operationId: 'op-stage-race' });
+    const originalReserve = db.reserve.bind(db);
+    db.reserve = async (reservation) => {
+      const reserved = await originalReserve(reservation);
+      // Deterministic attacker action in the exact window: after reserve returns,
+      // before the publisher's final synchronous verification and rename.
+      writeFileSync(evidenceSourceStagePath(root, 'proj-a', digest), Buffer.from('attacker bytes', 'utf8'));
+      return reserved;
+    };
+
+    const result = await publishEvidenceBody(input, db);
+    assert.equal(result.ok, true);
+    const absolute = join(root, ...evidenceBodyRelativePath('proj-a', digest).split('/'));
+    assert.deepEqual(readFileSync(absolute), bytes);
+    assert.notDeepEqual(readFileSync(absolute), Buffer.from('attacker bytes', 'utf8'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// --- B1/B4: reclamation must match the names the PRODUCER actually writes ---
+
+test('reclaims scratch under the exact name the producer emits, and never a hand-authored guess', async () => {
+  const root = tempRoot('stage-scratch-names');
+  try {
+    const dir = join(root, 'projects', 'proj-a', 'runtime', 'staging', 'evidence-publication');
+    mkdirSync(dir, { recursive: true });
+    const digest = 'a'.repeat(64);
+
+    // The scratch name comes from the single exported producer both the repair
+    // and publish paths use. A test that hand-authors a name proves only that
+    // the test and the matcher agree, which is exactly how the dot-prefix drift
+    // survived: production wrote `.<digest>.<pid>.<n>.tmp` while the matcher
+    // required an undotted name, so no real orphan was ever eligible.
+    const realScratch = evidenceStageScratchPath(root, 'proj-a', digest, 4242, 1);
+    assert.match(
+      basename(realScratch),
+      /^\.[0-9a-f]{64}\.\d+\.\d+\.tmp$/,
+      'the producer emits a dot-prefixed scratch name',
+    );
+    const foreignTmp = join(dir, 'foreign.tmp');
+    const expired = Date.now() - 2_000;
+    writeFileSync(realScratch, Buffer.alloc(13, 2));
+    writeFileSync(foreignTmp, Buffer.alloc(17, 3));
+    utimesSync(realScratch, new Date(expired), new Date(expired));
+    utimesSync(foreignTmp, new Date(expired), new Date(expired));
+
+    const reclaimed = reclaimEvidenceStage(root, 'proj-a', 1, Date.now());
+    assert.equal(reclaimed.removedScratch, 1, 'the real producer-shaped orphan is eligible');
+    assert.equal(existsSync(realScratch), false, 'a genuine aged orphan scratch is reclaimed');
+    assert.equal(existsSync(foreignTmp), true, 'unknown lane content is never deleted');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('accounting counts every regular lane file, including durable stages and scratch', async () => {
+  const root = tempRoot('stage-accounting');
+  try {
+    const dir = join(root, 'projects', 'proj-a', 'runtime', 'staging', 'evidence-publication');
+    mkdirSync(dir, { recursive: true });
+    const digest = 'a'.repeat(64);
+    writeFileSync(evidenceSourceStagePath(root, 'proj-a', digest), Buffer.alloc(11, 1));
+    writeFileSync(evidenceStageScratchPath(root, 'proj-a', digest, 4242, 1), Buffer.alloc(13, 2));
+    writeFileSync(join(dir, 'foreign.tmp'), Buffer.alloc(17, 3));
+
+    // Nothing is aged and no protected set is supplied, so this is pure
+    // accounting: the ceilings must see the whole directory, not a subset.
+    const seen = reclaimEvidenceStage(root, 'proj-a', 60_000, Date.now());
+    assert.equal(seen.totalFilesBefore, 3, 'stage, scratch, and unknown content all count');
+    assert.equal(seen.totalBytesBefore, 41, 'every byte counts toward the ceiling');
+    assert.equal(seen.removed, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// --- B2: durable stages must be bounded, without becoming eager deletion ----
+
+test('durable stages are never reclaimed without reservation facts, and never while reserved', async () => {
+  const root = tempRoot('stage-protected');
+  try {
+    const digestA = 'a'.repeat(64);
+    const digestB = 'b'.repeat(64);
+    mkdirSync(join(root, 'projects', 'proj-a', 'runtime', 'staging', 'evidence-publication'), { recursive: true });
+    const stageA = evidenceSourceStagePath(root, 'proj-a', digestA);
+    const stageB = evidenceSourceStagePath(root, 'proj-a', digestB);
+    const expired = Date.now() - 10_000;
+    for (const stage of [stageA, stageB]) {
+      writeFileSync(stage, Buffer.alloc(10, 7));
+      utimesSync(stage, new Date(expired), new Date(expired));
+    }
+
+    // FAIL CLOSED. Without the caller's reservation facts the lane cannot know
+    // whether a shared digest stage is still the only recovery source for an
+    // admitted-but-unfinalized body, so it deletes no stage at all.
+    const blind = reclaimEvidenceStage(root, 'proj-a', 1, Date.now(), { maxFiles: 0, maxBytes: 0 });
+    assert.equal(blind.removedStages, 0, 'no reservation facts means no stage is eligible');
+    assert.equal(existsSync(stageA), true);
+    assert.equal(existsSync(stageB), true);
+
+    // With facts, a stage an unfinalized reservation still needs is retained
+    // even though it is aged AND over every ceiling.
+    const guarded = reclaimEvidenceStage(root, 'proj-a', 1, Date.now(), {
+      maxFiles: 0,
+      maxBytes: 0,
+      protectedDigests: new Set([digestA]),
+    });
+    assert.equal(existsSync(stageA), true, 'a stage an active reservation still needs is never deleted');
+    assert.equal(existsSync(stageB), false, 'an aged unreferenced stage is reclaimed');
+    assert.equal(guarded.removedStages, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('repeated publication volume stays bounded once reservations are finalized', async () => {
+  const root = tempRoot('stage-volume');
+  try {
+    const db = fakePersistence();
+    const stagingDir = join(root, 'projects', 'proj-a', 'runtime', 'staging', 'evidence-publication');
+    const digests: string[] = [];
+    for (let index = 0; index < 8; index += 1) {
+      const bytes = Buffer.from(`volume body ${index}`, 'utf8');
+      const result = await publishEvidenceBody(
+        baseInput(root, { bytes, operationId: `op-volume-${index}` }),
+        db,
+      );
+      assert.equal(result.ok, true, `body ${index} publishes`);
+      if (result.ok === true) digests.push(result.digest);
+    }
+
+    // The happy path is exactly where growth hides: every one of these bodies
+    // finalized, so no reservation needs its source stage any more, yet each
+    // publication left one behind.
+    assert.equal(countFiles(stagingDir), 8, 'each successful publication leaves a durable stage');
+    assert.equal(db.finalized.size, 8, 'every body is finalized, so nothing is still reserved');
+
+    const reclaimed = reclaimEvidenceStage(root, 'proj-a', 0, Date.now(), {
+      protectedDigests: new Set<string>(),
+    });
+    assert.equal(reclaimed.removedStages, 8, 'stages no reservation needs are reclaimable');
+    assert.equal(countFiles(stagingDir), 0, 'durable staging does not grow without bound');
+    for (const digest of digests) {
+      const absolute = join(root, ...evidenceBodyRelativePath('proj-a', digest).split('/'));
+      assert.equal(existsSync(absolute), true, 'reclaiming staging never touches canonical evidence');
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// --- B3: publish scratch must never live beside canonical evidence ----------
+
+test('publish scratch never lands in the canonical evidence tree', async () => {
+  const root = tempRoot('publish-scratch');
+  try {
+    const db = fakePersistence();
+    const result = await publishEvidenceBody(baseInput(root), db);
+    assert.equal(result.ok, true);
+    if (result.ok !== true) return;
+
+    // Canonical evidence is a traversed, listed surface. A scratch file left
+    // there by a process that died mid-publish would be exposed as if it were
+    // evidence, and nothing reclaims that directory.
+    const fanout = join(root, 'projects', 'proj-a', 'runtime', 'evidence', result.digest.slice(0, 2));
+    assert.deepEqual(
+      readdirSync(fanout).sort(),
+      [`${result.digest}.bin`],
+      'the canonical fanout holds exactly the published body and no scratch',
+    );
+    const evidenceRoot = join(root, 'projects', 'proj-a', 'runtime', 'evidence');
+    assert.equal(
+      collectNames(evidenceRoot).some((name) => name.endsWith('.tmp')),
+      false,
+      'no scratch of any generation exists anywhere under canonical evidence',
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('publish scratch left by a crashed process is reclaimed from the lane-owned staging area', async () => {
+  const root = tempRoot('publish-scratch-crash');
+  try {
+    const db = fakePersistence();
+    const bytes = Buffer.from('crash leftover body', 'utf8');
+    const digest = sha256(bytes);
+
+    // Reproduce what a process death between scratch creation and rename
+    // leaves behind, using the producer's own path helper rather than a guess.
+    const leftover = evidenceStageScratchPath(root, 'proj-a', digest, 9999, 3);
+    mkdirSync(join(leftover, '..'), { recursive: true });
+    writeFileSync(leftover, bytes);
+    const expired = Date.now() - 10_000;
+    utimesSync(leftover, new Date(expired), new Date(expired));
+
+    // It sits in the lane's own bounded directory, so the lane's own reclaimer
+    // is able to see and remove it.
+    const reclaimed = reclaimEvidenceStage(root, 'proj-a', 1, Date.now());
+    assert.equal(reclaimed.removedScratch, 1, 'crash leftovers are reclaimable');
+    assert.equal(existsSync(leftover), false);
+
+    // And a later publication of those same bytes still succeeds.
+    const result = await publishEvidenceBody(
+      baseInput(root, { bytes, operationId: 'op-after-crash' }),
+      db,
+    );
+    assert.equal(result.ok, true);
+    assert.deepEqual(readFileSync(join(root, ...evidenceBodyRelativePath('proj-a', digest).split('/'))), bytes);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // --- two-project isolation -------------------------------------------------
 
 test('two projects publishing identical bytes stay isolated in separate body stores', async () => {
@@ -576,14 +913,16 @@ test('recovery for one project never finalizes another project reservation', asy
 
 // --- staging boundary ------------------------------------------------------
 
-test('staging lives under the lane-owned bounded directory and is cleaned after publish', async () => {
+test('durable source staging lives under the lane-owned bounded directory after publish', async () => {
   const root = tempRoot('staging');
   try {
     const db = fakePersistence();
     const result = await publishEvidenceBody(baseInput(root), db);
     assert.equal(result.ok, true);
+    if (result.ok !== true) return;
     const stagingDir = join(root, 'projects', 'proj-a', 'runtime', 'staging', 'evidence-publication');
-    assert.equal(countFiles(stagingDir), 0, 'no staged residue after a successful publish');
+    assert.equal(countFiles(stagingDir), 1, 'the digest-addressed durable source stage remains for recovery');
+    assert.equal(existsSync(evidenceSourceStagePath(root, 'proj-a', result.digest)), true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
