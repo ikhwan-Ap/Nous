@@ -44,8 +44,12 @@ export async function routeLifecycle(req: IncomingMessage, res: ServerResponse, 
       json(req, res, ctx, 200, { state: 'unavailable', reason: 'unknown_project' });
       return true;
     }
+    if (slug !== ctx.activeProjectSlug) {
+      json(req, res, ctx, 403, { state: 'unavailable', reason: 'active_project_mismatch' });
+      return true;
+    }
     try {
-      json(req, res, ctx, 200, await ctx.readOverview({ projectSlug: slug }));
+      json(req, res, ctx, 200, await ctx.readOverview({ projectSlug: ctx.activeProjectSlug }));
     } catch {
       // Stable code only: never surface connection strings or driver messages.
       json(req, res, ctx, 503, { state: 'unavailable', reason: 'overview_read_failed' });
@@ -85,6 +89,13 @@ export async function routeLifecycle(req: IncomingMessage, res: ServerResponse, 
     }
     if (!ctx.isKnownProject(slug)) {
       json(req, res, ctx, 200, { state: 'unavailable', reason: 'unknown_project', entries: [] });
+      return true;
+    }
+    // The server resolves activeProjectSlug from the opaque session header once
+    // per request. A known query slug is still caller input and cannot override
+    // that binding; project switching has its own confirmed mutation route.
+    if (slug !== ctx.activeProjectSlug) {
+      json(req, res, ctx, 403, { state: 'unavailable', reason: 'active_project_mismatch', entries: [] });
       return true;
     }
     if (!ctx.readRecentWork) {

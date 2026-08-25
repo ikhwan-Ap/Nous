@@ -367,3 +367,439 @@ export function describeLogAnchor({ taskChanged, pinned, appended }: LogAnchorIn
 export function describeComposer(): { enabled: false; hint: string } {
   return { enabled: false, hint: HOST_NOT_CONNECTED };
 }
+
+/* ------------------------------------------------------------------------ *
+ * Lifecycle work projection
+ *
+ * The PRIMARY Work surface projects the trusted, project-scoped lifecycle
+ * recent-work read:
+ *
+ *   GET /api/lifecycle/recent-work?projectSlug=<slug>&limit=<n>
+ *
+ * That route is lifecycle authority. The browser-task queue above is an
+ * optional trusted adapter (AGENTS.md rule 11) and is deliberately NOT used
+ * to decide what counts as lifecycle work.
+ *
+ * The route sanitises hard on the way out: it carries ids, a time, a short
+ * label, a bounded status/outcome, a measured duration, run/task/session
+ * bindings and validated evidence pointers — and never a payload, message,
+ * command, prompt, transcript, stdout/stderr or diff. Everything below
+ * projects only those fields; anything absent is dropped rather than guessed.
+ * ------------------------------------------------------------------------ */
+
+/** Entries requested and rendered. Matches RECENT_WORK_MAX_ENTRIES. */
+export const LIFECYCLE_WORK_MAX_ENTRIES = 50;
+
+/** Most entries listed per group, so the panel never becomes a scroll dump. */
+export const LIFECYCLE_WORK_GROUP_MAX = 8;
+
+/** Evidence pointers rendered per entry. Matches RECENT_WORK_MAX_EVIDENCE_PER_ENTRY. */
+export const LIFECYCLE_EVIDENCE_MAX = 8;
+
+/** Longest duration the route will emit; anything above did not come from it. */
+const LIFECYCLE_MAX_DURATION_MS = 7 * 24 * 3_600_000;
+
+/** Longest projected pointer URI before it floods the panel. */
+const MAX_URI = 200;
+
+/** One sanitized evidence pointer, exactly as the route carries it. */
+export interface LifecycleEvidencePointer {
+  uri: string;
+  trust: string;
+  freshness: string;
+  durable: boolean;
+  maySupportCurrentState: boolean;
+}
+
+/** One sanitized recent-work row, exactly as the route carries it. */
+export interface LifecycleWorkEntry {
+  id: string;
+  time: string | null;
+  label: string;
+  operation?: string;
+  status?: string;
+  outcome?: string;
+  duration?: number;
+  runId: string | null;
+  taskId: string | null;
+  sessionId: string | null;
+  workerId?: string;
+  evidence?: LifecycleEvidencePointer[];
+}
+
+/**
+ * Work that has terminated. A terminal state is NOT open work: reporting a
+ * finished or failed run as still running would overstate what is live, so
+ * `failed` belongs here beside `completed`.
+ */
+const TERMINAL_WORK_STATES: ReadonlySet<string> = new Set([
+  'completed', 'finished', 'done', 'failed', 'cancelled',
+]);
+
+/** Work that still needs a person or a worker. */
+const OPEN_WORK_STATES: ReadonlySet<string> = new Set([
+  'pending', 'queued', 'started', 'running', 'active', 'blocked',
+]);
+
+/** Outcomes the route emits. Every one of them reports work that has stopped. */
+const TERMINAL_OUTCOMES: ReadonlySet<string> = new Set([
+  'success', 'succeeded', 'failed', 'finished', 'completed', 'error', 'timeout',
+  'skipped', 'blocked', 'cancelled',
+]);
+
+/** Human copy per lifecycle state. An unknown value never reaches this table. */
+const LIFECYCLE_STATUS_COPY: Record<string, StatusDescription> = {
+  pending: { line: 'Waiting to start', tone: 'neutral' },
+  queued: { line: 'Waiting for a worker', tone: 'neutral' },
+  started: { line: 'Picked up', tone: 'active' },
+  running: { line: 'Working', tone: 'active' },
+  active: { line: 'Working', tone: 'active' },
+  blocked: { line: 'Waiting for you', tone: 'waiting' },
+  completed: { line: 'Complete', tone: 'done' },
+  finished: { line: 'Complete', tone: 'done' },
+  done: { line: 'Complete', tone: 'done' },
+  // Terminal and unsuccessful. Distinct from the success copy on purpose:
+  // collapsing the two would report a failure as a success.
+  failed: { line: 'Did not finish', tone: 'attention' },
+  cancelled: { line: 'Stopped', tone: 'neutral' },
+};
+
+/** Human copy per outcome, for entries that carried no status. */
+const LIFECYCLE_OUTCOME_COPY: Record<string, StatusDescription> = {
+  success: { line: 'Complete', tone: 'done' },
+  succeeded: { line: 'Complete', tone: 'done' },
+  completed: { line: 'Complete', tone: 'done' },
+  finished: { line: 'Complete', tone: 'done' },
+  failed: { line: 'Did not finish', tone: 'attention' },
+  error: { line: 'Did not finish', tone: 'attention' },
+  timeout: { line: 'Ran out of time', tone: 'attention' },
+  skipped: { line: 'Not run', tone: 'neutral' },
+  blocked: { line: 'Waiting for you', tone: 'waiting' },
+  cancelled: { line: 'Stopped', tone: 'neutral' },
+};
+
+/** A remote token, lowercased for table lookup, or null when unreadable. */
+function token(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed || null;
+}
+
+/**
+ * Whether this entry is work that is still open.
+ *
+ * Fails CLOSED: an absent or unrecognised state is not evidence that work is
+ * live, and counting it as open would overstate what is actually running. A
+ * terminal outcome closes an entry even when it carried no status at all.
+ */
+export function isOpenLifecycleWork(entry: LifecycleWorkEntry): boolean {
+  const status = token(entry.status);
+  if (status && TERMINAL_WORK_STATES.has(status)) return false;
+  const outcome = token(entry.outcome);
+  // An outcome is a report that work stopped, so it outranks an open-looking
+  // status: 'running' beside outcome 'failed' has still finished.
+  if (outcome && TERMINAL_OUTCOMES.has(outcome)) return false;
+  return status !== null && OPEN_WORK_STATES.has(status);
+}
+
+/**
+ * The effective status line for one entry. A terminal outcome is the later
+ * fact and outranks a stale open-looking status; otherwise a known status is
+ * used. Unrecognised tokens fall back to neutral copy rather than being echoed.
+ */
+const STATUS_RESTRICTION_RANK: Record<StatusTone, number> = {
+  done: 0,
+  neutral: 1,
+  waiting: 2,
+  active: 2,
+  attention: 3,
+};
+
+export function describeLifecycleWorkStatus(entry: LifecycleWorkEntry): StatusDescription {
+  const status = token(entry.status);
+  const statusCopy = status && Object.hasOwn(LIFECYCLE_STATUS_COPY, status)
+    ? LIFECYCLE_STATUS_COPY[status]
+    : null;
+  const outcome = token(entry.outcome);
+  const outcomeCopy = outcome && Object.hasOwn(LIFECYCLE_OUTCOME_COPY, outcome)
+    ? LIFECYCLE_OUTCOME_COPY[outcome]
+    : null;
+
+  // A terminal outcome closes stale open status. If both fields are terminal but
+  // conflict, choose the more restrictive copy: contradictory data may tighten
+  // what the surface says, but can never rewrite a failure into success.
+  if (outcomeCopy && statusCopy && status && TERMINAL_WORK_STATES.has(status)) {
+    return STATUS_RESTRICTION_RANK[outcomeCopy.tone] > STATUS_RESTRICTION_RANK[statusCopy.tone]
+      ? outcomeCopy
+      : statusCopy;
+  }
+  return outcomeCopy ?? statusCopy ?? { line: 'Status unavailable', tone: 'neutral' };
+}
+
+/** True only when the entry carried a state this projection recognises. */
+function hasKnownState(entry: LifecycleWorkEntry): boolean {
+  const status = token(entry.status);
+  if (status && Object.hasOwn(LIFECYCLE_STATUS_COPY, status)) return true;
+  const outcome = token(entry.outcome);
+  return !!outcome && Object.hasOwn(LIFECYCLE_OUTCOME_COPY, outcome);
+}
+
+/**
+ * A measured duration as a short phrase, or null when the service measured
+ * nothing. Stricter than a cast: NaN, Infinity, a numeric string and a value
+ * beyond the route's own 7-day bound are all the absence of a measurement.
+ * Zero is a legitimate measurement and is kept.
+ */
+export function describeWorkDuration(value: unknown): string | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  if (value < 0 || value > LIFECYCLE_MAX_DURATION_MS) return null;
+  if (value < 1_000) return `${Math.round(value)}ms`;
+  if (value < 60_000) return `${Math.round(value / 1_000)}s`;
+  if (value < 3_600_000) return `${Math.round(value / 60_000)}m`;
+  return `${Math.round(value / 3_600_000)}h`;
+}
+
+export interface LifecycleWorkGroups {
+  /** Work that still needs a person. Never ages out. */
+  now: LifecycleWorkEntry[];
+  /** Work that has terminated, newest first. */
+  earlier: LifecycleWorkEntry[];
+  /** True when either group was capped, so the panel can say so. */
+  truncated: boolean;
+}
+
+/**
+ * Splits the projection into open work and terminated work.
+ *
+ * Open work is never aged out — a week-old blocked entry is exactly the work
+ * most in need of a person. Nothing is dropped for an unreadable timestamp
+ * either: a row that cannot be dated is still a row that happened, so it sorts
+ * last rather than disappearing.
+ */
+export function groupLifecycleWork(
+  entries: readonly LifecycleWorkEntry[],
+  _now: Date,
+): LifecycleWorkGroups {
+  const open: LifecycleWorkEntry[] = [];
+  const closed: LifecycleWorkEntry[] = [];
+
+  for (const entry of entries) {
+    if (isOpenLifecycleWork(entry)) open.push(entry);
+    else closed.push(entry);
+  }
+
+  // Newest first; an unreadable timestamp sorts last rather than throwing.
+  const byRecency = (a: LifecycleWorkEntry, b: LifecycleWorkEntry) =>
+    (instant(b.time) ?? Number.NEGATIVE_INFINITY) - (instant(a.time) ?? Number.NEGATIVE_INFINITY);
+  open.sort(byRecency);
+  closed.sort(byRecency);
+
+  return {
+    now: open.slice(0, LIFECYCLE_WORK_GROUP_MAX),
+    earlier: closed.slice(0, LIFECYCLE_WORK_GROUP_MAX),
+    truncated: open.length > LIFECYCLE_WORK_GROUP_MAX || closed.length > LIFECYCLE_WORK_GROUP_MAX,
+  };
+}
+
+/**
+ * The bounded, readable window of the work log.
+ *
+ * The route is `ORDER BY id DESC LIMIT n`, so the payload arrives newest-first.
+ * Both steps matter and their order matters: bound FIRST to keep the newest
+ * entries, then reverse so the result reads oldest → newest. Reversing first
+ * would retain the OLDEST rows and silently drop everything that just happened.
+ */
+export function orderLifecycleWorkForLog(
+  entries: readonly LifecycleWorkEntry[],
+): LifecycleWorkEntry[] {
+  return entries.slice(0, LIFECYCLE_WORK_MAX_ENTRIES).reverse();
+}
+
+export interface LifecycleWorkStep {
+  /** The human sentence, at reading size. */
+  line: string;
+  /** Small machine detail beside it: state and elapsed time, when real. */
+  detail: string;
+}
+
+/**
+ * One log line for an entry: the bounded label, with the state and elapsed
+ * time beside it. An entry that carried no recognised state gets no state
+ * copy at all rather than a guessed one, and an unreadable timestamp yields
+ * no time phrase.
+ */
+export function describeLifecycleWorkStep(entry: LifecycleWorkEntry, now: Date): LifecycleWorkStep {
+  const line = text(entry.label) ?? 'Recorded work';
+  const state = hasKnownState(entry) ? describeLifecycleWorkStatus(entry).line : null;
+  const when = elapsed(entry.time, now);
+  const duration = describeWorkDuration(entry.duration);
+  return { line, detail: [state, duration, when].filter(Boolean).join(' · ') };
+}
+
+export interface DescribedEvidencePointer {
+  uri: string;
+  trust: string;
+  freshness: string;
+  durable: boolean;
+  /** Exactly the DTO's own claim. This projection never upgrades it. */
+  supportsCurrentState: boolean;
+  /** States the boundary when the pointer cannot support current state. */
+  note: string;
+}
+
+/** Pointer URIs the lifecycle contract recognises. */
+const POINTER_URI_SHAPE = /^[a-z-]+:\/\/.+/;
+
+/**
+ * One evidence pointer, projected as a POINTER and never as proof.
+ *
+ * There is deliberately no `verified` field: the recent-work DTO carries no
+ * verification, and evidence existence does not close acceptance (AGENTS.md
+ * rule 3). `supportsCurrentState` is copied from the DTO's own claim and is
+ * never computed upward from trust or freshness.
+ */
+export function describeEvidencePointer(pointer: unknown): DescribedEvidencePointer | null {
+  if (!pointer || typeof pointer !== 'object' || Array.isArray(pointer)) return null;
+  const source = pointer as Partial<LifecycleEvidencePointer>;
+  const uri = text(source.uri, MAX_URI);
+  if (!uri || !POINTER_URI_SHAPE.test(uri)) return null;
+  const trust = text(source.trust, 40) ?? 'unknown';
+  const freshness = text(source.freshness, 40) ?? 'unknown';
+  const supportsCurrentState = source.maySupportCurrentState === true;
+  return {
+    uri,
+    trust,
+    freshness,
+    durable: source.durable === true,
+    supportsCurrentState,
+    note: supportsCurrentState ? '' : 'Does not support the current state.',
+  };
+}
+
+export interface LifecycleWorkDetail {
+  title: string;
+  rows: { label: string; value: string }[];
+  evidence: DescribedEvidencePointer[];
+  evidenceTruncated: boolean;
+}
+
+/**
+ * The detail projection for one entry.
+ *
+ * Rows come ONLY from fields the recent-work DTO carries, and an absent field
+ * drops its row rather than rendering a placeholder. `sessionId`, `workerId`
+ * and the project id are internal bookkeeping — they name nothing a person
+ * acts on — so they are deliberately not projected, matching the established
+ * inspector-selection precedent.
+ */
+export function describeLifecycleWorkDetail(
+  entry: LifecycleWorkEntry,
+  _now: Date,
+): LifecycleWorkDetail {
+  const title = text(entry.label) ?? 'Recorded work';
+  const state = hasKnownState(entry) ? describeLifecycleWorkStatus(entry) : null;
+  const outcome = token(entry.outcome);
+
+  const outcomeLine = outcome && Object.hasOwn(LIFECYCLE_OUTCOME_COPY, outcome)
+    ? LIFECYCLE_OUTCOME_COPY[outcome].line
+    : null;
+  const candidates: readonly (readonly [string, string | null])[] = [
+    ['Status', state?.line ?? null],
+    // Only when it adds something the effective status line did not already say.
+    ['Outcome', outcomeLine !== state?.line ? outcomeLine : null],
+    ['Duration', describeWorkDuration(entry.duration)],
+    ['Task', text(entry.taskId, 80)],
+    ['Run', text(entry.runId, 80)],
+    ['Recorded', text(entry.time, 40)],
+  ];
+
+  const rows: { label: string; value: string }[] = [];
+  for (const [label, value] of candidates) {
+    if (value !== null) rows.push({ label, value });
+  }
+
+  const raw = Array.isArray(entry.evidence) ? entry.evidence : [];
+  const described: DescribedEvidencePointer[] = [];
+  for (const item of raw) {
+    const projected = describeEvidencePointer(item);
+    if (projected) described.push(projected);
+    if (described.length >= LIFECYCLE_EVIDENCE_MAX) break;
+  }
+
+  return {
+    title,
+    rows,
+    evidence: described,
+    evidenceTruncated: raw.length > LIFECYCLE_EVIDENCE_MAX,
+  };
+}
+
+export interface LifecycleWorkRead {
+  state: 'ready' | 'unavailable';
+  entries: LifecycleWorkEntry[];
+  /** The route's own stable reason, or null when the read succeeded. */
+  unavailableReason: string | null;
+  /** True when more work exists than this window carries. */
+  truncated: boolean;
+}
+
+/**
+ * The route response, read into a state the surface can render truthfully.
+ *
+ * Fails CLOSED to `unavailable`: a malformed or unreadable body is NOT an
+ * empty list. Rendering "no work" for a read that never succeeded would assert
+ * something this surface has no right to claim.
+ */
+export function readLifecycleWork(response: unknown): LifecycleWorkRead {
+  const unavailable = (reason: string): LifecycleWorkRead =>
+    ({ state: 'unavailable', entries: [], unavailableReason: reason, truncated: false });
+
+  if (!response || typeof response !== 'object' || Array.isArray(response)) {
+    return unavailable('unreadable_response');
+  }
+
+  const body = response as { state?: unknown; reason?: unknown; entries?: unknown; count?: unknown };
+
+  if (body.state === 'unavailable') {
+    return unavailable(text(body.reason, 80) ?? 'unavailable');
+  }
+  if (body.state !== 'ready') return unavailable('unreadable_response');
+  if (!Array.isArray(body.entries)) return unavailable('unreadable_response');
+
+  const all = body.entries;
+  // The route is trusted but the network boundary is not typed at runtime. One
+  // malformed row would otherwise reach grouping/rendering and can crash on
+  // null or fabricate identities through coercion. Reject the whole snapshot:
+  // a partial list is not an honest account of recent work.
+  for (const item of all) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return unavailable('unreadable_response');
+    }
+    const candidate = item as Partial<LifecycleWorkEntry>;
+    if (typeof candidate.id !== 'string' || !candidate.id.trim()) {
+      return unavailable('unreadable_response');
+    }
+    if (typeof candidate.label !== 'string') {
+      return unavailable('unreadable_response');
+    }
+    if (candidate.time !== null && typeof candidate.time !== 'string') {
+      return unavailable('unreadable_response');
+    }
+    for (const binding of [candidate.runId, candidate.taskId, candidate.sessionId]) {
+      if (binding !== null && typeof binding !== 'string') {
+        return unavailable('unreadable_response');
+      }
+    }
+  }
+  const entries = all.slice(0, LIFECYCLE_WORK_MAX_ENTRIES) as LifecycleWorkEntry[];
+  const reported = count(body.count);
+
+  return {
+    state: 'ready',
+    entries,
+    unavailableReason: null,
+    // Either this window was capped locally, or the service reported more than
+    // it carried. Both mean the list on screen is not the whole list.
+    truncated: all.length > LIFECYCLE_WORK_MAX_ENTRIES || (reported !== null && reported > entries.length),
+  };
+}

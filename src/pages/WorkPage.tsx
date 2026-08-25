@@ -1,11 +1,12 @@
 // The orchestration canvas.
 //
-// Wires only live read contracts:
-//   GET /api/browser-tasks                → the work list
-//   GET /api/browser-tasks/:id/activity   → the step timeline
-// Project scope is server-owned: browser-tasks-routes.ts derives the slug from
-// the server's own active project and ignores caller input, so activeProject
-// is a cache discriminator here and never a slug on the URL.
+// Wires the trusted, project-scoped lifecycle read contract:
+//   GET /api/lifecycle/recent-work?projectSlug=<slug>&limit=<n>
+//
+// That route is lifecycle authority. Unlike the browser adapter queue — an
+// optional trusted adapter that is deliberately NOT rendered here — it resolves
+// its project from the query string, so the slug is sent explicitly and the
+// service still proves the identity against its own registration authority.
 //
 // Starting, continuing and cancelling work all require the trusted host seam,
 // which is not wired. The composer states that instead of offering a control.
@@ -15,111 +16,69 @@ import { useOutletContext } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/authStore';
 import { useLayoutStore } from '@/stores/layoutStore';
-import { fetchWithAuth } from '@/lib/api';
-import { taskSelection } from '@/lib/inspector-selection';
+import { fetchWithAuth, withProjectSlug } from '@/lib/api';
+import { lifecycleWorkSelection } from '@/lib/inspector-selection';
 import { SHELL_SESSIONS_WIDTH, describeWorkspaceRoot, type PanelDescription } from '@/lib/shell-design';
 import { SessionPanel } from '@/components/workspace/SessionPanel';
 import {
-  ACTIVITY_MAX_STEPS,
-  describeActivityStep,
+  LIFECYCLE_WORK_MAX_ENTRIES,
   describeComposer,
+  describeLifecycleWorkDetail,
+  describeLifecycleWorkStatus,
+  describeLifecycleWorkStep,
   describeLogAnchor,
+  groupLifecycleWork,
   isNearBottom,
-  describeSessionProgress,
-  describeTaskStatus,
-  groupSessions,
-  orderActivityForLog,
-  type ActivityEvent,
-  type SessionTask,
-  type ToolIcon,
+  orderLifecycleWorkForLog,
+  readLifecycleWork,
+  type LifecycleWorkEntry,
 } from '@/lib/work-canvas';
 
 /**
- * One inline glyph per projected icon key. The projection chooses the key from
- * a bounded table, so an unrecognised tool lands on `tool` rather than asking
- * for a glyph that does not exist.
+ * The activity log for the selected work.
+ *
+ * The lifecycle projection is a single bounded read, so the log is projected
+ * from the entries already loaded rather than issuing a second per-item
+ * request: recent-work carries no per-entry activity contract, and inventing
+ * one would mean calling a route that does not exist.
  */
-const TOOL_ICON_PATHS: Record<ToolIcon, string> = {
-  read: 'M4 19V5h16v14zM8 9h8M8 13h6',
-  write: 'm14 5 5 5M4 20l3.5-.8L19 7.7a2 2 0 0 0-2.8-2.8L4.8 16.4z',
-  search: 'M11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14zm5-2 4 4',
-  list: 'M3 6h18M5 10h14M8 14h8M10 18h4',
-  run: 'm7 8 4 4-4 4M13 16h4',
-  tool: 'M14.7 6.3a4 4 0 0 1-5 5L5 16v3h3l4.7-4.7a4 4 0 0 1 5-5z',
-};
-
-function ToolGlyph({ icon }: { icon: ToolIcon }) {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className="h-3.5 w-3.5 flex-none"
-    >
-      <path d={TOOL_ICON_PATHS[icon]} />
-    </svg>
-  );
-}
-
-interface TasksResponse {
-  tasks: SessionTask[];
-  count: number;
-}
-
-interface ActivityResponse {
-  events: ActivityEvent[];
-  count: number;
-}
-
-function Timeline({ taskId, activeProject }: { taskId: string; activeProject: string | null }) {
+function Timeline({ entries, anchorKey }: { entries: LifecycleWorkEntry[]; anchorKey: string }) {
   const now = new Date();
-  const activityQuery = useQuery({
-    queryKey: ['task-activity', activeProject, taskId],
-    queryFn: () => fetchWithAuth<ActivityResponse>(`/api/browser-tasks/${taskId}/activity?limit=${ACTIVITY_MAX_STEPS}`),
-    enabled: Boolean(activeProject),
-    refetchInterval: 10_000,
-    refetchIntervalInBackground: false,
-  });
-
   // The route returns newest-first; the projection keeps the newest window and
   // flips it so this log reads oldest → newest and appends at the end.
-  const events = orderActivityForLog(activityQuery.data?.events ?? []);
+  const ordered = orderLifecycleWorkForLog(entries);
 
   // Reading oldest → newest means the interesting end is the BOTTOM, so the
   // log must be moved there rather than opening on ancient history.
   const logRef = useRef<HTMLOListElement | null>(null);
   // Whether the operator was reading the end. Starts pinned so the first paint
-  // lands on the latest event. A ref, not state: it is read inside the layout
+  // lands on the latest entry. A ref, not state: it is read inside the layout
   // effect and must never itself cause a render.
   const pinnedRef = useRef(true);
-  const lastTaskRef = useRef<string | null>(null);
+  const lastAnchorRef = useRef<string | null>(null);
   const lastLatestRef = useRef<string | null>(null);
 
-  const latestId = events.length ? events[events.length - 1].id : null;
+  const latestId = ordered.length ? ordered[ordered.length - 1].id : null;
 
   // Layout effect, not effect: the scroll is applied in the same frame as the
-  // rows that made it necessary, so the newest event is never briefly shown
+  // rows that made it necessary, so the newest entry is never briefly shown
   // scrolled to the wrong place.
   useLayoutEffect(() => {
     const log = logRef.current;
     if (!log) return;
 
-    const taskChanged = lastTaskRef.current !== taskId;
+    const anchorChanged = lastAnchorRef.current !== anchorKey;
     const appended = latestId !== null && latestId !== lastLatestRef.current;
-    // A task change resets the pin: opening work means following it.
-    if (taskChanged) pinnedRef.current = true;
+    // A selection change resets the pin: opening work means following it.
+    if (anchorChanged) pinnedRef.current = true;
 
-    const anchor = describeLogAnchor({ taskChanged, pinned: pinnedRef.current, appended });
-    lastTaskRef.current = taskId;
+    const anchor = describeLogAnchor({ taskChanged: anchorChanged, pinned: pinnedRef.current, appended });
+    lastAnchorRef.current = anchorKey;
     lastLatestRef.current = latestId;
 
     if (anchor === 'hold-position') return;
     log.scrollTop = log.scrollHeight;
-  }, [taskId, latestId, events.length]);
+  }, [anchorKey, latestId, ordered.length]);
 
   // The pin follows the operator: scrolling up stops the log from chasing new
   // activity, scrolling back to the end resumes it.
@@ -128,56 +87,30 @@ function Timeline({ taskId, activeProject }: { taskId: string; activeProject: st
     if (log) pinnedRef.current = isNearBottom(log);
   };
 
-  // The log owns the only scroll in the canvas, and it keeps that role in every
-  // state — so loading, failure and emptiness are spoken inside it rather than
-  // replacing it with a bare paragraph that would move the scroll boundary.
-  let body: ReactNode;
-  if (activityQuery.isLoading) {
-    body = <li className="text-[13px] text-muted-foreground">Loading activity…</li>;
-  } else if (activityQuery.isError) {
-    body = <li className="text-[13px] text-muted-foreground">Activity is unavailable right now.</li>;
-  } else if (events.length === 0) {
-    body = <li className="text-[13px] text-muted-foreground">Nothing recorded yet.</li>;
-  } else {
-    body = (
-      <>
-        {events.map((event, i) => {
-          const step = describeActivityStep(event, now);
-          return (
-            <li key={event.id} className="flex gap-4">
-              <span aria-hidden="true" className="flex flex-none flex-col items-center pt-2">
-                <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/50" />
-                {i < events.length - 1 && <span className="w-px flex-1 bg-border" />}
+  const body: ReactNode = ordered.length === 0
+    ? <li className="text-[13px] text-muted-foreground">Nothing recorded yet.</li>
+    : ordered.map((item, i) => {
+      const step = describeLifecycleWorkStep(item, now);
+      return (
+        <li key={item.id} className="flex gap-4">
+          <span aria-hidden="true" className="flex flex-none flex-col items-center pt-2">
+            <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/50" />
+            {i < ordered.length - 1 && <span className="w-px flex-1 bg-border" />}
+          </span>
+          <span className="min-w-0 flex-1 pb-5">
+            {/* The line is bounded by character count, not by layout: a
+                200-char label or digest has no spaces to break at, so it must
+                be allowed to break mid-token or it widens the whole canvas. */}
+            <span className="block break-words text-sm leading-relaxed text-foreground">{step.line}</span>
+            {step.detail && (
+              <span className="mt-0.5 block break-words font-mono text-[11.5px] text-muted-foreground">
+                {step.detail}
               </span>
-              <span className="min-w-0 flex-1 pb-5">
-                {/* The message is bounded by character count, not by layout: a
-                    200-char URL or digest has no spaces to break at, so it must
-                    be allowed to break mid-token or it widens the whole canvas. */}
-                <span className="block break-words text-sm leading-relaxed text-foreground">{step.line}</span>
-                {step.detail && (
-                  <span className="mt-0.5 block break-words font-mono text-[11.5px] text-muted-foreground">
-                    {step.detail}
-                  </span>
-                )}
-                {step.tool && (
-                  <span className="mt-1.5 flex items-center gap-2 text-[12px] text-muted-foreground">
-                    <ToolGlyph icon={step.tool.icon} />
-                    <span className="flex-none">{step.tool.name}</span>
-                    {/* The producer's own bounded summary of what the tool was
-                        pointed at. It is opaque free text, shown as a label and
-                        never parsed or linked. */}
-                    {step.tool.target && (
-                      <span className="min-w-0 truncate font-mono text-[11.5px]">{step.tool.target}</span>
-                    )}
-                  </span>
-                )}
-              </span>
-            </li>
-          );
-        })}
-      </>
-    );
-  }
+            )}
+          </span>
+        </li>
+      );
+    });
 
   // Bottom padding clears the composer floating above the log, so the newest
   // step is never parked underneath it.
@@ -192,6 +125,34 @@ function Timeline({ taskId, activeProject }: { taskId: string; activeProject: st
     >
       {body}
     </ol>
+  );
+}
+
+/**
+ * The evidence pointers recorded against the selected work.
+ *
+ * Pointers only: the projection carries no verification, and evidence
+ * existence does not close acceptance, so nothing here is labelled proven.
+ */
+function Evidence({ entry }: { entry: LifecycleWorkEntry }) {
+  const detail = describeLifecycleWorkDetail(entry, new Date());
+  if (detail.evidence.length === 0) return null;
+
+  return (
+    <div className="flex-none px-8 pt-4">
+      <p className="text-[11px] uppercase tracking-wide text-muted-foreground/70">Recorded evidence</p>
+      <ul className="mt-2 space-y-1.5">
+        {detail.evidence.map((pointer) => (
+          <li key={pointer.uri} className="flex min-w-0 items-baseline gap-2">
+            <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted-foreground">{pointer.uri}</span>
+            <span className="flex-none text-[11px] text-muted-foreground/70">{pointer.trust} · {pointer.freshness}</span>
+          </li>
+        ))}
+      </ul>
+      {detail.evidenceTruncated && (
+        <p className="mt-1.5 text-xs text-muted-foreground">Showing the most recent evidence.</p>
+      )}
+    </div>
   );
 }
 
@@ -210,29 +171,38 @@ export function WorkPage() {
   const composer = describeComposer();
   const workspace = describeWorkspaceRoot({ activeProject, projects });
 
-  const tasksQuery = useQuery({
-    queryKey: ['work-tasks', activeProject],
-    queryFn: () => fetchWithAuth<TasksResponse>('/api/browser-tasks?limit=100'),
+  const workQuery = useQuery({
+    queryKey: ['lifecycle-work', activeProject],
+    queryFn: () => fetchWithAuth<unknown>(
+      withProjectSlug(`/api/lifecycle/recent-work?limit=${LIFECYCLE_WORK_MAX_ENTRIES}`, activeProject),
+    ),
     enabled: Boolean(activeProject),
     refetchInterval: 15_000,
   });
 
-  const tasks = tasksQuery.data?.tasks ?? [];
-  const groups = groupSessions(tasks, new Date());
-  const selected = tasks.find((task) => task.id === selectedId)
+  // The read fails CLOSED: a malformed or unavailable body is never rendered
+  // as "no work", because that is a claim this surface has no right to make.
+  const read = workQuery.data === undefined
+    ? null
+    : readLifecycleWork(workQuery.data);
+  const entries = read?.state === 'ready' ? read.entries : [];
+  const unavailable = workQuery.isError || (read !== null && read.state === 'unavailable');
+
+  const groups = groupLifecycleWork(entries, new Date());
+  const selected = entries.find((item) => item.id === selectedId)
     ?? groups.now[0]
     ?? groups.earlier[0]
     ?? null;
 
   // Selecting a row is what fills the inspector, so the panel always shows
   // the work the operator just opened.
-  const select = (task: SessionTask) => {
-    setSelectedId(task.id);
-    setSelection(taskSelection({ ...task, priority: task.priority }, activeProject));
+  const select = (item: LifecycleWorkEntry) => {
+    setSelectedId(item.id);
+    setSelection(lifecycleWorkSelection(item, activeProject));
   };
 
-  const status = selected ? describeTaskStatus(selected) : null;
-  const progress = selected ? describeSessionProgress(selected) : null;
+  const status = selected ? describeLifecycleWorkStatus(selected) : null;
+  const detail = selected ? describeLifecycleWorkDetail(selected, new Date()) : null;
 
   const panel = (
     <SessionPanel
@@ -240,8 +210,9 @@ export function WorkPage() {
       selectedId={selected?.id ?? null}
       onSelect={select}
       workspaceLabel={workspace.label}
-      loading={!activeProject || tasksQuery.isLoading}
-      unavailable={tasksQuery.isError}
+      loading={!activeProject || workQuery.isLoading}
+      unavailable={unavailable}
+      truncated={read?.truncated ?? false}
       compact={compact}
       panel={work}
       onToggleCollapsed={onToggleWork}
@@ -269,22 +240,29 @@ export function WorkPage() {
           <>
             <div className="flex-none px-8 pt-8">
               <p className="text-[11px] uppercase tracking-wide text-muted-foreground/70">The work</p>
-              <h1 className="mt-2 max-w-[600px] text-base leading-relaxed text-foreground">{selected.instruction}</h1>
-              <p className="mt-2 text-[13px] text-muted-foreground">
-                {progress ? `${status?.line} · ${progress}` : status?.line}
-              </p>
+              <h1 className="mt-2 max-w-[600px] break-words text-base leading-relaxed text-foreground">{detail?.title}</h1>
+              <p className="mt-2 text-[13px] text-muted-foreground">{status?.line}</p>
             </div>
 
-            {/* Keyed by task: selecting other work is a different log, not new
-                entries in this one. Without the remount the live region would
-                announce the replaced history as if it had just happened. */}
-            <Timeline key={selected.id} taskId={selected.id} activeProject={activeProject} />
+            <Evidence entry={selected} />
+
+            {/* Keyed by selection: opening other work is a different log, not
+                new entries in this one. Without the remount the live region
+                would announce the replaced history as if it had just happened. */}
+            <Timeline key={selected.id} entries={entries} anchorKey={selected.id} />
           </>
+        ) : unavailable ? (
+          <div className="flex-none px-8 pt-8">
+            <h1 className="text-base font-medium text-foreground">Work is unavailable</h1>
+            <p className="mt-2 max-w-[520px] text-[13px] leading-relaxed text-muted-foreground">
+              The lifecycle projection could not be read, so what work exists is unknown.
+            </p>
+          </div>
         ) : (
           <div className="flex-none px-8 pt-8">
             <h1 className="text-base font-medium text-foreground">No work yet</h1>
             <p className="mt-2 max-w-[520px] text-[13px] leading-relaxed text-muted-foreground">
-              Work started from the host appears here with its progress and activity.
+              Work recorded against this project appears here with its state and evidence.
             </p>
           </div>
         )}

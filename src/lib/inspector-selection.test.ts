@@ -417,7 +417,7 @@ test('the artifacts page selects on view and clears when the detail closes', () 
 
 test('the work canvas builds its selection with the tested producer', () => {
   const page = readSrc('pages', 'WorkPage.tsx');
-  assert.match(page, /taskSelection\(/, 'selection must be built by the tested producer');
+  assert.match(page, /lifecycleWorkSelection\(/, 'selection must be built by the tested producer');
   assert.match(page, /useAuthStore\(\(s\) => s\.activeProject\)/,
     'the selection must bind the authoritative project identity');
 });

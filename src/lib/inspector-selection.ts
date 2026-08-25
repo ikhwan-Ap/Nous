@@ -19,7 +19,13 @@
  */
 
 import type { InspectorSelection } from './shell-design';
-import { describeSessionProgress, describeTaskStatus, type SessionTask } from './work-canvas';
+import {
+  describeLifecycleWorkDetail,
+  describeSessionProgress,
+  describeTaskStatus,
+  type LifecycleWorkEntry,
+  type SessionTask,
+} from './work-canvas';
 
 /** Statuses the canvas contract speaks. Anything else drops its row. */
 const KNOWN_STATUSES: ReadonlySet<string> = new Set([
@@ -218,5 +224,29 @@ export function taskSelection(
       // compares against null rather than truthiness.
       ['Progress', describeSessionProgress(task as SessionTask)],
     ]),
+  };
+}
+
+/**
+ * A selected lifecycle work entry, in the same human copy the canvas speaks.
+ *
+ * Rows come from the shared work-canvas projection so the panel and the list
+ * can never disagree, and only fields the recent-work DTO actually carries are
+ * projected. Session and worker ids are internal bookkeeping — they name
+ * nothing a person acts on — and evidence pointers are a separate bounded
+ * feed whose authority never travels in a selection.
+ */
+export function lifecycleWorkSelection(
+  entry: LifecycleWorkEntry,
+  project: string | null,
+): InspectorSelection | null {
+  if (!project) return null;
+  const detail = describeLifecycleWorkDetail(entry, new Date());
+  return {
+    route: '/',
+    project,
+    kind: 'Work',
+    id: entry.id,
+    rows: detail.rows,
   };
 }
