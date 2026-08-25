@@ -14,8 +14,13 @@ import { classifyMission } from '../../lib/tools/mission-classifier.js';
  * bare `verdict` string from reading as an enforcement decision.
  *
  * Metadata only — it never participates in computing a verdict.
+ *
+ * Frozen because this exact object is shared by reference with every
+ * classifying response. Without that, one consumer mutating the advisory it was
+ * handed would rewrite the enforcement and approval framing of every later
+ * verdict this facade returns.
  */
-export const AUTHORIZE_ACTION_ADVISORY = {
+export const AUTHORIZE_ACTION_ADVISORY = Object.freeze({
   /** Never authoritative: a verdict here cannot close or bypass a gate. */
   authoritative: false,
   /** Nous does not enforce this verdict on host tool execution. */
@@ -24,7 +29,7 @@ export const AUTHORIZE_ACTION_ADVISORY = {
   enforcementAuthority: 'host_permission_system',
   /** PM remains the approval authority for anything gated. */
   approvalAuthority: 'pm',
-} as const;
+} as const);
 
 export const AUTHORIZE_ACTION_TOOL = {
   name: 'authorize_action',

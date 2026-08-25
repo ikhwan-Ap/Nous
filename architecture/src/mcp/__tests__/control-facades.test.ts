@@ -141,6 +141,52 @@ test('authorize_action advisory metadata leaves verdict semantics unchanged', as
   }
 });
 
+// The advisory block is shared by reference with every classifying response, so
+// a single consumer mutation would silently rewrite the enforcement/approval
+// framing of every later verdict. It must be immutable at runtime.
+test('authorize_action advisory is frozen and one consumer cannot poison later responses', async () => {
+  const facade = createAuthorizeActionHandler(fakeContext());
+  const baseline = {
+    authoritative: false,
+    enforced: false,
+    enforcementAuthority: 'host_permission_system',
+    approvalAuthority: 'pm',
+  };
+
+  const first = await facade({
+    mode: 'action',
+    action: 'git status',
+  }) as Record<string, unknown>;
+  // Bind the mutation target before asserting: `assert.deepEqual` narrows its
+  // operand, and a narrowed advisory type would hide the delete/new-key cases.
+  const received = first.advisory as Record<string, unknown>;
+  assert.deepEqual(first.advisory, baseline);
+
+  // A consumer tries to rewrite the advisory it was handed. The dangerous
+  // rewrites are the ones that would make an advisory verdict read as enforced
+  // or move approval authority away from PM.
+  assert.equal(Object.isFrozen(AUTHORIZE_ACTION_ADVISORY), true);
+  assert.throws(() => { received.enforced = true; }, TypeError);
+  assert.throws(() => { received.authoritative = true; }, TypeError);
+  assert.throws(() => { received.approvalAuthority = 'caller'; }, TypeError);
+  assert.throws(() => { received.enforcementAuthority = 'nous'; }, TypeError);
+  assert.throws(() => { delete received.enforced; }, TypeError);
+  assert.throws(() => { received.injected = 'value'; }, TypeError);
+
+  // The canonical export and every subsequent response stay untouched.
+  assert.deepEqual(AUTHORIZE_ACTION_ADVISORY, baseline);
+  const laterAction = await facade({
+    mode: 'action',
+    action: 'npm install left-pad',
+  }) as Record<string, unknown>;
+  assert.deepEqual(laterAction.advisory, baseline);
+  const laterMission = await facade({
+    mode: 'mission',
+    question: 'execute the Nous framework migration',
+  }) as Record<string, unknown>;
+  assert.deepEqual(laterMission.advisory, baseline);
+});
+
 test('authorize_action directly supports mission and runtime modes', async () => {
   const facade = createAuthorizeActionHandler(fakeContext());
   const mission = await facade({ mode: 'mission', question: 'review architecture' });
