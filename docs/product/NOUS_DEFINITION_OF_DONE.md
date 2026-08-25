@@ -1,8 +1,8 @@
 # Nous — Living Definition of Done
 
 **Status:** Living acceptance contract
-**Version:** 0.7
-**Updated:** 2026-08-23
+**Version:** 0.8
+**Updated:** 2026-08-25
 **Product intent:** [`NOUS_LIVING_PRD.md`](./NOUS_LIVING_PRD.md)
 **Implementation authority:** tracked [`../plans/NOUS_MASTER_PLAN.md`](../plans/NOUS_MASTER_PLAN.md), with the operator plan path retained only as a compatibility mirror
 **Canonical architecture specifications:**
@@ -68,11 +68,14 @@ The current-status table below is a capability-level acceptance summary subordin
 | D6 — Memory, retention, and artifacts | `[x]` | Milestone continuity + reference-safe retention + payload janitor live |
 | D7 — Verified resume | `[x]` | Main-resume publish→project→SessionStart production path live; digest+token+dedup verified |
 | D8 — Graphify source lifecycle | `[~]` | Prepare/publication/reconcile/hint code + unit/PG tests exist; polyglot-profile acceptance and remaining D8 proof (capsule hint consumption, native/integrated gate) remain open |
-| D9 — Historical Omni disposition | `[~]` | Metadata-only v0.7.4 experiment evidence remains valid history; Omni is excluded from target architecture and awaits safe cleanup audit |
-| D10 — Runtime and documentation coherence | `[~]` | The v14 orchestration workspace base and adaptive modes are integrated at `381da04`, with projected surfaces wired and unavailable controls kept closed; the current MCP catalog still awaits necessity adjudication and broader website/release acceptance remains open |
+| D9 — Historical Omni disposition | `[~]` | The dormant runtime is deleted at `64bcdc5` with an absence guard; metadata-only v0.7.4 experiment evidence remains valid history, and the frozen v1 contract plus the fail-closed `omni-rewind://` pointer path are retained deliberately. Omni-named documentation and the product-facing rebrand decision remain open |
+| D10 — Runtime and documentation coherence | `[~]` | The v14 orchestration workspace base and adaptive modes are integrated at `381da04` and extended through `4260cfd` by the operator workspace views and operator rail, with projected surfaces wired and unavailable controls kept closed; the current MCP catalog still awaits necessity adjudication and broader website/release acceptance remains open |
 | D11 — Final local acceptance | `[ ]` | UJI EKO production seams and exact recall pass, and the master plan is now tracked; current-plan continuity, a genuine superseded control, the full context compiler, and the remaining release gates are still open |
 | K0 — Knowledge foundation | `[x]` | Frozen v1 contracts, truthful evidence inspection, bounded receipt, atomic project-bound pointer+event promotion, exact replay/conflict rollback, zero-raw durable scan, and guarded isolated PostgreSQL proof passed; later artifact-identity and orientation-receipt migrations are integrated sub-slices, not K1–K4 acceptance |
-| K1–K4 — Evidence-to-knowledge lifecycle | `[ ]` | Post-stable product horizon; eligibility jobs, typed distiller, review/projection, invalidation/retrieval, and project-aware interpretation are not implemented |
+| K1 — Typed candidate and eligibility contract | `[~]` | Deterministic eligibility, durable job/lease/cursor identity, evidence recheck, and settled quarantine are integrated with guarded PostgreSQL proof, and the `knowledge` lane is live in `lifecycle-worker`. The eligible-event seam sits inside `promoteVerifiedArtifact`, which has no non-test caller, so eligible events originate only from acceptance suites; the upstream production producer and parent acceptance are open |
+| K2 — Bounded asynchronous distillation | `[~]` | Frozen capsule derivation, result validation, and durable capsule identity are proven on guarded PostgreSQL; the dispatch transport has no production caller and fails closed as `unavailable`, so no live host produces candidates and the parent gate stays open |
+| K3 — Review, projection, supersession, and invalidation | `[~]` | Canonical identity, reviewed publication, exact current-version resolution, append-only immutable lineage with a committed-retirement revival gate, scoped versioned aliases with database-enforced ambiguity refusal, and durable four-facet freshness including parent-summary staleness are integrated and independently accepted on guarded PostgreSQL at `4260cfd`, reachable from the real `lifecycle-worker` CLI. Accepted ceiling: publication, lineage retirement, and alias acceptance are reviewer-gated and host/PM-driven; the scheduled reconciliation lane ratifies nothing. Parent closure still needs the rebuild-equivalence and full-matrix rerun this slice did not claim |
+| K4 — Bounded consumption and project-aware interpretation | `[ ]` | In progress. Authority-first single-record resolution exists; task-capsule retrieval with item/token caps, mission-interpretation consumption, deterministic fallback proof, representative-corpus shadow acceptance, and measured activation gates are not implemented, and no surface is default-on |
 
 ## 4. Global release invariants
 
@@ -104,7 +107,7 @@ All must remain true at every milestone.
 
 ### Surface and portability
 
-- [ ] The MCP surface is the smallest justified set: every tool/mode has a live caller, correct owner, unique responsibility, project isolation, and acceptance; compatibility-only, duplicate, hardcoded-domain, and future-only surfaces are removed or deferred.
+- [ ] The MCP surface is the smallest justified set: every **public tool/mode** has a live caller, correct owner, unique responsibility, project isolation, and acceptance; compatibility-only, duplicate, hardcoded-domain, and future-only surfaces are removed or deferred. This test governs the public control plane; internal reviewer-gated persistence whose authority model forbids an automatic caller is not judged by it.
 - [ ] Caller arguments cannot select project binding, trust, audience, or approval.
 - [ ] Host-specific translation stays in adapters; shared lifecycle policy remains host-neutral.
 - [ ] New hosts add capability/protocol implementations, not forks of lifecycle authority.
@@ -181,7 +184,7 @@ The first complete product horizon is done when D1–D8 and D10–D11 close toge
 
 - [ ] A registered project can enter the canonical lifecycle through fresh orientation/discovery without a checkpoint; a missing, stale, blocked, or rejected checkpoint never blocks this path.
 - [ ] A local website can display project-scoped progress, pending/running/blocked/failed/discussion-required state, checkpoint class, worker health, notifications, and next safe action from bounded PostgreSQL projections; progress is visibly distinct from verification and achievement.
-- [ ] Website Continue submits only trusted project/run/checkpoint/expected-digest intent to a bounded registered adapter; callers cannot supply arbitrary command, executable, root, environment, model/provider setting, or credential.
+- [ ] Website Continue submits only trusted project/run/checkpoint/expected-digest intent to a bounded registered adapter; callers cannot supply arbitrary command, executable, root, environment, model/provider setting, or credential. The `/api/host-control` seam and a bounded identity-only Claude start intent exist, but the adapter declares only `start`, no adapter is bound in `server.ts`, and no website Continue control is wired.
 - [ ] Lifecycle task progress comes only from the trusted project-scoped lifecycle projection. Any retained browser-adapter queue is separately labelled, cannot appear eligible as lifecycle work, and applies explicit stale-row retention/disposition.
 - [ ] Task, evidence, and activity reads validate trusted project/binding plus `projectId`; no process-global project switch or task-ID-only lookup can cross projects, and terminal `failed` work is not counted open or resurrected.
 - [ ] Nous supplies bounded current work state; the selected harness revalidates repository, plan/task, decisions, blockers, evidence, and state digest before continuing. Native session resume is optional, and stale state opens orientation/discussion rather than auto-execution.
@@ -211,9 +214,9 @@ The first complete product horizon is done when D1–D8 and D10–D11 close toge
 
 ### D9 — Historical Omni disposition
 
-- [ ] Omni remains disabled and excluded from target workers, hooks, MCP, context compilation/cache, token economy, acceptance, and production dependencies.
+- [x] Omni remains disabled and excluded from target workers, hooks, MCP, context compilation/cache, token economy, acceptance, and production dependencies; the dormant runtime is deleted at `64bcdc5` and `legacy-experiment-runtime-removed.test.ts` guards the banned identifiers and deleted paths.
 - [ ] Accepted metadata-only experiment evidence remains labelled historical and is not rewritten or presented as current product capability.
-- [ ] Safe cleanup removes obsolete runtime/current-facing claims without running `omni init`, restoring triggers, or retaining raw attempt/SQLite data.
+- [ ] Safe cleanup removes obsolete **documentation** claims without running `omni init`, restoring triggers, or retaining raw attempt/SQLite data. Runtime deletion is done; the retained `omni-rewind://` pointer scheme and frozen v1 contract are deliberate fail-closed/historical surfaces and are not cleanup targets. The product-facing rebrand remains a separate user decision.
 - [ ] No inbound reference, settings path, or compatibility wrapper can reactivate Omni or treat its verdict as authority/PASS.
 
 **Proof:** caller/reference/settings scan, removal regression, historical-evidence link check, and zero-raw durable-store assertions.
@@ -247,42 +250,47 @@ The first complete product horizon is done when D1–D8 and D10–D11 close toge
 
 This horizon starts only after the stable checkpoint is recoverable. It is not required for the stable reference release and cannot retroactively change its evidence.
 
+Checkbox marks in K1–K3 below record accepted criteria at pushed checkpoint `4260cfd` and remain subordinate to the §3.1 capability rows. A checked criterion never promotes its parent lane, and no K4 criterion may be marked from K3 evidence.
+
 ### K1 — Typed candidate and eligibility contract
 
 - [ ] Eligible durable events name an inspected evidence pointer, source digest, project identity, source class, and bounded distillation reason; hooks never read source bodies or invoke a model.
 - [ ] Artifact identity uses streamed lowercase raw-byte SHA-256 plus byte size; exact retry, legitimate same-result rerun, separate claim binding, and successor proof have distinct deterministic identities.
 - [ ] Markdown, JSON/OpenAPI, source, and test-report claim anchors use frozen standards-first selectors and context digests; duplicate, missing, incompatible, or ambiguous anchors fail closed without fuzzy matching.
-- [ ] Candidate admission distinguishes `exact_duplicate`, `alias_candidate`, `related_distinct`, `conflict_or_ambiguous`, and `new_concept`; semantic similarity may shortlist only.
+- [x] Candidate admission distinguishes `exact_duplicate`, `alias_candidate`, `related_distinct`, `conflict_or_ambiguous`, and `new_concept`; semantic similarity may shortlist only. Integrated at `93157bf`.
 - [ ] Candidate schema uses closed universal kinds for glossary term, entity, relation, workflow, workflow rule, capability, constraint, requirement, acceptance obligation, architecture driver, risk, open question, and assumption; concepts and assertions remain separate.
 - [ ] Every candidate carries project identity, source references/digests, governing authority references where applicable, dependency identities, schema/adapter/protocol/capsule/result-contract versions, confidence metadata, and bounded validation state; raw prompts remain absent.
 - [ ] Deterministic validation rejects unknown versions/kinds, missing provenance, oversized/deep values, forbidden raw-content keys, bare secrets, invalid project bindings, and candidates that claim approval or current PASS.
-- [ ] Ineligible, duplicate, stale, unavailable, or unsupported sources produce a stable noop/degraded/rejected outcome without model execution or durable raw leakage.
+- [x] Ineligible, duplicate, stale, unavailable, or unsupported sources produce a stable noop/degraded/rejected outcome without model execution or durable raw leakage; poison events settle into a bounded idempotent `knowledge_eligible_quarantine` marker that copies no payload.
 
-**Proof:** contract/validator tests, eligibility replay tests, forbidden-sink tests, and exact event-to-job identity fixtures.
+**Proof:** contract/validator tests, eligibility replay tests, forbidden-sink tests, and exact event-to-job identity fixtures. Accepted evidence through `bd224a0`: `knowledge-job-persistence.acceptance.test.ts` and `knowledge-eligible-event.acceptance.test.ts` on the guarded cluster. Parent K1 additionally requires a non-test caller of `promoteVerifiedArtifact`, which does not exist — the §9 rejection condition "proof uses only mocks" does not apply to these guarded-cluster suites, but "a production path has no caller" is not yet cleared upstream of the emission seam.
 
 ### K2 — Bounded asynchronous distillation
 
 - [ ] A separate asynchronous semantic worker claims one eligible job with stable idempotency, lease/attempt identity, bounded source bytes, timeout, candidate count, and retry ceiling; it does not turn the deterministic lifecycle worker into an LLM pipeline.
 - [ ] Source bytes and model request/response exist only in contained ephemeral attempt storage or memory and are removed after deterministic validation; PostgreSQL stores typed candidates or rejection metadata only.
-- [ ] Structured model output cannot select trust, audience, approval, lifecycle status, evidence freshness, or publication state.
-- [ ] Model failure, malformed output, timeout, cancellation, and cleanup failure are observable and cannot publish partial project knowledge.
-- [ ] Exact replay is inert; conflicting source/model/schema identities create a new versioned attempt rather than overwriting prior history.
+- [x] Structured model output cannot select trust, audience, approval, lifecycle status, evidence freshness, or publication state. The frozen validator returns `candidate` proposals only, and the transport cannot promote, publish, or accept any of them.
+- [ ] Model failure, malformed output, timeout, cancellation, and cleanup failure are observable and cannot publish partial project knowledge. Logic is proven against an injected adapter; with no adapter bound the transport is `unavailable` and fails closed, so live-host behavior is unproven.
+- [~] Exact replay is inert; conflicting source/model/schema identities create a new versioned attempt rather than overwriting prior history. Durable capsule identity is proven at `2d6e40e`; replay under a live dispatch caller is not.
 
-**Proof:** injected-runner tests, malformed/adversarial structured-output corpus, cleanup containment, retry/concurrency tests, and zero-raw durable-store scans.
+**Proof:** injected-runner tests, malformed/adversarial structured-output corpus, cleanup containment, retry/concurrency tests, and zero-raw durable-store scans. Accepted evidence: `knowledge-capsule-identity.acceptance.test.ts` on the guarded cluster. Parent K2 additionally requires a real dispatch caller, which does not exist.
 
 ### K3 — Review, projection, supersession, and invalidation
 
-- [ ] Validated candidates remain non-authoritative until deterministic publication rules or explicit lifecycle review/ratification accept the applicable record class; Tier A mechanical, Tier B project-semantic, and Tier C explicit high-impact authority remain distinct.
-- [ ] Producer, proposer, inspector, reviewer, promotion transaction, and acceptance evaluator cannot collapse into producer self-PASS.
-- [ ] Published records are small, independently addressable, versioned, project-bound, provenance-linked, dependency-aware, and never one opaque project-summary blob.
-- [ ] Ratified decisions remain in the decision authority; project knowledge references them and cannot create, approve, or supersede them.
-- [ ] Typed project-scoped dependency edges are acyclic, aggregate-digest checked, and traversed in bounded resumable batches; incomplete traversal is `invalidation_pending`, never current.
-- [ ] Changed source digest, governing decision/premise, schema/parser/runner/inspector/sanitizer version, or project binding marks only reachable dependent records and compiled capsules non-current before retrieval.
-- [ ] Knowledge freshness exposes source, authority, implementation-alignment, and terminology facets; conflicting live implementation creates `implementation_drift` without rewriting normative intent.
-- [ ] Supersession/correction/revocation preserves predecessor and rationale; rejected/stale history stays auditable while affected criteria reopen and historical achievement remains distinct from current assurance.
-- [ ] Graphify contributes digest-bound source structure only, and memory records continuity only; neither becomes project-knowledge publication authority.
+Marks below record the accepted state at pushed checkpoint `4260cfd`. The parent gate stays `[~]`: an accepted criterion does not promote the lane, and the rebuild-equivalence rerun is explicitly not claimed.
 
-**Proof:** review-state tests, transaction/idempotency tests, dependency traversal and cycle tests, source/decision invalidation, and isolated PostgreSQL rebuild equivalence.
+- [x] Validated candidates remain non-authoritative until deterministic publication rules or explicit lifecycle review/ratification accept the applicable record class; Tier A mechanical, Tier B project-semantic, and Tier C explicit high-impact authority remain distinct.
+- [x] Producer, proposer, inspector, reviewer, promotion transaction, and acceptance evaluator cannot collapse into producer self-PASS. `evaluateAuthority` refuses an automatic actor at an explicit-approval tier, refuses an LLM-backed actor outright, and refuses a reviewer who is also the proposer; `knowledge_publications`, `knowledge_lineage_edges`, and `knowledge_aliases` each carry their own no-self-ratify CHECK.
+- [x] Published records are small, independently addressable, versioned, project-bound, provenance-linked, dependency-aware, and never one opaque project-summary blob.
+- [x] Ratified decisions remain in the decision authority; project knowledge references them and cannot create, approve, or supersede them.
+- [~] Typed project-scoped dependency edges are acyclic, aggregate-digest checked, and traversed in bounded resumable batches; incomplete traversal is `invalidation_pending`, never current. Knowledge participates as an ordinary `knowledge` dependent in E5's existing graph rather than a second graph; the remaining bounded-resumable and aggregate-digest work stays with parent E5.
+- [~] Changed source digest, governing decision/premise, schema/parser/runner/inspector/sanitizer version, or project binding marks only reachable dependent records and compiled capsules non-current before retrieval. Source and governing-decision paths are proven, including reconciliation consuming the state E5's existing invalidation worker wrote; parser/runner/inspector/sanitizer version invalidation remains open under E5, and there are no compiled capsules yet.
+- [x] Knowledge freshness exposes source, authority, implementation-alignment, and terminology facets; conflicting live implementation creates `implementation_drift` without rewriting normative intent.
+- [x] Supersession/correction/revocation preserves predecessor and rationale; rejected/stale history stays auditable while affected criteria reopen and historical achievement remains distinct from current assurance. Lineage is immutable — UPDATE and DELETE are refused by the database — and a record an earlier committed plan made historical cannot be revived by a later plan.
+- [x] Graphify contributes digest-bound source structure only, and memory records continuity only; neither becomes project-knowledge publication authority.
+- [ ] Full-matrix guarded PostgreSQL rerun and projection rebuild equivalence for the knowledge tables against the current migration set.
+
+**Proof:** review-state tests, transaction/idempotency tests, dependency traversal and cycle tests, source/decision invalidation, and isolated PostgreSQL rebuild equivalence. Accepted evidence at `4260cfd`: `architecture/src/lib/knowledge/__tests__/knowledge-parent-lifecycle.acceptance.test.ts` on the guarded cluster, plus the alias, lineage, freshness-reconciliation, publication, resolution, and reconciliation-worker suites, with migration `2026-09-07_knowledge_lineage_alias_freshness.sql` verified through the applied-schema manifest.
 
 ### K4 — Bounded consumption and project-aware interpretation
 
@@ -290,8 +298,8 @@ This horizon starts only after the stable checkpoint is recoverable. It is not r
 - [ ] Task capsules retrieve exact project/task/authority links first and enforce item/token caps; stale, unknown, or unrelated records are excluded or labeled for revalidation.
 - [ ] Mission interpretation may consume current validated project knowledge, but deterministic universal safety rules, facade policy, lifecycle authority, and host permissions remain final.
 - [ ] Missing, stale, malformed, low-confidence, or unavailable project knowledge falls back to deterministic behavior and cannot broaden permission or downgrade risk.
-- [ ] An explicitly selected representative project corpus with bounded product/architecture evidence produces reviewed domain/workflow/data-authority/architecture-driver/risk/acceptance records, invalidates them after source change, and resumes with zero forbidden raw durable values; no project/domain corpus is a generic runtime default.
-- [ ] Exact output quality, provenance precision, invalidation recall, capsule size, fallback behavior, latency, and cost are measured before any default-on activation.
+- [ ] An explicitly selected representative project corpus with bounded product/architecture evidence produces reviewed domain/workflow/data-authority/architecture-driver/risk/acceptance records, invalidates them after source change, and resumes with zero forbidden raw durable values; no project/domain corpus is a generic runtime default. **No representative-corpus proof exists; K3 evidence cannot satisfy this.**
+- [ ] Exact output quality, provenance precision, invalidation recall, capsule size, fallback behavior, latency, and cost are measured before any default-on activation. **Nothing in K4 is default-on and no threshold has been measured.**
 
 **Proof:** SessionStart tests, mission regression corpus, explicitly selected representative-project shadow acceptance, source-change invalidation, isolated PostgreSQL acceptance, and independent Critical/Important review.
 
@@ -371,7 +379,7 @@ This horizon starts only after the stable reference checkpoint is recoverable.
 
 Any one rejects “done” for the affected horizon:
 
-- production path has no caller;
+- a public production path has no caller (an internal reviewer-gated transition that no automatic actor may lawfully invoke is not this condition);
 - proof uses only mocks, migration-file presence, old memory, stale report, or generated graph;
 - a required current-state claim is not revalidated live;
 - forbidden raw/private value reaches a durable sink;
@@ -431,3 +439,4 @@ Each update must:
 | 0.5 | 2026-08-20 | Added pending acceptance for evidence/knowledge/decision isolation, deterministic context compiler and L1/L2 cache, lazy workspace/runtime publication, website-first packaging order, historical-only Omni cleanup, and complete provider/model gateway removal; replaced fixed MCP-count acceptance with caller-backed minimal-surface gates. |
 | 0.6 | 2026-08-21 | Restated D8 as implemented/tested Graphify components with open release/acceptance, without master-plan G2 shorthand or G0–G2 accepted claims. |
 | 0.7 | 2026-08-23 | Restated the stable horizon as harness-neutral with Claude Code as reference adapter proof; neutralized adapter startup delivery wording, refreshed the D10 workspace status to the v14 review slice, and corrected the D11 open ceiling to the full context compiler. |
+| 0.8 | 2026-08-25 | Split the K1–K4 capability row into per-lane statuses at pushed checkpoint `4260cfd` and recorded accepted K1/K2/K3 criteria with explicit open remainders, keeping every parent lane `[~]` or `[ ]`; recorded K3's reviewer-gated ceiling and marked the K4 representative-corpus and default-on criteria as unsatisfiable from K3 evidence; accepted the Omni runtime-deletion invariant while leaving documentation cleanup and rebrand open; scoped the minimal-surface invariant and the no-caller rejection condition to public contracts rather than reviewer-gated internal persistence; and refreshed D7/D9/D10 for the host-control seam and operator workspace chain. |
