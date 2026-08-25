@@ -1,11 +1,14 @@
 import { NavLink, useLocation } from 'react-router-dom';
+import { Moon, Sun } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { useAppStore } from '@/stores/appStore';
 import { useAuthStore } from '@/stores/authStore';
 import {
   RAIL_SECTIONS,
   SHELL_PANE_INSET,
   SHELL_RAIL_WIDTH,
   describeRailSection,
+  describeThemeToggle,
   describeWorkspaceRoot,
 } from '@/lib/shell-design';
 
@@ -22,14 +25,18 @@ function NousMark() {
 }
 
 /**
- * The icon rail: sections only, plus the workspace identity it belongs to.
- * It performs nothing — the window is the project, so there is no switcher.
+ * The icon rail: sections, the workspace identity they belong to, and the
+ * theme toggle that closes the strip. It navigates and switches theme and
+ * nothing else — the window is the project, so there is no project switcher.
  */
 export function Sidebar() {
   const location = useLocation();
   const activeProject = useAuthStore((s) => s.activeProject);
   const projects = useAuthStore((s) => s.projects);
   const workspace = describeWorkspaceRoot({ activeProject, projects });
+  const theme = useAppStore((s) => s.theme);
+  const toggleTheme = useAppStore((s) => s.toggleTheme);
+  const themeToggle = describeThemeToggle(theme);
 
   return (
     <TooltipProvider delayDuration={0}>
@@ -79,6 +86,25 @@ export function Sidebar() {
             );
           })}
         </nav>
+
+        {/* The rail closes with the theme toggle (approved v15). It names the
+            theme it would switch to, so the action is never ambiguous, and it
+            drives the persisted store rather than local state. */}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={themeToggle.label}
+              className="mt-auto flex h-8 w-8 items-center justify-center rounded-[var(--radius)] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {themeToggle.next === 'dark'
+                ? <Moon aria-hidden="true" className="h-[18px] w-[18px]" />
+                : <Sun aria-hidden="true" className="h-[18px] w-[18px]" />}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="right">{themeToggle.label}</TooltipContent>
+        </Tooltip>
       </div>
     </TooltipProvider>
   );

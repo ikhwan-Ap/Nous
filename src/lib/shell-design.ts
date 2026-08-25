@@ -1,5 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
-import { FolderKanban, Network, Package } from 'lucide-react';
+import { Activity, Bell, FolderKanban, ListChecks, Network, Package } from 'lucide-react';
+import type { Theme } from '@/config';
 
 /** Icon strip for sections. Holds icons only, so it stays narrow. */
 export const SHELL_RAIL_WIDTH = 52;
@@ -112,15 +113,36 @@ export interface RailSection {
 }
 
 /**
- * Sections behind the icon rail. Work is the canvas; the rest are the
- * retained secondary surfaces, kept deep-linkable but out of the main flow.
- * Every path is route-backed — the rail invents no destination.
+ * Sections behind the icon rail, in the approved v15 order. Work is the
+ * canvas; the rest are the retained secondary surfaces.
+ *
+ * The rail is the shell's only navigation — there is no header and no grouped
+ * nav — so a rendered route missing from this list is reachable by deep link
+ * alone. Health, alerts and checks were exactly that, which is why they are
+ * here rather than left as orphans. Every path is route-backed: the rail
+ * invents no destination.
  */
 export const RAIL_SECTIONS: readonly RailSection[] = [
   { id: 'work', label: 'Work', icon: FolderKanban, path: '/' },
   { id: 'evidence', label: 'Evidence', icon: Package, path: '/evidence' },
   { id: 'structure', label: 'Structure', icon: Network, path: '/structure' },
+  { id: 'health', label: 'Health', icon: Activity, path: '/health' },
+  { id: 'alerts', label: 'Alerts', icon: Bell, path: '/alerts' },
+  { id: 'checks', label: 'Checks', icon: ListChecks, path: '/checks' },
 ];
+
+export interface ThemeToggleDescription {
+  /** The theme the toggle would move to. */
+  next: Theme;
+  /** Names the destination, never the current state, so the action is unambiguous. */
+  label: string;
+}
+
+/** The rail closes with the theme toggle (approved v15). */
+export function describeThemeToggle(theme: Theme): ThemeToggleDescription {
+  const next: Theme = theme === 'dark' ? 'light' : 'dark';
+  return { next, label: `Switch to ${next} theme` };
+}
 
 export interface RailSectionDescription {
   label: string;
@@ -128,10 +150,20 @@ export interface RailSectionDescription {
   current: boolean;
 }
 
+/**
+ * Marks a section current on its own route and on routes nested beneath it.
+ *
+ * The match is exact or on a whole path segment. A bare `startsWith` would
+ * light up the Health icon on `/healthz` — a path the router sends to the 404
+ * page — so the rail would claim a destination it never navigated to.
+ */
 export function describeRailSection(section: RailSection, pathname: string): RailSectionDescription {
   return {
     label: section.label,
-    current: section.path === '/' ? pathname === '/' : pathname.startsWith(section.path),
+    current: pathname === section.path
+      // '/' already matched exactly above; without this guard its child test
+      // would append a second slash and match every route in the shell.
+      || (section.path !== '/' && pathname.startsWith(`${section.path}/`)),
   };
 }
 
