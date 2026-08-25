@@ -81,8 +81,21 @@ describe('no global route header, no project switcher', () => {
   test('the project name is stated in the sidebar as identity, not as a control', () => {
     const source = sidebar();
     assert.match(source, /describeWorkspaceRoot/, 'identity comes from the shell contract');
-    assert.doesNotMatch(source, /<TooltipTrigger asChild>\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<button/,
-      'the workspace root performs nothing; it must not be announced as a button');
+
+    // The elements that carry the workspace name are the ones under test. An
+    // earlier version banned every tooltip-wrapped <button> in the rail, which
+    // also caught controls that are legitimately controls (the theme toggle).
+    // What must never become a button is the identity itself — and every
+    // element bearing that name is checked, not just the first, so a second
+    // copy rendered as a button cannot slip in behind a compliant one.
+    const identities = [...source.matchAll(/<(\w+)[^>]*aria-label=\{workspace\.label\}/g)];
+    assert.ok(identities.length > 0, 'the rail must name the workspace it belongs to');
+    for (const [, tag] of identities) {
+      assert.notEqual(tag, 'button',
+        'the workspace root performs nothing; it must not be announced as a button');
+    }
+    assert.doesNotMatch(source, /setActiveProject|onProjectChange/,
+      'the window is the project: the rail offers no project switcher');
   });
 });
 

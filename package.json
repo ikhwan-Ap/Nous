@@ -22,10 +22,10 @@
     "logs:rotate": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/rotate-logs.ps1",
     "artifact:release:manifest": "tsx scripts/release-manifest.ts",
     "runtime:audit:migrate": "tsx architecture/src/cli/runtime-audit-migrate.ts",
-    "smoke:prod": "npm run typecheck && npm test && npm run build",
+    "smoke:prod": "npm run typecheck && npm run build && npm test",
     "typecheck": "tsc --noEmit -p tsconfig.architecture.json && tsc -b",
     "dev": "concurrently \"npm run nous:v2:server\" \"vite\"",
-    "build": "vite build",
+    "build": "vite build && tsx scripts/stamp-build.ts",
     "preview": "vite preview",
     "acceptance:uji-eko-1": "tsx scripts/acceptance/uji-eko-1.ts --project hermes"
   },
