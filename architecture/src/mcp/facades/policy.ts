@@ -28,12 +28,26 @@ const DECLARED_ARGUMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
 );
 
 /**
+ * Deep-freeze the effect declaration: the outer facade map and every per-facade
+ * mode map. `as const` is a compile-time guarantee only, and this table is
+ * exported, so without a runtime freeze any importer could downgrade a mutating
+ * mode to `read` and walk straight past the PM approval gate.
+ */
+function freezeModeEffects<
+  T extends Readonly<Record<string, Readonly<Record<string, string>>>>,
+>(effects: T): T {
+  for (const modes of Object.values(effects)) Object.freeze(modes);
+  Object.freeze(effects);
+  return effects;
+}
+
+/**
  * Effect class per facade mode. This is the single declaration the rest of the
  * policy derives from: the allowed-mode list, the approvable-operation keys,
  * and the protected-operation lookup all come from here, so a mutating mode
  * cannot be introduced without also introducing its approval key.
  */
-const MODE_EFFECTS = {
+const MODE_EFFECTS = freezeModeEffects({
   route_request: { detect: 'read', classify: 'read', reconcile: 'read' },
   authorize_action: { action: 'read', mission: 'read', runtime: 'read' },
   workspace: { summary: 'read', tasks: 'read', ensure: 'mutating' },
@@ -48,15 +62,22 @@ const MODE_EFFECTS = {
   evidence: { inspect: 'read', promote: 'mutating' },
   memory: { recall: 'read', status: 'read', checkpoint: 'mutating' },
   job_status: { status: 'read', list: 'read' },
-} as const satisfies Record<string, Readonly<Record<string, 'read' | 'mutating'>>>;
+} as const satisfies Record<string, Readonly<Record<string, 'read' | 'mutating'>>>);
 
 export const NEUTRAL_FACADE_MODE_EFFECTS: typeof MODE_EFFECTS = MODE_EFFECTS;
 
-const MODES: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
-  Object.entries(MODE_EFFECTS).map(([facade, modes]) => [
-    facade,
-    Object.keys(modes),
-  ]),
+/**
+ * Deep-frozen: this is the allowed-mode gate `authorizeNeutralFacadeCall`
+ * consults, and it is exported. A live array here would let an importer
+ * `push('wipe')` an undeclared mode and have the gate admit it.
+ */
+const MODES: Readonly<Record<string, readonly string[]>> = Object.freeze(
+  Object.fromEntries(
+    Object.entries(MODE_EFFECTS).map(([facade, modes]) => [
+      facade,
+      Object.freeze(Object.keys(modes)),
+    ]),
+  ),
 );
 
 export const NEUTRAL_FACADE_MODES: Readonly<Record<string, readonly string[]>> =
@@ -74,7 +95,52 @@ const APPROVABLE_OPERATIONS: ReadonlySet<string> = new Set(
   ),
 );
 
-export const NEUTRAL_APPROVABLE_OPERATIONS = APPROVABLE_OPERATIONS;
+/**
+ * Immutable public view over the private approval set.
+ *
+ * Shadowing `add`/`delete`/`clear` on the real `Set` is not enough: a `Set`
+ * keeps its contents in internal slots, so `Set.prototype.add.call(exported, x)`
+ * bypasses any own-property shadow and reaches the underlying set anyway. That
+ * would let an importer mint an approval key `parseNeutralApprovedOperations`
+ * then honours as a trusted startup grant, or drop a real key and break a
+ * legitimate one.
+ *
+ * So the export must not alias the private set at all. This facade owns no
+ * `Set` internal slots — prototype mutators throw on it rather than mutating
+ * policy — while `has`, `size`, and iteration read through to a private copy.
+ */
+function immutableOperationView(
+  operations: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const source = new Set(operations);
+  const deny = (method: string) => () => {
+    throw new TypeError(
+      `NEUTRAL_APPROVABLE_OPERATIONS is immutable: ${method} is not permitted`,
+    );
+  };
+  const view: ReadonlySet<string> = {
+    has: (value: string) => source.has(value),
+    get size() { return source.size; },
+    keys: () => source.keys(),
+    values: () => source.values(),
+    entries: () => source.entries(),
+    forEach: (
+      callback: (value: string, value2: string, set: ReadonlySet<string>) => void,
+      thisArg?: unknown,
+    ) => {
+      source.forEach((value) => callback.call(thisArg, value, value, view));
+    },
+    [Symbol.iterator]: () => source[Symbol.iterator](),
+    add: deny('add'),
+    delete: deny('delete'),
+    clear: deny('clear'),
+  } as ReadonlySet<string> & Record<string, unknown>;
+  return Object.freeze(view);
+}
+
+export const NEUTRAL_APPROVABLE_OPERATIONS = immutableOperationView(
+  APPROVABLE_OPERATIONS,
+);
 
 /**
  * Resolve the approval key a call needs, or `null` when the mode is read-only.
