@@ -387,3 +387,170 @@ test('kind stays graphify structural vocabulary and never asserts semantic autho
   // Nothing in the DTO may claim acceptance/PASS semantics.
   assert.doesNotMatch(JSON.stringify(view), /"(pass|accepted|verified|approved)":\s*true/i);
 });
+
+// --- (C) the real @sentropic/graphify 0.15 producer schema ----------------------
+
+/**
+ * Verbatim `toJson` output from @sentropic/graphify 0.15.0, captured from a real
+ * `graphify update` run over a two-file TypeScript source tree.
+ *
+ * This is the schema the view DTO actually has to read. Nodes carry
+ * `file_type` + `source_file` (with `node_type` only when an ontology profile
+ * stamps one); links carry `relation` + `confidence`. There is no `kind`
+ * anywhere, no `path` on nodes, and no `label`/`type` on links — the three
+ * fields the DTO previously assumed. Reading the producer through those
+ * synthetic names yields the neutral fallbacks and silently drops every path,
+ * which is indistinguishable from an untyped graph.
+ */
+const PRODUCER_GRAPH = {
+  directed: false,
+  multigraph: false,
+  graph: { community_labels: { '0': 'Community 0', '1': 'Community 1' } },
+  topology_signature: 'n=4;e=4;a,a_main,b,b_helper',
+  nodes: [
+    { id: 'a', label: 'a.ts', file_type: 'code', source_file: 'src/a.ts', source_location: 'L1', community: 0, community_name: 'Community 0' },
+    { id: 'a_main', label: 'main()', file_type: 'code', source_file: 'src/a.ts', source_location: 'L3', community: 0, community_name: 'Community 0' },
+    { id: 'b', label: 'b.ts', file_type: 'code', source_file: 'src/b.ts', source_location: 'L1', community: 1, community_name: 'Community 1' },
+    { id: 'b_helper', label: 'helper()', file_type: 'code', source_file: 'src/b.ts', source_location: 'L1', community: 1, community_name: 'Community 1' },
+  ],
+  links: [
+    { source: 'a', target: 'a_main', relation: 'contains', confidence: 'EXTRACTED', source_file: 'src/a.ts', source_location: 'L3', weight: 1, _src: 'a', _tgt: 'a_main', confidence_score: 1 },
+    { source: 'a', target: 'b', relation: 'imports_from', confidence: 'EXTRACTED', source_file: 'src/a.ts', source_location: 'L1', weight: 1, _src: 'a', _tgt: 'b', confidence_score: 1 },
+    { source: 'a', target: 'b_helper', relation: 'imports', confidence: 'EXTRACTED', source_file: 'src/a.ts', source_location: 'L1', weight: 1, _src: 'a', _tgt: 'b_helper', confidence_score: 1 },
+    { source: 'b', target: 'b_helper', relation: 'contains', confidence: 'EXTRACTED', source_file: 'src/b.ts', source_location: 'L1', weight: 1, _src: 'b', _tgt: 'b_helper', confidence_score: 1 },
+  ],
+  hyperedges: [],
+};
+
+test('producer source_file is mapped to the DTO path field, not dropped', () => {
+  const root = tempRoot('producer-path');
+  writeGraph(root, 'nous', JSON.stringify(PRODUCER_GRAPH));
+  const view = okView(graphifyViewDto(root, 'nous'));
+
+  const byId = Object.fromEntries(view.nodes.map((n) => [n.id, n]));
+  assert.equal(byId.a.path, 'src/a.ts', 'source_file must populate path');
+  assert.equal(byId.a_main.path, 'src/a.ts');
+  assert.equal(byId.b.path, 'src/b.ts');
+  assert.equal(byId.b_helper.path, 'src/b.ts');
+  assert.equal(
+    view.nodes.every((n) => n.path !== undefined),
+    true,
+    'no producer node may lose its file binding',
+  );
+});
+
+test('producer file_type / node_type is mapped to the DTO kind, never the neutral fallback', () => {
+  const root = tempRoot('producer-kind');
+  writeGraph(root, 'nous', JSON.stringify(PRODUCER_GRAPH));
+  const view = okView(graphifyViewDto(root, 'nous'));
+
+  // Every node in this fixture is file_type "code" and carries no node_type.
+  assert.deepEqual([...new Set(view.nodes.map((n) => n.kind))], ['code']);
+  assert.equal(
+    view.nodes.some((n) => n.kind === 'node'),
+    false,
+    'the structural fallback must not mask a file_type the producer supplied',
+  );
+});
+
+test('an ontology node_type outranks the coarse file_type for the DTO kind', () => {
+  const root = tempRoot('producer-nodetype');
+  writeGraph(root, 'nous', JSON.stringify({
+    nodes: [
+      { id: 'c1', label: 'abc123', file_type: 'code', source_file: 'src/x.ts', node_type: 'Commit' },
+      { id: 'f1', label: 'x.ts', file_type: 'code', source_file: 'src/x.ts' },
+    ],
+    links: [{ source: 'c1', target: 'f1', relation: 'MODIFIES', confidence: 'EXTRACTED', source_file: 'src/x.ts' }],
+  }));
+  const view = okView(graphifyViewDto(root, 'nous'));
+  const byId = Object.fromEntries(view.nodes.map((n) => [n.id, n]));
+  assert.equal(byId.c1.kind, 'Commit', 'the specific ontology type wins over the corpus classification');
+  assert.equal(byId.f1.kind, 'code', 'a node without node_type falls back to file_type');
+  assert.equal(view.edges[0].kind, 'MODIFIES');
+});
+
+test('producer link relation is mapped to the DTO edge kind, never the neutral fallback', () => {
+  const root = tempRoot('producer-relation');
+  writeGraph(root, 'nous', JSON.stringify(PRODUCER_GRAPH));
+  const view = okView(graphifyViewDto(root, 'nous'));
+
+  assert.equal(view.edges.length, 4, 'every producer link must survive');
+  assert.deepEqual(
+    [...new Set(view.edges.map((e) => e.kind))].sort(),
+    ['contains', 'imports', 'imports_from'],
+    'relation must supply the edge kind',
+  );
+  assert.equal(
+    view.edges.some((e) => e.kind === 'edge'),
+    false,
+    'the structural fallback must not mask a relation the producer supplied',
+  );
+  // Relations that differ must not collapse into one deduplicated edge.
+  const a = view.edges.filter((e) => e.source === 'a');
+  assert.equal(a.length, 3);
+});
+
+test('producer graph stays bounded: only allowlisted fields survive the mapping', () => {
+  const root = tempRoot('producer-allowlist');
+  writeGraph(root, 'nous', JSON.stringify(PRODUCER_GRAPH));
+  const view = okView(graphifyViewDto(root, 'nous'));
+
+  assert.deepEqual(Object.keys(view.nodes[0]).sort(), ['id', 'kind', 'label', 'path']);
+  assert.deepEqual(Object.keys(view.edges[0]).sort(), ['id', 'kind', 'source', 'target']);
+  // Producer-only provenance/telemetry must not ride along into the view.
+  const serialized = JSON.stringify(view);
+  for (const extra of ['community_name', 'source_location', 'confidence_score', 'EXTRACTED', '_src', '_tgt', 'topology_signature']) {
+    assert.equal(serialized.includes(extra), false, `view leaked producer field "${extra}"`);
+  }
+  assert.equal(view.mayTreatAsPassProof, false);
+});
+
+test('producer path bounds hold: absolute, traversal, and over-long source_file are refused', () => {
+  const root = tempRoot('producer-bounds');
+  writeGraph(root, 'nous', JSON.stringify({
+    nodes: [
+      { id: 'abs', label: 'abs', file_type: 'code', source_file: 'C:\\Users\\secret\\a.ts' },
+      { id: 'posix', label: 'posix', file_type: 'code', source_file: '/etc/passwd' },
+      { id: 'trav', label: 'trav', file_type: 'code', source_file: '../../outside/x.ts' },
+      { id: 'huge', label: 'huge', file_type: 'code', source_file: `src/${'z'.repeat(5000)}.ts` },
+      { id: 'good', label: 'good', file_type: 'code', source_file: 'src/good.ts' },
+    ],
+    links: [],
+  }));
+  const view = okView(graphifyViewDto(root, 'nous'));
+  const byId = Object.fromEntries(view.nodes.map((n) => [n.id, n]));
+  assert.equal(byId.abs.path, undefined);
+  assert.equal(byId.posix.path, undefined);
+  assert.equal(byId.trav.path, undefined);
+  assert.equal(byId.huge.path, undefined);
+  assert.equal(byId.good.path, 'src/good.ts');
+  // A refused path must not downgrade the node's kind or leak the rejected value.
+  assert.equal(byId.abs.kind, 'code');
+  assert.doesNotMatch(JSON.stringify(view), /Users|etc\/passwd|\.\.\/|z{500}/);
+});
+
+test('producer mapping is deterministic and repeatable', () => {
+  const root = tempRoot('producer-determinism');
+  writeGraph(root, 'nous', JSON.stringify(PRODUCER_GRAPH));
+  const first = okView(graphifyViewDto(root, 'nous'));
+  const second = okView(graphifyViewDto(root, 'nous'));
+  assert.deepEqual(second.nodes, first.nodes);
+  assert.deepEqual(second.edges, first.edges);
+  assert.equal(second.digest, first.digest);
+  const ids = first.nodes.map((n) => n.id);
+  assert.deepEqual(ids, [...ids].sort());
+});
+
+test('legacy kind/path graphs still read correctly after the producer mapping', () => {
+  // Graphs written by the older 0.8.x binary remain on disk; the producer-shaped
+  // read must extend the field chain rather than replace it.
+  const root = tempRoot('producer-legacy');
+  writeGraph(root, 'nous', JSON.stringify({
+    nodes: [{ id: 'src/a.ts', label: 'a', kind: 'file', path: 'src/a.ts' }],
+    links: [{ source: 'src/a.ts', target: 'src/a.ts', kind: 'imports' }],
+  }));
+  const view = okView(graphifyViewDto(root, 'nous'));
+  assert.equal(view.nodes[0].kind, 'file');
+  assert.equal(view.nodes[0].path, 'src/a.ts');
+  assert.equal(view.edges[0].kind, 'imports');
+});

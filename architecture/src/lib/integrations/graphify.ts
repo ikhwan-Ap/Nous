@@ -525,10 +525,21 @@ function nodeStringField(node: Record<string, unknown>, key: string): string | u
 }
 
 function summarizeNode(node: Record<string, unknown>): GraphifyQueryNodeSummary {
-  const id = nodeStringField(node, 'id') || nodeStringField(node, 'path') || nodeStringField(node, 'label') || 'unknown';
+  const id = nodeStringField(node, 'id') || nodeStringField(node, 'source_file') || nodeStringField(node, 'path') || nodeStringField(node, 'label') || 'unknown';
   const label = nodeStringField(node, 'label');
-  const path = nodeStringField(node, 'path') || nodeStringField(node, 'file') || nodeStringField(node, 'source');
-  const kind = nodeStringField(node, 'kind') || nodeStringField(node, 'type') || nodeStringField(node, 'group');
+  // `source_file` is the 0.15 producer's file binding (GraphNode.source_file);
+  // the remaining names are legacy 0.8.x graphs still on disk.
+  const path = nodeStringField(node, 'source_file')
+    || nodeStringField(node, 'path')
+    || nodeStringField(node, 'file')
+    || nodeStringField(node, 'source');
+  // `node_type` is the specific ontology type and outranks `file_type`, which is
+  // only a coarse corpus classification (code/document/paper/image).
+  const kind = nodeStringField(node, 'node_type')
+    || nodeStringField(node, 'file_type')
+    || nodeStringField(node, 'kind')
+    || nodeStringField(node, 'type')
+    || nodeStringField(node, 'group');
   return {
     id,
     ...(label ? { label } : {}),
@@ -650,7 +661,12 @@ export function mcpGraphifyQuery(nousRoot: string, input: GraphifyQueryMcpInput)
     const target = typeof link.target === 'string' ? link.target : typeof link.to === 'string' ? link.to : '';
     if (!source || !target) continue;
     if (!idSet.has(source) && !idSet.has(target)) continue;
-    const label = typeof link.label === 'string' ? link.label : typeof link.type === 'string' ? link.type : undefined;
+    // `relation` is the 0.15 producer's typed edge (GraphEdge.relation); label/type
+    // are legacy 0.8.x names.
+    const label = typeof link.relation === 'string' ? link.relation
+      : typeof link.label === 'string' ? link.label
+      : typeof link.type === 'string' ? link.type
+      : undefined;
     edges.push({ source, target, ...(label ? { label } : {}) });
     if (edges.length >= limit) break;
   }
@@ -807,16 +823,23 @@ export function graphifyViewDto(nousRoot: string, projectSlug: unknown): Graphif
   for (const entry of rawNodes) {
     if (!entry || typeof entry !== 'object') continue;
     const node = entry as Record<string, unknown>;
-    const id = viewScalar(node.id, VIEW_MAX_ID_CHARS) ?? viewPath(node.path);
+    const id = viewScalar(node.id, VIEW_MAX_ID_CHARS) ?? viewPath(node.source_file) ?? viewPath(node.path);
     if (!id || seenNodes.has(id)) continue;
     seenNodes.add(id);
     allNodes.push({
       id,
       label: viewScalar(node.label, VIEW_MAX_LABEL_CHARS) ?? id.slice(0, VIEW_MAX_LABEL_CHARS),
-      kind: viewScalar(node.kind, VIEW_MAX_KIND_CHARS)
+      // Producer vocabulary first: `node_type` is the specific ontology type and
+      // outranks `file_type`, the coarse corpus classification. `kind`/`type` are
+      // legacy 0.8.x names kept so graphs already on disk still read.
+      kind: viewScalar(node.node_type, VIEW_MAX_KIND_CHARS)
+        ?? viewScalar(node.file_type, VIEW_MAX_KIND_CHARS)
+        ?? viewScalar(node.kind, VIEW_MAX_KIND_CHARS)
         ?? viewScalar(node.type, VIEW_MAX_KIND_CHARS)
         ?? VIEW_STRUCTURAL_FALLBACK_KIND,
-      ...((p) => (p ? { path: p } : {}))(viewPath(node.path)),
+      // `source_file` is the producer's file binding; it passes the same
+      // relative-path bounds as the legacy `path`, so a rejected value stays absent.
+      ...((p) => (p ? { path: p } : {}))(viewPath(node.source_file) ?? viewPath(node.path)),
     });
   }
 
@@ -838,7 +861,12 @@ export function graphifyViewDto(nousRoot: string, projectSlug: unknown): Graphif
       edgesRemovedDueToTruncation += 1;
       continue;
     }
-    const kind = viewScalar(link.kind, VIEW_MAX_KIND_CHARS)
+    // `relation` is the producer's typed edge (GraphEdge.relation). `confidence`
+    // is deliberately NOT a fallback: it grades how the relation was derived
+    // (EXTRACTED/INFERRED/AMBIGUOUS), so using it as a kind would present a
+    // provenance grade as a structural relation.
+    const kind = viewScalar(link.relation, VIEW_MAX_KIND_CHARS)
+      ?? viewScalar(link.kind, VIEW_MAX_KIND_CHARS)
       ?? viewScalar(link.label, VIEW_MAX_KIND_CHARS)
       ?? viewScalar(link.type, VIEW_MAX_KIND_CHARS)
       ?? VIEW_STRUCTURAL_FALLBACK_EDGE_KIND;
