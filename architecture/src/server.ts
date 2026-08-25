@@ -37,14 +37,14 @@ import { routeLifecycle } from './routes/lifecycle-routes.js';
 import { routeHostControl } from './routes/host-control-routes.js';
 import { createHostControlService } from './lib/integrations/host-control-adapter.js';
 import { createCanonicalExecutionResolver } from './lib/persistence/host-control-executions.js';
-import { resolveLifecycleProjectId } from './lib/lifecycle/project-identity.js';
+import { resolveRegisteredLifecycleProjectId } from './lib/lifecycle/project-identity.js';
 import { readLifecycleOverview } from './lib/lifecycle/overview.js';
 import { readRecentWork } from './lib/lifecycle/recent-work.js';
-import { ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger } from './lib/events/index.js';
+import { appendNousEvent, ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger, withNousEventClient } from './lib/events/index.js';
 import { ensureBrowserSelectionsTable, cleanupOldSelections } from './lib/browser/index.js';
 import { ensureBrowserTasksTable, reconcileStaleLocks } from './lib/browser-tasks/index.js';
 import { drainAllBrowsersForShutdown } from './lib/browser/engine.js';
-import { createSessionProjectBindingStore, resolveSessionProjectSlug } from './lib/server/session-project-binding.js';
+import { createSessionProjectBindingStore, resolveSessionProjectSlug, type ResolvedSessionProject } from './lib/server/session-project-binding.js';
 
 const env: ServerEnv = parseServerEnv(process.env);
 
@@ -205,11 +205,18 @@ async function resolveSession(
 }
 
 /**
- * The active project for one request, bound to its session. Route contexts are
- * built per request from this value; nothing captures a shared mutable slug.
+ * The active project for one request, bound to its session, resolved ONCE.
+ *
+ * The full result is returned rather than just the slug so a surface that
+ * scopes writes by session reuses this exact trusted outcome instead of
+ * re-reading the raw header afterwards. Re-extracting the header would hand
+ * back a token this resolution may have already rejected as stale.
  */
-async function requestProjectSlug(req: import('http').IncomingMessage): Promise<string> {
-  const resolved = await resolveSessionProjectSlug({
+async function requestSessionScope(
+  req: import('http').IncomingMessage,
+): Promise<ResolvedSessionProject> {
+  return resolveSessionProjectSlug({
+    // Body is deliberately null: no caller JSON field may steer scope.
     sessionToken: extractSessionToken(req, null),
     defaultProjectSlug: configuredProjectSlug,
     bindings: sessionBindings,
@@ -218,7 +225,6 @@ async function requestProjectSlug(req: import('http').IncomingMessage): Promise<
       ? async (token) => getWorkspaceSession(token, env.NOUS_DATABASE_URL)
       : undefined,
   });
-  return resolved.projectSlug;
 }
 
 function wantsDebug(req: import('http').IncomingMessage): boolean {
@@ -408,7 +414,8 @@ const server = createServer((req, res) => {
   }
   // Resolved once per request and passed down; every route below is scoped to
   // the requesting session, never to a value another session left behind.
-  const requestProject = await requestProjectSlug(req);
+  const requestSession = await requestSessionScope(req);
+  const requestProject = requestSession.projectSlug;
   if (await routeGovernance(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     databaseUrl: env.NOUS_DATABASE_URL,
@@ -470,24 +477,53 @@ const server = createServer((req, res) => {
     readRecentWork: (input) => readRecentWork(input, { databaseUrl: env.NOUS_DATABASE_URL }),
   })) return;
   // H0 host-control seam. Scope is server-owned on every request: the project
-  // id comes from the active slug's registered lifecycle identity and the
-  // session from the resolved workspace session, so a request body can name
-  // neither. No adapter is bound in web/dev yet, so the service advertises
+  // id comes from the active slug's DURABLE registered lifecycle identity and
+  // the session from the request's trusted header token, so a request body can
+  // name neither. No adapter is bound in web/dev yet, so the service advertises
   // fail-closed capabilities rather than pretending a host is reachable.
+  //
+  // Inbound events are the one direction that IS live: the host reports what
+  // already happened, which needs no outbound control. One resolver instance
+  // serves both the control service and the event ingest so the two can never
+  // disagree about which execution an event belongs to.
   if ((req.url || '').startsWith('/api/host-control')) {
-    const activeProjectId = resolveLifecycleProjectId(requestProject) ?? '';
-    const resolved = await resolveSession(req, null, { autoInit: false });
+    // Session scope is the BOUND session from the one resolution this request
+    // already performed. Re-extracting the raw `x-nous-session` header here
+    // would resurrect a token that resolution may have just rejected as stale
+    // and pair it with the server's default project — an unbound caller
+    // speaking under trusted scope. `boundSessionToken` is null unless the
+    // token actually resolved to this session's project, so a stale, missing,
+    // or mismatched token fails closed instead.
+    const sessionToken = requestSession.boundSessionToken ?? '';
+
+    // Registered project identity is the durable authority: resolveLifecycle
+    // ProjectId only answers for the one env-paired startup project, so a
+    // registered non-default project would falsely fail host controls. The
+    // registry-backed resolver serves every registered slug and stays
+    // fail-closed for unregistered ones.
+    //
+    // Identity is only resolved when a bound session exists: without one there
+    // is no scope to speak for, so the lookup is skipped rather than paired
+    // with an unbound caller. GET /capabilities therefore also costs no query.
+    const activeProjectId = sessionToken && env.NOUS_DATABASE_URL
+      ? await withNousEventClient(
+          (client) => resolveRegisteredLifecycleProjectId(requestProject, client, env),
+          env.NOUS_DATABASE_URL,
+        ).then((r) => (r.ok ? r.value : null))
+      : null;
+
+    const resolveCanonicalExecution = createCanonicalExecutionResolver({
+      sessionId: sessionToken,
+      databaseUrl: env.NOUS_DATABASE_URL,
+    });
     if (await routeHostControl(req, res, {
       allowedOrigins: ALLOWED_ORIGINS,
       maxBodyBytes: MAX_BODY_BYTES,
-      activeProjectId,
-      activeSessionId: resolved.sessionToken ?? '',
-      service: createHostControlService({
-        resolveCanonicalExecution: createCanonicalExecutionResolver({
-          sessionId: resolved.sessionToken ?? '',
-          databaseUrl: env.NOUS_DATABASE_URL,
-        }),
-      }),
+      activeProjectId: activeProjectId ?? '',
+      activeSessionId: sessionToken,
+      resolveCanonicalExecution,
+      appendHostEvent: (event) => appendNousEvent(event, { databaseUrl: env.NOUS_DATABASE_URL }),
+      service: createHostControlService({ resolveCanonicalExecution }),
     })) return;
   }
   if (await routeGovernanceData(req, res, {

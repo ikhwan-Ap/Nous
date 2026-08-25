@@ -10,6 +10,74 @@ import { containsBareSecret } from '../security/redaction.js';
 const EVENT_MAX_BYTES = 10 * 1024;
 const TERMINAL_STATES = new Set<CanonicalHostExecution['state']>(['terminal']);
 
+/**
+ * Strict RFC3339 instant for `occurredAt`.
+ *
+ * This value is persisted to a `timestamptz` and hashed into the event's
+ * idempotency key, so it must denote exactly one instant and have exactly one
+ * spelling per instant. `Date.parse` is too lenient on all three counts:
+ *
+ *   * it accepts wall-clock strings with no offset, whose instant depends on
+ *     the reader's zone — not an instant at all;
+ *   * it ROLLS OVER impossible dates, turning `2026-02-30` into March 2 and
+ *     persisting a time the host never reported;
+ *   * it truncates sub-millisecond digits, so `…56.123456789Z` and `…56.123Z`
+ *     are one instant but two distinct strings — and the digest is taken over
+ *     the string, which would give one observation two identities.
+ *
+ * So the grammar is pinned first, then every component is range-checked, then
+ * the calendar date is verified by round-trip rather than trusted to parse.
+ * `-00:00` is refused because RFC3339 defines it as "offset unknown", which is
+ * precisely the ambiguity this check exists to exclude.
+ */
+const RFC3339_INSTANT_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+
+function isRfc3339Instant(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = RFC3339_INSTANT_RE.exec(value);
+  if (!match) return false;
+
+  const [, y, mo, d, h, mi, s, , offSign, offH, offMi] = match;
+  const year = Number(y);
+  const month = Number(mo);
+  const day = Number(d);
+  const hour = Number(h);
+  const minute = Number(mi);
+  const second = Number(s);
+
+  // Leap seconds are not representable in the ledger's instant, so 60 is out.
+  if (month < 1 || month > 12) return false;
+  if (day < 1 || day > 31) return false;
+  if (hour > 23 || minute > 59 || second > 59) return false;
+
+  if (offSign !== undefined) {
+    const offsetHour = Number(offH);
+    const offsetMinute = Number(offMi);
+    if (offsetHour > 23 || offsetMinute > 59) return false;
+    // RFC3339: "-00:00" means the offset is UNKNOWN. An unknown offset cannot
+    // be a canonical instant, so it is refused rather than treated as UTC the
+    // way Date.parse does. "+00:00" is a genuine UTC assertion and stays valid.
+    if (offSign === '-' && offsetHour === 0 && offsetMinute === 0) return false;
+  }
+
+  // Calendar validity by round-trip: Date normalizes an impossible day instead
+  // of rejecting it, so the only safe check is that the components survive
+  // unchanged. This is what catches 2026-02-30 and non-leap 2026-02-29.
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  return utc.getUTCFullYear() === year
+    && utc.getUTCMonth() === month - 1
+    && utc.getUTCDate() === day;
+}
+
+/** Top-level forbidden keys (raw output sinks) that must not appear outside data. */
+const FORBIDDEN_TOP_LEVEL_KEYS = new Set(['transcript', 'stdout', 'stderr', 'transcripts']);
+
+/**
+ * Allowed top-level keys on a HostControlEvent. Any other key fails closed.
+ */
+const ALLOWED_TOP_LEVEL_KEYS = new Set(['projectId', 'sessionId', 'executionId', 'type', 'occurredAt', 'data']);
+
 export type AdapterControlCapabilities = HostControlCapabilities['controls'];
 
 export type HostControlAdapter = {
@@ -100,6 +168,14 @@ export function validateHostControlEvent(event: unknown): HostEventIngestResult 
     return { ok: false, reason: 'invalid_event' };
   }
   const candidate = event as Record<string, unknown>;
+  // Reject forbidden top-level keys (raw output sinks) outside data.
+  for (const key of FORBIDDEN_TOP_LEVEL_KEYS) {
+    if (key in candidate) return { ok: false, reason: 'forbidden_event_payload' };
+  }
+  // Reject unknown top-level keys; only the bounded allowed set is permitted.
+  for (const key of Object.keys(candidate)) {
+    if (!ALLOWED_TOP_LEVEL_KEYS.has(key)) return { ok: false, reason: 'invalid_event' };
+  }
   if (candidate.data && typeof candidate.data === 'object' && !Array.isArray(candidate.data)
     && findForbiddenPayloadKey(candidate.data)) {
     return { ok: false, reason: 'forbidden_event_payload' };
@@ -110,13 +186,16 @@ export function validateHostControlEvent(event: unknown): HostEventIngestResult 
   } catch {
     return { ok: false, reason: 'invalid_event' };
   }
+  // Size is the cheap first gate: the secret scan runs regexes over the whole
+  // serialized body, so a body past the cap is refused on size before that scan
+  // can run against it. A body under the cap is still scanned in full.
+  if (Buffer.byteLength(serialized, 'utf8') > EVENT_MAX_BYTES) {
+    return { ok: false, reason: 'event_too_large' };
+  }
   if (containsBareSecret(serialized)) {
     return { ok: false, reason: 'forbidden_event_payload' };
   }
   if (!validEvent(event)) return { ok: false, reason: 'invalid_event' };
-  if (Buffer.byteLength(serialized, 'utf8') > EVENT_MAX_BYTES) {
-    return { ok: false, reason: 'event_too_large' };
-  }
   return { ok: true, event };
 }
 
@@ -181,8 +260,9 @@ function validEvent(event: unknown): event is HostControlEvent {
   if (!event || typeof event !== 'object' || Array.isArray(event)) return false;
   const value = event as Record<string, unknown>;
   const occurredAt = value.occurredAt;
+  // Strict RFC3339 instant, not Date.parse's loose acceptance.
+  if (!isRfc3339Instant(occurredAt)) return false;
   if (!validId(value.projectId) || !validId(value.sessionId) || !validId(value.executionId)
-    || typeof occurredAt !== 'string' || !Number.isFinite(Date.parse(occurredAt))
     || !value.data || typeof value.data !== 'object' || Array.isArray(value.data)) return false;
   switch (value.type) {
     case 'acknowledged':

@@ -125,6 +125,18 @@ export interface ResolvedSessionProject {
   projectSlug: string;
   source: SessionProjectSource;
   sessionToken: string | null;
+  /**
+   * The session identity a surface may SPEAK FOR, or null.
+   *
+   * `sessionToken` is only the token the caller presented; it stays populated
+   * even when the token proved stale, so existing callers keep their behaviour.
+   * `boundSessionToken` is narrower: it is non-null only when the token was
+   * actually resolved to this session's project (durable row or its own
+   * in-process binding). A surface that scopes writes by session must use this
+   * one, so an unbound or expired token can never be paired with the server's
+   * default project and pass as trusted scope.
+   */
+  boundSessionToken: string | null;
 }
 
 /**
@@ -133,10 +145,13 @@ export interface ResolvedSessionProject {
  */
 export async function resolveSessionProjectSlug(input: ResolveSessionProjectInput): Promise<ResolvedSessionProject> {
   const { sessionToken, defaultProjectSlug, bindings, isKnownProject } = input;
+  // The default project is never a bound session scope: reaching this fallback
+  // means the token proved nothing, so `boundSessionToken` stays null.
   const fallback: ResolvedSessionProject = {
     projectSlug: defaultProjectSlug,
     source: 'server_default',
     sessionToken: sessionToken || null,
+    boundSessionToken: null,
   };
   if (!sessionToken) return { ...fallback, sessionToken: null };
 
@@ -146,7 +161,7 @@ export async function resolveSessionProjectSlug(input: ResolveSessionProjectInpu
       const slug = record?.activeProject?.trim();
       // A durable row wins over memory, but only for a still-registered project.
       if (slug && isKnownProject(slug)) {
-        return { projectSlug: slug, source: 'session_durable', sessionToken };
+        return { projectSlug: slug, source: 'session_durable', sessionToken, boundSessionToken: sessionToken };
       }
     } catch {
       // Durable store unreachable: fall through to this session's own in-process
@@ -156,7 +171,7 @@ export async function resolveSessionProjectSlug(input: ResolveSessionProjectInpu
 
   const remembered = bindings.get(sessionToken);
   if (remembered && isKnownProject(remembered)) {
-    return { projectSlug: remembered, source: 'session_memory', sessionToken };
+    return { projectSlug: remembered, source: 'session_memory', sessionToken, boundSessionToken: sessionToken };
   }
   return fallback;
 }

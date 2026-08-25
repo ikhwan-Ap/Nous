@@ -40,6 +40,19 @@ export type CanonicalExecutionResolverOptions = {
  * run that is no longer authoritative. The join pins both conditions in SQL
  * rather than filtering in TypeScript, so a stale row is never even returned.
  */
+/**
+ * `execution_id` is unique only WITHIN a project (composite PK), so the
+ * requested project must decide which row wins — but the seam must still be
+ * able to say `cross_project` when an execution genuinely belongs elsewhere.
+ *
+ * A bare `AND e.project_id = $2` filter satisfies the first requirement and
+ * breaks the second: the foreign row disappears and a real cross-project
+ * request degrades to `unknown_execution`. Ordering on the project match
+ * instead keeps both: a row in the requested project always sorts first and is
+ * returned under LIMIT 1, so a same-named foreign execution can never be
+ * mistaken for it, while a foreign row still surfaces when it is the only one —
+ * and the caller-side comparison below turns that into `cross_project`.
+ */
 const RESOLVE_SQL = `
   SELECT e.project_id, e.task_id, e.execution_id, e.parent_execution_id, e.state
     FROM orchestration_executions e
@@ -50,6 +63,7 @@ const RESOLVE_SQL = `
      AND s.generation = e.generation
    WHERE e.execution_id = $1
      AND s.status = 'active'
+   ORDER BY (e.project_id = $2) DESC
    LIMIT 1`;
 
 export function createCanonicalExecutionResolver(
@@ -65,8 +79,11 @@ export function createCanonicalExecutionResolver(
     if (typeof projectId !== 'string' || !ID_RE.test(projectId)) return unknown;
     if (typeof executionId !== 'string' || !ID_RE.test(executionId)) return unknown;
 
+    // The requested project is bound into the query's ordering so a row in that
+    // project always wins a same-named collision; the check below still reports
+    // a genuinely foreign execution as cross_project.
     const result = await withNousEventClient(
-      async (client) => (await client.query(RESOLVE_SQL, [executionId])).rows?.[0] ?? null,
+      async (client) => (await client.query(RESOLVE_SQL, [executionId, projectId])).rows?.[0] ?? null,
       options.databaseUrl ?? '',
       options.client,
     );

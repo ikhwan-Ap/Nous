@@ -59,3 +59,49 @@ test('serverEnvSchema: MAX_BODY_BYTES default is unchanged and restrictive', () 
     assert.equal(result.data.NOUS_V2_MAX_MESSAGE_CHARS, '16000');
   }
 });
+
+/**
+ * The lifecycle project id must survive env parsing.
+ *
+ * `lifecycle-worker` reads `NOUS_PROJECT_ID` straight off `process.env` and
+ * stamps lifecycle events with it. The server parses env through this schema,
+ * so if the key is not declared here Zod strips it: every server-side caller of
+ * `resolveRegisteredLifecycleProjectId` then silently misses the authoritative
+ * env pair and falls back to the slug. Events would be written under a
+ * different project key than the worker uses for the same project.
+ */
+test('serverEnvSchema: preserves NOUS_PROJECT_ID so it is not stripped from server env', () => {
+  const result = serverEnvSchema.safeParse({
+    NOUS_PROJECT_SLUG: 'nous',
+    NOUS_PROJECT_ID: 'lifecycle-proj-nous',
+    NOUS_V2_API_TOKEN: 'a'.repeat(32),
+  });
+  assert.equal(result.success, true);
+  if (result.success) {
+    assert.equal(result.data.NOUS_PROJECT_ID, 'lifecycle-proj-nous');
+  }
+});
+
+test('sharedEnvSchema: preserves NOUS_PROJECT_ID for shared consumers too', () => {
+  const result = sharedEnvSchema.safeParse({
+    NOUS_PROJECT_SLUG: 'nous',
+    NOUS_PROJECT_ID: 'lifecycle-proj-nous',
+  });
+  assert.equal(result.success, true);
+  if (result.success) {
+    assert.equal(result.data.NOUS_PROJECT_ID, 'lifecycle-proj-nous');
+  }
+});
+
+test('serverEnvSchema: NOUS_PROJECT_ID stays optional, absent means unmapped not empty', () => {
+  // It must not become required (most deployments never set it) and must not
+  // gain a default that would invent an identity.
+  const result = serverEnvSchema.safeParse({
+    NOUS_PROJECT_SLUG: 'nous',
+    NOUS_V2_API_TOKEN: 'a'.repeat(32),
+  });
+  assert.equal(result.success, true);
+  if (result.success) {
+    assert.equal(result.data.NOUS_PROJECT_ID, undefined, 'absent id must not be defaulted into existence');
+  }
+});

@@ -33,11 +33,27 @@ test('server supplies host-control scope it owns, never caller-supplied scope', 
   assert.match(block, /maxBodyBytes: MAX_BODY_BYTES/);
 
   // Both scope values must be derived from server-owned state: the active slug's
-  // registered lifecycle identity and the resolved workspace session.
-  assert.match(SERVER, /const activeProjectId = resolveLifecycleProjectId\(requestProject\)/);
-  assert.match(block, /activeSessionId: resolved\.sessionToken/);
-  // resolveSession is called with a null body so no request field can steer scope.
-  assert.match(SERVER, /const resolved = await resolveSession\(req, null, \{ autoInit: false \}\);/);
+  // registered lifecycle identity (not env-pair-only startup) and the session
+  // header token (never caller JSON). The resolver is injected to both control
+  // service and event ingest so they can never disagree.
+  assert.match(SERVER, /activeProjectId\s*=\s*sessionToken\s*&&\s*env\.NOUS_DATABASE_URL/, 'identity is resolved only for a bound session');
+  assert.match(SERVER, /resolveRegisteredLifecycleProjectId/, 'uses durable registry resolver');
+  assert.match(SERVER, /resolveCanonicalExecution\s*=\s*createCanonicalExecutionResolver/, 'resolver injected once for both surface and ingest');
+
+  // Session scope is the ALREADY-RESOLVED bound session, never a second raw
+  // header read. A re-extract would resurrect a token that resolution rejected
+  // as stale and pair it with the server default project.
+  assert.match(SERVER, /const sessionToken\s*=\s*requestSession\.boundSessionToken/, 'host control reuses the trusted bound session');
+  const hostBlock = SERVER.slice(
+    SERVER.indexOf("startsWith('/api/host-control')"),
+    SERVER.indexOf('})) return;', SERVER.indexOf("startsWith('/api/host-control')")),
+  );
+  assert.ok(hostBlock.length > 0, 'host-control block must be locatable');
+  assert.doesNotMatch(hostBlock, /extractSessionToken/, 'the seam must not re-read the raw session header');
+  assert.doesNotMatch(hostBlock, /resolveSession\(/, 'the seam must not run a second session lookup');
+
+  // Neither a full resolveSession lookup nor any caller-passed scope crosses.
+  assert.doesNotMatch(SERVER, /const resolved = await resolveSession\(req, null, \{ autoInit: false \}\);/);
 
   // The host owns provider/model/worktree/command/executable/cwd/credentials.
   // None of them may be configured from the Nous side of this seam.
@@ -89,6 +105,29 @@ test('host-control seam never imports a host-specific execution controller', () 
     assert.doesNotMatch(source, /@anthropic-ai\//);
     assert.doesNotMatch(source, /child_process/);
   }
+});
+
+test('the execution ledger keeps TEXT project identity, so slug resolution stays correct', () => {
+  // Pins the premise the host-control resolver depends on. If someone migrates
+  // orchestration project identity to a projects(id) UUID, this fails and the
+  // resolver plus its tests must be updated in the SAME change rather than the
+  // resolver being "fixed" to a UUID against a TEXT column.
+  const executions = readFileSync(
+    join(ROOT, 'architecture/db/migrations/2026-08-29_orchestration_execution_identity.sql'),
+    'utf8',
+  );
+  const submissions = readFileSync(
+    join(ROOT, 'architecture/db/migrations/2026-08-15_orchestration_submissions.sql'),
+    'utf8',
+  );
+
+  assert.match(executions, /project_id\s+TEXT\s+NOT\s+NULL/i,
+    'orchestration_executions.project_id must stay TEXT for slug identity to be correct');
+  assert.match(submissions, /project_id\s+TEXT\s+NOT\s+NULL/i,
+    'orchestration_submissions.project_id must stay TEXT');
+  // No UUID foreign key into projects: that is what would make a UUID resolver right.
+  assert.doesNotMatch(executions, /project_id\s+UUID/i);
+  assert.doesNotMatch(executions, /REFERENCES\s+projects\s*\(/i);
 });
 
 test('host-control persistence resolver adds no schema or migration of its own', () => {

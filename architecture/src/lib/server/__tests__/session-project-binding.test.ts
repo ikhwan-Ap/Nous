@@ -158,6 +158,83 @@ test('resolve: a binding to a project that is no longer registered falls back to
   assert.equal(resolved.source, 'server_default');
 });
 
+// ── Bound session identity (what a write surface may speak for) ────────────
+
+test('resolve: a durable session reports a bound token a write surface may use', async () => {
+  const bindings = createSessionProjectBindingStore();
+
+  const resolved = await resolveSessionProjectSlug({
+    sessionToken: 'session-a',
+    defaultProjectSlug: 'nous',
+    bindings,
+    isKnownProject,
+    lookupDurableSession: async () => ({ activeProject: 'project-b' }),
+  });
+
+  assert.equal(resolved.boundSessionToken, 'session-a');
+});
+
+test('resolve: an in-process binding also yields a bound token', async () => {
+  const bindings = createSessionProjectBindingStore();
+  bindings.bind('session-a', 'project-a');
+
+  const resolved = await resolveSessionProjectSlug({
+    sessionToken: 'session-a',
+    defaultProjectSlug: 'nous',
+    bindings,
+    isKnownProject,
+  });
+
+  assert.equal(resolved.boundSessionToken, 'session-a');
+});
+
+test('resolve: a stale token paired with the default project is never a bound session', async () => {
+  // This is the H0 host-control hazard: the durable row is gone, so the request
+  // falls back to the server default. Carrying the presented token forward as
+  // trusted scope would let an expired session write under the default project.
+  const bindings = createSessionProjectBindingStore();
+
+  const resolved = await resolveSessionProjectSlug({
+    sessionToken: 'expired-token',
+    defaultProjectSlug: 'nous',
+    bindings,
+    isKnownProject,
+    lookupDurableSession: async () => null,
+  });
+
+  assert.equal(resolved.projectSlug, 'nous');
+  assert.equal(resolved.source, 'server_default');
+  // The presented token is still reported for diagnostics ...
+  assert.equal(resolved.sessionToken, 'expired-token');
+  // ... but it is NOT a scope any surface may write under.
+  assert.equal(resolved.boundSessionToken, null);
+});
+
+test('resolve: a retired project binding yields no bound session either', async () => {
+  const bindings = createSessionProjectBindingStore();
+  bindings.bind('session-a', 'retired-project');
+
+  const resolved = await resolveSessionProjectSlug({
+    sessionToken: 'session-a',
+    defaultProjectSlug: 'nous',
+    bindings,
+    isKnownProject,
+  });
+
+  assert.equal(resolved.boundSessionToken, null);
+});
+
+test('resolve: a request with no session identity has no bound session', async () => {
+  const resolved = await resolveSessionProjectSlug({
+    sessionToken: null,
+    defaultProjectSlug: 'nous',
+    bindings: createSessionProjectBindingStore(),
+    isKnownProject,
+  });
+
+  assert.equal(resolved.boundSessionToken, null);
+});
+
 // ── Binding a transition ───────────────────────────────────────────────────
 
 test('bind: binding one session never changes what another session resolves', async () => {
