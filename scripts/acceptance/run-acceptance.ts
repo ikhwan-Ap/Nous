@@ -79,6 +79,11 @@ export const POSTGRES_SUITES = [
   // Distinct from the sibling job-persistence suite, which proves the lease and
   // cursor fencing but never exercises a producer or the anti-join selection.
   'architecture/src/lib/knowledge/__tests__/knowledge-eligible-event.acceptance.test.ts',
+  // K3-A canonical identity and immutable versions: the durable record/statement
+  // surface the K2 capsule provenance feeds. It is the only suite that drives a
+  // real lease TAKEOVER through to admission, so it is the only place the
+  // straggler fence and the inert-retry watermark can be proven live.
+  'architecture/src/lib/knowledge/__tests__/knowledge-canonical-identity.acceptance.test.ts',
 ];
 
 /**
@@ -203,6 +208,19 @@ export const APPLIED_SCHEMA_MANIFEST: {
     // anchor for (project, operation). Without it the crash-safe publication
     // core cannot be wired live at all.
     'evidence_publication_reservations',
+    // Created by 2026-09-05_knowledge_canonical_identity.sql. Two tables
+    // because they are two lifetimes, and BOTH are named because a missing one
+    // fails differently:
+    //   * knowledge_records is the stable identity every evidence, decision,
+    //     checkpoint, and Graphify reference points at. Its absence is the loud
+    //     case: the admission statement's identity CTE dies immediately and no
+    //     version can be admitted at all.
+    //   * knowledge_record_versions is the append-only statement history. Its
+    //     absence is the quieter failure — identities would still be created
+    //     while every assertion silently vanished — which is exactly the
+    //     present-but-wrong drift readback exists to catch.
+    'knowledge_records',
+    'knowledge_record_versions',
   ],
   columns: [
     // Added by 2026-06-25_artifact_registry_fk_fix.sql (ADD COLUMN IF NOT EXISTS);
@@ -328,6 +346,29 @@ export const APPLIED_SCHEMA_MANIFEST: {
     { table: 'evidence_publication_reservations', column: 'state' },
     { table: 'evidence_publication_reservations', column: 'finalized_at' },
     { table: 'evidence_publication_reservations', column: 'operation_id' },
+    // Added by 2026-09-05_knowledge_canonical_identity.sql. The scope that
+    // MAKES the identity: project + context + kind + normalized lookup key are
+    // the four fields the derived knowledge_id hashes and the natural key
+    // dedupes on. Losing any one would collapse distinct concepts — the same
+    // term in two domains — into a single record that nothing can separate
+    // again. project_id is not named because the FK to projects already
+    // guarantees it.
+    { table: 'knowledge_records', column: 'context_id' },
+    { table: 'knowledge_records', column: 'knowledge_kind' },
+    { table: 'knowledge_records', column: 'normalized_local_key' },
+    // The watermark. It is named because its whole contract is that it moves
+    // ONLY when a version is genuinely appended: a no-op migration leaving the
+    // table present without it would break the guarded conflict update, and an
+    // inert retry would start rewriting the identity tuple unnoticed.
+    { table: 'knowledge_records', column: 'updated_at' },
+    // The version's claim and its K2 provenance. `statement_digest` is what
+    // makes an exact scoped duplicate detectable at all, and version_no is the
+    // dense append-only order a timestamp cannot supply.
+    { table: 'knowledge_record_versions', column: 'version_no' },
+    { table: 'knowledge_record_versions', column: 'statement_digest' },
+    { table: 'knowledge_record_versions', column: 'assertion_class' },
+    { table: 'knowledge_record_versions', column: 'operation_id' },
+    { table: 'knowledge_record_versions', column: 'capsule_id' },
   ],
 };
 

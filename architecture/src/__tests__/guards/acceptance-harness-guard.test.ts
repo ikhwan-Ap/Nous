@@ -23,6 +23,11 @@ import {
 } from '../../../../scripts/acceptance/run-acceptance.js';
 import { childStdio } from '../../../../scripts/acceptance/local-pg.js';
 import { KNOWLEDGE_CAPSULE_IDENTITY_COLUMNS } from '../../lib/knowledge/capsule-persistence.js';
+import {
+  ADMIT_KNOWLEDGE_VERSION_SQL,
+  KNOWLEDGE_RECORD_COLUMNS,
+  KNOWLEDGE_RECORD_VERSION_COLUMNS,
+} from '../../lib/knowledge/canonical-identity.js';
 
 test('acceptance harness is local-only and has no Docker dependency', () => {
   const guard = readFileSync(new URL('../../../../scripts/acceptance/guard.ts', import.meta.url), 'utf8');
@@ -360,8 +365,20 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   // express is reselected forever and starves valid work out of the bounded
   // batch window, which is a live starvation bug rather than a degraded
   // projection.
+  //
+  // 27 as of 2026-09-05_knowledge_canonical_identity.sql, which CREATEs both
+  // knowledge_records and knowledge_record_versions. TWO slots rather than one
+  // because they are two lifetimes with two different failure modes, and a
+  // single slot would let either go missing behind the other:
+  //   * knowledge_records is the identity every evidence, decision, checkpoint,
+  //     and Graphify reference points at. Its absence is loud — the admission
+  //     statement's identity CTE dies on the first admit.
+  //   * knowledge_record_versions is the append-only statement history. Its
+  //     absence is the quiet case: identities would still be created while
+  //     every assertion silently vanished, which is precisely the
+  //     present-but-wrong drift readback exists to catch.
   assert.ok(
-    APPLIED_SCHEMA_MANIFEST.tables.length <= 25,
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 27,
     `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
   );
   // These tables are migration-created and transaction-critical; naming them
@@ -376,6 +393,8 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
     'evidence_publication_reservations',
     'knowledge_capsule_identity',
     'knowledge_eligible_quarantine',
+    'knowledge_records',
+    'knowledge_record_versions',
   ]) {
     assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes(table), table);
   }
@@ -432,6 +451,112 @@ test('the K2 capsule identity migration is forward-only and owns no raw sink', (
   // No durable column may be a raw sink.
   assert.doesNotMatch(sql, /^\s*(?:capsule_body|source_body|prompt|transcript|result|proposals?|statement|provider|model|payload|path)\s/im);
 });
+
+test('the K3 canonical identity manifest names the scope that makes an identity', () => {
+  // The durable surfaces are frozen by KNOWLEDGE_RECORD_COLUMNS and
+  // KNOWLEDGE_RECORD_VERSION_COLUMNS, and the acceptance suite asserts the
+  // APPLIED tables against them EXACTLY, both ways. This guard is the half
+  // that needs no database: it proves the manifest names the scope fields, so
+  // a no-op migration cannot pass readback while distinct concepts silently
+  // stop being distinguishable.
+  for (const table of ['knowledge_records', 'knowledge_record_versions']) {
+    assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes(table), table);
+  }
+  const recordColumns = APPLIED_SCHEMA_MANIFEST.columns
+    .filter((c) => c.table === 'knowledge_records').map((c) => c.column).sort();
+  // The three scope fields minus project_id (the FK to projects already
+  // guarantees it), plus the watermark. The scope fields are what the derived
+  // id hashes and the natural key dedupes on, and losing any one collapses two
+  // concepts into one record; `updated_at` is named because an inert retry must
+  // provably not move it.
+  assert.deepEqual(recordColumns, ['context_id', 'knowledge_kind', 'normalized_local_key', 'updated_at']);
+
+  const versionColumns = APPLIED_SCHEMA_MANIFEST.columns
+    .filter((c) => c.table === 'knowledge_record_versions').map((c) => c.column).sort();
+  assert.deepEqual(versionColumns, [
+    'assertion_class', 'capsule_id', 'operation_id', 'statement_digest', 'version_no',
+  ]);
+
+  // Every manifest column must be a real column of a frozen durable surface.
+  for (const column of recordColumns) {
+    assert.ok((KNOWLEDGE_RECORD_COLUMNS as readonly string[]).includes(column), column);
+  }
+  for (const column of versionColumns) {
+    assert.ok((KNOWLEDGE_RECORD_VERSION_COLUMNS as readonly string[]).includes(column), column);
+  }
+
+  // The frozen surfaces carry no raw sink, whatever a column is named.
+  assert.equal(KNOWLEDGE_RECORD_COLUMNS.length, 9);
+  assert.equal(KNOWLEDGE_RECORD_VERSION_COLUMNS.length, 12);
+  for (const column of [...KNOWLEDGE_RECORD_COLUMNS, ...KNOWLEDGE_RECORD_VERSION_COLUMNS]) {
+    // `normalized_statement` and `display_label` are permitted BOUNDED text —
+    // MASTER_PLAN §9.2 freezes a bounded statement as a knowledge field and the
+    // migration CHECKs the cap. What is forbidden is the generic raw sink.
+    assert.doesNotMatch(
+      column,
+      /prompt|transcript|stdout|stderr|_body|content|result|proposal|provider|account|model|credential|secret|token|password|path|payload|cwd/i,
+      `column ${column} names a forbidden raw sink`,
+    );
+  }
+});
+
+test('the K3 canonical identity migration is forward-only and enforces its law in the database', () => {
+  const sql = readFileSync(
+    new URL('../../../../architecture/db/migrations/2026-09-05_knowledge_canonical_identity.sql', import.meta.url),
+    'utf8',
+  );
+  // Forward-only: it CREATEs only. (DROP TRIGGER IF EXISTS before CREATE
+  // TRIGGER is the established re-runnable idiom, not a durable drop.)
+  assert.doesNotMatch(sql, /DROP\s+TABLE|DROP\s+COLUMN|ALTER\s+COLUMN|TRUNCATE/i);
+  // Exact scoped identity is a database fact, not a caller convention.
+  assert.match(sql, /UNIQUE \(project_id, context_id, knowledge_kind, normalized_local_key\)/);
+  // K2 provenance is a composite FK, so a version cannot claim a dispatch that
+  // never happened or borrow another project's.
+  assert.match(sql, /REFERENCES knowledge_capsule_identity \(project_id, job_id, operation_id\)/);
+  assert.match(sql, /REFERENCES knowledge_records \(knowledge_id, project_id\)/);
+  // Append-only and stable scope are enforced by the database, not only the adapter.
+  assert.match(sql, /knowledge_record_versions_immutable/);
+  assert.match(sql, /BEFORE UPDATE OR DELETE ON knowledge_record_versions/);
+  assert.match(sql, /knowledge_records_identity_stable/);
+  // The bounded text caps are structural, matching the §9.2 ceilings.
+  assert.match(sql, /octet_length\(normalized_statement\) BETWEEN 1 AND 1000/);
+  // No durable column may be a generic raw sink.
+  assert.doesNotMatch(sql, /^\s*(?:raw_\w+|source_body|content|body|prompt|transcript|stdout|stderr|payload|credential)\s+(?:TEXT|CHAR|VARCHAR|BYTEA|JSONB?)/im);
+});
+
+test('K3 admission binds the whole K2 lease fence, not the caller-claimed attempt', () => {
+  // The reviewed defect: matching `attempt` alone against a value the CALLER
+  // supplies is not a fence. An evicted worker does not know it was evicted, so
+  // it will declare whatever attempt number it believes is current — and an
+  // attempt-only comparison matches that lie.
+  //
+  // This guard needs no database. It reads the frozen statement and proves all
+  // four capsule fence columns are compared, and that each is bound to a
+  // PARAMETER rather than to a literal a future edit could quietly relax.
+  for (const fence of [
+    /AND kci\.lease_id = \$14::text/,
+    /AND kci\.attempt = \$15::int/,
+    /AND kci\.lease_epoch = \$16::int/,
+    /AND kci\.generation = \$17::int/,
+  ]) {
+    assert.match(ADMIT_KNOWLEDGE_VERSION_SQL, fence);
+  }
+  // Every fence column named here must be a real column of the frozen K2
+  // surface, so K3 cannot fence on a column K2 does not actually record.
+  for (const column of ['lease_id', 'attempt', 'lease_epoch', 'generation']) {
+    assert.ok(
+      (KNOWLEDGE_CAPSULE_IDENTITY_COLUMNS as readonly string[]).includes(column),
+      `${column} is not part of the frozen K2 capsule identity surface`,
+    );
+  }
+  // And the identity watermark moves only behind the append decision, so an
+  // exact retry cannot rewrite the record's tuple.
+  assert.match(
+    ADMIT_KNOWLEDGE_VERSION_SQL,
+    /DO UPDATE SET updated_at = clock_timestamp\(\)\s*\n\s*WHERE EXISTS \(SELECT 1 FROM appendable\)/,
+  );
+});
+
 
 test('applied-schema manifest includes Graphify prepared-receipt columns and not bootstrap-only nous_events fields', () => {
   const columns = APPLIED_SCHEMA_MANIFEST.columns.map((c) => `${c.table}.${c.column}`);
