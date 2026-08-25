@@ -6,7 +6,9 @@ import {
   DASH,
   activateDisabled,
   buildGraphifyModel,
+  focusNeighborhood,
   graphElements,
+  graphFocusTrail,
   graphLegend,
   graphSummary,
   kindStyle,
@@ -438,6 +440,301 @@ test('the graph view offers Connections and Contents modes with a truthful empty
   assert.match(source, /No deeper structure projected/,
     'an unverified hierarchy must say so, not fabricate children');
   // A breadcrumb / back affordance to leave a focused node.
-  assert.match(source, /nodeConnections/, 'connections come from the model, not the canvas');
+  // Connections now arrive as the focused node's neighbourhood peers, which the
+  // model derives; contents remain a direct model call.
+  assert.match(source, /focusNeighborhood/, 'connections come from the model, not the canvas');
   assert.match(source, /nodeContents/, 'contents come from the model, not the canvas');
+});
+
+test('the focus trail is the current path, not an unbounded log of every click', () => {
+  const view = connectedDto();
+
+  // Nothing focused: the trail is empty; the root affordance alone stands for "all nodes".
+  assert.deepEqual(graphFocusTrail(view, []), []);
+
+  // Walking outward along real edges keeps the path: server -> router -> util.
+  const walked = graphFocusTrail(view, ['server', 'router', 'util']);
+  assert.deepEqual(walked.map((n) => n.id), ['server', 'router', 'util']);
+
+  // Re-focusing a node already on the trail truncates back to it rather than
+  // appending a duplicate — the defect was unbounded growth on repeat clicks.
+  assert.deepEqual(
+    graphFocusTrail(view, ['server', 'router', 'util', 'router']).map((n) => n.id),
+    ['server', 'router'],
+  );
+  // The same node tapped repeatedly stays a single crumb.
+  assert.deepEqual(
+    graphFocusTrail(view, ['server', 'server', 'server']).map((n) => n.id),
+    ['server'],
+  );
+
+  // A jump to a node that is NOT adjacent to the current focus starts a fresh
+  // trail: the flat DTO proves no path, so a stale prefix would invent lineage.
+  assert.deepEqual(
+    graphFocusTrail(view, ['http', 'util']).map((n) => n.id),
+    ['util'],
+    'a non-adjacent jump must not claim the previous node as an ancestor',
+  );
+
+  // Ids outside the payload are dropped rather than rendered as phantom crumbs.
+  assert.deepEqual(graphFocusTrail(view, ['not-in-payload']), []);
+});
+
+test('the focus trail never claims parent/child hierarchy, only visited adjacency', () => {
+  // Adjacency is symmetric in the DTO, so walking "backwards" along an edge is
+  // just as valid: util -> router is a legal path and proves no containment.
+  const view = connectedDto();
+  const back = graphFocusTrail(view, ['util', 'router']);
+  assert.deepEqual(back.map((n) => n.id), ['util', 'router']);
+  // Every crumb is a real payload node carried through unchanged.
+  for (const crumb of back) {
+    assert.ok(view.nodes.some((n) => n.id === crumb.id && n.label === crumb.label));
+  }
+});
+
+test('the focused node is the centre of its neighbourhood, never one of its own peers', () => {
+  const view = connectedDto();
+  const hood = focusNeighborhood(view, 'server');
+  assert.ok(hood, 'a payload node must yield a neighbourhood');
+
+  assert.equal(hood.center.id, 'server', 'the focused node is the centre');
+  // The defect: the selected node appeared again in its own result list.
+  assert.equal(
+    hood.peers.some((p) => p.node.id === 'server'),
+    false,
+    'the focused node must not be listed as a peer of itself',
+  );
+  assert.deepEqual(hood.peers.map((p) => p.node.id).sort(), ['http', 'logger', 'router']);
+
+  // A self-loop cannot smuggle the centre back into its own peer list.
+  const looped = connectedDto({
+    edges: [
+      { id: 'self', source: 'server', target: 'server', kind: 'imports' },
+      { id: 'e1', source: 'server', target: 'http', kind: 'imports' },
+    ],
+  });
+  const loopHood = focusNeighborhood(looped, 'server');
+  assert.ok(loopHood, 'a self-loop must not prevent a neighbourhood');
+  assert.equal(loopHood.peers.some((p) => p.node.id === 'server'), false);
+  assert.deepEqual(loopHood.peers.map((p) => p.node.id), ['http']);
+
+  // The induced subgraph ids are the centre plus its peers — that is what the
+  // canvas highlights — while the peer LIST stays centre-free.
+  assert.equal(loopHood.subgraphIds.includes('server'), true, 'the centre stays on the canvas');
+  assert.deepEqual([...loopHood.subgraphIds].sort(), ['http', 'server']);
+
+  // An unfocusable id yields an empty neighbourhood rather than a fabricated one.
+  assert.equal(focusNeighborhood(view, 'not-in-payload'), undefined);
+});
+
+test('the graph pane offers Reset graph as the single way back, with no redundant arrow control', () => {
+  const source = readGraphView();
+
+  // Reset graph is the affordance that returns to the whole structure.
+  assert.match(source, /Reset graph/, 'the pane must offer Reset graph');
+
+  // The redundant back-arrow control is gone: no arrow glyph button, no
+  // "Back to previous focus"/"Back to graph" duplicate of Reset graph.
+  assert.doesNotMatch(source, /Back to previous focus/i, 'the arrow-back control must be removed');
+  assert.doesNotMatch(source, /Back to graph/i, 'the duplicate back button must be removed');
+  assert.doesNotMatch(source, /arrow_back|graph-back/, 'no redundant arrow-back affordance');
+  // The only arrows left describe edge direction on a connection row. They are
+  // payload data, not navigation, so they must sit beside the relation kind.
+  for (const arrow of source.matchAll(/[←→]/g)) {
+    const context = source.slice(Math.max(0, arrow.index! - 120), arrow.index! + 40);
+    assert.match(context, /connection\.direction/,
+      'an arrow glyph may only indicate edge direction, never act as a back control');
+  }
+
+  // The trail and neighbourhood come from the model, so the component cannot
+  // grow its own unbounded click history.
+  assert.match(source, /graphFocusTrail/, 'the breadcrumb must be derived by the model');
+  assert.match(source, /focusNeighborhood/, 'the neighbourhood must be derived by the model');
+});
+
+// The authoritative mockup and the production pane must agree on this
+// interaction: the mockup is the design contract the page implements.
+const mockupPath = join(process.cwd(), 'docs', 'design', 'mockups',
+  '2026-08-23-nous-product-workspace-v15.html');
+const readMockup = () => readFileSync(mockupPath, 'utf8');
+
+test('the authoritative mockup drops the redundant arrow-back control', () => {
+  const source = readMockup();
+  assert.match(source, /Reset graph/, 'the mockup keeps Reset graph as the way back');
+  assert.doesNotMatch(source, /graph-back/, 'the mockup must not keep a separate back button');
+  assert.doesNotMatch(source, /Back to previous focus/i, 'no arrow-back label in the mockup');
+});
+
+/**
+ * Executes a function declared in the mockup rather than grepping for tokens.
+ * Token presence proves only that text exists; running the body proves the
+ * semantics. The mockup's helpers read the DOM, so the edge set is injected.
+ */
+function runMockupFn(name: string, body: string): Function {
+  const source = readMockup();
+  const re = new RegExp(`function ${name}\\(([^)]*)\\)\\{`);
+  const start = source.match(re);
+  assert.ok(start, `the mockup must declare ${name}()`);
+  // Walk braces from the declaration to recover the complete body.
+  const open = source.indexOf('{', start.index! + start[0].length - 1);
+  let depth = 0;
+  let end = open;
+  for (let i = open; i < source.length; i++) {
+    if (source[i] === '{') depth++;
+    else if (source[i] === '}') {
+      depth--;
+      if (depth === 0) { end = i; break; }
+    }
+  }
+  const fnText = source.slice(start.index!, end + 1);
+  // eslint-disable-next-line no-new-func -- executing the approved design fixture under test
+  return new Function(`${body}\n${fnText}\nreturn ${name};`)();
+}
+
+// The same shape the mockup's DOM provides, as a plain edge list.
+const MOCK_EDGES = [
+  ['server', 'lifecycle'],
+  ['lifecycle', 'events'],
+  ['events', 'workers'],
+  ['server', 'adapters'],
+];
+const MOCK_HARNESS = `
+  const EDGES = ${JSON.stringify(MOCK_EDGES)};
+  const document = {
+    querySelectorAll: () => EDGES.map(([a, b]) => ({ dataset: { edge: a + ' ' + b } })),
+  };
+  let graphStack = [];
+  function connectedOf(node){const set=new Set();document.querySelectorAll('.edge').forEach(e=>{const[a,b]=e.dataset.edge.split(' ');if(a===node)set.add(b);else if(b===node)set.add(a)});set.delete(node);return[...set].filter(n=>n!==node)}
+`;
+
+test('the mockup graphTrail() actually truncates a revisit and restarts a non-adjacent jump', () => {
+  const graphTrail = runMockupFn('graphTrail', MOCK_HARNESS);
+
+  // Executing with an explicit prior stack proves the reduction, not the wording.
+  const call = (stack: string[], node: string | null) =>
+    runMockupFn('graphTrail', `${MOCK_HARNESS}\ngraphStack = ${JSON.stringify(stack)};`)(node);
+
+  assert.deepEqual(call([], null), [], 'no focus yields an empty trail');
+  assert.deepEqual(call([], 'server'), ['server'], 'first focus starts the trail');
+
+  // Adjacent walk extends.
+  assert.deepEqual(call(['server'], 'lifecycle'), ['server', 'lifecycle']);
+  assert.deepEqual(call(['server', 'lifecycle'], 'events'), ['server', 'lifecycle', 'events']);
+
+  // Revisiting a crumb truncates back to it instead of appending a duplicate.
+  assert.deepEqual(call(['server', 'lifecycle', 'events'], 'lifecycle'), ['server', 'lifecycle']);
+  // The same node re-tapped stays a single crumb, and cannot grow the trail.
+  assert.deepEqual(call(['server'], 'server'), ['server']);
+
+  // A jump with no declared edge from the current focus restarts the trail
+  // rather than claiming the previous node as an ancestor.
+  assert.deepEqual(call(['server', 'lifecycle'], 'adapters'), ['adapters']);
+
+  assert.equal(typeof graphTrail, 'function');
+});
+
+test('the mockup connectedOf() removes the centre, including via a self-loop', () => {
+  // A self-referential edge must not return the centre as its own peer.
+  const harness = `
+    const EDGES = [['server','server'],['server','lifecycle']];
+    const document = { querySelectorAll: () => EDGES.map(([a,b]) => ({ dataset: { edge: a + ' ' + b } })) };
+  `;
+  const connectedOf = runMockupFn('connectedOf', harness);
+  const peers = connectedOf('server');
+  assert.equal(peers.includes('server'), false, 'the centre must not be its own peer');
+  assert.deepEqual(peers, ['lifecycle']);
+});
+
+test('the graph view stores the reduced trail, never raw click history', () => {
+  const source = readGraphView();
+
+  // State must be seeded from the model's reduction on every selection path, so
+  // the retained array is bounded by the graph, not by how many times a person
+  // clicked. A raw append (`[...ids, x]`) would grow without limit.
+  assert.doesNotMatch(source, /\[\s*\.\.\.\s*(ids|focusIds)\s*,/,
+    'selection must not append raw click history to state');
+  assert.match(source, /focusTrailIds|reduceTrail|graphFocusTrail\(/,
+    'state must be reduced through the model helper');
+
+  // One helper owns every focus entry point (canvas tap, peer, crumb).
+  const helper = source.match(/const focusNode\s*=/g) ?? [];
+  assert.equal(helper.length, 1, 'exactly one helper must own focus transitions');
+});
+
+test('the neighbourhood highlight passes ids without a delimiter round-trip', () => {
+  const source = readGraphView();
+  // Joining ids into a string and splitting them back is lossy: a backend id
+  // containing the delimiter would be torn into two phantom ids.
+  assert.doesNotMatch(source, /subgraphIds\.join\(['"] ['"]\)/,
+    'ids must not be round-tripped through a space-delimited string');
+  assert.doesNotMatch(source, /subgraphKey\.split/,
+    'the highlight must not reconstruct ids by splitting a string');
+});
+
+test('a neighbourhood survives ids that contain spaces, so no delimiter can split them', () => {
+  // Backend ids are opaque. A space-bearing id must stay one id end to end.
+  const spaced = viewDto({
+    nodes: [
+      { id: 'a b', label: 'A B', kind: 'module' },
+      { id: 'c d', label: 'C D', kind: 'module' },
+      { id: 'e', label: 'E', kind: 'test' },
+    ],
+    edges: [
+      { id: 'x1', source: 'a b', target: 'c d', kind: 'imports' },
+      { id: 'x2', source: 'a b', target: 'e', kind: 'calls' },
+    ],
+  });
+
+  const hood = focusNeighborhood(spaced, 'a b');
+  assert.ok(hood, 'a space-bearing id must still resolve');
+  assert.equal(hood.center.id, 'a b');
+  // Exactly three ids: the centre and its two peers — not five fragments.
+  assert.deepEqual([...hood.subgraphIds].sort(), ['a b', 'c d', 'e']);
+  assert.equal(hood.peers.some((p) => p.node.id === 'a b'), false);
+
+  // The trail keeps them whole and still truncates on revisit.
+  assert.deepEqual(
+    graphFocusTrail(spaced, ['a b', 'c d', 'a b']).map((n) => n.id),
+    ['a b'],
+  );
+  assert.deepEqual(
+    graphFocusTrail(spaced, ['a b', 'c d']).map((n) => n.id),
+    ['a b', 'c d'],
+  );
+});
+
+test('repeated selection of the same node leaves the retained trail bounded', () => {
+  const view = connectedDto();
+  // Simulate the component's reducer: state is the reduction, re-applied.
+  let state: string[] = [];
+  const focus = (id: string) => {
+    state = graphFocusTrail(view, [...state, id]).map((n) => n.id);
+  };
+
+  for (let i = 0; i < 50; i++) focus('server');
+  assert.deepEqual(state, ['server'], '50 taps on one node is still one crumb');
+
+  // Oscillating between two adjacent nodes must not accumulate either.
+  for (let i = 0; i < 50; i++) focus(i % 2 === 0 ? 'router' : 'server');
+  assert.ok(state.length <= 2, `oscillation must stay bounded, got ${state.length}`);
+
+  // A full walk is bounded by the node count, never by the click count.
+  for (const id of ['server', 'router', 'util', 'router', 'server', 'http']) focus(id);
+  assert.ok(state.length <= view.nodes.length,
+    `the trail must never exceed the node count, got ${state.length}`);
+});
+
+test('the relationship view switch uses the honest aria-pressed idiom, not a half tab pattern', () => {
+  const source = readGraphView();
+  // Matches the operator-surface convention: role=tab obliges an owned
+  // tabpanel, aria-controls, and roving arrow-key focus. None of that is
+  // implemented here, so a pressed button group is the truthful idiom.
+  assert.doesNotMatch(source, /role=["']tab["']/,
+    'role=tab requires a full tabpanel + keyboard implementation');
+  assert.doesNotMatch(source, /role=["']tablist["']/,
+    'role=tablist implies tab semantics that are not implemented');
+  assert.doesNotMatch(source, /aria-selected=/,
+    'aria-selected belongs to the tab pattern this view does not implement');
+  assert.match(source, /aria-pressed=/, 'the view switch must report its pressed state');
+  assert.match(source, /role=["']group["']/, 'the toggles must be grouped and labelled');
 });

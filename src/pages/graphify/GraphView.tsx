@@ -7,11 +7,12 @@ import cytoscape from 'cytoscape';
 import { MaterialSymbol } from '@/components/shared/MaterialSymbol';
 import { SolidBadge } from '@/components/shared/SolidBadge';
 import {
+  focusNeighborhood,
   graphElements,
+  graphFocusTrail,
   graphLegend,
   graphSummary,
   kindStyle,
-  nodeConnections,
   nodeContents,
   nodeSelection,
   type GraphifyViewDto,
@@ -21,6 +22,12 @@ import {
 
 /** The focused node drives an exclusive detail surface below the canvas. */
 type FocusMode = 'connections' | 'contents';
+
+/** Explicit labels: the accessible name must not depend on a CSS transform. */
+const FOCUS_MODE_LABEL: Record<FocusMode, string> = {
+  connections: 'Connections',
+  contents: 'Contents',
+};
 
 export function GraphView({
   view,
@@ -40,12 +47,43 @@ export function GraphView({
 }) {
   const container = useRef<HTMLDivElement>(null);
   const cyRef = useRef<cytoscape.Core | null>(null);
-  const [focusedNode, setFocusedNode] = useState<GraphifyViewNode | null>(null);
+  // The REDUCED focus trail, not click history. Every entry point writes through
+  // the model, so what is retained is bounded by the graph itself: fifty taps on
+  // one node remain one crumb, and the array can never exceed the node count.
+  const [focusIds, setFocusIds] = useState<string[]>([]);
   const [focusMode, setFocusMode] = useState<FocusMode>('connections');
 
   // Read through a ref so changing the callback never rebuilds or re-layouts the graph.
   const onSelectNodeRef = useRef(onSelectNode);
   onSelectNodeRef.current = onSelectNode;
+
+  // Re-reduced on render as well: a republished payload can invalidate crumbs
+  // that were legal when they were stored, and this is idempotent on a trail
+  // that is already minimal.
+  const trail = graphFocusTrail(view, focusIds);
+  const focusedNode = trail.length > 0 ? trail[trail.length - 1] : null;
+  // The focused node is the centre and the details target, so it is deliberately
+  // not repeated among its own peers.
+  const neighborhood = focusedNode ? focusNeighborhood(view, focusedNode.id) : undefined;
+  const connections = neighborhood?.peers ?? [];
+  const contents = focusedNode ? nodeContents(view, focusedNode.id) : [];
+
+  /**
+   * The single focus transition: canvas tap, peer row, and breadcrumb crumb all
+   * arrive here. The model reduces before the value is stored, so state is the
+   * trail rather than a log that grows with every click. Ids are kept as an
+   * array throughout — never joined into a delimited string, because a backend
+   * id is opaque and may itself contain the delimiter.
+   */
+  const focusNode = (node: GraphifyViewNode) => {
+    setFocusIds((ids) => graphFocusTrail(view, ids.concat(node.id)).map((n) => n.id));
+    setFocusMode('connections');
+    onSelectNodeRef.current?.(node);
+  };
+  // The canvas handler is bound once per graph build, so it reaches the current
+  // helper through a ref instead of capturing a stale closure.
+  const focusNodeRef = useRef(focusNode);
+  focusNodeRef.current = focusNode;
 
   // Rebuild only when the active project or the published digest changes, so a
   // background revalidation returning the same structure does not tear the graph
@@ -81,6 +119,12 @@ export function GraphView({
           },
         },
         {
+          // Outside the focused neighbourhood: still drawn, never hidden, so the
+          // canvas keeps showing the whole published payload.
+          selector: '.faded',
+          style: { opacity: 0.22 },
+        },
+        {
           selector: 'edge',
           style: {
             width: 1,
@@ -103,13 +147,11 @@ export function GraphView({
     // the graph itself stays read-only whether or not a consumer is listening.
     cy.on('tap', 'node', (event) => {
       const selected = nodeSelection(view, String(event.target.id()));
-      if (selected) {
-        // A canvas tap selects exactly one node. Its connections/contents below
-        // are derived from this node only; no peer becomes an implicit child.
-        setFocusedNode(selected);
-        setFocusMode('connections');
-        onSelectNodeRef.current?.(selected);
-      }
+      // A canvas tap selects exactly one node. Its connections/contents below
+      // are derived from this node only; no peer becomes an implicit child.
+      // Routed through the one helper, so the canvas cannot bypass the
+      // reduction that keeps the retained trail bounded.
+      if (selected) focusNodeRef.current(selected);
     });
 
     cyRef.current = cy;
@@ -138,28 +180,44 @@ export function GraphView({
     return () => window.clearTimeout(id);
   }, [expanded]);
 
-  // The canvas reflects one focused node at most. This visual affordance does
-  // not alter the DTO or infer any relationship beyond the published edges.
+  // The canvas reflects one focused node at most, and dims whatever the induced
+  // neighbourhood does not contain. This is a visual affordance only: it alters
+  // no DTO value and infers no relationship beyond the published edges.
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy || cy.destroyed()) return;
-    cy.nodes().removeClass('focused');
-    if (focusedNode) cy.getElementById(focusedNode.id).addClass('focused');
-  }, [focusedNode]);
+    cy.elements().removeClass('focused faded');
+    if (!focusedNode || !neighborhood) return;
+    // The id array is used as-is. Ids are opaque backend values, so any
+    // delimiter could appear inside one and tear it into phantom fragments.
+    const inHood = new Set(neighborhood.subgraphIds);
+    cy.nodes().forEach((n) => {
+      if (!inHood.has(n.id())) n.addClass('faded');
+    });
+    cy.edges().forEach((e) => {
+      // An edge belongs to the neighbourhood only when it is actually incident
+      // to the centre; a peer-to-peer edge is not part of this focus.
+      const incident = e.source().id() === focusedNode.id || e.target().id() === focusedNode.id;
+      if (!incident) e.addClass('faded');
+    });
+    cy.getElementById(focusedNode.id).addClass('focused');
+    // Keyed on stable scalars: the neighbourhood is a pure function of the
+    // focused id and the published digest, so these two settle it without
+    // depending on an object rebuilt each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- neighbourhood is derived from focusedNode.id + digest
+  }, [focusedNode?.id, digest]);
 
   // A changed publication cannot retain context from the former graph.
   useEffect(() => {
-    setFocusedNode(null);
+    setFocusIds([]);
     setFocusMode('connections');
   }, [projectSlug, digest]);
 
-  const selectFocusedNode = (node: GraphifyViewNode) => {
-    setFocusedNode(node);
+  /** Reset graph is the one way back to the whole structure. */
+  const resetGraph = () => {
+    setFocusIds([]);
     setFocusMode('connections');
-    onSelectNodeRef.current?.(node);
   };
-  const connections = focusedNode ? nodeConnections(view, focusedNode.id) : [];
-  const contents = focusedNode ? nodeContents(view, focusedNode.id) : [];
   const legend = graphLegend(view);
   const summary = graphSummary(view);
 
@@ -191,19 +249,44 @@ export function GraphView({
 
       {focusedNode && (
         <section aria-label={`Selected node: ${focusedNode.label}`} className="rounded-md border border-border bg-muted/20 p-3">
+          {/* One row: the trail on the left, Reset graph on the right. Reset is
+              the single way back to the whole structure — there is no second,
+              redundant arrow control beside it. */}
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
-              <nav aria-label="Node context" className="flex items-center gap-1 text-xs text-muted-foreground">
+              <nav
+                aria-label="Graph focus breadcrumb"
+                className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground"
+              >
                 <button
                   type="button"
-                  onClick={() => setFocusedNode(null)}
+                  onClick={resetGraph}
                   className="inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <MaterialSymbol name="hub" size={14} />
                   Structure
                 </button>
-                <span aria-hidden="true">/</span>
-                <span className="truncate font-mono text-foreground">{focusedNode.label}</span>
+                {trail.map((crumb, index) => {
+                  const current = index === trail.length - 1;
+                  return (
+                    <span key={crumb.id} className="flex min-w-0 items-center gap-1">
+                      <span aria-hidden="true">/</span>
+                      {current ? (
+                        <span aria-current="true" className="truncate font-mono text-foreground">
+                          {crumb.label}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => focusNode(crumb)}
+                          className="truncate rounded px-1 py-0.5 font-mono hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {crumb.label}
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
               </nav>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <h3 className="truncate text-sm font-medium text-foreground">{focusedNode.label}</h3>
@@ -213,29 +296,36 @@ export function GraphView({
             </div>
             <button
               type="button"
-              onClick={() => setFocusedNode(null)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={resetGraph}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <MaterialSymbol name="cancel" size={14} />
-              Back to graph
+              Reset graph
             </button>
           </div>
 
-          <div role="tablist" aria-label="Node relationship view" className="mt-3 flex gap-1 border-b border-border">
+          {/* Plain toggle buttons, not tabs. role=tab would oblige us to own a
+              tabpanel, wire aria-controls, and implement roving arrow-key
+              focus; a partial tab pattern misleads assistive tech, so the
+              honest idiom is a pressed button group — as on the other
+              operator surfaces. */}
+          <div
+            role="group"
+            aria-label="Node relationship view"
+            className="mt-3 flex gap-1 border-b border-border"
+          >
             {(['connections', 'contents'] as const).map((mode) => (
               <button
                 key={mode}
                 type="button"
-                role="tab"
-                aria-selected={focusMode === mode}
+                aria-pressed={focusMode === mode}
                 onClick={() => setFocusMode(mode)}
-                className={`border-b-2 px-2.5 py-1.5 text-xs font-medium capitalize transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                className={`border-b-2 px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                   focusMode === mode
                     ? 'border-primary text-foreground'
                     : 'border-transparent text-muted-foreground hover:text-foreground'
                 }`}
               >
-                {mode}
+                {FOCUS_MODE_LABEL[mode]}
               </button>
             ))}
           </div>
@@ -243,7 +333,9 @@ export function GraphView({
           {focusMode === 'connections' ? (
             <div className="mt-3">
               <p className="text-xs text-muted-foreground">
-                Typed direct edges only. Connected nodes are peers, never children.
+                Typed direct edges only. Connected nodes are peers, never children.{' '}
+                <span className="font-mono">{focusedNode.label}</span> is the selected centre, so it
+                is not listed among its own connections.
               </p>
               {connections.length > 0 ? (
                 <ul className="mt-2 divide-y divide-border rounded-md border border-border bg-background">
@@ -251,7 +343,7 @@ export function GraphView({
                     <li key={`${connection.direction}:${connection.relation}:${connection.node.id}`}>
                       <button
                         type="button"
-                        onClick={() => selectFocusedNode(connection.node)}
+                        onClick={() => focusNode(connection.node)}
                         className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       >
                         <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{connection.node.label}</span>
@@ -274,7 +366,7 @@ export function GraphView({
                     <li key={node.id}>
                       <button
                         type="button"
-                        onClick={() => selectFocusedNode(node)}
+                        onClick={() => focusNode(node)}
                         className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       >
                         <MaterialSymbol name="inventory_2" size={14} className="text-muted-foreground" />

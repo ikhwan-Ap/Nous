@@ -350,6 +350,70 @@ export function nodeContents(_view: GraphifyViewDto, _id: string): GraphifyViewN
   return [];
 }
 
+/** Undirected adjacency over the published edges. The DTO proves no direction of containment. */
+function isAdjacent(view: GraphifyViewDto, a: string, b: string): boolean {
+  return view.edges.some(
+    (e) => (e.source === a && e.target === b) || (e.source === b && e.target === a),
+  );
+}
+
+/**
+ * The minimal current focus path, derived from the ids the operator focused.
+ *
+ * This is navigation state, not hierarchy: a crumb is a node that was walked
+ * through along a published edge, never a parent of the next one. Three rules
+ * keep it truthful and bounded:
+ *  - revisiting a node on the trail truncates back to it instead of appending,
+ *    so repeat taps cannot grow the breadcrumb without limit;
+ *  - a jump to a node the current focus shares no edge with starts a fresh
+ *    trail, because the flat DTO proves no path between them;
+ *  - an id absent from the payload is dropped rather than rendered.
+ */
+export function graphFocusTrail(view: GraphifyViewDto, focusIds: readonly string[]): GraphifyViewNode[] {
+  const byId = new Map(view.nodes.map((n) => [n.id, n]));
+  const trail: string[] = [];
+  for (const id of focusIds) {
+    if (!byId.has(id)) continue;
+    const seen = trail.indexOf(id);
+    if (seen >= 0) {
+      trail.length = seen + 1; // truncate back to the crumb, never duplicate it
+    } else if (trail.length > 0 && isAdjacent(view, trail[trail.length - 1], id)) {
+      trail.push(id);
+    } else {
+      trail.length = 0;
+      trail.push(id);
+    }
+  }
+  return trail.map((id) => byId.get(id)!);
+}
+
+/**
+ * A focused node with the neighbourhood the payload induces around it.
+ *
+ * The centre is the selected node and the details target. It is deliberately
+ * absent from `peers`: it is already the centre, so repeating it there would
+ * present the selection as one of its own results. `subgraphIds` is what the
+ * canvas highlights — the centre plus its peers — and does include the centre.
+ */
+export interface FocusNeighborhood {
+  center: GraphifyViewNode;
+  peers: NodeConnection[];
+  subgraphIds: string[];
+}
+
+/**
+ * The induced neighbourhood of a focused node, capped to the published payload.
+ * Returns nothing for an id the payload does not contain rather than inventing
+ * a centre. A self-loop cannot return the centre to its own peer list.
+ */
+export function focusNeighborhood(view: GraphifyViewDto, id: string): FocusNeighborhood | undefined {
+  const center = view.nodes.find((n) => n.id === id);
+  if (!center) return undefined;
+  const peers = nodeConnections(view, id).filter((c) => c.node.id !== id);
+  const subgraphIds = [center.id, ...new Set(peers.map((p) => p.node.id))];
+  return { center, peers, subgraphIds };
+}
+
 /** What a tapped node is, drawn only from the bounded payload. */
 export type NodeSelection = GraphifyViewNode;
 
