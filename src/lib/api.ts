@@ -1,8 +1,10 @@
 // Local Nous control-plane API client.
 
+import { z } from 'zod';
+
 import { config } from '@/config';
 import { useAuthStore } from '@/stores/authStore';
-import type { Project, ProjectListResponse } from '@/types';
+import type { Project } from '@/types';
 
 export type ApiErrorCode = 'unauthorized' | 'not_found' | 'request_failed' | 'invalid_project_identity';
 
@@ -110,25 +112,101 @@ export function describeApiFailure(error: unknown): string {
   return 'The local Nous service is unavailable.';
 }
 
-function projectList(data: ProjectListResponse): Project[] {
-  const list = data.known ?? data.projects ?? [];
-  return list.filter((project): project is Project => Boolean(project && typeof project.slug === 'string' && project.slug.trim()));
+/**
+ * Identity decoders.
+ *
+ * Schemas are built once at module scope: a schema is a compiled validator, so
+ * rebuilding one per request would pay that cost on every call.
+ *
+ * Objects stay open (no `.strict()`) on purpose. `/api/project` already answers
+ * with `label`, `runtime`, `mode`, and `sessionToken` beside the fields read
+ * here, and `/api/session` adds `eventSource`, `branch`, and more. Rejecting
+ * unknown keys would make any additive backend change a client outage, so the
+ * boundary pins the fields it depends on and ignores the rest. What it will not
+ * accept is a *wrong* value for a field it does read.
+ */
+
+/**
+ * An identity is only real once trimmed, and it is compared trimmed -- the
+ * previous implementation normalised `activeProject` and `projectSlug` this way
+ * before comparing them, and that is the behaviour callers depend on.
+ */
+const identitySlug = z.string().trim().min(1);
+
+/**
+ * An entry's slug must be non-blank, but is carried through unchanged: it is a
+ * value being listed, not an identity being normalised for comparison.
+ */
+const projectEntrySchema = z.object({
+  slug: z.string().refine((slug) => slug.trim().length > 0),
+  label: z.string(),
+  name: z.string().optional(),
+  rootExists: z.boolean().optional(),
+});
+
+/**
+ * One malformed row must not blank the whole project switcher, so entries are
+ * filtered rather than validated all-or-nothing. A wrong `activeProject`, by
+ * contrast, has no safe fallback and fails the entire call below.
+ */
+const projectEntriesSchema = z
+  .array(z.unknown())
+  .transform((entries) => entries.flatMap((entry): Project[] => {
+    const parsed = projectEntrySchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  }));
+
+const projectIdentitySchema = z.object({
+  activeProject: identitySlug,
+  known: projectEntriesSchema.optional(),
+  projects: projectEntriesSchema.optional(),
+});
+
+const sessionIdentitySchema = z.object({
+  projectSlug: identitySlug,
+});
+
+/**
+ * Identity validation failure is a single closed outcome. A ZodError names
+ * backend fields and echoes received values; it is diagnostic detail, not UI
+ * text and not wire content, so it is discarded at this boundary and callers
+ * keep seeing exactly the ApiError contract they already handle.
+ */
+function decodeIdentity<T>(schema: z.ZodType<T>, payload: unknown): T {
+  const result = schema.safeParse(payload);
+  if (!result.success) throw new ApiError(null, 'invalid_project_identity');
+  return result.data;
 }
 
 export async function loadWorkspaceIdentity(): Promise<WorkspaceIdentity> {
-  const project = await request<ProjectListResponse>('/api/project');
-  const activeProject = typeof project.activeProject === 'string' ? project.activeProject.trim() : '';
-  if (!activeProject) throw new ApiError(null, 'invalid_project_identity');
-  const projects = projectList(project);
-  const session = await request<{ projectSlug?: string; sessionToken?: string }>('/api/session');
-  const sessionProject = typeof session.projectSlug === 'string' ? session.projectSlug.trim() : '';
-  if (!sessionProject || sessionProject !== activeProject) {
+  const project = await request('/api/project', {}, (payload) => decodeIdentity(projectIdentitySchema, payload));
+  const activeProject = project.activeProject;
+  const projects = project.known ?? project.projects ?? [];
+
+  const session = await request('/api/session', {}, (payload) => decodeIdentity(sessionIdentitySchema, payload));
+  if (session.projectSlug !== activeProject) {
     throw new ApiError(null, 'invalid_project_identity');
   }
+
   return { activeProject, projects };
 }
 
-async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
+/**
+ * Validates a parsed body and returns the trusted value, or throws the failure
+ * the endpoint's own contract defines. Kept as a plain function rather than a
+ * Zod type so the transport stays validator-agnostic and each caller decides
+ * what its own malformed-response failure means.
+ */
+type Decoder<T> = (payload: unknown) => T;
+
+/**
+ * With a decoder, `T` is whatever the decoder proves and the body is validated
+ * before it reaches the caller. Without one, the body is returned as `T` on the
+ * caller's assertion, exactly as before -- migration is per endpoint, and an
+ * unmigrated caller is unaffected.
+ */
+async function request<T>(url: string, options?: RequestInit, decode?: Decoder<T>): Promise<T>;
+async function request<T>(url: string, options: RequestInit = {}, decode?: Decoder<T>): Promise<T> {
   const fullUrl = url.startsWith('http') ? url : `${config.api.baseUrl}${url}`;
   // Session binding belongs to the transport: every request, including a project
   // switch, is scoped by the same token so no call can escape this browser session.
@@ -146,7 +224,9 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
     throw new ApiError(res.status, res.status === 404 ? 'not_found' : 'request_failed');
   }
 
-  return data as T;
+  // Transport failures outrank shape: a non-ok status is reported as itself
+  // above, so a decoder only ever judges a body the service meant to return.
+  return decode ? decode(data) : (data as T);
 }
 
 export function fetchWithAuth<T>(url: string, options: RequestInit = {}): Promise<T> {
