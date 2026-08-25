@@ -3,13 +3,9 @@
 !.env.example
 node_modules/
 data/telegram-sessions/
-config/nous-llm.json
 data/nous_gate_state.json
-config/nous-llm.json.bak
 *.log
 nous-server.log
-flowise-foreground.log
-flowise.log
 cloudflared.err
 cloudflared.out
 .n8n-workflow-imported
@@ -58,9 +54,6 @@ config.yaml.corrupt-*
 
 # Nous generated state
 state.json
-gateway_state.json
-gateway.lock
-gateway.pid
 channel_directory.json
 processes.json
 
