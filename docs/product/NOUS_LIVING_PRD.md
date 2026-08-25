@@ -1,7 +1,7 @@
 # Nous — Living Product Requirements Document
 
 **Status:** Living product compass
-**Version:** 0.9
+**Version:** 1.0
 **Updated:** 2026-08-25
 **Implementation authority:** tracked [`../plans/NOUS_MASTER_PLAN.md`](../plans/NOUS_MASTER_PLAN.md), which is the only plan file in the tree — no operator-path mirror remains
 **Companion acceptance contract:** [`NOUS_DEFINITION_OF_DONE.md`](./NOUS_DEFINITION_OF_DONE.md)
@@ -105,6 +105,8 @@ The user should spend less time re-explaining context, policing stale assumption
 11. **Multi-project without cross-project authority.** Folder discovery may auto-bind one registered project, but every lifecycle record and cache remains project-scoped; other-project knowledge is discussion input only.
 12. **No sacred surface count.** Existing MCP functions and worker lanes survive only when a current caller, correct owner, isolation boundary, and acceptance prove their necessity.
 13. **Website before packaging.** Prove the local orchestration-workspace and Continue experience in the website before considering Tauri packaging.
+14. **Local authority before cloud convenience.** The local product remains fully useful without an account. A future hosted tier may synchronize or manage bounded derived pointers/projections, but it never becomes lifecycle authority, host-permission enforcement, a provider/model gateway, or the default sink for private raw project data.
+15. **Proof carries forward only by non-interference.** An accepted exact-SHA checkpoint remains valid when a later delta demonstrably does not intersect that proof's bounded coverage; uncertainty escalates to a broader gate rather than restarting history by habit or reusing evidence optimistically.
 
 ## 5. Product architecture and ownership
 
@@ -237,7 +239,7 @@ Status key: **Available** -- implemented, test evidence present. **Gate-blocked*
 | R13/K1 — Eligibility and durable jobs | Gate-blocked | Deterministic eligibility, durable jobs/leases/cursors, evidence recheck, and quarantine are integrated with a live `knowledge` lane, and the eligible-event seam is wired inside `promoteVerifiedArtifact`; that promotion function has no non-test caller, so the upstream production producer and parent acceptance remain open |
 | R13/K2 — Bounded semantic capsule | Gate-blocked | Frozen capsule core, result validation, and durable capsule identity are proven; the dispatch transport has no production caller and fails closed as `unavailable`, so no candidate is produced through a live host today |
 | R13/K3 — Canonical knowledge lifecycle | Gate-blocked | Canonical identity, reviewed publication, exact current-version resolution, append-only lineage, scoped aliases, and durable four-facet freshness are integrated and independently accepted on guarded PostgreSQL at `4260cfd`. Publication, lineage retirement, and alias acceptance are reviewer-gated and remain host/PM-driven; nothing is ratified automatically |
-| R13/K4 — Truth resolution and bounded consumers | Post-MVP | Integrated through `8117e23`: authority-first single-record resolution, bounded truth resolution over a closed outcome set (`27255cb`), a bounded overview projection with item/byte caps and explicit truncation reason (`998e91e`), a monotone mission ratchet that may only raise the restriction floor and can never lower a verdict or reach `BLOCKED` (`c1838fb`), and an accepted SessionStart aggregate projection that validates binding and key set and delivers counts, one attention word, and a digest — no identity, statement, or path (`8117e23`). **Not implemented:** `buildKnowledgeOverview` and the mission advisory have no production caller and the `orientation_projection` lane supplies no overview, so production delivers `null`; task-capsule retrieval, representative-corpus proof, and measured activation gates are absent. Nothing is default-on |
+| R13/K4 — Truth resolution and bounded consumers | Gate-blocked | Integrated through `7b02c81`: authority-first single-record resolution, bounded truth resolution over a closed outcome set, bounded overview projection, monotone mission ratchet, SessionStart aggregate projection, and a production overview caller. The caller is default-off behind `NOUS_ORIENTATION_KNOWLEDGE_OVERVIEW_ENABLED`; when explicitly enabled, the orientation lane resolves the registered slug to the durable knowledge UUID, validates it privately against the body, and publishes only lifecycle-TEXT-bound counts, one attention word, truncation disclosure, and a digest; no raw knowledge identity, statement, label, or path is delivered. **Open:** guarded-PostgreSQL proof of the caller, the mission-advisory caller, task-context retrieval, representative-corpus proof, output/latency/cost measurement, and activation thresholds remain absent. Nothing is default-on |
 | R14 — Lazy workspace/runtime boundary | Gate-blocked | Minimal `README.md`/`INDEX.md` bootstrap, artifact content identity, orientation view publication, and scheduled evidence publication/recovery lanes with digest-addressed durable staging are integrated incremental slices; an originating publication producer, cross-lane publication, and end-to-end acceptance remain open |
 
 ## 7. Moat hypothesis
@@ -296,6 +298,15 @@ This model remains trustworthy only when every record carries provenance and fre
 - Provider/account vaults, provider/model discovery, model aliases/lineups/selection/routing, direct inference, branded proxies, OpenAI-compatible gateways, and neutral compatibility wrappers preserving those semantics are outside Nous core and are removed rather than retained as advice.
 - Nous does not become an OS, generic terminal emulator, model provider, account manager, or universal autonomous agent.
 - Rust migration is justified only by measured bottlenecks and contract parity—not by architectural fashion.
+
+### Future local/open-core and hosted boundary
+
+This is a post-stability product boundary, not a current repository split or license decision:
+
+- The local product remains complete without an account and owns lifecycle authority, local harness execution/adapters, deterministic context, evidence identity, and private project data.
+- A future paid/hosted service may provide derived synchronization, collaboration, fleet visibility, policy reporting, or management over bounded pointers, hashes, receipts, and projections.
+- Hosted services never become lifecycle authority, host-permission enforcement, a provider/model gateway, or a prerequisite for local continuity. Raw source, prompts, transcripts, stdout/stderr, credentials, tokens, and secrets do not cross the network by default.
+- Mechanical one-way dependency/separability proof precedes any split. Package/workspace layout, license, CLA or DCO, and trademark decisions are explicit later publication gates; none is selected by this PRD today.
 
 ## 9. Milestone outcomes
 
@@ -374,3 +385,4 @@ Release history uses two long-lived branches only: `main` identifies the latest 
 | 0.7 | 2026-08-23 | Restated the product boundary as harness-neutral with Claude Code as the first reference adapter: Nous owns canonical identity and continuity, continuation replaces host-specific resume framing, and R12 became the local orchestration workspace with H0 adapter controls pending. |
 | 0.8 | 2026-08-25 | Split the R13 knowledge row into truthful per-lane K1/K2/K3/K4 statuses at pushed checkpoint `4260cfd`, recording K3 as gate-blocked only to its committed reviewer-gated ceiling and K4 as unimplemented with nothing default-on; recorded the deleted Omni runtime against retained historical/contract/pointer surfaces; added the knowledge worker lanes; refreshed R12 for the operator workspace frontend chain and R14 for the scheduled evidence publication/recovery lanes; and scoped the R9 minimal-surface rule to the public control plane rather than reviewer-gated internal persistence. |
 | 0.9 | 2026-08-25 | Recorded the K4 slices integrated at pushed checkpoint `8117e23` — truth resolution, the bounded overview projection, the monotone mission ratchet, and the accepted SessionStart aggregate projection — while keeping K4 Post-MVP and naming the exact gap: no production overview caller, so production delivers `null`, and no representative-corpus or default-on activation. Settled the Omni documentation cleanup and the product-facing rebrand as done and guarded, distinguishing the retained `hermes` path/slug as live bindings rather than branding. Restated `authorize_action` as advisory with host-owned enforcement and recorded the runtime-immutable mutating-mode policy. Dropped the obsolete `v14` label from R12. |
+| 1.0 | 2026-08-25 | Reclassified K4 from Post-MVP to Gate-blocked and recorded its default-off production overview caller at `7b02c81` with injected-client proof and lifecycle-TEXT versus private durable-UUID binding; guarded-PostgreSQL caller proof, representative-corpus measurement, and activation remain open. Added exact-SHA proof carry-forward by demonstrated non-interference and the post-stability local/open-core versus hosted boundary: local authority remains complete without an account; cloud receives only bounded derived pointers/projections by default and never becomes authority, permission enforcement, or a model gateway. |

@@ -29,7 +29,7 @@ What that means concretely:
 
 - Core lifecycle identities, durable events, projections, decision invalidation, bounded memory/retention, and verified resume have implemented production paths with test evidence.
 - Evidence publication, Graphify structure, the knowledge lanes, the local workspace UI, and harness controls are integrated slices with acceptance still open at recorded ceilings.
-- Knowledge lane **K4 is in progress**. Nothing semantic is default-on.
+- Knowledge lane **K4 has a default-off production orientation consumer** through `7b02c81`. Only when `NOUS_ORIENTATION_KNOWLEDGE_OVERVIEW_ENABLED` is explicitly enabled does the scheduled lane build a bounded overview, validate its private durable project binding, and make counts, attention, truncation disclosure, and a digest available to SessionStart. Guarded-PostgreSQL proof, task-context consumption, representative-corpus measurement, and activation remain open; nothing semantic is default-on.
 - Achievement stays fail-closed: the atomic core exists, but no trusted candidate producer is wired, so verified plans remain open rather than being guessed into `achieved`.
 
 Per-capability status lives in [`docs/product/NOUS_DEFINITION_OF_DONE.md`](docs/product/NOUS_DEFINITION_OF_DONE.md); execution order lives in [`docs/plans/NOUS_MASTER_PLAN.md`](docs/plans/NOUS_MASTER_PLAN.md). Those documents are authoritative over this one.
@@ -46,7 +46,7 @@ Per-capability status lives in [`docs/product/NOUS_DEFINITION_OF_DONE.md`](docs/
 | Verified resume | One bounded continuity capsule per project/session/digest, capped and redacted, delivered at most once until the host supports acknowledgment |
 | Evidence layer | Immutable content-addressed artifacts plus bounded PostgreSQL identity, claim, receipt, lineage, and retention metadata |
 | Neutral MCP surface | 12 audited contracts with fixed audiences; caller arguments cannot select trust, audience, or approval |
-| Structure hints | Graphify supplies replaceable, digest-bound source structure that never proves acceptance |
+| Structure hints | Graphify 0.17.1 supplies replaceable, digest-bound source structure plus bounded deterministic communities and verified membership drill-down that never prove acceptance |
 | Local workspace | A React app reading projected PostgreSQL state, with unavailable controls kept visibly closed |
 
 ## How it works
@@ -271,7 +271,7 @@ Stated plainly, because overstating them is the failure mode this project exists
 **Not available today**
 
 - **No generic harness control.** The Claude adapter declares `start` only; `stop`, `liveInput`, and `nativeResume` are all `false`, and no adapter is bound at server startup, so live capabilities report unavailable. Generic launch, input, resume, and cancel transport remain open work.
-- **No default-on semantic intelligence.** K4 truth resolution and the bounded knowledge overview exist, but knowledge-capsule retrieval, item/token caps, mission-interpretation consumption, and measured activation gates are unbuilt. No representative-corpus proof may be claimed.
+- **No default-on semantic intelligence.** K4 truth resolution, the bounded knowledge overview, and its production orientation caller exist, but task-context retrieval/compiler consumption, live mission-advisory consumption, representative-corpus proof, measurement, and activation gates are unbuilt.
 - **No frozen task-capsule compiler.** Nous does not yet produce the task-scoped context package or capsule identity that a host could execute against; the deleted legacy builder must not be restored without the required authority and dependency bindings.
 - **No automatic achievement.** Blocked until a trusted producer supplies current dependency fingerprints.
 - **No automatic knowledge ratification.** Publication, lineage retirement, and alias acceptance each require a reviewer identity that database constraints refuse to let a worker mint for itself. These stay human-driven by design.
@@ -289,6 +289,12 @@ Stated plainly, because overstating them is the failure mode this project exists
 **Out of scope**
 
 Nous does not become an OS, terminal emulator, model provider, account manager, credential vault, model-routing gateway, or universal autonomous agent. Provider and model gateway scope was deliberately removed rather than retained.
+
+## Delivery and future service boundary
+
+Reviewed work lands as exact-SHA checkpoints. A later slice reuses accepted proof only after demonstrating that its changed paths do not intersect the proof's bounded coverage; schema, authority/security, and toolchain changes deliberately invalidate broader gates. Independent lanes may run in parallel, but semantic fan-in is serial and each reviewed green slice is committed and pushed immediately instead of waiting for the entire roadmap.
+
+Nous currently remains one local product. After stability, a possible open-core/hosted split must preserve a fully useful account-free local core: lifecycle authority, harness execution, deterministic context, evidence identity, and private project data stay local. A hosted tier may synchronize or manage bounded pointers, hashes, receipts, and projections, but never becomes lifecycle authority, permission enforcement, a provider/model gateway, or the default recipient of raw source, prompts, transcripts, output, credentials, or secrets. No license or repository split is selected yet.
 
 ## Documentation
 
