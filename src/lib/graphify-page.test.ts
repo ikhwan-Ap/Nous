@@ -324,7 +324,8 @@ test('the graphify page renders no raw HTML, no iframe, and no Tree HTML surface
 });
 
 test('the structure page owns one heading and states its non-authoritative standing', () => {
-  // The shell route header was removed in v14, so the page owns its heading.
+  // The shell route header was removed in the rail recomposition, so the page
+  // owns its heading.
   const source = readPage();
   assert.equal((source.match(/<h1[\s>]/g) ?? []).length, 1, 'the page must own exactly one <h1>');
   // The boundary must still be stated in copy a person reads, whatever wording
@@ -555,7 +556,7 @@ test('the graph pane offers Reset graph as the single way back, with no redundan
 // The authoritative mockup and the production pane must agree on this
 // interaction: the mockup is the design contract the page implements.
 const mockupPath = join(process.cwd(), 'docs', 'design', 'mockups',
-  '2026-08-23-nous-product-workspace-v15.html');
+  'nous-product-workspace.html');
 const readMockup = () => readFileSync(mockupPath, 'utf8');
 
 test('the authoritative mockup drops the redundant arrow-back control', () => {

@@ -1,5 +1,5 @@
 /**
- * Attention surface model (v15 mockup: Queue / Map + bounded detail drawer).
+ * Attention surface model (mockup: Queue / Map + bounded detail drawer).
  *
  * The mockup's queue shows Issue / Source / Age / Authority / State and opens a
  * drawer with "Task / run", "Blocked by", "Expected evidence", "Current
@@ -53,7 +53,7 @@ const drawerOf = (alert: Alert, now = NOW) => {
 // Views
 // ---------------------------------------------------------------------------
 
-test('the two v15 attention views are offered, Queue first', () => {
+test('the two attention views are offered, Queue first', () => {
   assert.deepEqual(ATTENTION_VIEWS.map((v) => v.key), ['queue', 'map']);
   const names = Object.keys(MATERIAL_SYMBOLS);
   for (const view of ATTENTION_VIEWS) {

@@ -1,7 +1,7 @@
 /**
  * Adaptive panel contract.
  *
- * The v14 composition is unchanged: 52px rail, 232px work panel, canvas, 312px
+ * The approved composition is unchanged: 52px rail, 232px work panel, canvas, 312px
  * inspector. What is new is that the operator can reclaim the side columns —
  * collapse either one, or focus the canvas outright — without the shell ever
  * inventing a panel, a session, or a control that no contract backs.
@@ -38,7 +38,7 @@ const base: ShellPanelState = {
 };
 
 describe('panel widths', () => {
-  test('the approved v14 widths are unchanged and the collapsed rail stays a rail', () => {
+  test('the approved widths are unchanged and the collapsed rail stays a rail', () => {
     assert.equal(SHELL_SESSIONS_WIDTH, 232);
     assert.equal(SHELL_INSPECTOR_WIDTH, 312);
     assert.ok(

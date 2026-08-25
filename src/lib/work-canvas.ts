@@ -110,7 +110,7 @@ export function describeTaskStatus(task: SessionTask): StatusDescription {
 }
 
 /**
- * Progress as a phrase, never a percentage (v14 decision 7).
+ * Progress as a phrase, never a percentage.
  * Half a count is no count: "Step 2 of —" would read as a known total.
  */
 export function describeSessionProgress(task: SessionTask): string | null {

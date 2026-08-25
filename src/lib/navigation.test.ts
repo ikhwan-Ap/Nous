@@ -6,7 +6,7 @@
  * contract rather than a convenience — a route declared in App.tsx but absent
  * from the rail is reachable by deep link alone, which is an orphan route.
  *
- * The approved workspace mockup (2026-08-23-nous-product-workspace-v15) puts
+ * The approved workspace mockup (`docs/design/mockups/nous-product-workspace.html`) puts
  * six sections behind the rail — work, evidence, structure, health, alerts,
  * checks — and closes the rail with the theme toggle. These tests hold the
  * shell to exactly that, and to nothing beyond it.
@@ -65,7 +65,7 @@ describe('no orphan routes', () => {
     const source = app();
     for (const gone of [
       'DashboardPage', 'ControlRoomPage', 'StoragePage', 'control-room', '/storage',
-      // The v15 workspace is the Work canvas; the separate Chat surface and its
+      // The approved workspace is the Work canvas; the separate Chat surface and its
       // route were folded into it and must not reappear as a second workspace.
       'ChatPage', '/chat',
     ]) {

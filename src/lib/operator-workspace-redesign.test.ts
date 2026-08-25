@@ -1,5 +1,5 @@
 /**
- * Operator workspace contract, against the approved v15 mockup.
+ * Operator workspace contract, against the approved product-workspace mockup.
  *
  * Three things the approved workspace is required to keep true:
  *

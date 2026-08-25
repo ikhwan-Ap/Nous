@@ -1,5 +1,5 @@
 /**
- * Health subsystem cards (v15 mockup).
+ * Health subsystem cards (product-workspace mockup).
  *
  * The mockup shows eight cards: Service, Lifecycle DB, Evidence, Host adapter,
  * Browser, Project binding, Graphify, Milestone worker.

@@ -367,7 +367,7 @@ export function buildSmokeGates(input: SmokeGatesInput): SmokeGatesModel {
 }
 
 // ---------------------------------------------------------------------------
-// v15 view projections (Checklist / Map)
+// Acceptance view projections (Checklist / Map)
 // ---------------------------------------------------------------------------
 
 export type AcceptanceViewKey = 'checklist' | 'map';
