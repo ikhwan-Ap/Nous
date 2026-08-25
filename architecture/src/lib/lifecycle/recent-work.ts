@@ -34,8 +34,13 @@ const ALLOWED_STATUSES = new Set([
   'active',
 ]);
 
+// Closed vocabulary. `succeeded` and `cancelled` are the wording the live
+// host-control result payload actually carries (`HostControlEvent` result
+// outcome: succeeded | failed | blocked | cancelled), so they are accepted
+// verbatim rather than normalized onto the adjacent legacy `success` token.
 const ALLOWED_OUTCOMES = new Set([
   'success',
+  'succeeded',
   'failed',
   'finished',
   'completed',
@@ -43,6 +48,7 @@ const ALLOWED_OUTCOMES = new Set([
   'timeout',
   'skipped',
   'blocked',
+  'cancelled',
 ]);
 
 export type RecentWorkEntry = {
@@ -141,6 +147,10 @@ function deriveOutcomeOrStatus(eventType: string, payload: Record<string, unknow
       result.status = 'queued';
     } else if (eventType.endsWith(':blocked')) {
       result.status = 'blocked';
+    } else if (eventType.endsWith(':cancelled')) {
+      // The cancellation fact lives in the event type; the bounded `reason`
+      // field is host detail and is never promoted into an outcome.
+      result.status = 'cancelled';
     }
   }
   return result;
