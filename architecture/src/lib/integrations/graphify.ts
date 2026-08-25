@@ -62,7 +62,7 @@ function readGraphifyFreshness(outDir: string): {
   } catch {
     // ignore stat failure; treat as missing freshness info
   }
-  // Native lifecycle signal (0.15.x): .graphify/branch.json carries a stale flag.
+  // Native lifecycle signal (0.17.x): .graphify/branch.json carries a stale flag.
   let lifecycleStale: boolean | undefined;
   let lifecycleReason: string | null | undefined;
   const branchPath = join(outDir, 'branch.json');
@@ -90,7 +90,7 @@ export interface GraphifyQueryResult {
 
 function graphifyBin(): string {
   if (process.env.GRAPHIFY_BIN) return process.env.GRAPHIFY_BIN;
-  // Prefer the pinned local @sentropic/graphify (0.15.x) shipped as a Nous devDependency.
+  // Prefer the pinned local @sentropic/graphify (0.17.x) shipped as a Nous devDependency.
   // Falls back to the legacy global 0.8.37 binary only if the local one is missing.
   const nousRoot = process.env.NOUS_ROOT || process.cwd();
   const localBinName = process.platform === 'win32' ? 'graphify.cmd' : 'graphify';
@@ -99,7 +99,7 @@ function graphifyBin(): string {
   return join(process.env.USERPROFILE || process.env.HOME || '.', '.local', 'bin', 'graphify.exe');
 }
 
-// Resolve the Graphify CLI entry. The 0.15.x npm package ships an ESM entry at
+// Resolve the Graphify CLI entry. The 0.17.x npm package ships an ESM entry at
 // node_modules/@sentropic/graphify/dist/cli.js. Invoking that JS directly with the
 // current node binary avoids the Windows `.cmd` shim, which fails execFile with
 // `spawn EINVAL` (execFile does not use a shell). Returns { cmd, baseArgs }.
@@ -179,7 +179,9 @@ function resolveWorkspacePath(nousRoot: string, inputPath: string): string {
 }
 
 export async function checkGraphifyStatus(nousRoot?: string, projectSlug?: string): Promise<GraphifyStatus> {
-  const installHint = 'npm install --save-dev @sentropic/graphify@^0.15.0';
+  // Exact, never a range: the prepare worker refuses any version but the pin,
+  // so a caret hint would walk the operator into graphify_version_mismatch.
+  const installHint = 'npm install --save-dev @sentropic/graphify@0.17.1';
   if (!graphifyAvailable()) {
     return { available: false, version: null, installHint, error: 'Graphify CLI not resolvable. Run: ' + installHint };
   }
@@ -527,7 +529,7 @@ function nodeStringField(node: Record<string, unknown>, key: string): string | u
 function summarizeNode(node: Record<string, unknown>): GraphifyQueryNodeSummary {
   const id = nodeStringField(node, 'id') || nodeStringField(node, 'source_file') || nodeStringField(node, 'path') || nodeStringField(node, 'label') || 'unknown';
   const label = nodeStringField(node, 'label');
-  // `source_file` is the 0.15 producer's file binding (GraphNode.source_file);
+  // `source_file` is the 0.17 producer's file binding (GraphNode.source_file);
   // the remaining names are legacy 0.8.x graphs still on disk.
   const path = nodeStringField(node, 'source_file')
     || nodeStringField(node, 'path')
@@ -661,7 +663,7 @@ export function mcpGraphifyQuery(nousRoot: string, input: GraphifyQueryMcpInput)
     const target = typeof link.target === 'string' ? link.target : typeof link.to === 'string' ? link.to : '';
     if (!source || !target) continue;
     if (!idSet.has(source) && !idSet.has(target)) continue;
-    // `relation` is the 0.15 producer's typed edge (GraphEdge.relation); label/type
+    // `relation` is the 0.17 producer's typed edge (GraphEdge.relation); label/type
     // are legacy 0.8.x names.
     const label = typeof link.relation === 'string' ? link.relation
       : typeof link.label === 'string' ? link.label

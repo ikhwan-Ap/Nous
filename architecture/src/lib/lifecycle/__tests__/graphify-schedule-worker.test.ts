@@ -16,8 +16,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, parse, relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join, parse, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import {
   GRAPH_LIFECYCLE_ANNOTATIONS_DDL,
@@ -30,6 +30,7 @@ import {
   GRAPHIFY_FILE_CHANGED_EVENT_TYPE,
   GRAPHIFY_MAX_ATTEMPTS,
   GRAPHIFY_PREPARE_CONTRACT_VERSION,
+  GRAPHIFY_VERSION_PIN,
   coalesceFileChangeEvents,
   computePrepareFingerprint,
   frameLabeledField,
@@ -149,7 +150,7 @@ test('forward-only migration adds only prepared_fingerprint and prepared_digest'
 test('length-framed composite fingerprint distinguishes rename vs same-bytes path change', () => {
   const common = {
     head: 'abc123',
-    graphifyVersion: '0.15.0',
+    graphifyVersion: '0.17.1',
     prepareContractVersion: GRAPHIFY_PREPARE_CONTRACT_VERSION,
     ignoreBytes: Buffer.from('node_modules\n', 'utf8'),
   };
@@ -861,7 +862,7 @@ test('a worktree without node_modules resolves the primary checkout package', as
   const box = mkdtempSync(join(tmpdir(), 'g2-reuse-anc-'));
   const primary = fakeCheckout(join(box, 'hermes'));
   const worktree = fakeLinkedWorktree(primary, 'agent-x');
-  const expected = fakeGraphifyPackage(primary, '0.15.0');
+  const expected = fakeGraphifyPackage(primary, '0.17.1');
 
   const found = resolveGraphifyPackageDirIn(deriveTrustedRoots(join(worktree, 'architecture', 'src')));
   assert.equal(found, expected);
@@ -890,7 +891,7 @@ test('a worktree whose admin directory has no reverse gitdir pointer is not trus
   // A stray or copied `.git` file is far likelier than a real attack; without
   // the reverse pointer it must not confer trust on the claimed primary.
   const worktree = fakeLinkedWorktree(primary, 'agent-x', { reversePointsTo: null });
-  fakeGraphifyPackage(primary, '0.15.0');
+  fakeGraphifyPackage(primary, '0.17.1');
 
   assert.deepEqual(deriveTrustedRoots(join(worktree, 'architecture', 'src')), [worktree]);
   rmSync(box, { recursive: true, force: true });
@@ -901,7 +902,7 @@ test('a checkout claiming an unrelated primary is rejected by the reverse pointe
   const box = mkdtempSync(join(tmpdir(), 'g2-hijack-'));
   const victim = fakeCheckout(join(box, 'hermes'));
   const attacker = fakeCheckout(join(box, 'attacker'));
-  fakeGraphifyPackage(attacker, '0.15.0');
+  fakeGraphifyPackage(attacker, '0.17.1');
   // The attacker's admin dir has the right SHAPE and a reverse pointer, but the
   // reverse pointer names a different worktree — so the claim does not match.
   const worktree = fakeLinkedWorktree(victim, 'agent-x');
@@ -925,7 +926,7 @@ test('a traversal gitdir pointer without the worktrees admin shape is rejected',
   const box = mkdtempSync(join(tmpdir(), 'g2-traverse-'));
   const primary = fakeCheckout(join(box, 'hermes'));
   const worktree = fakeCheckout(join(primary, '.claude', 'worktrees', 'agent-x'));
-  fakeGraphifyPackage(box, '0.15.0');
+  fakeGraphifyPackage(box, '0.17.1');
   // `..` segments aimed at the shared parent: three-levels-up would name `box`
   // as primary. The admin-shape requirement must reject it before that.
   writeFileSync(join(worktree, '.git'), 'gitdir: ../../../../.git/elsewhere/agent-x\n');
@@ -938,7 +939,7 @@ test('a same-version Graphify above the trust boundary is rejected, never execut
   const { deriveTrustedRoots, resolveGraphifyPackageDirIn } = await import('../graphify-prepare-worker.js');
   const box = mkdtempSync(join(tmpdir(), 'g2-outside-'));
   // Version-pin parity is deliberate: the pin must not be what saves us here.
-  const intruder = fakeGraphifyPackage(box, '0.15.0');
+  const intruder = fakeGraphifyPackage(box, '0.17.1');
   assert.ok(existsSync(join(intruder, 'package.json')), 'fixture must plant a same-version package');
   const primary = fakeCheckout(join(box, 'hermes'));
 
@@ -1640,7 +1641,7 @@ test('identical source and profile produce an identical prepare fingerprint from
   writeFileSync(join(source, 'turbo.json'), '{}');
   writeFileSync(join(source, 'app.ts'), 'export const a = 1;\n');
 
-  const common = { head: 'abc', graphifyVersion: '0.15.0', prepareContractVersion: GRAPHIFY_PREPARE_CONTRACT_VERSION };
+  const common = { head: 'abc', graphifyVersion: '0.17.1', prepareContractVersion: GRAPHIFY_PREPARE_CONTRACT_VERSION };
 
   // Each side derives its walk rules from the ignore bytes it selected — the
   // same coupling prepare uses, now that snapshotSource cannot default them.
@@ -1664,4 +1665,65 @@ test('identical source and profile produce an identical prepare fingerprint from
   assert.equal(fpWorker, fpHttp, 'prepare fingerprint inputs must be identical across ignore resolution paths');
 
   for (const dir of [nousRoot, source, stagingA, stagingB]) rmSync(dir, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------------------
+// Version-pin drift guard
+// ---------------------------------------------------------------------------
+
+/** Repo root, derived from this test module rather than process.cwd(). */
+function repoRootFromTest(): string {
+  return resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', '..');
+}
+
+test('the scheduler pin, manifest, lockfile, and worker check name one exact version', () => {
+  const root = repoRootFromTest();
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+    devDependencies?: Record<string, string>;
+  };
+  const lockfile = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')) as {
+    packages?: Record<string, {
+      devDependencies?: Record<string, string>;
+      version?: string;
+      resolved?: string;
+    }>;
+  };
+  const declared = manifest.devDependencies?.['@sentropic/graphify'];
+  const lockedRoot = lockfile.packages?.['']?.devDependencies?.['@sentropic/graphify'];
+  const lockedPackage = lockfile.packages?.['node_modules/@sentropic/graphify'];
+
+  // Exact, never a range: prepare executes whatever version is on disk, and the
+  // fingerprint folds GRAPHIFY_VERSION_PIN in as if it were that version. A
+  // caret would let an install silently change producer output while every
+  // prepared fingerprint kept claiming the pinned one.
+  assert.equal(declared, GRAPHIFY_VERSION_PIN, 'devDependency must pin exactly the scheduler pin');
+  assert.equal(lockedRoot, GRAPHIFY_VERSION_PIN, 'lockfile root spec must match the scheduler pin');
+  assert.equal(lockedPackage?.version, GRAPHIFY_VERSION_PIN, 'lockfile package must match the scheduler pin');
+  assert.equal(
+    lockedPackage?.resolved,
+    `https://registry.npmjs.org/@sentropic/graphify/-/graphify-${GRAPHIFY_VERSION_PIN}.tgz`,
+    'lockfile tarball must match the scheduler pin',
+  );
+  assert.match(GRAPHIFY_VERSION_PIN, /^\d+\.\d+\.\d+$/, 'the pin must be an exact semver, not a range');
+
+  // The worker's own gate is a separate literal in a separate module; if it
+  // drifts from the pin, prepare either rejects the installed package or
+  // executes a version the fingerprint misreports.
+  const workerSource = readFileSync(join(root, 'architecture/src/lib/lifecycle/graphify-prepare-worker.ts'), 'utf8');
+  assert.ok(
+    workerSource.includes(`version !== '${GRAPHIFY_VERSION_PIN}'`),
+    'prepare worker version gate must compare against the scheduler pin',
+  );
+});
+
+test('the user-facing install hint reproduces the exact pin, with no caret', () => {
+  const root = repoRootFromTest();
+  const source = readFileSync(join(root, 'architecture/src/lib/integrations/graphify.ts'), 'utf8');
+  const match = /npm install --save-dev @sentropic\/graphify@([^'"`\s]+)/.exec(source);
+  assert.ok(match, 'graphify.ts must carry an install hint naming the package');
+
+  // A caret hint tells the operator to install a version the prepare worker
+  // will then refuse — the hint has to reproduce the pin verbatim.
+  assert.equal(match[1], GRAPHIFY_VERSION_PIN, 'install hint must name the exact pinned version');
+  assert.doesNotMatch(match[1], /[\^~><=*x]/i, 'install hint must not carry a range specifier');
 });

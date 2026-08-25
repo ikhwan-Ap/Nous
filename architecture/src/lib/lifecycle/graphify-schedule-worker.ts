@@ -37,7 +37,7 @@ export const GRAPHIFY_BUILD_LOCK_PREFIX = 'nous:graphify-build:v1:' as const;
 export const GRAPHIFY_PREPARE_CONTRACT_VERSION = 'graphify-prepare/v1' as const;
 export const GRAPHIFY_MAX_ATTEMPTS = 3;
 export const GRAPHIFY_STALE_IN_FLIGHT_MS = 5 * 60 * 1000;
-export const GRAPHIFY_VERSION_PIN = '0.15.0';
+export const GRAPHIFY_VERSION_PIN = '0.17.1';
 
 const FILE_DIGEST_RE = /^[0-9a-f]{64}$/;
 const PATH_MAX = 500;
@@ -519,7 +519,7 @@ function parseIgnoreLine(raw: string): IgnoreRule | null {
   if (!line || line.startsWith('#')) return null;
   const negated = line.startsWith('!');
   const body = negated ? line.slice(1) : line;
-  // Graphify 0.15.0 anchors a leading slash to the source root; capture it
+  // Graphify 0.17.1 anchors a leading slash to the source root; capture it
   // before the slash-stripping below so /index.ts excludes only root index.ts.
   const anchored = body.startsWith('/');
   const dirOnly = body.endsWith('/');
