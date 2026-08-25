@@ -87,6 +87,10 @@ export type HarnessInstallProbe = {
  *
  * `nothrow` is pinned to `true`: a miss is an ordinary negative answer, not an
  * exception, and the thrown error would embed the searched command.
+ *
+ * `name` is an absolute candidate built from one supplied PATH directory, so
+ * `path` is deliberately never passed: a separator-bearing command makes the
+ * library check that single file instead of walking `process.cwd()` and PATH.
  */
 export type ExecutableResolver = (
   name: string,
@@ -141,20 +145,146 @@ export const REGISTERED_HARNESS_KINDS: readonly HarnessKind[] = Object.freeze(
 );
 
 /**
+ * Lexical path style. Derived from the caller-supplied PATH so resolution stays
+ * deterministic under test on any host, and so no platform global is read.
+ */
+type PathStyle = {
+  readonly windows: boolean;
+  /** Directory separator used when joining and comparing. */
+  readonly separator: string;
+  /** PATH list delimiter (`;` on Windows, `:` elsewhere). */
+  readonly delimiter: string;
+};
+
+const WINDOWS_STYLE: PathStyle = Object.freeze({ windows: true, separator: '\\', delimiter: ';' });
+const POSIX_STYLE: PathStyle = Object.freeze({ windows: false, separator: '/', delimiter: ':' });
+
+/**
+ * A Windows PATH cannot be split on `:` (drive letters contain one), so the
+ * style is inferred from the list itself: a drive-qualified entry, a backslash,
+ * or a `;` delimiter all mark a Windows list.
+ */
+function detectPathStyle(pathList: string): PathStyle {
+  const windows =
+    pathList.includes('\\') || pathList.includes(';') || /(?:^|;)\s*"?[A-Za-z]:[\\/]/.test(pathList);
+  return windows ? WINDOWS_STYLE : POSIX_STYLE;
+}
+
+/**
+ * Purely lexical canonicalisation: strip surrounding quotes, unify separators,
+ * and resolve `.`/`..` segments. Nothing is read from disk and no relative path
+ * is expanded against a working directory — an entry that is not already
+ * absolute simply canonicalises to itself and will fail containment.
+ */
+function canonicalPath(raw: string, style: PathStyle): string | null {
+  let value = raw.trim();
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    value = value.slice(1, -1).trim();
+  }
+  if (!value) return null;
+  if (style.windows) {
+    value = value.replace(/\//g, '\\');
+    const absoluteWindows = /^[A-Za-z]:\\/.test(value) || value.startsWith('\\\\');
+    if (!absoluteWindows) return null;
+  } else if (!value.startsWith('/')) {
+    return null;
+  }
+
+  const parts = value.split(style.separator);
+  // Leading empties are the root marker (`/` on POSIX, `\\` for a UNC share).
+  const root: string[] = [];
+  let index = 0;
+  while (index < parts.length && parts[index] === '') {
+    root.push('');
+    index += 1;
+  }
+
+  const segments: string[] = [];
+  for (; index < parts.length; index += 1) {
+    const segment = parts[index];
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  if (root.length === 0 && segments.length === 0) return null;
+
+  const joined = [...root, ...segments].join(style.separator);
+  return joined === '' ? style.separator : joined;
+}
+
+/** Windows paths compare case-insensitively; POSIX paths do not. */
+function fold(value: string, style: PathStyle): string {
+  return style.windows ? value.toLowerCase() : value;
+}
+
+/** Directory portion of an already-canonical path, or `null` if it has none. */
+function parentDirectory(canonical: string, style: PathStyle): string | null {
+  const index = canonical.lastIndexOf(style.separator);
+  if (index < 0) return null;
+  return index === 0 ? style.separator : canonical.slice(0, index);
+}
+
+/**
  * Build an install probe over a `which.sync`-shaped resolver.
  *
  * The resolver performs a filesystem-only PATH walk (stat/executable-bit test);
  * it launches nothing. Its resolved absolute path is deliberately not returned,
- * not stored, and not stringified here — it is coerced to a boolean in the same
- * expression that produces it.
+ * not stored, and not stringified here — it is reduced to a containment verdict
+ * and then to a boolean before it can reach a caller, a log, or a record.
+ *
+ * Two documented resolver behaviours make an unvalidated result unsafe, and a
+ * repo-local `claude.CMD` in an untrusted checkout is enough to exploit either:
+ *
+ *   1. on Windows the library searches `process.cwd()` **before** the supplied
+ *      PATH, unconditionally — a scoped PATH does not scope the search;
+ *   2. an empty or absent `pathExt` falls back to `.EXE;.CMD;.BAT;.COM` instead
+ *      of matching nothing.
+ *
+ * Both are neutralised here by construction:
+ *
+ *   - the resolver is asked about one explicit absolute candidate per supplied
+ *     PATH directory. A command containing a separator makes the library check
+ *     that single file (`pathEnv = ['']`), so the working directory is never
+ *     consulted and the `pathExt` fallback can only ever widen *suffixes* of a
+ *     file already inside a supplied directory;
+ *   - every resolved path is then post-validated: its canonical parent must
+ *     equal the canonical supplied directory it was asked about. Equality, not
+ *     prefix matching, so `…\nodejs-evil` never passes as `…\nodejs`, and
+ *     `..` traversal is resolved away before the comparison.
+ *
+ * With no PATH supplied there is no directory to be contained by, so detection
+ * fails closed rather than falling back to an ambient search.
  */
 export function createExecutableProbe(options: ExecutableProbeOptions): HarnessInstallProbe {
   const { resolve, path, pathExt } = options;
+  const style = detectPathStyle(path ?? '');
+  const directories: readonly { readonly normalized: string; readonly folded: string }[] =
+    (path ?? '')
+      .split(style.delimiter)
+      .map((entry) => canonicalPath(entry, style))
+      .filter((entry): entry is string => entry !== null)
+      .map((normalized) => ({ normalized, folded: fold(normalized, style) }));
+
   return Object.freeze({
     isOnPath(executableName: string): boolean {
-      // The resolved path dies here: `typeof === 'string'` keeps the location
-      // out of every value this function can hand back.
-      return typeof resolve(executableName, { nothrow: true, path, pathExt }) === 'string';
+      for (const directory of directories) {
+        const prefix = directory.normalized.endsWith(style.separator)
+          ? directory.normalized
+          : `${directory.normalized}${style.separator}`;
+        const resolved = resolve(`${prefix}${executableName}`, { nothrow: true, pathExt });
+        if (typeof resolved !== 'string') continue;
+
+        // The resolved path dies here: it is compared, never returned, stored,
+        // or stringified, so the location stays out of every value below.
+        const canonical = canonicalPath(resolved, style);
+        if (canonical === null) continue;
+        const parent = parentDirectory(canonical, style);
+        if (parent !== null && fold(parent, style) === directory.folded) return true;
+      }
+      return false;
     },
   });
 }
