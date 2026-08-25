@@ -191,8 +191,21 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
-function hasForbiddenText(value: string): boolean {
+/**
+ * The forbidden-content law for any bounded knowledge lookup text.
+ *
+ * Exported so the alias lane applies THIS law rather than a second copy of it.
+ * An alias term is the same class of value as a local key — a normalized string
+ * a caller supplies and the database stores — so a machine path, raw payload, or
+ * bare secret must be refused in exactly the same cases. Two copies of a refusal
+ * rule drift, and the copy that drifts looser is the one that admits a secret.
+ */
+export function hasForbiddenLookupText(value: string): boolean {
   return RAW_VALUE_RE.test(value) || MACHINE_PATH_RE.test(value) || containsBareSecret(value);
+}
+
+function hasForbiddenText(value: string): boolean {
+  return hasForbiddenLookupText(value);
 }
 
 /**

@@ -16,6 +16,7 @@ import {
   RELATION_TYPES,
   RELATIONS_MAX_PER_PUBLICATION,
   derivePublicationId,
+  publishKnowledgeVersion,
   validatePublicationCandidate,
   type KnowledgePublicationCandidate,
   type PublicationError,
@@ -281,6 +282,52 @@ test('the E5 dependency edge is written in the same statement as the publication
 test('publication is append-only in the adapter: no UPDATE or DELETE is issued', () => {
   assert.doesNotMatch(PUBLISH_KNOWLEDGE_VERSION_SQL, /UPDATE knowledge_publications|DELETE FROM knowledge_publications/i);
   assert.doesNotMatch(PUBLISH_KNOWLEDGE_VERSION_SQL, /DELETE FROM knowledge_relations/i);
+});
+
+// --- project identity containment -------------------------------------------
+
+test('the UUID and the slug are PROVEN to name the same project inside the statement', () => {
+  // THE CONTAINMENT SEAM. `publishKnowledgeVersion` takes a UUID `projectId`
+  // (every knowledge table) AND a TEXT `projectSlug` (every E5 table). Nothing
+  // proved the two named the same project, so a mismatched pair wrote the
+  // knowledge publication under one project and its E5 dependency edge under
+  // ANOTHER — and every project-filtered read on both sides would agree, because
+  // each was internally consistent. The result is a dependency edge no reader of
+  // the real project can find: silent cross-project under-invalidation.
+  //
+  // The fix is to derive the slug from `projects` inside the same statement
+  // rather than trust the caller's pair, which makes the mismatch
+  // unrepresentable instead of merely untested.
+  assert.match(PUBLISH_KNOWLEDGE_VERSION_SQL, /FROM projects/);
+  // The E5 write must use the DERIVED slug, never the raw caller parameter.
+  const e5 = PUBLISH_KNOWLEDGE_VERSION_SQL.slice(
+    PUBLISH_KNOWLEDGE_VERSION_SQL.indexOf('INSERT INTO decision_dependency_edges'),
+  );
+  assert.match(e5, /scope\./, 'the E5 edge must be written with the derived project scope');
+});
+
+test('a slug belonging to another project publishes nothing and fails closed', async () => {
+  // The statement resolved no scope row: the pair does not name one project.
+  const client = {
+    async query() {
+      return {
+        rows: [{
+          scope_found: '0',
+          version_found: '1',
+          required_missing: '0',
+          cycle_found: '0',
+          authority_inactive: '0',
+          prior_publication: '0',
+          relations_written: '0',
+          dependency_edges_written: '0',
+          publication_id: null,
+        }],
+      };
+    },
+  };
+  const result = await publishKnowledgeVersion(client as never, candidate(), 'some-other-project');
+  assert.equal(result.ok, false);
+  assert.ok(!result.ok && result.error === 'project_identity_mismatch');
 });
 
 // --- a later publication may never resurrect a stale edge -------------------

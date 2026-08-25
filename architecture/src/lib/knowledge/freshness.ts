@@ -152,6 +152,28 @@ const STATE_AT: Record<number, UsableState> = {
   0: 'current', 1: 'review_required', 2: 'qualified', 3: 'implementation_drift',
   4: 'reconciliation_pending', 5: 'stale', 6: 'unavailable', 7: 'conflict',
 };
+
+/**
+ * Severity of a USABLE STATE, exported so a consumer combining this projection
+ * with another verdict ranks them by the SAME ladder rather than copying it.
+ *
+ * `superseded` and `revoked` sit above every degraded state: a retired record is
+ * not merely unhealthy, it is no longer the answer and no later fact restores
+ * it. That mirrors how `computeKnowledgeFreshness` already lets lineage outrank
+ * every facet.
+ */
+export const USABLE_STATE_SEVERITY: Record<UsableState, number> = {
+  current: 0,
+  review_required: 1,
+  qualified: 2,
+  implementation_drift: 3,
+  reconciliation_pending: 4,
+  stale: 5,
+  unavailable: 6,
+  conflict: 7,
+  superseded: 8,
+  revoked: 9,
+};
 const NEXT_ACTION: Record<UsableState, NextAction> = {
   current: 'none', qualified: 'confirm_qualified_scope', stale: 'revalidate_dependencies',
   conflict: 'resolve_conflict', implementation_drift: 'open_drift_reconciliation',

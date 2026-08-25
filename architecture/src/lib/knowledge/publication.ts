@@ -421,6 +421,16 @@ export function validatePublicationCandidate(
 /** Closed rejection vocabulary. A caller branches on these; it never parses text. */
 export type PublicationError =
   | 'invalid_publication_candidate'
+  /**
+   * The caller's UUID and slug do not name the same registered project.
+   *
+   * Distinct from `invalid_publication_candidate` because both halves may be
+   * individually well-formed and each may name a real project — the fault is
+   * the PAIRING. Collapsing it into the generic code would hide the one failure
+   * whose consequence is a dependency edge written into another project's
+   * namespace, where no reader of the real project can ever find it.
+   */
+  | 'project_identity_mismatch'
   | 'version_not_admitted'
   | 'required_reference_missing'
   | 'composition_cycle'
@@ -552,7 +562,13 @@ type QueryClient = {
  * version row, would read as "never admitted".
  */
 export const PUBLISH_KNOWLEDGE_VERSION_SQL = `
-  WITH version AS (
+  WITH scope AS (
+    SELECT p.id, p.slug
+      FROM projects p
+     WHERE p.id = $2::uuid
+       AND p.slug = $19::text
+  ),
+  version AS (
     SELECT v.knowledge_id, v.version_no
       FROM knowledge_record_versions v
      WHERE v.knowledge_id = $1::text
@@ -580,9 +596,13 @@ export const PUBLISH_KNOWLEDGE_VERSION_SQL = `
     SELECT 1 AS found FROM walk WHERE walk.node = $1::text LIMIT 1
   ),
   inactive AS (
+    -- Read through the PROVEN scope for the same reason the E5 write uses it: a
+    -- foreign slug here would look at another project's authority rows, so a
+    -- decision genuinely superseded in THIS project could read as unconstrained
+    -- and publish against withdrawn authority.
     SELECT 1 AS proven
-      FROM decision_authority_store d
-     WHERE d.project_id = $19::text
+      FROM decision_authority_store d, scope
+     WHERE d.project_id = scope.slug
        AND d.decision_id = $9::text
        AND d.state <> 'active'
   ),
@@ -593,7 +613,7 @@ export const PUBLISH_KNOWLEDGE_VERSION_SQL = `
   ),
   publishable AS (
     SELECT 1 AS go
-      FROM version
+      FROM version, scope
      WHERE NOT EXISTS (SELECT 1 FROM required)
        AND NOT EXISTS (SELECT 1 FROM cycle)
        AND NOT EXISTS (SELECT 1 FROM inactive)
@@ -637,14 +657,18 @@ export const PUBLISH_KNOWLEDGE_VERSION_SQL = `
     INSERT INTO decision_dependency_edges (
       project_id, dependent_kind, dependent_id, decision_id, state, updated_at
     )
-    SELECT $19::text, 'knowledge', publish.knowledge_id, $9::text, 'active', NOW()
-      FROM publish
+    -- The DERIVED slug, not the raw caller parameter. The scope CTE proved this
+    -- slug and the UUID above name one project, so the E5 edge can no longer
+    -- land in a namespace the knowledge rows do not belong to.
+    SELECT scope.slug, 'knowledge', publish.knowledge_id, $9::text, 'active', NOW()
+      FROM publish, scope
      WHERE $9::text IS NOT NULL
     ON CONFLICT (project_id, dependent_kind, dependent_id, decision_id)
       DO NOTHING
     RETURNING 1 AS wired
   )
   SELECT
+    (SELECT count(*) FROM scope) AS scope_found,
     (SELECT count(*) FROM version) AS version_found,
     (SELECT count(*) FROM required) AS required_missing,
     (SELECT count(*) FROM cycle) AS cycle_found,
@@ -743,6 +767,10 @@ export async function publishKnowledgeVersion(
     }
 
     // Nothing was inserted. Report WHICH gate refused, most specific first.
+    // Project identity comes FIRST: when the pair does not name one project,
+    // every other gate below was evaluated against rows that may belong to a
+    // different project, so their verdicts are not meaningful.
+    if (toCount(row.scope_found) === 0) return { ok: false, error: 'project_identity_mismatch' };
     if (toCount(row.version_found) === 0) return { ok: false, error: 'version_not_admitted' };
     if (toCount(row.required_missing) > 0) return { ok: false, error: 'required_reference_missing' };
     if (toCount(row.cycle_found) > 0) return { ok: false, error: 'composition_cycle' };

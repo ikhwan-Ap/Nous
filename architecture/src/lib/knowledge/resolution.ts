@@ -85,7 +85,7 @@ import {
   type CanonicalKnowledgeIdentity,
 } from './canonical-identity.js';
 import { ASSERTION_CLASSES, KNOWLEDGE_KINDS, type AssertionClass, type KnowledgeKind } from './contracts.js';
-import type { UsableState } from './freshness.js';
+import { USABLE_STATES, USABLE_STATE_SEVERITY, type UsableState } from './freshness.js';
 import { ACTOR_CLEARANCES, DECISION_TIERS, type ActorClearance, type DecisionTier } from '../lifecycle/decision-authority.js';
 import { STALE_REQUIRES_REVALIDATION } from '../lifecycle/invalidation.js';
 
@@ -124,12 +124,29 @@ export const RESOLUTION_REASONS = [
   'conflicting_record_relation_declared',
   'tier_a_not_durable_authority',
   'unknown_assertion_requires_resolution',
+  // K3-D retirement. A record made historical by an immutable lineage act is
+  // still readable — history is the audit surface — but it is never current.
+  'record_superseded_by_lineage',
+  'record_revoked_by_lineage',
+  // The persisted projection was WORSE than anything visible from live rows —
+  // in practice parent-summary staleness, which is derived from a preserved
+  // composition baseline the resolver cannot see. The projection's own facets
+  // carry the detail; this reason says which source decided.
+  'persisted_freshness_degraded',
 ] as const;
 export type ResolutionReason = (typeof RESOLUTION_REASONS)[number];
 
 /** Closed refusal vocabulary. Every one of these fails closed. */
 export type ResolutionError =
   | 'invalid_resolution_request'
+  /**
+   * The caller's UUID and slug do not name the same registered project.
+   *
+   * Distinct from `not_found`, which means "this project has no such record".
+   * Here the question itself was malformed, and answering it would mean reading
+   * knowledge from one project and freshness from another.
+   */
+  | 'project_identity_mismatch'
   | 'not_found'
   | 'no_current_publication'
   | 'ambiguous_publication_authority'
@@ -324,7 +341,13 @@ export function validateResolutionRequest(
  * find a live row, reads as "absent".
  */
 export const RESOLVE_CURRENT_KNOWLEDGE_SQL = `
-  WITH record AS (
+  WITH scope AS (
+    SELECT p.id, p.slug
+      FROM projects p
+     WHERE p.id = $2::uuid
+       AND p.slug = $4::text
+  ),
+  record AS (
     SELECT r.knowledge_id, r.context_id, r.knowledge_kind, r.normalized_local_key
       FROM knowledge_records r
      WHERE r.knowledge_id = $1::text
@@ -354,8 +377,12 @@ export const RESOLVE_CURRENT_KNOWLEDGE_SQL = `
       ) AS distinct_authority
   ),
   current AS (
+    -- contract_version is read because the durable_authority cross-check is
+    -- pinned to the policy in force WHEN THE ROW WAS WRITTEN. Without it the
+    -- reader could only apply the policy it was compiled with, which would
+    -- silently restate history the moment that policy changed.
     SELECT p.publication_id, p.version_no, p.tier, p.reviewer_id, p.reviewer_clearance,
-           p.durable_authority, p.governing_decision_id, p.batch_id
+           p.durable_authority, p.governing_decision_id, p.batch_id, p.contract_version
       FROM knowledge_publications p, record, top
      WHERE p.knowledge_id = record.knowledge_id
        AND p.project_id = $2::uuid
@@ -372,17 +399,21 @@ export const RESOLVE_CURRENT_KNOWLEDGE_SQL = `
        AND v.version_no = current.version_no
   ),
   edge AS (
+    -- Read through the PROVEN scope rather than the raw slug parameter. A
+    -- mismatched pair would otherwise look for freshness in a project where no
+    -- edge exists, find nothing, skip every dependency gate, and report a stale
+    -- record as CURRENT: a failure that is both silent and fail-OPEN.
     SELECT e.state
-      FROM decision_dependency_edges e, record, current
-     WHERE e.project_id = $4::text
+      FROM decision_dependency_edges e, record, current, scope
+     WHERE e.project_id = scope.slug
        AND e.dependent_kind = 'knowledge'
        AND e.dependent_id = record.knowledge_id
        AND e.decision_id = current.governing_decision_id
   ),
   auth AS (
     SELECT d.state
-      FROM decision_authority_store d, current
-     WHERE d.project_id = $4::text
+      FROM decision_authority_store d, current, scope
+     WHERE d.project_id = scope.slug
        AND d.decision_id = current.governing_decision_id
   ),
   conflicts AS (
@@ -392,8 +423,32 @@ export const RESOLVE_CURRENT_KNOWLEDGE_SQL = `
        AND kr.relation_type = 'conflicts_with'
        AND (kr.source_knowledge_id = record.knowledge_id
             OR kr.target_knowledge_id = record.knowledge_id)
+  ),
+  freshness AS (
+    -- The PERSISTED projection. Reconciliation sees facts this statement
+    -- structurally cannot — above all parent-summary staleness, which is
+    -- derived from a preserved composition baseline rather than from anything
+    -- readable here. Ignoring it would let a parent be recorded stale and
+    -- served as current at the same time.
+    SELECT f.usable_state
+      FROM knowledge_freshness_state f, record
+     WHERE f.project_id = $2::uuid
+       AND f.knowledge_id = record.knowledge_id
+  ),
+  lineage AS (
+    -- DURABLE RETIREMENT, read from the SAME append-only table K3-D writes and
+    -- reduced exactly as the reconciliation lane reduces it: revocation
+    -- outranks supersession. No second notion of "historical" is introduced.
+    -- A record named as a PREDECESSOR has been retired by that act; a successor
+    -- is the replacement and stays current.
+    SELECT bool_or(e.intent_kind = 'revocation') AS revoked,
+           bool_or(e.intent_kind <> 'revocation') AS superseded
+      FROM knowledge_lineage_edges e, record
+     WHERE e.project_id = $2::uuid
+       AND e.predecessor_id = record.knowledge_id
   )
   SELECT
+    (SELECT count(*) FROM scope) AS scope_found,
     (SELECT count(*) FROM record) AS record_found,
     (SELECT max_version FROM admitted) AS max_admitted_version,
     (SELECT n FROM variants) AS authority_variants,
@@ -402,10 +457,14 @@ export const RESOLVE_CURRENT_KNOWLEDGE_SQL = `
     (SELECT count(*) FROM auth) AS authority_found,
     (SELECT state FROM auth) AS authority_state,
     (SELECT n FROM conflicts) AS conflict_relations,
+    (SELECT CASE WHEN revoked THEN 'revoked'
+                 WHEN superseded THEN 'superseded'
+                 ELSE 'active' END FROM lineage) AS lineage_state,
+    (SELECT usable_state FROM freshness) AS freshness_usable_state,
     record.context_id, record.knowledge_kind, record.normalized_local_key,
     current.publication_id, current.version_no, current.tier, current.reviewer_id,
     current.reviewer_clearance, current.durable_authority, current.governing_decision_id,
-    current.batch_id,
+    current.batch_id, current.contract_version,
     version.normalized_statement, version.display_label, version.assertion_class,
     version.statement_digest, version.source_digest
   FROM (SELECT 1) AS anchor
@@ -426,7 +485,7 @@ export const RESOLVE_CURRENT_KNOWLEDGE_SQL = `
  */
 export const KNOWLEDGE_PUBLICATION_HISTORY_SQL = `
   SELECT p.publication_id, p.version_no, p.tier, p.reviewer_id, p.reviewer_clearance,
-         p.durable_authority, p.governing_decision_id, p.batch_id
+         p.durable_authority, p.governing_decision_id, p.batch_id, p.contract_version
     FROM knowledge_publications p
     JOIN knowledge_records r
       ON r.knowledge_id = p.knowledge_id AND r.project_id = p.project_id
@@ -454,14 +513,15 @@ function text(value: unknown): string | null {
 }
 
 /**
- * Whether a stored row's `durable_authority` agrees with its own tier.
+ * The tier-to-durable-authority policy, keyed by the contract version that
+ * recorded it.
  *
- * `publication.ts` RECORDS this flag from the tier policy rather than letting a
- * caller supply it: S5 keeps a Tier A mechanical choice out of durable
+ * `publication.ts` RECORDS `durable_authority` from the tier policy rather than
+ * letting a caller supply it: S5 keeps a Tier A mechanical choice out of durable
  * authority, while Tier B and C publications are project meaning and are
- * durable. So the two fields are not independent facts about a publication —
- * one is derived from the other, and a stored row where they disagree cannot
- * have been written by that policy.
+ * durable. So the two fields are not independent facts about a publication — one
+ * is derived from the other, and a stored row where they disagree cannot have
+ * been written by that policy.
  *
  * Such a row is CORRUPT, not a publication with unusual authority, and it is
  * refused in both directions. Refusing only the over-claim (Tier A asserting
@@ -469,14 +529,51 @@ function text(value: unknown): string | null {
  * silently reported as non-durable would understate authority a reviewer
  * actually granted — a quieter failure, but the same class of misreport.
  *
- * The flag is still read from the ROW rather than recomputed from the tier,
- * because publication deliberately records what was true when it was written so
- * a later tier-policy change cannot retroactively restate a past publication.
- * This check only asserts that the row is self-consistent under the policy that
- * exists today; it never rewrites the row's own claim.
+ * This resolves a real tension between two correct rules. The publication
+ * migration says `durable_authority` is "RECORDED rather than recomputed by
+ * readers" so "a later tier-policy change must not retroactively restate what a
+ * past publication claimed". The cross-check above says a row whose flag
+ * disagrees with the tier policy "cannot have been written by that policy" and
+ * is corrupt. Both hold — but only if "the policy" means the policy in force
+ * WHEN THE ROW WAS WRITTEN, not whatever policy the reader compiles with.
+ *
+ * Without the version key, the two rules collide the moment the policy changes:
+ * every historical row would suddenly read as corrupt, and the migration's
+ * promise that a past publication keeps its own claim would be broken by the
+ * reader rather than by any writer. Pinning the check to the row's own
+ * `contract_version` is what lets the flag be both trusted as history and
+ * validated as self-consistent.
+ *
+ * An UNKNOWN contract version fails closed in both directions. A row written by
+ * a future policy this reader does not implement cannot be judged — neither
+ * accepted at face value nor declared corrupt on the strength of a rule that was
+ * not in force. Refusing is the only truthful answer, and it is what keeps a
+ * forward-rolled writer from being silently misread by an older reader.
  */
-function durableAuthorityMatchesTier(tier: DecisionTier, durableAuthority: boolean): boolean {
-  return durableAuthority === (tier !== 'A');
+export const KNOWLEDGE_TIER_POLICY_VERSIONS: Record<string, (tier: DecisionTier) => boolean> = {
+  // v1: S5 keeps a Tier A mechanical choice out of durable decision authority;
+  // Tier B and C publications are project meaning and are durable.
+  'knowledge_publication/v1': (tier) => tier !== 'A',
+};
+
+/**
+ * Whether a stored row's `durable_authority` agrees with the policy that was in
+ * force under its own recorded contract version.
+ *
+ * Returns false for an unknown contract version, so an unrecognized policy is
+ * refused rather than validated against today's rules.
+ */
+export function durableAuthorityMatchesPolicy(
+  contractVersion: unknown,
+  tier: DecisionTier,
+  durableAuthority: boolean,
+): boolean {
+  if (typeof contractVersion !== 'string') return false;
+  const policy = Object.hasOwn(KNOWLEDGE_TIER_POLICY_VERSIONS, contractVersion)
+    ? KNOWLEDGE_TIER_POLICY_VERSIONS[contractVersion]
+    : undefined;
+  if (!policy) return false;
+  return durableAuthority === policy(tier);
 }
 
 /**
@@ -500,7 +597,22 @@ function interpret(facts: {
   governingDecisionId: string | null;
   tier: DecisionTier;
   assertionClass: AssertionClass;
+  lineageState: 'active' | 'superseded' | 'revoked';
 }): { usableState: UsableState; reason: ResolutionReason; authoritative: boolean } {
+  // 0. RETIREMENT OUTRANKS EVERYTHING. A record made historical by an immutable
+  //    lineage act is not a record with degraded freshness — it is a record that
+  //    is no longer the answer, and no later fact can restore it. `freshness.ts`
+  //    ranks lineage above every facet for the same reason; the resolver would
+  //    otherwise keep serving a superseded record as `current`, which would make
+  //    the retirement recorded and simultaneously ineffective on the one path a
+  //    consumer actually reads.
+  if (facts.lineageState === 'revoked') {
+    return { usableState: 'revoked', reason: 'record_revoked_by_lineage', authoritative: false };
+  }
+  if (facts.lineageState === 'superseded') {
+    return { usableState: 'superseded', reason: 'record_superseded_by_lineage', authoritative: false };
+  }
+
   // 1. Conflict. S1: simultaneously applicable meaning that cannot be
   //    reconciled deterministically fails closed.
   if (facts.conflictRelations > 0) {
@@ -609,6 +721,11 @@ export async function resolveCurrentKnowledge(
   // one-row anchor and must always return exactly one row.
   if (!row) return { ok: false, error: 'resolution_failed' };
 
+  // Project identity FIRST. When the pair does not name one project, the
+  // freshness CTEs below read a namespace the knowledge rows do not belong to,
+  // so `not_found` would be the wrong answer and `current` would be a dangerous
+  // one. The question is refused rather than answered from mixed scopes.
+  if (toCount(row.scope_found) === 0) return { ok: false, error: 'project_identity_mismatch' };
   if (toCount(row.record_found) === 0) return { ok: false, error: 'not_found' };
 
   // The identity was derived from the request, but the CONTEXT and KIND are
@@ -663,7 +780,12 @@ export async function resolveCurrentKnowledge(
   // Tier and durable_authority are not independent: publication derives the
   // second from the first. A row where they disagree was not written by that
   // policy and is corrupt, whichever way it disagrees.
-  if (!durableAuthorityMatchesTier(tier, row.durable_authority)) {
+  //
+  // Judged under the policy recorded on the ROW, not the one this reader was
+  // compiled with. An unknown contract version fails closed: a row written by a
+  // policy this reader does not implement can be neither trusted at face value
+  // nor declared corrupt on the strength of a rule that was not in force.
+  if (!durableAuthorityMatchesPolicy(row.contract_version, tier, row.durable_authority)) {
     return { ok: false, error: 'resolution_failed' };
   }
 
@@ -675,6 +797,30 @@ export async function resolveCurrentKnowledge(
     return { ok: false, error: 'dependency_state_missing' };
   }
 
+  // Durable retirement. NULL means no lineage act names this record, which is
+  // an ordinary active record and not a missing fact. Any value outside the
+  // closed set is corrupt durable state and fails closed rather than being
+  // silently read as active — the fail-OPEN direction, since it would serve a
+  // retired record as current.
+  const rawLineage = row.lineage_state === null || row.lineage_state === undefined
+    ? 'active'
+    : row.lineage_state;
+  if (rawLineage !== 'active' && rawLineage !== 'superseded' && rawLineage !== 'revoked') {
+    return { ok: false, error: 'resolution_failed' };
+  }
+
+  // The PERSISTED projection. NULL means no reconciliation pass has visited the
+  // record yet, which is not a degraded state — reporting it so would make every
+  // newly published record spuriously stale until a worker ran. A value outside
+  // the closed vocabulary is corrupt and fails closed.
+  const persistedFreshness = row.freshness_usable_state === null || row.freshness_usable_state === undefined
+    ? null
+    : row.freshness_usable_state;
+  if (persistedFreshness !== null
+    && !(USABLE_STATES as readonly unknown[]).includes(persistedFreshness)) {
+    return { ok: false, error: 'resolution_failed' };
+  }
+
   const verdict = interpret({
     conflictRelations: toCount(row.conflict_relations),
     edgeState: text(row.edge_state),
@@ -683,7 +829,24 @@ export async function resolveCurrentKnowledge(
     governingDecisionId,
     tier,
     assertionClass,
+    lineageState: rawLineage,
   });
+
+  // COMBINE, taking the WORSE of the two. Neither source is authoritative over
+  // the other: the projection sees derived composition staleness this statement
+  // cannot, while this statement sees live dependency state that may have moved
+  // since the last pass. Taking the worse is the only combination that cannot
+  // report a degraded record as healthy in either direction, and it ranks by the
+  // SAME ladder freshness.ts uses rather than a second copy of it.
+  //
+  // The resolver's own REASON is kept whenever it is the worse verdict; when the
+  // projection is worse, the reason is the projection's own closed code for that
+  // state, never invented prose.
+  const usableState = persistedFreshness !== null
+    && USABLE_STATE_SEVERITY[persistedFreshness as UsableState] > USABLE_STATE_SEVERITY[verdict.usableState]
+    ? persistedFreshness as UsableState
+    : verdict.usableState;
+  const authoritative = verdict.authoritative && usableState === verdict.usableState;
 
   const maxAdmitted = toCount(row.max_admitted_version);
   return {
@@ -708,12 +871,14 @@ export async function resolveCurrentKnowledge(
       assertionClass,
       statementDigest,
       sourceDigest,
-      usableState: verdict.usableState,
-      authoritative: verdict.authoritative,
+      usableState,
+      authoritative,
       // Anything that is not `current` blocks acceptance, the same rule
       // freshness.ts applies to its own projection.
-      blocksAcceptance: verdict.usableState !== 'current',
-      reason: verdict.reason,
+      blocksAcceptance: usableState !== 'current',
+      reason: usableState === verdict.usableState
+        ? verdict.reason
+        : 'persisted_freshness_degraded',
       unpublishedVersionsAhead: Math.max(0, maxAdmitted - versionNo),
       conflictRelationsDeclared: toCount(row.conflict_relations),
     },
@@ -771,10 +936,11 @@ export async function listKnowledgePublicationHistory(
         || !member(DECISION_TIERS, tier)
         || !member(ACTOR_CLEARANCES, clearance)
         || typeof row.durable_authority !== 'boolean'
-        // The same tier/durable_authority consistency the resolver requires.
-        // An audit trail is exactly where a row that could not have been
-        // written by the tier policy must not be presented as history.
-        || !durableAuthorityMatchesTier(tier, row.durable_authority)
+        // The same tier/durable_authority consistency the resolver requires,
+        // judged under the contract recorded on the row. An audit trail is
+        // exactly where a row that could not have been written by the policy it
+        // claims must not be presented as history.
+        || !durableAuthorityMatchesPolicy(row.contract_version, tier, row.durable_authority)
         || !reviewerId || !ID_RE.test(reviewerId)
         || !batchId || !ID_RE.test(batchId)
         || (row.governing_decision_id !== null && row.governing_decision_id !== undefined

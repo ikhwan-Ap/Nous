@@ -18,6 +18,7 @@ import {
   runEvidenceRecoveryOnce,
 } from '../lib/evidence/publication-worker.js';
 import { projectPendingKnowledgeEligibility } from '../lib/knowledge/eligible-worker.js';
+import { projectPendingKnowledgeFreshness } from '../lib/knowledge/reconciliation-worker.js';
 import { projectRoot } from '../lib/core/domain.js';
 import { normalizeProjectSlug } from '../lib/persistence/project-ensure.js';
 
@@ -40,7 +41,12 @@ export type LifecycleWorkerLane =
   // poison, which is exactly what merging them would produce.
   | 'evidence_publication'
   | 'evidence_recovery'
-  | 'knowledge';
+  | 'knowledge'
+  // K3 durable freshness. Separate from `knowledge` because they answer
+  // different questions and must be schedulable apart: `knowledge` admits NEW
+  // eligible work, while this lane recomputes what already-committed dependency
+  // state implies about records that are already durable. It ratifies nothing.
+  | 'knowledge_reconciliation';
 
 export type LifecycleWorkerDeps = {
   projectLifecycle: typeof projectPendingLifecycleEvents;
@@ -56,6 +62,7 @@ export type LifecycleWorkerDeps = {
   projectEvidencePublication: typeof runEvidencePublicationOnce;
   projectEvidenceRecovery: typeof runEvidenceRecoveryOnce;
   projectKnowledge: typeof projectPendingKnowledgeEligibility;
+  projectKnowledgeReconciliation: typeof projectPendingKnowledgeFreshness;
 };
 
 type LifecycleWorkerLaneResult = {
@@ -92,6 +99,7 @@ const DEFAULT_DEPS: LifecycleWorkerDeps = {
   projectEvidencePublication: runEvidencePublicationOnce,
   projectEvidenceRecovery: runEvidenceRecoveryOnce,
   projectKnowledge: projectPendingKnowledgeEligibility,
+  projectKnowledgeReconciliation: projectPendingKnowledgeFreshness,
 };
 const LANES: LifecycleWorkerLane[] = [
   'projection',
@@ -112,6 +120,21 @@ const LANES: LifecycleWorkerLane[] = [
   // Runs last: it consumes eligible events the promotion path emitted, so a
   // pass that just admitted evidence can enqueue it without waiting a cycle.
   'knowledge',
+  // K3, and AFTER `invalidation` on purpose. That lane is what marks a
+  // knowledge dependent `stale_requires_revalidation` when its governing
+  // decision moves; this one reads that verdict and persists what it implies
+  // about freshness. Running it earlier in the same pass would recompute
+  // against the PREVIOUS state and record a record as current microseconds
+  // before the invalidation lane staled it — exactly the window a consumer
+  // would read.
+  //
+  // The ordering is not merely a latency preference. Parent-summary staleness
+  // works by comparing the current composition against a PRESERVED baseline
+  // that only moves when the parent is regenerated, so a pass that captures a
+  // baseline before dependency state has settled writes a durable premise that
+  // later passes keep honoring. A mis-ordered lane is therefore not
+  // self-correcting on the next cycle.
+  'knowledge_reconciliation',
 ];
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 
@@ -156,9 +179,10 @@ export async function runLifecycleWorkerOnce(
     // payload janitor: the evidence destination is derived from it.
     || input.lane === 'evidence_publication'
     || input.lane === 'evidence_recovery'
-    // The knowledge lane resolves the slug to projects.id itself, so the slug
-    // — not the TEXT lifecycle id — is its required scope input.
-    || input.lane === 'knowledge';
+    // The knowledge lanes resolve the slug to projects.id themselves, so the
+    // slug — not the TEXT lifecycle id — is their required scope input.
+    || input.lane === 'knowledge'
+    || input.lane === 'knowledge_reconciliation';
   let registeredProjectSlug = '';
   if (needsSlug && input.registeredProjectSlug) {
     try {
@@ -365,6 +389,31 @@ export async function runLifecycleWorkerOnce(
           workUnits: result.ok ? result.workUnits : 0,
           ...(quarantined > 0 ? { quarantined } : {}),
         });
+      } else if (lane === 'knowledge_reconciliation') {
+        // K3: recompute durable freshness from already-committed dependency
+        // state. Same slug scope as the K1 lane, and for the same reason.
+        //
+        // This lane persists a derived projection ONLY. It ratifies nothing,
+        // publishes nothing, and accepts no alias: each of those needs a
+        // reviewer identity, and a scheduled worker minting one for itself is
+        // exactly the producer self-PASS the K3 CHECK constraints refuse.
+        const result = await deps.projectKnowledgeReconciliation({
+          databaseUrl: input.databaseUrl,
+          registeredProjectSlug,
+          limit,
+        });
+        // A record that reconciled to a non-current state is real progress, not
+        // a failure — but the pass must not read as clean when it just recorded
+        // that durable knowledge went stale.
+        const degradedCount = result.ok ? result.degraded : 0;
+        lanes.push({
+          lane,
+          status: !result.ok ? 'failed' : degradedCount > 0 ? 'degraded' : 'ok',
+          workUnits: result.ok ? result.workUnits : 0,
+          // A full batch means more rows are still unreconciled. Disclosed so a
+          // scheduler can drain rather than assume one pass settled the project.
+          ...(result.ok && result.truncated ? { halted: true } : {}),
+        });
       } else {
         const result = await deps.repairWorkspace({
           nousRoot: input.nousRoot,
@@ -429,10 +478,11 @@ export async function runLifecycleWorkerCli(
   }
   const lifecycleProjectId = env.NOUS_PROJECT_ID ?? '';
   const registeredProjectSlug = env.NOUS_PROJECT_SLUG ?? '';
-  // The knowledge lane needs only the registered slug: it resolves projects.id
-  // itself and never consumes the TEXT lifecycle id. Checked separately rather
-  // than folded into the condition below, which also demands a lifecycle id.
-  if (parsed.lane === 'knowledge' && !registeredProjectSlug) {
+  // The knowledge lanes need only the registered slug: they resolve projects.id
+  // themselves and never consume the TEXT lifecycle id. Checked separately
+  // rather than folded into the condition below, which also demands a
+  // lifecycle id.
+  if ((parsed.lane === 'knowledge' || parsed.lane === 'knowledge_reconciliation') && !registeredProjectSlug) {
     return {
       exitCode: 1,
       stdout: '{"ok":false,"error":"invalid_worker_input","lanes":[]}\n',

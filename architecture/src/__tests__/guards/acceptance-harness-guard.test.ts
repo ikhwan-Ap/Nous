@@ -399,8 +399,29 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   //     been refused as cyclic would succeed.
   // No third slot is added for the dependency graph: K3-B writes into E5's
   // existing decision_dependency_edges rather than creating a second graph.
+  //
+  // 32 as of 2026-09-07_knowledge_lineage_alias_freshness.sql, which CREATEs
+  // three tables. THREE slots because they are three identities with three
+  // distinct failure modes, and in each case the QUIET failure is the dangerous
+  // one — a missing table that leaves the lane reporting success:
+  //   * knowledge_lineage_edges is the append-only act that RETIRES a record.
+  //     Its loud failure is the persistence statement's revival CTE dying on the
+  //     first plan. Its quiet consequence is worse: without it `superseded` and
+  //     `revoked` are unreachable, so every retired record keeps resolving as
+  //     current authority forever and nothing in the system disagrees.
+  //   * knowledge_aliases carries the scoped versioned lookup vocabulary AND the
+  //     partial unique index that makes an ambiguous accepted alias a database
+  //     refusal. Its absence would silently remove that refusal rather than fail
+  //     loudly — ambiguity would resolve to whichever row was read first.
+  //   * knowledge_freshness_state is the durable four-facet projection and the
+  //     parent-summary composition watermark. This is the quietest of the three:
+  //     a reconciliation pass would complete, report a count, and persist
+  //     nothing, leaving every stale parent summary reading as current.
+  // Still no slot for a second dependency graph or a reconciliation cursor:
+  // K3-F READS E5's existing decision_dependency_edges and resumes from the
+  // reconciled_at watermark on the state row it already maintains.
   assert.ok(
-    APPLIED_SCHEMA_MANIFEST.tables.length <= 29,
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 32,
     `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
   );
   // These tables are migration-created and transaction-critical; naming them
