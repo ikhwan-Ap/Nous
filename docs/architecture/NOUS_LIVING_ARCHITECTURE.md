@@ -1,6 +1,6 @@
 # Nous — Living Architecture
 
-Status: living reference, matches `NOUS_LIVING_PRD.md` v0.7 and `NOUS_DEFINITION_OF_DONE.md` v0.7. Canonical detail specifications:
+Status: living reference at checkpoint `be9a784`, matching `NOUS_LIVING_PRD.md` v0.9 and `NOUS_DEFINITION_OF_DONE.md` v1.0. Canonical detail specifications:
 - Multi-project continuity, workspace boundaries, outage, and worker scheduling: [`NOUS_MULTI_PROJECT_CONTINUITY.md`](./NOUS_MULTI_PROJECT_CONTINUITY.md)
 - Evidence deduplication, claim anchors, authority, confidentiality, invalidation, and supersession: [`NOUS_EVIDENCE_SPEC.md`](./NOUS_EVIDENCE_SPEC.md)
 - Multi-project mission interpretation, typed knowledge identity/granularity/freshness, and decision authority: [`NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](./NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md)
@@ -36,11 +36,14 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   │     graphify_publication → publish bundle, reconcile annotations, advance cursor
   │     orientation_projection → bounded file projection for adapter startup delivery
   │     main_resume   → current bounded resume slice published to projection
+  │     evidence_publication → finalize verified bodies against the reservation authority
+  │     evidence_recovery    → republish only from its own verified digest-addressed stage
+  │     knowledge            → K1 eligibility projected from promoted evidence events
+  │     knowledge_reconciliation → K3 freshness recomputed from state invalidation wrote
   │     Achievement is not a worker lane: atomic core exists; trusted candidate producer still blocked.
+  │     Neither knowledge lane publishes, ratifies, persists lineage, nor accepts an alias.
   │
   │     Target lanes pending implementation/acceptance:
-  │     evidence publication/recovery → immutable bodies + metadata authority
-  │     knowledge reconciliation      → typed project knowledge + drift
   │     context compilation/cache     → orientation/task/expansion capsules
   │
   ├─► Orchestration flow:
@@ -98,6 +101,20 @@ The runtime currently exposes 12 logical contracts from `architecture/src/mcp/fa
 
 Caller arguments **cannot** select trust, audience, or approval. Trusted startup selects only the neutral audience catalog.
 
+## Advisory verdicts, enforced policy
+
+`authorize_action` classifies; it does not enforce. Every classifying response carries `AUTHORIZE_ACTION_ADVISORY` (`mcp/facades/authorize-action.ts`), which declares `authoritative: false`, names `host_permission_system` as the enforcement authority and `pm` as the approval authority, and is metadata that never participates in computing a verdict. A high-risk classification does not block a host tool call — the host permission system does that, and PM owns approval.
+
+The advisory object is frozen because it is shared **by reference** with every response: without the freeze, one consumer mutating the advisory it was handed would rewrite the enforcement and approval framing of every later verdict the facade returned.
+
+The one refusal Nous does enforce is on its own mutating contract surface, and that policy is immutable at runtime rather than only in the type system (`mcp/facades/policy.ts`, hardened at `0306c42`):
+
+- `MODE_EFFECTS` is deep-frozen — the outer facade map and every per-facade mode map. `as const` is compile-time only, and the table is exported, so an importer could otherwise downgrade a mutating mode to `read` and walk past the PM approval gate.
+- The derived allowed-mode arrays are frozen, so an importer cannot `push('wipe')` an undeclared mode into the gate `authorizeNeutralFacadeCall` consults.
+- `NEUTRAL_APPROVABLE_OPERATIONS` does not alias the private set at all. Shadowing `add`/`delete`/`clear` would be insufficient, because a `Set` keeps contents in internal slots and `Set.prototype.add.call(exported, x)` reaches through any own-property shadow. The export is a view owning no `Set` internal slots: prototype mutators throw, while `has`, `size`, and iteration read a private copy. That prevents minting an approval key a trusted startup grant would honour, and prevents dropping a real one.
+
+Because the approvable-operation keys, allowed modes, and protected-operation lookup are all derived from the one effect declaration, a mutating mode cannot be introduced without also introducing its approval key.
+
 ## Orchestrate: validation-only
 
 The `orchestrate` facade (`lib/orchestration/plan-provider.ts`) validates a host-supplied plan against `validateOrchestrationPlan`: task DAG (no cycles, up to 100 tasks, declared capabilities), isolation mode (`none` or `worktree`, host-owned), review policy, stop conditions. It returns the validated, deep-copied plan. The host owns execution; Nous validates structure.
@@ -132,6 +149,8 @@ Fresh start remains available with no usable checkpoint. On Continue, the select
 
 Graphify (`architecture/src/lib/integrations/graphify.ts`, `@sentropic/graphify@0.15.0` pinned exactly as devDependency) produces replaceable code-structure graphs. Annotation persistence, `graphify_schedule` prepare, `graphify_publication` reconcile, and digest-bound hint reads exist with unit tests; isolated PostgreSQL covers publication/reconciliation. That is implemented/tested code, not a closed release/acceptance gate. Do not use master-plan lane IDs as Graphify slice names. Polyglot-profile acceptance and remaining D8 proof (including capsule consumption of digest-bound hints after the deleted task-capsule builder, plus native/integrated host proof) remain open. Published annotations yield bounded node/path/digest hints only — never the raw graph body — and Nous never builds a task capsule from them. `mayTreatAsPassProof` is always `false`. Missing or stale graphs degrade structure hints without blocking live `repo_*` verification.
 
+View-DTO alignment now includes exact node/edge omission counts (`bbe3db6`), backend-aligned freshness vocabulary (`9e61172`), bounded neighborhood focus (`3cf2233`), and producer-schema field mapping (`be9a784`) for `source_file`, `node_type`/`file_type`, and `relation`; the broader D8 acceptance gate remains open. Graphify community support is **partial, not complete**: `communities` is declared in the backend/frontend status types and rendered as a stat row, but the status reader does not populate it and the prepare worker passes `toJson` an empty communities object, so production community population and drill-down remain open.
+
 ## Main resume today; deterministic context compiler target
 
 The current deterministic worker (`architecture/src/lib/lifecycle/main-resume-worker.ts`) derives bounded resume input from projected authority: active plan/task, blockers, active decisions (max 3), latest checkpoint, freshness warnings, and next safe action. The renderer (`architecture/src/lib/context/resume-renderer.ts`) produces a capped capsule (1500 tokens max) with priority-aware shrink, secret redaction before text and digest, and a once-per-digest claim guard (256 digests/scope, bounded scope count). Publication (`architecture/src/lib/lifecycle/main-resume-publication.ts`) binds project, rendered digest, source-state digest, and renderer version (`8`). Delivery is tracked in `main_resume_deliveries` for exactly-once per `(project, session, digest)`.
@@ -139,6 +158,19 @@ The current deterministic worker (`architecture/src/lib/lifecycle/main-resume-wo
 This is the accepted current slice, not the complete target compiler. The target remains pending implementation and adds three deterministic purposes—small `orientation`, frozen `task`, and capped on-demand `expansion`—selected from exact project/task/checkpoint identities and typed dependencies. It preserves decision, normative/descriptive knowledge, evidence, implementation observation, Graphify hint, and continuity labels rather than flattening them. Mandatory project/task/acceptance/blocker/scope/conflict context never silently truncates; overflow fails closed and requires task split or explicit continuation. Live repository/runtime/compiler/tests remain final for current-code claims.
 
 Compiled results are rebuildable projections. The target cache is L1 bounded in-process LRU/promise deduplication plus L2 bounded PostgreSQL compiled payload keyed by lowercase SHA-256 over project, binding generation, purpose, task/checkpoint/capsule, exact selected identities/versions/digests, source-state digest, compiler/renderer/schema versions, and limits profile. Any dependency/generation/version change misses naturally. Cache is never authority, cannot survive an authority outage as executable context, and has no Redis, filesystem payload cache, or provider/model tokenizer dependency.
+
+There is **no task-capsule builder** in the tree. The former module was deleted after a caller audit found no production admission path, and no replacement may be added: a future task-context contract requires a real host-produced identity that Nous can verify, never one Nous invents and then validates against itself.
+
+## K4 knowledge consumption: built, and not yet reachable
+
+Four K4 slices are integrated at `8117e23`, and the honest summary is that the *shape* is proven while the *path* is not connected.
+
+- **Truth resolution** (`lib/knowledge/truth-resolution.ts`, `27255cb`) returns the closed outcome set — `answered`, `qualified`, `drift`, `conflict`, `unknown`, `unavailable` — with provenance, on top of `resolveCurrentKnowledge`.
+- **Bounded overview** (`lib/knowledge/knowledge-overview.ts`, `998e91e`) is a pure projection with item and byte caps that reports its own truncation reason (`item_cap` or `byte_cap`).
+- **Monotone mission guidance** (`lib/tools/mission-classifier.ts`, `c1838fb`) is a one-way ratchet. The optional advisory derived from validated knowledge carries no verdict, permission, identity, or raw body; its risk vocabulary is `elevated` or `unspecified`, with deliberately no value meaning "safer"; extra fields are rejected so a caller cannot smuggle a verdict or activation flag; and an unranked verdict is treated as maximally restrictive rather than ranked below `ALLOW`. It may raise the floor to `NEEDS_PM_ACTIVATION` and may never lower a verdict, clear an activation, change a category, or reach `BLOCKED`.
+- **SessionStart aggregate projection** (`lib/lifecycle/orientation-projection-worker.ts` and `lib/integrations/session-start-orientation.ts`, `8117e23`) has the worker accept an already-built overview rather than resolve one, validate its project binding against the manifest and its key set exactly, and publish counts plus one attention word and a digest — never a record identity, statement, label, local key, or path. A malformed overview is refused with the single opaque `orientation_knowledge_overview_invalid`, and the worker publishes nothing rather than emitting numbers that describe no real overview. The hook reads two already-published files: it resolves nothing, opens no database, builds no overview, and calls no model. The hook-side vocabularies are duplicated on purpose to keep the knowledge graph out of a per-session-start process, and the suite imports the producer to assert list equality in both directions so drift fails a test before it ships.
+
+**The ceiling:** `buildKnowledgeOverview` has no production caller, and the `orientation_projection` lane does not pass `knowledgeOverview`, so every production manifest carries `null` and the delivered orientation shows no knowledge summary. The mission advisory has no production caller either. Task-capsule retrieval, representative-corpus proof, and measured activation thresholds are unbuilt. Nothing in K4 is default-on, and K4 is not complete.
 
 ## Evidence, knowledge, and decision target laws
 
@@ -172,6 +204,6 @@ Evidence is stored as bounded metadata plus contained pointers (`nous://`, `arti
 - Entry: `scripts/acceptance/run-acceptance.ts` — orchestrator that applies `architecture/db/migrations/` in filename order, then runs integration suites.
 - Guard: `scripts/acceptance/guard.ts` — requires `NOUS_ACCEPTANCE_DATABASE_URL` to resolve to exactly `127.0.0.1:55433/nous_acceptance` (`localhost` and `::1` are rejected) and to differ from `NOUS_DATABASE_URL` and `NOUS_WORKER_DATABASE_URL`. A missing migration file is a hard abort.
 - Disposable PG: `scripts/acceptance/local-pg.ts` — loopback port 55433, creates and destroys a temp data directory.
-- Suites (18 total, reported with provenance, never flattened): 11 PostgreSQL (artifact-promotion, orchestration-submissions, main-resume-delivery, Graphify publication/reconciliation, browser-task concurrency, orientation-projection, artifact-expiry-scope, artifact-version-lineage, artifact-run-receipt, decision-invalidation-visibility, ledger-worker-visibility) + 7 logic (memory-hybrid, lifecycle-event-persistence, orchestration-submissions, host-event-projector, decision-invalidation-worker, lifecycle-achievement, milestone-worker). PostgreSQL counts never include logic suites.
-- Full: canonical `npm test` package script runs the maintained architecture guards/tests (and any frontend suites owned by that package script); the real-PG acceptance harness remains separate. Do not claim frontend discovery before #327 finishes.
+- Suites (30 registered at `8117e23`, reported with provenance, never flattened): 23 PostgreSQL (artifact-promotion, orchestration-submissions, main-resume-delivery, Graphify publication/reconciliation, browser-task concurrency, orientation-projection, artifact-expiry-scope, artifact-version-lineage, artifact-correction-lineage, artifact-run-receipt, evidence-binding-promotion, decision-invalidation-visibility, ledger-worker-visibility, knowledge-job-persistence, knowledge-capsule-identity, evidence-publication-persistence, host-control-executions, evidence-publication-worker, knowledge-eligible-event, knowledge-canonical-identity, knowledge-publication, knowledge-resolution, knowledge-parent-lifecycle) + 7 logic (memory-hybrid, lifecycle-event-persistence, orchestration-submissions, host-event-projector, decision-invalidation-worker, lifecycle-achievement, milestone-worker). PostgreSQL counts never include logic suites, and a logic-only `--suites` selection is refused as database evidence with `postgres_suites_required`. The tree carries 38 migrations; any older aggregate suite/migration count in historical prose is superseded by these numbers.
+- Full: canonical `npm test` package script runs the maintained architecture guards/tests plus the `src/lib` and `src/pages` frontend suites named in that script; the real-PG acceptance harness remains separate.
 - No GitHub Actions or Docker acceptance is required; verification completes locally before push.
