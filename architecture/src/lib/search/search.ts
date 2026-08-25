@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { extname, join, relative } from 'path';
 import { isMarkdownRetrievalBlocked } from './md-index.js';
+import { RETRIEVAL_TRAVERSAL, SEARCH_TOKENIZATION, SNIPPET_SIZING, TERM_VARIANT_MORPHOLOGY } from './search-config.js';
 
 export type TrustLabel = 'canonical' | 'code' | 'curated' | 'governance' | 'reference' | 'unverified';
 
@@ -55,7 +56,7 @@ export function searchSourcesForTopic(opts: SearchOptions, topic: SearchTopic): 
   return [];
 }
 
-const CODE_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.prisma', '.sql', '.json', '.php'] as const;
+const CODE_EXTENSIONS = RETRIEVAL_TRAVERSAL.codeExtensions;
 
 export function codeSearchSources(opts: SearchOptions): SearchSource[] {
   return [{
@@ -63,13 +64,13 @@ export function codeSearchSources(opts: SearchOptions): SearchSource[] {
     trust: 'code',
     root: opts.monorepoRoot,
     extensions: CODE_EXTENSIONS,
-    maxDepth: 6,
-    maxFileSize: 400_000,
+    maxDepth: RETRIEVAL_TRAVERSAL.codeMaxDepth,
+    maxFileSize: RETRIEVAL_TRAVERSAL.codeMaxFileSize,
     domain: 'project',
   }];
 }
 
-const SKIP_DIRS = new Set(['node_modules', '.git', 'archive', '__tests__', 'generated', '.next', 'dist', 'build', 'coverage', 'logs']);
+const SKIP_DIRS = new Set<string>(RETRIEVAL_TRAVERSAL.skipDirectories);
 
 const TRUST_RANK: Record<TrustLabel, number> = {
   canonical: 6,
@@ -114,16 +115,10 @@ function walk(root: string, depth: number, max: number, extensions: readonly str
   return out;
 }
 
-const STOPWORDS = new Set([
-  'review', 'cek', 'check', 'audit', 'status', 'lihat', 'tolong', 'bantu', 'saya', 'kamu', 'nous',
-  'yang', 'untuk', 'dari', 'dengan', 'apa', 'apakah', 'gimana', 'bagaimana', 'tentang', 'terkait',
-  'dong', 'nih', 'sih', 'aja', 'kah', 'and', 'the', 'for', 'with', 'about', 'this', 'that',
-  'mau', 'ingin', 'pengin', 'coba', 'kasih', 'berikan', 'jelaskan', 'ringkas', 'detail',
-  'ada', 'saat', 'ini', 'itu', 'belum', 'sudah', 'sekarang', 'current', 'currently', 'now', 'aktif', 'active',
-]);
+const STOPWORDS = new Set<string>(SEARCH_TOKENIZATION.stopwords);
 
 function tokens(text: string): string[] {
-  return text.toLowerCase().replace(/[^a-z0-9_\-/. ]+/g, ' ').split(/\s+/).filter((token) => token.length >= 3 && token.length <= 40 && !STOPWORDS.has(token));
+  return text.toLowerCase().replace(/[^a-z0-9_\-/. ]+/g, ' ').split(/\s+/).filter((token) => token.length >= SEARCH_TOKENIZATION.minTokenLength && token.length <= SEARCH_TOKENIZATION.maxTokenLength && !STOPWORDS.has(token));
 }
 
 function uniqueTokens(text: string): string[] {
@@ -139,11 +134,11 @@ function normalizeSnippet(text: string): string {
     .trim();
 }
 
-function snippetFor(content: string, terms: string[], maxChars = 340): string {
+function snippetFor(content: string, terms: string[], maxChars = SNIPPET_SIZING.defaultMaxChars): string {
   const lower = content.toLowerCase();
   const expanded = [...new Set(terms.flatMap(termVariants))];
-  const before = Math.min(240, Math.floor(maxChars * 0.35));
-  const after = Math.max(220, maxChars - before);
+  const before = Math.min(SNIPPET_SIZING.maxCharsBeforeMatch, Math.floor(maxChars * SNIPPET_SIZING.beforeRatio));
+  const after = Math.max(SNIPPET_SIZING.minCharsAfterMatch, maxChars - before);
   let best: { idx: number; score: number } | null = null;
   for (const term of expanded) {
     let idx = lower.indexOf(term.toLowerCase());
@@ -167,37 +162,35 @@ function snippetFor(content: string, terms: string[], maxChars = 340): string {
 function termVariants(term: string): string[] {
   const out = new Set<string>([term]);
   const stems: string[] = [];
-  if (term.length > 5) {
-    if (term.endsWith('nya')) stems.push(term.slice(0, -3));
-    if (term.endsWith('kan')) stems.push(term.slice(0, -3));
-    if (term.endsWith('ing')) stems.push(term.slice(0, -3));
-    if (term.endsWith('ed')) stems.push(term.slice(0, -2));
-    if (term.endsWith('an')) stems.push(term.slice(0, -2));
-    if (term.endsWith('er')) stems.push(term.slice(0, -2));
-    if (term.endsWith('s')) stems.push(term.slice(0, -1));
+  // Suffix order is significant: it fixes the order of `expanded`, which decides
+  // first-wins ties when picking the best snippet window.
+  if (term.length > TERM_VARIANT_MORPHOLOGY.minSuffixTermLength) {
+    for (const suffix of TERM_VARIANT_MORPHOLOGY.suffixes) {
+      if (term.endsWith(suffix)) stems.push(term.slice(0, -suffix.length));
+    }
   }
   // Conservative Indonesian prefix stripping (only for longer tokens to avoid false roots).
-  if (term.length >= 6) {
-    for (const prefix of ['meng', 'meny', 'mem', 'men', 'me', 'ber', 'di', 'peng', 'pen', 'pe', 'ter', 'ke', 'se']) {
+  if (term.length >= TERM_VARIANT_MORPHOLOGY.minPrefixTermLength) {
+    for (const prefix of TERM_VARIANT_MORPHOLOGY.prefixes) {
       if (term.startsWith(prefix)) {
         const root = term.slice(prefix.length);
-        if (root.length >= 4) stems.push(root);
+        if (root.length >= TERM_VARIANT_MORPHOLOGY.minPrefixRootLength) stems.push(root);
       }
     }
   }
-  for (const stem of stems) if (stem.length >= 4) out.add(stem);
+  for (const stem of stems) if (stem.length >= TERM_VARIANT_MORPHOLOGY.minStemLength) out.add(stem);
   return [...out];
 }
 
 export function searchSources(query: string, sources: SearchSource[], limit = 8): SearchHit[] {
-  const terms = uniqueTokens(query).slice(0, 12);
+  const terms = uniqueTokens(query).slice(0, SEARCH_TOKENIZATION.maxQueryTerms);
   if (!terms.length) return [];
   const expanded = terms.flatMap(termVariants);
   const byPath = new Map<string, SearchHit>();
   for (const source of sources) {
-    const extensions = source.extensions ?? ['.md'];
-    const maxFileSize = source.maxFileSize ?? 200_000;
-    const files = walk(source.root, 0, source.maxDepth ?? 4, extensions, maxFileSize);
+    const extensions = source.extensions ?? RETRIEVAL_TRAVERSAL.defaultExtensions;
+    const maxFileSize = source.maxFileSize ?? RETRIEVAL_TRAVERSAL.defaultMaxFileSize;
+    const files = walk(source.root, 0, source.maxDepth ?? RETRIEVAL_TRAVERSAL.defaultMaxDepth, extensions, maxFileSize);
     for (const filePath of files) {
       if (source.label === 'project_nous_promoted_evidence' && !isPromotedEvidencePath(filePath)) continue;
       let content = '';
