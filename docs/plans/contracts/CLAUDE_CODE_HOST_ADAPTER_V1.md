@@ -54,7 +54,6 @@ Per the master plan, host fields not guaranteed by Claude Code must be Nous-gene
 | `UserPromptSubmit` | Duplicates transcript; raw text |
 | `Notification` | Host-native; no lifecycle value |
 | `PreToolUse` (general) | No timing requirement for V1 |
-| `PreToolUse` (Omni exception) | Reserved for approved Omni command class only |
 | Raw `tool_response`/`tool_result` | May contain secrets, large diffs, PII |
 | `transcript_path` contents | Host-owned; pointer only |
 | `PermissionRequest`/`PermissionDenied` | Host permission decisions |

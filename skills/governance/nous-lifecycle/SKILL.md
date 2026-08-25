@@ -33,7 +33,7 @@ Do not create a second implementation plan. Use the active `projects/<slug>/nous
 | Channel | Owns | Never owns |
 | --- | --- | --- |
 | Skill | Procedure, work-shape selection, active plan/task/capsule | Runtime authority or execution |
-| Hook | Fast, bounded, redacted host facts | LLM, Graphify, Omni, achievement, retention |
+| Hook | Fast, bounded, redacted host facts | LLM, Graphify, achievement, retention |
 | MCP | Explicit data/control boundary | Autonomous agent loop |
 | Worker | Deterministic projection, invalidation, milestones, retention | PM decisions or host permissions |
 | PostgreSQL | Event ledger and lifecycle projections | Raw transcripts, prompts, stdout/stderr |
@@ -57,7 +57,7 @@ Legacy branded tools are compatibility-only behind an explicitly selected legacy
 7. **Submit facts.** A subagent returns bounded structured facts or `needs_context`. Only the trusted host adapter uses `submit_result`; it never submits a transcript or marks achievement.
 8. **Observe.** Hooks append bounded redacted events. Use `job_status` for polling; progress percentages are not completion proof.
 9. **Project.** Deterministic workers advance lifecycle state, invalidation, workspace projection, milestones, and retention. Do not manually move plans to `achieved/` or promote continuity memory.
-10. **Close honestly.** Acceptance closes only from current deterministic evidence with no blocker or open approval. `answer_guard`, Graphify, memory, and Omni cannot close acceptance.
+10. **Close honestly.** Acceptance closes only from current deterministic evidence with no blocker or open approval. `answer_guard`, Graphify, and memory cannot close acceptance.
 
 ## Context and result boundaries
 
@@ -66,12 +66,11 @@ Legacy branded tools are compatibility-only behind an explicitly selected legacy
 - Reject stale plan version, generation, lease epoch, capsule digest, dependency fingerprint, or out-of-scope results.
 - Store summaries, digests, and pointers—not raw source bodies, prompts, transcripts, stdout/stderr, credentials, or hidden reasoning.
 
-## Memory, Graphify, and Omni
+## Memory and Graphify
 
 - Meaningful lifecycle transitions may create one bounded milestone record. Routine reads, polls, grep, and unchanged state create none.
 - A checkpoint is a new provenance-bound record. Recall still requires live revalidation.
 - Graphify owns replaceable source structure. Lifecycle annotations stay in PostgreSQL and remain hints.
-- Omni is an optional disabled leaf-worker experiment, not a hook or MCP tool. Raw output stays authoritative; any missing required signal rejects distilled output. Never run `omni init`.
 
 ## Failure posture
 

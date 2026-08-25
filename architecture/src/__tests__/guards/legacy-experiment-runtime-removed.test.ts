@@ -79,6 +79,8 @@ const SOURCE_ROOTS = ['architecture/src', 'src'];
 
 /** The only non-runnable source-level compatibility and negative guard residuals. */
 const ALLOWED_OMNI_SOURCE_RESIDUALS = [
+  // Negative guard over the docs/skills surface; names the brand as its subject.
+  'architecture/src/__tests__/guards/legacy-branding-docs-removed.test.ts',
   'architecture/src/__tests__/guards/legacy-conversational-runtime-removed.test.ts',
   'architecture/src/__tests__/guards/legacy-experiment-runtime-removed.test.ts',
   'architecture/src/__tests__/guards/legacy-product-intelligence-removed.test.ts',

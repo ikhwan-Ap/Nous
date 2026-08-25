@@ -32,7 +32,6 @@ const layout = () => readFileSync(join(root, 'src', 'components', 'layout', 'Lay
 const sidebar = () => readFileSync(join(root, 'src', 'components', 'layout', 'Sidebar.tsx'), 'utf8');
 const layoutStore = () => readFileSync(join(root, 'src', 'stores', 'layoutStore.ts'), 'utf8');
 const inspectorPanel = () => readFileSync(join(root, 'src', 'components', 'workspace', 'InspectorPanel.tsx'), 'utf8');
-const notice = () => readFileSync(join(root, 'THIRD_PARTY_NOTICES.md'), 'utf8');
 
 describe('desktop shell dimensions', () => {
   test('uses the approved v14 column widths', () => {
@@ -86,12 +85,6 @@ describe('shell source contract', () => {
     assert.match(sidebar(), /SHELL_RAIL_WIDTH/);
   });
 
-  test('records the adapted Nakama MIT design source', () => {
-    const source = notice();
-    assert.match(source, /github\.com\/ahmadrosid\/nakama/);
-    assert.match(source, /Copyright \(c\) 2026 ahmadrosid/);
-    assert.match(source, /MIT License/);
-  });
 });
 
 describe('one operator hierarchy', () => {

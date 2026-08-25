@@ -54,4 +54,4 @@ The legacy `NOUS_MEMORY_AUTO_HOOK` post-tool writer is default-off compatibility
 
 ## Never persist
 
-Raw prompts, transcripts, stdout/stderr, source bodies, credentials, model hidden reasoning, full tool JSON, Graphify graph bodies, or Omni SQLite/output bodies.
+Raw prompts, transcripts, stdout/stderr, source bodies, credentials, model hidden reasoning, full tool JSON, or Graphify graph bodies.
