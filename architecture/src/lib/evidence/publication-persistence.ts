@@ -96,25 +96,58 @@ function validBody(digest: unknown, sizeBytes: unknown): boolean {
  * core was proven against, and a caller that must distinguish "empty" from
  * "broken" opts into this one instead.
  */
-export async function listUnfinalizedStrict(
+/** Rows any single unfinalized listing will return. The backlog may exceed it. */
+export const EVIDENCE_UNFINALIZED_LIST_LIMIT = 200;
+
+export type EvidenceUnfinalizedPage = {
+  reservations: Array<Extract<EvidenceReservation, { ok: true }>>;
+  /**
+   * True only when this page is the WHOLE reserved backlog for the project.
+   *
+   * A caller that derives a negative fact — "this digest is not reserved,
+   * therefore nothing needs its source bytes" — is only entitled to do so when
+   * this is true. A bounded page is a sample, and absence from a sample proves
+   * nothing.
+   */
+  complete: boolean;
+};
+
+/**
+ * One bounded page of unfinalized reservations, WITH an honest completeness
+ * flag.
+ *
+ * WHY `LIMIT n + 1`. Completeness cannot be inferred from `rows.length === n`:
+ * a backlog of exactly `n` and a backlog of `n + 5` both fill the page, so that
+ * test reports truncation for an exactly-full page that is in fact complete.
+ * That false negative is not harmless — it would permanently disable durable
+ * stage reclamation for any project that happens to sit on exactly the cap.
+ * Fetching one extra row makes the distinction exact and costs one row: if the
+ * extra row comes back the backlog is genuinely larger, and the extra row is
+ * dropped so callers still receive at most `EVIDENCE_UNFINALIZED_LIST_LIMIT`.
+ *
+ * Deliberately unguarded: a driver error propagates to the caller instead of
+ * becoming an empty backlog.
+ */
+export async function listUnfinalizedPage(
   client: QueryClient,
   projectId: string,
-): Promise<Array<Extract<EvidenceReservation, { ok: true }>>> {
+): Promise<EvidenceUnfinalizedPage> {
   if (typeof projectId !== 'string' || !ID_RE.test(projectId)) {
     throw new Error('invalid_project_identity');
   }
-  // Deliberately unguarded: a driver error propagates to the caller instead of
-  // becoming an empty backlog.
   const result = await client.query(
     `SELECT id, project_id, operation_id, digest, size_bytes
        FROM evidence_publication_reservations
       WHERE project_id = $1 AND state = 'reserved'
       ORDER BY created_at, id
-      LIMIT 200`,
-    [projectId],
+      LIMIT $2`,
+    [projectId, EVIDENCE_UNFINALIZED_LIST_LIMIT + 1],
   );
+  const rows = result.rows ?? [];
+  const complete = rows.length <= EVIDENCE_UNFINALIZED_LIST_LIMIT;
   const reservations: Array<Extract<EvidenceReservation, { ok: true }>> = [];
-  for (const row of result.rows ?? []) {
+  // The probe row is never handed out; it only answers "is there more?".
+  for (const row of rows.slice(0, EVIDENCE_UNFINALIZED_LIST_LIMIT)) {
     const sizeBytes = toSizeBytes(row.size_bytes);
     if (sizeBytes === null || typeof row.digest !== 'string' || !DIGEST_RE.test(row.digest)) continue;
     reservations.push({
@@ -127,7 +160,14 @@ export async function listUnfinalizedStrict(
       deduped: false,
     });
   }
-  return reservations;
+  return { reservations, complete };
+}
+
+export async function listUnfinalizedStrict(
+  client: QueryClient,
+  projectId: string,
+): Promise<Array<Extract<EvidenceReservation, { ok: true }>>> {
+  return (await listUnfinalizedPage(client, projectId)).reservations;
 }
 
 /**
