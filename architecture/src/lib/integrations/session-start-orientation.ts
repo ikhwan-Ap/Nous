@@ -20,6 +20,58 @@ export const MAX_NEXT_SAFE_ACTION_CHARS = 500;
 
 export type OrientationState = 'active' | 'blocked' | 'unknown';
 
+/**
+ * K4 — the bounded knowledge overview summary this hook is allowed to deliver.
+ *
+ * `NOUS_DEFINITION_OF_DONE.md` K4 requires adapter startup delivery to inject
+ * "only a precomputed bounded orientation projection" that performs "no evidence
+ * scan, Graphify build, distillation, or model call". This hook therefore reads
+ * two already-published files and validates them. It resolves nothing, opens no
+ * database, builds no overview, and calls no model — the summary below was
+ * computed by the orientation projection worker long before this process
+ * started, and the bytes actually delivered are the worker's own markdown.
+ *
+ * THE VOCABULARIES ARE DUPLICATED ON PURPOSE
+ *
+ * Importing the producer would drag the knowledge resolution graph into a hook
+ * that runs on every session start, to validate four closed words. The copies
+ * are only safe while something proves they are equal, and the suite does
+ * exactly that: it imports the producer in the TEST, where cost is irrelevant,
+ * and asserts list equality both ways. A drift fails a test before it ships.
+ */
+export const ORIENTATION_KNOWLEDGE_CONTRACT = 'knowledge_overview/v1' as const;
+
+export const ORIENTATION_KNOWLEDGE_ATTENTION_STATES = ['none', 'review', 'reconcile', 'blocked'] as const;
+export type OrientationKnowledgeAttention = (typeof ORIENTATION_KNOWLEDGE_ATTENTION_STATES)[number];
+
+export const ORIENTATION_KNOWLEDGE_TRUNCATION_REASONS = ['item_cap', 'byte_cap'] as const;
+export type OrientationKnowledgeTruncationReason = (typeof ORIENTATION_KNOWLEDGE_TRUNCATION_REASONS)[number];
+
+/** The EXACT accepted surface, frozen. Asserted both ways by the suite. */
+export const ORIENTATION_KNOWLEDGE_SUMMARY_KEYS = [
+  'contractVersion', 'projectId', 'attention',
+  'consideredCount', 'authoritativeCount', 'degradedCount',
+  'truncated', 'truncationReason', 'overviewDigest',
+] as const;
+export type OrientationKnowledgeSummaryKey = (typeof ORIENTATION_KNOWLEDGE_SUMMARY_KEYS)[number];
+
+/**
+ * Counts, one attention word, and a digest. No record identity, no statement,
+ * no label, no local key, no path — a startup surface carries how much and how
+ * bad, never what the project says.
+ */
+export type OrientationKnowledgeSummary = {
+  contractVersion: typeof ORIENTATION_KNOWLEDGE_CONTRACT;
+  projectId: string;
+  attention: OrientationKnowledgeAttention;
+  consideredCount: number;
+  authoritativeCount: number;
+  degradedCount: number;
+  truncated: boolean;
+  truncationReason: OrientationKnowledgeTruncationReason | null;
+  overviewDigest: string;
+};
+
 export type OrientationManifest = {
   schemaVersion: 'nous-orientation/v1';
   owner: 'nous:orientation-projection-worker';
@@ -33,6 +85,8 @@ export type OrientationManifest = {
   nextSafeAction: string;
   mutationAllowed: boolean;
   evidencePointers: string[];
+  /** Null when no overview was projected. Required to be PRESENT either way. */
+  knowledgeOverview: OrientationKnowledgeSummary | null;
   inputDigest: string;
   markdownDigest: string;
   generatedAt: string;
@@ -72,8 +126,84 @@ const SHA256_HEX_RE = /^sha256:[0-9a-f]{64}$/;
 const CHECKPOINT_SHA_RE = /^[0-9a-f]{40}$/;
 const NOUS_POINTER_RE = /^nous:\/\/[a-zA-Z0-9_./:-]{1,200}$/;
 
+const KNOWLEDGE_ATTENTION_SET = new Set<string>(ORIENTATION_KNOWLEDGE_ATTENTION_STATES);
+const KNOWLEDGE_TRUNCATION_SET = new Set<string>(ORIENTATION_KNOWLEDGE_TRUNCATION_REASONS);
+
+/**
+ * The producer's own answer ceiling, mirrored for the same reason the
+ * vocabularies are: a hook must not import the knowledge graph to bound three
+ * integers. The suite proves the copies agree.
+ */
+const KNOWLEDGE_COUNT_MAX = 4_096;
+
 function sha256Prefix(buf: Buffer): string {
   return 'sha256:' + createHash('sha256').update(buf).digest('hex');
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function isBoundedCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= KNOWLEDGE_COUNT_MAX;
+}
+
+/**
+ * Validate the manifest's bounded knowledge overview summary.
+ *
+ * Returns false rather than throwing; the caller turns that into
+ * `invalid_schema`, which the hook renders as the safe fallback — the WHOLE
+ * projection is replaced, never patched around the bad part. Delivering the
+ * markdown while silently dropping a malformed summary would inject a
+ * projection whose published numbers no consumer could trust.
+ *
+ * `expectedProjectId` is the manifest's own project identity, already validated
+ * by the caller. Binding the summary to it is what stops another project's
+ * knowledge counts from being delivered into this project's session.
+ */
+function validKnowledgeOverviewSummary(value: unknown, expectedProjectId: string): boolean {
+  if (!isPlainRecord(value)) return false;
+
+  // Exactly the accepted keys, both ways: an unexpected key is either a contract
+  // this hook has not been taught or an injected one, and neither is trimmed.
+  const ownKeys = Object.keys(value);
+  if (ownKeys.length !== ORIENTATION_KNOWLEDGE_SUMMARY_KEYS.length) return false;
+  for (const key of ORIENTATION_KNOWLEDGE_SUMMARY_KEYS) {
+    if (!Object.hasOwn(value, key)) return false;
+  }
+
+  if (value.contractVersion !== ORIENTATION_KNOWLEDGE_CONTRACT) return false;
+
+  // Project binding, against the manifest identity rather than caller input.
+  if (typeof value.projectId !== 'string' || value.projectId !== expectedProjectId) return false;
+
+  if (typeof value.attention !== 'string' || !KNOWLEDGE_ATTENTION_SET.has(value.attention)) return false;
+
+  if (
+    !isBoundedCount(value.consideredCount)
+    || !isBoundedCount(value.authoritativeCount)
+    || !isBoundedCount(value.degradedCount)
+  ) return false;
+  // The counts must describe one real scan: a summary whose parts do not sum to
+  // its whole is not a smaller truth, it is a wrong one.
+  if (value.authoritativeCount + value.degradedCount !== value.consideredCount) return false;
+
+  if (typeof value.truncated !== 'boolean') return false;
+  if (value.truncated) {
+    if (typeof value.truncationReason !== 'string' || !KNOWLEDGE_TRUNCATION_SET.has(value.truncationReason)) {
+      return false;
+    }
+  } else if (value.truncationReason !== null) {
+    return false;
+  }
+
+  // A digest is a fixed-width fingerprint. Anything that is not one is not a
+  // digest, and an unbounded string here would be a body wearing its name.
+  if (typeof value.overviewDigest !== 'string' || !SHA256_HEX_RE.test(value.overviewDigest)) return false;
+
+  return true;
 }
 
 /**
@@ -243,6 +373,31 @@ export function validateOrientationManifest(
     !m.evidencePointers.every((p) => typeof p === 'string' && NOUS_POINTER_RE.test(p))
   ) {
     return { ok: false, reason: 'invalid_schema' };
+  }
+
+  // The bounded knowledge overview summary.
+  //
+  // Presence is REQUIRED even when there is no overview: `null` means "none was
+  // projected", and an absent field means the projection did not carry the
+  // contract at all. A consumer that read the second as the first would be told
+  // the calmer of two different facts, so absence fails closed.
+  if (!Object.hasOwn(m, 'knowledgeOverview')) {
+    return { ok: false, reason: 'invalid_schema' };
+  }
+  if (m.knowledgeOverview !== null) {
+    // A summary bound to another project is a binding failure, not a shape
+    // failure, and is reported as the same `project_mismatch` every other
+    // cross-project manifest defect uses.
+    if (
+      isPlainRecord(m.knowledgeOverview)
+      && typeof m.knowledgeOverview.projectId === 'string'
+      && m.knowledgeOverview.projectId !== m.projectId
+    ) {
+      return { ok: false, reason: 'project_mismatch' };
+    }
+    if (!validKnowledgeOverviewSummary(m.knowledgeOverview, m.projectId)) {
+      return { ok: false, reason: 'invalid_schema' };
+    }
   }
 
   if (typeof m.inputDigest !== 'string' || !SHA256_HEX_RE.test(m.inputDigest)) {
