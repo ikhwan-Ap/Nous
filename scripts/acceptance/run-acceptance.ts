@@ -117,6 +117,7 @@ export const POSTGRES_SUITES = [
   // 65-record project resolves exactly 64 identities while disclosing the
   // sentinel — never a 65th read.
   'architecture/src/lib/knowledge/__tests__/knowledge-orientation-overview.acceptance.test.ts',
+  'architecture/src/lib/context/__tests__/mandatory-context-authority.acceptance.test.ts',
 ];
 
 /**
@@ -283,6 +284,9 @@ export const APPLIED_SCHEMA_MANIFEST: {
     'knowledge_lineage_edges',
     'knowledge_aliases',
     'knowledge_freshness_state',
+    'mandatory_context_events',
+    'mandatory_context_heads',
+    'mandatory_context_project_locks',
   ],
   columns: [
     // Added by 2026-06-25_artifact_registry_fk_fix.sql (ADD COLUMN IF NOT EXISTS);
