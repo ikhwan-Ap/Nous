@@ -75,12 +75,36 @@ function plan(planId: string, taskId: string, prompt: string): OrchestrationPlan
 
 function receipt(planId: string, runId: string, taskId: string): HostDispatchReceipt {
   return {
-    schemaVersion: '1',
+    schemaVersion: '2',
     planId,
     planVersion: 'v1',
     runId,
-    tasks: [{ taskId, hostAgentId: `acc-agent-${taskId}`, executionId: `acc-execution-${taskId}` }],
+    tasks: [{
+      taskId,
+      hostAgentId: `acc-agent-${taskId}`,
+      executionId: `acc-execution-${taskId}`,
+      ...capsule(taskId),
+    }],
   };
+}
+
+/**
+ * Host-supplied task-context identity. Bounded identifiers and digests only —
+ * the capsule body, its prompt, and everything the host used to build it stay
+ * host-owned and never reach this fixture, let alone PostgreSQL.
+ */
+function capsule(taskId: string, digest = 'a', dependency = 'b') {
+  return {
+    capsuleId: `acc-capsule-${taskId}`,
+    capsuleDigest: digest.repeat(64),
+    capsuleGeneration: 1,
+    dependencyDigest: dependency.repeat(64),
+  };
+}
+
+/** The same identity, in the shape the durable appender fences against. */
+function contextFor(taskId: string, digest = 'a', dependency = 'b') {
+  return { taskId, ...capsule(taskId, digest, dependency) };
 }
 
 function envelope(
@@ -191,17 +215,20 @@ test('real PostgreSQL: register to resolve to submit persists one durable task e
       task_id: id.taskId,
     }]);
 
-    const input = {
+    const input: Parameters<typeof submitOrchestrationResult>[0] = {
       projectId: id.projectId,
       sessionId: `acc-session-${id.runId}`,
       receivedAt: '2026-08-21T08:00:00.000Z',
       result: {
-        schemaVersion: '1',
+        schemaVersion: '2',
         planId: id.planId,
         planVersion: 'v1',
         runId: id.runId,
+        generation: registered.generation,
+        leaseEpoch: registered.leaseEpoch,
         results: [{
           taskId: id.taskId,
+          ...capsule(id.taskId),
           status: 'succeeded' as const,
           output: { summary: 'bounded task complete' },
           evidence: [],
@@ -225,7 +252,31 @@ test('real PostgreSQL: register to resolve to submit persists one durable task e
     assert.equal(durable.rows[0].task_id, id.taskId);
     assert.equal(Number(durable.rows[0].generation), 1);
 
-    // Exact retry must dedupe on the idempotency key, not append a second row.
+    // Coordinator liveness may move while the logical task result does not. Release
+    // and reacquire the SAME run/generation lease so the retry must carry the new
+    // current epoch while preserving the original logical-work idempotency key.
+    const leaseIdentity = {
+      projectId: id.projectId,
+      planId: id.planId,
+      runId: id.runId,
+      generation: registered.generation,
+    };
+    assert.equal((await releaseCoordinatorLease({
+      ...leaseIdentity,
+      holderId: id.holderA,
+      leaseEpoch: registered.leaseEpoch,
+    }, { databaseUrl })).ok, true);
+    const reacquired = await acquireCoordinatorLease({
+      ...leaseIdentity,
+      holderId: id.holderB,
+      ttlMs: 300_000,
+    }, { databaseUrl });
+    assert.equal(reacquired.ok, true, JSON.stringify(reacquired));
+    if (!reacquired.ok) return;
+    assert.equal(reacquired.lease.leaseEpoch, registered.leaseEpoch + 1);
+    input.result.leaseEpoch = reacquired.lease.leaseEpoch;
+
+    // Exact retry must dedupe on logical work identity, not lease liveness.
     const retry = await submitOrchestrationResult(input, deps);
     assert.equal(retry.ok, true);
     if (!retry.ok) return;
@@ -249,6 +300,159 @@ test('real PostgreSQL: register to resolve to submit persists one durable task e
     });
     assert.equal(durableJson.includes(secretPrompt), false, 'raw prompt must never reach durable state');
     assert.match(String(stored.rows[0].plan_digest), /^[a-f0-9]{64}$/);
+  } finally {
+    await close();
+  }
+});
+
+test('real PostgreSQL: the admitted task context fences every result append', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const id = ids('context');
+  const { client: observer, close } = await observerFor([id.projectId]);
+
+  try {
+    const registered = await registerActiveSubmission({
+      runId: id.runId,
+      projectId: id.projectId,
+      plan: plan(id.planId, id.taskId, 'context dispatch'),
+      receipt: receipt(id.planId, id.runId, id.taskId),
+      coordinatorHolderId: id.holderA,
+      leaseTtlMs: 300_000,
+    }, { databaseUrl });
+    assert.equal(registered.ok, true, JSON.stringify(registered));
+    if (!registered.ok) return;
+
+    // The admitted context is persisted beside execution identity, as bounded
+    // identifiers and digests only.
+    const admitted = await observer.query(
+      `SELECT task_id, capsule_id, capsule_digest, capsule_generation, dependency_digest
+         FROM orchestration_executions
+        WHERE project_id = $1 AND plan_id = $2 AND run_id = $3`,
+      [id.projectId, id.planId, id.runId],
+    );
+    assert.deepEqual(admitted.rows, [{
+      task_id: id.taskId,
+      capsule_id: `acc-capsule-${id.taskId}`,
+      capsule_digest: 'a'.repeat(64),
+      capsule_generation: 1,
+      dependency_digest: 'b'.repeat(64),
+    }]);
+
+    const deps = {
+      resolveActiveSubmission: createResolveActiveSubmission({ databaseUrl }),
+      appendEventsAtomically: createAppendSubmissionEventsAtomically({ databaseUrl }),
+    };
+    const base: Parameters<typeof submitOrchestrationResult>[0] = {
+      projectId: id.projectId,
+      sessionId: `acc-session-${id.runId}`,
+      receivedAt: '2026-08-21T08:00:00.000Z',
+      result: {
+        schemaVersion: '2',
+        planId: id.planId,
+        planVersion: 'v1',
+        runId: id.runId,
+        generation: registered.generation,
+        leaseEpoch: registered.leaseEpoch,
+        results: [{
+          taskId: id.taskId,
+          ...capsule(id.taskId),
+          status: 'succeeded' as const,
+          output: { summary: 'context bound' },
+          evidence: [],
+        }],
+      },
+    };
+
+    // The transaction fence must bind the admitted context to the SAME task as
+    // the event. Matching counts and a valid context for another task are not
+    // sufficient authority to append.
+    assert.deepEqual(await deps.appendEventsAtomically({
+      projectId: id.projectId,
+      planId: id.planId,
+      planVersion: 'v1',
+      runId: id.runId,
+      generation: registered.generation,
+      leaseEpoch: registered.leaseEpoch,
+      taskContexts: [contextFor(id.taskId)],
+      events: [envelope(
+        id.projectId,
+        id.planId,
+        id.runId,
+        `${id.taskId}-unfenced`,
+        registered.generation,
+      )],
+    }), { ok: false, status: 'failed', error: 'task_context_changed' });
+
+    // A changed dependency digest is a different context, refused before append.
+    const changedDependency = await submitOrchestrationResult({
+      ...base,
+      result: {
+        ...base.result,
+        results: [{ ...base.result.results[0], dependencyDigest: 'f'.repeat(64) }],
+      },
+    }, deps);
+    assert.deepEqual(changedDependency, {
+      ok: false, status: 'failed', error: 'task_context_changed',
+    });
+
+    // A changed capsule digest under the same capsule id is equally refused.
+    const changedCapsule = await submitOrchestrationResult({
+      ...base,
+      result: {
+        ...base.result,
+        results: [{ ...base.result.results[0], capsuleDigest: 'e'.repeat(64) }],
+      },
+    }, deps);
+    assert.deepEqual(changedCapsule, {
+      ok: false, status: 'failed', error: 'task_context_changed',
+    });
+
+    // A stale capsule generation is refused.
+    const staleCapsuleGeneration = await submitOrchestrationResult({
+      ...base,
+      result: {
+        ...base.result,
+        results: [{ ...base.result.results[0], capsuleGeneration: 2 }],
+      },
+    }, deps);
+    assert.deepEqual(staleCapsuleGeneration, {
+      ok: false, status: 'failed', error: 'task_context_changed',
+    });
+
+    // A task that was never admitted has no context to fence against.
+    const unknownTask = await submitOrchestrationResult({
+      ...base,
+      result: {
+        ...base.result,
+        results: [{ ...base.result.results[0], taskId: `${id.taskId}-ghost` }],
+      },
+    }, deps);
+    assert.equal(unknownTask.ok, false);
+    if (unknownTask.ok) return;
+    assert.equal(unknownTask.status, 'failed');
+
+    const rejected = await observer.query(
+      'SELECT COUNT(*)::int AS count FROM nous_events WHERE project_id = $1',
+      [id.projectId],
+    );
+    assert.equal(rejected.rows[0].count, 0, 'a fenced result must persist nothing');
+
+    // The exact admitted context commits, and an exact retry stays idempotent.
+    const accepted = await submitOrchestrationResult(base, deps);
+    assert.equal(accepted.ok, true, JSON.stringify(accepted));
+    if (!accepted.ok) return;
+    assert.equal(accepted.status, 'success');
+    const retry = await submitOrchestrationResult(base, deps);
+    assert.deepEqual(retry, { ok: true, status: 'deduped', eventIds: accepted.eventIds });
+
+    const durable = await observer.query(
+      'SELECT payload FROM nous_events WHERE project_id = $1',
+      [id.projectId],
+    );
+    assert.equal(durable.rows.length, 1, 'exact retry must not duplicate durable state');
+    // The fence is identity, not content: no capsule body reaches the ledger.
+    const serialized = JSON.stringify(durable.rows[0].payload);
+    assert.doesNotMatch(serialized, /prompt|transcript|command|cwd|model|provider|apiKey|secret/i);
   } finally {
     await close();
   }
@@ -334,6 +538,7 @@ test('real PostgreSQL: a superseded generation and a stale lease epoch are rejec
       runId: id.runId,
       generation: first.generation,
       leaseEpoch: first.leaseEpoch,
+      taskContexts: [contextFor(id.taskId)],
       events: [envelope(id.projectId, id.planId, id.runId, id.taskId, first.generation)],
     }), { ok: false, status: 'failed', error: 'submission_authority_changed' });
 
@@ -348,6 +553,7 @@ test('real PostgreSQL: a superseded generation and a stale lease epoch are rejec
       runId: secondRunId,
       generation: second.generation,
       leaseEpoch: second.leaseEpoch + 1,
+      taskContexts: [contextFor(secondTaskId)],
       events: [envelope(id.projectId, id.planId, secondRunId, secondTaskId, second.generation)],
     }), { ok: false, status: 'failed', error: 'submission_authority_changed' });
 
@@ -363,11 +569,13 @@ test('real PostgreSQL: a superseded generation and a stale lease epoch are rejec
       sessionId: `acc-session-${id.runId}`,
       receivedAt: '2026-08-21T08:00:00.000Z',
       result: {
-        schemaVersion: '1',
+        schemaVersion: '2',
         planId: id.planId,
         planVersion: 'v1',
         runId: id.runId,
-        results: [{ taskId: id.taskId, status: 'succeeded' as const, output: { summary: 'stale' }, evidence: [] }],
+        generation: first.generation,
+        leaseEpoch: first.leaseEpoch,
+        results: [{ taskId: id.taskId, ...capsule(id.taskId), status: 'succeeded' as const, output: { summary: 'stale' }, evidence: [] }],
       },
     }, {
       resolveActiveSubmission: createResolveActiveSubmission({ databaseUrl }),
@@ -461,11 +669,13 @@ test('real PostgreSQL: one bulk insert persists a parent-child execution batch a
           hostAgentId: `acc-agent-${childTaskId}`,
           executionId: `acc-execution-${childTaskId}`,
           parentExecutionId: `acc-execution-${id.taskId}`,
+          ...capsule(childTaskId, 'c', 'd'),
         },
         {
           taskId: id.taskId,
           hostAgentId: `acc-agent-${id.taskId}`,
           executionId: `acc-execution-${id.taskId}`,
+          ...capsule(id.taskId),
         },
       ],
     };
@@ -509,6 +719,7 @@ test('real PostgreSQL: one bulk insert persists a parent-child execution batch a
           hostAgentId: `acc-agent-${id.taskId}`,
           executionId: `acc-execution-orphan-${id.taskId}`,
           parentExecutionId: `acc-execution-${id.taskId}`,
+          ...capsule(id.taskId),
         }],
       },
       coordinatorHolderId: id.holderB,
@@ -641,6 +852,90 @@ test('real PostgreSQL: a pre-migration active submission is superseded rather th
   }
 });
 
+test('real PostgreSQL: first application survives legacy execution rows that predate capsule identity', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const id = ids('premig');
+  // A dedicated connection: this test rewinds the table to its PRE-migration
+  // shape inside one transaction and always rolls back, so no other suite ever
+  // observes the rewound schema.
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  await observer.connect();
+
+  try {
+    await observer.query('BEGIN');
+    // Rewind to the pre-migration shape and plant a legacy execution row: one
+    // that was admitted before capsule identity existed and therefore has none.
+    // Inventing identity for it is forbidden, so the migration must add its
+    // columns WITHOUT rewriting history and WITHOUT failing the rollout.
+    await observer.query(`ALTER TABLE orchestration_executions
+        DROP COLUMN capsule_id, DROP COLUMN capsule_digest,
+        DROP COLUMN capsule_generation, DROP COLUMN dependency_digest`);
+    await observer.query(
+      `INSERT INTO orchestration_submissions (
+         project_id, plan_id, plan_version, run_id, generation, status,
+         schema_version, plan_digest, capability_requirements, isolation_mode,
+         review_policy, stop_conditions, task_graph,
+         lease_holder_id, lease_epoch, lease_expires_at
+       ) VALUES (
+         $1,$2,'v1',$3,1,'active','1',$4,'[]'::jsonb,'worktree',
+         '{"requireReview":true,"judgeMode":"heuristic"}'::jsonb,
+         '["blocked"]'::jsonb,'[]'::jsonb,
+         $5,1,clock_timestamp() + interval '300 seconds'
+       )`,
+      [id.projectId, id.planId, id.runId, 'a'.repeat(64), id.holderA],
+    );
+    await observer.query(
+      `INSERT INTO orchestration_executions
+         (project_id, plan_id, run_id, generation, task_id, execution_id, parent_execution_id, state)
+       VALUES ($1,$2,$3,1,$4,$5,NULL,'dispatched')`,
+      [id.projectId, id.planId, id.runId, id.taskId, `acc-execution-${id.taskId}`],
+    );
+
+    const migrationSql = readFileSync(
+      new URL('../../../../db/migrations/2026-09-08_task_context_identity.sql', import.meta.url),
+      'utf8',
+    );
+    await observer.query(migrationSql);
+
+    // The legacy row survives untouched, with NO invented identity.
+    const legacy = await observer.query(
+      `SELECT capsule_id, capsule_digest, capsule_generation, dependency_digest
+         FROM orchestration_executions WHERE project_id = $1`,
+      [id.projectId],
+    );
+    assert.deepEqual(legacy.rows, [{
+      capsule_id: null,
+      capsule_digest: null,
+      capsule_generation: null,
+      dependency_digest: null,
+    }], 'a legacy row must never be assigned a fabricated capsule identity');
+
+    // Its authority is superseded, so it names no current work.
+    const status = await observer.query(
+      'SELECT status FROM orchestration_submissions WHERE project_id = $1',
+      [id.projectId],
+    );
+    assert.equal(status.rows[0].status, 'superseded');
+
+    // Forward writes are still fenced: a NEW row without capsule identity is
+    // refused by the database, not merely by TypeScript.
+    await observer.query('SAVEPOINT forward_write');
+    await assert.rejects(
+      observer.query(
+        `INSERT INTO orchestration_executions
+           (project_id, plan_id, run_id, generation, task_id, execution_id, parent_execution_id, state)
+         VALUES ($1,$2,$3,1,$4,$5,NULL,'dispatched')`,
+        [id.projectId, id.planId, id.runId, `${id.taskId}-b`, `acc-execution-${id.taskId}-b`],
+      ),
+      'a post-migration insert without capsule identity must be refused',
+    );
+    await observer.query('ROLLBACK TO SAVEPOINT forward_write');
+  } finally {
+    await observer.query('ROLLBACK').catch(() => undefined);
+    await observer.end();
+  }
+});
+
 test('real PostgreSQL: two concurrent coordinator lease acquisitions elect exactly one winner with a monotonic epoch', { skip }, async () => {
   assert.ok(databaseUrl);
   const id = ids('lease');
@@ -709,6 +1004,7 @@ test('real PostgreSQL: two concurrent coordinator lease acquisitions elect exact
       runId: id.runId,
       generation: registered.generation,
       leaseEpoch: 1,
+      taskContexts: [contextFor(id.taskId)],
       events: [envelope(id.projectId, id.planId, id.runId, id.taskId, registered.generation)],
     }), { ok: false, status: 'failed', error: 'submission_authority_changed' });
 
@@ -720,6 +1016,7 @@ test('real PostgreSQL: two concurrent coordinator lease acquisitions elect exact
       runId: id.runId,
       generation: registered.generation,
       leaseEpoch: winner.lease.leaseEpoch,
+      taskContexts: [contextFor(id.taskId)],
       events: [envelope(id.projectId, id.planId, id.runId, id.taskId, registered.generation)],
     });
     assert.equal(accepted.ok, true, JSON.stringify(accepted));
@@ -768,6 +1065,7 @@ test('real PostgreSQL: another project cannot resolve or submit against this aut
       runId: id.runId,
       generation: registered.generation,
       leaseEpoch: registered.leaseEpoch,
+      taskContexts: [contextFor(id.taskId)],
       events: [envelope(other.projectId, id.planId, id.runId, id.taskId, registered.generation)],
     }), { ok: false, status: 'failed', error: 'submission_authority_changed' });
 
@@ -776,11 +1074,13 @@ test('real PostgreSQL: another project cannot resolve or submit against this aut
       sessionId: `acc-session-${id.runId}`,
       receivedAt: '2026-08-21T08:00:00.000Z',
       result: {
-        schemaVersion: '1',
+        schemaVersion: '2',
         planId: id.planId,
         planVersion: 'v1',
         runId: id.runId,
-        results: [{ taskId: id.taskId, status: 'succeeded' as const, output: { summary: 'foreign' }, evidence: [] }],
+        generation: registered.generation,
+        leaseEpoch: registered.leaseEpoch,
+        results: [{ taskId: id.taskId, ...capsule(id.taskId), status: 'succeeded' as const, output: { summary: 'foreign' }, evidence: [] }],
       },
     }, { resolveActiveSubmission: resolve, appendEventsAtomically: append });
     assert.deepEqual(foreignSubmit, { ok: false, status: 'failed', error: 'submission_not_found' });
@@ -802,11 +1102,31 @@ test('real PostgreSQL: a failed event rolls the whole submission batch back with
   const { client: observer, close } = await observerFor([id.projectId]);
 
   try {
+    // Both tasks are admitted: the rollback under test is the one the oversized
+    // payload causes, not an unadmitted-task rejection before any INSERT.
+    const basePlan = plan(id.planId, id.taskId, 'rollback dispatch');
+    const rollbackPlan: OrchestrationPlan = {
+      ...basePlan,
+      tasks: [basePlan.tasks[0], { ...basePlan.tasks[0], taskId: secondTaskId }],
+    };
+    const baseReceipt = receipt(id.planId, id.runId, id.taskId);
+    const rollbackReceipt: HostDispatchReceipt = {
+      ...baseReceipt,
+      tasks: [
+        baseReceipt.tasks[0],
+        {
+          taskId: secondTaskId,
+          hostAgentId: `acc-agent-${secondTaskId}`,
+          executionId: `acc-execution-${secondTaskId}`,
+          ...capsule(secondTaskId, 'c', 'd'),
+        },
+      ],
+    };
     const registered = await registerActiveSubmission({
       runId: id.runId,
       projectId: id.projectId,
-      plan: plan(id.planId, id.taskId, 'rollback dispatch'),
-      receipt: receipt(id.planId, id.runId, id.taskId),
+      plan: rollbackPlan,
+      receipt: rollbackReceipt,
       coordinatorHolderId: id.holderA,
       leaseTtlMs: 300_000,
     }, { databaseUrl });
@@ -838,6 +1158,7 @@ test('real PostgreSQL: a failed event rolls the whole submission batch back with
       runId: id.runId,
       generation: registered.generation,
       leaseEpoch: registered.leaseEpoch,
+      taskContexts: [contextFor(id.taskId), contextFor(secondTaskId, 'c', 'd')],
       events: [envelope(id.projectId, id.planId, id.runId, id.taskId, registered.generation), oversized],
     });
     assert.equal(failed.ok, false);

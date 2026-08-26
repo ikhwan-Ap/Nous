@@ -76,11 +76,20 @@ function receipt(
   executionId: string,
 ): HostDispatchReceipt {
   return {
-    schemaVersion: '1',
+    schemaVersion: '2',
     planId,
     planVersion: 'v1',
     runId,
-    tasks: [{ taskId, hostAgentId: `acc-agent-${taskId}`, executionId }],
+    tasks: [{
+      taskId,
+      hostAgentId: `acc-agent-${taskId}`,
+      executionId,
+      // Host-supplied task-context identity: bounded ids and digests only.
+      capsuleId: `acc-capsule-${taskId}`,
+      capsuleDigest: 'a'.repeat(64),
+      capsuleGeneration: 1,
+      dependencyDigest: 'b'.repeat(64),
+    }],
   };
 }
 
@@ -291,11 +300,42 @@ test('real PostgreSQL: the applied orchestration_executions schema matches what 
       'parent_execution_id',
       'state',
       'created_at',
+      // Added by 2026-09-08_task_context_identity.sql. The host-supplied task
+      // context is bounded identity only: two ids, two sha256 digests, and a
+      // generation counter. No capsule body, prompt, path, model, or output has
+      // a column here, so none can be persisted even by mistake.
+      'capsule_id',
+      'capsule_digest',
+      'capsule_generation',
+      'dependency_digest',
     ]);
-    // Only the optional parentage column may be null; every column the resolver
-    // reads for identity is NOT NULL.
+    // Column nullability alone no longer states the fence. The capsule columns
+    // are nullable by design so the migration can add them to a database that
+    // already holds legacy execution rows without fabricating identity for
+    // them; enforcement lives in a NOT VALID CHECK that applies to every new
+    // write. Both facts are pinned so neither can be relaxed silently.
     const nullable = columns.rows.filter((r) => r.is_nullable === 'YES').map((r) => r.column_name);
-    assert.deepEqual(nullable, ['parent_execution_id']);
+    assert.deepEqual(nullable, [
+      'parent_execution_id',
+      'capsule_id',
+      'capsule_digest',
+      'capsule_generation',
+      'dependency_digest',
+    ]);
+    const contextFence = await observer.query(
+      `SELECT pg_get_constraintdef(c.oid) AS def, c.convalidated
+         FROM pg_constraint c
+         JOIN pg_class t ON t.oid = c.conrelid
+        WHERE t.relname = 'orchestration_executions'
+          AND c.conname = 'orchestration_executions_task_context_check'`,
+    );
+    assert.equal(contextFence.rows.length, 1, 'the task-context CHECK must be applied');
+    // NOT VALID skips the back-scan over legacy rows but still enforces every
+    // INSERT and UPDATE — that combination is the whole point.
+    assert.equal(contextFence.rows[0].convalidated, false);
+    for (const required of ['capsule_id', 'capsule_digest', 'capsule_generation', 'dependency_digest']) {
+      assert.match(String(contextFence.rows[0].def), new RegExp(`${required} IS NOT NULL`));
+    }
 
     // The state CHECK is what makes 'dispatched' the only persisted state, which
     // is why the resolver may map it to 'admitted'.

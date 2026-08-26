@@ -42,11 +42,25 @@ function plan(prompt = 'Implement the bounded task.'): OrchestrationPlan {
 
 function receipt(runId = 'run-1'): HostDispatchReceipt {
   return {
-    schemaVersion: '1',
+    schemaVersion: '2',
     planId: 'plan-1',
     planVersion: 'v1',
     runId,
-    tasks: [{ taskId: 'task-1', hostAgentId: 'agent-1', executionId: 'execution-1' }],
+    tasks: [{
+      taskId: 'task-1', hostAgentId: 'agent-1', executionId: 'execution-1',
+      capsuleId: 'capsule-task-1', capsuleDigest: 'a'.repeat(64),
+      capsuleGeneration: 1, dependencyDigest: 'b'.repeat(64),
+    }],
+  };
+}
+
+function taskContext(taskId: string) {
+  return {
+    taskId,
+    capsuleId: taskId === 'task-1' ? 'capsule-task-1' : `capsule-${taskId}`,
+    capsuleDigest: 'a'.repeat(64),
+    capsuleGeneration: 1,
+    dependencyDigest: 'b'.repeat(64),
   };
 }
 
@@ -76,11 +90,46 @@ function lifecycleEvent(
   };
 }
 
+test('dispatch receipt v2 scopes task-context identity without changing plan v1', () => {
+  assert.deepEqual(validateHostDispatchReceipt(receipt(), plan(), 'run-1'), { ok: true });
+  assert.equal(plan().schemaVersion, '1');
+  assert.equal(validateHostDispatchReceipt(
+    { ...receipt(), schemaVersion: '1' } as unknown as HostDispatchReceipt,
+    plan(),
+    'run-1',
+  ).ok, false);
+});
+
+test('dispatch receipt binds bounded host-supplied task capsule identity', () => {
+  const capsule = {
+    capsuleId: 'capsule-task-1',
+    capsuleDigest: 'a'.repeat(64),
+    capsuleGeneration: 1,
+    dependencyDigest: 'b'.repeat(64),
+  };
+  const admitted = {
+    ...receipt(),
+    tasks: [{ ...receipt().tasks[0], ...capsule }],
+  } as HostDispatchReceipt;
+
+  assert.deepEqual(validateHostDispatchReceipt(admitted, plan(), 'run-1'), { ok: true });
+  for (const field of Object.keys(capsule)) {
+    const missing = structuredClone(admitted) as unknown as { tasks: Array<Record<string, unknown>> };
+    delete missing.tasks[0][field];
+    assert.equal(
+      validateHostDispatchReceipt(missing as unknown as HostDispatchReceipt, plan(), 'run-1').ok,
+      false,
+      `missing ${field} must fail closed`,
+    );
+  }
+  assert.equal(JSON.stringify(admitted).includes('Implement the bounded task.'), false);
+});
+
 test('dispatch receipt accepts canonical execution identity and explicit parent fact', () => {
   const child = {
     ...receipt(),
     tasks: [{
-      taskId: 'task-1',
+      ...receipt().tasks[0],
       hostAgentId: 'agent-native-1',
       executionId: 'execution-1',
       parentExecutionId: 'execution-parent-1',
@@ -106,8 +155,8 @@ test('dispatch receipt rejects missing, native-alias, and malformed parent execu
   assert.equal(validateHostDispatchReceipt({
     ...receipt(),
     tasks: [
-      { taskId: 'task-1', hostAgentId: 'agent-1', executionId: 'agent-2' },
-      { taskId: 'task-2', hostAgentId: 'agent-2', executionId: 'execution-2' },
+      { ...receipt().tasks[0], hostAgentId: 'agent-1', executionId: 'agent-2' },
+      { ...receipt().tasks[0], taskId: 'task-2', hostAgentId: 'agent-2', executionId: 'execution-2' },
     ],
   }, twoTaskPlan, 'run-1').ok, false);
 });
@@ -170,6 +219,7 @@ test('submission registration persists only host-derived canonical execution met
   assert.ok(insert);
   assert.deepEqual(insert.params, [
     'nous', 'plan-1', 1, 'run-1', ['task-1'], ['execution-1'], [null], ['dispatched'],
+    ['capsule-task-1'], ['a'.repeat(64)], [1], ['b'.repeat(64)],
   ]);
   assert.doesNotMatch(insert.sql, /lease_epoch/);
   assert.equal(JSON.stringify(insert).match(/prompt|transcript|command|env|cwd|model|provider|account|stdout|stderr|secret/i), null);
@@ -187,6 +237,10 @@ test('registration writes the maximum task batch in one bounded statement', asyn
     taskId: `task-${index}`,
     hostAgentId: `agent-${index}`,
     executionId: `execution-${index}`,
+    capsuleId: `capsule-task-${index}`,
+    capsuleDigest: index.toString(16).padStart(64, '0'),
+    capsuleGeneration: 1,
+    dependencyDigest: (index + 100).toString(16).padStart(64, '0'),
     ...(index === 0 ? {} : { parentExecutionId: `execution-${index - 1}` }),
   }));
   const inserts: Array<{ sql: string; params?: unknown[] }> = [];
@@ -233,10 +287,14 @@ test('registration writes the maximum task batch in one bounded statement', asyn
 
 test('submission registration rejects unknown and cyclic host parent execution facts before SQL', async () => {
   for (const tasks of [
-    [{ taskId: 'task-1', hostAgentId: 'agent-1', executionId: 'execution-1', parentExecutionId: 'execution-missing' }],
+    [{ ...receipt().tasks[0], parentExecutionId: 'execution-missing' }],
     [
-      { taskId: 'task-1', hostAgentId: 'agent-1', executionId: 'execution-1', parentExecutionId: 'execution-2' },
-      { taskId: 'task-2', hostAgentId: 'agent-2', executionId: 'execution-2', parentExecutionId: 'execution-1' },
+      { ...receipt().tasks[0], parentExecutionId: 'execution-2' },
+      {
+        ...receipt().tasks[0], taskId: 'task-2', hostAgentId: 'agent-2', executionId: 'execution-2',
+        capsuleId: 'capsule-task-2', capsuleDigest: 'c'.repeat(64),
+        dependencyDigest: 'd'.repeat(64), parentExecutionId: 'execution-1',
+      },
     ],
   ]) {
     let queries = 0;
@@ -266,6 +324,10 @@ test('registration dedupes an exact retry after a lease takeover bumped the epoc
     state: 'dispatched',
     generation: 1,
     lease_epoch: 1,
+    capsule_id: 'capsule-task-1',
+    capsule_digest: 'a'.repeat(64),
+    capsule_generation: 1,
+    dependency_digest: 'b'.repeat(64),
   }];
   const registered = await registerActiveSubmission({
     projectId: 'nous', runId: 'run-1', plan: plan(), receipt: receipt(),
@@ -334,6 +396,25 @@ test('registration rejects a conflicting replay before committing', async () => 
   assert.deepEqual(registered, { ok: false, error: 'submission_run_conflict' });
 });
 
+test('stored execution identity accepts capsule fence and rejects missing or raw metadata', () => {
+  const identity = {
+    executionId: 'execution-1', parentExecutionId: null, state: 'dispatched',
+    capsuleId: 'capsule-task-1', capsuleDigest: 'a'.repeat(64), capsuleGeneration: 1,
+    dependencyDigest: 'b'.repeat(64),
+  };
+  assert.deepEqual(validateStoredExecutionIdentity(identity), { ok: true });
+  for (const field of ['capsuleId', 'capsuleDigest', 'capsuleGeneration', 'dependencyDigest']) {
+    const missing = { ...identity } as Record<string, unknown>;
+    delete missing[field];
+    assert.deepEqual(validateStoredExecutionIdentity(missing), {
+      ok: false, error: 'corrupt_orchestration_execution',
+    });
+  }
+  assert.deepEqual(validateStoredExecutionIdentity({ ...identity, prompt: 'forbidden' }), {
+    ok: false, error: 'corrupt_orchestration_execution',
+  });
+});
+
 test('stored execution identity rejects self-parenting and disallowed metadata', () => {
   for (const execution of [
     { executionId: 'execution-1', parentExecutionId: 'execution-1', state: 'dispatched' },
@@ -377,7 +458,8 @@ test('registration validates receipt then atomically supersedes the active run',
   const client = {
     async query(sql: string, params?: unknown[]) {
       calls.push({ sql, params });
-      if (sql.includes('WHERE project_id = $1 AND plan_id = $2 AND run_id = $3')) {
+      if (sql.includes('WHERE project_id = $1 AND plan_id = $2 AND run_id = $3')
+        && !sql.includes('FROM orchestration_executions')) {
         return { rows: [] };
       }
       if (sql.includes('COALESCE(MAX(generation), 0) + 1')) {
@@ -436,6 +518,8 @@ test('registration is idempotent for the same active run and rejects invalid rec
       if (sql.includes('FROM orchestration_executions')) {
         return { rows: [{
           task_id: 'task-1', execution_id: 'execution-1', parent_execution_id: null, state: 'dispatched',
+          capsule_id: 'capsule-task-1', capsule_digest: 'a'.repeat(64), capsule_generation: 1,
+          dependency_digest: 'b'.repeat(64),
         }] };
       }
       if (sql.includes('WHERE project_id = $1 AND plan_id = $2 AND run_id = $3')) {
@@ -519,6 +603,12 @@ test('resolver returns stored active authority rather than echoing the requested
     client: {
       async query(sql: string, params?: unknown[]) {
         queries.push({ sql, params });
+        if (sql.includes('FROM orchestration_executions')) {
+          return { rows: [{
+            task_id: 'task-1', capsule_id: 'capsule-task-1', capsule_digest: 'a'.repeat(64),
+            capsule_generation: 1, dependency_digest: 'b'.repeat(64),
+          }] };
+        }
         return {
           rows: [{
             project_id: record.projectId,
@@ -624,6 +714,10 @@ test('submission schema and migrations preserve authority and coordinator lease 
     new URL('../../../../db/migrations/2026-08-29_orchestration_execution_identity.sql', import.meta.url),
     'utf8',
   );
+  const contextMigration = readFileSync(
+    new URL('../../../../db/migrations/2026-09-08_task_context_identity.sql', import.meta.url),
+    'utf8',
+  );
   // The migrations are the sole authority for this table's DDL. Static text
   // checks are a cheap first line; the real proof that these objects EXIST is
   // the applied-schema readback in orchestration-submissions.acceptance.test.ts.
@@ -667,6 +761,15 @@ test('submission schema and migrations preserve authority and coordinator lease 
   assert.doesNotMatch(authorityMigration, /^\s*prompt\w*\s+/mi);
   assert.doesNotMatch(leaseMigration, /^\s*prompt\w*\s+/mi);
   assert.doesNotMatch(executionMigration, /^\s*(prompt|transcript|source|command|env|cwd|model|provider|account|stdout|stderr|secret|evidence|check|achievement)[a-z_]*\s+(TEXT|VARCHAR|JSONB)/mi);
+
+  const guardIndex = contextMigration.indexOf("column_name = 'capsule_id'");
+  const supersedeIndex = contextMigration.indexOf("SET status = 'superseded'");
+  const endIndex = contextMigration.indexOf('END $$;');
+  assert.ok(guardIndex >= 0 && guardIndex < supersedeIndex, 'first-install guard must precede supersession');
+  assert.ok(supersedeIndex < endIndex, 'first-application supersession must stay inside the guard');
+  assert.match(contextMigration, /ADD CONSTRAINT orchestration_executions_task_context_check[\s\S]*NOT VALID/);
+  assert.doesNotMatch(contextMigration, /VALIDATE CONSTRAINT/);
+  assert.doesNotMatch(contextMigration, /^\s*(prompt|transcript|source|command|env|cwd|model|provider|account|stdout|stderr|secret|evidence|check|achievement|capsule_body)[a-z_]*\s+(TEXT|VARCHAR|JSONB)/mi);
 });
 
 function leaseIdentity() {
@@ -845,6 +948,7 @@ test('batch appender rejects stale or expired coordinator lease before event mut
     assert.deepEqual(await append({
       projectId: 'nous', planId: 'plan-1', planVersion: 'v1',
       runId: 'run-1', generation: 1, leaseEpoch: 9,
+      taskContexts: [taskContext('task-1')],
       events: [lifecycleEvent('task-1')],
     }), {
       ok: false,
@@ -854,6 +958,46 @@ test('batch appender rejects stale or expired coordinator lease before event mut
     assert.equal(calls.some((sql) => sql.includes('INSERT INTO nous_events')), false);
     assert.equal(calls.includes('ROLLBACK'), true);
   }
+});
+
+test('batch appender refuses task contexts that do not fence the same event tasks', async () => {
+  const calls: string[] = [];
+  const append = createAppendSubmissionEventsAtomically({
+    client: {
+      async query(sql: string) {
+        calls.push(sql.trim());
+        if (sql.includes("status = 'active'") && sql.includes('FOR UPDATE')) {
+          return {
+            rows: [{
+              project_id: 'nous', plan_id: 'plan-1', plan_version: 'v1',
+              run_id: 'run-1', generation: 1, lease_epoch: 1, lease_live: true,
+            }],
+          };
+        }
+        if (sql.includes('FROM orchestration_executions')) {
+          return { rows: [{
+            task_id: 'task-2', capsule_id: 'capsule-task-2', capsule_digest: 'a'.repeat(64),
+            capsule_generation: 1, dependency_digest: 'b'.repeat(64),
+          }] };
+        }
+        if (sql.includes('INSERT INTO nous_events')) return { rows: [{ id: 1 }] };
+        return { rows: [] };
+      },
+    },
+  });
+
+  assert.deepEqual(await append({
+    projectId: 'nous', planId: 'plan-1', planVersion: 'v1',
+    runId: 'run-1', generation: 1, leaseEpoch: 1,
+    taskContexts: [taskContext('task-2')],
+    events: [lifecycleEvent('task-1')],
+  }), {
+    ok: false,
+    status: 'failed',
+    error: 'task_context_changed',
+  });
+  assert.equal(calls.some((sql) => sql.includes('INSERT INTO nous_events')), false);
+  assert.equal(calls.includes('ROLLBACK'), true);
 });
 
 test('batch appender locks current authority and commits every event atomically', async () => {
@@ -876,6 +1020,12 @@ test('batch appender locks current authority and commits every event atomically'
             }],
           };
         }
+        if (sql.includes('FROM orchestration_executions')) {
+          return { rows: [
+            { task_id: 'task-1', capsule_id: 'capsule-task-1', capsule_digest: 'a'.repeat(64), capsule_generation: 1, dependency_digest: 'b'.repeat(64) },
+            { task_id: 'task-2', capsule_id: 'capsule-task-2', capsule_digest: 'a'.repeat(64), capsule_generation: 1, dependency_digest: 'b'.repeat(64) },
+          ] };
+        }
         if (sql.includes('INSERT INTO nous_events')) {
           eventId += 1;
           return { rows: [{ id: eventId }] };
@@ -892,6 +1042,7 @@ test('batch appender locks current authority and commits every event atomically'
     runId: 'run-1',
     generation: 1,
     leaseEpoch: 1,
+    taskContexts: [taskContext('task-1'), taskContext('task-2')],
     events: [lifecycleEvent('task-1'), lifecycleEvent('task-2')],
   }), {
     ok: true,
@@ -920,6 +1071,12 @@ test('batch appender rolls back the whole batch when a later append fails', asyn
             }],
           };
         }
+        if (sql.includes('FROM orchestration_executions')) {
+          return { rows: [
+            { task_id: 'task-1', capsule_id: 'capsule-task-1', capsule_digest: 'a'.repeat(64), capsule_generation: 1, dependency_digest: 'b'.repeat(64) },
+            { task_id: 'task-2', capsule_id: 'capsule-task-2', capsule_digest: 'a'.repeat(64), capsule_generation: 1, dependency_digest: 'b'.repeat(64) },
+          ] };
+        }
         if (sql.includes('INSERT INTO nous_events')) {
           insertCount += 1;
           if (insertCount === 2) throw new Error('secret database detail');
@@ -933,6 +1090,7 @@ test('batch appender rolls back the whole batch when a later append fails', asyn
   assert.deepEqual(await append({
     projectId: 'nous', planId: 'plan-1', planVersion: 'v1',
     runId: 'run-1', generation: 1, leaseEpoch: 1,
+    taskContexts: [taskContext('task-1'), taskContext('task-2')],
     events: [lifecycleEvent('task-1'), lifecycleEvent('task-2')],
   }), {
     ok: false,
@@ -966,6 +1124,7 @@ test('batch appender rejects superseded generation before event mutation', async
   assert.deepEqual(await append({
     projectId: 'nous', planId: 'plan-1', planVersion: 'v1',
     runId: 'run-1', generation: 1, leaseEpoch: 1,
+    taskContexts: [taskContext('task-1')],
     events: [lifecycleEvent('task-1')],
   }), {
     ok: false,
@@ -983,7 +1142,8 @@ test('registered authority drives submit_result without persisting host prompts'
   const client = {
     async query(sql: string, params: unknown[] = []) {
       persistedSql.push(`${sql}\0${JSON.stringify(params)}`);
-      if (sql.includes('WHERE project_id = $1 AND plan_id = $2 AND run_id = $3')) {
+      if (sql.includes('WHERE project_id = $1 AND plan_id = $2 AND run_id = $3')
+        && !sql.includes('FROM orchestration_executions')) {
         return { rows: [] };
       }
       if (sql.includes('COALESCE(MAX(generation), 0) + 1')) {
@@ -1019,6 +1179,12 @@ test('registered authority drives submit_result without persisting host prompts'
       if (sql.includes("WHERE project_id = $1 AND plan_id = $2 AND status = 'active'")) {
         return { rows: row ? [row] : [] };
       }
+      if (sql.includes('FROM orchestration_executions')) {
+        return { rows: [{
+          task_id: 'task-1', capsule_id: 'capsule-task-1', capsule_digest: 'a'.repeat(64),
+          capsule_generation: 1, dependency_digest: 'b'.repeat(64),
+        }] };
+      }
       return { rows: [] };
     },
   };
@@ -1046,12 +1212,16 @@ test('registered authority drives submit_result without persisting host prompts'
     sessionId: 'session-1',
     receivedAt: '2026-08-15T08:00:00.000Z',
     result: {
-      schemaVersion: '1',
+      schemaVersion: '2',
       planId: 'plan-1',
       planVersion: 'v1',
       runId: 'run-1',
+      generation: 1,
+      leaseEpoch: 1,
       results: [{
         taskId: 'task-1',
+        capsuleId: 'capsule-task-1', capsuleDigest: 'a'.repeat(64), capsuleGeneration: 1,
+        dependencyDigest: 'b'.repeat(64),
         status: 'succeeded',
         output: { summary: 'done' },
         evidence: [],

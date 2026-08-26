@@ -54,12 +54,18 @@ test('submit_result facade delegates only through injected authority and append 
     sessionId: 'session-1',
     receivedAt: '2026-08-15T12:00:00.000Z',
     result: {
-      schemaVersion: '1',
+      schemaVersion: '2',
       planId: 'plan-1',
       planVersion: 'v1',
       runId: 'run-1',
+      generation: 1,
+      leaseEpoch: 1,
       results: [{
         taskId: 'task-1',
+        capsuleId: 'capsule-task-1',
+        capsuleDigest: 'a'.repeat(64),
+        capsuleGeneration: 1,
+        dependencyDigest: 'b'.repeat(64),
         status: 'succeeded',
         output: { summary: 'done' },
         evidence: [],
@@ -73,6 +79,13 @@ test('submit_result facade delegates only through injected authority and append 
       runId: 'run-1',
       generation: 1,
       leaseEpoch: 1,
+      tasks: [{
+        taskId: 'task-1',
+        capsuleId: 'capsule-task-1',
+        capsuleDigest: 'a'.repeat(64),
+        capsuleGeneration: 1,
+        dependencyDigest: 'b'.repeat(64),
+      }],
     }),
     appendEventsAtomically: async ({ events }) => ({
       ok: true,
