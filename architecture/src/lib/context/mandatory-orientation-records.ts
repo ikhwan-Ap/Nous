@@ -77,12 +77,14 @@
  * every degraded source and make the totals disagree with the record list.
  */
 
-import type {
-  OrientationAuthorityClass,
-  OrientationInclusionReason,
-  OrientationPriority,
-  OrientationRecordInput,
+import {
+  ORIENTATION_RECORD_MAX,
+  type OrientationAuthorityClass,
+  type OrientationInclusionReason,
+  type OrientationPriority,
+  type OrientationRecordInput,
 } from './orientation-compiler.js';
+import { OVERVIEW_ITEM_MAX } from '../knowledge/knowledge-overview.js';
 
 export const MANDATORY_ORIENTATION_CONTRACT = 'context_mandatory_orientation/v1' as const;
 
@@ -166,13 +168,18 @@ export const MANDATORY_ORIENTATION_FAILURE_CODES = ['context_incomplete'] as con
 export type MandatoryOrientationFailureCode =
   (typeof MANDATORY_ORIENTATION_FAILURE_CODES)[number];
 
+/** Complete K4 exact-record capacity reserved for later P2 composition. */
+export const MANDATORY_ORIENTATION_RESERVED_MAPPED_RECORDS = OVERVIEW_ITEM_MAX;
+
 /**
- * The largest attestation list one request may carry.
+ * Largest attestation list one request may carry.
  *
- * Matched to the compiler's own record ceiling: a build that could pass this
- * bound and then fail the compiler's would be a bound that protects nothing.
+ * Provider reserves complete K4 mapper capacity inside compiler record ceiling.
+ * This bounds count composition only; compiler still owns final count validation,
+ * deduplication, byte budgeting, and every `context_overflow` refusal.
  */
-export const MANDATORY_ORIENTATION_SOURCE_MAX = 256;
+export const MANDATORY_ORIENTATION_SOURCE_MAX =
+  ORIENTATION_RECORD_MAX - MANDATORY_ORIENTATION_RESERVED_MAPPED_RECORDS;
 
 export type MandatoryOrientationSource = {
   kind: MandatoryOrientationSourceKind;

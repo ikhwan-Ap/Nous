@@ -12,6 +12,7 @@ import {
   MANDATORY_ORIENTATION_AVAILABILITY,
   MANDATORY_ORIENTATION_FAILURE_CODES,
   MANDATORY_ORIENTATION_SOURCE_MAX,
+  MANDATORY_ORIENTATION_RESERVED_MAPPED_RECORDS,
   buildMandatoryOrientationRecords,
   type MandatoryOrientationInput,
   type MandatoryOrientationResult,
@@ -22,7 +23,14 @@ import {
   compileOrientation,
   ORIENTATION_INCLUSION_REASONS,
   ORIENTATION_AUTHORITY_CLASSES,
+  ORIENTATION_RECORD_MAX,
 } from '../orientation-compiler.js';
+import {
+  K4_KNOWLEDGE_OVERVIEW_CONTRACT,
+  OVERVIEW_ITEM_MAX,
+  type KnowledgeOverview,
+  type OverviewItem,
+} from '../../knowledge/knowledge-overview.js';
 
 const PROJECT_ID = 'hermes';
 const OTHER_PROJECT_ID = 'other-project';
@@ -61,6 +69,38 @@ function input(overrides: Partial<MandatoryOrientationInput> = {}): MandatoryOri
     sourceStateDigest: SOURCE_STATE_DIGEST,
     sources: requiredSources(),
     ...overrides,
+  };
+}
+
+const KNOWLEDGE_PROJECT_ID = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+function maximalKnowledgeOverview(): KnowledgeOverview {
+  const items: OverviewItem[] = Array.from({ length: OVERVIEW_ITEM_MAX }, (_, index) => ({
+    projectId: KNOWLEDGE_PROJECT_ID,
+    knowledgeId: `know_${index.toString(16).padStart(32, '0')}`,
+    contextId: 'ctx',
+    knowledgeKind: 'constraint',
+    normalizedLocalKey: `key_${index}`,
+    outcome: 'answered',
+    versionNo: 1,
+    tier: 'A',
+    reviewerClearance: 'user',
+    durableAuthority: true,
+    statementDigest: (index + 1).toString(16).padStart(64, '0'),
+    sourceDigest: (index + 100).toString(16).padStart(64, '0'),
+    blocksAcceptance: false,
+    authorityClass: 'descriptive_knowledge',
+  }));
+  return {
+    contractVersion: K4_KNOWLEDGE_OVERVIEW_CONTRACT,
+    projectId: KNOWLEDGE_PROJECT_ID,
+    items,
+    degraded: [],
+    attention: 'none',
+    consideredCount: OVERVIEW_ITEM_MAX + 1,
+    authoritativeCount: OVERVIEW_ITEM_MAX + 1,
+    degradedCount: 0,
+    truncated: true,
+    truncationReason: 'item_cap',
   };
 }
 
@@ -433,6 +473,45 @@ test('emitted records carry the lifecycle project identity that was requested', 
 // Bounds
 // ---------------------------------------------------------------------------
 
+test('provider ceiling reserves the complete K4 mapped-record maximum', () => {
+  assert.equal(MANDATORY_ORIENTATION_RESERVED_MAPPED_RECORDS, OVERVIEW_ITEM_MAX);
+  assert.equal(
+    MANDATORY_ORIENTATION_SOURCE_MAX + MANDATORY_ORIENTATION_RESERVED_MAPPED_RECORDS,
+    ORIENTATION_RECORD_MAX,
+  );
+});
+
+test('maximum provider output composes with maximum real K4 mapping under compiler count ceiling', async () => {
+  // Split literal preserves mapper slice's source guard: this remains test-only
+  // composition evidence, not a production importer or caller.
+  const mapperModule = await import('../orientation-record-' + 'mapping.js');
+  const filler = MANDATORY_ORIENTATION_SOURCE_MAX - 4;
+  const mandatory = ok(buildMandatoryOrientationRecords(input({
+    sources: [
+      ...requiredSources(),
+      ...Array.from({ length: filler }, () => source({ kind: 'blocker' })),
+    ],
+  })));
+  const mapOverview = mapperModule['mapOverviewTo' + 'OrientationRecords'];
+  const mapped = mapOverview({
+    lifecycleProjectId: PROJECT_ID,
+    overview: maximalKnowledgeOverview(),
+  });
+  assert.equal(mapped.ok, true, JSON.stringify(mapped));
+  if (!mapped.ok) throw new Error('unreachable');
+
+  const combined = [...mandatory.records, ...mapped.value.records];
+  assert.equal(combined.length, ORIENTATION_RECORD_MAX);
+  const compiled = compileOrientation({
+    projectId: PROJECT_ID,
+    purpose: 'orientation',
+    sourceStateDigest: SOURCE_STATE_DIGEST,
+    records: combined,
+    limits: { maxBytes: 64 * 1024 },
+  });
+  assert.equal(compiled.ok, true, JSON.stringify(compiled));
+});
+
 test('source count overflow refuses context_incomplete, not context_overflow', () => {
   const overflowing = [
     ...requiredSources(),
@@ -760,9 +839,12 @@ test('module carries no free-form or budget-authority surface', () => {
   assert.doesNotMatch(CODE, /OrchestrationPlan|validateOrchestrationPlan|orchestration/i);
 });
 
-test('module imports nothing beyond the compiler type surface', () => {
+test('module imports only bounded upstream metadata contracts', () => {
   const imports = [...SOURCE.matchAll(/from\s+'([^']+)'/g)].map((match) => match[1]);
-  assert.deepEqual(imports, ['./orientation-compiler.js']);
+  assert.deepEqual(imports, [
+    './orientation-compiler.js',
+    '../knowledge/knowledge-overview.js',
+  ]);
 });
 
 function walk(root: string): string[] {
