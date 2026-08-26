@@ -19,6 +19,10 @@ const storedRow = {
   execution_id: 'execution-1',
   parent_execution_id: null,
   state: 'dispatched',
+  capsule_id: 'capsule-task-1',
+  capsule_digest: 'a'.repeat(64),
+  capsule_generation: 1,
+  dependency_digest: 'b'.repeat(64),
 };
 
 /**

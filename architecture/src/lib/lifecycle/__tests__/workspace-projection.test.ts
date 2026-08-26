@@ -104,13 +104,13 @@ function submissionRow(
     reviewPolicy: { requireReview: true, judgeMode: 'heuristic' },
     stopConditions: ['blocked'],
   }, {
-    schemaVersion: '1',
+    schemaVersion: '2',
     planId: identity.planId,
     planVersion: identity.planVersion,
     runId: identity.runId,
     tasks: [
-      { taskId: 'task-agent', hostAgentId: 'agent-1', executionId: 'execution-task-agent' },
-      { taskId: 'task-review', hostAgentId: 'agent-2', executionId: 'execution-task-review' },
+      { taskId: 'task-agent', hostAgentId: 'agent-1', executionId: 'execution-task-agent', capsuleId: 'capsule-task-agent', capsuleDigest: 'a'.repeat(64), capsuleGeneration: 1, dependencyDigest: 'b'.repeat(64) },
+      { taskId: 'task-review', hostAgentId: 'agent-2', executionId: 'execution-task-review', capsuleId: 'capsule-task-review', capsuleDigest: 'c'.repeat(64), capsuleGeneration: 1, dependencyDigest: 'd'.repeat(64) },
     ],
   }, identity.runId);
 
@@ -154,11 +154,11 @@ function secondSubmissionRow() {
     reviewPolicy: { requireReview: true, judgeMode: 'heuristic' },
     stopConditions: ['blocked'],
   }, {
-    schemaVersion: '1',
+    schemaVersion: '2',
     planId: 'plan-2',
     planVersion: 'v1',
     runId: 'run-2',
-    tasks: [{ taskId: 'task-agent', hostAgentId: 'agent-9', executionId: 'execution-task-agent' }],
+    tasks: [{ taskId: 'task-agent', hostAgentId: 'agent-9', executionId: 'execution-task-agent', capsuleId: 'capsule-task-agent', capsuleDigest: 'a'.repeat(64), capsuleGeneration: 1, dependencyDigest: 'b'.repeat(64) }],
   }, 'run-2');
 
   return {
@@ -310,11 +310,11 @@ test('workspace projection never reads a task status across a different plan ver
     reviewPolicy: { requireReview: true, judgeMode: 'heuristic' },
     stopConditions: ['blocked'],
   }, {
-    schemaVersion: '1',
+    schemaVersion: '2',
     planId: 'plan-1',
     planVersion: 'v2',
     runId: 'run-1',
-    tasks: [{ taskId: 'task-agent', hostAgentId: 'agent-1', executionId: 'execution-task-agent' }],
+    tasks: [{ taskId: 'task-agent', hostAgentId: 'agent-1', executionId: 'execution-task-agent', capsuleId: 'capsule-task-agent', capsuleDigest: 'a'.repeat(64), capsuleGeneration: 1, dependencyDigest: 'b'.repeat(64) }],
   }, 'run-1');
   const v2 = submissionRow({
     plan_version: authority.planVersion,

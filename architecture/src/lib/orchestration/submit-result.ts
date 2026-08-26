@@ -27,6 +27,14 @@ export type SubmitResultInput = {
   result: OrchestrationResult;
 };
 
+type TaskContextIdentity = {
+  taskId: string;
+  capsuleId: string;
+  capsuleDigest: string;
+  capsuleGeneration: number;
+  dependencyDigest: string;
+};
+
 type SubmissionAuthorityPlan = OrchestrationPlan | StoredOrchestrationAuthority;
 
 function isStoredAuthority(plan: SubmissionAuthorityPlan): plan is StoredOrchestrationAuthority {
@@ -40,6 +48,7 @@ export type AppendSubmissionEventsInput = {
   runId: string;
   generation: number;
   leaseEpoch: number;
+  taskContexts: TaskContextIdentity[];
   events: LifecycleEventEnvelope[];
 };
 
@@ -62,6 +71,7 @@ export type SubmitResultDependencies = {
     runId: string;
     generation: number;
     leaseEpoch: number;
+    tasks: TaskContextIdentity[];
   } | null>;
   appendEventsAtomically: (
     input: AppendSubmissionEventsInput,
@@ -117,6 +127,11 @@ function eventFor(
     input.result.planVersion,
     input.result.runId,
     taskResult.taskId,
+    String(input.result.generation),
+    taskResult.capsuleId!,
+    taskResult.capsuleDigest!,
+    String(taskResult.capsuleGeneration),
+    taskResult.dependencyDigest!,
   ]);
   const status = taskResult.status === 'succeeded'
     ? 'completed'
@@ -184,11 +199,28 @@ export async function submitOrchestrationResult(
   if (authority.runId !== result.runId) {
     return { ok: false, status: 'failed', error: 'run_not_current' };
   }
-  if (!Number.isSafeInteger(authority.generation) || authority.generation < 0) {
+  if (!Number.isSafeInteger(authority.generation) || authority.generation < 1) {
     return { ok: false, status: 'failed', error: 'invalid_run_generation' };
   }
   if (!Number.isSafeInteger(authority.leaseEpoch) || authority.leaseEpoch < 1) {
     return { ok: false, status: 'failed', error: 'invalid_lease_epoch' };
+  }
+  if (result.generation !== authority.generation) {
+    return { ok: false, status: 'failed', error: 'submission_authority_changed' };
+  }
+  if (!Array.isArray(authority.tasks)) {
+    return { ok: false, status: 'failed', error: 'task_context_not_found' };
+  }
+  const current = new Map(authority.tasks.map((task) => [task.taskId, task]));
+  for (const task of result.results) {
+    const admitted = current.get(task.taskId);
+    if (!admitted) return { ok: false, status: 'failed', error: 'task_context_not_found' };
+    if (
+      task.capsuleId !== admitted.capsuleId
+      || task.capsuleDigest !== admitted.capsuleDigest
+      || task.capsuleGeneration !== admitted.capsuleGeneration
+      || task.dependencyDigest !== admitted.dependencyDigest
+    ) return { ok: false, status: 'failed', error: 'task_context_changed' };
   }
   const authorityError = isStoredAuthority(authority.plan)
     ? storedAuthorityError(authority.plan, result)
@@ -232,6 +264,13 @@ export async function submitOrchestrationResult(
       runId: result.runId,
       generation: authority.generation,
       leaseEpoch: authority.leaseEpoch,
+      taskContexts: result.results.map((task) => ({
+        taskId: task.taskId,
+        capsuleId: task.capsuleId!,
+        capsuleDigest: task.capsuleDigest!,
+        capsuleGeneration: task.capsuleGeneration!,
+        dependencyDigest: task.dependencyDigest!,
+      })),
       events,
     });
   } catch {

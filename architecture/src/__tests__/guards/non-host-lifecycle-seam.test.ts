@@ -105,9 +105,11 @@ test('the dispatch receipt is host-produced stdin input, never built by Nous', (
   const contract = read('architecture/src/lib/orchestration/host-dispatch-receipt.ts');
   assert.match(contract, /export function validateHostDispatchReceipt/);
   assert.doesNotMatch(contract, /export function buildHostDispatchReceipt/);
-  // The receipt carries no capsule identity, which is why no Nous-side
-  // capsule builder/verifier can be honest. Keep it that way.
-  assert.doesNotMatch(contract, /capsuleDigest|capsuleRevision/);
+  // Task capsule identity is now a HOST-SUPPLIED fact the receipt carries, so
+  // the contract validates its shape. Nous must still never DERIVE it: no
+  // builder, no digest computation, no capsule body ever enters this file.
+  assert.match(contract, /capsuleDigest/);
+  assert.doesNotMatch(contract, /createHash|computeCapsule|buildCapsule|capsuleBody/);
 });
 
 test('the Graphify hint provider survives with a registered PostgreSQL acceptance caller', () => {

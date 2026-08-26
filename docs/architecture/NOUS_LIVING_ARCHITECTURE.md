@@ -119,7 +119,7 @@ Because the approvable-operation keys, allowed modes, and protected-operation lo
 
 The `orchestrate` facade (`lib/orchestration/plan-provider.ts`) validates a host-supplied plan against `validateOrchestrationPlan`: task DAG (no cycles, up to 100 tasks, declared capabilities), isolation mode (`none` or `worktree`, host-owned), review policy, stop conditions. It returns the validated, deep-copied plan. The host owns execution; Nous validates structure.
 
-`submit_result` (`lib/orchestration/submit-result.ts`) receives bounded structured results, validates against the active plan plus generation and coordinator lease epoch, rejects stale, duplicate, or unknown-task results, and appends idempotent lifecycle events (`lifecycle:task:updated`). Deterministic capsule identity is not checked here; the deleted task-capsule builder stays absent.
+`submit_result` (`lib/orchestration/submit-result.ts`) receives scoped v2 bounded structured results, validates against the active plan and immutable submission generation, resolves the current coordinator lease epoch server-side, and exact-equality checks each task's persisted host-supplied capsule/dependency identity before appending idempotent lifecycle events (`lifecycle:task:updated`) transactionally. Lease epoch remains coordinator-liveness metadata and is not part of logical result identity. The host-supplied `dependencyDigest` is an opaque immutability token: Nous validates shape and equality but does not independently recompute its dependency set. The deleted task-capsule builder stays absent; this is an admission fence, not a Nous-owned compiler.
 
 ## Failure and degraded behavior
 
@@ -131,7 +131,7 @@ The `orchestrate` facade (`lib/orchestration/plan-provider.ts`) validates a host
 | Corrupt projection | `validStoredProjection` detects cursor/state/schema mismatch; fails closed. Projection is rebuildable from the event ledger. |
 | Graphify missing or stale | Structure hints degrade (`freshness: missing` or `stale_risk`). Live `repo_*` tools remain current-state authority. |
 | Memory authority lookup fails | Decision-class hits excluded from recall/status. Continuity hits still served with explicit non-authoritative label. |
-| Stale generation or lease | `submit_result` and achievement reject with explicit error codes. Capsule-identity rejection remains pending. |
+| Stale generation, lease, or task context | `submit_result` rejects a stale immutable generation or mismatched capsule/dependency identity; the transactional appender separately fences the server-resolved current lease epoch. |
 | Exact retry | Idempotency keys make retries inert (`ON CONFLICT DO NOTHING`). Changed-input retry on same key returns `idempotency_conflict`. |
 | MCP tool error | Return tool error; no autonomous fallback execution. |
 

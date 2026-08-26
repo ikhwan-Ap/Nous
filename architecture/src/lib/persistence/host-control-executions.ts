@@ -54,7 +54,8 @@ export type CanonicalExecutionResolverOptions = {
  * and the caller-side comparison below turns that into `cross_project`.
  */
 const RESOLVE_SQL = `
-  SELECT e.project_id, e.task_id, e.execution_id, e.parent_execution_id, e.state
+  SELECT e.project_id, e.task_id, e.execution_id, e.parent_execution_id, e.state,
+         e.capsule_id, e.capsule_digest, e.capsule_generation, e.dependency_digest
     FROM orchestration_executions e
     JOIN orchestration_submissions s
       ON s.project_id = e.project_id
@@ -99,6 +100,12 @@ export function createCanonicalExecutionResolver(
         ? null
         : String(row.parent_execution_id),
       state: row.state,
+      // Bounded identifiers and digests only: the capsule fence is part of the
+      // stored identity contract, so a row missing it is corrupt, not admitted.
+      capsuleId: row.capsule_id,
+      capsuleDigest: row.capsule_digest,
+      capsuleGeneration: row.capsule_generation,
+      dependencyDigest: row.dependency_digest,
     };
     // The persistence validator is the single authority on what a stored
     // identity row may look like; a row failing it is corrupt, not admitted.

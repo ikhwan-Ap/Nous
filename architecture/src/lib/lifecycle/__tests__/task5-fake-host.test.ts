@@ -25,14 +25,18 @@ function fakeClaudeDispatch(
   runId: string,
 ): HostDispatchReceipt {
   return {
-    schemaVersion: '1',
+    schemaVersion: '2',
     planId: plan.planId,
     planVersion: plan.planVersion,
     runId,
-    tasks: plan.tasks.map((task) => ({
+    tasks: plan.tasks.map((task, index) => ({
       taskId: task.taskId,
       hostAgentId: `agent-${task.taskId}`,
       executionId: `execution-${task.taskId}`,
+      capsuleId: `capsule-${task.taskId}`,
+      capsuleDigest: String(index).repeat(64),
+      capsuleGeneration: 1,
+      dependencyDigest: String(index + 5).repeat(64),
     })),
   };
 }
@@ -116,7 +120,7 @@ test('fake Claude host completes implementation and review with replay-inert lif
     { ok: true },
   );
   assert.deepEqual(dispatch, {
-    schemaVersion: '1',
+    schemaVersion: '2',
     planId: 'plan-1',
     planVersion: 'v1',
     runId: 'run-1',
@@ -125,11 +129,19 @@ test('fake Claude host completes implementation and review with replay-inert lif
         taskId: 'implement',
         hostAgentId: 'agent-implement',
         executionId: 'execution-implement',
+        capsuleId: 'capsule-implement',
+        capsuleDigest: '0'.repeat(64),
+        capsuleGeneration: 1,
+        dependencyDigest: '5'.repeat(64),
       },
       {
         taskId: 'review',
         hostAgentId: 'agent-review',
         executionId: 'execution-review',
+        capsuleId: 'capsule-review',
+        capsuleDigest: '1'.repeat(64),
+        capsuleGeneration: 1,
+        dependencyDigest: '6'.repeat(64),
       },
     ],
   });
@@ -224,13 +236,19 @@ test('fake Claude host completes implementation and review with replay-inert lif
   );
 
   const result: OrchestrationResult = {
-    schemaVersion: '1',
+    schemaVersion: '2',
     planId: dispatch.planId,
     planVersion: dispatch.planVersion,
     runId: dispatch.runId,
+    generation: 1,
+    leaseEpoch: 1,
     results: [
       {
         taskId: 'implement',
+        capsuleId: 'capsule-implement',
+        capsuleDigest: '0'.repeat(64),
+        capsuleGeneration: 1,
+        dependencyDigest: '5'.repeat(64),
         status: 'succeeded',
         output: { summary: 'Implementation complete' },
         evidence: [{
@@ -243,6 +261,10 @@ test('fake Claude host completes implementation and review with replay-inert lif
       },
       {
         taskId: 'review',
+        capsuleId: 'capsule-review',
+        capsuleDigest: '1'.repeat(64),
+        capsuleGeneration: 1,
+        dependencyDigest: '6'.repeat(64),
         status: 'succeeded',
         output: { verdict: 'PASS', findings: 0 },
         evidence: [{
@@ -306,11 +328,25 @@ test('fake Claude host completes implementation and review with replay-inert lif
     runId: string;
     generation: number;
     leaseEpoch: number;
+    tasks: Array<{
+      taskId: string;
+      capsuleId: string;
+      capsuleDigest: string;
+      capsuleGeneration: number;
+      dependencyDigest: string;
+    }>;
   }> => ({
     plan: planned.plan,
     runId: result.runId,
     generation: 1,
     leaseEpoch: 1,
+    tasks: dispatch.tasks.map((task) => ({
+      taskId: task.taskId,
+      capsuleId: task.capsuleId,
+      capsuleDigest: task.capsuleDigest,
+      capsuleGeneration: task.capsuleGeneration,
+      dependencyDigest: task.dependencyDigest,
+    })),
   });
   const submission = {
     projectId: 'nous',
@@ -378,6 +414,10 @@ test('fake Claude host completes implementation and review with replay-inert lif
   const rerunResult: OrchestrationResult = {
     ...result,
     runId: 'run-2',
+    // A rerun executes under the authority's own generation and lease, and the
+    // host reports back exactly the fence it ran against.
+    generation: 2,
+    leaseEpoch: 2,
   };
   const rerunSubmission = await submitOrchestrationResult({
     ...submission,
@@ -388,6 +428,13 @@ test('fake Claude host completes implementation and review with replay-inert lif
       runId: rerunResult.runId,
       generation: 2,
       leaseEpoch: 2,
+      tasks: dispatch.tasks.map((task) => ({
+      taskId: task.taskId,
+      capsuleId: task.capsuleId,
+      capsuleDigest: task.capsuleDigest,
+      capsuleGeneration: task.capsuleGeneration,
+      dependencyDigest: task.dependencyDigest,
+    })),
     }),
     appendEventsAtomically,
   });

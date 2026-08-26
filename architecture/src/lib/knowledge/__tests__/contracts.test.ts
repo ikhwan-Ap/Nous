@@ -698,7 +698,16 @@ test('refuses to validate K2 candidate output without a derived job binding', ()
 test('validates a bounded K2 candidate output carried inside an orchestration result output', () => {
   // The candidate payload travels in the existing OrchestrationResult.output slot; no new runner exists.
   const orchestrationResult: Pick<OrchestrationResult, 'results'> = {
-    results: [{ taskId: 'task-1', status: 'succeeded', output: candidateOutput() as unknown as Record<string, unknown>, evidence: [] }],
+    results: [{
+      taskId: 'task-1',
+      capsuleId: 'capsule-task-1',
+      capsuleDigest: 'a'.repeat(64),
+      capsuleGeneration: 1,
+      dependencyDigest: 'b'.repeat(64),
+      status: 'succeeded',
+      output: candidateOutput() as unknown as Record<string, unknown>,
+      evidence: [],
+    }],
   };
   const result = validateKnowledgeCandidateOutput(orchestrationResult.results[0].output, defaultBinding);
   assert.equal(result.ok, true);

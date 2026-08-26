@@ -1,6 +1,7 @@
 import { containsBareSecret } from '../security/redaction.js';
 
 export const LIFECYCLE_CONTRACT_VERSION = '1' as const;
+export const ORCHESTRATION_RESULT_CONTRACT_VERSION = '2' as const;
 export const OMNI_EXPERIMENT_CONTRACT_VERSION = '2' as const;
 
 export type ContractError = { code: string; field?: string; message: string };
@@ -9,6 +10,7 @@ export type ContractResult = { ok: true } | { ok: false; errors: ContractError[]
 const ok = (): ContractResult => ({ ok: true });
 const fail = (errors: ContractError[]): ContractResult => ({ ok: false, errors });
 export const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
+const POSTGRES_INTEGER_MAX = 2_147_483_647;
 const DIGEST_RE = /^[0-9a-f]{32,128}$/i;
 // Normalized (lowercase, separators stripped) so snake_case/camelCase host adapter spellings collapse.
 const RAW_KEY_PREFIXES = [
@@ -469,20 +471,34 @@ export function validateOrchestrationPlan(plan: OrchestrationPlan): ContractResu
 }
 
 export type OrchestrationResult = {
-  schemaVersion: string;
+  schemaVersion: typeof ORCHESTRATION_RESULT_CONTRACT_VERSION;
   planId: string;
   planVersion: string;
   runId: string;
-  results: Array<{ taskId: string; status: 'succeeded' | 'failed' | 'blocked' | 'cancelled' | string; output: Record<string, unknown>; evidence: EvidencePointer[] }>;
+  generation: number;
+  leaseEpoch?: number;
+  results: Array<{
+    taskId: string;
+    capsuleId: string;
+    capsuleDigest: string;
+    capsuleGeneration: number;
+    dependencyDigest: string;
+    status: 'succeeded' | 'failed' | 'blocked' | 'cancelled' | string;
+    output: Record<string, unknown>;
+    evidence: EvidencePointer[];
+  }>;
 };
 
-export function validateOrchestrationResult(result: OrchestrationResult, plan?: OrchestrationPlan): ContractResult {
-  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+export function validateOrchestrationResult(input: unknown, plan?: OrchestrationPlan): ContractResult {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return fail([{ code: 'LCE_RESULT_INVALID', message: 'orchestration result must be an object' }]);
   }
+  const result = input as OrchestrationResult;
   const errors: ContractError[] = [];
-  if (result.schemaVersion !== LIFECYCLE_CONTRACT_VERSION) errors.push({ code: 'LCE_SCHEMA_VERSION_UNKNOWN', field: 'schemaVersion', message: 'unsupported result schema version' });
+  if (result.schemaVersion !== ORCHESTRATION_RESULT_CONTRACT_VERSION) errors.push({ code: 'LCE_SCHEMA_VERSION_UNKNOWN', field: 'schemaVersion', message: 'unsupported result schema version' });
   pushId(errors, 'runId', result.runId);
+  if (!Number.isSafeInteger(result.generation) || Number(result.generation) < 1) errors.push({ code: 'LCE_RESULT_GENERATION_INVALID', field: 'generation', message: 'result generation must be positive' });
+  if (result.leaseEpoch !== undefined && (!Number.isSafeInteger(result.leaseEpoch) || result.leaseEpoch < 1)) errors.push({ code: 'LCE_RESULT_LEASE_INVALID', field: 'leaseEpoch', message: 'result lease epoch must be positive when supplied' });
   if (plan && result.planId !== plan.planId) {
     errors.push({ code: 'LCE_RESULT_PLAN_MISMATCH', field: 'planId', message: 'result belongs to a different plan' });
   }
@@ -508,6 +524,12 @@ export function validateOrchestrationResult(result: OrchestrationResult, plan?: 
     if (seen.has(taskResult.taskId)) errors.push({ code: 'LCE_RESULT_DUPLICATE_TASK', field: taskResult.taskId, message: 'duplicate task result' });
     seen.add(taskResult.taskId);
     if (expected && !expected.has(taskResult.taskId)) errors.push({ code: 'LCE_RESULT_TASK_UNKNOWN', field: taskResult.taskId, message: 'result task is not in the plan' });
+    if (
+      typeof taskResult.capsuleId !== 'string' || !ID_RE.test(taskResult.capsuleId)
+      || typeof taskResult.capsuleDigest !== 'string' || !/^[a-f0-9]{64}$/.test(taskResult.capsuleDigest)
+      || !Number.isSafeInteger(taskResult.capsuleGeneration) || Number(taskResult.capsuleGeneration) < 1 || Number(taskResult.capsuleGeneration) > POSTGRES_INTEGER_MAX
+      || typeof taskResult.dependencyDigest !== 'string' || !/^[a-f0-9]{64}$/.test(taskResult.dependencyDigest)
+    ) errors.push({ code: 'LCE_RESULT_CAPSULE_INVALID', field: taskResult.taskId, message: 'result capsule identity is invalid' });
     if (!['succeeded', 'failed', 'blocked', 'cancelled'].includes(taskResult.status)) errors.push({ code: 'LCE_RESULT_STATUS_UNKNOWN', field: taskResult.taskId, message: 'unknown task result status' });
     if (!taskResult.output || typeof taskResult.output !== 'object' || Array.isArray(taskResult.output)) {
       errors.push({ code: 'LCE_RESULT_OUTPUT_INVALID', field: taskResult.taskId, message: 'task result output must be an object' });

@@ -12,6 +12,7 @@ import type { SubmitResultDependencies } from '../orchestration/submit-result.js
 import { appendNousEvent, withNousEventClient } from '../events/store.js';
 
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
+const POSTGRES_INTEGER_MAX = 2_147_483_647;
 
 type QueryClient = {
   query(sql: string, params?: unknown[]): Promise<{ rows: any[] }>;
@@ -51,6 +52,10 @@ export type StoredExecutionIdentity = {
   executionId: string;
   parentExecutionId: string | null;
   state: 'dispatched';
+  capsuleId: string;
+  capsuleDigest: string;
+  capsuleGeneration: number;
+  dependencyDigest: string;
 };
 
 export type StoredAuthorityValidation =
@@ -72,7 +77,10 @@ export function validateStoredExecutionIdentity(
     : null;
   if (
     !value
-    || Object.keys(value).some((key) => !['executionId', 'parentExecutionId', 'state'].includes(key))
+    || Object.keys(value).some((key) => ![
+      'executionId', 'parentExecutionId', 'state', 'capsuleId', 'capsuleDigest',
+      'capsuleGeneration', 'dependencyDigest',
+    ].includes(key))
     || typeof value.executionId !== 'string'
     || !ID_RE.test(value.executionId)
     || (value.parentExecutionId !== null && (
@@ -81,6 +89,15 @@ export function validateStoredExecutionIdentity(
       || value.parentExecutionId === value.executionId
     ))
     || value.state !== 'dispatched'
+    || typeof value.capsuleId !== 'string'
+    || !ID_RE.test(value.capsuleId)
+    || typeof value.capsuleDigest !== 'string'
+    || !/^[a-f0-9]{64}$/.test(value.capsuleDigest)
+    || !Number.isSafeInteger(value.capsuleGeneration)
+    || Number(value.capsuleGeneration) < 1
+    || Number(value.capsuleGeneration) > POSTGRES_INTEGER_MAX
+    || typeof value.dependencyDigest !== 'string'
+    || !/^[a-f0-9]{64}$/.test(value.dependencyDigest)
   ) return { ok: false, error: 'corrupt_orchestration_execution' };
   return { ok: true };
 }
@@ -386,6 +403,10 @@ function executionRows(
     executionId: task.executionId,
     parentExecutionId: task.parentExecutionId ?? null,
     state: 'dispatched' as const,
+    capsuleId: task.capsuleId!,
+    capsuleDigest: task.capsuleDigest!,
+    capsuleGeneration: task.capsuleGeneration!,
+    dependencyDigest: task.dependencyDigest!,
   }));
   const byExecutionId = new Map(rows.map((row) => [row.executionId, row]));
   if (
@@ -395,6 +416,10 @@ function executionRows(
         executionId: row.executionId,
         parentExecutionId: row.parentExecutionId,
         state: row.state,
+        capsuleId: row.capsuleId,
+        capsuleDigest: row.capsuleDigest,
+        capsuleGeneration: row.capsuleGeneration,
+        dependencyDigest: row.dependencyDigest,
       }).ok)
   ) return null;
   const visiting = new Set<string>();
@@ -425,6 +450,10 @@ function sameExecutionRows(
     row.execution_id ?? row.executionId,
     row.parent_execution_id ?? row.parentExecutionId,
     row.state,
+    row.capsule_id ?? row.capsuleId,
+    row.capsule_digest ?? row.capsuleDigest,
+    row.capsule_generation ?? row.capsuleGeneration,
+    row.dependency_digest ?? row.dependencyDigest,
   ]);
   return stored.length === expected.length
     && stored.map(normalize).sort().join('\n') === expected.map((row) => normalize({
@@ -432,6 +461,10 @@ function sameExecutionRows(
       executionId: row.executionId,
       parentExecutionId: row.parentExecutionId,
       state: row.state,
+      capsuleId: row.capsuleId,
+      capsuleDigest: row.capsuleDigest,
+      capsuleGeneration: row.capsuleGeneration,
+      dependencyDigest: row.dependencyDigest,
     })).sort().join('\n');
 }
 
@@ -641,7 +674,8 @@ export async function registerActiveSubmission(
           || generation < 0
         ) throw new Error('submission_run_conflict');
         const existingExecutions = await client.query(
-          `SELECT task_id, execution_id, parent_execution_id, state
+          `SELECT task_id, execution_id, parent_execution_id, state,
+                  capsule_id, capsule_digest, capsule_generation, dependency_digest
              FROM orchestration_executions
             WHERE project_id = $1 AND plan_id = $2 AND run_id = $3
               AND generation = $4`,
@@ -715,11 +749,18 @@ export async function registerActiveSubmission(
       await client.query(
         `INSERT INTO orchestration_executions (
            project_id, plan_id, generation,
-           run_id, task_id, execution_id, parent_execution_id, state
+           run_id, task_id, execution_id, parent_execution_id, state,
+           capsule_id, capsule_digest, capsule_generation, dependency_digest
          )
-         SELECT $1, $2, $3, $4, task_id, execution_id, parent_execution_id, state
-           FROM unnest($5::text[], $6::text[], $7::text[], $8::text[])
-             AS t(task_id, execution_id, parent_execution_id, state)`,
+         SELECT $1, $2, $3, $4, task_id, execution_id, parent_execution_id, state,
+                capsule_id, capsule_digest, capsule_generation, dependency_digest
+           FROM unnest(
+             $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[],
+             $11::integer[], $12::text[]
+           ) AS t(
+             task_id, execution_id, parent_execution_id, state, capsule_id,
+             capsule_digest, capsule_generation, dependency_digest
+           )`,
         [
           record.projectId,
           record.planId,
@@ -729,6 +770,10 @@ export async function registerActiveSubmission(
           executions.map((execution) => execution.executionId),
           executions.map((execution) => execution.parentExecutionId),
           executions.map((execution) => execution.state),
+          executions.map((execution) => execution.capsuleId),
+          executions.map((execution) => execution.capsuleDigest),
+          executions.map((execution) => execution.capsuleGeneration),
+          executions.map((execution) => execution.dependencyDigest),
         ],
       );
       await client.query('COMMIT');
@@ -803,6 +848,36 @@ export function createAppendSubmissionEventsAtomically(
           || Number(current.lease_epoch) !== input.leaseEpoch
           || current.lease_live !== true
         ) throw new Error('submission_authority_changed');
+        if (!Array.isArray(input.taskContexts) || input.taskContexts.length !== input.events.length) {
+          throw new Error('task_context_changed');
+        }
+        const taskIds = input.taskContexts.map((task) => task.taskId);
+        if (new Set(taskIds).size !== taskIds.length) throw new Error('task_context_changed');
+        const eventTaskIds = input.events.map((event) => event.taskId);
+        if (
+          eventTaskIds.some((taskId) => typeof taskId !== 'string')
+          || new Set(eventTaskIds).size !== eventTaskIds.length
+          || eventTaskIds.some((taskId) => typeof taskId !== 'string' || !taskIds.includes(taskId))
+        ) throw new Error('task_context_changed');
+        const contexts = await client.query(
+          `SELECT task_id, capsule_id, capsule_digest, capsule_generation, dependency_digest
+             FROM orchestration_executions
+            WHERE project_id = $1 AND plan_id = $2 AND run_id = $3
+              AND generation = $4 AND task_id = ANY($5::text[])
+            FOR UPDATE`,
+          [input.projectId, input.planId, input.runId, input.generation, taskIds],
+        );
+        const stored = new Map(contexts.rows.map((row) => [String(row.task_id), row]));
+        for (const context of input.taskContexts) {
+          const row = stored.get(context.taskId);
+          if (
+            !row
+            || row.capsule_id !== context.capsuleId
+            || row.capsule_digest !== context.capsuleDigest
+            || Number(row.capsule_generation) !== context.capsuleGeneration
+            || row.dependency_digest !== context.dependencyDigest
+          ) throw new Error('task_context_changed');
+        }
 
         const eventIds: string[] = [];
         let deduped = false;
@@ -831,11 +906,11 @@ export function createAppendSubmissionEventsAtomically(
         };
       } catch (error) {
         await client.query('ROLLBACK').catch(() => undefined);
-        if (error instanceof Error && error.message === 'submission_authority_changed') {
+        if (error instanceof Error && ['submission_authority_changed', 'task_context_changed'].includes(error.message)) {
           return {
             ok: false as const,
             status: 'failed' as const,
-            error: 'submission_authority_changed',
+            error: error.message,
           };
         }
         const failure = error as Error & {
@@ -881,11 +956,35 @@ export function createResolveActiveSubmission(
       );
       if (!selected.rows[0]) return null;
       const record = normalizeRow(selected.rows[0]);
+      const contexts = await client.query(
+        `SELECT task_id, capsule_id, capsule_digest, capsule_generation, dependency_digest
+           FROM orchestration_executions
+          WHERE project_id = $1 AND plan_id = $2 AND run_id = $3 AND generation = $4`,
+        [record.projectId, record.planId, record.runId, record.generation],
+      );
+      if (contexts.rows.length !== record.tasks.length) throw new Error('corrupt_task_context_identity');
+      const tasks = contexts.rows.map((row) => ({
+        taskId: String(row.task_id ?? ''),
+        capsuleId: String(row.capsule_id ?? ''),
+        capsuleDigest: String(row.capsule_digest ?? ''),
+        capsuleGeneration: Number(row.capsule_generation),
+        dependencyDigest: String(row.dependency_digest ?? ''),
+      }));
+      if (tasks.some((task) => !record.tasks.some((item) => item.taskId === task.taskId)
+        || !ID_RE.test(task.capsuleId)
+        || !/^[a-f0-9]{64}$/.test(task.capsuleDigest)
+        || !Number.isSafeInteger(task.capsuleGeneration)
+        || task.capsuleGeneration < 1
+        || task.capsuleGeneration > POSTGRES_INTEGER_MAX
+        || !/^[a-f0-9]{64}$/.test(task.dependencyDigest))) {
+        throw new Error('corrupt_task_context_identity');
+      }
       return {
         plan: record,
         runId: record.runId,
         generation: record.generation,
         leaseEpoch: record.leaseEpoch,
+        tasks,
       };
     }, opts.databaseUrl ?? '', opts.client);
     if (!result.ok) throw new Error('submission_resolution_failed');

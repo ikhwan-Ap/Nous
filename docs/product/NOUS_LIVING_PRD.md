@@ -225,7 +225,7 @@ Status key: **Available** -- implemented, test evidence present. **Gate-blocked*
 |---|---|---|
 | R1 — Versioned lifecycle identities | Available | Contracts, events, projections, achievement core |
 | R2 — Durable host observations | Gate-blocked | Code + dedicated-DB binding complete; hook activation is final operator gate |
-| R3 — Host-native execution | Gate-blocked | Orchestrate + submit_result and one genuine Claude Code receipt path are proven within the F1 ceiling; deterministic task-capsule identity/compiler, persisted host-agent identity, and full release acceptance remain pending |
+| R3 — Host-native execution | Gate-blocked | Orchestrate + submit_result and one genuine Claude Code receipt path are proven. Scoped dispatch/result v2 now persists and exact-equality fences bounded host-supplied capsule/dependency identity while resolving lease liveness server-side. The token remains an opaque host attestation—not an independently recomputed dependency fingerprint—and the deterministic task compiler plus full release acceptance remain pending |
 | R4 — Evidence-backed projection | Gate-blocked | Event ledger + projectors live; trusted achievement producer remains unwired |
 | R5 — Decision invalidation | Available | Supersession chain, authority-aware recall |
 | R6 — Verified resume | Available | Main-resume production path, digest-token verification, once-per-digest dedupe |

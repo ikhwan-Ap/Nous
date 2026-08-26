@@ -1,5 +1,4 @@
 import {
-  LIFECYCLE_CONTRACT_VERSION,
   validateOrchestrationPlan,
   type ContractError,
   type ContractResult,
@@ -7,9 +6,12 @@ import {
 } from '../lifecycle/contracts.js';
 
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
+const POSTGRES_INTEGER_MAX = 2_147_483_647;
+
+export const HOST_DISPATCH_RECEIPT_CONTRACT_VERSION = '2' as const;
 
 export type HostDispatchReceipt = {
-  schemaVersion: string;
+  schemaVersion: typeof HOST_DISPATCH_RECEIPT_CONTRACT_VERSION;
   planId: string;
   planVersion: string;
   runId: string;
@@ -18,6 +20,12 @@ export type HostDispatchReceipt = {
     hostAgentId: string;
     executionId: string;
     parentExecutionId?: string;
+    // Opaque host attestations. Nous validates bounds, persists them, and later
+    // requires exact equality; it does not derive or independently recompute them.
+    capsuleId: string;
+    capsuleDigest: string;
+    capsuleGeneration: number;
+    dependencyDigest: string;
   }>;
 };
 
@@ -44,10 +52,11 @@ function executionIdError(
 }
 
 export function validateHostDispatchReceipt(
-  receipt: HostDispatchReceipt,
+  input: unknown,
   plan: OrchestrationPlan,
   runId: string,
 ): ContractResult {
+  const receipt = input as HostDispatchReceipt;
   const invalid = (): ContractResult => ({
     ok: false,
     errors: [{
@@ -63,7 +72,7 @@ export function validateHostDispatchReceipt(
     const errors: ContractError[] = [];
     const planValidation = validateOrchestrationPlan(plan);
     if (!planValidation.ok) errors.push(...planValidation.errors);
-    if (receipt.schemaVersion !== LIFECYCLE_CONTRACT_VERSION) {
+    if (receipt.schemaVersion !== HOST_DISPATCH_RECEIPT_CONTRACT_VERSION) {
       errors.push({
         code: 'LCE_SCHEMA_VERSION_UNKNOWN',
         field: 'schemaVersion',
@@ -150,6 +159,23 @@ export function validateHostDispatchReceipt(
         });
       } else {
         agentIds.add(task.hostAgentId);
+      }
+      if (
+        typeof task.capsuleId !== 'string'
+        || !ID_RE.test(task.capsuleId)
+        || typeof task.capsuleDigest !== 'string'
+        || !/^[a-f0-9]{64}$/.test(task.capsuleDigest)
+        || !Number.isSafeInteger(task.capsuleGeneration)
+        || Number(task.capsuleGeneration) < 1
+        || Number(task.capsuleGeneration) > POSTGRES_INTEGER_MAX
+        || typeof task.dependencyDigest !== 'string'
+        || !/^[a-f0-9]{64}$/.test(task.dependencyDigest)
+      ) {
+        errors.push({
+          code: 'LCE_DISPATCH_CAPSULE_INVALID',
+          field: task.taskId,
+          message: 'dispatch receipt task capsule identity is invalid',
+        });
       }
       const executionError = executionIdError(task, runId);
       if (executionError) {

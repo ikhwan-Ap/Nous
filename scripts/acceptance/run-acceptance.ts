@@ -304,6 +304,13 @@ export const APPLIED_SCHEMA_MANIFEST: {
     { table: 'orchestration_submissions', column: 'lease_holder_id' },
     { table: 'orchestration_submissions', column: 'lease_epoch' },
     { table: 'orchestration_submissions', column: 'lease_expires_at' },
+    // Added by 2026-09-08_task_context_identity.sql onto execution identity.
+    // The table predates these fields, so table-presence alone cannot prove the
+    // admission fence was applied to a partially migrated acceptance cluster.
+    { table: 'orchestration_executions', column: 'capsule_id' },
+    { table: 'orchestration_executions', column: 'capsule_digest' },
+    { table: 'orchestration_executions', column: 'capsule_generation' },
+    { table: 'orchestration_executions', column: 'dependency_digest' },
     // Added by 2026-08-25_artifact_run_receipts.sql. The E1-c acceptance suite
     // reads this column; a no-op migration leaves the table present but wrong.
     { table: 'artifact_run_receipts', column: 'validated_input_digest' },

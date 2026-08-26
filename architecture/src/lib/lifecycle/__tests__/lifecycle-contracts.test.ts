@@ -180,6 +180,55 @@ test('orchestration contract rejects cycles and non-host worktree ownership', ()
   assert.ok(resultCodes.includes('LCE_ISOLATION_OWNER_INVALID'));
 });
 
+test('orchestration result v2 scopes task-context identity without changing lifecycle v1', () => {
+  const plan = validOrchestrationPlan();
+  const v2 = {
+    schemaVersion: '2',
+    planId: plan.planId,
+    planVersion: plan.planVersion,
+    runId: 'run-1',
+    generation: 1,
+    results: [{
+      taskId: 'task-1',
+      capsuleId: 'capsule-task-1',
+      capsuleDigest: 'a'.repeat(64),
+      capsuleGeneration: 1,
+      dependencyDigest: 'b'.repeat(64),
+      status: 'succeeded',
+      output: { summary: 'ok' },
+      evidence: [],
+    }],
+  };
+  assert.deepEqual(validateOrchestrationResult(v2, plan), { ok: true });
+  assert.equal(LIFECYCLE_CONTRACT_VERSION, '1');
+  assert.ok(codes(validateOrchestrationResult({ ...v2, schemaVersion: '1' }, plan))
+    .includes('LCE_SCHEMA_VERSION_UNKNOWN'));
+});
+
+test('orchestration result capsule generation fits the PostgreSQL integer boundary', () => {
+  const plan = validOrchestrationPlan();
+  const result = {
+    schemaVersion: '2',
+    planId: plan.planId,
+    planVersion: plan.planVersion,
+    runId: 'run-1',
+    generation: 1,
+    results: [{
+      taskId: 'task-1',
+      capsuleId: 'capsule-task-1',
+      capsuleDigest: 'a'.repeat(64),
+      capsuleGeneration: 2_147_483_648,
+      dependencyDigest: 'b'.repeat(64),
+      status: 'succeeded',
+      output: { summary: 'ok' },
+      evidence: [],
+    }],
+  };
+
+  assert.ok(codes(validateOrchestrationResult(result, plan))
+    .includes('LCE_RESULT_CAPSULE_INVALID'));
+});
+
 test('orchestration result must belong to the supplied plan version', () => {
   const plan = validOrchestrationPlan();
   const result = {
