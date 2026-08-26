@@ -305,8 +305,14 @@ export const APPLIED_SCHEMA_MANIFEST: {
     { table: 'orchestration_submissions', column: 'lease_epoch' },
     { table: 'orchestration_submissions', column: 'lease_expires_at' },
     // Added by 2026-09-08_task_context_identity.sql onto execution identity.
-    // The table predates these fields, so table-presence alone cannot prove the
-    // admission fence was applied to a partially migrated acceptance cluster.
+    // That migration's first-application guard keyed on capsule_id ALONE, so an
+    // interrupted apply could leave the other three columns and the admission
+    // CHECK missing forever; 2026-09-10_task_context_identity_reapply_repair.sql
+    // repairs each column independently. The table predates these fields, so
+    // table-presence alone cannot prove the admission fence was applied to a
+    // partially migrated acceptance cluster.
+    // NOTE: this manifest verifies column NAMES only. Exact shapes for these
+    // four are enforced by the 2026-09-10 repair, not here.
     { table: 'orchestration_executions', column: 'capsule_id' },
     { table: 'orchestration_executions', column: 'capsule_digest' },
     { table: 'orchestration_executions', column: 'capsule_generation' },

@@ -936,6 +936,275 @@ test('real PostgreSQL: first application survives legacy execution rows that pre
   }
 });
 
+test('real PostgreSQL: repair converges capsule-id-only and all-columns-without-law states, then reapplies safely', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  await observer.connect();
+  const repairSql = readFileSync(
+    new URL('../../../../db/migrations/2026-09-10_task_context_identity_reapply_repair.sql', import.meta.url),
+    'utf8',
+  );
+
+  async function plantActive(label: string) {
+    const id = ids(label);
+    await observer.query(
+      `INSERT INTO orchestration_submissions (
+         project_id, plan_id, plan_version, run_id, generation, status,
+         schema_version, plan_digest, capability_requirements, isolation_mode,
+         review_policy, stop_conditions, task_graph,
+         lease_holder_id, lease_epoch, lease_expires_at
+       ) VALUES (
+         $1,$2,'v1',$3,1,'active','1',$4,'[]'::jsonb,'worktree',
+         '{"requireReview":true,"judgeMode":"heuristic"}'::jsonb,
+         '["blocked"]'::jsonb,'[]'::jsonb,$5,1,clock_timestamp() + interval '300 seconds'
+       )`,
+      [id.projectId, id.planId, id.runId, 'a'.repeat(64), id.holderA],
+    );
+    return id;
+  }
+
+  try {
+    await observer.query('BEGIN');
+
+    // Exact complete law that has since been VALIDATEd. This is the case the
+    // rejected witnesses would get wrong: pg_get_constraintdef omits the NOT
+    // VALID marker here and so differs from the repair's own constraint, and
+    // conbin::text carries parse locations on PG16. Identity must be decided by
+    // the deparsed expression alone, so a matching validated law is recognized
+    // and keeps convalidated = true rather than being dropped and weakened.
+    await observer.query(
+      'ALTER TABLE public.orchestration_executions VALIDATE CONSTRAINT orchestration_executions_task_context_check',
+    );
+    const complete = await plantActive('repair-complete');
+    await observer.query(repairSql);
+    await observer.query(repairSql);
+    let status = await observer.query(
+      'SELECT status FROM orchestration_submissions WHERE project_id = $1',
+      [complete.projectId],
+    );
+    assert.equal(status.rows[0].status, 'active', 'complete schema reapply must not supersede current work');
+    let law = await observer.query(
+      `SELECT convalidated FROM pg_constraint
+        WHERE conrelid = 'public.orchestration_executions'::regclass
+          AND conname = 'orchestration_executions_task_context_check'`,
+    );
+    assert.equal(law.rows[0].convalidated, true, 'repair must preserve stronger validated law');
+    // No leftover scaffolding: the temporary constraint must never survive.
+    const leftover = await observer.query(
+      `SELECT count(*)::int AS count FROM pg_constraint
+        WHERE conrelid = 'public.orchestration_executions'::regclass
+          AND conname = 'orchestration_executions_task_context_repair_check'`,
+    );
+    assert.equal(leftover.rows[0].count, 0, 'temporary repair constraint must not leak');
+
+    // Rewind to capsule_id-only state created by the original early return.
+    await observer.query(`ALTER TABLE orchestration_executions
+      DROP CONSTRAINT orchestration_executions_task_context_check,
+      DROP COLUMN capsule_digest,
+      DROP COLUMN capsule_generation,
+      DROP COLUMN dependency_digest`);
+    const capsuleOnly = await plantActive('repair-capsule-only');
+    await observer.query(repairSql);
+    status = await observer.query(
+      'SELECT status FROM orchestration_submissions WHERE project_id = $1',
+      [capsuleOnly.projectId],
+    );
+    assert.equal(status.rows[0].status, 'superseded');
+
+    const columns = await observer.query(
+      `SELECT column_name FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'orchestration_executions'
+          AND column_name IN ('capsule_id','capsule_digest','capsule_generation','dependency_digest')
+        ORDER BY column_name`,
+    );
+    assert.deepEqual(columns.rows.map((row) => row.column_name), [
+      'capsule_digest', 'capsule_generation', 'capsule_id', 'dependency_digest',
+    ]);
+
+    // All columns but no law is another partial state. It must supersede once,
+    // install exact law, permit valid runtime writes, then become a no-op.
+    await observer.query('ALTER TABLE orchestration_executions DROP CONSTRAINT orchestration_executions_task_context_check');
+    const noLaw = await plantActive('repair-no-law');
+    await observer.query(repairSql);
+    status = await observer.query(
+      'SELECT status FROM orchestration_submissions WHERE project_id = $1',
+      [noLaw.projectId],
+    );
+    assert.equal(status.rows[0].status, 'superseded');
+
+    const fresh = await plantActive('repair-runtime');
+    await observer.query(
+      `INSERT INTO orchestration_executions (
+         project_id, plan_id, run_id, generation, task_id, execution_id,
+         parent_execution_id, state, capsule_id, capsule_digest,
+         capsule_generation, dependency_digest
+       ) VALUES ($1,$2,$3,1,$4,$5,NULL,'dispatched',$6,$7,1,$8)`,
+      [fresh.projectId, fresh.planId, fresh.runId, fresh.taskId,
+        `acc-execution-${fresh.taskId}`, `acc-capsule-${fresh.taskId}`,
+        'b'.repeat(64), 'c'.repeat(64)],
+    );
+    const runtime = await observer.query(
+      `SELECT capsule_id, capsule_digest, capsule_generation, dependency_digest
+         FROM orchestration_executions WHERE project_id = $1`,
+      [fresh.projectId],
+    );
+    assert.deepEqual(runtime.rows, [{
+      capsule_id: `acc-capsule-${fresh.taskId}`,
+      capsule_digest: 'b'.repeat(64),
+      capsule_generation: 1,
+      dependency_digest: 'c'.repeat(64),
+    }]);
+
+    await observer.query(repairSql);
+    status = await observer.query(
+      'SELECT status FROM orchestration_submissions WHERE project_id = $1',
+      [fresh.projectId],
+    );
+    assert.equal(status.rows[0].status, 'active', 'repeat repair must not supersede valid runtime work');
+
+    law = await observer.query(
+      `SELECT convalidated, pg_get_constraintdef(oid, false) AS definition
+         FROM pg_constraint
+        WHERE conrelid = 'public.orchestration_executions'::regclass
+          AND conname = 'orchestration_executions_task_context_check'`,
+    );
+    assert.equal(law.rows.length, 1);
+    assert.equal(law.rows[0].convalidated, false);
+    assert.match(law.rows[0].definition, /capsule_generation >= 1/);
+
+    // A VALIDATED but different law under the canonical name is schema the
+    // repair does not own. Replacing it with a NOT VALID fence would weaken an
+    // already-complete database, so the repair must refuse rather than guess.
+    await observer.query('SAVEPOINT foreign_law');
+    await observer.query(`ALTER TABLE orchestration_executions
+      DROP CONSTRAINT orchestration_executions_task_context_check,
+      ADD CONSTRAINT orchestration_executions_task_context_check
+        CHECK (capsule_generation IS NULL OR capsule_generation >= 1)`);
+    await assert.rejects(
+      observer.query(repairSql),
+      /task_context_check_unexpected_validated_law/,
+      'repair must never silently weaken a validated constraint it does not recognize',
+    );
+    await observer.query('ROLLBACK TO SAVEPOINT foreign_law');
+
+    // Every incompatible column shape must fail closed: the migration raises,
+    // and because it raises, NOTHING it attempted is committed — no rewrite, no
+    // guessed cast, no supersede. What this proves is atomicity of the refusal,
+    // which is exactly what a caller observes. That the type fence sits BEFORE
+    // the supersede in execution order is a source-order property, asserted
+    // statically in orchestration-submissions.test.ts; a rolled-back transaction
+    // cannot distinguish "never ran" from "ran and was undone", so this test
+    // does not claim to.
+    // Each drift case rewinds one column to a wrong type on a healthy base.
+    const typeDrift: Array<[column: string, drift: string, expected: string]> = [
+      ['capsule_id', 'varchar(40)', 'varchar(160)'],
+      ['capsule_digest', 'varchar(64)', 'char(64)'],
+      ['capsule_generation', 'bigint', 'integer'],
+      ['dependency_digest', 'char(32)', 'char(64)'],
+    ];
+    for (const [column, drift, expected] of typeDrift) {
+      await observer.query('SAVEPOINT type_drift');
+      const drifted = await plantActive(`drift-${column}`);
+      // Drift is a schema fact, not a data fact: clear execution rows first so
+      // the narrowing ALTER models a wrongly-created column rather than failing
+      // on existing values. The submission stays active — that is what the
+      // refusal must protect.
+      await observer.query('DELETE FROM orchestration_executions');
+      await observer.query(
+        `ALTER TABLE orchestration_executions ALTER COLUMN ${column} TYPE ${drift}`,
+      );
+      const escaped = (value: string) => value.replace(/[()]/g, (char) => `\\${char}`);
+      // The raise aborts the transaction, so the readback happens after
+      // releasing the inner savepoint the refusal poisoned.
+      await observer.query('SAVEPOINT type_drift_attempt');
+      await assert.rejects(
+        observer.query(repairSql),
+        new RegExp(
+          `task_context_check_column_type_mismatch: ${column} has type ${escaped(drift)} but expected ${escaped(expected)}`,
+        ),
+        `${column} drifted to ${drift} must be refused`,
+      );
+      await observer.query('ROLLBACK TO SAVEPOINT type_drift_attempt');
+
+      status = await observer.query(
+        'SELECT status FROM orchestration_submissions WHERE project_id = $1',
+        [drifted.projectId],
+      );
+      assert.equal(
+        status.rows[0].status,
+        'active',
+        `${column} type refusal must leave no committed supersede`,
+      );
+      const after = await observer.query(
+        `SELECT data_type, character_maximum_length FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'orchestration_executions'
+            AND column_name = $1`,
+        [column],
+      );
+      // The drifted column is left exactly as found: no committed rewrite, no cast.
+      const actual = after.rows[0].character_maximum_length === null
+        ? after.rows[0].data_type
+        : `${after.rows[0].data_type}(${after.rows[0].character_maximum_length})`;
+      const readback = actual
+        .replace('character varying', 'varchar')
+        .replace(/^character\(/, 'char(');
+      assert.equal(readback, drift, `${column} must be left exactly as found by the refusal`);
+      await observer.query('ROLLBACK TO SAVEPOINT type_drift');
+    }
+
+    // A namesake table in another schema must never absorb this repair. With a
+    // non-public search_path the migration still resolves public explicitly:
+    // the decoy keeps its own (wrong) shape and gains no constraint, while the
+    // real public table is the one repaired.
+    await observer.query('SAVEPOINT search_path_decoy');
+    await observer.query('CREATE SCHEMA decoy');
+    await observer.query(`CREATE TABLE decoy.orchestration_executions (
+      project_id VARCHAR(160), capsule_id VARCHAR(40), capsule_digest VARCHAR(64),
+      capsule_generation BIGINT, dependency_digest CHAR(32))`);
+    await observer.query('CREATE TABLE decoy.orchestration_submissions (status VARCHAR(20))');
+    await observer.query("INSERT INTO decoy.orchestration_submissions (status) VALUES ('active')");
+    await observer.query('SET LOCAL search_path = decoy, public');
+    // Remove public's law so the repair must genuinely act on public.
+    await observer.query(
+      'ALTER TABLE public.orchestration_executions DROP CONSTRAINT orchestration_executions_task_context_check',
+    );
+    await observer.query(repairSql);
+
+    const decoyShape = await observer.query(
+      `SELECT column_name, data_type, character_maximum_length
+         FROM information_schema.columns
+        WHERE table_schema = 'decoy' AND table_name = 'orchestration_executions'
+          AND column_name = 'capsule_id'`,
+    );
+    assert.equal(
+      decoyShape.rows[0].character_maximum_length,
+      40,
+      'the decoy schema table must not be altered by the repair',
+    );
+    const decoyLaw = await observer.query(
+      `SELECT count(*)::int AS count FROM pg_constraint
+        WHERE conrelid = 'decoy.orchestration_executions'::regclass AND contype = 'c'`,
+    );
+    assert.equal(decoyLaw.rows[0].count, 0, 'no constraint may be installed on the decoy table');
+    const decoyStatus = await observer.query('SELECT status FROM decoy.orchestration_submissions');
+    assert.equal(
+      decoyStatus.rows[0].status,
+      'active',
+      'the decoy submissions table must never be superseded',
+    );
+    const publicLaw = await observer.query(
+      `SELECT count(*)::int AS count FROM pg_constraint
+        WHERE conrelid = 'public.orchestration_executions'::regclass
+          AND conname = 'orchestration_executions_task_context_check'`,
+    );
+    assert.equal(publicLaw.rows[0].count, 1, 'the public table is the one that must be repaired');
+    await observer.query('ROLLBACK TO SAVEPOINT search_path_decoy');
+  } finally {
+    await observer.query('ROLLBACK').catch(() => undefined);
+    await observer.end();
+  }
+});
+
 test('real PostgreSQL: two concurrent coordinator lease acquisitions elect exactly one winner with a monotonic epoch', { skip }, async () => {
   assert.ok(databaseUrl);
   const id = ids('lease');
