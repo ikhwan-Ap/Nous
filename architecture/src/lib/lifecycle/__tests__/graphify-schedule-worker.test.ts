@@ -493,6 +493,134 @@ test('claim noops when same fingerprint already prepared; refuses in-flight and 
   rmSync(sourceRoot, { recursive: true, force: true });
 });
 
+test('malformed-only page advances cursor atomically so a later valid event is processed after restart', async () => {
+  const nousRoot = mkdtempSync(join(tmpdir(), 'g2-poison-'));
+  const sourceRoot = mkdtempSync(join(tmpdir(), 'g2-poisons-'));
+  writeFileSync(join(sourceRoot, 'valid.ts'), 'export const valid = true;\n');
+  let cursor = '0';
+  let validVisible = false;
+  let prepareCalls = 0;
+  const cursorWrites: string[] = [];
+  const malformedRows = ['1', '2'].map((id) => ({
+    id,
+    event_type: GRAPHIFY_FILE_CHANGED_EVENT_TYPE,
+    source: 'claude-code-hook',
+    subject_type: 'file',
+    subject_id: id,
+    task_id: null,
+    session_id: 's',
+    payload: { path: `src/${id}.ts`, digest: 'not-a-sha256' },
+    created_at: new Date(),
+    consumed_at: null,
+    idempotency_key: null,
+    host_event_id: null,
+    project_id: 'life-1',
+    run_id: null,
+    event_class: 'RAW_EVENT',
+    causation_id: null,
+    correlation_id: null,
+    generation: 0,
+    trust_level: 'high',
+    received_at: new Date(),
+  }));
+  const validRow = {
+    ...malformedRows[0],
+    id: '3',
+    subject_id: '3',
+    payload: { path: 'valid.ts', digest: DIGEST_A },
+  };
+  let phase: 'claim' | 'complete' = 'claim';
+  let claimedFingerprint: string | null = null;
+  const client = fakeClient([
+    {
+      match: /FROM graphify_build_state/,
+      respond: () => ({
+        rows: [stateRow({
+          cursor_last_event_id: cursor,
+          in_flight: phase === 'complete',
+          attempts: phase === 'complete' ? 1 : 0,
+          source_fingerprint: phase === 'complete' ? claimedFingerprint : null,
+        })],
+      }),
+    },
+    {
+      match: /FROM nous_events/,
+      respond: (call) => {
+        assert.equal(String(call.params[2]), cursor, 'restart must select strictly after durable cursor');
+        return { rows: validVisible ? [validRow] : malformedRows };
+      },
+    },
+    {
+      match: /GREATEST\(\s*graphify_build_state\.cursor_last_event_id/i,
+      respond: (call) => {
+        cursorWrites.push(call.sql);
+        cursor = BigInt(String(call.params[1])) > BigInt(cursor) ? String(call.params[1]) : cursor;
+        return { rows: [{ project_id: 'life-1' }], rowCount: 1 };
+      },
+    },
+    {
+      match: /INSERT INTO graphify_build_state/,
+      respond: (call) => {
+        claimedFingerprint = String(call.params[2]);
+        phase = 'complete';
+        return { rows: [{ project_id: 'life-1' }], rowCount: 1 };
+      },
+    },
+    {
+      match: /UPDATE graphify_build_state/,
+      respond: () => {
+        phase = 'claim';
+        return { rows: [{ project_id: 'life-1' }], rowCount: 1 };
+      },
+    },
+  ]);
+
+  const poisoned = await projectPendingGraphifySchedule({
+    lifecycleProjectId: 'life-1', registeredProjectSlug: 'slug',
+    nousRoot, sourceRoot, databaseUrl: 'postgres://x', limit: 2,
+    client: client as any,
+    prepareBuild: async () => {
+      prepareCalls += 1;
+      throw new Error('malformed events must not reach Graphify');
+    },
+  });
+  assert.equal(poisoned.ok, true);
+  if (poisoned.ok) {
+    assert.equal(poisoned.status, 'noop');
+    assert.equal(poisoned.eventsProcessed, 2);
+    assert.equal(poisoned.skippedMalformed, 2);
+    assert.equal(poisoned.lastEventId, '2');
+  }
+  assert.equal(cursor, '2');
+  assert.equal(cursorWrites.length, 1);
+  assert.equal(prepareCalls, 0);
+
+  validVisible = true;
+  const restarted = await projectPendingGraphifySchedule({
+    lifecycleProjectId: 'life-1', registeredProjectSlug: 'slug',
+    nousRoot, sourceRoot, databaseUrl: 'postgres://x', limit: 2,
+    client: client as any,
+    prepareBuild: async () => {
+      prepareCalls += 1;
+      const bundlePath = join(nousRoot, 'graph.json');
+      const bytes = Buffer.from('{"nodes":[{"id":"valid.ts"}],"links":[]}\n');
+      writeFileSync(bundlePath, bytes);
+      return {
+        ok: true,
+        preparedFingerprint: '1'.repeat(64),
+        preparedDigest: createHash('sha256').update(bytes).digest('hex'),
+        bundlePath,
+      };
+    },
+  });
+  assert.equal(restarted.ok, true);
+  if (restarted.ok) assert.equal(restarted.status, 'prepared');
+  assert.equal(prepareCalls, 1);
+
+  rmSync(nousRoot, { recursive: true, force: true });
+  rmSync(sourceRoot, { recursive: true, force: true });
+});
+
 test('G2 never advances cursor_last_event_id on claim or completion', async () => {
   const nousRoot = mkdtempSync(join(tmpdir(), 'g2-cur-'));
   const sourceRoot = mkdtempSync(join(tmpdir(), 'g2-curs-'));

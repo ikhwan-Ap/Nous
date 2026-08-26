@@ -896,6 +896,34 @@ export async function projectPendingGraphifySchedule(opts: {
 
       const candidate = coalesceFileChangeEvents(lifecycleProjectId, events);
       if (candidate.paths.length === 0) {
+        // Malformed-only page. Every selected event failed payload validation, so
+        // there is no graph input here and nothing to claim — but leaving the
+        // cursor below them wedges the lane: the same bounded page is reselected
+        // forever and a later valid event above it is never reached (the page is
+        // bounded by `limit`, so the valid event need not even be visible yet).
+        // Quarantine semantics are the same as E5's poison lane: the events are
+        // skipped as graph input and the cursor advances past them, in this same
+        // transaction, so a crash cannot leave a half-applied position.
+        //
+        // GREATEST keeps the write monotone under concurrent runners, and the
+        // in_flight guard leaves any live claim's CAS tuple untouched. A live
+        // prepared receipt always implies a pending VALID event above the cursor
+        // (G3 nulls the receipt when it publishes and advances), so a
+        // malformed-only page can never strand one.
+        if (candidate.lastEventId !== '0') {
+          await client.query(
+            `INSERT INTO graphify_build_state (project_id, cursor_last_event_id, updated_at)
+             VALUES ($1, $2::bigint, $3)
+             ON CONFLICT (project_id) DO UPDATE SET
+               cursor_last_event_id = GREATEST(
+                 graphify_build_state.cursor_last_event_id,
+                 EXCLUDED.cursor_last_event_id
+               ),
+               updated_at = EXCLUDED.updated_at
+             WHERE graphify_build_state.in_flight = FALSE`,
+            [lifecycleProjectId, candidate.lastEventId, now().toISOString()],
+          );
+        }
         await client.query('COMMIT');
         return { kind: 'skip', status: 'noop', candidate };
       }
