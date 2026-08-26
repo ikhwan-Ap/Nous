@@ -142,3 +142,90 @@ test('graphify_query respects limit truncation', () => {
   assert.equal(result.truncated, true);
   assert.equal(result.matched, 4);
 });
+
+// --- strict project identity: invalid slugs fail closed ------------------------
+
+/**
+ * The MCP read contracts must refuse an unusable project identity the same way
+ * `graphifyViewDto` does, rather than laundering it.
+ *
+ * The previous lossy normalization rewrote `../secrets` into `__secrets` and
+ * `has space` into `has_space`, then reported `projectSlug` as the invented name.
+ * That is worse than a refusal: the caller is told a project it never named was
+ * inspected, and the reported `outDir`/`graphPath` describe a directory derived
+ * from a slug the caller cannot recognise.
+ */
+const INVALID_SLUGS = ['../secrets', '..\\secrets', 'a/../b', 'has space', '', '   ', '_leading', 'x'.repeat(81)];
+
+test('graphify_status refuses an invalid project identity without inventing a slug or path', () => {
+  const root = mkdtempSync(join(tmpdir(), 'graphify-mcp-badslug-status-'));
+  writeMiniGraph(root, 'app');
+  for (const bad of INVALID_SLUGS) {
+    const status = mcpGraphifyStatus(root, bad);
+    assert.equal(status.exists, false, `slug "${bad}" must not resolve to a graph`);
+    assert.equal(status.freshness, 'missing');
+    assert.equal(status.mayTreatAsPassProof, false);
+    assert.equal(status.nodes, null);
+    assert.equal(status.edges, null);
+    assert.equal(status.communities, null);
+    assert.equal(status.outDir, '', 'a refused slug must not name a directory');
+    assert.equal(status.paths.graphPath, '');
+    assert.equal(status.paths.reportExists, false);
+    // The refused input is never echoed back as though it were a real project.
+    assert.notEqual(status.projectSlug, bad);
+    // No laundered identity may leak: the registered project must stay unreachable.
+    assert.equal(JSON.stringify(status).includes('PaymentService'), false);
+  }
+});
+
+test('graphify_query refuses an invalid project identity and returns no nodes or edges', () => {
+  const root = mkdtempSync(join(tmpdir(), 'graphify-mcp-badslug-query-'));
+  writeMiniGraph(root, 'app');
+  for (const bad of INVALID_SLUGS) {
+    const result = mcpGraphifyQuery(root, { projectSlug: bad, keyword: 'payment' });
+    assert.equal(result.exists, false, `slug "${bad}" must not resolve to a graph`);
+    assert.equal(result.freshness, 'missing');
+    assert.equal(result.nodes.length, 0);
+    assert.equal(result.edges.length, 0);
+    assert.equal(result.matched, 0);
+    assert.equal(result.mayTreatAsPassProof, false);
+    assert.notEqual(result.projectSlug, bad);
+    assert.equal(JSON.stringify(result).includes('PaymentService'), false);
+  }
+});
+
+test('invalid slug in query returns stable invalid guidance rather than GRAPHIFY_BUILD_NEXT_STEP', () => {
+  const root = mkdtempSync(join(tmpdir(), 'graphify-mcp-badslug-instruction-'));
+  writeMiniGraph(root, 'app');
+  const result = mcpGraphifyQuery(root, { projectSlug: '../escape', keyword: 'help' });
+  // Valid-status nextStep says to build the graph when one is missing. Invalid-slug
+  // nextStep must say the input was unusable instead: it should not tell the caller
+  // to BUILD under a slug they never named, which would be path laundering.
+  const status = mcpGraphifyStatus(root, '../escape');
+  assert.equal(result.nextStep, status.nextStep,
+    'query must preserve status invalid-identity guidance verbatim');
+  assert.doesNotMatch(result.nextStep ?? '', /Build Graphify|build-graphify/);
+});
+
+test('graphify_status and query use identical nextStep for invalid-project refusal', () => {
+  const root = mkdtempSync(join(tmpdir(), 'graphify-mcp-consistent-nextStep-'));
+  const status = mcpGraphifyStatus(root, '../bad');
+  const result = mcpGraphifyQuery(root, { projectSlug: '../bad' });
+  assert.equal(status.projectSlug, result.projectSlug);
+  assert.ok(typeof status.nextStep === 'string' && typeof result.nextStep === 'string');
+  // Both must reference the same refusal intent; the exact message can differ slightly
+  // but neither may invent a build instruction for an identity that doesn't exist.
+  assert.equal(status.projectSlug, '(invalid)', 'status must report sentinel');
+  assert.equal(result.projectSlug, '(invalid)', 'query must echo status sentinel');
+});
+
+test('a valid slug is still read verbatim rather than normalized into another project', () => {
+  const root = mkdtempSync(join(tmpdir(), 'graphify-mcp-goodslug-'));
+  writeMiniGraph(root, 'App_v2-beta');
+  const status = mcpGraphifyStatus(root, 'App_v2-beta');
+  assert.equal(status.projectSlug, 'App_v2-beta', 'a legal slug must not be rewritten');
+  assert.equal(status.exists, true);
+  assert.equal(status.nodes, 4);
+  // Surrounding whitespace is trimmed, never treated as a different project.
+  assert.equal(mcpGraphifyStatus(root, '  App_v2-beta  ').projectSlug, 'App_v2-beta');
+});

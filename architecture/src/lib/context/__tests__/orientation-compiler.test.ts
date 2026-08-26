@@ -296,9 +296,20 @@ test('canonical order is priority, then authority class, then record id, then ve
 });
 
 test('the authority class of every record survives compilation verbatim', () => {
+  // Every class is exercised, but `graphify_hint` is carried at an optional tier:
+  // a P0 record may never claim it, so pinning it at P0 here would assert the
+  // opposite of the mandatory-floor rule rather than the preservation rule.
   const records = ORIENTATION_AUTHORITY_CLASSES.map((authorityClass, index) =>
-    rec({ recordId: `rec_${index}`, priority: 'P0', authorityClass }));
-  const value = ok(compileOrientation(input({ records })));
+    rec({
+      recordId: `rec_${index}`,
+      priority: authorityClass === 'graphify_hint' ? 'P5' : 'P0',
+      authorityClass,
+      inclusionReasons: authorityClass === 'graphify_hint' ? ['structural_hint'] : ['active_task'],
+    }));
+  const value = ok(compileOrientation(input({
+    records,
+    limits: { maxBytes: ORIENTATION_MAX_BYTES_CEILING },
+  })));
   assert.deepEqual(
     [...value.records].map((r) => r.authorityClass).sort(),
     [...ORIENTATION_AUTHORITY_CLASSES].sort(),
@@ -1353,4 +1364,48 @@ test('an authority class is never inferred from a priority', () => {
   const p5 = value.records.find((r) => r.recordId === 'p5_decision');
   assert.ok(p5);
   assert.equal(p5.authorityClass, 'decision' satisfies OrientationAuthorityClass);
+});
+
+// ---------------------------------------------------------------------------
+// RED/GREEN: P0 graphify_hint pairing refuses — Graphify can NEVER satisfy mandatory P0
+// ---------------------------------------------------------------------------
+
+test('P0 priority combined with graphify_hint authorityClass refuses with context_incomplete', () => {
+  // Graphify produces structural hints (P3–P6), never decision/acceptance/blocker authority (P0–P2).
+  // A P0 record must never carry graphify_hint as its authority class.
+  incomplete(compileOrientation(input({
+    records: [
+      rec({ recordId: 'plan_active', priority: 'P0' }),
+      rec({ recordId: 'hint_p0', priority: 'P0', authorityClass: 'graphify_hint', inclusionReasons: ['structural_hint'] }),
+    ],
+  })));
+});
+
+test('P0 graphify_hint refusal carries stable error message referencing both fields', () => {
+  const result = compileOrientation(input({
+    records: [
+      rec({ recordId: 'plan_active', priority: 'P0' }),
+      rec({ recordId: 'hint_p0', priority: 'P0', authorityClass: 'graphify_hint', inclusionReasons: ['structural_hint'] }),
+    ],
+  }));
+  if (result.ok) throw new Error('expected context_incomplete, got compiled orientation');
+  assert.equal(result.code, 'context_incomplete');
+  assert.ok(result.errors.length > 0);
+  assert.ok(result.errors.some((err) => err.message.includes('P0') && err.message.includes('graphify_hint')),
+    'error message must reference both P0 and graphify_hint fields');
+});
+
+test('only P0 graphify_hint rejects; lower-priority graphify_hint succeeds', () => {
+  const value = ok(compileOrientation(input({
+    records: [
+      rec({ recordId: 'plan_active', priority: 'P0' }),
+      rec({ recordId: 'hint_p5', priority: 'P5', authorityClass: 'graphify_hint', inclusionReasons: ['structural_hint'] }),
+    ],
+    limits: { maxBytes: ORIENTATION_MAX_BYTES_CEILING },
+  })));
+  assert.equal(value.selectedCount, 2);
+  const p5Hint = value.records.find((r) => r.recordId === 'hint_p5');
+  assert.ok(p5Hint);
+  assert.equal(p5Hint.priority, 'P5');
+  assert.equal(p5Hint.authorityClass, 'graphify_hint');
 });

@@ -837,6 +837,14 @@ export function compileOrientation(input: OrientationCompileInput): OrientationC
     return refuse('orientation requires at least one mandatory P0 record', 'records');
   }
 
+  // Graphify can NEVER satisfy mandatory P0. `graphify_hint` remains accepted at
+  // other priorities; only pairing it with the P0 floor violates this contract.
+  for (const record of unique) {
+    if (record.priority === 'P0' && record.authorityClass === 'graphify_hint') {
+      return refuse('mandatory P0 records cannot carry graphify_hint authority', 'records');
+    }
+  }
+
   // Optional tiers surrender from the least authoritative end, one whole tier
   // at a time in the ratified order, so the survivors are always an
   // authority-ordered prefix rather than an arbitrary subset.

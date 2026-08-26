@@ -4,6 +4,7 @@ import { promisify } from 'util';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'path';
 import { isKnownProject, projectRoot, resolveProjectAlias } from '../core/domain.js';
+import { normalizeProjectSlug } from '../persistence/project-ensure.js';
 import {
   projectRuntimeDir,
   requireGraphifyIgnore,
@@ -132,32 +133,28 @@ async function runGraphify(
   return { stdout: String(result.stdout), stderr: String(result.stderr) };
 }
 
-function safeProjectSlug(projectSlug: string): string {
-  return (projectSlug || '_nous').replace(/[^a-z0-9_-]/gi, '_');
-}
-
 export function resolveRegisteredProjectRoot(projectSlug: string): string | null {
   return projectRoot(projectSlug);
 }
 
-function legacyGraphifyOutDir(nousRoot: string, projectSlug: string): string {
-  return join(nousRoot, 'projects', safeProjectSlug(projectSlug), 'graphify-out');
-}
-
-function legacyNousGraphifyDir(nousRoot: string, projectSlug: string): string {
-  return join(nousRoot, 'projects', safeProjectSlug(projectSlug), '.graphify');
-}
-
+/**
+ * The ONE lifecycle-owned Graphify output directory for a project.
+ *
+ * Canonical only: `projects/<validated-slug>/runtime/graphify`. The previous
+ * implementation probed four legacy locations first (`projects/<slug>/.graphify`,
+ * `projects/<slug>/graphify-out`, and the same two inside the target repo) and
+ * returned whichever happened to hold a `graph.json` or `GRAPH_REPORT.md`. That
+ * ladder inverted authority: a stale artifact left by the 0.8.x binary outranked
+ * the directory the schedule and publication workers actually write, so a reader
+ * could be served an old graph while publication reported success against a path
+ * nobody read. Those legacy layouts have no writer left in this repository.
+ *
+ * The slug is validated by `normalizeProjectSlug`, so an unusable identity THROWS
+ * rather than being rewritten into an invented project. This is deliberately the
+ * same strictness `graphifyViewDto` already applies at the read boundary.
+ */
 export function graphifyOutputDir(nousRoot: string, projectSlug: string): string {
-  const root = projectRoot(projectSlug);
-  const canonical = join(projectRuntimeDir(nousRoot, projectSlug), 'graphify');
-  const legacyTargetGraphify = root ? join(root, '.graphify') : '';
-  const legacyTargetOut = root ? join(root, 'graphify-out') : '';
-  const candidates = [canonical, legacyNousGraphifyDir(nousRoot, projectSlug), legacyGraphifyOutDir(nousRoot, projectSlug), legacyTargetGraphify, legacyTargetOut].filter(Boolean) as string[];
-  for (const c of candidates) {
-    if (existsSync(join(c, 'graph.json')) || existsSync(join(c, 'GRAPH_REPORT.md'))) return c;
-  }
-  return canonical;
+  return join(nousRoot, 'projects', normalizeProjectSlug(projectSlug), 'runtime', 'graphify');
 }
 
 function graphifyOutPath(nousRoot: string, projectSlug: string): string {
@@ -193,7 +190,13 @@ export async function checkGraphifyStatus(nousRoot?: string, projectSlug?: strin
   const stats: Partial<Pick<GraphifyStatus, 'nodes' | 'edges' | 'communities'>> = {};
   let freshness: ReturnType<typeof readGraphifyFreshness> | null = null;
   if (nousRoot && projectSlug) {
-    const outDir = graphifyOutputDir(nousRoot, projectSlug);
+    let slug: string;
+    try {
+      slug = normalizeProjectSlug(projectSlug);
+    } catch {
+      return { available: false, version: null, installHint, error: 'invalid project identity' };
+    }
+    const outDir = graphifyOutputDir(nousRoot, slug);
     const graphPath = join(outDir, 'graph.json');
     if (existsSync(graphPath)) {
       try {
@@ -267,7 +270,13 @@ function extractNodeLabels(stdout: string): string[] {
 
 export function graphifyEvidenceSnippet(nousRoot: string, projectSlug: string, question: string, limit = 20): string {
   if (!/(flow|architecture|call|route|dependency|module|service|component|graph|kode|code|arsitektur)/i.test(question)) return '';
-  const graphPath = graphifyOutPath(nousRoot, projectSlug);
+  let slug: string;
+  try {
+    slug = normalizeProjectSlug(projectSlug);
+  } catch {
+    return '';
+  }
+  const graphPath = join(nousRoot, 'projects', slug, 'runtime', 'graphify', 'graph.json');
   if (!existsSync(graphPath)) return '';
   try {
     const graph = JSON.parse(readFileSync(graphPath, 'utf8')) as { nodes?: Array<Record<string, unknown>>; links?: Array<Record<string, unknown>> };
@@ -291,18 +300,22 @@ export async function runGraphifyBuild(
   timeoutMs = 600000,
   buildOpts?: { autoWriteGraphifyIgnore?: boolean; profileStack?: string | null; extraIgnore?: string[] },
 ): Promise<{ slug: string; nodes: number; edges: number; root: string; sourceRoot: string; runtimePath: string; graphifyIgnore: boolean; estimatedFiles: number; warning?: string; stack?: string; ignoreSource?: string; autoWritten?: boolean; extraIgnoreApplied?: number }> {
+  // Validate first, before resolving a source path, touching staging/runtime, or
+  // invoking Graphify. One normalized identity is reused for every path, helper,
+  // and returned field so read and write boundaries cannot disagree.
+  const slug = normalizeProjectSlug(projectSlug);
   const resolvedProjectPath = resolveWorkspacePath(nousRoot, projectPath);
-  const runtimeGraphifyDir = join(projectRuntimeDir(nousRoot, projectSlug), 'graphify');
-  const stagingRoot = join(projectRuntimeDir(nousRoot, projectSlug), 'graphify-staging');
+  const runtimeGraphifyDir = join(projectRuntimeDir(nousRoot, slug), 'graphify');
+  const stagingRoot = join(projectRuntimeDir(nousRoot, slug), 'graphify-staging');
   rmSync(stagingRoot, { recursive: true, force: true });
   copySourceSnapshot(resolvedProjectPath, stagingRoot);
   const preflight = requireGraphifyIgnore(resolvedProjectPath, {
     nousRoot,
-    projectSlug,
+    projectSlug: slug,
     profileStack: buildOpts?.profileStack ?? null,
     autoWrite: buildOpts?.autoWriteGraphifyIgnore === true,
   });
-  const ignore = writeStagingGraphifyIgnore(nousRoot, resolvedProjectPath, stagingRoot, projectSlug, buildOpts?.profileStack ?? null, buildOpts?.extraIgnore ?? []);
+  const ignore = writeStagingGraphifyIgnore(nousRoot, resolvedProjectPath, stagingRoot, slug, buildOpts?.profileStack ?? null, buildOpts?.extraIgnore ?? []);
   const extraIgnoreApplied = ignore.extraIgnoreApplied;
   const outDir = join(stagingRoot, '.graphify');
   mkdirSync(outDir, { recursive: true });
@@ -328,7 +341,7 @@ export async function runGraphifyBuild(
   copyGraphifyArtifacts(outDir, runtimeGraphifyDir);
   rmSync(stagingRoot, { recursive: true, force: true });
   return {
-    slug: projectSlug,
+    slug,
     nodes,
     edges,
     root: resolvedProjectPath,
@@ -441,9 +454,54 @@ export type GraphifyStatusMcpResult = {
   notes: string[];
 };
 
+/** Stable identifier reported instead of echoing a refused caller slug back. */
+const GRAPHIFY_INVALID_PROJECT_SLUG = '(invalid)';
+const GRAPHIFY_INVALID_PROJECT_NEXT_STEP =
+  'projectSlug is not a usable project identity. Pass a registered slug of 1-80 chars [a-zA-Z0-9_-] starting with an alphanumeric character.';
+
+/**
+ * A refused project identity, shaped as a normal soft-fail.
+ *
+ * The refusal names no directory and no path: the caller's slug could not be
+ * resolved to a project, so there IS no output location to report. Echoing the
+ * rejected string back as `projectSlug` would suggest it had been accepted, so a
+ * fixed sentinel is reported instead.
+ */
+function graphifyInvalidProjectStatus(): GraphifyStatusMcpResult {
+  return {
+    ok: true,
+    contract: GRAPHIFY_STATUS_CONTRACT,
+    projectSlug: GRAPHIFY_INVALID_PROJECT_SLUG,
+    exists: false,
+    lastBuiltAt: null,
+    ageHours: null,
+    freshness: 'missing',
+    lifecycleStale: undefined,
+    lifecycleReason: null,
+    nodes: null,
+    edges: null,
+    communities: null,
+    outDir: '',
+    paths: { graphPath: '', reportPath: '', reportExists: false },
+    mayTreatAsPassProof: false,
+    nextStep: GRAPHIFY_INVALID_PROJECT_NEXT_STEP,
+    notes: [
+      'Invalid projectSlug — no project was inspected and no graph was read.',
+      'Never treat as PASS / current-state proof. Never auto-retain into memory_*.',
+    ],
+  };
+}
+
 /** Read-only MCP status — no CLI required; soft-fail when graph missing. */
 export function mcpGraphifyStatus(nousRoot: string, projectSlug: string): GraphifyStatusMcpResult {
-  const slug = safeProjectSlug(projectSlug || '_nous');
+  // Strict identity, matching graphifyViewDto: an unusable slug is REFUSED rather
+  // than rewritten into a different project name the caller never asked for.
+  let slug: string;
+  try {
+    slug = normalizeProjectSlug(projectSlug);
+  } catch {
+    return graphifyInvalidProjectStatus();
+  }
   const outDir = graphifyOutputDir(nousRoot, slug);
   const paths = graphArtifactPaths(outDir);
   const freshnessRaw = readGraphifyFreshness(outDir);
@@ -588,7 +646,14 @@ function normalizePathish(p: string): string {
 
 /** Deterministic graph.json query — soft-fail if missing; never invents nodes. */
 export function mcpGraphifyQuery(nousRoot: string, input: GraphifyQueryMcpInput): GraphifyQueryMcpResult {
-  const slug = safeProjectSlug(input.projectSlug || '_nous');
+  // Same strict identity as the status contract: a slug that cannot be resolved
+  // is refused, never normalized into a project the caller never named.
+  let slug: string;
+  try {
+    slug = normalizeProjectSlug(input.projectSlug);
+  } catch {
+    slug = '';
+  }
   const limitRaw = typeof input.limit === 'number' && Number.isFinite(input.limit) ? Math.floor(input.limit) : DEFAULT_QUERY_LIMIT;
   const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, limitRaw));
   const pathQ = typeof input.path === 'string' ? input.path.trim() : '';
@@ -611,7 +676,9 @@ export function mcpGraphifyQuery(nousRoot: string, input: GraphifyQueryMcpInput)
     return {
       ok: true,
       contract: GRAPHIFY_QUERY_CONTRACT,
-      projectSlug: slug,
+      // Mirrors the status contract: a refused identity reports the sentinel, so a
+      // rejected slug is never echoed back as though it had been accepted.
+      projectSlug: status.projectSlug,
       exists: false,
       freshness: 'missing',
       lastBuiltAt: null,
@@ -622,8 +689,10 @@ export function mcpGraphifyQuery(nousRoot: string, input: GraphifyQueryMcpInput)
       nodes: [],
       edges: [],
       mayTreatAsPassProof: false,
-      nextStep: GRAPHIFY_BUILD_NEXT_STEP,
-      notes: [...notes, GRAPHIFY_BUILD_NEXT_STEP],
+      // Preserve status refusal truth. Missing valid project gets build guidance;
+      // invalid identity gets identity guidance, never a build instruction.
+      nextStep: status.nextStep,
+      notes: [...notes, ...status.notes],
     };
   }
 
@@ -1074,12 +1143,14 @@ export function generateGraphifyNotes(
   nousRoot: string,
   projectSlug: string,
 ): GraphifyNotesResult {
-  const graphPath = graphifyOutPath(nousRoot, projectSlug);
-  const reportPath = join(graphifyOutputDir(nousRoot, projectSlug), 'GRAPH_REPORT.md');
-  const notesDir = join(nousRoot, 'projects', projectSlug, 'graphify-notes');
+  const slug = normalizeProjectSlug(projectSlug);
+  const outDir = graphifyOutputDir(nousRoot, slug);
+  const graphPath = join(outDir, 'graph.json');
+  const reportPath = join(outDir, 'GRAPH_REPORT.md');
+  const notesDir = join(nousRoot, 'projects', slug, 'graphify-notes');
 
   if (!existsSync(graphPath)) {
-    throw new Error('graph.json not found for project ' + projectSlug + '. Build Graphify first.');
+    throw new Error('graph.json not found for project ' + slug + '. Build Graphify first.');
   }
 
   const graph = JSON.parse(readFileSync(graphPath, 'utf8')) as {
@@ -1154,7 +1225,7 @@ export function generateGraphifyNotes(
     }
   }
 
-  let indexMd = `# ${projectSlug} — Graphify Notes\n\n`;
+  let indexMd = `# ${slug} — Graphify Notes\n\n`;
   indexMd += `_generated evidence-tier notes — not canonical truth_\n\n`;
   indexMd += `## Graph Summary\n\n`;
   indexMd += `- **Nodes**: ${nodes.length}\n- **Edges**: ${Array.isArray(graph.links) ? graph.links.length : 0}\n\n`;
@@ -1194,7 +1265,7 @@ export function generateGraphifyNotes(
   }
 
   return {
-    projectSlug,
+    projectSlug: slug,
     notesDir,
     files,
     counts,
