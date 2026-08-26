@@ -48,6 +48,8 @@ function answer(overrides: {
   outcome?: TruthOutcome;
   localKey?: string;
   knowledgeKind?: KnowledgeKind;
+  assertionClass?: 'explicit_fact' | 'inference' | 'unknown';
+  governingDecisionId?: string | null;
   contextId?: string;
   freshnessState?: UsableState | null;
   nextAction?: NextAction;
@@ -69,7 +71,7 @@ function answer(overrides: {
     normalizedLocalKey: key,
     displayLabel: key,
     normalizedStatement: `the project states ${key}`,
-    assertionClass: 'explicit_fact' as const,
+    assertionClass: overrides.assertionClass ?? 'explicit_fact',
   };
   const provenance = overrides.provenance !== undefined ? overrides.provenance : {
     publicationId: `kpub_${String(n).padStart(32, '0')}`,
@@ -78,7 +80,7 @@ function answer(overrides: {
     reviewerId: 'reviewer-1',
     reviewerClearance: 'user' as const,
     durableAuthority: true,
-    governingDecisionId: 'dec-1',
+    governingDecisionId: overrides.governingDecisionId ?? null,
     batchId: 'batch-1',
     statementDigest: 'a'.repeat(64),
     sourceDigest: 'b'.repeat(64),
@@ -115,7 +117,7 @@ function okOverview(answers: readonly TruthAnswer[], projectId = PROJECT_ID): Kn
 // ---------------------------------------------------------------------------
 
 test('the contract version and ceilings are frozen constants', () => {
-  assert.equal(K4_KNOWLEDGE_OVERVIEW_CONTRACT, 'knowledge_overview/v1');
+  assert.equal(K4_KNOWLEDGE_OVERVIEW_CONTRACT, 'knowledge_overview/v2');
   assert.ok(Number.isSafeInteger(OVERVIEW_ITEM_MAX) && OVERVIEW_ITEM_MAX > 0);
   assert.ok(Number.isSafeInteger(OVERVIEW_MAX_BYTES) && OVERVIEW_MAX_BYTES > 0);
 });
@@ -172,15 +174,33 @@ test('an answered outcome missing its target or provenance never becomes an item
   }
 });
 
-test('an item carries identity and provenance metadata but no statement', () => {
+test('an item carries identity, provenance, and exact-publication authority but no statement', () => {
   const overview = okOverview([answer({ localKey: 'purchase order' })]);
   const item = overview.items[0]!;
   assert.equal(item.normalizedLocalKey, 'purchase order');
   assert.equal(item.knowledgeKind, 'glossary_term');
   assert.equal(item.versionNo, 3);
   assert.equal(item.statementDigest, 'a'.repeat(64));
+  assert.equal(item.authorityClass, 'descriptive_knowledge');
   assert.equal((item as Record<string, unknown>).normalizedStatement, undefined);
   assert.equal((item as Record<string, unknown>).displayLabel, undefined);
+});
+
+test('only ungoverned explicit facts emit descriptive authority', () => {
+  const descriptive = okOverview([answer({ governingDecisionId: null })]);
+  assert.equal(descriptive.items[0]!.authorityClass, 'descriptive_knowledge');
+
+  for (const [assertionClass, governingDecisionId] of [
+    ['explicit_fact', 'dec-1'],
+    ['inference', null],
+    ['inference', 'dec-1'],
+    ['unknown', null],
+    ['unknown', 'dec-1'],
+  ] as const) {
+    const overview = okOverview([answer({ assertionClass, governingDecisionId })]);
+    assert.equal(overview.items.length, 0);
+    assert.equal(overview.degradedCount, 1);
+  }
 });
 
 test('blocksAcceptance is preserved from the answer, never recomputed', () => {
@@ -296,13 +316,18 @@ test('the same input produces a byte-identical projection', () => {
 // Caps and truncation
 // ---------------------------------------------------------------------------
 
-test('items are capped at the item ceiling and truncation is declared', () => {
+test('32 realistic v2 items reach the declared item ceiling before truncation', () => {
   const answers = Array.from({ length: OVERVIEW_ITEM_MAX + 5 }, (_, i) =>
-    answer({ localKey: `key-${String(i).padStart(4, '0')}` }));
+    answer({
+      contextId: 'ordering-domain',
+      knowledgeKind: 'glossary_term',
+      localKey: `candidate ${String(i).padStart(3, '0')}`,
+    }));
   const overview = okOverview(answers);
   assert.equal(overview.items.length, OVERVIEW_ITEM_MAX);
   assert.equal(overview.truncated, true);
-  assert.ok((OVERVIEW_TRUNCATION_REASONS as readonly string[]).includes(overview.truncationReason!));
+  assert.equal(overview.truncationReason, 'item_cap');
+  assert.ok(Buffer.byteLength(JSON.stringify(overview), 'utf8') <= OVERVIEW_MAX_BYTES);
   assert.equal(overview.consideredCount, OVERVIEW_ITEM_MAX + 5);
 });
 

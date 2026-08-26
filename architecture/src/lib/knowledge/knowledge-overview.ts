@@ -59,11 +59,11 @@
 
 import { hasForbiddenLookupText } from './canonical-identity.js';
 import { KNOWLEDGE_KINDS, type KnowledgeKind } from './contracts.js';
-import { NEXT_ACTIONS, type NextAction } from './freshness.js';
+import { deriveKnowledgeAssertionModality, NEXT_ACTIONS, type NextAction } from './freshness.js';
 import { TRUTH_OUTCOMES, type TruthAnswer, type TruthOutcome } from './truth-resolution.js';
 import type { ActorClearance, DecisionTier } from '../lifecycle/decision-authority.js';
 
-export const K4_KNOWLEDGE_OVERVIEW_CONTRACT = 'knowledge_overview/v1' as const;
+export const K4_KNOWLEDGE_OVERVIEW_CONTRACT = 'knowledge_overview/v2' as const;
 
 /**
  * The item ceiling. An orientation surface is a summary, not a corpus: past a
@@ -75,10 +75,13 @@ export const OVERVIEW_ITEM_MAX = 32;
 /**
  * The byte ceiling of the SERIALIZED projection, mirroring the K2 capsule's own
  * 64 KiB posture at a tighter setting because this body is injected at startup
- * rather than dispatched. Both caps are enforced: the item cap bounds count, the
- * byte cap bounds width, and neither alone bounds a list of near-limit keys.
+ * rather than dispatched. The 18 KiB ceiling preserves the declared 32-item
+ * product bound for realistic v2 metadata after `authorityClass` widened each
+ * item, while still forcing near-limit keys through the independent byte cap.
+ * Both caps are enforced: the item cap bounds count, the byte cap bounds width,
+ * and neither alone bounds a list of near-limit keys.
  */
-export const OVERVIEW_MAX_BYTES = 16 * 1024;
+export const OVERVIEW_MAX_BYTES = 18 * 1024;
 
 /**
  * The largest answer list this projection will scan. A caller handing over an
@@ -121,10 +124,13 @@ export type KnowledgeOverviewKey = (typeof KNOWLEDGE_OVERVIEW_KEYS)[number];
  * CONSTRUCTION, and the suite asserts this list both ways, so a future edit that
  * adds a body field fails a test before it ships.
  */
+export const OVERVIEW_AUTHORITY_CLASSES = ['descriptive_knowledge'] as const;
+export type OverviewAuthorityClass = (typeof OVERVIEW_AUTHORITY_CLASSES)[number];
+
 export const OVERVIEW_ITEM_KEYS = [
   'projectId', 'knowledgeId', 'contextId', 'knowledgeKind', 'normalizedLocalKey',
   'outcome', 'versionNo', 'tier', 'reviewerClearance', 'durableAuthority',
-  'statementDigest', 'sourceDigest', 'blocksAcceptance',
+  'statementDigest', 'sourceDigest', 'blocksAcceptance', 'authorityClass',
 ] as const;
 export type OverviewItemKey = (typeof OVERVIEW_ITEM_KEYS)[number];
 
@@ -148,6 +154,7 @@ export type OverviewItem = {
   statementDigest: string;
   sourceDigest: string;
   blocksAcceptance: boolean;
+  authorityClass: OverviewAuthorityClass;
 };
 
 export type OverviewDegradedGroup = {
@@ -331,6 +338,21 @@ function readAnswer(raw: unknown, projectId: string): ReadAnswer {
     const rawClearance = provenance.reviewerClearance;
     const statementDigest = boundedText(provenance.statementDigest, SHA256_RE);
     const sourceDigest = boundedText(provenance.sourceDigest, SHA256_RE);
+    const assertionClass = target.assertionClass;
+    const governingDecisionId = provenance.governingDecisionId;
+    const governingDecisionShapeValid = governingDecisionId === null
+      || (typeof governingDecisionId === 'string' && governingDecisionId.length > 0);
+    const modality = assertionClass === 'explicit_fact' && governingDecisionShapeValid
+      ? deriveKnowledgeAssertionModality(assertionClass, governingDecisionId !== null)
+      : null;
+    // K3 deliberately keeps a governed normative assertion qualified after
+    // durable reconciliation until authority can be independently verified.
+    // The overview has no stronger authority fact, so it may expose only the
+    // descriptive branch; presence of a governing id must never self-ratify an
+    // item as normative on this later surface.
+    const authorityClass: OverviewAuthorityClass | null = modality === 'descriptive'
+      ? 'descriptive_knowledge'
+      : null;
 
     const admissible = itemProjectId !== null
       // A record from another project is not this project's orientation.
@@ -348,7 +370,8 @@ function readAnswer(raw: unknown, projectId: string): ReadAnswer {
       && typeof rawTier === 'string' && TIERS.has(rawTier)
       && typeof rawClearance === 'string' && CLEARANCES.has(rawClearance)
       && statementDigest !== null
-      && sourceDigest !== null;
+      && sourceDigest !== null
+      && authorityClass !== null;
 
     if (admissible) {
       item = {
@@ -366,6 +389,7 @@ function readAnswer(raw: unknown, projectId: string): ReadAnswer {
         sourceDigest: sourceDigest!,
         // Preserved from the answer rather than recomputed from the outcome.
         blocksAcceptance,
+        authorityClass: authorityClass!,
         };
     }
   } catch {

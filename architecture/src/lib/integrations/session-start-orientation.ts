@@ -39,7 +39,9 @@ export type OrientationState = 'active' | 'blocked' | 'unknown';
  * exactly that: it imports the producer in the TEST, where cost is irrelevant,
  * and asserts list equality both ways. A drift fails a test before it ships.
  */
-export const ORIENTATION_KNOWLEDGE_CONTRACT = 'knowledge_overview/v1' as const;
+export const ORIENTATION_KNOWLEDGE_CONTRACT = 'knowledge_overview/v2' as const;
+/** Delivery-only compatibility for already-published manifests during v2 republish. */
+export const ORIENTATION_LEGACY_KNOWLEDGE_CONTRACT = 'knowledge_overview/v1' as const;
 
 export const ORIENTATION_KNOWLEDGE_ATTENTION_STATES = ['none', 'review', 'reconcile', 'blocked'] as const;
 export type OrientationKnowledgeAttention = (typeof ORIENTATION_KNOWLEDGE_ATTENTION_STATES)[number];
@@ -69,7 +71,7 @@ export type OrientationKnowledgeSummaryKey = (typeof ORIENTATION_KNOWLEDGE_SUMMA
  * startup surface carries how much and how bad, never what the project says.
  */
 export type OrientationKnowledgeSummary = {
-  contractVersion: typeof ORIENTATION_KNOWLEDGE_CONTRACT;
+  contractVersion: typeof ORIENTATION_KNOWLEDGE_CONTRACT | typeof ORIENTATION_LEGACY_KNOWLEDGE_CONTRACT;
   attention: OrientationKnowledgeAttention;
   consideredCount: number;
   authoritativeCount: number;
@@ -187,7 +189,12 @@ function validKnowledgeOverviewSummary(value: unknown): boolean {
     if (!Object.hasOwn(value, key)) return false;
   }
 
-  if (value.contractVersion !== ORIENTATION_KNOWLEDGE_CONTRACT) return false;
+  // SessionStart may consume a still-fresh v1 summary until the scheduled worker
+  // republishes it. This does not make v1 valid mapper input: the mapper consumes
+  // full overview bodies elsewhere and remains exact-v2-only. Both summary
+  // versions carry the same bounded counts/digest surface used for delivery.
+  if (value.contractVersion !== ORIENTATION_KNOWLEDGE_CONTRACT
+    && value.contractVersion !== ORIENTATION_LEGACY_KNOWLEDGE_CONTRACT) return false;
 
   if (typeof value.attention !== 'string' || !KNOWLEDGE_ATTENTION_SET.has(value.attention)) return false;
   // Bounded-scan disclosure. A non-boolean here is a malformed contract, and an

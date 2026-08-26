@@ -1152,6 +1152,7 @@ function truthAnswer(overrides: {
   statement?: string;
   displayLabel?: string;
   projectId?: string;
+  governingDecisionId?: string | null;
   n?: number;
 } = {}): any {
   const outcome = overrides.outcome ?? 'answered';
@@ -1178,7 +1179,7 @@ function truthAnswer(overrides: {
       reviewerId: 'reviewer-1',
       reviewerClearance: 'user',
       durableAuthority: true,
-      governingDecisionId: 'dec-1',
+      governingDecisionId: overrides.governingDecisionId ?? null,
       batchId: 'batch-1',
       statementDigest: 'a'.repeat(64),
       sourceDigest: 'b'.repeat(64),
@@ -1244,7 +1245,7 @@ test('a precomputed bounded overview reaches the manifest as counts, attention, 
 
   // The EXACT serialized surface, asserted both ways.
   assert.deepEqual(Object.keys(summary!).sort(), [...ORIENTATION_KNOWLEDGE_SUMMARY_KEYS].sort());
-  assert.equal(summary!.contractVersion, 'knowledge_overview/v1');
+  assert.equal(summary!.contractVersion, 'knowledge_overview/v2');
   // Worst state present wins: a conflict is blocked, and blocked outranks the
   // drift's reconcile.
   assert.equal(summary!.attention, 'blocked');
@@ -1413,7 +1414,7 @@ test('a malformed, oversized, or internally inconsistent overview is refused, ne
   delete withoutTruncated.truncated;
 
   const cases: Array<[string, unknown]> = [
-    ['wrong contract version', { ...good, contractVersion: 'knowledge_overview/v2' }],
+    ['wrong contract version', { ...good, contractVersion: 'knowledge_overview/v1' }],
     ['extra key', { ...good, extra: 'value' }],
     ['missing key', withoutTruncated],
     ['off-vocabulary attention', { ...good, attention: 'fine' }],

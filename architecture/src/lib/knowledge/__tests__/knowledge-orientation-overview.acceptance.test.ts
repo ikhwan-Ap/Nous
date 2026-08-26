@@ -58,10 +58,13 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import pg from 'pg';
 import { promoteVerifiedArtifact, type PromotionInput } from '../../persistence/artifact-lifecycle.js';
+import { appendNousEvent } from '../../events/store.js';
+import { projectPendingDecisionInvalidations } from '../../lifecycle/decision-invalidation-worker.js';
 import { deriveSanitizerReceipt, type IngestionCandidate } from '../../evidence/ingestion-admission.js';
 import type { EvidenceCandidate } from '../../evidence/evidence-authority.js';
 import { admitKnowledgeVersion, type KnowledgeVersionCandidate } from '../canonical-identity.js';
-import { OVERVIEW_ITEM_MAX } from '../knowledge-overview.js';
+import { OVERVIEW_ITEM_MAX, OVERVIEW_MAX_BYTES } from '../knowledge-overview.js';
+import { reconcileKnowledgeFreshness } from '../freshness-reconciliation.js';
 import { publishKnowledgeVersion, type KnowledgePublicationCandidate } from '../publication.js';
 import { recordCapsuleIdentity } from '../capsule-persistence.js';
 import {
@@ -334,7 +337,7 @@ async function admitUnder(pool: pg.Pool, seed: Dispatched, opts: {
   localKey: string;
   displayLabel: string;
   statement: string;
-}): Promise<string> {
+}): Promise<{ knowledgeId: string; versionNo: number; statementDigest: string }> {
   const candidate: KnowledgeVersionCandidate = {
     projectId: opts.projectId,
     contextId: opts.contextId,
@@ -353,7 +356,11 @@ async function admitUnder(pool: pg.Pool, seed: Dispatched, opts: {
   };
   const admitted = await admitKnowledgeVersion(pool as never, candidate);
   assert.ok(admitted.ok, `admit failed: ${JSON.stringify(admitted)}`);
-  return admitted.identity.knowledgeId;
+  return {
+    knowledgeId: admitted.identity.knowledgeId,
+    versionNo: admitted.stored.versionNo,
+    statementDigest: admitted.stored.statementDigest,
+  };
 }
 
 async function publishOne(
@@ -362,6 +369,7 @@ async function publishOne(
   projectSlug: string,
   knowledgeId: string,
   operationId: string,
+  governingDecisionId: string | null = null,
 ): Promise<void> {
   const candidate: KnowledgePublicationCandidate = {
     projectId,
@@ -370,13 +378,66 @@ async function publishOne(
     tier: 'B',
     reviewer: { actorId: 'k4ov-reviewer-1', clearance: 'user', automatic: false, llmBacked: false },
     producerId: 'k4ov-producer-1',
-    governingDecisionId: null,
+    governingDecisionId,
     relations: [],
     batchId: 'k4ov-batch-1',
     operationId,
   } as KnowledgePublicationCandidate;
   const published = await publishKnowledgeVersion(pool as never, candidate, projectSlug);
   assert.ok(published.ok, `publish failed: ${JSON.stringify(published)}`);
+}
+
+async function ratifyDecision(observer: pg.Client, projectSlug: string, decisionId: string): Promise<void> {
+  const now = new Date().toISOString();
+  const event = await appendNousEvent({
+    schemaVersion: '1',
+    idempotencyKey: `k4ov-ratify-${randomUUID()}`,
+    projectId: projectSlug,
+    sessionId: `k4ov-session-${randomUUID()}`,
+    hostEventId: `k4ov-host-${randomUUID()}`,
+    eventClass: 'DECISION_EVENT',
+    source: 'pm-controller',
+    type: 'lifecycle:decision:ratified',
+    subject: { type: 'decision', id: decisionId },
+    generation: 0,
+    trustLevel: 'canonical',
+    correlationId: `k4ov-correlation-${randomUUID()}`,
+    occurredAt: now,
+    receivedAt: now,
+    payload: { decisionId, dependents: [] },
+  }, { client: observer as never });
+  assert.equal(event.ok, true, `decision event persistence failed: ${JSON.stringify(event)}`);
+
+  // The worker is observe-then-consume: the first call after a new event records
+  // the watermark and truthfully reports that work is waiting to settle. That is
+  // not the drain loop. Once the watermark is durable, any later halt is a real
+  // failure and must surface at this boundary rather than as a missing item.
+  const observed = await projectPendingDecisionInvalidations({
+    projectId: projectSlug,
+    client: observer as never,
+    limit: 100,
+  });
+  assert.equal(observed.ok, true, `decision watermark observation failed: ${observed.ok ? '' : observed.error}`);
+  assert.ok(observed.ok);
+  assert.equal(observed.eventsProcessed, 0, 'watermark observation must not consume the new decision');
+  assert.equal(observed.halted, true, 'new decision must be disclosed as waiting for settled consumption');
+
+  let quiescent = false;
+  for (let pass = 0; pass < 10; pass += 1) {
+    const run = await projectPendingDecisionInvalidations({
+      projectId: projectSlug,
+      client: observer as never,
+      limit: 100,
+    });
+    assert.equal(run.ok, true, `decision projection failed: ${run.ok ? '' : run.error}`);
+    if (!run.ok) break;
+    assert.equal(run.halted, false, 'decision projection halted before authority became readable');
+    if (run.eventsProcessed === 0) {
+      quiescent = true;
+      break;
+    }
+  }
+  assert.equal(quiescent, true, 'decision projection did not reach quiescence within 10 passes');
 }
 
 async function newProject(observer: pg.Client, name: string): Promise<{ projectId: string; projectSlug: string; suffix: string }> {
@@ -424,7 +485,7 @@ test('real PostgreSQL: default-off issues ZERO statements against a live connect
       projectId, projectSlug, suffix, label: 'off',
       operationKey: 'k4ov-op-off', sourceClass: 'architecture',
     });
-    const knowledgeId = await admitUnder(pool, seed, {
+    const { knowledgeId } = await admitUnder(pool, seed, {
       projectId, contextId: 'ordering-domain',
       localKey: 'settlement window', displayLabel: 'Settlement Window',
       statement: 'Settlement completes within the agreed window after dispatch.',
@@ -485,16 +546,16 @@ test('real PostgreSQL: an enabled resolution is scoped to its own project and st
     const homeIds: string[] = [];
     const foreignIds: string[] = [];
     for (const [index, term] of terms.entries()) {
-      homeIds.push(await admitUnder(pool, homeSeed, {
+      homeIds.push((await admitUnder(pool, homeSeed, {
         projectId: home.projectId, contextId: 'ordering-domain',
         localKey: term, displayLabel: term,
         statement: `The home project states ${term}.`,
-      }));
-      foreignIds.push(await admitUnder(pool, foreignSeed, {
+      })).knowledgeId);
+      foreignIds.push((await admitUnder(pool, foreignSeed, {
         projectId: foreign.projectId, contextId: 'ordering-domain',
         localKey: term, displayLabel: term,
         statement: `The foreign project states ${term}.`,
-      }));
+      })).knowledgeId);
       await publishOne(pool, home.projectId, home.projectSlug, homeIds[index], `k4ov-pub-home-${index}`);
       await publishOne(pool, foreign.projectId, foreign.projectSlug, foreignIds[index], `k4ov-pub-foreign-${index}`);
     }
@@ -510,7 +571,7 @@ test('real PostgreSQL: an enabled resolution is scoped to its own project and st
     // The durable binding is the HOME project, resolved from its slug.
     assert.equal(resolved.knowledgeProjectId, home.projectId);
     assert.equal(resolved.overview.projectId, home.projectId);
-    assert.equal(resolved.overview.contractVersion, 'knowledge_overview/v1');
+    assert.equal(resolved.overview.contractVersion, 'knowledge_overview/v2');
     assert.equal(resolved.listingTruncated, false);
 
     // Only this project's records were considered, and all of them resolved as
@@ -557,6 +618,81 @@ test('real PostgreSQL: an enabled resolution is scoped to its own project and st
   }
 });
 
+test('real PostgreSQL: reconciliation keeps governed authority degraded while descriptive knowledge retains its exact tuple', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  const pool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
+  await observer.connect();
+  try {
+    const { projectId, projectSlug, suffix } = await newProject(observer, 'authority');
+    const seed = await seedDispatchedCapsule(observer, pool, {
+      projectId, projectSlug, suffix, label: 'authority',
+      operationKey: 'k4ov-op-authority', sourceClass: 'ratified_decision',
+    });
+    const governed = await admitUnder(pool, seed, {
+      projectId, contextId: 'ordering-domain', localKey: 'mandatory settlement window',
+      displayLabel: 'Mandatory Settlement Window',
+      statement: 'Settlement must complete within the ratified window.',
+    });
+    const descriptive = await admitUnder(pool, seed, {
+      projectId, contextId: 'ordering-domain', localKey: 'observed dispatch window',
+      displayLabel: 'Observed Dispatch Window',
+      statement: 'Dispatch currently completes within the observed window.',
+    });
+    const decisionId = `k4ov-decision-${suffix}`;
+    await publishOne(pool, projectId, projectSlug, governed.knowledgeId, 'k4ov-pub-governed', decisionId);
+    await publishOne(pool, projectId, projectSlug, descriptive.knowledgeId, 'k4ov-pub-descriptive');
+    await ratifyDecision(observer, projectSlug, decisionId);
+
+    // The real durable reconciliation lane is the authority boundary. It reads the
+    // active decision store but deliberately persists governed normative material
+    // as qualified/unverified; decision-id presence alone cannot ratify intent.
+    const reconciliation = await reconcileKnowledgeFreshness(pool as never, {
+      projectId, projectSlug, limit: 50,
+    });
+    assert.ok(reconciliation.ok, `reconciliation failed: ${JSON.stringify(reconciliation)}`);
+    assert.equal(reconciliation.reconciled, 2);
+    assert.equal(reconciliation.degraded, 1);
+    const freshness = await observer.query(
+      `SELECT knowledge_id, usable_state, authority_facet, reason_code
+         FROM knowledge_freshness_state
+        WHERE project_id = $1
+        ORDER BY knowledge_id`,
+      [projectId],
+    );
+    const governedFreshness = freshness.rows.find((row) => row.knowledge_id === governed.knowledgeId);
+    assert.ok(governedFreshness);
+    assert.equal(governedFreshness.usable_state, 'qualified');
+    assert.equal(governedFreshness.authority_facet, 'qualified');
+    assert.equal(governedFreshness.reason_code, 'normative_authority_unverified');
+
+    const before = await knowledgeSnapshot(observer, projectId);
+    const resolved = await resolveOrientationKnowledgeOverview(
+      { databaseUrl, lifecycleProjectId: 'life-authority', registeredProjectSlug: projectSlug },
+      { client: observedClient(pool), env: ENABLED },
+    );
+    assert.ok(resolved);
+    assert.equal(resolved.overview.authoritativeCount, 1);
+    assert.equal(resolved.overview.degradedCount, 1);
+    assert.equal(resolved.overview.items.length, 1);
+
+    const item = resolved.overview.items[0]!;
+    assert.equal(item.knowledgeId, descriptive.knowledgeId);
+    assert.equal(item.versionNo, descriptive.versionNo);
+    assert.equal(item.statementDigest, descriptive.statementDigest);
+    assert.equal(item.authorityClass, 'descriptive_knowledge');
+    assert.equal(
+      JSON.stringify(resolved.overview).includes(governed.knowledgeId),
+      false,
+      'qualified normative identity must remain inside an anonymous degraded count',
+    );
+    assert.equal(await knowledgeSnapshot(observer, projectId), before, 'overview resolution remains read-only after reconciliation');
+  } finally {
+    await pool.end();
+    await observer.end();
+  }
+});
+
 test('real PostgreSQL: 65 real records yield a 64+1 listing, a disclosed sentinel, and never a 65th resolution', { skip }, async () => {
   assert.ok(databaseUrl);
   const observer = new pg.Client({ connectionString: databaseUrl });
@@ -574,7 +710,7 @@ test('real PostgreSQL: 65 real records yield a 64+1 listing, a disclosed sentine
     const admitted: string[] = [];
     for (let index = 0; index < total; index += 1) {
       const term = `candidate ${String(index).padStart(3, '0')}`;
-      const knowledgeId = await admitUnder(pool, seed, {
+      const { knowledgeId } = await admitUnder(pool, seed, {
         projectId, contextId: 'ordering-domain',
         localKey: term, displayLabel: term,
         statement: `The project states ${term}.`,
@@ -631,10 +767,13 @@ test('real PostgreSQL: 65 real records yield a 64+1 listing, a disclosed sentine
       'the bounded pass issues exactly one scope read, one listing, and one resolution per candidate',
     );
 
-    // The producer's own item cap then bounds the projection, and truncation is
-    // disclosed rather than silently applied.
+    // These realistic v2 records fit all 32 declared item slots under the raised
+    // serialized ceiling; independently, near-limit keys still exercise byte_cap
+    // in the pure producer suite.
     assert.equal(resolved.overview.truncated, true);
     assert.equal(resolved.overview.items.length, OVERVIEW_ITEM_MAX);
+    assert.equal(resolved.overview.truncationReason, 'item_cap');
+    assert.ok(Buffer.byteLength(JSON.stringify(resolved.overview), 'utf8') <= OVERVIEW_MAX_BYTES);
     // Still within everything the orientation worker will accept. Pass the
     // listing disclosure explicitly so the private scheduler-to-worker seam is
     // proven end to end rather than only on the caller result.
@@ -665,7 +804,7 @@ test('real PostgreSQL: resolution is READ-ONLY — durable state is identical be
     });
     const terms = ['settlement window', 'dispatch window'];
     for (const [index, term] of terms.entries()) {
-      const knowledgeId = await admitUnder(pool, seed, {
+      const { knowledgeId } = await admitUnder(pool, seed, {
         projectId, contextId: 'ordering-domain',
         localKey: term, displayLabel: term,
         statement: `The project states ${term}.`,

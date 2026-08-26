@@ -18,6 +18,10 @@ import {
   type OrientationKnowledgeSummary,
   type OrientationManifest,
 } from '../session-start-orientation.js';
+import {
+  OVERVIEW_ANSWER_CEILING,
+  OVERVIEW_BODY_MAX_BYTES,
+} from '../../lifecycle/orientation-projection-worker.js';
 
 function sha256(content: string | Buffer): string {
   return 'sha256:' + createHash('sha256').update(content).digest('hex');
@@ -63,7 +67,7 @@ function makeValidKnowledgeSummary(
   overrides: Partial<OrientationKnowledgeSummary> = {},
 ): OrientationKnowledgeSummary {
   return {
-    contractVersion: 'knowledge_overview/v1',
+    contractVersion: 'knowledge_overview/v2',
     attention: 'review',
     consideredCount: 4,
     authoritativeCount: 3,
@@ -582,6 +586,18 @@ test('the hook accepts a bounded knowledge overview summary and delivers the pub
   });
 });
 
+test('a still-fresh v1 summary remains deliverable during the v2 republish window', () => {
+  const manifest = makeValidManifest({
+    knowledgeOverview: makeValidKnowledgeSummary({ contractVersion: 'knowledge_overview/v1' as never }),
+  });
+  const result = validateOrientationManifest(manifest, 'hermes');
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.manifest.knowledgeOverview?.contractVersion, 'knowledge_overview/v1');
+    assert.equal(result.manifest.knowledgeOverview?.consideredCount, 4);
+  }
+});
+
 test('an explicitly null knowledge overview is valid; an absent one is not', () => {
   const none = makeValidManifest({ knowledgeOverview: null });
   const nullRes = validateOrientationManifest(none, 'hermes');
@@ -624,7 +640,7 @@ test('a knowledge overview carrying any raw project identity fails closed', () =
 
 test('a malformed, unbounded, or internally inconsistent knowledge overview fails closed', () => {
   const cases: Array<[string, unknown]> = [
-    ['wrong contract version', makeValidKnowledgeSummary({ contractVersion: 'knowledge_overview/v2' as any })],
+    ['unknown contract version', makeValidKnowledgeSummary({ contractVersion: 'knowledge_overview/v0' as any })],
     ['off-vocabulary attention', makeValidKnowledgeSummary({ attention: 'fine' as any })],
     ['off-vocabulary truncation reason', makeValidKnowledgeSummary({ truncated: true, truncationReason: 'because' as any })],
     ['truncated without a reason', makeValidKnowledgeSummary({ truncated: true, truncationReason: null })],
@@ -698,6 +714,8 @@ test('the hook vocabulary is the producer vocabulary, not a second copy that may
     [...producer.OVERVIEW_TRUNCATION_REASONS],
   );
   assert.equal(ORIENTATION_KNOWLEDGE_CONTRACT, producer.K4_KNOWLEDGE_OVERVIEW_CONTRACT);
+  assert.equal(OVERVIEW_ANSWER_CEILING, producer.OVERVIEW_ANSWER_MAX);
+  assert.equal(OVERVIEW_BODY_MAX_BYTES, producer.OVERVIEW_MAX_BYTES);
 
   // And the delivered summary is strictly narrower than the producer's own
   // surface: no items, no degraded groups, no record identity of any kind.

@@ -56,8 +56,8 @@ import { createHash } from 'node:crypto';
 import {
   K3_FRESHNESS_CONTRACT_VERSION,
   computeKnowledgeFreshness,
+  deriveKnowledgeAssertionModality,
   type ImplementationFact,
-  type K3AssertionClass,
   type RecordLineageState,
   type SourceDependencyFact,
   type GoverningAuthorityFact,
@@ -104,39 +104,6 @@ const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 const KNOWLEDGE_ID_RE = /^know_[0-9a-f]{32}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const VERSION_MAX = 10_000;
-
-/**
- * Map the K3 storage assertion class onto the freshness vocabulary.
- *
- * They are deliberately different closed sets: storage records HOW a statement
- * was obtained (`explicit_fact | inference | unknown`), while freshness reasons
- * about what KIND of claim it is (`normative | descriptive | ...`).
- *
- * THE GOVERNING DECISION IS WHAT MAKES A FACT NORMATIVE. S4: "Normative
- * knowledge states accepted project intent/obligation; descriptive knowledge
- * records verified current behavior." An explicit fact resting on an active
- * ratified decision IS accepted project intent. The same sentence with NO
- * governing decision records what a source stated — that is descriptive, and
- * calling it normative would be the lane asserting intent nobody ratified.
- *
- * This is not a convenience. `freshness.ts` returns `unavailable` /
- * `normative_authority_absent` for a normative record with no required
- * authority, and it is right to: normative intent without governing authority is
- * unusable. Mapping every explicit fact to normative would therefore report
- * every ungoverned record as `unavailable` — technically consistent, and a
- * state so universal a reader would learn to ignore it.
- *
- * An inference is an assumption until ratified; an unresolved statement is
- * unknown. Neither is ever silently promoted by the presence of a decision.
- */
-function freshnessAssertionClass(
-  assertionClass: AssertionClass,
-  hasGoverningDecision: boolean,
-): K3AssertionClass {
-  if (assertionClass === 'inference') return 'assumption';
-  if (assertionClass === 'unknown') return 'unknown';
-  return hasGoverningDecision ? 'normative' : 'descriptive';
-}
 
 function toCount(value: unknown): number {
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
@@ -428,7 +395,7 @@ export function deriveFreshnessFacts(
         projectId,
         recordId: knowledgeId,
         recordVersion: versionNo,
-        assertionClass: freshnessAssertionClass(assertionClass as AssertionClass, governingDecisionId !== null),
+        assertionClass: deriveKnowledgeAssertionModality(assertionClass as AssertionClass, governingDecisionId !== null),
         lineageState: lineageState as RecordLineageState,
         reviewDue: false,
         sourceDependencies,

@@ -12,6 +12,7 @@ import {
   K3_ASSERTION_CLASSES,
   RECORD_LINEAGE_STATES,
   computeKnowledgeFreshness,
+  deriveKnowledgeAssertionModality,
   type GoverningAuthorityFact,
   type ImplementationFact,
   type K3FreshnessInput,
@@ -180,6 +181,15 @@ test('an object with a throwing iterator is refused without hanging', () => {
 // Frozen vocabulary
 test('usable lifecycle states are exactly the ten named by the spec', () => {
   assert.deepEqual([...USABLE_STATES].sort(), ['conflict','current','implementation_drift','qualified','reconciliation_pending','review_required','revoked','stale','superseded','unavailable']);
+});
+
+test('storage assertion modality derives from the exact assertion and governing-decision pair', () => {
+  assert.equal(deriveKnowledgeAssertionModality('explicit_fact', true), 'normative');
+  assert.equal(deriveKnowledgeAssertionModality('explicit_fact', false), 'descriptive');
+  assert.equal(deriveKnowledgeAssertionModality('inference', true), 'assumption');
+  assert.equal(deriveKnowledgeAssertionModality('inference', false), 'assumption');
+  assert.equal(deriveKnowledgeAssertionModality('unknown', true), 'unknown');
+  assert.equal(deriveKnowledgeAssertionModality('unknown', false), 'unknown');
 });
 
 test('facets, roles, and typed outcome vocabularies stay bounded and closed', () => {
