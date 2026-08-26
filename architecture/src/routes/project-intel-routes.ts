@@ -6,6 +6,7 @@ import { HttpError } from '../lib/http/errors.js';
 import { readJson } from '../lib/http/json.js';
 import type { AuditEventInput, ProjectImportInput } from '../lib/reporting/control-room.js';
 import type { ProjectProfile } from '../lib/core/domain.js';
+import { normalizeProjectSlug } from '../lib/persistence/project-ensure.js';
 import type { GraphifyNotesResult, GraphifyQueryResult, GraphifyStatus, GraphifyViewResult } from '../lib/integrations/graphify.js';
 
 export interface ProjectIntelRouteContext {
@@ -128,7 +129,7 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
     if (rateLimited(req, res, ctx, 'build')) return true;
     try {
       const body = await readJson(req, ctx.maxBodyBytes) as { path?: string; projectSlug?: string; slug?: string; name?: string; importProject?: boolean; autoWriteGraphifyIgnore?: boolean };
-      const projectSlug = body.projectSlug || body.slug || ctx.activeProjectSlug;
+      const projectSlug = normalizeProjectSlug(body.projectSlug || body.slug || ctx.activeProjectSlug);
       const root = ctx.projectRoot(projectSlug);
       const path = body.path || root || ctx.defaultProjectRepoRoot();
       const shouldImport = body.importProject === true || !root;
@@ -155,7 +156,7 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
     if (rateLimited(req, res, ctx, 'import')) return true;
     try {
       const body = await readJson(req, ctx.maxBodyBytes) as { path?: string; projectSlug?: string; slug?: string; name?: string; autoWriteGraphifyIgnore?: boolean };
-      const projectSlug = body.projectSlug || body.slug || ctx.activeProjectSlug;
+      const projectSlug = normalizeProjectSlug(body.projectSlug || body.slug || ctx.activeProjectSlug);
       const path = body.path || ctx.projectRoot(projectSlug) || ctx.defaultProjectRepoRoot();
       const profile = ctx.projectProfile(projectSlug);
       const buildResult = await ctx.runGraphifyBuild(ctx.nousRepoRoot, path, projectSlug, undefined, {
