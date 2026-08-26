@@ -235,7 +235,7 @@ Only affected records are redispatched for structured revision through the selec
 - **Adapter startup delivery** (Claude Code: `SessionStart`): reads a precomputed orientation; it never analyzes the project.
 - **Harness runtime and permissions:** the selected harness owns its model loop, credentials, native tools, permissions, private session state, and process-level cancellation semantics; Nous never reimplements those internals.
 - **Local host transport:** web/dev uses the local Nous backend; Tauri uses a desktop transport over the same adapter contract. Both may host the selected harness process for Nous, but neither becomes a second lifecycle authority.
-- **Omni:** the runtime is deleted at `64bcdc5` and its absence is guarded; what remains is historical evidence, the frozen v1 contract document, and the fail-closed `omni-rewind://` pointer path in lifecycle contracts. Excluded from the target architecture and native token saver. The documentation cleanup and the product-facing rebrand are done and guarded (`1fe8ea4`, `3983abe`); O1 retains only the evidence-corpus labelling and inbound-reference/settings reactivation scans.
+- **Retired experiment:** the runtime and its dedicated executable contract are deleted and guarded. Historical evidence remains historical; the deprecated inbound `omni-rewind://` token remains only so old ephemeral pointers parse and fail closed. Excluded from the target architecture and native token saver. O1 retains only the evidence-corpus labelling and inbound-reference/settings reactivation scans.
 
 ## 5. Ratified overall lifecycle flow
 
@@ -294,7 +294,7 @@ The active master plan owns program order, dependency edges, ratified cross-cutt
 | **Knowledge & Decisions Spec** (`docs/architecture/NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`) | Multi-project mission interpretation, typed knowledge identity/dedup/taxonomy, granularity/composition, freshness/drift, decision authority/delegation/conflict | Global domain regexes, vector store authority, LLM self-ratification | Ratified specification |
 | **Context & Cache Spec** (`docs/architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md`) | Deterministic context compiler (`orientation`/`task`/`expansion`), L1/L2 context cache, Graphify structural indexing and taxonomy mapping | Compile-time LLM summarizer, model tokenizers, Redis/filesystem payload caches | Ratified specification |
 | **MCP Control Plane** (`docs/mcp/MCP_LAYER_FOLDERS.md` & `architecture/src/mcp/facades/catalog.ts`) | Smallest justified query/control surface, audiences, trust, project binding, modes, bounded errors | Compatibility-only aliases, defensive/hypothetical tools, domain hardcode | 12-contract audit baseline |
-| **Contracts** (`docs/plans/contracts/*`) | Lifecycle contract (v1), Claude Code host adapter (v1), artifact pointer (v1), Omni experiment (v1) | Future runtime speculations | Frozen v1 specifications |
+| **Contracts** (`docs/plans/contracts/*`) | Lifecycle contract (v1), Claude Code host adapter (v1), artifact pointer (v1) | Retired runtime contracts or future runtime speculations | Current frozen v1 specifications |
 
 Document rules:
 
@@ -305,11 +305,11 @@ Document rules:
 5. A subsystem detail remains `DISCUSSION REQUIRED` until the user ratifies it; absence of a decision must not be filled by implementation guesswork.
 6. Accepted discussion updates this master index and exactly one authoritative detail document in the same review wave.
 
-### 6.1 Native token-saver direction; Omni removed from the target architecture
+### 6.1 Native context economy; retired experiment removed from the target architecture
 
-The intended token-saving path is a Nous-owned deterministic subsystem, not Omni. It reduces repeated context through project-scoped retrieval limits, stable digests, unchanged-state deduplication, bounded resume/capsule compilation, and explicit token/byte budgets. It never summarizes away evidence requirements, manufactures semantic truth, mixes projects, or converts stale context into current authority. Detail is specified in [`docs/architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md`](../architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md).
+The intended context-economy path is a Nous-owned deterministic subsystem, not the retired experiment runtime. It reduces repeated context through project-scoped retrieval limits, stable digests, unchanged-state deduplication, bounded resume/capsule compilation, and explicit token/byte budgets. It never summarizes away evidence requirements, manufactures semantic truth, mixes projects, or converts stale context into current authority. Detail is specified in [`docs/architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md`](../architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md).
 
-Omni is not a dependency, hook, MCP contract, worker authority, or future token-saving implementation. The dormant runtime was deleted at `64bcdc5` and guarded; existing Omni experiments remain historical evidence, alongside the frozen v1 contract and the fail-closed `omni-rewind://` pointer path. The documentation-prose retirement and the rebrand are both settled and guarded; what remains is the evidence-corpus labelling and reactivation-scan pair, and neither rewrites historical evidence. No new work may integrate or activate Omni.
+The retired experiment is not a dependency, hook, MCP contract, worker authority, or future context-economy implementation. Its dormant runtime and dead executable contract are deleted and guarded; historical experiment evidence remains historical. The deprecated inbound `omni-rewind://` token remains only to parse old ephemeral pointers and fail closed. The evidence-corpus labelling and reactivation-scan pair remain open, and neither rewrites history. No new work may integrate or reactivate the retired runtime.
 
 ## 7. Current source-of-truth insertion map
 
@@ -372,7 +372,7 @@ Current accepted capabilities are D1, D5, D6, D7, K0, and bounded F1. W/E1, orie
 | 19 | **D2 — Harness detector** | **DETECTION CORE HARDENED; NO PRODUCTION CALLER** | Detect installed coding harnesses and bounded capabilities without inference or reading provider, account, credential, or model configuration. The core landed at `eff878f`; `733d668` now contains lookup to absolute supplied PATH entries, defeating Windows working-directory injection, PATHEXT widening outside PATH, prefix/traversal lookalikes, and relative PATH entries. `detectInstalledHarnesses` still has no non-test caller, so the lane remains unwired pending H0 contract freeze. |
 | 20 | **P1 — Cross-harness portability** | **AFTER DETECTOR** | Prove one second adapter against the Nous lifecycle/continuity contract. Harness-specific runtime internals stay behind the adapter; the product contract remains vendor-neutral. |
 | 21 | **R0 — Release closure** | **BLOCKED BY REQUIRED MVP SURFACES** | Run local-only acceptance, packaging, full static/runtime gates, secrets scan, independent review, and curated current documentation. |
-| 22 | **O1 — Omni cleanup / rebrand** | **RUNTIME DELETED AT `64bcdc5`; DOCS CLEANUP AND REBRAND DONE; TWO SCAN CRITERIA OPEN** | The dormant Omni runtime — adapter, shadow evaluation, CLI entrypoint, and their tests — is deleted and its absence is guarded by `legacy-experiment-runtime-removed.test.ts`; the signal extractor was renamed to the domain-neutral `lib/tools/signal-lines.ts`. The documentation cleanup is **done** at `1fe8ea4` and enforced by `legacy-branding-docs-removed.test.ts`, which holds every tracked Markdown/skill surface to a justified historical/compatibility allowlist, rejects prose describing the runtime as an activatable worker, and permits no retired third-party design attribution anywhere in the tree. The product-facing rename is **settled**: the product, package name, and Git remote are all Nous, and `3983abe` removed the obsolete workspace-iteration labels from the current surface under `version-label-branding.test.ts`. Deliberately retained as non-runtime: the `omni-rewind://` pointer scheme and `validateOmniExperimentRecord` in lifecycle contracts (old pointers must still parse and still fail closed as durable evidence), the frozen `OMNI_EXPERIMENT_CONTRACT_V1.md`, historical evidence, and the registered `hermes` slug/checkout path that live registration and evidence resolve against. **Remaining O1 work is exactly the DoD's two unverified scans:** evidence-corpus historical labelling, and the inbound-reference/settings reactivation scan. Historical evidence is never rewritten. |
+| 22 | **O1 — Retired experiment cleanup / rebrand** | **RUNTIME AND DEAD EXECUTABLE CONTRACT DELETED; TWO SCAN CRITERIA OPEN** | The dormant runtime — adapter, shadow evaluation, CLI entrypoint, dedicated record validator/contract, and tests — is deleted and guarded by `legacy-experiment-runtime-removed.test.ts`; the signal extractor was renamed to domain-neutral `lib/tools/signal-lines.ts`. Current documentation no longer advertises a frozen executable contract. The product-facing rename is settled: product, package name, and Git remote are Nous. Deliberately retained: historical evidence, the deprecated inbound `omni-rewind://` token solely for fail-closed parsing, and the registered `hermes` slug/checkout path that live registration and evidence resolve against. **Remaining O1 work is exactly the DoD's two unverified scans:** evidence-corpus historical labelling and inbound-reference/settings reactivation. Historical evidence is never rewritten. |
 
 ### 8.1 P0 executable capsule order
 
@@ -597,7 +597,7 @@ The sprint is done only when all applicable items are true:
 - independent review leaves no confirmed Critical/Important issue;
 - focused frontend and architecture suites, typecheck, build, full architecture tests, and final `git diff --check` pass;
 - database acceptance runs only through the fresh throwaway local PostgreSQL harness with explicit `NOUS_ACCEPTANCE_DATABASE_URL`; developer/worker/hook database variables remain blank and are never aliased to it;
-- zero new hooks/settings activation, schedulers, persistent services, Omni, semantic routing, merge, force-push, deploy, Docker, or GitHub Actions occurs; reviewed green slices are committed and pushed only to the working integration branch under §10.1.
+- zero new hooks/settings activation, schedulers, persistent services, retired-experiment reactivation, semantic routing, merge, force-push, deploy, Docker, or GitHub Actions occurs; reviewed green slices are committed and pushed only to the working integration branch under §10.1.
 
 ### 9.6 Capsule dependency graph
 
@@ -634,7 +634,7 @@ A–D, F, and L may be implemented in isolated worktrees/capsules; overlapping s
 - Do not mutate a developer or production database.
 - Run migrations only against a fresh isolated PostgreSQL cluster.
 - No raw prompts, transcripts, stdout, stderr, source bodies, secrets, coding-CLI raw output, or coding-CLI internal runtime details in PostgreSQL, lifecycle events, memory, canonical evidence, corpus rows, or Git.
-- Coding-CLI output, memory, Graphify, Omni, confidence, and old PASS evidence cannot close acceptance.
+- Coding-CLI output, memory, Graphify, retired-experiment verdicts, confidence, and old PASS evidence cannot close acceptance.
 - Nous never spawns Agent/Workflow or owns a model loop. The host produces dispatch receipts; Nous validates, registers, fences, ingests, and projects them.
 - Project/domain/provider identities never appear as generic runtime or UI defaults. Trusted registration supplies project scope; fixed security invariants remain explicit and tested rather than configurable caller input.
 - No GitHub Actions or Docker acceptance path.

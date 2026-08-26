@@ -102,5 +102,4 @@ V1 readers reject unknown schema versions. Additive changes require a new ratifi
 - Contract tests: `architecture/src/lib/lifecycle/__tests__/lifecycle-contracts.test.ts`
 - Host mapping: `CLAUDE_CODE_HOST_ADAPTER_V1.md`
 - Pointer rules: `NOUS_ARTIFACT_POINTER_V1.md`
-- Omni boundary: `OMNI_EXPERIMENT_CONTRACT_V1.md`
 - MCP ledger: `docs/mcp/MCP_CAPABILITY_DISPOSITION_LEDGER.md`

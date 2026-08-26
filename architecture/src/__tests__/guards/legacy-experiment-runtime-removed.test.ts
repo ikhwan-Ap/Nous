@@ -4,8 +4,8 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
 /**
- * Source boundary: the Omni experiment runtime is historical evidence only and
- * has no executable presence in the target architecture (AGENTS.md rule 10).
+ * Source boundary: the deleted experiment runtime is historical evidence only
+ * and has no executable presence in the target architecture (AGENTS.md rule 10).
  *
  * What stays legal on purpose:
  *  - the `omni-rewind://` pointer scheme in lifecycle contracts, kept so old
@@ -35,7 +35,6 @@ const DELETED_PATHS = [
  * authority consumed by durable executor projection, never Omni runtime.
  */
 const RETAINED_SIGNAL_MODULE = 'architecture/src/lib/tools/signal-lines.ts';
-const RETAINED_SIGNAL_TEST = 'architecture/src/lib/tools/__tests__/signal-lines.test.ts';
 
 /** Executable Omni runtime surface. None of these may exist in any source file. */
 const BANNED_RUNTIME_IDENTIFIERS = [
@@ -72,6 +71,14 @@ const BANNED_RUNTIME_IDENTIFIERS = [
   'OmniSampleReport',
   'RawTestRunner',
   'RawTestResult',
+  'OmniExperimentRecord',
+  'validateOmniExperimentRecord',
+  'OMNI_EXPERIMENT_CONTRACT_VERSION',
+  'LCE_OMNI_',
+  'SIGNAL_PROOF_SCHEME',
+  'omni-signal-proof',
+  'composeSandwich',
+  'verifyNoRequiredSignalLoss',
   'omni init',
 ];
 
@@ -83,13 +90,11 @@ const ALLOWED_OMNI_SOURCE_RESIDUALS = [
   'architecture/src/__tests__/guards/legacy-branding-docs-removed.test.ts',
   'architecture/src/__tests__/guards/legacy-conversational-runtime-removed.test.ts',
   'architecture/src/__tests__/guards/legacy-experiment-runtime-removed.test.ts',
-  'architecture/src/__tests__/guards/legacy-product-intelligence-removed.test.ts',
   'architecture/src/lib/lifecycle/__tests__/lifecycle-achievement.test.ts',
   'architecture/src/lib/lifecycle/__tests__/lifecycle-contracts.test.ts',
   'architecture/src/lib/lifecycle/__tests__/recent-work.test.ts',
   'architecture/src/lib/lifecycle/contracts.ts',
   // Frozen hash-domain separator; exact bytes preserve existing proof bindings.
-  'architecture/src/lib/tools/signal-lines.ts',
 ].sort();
 
 /**
@@ -147,14 +152,14 @@ test('dormant Omni experiment runtime and its dedicated tests are gone', () => {
   }
 });
 
-test('the domain-neutral signal extractor survives under a Nous-owned name', () => {
+test('the domain-neutral signal classifier survives without the dead proof composer', () => {
   assert.equal(existsSync(join(ROOT, RETAINED_SIGNAL_MODULE)), true, `${RETAINED_SIGNAL_MODULE} must exist`);
-  assert.equal(existsSync(join(ROOT, RETAINED_SIGNAL_TEST)), true, `${RETAINED_SIGNAL_TEST} must exist`);
   const source = readFileSync(join(ROOT, RETAINED_SIGNAL_MODULE), 'utf8');
-  assert.doesNotMatch(source, /\bOmni\b/, `${RETAINED_SIGNAL_MODULE} must not name Omni`);
-  // The durable executor projection is the live consumer of this module.
+  assert.doesNotMatch(source, /\bOmni\b|omni-signal-proof/i, `${RETAINED_SIGNAL_MODULE} must stay neutral`);
+  assert.doesNotMatch(source, /composeSandwich|verifyNoRequiredSignalLoss|SIGNAL_PROOF_SCHEME/);
+  // The durable executor projection consumes only the required-signal classifier.
   const durable = readFileSync(join(ROOT, 'architecture/src/lib/persistence/durable-executor-result.ts'), 'utf8');
-  assert.match(durable, /from '\.\.\/tools\/signal-lines\.js'/);
+  assert.match(durable, /import \{ isRequiredSignalLine \} from '\.\.\/tools\/signal-lines\.js'/);
 });
 
 test('only explicit compatibility and negative guards retain source-level Omni text', () => {

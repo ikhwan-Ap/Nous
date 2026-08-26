@@ -1,16 +1,15 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   ACCEPTANCE_CLOSURE_CLASSES,
   EVENT_SOURCES,
   FACADE_NAMES,
   LIFECYCLE_CONTRACT_VERSION,
-  OMNI_EXPERIMENT_CONTRACT_VERSION,
   PLAN_STATES,
   validateDependencyFingerprint,
   validateEventEnvelope,
   validateLifecyclePlan,
-  validateOmniExperimentRecord,
   validateOrchestrationPlan,
   validateOrchestrationResult,
   validatePointer,
@@ -107,6 +106,14 @@ test('contract constants freeze the approved vocabulary', () => {
   assert.deepEqual(FACADE_NAMES, ['route_request', 'authorize_action', 'workspace', 'authority', 'answer_guard', 'repo', 'graph', 'evidence', 'memory', 'orchestrate', 'submit_result', 'job_status']);
 });
 
+test('lifecycle contracts retain only the inbound legacy rewind scheme token', () => {
+  const source = readFileSync(new URL('../contracts.ts', import.meta.url), 'utf8');
+  const residuals = source.match(/omni/gi) ?? [];
+  assert.equal(residuals.length, 2);
+  assert.match(source, /POINTER_SCHEMES = \[[^\]]*'omni-rewind'/);
+  assert.match(source, /match\?\.\[1\] === 'omni-rewind'/);
+});
+
 test('verified or achieved plans require current durable evidence and closed gates', () => {
   const plan = validPlan();
   plan.state = 'achieved';
@@ -136,7 +143,7 @@ test('approval-class acceptance cannot close without explicit approval', () => {
   assert.ok(codes(validateLifecyclePlan(plan)).includes('LCE_ACCEPTANCE_APPROVAL_OPEN'));
 });
 
-test('pointer contract distinguishes durable evidence from ephemeral Omni rewind', () => {
+test('pointer contract distinguishes durable evidence from an inbound legacy rewind pointer', () => {
   assert.deepEqual(validatePointer({ uri: 'nous://nous/report.md', trust: 'artifact', freshness: 'current', durable: true, maySupportCurrentState: false }), { ok: true });
   assert.ok(codes(validatePointer({ uri: 'case://R001/verdict', trust: 'evidence', freshness: 'current', durable: true, maySupportCurrentState: false })).includes('LCE_POINTER_SCHEME_UNKNOWN'));
   const rewind = { uri: 'omni-rewind://run-1/0', trust: 'ephemeral' as const, freshness: 'current' as const, durable: true, maySupportCurrentState: false };
@@ -304,104 +311,6 @@ test('orchestration results reject duplicate and unknown task ids with plan cont
   const resultCodes = codes(validateOrchestrationResult(result, plan));
   assert.ok(resultCodes.includes('LCE_RESULT_DUPLICATE_TASK'));
   assert.ok(resultCodes.includes('LCE_RESULT_TASK_UNKNOWN'));
-});
-
-test('Omni contract locks hybrid storage and rejects invalid metrics', () => {
-  const valid = {
-    schemaVersion: LIFECYCLE_CONTRACT_VERSION,
-    runId: 'run-1',
-    taskId: 'task-1',
-    attemptId: 'attempt-1',
-    commandClass: 'test_runner_output',
-    commandDigest: 'a'.repeat(64),
-    rawDigest: 'b'.repeat(64),
-    exitCode: 1,
-    terminalState: 'failed',
-    bytesBefore: 100,
-    bytesAfter: 50,
-    tokensBeforeEstimate: 25,
-    tokensAfterEstimate: 12,
-    latencyMs: 10,
-    signalPreserved: true,
-    storage: 'ephemeral_sqlite',
-    durablePersistence: 'validated_postgres_metadata',
-    rawRetention: 'delete_after_gate',
-    rewindPointer: { uri: 'omni-rewind://run-1/0', trust: 'ephemeral', freshness: 'current', durable: false, maySupportCurrentState: false },
-  } as const;
-  assert.deepEqual(validateOmniExperimentRecord(valid), { ok: true });
-  assert.ok(codes(validateOmniExperimentRecord({ ...valid, latencyMs: -1 })).includes('LCE_OMNI_METRIC_INVALID'));
-});
-
-test('Omni contract requires validated taskId and attemptId alongside runId', () => {
-  const valid = {
-    schemaVersion: OMNI_EXPERIMENT_CONTRACT_VERSION,
-    runId: 'run-1',
-    taskId: 'task-1',
-    attemptId: 'attempt-1',
-    commandClass: 'test_runner_output',
-    commandDigest: 'a'.repeat(64),
-    rawDigest: 'b'.repeat(64),
-    exitCode: 1,
-    terminalState: 'failed',
-    bytesBefore: 100,
-    bytesAfter: 50,
-    tokensBeforeEstimate: 25,
-    tokensAfterEstimate: 12,
-    latencyMs: 10,
-    signalPreserved: true,
-    storage: 'ephemeral_sqlite',
-    durablePersistence: 'validated_postgres_metadata',
-    rawRetention: 'delete_after_gate',
-    rewindPointer: null,
-  } as const;
-
-  for (const missing of ['runId', 'taskId', 'attemptId'] as const) {
-    const bad = { ...valid, [missing]: undefined } as never;
-    assert.ok(
-      codes(validateOmniExperimentRecord(bad)).includes('LCE_OMNI_IDENTITY_INVALID'),
-      missing,
-    );
-  }
-  for (const invalid of ['../escape', '', 'a'.repeat(161), 'bad/id']) {
-    assert.ok(
-      codes(validateOmniExperimentRecord({ ...valid, taskId: invalid }))
-        .includes('LCE_OMNI_IDENTITY_INVALID'),
-      invalid,
-    );
-  }
-  for (const invalid of [42, true, {}, [], null]) {
-    for (const field of ['runId', 'taskId', 'attemptId'] as const) {
-      assert.ok(
-        codes(validateOmniExperimentRecord({ ...valid, [field]: invalid } as never))
-          .includes('LCE_OMNI_IDENTITY_INVALID'),
-        `${field}:${String(invalid)}`,
-      );
-    }
-  }
-});
-
-test('V1 Omni records remain parseable with optional taskId/attemptId', () => {
-  const v1 = {
-    schemaVersion: LIFECYCLE_CONTRACT_VERSION,
-    runId: 'run-1',
-    commandClass: 'test_runner_output',
-    commandDigest: 'a'.repeat(64),
-    rawDigest: 'b'.repeat(64),
-    exitCode: 1,
-    terminalState: 'failed',
-    bytesBefore: 100,
-    bytesAfter: 50,
-    tokensBeforeEstimate: 25,
-    tokensAfterEstimate: 12,
-    latencyMs: 10,
-    signalPreserved: true,
-    storage: 'ephemeral_sqlite',
-    durablePersistence: 'validated_postgres_metadata',
-    rawRetention: 'delete_after_gate',
-    rewindPointer: null,
-  } as const;
-  assert.deepEqual(validateOmniExperimentRecord(v1), { ok: true });
-  assert.deepEqual(validateOmniExperimentRecord({ ...v1, taskId: 'task-1', attemptId: 'attempt-1' }), { ok: true });
 });
 
 // ---- Blockers found during review: RED tests first ----
