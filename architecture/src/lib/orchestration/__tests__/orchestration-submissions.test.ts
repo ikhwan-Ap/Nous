@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { type OrchestrationPlan } from '../../lifecycle/contracts.js';
 import {
@@ -770,6 +770,78 @@ test('submission schema and migrations preserve authority and coordinator lease 
   assert.match(contextMigration, /ADD CONSTRAINT orchestration_executions_task_context_check[\s\S]*NOT VALID/);
   assert.doesNotMatch(contextMigration, /VALIDATE CONSTRAINT/);
   assert.doesNotMatch(contextMigration, /^\s*(prompt|transcript|source|command|env|cwd|model|provider|account|stdout|stderr|secret|evidence|check|achievement|capsule_body)[a-z_]*\s+(TEXT|VARCHAR|JSONB)/mi);
+
+  const repairUrl = new URL('../../../../db/migrations/2026-09-10_task_context_identity_reapply_repair.sql', import.meta.url);
+  assert.equal(existsSync(repairUrl), true, 'forward-only repair migration must follow 2026-09-08 task-context migration');
+  const repairMigration = readFileSync(repairUrl, 'utf8');
+  for (const column of ['capsule_id', 'capsule_digest', 'capsule_generation', 'dependency_digest']) {
+    assert.match(
+      repairMigration,
+      new RegExp(`ADD COLUMN IF NOT EXISTS ${column}`),
+      `${column} must be repaired independently`,
+    );
+  }
+  assert.doesNotMatch(repairMigration, /IF[\s\S]{0,180}column_name = 'capsule_id'[\s\S]{0,80}RETURN;/);
+  // ONE semantic witness. `conbin::text` embeds parse locations on PG16, and
+  // `pg_get_constraintdef` appends the NOT VALID marker, so either would report
+  // a genuinely identical VALIDATED law as different and destroy it. Only
+  // `pg_get_expr(conbin, conrelid)` deparses the expression alone, identically
+  // across server versions and independent of validation state.
+  // Comments explain WHY the rejected witnesses are wrong, so scan executable
+  // SQL only — prose naming them is documentation, not behaviour.
+  const repairCode = repairMigration
+    .split('\n')
+    .filter((line) => !/^\s*--/.test(line))
+    .join('\n');
+  assert.match(repairCode, /pg_get_expr\(conbin, conrelid\)/);
+  assert.doesNotMatch(repairCode, /conbin::text/, 'parse-location-bearing witness must not decide law identity');
+  assert.doesNotMatch(repairCode, /pg_get_constraintdef/, 'NOT VALID marker must not decide law identity');
+  assert.match(repairMigration, /convalidated/);
+  assert.match(repairMigration, /DROP CONSTRAINT(?: IF EXISTS)? orchestration_executions_task_context_check/);
+  assert.match(repairMigration, /ADD CONSTRAINT orchestration_executions_task_context_repair_check[\s\S]*NOT VALID/);
+  assert.match(repairMigration, /RENAME CONSTRAINT orchestration_executions_task_context_repair_check[\s\S]*TO orchestration_executions_task_context_check/);
+  assert.match(repairMigration, /SET status = 'superseded'[\s\S]*WHERE status = 'active'/);
+  // Every DDL and DML target is schema-qualified. An unqualified name resolves
+  // through search_path and could adopt another schema's namesake table.
+  for (const statement of repairMigration.match(/ALTER TABLE\s+\S+/g) ?? []) {
+    assert.match(statement, /ALTER TABLE public\.orchestration_executions/, statement);
+  }
+  assert.match(repairMigration, /UPDATE public\.orchestration_submissions/);
+  assert.doesNotMatch(
+    repairMigration,
+    /(ALTER TABLE|UPDATE|FROM)\s+orchestration_(executions|submissions)\b/,
+    'every relation reference must be schema-qualified',
+  );
+  assert.match(repairMigration, /RAISE EXCEPTION 'task_context_check_unexpected_validated_law'/);
+  // Shape verification reads the live catalog and fails closed on drift. Column
+  // NAMES alone are what APPLIED_SCHEMA_MANIFEST checks, so a mis-typed column
+  // that ADD COLUMN IF NOT EXISTS silently accepted would otherwise pass every
+  // existing guard and only surface as a runtime write failure.
+  assert.match(
+    repairMigration,
+    /information_schema\.columns[\s\S]*RAISE EXCEPTION 'task_context_check_column_type_mismatch/,
+  );
+  for (const expected of ['varchar(160)', 'char(64)', 'integer']) {
+    assert.ok(
+      repairMigration.includes(`'${expected}'`),
+      `repair must name the exact expected shape ${expected}`,
+    );
+  }
+  // The type fence must precede the supersede: an incompatible column must
+  // never cost a database its active work before the migration gives up.
+  assert.ok(
+    repairMigration.indexOf('task_context_check_column_type_mismatch')
+      < repairMigration.indexOf("SET status = 'superseded'"),
+    'type verification must fail closed before any supersede',
+  );
+  assert.doesNotMatch(repairMigration, /ALTER COLUMN[\s\S]*TYPE/, 'repair must never rewrite a drifted column');
+  // The intended relation must exist before anything is altered, and the shape
+  // lookup must resolve to exactly one row per column: a zero-row or duplicate
+  // catalog answer is drift, not a pass.
+  assert.match(repairMigration, /to_regclass\('public\.orchestration_executions'\)/);
+  assert.match(repairMigration, /task_context_check_missing_relation/);
+  assert.match(repairMigration, /task_context_check_column_lookup_ambiguous/);
+  assert.doesNotMatch(repairMigration, /^\s*(prompt|transcript|source|command|env|cwd|model|provider|account|stdout|stderr|secret|evidence|check|achievement|capsule_body)[a-z_]*\s+(TEXT|VARCHAR|JSONB)/mi);
 });
 
 function leaseIdentity() {
