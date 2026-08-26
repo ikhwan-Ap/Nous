@@ -14,7 +14,9 @@ import { searchSourcesForTopic, searchSources } from './lib/search/search.js';
 import { backupStatus, buildProjectImportFromPath, controlRoomHealth, detectProjectStack, detectProjectStackAt, importProject, listProjects as listControlRoomProjects, projectsRoot, readAuditEvents, riskLogs, sessions as listControlRoomSessions, validateAuditEvent, validateProjectImport, validateProjectPathImport, writeAuditEvent, writeProjectRuntimeProfile } from './lib/reporting/control-room.js';
 import { acknowledgeAlertById, acknowledgeAlertsBulk, createAlert, listAlerts, type AlertSeverity } from './lib/reporting/alerts.js';
 import { getWorkspaceSession, initWorkspaceSession, switchProject as switchWorkspaceProject, type WorkspaceState, type EventSource } from './lib/conversation/workspace-state.js';
-import { checkGraphifyStatus, generateGraphifyNotes, graphifyOutputDir, graphifyViewDto, runGraphifyBuild, runGraphifyQuery } from './lib/integrations/graphify.js';
+// No `runGraphifyBuild` here: the HTTP server records a rebuild REQUEST and the
+// graphify_schedule / graphify_publication lanes own preparation and publication.
+import { checkGraphifyStatus, generateGraphifyNotes, graphifyOutputDir, graphifyViewDto, runGraphifyQuery } from './lib/integrations/graphify.js';
 import { buildMdIndex, resolveProjectRoot } from './lib/search/md-index.js';
 import { recordImplementationEvent, readImplementationEvents } from './lib/reporting/impl-events.js';
 import { listArtifacts, getArtifactDetail } from './lib/persistence/executor-persistence.js';
@@ -38,6 +40,7 @@ import { routeHostControl } from './routes/host-control-routes.js';
 import { createHostControlService } from './lib/integrations/host-control-adapter.js';
 import { createCanonicalExecutionResolver } from './lib/persistence/host-control-executions.js';
 import { resolveRegisteredLifecycleProjectId } from './lib/lifecycle/project-identity.js';
+import { requestGraphifyRebuild, resolveRegisteredProjectIdOrThrow } from './lib/lifecycle/graphify-rebuild-request.js';
 import { readLifecycleOverview } from './lib/lifecycle/overview.js';
 import { readRecentWork } from './lib/lifecycle/recent-work.js';
 import { appendNousEvent, ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger, withNousEventClient } from './lib/events/index.js';
@@ -606,21 +609,32 @@ const server = createServer((req, res) => {
     allowedOrigins: ALLOWED_ORIGINS,
     maxBodyBytes: MAX_BODY_BYTES,
     nousRoot: env.NOUS_ROOT,
-    nousRepoRoot: NOUS_REPO_ROOT,
-    databaseUrl: env.NOUS_DATABASE_URL,
     activeProjectSlug: requestProject,
     mutationRateLimited,
-    projectRoot,
-    defaultProjectRepoRoot,
-    projectProfile,
     checkGraphifyStatus,
     graphifyOutputDir,
     graphifyViewDto,
     runGraphifyQuery,
     generateGraphifyNotes,
-    runGraphifyBuild,
-    buildProjectImportFromPath,
-    importProject: importProjectAndPersistProfile,
+    // The rebuild endpoints record a durable ask; G2 prepares and G3 publishes.
+    // Bound only when a ledger exists, so an unconfigured deployment fails
+    // closed rather than accepting a request it cannot persist.
+    requestGraphifyRebuild: env.NOUS_DATABASE_URL
+      ? (input) => requestGraphifyRebuild(input, {
+          // An {ok:false} result is a CONNECTION failure, not proof the project
+          // is absent. Flattening it to null answered 404 "unregistered" for a
+          // database outage; the translator throws instead so the request layer
+          // reports authority_unavailable and a retryable 503. Only
+          // {ok:true, value:null} means genuinely unregistered.
+          resolveProjectId: (slug) => resolveRegisteredProjectIdOrThrow(
+            () => withNousEventClient(
+              (client) => resolveRegisteredLifecycleProjectId(slug, client, env),
+              env.NOUS_DATABASE_URL,
+            ),
+          ),
+          appendEvent: (event) => appendNousEvent(event, { databaseUrl: env.NOUS_DATABASE_URL }),
+        })
+      : undefined,
     writeAuditEvent,
   })) return;
 

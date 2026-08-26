@@ -260,26 +260,19 @@ test('routes: executor pool GET surface is disabled', async () => {
   assert.equal(getRes.body, '');
 });
 
-test('routes: project intel graphify status and build preserve responses', async () => {
+test('routes: project intel graphify status preserves its response', async () => {
   const baseCtx = {
     allowedOrigins: [],
     maxBodyBytes: 1024,
     nousRoot: 'root',
-    nousRepoRoot: 'repo',
-    databaseUrl: '',
     activeProjectSlug: 'app',
     mutationRateLimited: () => false,
-    projectRoot: (slug: string) => slug === 'known' ? 'known-root' : null,
-    defaultProjectRepoRoot: () => 'repo',
-    projectProfile: () => null,
     checkGraphifyStatus: async () => ({ available: true, version: 'test', installHint: '' }),
     graphifyOutputDir: () => 'missing',
     graphifyViewDto: () => ({ ok: false as const, reason: 'graphify_view_invalid_project' as const }),
     runGraphifyQuery: async () => ({ question: 'q', answer: 'a', nodes: [], graphPath: 'g' }),
     generateGraphifyNotes: () => ({ projectSlug: 'app', notesDir: 'n', files: [], counts: { modules: 0, routes: 0, components: 0, services: 0, callflows: 0 } }),
-    runGraphifyBuild: async () => ({ slug: 'app', nodes: 0, edges: 0 }),
-    buildProjectImportFromPath: () => ({ slug: 'app', name: 'app', topics: [] }),
-    importProject: async () => ({ slug: 'app', topics: [] }),
+    requestGraphifyRebuild: async () => ({ ok: true as const, status: 'requested' as const, eventId: '1' }),
     writeAuditEvent: (_root: string, event: any) => ({ accepted: true, event }),
   };
 
@@ -289,162 +282,79 @@ test('routes: project intel graphify status and build preserve responses', async
   assert.equal(statusRes.statusCode, 200);
   assert.match(statusRes.body, /available/);
 
-  let imported = false;
+  // The build endpoint now records a durable ask; it never builds or imports.
+  // Full contract coverage lives in graphify-rebuild-routes.test.ts.
   const buildRes = new MockResponse();
-  const buildHandled = await routeProjectIntel(mockRequest('POST', '/api/projects/build-graphify', { projectSlug: 'new-app', path: 'repo' }), buildRes as never, {
-    ...baseCtx,
-    importProject: async () => { imported = true; return { slug: 'new-app', topics: [] }; },
-  });
+  const buildHandled = await routeProjectIntel(mockRequest('POST', '/api/projects/build-graphify', { projectSlug: 'new-app' }), buildRes as never, baseCtx);
   assert.equal(buildHandled, true);
-  assert.equal(buildRes.statusCode, 200);
-  assert.equal(imported, true);
-  assert.match(buildRes.body, /"imported":true/);
+  assert.equal(buildRes.statusCode, 202);
+  assert.match(buildRes.body, /"status":"requested"/);
+  assert.doesNotMatch(buildRes.body, /"imported"/);
 });
 
-test('routes: graphify build uses one canonical slug across project lookup, profile, build, and import', async () => {
-  const seen: Array<[string, string]> = [];
-  const res = new MockResponse();
-  const handled = await routeProjectIntel(mockRequest('POST', '/api/projects/build-graphify', {
-    projectSlug: '  sample-project  ',
-    path: 'sample-root',
-  }), res as never, {
+/**
+ * The build/import endpoints no longer run a build or an import: they record a
+ * durable rebuild request that `graphify_schedule` claims and
+ * `graphify_publication` publishes. What survives from the old contract is the
+ * slug law — one canonical slug reaches the durable seam — and the fail-closed
+ * refusal of a malformed slug before any side effect.
+ */
+function rebuildCtx(over: Record<string, unknown> = {}) {
+  return {
     allowedOrigins: [],
     maxBodyBytes: 1024,
     nousRoot: 'root',
-    nousRepoRoot: 'repo',
-    databaseUrl: 'db',
     activeProjectSlug: 'app',
     mutationRateLimited: () => false,
-    projectRoot: (slug: string) => { seen.push(['projectRoot', slug]); return null; },
-    defaultProjectRepoRoot: () => 'repo',
-    projectProfile: (slug: string) => { seen.push(['projectProfile', slug]); return null; },
     checkGraphifyStatus: async () => ({ available: true, version: 'test' }),
     graphifyOutputDir: () => 'missing',
     graphifyViewDto: () => ({ ok: false as const, reason: 'graphify_view_invalid_project' as const }),
     runGraphifyQuery: async () => ({ question: 'q', answer: 'a', nodes: [], graphPath: 'g' }),
     generateGraphifyNotes: () => ({ projectSlug: 'app', notesDir: 'n', files: [], counts: { modules: 0, routes: 0, components: 0, services: 0, callflows: 0 } }),
-    runGraphifyBuild: async (_root: string, _path: string, slug: string) => { seen.push(['runGraphifyBuild', slug]); return { slug, nodes: 0, edges: 0 }; },
-    buildProjectImportFromPath: (_root: string, input: { path: string; slug: string; name: string }) => { seen.push(['buildProjectImportFromPath', input.slug]); return { slug: input.slug, name: input.name, topics: [] }; },
-    importProject: async (_db: string, input: any) => { seen.push(['importProject', input.slug]); return { slug: input.slug, topics: [] }; },
+    requestGraphifyRebuild: async () => ({ ok: true as const, status: 'requested' as const, eventId: '1' }),
     writeAuditEvent: (_root: string, event: any) => ({ accepted: true, event }),
-  });
+    ...over,
+  } as never;
+}
 
-  assert.equal(handled, true);
-  assert.equal(res.statusCode, 200);
-  assert.deepEqual(seen, [
-    ['projectRoot', 'sample-project'],
-    ['projectProfile', 'sample-project'],
-    ['runGraphifyBuild', 'sample-project'],
-    ['buildProjectImportFromPath', 'sample-project'],
-    ['importProject', 'sample-project'],
-  ]);
+test('routes: graphify rebuild endpoints carry one canonical slug into the durable request', async () => {
+  for (const url of ['/api/projects/build-graphify', '/api/projects/import-graphify']) {
+    const seen: string[] = [];
+    const res = new MockResponse();
+    const handled = await routeProjectIntel(
+      mockRequest('POST', url, { projectSlug: '  sample-project  ' }),
+      res as never,
+      rebuildCtx({
+        requestGraphifyRebuild: async (input: { registeredProjectSlug: string }) => {
+          seen.push(input.registeredProjectSlug);
+          return { ok: true as const, status: 'requested' as const, eventId: '1' };
+        },
+      }),
+    );
+    assert.equal(handled, true);
+    assert.equal(res.statusCode, 202, url);
+    assert.deepEqual(seen, ['sample-project'], url);
+    assert.match(res.body, /"projectSlug":"sample-project"/);
+  }
 });
 
-test('routes: graphify build rejects invalid slug before project or Graphify side effects', async () => {
-  const calls: string[] = [];
-  const mark = (name: string) => { calls.push(name); };
-  const res = new MockResponse();
-  const handled = await routeProjectIntel(mockRequest('POST', '/api/projects/build-graphify', {
-    projectSlug: 'invalid slug',
-    path: 'sample-root',
-  }), res as never, {
-    allowedOrigins: [],
-    maxBodyBytes: 1024,
-    nousRoot: 'root',
-    nousRepoRoot: 'repo',
-    databaseUrl: 'db',
-    activeProjectSlug: 'app',
-    mutationRateLimited: () => false,
-    projectRoot: () => { mark('projectRoot'); return null; },
-    defaultProjectRepoRoot: () => { mark('defaultProjectRepoRoot'); return 'repo'; },
-    projectProfile: () => { mark('projectProfile'); return null; },
-    checkGraphifyStatus: async () => ({ available: true, version: 'test' }),
-    graphifyOutputDir: () => 'missing',
-    graphifyViewDto: () => ({ ok: false as const, reason: 'graphify_view_invalid_project' as const }),
-    runGraphifyQuery: async () => ({ question: 'q', answer: 'a', nodes: [], graphPath: 'g' }),
-    generateGraphifyNotes: () => ({ projectSlug: 'app', notesDir: 'n', files: [], counts: { modules: 0, routes: 0, components: 0, services: 0, callflows: 0 } }),
-    runGraphifyBuild: async () => { mark('runGraphifyBuild'); return {}; },
-    buildProjectImportFromPath: () => { mark('buildProjectImportFromPath'); return { slug: 'app', name: 'app', topics: [] }; },
-    importProject: async () => { mark('importProject'); return { slug: 'app' }; },
-    writeAuditEvent: (_root: string, event: any) => { mark('writeAuditEvent'); return { accepted: true, event }; },
-  });
-
-  assert.equal(handled, true);
-  assert.equal(res.statusCode, 400);
-  assert.match(res.body, /invalid slug/);
-  assert.deepEqual(calls, []);
-});
-
-test('routes: graphify import uses one canonical slug across project lookup, profile, build, and import', async () => {
-  const seen: Array<[string, string]> = [];
-  const res = new MockResponse();
-  const handled = await routeProjectIntel(mockRequest('POST', '/api/projects/import-graphify', {
-    projectSlug: '  sample-project  ',
-  }), res as never, {
-    allowedOrigins: [],
-    maxBodyBytes: 1024,
-    nousRoot: 'root',
-    nousRepoRoot: 'repo',
-    databaseUrl: 'db',
-    activeProjectSlug: 'app',
-    mutationRateLimited: () => false,
-    projectRoot: (slug: string) => { seen.push(['projectRoot', slug]); return 'sample-root'; },
-    defaultProjectRepoRoot: () => 'repo',
-    projectProfile: (slug: string) => { seen.push(['projectProfile', slug]); return null; },
-    checkGraphifyStatus: async () => ({ available: true, version: 'test' }),
-    graphifyOutputDir: () => 'missing',
-    graphifyViewDto: () => ({ ok: false as const, reason: 'graphify_view_invalid_project' as const }),
-    runGraphifyQuery: async () => ({ question: 'q', answer: 'a', nodes: [], graphPath: 'g' }),
-    generateGraphifyNotes: () => ({ projectSlug: 'app', notesDir: 'n', files: [], counts: { modules: 0, routes: 0, components: 0, services: 0, callflows: 0 } }),
-    runGraphifyBuild: async (_root: string, _path: string, slug: string) => { seen.push(['runGraphifyBuild', slug]); return { slug, nodes: 0, edges: 0 }; },
-    buildProjectImportFromPath: (_root: string, input: { path: string; slug: string; name: string }) => { seen.push(['buildProjectImportFromPath', input.slug]); return { slug: input.slug, name: input.name, topics: [] }; },
-    importProject: async (_db: string, input: any) => { seen.push(['importProject', input.slug]); return { slug: input.slug, topics: [] }; },
-    writeAuditEvent: (_root: string, event: any) => ({ accepted: true, event }),
-  });
-
-  assert.equal(handled, true);
-  assert.equal(res.statusCode, 200);
-  assert.deepEqual(seen, [
-    ['projectRoot', 'sample-project'],
-    ['projectProfile', 'sample-project'],
-    ['runGraphifyBuild', 'sample-project'],
-    ['buildProjectImportFromPath', 'sample-project'],
-    ['importProject', 'sample-project'],
-  ]);
-});
-
-test('routes: graphify import rejects invalid slug before project or Graphify side effects', async () => {
-  const calls: string[] = [];
-  const mark = (name: string) => { calls.push(name); };
-  const res = new MockResponse();
-  const handled = await routeProjectIntel(mockRequest('POST', '/api/projects/import-graphify', {
-    projectSlug: 'invalid slug',
-  }), res as never, {
-    allowedOrigins: [],
-    maxBodyBytes: 1024,
-    nousRoot: 'root',
-    nousRepoRoot: 'repo',
-    databaseUrl: 'db',
-    activeProjectSlug: 'app',
-    mutationRateLimited: () => false,
-    projectRoot: () => { mark('projectRoot'); return 'sample-root'; },
-    defaultProjectRepoRoot: () => { mark('defaultProjectRepoRoot'); return 'repo'; },
-    projectProfile: () => { mark('projectProfile'); return null; },
-    checkGraphifyStatus: async () => ({ available: true, version: 'test' }),
-    graphifyOutputDir: () => 'missing',
-    graphifyViewDto: () => ({ ok: false as const, reason: 'graphify_view_invalid_project' as const }),
-    runGraphifyQuery: async () => ({ question: 'q', answer: 'a', nodes: [], graphPath: 'g' }),
-    generateGraphifyNotes: () => ({ projectSlug: 'app', notesDir: 'n', files: [], counts: { modules: 0, routes: 0, components: 0, services: 0, callflows: 0 } }),
-    runGraphifyBuild: async () => { mark('runGraphifyBuild'); return {}; },
-    buildProjectImportFromPath: () => { mark('buildProjectImportFromPath'); return { slug: 'app', name: 'app', topics: [] }; },
-    importProject: async () => { mark('importProject'); return { slug: 'app' }; },
-    writeAuditEvent: (_root: string, event: any) => { mark('writeAuditEvent'); return { accepted: true, event }; },
-  });
-
-  assert.equal(handled, true);
-  assert.equal(res.statusCode, 400);
-  assert.match(res.body, /invalid slug/);
-  assert.deepEqual(calls, []);
+test('routes: graphify rebuild endpoints reject an invalid slug before any durable request', async () => {
+  for (const url of ['/api/projects/build-graphify', '/api/projects/import-graphify']) {
+    const calls: string[] = [];
+    const res = new MockResponse();
+    const handled = await routeProjectIntel(
+      mockRequest('POST', url, { projectSlug: 'invalid slug' }),
+      res as never,
+      rebuildCtx({
+        requestGraphifyRebuild: async () => { calls.push('requestGraphifyRebuild'); return { ok: true as const, status: 'requested' as const, eventId: '1' }; },
+        writeAuditEvent: (_root: string, event: any) => { calls.push('writeAuditEvent'); return { accepted: true, event }; },
+      }),
+    );
+    assert.equal(handled, true);
+    assert.equal(res.statusCode, 400, url);
+    assert.match(res.body, /invalid slug/);
+    assert.deepEqual(calls, [], url);
+  }
 });
 
 test('routes: governance health and project handlers preserve responses', async () => {
