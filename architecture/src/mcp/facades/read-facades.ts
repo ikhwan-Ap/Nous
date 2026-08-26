@@ -430,13 +430,10 @@ export function createRepoHandler(ctx: McpHandlerContext): McpToolHandler {
 
 export function createGraphHandler(ctx: McpHandlerContext): McpToolHandler {
   return (args) => {
-    const slug = typeof args.projectSlug === 'string' && args.projectSlug.trim()
-      ? args.projectSlug.trim()
-      : ctx.projectSlug;
-    if (args.mode === 'status') return mcpGraphifyStatus(ctx.nousRoot, slug);
+    if (args.mode === 'status') return mcpGraphifyStatus(ctx.nousRoot, ctx.projectSlug);
     if (args.mode === 'query') {
       return mcpGraphifyQuery(ctx.nousRoot, {
-        projectSlug: slug,
+        projectSlug: ctx.projectSlug,
         path: typeof args.path === 'string' ? args.path : undefined,
         prefix: typeof args.prefix === 'string' ? args.prefix : undefined,
         folder: typeof args.folder === 'string' ? args.folder : undefined,
