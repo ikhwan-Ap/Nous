@@ -7,7 +7,6 @@ import {
   ALIAS_MAX_PER_RECORD,
   CONFIDENCE_ELEVATED_REVIEW_BELOW,
   K3_ADMISSION_CLASSIFICATION_CONTRACT_VERSION,
-  LOOKUP_CASE_FOLDED_KINDS,
   MATCH_BASES,
   NEIGHBORHOOD_MAX_RECORDS,
   PROPOSABLE_ADMISSION_CLASSES,
@@ -193,12 +192,44 @@ test('a stable external identity match inside the same project/context/kind is a
   assert.ok(result.value.reasonCodes.includes('scoped_stable_identity_match'));
 });
 
-test('normalized local-key lookup folds whitespace, Unicode form, and case for a case-folded kind', () => {
+test('entity matching follows the durable case-folded canonical identity', () => {
+  // Entity names are prose identities in the durable canonical contract, so
+  // case and Unicode composition differences must resolve to one record.
+  const result = classify({
+    candidate: candidate('entity'),
+    scope: scope({ localKey: '  CAFÉ   ORDERITEM  ' }),
+    neighborhood: [record({
+      knowledgeId: 'k-entity',
+      knowledgeKind: 'entity',
+      localKey: 'café orderitem',
+    })],
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.value.classification, 'exact_duplicate');
+  assert.equal(result.value.matchBasis, 'normalized_local_key');
+});
+
+test('structural identifier kinds preserve canonical case sensitivity', () => {
+  // Requirement and constraint keys may be external/schema identifiers. Case is
+  // therefore identity and a classifier must not close REQ-001 over req-001.
+  for (const kind of ['requirement', 'constraint'] as const) {
+    const result = classify({
+      candidate: candidate(kind),
+      scope: scope({ localKey: 'req-001' }),
+      neighborhood: [record({ knowledgeId: `k-${kind}`, knowledgeKind: kind, localKey: 'REQ-001' })],
+    });
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.value.classification, 'new_concept', kind);
+  }
+});
+
+test('normalization still collapses whitespace and Unicode form without folding structural identifiers', () => {
   const result = classify({
     candidate: candidate('constraint'),
-    // decomposed "e" + combining acute, ragged whitespace, different case
     scope: scope({ localKey: '  SESSION   SCOPÉ  ' }),
-    neighborhood: [record({ knowledgeId: 'k-1', localKey: 'session scopé'.normalize('NFC') })],
+    neighborhood: [record({ knowledgeId: 'k-1', localKey: 'SESSION SCOPÉ'.normalize('NFC') })],
   });
 
   assert.equal(result.ok, true);
@@ -207,36 +238,6 @@ test('normalized local-key lookup folds whitespace, Unicode form, and case for a
   assert.equal(result.value.matchBasis, 'normalized_local_key');
   assert.equal(result.value.deterministic, true);
   assert.equal(result.value.requiresReview, false);
-  assert.ok(result.value.reasonCodes.includes('scoped_normalized_key_match'));
-});
-
-test('case folding is an explicit allowlist, so structural identifier kinds never fold', () => {
-  // Allowlist, not denylist: an unlisted or future kind is case-SENSITIVE by
-  // default and therefore cannot auto-close a duplicate it did not earn.
-  assert.equal(LOOKUP_CASE_FOLDED_KINDS.has('entity'), false);
-  assert.equal(LOOKUP_CASE_FOLDED_KINDS.has('relation'), false);
-  assert.equal(LOOKUP_CASE_FOLDED_KINDS.has('constraint'), true);
-  for (const kind of LOOKUP_CASE_FOLDED_KINDS) {
-    assert.ok((KNOWLEDGE_KINDS as readonly string[]).includes(kind), `${kind} must be a known knowledge kind`);
-  }
-
-  const folded = classify({
-    candidate: candidate('entity'),
-    scope: scope({ localKey: 'orderitem' }),
-    neighborhood: [record({ knowledgeId: 'k-1', knowledgeKind: 'entity', localKey: 'OrderItem' })],
-  });
-  assert.equal(folded.ok, true);
-  if (!folded.ok) return;
-  assert.equal(folded.value.classification, 'new_concept');
-
-  const exact = classify({
-    candidate: candidate('entity'),
-    scope: scope({ localKey: '  OrderItem ' }),
-    neighborhood: [record({ knowledgeId: 'k-1', knowledgeKind: 'entity', localKey: 'OrderItem' })],
-  });
-  assert.equal(exact.ok, true);
-  if (!exact.ok) return;
-  assert.equal(exact.value.classification, 'exact_duplicate');
 });
 
 /* ------------------------------------------------------------------ *
@@ -303,7 +304,7 @@ test('a term matching an in-scope alias is an alias candidate that still require
   const result = classify({
     candidate: candidate(),
     scope: scope({ localKey: 'net terms' }),
-    neighborhood: [record({ knowledgeId: 'k-1', localKey: 'payment terms', aliases: ['Net Terms'] })],
+    neighborhood: [record({ knowledgeId: 'k-1', localKey: 'payment terms', aliases: ['net terms'] })],
   });
 
   assert.equal(result.ok, true);
@@ -323,7 +324,7 @@ test('an alias-only match reports only the alias reason, never a normalized-key 
   const result = classify({
     candidate: candidate(),
     scope: scope({ localKey: 'net terms' }),
-    neighborhood: [record({ knowledgeId: 'k-1', localKey: 'payment terms', aliases: ['Net Terms'] })],
+    neighborhood: [record({ knowledgeId: 'k-1', localKey: 'payment terms', aliases: ['net terms'] })],
   });
 
   assert.equal(result.ok, true);
@@ -337,7 +338,7 @@ test('an alias-only match contradicted by a proposal reports the alias basis, no
   const result = classify({
     candidate: candidate(),
     scope: scope({ localKey: 'net terms' }),
-    neighborhood: [record({ knowledgeId: 'k-1', localKey: 'payment terms', aliases: ['Net Terms'] })],
+    neighborhood: [record({ knowledgeId: 'k-1', localKey: 'payment terms', aliases: ['net terms'] })],
     proposedRelation: { relation: 'conflict_or_ambiguous', targets: ['k-1'] },
   });
 
@@ -353,7 +354,7 @@ test('an alias declared in another scope does not resolve the candidate', () => 
   const result = classify({
     candidate: candidate(),
     scope: scope({ contextId: 'ctx-billing', localKey: 'net terms' }),
-    neighborhood: [record({ knowledgeId: 'k-1', contextId: 'ctx-shipping', localKey: 'payment terms', aliases: ['Net Terms'] })],
+    neighborhood: [record({ knowledgeId: 'k-1', contextId: 'ctx-shipping', localKey: 'payment terms', aliases: ['net terms'] })],
   });
 
   assert.equal(result.ok, true);
@@ -371,7 +372,7 @@ test('two in-scope records matching the same normalized term are ambiguous, neve
     candidate: candidate(),
     scope: scope({ localKey: 'settlement' }),
     neighborhood: [
-      record({ knowledgeId: 'k-1', localKey: 'Settlement' }),
+      record({ knowledgeId: 'k-1', localKey: 'settlement' }),
       record({ knowledgeId: 'k-2', localKey: 'settlement' }),
     ],
   });
@@ -599,7 +600,7 @@ test('an alias-only match must not early-return over an explicit conflict propos
   const result = classify({
     candidate: candidate(),
     scope: scope({ localKey: 'net terms' }),
-    neighborhood: [record({ knowledgeId: 'k-1', contextId: 'ctx-billing', localKey: 'payment terms', aliases: ['Net Terms'] })],
+    neighborhood: [record({ knowledgeId: 'k-1', contextId: 'ctx-billing', localKey: 'payment terms', aliases: ['net terms'] })],
     proposedRelation: { relation: 'conflict_or_ambiguous', targets: ['k-1'] },
   });
 
@@ -615,7 +616,7 @@ test('a conflicting proposal in-scope with an alias-only hit still requires revi
   const result = classify({
     candidate: candidate(),
     scope: scope({ localKey: 'net terms' }),
-    neighborhood: [record({ knowledgeId: 'k-1', contextId: 'ctx-billing', localKey: 'payment terms', aliases: ['Net Terms'] })],
+    neighborhood: [record({ knowledgeId: 'k-1', contextId: 'ctx-billing', localKey: 'payment terms', aliases: ['net terms'] })],
     proposedRelation: { relation: 'conflict_or_ambiguous', targets: ['k-1'] },
   });
 
@@ -692,7 +693,7 @@ test('deterministic ambiguity outranks any proposal', () => {
     scope: scope({ localKey: 'settlement' }),
     neighborhood: [
       record({ knowledgeId: 'k-1', localKey: 'settlement' }),
-      record({ knowledgeId: 'k-2', localKey: 'Settlement' }),
+      record({ knowledgeId: 'k-2', localKey: 'settlement' }),
     ],
     proposedRelation: { relation: 'alias_candidate', targets: ['k-1'] },
   });
@@ -1270,7 +1271,7 @@ test('the alias cap is not bypassable by a Proxy that grows its length after the
   // let a record carry unbounded aliases AND resolve a match from an element
   // past the cap.
   const aliases = Array.from({ length: ALIAS_MAX_PER_RECORD + 20 }, (_, i) => `alias-${i}`);
-  aliases[aliases.length - 1] = 'Net Terms';
+  aliases[aliases.length - 1] = 'net terms';
   let lengthReads = 0;
   const hostile = new Proxy(aliases, {
     get(target, prop, receiver) {
@@ -1336,7 +1337,7 @@ test('aliases snapshot prevents Proxy/accesor mutation', () => {
     knowledgeKind: 'constraint',
     get aliases() {
       aliasReads += 1;
-      return aliasReads === 1 ? ['Net Terms'] : ['Different'];
+      return aliasReads === 1 ? ['net terms'] : ['Different'];
     },
   } as unknown as NeighborhoodRecord;
 
@@ -1411,7 +1412,7 @@ test('matchBasis and reviewPriority stay coherent with the classification on eve
     },
     {
       name: 'ambiguous',
-      input: { candidate: candidate(), scope: scope({ localKey: 'settlement' }), neighborhood: [record({ knowledgeId: 'k-1', localKey: 'settlement' }), record({ knowledgeId: 'k-2', localKey: 'Settlement' })] },
+      input: { candidate: candidate(), scope: scope({ localKey: 'settlement' }), neighborhood: [record({ knowledgeId: 'k-1', localKey: 'settlement' }), record({ knowledgeId: 'k-2', localKey: 'settlement' })] },
     },
     {
       name: 'proposed relation',
@@ -1423,7 +1424,7 @@ test('matchBasis and reviewPriority stay coherent with the classification on eve
     },
     {
       name: 'alias-only match',
-      input: { candidate: candidate(), scope: scope({ localKey: 'net terms' }), neighborhood: [record({ knowledgeId: 'k-1', localKey: 'payment terms', aliases: ['Net Terms'] })] },
+      input: { candidate: candidate(), scope: scope({ localKey: 'net terms' }), neighborhood: [record({ knowledgeId: 'k-1', localKey: 'payment terms', aliases: ['net terms'] })] },
     },
     {
       name: 'stable identity duplicate',
@@ -1476,7 +1477,7 @@ test('an ambiguous outcome reports an ambiguity basis rather than claiming no ma
   const result = classify({
     candidate: candidate(),
     scope: scope({ localKey: 'settlement' }),
-    neighborhood: [record({ knowledgeId: 'k-1', localKey: 'settlement' }), record({ knowledgeId: 'k-2', localKey: 'Settlement' })],
+    neighborhood: [record({ knowledgeId: 'k-1', localKey: 'settlement' }), record({ knowledgeId: 'k-2', localKey: 'settlement' })],
   });
 
   assert.equal(result.ok, true);
@@ -1628,6 +1629,12 @@ test('a malformed candidate, scope, neighborhood, or input envelope is refused',
 /* ------------------------------------------------------------------ *
  * Structural guarantees: no schema, no persistence, no host/model call
  * ------------------------------------------------------------------ */
+
+test('the module delegates lookup normalization to canonical identity', () => {
+  const source = readFileSync(new URL('../admission-classification.ts', import.meta.url), 'utf8');
+  assert.match(source, /import \{ normalizeLookupKey \} from '\.\/canonical-identity\.js'/);
+  assert.doesNotMatch(source, /LOOKUP_CASE_FOLDED_KINDS|toLocaleLowerCase/);
+});
 
 test('the module is pure classification logic with no database, migration, filesystem, or host call', () => {
   const source = readFileSync(new URL('../admission-classification.ts', import.meta.url), 'utf8');
