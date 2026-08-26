@@ -50,6 +50,7 @@
  */
 
 import { KNOWLEDGE_KINDS, KNOWLEDGE_SCHEMA_VERSION, type KnowledgeError, type KnowledgeKind, type KnowledgeResult } from './contracts.js';
+import { normalizeLookupKey } from './canonical-identity.js';
 import type { ProposalProvenance, ValidatedSemanticProposal } from './result-validation.js';
 import {
   CAPSULE_MAX_BYTES,
@@ -103,33 +104,6 @@ export const RELATION_TARGET_MAX = 16;
 export const TERM_MAX_BYTES = 512;
 /** Below this, a proposal reviews first. It never changes what was classified. */
 export const CONFIDENCE_ELEVATED_REVIEW_BELOW = 0.5;
-
-/**
- * Kinds whose lookup form MAY be case-folded. §2 permits case folding only
- * "where the knowledge-kind contract permits it", so this is an explicit
- * allowlist rather than a denylist: an unlisted or future knowledge kind is
- * case-SENSITIVE by default and therefore cannot silently auto-close a
- * duplicate on a fold nobody ratified.
- *
- * Listed kinds are prose assertions whose terms are written in running text,
- * where sentence casing is presentation rather than identity. `entity`,
- * `relation`, and `glossary_term` are deliberately EXCLUDED: their local key is
- * a naming-sensitive identifier where `OrderItem` and `orderitem`, or a
- * capitalized defined term and its lowercase use, may legitimately be different
- * records. Folding those would be an unratified merge.
- */
-export const LOOKUP_CASE_FOLDED_KINDS: ReadonlySet<KnowledgeKind> = new Set<KnowledgeKind>([
-  'workflow',
-  'workflow_rule',
-  'capability',
-  'constraint',
-  'requirement',
-  'acceptance_obligation',
-  'architecture_driver',
-  'risk',
-  'open_question',
-  'assumption',
-]);
 
 /**
  * The exact closed provenance shape re-derived by the frozen K2 validator. A
@@ -255,8 +229,7 @@ function unknownKeys(value: Record<string, unknown>, allowed: ReadonlySet<string
  * Nothing fuzzy — no stemming, no punctuation stripping, no edit distance.
  */
 function normalizeTerm(value: string, kind: KnowledgeKind): string {
-  const normalized = value.normalize('NFC').trim().replace(/\s+/gu, ' ');
-  return LOOKUP_CASE_FOLDED_KINDS.has(kind) ? normalized.toLocaleLowerCase('en-US') : normalized;
+  return normalizeLookupKey(kind, value);
 }
 
 /**
