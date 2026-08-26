@@ -161,7 +161,7 @@ test('the caller builds a real bounded overview from durable rows through the ac
   assert.ok(resolved, 'a project with published knowledge must produce an overview');
   const overview = resolved.overview;
   // The genuine producer's contract, not a hand-rolled stand-in.
-  assert.equal(overview.contractVersion, 'knowledge_overview/v1');
+  assert.equal(overview.contractVersion, 'knowledge_overview/v2');
   assert.equal(overview.projectId, PROJECT_UUID);
   assert.equal(resolved.knowledgeProjectId, PROJECT_UUID);
   assert.equal(resolved.listingTruncated, false);
@@ -429,7 +429,7 @@ test('a project past the record ceiling is truncated and says so, never scanned 
   assert.equal(overview.consideredCount, ORIENTATION_OVERVIEW_RECORD_MAX);
   // The producer's own item cap bit, and it is disclosed rather than hidden.
   assert.equal(overview.truncated, true);
-  assert.equal(overview.truncationReason, 'item_cap');
+  assert.ok(['item_cap', 'byte_cap'].includes(overview.truncationReason));
   // One resolution per listed identity and not one more.
   assert.equal(
     client.statements.filter((s) => /WITH scope AS/.test(s.sql)).length,

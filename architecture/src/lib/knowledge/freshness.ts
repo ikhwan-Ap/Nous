@@ -15,6 +15,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import type { AssertionClass } from './contracts.js';
 
 export const K3_FRESHNESS_CONTRACT_VERSION = 'k3_freshness/v1' as const;
 
@@ -53,6 +54,21 @@ export const K3_ASSERTION_CLASSES = [
   'normative', 'descriptive', 'historical', 'proposed', 'unknown', 'assumption',
 ] as const;
 export type K3AssertionClass = (typeof K3_ASSERTION_CLASSES)[number];
+
+/**
+ * Map how a stored assertion was obtained onto what kind of claim it carries.
+ * A governing decision makes only an explicit fact normative; it never upgrades
+ * inference or unknown material. Consumers that expose this modality must bind
+ * it to the same publication tuple that supplied the decision presence.
+ */
+export function deriveKnowledgeAssertionModality(
+  assertionClass: AssertionClass,
+  hasGoverningDecision: boolean,
+): K3AssertionClass {
+  if (assertionClass === 'inference') return 'assumption';
+  if (assertionClass === 'unknown') return 'unknown';
+  return hasGoverningDecision ? 'normative' : 'descriptive';
+}
 
 export const RECORD_LINEAGE_STATES = ['active', 'superseded', 'revoked'] as const;
 export type RecordLineageState = (typeof RECORD_LINEAGE_STATES)[number];

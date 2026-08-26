@@ -34,32 +34,16 @@
  * module produces one INGREDIENT of an orientation, and the compiler's refusal
  * of a P2-only record set is the honest report that the rest is still missing.
  *
- * WHY NON-EMPTY INPUT REFUSES
+ * SOURCE-NATIVE AUTHORITY ONLY
  *
- * `authorityClass` is the one compiler field the overview cannot honestly
- * supply. `OverviewItem` does not expose one. Nor can a caller fill the gap:
- * caller-selected normative/descriptive is authority laundering, and a choice
- * bound only to knowledgeId is not bound to the exact version and digest being
- * mapped.
- *
- * Existing source vocabularies also do not map. `TruthTarget.assertionClass` is
- * `explicit_fact | inference | unknown`; K3 freshness separately uses
- * `normative | descriptive | historical | proposed | unknown | assumption`.
- * Neither is the compiler's two knowledge authority classes, and translating
- * between them here would invent policy this mapper does not own.
- *
- * `knowledgeKind`, tier, and reviewer clearance are no substitutes. Kind is
- * taxonomy, while tier/clearance grade provenance. None says whether bytes are
- * binding intent or observation. Defaulting to descriptive would silently
- * demote normative knowledge; defaulting normative would inflate observation.
- *
- * Therefore every structurally valid NON-EMPTY overview returns
- * `authority_class_undecided` with no records. Empty or degraded-only overviews
- * can truthfully return an empty successful mapping because no class is needed.
- * Emission becomes possible only when an upstream source-native field carries
- * normative/descriptive authority bound to the same knowledgeId, versionNo,
- * and statementDigest. Until then, identity/version/digest are validated and
- * retained only as the future mapping ceiling, never emitted.
+ * Overview v2 carries `authorityClass` on each exact item, bound in the same
+ * object to knowledgeId, versionNo, and statementDigest. At the current K3
+ * ceiling, only ungoverned explicit facts may carry `descriptive_knowledge`.
+ * Governed normative material stays qualified after durable reconciliation
+ * because decision-id presence is not independent authority verification; it
+ * remains an anonymous degraded count and cannot be mapped. Inference and
+ * unknown never become items. This mapper validates and copies only that
+ * descriptive class; callers still have no authority-selection surface.
  *
  * TWO PROJECT NAMESPACES, NEVER INTERCHANGED
  *
@@ -84,13 +68,14 @@ import {
   OVERVIEW_ITEM_MAX,
   OVERVIEW_ANSWER_MAX,
   OVERVIEW_MAX_BYTES,
+  OVERVIEW_AUTHORITY_CLASSES,
   K4_KNOWLEDGE_OVERVIEW_CONTRACT,
   overviewAttentionForOutcome,
 } from '../knowledge/knowledge-overview.js';
 import { TRUTH_OUTCOMES } from '../knowledge/truth-resolution.js';
 import type { OrientationRecordInput } from './orientation-compiler.js';
 
-export const ORIENTATION_RECORD_MAPPING_CONTRACT = 'context_orientation_record_mapping/v1' as const;
+export const ORIENTATION_RECORD_MAPPING_CONTRACT = 'context_orientation_record_mapping/v2' as const;
 
 /**
  * Maximum distinct degraded groups K4 can produce.
@@ -116,16 +101,12 @@ export const ORIENTATION_MAPPED_PRIORITY = 'P2' as const;
 export const ORIENTATION_MAPPED_INCLUSION_REASON = 'exact_knowledge' as const;
 
 /**
- * The two refusals, kept distinct on purpose.
- *
- * `authority_class_undecided` is not a malformed input: the overview is
- * well-formed and the caller simply has not stated a class this module is
- * forbidden to guess. Collapsing it into `mapping_input_invalid` would hide the
- * one condition a caller can actually fix.
+ * Single refusal: malformed, stale-version, cross-project, or internally
+ * inconsistent input. Authority comes only from overview v2 and is never caller
+ * supplied.
  */
 export const ORIENTATION_RECORD_MAPPING_REFUSALS = [
   'mapping_input_invalid',
-  'authority_class_undecided',
 ] as const;
 export type OrientationRecordMappingRefusal = (typeof ORIENTATION_RECORD_MAPPING_REFUSALS)[number];
 
@@ -185,6 +166,7 @@ const ATTENTION_SET = new Set<string>(OVERVIEW_ATTENTION_STATES);
 const TRUNCATION_REASON_SET = new Set<string>(OVERVIEW_TRUNCATION_REASONS);
 const TIER_SET = new Set<string>(['A', 'B', 'C']);
 const CLEARANCE_SET = new Set<string>(['host', 'delegate', 'user']);
+const AUTHORITY_CLASS_SET = new Set<string>(OVERVIEW_AUTHORITY_CLASSES);
 
 /**
  * TOTALITY UNDER HOSTILE PROXIES.
@@ -293,14 +275,6 @@ function invalid(message: string, field?: string): OrientationRecordMappingResul
   };
 }
 
-function undecided(message: string, field?: string): OrientationRecordMappingResult {
-  return {
-    ok: false,
-    code: 'authority_class_undecided',
-    errors: [field === undefined ? { message } : { field, message }],
-  };
-}
-
 /**
  * Read a validated list of own keys, or `null` when the shape is unreadable or
  * carries a key outside the closed set.
@@ -315,7 +289,12 @@ function keysWithin(value: object, allowed: ReadonlySet<string>): string[] | nul
 }
 
 /** One validated item, reduced to exactly what crosses into a record. */
-type AdmittedItem = { knowledgeId: string; version: number; digest: string };
+type AdmittedItem = {
+  knowledgeId: string;
+  version: number;
+  digest: string;
+  authorityClass: 'descriptive_knowledge';
+};
 
 /**
  * Map an already-validated K4 overview into P2 orientation records, or refuse.
@@ -469,6 +448,7 @@ export function mapOverviewToOrientationRecords(
     const knowledgeId = value('knowledgeId');
     const versionNo = value('versionNo');
     const statementDigest = value('statementDigest');
+    const authorityClass = value('authorityClass');
     const localKey = value('normalizedLocalKey');
     if (!isText(knowledgeId, KNOWLEDGE_ID_RE)
       || !isText(value('contextId'), ID_RE)
@@ -484,7 +464,12 @@ export function mapOverviewToOrientationRecords(
       || typeof value('durableAuthority') !== 'boolean'
       || !isText(statementDigest, SHA256_RE)
       || !isText(value('sourceDigest'), SHA256_RE)
-      || typeof value('blocksAcceptance') !== 'boolean') {
+      || typeof value('blocksAcceptance') !== 'boolean'
+      || typeof authorityClass !== 'string' || !AUTHORITY_CLASS_SET.has(authorityClass)
+      // The current K4 authority ceiling is descriptive only. A normative label
+      // would claim a trusted authority fact K3 intentionally does not expose:
+      // even active required authority remains qualified after reconciliation.
+      || authorityClass !== 'descriptive_knowledge') {
       return invalid('overview item does not satisfy the complete K4 item contract', field);
     }
     // Deduplication is the compiler's ratified job over its own identity key.
@@ -495,7 +480,12 @@ export function mapOverviewToOrientationRecords(
     }
     seen.add(knowledgeId);
 
-    admitted.push({ knowledgeId, version: versionNo, digest: statementDigest });
+    admitted.push({
+      knowledgeId,
+      version: versionNo,
+      digest: statementDigest,
+      authorityClass: authorityClass as AdmittedItem['authorityClass'],
+    });
   }
 
   // ---- degraded groups ----------------------------------------------------
@@ -585,25 +575,21 @@ export function mapOverviewToOrientationRecords(
     return invalid('overview aggregate fields disagree with its bounded contents', 'overview');
   }
 
-  // Every admitted item has now had its future identity tuple validated, but no
-  // source-native compiler authority class exists. Refuse the whole non-empty
-  // mapping: no caller field can mint one, and no partial record list escapes.
-  if (admitted.length > 0) {
-    return undecided(
-      'K4 overview items lack version-bound normative/descriptive authority class',
-      'overview.items',
-    );
-  }
-
-  // Empty and degraded-only overviews need no authority decision. Degraded
-  // groups remain counts only and produce no records.
-  const records: OrientationRecordInput[] = [];
+  const records: OrientationRecordInput[] = admitted.map((item) => ({
+    projectId: lifecycleProjectId,
+    recordId: item.knowledgeId,
+    version: item.version,
+    digest: item.digest,
+    priority: ORIENTATION_MAPPED_PRIORITY,
+    authorityClass: item.authorityClass,
+    inclusionReasons: [ORIENTATION_MAPPED_INCLUSION_REASON],
+  }));
   return {
     ok: true,
     value: {
       contractVersion: ORIENTATION_RECORD_MAPPING_CONTRACT,
       records,
-      mappedCount: 0,
+      mappedCount: records.length,
       degradedGroupCount,
       degradedCount,
     },

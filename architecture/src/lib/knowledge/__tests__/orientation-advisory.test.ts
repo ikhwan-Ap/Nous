@@ -51,7 +51,7 @@ function knowledgeSummary(
   overrides: Partial<OrientationKnowledgeSummary> = {},
 ): OrientationKnowledgeSummary {
   return {
-    contractVersion: 'knowledge_overview/v1',
+    contractVersion: 'knowledge_overview/v2',
     attention: 'none',
     consideredCount: 4,
     authoritativeCount: 4,

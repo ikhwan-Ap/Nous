@@ -67,7 +67,7 @@ export type OrientationState = 'active' | 'blocked' | 'unknown';
  * summary. A `blocked` knowledge overview cannot block lifecycle work, and a
  * calm one cannot unblock it.
  */
-export const ORIENTATION_KNOWLEDGE_CONTRACT = 'knowledge_overview/v1' as const;
+export const ORIENTATION_KNOWLEDGE_CONTRACT = 'knowledge_overview/v2' as const;
 
 /** Mirrors `OVERVIEW_ATTENTION_STATES`; equality is asserted by the hook suite. */
 export const ORIENTATION_KNOWLEDGE_ATTENTION_STATES = ['none', 'review', 'reconcile', 'blocked'] as const;
@@ -213,8 +213,8 @@ const OVERVIEW_BODY_KEYS = [
  * The producer's own scan ceiling, mirrored. Duplicated for the same reason as
  * the vocabularies above; the hook suite proves the copies agree.
  */
-const OVERVIEW_ANSWER_CEILING = 4_096;
-const OVERVIEW_BODY_MAX_BYTES = 16 * 1024;
+export const OVERVIEW_ANSWER_CEILING = 4_096;
+export const OVERVIEW_BODY_MAX_BYTES = 18 * 1024;
 
 /**
  * The durable `projects.id` form the overview body binds to.

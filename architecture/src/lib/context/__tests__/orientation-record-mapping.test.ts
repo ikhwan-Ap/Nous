@@ -49,6 +49,7 @@ function item(overrides: Partial<OverviewItem> = {}): OverviewItem {
     statementDigest: digest(),
     sourceDigest: digest(),
     blocksAcceptance: false,
+    authorityClass: 'descriptive_knowledge',
     ...overrides,
   };
 }
@@ -103,9 +104,10 @@ function refuse(result: OrientationRecordMappingResult, code: string) {
   return result;
 }
 
-test('contract has no caller authority surface', () => {
+test('v2 contract has no caller authority surface', () => {
+  assert.equal(ORIENTATION_RECORD_MAPPING_CONTRACT, 'context_orientation_record_mapping/v2');
   assert.deepEqual([...ORIENTATION_RECORD_MAPPING_INPUT_KEYS], ['lifecycleProjectId', 'overview']);
-  assert.deepEqual([...ORIENTATION_RECORD_MAPPING_REFUSALS], ['mapping_input_invalid', 'authority_class_undecided']);
+  assert.deepEqual([...ORIENTATION_RECORD_MAPPING_REFUSALS], ['mapping_input_invalid']);
   assert.equal(ORIENTATION_MAPPED_PRIORITY, 'P2');
   assert.equal(ORIENTATION_MAPPED_INCLUSION_REASON, 'exact_knowledge');
   assert.equal(ORIENTATION_DEGRADED_GROUP_MAX, 50);
@@ -120,38 +122,38 @@ test('caller cannot supply or mint authorityClass', () => {
   refuse(mapOverviewToOrientationRecords({ ...input(source), authorityClass: 'descriptive_knowledge' } as never), 'mapping_input_invalid');
 });
 
-test('every valid non-empty overview refuses authority class with no records', () => {
-  for (const authorityLike of [
-    item({ knowledgeKind: 'constraint', tier: 'A', durableAuthority: true }),
-    item({ knowledgeKind: 'requirement', tier: 'B', durableAuthority: false }),
-    item({ knowledgeKind: 'assumption', tier: 'C', reviewerClearance: 'host' }),
-  ]) {
-    const result = refuse(
-      mapOverviewToOrientationRecords(input(overview({ items: [authorityLike] }))),
-      'authority_class_undecided',
-    );
-    assert.match(result.errors[0]!.message, /version-bound normative\/descriptive/);
-  }
+test('eligible exact items emit P2 records verbatim with source-native authority', () => {
+  const exact = item({ versionNo: 42, statementDigest: 'a'.repeat(64), authorityClass: 'descriptive_knowledge' });
+  const value = ok(mapOverviewToOrientationRecords(input(overview({ items: [exact] }))));
+  assert.deepEqual(value.records, [{
+    projectId: LIFECYCLE_PROJECT_ID,
+    recordId: exact.knowledgeId,
+    version: 42,
+    digest: 'a'.repeat(64),
+    priority: 'P2',
+    authorityClass: 'descriptive_knowledge',
+    inclusionReasons: ['exact_knowledge'],
+  }]);
+  assert.equal(value.mappedCount, 1);
 });
 
-test('future mapping ceiling remains exact identity, version, digest but emits nothing', () => {
-  const exact = item({ versionNo: 42, statementDigest: 'a'.repeat(64) });
-  const result = refuse(mapOverviewToOrientationRecords(input(overview({ items: [exact] }))), 'authority_class_undecided');
-  const serialized = JSON.stringify(result);
-  assert.doesNotMatch(serialized, new RegExp(exact.knowledgeId));
-  assert.doesNotMatch(serialized, /a{64}/);
-  assert.doesNotMatch(serialized, new RegExp(PROJECT_UUID, 'i'));
+test('old v1 overview and any non-descriptive authority class refuse', () => {
+  refuse(mapOverviewToOrientationRecords(input({ ...overview(), contractVersion: 'knowledge_overview/v1' } as never)), 'mapping_input_invalid');
+  refuse(mapOverviewToOrientationRecords(input(overview({ items: [item({ authorityClass: 'normative_knowledge' as never })] }))), 'mapping_input_invalid');
+  refuse(mapOverviewToOrientationRecords(input(overview({ items: [item({ authorityClass: 'decision' as never })] }))), 'mapping_input_invalid');
 });
 
-test('P2 remains impossible until upstream projects version-bound normative/descriptive class', () => {
-  const exact = item();
-  const mapped = mapOverviewToOrientationRecords(input(overview({ items: [exact] })));
-  refuse(mapped, 'authority_class_undecided');
+test('swapped version/digest tuple cannot pass item validation', () => {
+  refuse(mapOverviewToOrientationRecords(input(overview({ items: [item({ versionNo: 'a'.repeat(64) as never, statementDigest: 42 as never })] }))), 'mapping_input_invalid');
+});
+
+test('P2 mapping remains compiler-incomplete without independent P0', () => {
+  const mapped = ok(mapOverviewToOrientationRecords(input(overview({ items: [item()] }))));
   const compiled = compileOrientation({
     projectId: LIFECYCLE_PROJECT_ID,
     purpose: 'orientation',
     sourceStateDigest: 'sha256:' + 'a'.repeat(64),
-    records: [],
+    records: mapped.records,
   });
   assert.equal(compiled.ok, false);
   if (compiled.ok) throw new Error('unreachable');
@@ -303,8 +305,11 @@ test('item-cap overview requires a full 32-item visible prefix', () => {
   refuse(mapOverviewToOrientationRecords(input(short)), 'mapping_input_invalid');
 });
 
-test('producer-shaped item-cap reaches only authority refusal', () => {
-  const items = Array.from({ length: OVERVIEW_ITEM_MAX }, () => item());
+test('item-cap shape exceeding serialized ceiling refuses as impossible producer state', () => {
+  const items = Array.from({ length: OVERVIEW_ITEM_MAX }, () => item({
+    contextId: 'c',
+    normalizedLocalKey: 'k'.repeat(1_000),
+  }));
   const source = overview({
     items,
     consideredCount: OVERVIEW_ITEM_MAX + 1,
@@ -312,10 +317,11 @@ test('producer-shaped item-cap reaches only authority refusal', () => {
     truncated: true,
     truncationReason: 'item_cap',
   });
-  refuse(mapOverviewToOrientationRecords(input(source)), 'authority_class_undecided');
+  assert.ok(Buffer.byteLength(JSON.stringify(source), 'utf8') > OVERVIEW_MAX_BYTES);
+  refuse(mapOverviewToOrientationRecords(input(source)), 'mapping_input_invalid');
 });
 
-test('producer-shaped byte-cap reaches only authority refusal', () => {
+test('producer-shaped byte-cap emits its complete visible prefix', () => {
   // Final serialized body is expected below the cap: K4 drops from its tail
   // until the surviving prefix fits. Structural proof is authoritativeCount >
   // visible item count, not that the already-trimmed body remains oversized.
@@ -327,7 +333,35 @@ test('producer-shaped byte-cap reaches only authority refusal', () => {
     truncationReason: 'byte_cap',
   });
   assert.ok(Buffer.byteLength(JSON.stringify(source), 'utf8') < OVERVIEW_MAX_BYTES);
-  refuse(mapOverviewToOrientationRecords(input(source)), 'authority_class_undecided');
+  assert.equal(ok(mapOverviewToOrientationRecords(input(source))).mappedCount, 1);
+});
+
+test('producer-shaped item-cap maps its complete 32-item visible prefix', () => {
+  // Realistic unpadded items: the full OVERVIEW_ITEM_MAX prefix stays under the
+  // serialized ceiling, so this exercises the item_cap ACCEPT path rather than
+  // the impossible-producer refusal covered above.
+  const items = Array.from({ length: OVERVIEW_ITEM_MAX }, () => item());
+  const source = overview({
+    items,
+    consideredCount: OVERVIEW_ITEM_MAX + 1,
+    authoritativeCount: OVERVIEW_ITEM_MAX + 1,
+    truncated: true,
+    truncationReason: 'item_cap',
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(source), 'utf8') < OVERVIEW_MAX_BYTES);
+
+  const value = ok(mapOverviewToOrientationRecords(input(source)));
+  assert.equal(value.mappedCount, OVERVIEW_ITEM_MAX);
+  assert.equal(value.records.length, OVERVIEW_ITEM_MAX);
+  assert.deepEqual(value.records, items.map((visible) => ({
+    projectId: LIFECYCLE_PROJECT_ID,
+    recordId: visible.knowledgeId,
+    version: visible.versionNo,
+    digest: visible.statementDigest,
+    priority: 'P2',
+    authorityClass: 'descriptive_knowledge',
+    inclusionReasons: ['exact_knowledge'],
+  })));
 });
 
 const TRAPS = ['getPrototypeOf', 'ownKeys', 'getOwnPropertyDescriptor', 'get'] as const;
