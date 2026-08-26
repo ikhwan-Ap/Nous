@@ -54,6 +54,10 @@ function makeValidManifest(opts: Partial<OrientationManifest> = {}): Orientation
     // A fixture that omitted it would be asserting against a manifest the
     // producer can no longer write.
     knowledgeOverview: makeValidKnowledgeSummary(),
+    // The compiled mandatory orientation is equally part of the contract, and
+    // equally required to be PRESENT. `null` is the honest default here: these
+    // fixtures describe a deployment whose K5 lane is switched off.
+    mandatoryOrientation: null,
     ...opts,
   };
 }

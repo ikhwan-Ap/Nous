@@ -83,6 +83,65 @@ export type OrientationKnowledgeSummary = {
   overviewDigest: string;
 };
 
+/**
+ * K5 — the compiled mandatory orientation this hook is allowed to deliver.
+ *
+ * Unlike the K4 summary above, this body is NOT narrowed to counts: the
+ * compiler's selected `records[]` ARE the compiled context, and a projection
+ * that carried only a digest would tell a session that a compilation happened
+ * and nothing about what it selected. The records stay safe to deliver because
+ * the compiler's record surface is metadata by construction — identity,
+ * version, digest, ladder position, authority class, and closed inclusion
+ * reasons, with no field for a statement, prompt, body, or path.
+ *
+ * THE VOCABULARIES ARE DUPLICATED ON PURPOSE, exactly as they are for K4:
+ * importing the compiler or its resolver into a hook that runs on every session
+ * start would drag a database-facing graph in to validate a closed shape. The
+ * suite imports both sides and asserts the lists are equal, so a drift fails a
+ * test before it ships.
+ */
+export const ORIENTATION_MANDATORY_ORIENTATION_CONTRACT = 'context_mandatory_orientation_projection/v1' as const;
+export const ORIENTATION_COMPILED_CONTRACT = 'context_orientation/v1' as const;
+export const ORIENTATION_COMPILER_VERSION = 'orientation-compiler/1.0.0' as const;
+export const ORIENTATION_RENDERER_VERSION = 'orientation-renderer/1.0.0' as const;
+export const ORIENTATION_COMPILED_PURPOSE = 'orientation' as const;
+
+/** The closed wrapper surface. Mirrors the worker's list; asserted both ways. */
+export const ORIENTATION_MANDATORY_ORIENTATION_KEYS = [
+  'contractVersion', 'watermark', 'compiled',
+] as const;
+
+/** The compiler's exact compiled surface. */
+export const ORIENTATION_COMPILED_KEYS = [
+  'contractVersion', 'projectId', 'purpose', 'sourceStateDigest',
+  'compilerVersion', 'rendererVersion', 'limits', 'records', 'digest', 'bytes',
+  'consideredCount', 'uniqueCount', 'selectedCount',
+  'droppedOptionalCount', 'droppedOptionalPriorities',
+] as const;
+
+/** The compiler's exact record surface — every name is metadata. */
+export const ORIENTATION_COMPILED_RECORD_KEYS = [
+  'projectId', 'recordId', 'version', 'digest',
+  'priority', 'authorityClass', 'inclusionReasons',
+] as const;
+
+export const ORIENTATION_COMPILED_PRIORITIES = ['P0', 'P1', 'P2', 'P3', 'P4', 'P5', 'P6'] as const;
+
+export const ORIENTATION_COMPILED_AUTHORITY_CLASSES = [
+  'lifecycle_state', 'decision', 'normative_knowledge', 'descriptive_knowledge',
+  'evidence_metadata', 'implementation_observation', 'checkpoint_continuity', 'graphify_hint',
+] as const;
+
+export const ORIENTATION_COMPILED_INCLUSION_REASONS = [
+  'active_task', 'acceptance_criterion', 'blocker', 'stop_condition', 'scope_bound',
+  'safety_policy', 'governing_decision', 'exact_knowledge', 'known_conflict',
+  'implementation_drift', 'evidence_freshness', 'live_verification',
+  'checkpoint_continuity', 'structural_hint', 'related_context',
+] as const;
+
+/** The compiler's own record ceiling, mirrored. The suite proves it agrees. */
+export const ORIENTATION_COMPILED_RECORD_MAX = 256;
+
 export type OrientationManifest = {
   schemaVersion: 'nous-orientation/v1';
   owner: 'nous:orientation-projection-worker';
@@ -98,6 +157,8 @@ export type OrientationManifest = {
   evidencePointers: string[];
   /** Null when no overview was projected. Required to be PRESENT either way. */
   knowledgeOverview: OrientationKnowledgeSummary | null;
+  /** Null when the lane is disabled. Required to be PRESENT either way. */
+  mandatoryOrientation: unknown;
   inputDigest: string;
   markdownDigest: string;
   generatedAt: string;
@@ -151,9 +212,41 @@ function sha256Prefix(buf: Buffer): string {
   return 'sha256:' + createHash('sha256').update(buf).digest('hex');
 }
 
+/**
+ * `Array.isArray`, guarded.
+ *
+ * It looks trap-free because it takes no user handler, but it is not
+ * exception-free: `IsArray` unwraps a proxy to inspect its TARGET, and a REVOKED
+ * proxy has no target left, so the check itself raises a `TypeError` with no
+ * handler in sight. This hook runs on every session start and parses a file an
+ * attacker may control, so an unguarded call would crash the host process
+ * instead of declining one malformed manifest.
+ */
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    // A value we cannot even classify is not one we can interpret.
+    return false;
+  }
+}
+
+/** `Object.getPrototypeOf`, where a throwing trap reads as "not inspectable". */
+function safeGetPrototypeOf(value: object): unknown {
+  try {
+    return Object.getPrototypeOf(value);
+  } catch {
+    // Deliberately not `null`: null is a LEGITIMATE prototype accepted below.
+    return UNINSPECTABLE;
+  }
+}
+
+/** Distinct from every real prototype, including `null`. */
+const UNINSPECTABLE: unique symbol = Symbol('uninspectable');
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
+  if (!value || typeof value !== 'object' || safeIsArray(value)) return false;
+  const prototype = safeGetPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }
 
@@ -223,6 +316,139 @@ function validKnowledgeOverviewSummary(value: unknown): boolean {
   // digest, and an unbounded string here would be a body wearing its name.
   if (typeof value.overviewDigest !== 'string' || !SHA256_HEX_RE.test(value.overviewDigest)) return false;
 
+  return true;
+}
+
+const COMPILED_PRIORITY_SET = new Set<string>(ORIENTATION_COMPILED_PRIORITIES);
+const COMPILED_AUTHORITY_SET = new Set<string>(ORIENTATION_COMPILED_AUTHORITY_CLASSES);
+const COMPILED_REASON_SET = new Set<string>(ORIENTATION_COMPILED_INCLUSION_REASONS);
+const RAW_DIGEST_RE = /^[0-9a-f]{64}$/;
+/** Exact decimal, canonically spelled: '007' and '-1' are not watermarks. */
+const WATERMARK_RE = /^(?:0|[1-9][0-9]{0,38})$/;
+const COMPILED_VERSION_MAX = 100_000;
+
+/** Own keys read exactly, or false when unreadable or carrying an unknown key. */
+function hasExactKeys(value: object, allowed: readonly string[]): boolean {
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return false;
+  }
+  if (keys.length !== allowed.length) return false;
+  const permitted = new Set<string>(allowed);
+  for (const key of keys) {
+    if (!permitted.has(key)) return false;
+  }
+  for (const key of allowed) {
+    if (!Object.hasOwn(value, key)) return false;
+  }
+  return true;
+}
+
+/**
+ * Validate ONE compiled record.
+ *
+ * The exact-key check is what keeps prose out: a record carrying an extra
+ * `prompt`, `statement`, or `body` is refused on shape before any value is
+ * read, so a raw sink cannot ride along beside a well-formed identity.
+ */
+function validCompiledRecord(value: unknown, projectId: string): boolean {
+  if (!isPlainRecord(value)) return false;
+  if (!hasExactKeys(value, ORIENTATION_COMPILED_RECORD_KEYS)) return false;
+
+  // Bound to THIS project. A record from another project is not this
+  // orientation, and delivering one would be a cross-project leak.
+  if (typeof value.projectId !== 'string' || value.projectId !== projectId) return false;
+  if (typeof value.recordId !== 'string' || !ID_RE.test(value.recordId)) return false;
+  if (typeof value.version !== 'number' || !Number.isSafeInteger(value.version)
+    || value.version < 1 || value.version > COMPILED_VERSION_MAX) return false;
+  if (typeof value.digest !== 'string' || !RAW_DIGEST_RE.test(value.digest)) return false;
+  if (typeof value.priority !== 'string' || !COMPILED_PRIORITY_SET.has(value.priority)) return false;
+  if (typeof value.authorityClass !== 'string'
+    || !COMPILED_AUTHORITY_SET.has(value.authorityClass)) return false;
+
+  if (!safeIsArray(value.inclusionReasons)) return false;
+  // A record must declare why it was included; an empty list explains nothing.
+  if (value.inclusionReasons.length === 0
+    || value.inclusionReasons.length > ORIENTATION_COMPILED_INCLUSION_REASONS.length) return false;
+  for (const reason of value.inclusionReasons) {
+    if (typeof reason !== 'string' || !COMPILED_REASON_SET.has(reason)) return false;
+  }
+  return true;
+}
+
+/**
+ * Validate the manifest's compiled mandatory orientation.
+ *
+ * Returns false rather than throwing; the caller turns that into
+ * `invalid_schema`, which the hook renders as the safe fallback — the WHOLE
+ * projection is replaced, never patched around the bad part. Delivering the
+ * markdown while silently dropping a malformed compiled body would inject a
+ * projection whose mandatory floor no consumer could trust.
+ *
+ * This validator resolves nothing and opens nothing. The body was compiled and
+ * proven by the projection worker long before this process started; what is
+ * enforced here is that the delivered value is well-formed, internally
+ * consistent, bounded, metadata-only, and bound to THIS project.
+ */
+function validMandatoryOrientation(value: unknown, projectId: string): boolean {
+  if (!isPlainRecord(value)) return false;
+  if (!hasExactKeys(value, ORIENTATION_MANDATORY_ORIENTATION_KEYS)) return false;
+  if (value.contractVersion !== ORIENTATION_MANDATORY_ORIENTATION_CONTRACT) return false;
+  // A BIGSERIAL narrowed to a JS number silently merges two distinct states, so
+  // the watermark crosses as its exact decimal string or not at all.
+  if (typeof value.watermark !== 'string' || !WATERMARK_RE.test(value.watermark)) return false;
+
+  const compiled = value.compiled;
+  if (!isPlainRecord(compiled)) return false;
+  if (!hasExactKeys(compiled, ORIENTATION_COMPILED_KEYS)) return false;
+
+  if (compiled.contractVersion !== ORIENTATION_COMPILED_CONTRACT) return false;
+  if (typeof compiled.projectId !== 'string' || compiled.projectId !== projectId) return false;
+  // The closed purpose. `task` and `expansion` are ratified but unbuilt, so a
+  // body wearing either name was not produced by this compiler.
+  if (compiled.purpose !== ORIENTATION_COMPILED_PURPOSE) return false;
+  if (typeof compiled.sourceStateDigest !== 'string'
+    || !SHA256_HEX_RE.test(compiled.sourceStateDigest)) return false;
+  if (compiled.compilerVersion !== ORIENTATION_COMPILER_VERSION) return false;
+  if (compiled.rendererVersion !== ORIENTATION_RENDERER_VERSION) return false;
+  if (typeof compiled.digest !== 'string' || !RAW_DIGEST_RE.test(compiled.digest)) return false;
+
+  if (!isPlainRecord(compiled.limits) || !hasExactKeys(compiled.limits, ['maxBytes'])) return false;
+  const maxBytes = (compiled.limits as Record<string, unknown>).maxBytes;
+  if (typeof maxBytes !== 'number' || !Number.isSafeInteger(maxBytes)
+    || maxBytes < 1 || maxBytes > MAX_JSON_BYTES) return false;
+
+  if (!safeIsArray(compiled.records)) return false;
+  if (compiled.records.length > ORIENTATION_COMPILED_RECORD_MAX) return false;
+  for (const entry of compiled.records) {
+    if (!validCompiledRecord(entry, projectId)) return false;
+  }
+
+  if (typeof compiled.bytes !== 'number' || !Number.isSafeInteger(compiled.bytes)
+    || compiled.bytes < 0 || compiled.bytes > MAX_JSON_BYTES) return false;
+  const recordCounts = [
+    compiled.consideredCount, compiled.uniqueCount,
+    compiled.selectedCount, compiled.droppedOptionalCount,
+  ];
+  for (const count of recordCounts) {
+    if (typeof count !== 'number' || !Number.isSafeInteger(count)
+      || count < 0 || count > ORIENTATION_COMPILED_RECORD_MAX) return false;
+  }
+  // The accounting must describe the list actually carried: a selectedCount that
+  // disagrees with `records.length` is not a smaller truth, it is a wrong one.
+  if (compiled.selectedCount !== compiled.records.length) return false;
+  if ((compiled.uniqueCount as number) < (compiled.selectedCount as number)) return false;
+  if ((compiled.consideredCount as number) < (compiled.uniqueCount as number)) return false;
+  if ((compiled.uniqueCount as number) - (compiled.selectedCount as number)
+    !== compiled.droppedOptionalCount) return false;
+
+  if (!safeIsArray(compiled.droppedOptionalPriorities)) return false;
+  if (compiled.droppedOptionalPriorities.length > ORIENTATION_COMPILED_PRIORITIES.length) return false;
+  for (const priority of compiled.droppedOptionalPriorities) {
+    if (typeof priority !== 'string' || !COMPILED_PRIORITY_SET.has(priority)) return false;
+  }
   return true;
 }
 
@@ -325,7 +551,7 @@ export function validateOrientationManifest(
   expectedProjectId?: string,
   now = Date.now(),
 ): { ok: true; manifest: OrientationManifest } | { ok: false; reason: OrientationFailureReason } {
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+  if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
     return { ok: false, reason: 'invalid_schema' };
   }
   const m = obj as Record<string, unknown>;
@@ -411,6 +637,26 @@ export function validateOrientationManifest(
     // injected one. The exact-key check inside also catches it; failing here
     // keeps the intent legible.
     if (!validKnowledgeOverviewSummary(m.knowledgeOverview)) {
+      return { ok: false, reason: 'invalid_schema' };
+    }
+  }
+
+  // The compiled mandatory orientation. Same presence law as the overview: a
+  // stripped field and an unprojected one are different facts, so absence fails
+  // closed rather than reading as the calmer "lane disabled".
+  if (!Object.hasOwn(m, 'mandatoryOrientation')) {
+    return { ok: false, reason: 'invalid_schema' };
+  }
+  if (m.mandatoryOrientation !== null) {
+    try {
+      if (!validMandatoryOrientation(m.mandatoryOrientation, m.projectId)) {
+        return { ok: false, reason: 'invalid_schema' };
+      }
+    } catch {
+      // This exported validator may be called directly with hostile runtime
+      // values. File input reaches it through JSON.parse and cannot be a Proxy,
+      // but a selective reflection trap must still fail closed rather than crash
+      // the SessionStart boundary.
       return { ok: false, reason: 'invalid_schema' };
     }
   }

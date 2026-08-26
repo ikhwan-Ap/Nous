@@ -8,6 +8,7 @@ import {
   resolveMandatoryContextSnapshot,
 } from '../mandatory-context-store.js';
 import { MANDATORY_CONTEXT_SOURCE_MAX } from '../mandatory-context-authority.js';
+import { composeMandatoryOrientationProjection } from '../mandatory-orientation-projection.js';
 
 const databaseUrl = process.env.NOUS_ACCEPTANCE_DATABASE_URL;
 const skip = databaseUrl ? false : 'isolated acceptance database not configured';
@@ -62,6 +63,22 @@ test('real PostgreSQL enforces replay, version, recovery, isolation, rollback, r
       assert.ok(snap.sources.every((source) => source.projectId === project));
       assert.match(snap.sourceStateDigest, /^sha256:[a-f0-9]{64}$/);
     }
+
+    // Production seam proof: the real resolver reads these PostgreSQL heads and
+    // the enabled caller delivers every mandatory identity to the compiler.
+    const compiled = await composeMandatoryOrientationProjection(
+      { projectId: project, databaseUrl },
+      { env: { NOUS_MANDATORY_CONTEXT_ORIENTATION_ENABLED: 'true' } },
+    );
+    assert.notEqual(compiled, null);
+    assert.notEqual(compiled, false);
+    if (!compiled) throw new Error('unreachable');
+    assert.equal(compiled.compiled.records.length, 4);
+    assert.deepEqual(
+      compiled.compiled.records.map((record) => record.recordId).sort(),
+      ['criterion-1', 'scope-1', 'stop-1', 'task-1'],
+    );
+    assert.equal(compiled.compiled.records.every((record) => record.priority === 'P0'), true);
 
     await client.query('DELETE FROM mandatory_context_heads WHERE project_id = $1', [project]);
     assert.equal(((await rebuildMandatoryContextHeads(project, { databaseUrl })).ok ? 'rebuilt' : ''), 'rebuilt');

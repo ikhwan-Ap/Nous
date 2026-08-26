@@ -82,6 +82,7 @@ function manifest(
     mutationAllowed: true,
     evidencePointers: [],
     knowledgeOverview: knowledgeSummary(),
+    mandatoryOrientation: null,
     inputDigest: 'sha256:' + 'a'.repeat(64),
     markdownDigest: sha256(Buffer.from(markdown, 'utf8')),
     generatedAt: new Date().toISOString(),
