@@ -420,8 +420,28 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   // Still no slot for a second dependency graph or a reconciliation cursor:
   // K3-F READS E5's existing decision_dependency_edges and resumes from the
   // reconciled_at watermark on the state row it already maintains.
+  //
+  // 35 as of 2026-09-09_mandatory_context_authority.sql, which CREATEs all
+  // three tables. THREE slots because they are three identities with three
+  // distinct failure modes:
+  //   * mandatory_context_events is the forward-only append log and the sole
+  //     idempotency anchor for (project, key). Its absence is loud — every
+  //     ingestion dies on the first append — but it is also the only thing a
+  //     head rebuild can replay from, so losing it is unrecoverable rather than
+  //     merely degraded.
+  //   * mandatory_context_heads is the rebuildable current-head projection the
+  //     resolver reads, and it carries the partial unique index that makes more
+  //     than one current active_task per project a database refusal. Its
+  //     absence is the quiet case: appends would keep succeeding while every
+  //     resolve returned nothing and the uniqueness law stopped being enforced.
+  //   * mandatory_context_project_locks is the fencing anchor: one row per
+  //     project, locked FOR UPDATE so ingest and rebuild serialize per project
+  //     without colliding across projects. Its absence is the most dangerous
+  //     case of the three, because it is silent in the common path — single
+  //     writers keep working and only concurrent ingest/rebuild corrupts head
+  //     state, so a missing table would surface as rare unexplained conflicts.
   assert.ok(
-    APPLIED_SCHEMA_MANIFEST.tables.length <= 32,
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 35,
     `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
   );
   // These tables are migration-created and transaction-critical; naming them
@@ -440,6 +460,9 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
     'knowledge_record_versions',
     'knowledge_publications',
     'knowledge_relations',
+    'mandatory_context_events',
+    'mandatory_context_heads',
+    'mandatory_context_project_locks',
   ]) {
     assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes(table), table);
   }
