@@ -46,7 +46,7 @@ git://<revision>
 
 Example: `git://a1b2c3d4e5f6`
 
-### Legacy rewind pointer (`omni-rewind://`)
+### Deprecated legacy rewind pointer (`omni-rewind://`)
 
 Deprecated inbound compatibility token for an ephemeral pointer emitted by a retired experiment. New producers must not create it.
 
