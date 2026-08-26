@@ -195,7 +195,9 @@ test('coalesceFileChangeEvents keeps latest digest per path and sorts stably', (
     event({ id: '2', projectId: 'life-1', payload: { path: 'src/a.ts', digest: DIGEST_B } }),
     event({ id: '3', projectId: 'life-1', payload: { path: 'src/b.ts', digest: DIGEST_C } }),
   ];
-  const c = coalesceFileChangeEvents('life-1', events);
+  // The bound slug is required: the coalescer compares it against any rebuild
+  // request payload. This page carries only file changes, so it is inert here.
+  const c = coalesceFileChangeEvents('life-1', events, 'slug');
   assert.deepEqual(c.paths, ['src/a.ts', 'src/b.ts']);
   assert.deepEqual(c.pathDigests, [
     { path: 'src/a.ts', digest: DIGEST_B },
@@ -1586,9 +1588,11 @@ test('max_attempts skips when same fingerprint already failed GRAPHIFY_MAX_ATTEM
     trust_level: 'high',
     received_at: new Date(),
   }];
+  // Same bound slug the lane below runs under, so the derived fingerprint the
+  // state row carries is the one the lane recomputes.
   const candidate = coalesceFileChangeEvents('life-1', [event({
     id: '5', projectId: 'life-1', payload: { path: 'a.ts', digest: DIGEST_A },
-  })]);
+  })], 'slug');
   let claimed = false;
   const client = fakeClient([
     {

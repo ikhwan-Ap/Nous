@@ -25,7 +25,7 @@ import {
 import { createGraphAuthorityResolver } from './graph-authority-resolver.js';
 import {
   GRAPHIFY_BUILD_LOCK_PREFIX,
-  GRAPHIFY_FILE_CHANGED_EVENT_TYPE,
+  GRAPHIFY_SOURCE_EVENT_TYPES,
   coalesceFileChangeEvents,
 } from './graphify-schedule-worker.js';
 
@@ -52,6 +52,7 @@ const STABLE_PUBLISH_ERRORS = new Set([
   'graphify_reconcile_failed',
   'graphify_reconcile_ceiling_exceeded',
   'graphify_publish_state_conflict',
+  'graphify_rebuild_binding_mismatch',
 ]);
 
 type QueryClient = AnnotationQueryClient & { release?(): void };
@@ -349,21 +350,34 @@ export async function publishPreparedGraphify(
         || !SHA256_RE.test(preparedDigest)
       ) fail('graphify_publish_no_prepared_receipt');
 
+      // Exactly the range and law G2 claimed on — same types, same order, same
+      // coalescer, same bound slug. Any divergence here would re-derive a
+      // different fingerprint and refuse every receipt as stale.
       const selected = await client.query(
         `SELECT e.* FROM nous_events e
           WHERE e.project_id = $1
-            AND e.event_type = $2
+            AND e.event_type = ANY($2)
             AND e.id > $3::bigint
           ORDER BY e.id ASC
           LIMIT $4`,
-        [lifecycleProjectId, GRAPHIFY_FILE_CHANGED_EVENT_TYPE, cursor, limit + 1],
+        [lifecycleProjectId, GRAPHIFY_SOURCE_EVENT_TYPES, cursor, limit + 1],
       );
       const rows = selected.rows ?? [];
       if (rows.length > limit) fail('graphify_publish_backlog_exceeds_limit');
       const candidate = coalesceFileChangeEvents(
         lifecycleProjectId,
         rows.map(normalizeStoredNousEvent),
+        slug,
       );
+      // A shape-valid ask bound to another project refuses publication before
+      // any canonical write or cursor advance, mirroring G2. Publishing here
+      // would advance the cursor past the mismatched request and consume it
+      // silently — the exact loss G2's fail-closed check prevents. Checked
+      // before the stale-receipt comparison because a mismatch is a stronger,
+      // more specific fact than a fingerprint disagreement.
+      if (candidate.refusedBindingRequests > 0) {
+        fail('graphify_rebuild_binding_mismatch');
+      }
       // A recorded claim fingerprint that disagrees with the pending events means
       // the receipt no longer describes current work: refuse, advance nothing.
       if (sourceFingerprint !== null && sourceFingerprint !== candidate.fingerprint) {

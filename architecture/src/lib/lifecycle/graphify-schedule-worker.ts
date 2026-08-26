@@ -31,8 +31,25 @@ import type { StoredNousEvent } from '../events/types.js';
 import { isKnownProject, projectProfile, projectRoot } from '../core/domain.js';
 import { resolveGraphifyIgnore } from '../integrations/graphify-stack-detect.js';
 import { normalizeProjectSlug } from '../persistence/project-ensure.js';
+import {
+  GRAPHIFY_REBUILD_REQUEST_EVENT_TYPE,
+  classifyGraphifyRebuildRequest,
+} from './graphify-rebuild-request.js';
 
 export const GRAPHIFY_FILE_CHANGED_EVENT_TYPE = 'host:file:changed' as const;
+
+/**
+ * The exact bounded event types G2 claims on and G3 re-reads.
+ *
+ * Both lanes MUST select this same ordered range and run the same coalescer:
+ * G3 re-derives the candidate fingerprint to detect a stale receipt, so a page
+ * widened on one side only would make every publication fail
+ * `graphify_publish_stale_receipt` and would never advance the request cursor.
+ */
+export const GRAPHIFY_SOURCE_EVENT_TYPES = [
+  GRAPHIFY_FILE_CHANGED_EVENT_TYPE,
+  GRAPHIFY_REBUILD_REQUEST_EVENT_TYPE,
+] as const;
 export const GRAPHIFY_BUILD_LOCK_PREFIX = 'nous:graphify-build:v1:' as const;
 export const GRAPHIFY_PREPARE_CONTRACT_VERSION = 'graphify-prepare/v1' as const;
 export const GRAPHIFY_MAX_ATTEMPTS = 3;
@@ -70,6 +87,14 @@ export type GraphifyCoalescedCandidate = {
   lastEventId: string;
   paths: string[];
   pathDigests: Array<{ path: string; digest: string }>;
+  /** Admitted rebuild request event ids, numerically ascending and deduped. */
+  rebuildRequestIds: string[];
+  /**
+   * Shape-valid rebuild requests whose payload names a different project than
+   * the lane's bound slug. Distinct from `skippedMalformed` because these are
+   * real asks: consuming them as poison would destroy them silently.
+   */
+  refusedBindingRequests: number;
   fingerprint: string;
 };
 
@@ -285,20 +310,89 @@ function batchFingerprint(projectId: string, pathDigests: Array<{ path: string; 
   return createHash('sha256').update(parts.join('\0')).digest('hex');
 }
 
+/**
+ * The single source fingerprint law for BOTH lanes.
+ *
+ * An empty request set reproduces the historical file-only digest byte for
+ * byte. That is deliberate: admitting rebuild requests must not re-fingerprint
+ * every existing project and force one spurious re-prepare across the fleet.
+ *
+ * When requests are present the digest covers the file contribution AND the
+ * exact set of request event ids the claim answers, framed with the same
+ * unambiguous length-prefixed encoding `computePrepareFingerprint` uses so a
+ * path can never impersonate a request id. Request ids are the identity
+ * because `nous_events` is append-only: the same bounded page always re-derives
+ * the same set, which is what lets G3 detect that a later request arrived and
+ * refuse a receipt that no longer describes current work.
+ */
+function sourceFingerprint(
+  projectId: string,
+  pathDigests: Array<{ path: string; digest: string }>,
+  rebuildRequestIds: string[],
+): string {
+  const base = batchFingerprint(projectId, pathDigests);
+  if (rebuildRequestIds.length === 0) return base;
+  const parts = [frameLabeledField('base', Buffer.from(base, 'utf8'))];
+  for (const id of rebuildRequestIds) parts.push(frameLabeledField('rebuild', Buffer.from(id, 'utf8')));
+  return createHash('sha256').update(Buffer.concat(parts)).digest('hex');
+}
+
+/**
+ * Coalesce one bounded ordered page into the candidate both lanes claim on.
+ *
+ * `boundSlug` is the lane's OWN registered slug and is REQUIRED. It is compared
+ * against each rebuild request payload and never used to select a project. It
+ * is not optional because an omitted slug silently refused every rebuild
+ * request: the lane would look at a page of perfectly good asks, see an empty
+ * candidate, and quarantine them — a wedge indistinguishable from noise. Both
+ * production callers pass their own registered slug explicitly.
+ *
+ * A shape-valid request bound to ANOTHER project is reported separately in
+ * `refusedBindingRequests` rather than folded into `skippedMalformed`: it is a
+ * real ask that must not be consumed as poison. Callers fail closed on it.
+ */
 export function coalesceFileChangeEvents(
   projectId: string,
   events: StoredNousEvent[],
+  boundSlug: string,
 ): GraphifyCoalescedCandidate {
   const latestByPath = new Map<string, { digest: string; eventId: string }>();
+  const rebuildIds = new Set<string>();
   let firstEventId = '0';
   let lastEventId = '0';
   let skippedMalformed = 0;
+  let refusedBindingRequests = 0;
 
   for (const event of events) {
     const idNum = BigInt(event.id);
     if (firstEventId === '0' || idNum < BigInt(firstEventId)) firstEventId = event.id;
     if (lastEventId === '0' || idNum > BigInt(lastEventId)) lastEventId = event.id;
-    if (event.projectId !== projectId || event.eventType !== GRAPHIFY_FILE_CHANGED_EVENT_TYPE) {
+    if (event.projectId !== projectId) {
+      // Cross-project containment runs before payload classification: a foreign
+      // envelope is not this lane's input at all.
+      skippedMalformed += 1;
+      continue;
+    }
+    if (event.eventType === GRAPHIFY_REBUILD_REQUEST_EVENT_TYPE) {
+      // An explicit ask carries no file contribution: it invalidates the
+      // fingerprint by identity alone, which is what makes a request-only page
+      // claimable rather than an empty quarantine.
+      const classified = classifyGraphifyRebuildRequest(
+        { projectId, eventType: event.eventType, payload: event.payload },
+        boundSlug,
+      );
+      if (classified.outcome === 'binding_mismatch') {
+        refusedBindingRequests += 1;
+        continue;
+      }
+      if (classified.outcome !== 'admitted') {
+        skippedMalformed += 1;
+        continue;
+      }
+      rebuildIds.add(event.id);
+      continue;
+    }
+    if (event.eventType !== GRAPHIFY_FILE_CHANGED_EVENT_TYPE) {
       skippedMalformed += 1;
       continue;
     }
@@ -316,14 +410,21 @@ export function coalesceFileChangeEvents(
   const pathDigests = [...latestByPath.entries()]
     .map(([path, value]) => ({ path, digest: value.digest }))
     .sort((l, r) => (l.path < r.path ? -1 : 1));
+  // Numeric order, not lexicographic: event ids are bigints and the set must be
+  // identical whatever order the page arrives in.
+  const rebuildRequestIds = [...rebuildIds].sort((l, r) => (BigInt(l) < BigInt(r) ? -1 : BigInt(l) > BigInt(r) ? 1 : 0));
   return {
     eventCount: events.length,
     skippedMalformed,
+    refusedBindingRequests,
     firstEventId,
     lastEventId,
     paths: pathDigests.map((i) => i.path),
     pathDigests,
-    fingerprint: batchFingerprint(projectId, pathDigests),
+    rebuildRequestIds,
+    // Refused rows contribute nothing: the digest covers admitted work only, so
+    // G3 re-derives an identical fingerprint for an identical admitted set.
+    fingerprint: sourceFingerprint(projectId, pathDigests, rebuildRequestIds),
   };
 }
 
@@ -878,11 +979,11 @@ export async function projectPendingGraphifySchedule(opts: {
       const selected = await client.query(
         `SELECT e.* FROM nous_events e
           WHERE e.project_id = $1
-            AND e.event_type = $2
+            AND e.event_type = ANY($2)
             AND e.id > $3::bigint
           ORDER BY e.id ASC
           LIMIT $4`,
-        [lifecycleProjectId, GRAPHIFY_FILE_CHANGED_EVENT_TYPE, row?.cursorLastEventId ?? '0', limit + 1],
+        [lifecycleProjectId, GRAPHIFY_SOURCE_EVENT_TYPES, row?.cursorLastEventId ?? '0', limit + 1],
       );
       if (selected.rows.length > limit) {
         throw new Error('graphify_schedule_backlog_exceeds_limit');
@@ -894,8 +995,22 @@ export async function projectPendingGraphifySchedule(opts: {
         return { kind: 'skip', status: 'noop', candidate: null };
       }
 
-      const candidate = coalesceFileChangeEvents(lifecycleProjectId, events);
-      if (candidate.paths.length === 0) {
+      const candidate = coalesceFileChangeEvents(lifecycleProjectId, events, registeredProjectSlug);
+      // A shape-valid ask bound to another project stops the lane BEFORE any
+      // claim or cursor movement. It cannot be admitted (it is not this
+      // project's work) and it must not be quarantined (the poison path
+      // advances the cursor past it, destroying a real request with no signal).
+      // Failing closed leaves the page exactly where it is, so the mis-bound
+      // producer can be corrected and nothing is lost. This is checked before
+      // the malformed-only branch so a mixed page — one good change plus one
+      // mismatched ask — can never advance past the mismatch either.
+      if (candidate.refusedBindingRequests > 0) {
+        throw new Error('graphify_rebuild_binding_mismatch');
+      }
+      // An admitted rebuild request IS work even with no file contribution: the
+      // operator asked for a rebuild, so a request-only page must claim rather
+      // than quarantine.
+      if (candidate.paths.length === 0 && candidate.rebuildRequestIds.length === 0) {
         // Malformed-only page. Every selected event failed payload validation, so
         // there is no graph input here and nothing to claim — but leaving the
         // cursor below them wedges the lane: the same bounded page is reselected
@@ -980,6 +1095,11 @@ export async function projectPendingGraphifySchedule(opts: {
     const msg = claimTx.error;
     if (msg === 'graphify_schedule_backlog_exceeds_limit') {
       return { ok: false, error: 'graphify_schedule_backlog_exceeds_limit' };
+    }
+    // Stable closed code. It names the condition and never the offending slug,
+    // payload, or event body.
+    if (msg === 'graphify_rebuild_binding_mismatch') {
+      return { ok: false, error: 'graphify_rebuild_binding_mismatch' };
     }
     if (msg === 'no_database_url') return { ok: false, error: 'no_database_url' };
     return { ok: false, error: 'graphify_schedule_claim_failed' };
