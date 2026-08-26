@@ -291,6 +291,62 @@ test('orientation worker reads checkpoint evidence pointers from PostgreSQL and 
   }
 });
 
+test('orientation worker publishes supplied mandatory records to json and markdown', async () => {
+  const tmpRoot = join(tmpdir(), `nous-test-orient-mandatory-${Date.now()}`);
+  mkdirSync(tmpRoot, { recursive: true });
+
+  try {
+    const client = createMockClient({
+      projection: { state: sampleProjection, last_event_id: '42' },
+    });
+    const mandatoryOrientation = {
+      contractVersion: 'context_mandatory_orientation_projection/v1',
+      watermark: '9007199254740993',
+      compiled: {
+        contractVersion: 'context_orientation/v1',
+        projectId: 'test-project-1',
+        purpose: 'orientation',
+        sourceStateDigest: 'sha256:' + 'a'.repeat(64),
+        compilerVersion: 'orientation-compiler/1.0.0',
+        rendererVersion: 'orientation-renderer/1.0.0',
+        limits: { maxBytes: 16 * 1024 },
+        records: [{
+          projectId: 'test-project-1',
+          recordId: 'rec-task',
+          version: 1,
+          digest: 'b'.repeat(64),
+          priority: 'P0',
+          authorityClass: 'lifecycle_state',
+          inclusionReasons: ['active_task'],
+        }],
+        digest: 'c'.repeat(64),
+        bytes: 220,
+        consideredCount: 1,
+        uniqueCount: 1,
+        selectedCount: 1,
+        droppedOptionalCount: 0,
+        droppedOptionalPriorities: [],
+      },
+    };
+
+    const result = await projectPendingOrientation({
+      projectId: 'test-project-1',
+      registeredProjectSlug: 'test-app',
+      nousRoot: tmpRoot,
+      client,
+      mandatoryOrientation,
+    });
+    assert.equal(result.ok, true);
+
+    const viewsDir = join(tmpRoot, 'projects', 'test-app', 'views', 'orientation');
+    const manifest = JSON.parse(readFileSync(join(viewsDir, 'current.json'), 'utf8'));
+    assert.equal(manifest.mandatoryOrientation.compiled.records[0].recordId, 'rec-task');
+    assert.match(readFileSync(join(viewsDir, 'current.md'), 'utf8'), /rec-task/);
+  } finally {
+    try { rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
+  }
+});
+
 test('deriveOrientationContent truncates excessive blocker codes to MAX_BLOCKER_CODES with overflow marker', () => {
   const massiveTasks: Record<string, any> = {};
   for (let i = 0; i < 50; i++) {

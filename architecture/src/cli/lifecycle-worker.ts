@@ -20,6 +20,7 @@ import {
 import { projectPendingKnowledgeEligibility } from '../lib/knowledge/eligible-worker.js';
 import { projectPendingKnowledgeFreshness } from '../lib/knowledge/reconciliation-worker.js';
 import { resolveOrientationKnowledgeOverview } from '../lib/knowledge/orientation-overview.js';
+import { composeMandatoryOrientationProjection } from '../lib/context/mandatory-orientation-projection.js';
 import { projectRoot } from '../lib/core/domain.js';
 import { normalizeProjectSlug } from '../lib/persistence/project-ensure.js';
 
@@ -74,6 +75,16 @@ export type LifecycleWorkerDeps = {
    * exactly today's behavior.
    */
   resolveKnowledgeOverview: typeof resolveOrientationKnowledgeOverview;
+  /**
+   * K5. Compiles the mandatory orientation the projection worker publishes.
+   *
+   * Injected for the same reasons the K4 resolver is: the lane stays testable
+   * without a ledger fixture, and the worker never imports the context
+   * compilation graph into its own decision path. It is default-off inside the
+   * composer itself, so an unconfigured deployment gets exactly today's
+   * behavior and issues zero mandatory-context statements.
+   */
+  composeMandatoryOrientation: typeof composeMandatoryOrientationProjection;
 };
 
 type LifecycleWorkerLaneResult = {
@@ -112,6 +123,7 @@ const DEFAULT_DEPS: LifecycleWorkerDeps = {
   projectKnowledge: projectPendingKnowledgeEligibility,
   projectKnowledgeReconciliation: projectPendingKnowledgeFreshness,
   resolveKnowledgeOverview: resolveOrientationKnowledgeOverview,
+  composeMandatoryOrientation: composeMandatoryOrientationProjection,
 };
 const LANES: LifecycleWorkerLane[] = [
   'projection',
@@ -325,6 +337,43 @@ export async function runLifecycleWorkerOnce(
         } catch {
           resolvedOverview = null;
         }
+        // K5. Compiled AFTER the overview, because the composer maps that
+        // already-resolved overview into the P2 tier; composing first would
+        // silently drop the whole tier the lane just paid to resolve.
+        //
+        // NOT fail-soft, and deliberately unlike the overview above. The
+        // mandatory floor is the position a reader orients FROM — an active
+        // task, its acceptance, its scope, its stop condition. A lane that
+        // degraded a refusal to `null` would publish an orientation whose
+        // mandatory contract had silently vanished, which is exactly the
+        // truncated contract the ladder exists to prevent. So `false` fails the
+        // lane and `projectOrientation` is never reached.
+        //
+        // The composer is default-off internally and checks its flag BEFORE the
+        // resolver, so a disabled deployment issues zero mandatory-context
+        // statements and gets `null` — identical to today's behavior.
+        let mandatoryOrientation: unknown = null;
+        try {
+          const composed = await deps.composeMandatoryOrientation({
+            // Lifecycle identity is TEXT and stays TEXT, exactly as above.
+            projectId: input.projectId,
+            databaseUrl: input.databaseUrl,
+          }, {
+            // Already resolved; the composer resolves no knowledge itself.
+            knowledgeOverview: resolvedOverview?.overview,
+          });
+          if (composed === false) {
+            lanes.push({ lane, status: 'failed', workUnits: 0 });
+            continue;
+          }
+          mandatoryOrientation = composed;
+        } catch {
+          // An unexpected throw is a refusal too. It must not be quieter than
+          // the deliberate ones beside it, and no driver detail is surfaced.
+          lanes.push({ lane, status: 'failed', workUnits: 0 });
+          continue;
+        }
+
         const result = await deps.projectOrientation({
           projectId: input.projectId,
           registeredProjectSlug,
@@ -338,6 +387,9 @@ export async function runLifecycleWorkerOnce(
           // it and then drops it: it reaches neither manifest nor markdown.
           knowledgeProjectId: resolvedOverview?.knowledgeProjectId,
           knowledgeListingTruncated: resolvedOverview?.listingTruncated,
+          // The compiled body, carried WHOLE. Records are the compiled context;
+          // a digest-and-counts summary would deliver no orientation at all.
+          mandatoryOrientation,
         });
         lanes.push({
           lane,

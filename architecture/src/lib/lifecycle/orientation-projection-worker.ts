@@ -5,6 +5,7 @@ import { withNousEventClient } from '../events/store.js';
 import { validStoredProjection, type LifecycleProjectionState } from '../events/subscribers/host-event-projector.js';
 import { normalizeProjectSlug } from '../persistence/project-ensure.js';
 import { redactSecrets } from '../security/redaction.js';
+import { validateMandatoryOrientationProjection } from '../context/mandatory-orientation-projection.js';
 
 export const ORIENTATION_SCHEMA_VERSION = 'nous-orientation/v1' as const;
 export const ORIENTATION_OWNER = 'nous:orientation-projection-worker' as const;
@@ -113,6 +114,30 @@ export type OrientationKnowledgeSummary = {
   overviewDigest: string;
 };
 
+/**
+ * K5 — the compiled mandatory orientation carried in the manifest.
+ *
+ * Unlike the K4 knowledge summary above, this is NOT narrowed. The compiler's
+ * whole body crosses, records included, because records ARE the compiled
+ * context: a projection that published only a digest and some counts would tell
+ * SessionStart that a compilation happened and nothing whatsoever about what it
+ * selected, which is not orientation at all.
+ *
+ * The records remain metadata by construction — the compiler's own record
+ * surface has no field for a statement, prompt, source body, evidence body, or
+ * path — so carrying them whole leaks nothing a digest would have protected.
+ *
+ * The keys mirror the composer's closed wrapper. Named here rather than
+ * imported for the same reason the K4 vocabularies are duplicated: this module
+ * sits next to the SessionStart path and must not pull a resolver graph in to
+ * validate a shape. The suite asserts the two lists are equal, both ways.
+ */
+export const ORIENTATION_MANDATORY_ORIENTATION_KEYS = [
+  'contractVersion', 'watermark', 'compiled',
+] as const;
+export type OrientationMandatoryOrientationKey =
+  (typeof ORIENTATION_MANDATORY_ORIENTATION_KEYS)[number];
+
 export type OrientationManifest = {
   schemaVersion: 'nous-orientation/v1';
   owner: 'nous:orientation-projection-worker';
@@ -128,6 +153,11 @@ export type OrientationManifest = {
   evidencePointers: string[];
   /** Null when no overview was projected. Never absent — see the hook validator. */
   knowledgeOverview: OrientationKnowledgeSummary | null;
+  /**
+   * The compiled orientation, or null when the lane is disabled. Never absent:
+   * a stripped field and an unprojected one are different facts.
+   */
+  mandatoryOrientation: unknown;
   inputDigest: string;
   markdownDigest: string;
   generatedAt: string;
@@ -156,6 +186,13 @@ export type OrientationWorkerInput = {
   knowledgeProjectId?: unknown;
   /** Scheduler disclosure that the bounded candidate listing hit its window. */
   knowledgeListingTruncated?: unknown;
+  /**
+   * An ALREADY-COMPILED mandatory orientation, or nothing.
+   *
+   * Runtime validation happens inside the derivation boundary. The worker never
+   * resolves or compiles this value itself.
+   */
+  mandatoryOrientation?: unknown;
 };
 
 export type OrientationWorkerResult =
@@ -371,6 +408,79 @@ export function summarizeKnowledgeOverview(
 }
 
 /**
+ * Accept one compiled mandatory orientation, or refuse the whole publication.
+ *
+ * THROWS, exactly like `summarizeKnowledgeOverview` and for the same reason: the
+ * compiled body is a value a CALLER supplies, so it is one of the few inputs
+ * that can be wrong in a way this worker did not cause. Publishing orientation
+ * with a malformed compiled part quietly dropped would serve a projection whose
+ * mandatory floor silently vanished — the exact "never executes a truncated
+ * contract" failure the ladder exists to prevent.
+ *
+ * The shape check is delegated to the composer's own validator rather than
+ * re-implemented: two copies of a closed structural contract are two chances to
+ * disagree, and the one that drifts is the one that lets a bad body through.
+ * The project binding is re-proven HERE against the manifest's lifecycle id.
+ */
+function acceptMandatoryOrientation(value: unknown, projectId: string): unknown {
+  if (value === undefined || value === null) return null;
+  if (!validateMandatoryOrientationProjection(value, projectId)) {
+    throw new Error('orientation_mandatory_orientation_invalid');
+  }
+  return value;
+}
+
+/**
+ * Render every compiler-selected record identity as bounded metadata.
+ *
+ * SessionStart delivers this markdown rather than current.json, so truncating
+ * the listing here would execute a second selection after the compiler. The
+ * final 10,000-byte check remains the only delivery bound: an oversized result
+ * is refused whole rather than silently shortened.
+ */
+function renderMandatoryOrientation(published: unknown): string[] {
+  const lines: string[] = ['## Compiled Mandatory Orientation\n'];
+  if (!published) {
+    lines.push('- No compiled mandatory orientation projected');
+    lines.push('');
+    return lines;
+  }
+  const body = published as {
+    watermark: string;
+    compiled: {
+      digest: string; sourceStateDigest: string; bytes: number;
+      selectedCount: number; consideredCount: number; uniqueCount: number;
+      droppedOptionalCount: number; droppedOptionalPriorities: readonly string[];
+      records: ReadonlyArray<{ recordId: string; version: number; priority: string }>;
+    };
+  };
+  const { compiled } = body;
+  lines.push(`- Compiled digest: \`${compiled.digest}\``);
+  lines.push(`- Source state digest: \`${compiled.sourceStateDigest}\``);
+  lines.push(`- Event watermark: \`${body.watermark}\``);
+  lines.push(`- Selected records: \`${compiled.selectedCount}\``);
+  lines.push(`- Considered records: \`${compiled.consideredCount}\``);
+  lines.push(`- Unique records: \`${compiled.uniqueCount}\``);
+  lines.push(`- Dropped optional records: \`${compiled.droppedOptionalCount}\``);
+  lines.push(`- Compiled bytes: \`${compiled.bytes}\``);
+
+  lines.push('');
+  lines.push('| Record | Version | Priority |');
+  lines.push('| --- | --- | --- |');
+  for (const entry of compiled.records) {
+    lines.push(`| \`${entry.recordId}\` | \`${entry.version}\` | \`${entry.priority}\` |`);
+  }
+  lines.push('');
+  lines.push(
+    '_This compiled orientation is a bounded deterministic projection of already-accepted mandatory '
+    + 'context. It carries record identities only, establishes no PASS, and never widens permission — '
+    + 'revalidate with live repository and lifecycle authority._',
+  );
+  lines.push('');
+  return lines;
+}
+
+/**
  * Pure deterministic derivation of canonical manifest and markdown from authoritative DB state.
  * No LLM, no raw prompt/transcript persistence, bounded output.
  * Dynamic decision rationales are omitted (IDs only) to prevent untrusted prompt injections.
@@ -395,12 +505,25 @@ export function deriveOrientationContent(params: {
   knowledgeProjectId?: unknown;
   /** Scheduler disclosure that the candidate listing was itself bounded. */
   knowledgeListingTruncated?: unknown;
+  /**
+   * An ALREADY-COMPILED mandatory orientation, or nothing.
+   *
+   * Typed `unknown` for the same reason the overview is: this worker validates
+   * the runtime shape itself rather than trusting a compile-time type it cannot
+   * enforce against a body that arrives from a caller.
+   */
+  mandatoryOrientation?: unknown;
 }): {
   manifest: OrientationManifest;
   markdown: string;
   canonicalInputs: Record<string, unknown>;
 } {
   const { projectId, projectSlug, projectionState, decisions, checkpoints } = params;
+
+  // Refused BEFORE any lifecycle derivation, exactly like the overview above: a
+  // bad compiled body must not produce a half-built manifest, and the throw
+  // propagates to the worker, which publishes nothing.
+  const mandatoryOrientation = acceptMandatoryOrientation(params.mandatoryOrientation, projectId);
 
   // Refused before any lifecycle derivation runs: a bad overview must not
   // produce a half-built manifest, and the throw propagates to the worker.
@@ -498,6 +621,12 @@ export function deriveOrientationContent(params: {
     // moved. The summary is used rather than the body: the digest it carries
     // already distinguishes any two different overviews.
     knowledgeOverview,
+    // The compiled orientation is a real input, so the WHOLE body is inside the
+    // digest — records included. Hashing only its digest field would let a
+    // republished body whose records changed under an unchanged compiler digest
+    // dedupe as unchanged, and the summary-only shortcut is exactly what this
+    // slice exists to avoid.
+    mandatoryOrientation,
     lastEventId: projectionState.lastEventId ?? '0',
   };
 
@@ -571,6 +700,11 @@ export function deriveOrientationContent(params: {
   }
   mdLines.push('');
 
+  // The compiled orientation. The hook injects the MARKDOWN, not the manifest,
+  // so a compiled body that appeared only in `current.json` would never reach a
+  // session at all. Every value here is already in the manifest.
+  mdLines.push(...renderMandatoryOrientation(mandatoryOrientation));
+
   mdLines.push('## Continuity Checkpoint\n');
   if (checkpoints[0]) {
     mdLines.push(`- Latest checkpoint: \`${checkpointId}\``);
@@ -608,6 +742,9 @@ export function deriveOrientationContent(params: {
     // Always present, explicitly null when absent: a consumer must be able to
     // tell "no overview was projected" from "the field was stripped".
     knowledgeOverview,
+    // Same law, and the whole compiled body: null when the lane is off, the
+    // complete selection when it is on.
+    mandatoryOrientation,
     inputDigest,
     markdownDigest,
     generatedAt,
@@ -1084,6 +1221,7 @@ async function runWithClient(input: OrientationWorkerInput, client: QueryClient)
         knowledgeOverview: input.knowledgeOverview,
         knowledgeProjectId: input.knowledgeProjectId,
         knowledgeListingTruncated: input.knowledgeListingTruncated,
+        mandatoryOrientation: input.mandatoryOrientation,
       });
     } catch (err: any) {
       // A refused overview fails the whole publication rather than degrading it.

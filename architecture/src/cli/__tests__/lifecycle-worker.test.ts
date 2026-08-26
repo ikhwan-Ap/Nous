@@ -181,6 +181,9 @@ function deps(
     // default-off behavior, so every existing lane assertion keeps describing
     // exactly what an unconfigured deployment does.
     resolveKnowledgeOverview: async () => null,
+    // K5 default, and for the same reason: the composer is default-off, so an
+    // unconfigured deployment compiles nothing and publishes an explicit null.
+    composeMandatoryOrientation: async () => null,
   };
 }
 

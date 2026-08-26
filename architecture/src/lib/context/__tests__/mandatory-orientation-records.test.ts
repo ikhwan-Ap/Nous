@@ -857,17 +857,19 @@ function walk(root: string): string[] {
   return out;
 }
 
-test('slice has no production importer or caller', () => {
+test('slice has exactly one production importer: the mandatory orientation composer', () => {
   const root = fileURLToPath(new URL('../../../../..', import.meta.url));
   const norm = (s: string): string => s.replace(/\\/g, '/').replace(/\/+/g, '/');
   const self = norm(fileURLToPath(import.meta.url));
   const module = norm(MODULE_PATH);
   const callers = [...walk(`${root}/architecture/src`), ...walk(`${root}/src`)].filter((file) => {
     const path = norm(file);
-    if (path === self || path === module) return false;
+    if (path === self || path === module || path.includes('/__tests__/')) return false;
     const body = readFileSync(file, 'utf8');
     return body.includes('mandatory-orientation-records')
       || body.includes('buildMandatoryOrientationRecords');
-  });
-  assert.deepEqual(callers, []);
+  }).map((file) => norm(file).slice(norm(root).replace(/\/$/, '').length + 1));
+  assert.deepEqual(callers, [
+    'architecture/src/lib/context/mandatory-orientation-projection.ts',
+  ]);
 });
