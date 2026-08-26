@@ -102,6 +102,30 @@ test('notes generation survives the plural index categories and writes real note
   assert.equal(existsSync(join(result.notesDir, 'module', 'app.md')), true);
 });
 
+test('notes generation classifies current Graphify nodes by specific node_type before coarse file_type', () => {
+  const root = mkdtempSync(join(tmpdir(), 'graphify-notes-v017-'));
+  const outDir = join(root, 'projects', 'app', 'runtime', 'graphify');
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(join(outDir, 'graph.json'), JSON.stringify({
+    nodes: [{
+      id: 'route:GET:/health',
+      label: 'GET /health',
+      node_type: 'route',
+      file_type: 'code',
+      source_file: 'src/routes/health.ts',
+    }],
+    links: [],
+  }));
+
+  const result = generateGraphifyNotes(root, 'app');
+
+  assert.equal(result.counts.routes, 1);
+  assert.equal(result.counts.modules, 0);
+  assert.equal(existsSync(join(result.notesDir, 'route', 'GET _health.md')), true);
+  const index = readFileSync(join(result.notesDir, 'index.md'), 'utf8');
+  assert.match(index, /## Routes\n\n- \[\[route\/GET _health\|GET \/health\]\]/);
+});
+
 test('notes generation normalizes project identity once for reads, writes, result, and index bytes', () => {
   const root = mkdtempSync(join(tmpdir(), 'graphify-notes-slug-'));
   const outDir = join(root, 'projects', 'app', 'runtime', 'graphify');
