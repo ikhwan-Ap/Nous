@@ -257,8 +257,8 @@ test('submit_result rejects a run that trusted authority does not bind', async (
   assert.deepEqual(appended, []);
 });
 
-test('submit_result binds the server-resolved lease epoch and ignores caller-shaped fields', async () => {
-  let observedLeaseEpoch: number | undefined;
+test('submit_result rejects a stale result lease epoch before appending', async () => {
+  let appended = false;
   const { deps } = dependencies({
     resolveActiveSubmission: async ({ runId }) => ({
       plan: plan(),
@@ -267,23 +267,28 @@ test('submit_result binds the server-resolved lease epoch and ignores caller-sha
       leaseEpoch: 9,
       tasks: taskContexts(),
     }),
-    appendEventsAtomically: async (input) => {
-      observedLeaseEpoch = input.leaseEpoch;
+    appendEventsAtomically: async () => {
+      appended = true;
       return { ok: true, status: 'success', eventIds: ['1'] };
     },
   });
-  const input = {
+  const stale = result();
+  stale.generation = 7;
+  stale.leaseEpoch = 1;
+
+  const submitted = await submitOrchestrationResult({
     projectId: 'nous',
     sessionId: 'session-1',
     receivedAt: NOW,
-    result: result(),
-    leaseEpoch: 999,
-  };
+    result: stale,
+  }, deps);
 
-  input.result.leaseEpoch = 1;
-  input.result.generation = 7;
-  assert.equal((await submitOrchestrationResult(input, deps)).ok, true);
-  assert.equal(observedLeaseEpoch, 9);
+  assert.deepEqual(submitted, {
+    ok: false,
+    status: 'failed',
+    error: 'submission_authority_changed',
+  });
+  assert.equal(appended, false);
 });
 
 test('submit_result uses trusted run generation for lifecycle events', async () => {

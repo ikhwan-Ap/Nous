@@ -205,7 +205,10 @@ export async function submitOrchestrationResult(
   if (!Number.isSafeInteger(authority.leaseEpoch) || authority.leaseEpoch < 1) {
     return { ok: false, status: 'failed', error: 'invalid_lease_epoch' };
   }
-  if (result.generation !== authority.generation) {
+  if (
+    result.generation !== authority.generation
+    || (result.leaseEpoch !== undefined && result.leaseEpoch !== authority.leaseEpoch)
+  ) {
     return { ok: false, status: 'failed', error: 'submission_authority_changed' };
   }
   if (!Array.isArray(authority.tasks)) {
