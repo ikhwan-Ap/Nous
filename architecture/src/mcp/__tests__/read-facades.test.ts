@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
   AUTHORITY_TOOL,
@@ -98,6 +101,47 @@ test('read facade sample modes execute directly', async () => {
       assert.notEqual(result, undefined, `${entry.name}.${mode}`);
     }
   }
+});
+
+test('graph facade binds status and query to trusted context project', () => {
+  const nousRoot = mkdtempSync(join(tmpdir(), 'graph-facade-project-binding-'));
+  for (const [slug, nodeId] of [
+    ['trusted-project', 'trusted-node'],
+    ['other-project', 'other-project-secret'],
+  ] as const) {
+    const dir = join(nousRoot, 'projects', slug, 'runtime', 'graphify');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'graph.json'), JSON.stringify({
+      nodes: [{ id: nodeId, label: nodeId, source_file: `src/${nodeId}.ts` }],
+      links: [],
+    }));
+  }
+  const ctx = {
+    ...fakeContext(),
+    nousRoot,
+    projectSlug: 'trusted-project',
+  } as McpHandlerContext;
+  const graph = createGraphHandler(ctx);
+
+  const status = graph({ mode: 'status', projectSlug: 'other-project' }) as {
+    projectSlug: string;
+    nodes: number | null;
+  };
+  assert.equal(status.projectSlug, 'trusted-project');
+  assert.equal(status.nodes, 1);
+
+  const query = graph({
+    mode: 'query',
+    projectSlug: 'other-project',
+    keyword: 'other-project-secret',
+  }) as {
+    projectSlug: string;
+    matched: number;
+    nodes: unknown[];
+  };
+  assert.equal(query.projectSlug, 'trusted-project');
+  assert.equal(query.matched, 0);
+  assert.deepEqual(query.nodes, []);
 });
 
 test('authority decision lookup uses the mapped lifecycle project id', async () => {
