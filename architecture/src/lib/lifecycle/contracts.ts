@@ -2,7 +2,6 @@ import { containsBareSecret } from '../security/redaction.js';
 
 export const LIFECYCLE_CONTRACT_VERSION = '1' as const;
 export const ORCHESTRATION_RESULT_CONTRACT_VERSION = '2' as const;
-export const OMNI_EXPERIMENT_CONTRACT_VERSION = '2' as const;
 
 export type ContractError = { code: string; field?: string; message: string };
 export type ContractResult = { ok: true } | { ok: false; errors: ContractError[] };
@@ -189,7 +188,7 @@ export function validatePointer(pointer: EvidencePointer): ContractResult {
     errors.push({ code: 'LCE_POINTER_FRESHNESS_UNKNOWN', field: 'freshness', message: 'unknown pointer freshness' });
   }
   if (match?.[1] === 'omni-rewind' && pointer.durable) {
-    errors.push({ code: 'LCE_POINTER_EPHEMERAL_DURABLE', field: 'durable', message: 'Omni rewind pointers are not durable evidence' });
+    errors.push({ code: 'LCE_POINTER_EPHEMERAL_DURABLE', field: 'durable', message: 'ephemeral rewind pointers are not durable evidence' });
   }
   if ((pointer.trust === 'continuity' || pointer.trust === 'structure' || pointer.trust === 'ephemeral') && pointer.maySupportCurrentState) {
     errors.push({ code: 'LCE_POINTER_CURRENT_STATE_FORBIDDEN', field: 'maySupportCurrentState', message: 'this trust class cannot prove current state' });
@@ -547,128 +546,6 @@ export function validateOrchestrationResult(input: unknown, plan?: Orchestration
       if (!pointerResult.ok) errors.push(...pointerResult.errors);
     }
   }
-  return errors.length ? fail(errors) : ok();
-}
-
-export type OmniExperimentRecord = {
-  schemaVersion: string;
-  runId: string;
-  taskId?: string;
-  attemptId?: string;
-  commandClass: string;
-  commandDigest: string;
-  rawDigest: string;
-  exitCode: number;
-  terminalState: string;
-  bytesBefore: number;
-  bytesAfter: number;
-  tokensBeforeEstimate: number;
-  tokensAfterEstimate: number;
-  latencyMs: number;
-  signalPreserved: boolean;
-  storage: string;
-  durablePersistence: string;
-  rawRetention: string;
-  rewindPointer: EvidencePointer | null;
-};
-
-export type OmniExperimentRecordV2 = {
-  schemaVersion: typeof OMNI_EXPERIMENT_CONTRACT_VERSION;
-  runId: string;
-  taskId: string;
-  attemptId: string;
-  commandClass: string;
-  commandDigest: string;
-  rawDigest: string;
-  exitCode: number;
-  terminalState: string;
-  bytesBefore: number;
-  bytesAfter: number;
-  tokensBeforeEstimate: number;
-  tokensAfterEstimate: number;
-  latencyMs: number;
-  signalPreserved: boolean;
-  storage: string;
-  durablePersistence: string;
-  rawRetention: string;
-  rewindPointer: EvidencePointer | null;
-};
-
-type OmniRecordLike = {
-  schemaVersion: string;
-  runId: unknown;
-  taskId?: unknown;
-  attemptId?: unknown;
-  commandClass: unknown;
-  commandDigest: unknown;
-  rawDigest: unknown;
-  exitCode: unknown;
-  terminalState: unknown;
-  bytesBefore: unknown;
-  bytesAfter: unknown;
-  tokensBeforeEstimate: unknown;
-  tokensAfterEstimate: unknown;
-  latencyMs: unknown;
-  signalPreserved: unknown;
-  storage: unknown;
-  durablePersistence: unknown;
-  rawRetention: unknown;
-  rewindPointer: EvidencePointer | null;
-};
-
-function validateOmniRecordShared(record: OmniRecordLike, errors: ContractError[]): void {
-  if (record.commandClass !== 'test_runner_output') errors.push({ code: 'LCE_OMNI_COMMAND_CLASS_UNKNOWN', field: 'commandClass', message: 'command class is not ratified for MVP' });
-  if (typeof record.commandDigest !== 'string' || typeof record.rawDigest !== 'string' || !DIGEST_RE.test(record.commandDigest) || !DIGEST_RE.test(record.rawDigest)) {
-    errors.push({ code: 'LCE_FINGERPRINT_DIGEST_INVALID', message: 'Omni digests must be hexadecimal' });
-  }
-  if (!['succeeded', 'failed', 'killed', 'timeout', 'oom'].includes(record.terminalState as string)) {
-    errors.push({ code: 'LCE_OMNI_TERMINAL_STATE_UNKNOWN', field: 'terminalState', message: 'unknown terminal state' });
-  }
-  for (const [field, value] of Object.entries({
-    bytesBefore: record.bytesBefore,
-    bytesAfter: record.bytesAfter,
-    tokensBeforeEstimate: record.tokensBeforeEstimate,
-    tokensAfterEstimate: record.tokensAfterEstimate,
-    latencyMs: record.latencyMs,
-  })) {
-    if (!Number.isFinite(value) || (value as number) < 0) errors.push({ code: 'LCE_OMNI_METRIC_INVALID', field, message: 'Omni metrics must be finite and non-negative' });
-  }
-  if (record.storage !== 'ephemeral_sqlite' || record.durablePersistence !== 'validated_postgres_metadata' || record.rawRetention !== 'delete_after_gate') {
-    errors.push({ code: 'LCE_OMNI_STORAGE_BOUNDARY_INVALID', message: 'Omni hybrid storage boundary is fixed for MVP' });
-  }
-  if (record.rewindPointer) {
-    const pointerResult = validatePointer(record.rewindPointer);
-    if (!pointerResult.ok) errors.push(...pointerResult.errors);
-  }
-}
-
-function validateOmniIdentities(record: OmniRecordLike, fields: ReadonlyArray<'runId' | 'taskId' | 'attemptId'>, errors: ContractError[]): void {
-  for (const field of fields) {
-    const value = record[field];
-    if (typeof value !== 'string' || !ID_RE.test(value)) {
-      errors.push({ code: 'LCE_OMNI_IDENTITY_INVALID', field, message: 'Omni identity must match [A-Za-z0-9_.:-]{1,160}' });
-    }
-  }
-}
-
-/**
- * Omni experiment record validator with explicit V1/V2 compatibility.
- * V1 records (schemaVersion '1') must remain parseable/auditable: `runId`
- * required, `taskId`/`attemptId` optional. V2 records (schemaVersion '2')
- * require all three identities. Unknown versions are rejected.
- */
-export function validateOmniExperimentRecord(record: OmniExperimentRecord): ContractResult {
-  const errors: ContractError[] = [];
-  const schema = record?.schemaVersion;
-  if (schema === LIFECYCLE_CONTRACT_VERSION) {
-    validateOmniIdentities(record as OmniRecordLike, ['runId'], errors);
-  } else if (schema === OMNI_EXPERIMENT_CONTRACT_VERSION) {
-    validateOmniIdentities(record as OmniRecordLike, ['runId', 'taskId', 'attemptId'], errors);
-  } else {
-    errors.push({ code: 'LCE_SCHEMA_VERSION_UNKNOWN', field: 'schemaVersion', message: 'unsupported Omni record schema version' });
-    return fail(errors);
-  }
-  validateOmniRecordShared(record as OmniRecordLike, errors);
   return errors.length ? fail(errors) : ok();
 }
 

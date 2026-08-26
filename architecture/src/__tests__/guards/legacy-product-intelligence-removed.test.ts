@@ -217,7 +217,6 @@ test('current contracts do not advertise removed product-era storage or pointer 
     'docs/mcp/MCP_LAYER_FOLDERS.md',
     'docs/plans/contracts/CLAUDE_CODE_HOST_ADAPTER_V1.md',
     'docs/plans/contracts/NOUS_ARTIFACT_POINTER_V1.md',
-    'docs/plans/contracts/OMNI_EXPERIMENT_CONTRACT_V1.md',
   ]) {
     const source = readFileSync(join(ROOT, path), 'utf8');
     assert.doesNotMatch(source, /case:\/\/|context-snapshots|composer registry|Nous\/Composer/i, path);

@@ -15,11 +15,10 @@ import { join } from 'node:path';
  *
  * Two brands, two different verdicts, for two different reasons:
  *
- *  - **Omni** keeps a bounded allowlist. The runtime is deleted (`64bcdc5`),
- *    but compatibility and history are real: the `omni-rewind://` pointer
- *    scheme must still parse and still fail closed, the frozen v1 contract is
- *    a historical record, and the governance files state the negative boundary
- *    that keeps it deleted. Those files may name Omni; nothing else may.
+ *  - **Omni** keeps a bounded allowlist only where exact compatibility tokens,
+ *    current negative boundaries, or dated change logs require the retired name.
+ *    The dead executable contract is gone; Git history preserves it. The
+ *    `omni-rewind://` token still parses and fails closed for inbound legacy data.
  *
  *  - **Nakama** keeps no allowlist at all. The attribution was written for a
  *    design reference, not for copied material: the amber token palette landed
@@ -48,18 +47,13 @@ const DOC_GLOBS = /^(?:docs\/|skills\/|[^/]+\.md$)/;
  * name a compatibility, historical, or negative-boundary justification.
  */
 const ALLOWED_OMNI_DOCS: Record<string, string> = {
-  // Frozen historical contract. Preserved verbatim; never edited.
-  'docs/plans/contracts/OMNI_EXPERIMENT_CONTRACT_V1.md': 'frozen v1 historical contract',
-  // Compatibility: `omni-rewind://` must still parse and still fail closed.
+  // Compatibility: the exact inbound scheme token must still parse and fail closed.
   'docs/plans/contracts/NOUS_ARTIFACT_POINTER_V1.md': 'omni-rewind:// pointer compatibility',
-  'docs/plans/contracts/NOUS_LIFECYCLE_CONTRACT_V1.md': 'contract cross-reference',
-  // Indexes the frozen contract, whose own filename carries the brand.
-  'docs/README.md': 'frozen contract index entry, filed under history',
-  // Negative boundary: these state that Omni is deleted and must stay deleted.
-  'AGENTS.md': 'governance rule 10 negative boundary',
-  'docs/plans/NOUS_MASTER_PLAN.md': 'O1 disposition and exclusion record',
-  'docs/product/NOUS_LIVING_PRD.md': 'historical-only product boundary',
-  'docs/product/NOUS_DEFINITION_OF_DONE.md': 'D9 historical disposition criterion',
+  // Current negative boundaries and dated records preserve truthful disposition.
+  'AGENTS.md': 'governance negative boundary and exact compatibility token',
+  'docs/plans/NOUS_MASTER_PLAN.md': 'O1 disposition and dated exclusion record',
+  'docs/product/NOUS_LIVING_PRD.md': 'historical disposition and dated change log',
+  'docs/product/NOUS_DEFINITION_OF_DONE.md': 'D9 historical disposition and dated change log',
 };
 
 /**
@@ -73,7 +67,11 @@ function trackedFiles(): string[] {
     .filter(Boolean);
 }
 
-const DOC_FILES = trackedFiles().filter((rel) => DOC_GLOBS.test(rel) && rel.endsWith('.md'));
+const DOC_FILES = trackedFiles().filter((rel) => (
+  DOC_GLOBS.test(rel)
+  && rel.endsWith('.md')
+  && existsSync(join(ROOT, rel))
+));
 const SELF = 'architecture/src/__tests__/guards/legacy-branding-docs-removed.test.ts';
 
 test('the documentation guard scans a real population', () => {
@@ -105,26 +103,13 @@ test('only justified historical and compatibility documents name Omni', () => {
   );
 });
 
-test('the docs index names Omni only as a frozen-contract filename under history', () => {
-  // Narrower than the allowlist: the index earns its entry by pointing at the
-  // frozen file, so any Omni mention there that is not the filename or its
-  // history framing is prose that slipped back into the current surface.
-  const source = readFileSync(join(ROOT, 'docs/README.md'), 'utf8');
-  const mentions = source.split('\n').filter((line) => /omni/i.test(line));
-  for (const line of mentions) {
-    assert.match(
-      line,
-      /OMNI_EXPERIMENT_CONTRACT_V1\.md/,
-      `docs/README.md may name Omni only via the frozen contract filename: ${line.trim()}`,
-    );
-  }
-  assert.match(source, /Frozen history/, 'the frozen contract must be filed under a history heading');
-});
-
-test('the frozen Omni experiment contract is preserved, not cleaned', () => {
-  const frozen = 'docs/plans/contracts/OMNI_EXPERIMENT_CONTRACT_V1.md';
-  const source = readFileSync(join(ROOT, frozen), 'utf8');
-  assert.match(source, /omni/i, 'the frozen contract keeps its historical subject verbatim');
+test('the retired experiment contract is absent from the current documentation tree', () => {
+  assert.equal(
+    existsSync(join(ROOT, 'docs/plans/contracts/OMNI_EXPERIMENT_CONTRACT_V1.md')),
+    false,
+  );
+  assert.doesNotMatch(readFileSync(join(ROOT, 'docs/README.md'), 'utf8'), /omni/i);
+  assert.doesNotMatch(readFileSync(join(ROOT, 'docs/plans/contracts/NOUS_LIFECYCLE_CONTRACT_V1.md'), 'utf8'), /omni/i);
 });
 
 test('retained Omni prose states a deleted runtime, never a live optional worker', () => {
@@ -151,7 +136,6 @@ test('retained Omni prose states a deleted runtime, never a live optional worker
 test('documentation names no Omni runtime module path or entrypoint', () => {
   const offenders: string[] = [];
   for (const rel of DOC_FILES) {
-    if (rel === 'docs/plans/contracts/OMNI_EXPERIMENT_CONTRACT_V1.md') continue;
     const source = readFileSync(join(ROOT, rel), 'utf8');
     // A deleted module path in prose reads as a live file to any reader.
     if (/lib\/integrations\/omni/i.test(source)) offenders.push(`${rel}: omni module path`);
@@ -166,7 +150,7 @@ test('the omni-rewind compatibility scheme stays documented as fail-closed', () 
 });
 
 /**
- * Docs this guard owns. Plan history and frozen specs are deliberately out of
+ * Docs this guard owns. Plan history and dated records are deliberately out of
  * scope: `NOUS_MASTER_PLAN.md` records which commit integrated which slice, and
  * that is ancestry, not a version badge on the current product.
  */

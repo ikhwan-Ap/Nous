@@ -70,7 +70,7 @@ The current-status table below is a capability-level acceptance summary subordin
 | D6 — Memory, retention, and artifacts | `[x]` | Milestone continuity + reference-safe retention + payload janitor live |
 | D7 — Verified resume | `[x]` | Main-resume publish→project→SessionStart production path live; digest+token+dedup verified |
 | D8 — Graphify source lifecycle | `[~]` | Prepare/publication/reconcile/hint code + unit/PG tests exist; polyglot-profile acceptance and remaining D8 proof (capsule hint consumption, native/integrated gate) remain open |
-| D9 — Historical Omni disposition | `[~]` | The dormant runtime is deleted at `64bcdc5` with an absence guard, and the documentation cleanup is done and guarded by `legacy-branding-docs-removed.test.ts`; metadata-only v0.7.4 experiment evidence remains valid history, and the frozen v1 contract plus the fail-closed `omni-rewind://` pointer path are retained deliberately. The product-facing rebrand is **settled**: product, package name, and Git remote are all Nous, and `version-label-branding.test.ts` keeps the obsolete workspace-iteration labels off the current surface. The retained `hermes` checkout path and project slug are live bindings, not branding. Open: exactly two scans — evidence-corpus historical labelling, and the inbound-reference/settings reactivation scan |
+| D9 — Historical experiment disposition | `[~]` | The dormant runtime and its dedicated executable contract are deleted and guarded; metadata-only experiment evidence remains valid history, while the deprecated inbound `omni-rewind://` token is retained only to parse old ephemeral pointers and fail closed. The product-facing rebrand is **settled**: product, package name, and Git remote are all Nous, and `version-label-branding.test.ts` keeps the obsolete workspace-iteration labels off the current surface. The retained `hermes` checkout path and project slug are live bindings, not branding. Open: exactly two scans — evidence-corpus historical labelling, and the inbound-reference/settings reactivation scan |
 | D10 — Runtime and documentation coherence | `[~]` | [`docs/design/mockups/nous-product-workspace.html`](../design/mockups/nous-product-workspace.html) is the approved product UI target. The current React workspace is only partially aligned; mockup parity, current MCP necessity adjudication, and broader website/release acceptance remain open |
 | D11 — Final local acceptance | `[ ]` | UJI EKO production seams and exact recall pass, and `docs/plans/NOUS_MASTER_PLAN.md` is tracked as the single plan file; current-plan continuity, a genuine superseded control, the full context compiler (no task-capsule builder exists), and the remaining release gates are still open. No release gate has closed |
 | K0 — Knowledge foundation | `[x]` | Frozen v1 contracts, truthful evidence inspection, bounded receipt, atomic project-bound pointer+event promotion, exact replay/conflict rollback, zero-raw durable scan, and guarded isolated PostgreSQL proof passed; later artifact-identity and orientation-receipt migrations are integrated sub-slices, not K1–K4 acceptance |
@@ -117,11 +117,11 @@ All must remain true at every milestone.
 
 ## 5. Stable product — harness-neutral lifecycle with Claude Code reference proof
 
-The first complete product horizon is done when D1–D8 and D10–D11 close together. D9 records historical experiment disposition only: the Omni runtime is deleted, is not a target dependency, and its remaining historical evidence is never rewritten.
+The first complete product horizon is done when D1–D8 and D10–D11 close together. D9 records historical experiment disposition only: the retired runtime is deleted, is not a target dependency, and its remaining historical evidence is never rewritten.
 
 ### D1 — Contracts and public boundary
 
-- [ ] Lifecycle, host adapter, and artifact pointer contracts match executable schemas. The frozen Omni experiment contract is historical and is matched only by the retained record validator.
+- [ ] Lifecycle, host adapter, and artifact pointer contracts match executable schemas. The retired experiment has no current executable contract or validator.
 - [ ] Unknown versions, duplicate identities, invalid state transitions, unresolved evidence, and forbidden payloads fail closed.
 - [ ] Runtime exposes only the tools/modes that survive the source-backed MCP necessity audit; removed branded, legacy, duplicate, compatibility-only, and no-caller surfaces cannot re-enter through arguments or startup configuration.
 - [ ] Contract, catalog, policy, handler, documentation, and runtime counts stay derived from one current surface rather than a retained historical capability ledger; no particular count is required.
@@ -215,14 +215,14 @@ The first complete product horizon is done when D1–D8 and D10–D11 close toge
 
 **Proof:** prepare/publication/reconcile/capsule tests and isolated PostgreSQL publication.
 
-### D9 — Historical Omni disposition
+### D9 — Historical experiment disposition
 
 - [x] The experiment runtime is deleted at `64bcdc5` and excluded from target workers, hooks, MCP, context compilation/cache, token economy, acceptance, and production dependencies; `legacy-experiment-runtime-removed.test.ts` guards the banned identifiers and deleted paths.
-- [x] Safe cleanup removed obsolete **documentation** claims without running `omni init`, restoring triggers, or retaining raw attempt/SQLite data. The current-product wording is gone from the README, docs index, living architecture, context/cache spec, host adapter contract, and the governance skills; `legacy-branding-docs-removed.test.ts` holds the docs/skills surface to a justified historical/compatibility allowlist and rejects any prose that describes the runtime as an activatable worker. The retained `omni-rewind://` pointer scheme and frozen v1 contract are deliberate fail-closed/historical surfaces and were not cleanup targets.
+- [x] Safe cleanup removed obsolete **documentation and executable-contract** claims without running `omni init`, restoring triggers, or retaining raw attempt/SQLite data. The dead record validator, its tests, and the obsolete frozen contract document are deleted; `legacy-branding-docs-removed.test.ts` holds current docs to the bounded negative/history allowlist. The deprecated inbound `omni-rewind://` token remains only as a fail-closed compatibility parser and is not a production target.
 - [ ] Accepted metadata-only experiment evidence remains labelled historical and is not rewritten or presented as current product capability.
-- [ ] No inbound reference, settings path, or compatibility wrapper can reactivate Omni or treat its verdict as authority/PASS.
+- [ ] No inbound reference, settings path, or compatibility wrapper can reactivate the retired experiment runtime or treat its verdict as authority/PASS.
 
-**Remaining ceiling:** exactly two items. The evidence-corpus labelling check and the inbound-reference/settings reactivation scan are unverified here — the docs cleanup neither inspected the evidence corpus nor proved the settings surface. The product-facing rebrand is no longer part of this ceiling: the product, package name, and Git remote all read Nous, and the obsolete workspace-iteration labels were removed from the current surface at `3983abe` under `version-label-branding.test.ts`. The retained `omni-rewind://` scheme, the frozen contract, and the registered `hermes` slug/checkout path stay as compatibility and live bindings, and are not cleanup targets.
+**Remaining ceiling:** exactly two items. The evidence-corpus labelling check and the inbound-reference/settings reactivation scan are unverified here — the docs cleanup neither inspected the evidence corpus nor proved the settings surface. The product-facing rebrand is no longer part of this ceiling: the product, package name, and Git remote all read Nous, and the obsolete workspace-iteration labels were removed from the current surface at `3983abe` under `version-label-branding.test.ts`. The deprecated inbound `omni-rewind://` token and the registered `hermes` slug/checkout path stay as compatibility and live bindings; the dead experiment contract is deleted.
 
 **Proof:** caller/reference/settings scan, removal regression, historical-evidence link check, and zero-raw durable-store assertions.
 

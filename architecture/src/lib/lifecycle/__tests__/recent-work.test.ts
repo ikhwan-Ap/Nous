@@ -292,7 +292,7 @@ test('recent-work: validates evidence pointers with validatePointer and caps cou
         { uri: 'https://evil.com/leak', trust: 'artifact', freshness: 'current', durable: true, maySupportCurrentState: true },
         // Hostile pointer: invalid trust
         { uri: 'artifact://report-3', trust: 'untrusted_custom', freshness: 'current', durable: true, maySupportCurrentState: true },
-        // Hostile pointer: omni-rewind cannot be durable
+        // Hostile pointer: the inbound legacy rewind scheme cannot be durable
         { uri: 'omni-rewind://state-1', trust: 'ephemeral', freshness: 'current', durable: true, maySupportCurrentState: false },
         // Valid pointers for cap testing (repeat 10 valid items)
         ...Array.from({ length: 10 }, (_, i) => ({

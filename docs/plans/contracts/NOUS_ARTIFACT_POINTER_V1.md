@@ -46,9 +46,9 @@ git://<revision>
 
 Example: `git://a1b2c3d4e5f6`
 
-### Omni rewind pointer (`omni-rewind://`)
+### Legacy rewind pointer (`omni-rewind://`)
 
-Ephemeral reference to temporary Omni raw output.
+Deprecated inbound compatibility token for an ephemeral pointer emitted by a retired experiment. New producers must not create it.
 
 ```
 omni-rewind://<run-id>/<sequence>
@@ -100,7 +100,7 @@ projects/<slug>/
   runtime/evidence/
     executor/              -- bounded executor evidence
     tool-outputs/          -- bounded tool captures
-    omni-rewind-pointers/  -- temporary rewind handles
+    legacy-rewind-pointers/  -- temporary inbound-compatibility handles
 ```
 
 ### What not to write
