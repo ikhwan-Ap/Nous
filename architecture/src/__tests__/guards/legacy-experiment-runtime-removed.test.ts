@@ -89,6 +89,8 @@ const ALLOWED_OMNI_SOURCE_RESIDUALS = [
   // Negative guard over the docs/skills surface; names the brand as its subject.
   'architecture/src/__tests__/guards/legacy-branding-docs-removed.test.ts',
   'architecture/src/__tests__/guards/legacy-conversational-runtime-removed.test.ts',
+  // The D9 evidence-labelling and reactivation scan; names the brand as its subject.
+  'architecture/src/__tests__/guards/legacy-experiment-evidence-and-reactivation.test.ts',
   'architecture/src/__tests__/guards/legacy-experiment-runtime-removed.test.ts',
   'architecture/src/lib/lifecycle/__tests__/lifecycle-achievement.test.ts',
   'architecture/src/lib/lifecycle/__tests__/lifecycle-contracts.test.ts',
