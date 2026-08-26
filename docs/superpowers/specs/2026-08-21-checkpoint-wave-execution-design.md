@@ -58,6 +58,22 @@ Each implementation capsule declares:
 
 A worker may not broaden its write scope. A missing shared contract becomes a bounded contract-delta proposal to the integration branch; it is never patched independently in several worktrees.
 
+### Exact-base worktree preflight
+
+Every executable capsule runs the read-only preflight before its first RED/edit and again at handoff:
+
+```text
+node scripts/worktree-preflight.mjs \
+  --wave <wave.md> --capsule <capsule-id> \
+  --authority-repo <integration-checkout> --authority-ref <recorded-authority-ref> \
+  --worktree <candidate-worktree> --mode <pre-edit|handoff> \
+  [--gate <name=pass|fail|skipped>]...
+```
+
+`pre-edit` requires the authority ref, wave checkpoint, capsule base, and candidate `HEAD` to be the same full SHA, verifies that the candidate shares the authority repository, and rejects any dirty path. It reports a mismatch but never checks out, merges, resets, rebases, switches, or otherwise moves the worktree. The safe response to a stale pinned worktree is to create a fresh worktree at the recorded checkpoint, or use a clean coordinator-owned workspace already at that checkpoint.
+
+`handoff` requires `HEAD` to descend from the checkpoint, combines committed paths in `checkpoint..HEAD` with current dirty/untracked paths, and rejects every path outside the capsule's normalized `ownedPaths`. Its JSON report records base, authority, head, changed paths, and closed gate statuses for the coordinator; the report is transfer metadata, not acceptance evidence by itself.
+
 ### Lane eligibility
 
 Eligibility is mechanical, not editorial. Each capsule carries a stable `laneId` naming the master-plan lane it implements (for example `G2`, `F1`, `E1`), and `prerequisiteLaneIds`, the exact lane IDs that must already be accepted. Lane IDs are the master plan's own lane identifiers, so a validator can compare them without interpreting prose.
