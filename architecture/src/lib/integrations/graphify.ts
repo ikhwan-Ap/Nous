@@ -1173,7 +1173,18 @@ export function generateGraphifyNotes(
     for (const [k, v] of Object.entries(node)) {
       if (typeof v === 'string') entry[k] = v;
     }
-    const kind = (node.kind || node.type || node.group || 'other').toString().toLowerCase();
+    // Same producer precedence the read boundary uses (summarizeNode /
+    // graphifyViewDto): `node_type` is the specific ontology type and outranks
+    // `file_type`, the coarse corpus classification; `kind`/`type`/`group` are
+    // legacy 0.8.x names kept so graphs already on disk still classify. Without
+    // the producer names, every current node falls into `other` and the notes
+    // tree comes back empty with all-zero counts.
+    const kind = (nodeStringField(node, 'node_type')
+      || nodeStringField(node, 'file_type')
+      || nodeStringField(node, 'kind')
+      || nodeStringField(node, 'type')
+      || nodeStringField(node, 'group')
+      || 'other').toLowerCase();
     if (kind.includes('module') || kind.includes('page')) byType.module.push(entry);
     else if (kind.includes('route') || kind.includes('endpoint') || kind.includes('api')) byType.route.push(entry);
     else if (kind.includes('component') || kind.includes('ui') || kind.includes('view')) byType.component.push(entry);
