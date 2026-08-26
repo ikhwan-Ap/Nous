@@ -74,3 +74,55 @@ test('ad-hoc artifact copy replaces its own files instead of cleaning the destin
   const body = copyFn.slice(0, copyFn.indexOf('\n}\n'));
   assert.doesNotMatch(body, /rmSync\(toDir/, 'copyGraphifyArtifacts must not wipe the lifecycle-owned destination');
 });
+
+test('ad-hoc build refuses invalid project identity before any runtime or staging write', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'graphify-build-badslug-'));
+  const nousRoot = join(workspace, 'nous');
+  const app = join(workspace, 'app');
+  mkdirSync(app, { recursive: true });
+  writeFileSync(join(app, 'a.ts'), 'export const a = 1;\n');
+
+  // A missing GRAPHIFY_BIN would produce a spawn/ENOENT error if validation were
+  // reached after CLI invocation. Slug refusal must happen first and create no
+  // projects/<laundered-slug>/runtime or staging tree.
+  const previousBin = process.env.GRAPHIFY_BIN;
+  process.env.GRAPHIFY_BIN = join(workspace, 'must-not-run-graphify');
+  try {
+    for (const bad of ['has space', '../escape', '..\\escape']) {
+      await assert.rejects(
+        runGraphifyBuild(nousRoot, app, bad, 100),
+        /invalid slug/i,
+        `slug "${bad}" must refuse before build side effects`,
+      );
+      assert.equal(existsSync(join(nousRoot, 'projects')), false,
+        `slug "${bad}" created a runtime or staging tree`);
+    }
+  } finally {
+    if (previousBin === undefined) delete process.env.GRAPHIFY_BIN;
+    else process.env.GRAPHIFY_BIN = previousBin;
+  }
+});
+
+test('ad-hoc build normalizes a valid slug once and returns the validated identity', async () => {
+  const cliRoot = resolveNousRootWithCli();
+  const workspace = mkdtempSync(join(tmpdir(), 'graphify-build-trimmed-slug-'));
+  const nousRoot = join(workspace, 'nous');
+  const app = join(workspace, 'app');
+  mkdirSync(app, { recursive: true });
+  writeFileSync(join(app, 'a.ts'), 'export const a = 1;\n');
+
+  const previousNousRoot = process.env.NOUS_ROOT;
+  process.env.NOUS_ROOT = cliRoot;
+  try {
+    const result = await runGraphifyBuild(nousRoot, app, '  App_v2-beta  ', 300000);
+    const expected = join(nousRoot, 'projects', 'App_v2-beta', 'runtime', 'graphify');
+    assert.equal(result.slug, 'App_v2-beta');
+    assert.equal(result.runtimePath, expected);
+    assert.equal(existsSync(join(expected, 'graph.json')), true);
+    // Raw whitespace must never become a second runtime identity.
+    assert.equal(existsSync(join(nousRoot, 'projects', '  App_v2-beta  ')), false);
+  } finally {
+    if (previousNousRoot === undefined) delete process.env.NOUS_ROOT;
+    else process.env.NOUS_ROOT = previousNousRoot;
+  }
+});
