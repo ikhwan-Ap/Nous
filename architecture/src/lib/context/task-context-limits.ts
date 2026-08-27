@@ -38,7 +38,7 @@
 // ---------------------------------------------------------------------------
 
 /** The ratified priority ladder, most authoritative first. */
-export const TASK_PRIORITIES = ['P0', 'P1', 'P2', 'P3', 'P4', 'P5', 'P6'] as const;
+export const TASK_PRIORITIES = Object.freeze(['P0', 'P1', 'P2', 'P3', 'P4', 'P5', 'P6'] as const);
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 
 /**
@@ -46,7 +46,7 @@ export type TaskPriority = (typeof TASK_PRIORITIES)[number];
  * stop conditions, active safety/governing decisions, exact knowledge, and
  * known conflict/drift.
  */
-export const TASK_MANDATORY_PRIORITIES = ['P0', 'P1', 'P2'] as const;
+export const TASK_MANDATORY_PRIORITIES = Object.freeze(['P0', 'P1', 'P2'] as const);
 export type TaskMandatoryPriority = (typeof TASK_MANDATORY_PRIORITIES)[number];
 
 /**
@@ -54,13 +54,13 @@ export type TaskMandatoryPriority = (typeof TASK_MANDATORY_PRIORITIES)[number];
  * hints, then checkpoint continuity, then evidence freshness. Least
  * authoritative leaves first.
  */
-export const TASK_OPTIONAL_DROP_ORDER = ['P6', 'P5', 'P4', 'P3'] as const;
+export const TASK_OPTIONAL_DROP_ORDER = Object.freeze(['P6', 'P5', 'P4', 'P3'] as const);
 
 /**
  * The authority classes, preserved rather than flattened into one confident
  * narrative. Order is authority order, used as sort key.
  */
-export const TASK_AUTHORITY_CLASSES = [
+export const TASK_AUTHORITY_CLASSES = Object.freeze([
   'lifecycle_state',
   'decision',
   'normative_knowledge',
@@ -69,13 +69,13 @@ export const TASK_AUTHORITY_CLASSES = [
   'implementation_observation',
   'checkpoint_continuity',
   'graphify_hint',
-] as const;
+] as const);
 export type TaskAuthorityClass = (typeof TASK_AUTHORITY_CLASSES)[number];
 
 /**
  * Why a record was included. Closed identifier vocabulary, never free-form text.
  */
-export const TASK_INCLUSION_REASONS = [
+export const TASK_INCLUSION_REASONS = Object.freeze([
   'active_task',
   'acceptance_criterion',
   'blocker',
@@ -91,13 +91,13 @@ export const TASK_INCLUSION_REASONS = [
   'checkpoint_continuity',
   'structural_hint',
   'related_context',
-] as const;
+] as const);
 export type TaskInclusionReason = (typeof TASK_INCLUSION_REASONS)[number];
 
 /**
  * Explicit warning/state flags — how we represent degradation without silence.
  */
-export const TASK_STATES = ['current', 'stale', 'unavailable', 'conflicted'] as const;
+export const TASK_STATES = Object.freeze(['current', 'stale', 'unavailable', 'conflicted'] as const);
 export type TaskState = (typeof TASK_STATES)[number];
 
 // ---------------------------------------------------------------------------
@@ -172,7 +172,7 @@ export const TASK_TOKEN_BYTES_PER_TOKEN = 1;
  * bodies, arbitrary file bodies, secrets/tokens/credentials, unrestricted paths,
  * model/provider identity.
  */
-export const TASK_RECORD_KEYS = [
+export const TASK_RECORD_KEYS = Object.freeze([
   'projectId',
   'recordId',
   'version',
@@ -182,7 +182,7 @@ export const TASK_RECORD_KEYS = [
   'inclusionReasons',
   'state',
   'maySupportPass',
-] as const;
+] as const);
 export type TaskRecordKey = (typeof TASK_RECORD_KEYS)[number];
 
 /**
