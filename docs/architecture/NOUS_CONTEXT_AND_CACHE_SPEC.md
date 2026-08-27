@@ -1,7 +1,7 @@
 # Nous — Context and Cache Specification
 
 - **Status:** Ratified product/architecture specification; implementation and integrated acceptance pending (post-stable context compilation, cache, and graph publication)
-- **Updated:** 2026-08-20
+- **Updated:** 2026-08-27
 - **Owner:** Nous context compilation, token budgeting, compilation cache, and Graphify structural indexing
 - **Depends on:** `NOUS_LIVING_PRD.md`, `NOUS_MULTI_PROJECT_CONTINUITY.md`, `NOUS_EVIDENCE_SPEC.md`, `NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`, PostgreSQL lifecycle authority
 - **Inputs:** Active project binding, task/checkpoint definitions, governing decisions, current project knowledge, evidence metadata, Graphify structural indices
@@ -55,6 +55,36 @@ For the same validated input authority and compiler/renderer/limits versions, se
 Compiled identity is SHA-256 over project/binding generation, purpose, task/checkpoint/capsule identity, sorted selected record IDs/versions/digests and inclusion reasons, source-state/dependency digest, compiler/renderer version, and limits profile. Identical identity may reuse a project-, purpose-, and generation-scoped cache; any dependency/version/generation change produces a new key. Cache is disposable acceleration, never authority, and contains no raw prompt/transcript/source/evidence body or secret. Detailed cache storage/eviction/publication is discussed and frozen separately before implementation.
 
 Budgets use hard byte/character bounds plus a conservative model-neutral token estimate. Nous does not depend on a selected model tokenizer or context window; Claude Code/host remains authority for actual capacity. Adapters may map a host capacity profile but cannot alter selection/authority law. Exact budgets are benchmarked rather than treated as semantic truth.
+
+### 1.1 Frozen task-purpose limits profile
+
+The first `task` compiler implementation consumes this frozen metadata-only profile:
+
+| Limit | Frozen value | Derivation |
+|---|---:|---|
+| input records | 384 | largest synthetic family is 320 records; 64-record (20%) bounded headroom |
+| inclusion reasons per record | 16 | closed vocabulary has 15 members; cap permits the complete vocabulary but bounds repetition |
+| minimum configurable bytes/chars | 4,096 each | comfortably exceeds the 3,051-byte small/typical mandatory floor while remaining a meaningful lower bound |
+| default serialized bytes/chars | 100,000 each | largest measured envelope is 84,640 bytes, leaving 15,360 bytes (18.1%) headroom; largest mandatory floor is 58,550 bytes |
+| absolute bytes/chars ceiling | 262,144 each | bounded 256KiB policy ceiling, not an observed fixture requirement; raising it requires a new measured profile |
+| token ceiling estimate | `utf8Bytes` | deliberately loose one-token-per-byte ceiling; larger divisors are tokenizer-specific averages and can undercount |
+
+Calibration serializes the exact closed record surface (`projectId`, `recordId`, `version`, `digest`, priority, authority class, closed inclusion reasons, state, and optional `maySupportPass`) in fixed property order. It measures one combined JSON-array envelope rather than summing independently framed mandatory and optional arrays. UTF-8 bytes and JavaScript character counts are measured independently so multibyte metadata fails either hard bound honestly. P0–P2 are mandatory; constrained selection removes whole optional tiers in the fixed order P6 → P5 → P4 → P3. If the post-drop mandatory selection exceeds either supplied bound, compilation must return `context_overflow` with no truncated executable body.
+
+The synthetic fixture calibration is:
+
+| Family | Records (mandatory/optional) | Mandatory bytes | Total bytes | Token ceiling |
+|---|---:|---:|---:|---:|
+| small/typical | 17 (12/5) | 3,051 | 4,371 | 4,371 |
+| large | 300 (121/179) | 30,864 | 78,132 | 78,132 |
+| mandatory-heavy | 233 (225/8) | 58,550 | 60,622 | 60,622 |
+| optional-heavy | 320 (10/310) | 2,550 | 84,640 | 84,640 |
+| drift/conflict | 46 (40/6) | 10,418 | 12,068 | 12,068 |
+| scope-heavy | 137 (137/0) | 34,714 | 34,714 | 34,714 |
+| Graphify-hint-heavy | 208 (8/200) | 2,036 | 56,726 | 56,726 |
+| degraded/truncated | 60 (20/40) | 5,168 | 15,528 | 15,528 |
+
+This calibration freezes Task #479's deterministic limits law only. It is synthetic metadata evidence, contains no raw prompt/source/evidence body, and does **not** satisfy K4's later representative real-project corpus, quality/recall/latency/cost, activation-threshold, or default-on proof. The profile module is not a compiler, cache, expansion implementation, caller, or replacement for the deleted task-capsule builder.
 
 Durable capsules contain only bounded typed canonical statements and identities/versions/digests, criteria, decisions, metadata, scope, blockers, and next action. Raw PRD/source sections, test output, prompts/transcripts, stdout/stderr, arbitrary file bodies, and secrets remain absent. Exact pointers/symbols let Claude Code transiently read current bodies through native permissioned tools.
 
