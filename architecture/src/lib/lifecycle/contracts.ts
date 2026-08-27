@@ -569,6 +569,12 @@ export type CanonicalHostExecution = {
   sessionId: string;
   executionId: string;
   taskId: string;
+  taskContextIdentity?: {
+    capsuleId: string;
+    capsuleDigest: string;
+    capsuleGeneration: number;
+    dependencyDigest: string;
+  };
   state: 'admitted' | 'running' | 'terminal';
 };
 

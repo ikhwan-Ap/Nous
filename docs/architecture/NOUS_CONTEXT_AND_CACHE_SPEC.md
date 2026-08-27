@@ -1,6 +1,6 @@
 # Nous — Context and Cache Specification
 
-- **Status:** Ratified product/architecture specification; pure task/expansion compilers and the bounded cache library, migration, and guarded acceptance are integrated through `1c7223c`; production context resolution/delivery, cache activation/eviction, and parent acceptance remain pending
+- **Status:** Ratified product/architecture specification; pure task/expansion compilers and bounded cache library/migration/acceptance are integrated. Canonical host resolution plus default-off mandatory task composition now reach a revalidated metadata-only start intent; live host delivery, cache activation/eviction, expansion delivery, and parent acceptance remain pending
 - **Updated:** 2026-08-28
 - **Owner:** Nous context compilation, token budgeting, compilation cache, and Graphify structural indexing
 - **Depends on:** `NOUS_LIVING_PRD.md`, `NOUS_MULTI_PROJECT_CONTINUITY.md`, `NOUS_EVIDENCE_SPEC.md`, `NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`, PostgreSQL lifecycle authority

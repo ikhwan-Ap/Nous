@@ -125,6 +125,26 @@ test('caller order cannot change the compiled capsule digest', async () => {
   assert.deepEqual(first, second);
 });
 
+test('enabled invalid host identity refuses before snapshot I/O', async () => {
+  for (const invalid of [
+    { capsuleId: '' },
+    { capsuleGeneration: 0 },
+    { capsuleGeneration: 2_147_483_648 },
+    { dependencyDigest: 'not-a-digest' },
+  ]) {
+    const calls: unknown[] = [];
+    const projected = await composeMandatoryTaskProjection(
+      { ...input(), ...invalid },
+      {
+        env: { NOUS_MANDATORY_CONTEXT_TASK_ENABLED: 'true' },
+        resolveSnapshot: resolver(snapshot(), calls),
+      },
+    );
+    assert.equal(projected, false);
+    assert.deepEqual(calls, []);
+  }
+});
+
 test('enabled resolver or mandatory-context refusal fails closed', async () => {
   const cases = [
     { ok: false, error: 'mandatory_context_resolution_failed' },

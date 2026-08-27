@@ -98,6 +98,12 @@ test('resolves a dispatched execution of the active submission as admitted canon
       sessionId: 'session-server-owned',
       executionId: 'execution-1',
       taskId: 'task-1',
+      taskContextIdentity: {
+        capsuleId: 'capsule-task-1',
+        capsuleDigest: 'a'.repeat(64),
+        capsuleGeneration: 1,
+        dependencyDigest: 'b'.repeat(64),
+      },
       state: 'admitted',
     },
   });
@@ -191,6 +197,26 @@ test('reports unknown_execution for unregistered, superseded, or malformed ident
     found: false,
     reason: 'unknown_execution',
   });
+
+  for (const malformed of [
+    { capsule_id: null },
+    { capsule_digest: null },
+    { capsule_digest: 'A'.repeat(64) },
+    { capsule_generation: null },
+    { capsule_generation: 0 },
+    { capsule_generation: '1' },
+    { dependency_digest: null },
+    { dependency_digest: 'not-a-digest' },
+  ]) {
+    const resolver = createCanonicalExecutionResolver({
+      sessionId: 'session-server-owned',
+      client: client([{ ...storedRow, ...malformed }]),
+    });
+    assert.deepEqual(await resolver('nous', 'execution-1'), {
+      found: false,
+      reason: 'unknown_execution',
+    });
+  }
 });
 
 test('fails closed without leaking database errors to the control seam', async () => {

@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { EventPersistResult } from '../../events/types.js';
 import type { LifecycleEventEnvelope } from '../../lifecycle/contracts.js';
+import { compileTaskContext } from '../../context/task-context-compiler.js';
 import {
   createHostControlService,
   type CanonicalExecutionResolution,
@@ -30,7 +31,43 @@ const canonical = {
   sessionId: 'session-server-owned',
   executionId: 'execution-1',
   taskId: 'task-1',
+  taskContextIdentity: {
+    capsuleId: 'capsule-task-1',
+    capsuleDigest: 'a'.repeat(64),
+    capsuleGeneration: 1,
+    dependencyDigest: 'b'.repeat(64),
+  },
   state: 'admitted' as const,
+};
+
+const compiledTaskContext = compileTaskContext({
+  projectId: canonical.projectId,
+  taskId: canonical.taskId,
+  capsuleId: canonical.taskContextIdentity.capsuleId,
+  capsuleGeneration: canonical.taskContextIdentity.capsuleGeneration,
+  dependencyDigest: canonical.taskContextIdentity.dependencyDigest,
+  sourceStateDigest: `sha256:${'c'.repeat(64)}`,
+  records: [
+    ['task-1', 'active_task', '1'],
+    ['task-1.acceptance', 'acceptance_criterion', '2'],
+    ['task-1.scope', 'scope_bound', '3'],
+    ['task-1.stop', 'stop_condition', '4'],
+  ].map(([recordId, reason, seed]) => ({
+    projectId: canonical.projectId,
+    recordId,
+    version: 1,
+    digest: seed.repeat(64),
+    priority: 'P0' as const,
+    authorityClass: 'lifecycle_state' as const,
+    inclusionReasons: [reason] as ['active_task' | 'acceptance_criterion' | 'scope_bound' | 'stop_condition'],
+    state: 'current' as const,
+  })),
+});
+if (!compiledTaskContext.ok) throw new Error('test task context must compile');
+const taskContext = {
+  contractVersion: 'context_mandatory_task_projection/v1' as const,
+  watermark: '42',
+  compiled: compiledTaskContext.value,
 };
 
 function resolver(
@@ -131,10 +168,142 @@ test('hands the host-owned delivery canonical identity only, never a prompt or h
   });
 });
 
-test('builds no intent for identity that is not canonical', () => {
+test('builds a v2 intent with exact bounded task context and no host configuration', () => {
+  const intent = buildClaudeStartIntent({ ...canonical, taskContext });
+  assert.deepEqual(intent, {
+    schemaVersion: '2',
+    projectId: canonical.projectId,
+    sessionId: canonical.sessionId,
+    executionId: canonical.executionId,
+    taskId: canonical.taskId,
+    hostCapsuleDigest: canonical.taskContextIdentity.capsuleDigest,
+    taskContext,
+  });
+  const serialized = JSON.stringify(intent);
+  for (const forbidden of ['prompt', 'model', 'provider', 'command', 'executable', 'cwd', 'worktree', 'apiKey', 'token', 'secret']) {
+    assert.doesNotMatch(serialized, new RegExp(`"${forbidden}"`, 'i'));
+  }
+});
+
+test('accepts valid compiler output whose selected records merged duplicate input identity', () => {
+  const merged = compileTaskContext({
+    projectId: canonical.projectId,
+    taskId: canonical.taskId,
+    capsuleId: canonical.taskContextIdentity.capsuleId,
+    capsuleGeneration: canonical.taskContextIdentity.capsuleGeneration,
+    dependencyDigest: canonical.taskContextIdentity.dependencyDigest,
+    sourceStateDigest: `sha256:${'c'.repeat(64)}`,
+    records: [
+      ...taskContext.compiled.records,
+      { ...taskContext.compiled.records[1] },
+    ],
+  });
+  assert.equal(merged.ok, true);
+  if (!merged.ok) return;
+  assert.equal(merged.value.consideredCount, 5);
+  assert.equal(merged.value.uniqueCount, 4);
+  assert.notEqual(buildClaudeStartIntent({
+    ...canonical,
+    taskContext: { ...taskContext, compiled: merged.value },
+  }), null);
+});
+
+test('hostile task projection fails closed without getter escape or TOCTOU delivery', async () => {
+  const deliveries: unknown[] = [];
+  const adapter = createClaudeHostControlAdapter({
+    deliverStartIntent: async (intent) => { deliveries.push(intent); return { status: 'delivered' }; },
+  });
+  const throwing = { ...taskContext } as Record<string, unknown>;
+  Object.defineProperty(throwing, 'compiled', { enumerable: true, get: () => { throw new Error('private detail'); } });
+  assert.deepEqual(await adapter.start({ ...canonical, taskContext: throwing as never }), { status: 'rejected' });
+  assert.equal(deliveries.length, 0);
+
+  const hostileDescriptor = new Proxy({ ...taskContext }, {
+    getOwnPropertyDescriptor: () => { throw new Error('private trap detail'); },
+  });
+  assert.deepEqual(
+    await adapter.start({ ...canonical, taskContext: hostileDescriptor as never }),
+    { status: 'rejected' },
+  );
+  assert.equal(deliveries.length, 0);
+
+  let reads = 0;
+  const changing = { ...taskContext } as Record<string, unknown>;
+  Object.defineProperty(changing, 'watermark', {
+    enumerable: true,
+    get: () => (++reads === 1 ? '42' : '999999999'),
+  });
+  assert.deepEqual(await adapter.start({ ...canonical, taskContext: changing as never }), { status: 'started' });
+  assert.equal(reads, 1);
+  assert.equal((deliveries[0] as any).taskContext.watermark, '42');
+});
+
+test('rejects altered compiled metadata even when digest-bearing records remain authentic', () => {
+  const altered = {
+    ...taskContext.compiled,
+    compilerVersion: 'HOSTILE-model=opus',
+    droppedUnavailableCount: 'private prompt body',
+    droppedOptionalPriorities: ['P0 SECRET'],
+  };
+  assert.equal(buildClaudeStartIntent({
+    ...canonical,
+    taskContext: { ...taskContext, compiled: altered as never },
+  }), null);
+});
+
+test('rejects malformed host-attested capsule digest at the last outbound gate', () => {
+  for (const capsuleDigest of [
+    'private prompt body',
+    { toString: () => 'a'.repeat(64), privateBody: 'private prompt body' },
+    ['a'.repeat(64)],
+  ]) {
+    assert.equal(buildClaudeStartIntent({
+      ...canonical,
+      taskContextIdentity: {
+        ...canonical.taskContextIdentity,
+        capsuleDigest: capsuleDigest as never,
+      },
+      taskContext,
+    }), null);
+  }
+});
+
+test('rejects non-integer compiler accounting before outbound delivery', () => {
+  for (const consideredCount of [
+    'private prompt body',
+    { leaked: 'stdout body' },
+    Number.NaN,
+    1e308,
+  ]) {
+    assert.equal(buildClaudeStartIntent({
+      ...canonical,
+      taskContext: {
+        ...taskContext,
+        compiled: { ...taskContext.compiled, consideredCount } as never,
+      },
+    }), null);
+  }
+});
+
+test('builds no intent for identity or task context that is not canonical', () => {
   assert.equal(buildClaudeStartIntent({ ...canonical, taskId: 'not a valid id' }), null);
   assert.equal(buildClaudeStartIntent({ ...canonical, executionId: '' }), null);
   assert.notEqual(buildClaudeStartIntent(canonical), null);
+  assert.equal(buildClaudeStartIntent({
+    ...canonical,
+    taskContext: { ...taskContext, watermark: '-1' },
+  }), null);
+  assert.equal(buildClaudeStartIntent({
+    ...canonical,
+    taskContext: {
+      ...taskContext,
+      compiled: { ...taskContext.compiled, projectId: 'other-project' },
+    },
+  }), null);
+  assert.equal(buildClaudeStartIntent({
+    ...canonical,
+    taskContext: { ...taskContext, prompt: 'private prompt' },
+  } as never), null);
 });
 
 test('maps canonical execution state to bounded start outcomes without redelivering', async () => {

@@ -110,6 +110,15 @@ export function createCanonicalExecutionResolver(
     // The persistence validator is the single authority on what a stored
     // identity row may look like; a row failing it is corrupt, not admitted.
     if (!validateStoredExecutionIdentity(identity).ok) return unknown;
+    // Runtime validation above establishes these exact primitive shapes. Build a
+    // typed copy rather than casting the untrusted row through the boundary.
+    const validatedIdentity = {
+      executionId: identity.executionId,
+      capsuleId: identity.capsuleId as string,
+      capsuleDigest: identity.capsuleDigest as string,
+      capsuleGeneration: identity.capsuleGeneration as number,
+      dependencyDigest: identity.dependencyDigest as string,
+    };
 
     const storedProjectId = typeof row.project_id === 'string' ? row.project_id : '';
     const taskId = typeof row.task_id === 'string' ? row.task_id : '';
@@ -121,8 +130,14 @@ export function createCanonicalExecutionResolver(
       execution: {
         projectId: storedProjectId,
         sessionId,
-        executionId: identity.executionId,
+        executionId: validatedIdentity.executionId,
         taskId,
+        taskContextIdentity: {
+          capsuleId: validatedIdentity.capsuleId,
+          capsuleDigest: validatedIdentity.capsuleDigest,
+          capsuleGeneration: validatedIdentity.capsuleGeneration,
+          dependencyDigest: validatedIdentity.dependencyDigest,
+        },
         // `dispatched` is the only persisted state, and it means the host has
         // admitted the work. Live running/terminal state belongs to the host
         // adapter, which reports it through control results and typed events.
