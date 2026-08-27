@@ -36,16 +36,21 @@ function okView(result: ReturnType<typeof graphifyViewDto>) {
 // --- (A) unsupported GRAPH_TREE.html product residue is gone -------------------
 
 test('graphify integration carries no unsupported GRAPH_TREE html generation or probes', () => {
-  const source = readFileSync(join(integrationsDir, '..', 'graphify.ts'), 'utf8');
+  // The decomposition moved view/MCP/notes implementation into siblings, so the
+  // residue scan covers the facade AND every module it is composed of: a probe
+  // reintroduced in any one of them is the same regression.
+  const sources = ['graphify.ts', 'graphify-artifacts.ts', 'graphify-view.ts', 'graphify-mcp.ts', 'graphify-notes.ts']
+    .map((f) => readFileSync(join(integrationsDir, '..', f), 'utf8'))
+    .join('\n');
   // The pinned CLI's `tree` command takes <node> and has no --output/--root/--label,
   // so the old HTML invocation could only ever fail into a swallowed catch.
-  assert.doesNotMatch(source, /GRAPH_TREE\.html/, 'GRAPH_TREE.html probes must be removed');
-  assert.doesNotMatch(source, /treeHtml/, 'treeHtml must be removed from status and build results');
-  assert.doesNotMatch(source, /treePath|treeExists/, 'tree artifact paths must be removed');
-  assert.doesNotMatch(source, /'tree'/, 'unsupported tree CLI invocation must be removed');
+  assert.doesNotMatch(sources, /GRAPH_TREE\.html/, 'GRAPH_TREE.html probes must be removed');
+  assert.doesNotMatch(sources, /treeHtml/, 'treeHtml must be removed from status and build results');
+  assert.doesNotMatch(sources, /treePath|treeExists/, 'tree artifact paths must be removed');
+  assert.doesNotMatch(sources, /'tree'/, 'unsupported tree CLI invocation must be removed');
   // graph.json / report behavior is preserved.
-  assert.match(source, /GRAPH_REPORT\.md/);
-  assert.match(source, /reportExists/);
+  assert.match(sources, /GRAPH_REPORT\.md/);
+  assert.match(sources, /reportExists/);
 });
 
 // --- (B) view DTO: source, state, digest, freshness ----------------------------
@@ -716,6 +721,26 @@ test('the community list is itself bounded and discloses its own truncation', ()
   // Deterministic selection: largest first, ties broken by id.
   const ids = view.communities.items.map((c) => c.id);
   assert.deepEqual(ids, [...ids].sort((a, b) => a - b), 'equal-sized communities are ordered by id');
+});
+
+test('omitted membership counts communities beyond the emitted community list cap', () => {
+  const total = GRAPHIFY_VIEW_MAX_NODES + 50;
+  const nodes = Array.from({ length: total }, (_, index) => ({
+    id: `src/f${String(index).padStart(4, '0')}.ts`,
+    label: `f${index}`,
+    file_type: 'code',
+    source_file: `src/f${String(index).padStart(4, '0')}.ts`,
+    community: index,
+  }));
+  const root = tempRoot('communities-omitted-beyond-list');
+  writeGraph(root, 'nous', JSON.stringify({ nodes, links: [] }));
+  const view = okView(graphifyViewDto(root, 'nous'));
+
+  assert.equal(view.communities.items.length, GRAPHIFY_VIEW_MAX_COMMUNITIES);
+  assert.equal(view.truncated.nodes, 50);
+  assert.equal(view.communities.omitted, 50,
+    'omitted membership must include communities excluded from the bounded list');
+  assert.equal(view.communities.membershipComplete, false);
 });
 
 test('community labels are bounded scalars and hostile labels are refused, not rendered', () => {
