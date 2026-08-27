@@ -125,7 +125,7 @@ const DEFAULT_DEPS: LifecycleWorkerDeps = {
   resolveKnowledgeOverview: resolveOrientationKnowledgeOverview,
   composeMandatoryOrientation: composeMandatoryOrientationProjection,
 };
-const LANES: LifecycleWorkerLane[] = [
+export const LANES: LifecycleWorkerLane[] = [
   'projection',
   'invalidation',
   'workspace_projection',
@@ -160,6 +160,290 @@ const LANES: LifecycleWorkerLane[] = [
   // self-correcting on the next cycle.
   'knowledge_reconciliation',
 ];
+
+/** Exhaustive typed lane-handler registry. Source-of-truth boundary for #472. */
+type LaneHandler = (deps: LifecycleWorkerDeps, input: {
+  databaseUrl: string;
+  nousRoot: string;
+  projectId: string;
+  registeredProjectSlug: string;
+  limit: number;
+}) => Promise<LifecycleWorkerLaneResult>;
+
+const LANE_HANDLERS: Record<LifecycleWorkerLane, LaneHandler> = {
+  projection: async (deps, input) => {
+    const result = await deps.projectLifecycle({
+      databaseUrl: input.databaseUrl,
+      limit: input.limit,
+    });
+    // A lane holding behind an unsettled watermark does zero work, exactly
+    // like an idle one. Surface `halted` so an operator can tell "nothing
+    // to do" from "waiting on commit visibility".
+    return {
+      lane: 'projection',
+      status: result.ok ? 'ok' : 'failed',
+      workUnits: result.ok ? result.eventsProcessed : 0,
+      ...(result.ok && result.halted ? { halted: true } : {}),
+    };
+  },
+  invalidation: async (deps, input) => {
+    const result = await deps.projectInvalidations({
+      projectId: input.projectId,
+      databaseUrl: input.databaseUrl,
+      limit: input.limit,
+    });
+    // Quarantined events are dead-lettered, not applied. Reporting only
+    // `ok` + eventsProcessed made a batch that dead-lettered EVERY event
+    // look like healthy throughput. Surface the count, and mark a run that
+    // quarantined anything as degraded so it is visibly not a clean pass.
+    //
+    // `halted` is equally invisible otherwise: a lane waiting on an
+    // unsettled watermark, or stopped at a supersession whose predecessor
+    // never arrives, reports zero work — identical to an idle lane. An
+    // operator must be able to tell "nothing to do" from "stuck".
+    return {
+      lane: 'invalidation',
+      status: result.ok ? (result.quarantined > 0 || result.halted ? 'degraded' : 'ok') : 'failed',
+      workUnits: result.ok ? result.eventsProcessed : 0,
+      ...(result.ok ? { quarantined: result.quarantined, halted: result.halted } : {}),
+    };
+  },
+  workspace_projection: async (deps, input) => {
+    const result = await deps.repairWorkspace({
+      nousRoot: input.nousRoot,
+      databaseUrl: input.databaseUrl,
+      limit: input.limit,
+    });
+    return {
+      lane: 'workspace_projection',
+      status: result.ok && result.failed === 0 ? 'ok' : 'failed',
+      workUnits: result.ok ? result.repaired : 0,
+    };
+  },
+  milestone: async (deps, input) => {
+    const result = await deps.projectMilestones({
+      projectId: input.projectId,
+      databaseUrl: input.databaseUrl,
+      limit: input.limit,
+    });
+    const quarantined = result.ok ? result.quarantined : 0;
+    return {
+      lane: 'milestone',
+      status: !result.ok ? 'failed' : quarantined > 0 ? 'degraded' : 'ok',
+      workUnits: result.ok ? result.eventsProcessed : 0,
+      ...(quarantined > 0 ? { quarantined } : {}),
+      ...(result.ok && result.halted ? { halted: true } : {}),
+    };
+  },
+  retention: async (deps, input) => {
+    const result = await deps.projectRetention({
+      projectId: input.projectId,
+      databaseUrl: input.databaseUrl,
+      limit: input.limit,
+    });
+    return {
+      lane: 'retention',
+      status: result.ok ? 'ok' : 'failed',
+      workUnits: result.ok ? result.scanned : 0,
+    };
+  },
+  payload_janitor: async (deps, input) => {
+    // Path-bound containment is keyed by the REGISTERED slug, never the
+    // lifecycle event/state projectId.
+    const result = await deps.projectPayloadJanitor({
+      projectId: input.registeredProjectSlug,
+      nousRoot: input.nousRoot,
+      databaseUrl: input.databaseUrl,
+      limit: input.limit,
+    });
+    return {
+      lane: 'payload_janitor',
+      status: result.ok ? 'ok' : 'failed',
+      workUnits: result.ok ? result.payloadsDeleted + result.payloadsAlreadyAbsent : 0,
+    };
+  },
+  graphify_schedule: async (deps, input) => {
+    if (!ID_RE.test(input.projectId)) {
+      return { lane: 'graphify_schedule', status: 'failed', workUnits: 0 };
+    }
+    const sourceRoot = projectRoot(input.registeredProjectSlug) ?? '';
+    const result = await deps.projectGraphifySchedule({
+      lifecycleProjectId: input.projectId,
+      registeredProjectSlug: input.registeredProjectSlug,
+      nousRoot: input.nousRoot,
+      sourceRoot,
+      databaseUrl: input.databaseUrl,
+      limit: input.limit,
+    });
+    return {
+      lane: 'graphify_schedule',
+      status: result.ok ? 'ok' : 'failed',
+      workUnits: result.ok ? result.workUnits : 0,
+    };
+  },
+  graphify_publication: async (deps, input) => {
+    if (!ID_RE.test(input.projectId)) {
+      return { lane: 'graphify_publication', status: 'failed', workUnits: 0 };
+    }
+    const result = await deps.projectGraphifyPublication({
+      lifecycleProjectId: input.projectId,
+      registeredProjectSlug: input.registeredProjectSlug,
+      nousRoot: input.nousRoot,
+      databaseUrl: input.databaseUrl,
+      limit: input.limit,
+    });
+    return {
+      lane: 'graphify_publication',
+      status: result.ok ? 'ok' : 'failed',
+      workUnits: result.ok ? result.workUnits : 0,
+    };
+  },
+  orientation_projection: async (deps, input) => {
+    // K4. The overview is built HERE, before delivery, because the
+    // orientation worker sits on the SessionStart path and K4 requires that
+    // path to inject "only a precomputed bounded orientation projection".
+    // The worker therefore resolves nothing; it receives a finished value.
+    //
+    // Fail-soft on purpose, and only here. Orientation is lifecycle
+    // continuity; the overview is an OPTIONAL, non-authoritative summary
+    // that ratifies nothing and widens no permission. A knowledge lane that
+    // is unreachable, unregistered, or simply switched off must not make
+    // lifecycle orientation unavailable — so a refusal degrades to the same
+    // `null` the manifest already publishes today, and the lane proceeds.
+    let resolvedOverview: {
+      overview: unknown;
+      knowledgeProjectId: string;
+      listingTruncated: boolean;
+    } | null = null;
+    try {
+      resolvedOverview = await deps.resolveKnowledgeOverview({
+        databaseUrl: input.databaseUrl,
+        // Lifecycle identity is TEXT and stays TEXT. The caller resolves the
+        // REGISTERED SLUG to the durable `projects.id` itself and returns
+        // that binding alongside the body; the two identifier spaces are
+        // never required to be equal.
+        lifecycleProjectId: input.projectId,
+        registeredProjectSlug: input.registeredProjectSlug,
+      });
+    } catch {
+      resolvedOverview = null;
+    }
+    // K5. Compiled AFTER the overview, because the composer maps that
+    // already-resolved overview into the P2 tier; composing first would
+    // silently drop the whole tier the lane just paid to resolve.
+    //
+    // NOT fail-soft, and deliberately unlike the overview above. The
+    // mandatory floor is the position a reader orients FROM — an active
+    // task, its acceptance, its scope, its stop condition. A lane that
+    // degraded a refusal to `null` would publish an orientation whose
+    // mandatory contract had silently vanished, which is exactly the
+    // truncated contract the ladder exists to prevent. So `false` fails the
+    // lane and `projectOrientation` is never reached.
+    let mandatoryOrientation: unknown = null;
+    try {
+      const composed = await deps.composeMandatoryOrientation({
+        projectId: input.projectId,
+        databaseUrl: input.databaseUrl,
+      }, {
+        knowledgeOverview: resolvedOverview?.overview,
+      });
+      if (composed === false) {
+        return { lane: 'orientation_projection', status: 'failed', workUnits: 0 };
+      }
+      mandatoryOrientation = composed;
+    } catch {
+      return { lane: 'orientation_projection', status: 'failed', workUnits: 0 };
+    }
+    const result = await deps.projectOrientation({
+      projectId: input.projectId,
+      registeredProjectSlug: input.registeredProjectSlug,
+      nousRoot: input.nousRoot,
+      databaseUrl: input.databaseUrl,
+      knowledgeOverview: resolvedOverview?.overview,
+      knowledgeProjectId: resolvedOverview?.knowledgeProjectId,
+      knowledgeListingTruncated: resolvedOverview?.listingTruncated,
+      mandatoryOrientation,
+    });
+    return {
+      lane: 'orientation_projection',
+      status: result.ok ? 'ok' : 'failed',
+      workUnits: result.ok ? result.workUnits : 0,
+    };
+  },
+  main_resume: async (deps, input) => {
+    const result = await deps.projectMainResume({
+      projectId: input.projectId,
+      registeredProjectSlug: input.registeredProjectSlug,
+      databaseUrl: input.databaseUrl,
+    });
+    return {
+      lane: 'main_resume',
+      status: result.ok ? 'ok' : 'failed',
+      workUnits: result.ok ? result.workUnits : 0,
+    };
+  },
+  evidence_publication: async (deps, input) => {
+    const result = await deps.projectEvidencePublication({
+      nousRoot: input.nousRoot,
+      projectId: input.projectId,
+      projectSlug: input.registeredProjectSlug,
+      limit: input.limit,
+    }, { databaseUrl: input.databaseUrl });
+    const quarantined = result.ok ? result.quarantined : 0;
+    return {
+      lane: 'evidence_publication',
+      status: !result.ok ? 'failed' : quarantined > 0 ? 'degraded' : 'ok',
+      workUnits: result.ok ? result.finalized : 0,
+      ...(quarantined > 0 ? { quarantined } : {}),
+      ...(result.ok && (result.remaining > 0 || result.deferred > 0) ? { halted: true } : {}),
+    };
+  },
+  evidence_recovery: async (deps, input) => {
+    const result = await deps.projectEvidenceRecovery({
+      nousRoot: input.nousRoot,
+      projectId: input.projectId,
+      projectSlug: input.registeredProjectSlug,
+      limit: input.limit,
+    }, { databaseUrl: input.databaseUrl });
+    const quarantined = result.ok ? result.quarantined : 0;
+    return {
+      lane: 'evidence_recovery',
+      status: !result.ok ? 'failed' : quarantined > 0 ? 'degraded' : 'ok',
+      workUnits: result.ok ? result.finalized : 0,
+      ...(quarantined > 0 ? { quarantined } : {}),
+      ...(result.ok && (result.remaining > 0 || result.deferred > 0) ? { halted: true } : {}),
+    };
+  },
+  knowledge: async (deps, input) => {
+    const result = await deps.projectKnowledge({
+      databaseUrl: input.databaseUrl,
+      registeredProjectSlug: input.registeredProjectSlug,
+      limit: input.limit,
+    });
+    const quarantined = result.ok ? result.quarantined : 0;
+    return {
+      lane: 'knowledge',
+      status: !result.ok ? 'failed' : quarantined > 0 ? 'degraded' : 'ok',
+      workUnits: result.ok ? result.workUnits : 0,
+      ...(quarantined > 0 ? { quarantined } : {}),
+    };
+  },
+  knowledge_reconciliation: async (deps, input) => {
+    const result = await deps.projectKnowledgeReconciliation({
+      databaseUrl: input.databaseUrl,
+      registeredProjectSlug: input.registeredProjectSlug,
+      limit: input.limit,
+    });
+    const degradedCount = result.ok ? result.degraded : 0;
+    return {
+      lane: 'knowledge_reconciliation',
+      status: !result.ok ? 'failed' : degradedCount > 0 ? 'degraded' : 'ok',
+      workUnits: result.ok ? result.workUnits : 0,
+      ...(result.ok && result.truncated ? { halted: true } : {}),
+    };
+  },
+};
+
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 
 export async function runLifecycleWorkerOnce(
@@ -180,8 +464,6 @@ export async function runLifecycleWorkerOnce(
     || input.lane === 'graphify_publication'
     || input.lane === 'main_resume'
     || input.lane === 'orientation_projection'
-    // Reservations are keyed by project id; a pass without one could only
-    // either do nothing or read another project's rows.
     || input.lane === 'evidence_publication'
     || input.lane === 'evidence_recovery'
     || input.lane === 'all';
@@ -199,12 +481,8 @@ export async function runLifecycleWorkerOnce(
     || input.lane === 'payload_janitor'
     || input.lane === 'main_resume'
     || input.lane === 'orientation_projection'
-    // Path-bound containment is keyed by the REGISTERED slug, exactly like the
-    // payload janitor: the evidence destination is derived from it.
     || input.lane === 'evidence_publication'
     || input.lane === 'evidence_recovery'
-    // The knowledge lanes resolve the slug to projects.id themselves, so the
-    // slug — not the TEXT lifecycle id — is their required scope input.
     || input.lane === 'knowledge'
     || input.lane === 'knowledge_reconciliation';
   let registeredProjectSlug = '';
@@ -225,313 +503,17 @@ export async function runLifecycleWorkerOnce(
   ));
   const selected = input.lane === 'all' ? LANES : [input.lane];
   const lanes: LifecycleWorkerLaneResult[] = [];
+
+  // Typed exhaustive dispatcher using LANE_HANDLERS registry (#472)
   for (const lane of selected) {
     try {
-      if (lane === 'projection') {
-        const result = await deps.projectLifecycle({
-          databaseUrl: input.databaseUrl,
-          limit,
-        });
-        // A lane holding behind an unsettled watermark does zero work, exactly
-        // like an idle one. Surface `halted` so an operator can tell "nothing
-        // to do" from "waiting on commit visibility".
-        lanes.push({
-          lane,
-          status: result.ok ? 'ok' : 'failed',
-          workUnits: result.ok ? result.eventsProcessed : 0,
-          ...(result.ok && result.halted ? { halted: true } : {}),
-        });
-      } else if (lane === 'invalidation') {
-        const result = await deps.projectInvalidations({
-          projectId: input.projectId,
-          databaseUrl: input.databaseUrl,
-          limit,
-        });
-        // Quarantined events are dead-lettered, not applied. Reporting only
-        // `ok` + eventsProcessed made a batch that dead-lettered EVERY event
-        // look like healthy throughput. Surface the count, and mark a run that
-        // quarantined anything as degraded so it is visibly not a clean pass.
-        //
-        // `halted` is equally invisible otherwise: a lane waiting on an
-        // unsettled watermark, or stopped at a supersession whose predecessor
-        // never arrives, reports zero work — identical to an idle lane. An
-        // operator must be able to tell "nothing to do" from "stuck".
-        lanes.push({
-          lane,
-          status: result.ok ? (result.quarantined > 0 || result.halted ? 'degraded' : 'ok') : 'failed',
-          workUnits: result.ok ? result.eventsProcessed : 0,
-          ...(result.ok ? { quarantined: result.quarantined, halted: result.halted } : {}),
-        });
-      } else if (lane === 'milestone') {
-        const result = await deps.projectMilestones({
-          projectId: input.projectId,
-          databaseUrl: input.databaseUrl,
-          limit,
-        });
-        const quarantined = result.ok ? result.quarantined : 0;
-        lanes.push({
-          lane,
-          status: !result.ok ? 'failed' : quarantined > 0 ? 'degraded' : 'ok',
-          workUnits: result.ok ? result.eventsProcessed : 0,
-          ...(quarantined > 0 ? { quarantined } : {}),
-          ...(result.ok && result.halted ? { halted: true } : {}),
-        });
-      } else if (lane === 'payload_janitor') {
-        // Path-bound containment is keyed by the REGISTERED slug, never the
-        // lifecycle event/state projectId.
-        const janitorProjectId = registeredProjectSlug;
-        const result = await deps.projectPayloadJanitor({
-          projectId: janitorProjectId,
-          nousRoot: input.nousRoot,
-          databaseUrl: input.databaseUrl,
-          limit,
-        });
-        lanes.push({
-          lane,
-          status: result.ok ? 'ok' : 'failed',
-          workUnits: result.ok ? result.payloadsDeleted + result.payloadsAlreadyAbsent : 0,
-        });
-      } else if (lane === 'retention') {
-        const result = await deps.projectRetention({
-          projectId: input.projectId,
-          databaseUrl: input.databaseUrl,
-          limit,
-        });
-        lanes.push({
-          lane,
-          status: result.ok ? 'ok' : 'failed',
-          workUnits: result.ok ? result.scanned : 0,
-        });
-      } else if (lane === 'orientation_projection') {
-        // K4. The overview is built HERE, before delivery, because the
-        // orientation worker sits on the SessionStart path and K4 requires that
-        // path to inject "only a precomputed bounded orientation projection".
-        // The worker therefore resolves nothing; it receives a finished value.
-        //
-        // Fail-soft on purpose, and only here. Orientation is lifecycle
-        // continuity; the overview is an OPTIONAL, non-authoritative summary
-        // that ratifies nothing and widens no permission. A knowledge lane that
-        // is unreachable, unregistered, or simply switched off must not make
-        // lifecycle orientation unavailable — so a refusal degrades to the same
-        // `null` the manifest already publishes today, and the lane proceeds.
-        //
-        // The resolver is fail-closed internally: every unavailable, empty, and
-        // malformed path already returns null rather than a partial body. This
-        // catch covers only an unexpected throw, which must not be louder than
-        // the deliberate refusals it sits beside.
-        let resolvedOverview: {
-          overview: unknown;
-          knowledgeProjectId: string;
-          listingTruncated: boolean;
-        } | null = null;
-        try {
-          resolvedOverview = await deps.resolveKnowledgeOverview({
-            databaseUrl: input.databaseUrl,
-            // Lifecycle identity is TEXT and stays TEXT. The caller resolves the
-            // REGISTERED SLUG to the durable `projects.id` itself and returns
-            // that binding alongside the body; the two identifier spaces are
-            // never required to be equal.
-            lifecycleProjectId: input.projectId,
-            registeredProjectSlug,
-          });
-        } catch {
-          resolvedOverview = null;
-        }
-        // K5. Compiled AFTER the overview, because the composer maps that
-        // already-resolved overview into the P2 tier; composing first would
-        // silently drop the whole tier the lane just paid to resolve.
-        //
-        // NOT fail-soft, and deliberately unlike the overview above. The
-        // mandatory floor is the position a reader orients FROM — an active
-        // task, its acceptance, its scope, its stop condition. A lane that
-        // degraded a refusal to `null` would publish an orientation whose
-        // mandatory contract had silently vanished, which is exactly the
-        // truncated contract the ladder exists to prevent. So `false` fails the
-        // lane and `projectOrientation` is never reached.
-        //
-        // The composer is default-off internally and checks its flag BEFORE the
-        // resolver, so a disabled deployment issues zero mandatory-context
-        // statements and gets `null` — identical to today's behavior.
-        let mandatoryOrientation: unknown = null;
-        try {
-          const composed = await deps.composeMandatoryOrientation({
-            // Lifecycle identity is TEXT and stays TEXT, exactly as above.
-            projectId: input.projectId,
-            databaseUrl: input.databaseUrl,
-          }, {
-            // Already resolved; the composer resolves no knowledge itself.
-            knowledgeOverview: resolvedOverview?.overview,
-          });
-          if (composed === false) {
-            lanes.push({ lane, status: 'failed', workUnits: 0 });
-            continue;
-          }
-          mandatoryOrientation = composed;
-        } catch {
-          // An unexpected throw is a refusal too. It must not be quieter than
-          // the deliberate ones beside it, and no driver detail is surfaced.
-          lanes.push({ lane, status: 'failed', workUnits: 0 });
-          continue;
-        }
-
-        const result = await deps.projectOrientation({
-          projectId: input.projectId,
-          registeredProjectSlug,
-          nousRoot: input.nousRoot,
-          databaseUrl: input.databaseUrl,
-          // Passed through as-is. The worker treats absent and null
-          // identically — both derive a manifest whose `knowledgeOverview` is
-          // explicitly null — so no coercion is needed or wanted here.
-          knowledgeOverview: resolvedOverview?.overview,
-          // The private durable binding. The worker validates the body against
-          // it and then drops it: it reaches neither manifest nor markdown.
-          knowledgeProjectId: resolvedOverview?.knowledgeProjectId,
-          knowledgeListingTruncated: resolvedOverview?.listingTruncated,
-          // The compiled body, carried WHOLE. Records are the compiled context;
-          // a digest-and-counts summary would deliver no orientation at all.
-          mandatoryOrientation,
-        });
-        lanes.push({
-          lane,
-          status: result.ok ? 'ok' : 'failed',
-          workUnits: result.ok ? result.workUnits : 0,
-        });
-      } else if (lane === 'evidence_publication' || lane === 'evidence_recovery') {
-        // The identity split is the same one graphify uses and must never be
-        // collapsed: `projectId` keys the reservation rows, while the
-        // registered slug derives the contained destination on disk.
-        //
-        // No bodies are supplied here on purpose. Source bytes live with the
-        // caller that produced them, and this scheduled pass holds none — so
-        // it can finalize what is already verified on disk and defer the rest,
-        // but it can never invent bytes for a reservation it did not publish.
-        const run = lane === 'evidence_publication'
-          ? deps.projectEvidencePublication
-          : deps.projectEvidenceRecovery;
-        const result = await run({
-          nousRoot: input.nousRoot,
-          projectId: input.projectId,
-          projectSlug: registeredProjectSlug,
-          limit,
-        }, { databaseUrl: input.databaseUrl });
-        const quarantined = result.ok ? result.quarantined : 0;
-        lanes.push({
-          lane,
-          // Quarantine means a body could not be proven and will never be
-          // finalized without review. The pass still committed real progress,
-          // so it is degraded rather than failed — but it must never look
-          // like a clean run.
-          status: !result.ok ? 'failed' : quarantined > 0 ? 'degraded' : 'ok',
-          workUnits: result.ok ? result.finalized : 0,
-          ...(quarantined > 0 ? { quarantined } : {}),
-          // A pass that reached its bound, or that deferred work it could not
-          // settle, has NOT drained. Without this an operator reading
-          // `workUnits: 0` cannot tell an idle lane from a stuck backlog.
-          ...(result.ok && (result.remaining > 0 || result.deferred > 0) ? { halted: true } : {}),
-        });
-      } else if (lane === 'main_resume') {
-        const result = await deps.projectMainResume({
-          projectId: input.projectId,
-          registeredProjectSlug,
-          databaseUrl: input.databaseUrl,
-        });
-        lanes.push({
-          lane,
-          status: result.ok ? 'ok' : 'failed',
-          workUnits: result.ok ? result.workUnits : 0,
-        });
-      } else if (lane === 'graphify_schedule') {
-        if (!ID_RE.test(input.projectId ?? '')) {
-          lanes.push({ lane, status: 'failed', workUnits: 0 });
-          continue;
-        }
-        const sourceRoot = projectRoot(registeredProjectSlug) ?? '';
-        const result = await deps.projectGraphifySchedule({
-          lifecycleProjectId: input.projectId,
-          registeredProjectSlug,
-          nousRoot: input.nousRoot,
-          sourceRoot,
-          databaseUrl: input.databaseUrl,
-          limit,
-        });
-        lanes.push({
-          lane,
-          status: result.ok ? 'ok' : 'failed',
-          workUnits: result.ok ? result.workUnits : 0,
-        });
-      } else if (lane === 'graphify_publication') {
-        if (!ID_RE.test(input.projectId ?? '')) {
-          lanes.push({ lane, status: 'failed', workUnits: 0 });
-          continue;
-        }
-        const result = await deps.projectGraphifyPublication({
-          lifecycleProjectId: input.projectId,
-          registeredProjectSlug,
-          nousRoot: input.nousRoot,
-          databaseUrl: input.databaseUrl,
-          limit,
-        });
-        lanes.push({
-          lane,
-          status: result.ok ? 'ok' : 'failed',
-          workUnits: result.ok ? result.workUnits : 0,
-        });
-      } else if (lane === 'knowledge') {
-        // K1: consume eligible events and drive recheck -> classify -> enqueue.
-        // Scoped by the REGISTERED SLUG, which the lane resolves to projects.id
-        // itself: knowledge_jobs.project_id is a UUID FK, whereas the lifecycle
-        // projectId is a TEXT key. Passing the latter would fail every run.
-        // A quarantined event is a bounded skip, so a fully quarantined batch
-        // reports `degraded` rather than looking clean.
-        const result = await deps.projectKnowledge({
-          databaseUrl: input.databaseUrl,
-          registeredProjectSlug,
-          limit,
-        });
-        const quarantined = result.ok ? result.quarantined : 0;
-        lanes.push({
-          lane,
-          status: !result.ok ? 'failed' : quarantined > 0 ? 'degraded' : 'ok',
-          workUnits: result.ok ? result.workUnits : 0,
-          ...(quarantined > 0 ? { quarantined } : {}),
-        });
-      } else if (lane === 'knowledge_reconciliation') {
-        // K3: recompute durable freshness from already-committed dependency
-        // state. Same slug scope as the K1 lane, and for the same reason.
-        //
-        // This lane persists a derived projection ONLY. It ratifies nothing,
-        // publishes nothing, and accepts no alias: each of those needs a
-        // reviewer identity, and a scheduled worker minting one for itself is
-        // exactly the producer self-PASS the K3 CHECK constraints refuse.
-        const result = await deps.projectKnowledgeReconciliation({
-          databaseUrl: input.databaseUrl,
-          registeredProjectSlug,
-          limit,
-        });
-        // A record that reconciled to a non-current state is real progress, not
-        // a failure — but the pass must not read as clean when it just recorded
-        // that durable knowledge went stale.
-        const degradedCount = result.ok ? result.degraded : 0;
-        lanes.push({
-          lane,
-          status: !result.ok ? 'failed' : degradedCount > 0 ? 'degraded' : 'ok',
-          workUnits: result.ok ? result.workUnits : 0,
-          // A full batch means more rows are still unreconciled. Disclosed so a
-          // scheduler can drain rather than assume one pass settled the project.
-          ...(result.ok && result.truncated ? { halted: true } : {}),
-        });
-      } else {
-        const result = await deps.repairWorkspace({
-          nousRoot: input.nousRoot,
-          databaseUrl: input.databaseUrl,
-          limit,
-        });
-        lanes.push({
-          lane,
-          status: result.ok && result.failed === 0 ? 'ok' : 'failed',
-          workUnits: result.ok ? result.repaired : 0,
-        });
-      }
+      lanes.push(await LANE_HANDLERS[lane](deps, {
+        databaseUrl: input.databaseUrl,
+        nousRoot: input.nousRoot,
+        projectId,
+        registeredProjectSlug,
+        limit,
+      }));
     } catch {
       lanes.push({ lane, status: 'failed', workUnits: 0, errorCode: 'lane_exception' });
     }
