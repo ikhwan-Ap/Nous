@@ -118,6 +118,14 @@ export const POSTGRES_SUITES = [
   // sentinel — never a 65th read.
   'architecture/src/lib/knowledge/__tests__/knowledge-orientation-overview.acceptance.test.ts',
   'architecture/src/lib/context/__tests__/mandatory-context-authority.acceptance.test.ts',
+  // L2 compiled-context cache table. The sibling logic suite asserts SQL text
+  // against fake rows; only a real server can prove the claim that matters
+  // here — that the manifest size bound REFUSES an oversize manifest. The
+  // obvious spelling, pg_column_size(manifest), silently admits a
+  // multi-megabyte compressible manifest because TOAST compresses the value
+  // before the size is taken. Only a live INSERT distinguishes the honest
+  // logical-byte bound from the bypassable stored-size one.
+  'architecture/src/lib/context/__tests__/compiled-context-cache.acceptance.test.ts',
 ];
 
 /**
