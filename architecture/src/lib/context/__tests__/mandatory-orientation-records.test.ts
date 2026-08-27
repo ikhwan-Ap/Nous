@@ -857,7 +857,7 @@ function walk(root: string): string[] {
   return out;
 }
 
-test('slice has exactly one production importer: the mandatory orientation composer', () => {
+test('slice has exactly the ratified orientation and task projection importers', () => {
   const root = fileURLToPath(new URL('../../../../..', import.meta.url));
   const norm = (s: string): string => s.replace(/\\/g, '/').replace(/\/+/g, '/');
   const self = norm(fileURLToPath(import.meta.url));
@@ -871,5 +871,6 @@ test('slice has exactly one production importer: the mandatory orientation compo
   }).map((file) => norm(file).slice(norm(root).replace(/\/$/, '').length + 1));
   assert.deepEqual(callers, [
     'architecture/src/lib/context/mandatory-orientation-projection.ts',
+    'architecture/src/lib/context/mandatory-task-projection.ts',
   ]);
 });
