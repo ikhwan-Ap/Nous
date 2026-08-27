@@ -39,6 +39,7 @@ import { routeLifecycle } from './routes/lifecycle-routes.js';
 import { routeHostControl } from './routes/host-control-routes.js';
 import { createHostControlService } from './lib/integrations/host-control-adapter.js';
 import { createCanonicalExecutionResolver } from './lib/persistence/host-control-executions.js';
+import { composeMandatoryTaskProjection } from './lib/context/mandatory-task-projection.js';
 import { resolveRegisteredLifecycleProjectId } from './lib/lifecycle/project-identity.js';
 import { requestGraphifyRebuild, resolveRegisteredProjectIdOrThrow } from './lib/lifecycle/graphify-rebuild-request.js';
 import { readLifecycleOverview } from './lib/lifecycle/overview.js';
@@ -533,7 +534,17 @@ const server = createServer((req, res) => {
       activeSessionId: sessionToken,
       resolveCanonicalExecution,
       appendHostEvent: (event) => appendNousEvent(event, { databaseUrl: env.NOUS_DATABASE_URL }),
-      service: createHostControlService({ resolveCanonicalExecution }),
+      service: createHostControlService({
+        resolveCanonicalExecution,
+        composeTaskContext: (execution) => composeMandatoryTaskProjection({
+          projectId: execution.projectId,
+          taskId: execution.taskId,
+          capsuleId: execution.taskContextIdentity?.capsuleId ?? '',
+          capsuleGeneration: execution.taskContextIdentity?.capsuleGeneration ?? 0,
+          dependencyDigest: execution.taskContextIdentity?.dependencyDigest ?? '',
+          databaseUrl: env.NOUS_DATABASE_URL,
+        }),
+      }),
     })) return;
   }
   if (await routeGovernanceData(req, res, {

@@ -5,13 +5,50 @@ import {
   validateHostControlEvent,
   type HostControlAdapter,
 } from '../host-control-adapter.js';
+import { compileTaskContext } from '../../context/task-context-compiler.js';
 
 const canonical = {
   projectId: 'project-1',
   sessionId: 'session-1',
   executionId: 'execution-1',
   taskId: 'task-1',
+  taskContextIdentity: {
+    capsuleId: 'capsule-task-1',
+    capsuleDigest: 'a'.repeat(64),
+    capsuleGeneration: 1,
+    dependencyDigest: 'b'.repeat(64),
+  },
   state: 'admitted' as const,
+};
+
+const compiledTaskContext = compileTaskContext({
+  projectId: canonical.projectId,
+  taskId: canonical.taskId,
+  capsuleId: canonical.taskContextIdentity.capsuleId,
+  capsuleGeneration: canonical.taskContextIdentity.capsuleGeneration,
+  dependencyDigest: canonical.taskContextIdentity.dependencyDigest,
+  sourceStateDigest: `sha256:${'c'.repeat(64)}`,
+  records: [
+    ['task-1', 'active_task', '1'],
+    ['task-1.acceptance', 'acceptance_criterion', '2'],
+    ['task-1.scope', 'scope_bound', '3'],
+    ['task-1.stop', 'stop_condition', '4'],
+  ].map(([recordId, reason, seed]) => ({
+    projectId: canonical.projectId,
+    recordId,
+    version: 1,
+    digest: seed.repeat(64),
+    priority: 'P0' as const,
+    authorityClass: 'lifecycle_state' as const,
+    inclusionReasons: [reason] as ['active_task' | 'acceptance_criterion' | 'scope_bound' | 'stop_condition'],
+    state: 'current' as const,
+  })),
+});
+if (!compiledTaskContext.ok) throw new Error('test task context must compile');
+const taskContext = {
+  contractVersion: 'context_mandatory_task_projection/v1' as const,
+  watermark: '42',
+  compiled: compiledTaskContext.value,
 };
 
 function fakeAdapter(overrides: Partial<HostControlAdapter> = {}): HostControlAdapter {
@@ -110,8 +147,124 @@ test('starts only the resolved admitted canonical execution without host configu
   assert.deepEqual(received, canonical);
 });
 
-test('rejects start when project or session differs from canonical execution', async () => {
-  const controlled = service(fakeAdapter());
+test('composes bounded task context only after canonical admission and passes it to start', async () => {
+  const calls: string[] = [];
+  let received: unknown;
+  const controlled = createHostControlService({
+    adapter: fakeAdapter({
+      start: async (execution) => {
+        calls.push('start');
+        received = execution;
+        return { status: 'started' };
+      },
+    }),
+    resolveCanonicalExecution: async () => {
+      calls.push('resolve');
+      return { found: true, execution: canonical };
+    },
+    composeTaskContext: async (execution) => {
+      calls.push('compose');
+      assert.equal(execution, canonical);
+      return taskContext;
+    },
+  });
+
+  assert.deepEqual(await controlled.start({
+    projectId: canonical.projectId,
+    sessionId: canonical.sessionId,
+    executionId: canonical.executionId,
+  }), { status: 'started', executionId: canonical.executionId });
+  assert.deepEqual(calls, ['resolve', 'compose', 'start']);
+  assert.deepEqual(received, { ...canonical, taskContext });
+});
+
+test('preserves v1 start unchanged when task-context composition reports disabled', async () => {
+  let received: unknown;
+  const controlled = createHostControlService({
+    adapter: fakeAdapter({
+      start: async (execution) => {
+        received = execution;
+        return { status: 'started' };
+      },
+    }),
+    resolveCanonicalExecution: async () => ({ found: true, execution: canonical }),
+    composeTaskContext: async () => null,
+  });
+
+  assert.deepEqual(await controlled.start({
+    projectId: canonical.projectId,
+    sessionId: canonical.sessionId,
+    executionId: canonical.executionId,
+  }), { status: 'started', executionId: canonical.executionId });
+  assert.equal(received, canonical);
+});
+
+test('fails closed before start when enabled task-context composition refuses or throws', async () => {
+  for (const composeTaskContext of [
+    async () => false as const,
+    async () => { throw new Error('database detail'); },
+  ]) {
+    let starts = 0;
+    const controlled = createHostControlService({
+      adapter: fakeAdapter({
+        start: async () => {
+          starts += 1;
+          return { status: 'started' };
+        },
+      }),
+      resolveCanonicalExecution: async () => ({ found: true, execution: canonical }),
+      composeTaskContext,
+    });
+
+    assert.deepEqual(await controlled.start({
+      projectId: canonical.projectId,
+      sessionId: canonical.sessionId,
+      executionId: canonical.executionId,
+    }), { status: 'rejected', reason: 'execution_not_admitted' });
+    assert.equal(starts, 0);
+  }
+});
+
+test('fails closed without fabricating legacy task-context identity when composition is enabled', async () => {
+  let compositions = 0;
+  let starts = 0;
+  const { taskContextIdentity: _omitted, ...legacy } = canonical;
+  const controlled = createHostControlService({
+    adapter: fakeAdapter({
+      start: async () => {
+        starts += 1;
+        return { status: 'started' };
+      },
+    }),
+    resolveCanonicalExecution: async () => ({ found: true, execution: legacy }),
+    composeTaskContext: async (execution) => {
+      compositions += 1;
+      assert.equal(execution, legacy);
+      return false;
+    },
+  });
+
+  assert.deepEqual(await controlled.start({
+    projectId: legacy.projectId,
+    sessionId: legacy.sessionId,
+    executionId: legacy.executionId,
+  }), { status: 'rejected', reason: 'execution_not_admitted' });
+  assert.equal(compositions, 1);
+  assert.equal(starts, 0);
+});
+
+test('rejects start when project or session differs before composing task context', async () => {
+  let compositions = 0;
+  const controlled = createHostControlService({
+    adapter: fakeAdapter(),
+    resolveCanonicalExecution: async (projectId) => projectId === canonical.projectId
+      ? { found: true, execution: canonical }
+      : { found: false, reason: 'cross_project' },
+    composeTaskContext: async () => {
+      compositions += 1;
+      return taskContext;
+    },
+  });
   assert.deepEqual(await controlled.start({
     projectId: 'project-2',
     sessionId: canonical.sessionId,
@@ -122,6 +275,7 @@ test('rejects start when project or session differs from canonical execution', a
     sessionId: 'session-2',
     executionId: canonical.executionId,
   }), { status: 'rejected', reason: 'session_mismatch' });
+  assert.equal(compositions, 0);
 });
 
 test('returns bounded typed stop states and never forwards caller native handles', async () => {

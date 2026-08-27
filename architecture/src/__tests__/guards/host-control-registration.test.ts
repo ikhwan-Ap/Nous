@@ -20,11 +20,10 @@ test('server registers the host-control route in the fan-in chain', () => {
 });
 
 test('server supplies host-control scope it owns, never caller-supplied scope', () => {
-  const call = SERVER.slice(
-    SERVER.indexOf('await routeHostControl(req, res, {'),
-  );
-  const block = call.slice(0, call.indexOf('})) return;') + 3);
-  assert.notEqual(block.length, 3);
+  const start = SERVER.indexOf("if ((req.url || '').startsWith('/api/host-control'))");
+  const end = SERVER.indexOf('if (await routeGovernanceData', start);
+  assert.ok(start >= 0 && end > start, 'host-control server block must be locatable');
+  const block = SERVER.slice(start, end);
 
   // Scope comes from server state, not from the request.
   assert.match(block, /activeProjectId\b/);
@@ -39,6 +38,11 @@ test('server supplies host-control scope it owns, never caller-supplied scope', 
   assert.match(SERVER, /activeProjectId\s*=\s*sessionToken\s*&&\s*env\.NOUS_DATABASE_URL/, 'identity is resolved only for a bound session');
   assert.match(SERVER, /resolveRegisteredLifecycleProjectId/, 'uses durable registry resolver');
   assert.match(SERVER, /resolveCanonicalExecution\s*=\s*createCanonicalExecutionResolver/, 'resolver injected once for both surface and ingest');
+  assert.match(SERVER, /composeMandatoryTaskProjection/, 'server injects the default-off task-context composer');
+  assert.match(SERVER, /composeTaskContext:\s*\(execution\)\s*=>/, 'service owns task-context composition');
+  assert.match(SERVER, /capsuleId:\s*execution\.taskContextIdentity\?\.capsuleId\s*\?\?\s*''/, 'missing legacy capsule identity is never fabricated');
+  assert.match(SERVER, /databaseUrl:\s*env\.NOUS_DATABASE_URL/, 'composer uses the same server-owned lifecycle database');
+  assert.doesNotMatch(SERVER, /compiled-context-cache|createCompiledContextCache/, 'production cache stays unwired');
 
   // Session scope is the ALREADY-RESOLVED bound session, never a second raw
   // header read. A re-extract would resurrect a token that resolution rejected

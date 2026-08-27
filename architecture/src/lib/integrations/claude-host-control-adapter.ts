@@ -59,6 +59,14 @@
  * and how a host runs.
  */
 import { createHash } from 'node:crypto';
+import {
+  compileTaskContext,
+  TASK_CONTEXT_COMPILER_CONTRACT,
+  TASK_CONTEXT_COMPILER_VERSION,
+  TASK_CONTEXT_PURPOSE,
+  TASK_CONTEXT_RENDERER_VERSION,
+} from '../context/task-context-compiler.js';
+import { MANDATORY_TASK_PROJECTION_CONTRACT } from '../context/mandatory-task-projection.js';
 import type { EventPersistResult } from '../events/types.js';
 import {
   ID_RE,
@@ -73,6 +81,7 @@ import {
   type AdapterControlCapabilities,
   type CanonicalExecutionResolution,
   type HostControlAdapter,
+  type HostStartExecution,
 } from './host-control-adapter.js';
 
 /** Frozen honest capability set. Flipping one of these to true requires a real host API. */
@@ -89,12 +98,18 @@ export const CLAUDE_HOST_CONTROL_CONTROLS: AdapterControlCapabilities = Object.f
  * execution decision that follows.
  */
 export type ClaudeStartIntent = {
-  schemaVersion: '1';
   projectId: string;
   sessionId: string;
   executionId: string;
   taskId: string;
-};
+} & (
+  | { schemaVersion: '1' }
+  | {
+      schemaVersion: '2';
+      hostCapsuleDigest: string;
+      taskContext: NonNullable<HostStartExecution['taskContext']>;
+    }
+);
 
 export type ClaudeStartDeliveryResult = { status: 'delivered' | 'duplicate' | 'unavailable' };
 
@@ -106,6 +121,15 @@ export type ClaudeHostControlAdapterOptions = {
   deliverStartIntent: (intent: ClaudeStartIntent) => Promise<ClaudeStartDeliveryResult>;
 };
 
+const COMPILED_TASK_CONTEXT_KEYS = new Set([
+  'contractVersion', 'purpose', 'projectId', 'taskId', 'capsuleId',
+  'capsuleGeneration', 'dependencyDigest', 'sourceStateDigest', 'compilerVersion',
+  'rendererVersion', 'limits', 'records', 'capsuleDigest', 'bytes', 'chars',
+  'tokenCeiling', 'consideredCount', 'uniqueCount', 'selectedCount',
+  'droppedOptionalCount', 'droppedOptionalPriorities', 'droppedStaleCount',
+  'droppedUnavailableCount', 'droppedConflictedCount',
+]);
+
 function validId(value: unknown): value is string {
   return typeof value === 'string' && ID_RE.test(value);
 }
@@ -115,18 +139,120 @@ function validId(value: unknown): value is string {
  * Re-checked here rather than trusted from the caller: this module is the last
  * gate before bytes leave for the host.
  */
-export function buildClaudeStartIntent(execution: CanonicalHostExecution): ClaudeStartIntent | null {
+export function buildClaudeStartIntent(execution: HostStartExecution): ClaudeStartIntent | null {
   if (!execution
     || !validId(execution.projectId)
     || !validId(execution.sessionId)
     || !validId(execution.executionId)
     || !validId(execution.taskId)) return null;
-  return {
-    schemaVersion: '1',
+
+  const identity = {
     projectId: execution.projectId,
     sessionId: execution.sessionId,
     executionId: execution.executionId,
     taskId: execution.taskId,
+  };
+  if (execution.taskContext === undefined) {
+    return { schemaVersion: '1', ...identity };
+  }
+
+  const projection = execution.taskContext;
+  let projectionKeys: PropertyKey[];
+  let contractVersion: unknown;
+  let watermark: unknown;
+  let compiled: unknown;
+  let ownsProjectionContract: boolean;
+  let ownsWatermark: boolean;
+  let ownsCompiled: boolean;
+  try {
+    if (!projection || typeof projection !== 'object' || Array.isArray(projection)) return null;
+    projectionKeys = Reflect.ownKeys(projection);
+    ownsProjectionContract = Object.hasOwn(projection, 'contractVersion');
+    ownsWatermark = Object.hasOwn(projection, 'watermark');
+    ownsCompiled = Object.hasOwn(projection, 'compiled');
+    contractVersion = projection.contractVersion;
+    watermark = projection.watermark;
+    compiled = structuredClone(projection.compiled);
+  } catch {
+    return null;
+  }
+  if (projectionKeys.length !== 3
+    || !projectionKeys.every((key) => typeof key === 'string')
+    || !ownsProjectionContract
+    || !ownsWatermark
+    || !ownsCompiled
+    || contractVersion !== MANDATORY_TASK_PROJECTION_CONTRACT
+    || typeof watermark !== 'string'
+    || !/^(?:0|[1-9][0-9]{0,38})$/.test(watermark)
+    || !compiled || typeof compiled !== 'object' || Array.isArray(compiled)) return null;
+
+  const context = compiled as NonNullable<HostStartExecution['taskContext']>['compiled'];
+  const recompiled = compileTaskContext({
+    projectId: context.projectId,
+    taskId: context.taskId,
+    capsuleId: context.capsuleId,
+    capsuleGeneration: context.capsuleGeneration,
+    dependencyDigest: context.dependencyDigest,
+    sourceStateDigest: context.sourceStateDigest,
+    records: context.records,
+    limits: context.limits,
+  });
+  const hostIdentity = execution.taskContextIdentity;
+  let contextKeys: PropertyKey[];
+  try {
+    contextKeys = Reflect.ownKeys(context);
+  } catch {
+    return null;
+  }
+  if (contextKeys.length !== COMPILED_TASK_CONTEXT_KEYS.size
+    || !contextKeys.every((key) => typeof key === 'string' && COMPILED_TASK_CONTEXT_KEYS.has(key))
+    || !recompiled.ok || !hostIdentity
+    || typeof hostIdentity.capsuleDigest !== 'string'
+    || !/^[a-f0-9]{64}$/.test(hostIdentity.capsuleDigest)
+    || context.contractVersion !== TASK_CONTEXT_COMPILER_CONTRACT
+    || context.purpose !== TASK_CONTEXT_PURPOSE
+    || context.compilerVersion !== TASK_CONTEXT_COMPILER_VERSION
+    || context.rendererVersion !== TASK_CONTEXT_RENDERER_VERSION
+    || context.projectId !== execution.projectId
+    || context.taskId !== execution.taskId
+    || context.capsuleId !== hostIdentity.capsuleId
+    || context.capsuleGeneration !== hostIdentity.capsuleGeneration
+    || context.dependencyDigest !== hostIdentity.dependencyDigest
+    || recompiled.value.capsuleDigest !== context.capsuleDigest
+    || recompiled.value.bytes !== context.bytes
+    || recompiled.value.chars !== context.chars
+    || recompiled.value.tokenCeiling !== context.tokenCeiling
+    || !Number.isSafeInteger(context.consideredCount)
+    || !Number.isSafeInteger(context.uniqueCount)
+    || !Number.isSafeInteger(context.droppedOptionalCount)
+    || context.selectedCount !== context.records.length
+    || context.uniqueCount < context.selectedCount
+    || context.consideredCount < context.uniqueCount
+    || context.droppedOptionalCount !== context.uniqueCount - context.selectedCount
+    || context.droppedStaleCount !== recompiled.value.droppedStaleCount
+    || context.droppedUnavailableCount !== recompiled.value.droppedUnavailableCount
+    || context.droppedConflictedCount !== recompiled.value.droppedConflictedCount
+    || !Array.isArray(context.droppedOptionalPriorities)
+    || context.droppedOptionalPriorities.length !== recompiled.value.droppedOptionalPriorities.length
+    || !context.droppedOptionalPriorities.every(
+      (priority, index) => priority === recompiled.value.droppedOptionalPriorities[index],
+    )) return null;
+
+  const safeProjection = {
+    contractVersion: MANDATORY_TASK_PROJECTION_CONTRACT,
+    watermark,
+    compiled: {
+      ...recompiled.value,
+      consideredCount: context.consideredCount,
+      uniqueCount: context.uniqueCount,
+      droppedOptionalCount: context.droppedOptionalCount,
+    },
+  };
+  return {
+    schemaVersion: '2',
+    ...identity,
+    hostCapsuleDigest: hostIdentity.capsuleDigest,
+    taskContext: safeProjection,
   };
 }
 

@@ -43,6 +43,9 @@ export type MandatoryTaskProjectionResult = MandatoryTaskProjection | null | fal
 
 const WATERMARK_RE = /^(?:0|[1-9][0-9]{0,38})$/;
 const SOURCE_STATE_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
+const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
+const DIGEST_RE = /^[a-f0-9]{64}$/;
+const POSTGRES_INTEGER_MAX = 2_147_483_647;
 
 export function isMandatoryContextTaskEnabled(envValue?: string): boolean {
   const raw = (envValue ?? '').trim().toLowerCase();
@@ -63,6 +66,13 @@ export async function composeMandatoryTaskProjection(
   }
 
   if (!input || typeof input !== 'object') return false;
+  if (!ID_RE.test(input.projectId)
+    || !ID_RE.test(input.taskId)
+    || !ID_RE.test(input.capsuleId)
+    || !Number.isSafeInteger(input.capsuleGeneration)
+    || input.capsuleGeneration < 1
+    || input.capsuleGeneration > POSTGRES_INTEGER_MAX
+    || !DIGEST_RE.test(input.dependencyDigest)) return false;
   if (!input.client && !input.databaseUrl) return false;
 
   const resolve = deps.resolveSnapshot ?? resolveMandatoryContextSnapshot;

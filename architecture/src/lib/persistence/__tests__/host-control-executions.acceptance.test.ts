@@ -29,6 +29,13 @@ import type { HostDispatchReceipt } from '../../orchestration/host-dispatch-rece
 import { closeNousEventPool } from '../../events/store.js';
 import { registerActiveSubmission } from '../orchestration-submissions.js';
 import { createCanonicalExecutionResolver } from '../host-control-executions.js';
+import { createHostControlService } from '../../integrations/host-control-adapter.js';
+import {
+  createClaudeHostControlAdapter,
+  type ClaudeStartIntent,
+} from '../../integrations/claude-host-control-adapter.js';
+import { composeMandatoryTaskProjection } from '../../context/mandatory-task-projection.js';
+import { ingestMandatoryContextAttestation } from '../../context/mandatory-context-store.js';
 
 const databaseUrl = process.env.NOUS_ACCEPTANCE_DATABASE_URL;
 const skip = databaseUrl ? false : 'isolated acceptance database not configured';
@@ -107,6 +114,9 @@ async function observerFor(projectIds: string[]): Promise<{
       const errors: unknown[] = [];
       for (const sql of [
         'DELETE FROM nous_events WHERE project_id = ANY($1::text[])',
+        'DELETE FROM mandatory_context_heads WHERE project_id = ANY($1::text[])',
+        'DELETE FROM mandatory_context_events WHERE project_id = ANY($1::text[])',
+        'DELETE FROM mandatory_context_project_locks WHERE project_id = ANY($1::text[])',
         'DELETE FROM orchestration_executions WHERE project_id = ANY($1::text[])',
         'DELETE FROM orchestration_submissions WHERE project_id = ANY($1::text[])',
       ]) {
@@ -151,6 +161,12 @@ test('real PostgreSQL: a dispatched execution of the active submission resolves 
         sessionId: id.sessionId,
         executionId: id.executionId,
         taskId: id.taskId,
+        taskContextIdentity: {
+          capsuleId: `acc-capsule-${id.taskId}`,
+          capsuleDigest: 'a'.repeat(64),
+          capsuleGeneration: 1,
+          dependencyDigest: 'b'.repeat(64),
+        },
         state: 'admitted',
       },
     });
@@ -161,6 +177,74 @@ test('real PostgreSQL: a dispatched execution of the active submission resolves 
     assert.doesNotMatch(serialized, /acc prompt for/);
     assert.doesNotMatch(serialized, /hostAgentId|acc-agent-/);
     assert.doesNotMatch(serialized, /pid|cwd|command|executable|worktree|model|apiKey/i);
+
+    const stamp = new Date().toISOString();
+    const attest = async (kind: string, recordId: string, digest: string) => {
+      const result = await ingestMandatoryContextAttestation({
+        projectId: id.projectId,
+        kind,
+        recordId,
+        version: 1,
+        digest,
+        digestSchemaVersion: 'mandatory-context-digest/v1',
+        availability: 'current',
+        sourceProvenance: 'trusted-host',
+        sourceEventId: `event-${recordId}`,
+        idempotencyKey: `idem-${recordId}`,
+        occurredAt: stamp,
+        receivedAt: stamp,
+      }, { databaseUrl });
+      assert.equal(result.ok, true, JSON.stringify(result));
+    };
+    await attest('active_task', id.taskId, '1'.repeat(64));
+    await attest('acceptance_criterion', `${id.taskId}.acceptance`, '2'.repeat(64));
+    await attest('scope_bound', `${id.taskId}.scope`, '3'.repeat(64));
+    await attest('stop_condition', `${id.taskId}.stop`, '4'.repeat(64));
+
+    const delivered: ClaudeStartIntent[] = [];
+    const service = createHostControlService({
+      adapter: createClaudeHostControlAdapter({
+        deliverStartIntent: async (intent) => {
+          delivered.push(intent);
+          return { status: 'delivered' };
+        },
+      }),
+      resolveCanonicalExecution: resolve,
+      composeTaskContext: (execution) => composeMandatoryTaskProjection({
+        projectId: execution.projectId,
+        taskId: execution.taskId,
+        capsuleId: execution.taskContextIdentity?.capsuleId ?? '',
+        capsuleGeneration: execution.taskContextIdentity?.capsuleGeneration ?? 0,
+        dependencyDigest: execution.taskContextIdentity?.dependencyDigest ?? '',
+        databaseUrl,
+      }, { env: { NOUS_MANDATORY_CONTEXT_TASK_ENABLED: 'true' } }),
+    });
+    assert.deepEqual(await service.start({
+      projectId: id.projectId,
+      sessionId: id.sessionId,
+      executionId: id.executionId,
+    }), { status: 'started', executionId: id.executionId });
+    assert.equal(delivered.length, 1);
+    const intent = delivered[0];
+    assert.equal(intent.schemaVersion, '2');
+    if (intent.schemaVersion !== '2') return;
+    assert.deepEqual({
+      projectId: intent.projectId,
+      sessionId: intent.sessionId,
+      executionId: intent.executionId,
+      taskId: intent.taskId,
+    }, {
+      projectId: id.projectId,
+      sessionId: id.sessionId,
+      executionId: id.executionId,
+      taskId: id.taskId,
+    });
+    assert.equal(intent.hostCapsuleDigest, 'a'.repeat(64));
+    assert.equal(intent.taskContext.contractVersion, 'context_mandatory_task_projection/v1');
+    assert.equal(intent.taskContext.compiled.taskId, id.taskId);
+    assert.equal(intent.taskContext.compiled.capsuleId, `acc-capsule-${id.taskId}`);
+    assert.equal(intent.taskContext.compiled.records.length, 4);
+    assert.doesNotMatch(JSON.stringify(intent), /acc prompt for|hostAgentId|pid|cwd|command|model|provider|apiKey/i);
   } finally {
     await close().finally(() => closeNousEventPool());
   }

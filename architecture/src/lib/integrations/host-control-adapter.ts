@@ -6,6 +6,10 @@ import {
   type HostControlEvent,
 } from '../lifecycle/contracts.js';
 import { containsBareSecret } from '../security/redaction.js';
+import type {
+  MandatoryTaskProjection,
+  MandatoryTaskProjectionResult,
+} from '../context/mandatory-task-projection.js';
 
 const EVENT_MAX_BYTES = 10 * 1024;
 const TERMINAL_STATES = new Set<CanonicalHostExecution['state']>(['terminal']);
@@ -80,9 +84,13 @@ const ALLOWED_TOP_LEVEL_KEYS = new Set(['projectId', 'sessionId', 'executionId',
 
 export type AdapterControlCapabilities = HostControlCapabilities['controls'];
 
+export type HostStartExecution = CanonicalHostExecution & {
+  taskContext?: MandatoryTaskProjection;
+};
+
 export type HostControlAdapter = {
   capabilities: AdapterControlCapabilities;
-  start: (execution: CanonicalHostExecution) => Promise<{ status: 'started' | 'already_active' | 'already_terminal' | 'rejected' }>;
+  start: (execution: HostStartExecution) => Promise<{ status: 'started' | 'already_active' | 'already_terminal' | 'rejected' }>;
   stop: (execution: CanonicalHostExecution) => Promise<{ status: 'stopped' | 'already_stopping' | 'already_terminal' | 'rejected' }>;
   sendLiveInput: (execution: CanonicalHostExecution, input: string) => Promise<{ status: 'accepted' | 'rejected' }>;
   resume: (execution: CanonicalHostExecution) => Promise<{ status: 'resumed' | 'already_active' | 'already_terminal' | 'rejected' }>;
@@ -155,6 +163,9 @@ export type HostControlServiceOptions = {
     projectId: string,
     executionId: string,
   ) => Promise<CanonicalExecutionResolution>;
+  composeTaskContext?: (
+    execution: CanonicalHostExecution,
+  ) => Promise<MandatoryTaskProjectionResult>;
 };
 
 export const UNAVAILABLE_HOST_CONTROL_CAPABILITIES: HostControlCapabilities = {
@@ -307,7 +318,22 @@ export function createHostControlService(options: HostControlServiceOptions): Ho
       const resolved = await resolve(identity, options.resolveCanonicalExecution);
       if (!resolved.ok) return (resolved as Extract<Resolution, { ok: false }>).result;
       const execution = (resolved as KnownResolution).execution;
-      const result = await adapter.start(execution);
+      let startExecution: HostStartExecution = execution;
+      if (options.composeTaskContext) {
+        let taskContext: MandatoryTaskProjectionResult;
+        try {
+          taskContext = await options.composeTaskContext(execution);
+        } catch {
+          return rejected('execution_not_admitted');
+        }
+        if (taskContext === false) {
+          return rejected('execution_not_admitted');
+        }
+        if (taskContext !== null) {
+          startExecution = { ...execution, taskContext };
+        }
+      }
+      const result = await adapter.start(startExecution);
       return result.status === 'rejected'
         ? rejected('execution_not_admitted')
         : { status: result.status, executionId: execution.executionId };
