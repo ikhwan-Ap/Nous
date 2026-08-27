@@ -326,4 +326,3 @@ export function graphifyViewDto(nousRoot: string, projectSlug: unknown): Graphif
     },
   };
 }
-
