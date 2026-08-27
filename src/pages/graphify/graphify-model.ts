@@ -281,6 +281,77 @@ export function activateDisabled(
   return !model.mutationsEnabled || pending || slug === activeProject;
 }
 
+/**
+ * Requesting a rebuild is a mutation, and it is blocked for the same reason
+ * activation is: without a live registry the slug on screen is not a proven
+ * registered project, so asking to rebuild "it" names nothing trustworthy.
+ *
+ * `pending` matters more here than for most buttons. The durable request's
+ * identity includes the instant it was made, so two clicks are two distinct
+ * asks, not one retried — the second is recorded, not deduped. Blocking
+ * mid-flight keeps an impatient double-click from minting a second event.
+ */
+export function rebuildDisabled(
+  model: GraphifyModel,
+  activeProject: string | null,
+  pending: boolean,
+): boolean {
+  return !model.mutationsEnabled || pending || !activeProject;
+}
+
+/** The 202 body: an ACCEPTED ASK, never a finished build. */
+export interface RebuildAccepted {
+  status: 'requested' | 'deduped';
+  projectSlug: string;
+  eventId: string;
+}
+
+export interface RebuildRequestState {
+  pending: boolean;
+  error: string | undefined;
+  accepted: RebuildAccepted | null;
+}
+
+export interface RebuildRequestMessage {
+  text: string;
+  tone: 'pending' | 'error' | 'accepted';
+}
+
+/**
+ * Say exactly what the server said, and nothing more.
+ *
+ * The endpoint answers 202: the ask is durable, and at the instant the response
+ * is written the graph has NOT changed. Preparation happens later in the
+ * schedule lane and publication later still in the publication lane, which is
+ * the only writer. So this surface may report that a request was recorded, and
+ * may never report that a rebuild completed, that the graph was built, or how
+ * many nodes or edges resulted — none of which it can know. A later read of
+ * `/api/graphify/view`, not this message, is what makes a new graph visible.
+ *
+ * That read is not automatic, and the wording must not imply it is: these
+ * queries set no `refetchInterval`, the client disables
+ * `refetchOnWindowFocus`, and nothing invalidates them when a publication
+ * lands. Promising a refresh the page does not implement would be the same
+ * class of lie as claiming the build finished, so the operator is told to
+ * reload instead.
+ *
+ * `deduped` is reported distinctly rather than smoothed into `requested`: it
+ * means an identical envelope already existed, so no second event was written,
+ * and claiming a fresh ask would misstate durable state.
+ */
+export function rebuildRequestMessage(state: RebuildRequestState): RebuildRequestMessage | null {
+  if (state.pending) return { text: 'Requesting rebuild…', tone: 'pending' };
+  if (state.error) return { text: `Rebuild request failed: ${state.error}`, tone: 'error' };
+  if (!state.accepted) return null;
+  const scope = state.accepted.projectSlug;
+  return {
+    text: state.accepted.status === 'deduped'
+      ? `Rebuild already requested for ${scope}; this exact request was recorded once. The publication lane runs it.`
+      : `Rebuild requested for ${scope}. The publication lane runs it; reload this view later to see a new index.`,
+    tone: 'accepted',
+  };
+}
+
 export interface GraphElement {
   data: Record<string, string | undefined>;
 }

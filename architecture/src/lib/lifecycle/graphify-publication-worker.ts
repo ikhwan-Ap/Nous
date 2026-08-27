@@ -130,15 +130,46 @@ export function parseGraphNodeIds(bytes: Buffer): Set<string> | null {
 }
 
 /**
+ * Digest the canonical publication as it currently exists on disk, or `null`
+ * when there is nothing this worker would recognise as one.
+ *
+ * `null` deliberately covers absent, unreadable, oversized, symlinked, and
+ * non-file paths alike, because every one of them means the same thing to the
+ * caller: the bytes `last_published_digest` claims are not verifiably there.
+ * The shape checks run BEFORE the read so a directory or a link at the
+ * canonical path is never digested as if it were a graph, and an oversized blob
+ * is never pulled into memory to prove it is wrong — the same discipline the
+ * bundle prune applies.
+ */
+function readCanonicalDigest(canonicalPath: string): string | null {
+  try {
+    const stat = lstatSync(canonicalPath);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_GRAPH_BYTES) return null;
+    return createHash('sha256').update(readFileSync(canonicalPath)).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Same-directory staged replace with bounded rollback compensation.
  *
- * ponytail: ceiling is the crash window between `renameSync` and the DB COMMIT —
- * filesystem + PostgreSQL cannot be made perfectly atomic across a process
- * crash, so a crash there can leave canonical bytes ahead of
- * `last_published_digest`. Authority stays with the immutable bundle and the DB
- * row, so the next run republishes deterministically. Upgrade path when that
- * window must close: a DB-backed publication pointer (canonical read resolves
- * through the committed digest) or a transactional filesystem journal.
+ * The crash window between `renameSync` and the DB COMMIT remains real —
+ * filesystem and PostgreSQL cannot be made perfectly atomic across a process
+ * crash — so a crash there can still leave canonical bytes ahead of
+ * `last_published_digest`. What changed is that the divergence is no longer
+ * permanent or silent: `publishPreparedGraphify` verifies the canonical bytes
+ * against the committed digest before trusting the row, so the next run detects
+ * the gap and republishes the proven bundle bytes idempotently. Authority stays
+ * with the immutable bundle and the DB row; a partial or foreign file is
+ * replaced rather than served.
+ *
+ * ponytail: detection is per publication run, so a divergence is repaired when
+ * the lane next runs for that project rather than the instant it appears, and a
+ * reader between those points still sees whatever is on disk. Upgrade path if
+ * that window must close too: a DB-backed publication pointer so a canonical
+ * read resolves through the committed digest, or a transactional filesystem
+ * journal.
  */
 function defaultReplaceCanonical(args: { canonicalPath: string; bytes: Buffer }): { ok: boolean; restore: () => void } {
   const dir = dirname(args.canonicalPath);
@@ -397,9 +428,49 @@ export async function publishPreparedGraphify(
       const newNodeIds = parseGraphNodeIds(bytes!);
       if (!newNodeIds) fail('graphify_graph_unreadable');
 
+      const canonicalPath = join(graphifyDir, 'graph.json');
+
       if (lastPublishedDigest === preparedDigest) {
-        // The graph bytes need no work, but this prepared receipt still owns the
-        // pending event range and must be consumed or G2 will durable-noop it.
+        // `last_published_digest` is a CLAIM about canonical, not evidence that
+        // the bytes are still there. Verify it rather than assume it: a crash
+        // between the rename and this transaction's COMMIT, a truncated write,
+        // or an external removal all leave the row ahead of the filesystem.
+        //
+        // Trusting the row on this branch is precisely what made such a
+        // divergence permanent. The receipt is consumed and the cursor
+        // advances, and because every later prepare of unchanged source derives
+        // this same digest, control returns here forever — no run would ever
+        // rewrite the missing bytes. Detection has to happen on the branch that
+        // would otherwise skip the write.
+        const diverged = readCanonicalDigest(canonicalPath) !== preparedDigest;
+        if (diverged) {
+          // Repaired from the bundle, whose digest was proven against
+          // `preparedDigest` above — never from whatever is on disk, which is
+          // the thing under suspicion. Identical bytes for an identical digest
+          // makes the repair idempotent: repeated runs converge instead of
+          // producing a new publication each time.
+          const repaired = replaceCanonical({ canonicalPath, bytes: bytes! });
+          if (!repaired.ok) {
+            // Fail closed. Consuming the receipt here would advance the cursor
+            // past the only work that repairs the divergence.
+            repaired.restore();
+            fail('graphify_canonical_replace_failed');
+          }
+          // Deliberately NOT registered for compensation, unlike the publish
+          // path below. There the run writes NEW bytes while the row still
+          // names the OLD digest, so a rollback must put the old bytes back or
+          // the file would outrun the committed claim. Here the bytes written
+          // ARE the digest the row already claims: the write can only make that
+          // existing claim true, and a rollback does not withdraw it. Restoring
+          // would put the corrupt bytes back and re-open the divergence this
+          // run just closed.
+        }
+        // No reconcile in either case: the old and new digests are equal, so
+        // the node set is unchanged and there is no annotation lineage to carry.
+        //
+        // The graph bytes need no further work, but this prepared receipt still
+        // owns the pending event range and must be consumed or G2 will
+        // durable-noop it.
         const nextCursor = candidate.lastEventId === '0' ? cursor : candidate.lastEventId;
         const consumed = await client.query(
           `UPDATE graphify_build_state
@@ -424,16 +495,21 @@ export async function publishPreparedGraphify(
         );
         if ((consumed.rows ?? []).length !== 1) fail('graphify_publish_state_conflict');
         await client.query('COMMIT');
+        // No `restore` to drop here: this branch registers no compensation, by
+        // the argument above.
         return {
           ok: true,
-          status: 'already_published',
+          // Truthful by construction. `already_published` asserts the bytes
+          // were ALREADY canonical, which is false when this run had to write
+          // them; a repair is a publication and is reported as one.
+          status: diverged ? 'published' : 'already_published',
           workUnits: 0,
           cursorLastEventId: nextCursor,
           digest: preparedDigest,
         };
       }
 
-      const replaced = replaceCanonical({ canonicalPath: join(graphifyDir, 'graph.json'), bytes: bytes! });
+      const replaced = replaceCanonical({ canonicalPath, bytes: bytes! });
       if (!replaced.ok) {
         replaced.restore();
         fail('graphify_canonical_replace_failed');

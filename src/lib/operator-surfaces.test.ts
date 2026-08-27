@@ -27,14 +27,20 @@ test('graphify UI is structure-only and has no unsupported query, build, import,
   const source = readSrc('pages', 'graphify', 'index.tsx');
   for (const token of [
     '/api/graphify/query',
-    '/api/projects/build-graphify',
     '/api/graphify/tree',
     '/api/graphify/report',
+    // The registry-mutating twin stays forbidden: a rebuild ask must not be a
+    // way to register or re-point a project.
+    '/api/projects/import-graphify',
     'window.open',
     'prompt(',
     'Query Graph',
     'Open Graph Tree',
     'View Report',
+    // The legacy synchronous surface: a page-driven build with a caller-chosen
+    // tree. `/api/projects/build-graphify` itself is no longer that — it records
+    // a durable request and answers 202 — so the endpoint is permitted while
+    // every token that implied the page builds or picks a path is not.
     'Build Graphify',
     'Project path override',
     'Import/update project registry',
@@ -45,6 +51,9 @@ test('graphify UI is structure-only and has no unsupported query, build, import,
   ]) {
     assert.equal(source.includes(token), false, `graphify page must not contain "${token}"`);
   }
+  // The rebuild request may name a project and nothing else: no path, no root,
+  // no ignore flags. The server resolves the tree from its own registry.
+  assert.doesNotMatch(source, /body:\s*JSON\.stringify\(\{[^}]*\b(path|root|rootPath|ignore)\b/);
   // Assert the boundary is stated, not one exact sentence: structure is a hint,
   // never acceptance proof, and authority lives in the repo.
   assert.match(source, /Never proof|non-authoritative/i);
