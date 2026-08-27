@@ -20,9 +20,12 @@ import {
   DASH,
   activateDisabled,
   buildGraphifyModel,
+  rebuildDisabled,
+  rebuildRequestMessage,
   type GraphifyStatusPayload,
   type GraphifyViewDto,
   type QueryState,
+  type RebuildAccepted,
   type RuntimeState,
 } from './graphify-model';
 
@@ -100,6 +103,25 @@ export function GraphifyPage() {
     },
   });
 
+  // Requesting a rebuild is an ASK, not a build. The endpoint records one
+  // durable request and answers 202; the schedule and publication lanes remain
+  // the only things that prepare and publish a graph. So this mutation reports
+  // that the request was accepted and stops there — success here is never
+  // evidence that the graph changed, and the queries below are deliberately NOT
+  // invalidated on success, because nothing has been republished yet.
+  //
+  // The body carries the active project slug and nothing else: no path, no
+  // root, no ignore flags. The server resolves the source tree from its own
+  // registry, so the surface cannot select which tree gets indexed.
+  const requestRebuild = useMutation<RebuildAccepted, unknown, string>({
+    mutationFn: (slug: string) =>
+      fetchWithAuth<RebuildAccepted>('/api/projects/build-graphify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectSlug: slug }),
+      }),
+  });
+
   const model = buildGraphifyModel({
     activeProject,
     projects: toQueryState(projectsQuery),
@@ -109,6 +131,13 @@ export function GraphifyPage() {
 
   const view =
     model.view.state === 'live' || model.view.state === 'stale' ? viewQuery.data : undefined;
+
+  const rebuildMessage = rebuildRequestMessage({
+    pending: requestRebuild.isPending,
+    error: requestRebuild.error ? describeApiFailure(requestRebuild.error) : undefined,
+    accepted: requestRebuild.data ?? null,
+  });
+  const rebuildBlocked = rebuildDisabled(model, activeProject, requestRebuild.isPending);
 
   return (
     <div className="space-y-6">
@@ -202,6 +231,40 @@ export function GraphifyPage() {
                   ))}
                 </TableBody>
               </Table>
+              {/* An ask, worded as one. The lane that publishes runs on its own
+                  schedule, so this reports acceptance and never completion. */}
+              <div className="mt-4 space-y-2 border-t pt-3">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-sm text-muted-foreground">
+                    Ask the publication lane to rebuild this project&apos;s index.
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={rebuildBlocked}
+                    onClick={() => activeProject && requestRebuild.mutate(activeProject)}
+                  >
+                    {requestRebuild.isPending ? 'Requesting…' : 'Request rebuild'}
+                  </Button>
+                </div>
+                {!model.mutationsEnabled && (
+                  <p className="text-sm text-muted-foreground">
+                    Rebuild requests are disabled while the registry is unavailable.
+                  </p>
+                )}
+                {rebuildMessage && (
+                  <p
+                    role="status"
+                    className={
+                      rebuildMessage.tone === 'error'
+                        ? 'text-sm text-red-600 dark:text-red-500'
+                        : 'text-sm text-muted-foreground'
+                    }
+                  >
+                    {rebuildMessage.text}
+                  </p>
+                )}
+              </div>
             </CardContent>
           </Card>
         </section>

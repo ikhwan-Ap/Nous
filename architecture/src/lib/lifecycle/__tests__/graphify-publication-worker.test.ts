@@ -151,18 +151,164 @@ test('G3 reconcile failure or bounded-page ceiling rolls back and restores canon
 test('G3 same-digest replay consumes the prepared receipt and advances its cursor without reconciliation', async () => {
   const f = fixture();
   try {
+    // A TRUE already-published state: the row's digest and the canonical bytes
+    // on disk agree. Without writing canonical first this asserts nothing about
+    // replay — it would pass identically while the file was missing.
+    mkdirSync(join(f.root, 'projects', 'proj', 'runtime', 'graphify'), { recursive: true });
+    writeFileSync(f.canonical, f.bytes);
     const db = client(state({ prepared_digest: digest(f.bytes), last_published_digest: digest(f.bytes) }));
     let reconciled = 0;
+    let replaced = 0;
     const replay = await publishPreparedGraphify(input(f.root, db, {
       reconcile: async () => { reconciled += 1; throw new Error('must not reconcile'); },
+      replaceCanonical: () => { replaced += 1; throw new Error('must not rewrite an intact publication'); },
     }));
     assert.deepEqual(replay, {
       ok: true, status: 'already_published', workUnits: 0, cursorLastEventId: '7', digest: digest(f.bytes),
     });
     assert.equal(reconciled, 0);
+    assert.equal(replaced, 0);
+    assert.deepEqual(readFileSync(f.canonical), f.bytes);
     const update = db.calls.find((call) => call.sql.includes('UPDATE graphify_build_state'));
     assert.ok(update);
     assert.deepEqual(update!.params?.slice(0, 4), ['life-1', digest(f.bytes), '7', digest(f.bytes)]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('G3 detects a diverged canonical publication on same-digest replay and republishes the proven bundle bytes', async () => {
+  // `last_published_digest` is the row's CLAIM about canonical, never evidence
+  // that the bytes are still there. A crash between the canonical rename and
+  // COMMIT, a truncated write, or an external removal all leave the row ahead
+  // of the filesystem. Trusting the row on this branch is what made that
+  // divergence permanent: the receipt is consumed and the cursor advances, and
+  // because every later prepare of unchanged source yields the same digest,
+  // no run ever revisits it.
+  for (const damage of ['missing', 'truncated', 'foreign'] as const) {
+    const f = fixture();
+    try {
+      const graphDir = join(f.root, 'projects', 'proj', 'runtime', 'graphify');
+      mkdirSync(graphDir, { recursive: true });
+      if (damage === 'truncated') writeFileSync(f.canonical, f.bytes.subarray(0, 4));
+      if (damage === 'foreign') writeFileSync(f.canonical, '{"nodes":[{"id":"other"}],"links":[]}');
+      const db = client(state({ prepared_digest: digest(f.bytes), last_published_digest: digest(f.bytes) }));
+      let reconciled = 0;
+      const result = await publishPreparedGraphify(input(f.root, db, {
+        // Old digest equals new digest, so the node set is unchanged and there
+        // is nothing to carry: a repair must never reconcile.
+        reconcile: async () => { reconciled += 1; throw new Error('must not reconcile'); },
+      }));
+      // The bytes are restored from the digest-proven bundle, not from disk.
+      assert.deepEqual(readFileSync(f.canonical), f.bytes, `${damage}: canonical must be repaired`);
+      assert.equal(reconciled, 0, `${damage}: repair must not reconcile`);
+      // Truthful status: this run WROTE canonical, so reporting
+      // `already_published` would claim a state that did not hold.
+      assert.deepEqual(result, {
+        ok: true, status: 'published', workUnits: 0, cursorLastEventId: '7', digest: digest(f.bytes),
+      }, `${damage}: repair must report a publication`);
+      const update = db.calls.find((call) => call.sql.includes('UPDATE graphify_build_state'));
+      assert.ok(update, `${damage}: receipt must still be consumed`);
+      assert.ok(db.calls.some((call) => call.sql.trim() === 'COMMIT'), `${damage}: repair must commit`);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }
+});
+
+test('G3 refuses a same-digest repair it cannot write and never consumes the receipt', async () => {
+  // A repair that cannot land must fail closed: reporting the receipt consumed
+  // would advance the cursor past the only work that would fix the divergence.
+  const f = fixture();
+  try {
+    mkdirSync(join(f.root, 'projects', 'proj', 'runtime', 'graphify'), { recursive: true });
+    const db = client(state({ prepared_digest: digest(f.bytes), last_published_digest: digest(f.bytes) }));
+    const result = await publishPreparedGraphify(input(f.root, db, {
+      replaceCanonical: () => ({ ok: false, restore: () => undefined }),
+    }));
+    assert.deepEqual(result, { ok: false, error: 'graphify_canonical_replace_failed' });
+    assert.ok(!db.calls.some((call) => call.sql.includes('UPDATE graphify_build_state')));
+    assert.ok(!db.calls.some((call) => call.sql.trim() === 'COMMIT'));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('G3 keeps a same-digest repair when the receipt update rolls back', async () => {
+  // The repair writes exactly the bytes the row ALREADY claims are published,
+  // so it can only make that claim true. A rollback of the receipt update does
+  // not withdraw the claim, which means reverting the file would put the
+  // corrupt bytes back and re-open the divergence the run just closed. There
+  // is nothing to compensate on this path.
+  const f = fixture();
+  try {
+    const graphDir = join(f.root, 'projects', 'proj', 'runtime', 'graphify');
+    mkdirSync(graphDir, { recursive: true });
+    writeFileSync(f.canonical, 'corrupt');
+    const db = client(state({ prepared_digest: digest(f.bytes), last_published_digest: digest(f.bytes) }));
+    const base = db.query.bind(db);
+    // Lose the optimistic receipt update, forcing state conflict then ROLLBACK.
+    db.query = async (sql: string, params: unknown[] = []) => {
+      if (sql.trim().startsWith('UPDATE graphify_build_state')) {
+        db.calls.push({ sql, params });
+        return { rows: [] };
+      }
+      return base(sql, params);
+    };
+    const result = await publishPreparedGraphify(input(f.root, db));
+    assert.deepEqual(result, { ok: false, error: 'graphify_publish_state_conflict' });
+    assert.ok(db.calls.some((call) => call.sql.trim() === 'ROLLBACK'));
+    // Converged: the row still claims this digest and the file now holds it.
+    assert.deepEqual(readFileSync(f.canonical), f.bytes);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('G3 treats a canonical path that is not a plain file as divergence rather than reading it', async () => {
+  // A directory or link at the canonical path is not something this worker
+  // published. It must not be digested as if it were a graph.
+  const f = fixture();
+  try {
+    mkdirSync(f.canonical, { recursive: true });
+    const db = client(state({ prepared_digest: digest(f.bytes), last_published_digest: digest(f.bytes) }));
+    let sawBytes: Buffer | null = null;
+    const result = await publishPreparedGraphify(input(f.root, db, {
+      replaceCanonical: (args) => { sawBytes = args.bytes; return { ok: true, restore: () => undefined }; },
+    }));
+    assert.equal(result.ok, true);
+    assert.equal((result as { status: string }).status, 'published');
+    assert.deepEqual(sawBytes, f.bytes);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('G3 never follows a canonical symlink, even when its target holds the published bytes', async (t) => {
+  // The directory case above passes even without the shape guard, because
+  // `readFileSync` throws EISDIR and the catch masks it. A symlink is the case
+  // that needs the guard: the read WOULD succeed, following the link off to a
+  // file this worker never published.
+  //
+  // The target deliberately holds the exact published bytes, so digest equality
+  // alone would call this "already published" and serve the graph through a
+  // link the lane does not own — forever, since every later prepare of
+  // unchanged source returns to this same branch. Shape is checked BEFORE the
+  // read precisely so those bytes are never consulted.
+  const f = fixture();
+  try {
+    const graphDir = join(f.root, 'projects', 'proj', 'runtime', 'graphify');
+    mkdirSync(graphDir, { recursive: true });
+    const target = join(f.root, 'outside-graph.json');
+    writeFileSync(target, f.bytes);
+    try {
+      symlinkSync(target, f.canonical, 'file');
+    } catch (error) {
+      t.skip(`file symlink creation unavailable: ${(error as NodeJS.ErrnoException).code}`);
+      return;
+    }
+    // Guard the premise: a host that materialised a copy instead of a link
+    // would make this test assert nothing about symlink handling.
+    assert.equal(lstatSync(f.canonical).isSymbolicLink(), true);
+    const db = client(state({ prepared_digest: digest(f.bytes), last_published_digest: digest(f.bytes) }));
+    let sawBytes: Buffer | null = null;
+    const result = await publishPreparedGraphify(input(f.root, db, {
+      replaceCanonical: (args) => { sawBytes = args.bytes; return { ok: true, restore: () => undefined }; },
+    }));
+    // Treated as divergence and republished from the digest-proven bundle.
+    assert.equal(result.ok, true);
+    assert.equal((result as { status: string }).status, 'published');
+    assert.deepEqual(sawBytes, f.bytes);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 

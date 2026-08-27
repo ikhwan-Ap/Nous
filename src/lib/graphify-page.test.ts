@@ -19,6 +19,8 @@ import {
   nodeConnections,
   nodeContents,
   nodeSelection,
+  rebuildDisabled,
+  rebuildRequestMessage,
   type GraphifyInput,
   type GraphifyViewDto,
 } from '../pages/graphify/graphify-model';
@@ -303,19 +305,102 @@ test('the legend and textual summary describe the graph without relying on the c
   assert.match(summary, /1 edge/);
 });
 
-test('the graphify page wires only the supported read endpoints', () => {
+test('the graphify page wires only the supported read endpoints and the durable rebuild request', () => {
   const source = readPage();
   assert.match(source, /\/api\/graphify\/status/);
   assert.match(source, /\/api\/graphify\/view/);
   assert.match(source, /\/api\/projects/);
+  // The rebuild endpoint is permitted because it is no longer a build: it
+  // records a durable ask and answers 202. The legacy synchronous surface
+  // below stays forbidden.
+  assert.match(source, /\/api\/projects\/build-graphify/);
   for (const forbidden of [
     '/api/graphify/tree',
     '/api/graphify/report',
     '/api/graphify/query',
-    '/api/projects/build-graphify',
     'graph.json',
+    // Legacy synchronous build: caller-chosen path/registry trust and any
+    // claim that the page itself built something.
+    'buildPath',
+    'buildAndImport',
+    'confirmBuild',
+    '/api/projects/import-graphify',
   ]) {
     assert.equal(source.includes(forbidden), false, `page must not reference ${forbidden}`);
+  }
+  // The request carries a project slug and nothing else — no root, no path, no
+  // ignore flags. The server resolves the tree from its own registry.
+  assert.doesNotMatch(source, /body:\s*JSON\.stringify\(\{[^}]*\b(path|root|rootPath|ignore)\b/);
+});
+
+test('rebuild request is blocked without registry authority and while a request is in flight', () => {
+  const live = buildGraphifyModel(input());
+  assert.equal(live.mutationsEnabled, true);
+  assert.equal(rebuildDisabled(live, 'hermes', false), false);
+  // Mid-flight: a second ask would mint a second distinct durable event.
+  assert.equal(rebuildDisabled(live, 'hermes', true), true);
+  // No project selected: the request has no trusted scope to name.
+  assert.equal(rebuildDisabled(live, null, false), true);
+  assert.equal(rebuildDisabled(live, '', false), true);
+  // Registry unavailable: the slug cannot be trusted as a registered project.
+  const dead = buildGraphifyModel(input({ projects: { loading: false, error: 'registry down' } }));
+  assert.equal(dead.mutationsEnabled, false);
+  assert.equal(rebuildDisabled(dead, 'hermes', false), true);
+});
+
+test('rebuild request state never claims the graph was built or is complete', () => {
+  const idle = rebuildRequestMessage({ pending: false, error: undefined, accepted: null });
+  assert.equal(idle, null);
+
+  const pending = rebuildRequestMessage({ pending: true, error: undefined, accepted: null });
+  assert.match(pending!.text, /request/i);
+  assert.equal(pending!.tone, 'pending');
+
+  const failed = rebuildRequestMessage({ pending: false, error: 'authority_unavailable', accepted: null });
+  assert.match(failed!.text, /authority_unavailable/);
+  assert.equal(failed!.tone, 'error');
+
+  // A 202 is an ACCEPTED ASK. The graph has not changed when it is written, so
+  // the surface must not report a build, a completion, or any node/edge count.
+  for (const status of ['requested', 'deduped'] as const) {
+    const accepted = rebuildRequestMessage({
+      pending: false,
+      error: undefined,
+      accepted: { status, projectSlug: 'hermes', eventId: 'grq_abc' },
+    });
+    assert.equal(accepted!.tone, 'accepted');
+    assert.match(accepted!.text, /requested|recorded|queued/i);
+    for (const lie of ['complete', 'completed', 'built', 'finished', 'done', 'success', 'up to date', 'published']) {
+      assert.equal(
+        accepted!.text.toLowerCase().includes(lie),
+        false,
+        `202 message must not claim "${lie}": ${accepted!.text}`,
+      );
+    }
+    assert.doesNotMatch(accepted!.text, /\d+\s*(nodes|edges)/i);
+    // Nor may it promise an automatic refresh. These queries set no
+    // `refetchInterval`, `refetchOnWindowFocus` is disabled client-wide, and
+    // nothing invalidates them when a publication lands — so "this view
+    // refreshes when ..." would be a claim the page does not implement.
+    assert.doesNotMatch(accepted!.text, /\b(auto|automatically)\b/i);
+    assert.doesNotMatch(accepted!.text, /this view refreshes|refreshes when|will refresh|updates automatically/i);
+  }
+  // A repeated identical delivery is reported honestly rather than as a second ask.
+  const deduped = rebuildRequestMessage({
+    pending: false, error: undefined,
+    accepted: { status: 'deduped', projectSlug: 'hermes', eventId: 'grq_abc' },
+  });
+  assert.match(deduped!.text, /already/i);
+});
+
+test('the graphify page presents the rebuild request without asserting completion', () => {
+  const source = readPage();
+  assert.match(source, /rebuildDisabled/);
+  assert.match(source, /rebuildRequestMessage/);
+  // 202 is the only success the surface may report.
+  assert.match(source, /202|requestRebuild|rebuild/i);
+  for (const lie of ['Rebuild complete', 'Build complete', 'Graph updated', 'Rebuilt']) {
+    assert.equal(source.includes(lie), false, `page must not claim "${lie}"`);
   }
 });
 
