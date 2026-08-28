@@ -37,6 +37,7 @@ import {
   COMPILED_CONTEXT_PAYLOAD_MAX_BYTES,
   compiledContextOutputDigest,
 } from '../compiled-context-cache-store.js';
+import { executeCompiledContextCacheRetention } from '../compiled-context-cache-retention-store.js';
 
 const databaseUrl = process.env.NOUS_ACCEPTANCE_DATABASE_URL;
 const skip = databaseUrl ? false : 'isolated acceptance database not configured';
@@ -587,6 +588,54 @@ test('real PostgreSQL: the cache key primary key makes an insert idempotent', { 
     );
     assert.equal(committed.rows[0]?.payload, candidate.payload, 'the committed row must not change');
     assert.equal(committed.rows[0]?.output_digest, candidate.output_digest);
+  });
+});
+
+test('real PostgreSQL: retention deletes only exact project-scoped keys and retries idempotently', { skip }, async () => {
+  await withSchema(async (client) => {
+    const projectA = 'retention-project-a';
+    const projectB = 'retention-project-b';
+    const rowA = row({ project_id: projectA });
+    const rowB = row({ project_id: projectB });
+    await insert(client, rowA);
+    await insert(client, rowB);
+
+    const first = await executeCompiledContextCacheRetention({
+      projectId: projectA,
+      // Include B's real key deliberately: the project fence, not key secrecy,
+      // must prevent cross-project deletion.
+      cacheKeys: [String(rowA.cache_key), String(rowB.cache_key)],
+    }, { client });
+    assert.deepEqual(first, {
+      ok: true,
+      requested: 2,
+      deleted: 1,
+      alreadyAbsent: 1,
+    });
+
+    const remaining = await client.query(
+      `SELECT project_id, cache_key
+         FROM public.compiled_context_cache_entries
+        WHERE cache_key = ANY($1::char(64)[])
+        ORDER BY project_id`,
+      [[rowA.cache_key, rowB.cache_key]],
+    );
+    assert.deepEqual(
+      remaining.rows.map((entry) => [String(entry.project_id), String(entry.cache_key).trim()]),
+      [[projectB, String(rowB.cache_key)]],
+      'a project-scoped sweep must preserve the foreign row even when its exact key is supplied',
+    );
+
+    const retry = await executeCompiledContextCacheRetention({
+      projectId: projectA,
+      cacheKeys: [String(rowA.cache_key)],
+    }, { client });
+    assert.deepEqual(retry, {
+      ok: true,
+      requested: 1,
+      deleted: 0,
+      alreadyAbsent: 1,
+    });
   });
 });
 
