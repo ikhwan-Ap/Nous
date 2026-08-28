@@ -193,6 +193,41 @@ test('audit events: an invalid project slug is a stable 400, not a path-derived 
   assert.deepEqual(JSON.parse(res.body), { state: 'unavailable', reason: 'invalid_project_slug', events: [] });
 });
 
+test('md index: an invalid project slug is rejected before filesystem resolution or writes', async () => {
+  const calls: string[] = [];
+  const res = await callGovernance('/api/md-index?projectSlug=..%2F..%2Fetc', {
+    resolveProjectRoot: () => { calls.push('resolveProjectRoot'); return 'outside'; },
+    buildMdIndex: () => { calls.push('buildMdIndex'); return { files: [] }; },
+  });
+
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(JSON.parse(res.body), { state: 'unavailable', reason: 'invalid_project_slug' });
+  assert.deepEqual(calls, []);
+});
+
+test('md index: an omitted project slug keeps the active project behavior', async () => {
+  const seen: string[] = [];
+  const res = await callGovernance('/api/md-index?refresh=1', {
+    activeProjectSlug: 'nous',
+    resolveProjectRoot: (_root: string, slug: string) => { seen.push(`resolve:${slug}`); return 'project-root'; },
+    buildMdIndex: (input: { projectSlug: string }) => { seen.push(`build:${input.projectSlug}`); return { files: [] }; },
+  });
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(seen, ['resolve:nous', 'build:nous']);
+});
+
+test('md index: validation and filesystem use the same normalized project slug', async () => {
+  const seen: string[] = [];
+  const res = await callGovernance('/api/md-index?projectSlug=%20DEMO%20&refresh=1', {
+    resolveProjectRoot: (_root: string, slug: string) => { seen.push(`resolve:${slug}`); return 'project-root'; },
+    buildMdIndex: (input: { projectSlug: string }) => { seen.push(`build:${input.projectSlug}`); return { files: [] }; },
+  });
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(seen, ['resolve:demo', 'build:demo']);
+});
+
 function projectCtx(overrides: Record<string, unknown> = {}) {
   return {
     allowedOrigins: [],

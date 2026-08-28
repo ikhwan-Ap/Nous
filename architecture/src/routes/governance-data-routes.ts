@@ -125,7 +125,12 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
   if (req.method === 'GET' && (path === '/api/md-index' || path.startsWith('/api/md-index?'))) {
     try {
       const url = new URL(path, 'http://localhost');
-      const slug = url.searchParams.get('projectSlug') || ctx.activeProjectSlug;
+      const rawSlug = url.searchParams.get('projectSlug') ?? ctx.activeProjectSlug;
+      if (!isValidProjectSlug(rawSlug)) {
+        json(req, res, ctx, 400, { state: 'unavailable', reason: 'invalid_project_slug' });
+        return true;
+      }
+      const slug = validateProjectSlug(rawSlug);
       const projectRoot = ctx.resolveProjectRoot(ctx.nousRoot, slug);
       const cachedPath = join(ctx.nousRoot, 'Nous', 'registry', `md-index.${slug}.json`);
       const index = url.searchParams.get('refresh') !== '1' && existsSync(cachedPath)
