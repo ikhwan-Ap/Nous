@@ -65,6 +65,14 @@ describe('origin admission does not widen', () => {
     assert.equal(resolveOrigin(preflight({ origin: 'http://evil.example' }), [ORIGIN]), null);
   });
 
+  test('a wildcard never becomes a credentialed origin grant', () => {
+    const request = preflight({ origin: 'http://evil.example' });
+    const headers = corsHeaders(request, ['*']);
+    assert.equal(resolveOrigin(request, ['*']), null);
+    assert.equal(headers['Access-Control-Allow-Origin'], undefined);
+    assert.equal(headers['Access-Control-Allow-Credentials'], undefined);
+  });
+
   test('a configured origin is echoed with credentials, and Vary stays on Origin', () => {
     const headers = corsHeaders(preflight({ origin: ORIGIN }), [ORIGIN]);
     assert.equal(headers['Access-Control-Allow-Origin'], ORIGIN);
@@ -119,6 +127,18 @@ describe('the server preflight path matches the common helper', () => {
       'the server preflight must admit the session header the browser always sends',
     );
     assert.doesNotMatch(advertised, /\*/, 'the server must not widen to an arbitrary-header wildcard');
+  });
+
+  test('server.ts never reflects wildcard origins into credentialed CORS', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const source = readFileSync(join(import.meta.dirname, '..', '..', '..', 'server.ts'), 'utf8');
+    const resolveOriginBlock = source.match(
+      /function resolveOrigin\([\s\S]*?\n\}/,
+    )?.[0];
+    assert.ok(resolveOriginBlock, 'server.ts must keep an explicit origin resolver');
+    assert.doesNotMatch(resolveOriginBlock, /includes\(['"]\*['"]\)/);
+    assert.doesNotMatch(resolveOriginBlock, /return origin/);
   });
 
   test('the server and the common helper advertise the same list', async () => {

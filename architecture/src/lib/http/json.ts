@@ -13,7 +13,8 @@ import { HttpError } from './errors.js';
  */
 export async function readJson(req: IncomingMessage, maxBodyBytes: number): Promise<unknown> {
   const contentType = (req.headers['content-type'] || '').toString().toLowerCase();
-  if (contentType && !contentType.includes('application/json')) {
+  const mediaType = contentType.split(';', 1)[0]?.trim();
+  if (contentType && mediaType !== 'application/json') {
     throw new HttpError(415, 'unsupported content type, expected application/json');
   }
   const declared = Number(req.headers['content-length'] || '0');
@@ -37,6 +38,10 @@ export async function readJson(req: IncomingMessage, maxBodyBytes: number): Prom
       if (aborted) return;
       try {
         const raw = Buffer.concat(chunks).toString('utf8');
+        if (raw && mediaType !== 'application/json') {
+          reject(new HttpError(415, 'unsupported content type, expected application/json'));
+          return;
+        }
         resolve(raw ? JSON.parse(raw) : {});
       } catch (err) {
         const message = err instanceof Error ? err.message : 'invalid json';
