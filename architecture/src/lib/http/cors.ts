@@ -17,7 +17,6 @@ const ALLOWED_REQUEST_HEADERS = 'Content-Type, Authorization, X-Nous-Session';
 export function resolveOrigin(req: IncomingMessage, allowedOrigins: string[]): string | null {
   const origin = req.headers.origin;
   if (typeof origin !== 'string' || !origin) return null;
-  if (allowedOrigins.includes('*')) return origin;
   return allowedOrigins.includes(origin) ? origin : null;
 }
 

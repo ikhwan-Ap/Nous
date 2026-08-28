@@ -50,7 +50,13 @@ export const serverEnvSchema = sharedEnvSchema.extend({
   NOUS_V2_PORT:                    z.string().regex(/^\d{1,5}$/).refine((port) => Number(port) > 0 && Number(port) <= 65535).optional().default(DEFAULTS.V2_PORT),
   NOUS_V2_BIND:                    z.string().optional().default(DEFAULTS.V2_BIND),
   NOUS_V2_API_TOKEN:               z.string().min(32, 'NOUS_V2_API_TOKEN is required and must be at least 32 characters'),
-  NOUS_V2_ALLOWED_ORIGIN:          z.string().optional().default(''),
+  NOUS_V2_ALLOWED_ORIGIN:          z.string()
+    .refine(
+      (value) => !value.split(',').some((origin) => origin.trim() === '*'),
+      'NOUS_V2_ALLOWED_ORIGIN must list explicit origins; wildcard credentials are forbidden',
+    )
+    .optional()
+    .default(''),
   NOUS_V2_RATE_LIMIT_PER_MINUTE:   z.string().optional().default(DEFAULTS.RATE_LIMIT_PER_MIN),
   NOUS_V2_MAX_BODY_BYTES:          z.string().optional().default(DEFAULTS.MAX_BODY_BYTES),
   NOUS_V2_MAX_MESSAGE_CHARS:       z.string().optional().default(DEFAULTS.MAX_MESSAGE_CHARS),

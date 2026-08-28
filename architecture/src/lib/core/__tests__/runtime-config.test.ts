@@ -47,6 +47,17 @@ test('serverEnvSchema: accepts explicit NOUS_PROJECT_SLUG', () => {
   }
 });
 
+test('serverEnvSchema: refuses wildcard credentialed CORS configuration', () => {
+  for (const configured of ['*', 'http://127.0.0.1:4501,*', ' *, http://127.0.0.1:4501 ']) {
+    const result = serverEnvSchema.safeParse({
+      NOUS_PROJECT_SLUG: 'my-project',
+      NOUS_V2_API_TOKEN: 'a'.repeat(32),
+      NOUS_V2_ALLOWED_ORIGIN: configured,
+    });
+    assert.equal(result.success, false, configured);
+  }
+});
+
 // Safety caps must stay: non-project env vars with restrictive defaults remain untouched
 test('serverEnvSchema: MAX_BODY_BYTES default is unchanged and restrictive', () => {
   const result = serverEnvSchema.safeParse({

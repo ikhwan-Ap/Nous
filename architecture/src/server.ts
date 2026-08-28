@@ -83,43 +83,6 @@ const MAX_BODY_BYTES = Math.max(1024, Number(env.NOUS_V2_MAX_BODY_BYTES) || 2621
 const MAX_MESSAGE_CHARS = Math.max(256, Number(env.NOUS_V2_MAX_MESSAGE_CHARS) || 16000);
 const TRUST_PROXY = env.NOUS_V2_TRUST_PROXY === 'true';
 
-async function readJson(req: import('http').IncomingMessage): Promise<unknown> {
-  const contentType = (req.headers['content-type'] || '').toString().toLowerCase();
-  if (contentType && !contentType.includes('application/json')) {
-    throw new HttpError(415, 'unsupported content type, expected application/json');
-  }
-  const declared = Number(req.headers['content-length'] || '0');
-  if (declared > MAX_BODY_BYTES) throw new HttpError(413, 'request body too large');
-  return await new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let received = 0;
-    let aborted = false;
-    req.on('data', (chunk: Buffer) => {
-      if (aborted) return;
-      received += chunk.length;
-      if (received > MAX_BODY_BYTES) {
-        aborted = true;
-        reject(new HttpError(413, 'request body too large'));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      if (aborted) return;
-      try {
-        const raw = Buffer.concat(chunks).toString('utf8');
-        resolve(raw ? JSON.parse(raw) : {});
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'invalid json';
-        reject(new HttpError(400, `invalid json: ${message}`));
-      }
-    });
-    req.on('error', (err) => {
-      if (!aborted) reject(new HttpError(400, err.message));
-    });
-  });
-}
 
 type ResolvedSession = {
   sessionToken: string | null;
@@ -246,7 +209,6 @@ const ALLOWED_ORIGINS = env.NOUS_V2_ALLOWED_ORIGIN
 function resolveOrigin(req: import('http').IncomingMessage): string | null {
   const origin = req.headers.origin;
   if (typeof origin !== 'string' || !origin) return null;
-  if (ALLOWED_ORIGINS.includes('*')) return origin;
   return ALLOWED_ORIGINS.includes(origin) ? origin : null;
 }
 
