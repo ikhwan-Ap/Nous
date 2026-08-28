@@ -6,6 +6,11 @@ import {
   type TaskContextLimits,
 } from './task-context-compiler.js';
 import type { TaskRecordInput } from './task-context-limits.js';
+import { mapOverviewToTaskRecords } from './task-record-mapping.js';
+import type {
+  OrientationOverviewInput,
+  ResolvedOrientationKnowledgeOverview,
+} from '../knowledge/orientation-overview.js';
 
 export const MANDATORY_TASK_PROJECTION_CONTRACT =
   'context_mandatory_task_projection/v1' as const;
@@ -36,6 +41,10 @@ export type MandatoryTaskProjectionInput = {
 export type MandatoryTaskProjectionDeps = {
   env?: Record<string, string | undefined>;
   resolveSnapshot?: typeof resolveMandatoryContextSnapshot;
+  resolveKnowledgeOverview?: (
+    input: OrientationOverviewInput,
+  ) => Promise<ResolvedOrientationKnowledgeOverview | null>;
+  registeredProjectSlug?: string;
   limits?: TaskContextLimits;
 };
 
@@ -96,6 +105,52 @@ export async function composeMandatoryTaskProjection(
       ...record,
       state: 'current',
     }));
+
+    if (deps.resolveKnowledgeOverview) {
+      if (typeof deps.registeredProjectSlug !== 'string' || !deps.registeredProjectSlug) {
+        return false;
+      }
+      let resolved: ResolvedOrientationKnowledgeOverview | null;
+      try {
+        resolved = await deps.resolveKnowledgeOverview({
+          databaseUrl: input.databaseUrl ?? '',
+          lifecycleProjectId: input.projectId,
+          registeredProjectSlug: deps.registeredProjectSlug,
+        });
+      } catch {
+        resolved = null;
+      }
+      if (resolved !== null) {
+        if (!resolved || typeof resolved !== 'object') return false;
+        let knowledgeProjectId: unknown;
+        let overview: unknown;
+        try {
+          knowledgeProjectId = resolved.knowledgeProjectId;
+          overview = resolved.overview;
+        } catch {
+          return false;
+        }
+        if (typeof knowledgeProjectId !== 'string'
+          || !overview || typeof overview !== 'object') return false;
+        let overviewSnapshot: unknown;
+        try {
+          overviewSnapshot = structuredClone(overview);
+        } catch {
+          return false;
+        }
+        if (!overviewSnapshot || typeof overviewSnapshot !== 'object'
+          || knowledgeProjectId !== (overviewSnapshot as { projectId?: unknown }).projectId) {
+          return false;
+        }
+        const mapped = mapOverviewToTaskRecords({
+          lifecycleProjectId: input.projectId,
+          overview: overviewSnapshot as never,
+        });
+        if (!mapped.ok) return false;
+        records.push(...mapped.value.records);
+      }
+    }
+
     const compiled = compileTaskContext({
       projectId: input.projectId,
       taskId: input.taskId,
