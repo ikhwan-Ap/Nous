@@ -98,10 +98,9 @@ function controlEvent(overrides: Record<string, unknown> = {}) {
 // --- Honest capability advertisement -----------------------------------------
 
 test('advertises only the controls the Claude Code seam genuinely supports', () => {
-  // Claude Code exposes startup delivery and hook event ingestion. It exposes
-  // no API to feed text into a live run, to resume one in place, or to cancel a
-  // run named by a canonical Nous execution id. Those three stay false rather
-  // than being simulated.
+  // The adapter contract can map a host-owned startup delivery. Nous does not
+  // create or own the native session/run needed to target live input, resume, or
+  // cancellation, so those controls stay false rather than being simulated.
   assert.deepEqual(CLAUDE_HOST_CONTROL_CONTROLS, {
     start: true,
     stop: false,
