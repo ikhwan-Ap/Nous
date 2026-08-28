@@ -332,7 +332,7 @@ test('every manifest entry is validated for reason vocabulary and reason count',
 
 test('a limits profile carrying characters outside the bounded token charset is refused', async () => {
   const { client, calls } = fakeClient([]);
-  for (const bad of ['task:100000:100000 ', 'task:100000:100000\n', "task';DROP", 'task:100 ']) {
+  for (const bad of ['task:100000:100000 ', 'task:100000:100000\n', "task';DROP", 'task:100\u0000']) {
     const result = await writeCompiledContextCacheEntry(rowInput({ limitsProfile: bad }), { client });
     assert.equal(result.ok, false, bad);
     if (!result.ok) assert.equal(result.error, 'invalid_limits_profile');

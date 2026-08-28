@@ -140,23 +140,36 @@ function validId(value: unknown): value is string {
  * gate before bytes leave for the host.
  */
 export function buildClaudeStartIntent(execution: HostStartExecution): ClaudeStartIntent | null {
-  if (!execution
-    || !validId(execution.projectId)
-    || !validId(execution.sessionId)
-    || !validId(execution.executionId)
-    || !validId(execution.taskId)) return null;
-
-  const identity = {
-    projectId: execution.projectId,
-    sessionId: execution.sessionId,
-    executionId: execution.executionId,
-    taskId: execution.taskId,
+  // Snapshot canonical identity and the optional projection once. A hostile
+  // accessor must fail closed, and the values delivered must be the same values
+  // that passed this last outbound validation gate.
+  let identity: {
+    projectId: string;
+    sessionId: string;
+    executionId: string;
+    taskId: string;
   };
-  if (execution.taskContext === undefined) {
+  let projection: HostStartExecution['taskContext'];
+  try {
+    if (!execution) return null;
+    identity = {
+      projectId: execution.projectId,
+      sessionId: execution.sessionId,
+      executionId: execution.executionId,
+      taskId: execution.taskId,
+    };
+    projection = execution.taskContext;
+  } catch {
+    return null;
+  }
+  if (!validId(identity.projectId)
+    || !validId(identity.sessionId)
+    || !validId(identity.executionId)
+    || !validId(identity.taskId)) return null;
+
+  if (projection === undefined) {
     return { schemaVersion: '1', ...identity };
   }
-
-  const projection = execution.taskContext;
   let projectionKeys: PropertyKey[];
   let contractVersion: unknown;
   let watermark: unknown;
@@ -197,10 +210,27 @@ export function buildClaudeStartIntent(execution: HostStartExecution): ClaudeSta
     records: context.records,
     limits: context.limits,
   });
-  const hostIdentity = execution.taskContextIdentity;
   let contextKeys: PropertyKey[];
+  // The host-attested identity is snapshotted ONCE, behind the same guard as
+  // the projection read. Two reasons, both about this being the last gate
+  // before bytes leave for the host:
+  //   * a throwing accessor (or Proxy trap) on `taskContextIdentity` or on one
+  //     of its fields must fail closed as `rejected`, not escape as an
+  //     exception carrying host/plan detail out through the control seam;
+  //   * a field re-read after validation could differ from the one validated,
+  //     so the digest checked below and the digest delivered are one value.
+  let hostIdentity: NonNullable<HostStartExecution['taskContextIdentity']> | null;
   try {
     contextKeys = Reflect.ownKeys(context);
+    const attested = execution.taskContextIdentity;
+    hostIdentity = attested
+      ? {
+        capsuleId: attested.capsuleId,
+        capsuleDigest: attested.capsuleDigest,
+        capsuleGeneration: attested.capsuleGeneration,
+        dependencyDigest: attested.dependencyDigest,
+      }
+      : null;
   } catch {
     return null;
   }
@@ -213,8 +243,8 @@ export function buildClaudeStartIntent(execution: HostStartExecution): ClaudeSta
     || context.purpose !== TASK_CONTEXT_PURPOSE
     || context.compilerVersion !== TASK_CONTEXT_COMPILER_VERSION
     || context.rendererVersion !== TASK_CONTEXT_RENDERER_VERSION
-    || context.projectId !== execution.projectId
-    || context.taskId !== execution.taskId
+    || context.projectId !== identity.projectId
+    || context.taskId !== identity.taskId
     || context.capsuleId !== hostIdentity.capsuleId
     || context.capsuleGeneration !== hostIdentity.capsuleGeneration
     || context.dependencyDigest !== hostIdentity.dependencyDigest

@@ -202,6 +202,15 @@ test('graphify_publication lane runs after graphify_schedule directly and throug
     projectKnowledgeReconciliation: async () => ({
       ok: true as const, status: 'ok' as const, workUnits: 0, degraded: 0, truncated: false,
     }),
+    // Idle K4/K5 orientation deps, present for the same reason as the lanes
+    // above. Both return the `null` their real implementations already return
+    // when default-off, so `orientation_projection` stays a clean no-op. Left
+    // absent, the defaults run instead and reach for a database — and the K5
+    // composer is deliberately NOT fail-soft, so its refusal fails that lane
+    // and drops `all.ok` for a reason that has nothing to do with graphify
+    // ordering, which is all this test owns.
+    resolveKnowledgeOverview: async () => null,
+    composeMandatoryOrientation: async () => null,
   } as unknown as LifecycleWorkerDeps;
 
   const all = await runLifecycleWorkerOnce({

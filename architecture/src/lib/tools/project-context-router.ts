@@ -14,7 +14,7 @@
  * Read-only. Nous stays asisten; no autonomous execution.
  */
 
-import { listKnownProjects, projectProfile, resolveProjectAlias, NOUS_META_SLUG } from '../core/domain.js';
+import { listKnownProjects, projectProfile, resolveProjectAlias, countKeywordHits, NOUS_META_SLUG } from '../core/domain.js';
 
 export type SubjectProject = string;
 export type TaskTarget =
@@ -72,7 +72,7 @@ function detectProjectByKeywords(q: string): { slug: string; hits: number } | nu
   for (const { slug } of projects) {
     const profile = projectProfile(slug);
     if (!profile?.keywords?.length) continue;
-    const hits = profile.keywords.filter((re) => re.test(q)).length;
+    const hits = countKeywordHits(profile.keywords, q);
     if (hits > 0 && (!best || hits > best.hits)) {
       best = { slug, hits };
     }

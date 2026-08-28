@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 
 /**
  * Task #304 — non-host lifecycle seam boundary.
@@ -39,6 +39,41 @@ const BANNED_SYMBOLS = [
   'task-capsule.js',
 ];
 
+/**
+ * Negative assertions that pin the builder's absence. These two suites quote a
+ * banned symbol as a plain string literal in order to prove the module does not
+ * export it, so the scan below must not read their own denylist as a
+ * resurrection. The exemption is shape-scoped, not file-scoped: only the exact
+ * quoted-literal form is discounted. An unquoted definition, import binding,
+ * call, or type reference — in these files or anywhere else — still fails.
+ */
+const NEGATIVE_GUARDS = new Set([
+  'architecture/src/lib/context/__tests__/task-context-compiler.test.ts',
+  'architecture/src/lib/context/__tests__/task-context-limits.test.ts',
+]);
+
+const QUOTES = ["'", '"', '`'];
+
+/** Remove only `'symbol'` / `"symbol"` / `` `symbol` `` — the denylist idiom itself. */
+function stripQuotedDenylistMentions(text: string, symbol: string): string {
+  let out = text;
+  for (const quote of QUOTES) out = out.split(`${quote}${symbol}${quote}`).join('');
+  return out;
+}
+
+/** Single source of truth for the symbol scan, reused by the non-vacuity self-test. */
+function offendingSymbols(text: string, exempt: boolean): string[] {
+  return BANNED_SYMBOLS.filter((symbol) => {
+    const probe = exempt ? stripQuotedDenylistMentions(text, symbol) : text;
+    return probe.includes(symbol);
+  });
+}
+
+/** `sourceFiles` builds native paths; the exemption list is declared in posix form. */
+function posix(rel: string): string {
+  return rel.split('\\').join('/');
+}
+
 /** A Nous-side agent spawner would take host ownership; none may exist. */
 const BANNED_SPAWNERS = [
   'spawnAgent',
@@ -74,12 +109,52 @@ test('orphan task capsule builder and its assembler are gone', () => {
 test('no source file references the deleted capsule builder symbols', () => {
   const offenders: string[] = [];
   for (const rel of sourceFiles('architecture/src')) {
-    const text = read(rel);
-    for (const symbol of BANNED_SYMBOLS) {
-      if (text.includes(symbol)) offenders.push(`${rel}: ${symbol}`);
+    const exempt = NEGATIVE_GUARDS.has(posix(rel));
+    for (const symbol of offendingSymbols(read(rel), exempt)) {
+      offenders.push(`${rel}: ${symbol}`);
     }
   }
   assert.deepEqual(offenders, [], `deleted capsule symbols still referenced:\n${offenders.join('\n')}`);
+});
+
+test('the negative-assertion exemption is narrow and non-vacuous', () => {
+  // 1. Each exempt path exists and is actually reached by the scan, so the
+  //    exemption cannot silently rot into a no-op naming a deleted file.
+  const scanned = new Set(sourceFiles('architecture/src').map(posix));
+  for (const rel of NEGATIVE_GUARDS) {
+    assert.ok(scanned.has(rel), `${rel} must exist and be scanned`);
+  }
+
+  // 2. Each exempt file earns the exemption: it mentions a banned symbol, and
+  //    every mention is the quoted-denylist form. If a file stops needing the
+  //    exemption, this fails and the entry must be removed.
+  for (const rel of NEGATIVE_GUARDS) {
+    const text = read(rel.split('/').join(sep));
+    assert.notDeepEqual(offendingSymbols(text, false), [], `${rel} no longer needs the exemption`);
+    assert.deepEqual(offendingSymbols(text, true), [], `${rel} must only quote banned symbols as literals`);
+  }
+
+  // 3. The exemption is shape-scoped, not file-scoped. A real definition,
+  //    import, call, or type reference still fails even inside an exempt file.
+  const RESURRECTIONS = [
+    'export function buildTaskCapsule() {}',
+    "import { buildTaskCapsule } from '../task-capsule.js';",
+    'const out = buildTaskCapsule(input);',
+    'let capsule: TaskCapsuleV1;',
+  ];
+  for (const snippet of RESURRECTIONS) {
+    assert.notDeepEqual(offendingSymbols(snippet, true), [], `must still fail: ${snippet}`);
+  }
+
+  // 4. The exemption discounts a quoted literal only, and only for that exact
+  //    symbol — a quoted mention of one symbol never masks a real use of another.
+  assert.deepEqual(offendingSymbols("'buildTaskCapsule'", true), []);
+  assert.deepEqual(offendingSymbols("'buildTaskCapsule', buildTaskCapsule()", true), ['buildTaskCapsule']);
+  assert.deepEqual(offendingSymbols("'buildTaskCapsule'; TaskCapsuleV1", true), ['TaskCapsuleV1']);
+
+  // 5. Non-exempt files get no leniency at all: the same quoted literal that is
+  //    tolerated above is still an offence anywhere outside the two suites.
+  assert.deepEqual(offendingSymbols("'buildTaskCapsule'", false), ['buildTaskCapsule']);
 });
 
 test('Nous never spawns host agents', () => {

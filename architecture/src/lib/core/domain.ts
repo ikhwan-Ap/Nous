@@ -19,9 +19,18 @@ export const NOUS_META_SLUG = 'nous';
 
 export type ProjectGate = { name: string; status: string; level: 'g' | 'r' | 'a'; dynamic?: 'runtime' | 'writeAccess' };
 
+/**
+ * Project keyword vocabulary: normalized literal terms, never compiled
+ * patterns. Terms come from project-owned `profile.json` / `project-profiles.json`
+ * and are the intended backing store for a future user-adjustable vocabulary UI,
+ * so they are untrusted input. They are matched literally by
+ * {@link matchesKeywordTerm}; regex metacharacters carry no special meaning.
+ */
+export type KeywordTerm = string;
+
 export type ProjectProfile = {
   label: string;
-  keywords: RegExp[];
+  keywords: readonly KeywordTerm[];
   aliases?: string[];
   root?: string;
   stack?: string;
@@ -74,9 +83,108 @@ function capitalizeSlug(slug: string): string {
 //   { "<slug>": { "root": "/abs/path" } }
 // label auto = capitalize(slug); keywords = previous default (if any) or [];
 // stack stays optional and resolves at Graphify build time via detectStack(projectPath).
-function parseKeywords(raw: unknown): RegExp[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.map((k) => { try { return new RegExp(String(k), 'i'); } catch { return null; } }).filter((r): r is RegExp => r !== null);
+/** Hard ceilings on project-supplied vocabulary. Bounded by default. */
+export const MAX_KEYWORD_TERMS = 128;
+export const MAX_KEYWORD_TERM_LENGTH = 128;
+
+const EMPTY_KEYWORDS: readonly KeywordTerm[] = Object.freeze([]);
+
+/**
+ * The one legacy regex-string shape that can migrate without execution: a
+ * whole-word alternation whose branches are bounded literals. Every other
+ * expression remains one inert literal term.
+ */
+const LEGACY_WORD_BOUNDARY = '\\b';
+const LEGACY_BRANCH_RE = /^(?:[A-Za-z0-9 _-]|\\\.)+$/;
+const MAX_LEGACY_BRANCHES = 128;
+
+function expandLegacyKeywordEntry(entry: string): string[] {
+  let body = entry.trim();
+  if (!body) return [entry];
+
+  const bounded = body.startsWith(LEGACY_WORD_BOUNDARY)
+    && body.endsWith(LEGACY_WORD_BOUNDARY)
+    && body.length > 4;
+  if (bounded) body = body.slice(2, -2);
+
+  if (body.startsWith('(') && body.endsWith(')') && body.length > 2) {
+    body = body.slice(1, -1);
+  }
+  if (body.includes('(') || body.includes(')')) return [entry];
+  if (!bounded && !body.includes('|') && body === entry.trim()) return [entry];
+
+  const branches = body.split('|');
+  if (!branches.length || branches.length > MAX_LEGACY_BRANCHES) return [entry];
+  if (!branches.every((branch) => LEGACY_BRANCH_RE.test(branch))) return [entry];
+  return branches.map((branch) => branch.replace(/\\\./g, '.'));
+}
+
+/**
+ * Normalize project-supplied keywords into bounded literal terms.
+ *
+ * These strings are untrusted project/user input. They are never handed to
+ * `new RegExp`: doing so gave a profile the regex engine, where `.*` matches
+ * every question and a nested quantifier such as `(a+)+$` stalls the classifier
+ * on a 41-character question. Each entry is instead trimmed, lowercased, and
+ * length-capped, then matched literally on word boundaries. The narrow legacy
+ * `\\b(a|b)\\b` shape expands to literals so existing profiles do not silently
+ * lose their vocabulary; arbitrary regex syntax remains inert.
+ */
+function parseKeywords(raw: unknown): readonly KeywordTerm[] {
+  if (!Array.isArray(raw)) return EMPTY_KEYWORDS;
+  const terms: KeywordTerm[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (terms.length >= MAX_KEYWORD_TERMS) break;
+    if (typeof entry !== 'string') continue;
+    for (const candidate of expandLegacyKeywordEntry(entry)) {
+      if (terms.length >= MAX_KEYWORD_TERMS) break;
+      const term = candidate.trim().toLowerCase();
+      if (!term || term.length > MAX_KEYWORD_TERM_LENGTH) continue;
+      if (seen.has(term)) continue;
+      seen.add(term);
+      terms.push(term);
+    }
+  }
+  return Object.freeze(terms);
+}
+
+/** Characters that may sit directly beside a term without splitting it. */
+function isWordChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[a-z0-9_]/i.test(ch);
+}
+
+/**
+ * Literal, case-insensitive, whole-term containment test.
+ *
+ * Deliberately a plain `indexOf` scan rather than a compiled pattern: the term
+ * is untrusted, so no caller-supplied syntax may reach the regex engine. A term
+ * matches only where it is not glued to an adjacent alphanumeric character, so
+ * `pos` matches "modul pos" but not "deposit" or "composer" — preserving the
+ * word-boundary behaviour ordinary literal keywords had under `\b...\b`.
+ * Terms whose own edges are non-alphanumeric (e.g. `permissions.json`) still
+ * match on the side where the boundary check does not apply.
+ */
+export function matchesKeywordTerm(term: KeywordTerm, question: string): boolean {
+  if (!term) return false;
+  const haystack = question.toLowerCase();
+  const needle = term.toLowerCase();
+  let from = 0;
+  for (;;) {
+    const at = haystack.indexOf(needle, from);
+    if (at < 0) return false;
+    const before = at > 0 ? haystack[at - 1] : undefined;
+    const after = at + needle.length < haystack.length ? haystack[at + needle.length] : undefined;
+    const leftOk = !isWordChar(needle[0]) || !isWordChar(before);
+    const rightOk = !isWordChar(needle[needle.length - 1]) || !isWordChar(after);
+    if (leftOk && rightOk) return true;
+    from = at + 1;
+  }
+}
+
+/** Count how many distinct project terms the question mentions. */
+export function countKeywordHits(keywords: readonly KeywordTerm[], question: string): number {
+  return keywords.filter((term) => matchesKeywordTerm(term, question)).length;
 }
 
 function mergeRuntimeProfiles(root: string, overlay: Record<string, ProjectProfile>): Record<string, ProjectProfile> {
@@ -94,7 +202,7 @@ function mergeRuntimeProfiles(root: string, overlay: Record<string, ProjectProfi
       const aliases = Array.isArray(profile.aliases) ? profile.aliases.map(String) : [];
       overlay[profile.slug] = {
         label: profile.name || previous?.label || capitalizeSlug(profile.slug),
-        keywords: keywords.length ? keywords : (previous?.keywords ?? []),
+        keywords: keywords.length ? keywords : (previous?.keywords ?? EMPTY_KEYWORDS),
         aliases: aliases.length ? aliases : (previous?.aliases ?? []),
         root: profile.root,
         stack: profile.stack || previous?.stack,
@@ -118,15 +226,13 @@ function loadProjectProfiles(): Record<string, ProjectProfile> {
     const overlay: Record<string, ProjectProfile> = { ...DEFAULT_PROJECT_PROFILES };
     for (const [slug, value] of Object.entries(raw)) {
       if (!value || typeof value !== 'object') continue;
-      const keywords = Array.isArray(value.keywords)
-        ? value.keywords.map((k) => { try { return new RegExp(k, 'i'); } catch { return null; } }).filter((r): r is RegExp => r !== null)
-        : [];
+      const keywords = parseKeywords(value.keywords);
       if (!keywords.length && !value.label && !value.root) continue;
       const previous = DEFAULT_PROJECT_PROFILES[slug];
       const aliases = Array.isArray(value.aliases) ? value.aliases.map(String) : [];
       overlay[slug] = {
         label: value.label || previous?.label || capitalizeSlug(slug),
-        keywords: keywords.length ? keywords : (previous?.keywords ?? []),
+        keywords: keywords.length ? keywords : (previous?.keywords ?? EMPTY_KEYWORDS),
         aliases: aliases.length ? aliases : (previous?.aliases ?? []),
         root: value.root || previous?.root,
         stack: value.stack || previous?.stack,
@@ -174,7 +280,7 @@ export function projectLabel(slug: string): string {
 
 export function projectProfile(slug: string): ProjectProfile | null {
   const profiles = loadProjectProfiles();
-  if (slug === NOUS_META_SLUG) return profiles[NOUS_META_SLUG] ?? { label: 'Nous (own runtime/governance)', keywords: [], root: nousRepoRoot(), stack: 'typescript-node' };
+  if (slug === NOUS_META_SLUG) return profiles[NOUS_META_SLUG] ?? { label: 'Nous (own runtime/governance)', keywords: EMPTY_KEYWORDS, root: nousRepoRoot(), stack: 'typescript-node' };
   return profiles[slug] ?? null;
 }
 
@@ -268,7 +374,7 @@ export function classifyProjectDomain(question: string, projectSlug: string): Do
 
   const metaStrong = countHits(NOUS_META_STRONG, question);
   const metaWeak = countHits(NOUS_META_WEAK, question);
-  const projectHits = profile ? profile.keywords.filter((re) => re.test(question)).length : 0;
+  const projectHits = profile ? countKeywordHits(profile.keywords, question) : 0;
   const generalHits = countHits(GENERAL_TECH, question);
   const offTopicHits = countHits(OFF_TOPIC, question);
 
