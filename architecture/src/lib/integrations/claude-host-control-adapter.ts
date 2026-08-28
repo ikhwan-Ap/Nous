@@ -10,22 +10,35 @@
  *   2. event ingestion — hook payloads the host pushes out, mapped to bounded
  *      lifecycle envelopes and appended (`claude-code-adapter.ts`).
  *
- * So this adapter advertises `start: true` and leaves `stop`, `liveInput`, and
- * `nativeResume` FALSE. That is not a stub awaiting completion; it is the
- * truthful shape of the seam:
- *   * liveInput — Claude Code accepts a prompt at process start. There is no
- *     documented API to inject text into an already-running turn, so a "live
- *     input" that silently queued a future startup would be a lie about when
- *     the host acted.
- *   * nativeResume — `claude --resume` resumes by the HOST's own session id.
- *     Nous holds canonical execution identity and deliberately stores no native
- *     session handle (see host-control-executions.ts), so there is nothing to
- *     resume by. Inventing a mapping would mean Nous choosing which native
- *     session to attach to — host ownership Nous does not have.
- *   * stop — cancellation is host-owned (Esc, SIGINT, the host's own lifecycle).
- *     No Claude Code API cancels a run named by a canonical Nous execution id.
- *     Mapping stop onto a process kill would make Nous the owner of
- *     cancellation, which AGENTS.md rule 8 assigns to the host.
+ * So this adapter's frozen contract sets `start: true` and leaves `stop`,
+ * `liveInput`, and `nativeResume` FALSE. The production service advertises none
+ * of those controls today because no adapter is bound. The false controls are
+ * the truthful shape of the current ownership boundary:
+ *   * liveInput — headless stream input and cross-session messaging attach to a
+ *     host process/session the caller already knows. Nous neither starts nor
+ *     owns that native session, so it has no live-input target it may select.
+ *   * nativeResume — Claude Code can resume its own native session identifier,
+ *     including one assigned at process creation. Nous does not create the
+ *     session and deliberately stores no native handle (see
+ *     host-control-executions.ts), so it cannot choose a native resume target.
+ *   * stop — Claude Code can stop host-managed/background work, but Nous did not
+ *     spawn or register that native run. Mapping a canonical Nous execution to a
+ *     process kill would make Nous the owner of cancellation, which AGENTS.md
+ *     rule 8 assigns to the host.
+ *
+ * Agent SDK is not a transport for this seam: it runs the agent loop in its
+ * caller's process, which would make Nous the owner of host execution internals.
+ * Claude Code Channels are a research-preview candidate for events delivered to
+ * a USER-LAUNCHED, already-running session. They cannot cold-start a host and
+ * therefore cannot justify binding this adapter or making the live service
+ * advertise the adapter's `start: true` contract. Any future channel artifact
+ * must remain opt-in and unavailable until a genuine host handshake proves the
+ * exact running-session capability.
+ *
+ * External capability references (research-preview and subject to change):
+ * https://code.claude.com/docs/en/channels
+ * https://code.claude.com/docs/en/channels-reference
+ * https://code.claude.com/docs/en/agent-sdk/overview
  *
  * WHAT NOUS NEVER CHOOSES
  *
