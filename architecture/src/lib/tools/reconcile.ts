@@ -18,12 +18,22 @@ export type ReconcileSummary = {
 };
 export type HighRiskDomain = string;
 
-const DEFAULT_HIGH_RISK_HINTS: Record<string, RegExp> = {
+/**
+ * Fixed high-risk vocabulary. These patterns are authored literals, never built
+ * from project or caller data. Frozen because the table is module-level shared
+ * state: a mutable object would let any importer add, drop, or repoint a domain
+ * and silently re-classify every later question in the process. Iteration order
+ * is the declaration order above, which is what makes `classifyHighRisk`
+ * deterministic for a question matching more than one domain.
+ */
+type FixedMatcher = Readonly<{ test(value: string): boolean }>;
+
+const DEFAULT_HIGH_RISK_HINTS: Readonly<Record<string, FixedMatcher>> = Object.freeze(Object.fromEntries(Object.entries({
   authorization: /\b(auth|authorization|permission|role|scope|guard)\b/i,
   isolation: /\b(isolation|boundary|cross[- ]context|multi[- ]tenant)\b/i,
   data: /\b(schema|migration|cutover)\b/i,
   notification: /\b(notification|webhook|pii|secret)\b/i,
-};
+}).map(([domain, pattern]) => [domain, Object.freeze({ test: (value: string) => pattern.test(value) })])));
 
 export function classifyHighRisk(question: string): HighRiskDomain | null {
   for (const [domain, pattern] of Object.entries(DEFAULT_HIGH_RISK_HINTS)) {

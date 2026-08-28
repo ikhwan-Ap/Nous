@@ -1,11 +1,17 @@
 import type { SignalTier } from './signal-detector.js';
 
+export type SignalPattern = {
+  readonly source: string;
+  readonly flags: string;
+  exec(value: string): RegExpExecArray | null;
+};
+
 export type SignalRule = {
-  id: string;
-  tier: SignalTier;
-  pattern: RegExp;
-  sizeCondition?: { min?: number; max?: number };
-  description: string;
+  readonly id: string;
+  readonly tier: SignalTier;
+  readonly pattern: SignalPattern;
+  readonly sizeCondition?: { readonly min?: number; readonly max?: number };
+  readonly description: string;
 };
 
 export type SignalRuleMatch = {
@@ -13,7 +19,35 @@ export type SignalRuleMatch = {
   matchedText: string;
 };
 
-export const SIGNAL_RULES: SignalRule[] = [
+/**
+ * Freeze a rule and its nested values so the shared vocabulary cannot be
+ * re-tiered, re-pointed, or widened by an importer. The source-authored RegExp
+ * stays private behind a frozen matcher wrapper, so mutating APIs such as
+ * `RegExp.prototype.compile` cannot reach its internal slots.
+ */
+function freezePattern(pattern: RegExp): SignalPattern {
+  const matcher = new RegExp(pattern.source, pattern.flags);
+  return Object.freeze({
+    source: matcher.source,
+    flags: matcher.flags,
+    exec: (value: string) => matcher.exec(value),
+  });
+}
+
+function freezeRule(rule: SignalRule): SignalRule {
+  const frozen = { ...rule, pattern: freezePattern(rule.pattern as RegExp) };
+  if (frozen.sizeCondition) Object.freeze(frozen.sizeCondition);
+  return Object.freeze(frozen);
+}
+
+/**
+ * Deeply frozen signal vocabulary. Every importer shares this exact object
+ * graph, so a mutable table would let one caller silently re-classify every
+ * later request in the process. Frozen here rather than defensively copied at
+ * each read: the values are fixed literals and identity is part of the match
+ * contract (`SignalRuleMatch.rule` is the shared rule).
+ */
+export const SIGNAL_RULES: readonly SignalRule[] = Object.freeze(([
   {
     id: 'SR-001',
     tier: 'SIGNAL_LIGHT',
@@ -110,7 +144,7 @@ export const SIGNAL_RULES: SignalRule[] = [
     pattern: /\b(apply\s+same\s+template|apply\s+same\s+pattern)\s+to\s+multiple\b/i,
     description: 'Apply same template/pattern to multiple components',
   },
-];
+] satisfies SignalRule[]).map(freezeRule));
 
 export function matchRules(
   question: string,

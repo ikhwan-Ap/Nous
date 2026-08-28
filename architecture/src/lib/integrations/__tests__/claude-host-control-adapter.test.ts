@@ -238,6 +238,118 @@ test('hostile task projection fails closed without getter escape or TOCTOU deliv
   assert.equal((deliveries[0] as any).taskContext.watermark, '42');
 });
 
+test('hostile host capsule identity fails closed without raw detail escaping or a TOCTOU digest', async () => {
+  const deliveries: unknown[] = [];
+  const adapter = createClaudeHostControlAdapter({
+    deliverStartIntent: async (intent) => { deliveries.push(intent); return { status: 'delivered' }; },
+  });
+  // `.then(ok, err)` rather than a bare await: a throw that escapes the adapter
+  // is itself the failure under test, so it must be observed, not propagated.
+  const start = (execution: unknown) => adapter.start(execution as never)
+    .then((result) => result as unknown, (error) => ({ escaped: String(error) }));
+
+  // 1. The identity property itself is a throwing accessor. Reading it is the
+  // last gate before bytes leave for the host, so it must fail closed here
+  // rather than throw host/plan detail out through the control seam.
+  const throwingIdentity = { ...canonical, taskContext } as Record<string, unknown>;
+  Object.defineProperty(throwingIdentity, 'taskContextIdentity', {
+    enumerable: true,
+    get: () => { throw new Error('private capsule detail'); },
+  });
+  let built: unknown = 'not evaluated';
+  assert.doesNotThrow(() => { built = buildClaudeStartIntent(throwingIdentity as never); });
+  assert.equal(built, null);
+  const startedThrowingIdentity = await start(throwingIdentity);
+  assert.deepEqual(startedThrowingIdentity, { status: 'rejected' });
+  assert.doesNotMatch(JSON.stringify(startedThrowingIdentity), /private capsule detail/);
+  assert.equal(deliveries.length, 0);
+
+  // 2. A throwing accessor one level in, on the attested digest itself.
+  const throwingDigest = { ...canonical.taskContextIdentity } as Record<string, unknown>;
+  Object.defineProperty(throwingDigest, 'capsuleDigest', {
+    enumerable: true,
+    get: () => { throw new Error('private digest detail'); },
+  });
+  const nested = { ...canonical, taskContextIdentity: throwingDigest, taskContext };
+  let builtNested: unknown = 'not evaluated';
+  assert.doesNotThrow(() => { builtNested = buildClaudeStartIntent(nested as never); });
+  assert.equal(builtNested, null);
+  const startedThrowingDigest = await start(nested);
+  assert.deepEqual(startedThrowingDigest, { status: 'rejected' });
+  assert.doesNotMatch(JSON.stringify(startedThrowingDigest), /private digest detail/);
+  assert.equal(deliveries.length, 0);
+
+  // 3. A well-formed but CHANGING digest. Validating one read and shipping a
+  // later one would hand the host an attestation Nous never checked, so the
+  // identity is snapshotted once and the delivered digest is that snapshot.
+  let digestReads = 0;
+  const changingDigest = { ...canonical.taskContextIdentity } as Record<string, unknown>;
+  Object.defineProperty(changingDigest, 'capsuleDigest', {
+    enumerable: true,
+    get: () => (++digestReads === 1 ? 'a'.repeat(64) : 'd'.repeat(64)),
+  });
+  assert.deepEqual(
+    await start({ ...canonical, taskContextIdentity: changingDigest, taskContext }),
+    { status: 'started' },
+  );
+  assert.equal(digestReads, 1, 'host capsule identity is read exactly once');
+  assert.equal(deliveries.length, 1);
+  assert.equal((deliveries[0] as { hostCapsuleDigest: string }).hostCapsuleDigest, 'a'.repeat(64));
+});
+
+test('hostile canonical identity fails closed without raw detail escaping the control seam', async () => {
+  const deliveries: unknown[] = [];
+  const adapter = createClaudeHostControlAdapter({
+    deliverStartIntent: async (intent) => { deliveries.push(intent); return { status: 'delivered' }; },
+  });
+  const start = (execution: unknown) => adapter.start(execution as never)
+    .then((result) => result as unknown, (error) => ({ escaped: String(error) }));
+
+  for (const field of ['projectId', 'sessionId', 'executionId', 'taskId'] as const) {
+    for (const projection of [undefined, taskContext]) {
+      const hostile = { ...canonical, taskContext: projection } as Record<string, unknown>;
+      Object.defineProperty(hostile, field, {
+        enumerable: true,
+        get: () => { throw new Error(`private ${field} detail`); },
+      });
+
+      let built: unknown = 'not evaluated';
+      assert.doesNotThrow(() => { built = buildClaudeStartIntent(hostile as never); });
+      assert.equal(built, null);
+      const started = await start(hostile);
+      assert.deepEqual(started, { status: 'rejected' }, `${field} must reject, not escape`);
+      assert.doesNotMatch(JSON.stringify(started), new RegExp(`private ${field} detail`));
+      assert.equal(deliveries.length, 0);
+    }
+  }
+});
+
+test('canonical identity is snapshotted once, so no unvalidated identity is ever delivered', async () => {
+  const deliveries: ClaudeStartIntent[] = [];
+  const adapter = createClaudeHostControlAdapter({
+    deliverStartIntent: async (intent) => { deliveries.push(intent); return { status: 'delivered' }; },
+  });
+
+  for (const field of ['projectId', 'sessionId', 'executionId', 'taskId'] as const) {
+    for (const [schemaVersion, projection] of [['1', undefined], ['2', taskContext]] as const) {
+      let reads = 0;
+      const admitted = canonical[field];
+      const changing = { ...canonical, taskContext: projection } as Record<string, unknown>;
+      Object.defineProperty(changing, field, {
+        enumerable: true,
+        get: () => (++reads === 1 ? admitted : `${admitted}-hostile-swap`),
+      });
+
+      deliveries.length = 0;
+      assert.deepEqual(await adapter.start(changing as never), { status: 'started' });
+      assert.equal(reads, 1, `v${schemaVersion} ${field} is read exactly once`);
+      assert.equal(deliveries.length, 1);
+      assert.equal(deliveries[0].schemaVersion, schemaVersion);
+      assert.equal(deliveries[0][field], admitted);
+    }
+  }
+});
+
 test('rejects altered compiled metadata even when digest-bearing records remain authentic', () => {
   const altered = {
     ...taskContext.compiled,

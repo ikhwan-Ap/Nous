@@ -95,6 +95,37 @@ test('ReconcileVerdict declares only verdicts the reconciler can emit', () => {
   assert.doesNotMatch(verdictLine!, /'NEEDS_EVIDENCE'/);
 });
 
+test('the private high-risk vocabulary freezes its table and each matcher', () => {
+  assert.match(
+    RECONCILE_SOURCE,
+    /Object\.freeze\(Object\.fromEntries\(Object\.entries\([\s\S]*?Object\.freeze\(\{ test: \(value: string\) => pattern\.test\(value\) \}\)/,
+    'the private table must expose only frozen closure matchers, not mutable RegExp objects',
+  );
+  assert.equal(classifyHighRisk('review authorization guard'), 'authorization');
+  assert.equal(classifyHighRisk('review billing workflow'), null);
+});
+
+test('reconcile source freezes its high-risk vocabulary declaration', () => {
+  const declaration = RECONCILE_SOURCE.split('\n')
+    .find((line) => line.includes('DEFAULT_HIGH_RISK_HINTS') && line.includes('='));
+  assert.ok(declaration, 'DEFAULT_HIGH_RISK_HINTS declaration must exist');
+  assert.match(
+    declaration!,
+    /Object\.freeze|as const/,
+    'DEFAULT_HIGH_RISK_HINTS must be frozen or a const assertion, not a plain mutable object literal',
+  );
+});
+
+test('classifyHighRisk returns the first matching domain deterministically', () => {
+  // A question hitting several domains must resolve the same way on every call.
+  const multi = 'review authorization permission and schema migration cutover';
+  const first = classifyHighRisk(multi);
+  assert.equal(first, 'authorization');
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(classifyHighRisk(multi), first, 'classification must be deterministic');
+  }
+});
+
 test('reconcile confirms permission claims against project code', () => {
   const summary = reconcileHighRisk({
     question: 'review authorization permission',
