@@ -143,6 +143,92 @@ test('graphify_query respects limit truncation', () => {
   assert.equal(result.matched, 4);
 });
 
+test('graphify_query discloses edge truncation even when every matched node fits', () => {
+  const root = mkdtempSync(join(tmpdir(), 'graphify-mcp-edge-limit-'));
+  writeMiniGraph(root, 'app', {
+    nodes: [
+      { id: 'hub', label: 'hub', path: 'src/hub.ts', kind: 'file' },
+      ...Array.from({ length: 60 }, (_, index) => ({
+        id: `leaf-${index}`,
+        label: `leaf-${index}`,
+        path: `src/leaves/${index}.ts`,
+        kind: 'file',
+      })),
+    ],
+    links: Array.from({ length: 60 }, (_, index) => ({
+      source: 'hub',
+      target: `leaf-${index}`,
+      label: 'imports',
+    })),
+  });
+
+  const result = mcpGraphifyQuery(root, {
+    projectSlug: 'app',
+    path: 'src/hub.ts',
+    limit: 40,
+  });
+
+  assert.equal(result.matched, 1);
+  assert.equal(result.nodes.length, 1);
+  assert.equal(result.edges.length, 40);
+  assert.equal(result.truncated, true,
+    'dropping 20 incident edges must not look like a complete neighborhood');
+  assert.ok(result.notes.some((note) => /60 edge.*truncat/i.test(note)),
+    'the bounded response must identify and size the structural dimension that was cut');
+});
+
+test('graphify_query ignores malformed links even after the bounded response is full', () => {
+  const root = mkdtempSync(join(tmpdir(), 'graphify-mcp-malformed-link-'));
+  writeMiniGraph(root, 'app', {
+    nodes: [{ id: 'hub', path: 'src/hub.ts' }],
+    links: [
+      ...Array.from({ length: 40 }, (_, index) => ({
+        source: 'hub',
+        target: `leaf-${index}`,
+      })),
+      null as unknown as Record<string, unknown>,
+    ],
+  });
+
+  const result = mcpGraphifyQuery(root, {
+    projectSlug: 'app',
+    path: 'src/hub.ts',
+    limit: 40,
+  });
+  assert.equal(result.edges.length, 40);
+  assert.equal(result.truncated, false,
+    'malformed entries are refused, not counted as hidden structural edges');
+});
+
+test('graphify_query preserves status truth when graph.json exists but is unreadable', () => {
+  const root = mkdtempSync(join(tmpdir(), 'graphify-mcp-unreadable-'));
+  const graphPath = writeMiniGraph(root, 'app');
+  writeFileSync(graphPath, '{');
+
+  const status = mcpGraphifyStatus(root, 'app');
+  const result = mcpGraphifyQuery(root, { projectSlug: 'app' });
+
+  assert.equal(status.exists, true);
+  assert.ok(status.notes.some((note) => /present but unreadable/i.test(note)));
+  assert.ok(status.nextStep && /unreadable|rebuild/i.test(status.nextStep),
+    'status must give corruption-specific rebuild guidance');
+  assert.equal(status.notes.some((note) => /age or lifecycle/i.test(note)), false,
+    'corruption must not be misattributed to age or lifecycle');
+  assert.equal(result.exists, status.exists,
+    'one graph file cannot be missing and present in the same read surface');
+  assert.equal(result.freshness, status.freshness);
+  assert.equal(result.lastBuiltAt, status.lastBuiltAt);
+  assert.equal(result.nextStep, status.nextStep,
+    'both read surfaces must prescribe the same rebuild action');
+  assert.equal(result.nodes.length, 0);
+  assert.equal(result.edges.length, 0);
+  assert.ok(result.notes.some((note) => /unreadable/i.test(note)));
+  if (result.freshness === 'missing') {
+    assert.equal(result.lastBuiltAt, null,
+      'missing freshness must never carry a real graph build timestamp');
+  }
+});
+
 // --- strict project identity: invalid slugs fail closed ------------------------
 
 /**
