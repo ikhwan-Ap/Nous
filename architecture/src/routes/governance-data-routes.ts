@@ -133,9 +133,17 @@ export async function routeGovernanceData(req: IncomingMessage, res: ServerRespo
       const slug = validateProjectSlug(rawSlug);
       const projectRoot = ctx.resolveProjectRoot(ctx.nousRoot, slug);
       const cachedPath = join(ctx.nousRoot, 'Nous', 'registry', `md-index.${slug}.json`);
-      const index = url.searchParams.get('refresh') !== '1' && existsSync(cachedPath)
-        ? JSON.parse(readFileSync(cachedPath, 'utf8'))
-        : ctx.buildMdIndex({ nousRoot: ctx.nousRoot, projectSlug: slug, projectRoot, write: true });
+      let index: unknown;
+      if (url.searchParams.get('refresh') !== '1' && existsSync(cachedPath)) {
+        try {
+          index = JSON.parse(readFileSync(cachedPath, 'utf8'));
+        } catch {
+          json(req, res, ctx, 503, { state: 'unavailable', reason: 'md_index_read_failed' });
+          return true;
+        }
+      } else {
+        index = ctx.buildMdIndex({ nousRoot: ctx.nousRoot, projectSlug: slug, projectRoot, write: true });
+      }
       json(req, res, ctx, 200, index);
     } catch (err) { routeError(req, res, ctx, err); }
     return true;

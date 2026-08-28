@@ -228,6 +228,49 @@ test('md index: validation and filesystem use the same normalized project slug',
   assert.deepEqual(seen, ['resolve:demo', 'build:demo']);
 });
 
+test('md index: a valid cache is returned without rebuilding', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'nous-md-index-ready-'));
+  const registry = join(root, 'Nous', 'registry');
+  mkdirSync(registry, { recursive: true });
+  const cached = { projectSlug: 'nous', files: [{ path: 'README.md' }] };
+  writeFileSync(join(registry, 'md-index.nous.json'), JSON.stringify(cached));
+  let builds = 0;
+
+  const res = await callGovernance('/api/md-index', {
+    nousRoot: root,
+    buildMdIndex: () => { builds += 1; return { files: [] }; },
+  });
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(JSON.parse(res.body), cached);
+  assert.equal(builds, 0);
+});
+
+test('md index: a corrupt cache is unavailable without leaking parser or local path text', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'nous-md-index-corrupt-'));
+  const registry = join(root, 'Nous', 'registry');
+  mkdirSync(registry, { recursive: true });
+  writeFileSync(join(registry, 'md-index.nous.json'), '{"secretToken":"sk-live-never-surface"');
+
+  const res = await callGovernance('/api/md-index', { nousRoot: root });
+
+  assert.equal(res.statusCode, 503);
+  assert.deepEqual(JSON.parse(res.body), { state: 'unavailable', reason: 'md_index_read_failed' });
+  assert.doesNotMatch(res.body, DRIVER_LEAK);
+  assert.doesNotMatch(res.body, /secretToken|sk-live-never-surface|JSON|position/i);
+});
+
+test('md index: an unreadable cache is unavailable without leaking its local path', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'nous-md-index-unreadable-'));
+  mkdirSync(join(root, 'Nous', 'registry', 'md-index.nous.json'), { recursive: true });
+
+  const res = await callGovernance('/api/md-index', { nousRoot: root });
+
+  assert.equal(res.statusCode, 503);
+  assert.deepEqual(JSON.parse(res.body), { state: 'unavailable', reason: 'md_index_read_failed' });
+  assert.doesNotMatch(res.body, DRIVER_LEAK);
+});
+
 function projectCtx(overrides: Record<string, unknown> = {}) {
   return {
     allowedOrigins: [],
