@@ -40,6 +40,7 @@ import { routeHostControl } from './routes/host-control-routes.js';
 import { createHostControlService } from './lib/integrations/host-control-adapter.js';
 import { createCanonicalExecutionResolver } from './lib/persistence/host-control-executions.js';
 import { composeMandatoryTaskProjection } from './lib/context/mandatory-task-projection.js';
+import { resolveOrientationKnowledgeOverview } from './lib/knowledge/orientation-overview.js';
 import { resolveRegisteredLifecycleProjectId } from './lib/lifecycle/project-identity.js';
 import { requestGraphifyRebuild, resolveRegisteredProjectIdOrThrow } from './lib/lifecycle/graphify-rebuild-request.js';
 import { readLifecycleOverview } from './lib/lifecycle/overview.js';
@@ -543,6 +544,10 @@ const server = createServer((req, res) => {
           capsuleGeneration: execution.taskContextIdentity?.capsuleGeneration ?? 0,
           dependencyDigest: execution.taskContextIdentity?.dependencyDigest ?? '',
           databaseUrl: env.NOUS_DATABASE_URL,
+        }, {
+          registeredProjectSlug: requestProject,
+          resolveKnowledgeOverview: (input) =>
+            resolveOrientationKnowledgeOverview(input, { env: process.env }),
         }),
       }),
     })) return;

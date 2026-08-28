@@ -40,6 +40,10 @@ test('server supplies host-control scope it owns, never caller-supplied scope', 
   assert.match(SERVER, /resolveCanonicalExecution\s*=\s*createCanonicalExecutionResolver/, 'resolver injected once for both surface and ingest');
   assert.match(SERVER, /composeMandatoryTaskProjection/, 'server injects the default-off task-context composer');
   assert.match(SERVER, /composeTaskContext:\s*\(execution\)\s*=>/, 'service owns task-context composition');
+  assert.match(SERVER, /resolveKnowledgeOverview:\s*\(input\)\s*=>\s*resolveOrientationKnowledgeOverview\(input,\s*\{\s*env:\s*process\.env\s*\}\)/s,
+    'task composer receives the existing flag-gated K4 resolver lazily');
+  assert.match(SERVER, /registeredProjectSlug:\s*requestProject/,
+    'knowledge scope comes from the server-resolved registered project');
   assert.match(SERVER, /capsuleId:\s*execution\.taskContextIdentity\?\.capsuleId\s*\?\?\s*''/, 'missing legacy capsule identity is never fabricated');
   assert.match(SERVER, /databaseUrl:\s*env\.NOUS_DATABASE_URL/, 'composer uses the same server-owned lifecycle database');
   assert.doesNotMatch(SERVER, /compiled-context-cache|createCompiledContextCache/, 'production cache stays unwired');

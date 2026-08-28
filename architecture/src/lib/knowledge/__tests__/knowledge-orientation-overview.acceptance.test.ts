@@ -81,6 +81,7 @@ import {
   resolveOrientationKnowledgeOverview,
 } from '../orientation-overview.js';
 import { summarizeKnowledgeOverview } from '../../lifecycle/orientation-projection-worker.js';
+import { composeMandatoryTaskProjection } from '../../context/mandatory-task-projection.js';
 
 const databaseUrl = process.env.NOUS_ACCEPTANCE_DATABASE_URL;
 const skip = databaseUrl ? false : 'isolated acceptance database not configured';
@@ -612,6 +613,111 @@ test('real PostgreSQL: an enabled resolution is scoped to its own project and st
     assert.equal(summary.authoritativeCount, terms.length);
     assert.equal(summary.attention, 'none');
     assert.match(summary.overviewDigest, /^sha256:[0-9a-f]{64}$/);
+  } finally {
+    await pool.end();
+    await observer.end();
+  }
+});
+
+test('real PostgreSQL: task composition consumes project-scoped exact knowledge as P2 while preserving P0', { skip }, async () => {
+  assert.ok(databaseUrl);
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  const pool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
+  await observer.connect();
+  try {
+    const { projectId, projectSlug, suffix } = await newProject(observer, 'task-context');
+    const seed = await seedDispatchedCapsule(observer, pool, {
+      projectId, projectSlug, suffix, label: 'task-context',
+      operationKey: 'k4ov-op-task-context', sourceClass: 'architecture',
+    });
+    const exact = await admitUnder(pool, seed, {
+      projectId, contextId: 'ordering-domain',
+      localKey: 'settlement window', displayLabel: 'Settlement Window',
+      statement: 'Settlement completes within the agreed window after dispatch.',
+    });
+    await publishOne(pool, projectId, projectSlug, exact.knowledgeId, 'k4ov-pub-task-context');
+
+    const lifecycleProjectId = `life-task-${suffix}`;
+    const taskId = `task-${suffix}`;
+    const p0 = ([
+      ['active_task', taskId, '1'],
+      ['acceptance_criterion', `${taskId}.acceptance`, '2'],
+      ['scope_bound', `${taskId}.scope`, '3'],
+      ['stop_condition', `${taskId}.stop`, '4'],
+    ] as const).map(([kind, recordId, digit]) => ({
+      projectId: lifecycleProjectId,
+      kind,
+      recordId,
+      version: 1,
+      digest: digit.repeat(64),
+      availability: 'current' as const,
+    }));
+    const knowledgeClient = observedClient(pool);
+    const projected = await composeMandatoryTaskProjection({
+      projectId: lifecycleProjectId,
+      taskId,
+      capsuleId: `capsule-${suffix}`,
+      capsuleGeneration: 1,
+      dependencyDigest: 'b'.repeat(64),
+      databaseUrl,
+    }, {
+      env: { NOUS_MANDATORY_CONTEXT_TASK_ENABLED: 'true' },
+      registeredProjectSlug: projectSlug,
+      resolveSnapshot: async () => ({
+        ok: true,
+        sources: p0,
+        sourceStateDigest: `sha256:${'a'.repeat(64)}`,
+        watermark: '1',
+      }),
+      resolveKnowledgeOverview: (input) => resolveOrientationKnowledgeOverview(
+        input,
+        { client: knowledgeClient, env: ENABLED },
+      ),
+    });
+
+    assert.ok(projected);
+    const records = projected.compiled.records;
+    assert.equal(records.filter((record) => record.priority === 'P0').length, 4);
+    const p2 = records.filter((record) => record.priority === 'P2');
+    assert.deepEqual(p2, [{
+      projectId: lifecycleProjectId,
+      recordId: exact.knowledgeId,
+      version: exact.versionNo,
+      digest: exact.statementDigest,
+      priority: 'P2',
+      authorityClass: 'descriptive_knowledge',
+      inclusionReasons: ['exact_knowledge'],
+      state: 'current',
+    }]);
+    assert.equal(JSON.stringify(projected).includes(projectId), false, 'durable knowledge UUID must not cross into task context');
+    assert.equal(knowledgeClient.statements.filter(isScopeRead).length, 1);
+    assert.equal(knowledgeClient.statements.filter(isResolution).length, 1);
+
+    const disabledClient = observedClient(pool);
+    const disabledOverview = await composeMandatoryTaskProjection({
+      projectId: lifecycleProjectId,
+      taskId,
+      capsuleId: `capsule-${suffix}`,
+      capsuleGeneration: 1,
+      dependencyDigest: 'b'.repeat(64),
+      databaseUrl,
+    }, {
+      env: { NOUS_MANDATORY_CONTEXT_TASK_ENABLED: 'true' },
+      registeredProjectSlug: projectSlug,
+      resolveSnapshot: async () => ({
+        ok: true,
+        sources: p0,
+        sourceStateDigest: `sha256:${'a'.repeat(64)}`,
+        watermark: '1',
+      }),
+      resolveKnowledgeOverview: (input) => resolveOrientationKnowledgeOverview(
+        input,
+        { client: disabledClient, env: {} },
+      ),
+    });
+    assert.ok(disabledOverview);
+    assert.equal(disabledOverview.compiled.records.length, 4);
+    assert.equal(disabledClient.statements.length, 0, 'overview flag off must issue zero knowledge SQL');
   } finally {
     await pool.end();
     await observer.end();
