@@ -12,6 +12,8 @@ const DEFAULT_QUERY_LIMIT = 40;
 const MAX_QUERY_LIMIT = 100;
 const GRAPHIFY_BUILD_NEXT_STEP =
   'No graph built yet. Run Dashboard → Build Graphify for this projectSlug, or POST /api/projects/build-graphify with { path, projectSlug }. Do not invent graph nodes or write graph output into memory_*.';
+const GRAPHIFY_REBUILD_NEXT_STEP =
+  'graph.json exists but is unreadable. Rebuild Graphify for this projectSlug before relying on structure; do not invent graph nodes or write graph output into memory_*.';
 
 /** Stable sentinel for a refused identity */
 const GRAPHIFY_INVALID_PROJECT_SLUG = '(invalid)';
@@ -95,6 +97,7 @@ export function mcpGraphifyStatus(nousRoot: string, projectSlug: string): Graphi
   let nodes: number | null = null;
   let edges: number | null = null;
   let communities: number | null = null;
+  let graphUnreadable = false;
   if (paths.graphExists) {
     try {
       const graph = JSON.parse(readFileSync(paths.graphPath, 'utf8')) as { nodes?: unknown[]; links?: unknown[] };
@@ -110,11 +113,17 @@ export function mcpGraphifyStatus(nousRoot: string, projectSlug: string): Graphi
       }
       if (Array.isArray(graph.links)) edges = graph.links.length;
     } catch {
+      // Freshness remains the mtime/lifecycle contract consumed by resume.
+      // Readability is disclosed independently so corruption does not silently
+      // change capsule dependency semantics.
+      graphUnreadable = true;
       notes.push('graph.json present but unreadable JSON');
     }
   }
   if (!paths.graphExists) {
     notes.push(GRAPHIFY_BUILD_NEXT_STEP);
+  } else if (graphUnreadable) {
+    notes.push(GRAPHIFY_REBUILD_NEXT_STEP);
   } else if (freshness === 'stale_risk') {
     notes.push('Graph is stale_risk (age or lifecycle). Rebuild via Dashboard Build Graphify before relying on structure.');
   }
@@ -134,7 +143,11 @@ export function mcpGraphifyStatus(nousRoot: string, projectSlug: string): Graphi
     outDir,
     paths,
     mayTreatAsPassProof: false,
-    ...(paths.graphExists ? {} : { nextStep: GRAPHIFY_BUILD_NEXT_STEP }),
+    ...(graphUnreadable
+      ? { nextStep: GRAPHIFY_REBUILD_NEXT_STEP }
+      : paths.graphExists
+        ? {}
+        : { nextStep: GRAPHIFY_BUILD_NEXT_STEP }),
     notes,
   };
 }
@@ -275,8 +288,10 @@ export function mcpGraphifyQuery(nousRoot: string, input: GraphifyQueryMcpInput)
       ok: true,
       contract: GRAPHIFY_QUERY_CONTRACT,
       projectSlug: slug,
-      exists: false,
-      freshness: 'missing',
+      exists: true,
+      // Preserve the status surface's mtime/lifecycle freshness contract; the
+      // explicit unreadable note and empty structural payload fail closed.
+      freshness: status.freshness,
       lastBuiltAt: status.lastBuiltAt,
       graphPath: status.paths.graphPath,
       query,
@@ -285,8 +300,8 @@ export function mcpGraphifyQuery(nousRoot: string, input: GraphifyQueryMcpInput)
       nodes: [],
       edges: [],
       mayTreatAsPassProof: false,
-      nextStep: GRAPHIFY_BUILD_NEXT_STEP,
-      notes: [...notes, 'graph.json unreadable — rebuild Graphify; do not invent nodes.'],
+      nextStep: GRAPHIFY_REBUILD_NEXT_STEP,
+      notes: [...notes, 'graph.json exists but is unreadable — rebuild Graphify; do not invent nodes.'],
     };
   }
 
@@ -313,23 +328,30 @@ export function mcpGraphifyQuery(nousRoot: string, input: GraphifyQueryMcpInput)
     return true;
   });
 
-  const truncated = matchedNodes.length > limit;
+  const nodesTruncated = matchedNodes.length > limit;
   const capped = matchedNodes.slice(0, limit).map(summarizeNode);
   const idSet = new Set(capped.map((n) => n.id));
   const edges: GraphifyQueryEdgeSummary[] = [];
+  let matchedEdges = 0;
   for (const link of rawLinks) {
+    if (!link || typeof link !== 'object') continue;
     const source = typeof link.source === 'string' ? link.source : typeof link.from === 'string' ? link.from : '';
     const target = typeof link.target === 'string' ? link.target : typeof link.to === 'string' ? link.to : '';
     if (!source || !target) continue;
     if (!idSet.has(source) && !idSet.has(target)) continue;
+    matchedEdges += 1;
+    if (edges.length >= limit) continue;
     // `relation` is the 0.15 producer's typed edge (GraphEdge.relation); label/type are legacy 0.8.x names.
     const label = typeof link.relation === 'string' ? link.relation
       : typeof link.label === 'string' ? link.label
       : typeof link.type === 'string' ? link.type
       : undefined;
     edges.push({ source, target, ...(label ? { label } : {}) });
-    if (edges.length >= limit) break;
   }
+  const edgesTruncated = matchedEdges > limit;
+  const truncated = nodesTruncated || edgesTruncated;
+  if (nodesTruncated) notes.push(`node results truncated at query limit ${limit}.`);
+  if (edgesTruncated) notes.push(`${matchedEdges} edge results truncated at query limit ${limit}.`);
 
   if (status.freshness === 'stale_risk') {
     notes.push('freshness=stale_risk — confirm critical paths with repo_read_file / repo_status.');
