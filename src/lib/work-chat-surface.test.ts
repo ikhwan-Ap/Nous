@@ -242,8 +242,21 @@ describe('nothing raw reaches the screen', () => {
     }
   });
 
-  test('the canvas still issues no mutation', () => {
-    assert.doesNotMatch(workCanvas(), /method:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/);
+  test('the chat surface stays read-only while Browser owns one bounded digest read', () => {
+    const source = workCanvas();
+    const verbs = source.match(/method:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/gi) ?? [];
+    assert.ok(verbs.length <= 1, 'at most one mutation-shaped request belongs to this canvas');
+    assert.equal(verbs.every((verb) => /post/i.test(verb)), true,
+      'only Browser text capture may use a mutation-shaped method');
+    // Bind the route only when a mutation exists. Unconditionally demanding
+    // /api/browser/read would make a safety test insist the capture return if
+    // Browser were ever removed — the forbidden routes below stay absolute.
+    if (verbs.length === 1) {
+      assert.match(source, /\/api\/browser\/read/);
+    }
+    for (const forbidden of ['/api/browser/screenshot', '/api/browser/evidence', '/api/host-control']) {
+      assert.equal(source.includes(forbidden), false, `${forbidden} must not be called from this surface`);
+    }
   });
 });
 

@@ -212,9 +212,22 @@ describe('the canvas wires only live read contracts', () => {
       'the adapter queue must not back the primary Work surface');
   });
 
-  test('the canvas issues no mutation at all', () => {
-    assert.doesNotMatch(workCanvas(), /method:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/,
-      'every wired contract here is read-only');
+  test('the canvas owns exactly one bounded Browser read and no privileged mutation', () => {
+    const source = workCanvas();
+    const verbs = source.match(/method:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/gi) ?? [];
+    assert.ok(verbs.length <= 1, 'at most one mutation-shaped request belongs to this canvas');
+    assert.equal(verbs.every((verb) => /post/i.test(verb)), true,
+      'only the accepted digest-only Browser read may use a mutation-shaped method');
+    // The project-slug binding is asserted for the mutation that exists, not
+    // demanded of a canvas that has none: removing Browser capture must not
+    // leave a safety test requiring the route come back.
+    if (verbs.length === 1) {
+      assert.match(source, /withProjectSlug\(['"]\/api\/browser\/read['"],\s*projectSlug\)/);
+    }
+    for (const privileged of ['/api/host-control', '/api/browser/connect', '/api/browser/disconnect']) {
+      assert.equal(source.includes(privileged), false,
+        `${privileged} is not owned by this canvas`);
+    }
   });
 
   test('the lifecycle read carries the slug its route resolves from', () => {
