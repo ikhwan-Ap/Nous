@@ -204,6 +204,21 @@ export const APPLIED_SCHEMA_MANIFEST: {
     // table named here a dropped cursor table would silently mask both
     // watermark checks rather than fail the run.
     'decision_invalidation_cursor',
+    // Created by 2026-09-12_decision_invalidation_pending.sql. The E5 worker
+    // SELECTs it FOR UPDATE on EVERY run, before it consumes any event, so a
+    // no-op migration breaks the whole lane at runtime with `relation does not
+    // exist` rather than surfacing as a test gap. It also carries the only
+    // durable record of an open blast radius: without it a bounded traversal
+    // silently drops its unreached dependents, which then keep reading as
+    // current — the exact failure §6's `invalidation_pending` exists to prevent.
+    'decision_invalidation_pending',
+    // Its child table, from the same migration, and named separately because it
+    // fails differently. The root row above only says THAT a radius is open;
+    // this one holds the §6 visited identity set and the per-node edge keyset,
+    // so without it every resumed pass would restart the traversal from the
+    // root and a radius wider than one pass would never terminate — a quiet
+    // livelock rather than a loud missing-relation error.
+    'decision_invalidation_pending_nodes',
     // Created by 2026-08-16_milestone_projection.sql. Same reason as the
     // decision cursor above: it is the table Task 367's watermark columns are
     // ALTERed onto, and a column assertion is skipped when its table is
@@ -352,6 +367,18 @@ export const APPLIED_SCHEMA_MANIFEST: {
     { table: 'decision_invalidation_cursor', column: 'halted_event_id' },
     { table: 'decision_invalidation_cursor', column: 'halted_first_seen_at' },
     { table: 'decision_invalidation_cursor', column: 'halted_attempts' },
+    // The §6 visited identity set and the per-node edge keyset. Named because a
+    // CREATE TABLE IF NOT EXISTS against a pre-existing wrong-shaped table is
+    // exactly the present-but-wrong drift this manifest catches, and because
+    // they fail differently. Without `state` there is no visited set, so every
+    // resumed pass restarts at the root and a radius wider than one pass never
+    // terminates. Without the two cursor columns a pass cannot stop inside one
+    // decision's adjacency, so a single wide node overruns the declared budget
+    // and holds the advisory lock for an unbounded transaction — the exact
+    // overrun the keyset exists to bound.
+    { table: 'decision_invalidation_pending_nodes', column: 'state' },
+    { table: 'decision_invalidation_pending_nodes', column: 'cursor_dependent_kind' },
+    { table: 'decision_invalidation_pending_nodes', column: 'cursor_dependent_id' },
     // Added by 2026-08-28_ledger_worker_watermarks.sql onto the cursor table
     // 2026-08-16 created — the same commit-visibility barrier, now on the
     // milestone lane. Its cursor SELECT reads both columns and computes

@@ -69,6 +69,75 @@ export type ParsedRatifiedDecision =
 const DECISION_ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 const MAX_DEPENDENTS = 200;
 
+/** Ingest's dependent-id length bound. A dependent id is NOT charset-bound. */
+const MAX_DEPENDENT_ID_LENGTH = 160;
+
+/**
+ * Whether a durable dependent id is one the system legitimately admits.
+ *
+ * The identifier space is deliberately ASYMMETRIC, and reading it as symmetric
+ * is what wedges this lane. A DECISION id is charset-constrained at ingest and
+ * again by CHECK in every table that stores one, because it is an identifier
+ * Nous itself mints. A DEPENDENT id is not: it names a thing that already
+ * exists elsewhere — a file, a plan, a knowledge record — so ingest bounds only
+ * its length, `decision_dependency_edges.dependent_id` carries no charset
+ * CHECK, and ids like `docs/reports/q3.md` or `rapport-café` are legitimately
+ * durable today.
+ *
+ * A traversal validator stricter than what the system durably stores does not
+ * fail closed, it fails STUCK: the row cannot be read, so the radius cannot
+ * close, so the cursor cannot advance, and no later event is ever consumable.
+ * This predicate therefore matches the ACTIVE-EDGE storage rule exactly —
+ * bounded length, nothing else — so anything current is traversable.
+ *
+ * That reasoning extends to CONTROL characters. Base ingest bounded dependent
+ * ids by length only and the edge table had no charset CHECK, so rows carrying
+ * TAB, newline, or any other control character are already durable — written by
+ * an earlier build or
+ * by an out-of-band writer. Refusing them at traversal does not prevent their
+ * existence, it only makes an over-budget radius unable to read a row that is
+ * already committed, which pins the cursor at 0 forever. The rule is therefore
+ * the widest one ACTIVE storage permits: any PostgreSQL TEXT value whose
+ * Unicode code-point length is 1..160. Migration 43 preserves older overlong
+ * rows as non-current history and prevents their reactivation.
+ *
+ * NUL is the single exclusion, and it is excluded because storage excludes it,
+ * not because this module dislikes it: PostgreSQL refuses NUL inside TEXT at
+ * the UTF8 decode layer (SQLSTATE 22021), so no durable edge can contain one,
+ * so refusing it can never orphan a committed row. It is independently
+ * necessary here because NUL is the separator this module's dedupe keys are
+ * joined on — admitting it would let two distinct edges collide into one key
+ * and silently drop a dependent from the radius. Excluding exactly NUL keeps
+ * that join injective over every id this predicate admits.
+ *
+ * Every other storable character was inspected against the real acceptance
+ * cluster before widening rather than assumed safe: the database collation is
+ * deterministic, TAB/LF/VT/CR/US/DEL all store and compare unequal, and a full
+ * keyset page-through using the worker's own `(dependent_kind, dependent_id) >
+ * ($3, $4)` predicate over a set containing all of them visited every row
+ * exactly once. No storable character defeats keyset paging, so no blacklist is
+ * warranted and none is invented.
+ *
+ * Permissiveness here is not a raw-sink: ids stay length-bounded, stay bound to
+ * their project, and every read and write of one goes through a parameterized
+ * placeholder, so a control character is inert data rather than syntax.
+ */
+export function validDependentId(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  // Count Unicode code points, exactly like PostgreSQL length(TEXT). JavaScript
+  // `.length` counts UTF-16 units and would refuse (and later wedge on) an
+  // otherwise valid 90-character astral id as 180 units.
+  let codePoints = 0;
+  for (const character of value) {
+    codePoints += 1;
+    if (codePoints > MAX_DEPENDENT_ID_LENGTH) return false;
+    // NUL is refused by code point rather than by a regex literal, so the guard
+    // itself never puts a raw control byte in source.
+    if (character.codePointAt(0) === 0) return false;
+  }
+  return codePoints > 0;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
@@ -99,7 +168,9 @@ export function parseRatifiedDecisionPayload(payload: unknown): ParsedRatifiedDe
   for (const item of rawDependents) {
     const dependent = asRecord(item);
     if (!dependent || !validDependentKind(dependent.kind)) return { ok: false, error: 'invalid_dependent_kind' };
-    if (typeof dependent.id !== 'string' || dependent.id.length < 1 || dependent.id.length > 160) {
+    // Same predicate the traversal uses, so ingest can never admit an id the
+    // resumable path would later refuse to read.
+    if (!validDependentId(dependent.id)) {
       return { ok: false, error: 'invalid_dependent_id' };
     }
     dependents.push({
@@ -212,6 +283,137 @@ export function collectReachableDependents(
     }
   }
   return { ok: true, invalidated };
+}
+
+/**
+ * A keyset position inside one frontier node's adjacency.
+ *
+ * `null` means "this node has not been started"; a value means "every edge up
+ * to and including this one is already marked". It is a KEYSET, not an offset:
+ * an offset would silently skip or repeat edges when a concurrent producer
+ * inserts a lower-sorting dependent between two passes.
+ */
+export type FrontierEdgeCursor = {
+  dependentKind: DecisionDependentKind;
+  dependentId: string;
+};
+
+export type FrontierStepPlan =
+  | {
+      ok: true;
+      /** Dependents this step marks. Never longer than `budget`. */
+      marks: StaleDependent[];
+      /**
+       * Where to resume this node, or null when its adjacency is exhausted and
+       * the node may be recorded visited.
+       */
+      cursor: FrontierEdgeCursor | null;
+      /** Decision-kind dependents found in this page; each becomes a frontier node. */
+      discovered: string[];
+    }
+  | { ok: false; error: string };
+
+/**
+ * Plan ONE bounded step of a resumable blast radius — NOUS_EVIDENCE_SPEC §6's
+ * `invalidation_pending`.
+ *
+ * `collectReachableDependents` fails closed on an exceeded bound, which is
+ * correct for a supersession that must know its entire blast radius before it
+ * commits. It is the wrong answer for a bounded worker pass: refusing means a
+ * large-but-legitimate radius is never invalidated at all, and the dependents
+ * stay readable as current forever. So a pass admits what fits, marks it stale
+ * immediately, and records where to resume — "affected dependents cannot remain
+ * current merely because traversal is incomplete".
+ *
+ * The unit of work is ONE NODE'S ADJACENCY PAGE rather than a whole traversal,
+ * and that is the load-bearing design choice. A walker that stopped only at node
+ * boundaries would have to finish whatever adjacency it started, so a single
+ * decision with a large edge set — and `decision_dependency_edges` accumulates
+ * across payloads and producers, so one decision's adjacency is bounded by
+ * nothing a single payload declared — would blow through any declared budget in
+ * one transaction. Paging inside a node is what makes the budget real.
+ *
+ * `page` MUST already be sorted by the caller's own ordering and MUST NOT be
+ * re-sorted here: the cursor this returns is fed back as a keyset predicate in
+ * that same ordering, so imposing a second (JavaScript-collation) order would
+ * make the predicate skip or repeat edges. The caller supplies at most
+ * `budget + 1` rows; the extra row is how "there is more" is detected without a
+ * second query, and is never marked.
+ *
+ * Fails closed on malformed rows: a corrupt adjacency row must not read as a
+ * shorter, already-finished page.
+ */
+export function planFrontierStep(input: {
+  page: readonly DecisionDependencyEdge[];
+  budget: number;
+}): FrontierStepPlan {
+  if (!input || typeof input !== 'object') return { ok: false, error: 'invalid_traversal_bounds' };
+  if (!Number.isInteger(input.budget) || input.budget <= 0) {
+    return { ok: false, error: 'invalid_traversal_bounds' };
+  }
+  if (!Array.isArray(input.page)) return { ok: false, error: 'invalid_traversal_frontier' };
+
+  const rows: DecisionDependencyEdge[] = [];
+  for (let index = 0; index < input.page.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(input.page, index)) {
+      return { ok: false, error: 'invalid_traversal_frontier' };
+    }
+    const edge = input.page[index];
+    if (!edge || typeof edge !== 'object') return { ok: false, error: 'invalid_traversal_frontier' };
+    if (!validDependentKind(edge.dependentKind)) return { ok: false, error: 'invalid_traversal_frontier' };
+    // A DEPENDENT id is validated by the ACTIVE-EDGE rule, not the decision-id
+    // charset. Anything current must be traversable, or a radius that crosses
+    // the pass budget can never close and the lane wedges.
+    if (!validDependentId(edge.dependentId)) {
+      return { ok: false, error: 'invalid_traversal_frontier' };
+    }
+    // The AUTHORITY id keeps the strict charset: it is an identifier Nous mints
+    // and every table storing one pins the same CHECK, so a row failing this is
+    // genuinely corrupt rather than merely unusual.
+    if (typeof edge.decisionId !== 'string' || !DECISION_ID_RE.test(edge.decisionId)) {
+      return { ok: false, error: 'invalid_traversal_frontier' };
+    }
+    rows.push(edge);
+  }
+
+  // The page may carry one row past the budget purely as a "there is more"
+  // sentinel. Marking it would be exactly the overrun this function prevents.
+  const admitted = rows.slice(0, input.budget);
+  const hasMore = rows.length > input.budget;
+  const last = admitted[admitted.length - 1];
+
+  const discovered: string[] = [];
+  const seen = new Set<string>();
+  for (const edge of admitted) {
+    if (edge.dependentKind !== 'decision') continue;
+    // A decision-kind dependent is admitted by the DEPENDENT rule (length only),
+    // so `{kind:'decision', id:'docs/a b.md'}` is storable and IS marked stale
+    // above. But it can only be EXPANDED by asking the edge table for rows whose
+    // `decision_id` is that value, and every writer of that column supplies an
+    // id Nous minted under the strict charset. So a permissive id can never
+    // appear there: its adjacency is provably empty and it is a leaf.
+    //
+    // Skipping expansion is therefore lossless, and it is not silent under-
+    // invalidation — the edge itself is still marked. Admitting it as a frontier
+    // node instead would insert it as an authority id, which the node table
+    // refuses, rolling back the pass and pinning the cursor forever with no
+    // dead letter and no halt escalation: fail-stuck, not fail-closed.
+    if (!DECISION_ID_RE.test(edge.dependentId)) continue;
+    if (seen.has(edge.dependentId)) continue;
+    seen.add(edge.dependentId);
+    discovered.push(edge.dependentId);
+  }
+
+  return {
+    ok: true,
+    marks: admitted.map((edge) => ({ ...edge, state: STALE_REQUIRES_REVALIDATION })),
+    // An empty page means the node is finished, so there is nothing to resume
+    // from even though nothing was marked.
+    cursor: hasMore && last
+      ? { dependentKind: last.dependentKind, dependentId: last.dependentId }
+      : null,
+    discovered,
+  };
 }
 
 /**
