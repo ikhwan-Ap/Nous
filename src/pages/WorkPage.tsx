@@ -11,15 +11,18 @@
 // Starting, continuing and cancelling work all require the trusted host seam,
 // which is not wired. The composer states that instead of offering a control.
 
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Globe, MessagesSquare } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { useLayoutStore } from '@/stores/layoutStore';
 import { fetchWithAuth, withProjectSlug } from '@/lib/api';
 import { lifecycleWorkSelection } from '@/lib/inspector-selection';
 import { SHELL_SESSIONS_WIDTH, describeWorkspaceRoot, type PanelDescription } from '@/lib/shell-design';
 import { SessionPanel } from '@/components/workspace/SessionPanel';
+import { BrowserSurface } from '@/components/workspace/BrowserSurface';
+import { describeBrowserSurface, readBrowserStatus, readBrowserTextCapture } from '@/lib/browser-capture';
 import {
   LIFECYCLE_WORK_MAX_ENTRIES,
   describeComposer,
@@ -168,6 +171,9 @@ export function WorkPage() {
   const projects = useAuthStore((s) => s.projects);
   const setSelection = useLayoutStore((s) => s.setSelection);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Which surface the stage is showing. The header above it is the same row in
+  // both modes, so switching swaps the canvas and nothing else.
+  const [canvas, setCanvas] = useState<'chat' | 'browser'>('chat');
   const composer = describeComposer();
   const workspace = describeWorkspaceRoot({ activeProject, projects });
 
@@ -179,6 +185,72 @@ export function WorkPage() {
     enabled: Boolean(activeProject),
     refetchInterval: 15_000,
   });
+
+  // The optional browser adapter, read only while its surface is open so an
+  // unused adapter is never polled. It is an adapter status, never lifecycle
+  // authority for what work exists.
+  const browserQuery = useQuery({
+    queryKey: ['browser-status', activeProject],
+    queryFn: () => fetchWithAuth<unknown>(withProjectSlug('/api/browser/status', activeProject)),
+    enabled: Boolean(activeProject) && canvas === 'browser',
+    refetchInterval: 15_000,
+  });
+
+  // Both failure shapes collapse to the same unavailable read: a rejected
+  // request and a malformed body are equally not evidence of an idle browser.
+  const browserRead = browserQuery.isError || browserQuery.data === undefined
+    ? readBrowserStatus(undefined)
+    : readBrowserStatus(browserQuery.data);
+  const browserSurface = describeBrowserSurface(browserRead);
+
+  // Text capture is the one live Browser action in this surface. Both identities
+  // come from the project-scoped status response; the operator cannot supply a
+  // host, target or URL. The response parser retains digest metadata only.
+  const textCapture = useMutation({
+    mutationFn: async ({
+      projectSlug,
+      sessionId,
+      targetId,
+    }: {
+      projectSlug: string;
+      sessionId: string;
+      targetId: string;
+    }) => {
+      const body = await fetchWithAuth<unknown>(withProjectSlug('/api/browser/read', projectSlug), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId, targetId }),
+      });
+      return { projectSlug, sessionId, targetId, capture: readBrowserTextCapture(body) };
+    },
+  });
+  const resultMatchesActiveTarget = textCapture.data?.projectSlug === activeProject
+    && textCapture.data?.sessionId === browserSurface.sessionId
+    && textCapture.data?.targetId === browserSurface.targetId;
+  const variablesMatchActiveTarget = textCapture.variables?.projectSlug === activeProject
+    && textCapture.variables?.sessionId === browserSurface.sessionId
+    && textCapture.variables?.targetId === browserSurface.targetId;
+  const captureForActiveProject = resultMatchesActiveTarget && textCapture.data
+    ? textCapture.data.capture
+    : null;
+  const capturePendingForActiveProject = textCapture.isPending && variablesMatchActiveTarget;
+  const captureErrorForActiveProject = textCapture.isError && variablesMatchActiveTarget;
+
+  // A capture describes one observed page generation, not the continuing truth
+  // of a target. Closing Browser or seeing any reported page-identity change
+  // discards it so an old digest cannot return under the label "Latest".
+  useEffect(() => {
+    textCapture.reset();
+  }, [canvas, browserSurface.sessionId, browserSurface.targetId, browserSurface.url]);
+
+  const captureText = () => {
+    if (!activeProject || !browserSurface.sessionId || !browserSurface.targetId) return;
+    textCapture.mutate({
+      projectSlug: activeProject,
+      sessionId: browserSurface.sessionId,
+      targetId: browserSurface.targetId,
+    });
+  };
 
   // The read fails CLOSED: a malformed or unavailable body is never rendered
   // as "no work", because that is a claim this surface has no right to make.
@@ -236,7 +308,35 @@ export function WorkPage() {
           activity log, and a composer floating inset over it. The canvas itself
           never scrolls — the log is the sole scroll owner. */}
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-        {selected ? (
+        {/* The stage header. It is rendered once, outside the surface swap, so
+            moving between Work and Browser never rebuilds the identity row. */}
+        <div className="flex flex-none items-center gap-2 border-b border-border px-8 py-2.5">
+          <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">
+            {canvas === 'browser' ? 'Browser' : 'Work'}
+          </span>
+          <button
+            type="button"
+            onClick={() => setCanvas((mode) => (mode === 'browser' ? 'chat' : 'browser'))}
+            aria-pressed={canvas === 'browser'}
+            aria-label="Browser"
+            title={canvas === 'browser' ? 'Open Work' : 'Open Browser'}
+            className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {canvas === 'browser'
+              ? <MessagesSquare aria-hidden="true" className="h-4 w-4" />
+              : <Globe aria-hidden="true" className="h-4 w-4" />}
+          </button>
+        </div>
+
+        {canvas === 'browser' ? (
+          <BrowserSurface
+            read={browserRead}
+            capture={captureForActiveProject}
+            capturePending={capturePendingForActiveProject}
+            captureError={captureErrorForActiveProject}
+            onCaptureText={captureText}
+          />
+        ) : selected ? (
           <>
             <div className="flex-none px-8 pt-8">
               <p className="text-[11px] uppercase tracking-wide text-muted-foreground/70">The work</p>
@@ -268,8 +368,16 @@ export function WorkPage() {
         )}
 
         {/* The overlay lane spans the canvas but passes clicks through, so only
-            the control itself is interactive and the log stays readable under it. */}
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-8 pb-6">
+            the control itself is interactive and the log stays readable under it.
+            It belongs to the chat surface: the Browser surface states its own
+            boundary and must not be overlaid by a second disabled composer.
+            Conditionally rendered rather than hidden — a `hidden` attribute is
+            overridden by the `flex` utility on this same element, which left
+            the composer visible over the Browser surface. */}
+        {canvas !== 'browser' && (
+        <div
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-8 pb-6"
+        >
           <div className="pointer-events-auto flex w-full max-w-[600px] items-center gap-3 rounded-xl border border-border bg-card/95 px-4 py-3 shadow-sm backdrop-blur">
             <label htmlFor="work-composer" className="sr-only">
               Say something
@@ -292,6 +400,7 @@ export function WorkPage() {
             {composer.hint}
           </p>
         </div>
+        )}
       </div>
     </div>
   );

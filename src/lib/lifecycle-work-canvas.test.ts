@@ -133,10 +133,18 @@ describe('the primary Work surface reads lifecycle work, never the browser queue
       'the requested window and the rendered window must be the same bound');
   });
 
-  test('the canvas still issues no mutation and no host control', () => {
+  test('the lifecycle surface stays read-only while Browser owns one bounded read', () => {
     const source = workCanvas();
-    assert.doesNotMatch(source, /method:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/,
-      'every wired lifecycle contract here is read-only');
+    // Browser mode deliberately POSTs to the accepted digest-only read contract.
+    // Keep this exact so a second mutation cannot hide behind that exception.
+    const verbs = source.match(/method:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/gi) ?? [];
+    assert.ok(verbs.length <= 1, 'at most one mutation-shaped request belongs to this canvas');
+    assert.equal(verbs.every((verb) => /post/i.test(verb)), true,
+      'the sole allowed method is the accepted Browser read');
+    assert.match(source, /withProjectSlug\(['"]\/api\/browser\/read['"],\s*projectSlug\)/,
+      'the one POST is the project-scoped bounded Browser read');
+    assert.equal(source.includes('/api/host-control'), false,
+      'the lifecycle canvas still owns no host control');
   });
 });
 
