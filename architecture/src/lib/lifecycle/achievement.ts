@@ -12,7 +12,7 @@ import type { EventPersistResult } from '../events/types.js';
 import {
   movePlanToAchieved,
   rollbackAchievedPlan,
-} from '../persistence/artifact-lifecycle.js';
+} from './plan-achievement-paths.js';
 import {
   inspectEvidence,
   type EvidenceInspectDeps,
