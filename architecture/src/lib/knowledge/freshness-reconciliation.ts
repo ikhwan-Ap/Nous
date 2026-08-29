@@ -43,6 +43,16 @@
  * only when the PARENT is regenerated — a new parent version — which is the act
  * that actually re-establishes the summary against its children.
  *
+ * That baseline is DERIVED, never trusted from the projection. The batch
+ * statement reconstructs the composition as of the parent's anchor publication
+ * from append-only publications and versions, so deleting the freshness rows and
+ * rebuilding reproduces the same verdict rather than laundering a stale parent
+ * into `current`. The anchor is the FIRST publication of the parent's current
+ * version: publication identity hashes the operation id, so the SAME version can
+ * be re-ratified under a new operation and mint a later row, and anchoring on
+ * that row would let a re-ratification that rewrote nothing rebaseline the
+ * summary. Re-ratification is not regeneration; only a new version rebaselines.
+ *
  * SYNONYMS ARE NOT AMBIGUITY. Several accepted terms naming one record is
  * ordinary vocabulary. Ambiguity is one TERM naming several records, and the
  * partial unique index on accepted aliases makes that unrepresentable, so it is
@@ -163,6 +173,17 @@ export type DerivedFreshnessFacts = {
    * version — which is the act that genuinely re-establishes the summary against
    * its children. Until then this holds the ORIGINAL baseline and the stale
    * verdict persists unchanged across arbitrarily many passes.
+   *
+   * Production rows reach that outcome by DERIVATION, not by preservation. The
+   * batch statement supplies `baseline_child_facts`, the composition as of the
+   * parent's anchor publication, rebuilt from append-only publications and
+   * versions; the disposable projection row is never the authority, so a full
+   * rebuild reconstructs the same verdict instead of ratifying it. Because the
+   * anchor is the FIRST publication of the parent's current version, re-ratifying
+   * an unchanged version leaves the derived baseline exactly where it was, and
+   * only a new version moves it. Legacy direct logic inputs omit that field and
+   * retain the stored-row preservation path, which reaches the same law by the
+   * `parentRegenerated` cursor comparison below.
    */
   persistedCompositionDigest: string | null;
   childCount: number;
@@ -448,6 +469,24 @@ export function deriveFreshnessFacts(
  * reverse index that already exists for exactly this "what depends on this
  * record" lookup. No second graph, and no per-record round trip.
  *
+ * The BASELINE composition is reconstructed the same way, but as of the parent's
+ * anchor publication: `baseline_children` pins each child to the version that
+ * was published as of that instant. The anchor is the FIRST publication of the
+ * parent's current version, so a re-ratification of an unchanged version cannot
+ * move it — see the `current_pub` comment.
+ *
+ * CEILING — WALL-CLOCK ORDERING. Baseline membership is decided by comparing
+ * `(published_at, publication_id)` tuples, and `published_at` is
+ * `clock_timestamp()`, which is NOT monotonic. If the system clock steps
+ * backwards, a child published AFTER the parent anchor can carry a
+ * `published_at` at or below it, be admitted into the baseline, and therefore
+ * never stale its parent. This lane cannot close that: the schema has no
+ * monotonic ordering column, `publication_id` is a SHA-derived hash and orders
+ * arbitrarily rather than temporally, and adding a sequence would be a schema
+ * change. Closure requires a monotonic ordering column introduced under a
+ * separate migration gate; until then this is a KNOWN, DOCUMENTED ceiling, not
+ * a property this statement claims to hold.
+ *
  * Every parameter carries an explicit cast, for the same reason the sibling
  * statements do.
  */
@@ -460,6 +499,16 @@ export const SELECT_RECONCILIATION_BATCH_SQL = `
      GROUP BY p.knowledge_id
   ),
   current_pub AS (
+    -- The anchor is the FIRST publication of the record's current version, not
+    -- the newest. Publication identity hashes (project, knowledge, version,
+    -- operation) and the publish statement only refuses an EXACT identity
+    -- retry, so the SAME version can be re-ratified under a new operation id
+    -- and mint a second, later publication row. Anchoring on the newest row
+    -- would drag the composition baseline forward past a child that changed in
+    -- between, and a stale parent would return to current on a re-ratification
+    -- that rewrote nothing — producer/reviewer self-PASS by the back door.
+    -- Only a genuinely NEW parent version rebaselines, so the anchor is pinned
+    -- to when this version was first ratified and cannot move afterwards.
     SELECT DISTINCT ON (p.knowledge_id)
            p.knowledge_id, p.version_no, p.governing_decision_id,
            p.publication_id, p.published_at
@@ -467,7 +516,7 @@ export const SELECT_RECONCILIATION_BATCH_SQL = `
       JOIN published ON published.knowledge_id = p.knowledge_id
                     AND published.version_no = p.version_no
      WHERE p.project_id = $1::uuid
-     ORDER BY p.knowledge_id, p.published_at DESC, p.publication_id DESC
+     ORDER BY p.knowledge_id, p.published_at ASC, p.publication_id ASC
   ),
   lineage AS (
     SELECT e.predecessor_id,

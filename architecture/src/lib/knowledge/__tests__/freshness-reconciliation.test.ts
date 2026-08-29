@@ -347,6 +347,36 @@ test('the batch derives both current and publication-time child facts from immut
   assert.doesNotMatch(SELECT_RECONCILIATION_BATCH_SQL, /UPDATE\s+knowledge_publications/i);
 });
 
+test('the baseline anchor is the FIRST publication of a version, never a re-ratification', () => {
+  // SELF-PASS BY THE BACK DOOR. `derivePublicationId` hashes
+  // (project, knowledge, version, operation) and the publish statement only
+  // refuses an EXACT identity retry, so the SAME version can be republished
+  // under a new operation id and mint a second, LATER publication row.
+  //
+  // Anchoring `current_pub` on the newest such row would drag the baseline
+  // window forward past a child that changed in between, making the derived
+  // baseline equal the current composition and returning a stale parent to
+  // `current` on a re-ratification that rewrote nothing. Ascending order pins
+  // the anchor to when the version was first ratified, so it cannot move.
+  assert.match(
+    SELECT_RECONCILIATION_BATCH_SQL,
+    /ORDER BY p\.knowledge_id, p\.published_at ASC, p\.publication_id ASC/,
+    'republishing the SAME parent version must NOT move the composition baseline',
+  );
+  assert.doesNotMatch(
+    SELECT_RECONCILIATION_BATCH_SQL,
+    /ORDER BY p\.knowledge_id, p\.published_at DESC/,
+    'anchoring on the newest publication of a version is the self-PASS defect',
+  );
+  // The reason travels WITH the statement. A future reader tuning this ORDER BY
+  // for index shape must find the invariant here, not only in a review thread.
+  assert.match(
+    SELECT_RECONCILIATION_BATCH_SQL,
+    /FIRST publication of the record's current version/,
+    'the anchor invariant must be stated in the statement itself',
+  );
+});
+
 test('a malformed publication-time baseline fails closed', () => {
   const facts = deriveFreshnessFacts(row({
     child_facts: [`${CHILD}:2:${'f'.repeat(64)}`],

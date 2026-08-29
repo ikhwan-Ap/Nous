@@ -1088,6 +1088,195 @@ test('real PostgreSQL: a changed CHILD makes the parent summary stale, never sil
   }
 });
 
+test('real PostgreSQL: REPUBLISHING the same parent version never rebaselines a stale summary', { skip }, async () => {
+  // SELF-PASS BY THE BACK DOOR. `derivePublicationId` hashes
+  // (project, knowledge, version, operation), and the publish statement's
+  // `priorpub` guard only refuses the EXACT same publication identity. So the
+  // same reviewer can republish the SAME parent version under a new operation
+  // id and mint a second, later publication row for version 1.
+  //
+  // If the composition baseline is anchored on the NEWEST publication of the
+  // parent's current version, that second row drags the anchor forward past the
+  // changed child's publication, the derived baseline becomes the CURRENT
+  // composition, and the stale parent silently returns to `current` — although
+  // its statement is byte-identical and still summarizes the old child.
+  //
+  // Governance ratified that only a genuinely NEW parent version rebaselines.
+  // Re-ratifying an unchanged version is not regeneration, so the anchor must
+  // stay pinned to the FIRST publication of that version.
+  assert.ok(databaseUrl);
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  const pool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
+  await observer.connect();
+  try {
+    const { projectId, projectSlug, suffix } = await newProject(observer, 'republish');
+    const child = await admitOne(observer, pool, {
+      projectId, projectSlug, suffix, label: 'rpchild', contextId: 'ordering-domain',
+      localKey: 'child rule', displayLabel: 'Child Rule', statement: 'The child rule states the original thing.',
+    });
+    const parent = await admitOne(observer, pool, {
+      projectId, projectSlug, suffix, label: 'rpparent', contextId: 'ordering-domain',
+      localKey: 'parent summary', displayLabel: 'Parent Summary', statement: 'The parent summarizes its children.',
+    });
+
+    const childPub = await publishKnowledgeVersion(
+      pool as never, publicationFor(projectId, child.knowledgeId, { operationId: 'k3p-rp-child' }), projectSlug,
+    );
+    assert.ok(childPub.ok, `child publish failed: ${JSON.stringify(childPub)}`);
+    const parentPub = await publishKnowledgeVersion(pool as never, publicationFor(projectId, parent.knowledgeId, {
+      operationId: 'k3p-rp-parent',
+      relations: [{ relationType: 'composed_of', targetKnowledgeId: child.knowledgeId, required: true }],
+    }), projectSlug);
+    assert.ok(parentPub.ok, `parent publish failed: ${JSON.stringify(parentPub)}`);
+
+    const first = await reconcileKnowledgeFreshness(pool as never, { projectId, projectSlug, limit: 50 });
+    assert.ok(first.ok, `first pass failed: ${JSON.stringify(first)}`);
+    const baseline = await observer.query(
+      'SELECT usable_state, composition_digest FROM knowledge_freshness_state WHERE project_id = $1 AND knowledge_id = $2',
+      [projectId, parent.knowledgeId],
+    );
+    assert.equal(baseline.rows[0].usable_state, 'current', 'a first pass is not spuriously stale');
+
+    // THE CHILD CHANGES and the parent goes stale.
+    const restated = await admitOne(observer, pool, {
+      projectId, projectSlug, suffix, label: 'rpchild2', contextId: 'ordering-domain',
+      localKey: 'child rule', displayLabel: 'Child Rule',
+      statement: 'The child rule now states something materially different.',
+      operationKey: 'k3p-rp-op-child2',
+    });
+    assert.equal(restated.knowledgeId, child.knowledgeId, 'a restatement keeps the stable identity');
+    assert.equal(restated.versionNo, 2, 'a changed statement is a NEW version');
+    const childPub2 = await publishKnowledgeVersion(pool as never, publicationFor(projectId, child.knowledgeId, {
+      versionNo: 2, operationId: 'k3p-rp-child-2',
+    }), projectSlug);
+    assert.ok(childPub2.ok, `child v2 publish failed: ${JSON.stringify(childPub2)}`);
+
+    const second = await reconcileKnowledgeFreshness(pool as never, { projectId, projectSlug, limit: 50 });
+    assert.ok(second.ok, `second pass failed: ${JSON.stringify(second)}`);
+    const staled = await observer.query(
+      'SELECT usable_state, composition_digest FROM knowledge_freshness_state WHERE project_id = $1 AND knowledge_id = $2',
+      [projectId, parent.knowledgeId],
+    );
+    assert.equal(staled.rows[0].usable_state, 'stale', 'a changed child MUST stale its parent summary');
+
+    // THE BACK DOOR. The SAME parent version 1 is republished under a NEW
+    // operation id. No new version was admitted; the parent statement is
+    // unchanged and still summarizes the ORIGINAL child.
+    const republished = await publishKnowledgeVersion(pool as never, publicationFor(projectId, parent.knowledgeId, {
+      versionNo: 1,
+      operationId: 'k3p-rp-parent-again',
+      relations: [{ relationType: 'composed_of', targetKnowledgeId: child.knowledgeId, required: true }],
+    }), projectSlug);
+    assert.ok(republished.ok, `parent republication failed: ${JSON.stringify(republished)}`);
+    const parentPubRows = await observer.query(
+      'SELECT count(*)::int AS n FROM knowledge_publications WHERE project_id = $1 AND knowledge_id = $2 AND version_no = 1',
+      [projectId, parent.knowledgeId],
+    );
+    assert.equal(
+      parentPubRows.rows[0].n, 2,
+      'the republication really did mint a second publication row for the SAME version',
+    );
+
+    const third = await reconcileKnowledgeFreshness(pool as never, { projectId, projectSlug, limit: 50 });
+    assert.ok(third.ok, `third pass failed: ${JSON.stringify(third)}`);
+    const afterRepublish = await observer.query(
+      `SELECT usable_state, source_facet, blocks_acceptance, composition_digest,
+              version_no, reconciliation_cursor_version
+         FROM knowledge_freshness_state
+        WHERE project_id = $1 AND knowledge_id = $2`,
+      [projectId, parent.knowledgeId],
+    );
+    assert.equal(
+      afterRepublish.rows[0].usable_state, 'stale',
+      'republishing the SAME parent version is NOT regeneration and must not clear staleness',
+    );
+    assert.equal(afterRepublish.rows[0].source_facet, 'stale');
+    assert.equal(afterRepublish.rows[0].blocks_acceptance, true);
+    assert.equal(
+      afterRepublish.rows[0].composition_digest, staled.rows[0].composition_digest,
+      'a re-ratification must not move the preserved baseline',
+    );
+    assert.equal(Number(afterRepublish.rows[0].version_no), 1, 'no new parent version exists');
+
+    // THE RESOLVER MUST AGREE: a back-door pass that only fools the projection
+    // would still be a back door, because consumers read the resolver.
+    const resolved = await resolveCurrentKnowledge(pool as never, requestFor({
+      projectId, projectSlug, contextId: 'ordering-domain', localKey: 'parent summary',
+    }));
+    assert.ok(resolved.ok, `a stale record must still resolve: ${JSON.stringify(resolved)}`);
+    assert.equal(
+      resolved.resolved.usableState, 'stale',
+      'the resolver must not serve a re-ratified stale parent as current',
+    );
+    assert.equal(resolved.resolved.authoritative, false);
+
+    // REBUILD EQUIVALENCE SURVIVES THE REPUBLICATION. Freshness is a disposable
+    // projection: rebuilding from the immutable publication history — which now
+    // holds TWO version-1 parent publications — must reconstruct exactly the
+    // same stale verdict, never a rebuild-as-ratifier.
+    const incremental = await observer.query(
+      `SELECT version_no, source_facet, authority_facet, implementation_facet,
+              terminology_facet, usable_state, reason_code, blocks_acceptance,
+              dependency_digest, composition_digest, child_count,
+              reconciliation_cursor_version, contract_version
+         FROM knowledge_freshness_state
+        WHERE project_id = $1 AND knowledge_id = $2`,
+      [projectId, parent.knowledgeId],
+    );
+    assert.equal(incremental.rows.length, 1);
+    await observer.query('DELETE FROM knowledge_freshness_state WHERE project_id = $1', [projectId]);
+    const rebuildPass = await reconcileKnowledgeFreshness(pool as never, { projectId, projectSlug, limit: 50 });
+    assert.ok(rebuildPass.ok, `rebuild pass failed: ${JSON.stringify(rebuildPass)}`);
+    const rebuilt = await observer.query(
+      `SELECT version_no, source_facet, authority_facet, implementation_facet,
+              terminology_facet, usable_state, reason_code, blocks_acceptance,
+              dependency_digest, composition_digest, child_count,
+              reconciliation_cursor_version, contract_version
+         FROM knowledge_freshness_state
+        WHERE project_id = $1 AND knowledge_id = $2`,
+      [projectId, parent.knowledgeId],
+    );
+    assert.equal(rebuilt.rows.length, 1);
+    assert.deepEqual(
+      rebuilt.rows[0], incremental.rows[0],
+      'full rebuild from immutable authority must equal incremental projection after a republication',
+    );
+    assert.equal(rebuilt.rows[0].usable_state, 'stale', 'a rebuild must not ratify a re-ratified parent');
+
+    // REGENERATION STILL RELEASES IT. The guard bounds re-ratification only; a
+    // genuinely NEW parent version must still rebaseline and return to current.
+    const regenerated = await admitOne(observer, pool, {
+      projectId, projectSlug, suffix, label: 'rpparent2', contextId: 'ordering-domain',
+      localKey: 'parent summary', displayLabel: 'Parent Summary',
+      statement: 'The parent now summarizes the corrected child rule.',
+      operationKey: 'k3p-rp-op-parent2',
+    });
+    assert.equal(regenerated.versionNo, 2, 'the regenerated parent is a NEW version');
+    const parentPub2 = await publishKnowledgeVersion(pool as never, publicationFor(projectId, parent.knowledgeId, {
+      versionNo: 2,
+      operationId: 'k3p-rp-parent-2',
+      relations: [{ relationType: 'composed_of', targetKnowledgeId: child.knowledgeId, required: true }],
+    }), projectSlug);
+    assert.ok(parentPub2.ok, `parent v2 publish failed: ${JSON.stringify(parentPub2)}`);
+
+    const fourth = await reconcileKnowledgeFreshness(pool as never, { projectId, projectSlug, limit: 50 });
+    assert.ok(fourth.ok, `fourth pass failed: ${JSON.stringify(fourth)}`);
+    const rebaselined = await observer.query(
+      'SELECT usable_state, source_facet, composition_digest FROM knowledge_freshness_state WHERE project_id = $1 AND knowledge_id = $2',
+      [projectId, parent.knowledgeId],
+    );
+    assert.equal(rebaselined.rows[0].usable_state, 'current', 'a REGENERATED parent still returns to current');
+    assert.equal(rebaselined.rows[0].source_facet, 'current');
+    assert.notEqual(
+      rebaselined.rows[0].composition_digest, staled.rows[0].composition_digest,
+      'regeneration adopts the CURRENT composition as the new baseline',
+    );
+  } finally {
+    await pool.end();
+    await observer.end();
+  }
+});
+
 test('real PostgreSQL: reconciliation consumes E5 stale state and never reactivates it', { skip }, async () => {
   assert.ok(databaseUrl);
   const observer = new pg.Client({ connectionString: databaseUrl });
