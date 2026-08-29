@@ -38,12 +38,12 @@ A `--suites` subset must name only built-in suites and include at least one Post
 
 | Class | What it proves | Count |
 | --- | --- | --- |
-| PostgreSQL | live connection to `127.0.0.1:55433/nous_acceptance` | 6 |
+| PostgreSQL | live connection to `127.0.0.1:55433/nous_acceptance` | 26 |
 | logic | fake client / mock pool, no database | 7 |
 
 `--print-suite-plan` lists both. PostgreSQL counts never include logic suites. An all-skipped PostgreSQL file (`node --test` exit 0) is not evidence: the run fails with `postgres_suites_skipped_not_evidence`. Logic-only `--suites` is refused with `postgres_suites_required`.
 
-Ordinary `npm test` still runs the same files without PostgreSQL; the six live suites skip when `NOUS_ACCEPTANCE_DATABASE_URL` is unset.
+Ordinary `npm test` still runs the same files without PostgreSQL; the 26 live suites skip when `NOUS_ACCEPTANCE_DATABASE_URL` is unset.
 
 The orientation suite additionally requires the Claude Code CLI on `PATH`. It runs a real `claude` process configured through a throwaway `--settings` file written outside the repository, so Claude Code itself builds the SessionStart stdin envelope, spawns the hook CLI, and injects `additionalContext`. Repository `.claude/settings.json` is never written or activated. If the CLI is absent the suite fails with `claude_cli_absent` rather than silently degrading to an in-process call.
 

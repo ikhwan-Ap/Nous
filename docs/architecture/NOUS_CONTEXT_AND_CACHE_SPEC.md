@@ -1,7 +1,7 @@
 # Nous — Context and Cache Specification
 
-- **Status:** Ratified product/architecture specification; pure task/expansion compilers and bounded cache library/migration/acceptance are integrated. Canonical host resolution plus default-off mandatory task composition now reach a revalidated metadata-only start intent; live host delivery, cache activation/eviction, expansion delivery, and parent acceptance remain pending
-- **Updated:** 2026-08-28
+- **Status:** Ratified product/architecture specification; pure orientation/task/expansion compilers, exact-key L1/L2 cache, bounded retention planner, and project-scoped PostgreSQL delete executor are integrated. Scoped flags-on PostgreSQL proof reaches P0+P2 task composition; production cache resolution/janitor and live host delivery remain active next work
+- **Updated:** 2026-08-29
 - **Owner:** Nous context compilation, token budgeting, compilation cache, and Graphify structural indexing
 - **Depends on:** `NOUS_LIVING_PRD.md`, `NOUS_MULTI_PROJECT_CONTINUITY.md`, `NOUS_EVIDENCE_SPEC.md`, `NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`, PostgreSQL lifecycle authority
 - **Inputs:** Active project binding, task/checkpoint definitions, governing decisions, current project knowledge, evidence metadata, Graphify structural indices
@@ -52,7 +52,7 @@ Live repository/runtime/compiler/tests remain final authority for current-code c
 
 For the same validated input authority and compiler/renderer/limits versions, selected records, ordering, truncation, source-state digest, rendered output, and compiled digest are deterministic. Stable order is priority, authority class, stable ID, and version. The production compilation path does not ask an LLM to rewrite context.
 
-Compiled identity is SHA-256 over project/binding generation, purpose, task/checkpoint/capsule identity, sorted selected record IDs/versions/digests and inclusion reasons, source-state/dependency digest, compiler/renderer version, and limits profile. Identical identity may reuse a project-, purpose-, and generation-scoped cache; any dependency/version/generation change produces a new key. Cache is disposable acceleration, never authority, and contains no raw prompt/transcript/source/evidence body or secret. The exact key, L1, L2 store, and authority-first orchestration are implemented at `1c7223c`; production caller/delivery and bounded eviction lifecycle remain open.
+Compiled identity is SHA-256 over project/binding generation, purpose, task/checkpoint/capsule identity, sorted selected record IDs/versions/digests and inclusion reasons, source-state/dependency digest, compiler/renderer version, and limits profile. Identical identity may reuse a project-, purpose-, and generation-scoped cache; any dependency/version/generation change produces a new key. Cache is disposable acceleration, never authority, and contains no raw prompt/transcript/source/evidence body or secret. The exact key, L1, L2 store, and authority-first library orchestration are implemented at `1c7223ce6323a0b4f677a5ea75f3f90675c65323`; a pure bounded retention planner is accepted at `3a527e7e2c9d13b94c297b9eb6c2dd71ae9deadc` and a project-scoped parameterized delete executor at `6255622b040273b8ce680608e8011e32e665e9e4`. Production resolution/delivery, candidate reading, policy selection, and janitor registration remain active next work.
 
 Budgets use hard byte/character bounds plus a conservative model-neutral token estimate. Nous does not depend on a selected model tokenizer or context window; Claude Code/host remains authority for actual capacity. Adapters may map a host capacity profile but cannot alter selection/authority law. Exact budgets are benchmarked rather than treated as semantic truth.
 

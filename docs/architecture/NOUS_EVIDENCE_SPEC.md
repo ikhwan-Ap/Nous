@@ -1,7 +1,7 @@
 # Nous — Evidence and Acceptance Specification
 
-- **Status:** Ratified product/architecture specification; implementation and integrated acceptance pending (post-stable evidence identity)
-- **Updated:** 2026-08-20
+- **Status:** Ratified product/architecture specification with integrated E1–E5 slices. Pure bounded dependency-aggregate derivation is accepted at `f129da9f63d1f43e1c128b3dc347e64252de9689`; persistence/caller integration, resumable invalidation, dead-letter retention, and tool-defect disposition remain active work
+- **Updated:** 2026-08-29
 - **Owner:** Nous persistence, evidence verification, and acceptance evaluation
 - **Depends on:** `NOUS_LIVING_PRD.md`, `NOUS_MULTI_PROJECT_CONTINUITY.md`, PostgreSQL lifecycle authority, project runtime filesystem
 - **Inputs:** Bounded artifact streams, execution receipts, claim-binding proposals, verification requests, dependency state
@@ -230,7 +230,7 @@ Evidence validity dependencies are explicit project-scoped PostgreSQL authority 
 
 The initial closed edge vocabulary is `derived_from`, `supports`, `governed_by`, `verified_by`, `depends_on`, `supersedes`, `corrects`, `invalidates`, and `referenced_by`. Allowed source/target classes and validity direction are schema-validated. `referenced_by` is an inverse navigation/index relation and does not create an additional validity dependency. Project taxonomy terms never become global edge types.
 
-Granular edges are authority; an aggregate digest is only a shortcut:
+Granular edges are authority; an aggregate digest is only a shortcut. The pure bounded canonical derivation is implemented at `f129da9f63d1f43e1c128b3dc347e64252de9689`: it includes only validity edges, excludes inverse `referenced_by`, snapshots hostile input, and stores nothing. Reconciliation persistence/caller integration remains separate:
 
 ```text
 sorted canonical dependency identity + version + digest + edge type
