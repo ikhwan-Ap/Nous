@@ -34,6 +34,8 @@ function deps(
             deduped: 0,
             quarantined: quarantined ?? 0,
             halted,
+            invalidationPending: false,
+            invalidated: 0,
             lastEventId: '12',
           };
     },

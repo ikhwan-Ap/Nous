@@ -381,6 +381,9 @@ test('projectPendingDecisionInvalidations uses worker-owned cursor, not consumed
       if (trimmed === 'BEGIN' || trimmed === 'COMMIT' || trimmed === 'ROLLBACK') return { rows: [] };
       if (trimmed === "SET LOCAL lock_timeout = '5s'") return { rows: [] };
       if (/^SELECT pg_advisory_xact_lock/.test(trimmed)) return { rows: [] };
+      // No open blast radius: this lane starts clean.
+      if (/FROM decision_invalidation_pending/.test(trimmed)) return { rows: [] };
+      if (/DELETE FROM decision_invalidation_pending/.test(trimmed)) return { rows: [] };
       // Cursor query — settled watermark at id 1, so event 1 is consumable.
       if (/FROM decision_invalidation_cursor/.test(trimmed)) {
         return { rows: [{
@@ -726,6 +729,27 @@ function ledgerClient(opts: {
   const deadLetters = new Map<string, { eventId: string; reason: string }[]>();
   const authorities = new Map<string, DecisionAuthorityRow[]>();
   const edges = new Map<string, DecisionDependencyEdgeRow[]>();
+  /** Durable `invalidation_pending` root, one row per project. */
+  type PendingRow = { eventId: string; decisionId: string };
+  const pending = new Map<string, PendingRow>();
+  /**
+   * Durable `invalidation_pending_nodes` frontier. Keyed exactly as the table's
+   * primary key is, so the fake cannot admit a duplicate the database would
+   * refuse — the ON CONFLICT DO NOTHING that guards cycles depends on it.
+   */
+  type PendingNode = {
+    projectId: string;
+    eventId: string;
+    decisionId: string;
+    state: 'pending' | 'visited';
+    cursorDependentKind: string | null;
+    cursorDependentId: string | null;
+  };
+  const pendingNodes = new Map<string, PendingNode>();
+  // Joined on a character the identifier charset forbids, so two different
+  // triples can never collide into one key.
+  const nodeKey = (proj: string, eventId: string, decisionId: string): string =>
+    `${proj}\0${eventId}\0${decisionId}`;
   let events = [...opts.events];
   type LedgerSnapshot = {
     cursor: Map<string, string>;
@@ -733,6 +757,8 @@ function ledgerClient(opts: {
     deadLetters: Map<string, { eventId: string; reason: string }[]>;
     authorities: Map<string, DecisionAuthorityRow[]>;
     edges: Map<string, DecisionDependencyEdgeRow[]>;
+    pending: Map<string, PendingRow>;
+    pendingNodes: Map<string, PendingNode>;
   };
   let transactionSnapshot: LedgerSnapshot | null = null;
 
@@ -742,12 +768,18 @@ function ledgerClient(opts: {
     target.clear();
     for (const [key, rows] of source) target.set(key, rows.map((row) => ({ ...row })));
   };
+  const clonePending = (source: Map<string, PendingRow>): Map<string, PendingRow> =>
+    new Map([...source].map(([key, row]) => [key, { ...row }]));
+  const cloneNodes = (source: Map<string, PendingNode>): Map<string, PendingNode> =>
+    new Map([...source].map(([key, row]) => [key, { ...row }]));
   const captureTransaction = (): LedgerSnapshot => ({
     cursor: new Map(cursor),
     halted: new Map([...halted].map(([key, value]) => [key, { ...value }])),
     deadLetters: cloneRows(deadLetters),
     authorities: cloneRows(authorities),
     edges: cloneRows(edges),
+    pending: clonePending(pending),
+    pendingNodes: cloneNodes(pendingNodes),
   });
   const rollbackTransaction = (snapshot: LedgerSnapshot): void => {
     cursor.clear();
@@ -757,6 +789,10 @@ function ledgerClient(opts: {
     restoreRows(deadLetters, snapshot.deadLetters);
     restoreRows(authorities, snapshot.authorities);
     restoreRows(edges, snapshot.edges);
+    pending.clear();
+    for (const [key, row] of clonePending(snapshot.pending)) pending.set(key, row);
+    pendingNodes.clear();
+    for (const [key, row] of cloneNodes(snapshot.pendingNodes)) pendingNodes.set(key, row);
   };
 
   return {
@@ -765,6 +801,8 @@ function ledgerClient(opts: {
     deadLetters,
     authorities,
     edges,
+    pending,
+    pendingNodes,
     /** Push a new event into the simulated ledger (for multi-run tests). */
     pushEvent(e: StoredNousEvent) { events.push(e); },
     async query(sql: string, params: unknown[] = []) {
@@ -847,6 +885,103 @@ function ledgerClient(opts: {
           received_at: e.receivedAt,
         })) };
       }
+      // --- §6 frontier. Ordered so the more specific patterns win: a DELETE or
+      // an INSERT against these tables also contains `FROM ...` / the table
+      // name, so a read-first order would silently swallow every write.
+      //
+      // Deleting the root CASCADEs to its nodes in the real schema; the fake
+      // models that explicitly, or a closed radius would leave orphan frontier
+      // rows the next event's traversal could pick up.
+      if (/^DELETE FROM decision_invalidation_pending\b/.test(trimmed)) {
+        const proj = String(params[0]);
+        pending.delete(proj);
+        for (const [key, node] of [...pendingNodes]) {
+          if (node.projectId === proj) pendingNodes.delete(key);
+        }
+        return { rows: [] };
+      }
+      if (/^UPDATE decision_invalidation_pending_nodes/.test(trimmed)) {
+        const [proj, eventId, decisionId] = [String(params[0]), String(params[1]), String(params[2])];
+        const node = pendingNodes.get(nodeKey(proj, eventId, decisionId));
+        if (node) {
+          if (/state = 'visited'/.test(trimmed)) {
+            node.state = 'visited';
+            node.cursorDependentKind = null;
+            node.cursorDependentId = null;
+          } else {
+            node.cursorDependentKind = String(params[3]);
+            node.cursorDependentId = String(params[4]);
+          }
+        }
+        return { rows: [] };
+      }
+      if (/^UPDATE decision_invalidation_pending\b/.test(trimmed)) return { rows: [] };
+      // Frontier node claim / remaining-work probe.
+      if (/FROM decision_invalidation_pending_nodes/.test(trimmed)) {
+        const [proj, eventId] = [String(params[0]), String(params[1])];
+        const matching = [...pendingNodes.values()]
+          .filter((node) => node.projectId === proj && node.eventId === eventId && node.state === 'pending')
+          .sort((a, b) => (a.decisionId < b.decisionId ? -1 : a.decisionId > b.decisionId ? 1 : 0));
+        const first = matching[0];
+        if (!first) return { rows: [] };
+        // The remaining-work probe selects a literal 1, not the row columns.
+        if (/SELECT 1\b/.test(trimmed)) return { rows: [{ '?column?': 1 }] };
+        return { rows: [{
+          project_id: first.projectId,
+          event_id: first.eventId,
+          decision_id: first.decisionId,
+          state: first.state,
+          cursor_dependent_kind: first.cursorDependentKind,
+          cursor_dependent_id: first.cursorDependentId,
+        }] };
+      }
+      // Durable invalidation_pending root read.
+      if (/FROM decision_invalidation_pending\b/.test(trimmed)) {
+        const proj = String(params[0]);
+        const row = pending.get(proj);
+        return { rows: row ? [{
+          project_id: proj,
+          event_id: row.eventId,
+          decision_id: row.decisionId,
+        }] : [] };
+      }
+      // Frontier node insert. ON CONFLICT DO NOTHING is the cycle/visited guard.
+      if (/INSERT INTO decision_invalidation_pending_nodes/.test(trimmed)) {
+        const [proj, eventId, decisionId] = [String(params[0]), String(params[1]), String(params[2])];
+        // Model the column CHECK. PostgreSQL raises 23514 and aborts the
+        // transaction; a fake that accepts what the server refuses hides
+        // exactly the wedge this frontier can suffer, so it must be at least
+        // as strict as the migration. This node column stores DISCOVERED
+        // dependent ids, so its rule is the dependent rule (length only) —
+        // not the minted-authority charset the root table keeps.
+        const codePoints = Array.from(decisionId).length;
+        if (codePoints < 1 || codePoints > 160) {
+          throw Object.assign(
+            new Error('new row violates check constraint'),
+            { code: '23514' },
+          );
+        }
+        const key = nodeKey(proj, eventId, decisionId);
+        if (!pendingNodes.has(key)) {
+          pendingNodes.set(key, {
+            projectId: proj,
+            eventId,
+            decisionId,
+            state: 'pending',
+            cursorDependentKind: null,
+            cursorDependentId: null,
+          });
+        }
+        return { rows: [] };
+      }
+      // Radius root upsert.
+      if (/INSERT INTO decision_invalidation_pending\b/.test(trimmed)) {
+        pending.set(String(params[0]), {
+          eventId: String(params[1]),
+          decisionId: String(params[2]),
+        });
+        return { rows: [] };
+      }
       // State reads
       if (/FROM decision_authority_store/.test(trimmed)) {
         const proj = String(params[0]);
@@ -859,7 +994,53 @@ function ledgerClient(opts: {
       }
       if (/FROM decision_dependency_edges/.test(trimmed)) {
         const proj = String(params[0]);
-        return { rows: (edges.get(proj) ?? []).map((e) => ({
+        const all = edges.get(proj) ?? [];
+        // The resumable pass reads ONE decision's adjacency as a bounded,
+        // ordered keyset page. Modelling the ordering, the keyset predicate and
+        // the LIMIT literally is what makes the per-pass bound testable here at
+        // all: a fake that returned every row would let an unbounded pass pass.
+        if (/decision_id = \$2::text/.test(trimmed)) {
+          const decisionId = String(params[1]);
+          assert.match(
+            trimmed,
+            /length\(dependent_id\) BETWEEN 1 AND 160/,
+            'the resumable radius excludes only legacy ids its keyset cannot store',
+          );
+          assert.match(
+            trimmed,
+            /ORDER BY dependent_kind ASC, dependent_id ASC/,
+            'the adjacency page must be ordered to make its keyset resumable',
+          );
+          const hasCursor = /\(dependent_kind, dependent_id\) > \(\$3::text, \$4::text\)/.test(trimmed);
+          const limit = Number(params[hasCursor ? 4 : 2]);
+          assert.ok(
+            Number.isSafeInteger(limit) && limit > 0,
+            'the adjacency page must be capped by the database, not in memory',
+          );
+          // Model the length predicate the way PostgreSQL evaluates it: by
+          // Unicode code point, not by UTF-16 unit. Stale edges stay in the
+          // page because a stale `decision` edge can be the only path left to
+          // an active descendant; only ids the cursor cannot store drop out.
+          const ordered = all
+            .filter((e) => {
+              if (e.decisionId !== decisionId) return false;
+              const codePoints = Array.from(e.dependentId).length;
+              return codePoints >= 1 && codePoints <= 160;
+            })
+            .sort((a, b) =>
+              (a.dependentKind < b.dependentKind ? -1 : a.dependentKind > b.dependentKind ? 1
+                : a.dependentId < b.dependentId ? -1 : a.dependentId > b.dependentId ? 1 : 0));
+          const after = hasCursor
+            ? ordered.filter((e) =>
+                e.dependentKind > String(params[2])
+                || (e.dependentKind === String(params[2]) && e.dependentId > String(params[3])))
+            : ordered;
+          return { rows: after.slice(0, limit).map((e) => ({
+            project_id: e.projectId, dependent_kind: e.dependentKind,
+            dependent_id: e.dependentId, decision_id: e.decisionId, state: e.state,
+          })) };
+        }
+        return { rows: all.map((e) => ({
           project_id: e.projectId, dependent_kind: e.dependentKind,
           dependent_id: e.dependentId, decision_id: e.decisionId, state: e.state,
         })) };
@@ -1043,6 +1224,367 @@ test('a fresh worker run completes a cascade interrupted before its cursor commi
     'stale_requires_revalidation',
     'replay must complete the downstream invalidation rather than dedupe a partial cascade',
   );
+});
+
+// ---------------------------------------------------------------------------
+// E5 resumable `invalidation_pending` (NOUS_EVIDENCE_SPEC §6): "Reaching a bound
+// records `invalidation_pending` and resumes in a later invocation; affected
+// dependents cannot remain current merely because traversal is incomplete."
+//
+// The bound here caps the BLAST RADIUS of one supersession, which is a different
+// axis from the batch `limit` that caps how many EVENTS a run consumes. A radius
+// larger than one pass must not fail the event, and must not advance the cursor
+// past it until the radius is closed.
+// ---------------------------------------------------------------------------
+
+/** A chain DEC-001 -> DEC-002 -> DEC-003 -> plan-1, i.e. a 3-hop radius. */
+function chainedEdges(): DecisionDependencyEdgeRow[] {
+  return [
+    { projectId: PROJECT_ID, dependentKind: 'decision', dependentId: 'DEC-002', decisionId: 'DEC-001', state: 'active' },
+    { projectId: PROJECT_ID, dependentKind: 'decision', dependentId: 'DEC-003', decisionId: 'DEC-002', state: 'active' },
+    { projectId: PROJECT_ID, dependentKind: 'plan', dependentId: 'plan-1', decisionId: 'DEC-003', state: 'active' },
+  ];
+}
+
+function seedChain(client: ReturnType<typeof ledgerClient>): void {
+  client.authorities.set(PROJECT_ID, ['DEC-001', 'DEC-002', 'DEC-003'].map((decisionId, index) => ({
+    projectId: PROJECT_ID,
+    decisionId,
+    eventId: String(index + 1),
+    idempotencyKey: decisionIdempotencyKey(PROJECT_ID, decisionId),
+    state: 'active' as const,
+    supersedesDecisionId: null,
+    supersededByDecisionId: null,
+    rationale: `seed ${decisionId}`,
+  })));
+  client.edges.set(PROJECT_ID, chainedEdges());
+}
+
+test('a radius larger than the pass bound persists durable invalidation_pending instead of failing the event', async () => {
+  const client = ledgerClient({
+    events: [event('4', ratifiedPayload('DEC-004', { supersedesId: 'DEC-001' }))],
+  });
+  seedChain(client);
+
+  const first = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100, maxInvalidationsPerPass: 1,
+  });
+  assert.equal(first.ok, true, `first pass failed: ${first.ok ? '' : first.error}`);
+  if (!first.ok) return;
+
+  // The pass did real work and DISCLOSED that the radius is incomplete.
+  assert.equal(first.invalidationPending, true, 'an incomplete radius must be disclosed, not reported as complete');
+  assert.ok(first.invalidated >= 1, 'a bounded pass must still mark what it reached');
+
+  // Durable, not in-memory: the frontier survives for a later invocation.
+  const pending = client.pending.get(PROJECT_ID);
+  assert.ok(pending, 'the frontier must be persisted, or a restart would lose it');
+  assert.equal(pending.eventId, '4', 'the pending row must name the event whose radius is open');
+  const frontier = [...client.pendingNodes.values()].filter((node) => node.state === 'pending');
+  assert.ok(frontier.length > 0, 'an incomplete radius must persist a non-empty frontier');
+
+  // The cursor must NOT pass an event whose radius is still open — doing so
+  // would leave the unreached dependents readable as current forever.
+  assert.equal(client.cursor.get(PROJECT_ID), '0', 'an open radius must not advance the cursor past its event');
+
+  // What WAS reached is already non-current. Incomplete traversal never means
+  // "still current".
+  const staled = (client.edges.get(PROJECT_ID) ?? []).filter((e) => e.state === 'stale_requires_revalidation');
+  assert.ok(staled.length >= 1, 'dependents reached by a bounded pass are stale immediately');
+});
+
+test('a second pass continues from the durable frontier without rescanning, then a third is idempotent', async () => {
+  const client = ledgerClient({
+    events: [event('4', ratifiedPayload('DEC-004', { supersedesId: 'DEC-001' }))],
+  });
+  seedChain(client);
+
+  const first = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100, maxInvalidationsPerPass: 1,
+  });
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+  assert.equal(first.invalidationPending, true);
+  const visitedOf = (): string[] => [...client.pendingNodes.values()]
+    .filter((node) => node.state === 'visited').map((node) => node.decisionId);
+  assert.ok(visitedOf().length > 0, 'the first pass must record what it already expanded');
+
+  // Drive passes until the radius closes. Each one must make progress.
+  let passes = 1;
+  let last = first;
+  while (last.invalidationPending && passes < 10) {
+    const before = visitedOf();
+    const next = await projectPendingDecisionInvalidations({
+      projectId: PROJECT_ID, client: client as any, limit: 100, maxInvalidationsPerPass: 1,
+    });
+    assert.equal(next.ok, true, `pass ${passes + 1} failed: ${next.ok ? '' : next.error}`);
+    if (!next.ok) return;
+    // NO RESCAN: the visited set only grows while the radius is open, so no
+    // expanded decision is ever walked twice. (It vanishes with the root row
+    // once the radius closes, which is the point at which it is no longer
+    // needed — the marks are already durable.)
+    if (next.invalidationPending) {
+      const after = visitedOf();
+      for (const id of before) {
+        assert.ok(after.includes(id), `pass ${passes + 1} must not forget expanded decision ${id}`);
+      }
+    }
+    last = next;
+    passes += 1;
+  }
+
+  assert.equal(last.invalidationPending, false, 'continuation must eventually close the radius');
+  assert.ok(passes >= 2, 'a bounded radius must genuinely require more than one pass');
+
+  // COMPLETE RADIUS. Every dependent the exhaustive walk would reach is stale.
+  const edges = client.edges.get(PROJECT_ID) ?? [];
+  for (const dependentId of ['DEC-002', 'DEC-003', 'plan-1']) {
+    assert.equal(
+      edges.find((e) => e.dependentId === dependentId)?.state,
+      'stale_requires_revalidation',
+      `${dependentId} must be non-current once the radius closes`,
+    );
+  }
+
+  // Only once the radius is closed may the cursor advance past the event.
+  assert.equal(client.cursor.get(PROJECT_ID), '4', 'a closed radius releases the cursor');
+  // And the durable pending row is cleared rather than left to be replayed.
+  assert.equal(client.pending.get(PROJECT_ID), undefined, 'a closed radius must clear its frontier');
+  assert.equal(client.pendingNodes.size, 0, 'closing a radius must cascade its frontier nodes away');
+
+  // A third pass over settled state is inert: no new work, no regression.
+  const third = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100, maxInvalidationsPerPass: 1,
+  });
+  assert.equal(third.ok, true);
+  if (!third.ok) return;
+  assert.equal(third.invalidationPending, false);
+  assert.equal(third.invalidated, 0, 'an idempotent third pass must mark nothing new');
+  assert.equal(client.cursor.get(PROJECT_ID), '4', 'an idempotent pass must not move the cursor');
+  for (const dependentId of ['DEC-002', 'DEC-003', 'plan-1']) {
+    assert.equal(
+      edges.find((e) => e.dependentId === dependentId)?.state,
+      'stale_requires_revalidation',
+      `${dependentId} must stay non-current across an idempotent pass`,
+    );
+  }
+});
+
+test('a corrupt durable frontier fails closed rather than reading as a completed radius', async () => {
+  const client = ledgerClient({
+    events: [event('4', ratifiedPayload('DEC-004', { supersedesId: 'DEC-001' }))],
+  });
+  seedChain(client);
+
+  const first = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100, maxInvalidationsPerPass: 1,
+  });
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+  assert.equal(first.invalidationPending, true);
+
+  // Corrupt the persisted frontier the way malformed durable state would look.
+  // A HALF-SET keyset is the interesting corruption: resuming from a forged
+  // boundary would skip every edge between the real position and the forged
+  // one, and those dependents would stay readable as current with no trace.
+  const node = [...client.pendingNodes.values()].find((item) => item.state === 'pending');
+  assert.ok(node, 'the first pass must leave a frontier to corrupt');
+  node.cursorDependentKind = 'evidence';
+  node.cursorDependentId = null;
+
+  const resumed = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100, maxInvalidationsPerPass: 1,
+  });
+  // Fail closed: never silently drop the remaining radius, and never advance.
+  assert.equal(resumed.ok, false, 'a corrupt frontier must not resolve as a completed radius');
+  assert.equal(client.cursor.get(PROJECT_ID), '0', 'a corrupt frontier must not release the cursor');
+});
+
+test('a decision wider than the pass budget resumes mid-adjacency instead of overrunning it', async () => {
+  // The reviewer-measured overrun: `decision_dependency_edges` accumulates from
+  // multiple payloads and other producers, so ONE decision's adjacency is
+  // bounded by nothing a single payload declared. A pass that started a node and
+  // then wrote its whole adjacency would blow through any declared budget.
+  const WIDTH = 40;
+  const BUDGET = 6;
+  const client = ledgerClient({
+    events: [event('2', ratifiedPayload('DEC-002', { supersedesId: 'DEC-001' }))],
+  });
+  client.authorities.set(PROJECT_ID, [{
+    projectId: PROJECT_ID,
+    decisionId: 'DEC-001',
+    eventId: '1',
+    idempotencyKey: decisionIdempotencyKey(PROJECT_ID, 'DEC-001'),
+    state: 'active',
+    supersedesDecisionId: null,
+    supersededByDecisionId: null,
+    rationale: 'wide',
+  }]);
+  client.edges.set(PROJECT_ID, Array.from({ length: WIDTH }, (_, index) => ({
+    projectId: PROJECT_ID,
+    dependentKind: 'evidence' as const,
+    dependentId: `ev-${String(index).padStart(3, '0')}`,
+    decisionId: 'DEC-001',
+    state: 'active' as const,
+  })));
+
+  let passes = 0;
+  let last = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100, maxInvalidationsPerPass: BUDGET,
+  });
+  while (passes < 50) {
+    assert.equal(last.ok, true, `pass ${passes} failed: ${last.ok ? '' : last.error}`);
+    if (!last.ok) return;
+    assert.ok(
+      last.invalidated <= BUDGET,
+      `pass ${passes} wrote ${last.invalidated} edges under a declared budget of ${BUDGET}`,
+    );
+    if (!last.invalidationPending) break;
+    // While the node is mid-adjacency it stays PENDING with a keyset position,
+    // which is what lets the next pass resume rather than restart.
+    const open = [...client.pendingNodes.values()].find((n) => n.decisionId === 'DEC-001');
+    if (open?.state === 'pending' && open.cursorDependentId !== null) {
+      assert.equal(open.cursorDependentKind, 'evidence');
+    }
+    last = await projectPendingDecisionInvalidations({
+      projectId: PROJECT_ID, client: client as any, limit: 100, maxInvalidationsPerPass: BUDGET,
+    });
+    passes += 1;
+  }
+
+  // Bounded per pass, complete overall — mid-adjacency resumption loses nothing
+  // and repeats nothing.
+  const staled = (client.edges.get(PROJECT_ID) ?? []).filter((e) => e.state === 'stale_requires_revalidation');
+  assert.equal(staled.length, WIDTH, 'every dependent of the wide node must end non-current');
+  assert.ok(passes >= WIDTH / BUDGET - 1, 'a wide node must genuinely take several bounded passes');
+  assert.equal(client.pending.get(PROJECT_ID), undefined, 'a converged radius clears its frontier');
+});
+
+test('resumable traversal follows an already-stale decision edge to its active descendants', async () => {
+  // A prior invalidation can legitimately stale the decision edge while its
+  // descendants remain current. Hiding all stale rows from the resumable page
+  // would then drop the only path to that subtree and release the cursor early.
+  const BUDGET = 4;
+  const client = ledgerClient({
+    events: [event('3', ratifiedPayload('DEC-NEXT', { supersedesId: 'DEC-ROOT' }))],
+  });
+  client.authorities.set(PROJECT_ID, ['DEC-ROOT', 'DEC-MID'].map((decisionId, index) => ({
+    projectId: PROJECT_ID,
+    decisionId,
+    eventId: String(index + 1),
+    idempotencyKey: decisionIdempotencyKey(PROJECT_ID, decisionId),
+    state: 'active' as const,
+    supersedesDecisionId: null,
+    supersededByDecisionId: null,
+    rationale: `seed ${decisionId}`,
+  })));
+  client.edges.set(PROJECT_ID, [
+    {
+      projectId: PROJECT_ID, dependentKind: 'decision', dependentId: 'DEC-MID',
+      decisionId: 'DEC-ROOT', state: 'stale_requires_revalidation',
+    },
+    ...Array.from({ length: 10 }, (_, index) => ({
+      projectId: PROJECT_ID,
+      dependentKind: 'evidence' as const,
+      dependentId: `root-${String(index).padStart(2, '0')}`,
+      decisionId: 'DEC-ROOT',
+      state: 'active' as const,
+    })),
+    ...Array.from({ length: 3 }, (_, index) => ({
+      projectId: PROJECT_ID,
+      dependentKind: 'evidence' as const,
+      dependentId: `below-${index}`,
+      decisionId: 'DEC-MID',
+      state: 'active' as const,
+    })),
+  ]);
+
+  let last = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100, maxInvalidationsPerPass: BUDGET,
+  });
+  for (let pass = 0; last.ok && last.invalidationPending && pass < 20; pass += 1) {
+    last = await projectPendingDecisionInvalidations({
+      projectId: PROJECT_ID, client: client as any, limit: 100, maxInvalidationsPerPass: BUDGET,
+    });
+  }
+  assert.equal(last.ok, true, `the finite radius must converge: ${last.ok ? '' : last.error}`);
+  if (!last.ok) return;
+  assert.equal(last.invalidationPending, false);
+  for (const id of ['below-0', 'below-1', 'below-2']) {
+    assert.equal(
+      client.edges.get(PROJECT_ID)?.find((edge) => edge.dependentId === id)?.state,
+      'stale_requires_revalidation',
+      `${id} must be reached through the already-stale decision edge`,
+    );
+  }
+  assert.equal(client.cursor.get(PROJECT_ID), '3', 'the cursor releases only after the subtree is stale');
+});
+
+test('a decision-kind dependent whose id is charset-permissive expands instead of wedging the lane', async () => {
+  // RED: ingest admits `{kind:'decision', id:'docs/a b.md'}` because a DEPENDENT
+  // id is bounded by length alone, and the adjacency page now returns it. The
+  // frontier node table then refused the same value on its stricter
+  // decision-id charset, so the INSERT raised 23514, the transaction rolled
+  // back, and the radius could never close — a permanent wedge with no dead
+  // letter and no halt escalation, because neither path is ever reached.
+  const LOOSE = 'docs/a b.md';
+  const BUDGET = 4;
+  const client = ledgerClient({
+    events: [event('3', ratifiedPayload('DEC-NEXT', { supersedesId: 'DEC-ROOT' }))],
+  });
+  client.authorities.set(PROJECT_ID, [{
+    projectId: PROJECT_ID,
+    decisionId: 'DEC-ROOT',
+    eventId: '1',
+    idempotencyKey: decisionIdempotencyKey(PROJECT_ID, 'DEC-ROOT'),
+    state: 'active' as const,
+    supersedesDecisionId: null,
+    supersededByDecisionId: null,
+    rationale: 'seed DEC-ROOT',
+  }]);
+  client.edges.set(PROJECT_ID, [
+    {
+      projectId: PROJECT_ID, dependentKind: 'decision', dependentId: LOOSE,
+      decisionId: 'DEC-ROOT', state: 'active',
+    },
+    // Wide enough that the radius crosses the pass budget, so the frontier is
+    // genuinely persisted rather than resolved inside a single pass.
+    ...Array.from({ length: 9 }, (_, index) => ({
+      projectId: PROJECT_ID,
+      dependentKind: 'evidence' as const,
+      dependentId: `root-${index}`,
+      decisionId: 'DEC-ROOT',
+      state: 'active' as const,
+    })),
+  ]);
+
+  let last = await projectPendingDecisionInvalidations({
+    projectId: PROJECT_ID, client: client as any, limit: 100, maxInvalidationsPerPass: BUDGET,
+  });
+  for (let pass = 0; last.ok && last.invalidationPending && pass < 20; pass += 1) {
+    last = await projectPendingDecisionInvalidations({
+      projectId: PROJECT_ID, client: client as any, limit: 100, maxInvalidationsPerPass: BUDGET,
+    });
+  }
+
+  assert.equal(last.ok, true, `a storable edge must not wedge the lane: ${last.ok ? '' : last.error}`);
+  if (!last.ok) return;
+  assert.equal(last.invalidationPending, false, 'the radius must close, not stay open forever');
+  assert.equal(
+    client.edges.get(PROJECT_ID)?.find((edge) => edge.dependentId === LOOSE)?.state,
+    'stale_requires_revalidation',
+    'the permissive decision edge itself must still be marked, not skipped',
+  );
+  // Nothing is under-invalidated by declining to expand it. Expansion asks the
+  // edge table for rows whose `decision_id` is this value, and every writer of
+  // that column supplies an id minted under the strict charset, so no such row
+  // can exist. The node is a leaf by construction, not by assumption.
+  assert.equal(
+    (client.edges.get(PROJECT_ID) ?? []).filter((edge) => edge.decisionId === LOOSE).length,
+    0,
+    'a permissive id can never be an authority, so it has no adjacency to lose',
+  );
+  assert.equal(client.cursor.get(PROJECT_ID), '3', 'the cursor must release once the radius is closed');
 });
 
 test('poison event mid-batch does not permanently stall later valid events (cursor advances past poison)', async () => {
@@ -1445,6 +1987,100 @@ test('the dead-letter table is created by a forward-only migration, not only cod
   // The bootstrap constant stays in sync so schema-bootstrap paths agree.
   assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('decision_invalidation_dead_letters'));
   assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('PRIMARY KEY (project_id, event_id)'));
+});
+
+test('the invalidation_pending frontier is created by one forward-only migration, not only code-owned SQL', () => {
+  // Same law as the dead-letter guard: the frontier INSERT targets a real
+  // table, and the code-owned constant is a bootstrap convenience with no
+  // production caller. A table defined only there fails at runtime with
+  // `relation does not exist` on the first bounded radius.
+  const migrationsDir = fileURLToPath(new URL('../../../../db/migrations/', import.meta.url));
+  const migrations = readdirSync(migrationsDir).filter((name) => name.endsWith('.sql')).sort();
+
+  const creating = migrations.filter((name) =>
+    /CREATE TABLE IF NOT EXISTS decision_invalidation_pending/
+      .test(readFileSync(join(migrationsDir, name), 'utf8')));
+  assert.equal(creating.length, 1, 'exactly one forward-only migration must create the pending table');
+
+  const [migration] = creating;
+  assert.ok(migration > '2026-09-11', `migration ${migration} must sort after the last applied migration`);
+
+  const sql = readFileSync(join(migrationsDir, migration), 'utf8');
+  assert.match(sql, /project_id TEXT PRIMARY KEY/, 'one open radius per project must be a database invariant');
+  assert.match(sql, /event_id BIGINT NOT NULL/, 'event_id must be BIGINT to match nous_events.id');
+
+  // The frontier is NORMALIZED child rows, not bounded id arrays. Arrays would
+  // cap the cumulative visited set at a per-pass quantity, which silently caps
+  // the total reachable RADIUS — and a project whose graph is legitimately
+  // wider than that cap could then never finish invalidating, pinning its
+  // cursor forever with no dead letter. Assert the array shape is ABSENT from
+  // the EXECUTED sql so the regression cannot return quietly; the prose above
+  // it is free to explain why the arrays were rejected.
+  const executable = sql.replace(/^--.*$/gm, '');
+  assert.doesNotMatch(executable, /pending_decision_ids/, 'the frontier must not be a bounded id array');
+  assert.doesNotMatch(executable, /visited_decision_ids/, 'the visited set must not be a bounded id array');
+
+  assert.match(
+    sql,
+    /CREATE TABLE IF NOT EXISTS decision_invalidation_pending_nodes/,
+    '§6 requires a durable visited identity set, one row per decision',
+  );
+  assert.match(
+    sql,
+    /PRIMARY KEY \(project_id, event_id, decision_id\)/,
+    'the node key must be the (project, event, decision) identity §6 names',
+  );
+  assert.match(
+    sql,
+    /state TEXT NOT NULL DEFAULT 'pending' CHECK \(state IN \('pending', 'visited'\)\)/,
+    'pending vs visited must be a database invariant, not a caller convention',
+  );
+  // The per-node edge keyset that makes the pass budget real.
+  assert.match(sql, /cursor_dependent_kind TEXT/);
+  assert.match(sql, /cursor_dependent_id TEXT/);
+  assert.match(
+    sql,
+    /CHECK \(\(cursor_dependent_kind IS NULL\) = \(cursor_dependent_id IS NULL\)\)/,
+    'a half-set keyset is not a resumable position and must be refused',
+  );
+  assert.match(
+    sql,
+    /CHECK \(state <> 'active' OR length\(dependent_id\) BETWEEN 1 AND 160\)/,
+    'every active edge must fit the same keyset bound as its persisted cursor',
+  );
+  assert.match(
+    sql,
+    /SET state = 'stale_requires_revalidation'[\s\S]*state = 'active'[\s\S]*length\(dependent_id\) NOT BETWEEN 1 AND 160/,
+    'legacy out-of-bound edges must become non-current before the active-edge CHECK is added',
+  );
+  // Closing a radius must not leave orphan frontier rows a later event picks up.
+  assert.match(sql, /ON DELETE CASCADE/, 'frontier nodes must not outlive their radius');
+
+  // NO RAW SINK. The frontier is bounded metadata; a body column here would be
+  // a durable escape hatch for exactly the data governance forbids.
+  assert.doesNotMatch(
+    sql.replace(/^--.*$/gm, ''),
+    /\b(payload|prompt|transcript|rationale|stdout|stderr|body|content|secret|token)\b/i,
+    'the frontier must carry no raw sink column',
+  );
+
+  // Already-applied migrations are immutable and must not have grown this table.
+  for (const applied of [
+    '2026-08-14_decision_invalidation.sql',
+    '2026-08-26_decision_invalidation_dead_letters.sql',
+    '2026-08-31_decision_invalidation_halt_escalation.sql',
+  ]) {
+    assert.equal(
+      readFileSync(join(migrationsDir, applied), 'utf8').includes('decision_invalidation_pending'),
+      false,
+      `the applied migration ${applied} is immutable and must not define the pending table`,
+    );
+  }
+
+  // The bootstrap constant stays in sync so schema-bootstrap paths agree.
+  assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('decision_invalidation_pending'));
+  assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('decision_invalidation_pending_nodes'));
+  assert.ok(DECISION_INVALIDATION_SCHEMA_SQL.includes('PRIMARY KEY (project_id, event_id, decision_id)'));
 });
 
 test('halt escalation cursor metadata is created by one forward-only migration after 2026-08-30', () => {

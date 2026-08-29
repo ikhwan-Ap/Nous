@@ -440,8 +440,24 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   //     case of the three, because it is silent in the common path — single
   //     writers keep working and only concurrent ingest/rebuild corrupts head
   //     state, so a missing table would surface as rare unexplained conflicts.
+  //
+  // 37 as of 2026-09-12_decision_invalidation_pending.sql, which CREATEs the
+  // E5 resumable frontier as TWO tables. Both are migration-created, not
+  // bootstrap constants, and both earn their slot for the structural reason the
+  // cursor table did: the worker SELECTs the root FOR UPDATE on every run
+  // before consuming any event, so a no-op migration kills the whole lane at
+  // runtime with `relation does not exist`.
+  //
+  // The child table is named separately because it fails differently and more
+  // quietly. The root row only records THAT a radius is open; the child rows
+  // carry the §6 visited identity set and the per-node edge keyset, so without
+  // them a resumed pass restarts from the root and a radius wider than one pass
+  // never terminates — a livelock, not an error. The frontier is normalized
+  // rows rather than bounded id arrays precisely so the cumulative visited set
+  // is not capped at a per-pass quantity, which would cap the total reachable
+  // radius and pin the cursor forever on a legitimately wide graph.
   assert.ok(
-    APPLIED_SCHEMA_MANIFEST.tables.length <= 35,
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 37,
     `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
   );
   // These tables are migration-created and transaction-critical; naming them
