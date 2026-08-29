@@ -1018,6 +1018,19 @@ test('acceptance documentation derives suite and migration counts from the execu
       new RegExp(`synthetic semantic fixtures[^\\n]*\\b${migrationCount} migrations?\\b`),
       path,
     );
+    // This exact receipt remains durable historical provenance when later corpora
+    // are added; it is not a claim that this stays the newest corpus forever.
+    assert.match(document, /7a99e0fd05a2ad30243153d2e92ac867cfe86c02/, path);
+    assert.match(document, /\b0\/20\b/, path);
+    assert.match(document, /\b(?:all )?20 degraded\b/, path);
+    assert.match(document, /\bP0=4\b/, path);
+    assert.match(document, /\bP2=0\b/, path);
+    assert.match(document, /\bactivationEligible\b[^\n]*\bfalse\b/i, path);
+    assert.doesNotMatch(
+      document,
+      /(?:Next(?: run| actions)?(?: is|:)?|pending)[^.;\n]*(?:Hermes[^.;\n]*(?:baseline-versus-HEAD|exact-HEAD|HEAD)[^.;\n]*pilot|(?:baseline-versus-HEAD|exact-HEAD)[^.;\n]*Hermes[^.;\n]*pilot)/i,
+      path,
+    );
   }
   assert.match(architecture, new RegExp(`tree carries ${migrationCount} migrations`));
 });
