@@ -209,6 +209,26 @@ export function deriveFreshnessFacts(
   }
 
   const childCount = toCount(record.child_count);
+  const parseChildFacts = (value: unknown): CompositionChild[] | null => {
+    if (!Array.isArray(value)) return null;
+    const children: CompositionChild[] = [];
+    for (const fact of value) {
+      if (typeof fact !== 'string') return null;
+      // `know_<32 hex>:<version>:<64 hex>` — split from the RIGHT so a colon
+      // could never be smuggled through an identity segment.
+      const lastColon = fact.lastIndexOf(':');
+      const midColon = fact.lastIndexOf(':', lastColon - 1);
+      if (lastColon < 0 || midColon < 0) return null;
+      const childId = fact.slice(0, midColon);
+      const childVersion = Number(fact.slice(midColon + 1, lastColon));
+      const childDigest = fact.slice(lastColon + 1);
+      if (!KNOWLEDGE_ID_RE.test(childId) || !SHA256_RE.test(childDigest)) return null;
+      if (!Number.isSafeInteger(childVersion) || childVersion < 1 || childVersion > VERSION_MAX) return null;
+      children.push({ knowledgeId: childId, versionNo: childVersion, statementDigest: childDigest });
+    }
+    return children;
+  };
+
   // The composition digest arrives one of two ways, and both are the SAME law.
   // The batch statement returns `child_facts` — the raw (id, version, statement
   // digest) triples — and hashing happens here through `deriveCompositionDigest`
@@ -217,21 +237,8 @@ export function deriveFreshnessFacts(
   // exercises. Facts win when both are present: they are the fresher reading.
   let compositionDigest: string | null;
   if (Array.isArray(record.child_facts)) {
-    const children: CompositionChild[] = [];
-    for (const fact of record.child_facts) {
-      if (typeof fact !== 'string') return { ok: false };
-      // `know_<32 hex>:<version>:<64 hex>` — split from the RIGHT so a colon
-      // could never be smuggled through an identity segment.
-      const lastColon = fact.lastIndexOf(':');
-      const midColon = fact.lastIndexOf(':', lastColon - 1);
-      if (lastColon < 0 || midColon < 0) return { ok: false };
-      const childId = fact.slice(0, midColon);
-      const childVersion = Number(fact.slice(midColon + 1, lastColon));
-      const childDigest = fact.slice(lastColon + 1);
-      if (!KNOWLEDGE_ID_RE.test(childId) || !SHA256_RE.test(childDigest)) return { ok: false };
-      if (!Number.isSafeInteger(childVersion) || childVersion < 1 || childVersion > VERSION_MAX) return { ok: false };
-      children.push({ knowledgeId: childId, versionNo: childVersion, statementDigest: childDigest });
-    }
+    const children = parseChildFacts(record.child_facts);
+    if (children === null) return { ok: false };
     compositionDigest = deriveCompositionDigest(children);
   } else if (record.composition_digest === null || record.composition_digest === undefined) {
     compositionDigest = null;
@@ -239,6 +246,18 @@ export function deriveFreshnessFacts(
     compositionDigest = text(record.composition_digest);
   }
   if (compositionDigest !== null && !SHA256_RE.test(compositionDigest)) return { ok: false };
+
+  // `baseline_child_facts` is reconstructed from immutable publication/version
+  // rows. Its PRESENCE (including a deliberate null for no published children)
+  // distinguishes a production rebuild from legacy direct logic inputs that only
+  // exercise the stored projection fallback.
+  const hasDerivedBaseline = Object.prototype.hasOwnProperty.call(record, 'baseline_child_facts');
+  let derivedBaselineDigest: string | null = null;
+  if (hasDerivedBaseline && record.baseline_child_facts !== null) {
+    const baselineChildren = parseChildFacts(record.baseline_child_facts);
+    if (baselineChildren === null) return { ok: false };
+    derivedBaselineDigest = deriveCompositionDigest(baselineChildren);
+  }
   const storedCompositionDigest = record.stored_composition_digest === null || record.stored_composition_digest === undefined
     ? null
     : text(record.stored_composition_digest);
@@ -252,25 +271,24 @@ export function deriveFreshnessFacts(
     && storedCursorVersion === null) {
     return { ok: false };
   }
-  // REBASELINE ONLY ON PARENT REGENERATION.
+  // THE BASELINE IS DERIVED AUTHORITY, NEVER PROJECTION HISTORY.
   //
-  // No stored baseline is a FIRST pass: there is nothing to preserve, and
-  // reporting a brand-new parent stale would make every parent spuriously
-  // degraded at creation. Adopt the current composition.
+  // Production rows carry the composition at the current parent publication,
+  // reconstructed from append-only publications and versions. That value wins
+  // even when the disposable freshness row is absent, making a full rebuild
+  // equivalent to incremental reconciliation and preventing rebuild-as-ratifier.
+  // Legacy direct logic inputs omit `baseline_child_facts`; they retain the old
+  // stored-row fallback so focused tests can exercise transition mechanics.
   const firstPass = storedCompositionDigest === null;
-  // Otherwise the baseline moves only when the PARENT itself was regenerated —
-  // a strictly newer parent version — because that is the act that rewrites the
-  // summary against its current children. An unknown stored cursor version
-  // fails CLOSED: without proof of regeneration the baseline is preserved and
-  // the record stays stale, which is the safe direction to be wrong in.
-  const parentRegenerated = !firstPass
+  const parentRegenerated = !hasDerivedBaseline
+    && !firstPass
     && storedCursorVersion !== null
     && versionNo > storedCursorVersion;
-  // Preserving the baseline is what makes a stale verdict survive later passes
-  // rather than comparing the new digest against itself and self-healing.
-  const persistedCompositionDigest = firstPass || parentRegenerated
-    ? compositionDigest
-    : storedCompositionDigest;
+  const persistedCompositionDigest = hasDerivedBaseline
+    ? derivedBaselineDigest
+    : firstPass || parentRegenerated
+      ? compositionDigest
+      : storedCompositionDigest;
 
   // --- SOURCE facet ---
   // The record's own anchor is a required dependency and matches by
@@ -289,13 +307,23 @@ export function deriveFreshnessFacts(
   // staled summary stays staled rather than healing itself. `parentRegenerated`
   // is the release: the parent has been rewritten against its current children,
   // so the summary genuinely describes them again.
-  if (!parentRegenerated && compositionDigest !== null && storedCompositionDigest !== null
-    && compositionDigest !== storedCompositionDigest) {
+  const comparisonBaseline = hasDerivedBaseline
+    ? derivedBaselineDigest
+    : storedCompositionDigest;
+  const compositionChanged = hasDerivedBaseline
+    ? compositionDigest !== comparisonBaseline
+    : compositionDigest !== null
+      && comparisonBaseline !== null
+      && compositionDigest !== comparisonBaseline;
+  if (!parentRegenerated && compositionChanged) {
     sourceDependencies.push({
       dependencyId: `${knowledgeId}.composition`,
       role: 'required',
       outcome: 'changed',
-      anchorDigest: compositionDigest,
+      // The dependency contract requires a digest. A null current composition
+      // means the parent lost every child; bind that absence to the immutable
+      // baseline rather than suppressing the degradation.
+      anchorDigest: compositionDigest ?? comparisonBaseline ?? sourceDigest,
     });
   }
 
@@ -433,12 +461,13 @@ export const SELECT_RECONCILIATION_BATCH_SQL = `
   ),
   current_pub AS (
     SELECT DISTINCT ON (p.knowledge_id)
-           p.knowledge_id, p.version_no, p.governing_decision_id
+           p.knowledge_id, p.version_no, p.governing_decision_id,
+           p.publication_id, p.published_at
       FROM knowledge_publications p
       JOIN published ON published.knowledge_id = p.knowledge_id
                     AND published.version_no = p.version_no
      WHERE p.project_id = $1::uuid
-     ORDER BY p.knowledge_id, p.publication_id
+     ORDER BY p.knowledge_id, p.published_at DESC, p.publication_id DESC
   ),
   lineage AS (
     SELECT e.predecessor_id,
@@ -472,6 +501,32 @@ export const SELECT_RECONCILIATION_BATCH_SQL = `
        AND kr.relation_type = 'composed_of'
      GROUP BY kr.source_knowledge_id
   ),
+  baseline_children AS (
+    SELECT parent.knowledge_id AS source_knowledge_id,
+           array_agg(
+             kr.target_knowledge_id || ':' || child_pub.version_no::text || ':' || child_version.statement_digest
+             ORDER BY kr.target_knowledge_id
+           ) AS child_facts
+      FROM current_pub parent
+      JOIN knowledge_relations kr
+        ON kr.project_id = $1::uuid
+       AND kr.source_knowledge_id = parent.knowledge_id
+       AND kr.relation_type = 'composed_of'
+      JOIN LATERAL (
+        SELECT p.version_no
+          FROM knowledge_publications p
+         WHERE p.project_id = $1::uuid
+           AND p.knowledge_id = kr.target_knowledge_id
+           AND (p.published_at, p.publication_id) <= (parent.published_at, parent.publication_id)
+         ORDER BY p.version_no DESC, p.published_at DESC, p.publication_id DESC
+         LIMIT 1
+      ) child_pub ON TRUE
+      JOIN knowledge_record_versions child_version
+        ON child_version.project_id = $1::uuid
+       AND child_version.knowledge_id = kr.target_knowledge_id
+       AND child_version.version_no = child_pub.version_no
+     GROUP BY parent.knowledge_id
+  ),
   conflicts AS (
     SELECT r.knowledge_id, count(*) AS n
       FROM knowledge_records r
@@ -503,6 +558,7 @@ export const SELECT_RECONCILIATION_BATCH_SQL = `
               ELSE 'active' END AS lineage_state,
          COALESCE(ch.child_count, 0) AS child_count,
          ch.child_facts AS child_facts,
+         bc.child_facts AS baseline_child_facts,
          fs.composition_digest AS stored_composition_digest,
          -- The parent version the stored baseline was captured against. It is
          -- what separates "a child moved under an unchanged parent" (stale, and
@@ -533,6 +589,7 @@ export const SELECT_RECONCILIATION_BATCH_SQL = `
      AND v.project_id = $1::uuid
     LEFT JOIN lineage l ON l.predecessor_id = cp.knowledge_id
     LEFT JOIN children ch ON ch.source_knowledge_id = cp.knowledge_id
+    LEFT JOIN baseline_children bc ON bc.source_knowledge_id = cp.knowledge_id
     LEFT JOIN conflicts cf ON cf.knowledge_id = cp.knowledge_id
     LEFT JOIN aliases al ON al.target_knowledge_id = cp.knowledge_id
     LEFT JOIN knowledge_freshness_state fs

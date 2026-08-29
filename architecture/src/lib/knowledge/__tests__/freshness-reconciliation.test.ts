@@ -211,6 +211,41 @@ test('a first-ever pass over a composing parent is not spuriously stale', () => 
   if (result.ok) assert.equal(result.projection.usableState, 'current');
 });
 
+test('an empty projection rebuild derives the publication-time composition baseline', () => {
+  const baselineDigest = deriveCompositionDigest([
+    { knowledgeId: CHILD, versionNo: 1, statementDigest: 'e'.repeat(64) },
+  ]);
+  const currentDigest = deriveCompositionDigest([
+    { knowledgeId: CHILD, versionNo: 2, statementDigest: 'f'.repeat(64) },
+  ]);
+  assert.ok(baselineDigest);
+  assert.ok(currentDigest);
+  assert.notEqual(currentDigest, baselineDigest);
+
+  const facts = deriveFreshnessFacts(row({
+    version_no: '1',
+    child_count: '1',
+    child_facts: [`${CHILD}:2:${'f'.repeat(64)}`],
+    baseline_child_facts: [`${CHILD}:1:${'e'.repeat(64)}`],
+    stored_composition_digest: null,
+    stored_cursor_version: null,
+  }), PROJECT);
+  assert.ok(facts.ok);
+  if (!facts.ok) return;
+
+  assert.equal(
+    facts.value.persistedCompositionDigest,
+    baselineDigest,
+    'projection absence must not rebaseline immutable publication history',
+  );
+  const result = computeKnowledgeFreshness(facts.value.input);
+  assert.ok(result.ok);
+  if (result.ok) {
+    assert.equal(result.projection.usableState, 'stale');
+    assert.equal(result.projection.blocksAcceptance, true);
+  }
+});
+
 test('an E5 stale edge stales the record through the shared graph', () => {
   const facts = deriveFreshnessFacts(row({
     governing_decision_id: 'dec-1',
@@ -297,6 +332,46 @@ test('a single accepted alias is canonical, and none is not a terminology depend
   const noneResult = computeKnowledgeFreshness(none.value.input);
   assert.ok(noneResult.ok);
   if (noneResult.ok) assert.equal(noneResult.projection.facets.terminology.state, 'not_applicable');
+});
+
+test('the batch derives both current and publication-time child facts from immutable rows', () => {
+  assert.match(SELECT_RECONCILIATION_BATCH_SQL, /baseline_children AS/);
+  assert.match(SELECT_RECONCILIATION_BATCH_SQL, /baseline_child_facts/);
+  assert.match(SELECT_RECONCILIATION_BATCH_SQL, /p\.published_at, p\.publication_id/);
+  assert.match(SELECT_RECONCILIATION_BATCH_SQL, /parent\.published_at, parent\.publication_id/);
+  assert.match(
+    SELECT_RECONCILIATION_BATCH_SQL,
+    /ORDER BY p\.version_no DESC, p\.published_at DESC, p\.publication_id DESC/,
+    'a later retry of an older version must not move the baseline backward',
+  );
+  assert.doesNotMatch(SELECT_RECONCILIATION_BATCH_SQL, /UPDATE\s+knowledge_publications/i);
+});
+
+test('a malformed publication-time baseline fails closed', () => {
+  const facts = deriveFreshnessFacts(row({
+    child_facts: [`${CHILD}:2:${'f'.repeat(64)}`],
+    baseline_child_facts: ['not-a-child-fact'],
+  }), PROJECT);
+  assert.deepEqual(facts, { ok: false });
+});
+
+test('gaining or losing the whole composition is a stale change', () => {
+  for (const [childFacts, baselineFacts] of [
+    [[`${CHILD}:1:${'e'.repeat(64)}`], null],
+    [null, [`${CHILD}:1:${'e'.repeat(64)}`]],
+  ] as const) {
+    const facts = deriveFreshnessFacts(row({
+      child_count: childFacts?.length ?? 0,
+      child_facts: childFacts,
+      baseline_child_facts: baselineFacts,
+      stored_composition_digest: null,
+    }), PROJECT);
+    assert.ok(facts.ok);
+    if (!facts.ok) continue;
+    const result = computeKnowledgeFreshness(facts.value.input);
+    assert.ok(result.ok);
+    if (result.ok) assert.equal(result.projection.usableState, 'stale');
+  }
 });
 
 test('the batch counts ACCEPTED aliases per target and never calls that ambiguity', () => {
