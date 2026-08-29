@@ -1004,6 +1004,43 @@ test('real PostgreSQL: a changed CHILD makes the parent summary stale, never sil
     );
     assert.equal(stillStaleAgain.rows[0].usable_state, 'stale', 'staleness persists for as long as the parent is not regenerated');
 
+    // REBUILD EQUIVALENCE. Freshness is a disposable projection, so deleting only
+    // this project's projection rows and rerunning against unchanged immutable
+    // publications must reconstruct the same stale parent. A rebuild is not a
+    // reviewer act and must never silently rebaseline the summary to current.
+    const incremental = await observer.query(
+      `SELECT version_no, source_facet, authority_facet, implementation_facet,
+              terminology_facet, usable_state, reason_code, blocks_acceptance,
+              dependency_digest, composition_digest, child_count,
+              reconciliation_cursor_version, contract_version
+         FROM knowledge_freshness_state
+        WHERE project_id = $1 AND knowledge_id = $2`,
+      [projectId, parent.knowledgeId],
+    );
+    assert.equal(incremental.rows.length, 1);
+    await observer.query(
+      'DELETE FROM knowledge_freshness_state WHERE project_id = $1',
+      [projectId],
+    );
+    const rebuiltPass = await reconcileKnowledgeFreshness(pool as never, { projectId, projectSlug, limit: 50 });
+    assert.ok(rebuiltPass.ok, `rebuild pass failed: ${JSON.stringify(rebuiltPass)}`);
+    const rebuilt = await observer.query(
+      `SELECT version_no, source_facet, authority_facet, implementation_facet,
+              terminology_facet, usable_state, reason_code, blocks_acceptance,
+              dependency_digest, composition_digest, child_count,
+              reconciliation_cursor_version, contract_version
+         FROM knowledge_freshness_state
+        WHERE project_id = $1 AND knowledge_id = $2`,
+      [projectId, parent.knowledgeId],
+    );
+    assert.equal(rebuilt.rows.length, 1);
+    assert.deepEqual(
+      rebuilt.rows[0],
+      incremental.rows[0],
+      'full rebuild from immutable authority must equal incremental projection',
+    );
+    assert.equal(rebuilt.rows[0].usable_state, 'stale', 'rebuild must not self-heal a stale parent');
+
     // REGENERATION RELEASES IT. The parent is restated against its changed child
     // and republished as v2 — the one act that genuinely re-establishes the
     // summary — so the baseline moves and the record returns to current.
