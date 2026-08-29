@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -973,6 +973,53 @@ test('canonical acceptance URL and cluster bind are 127.0.0.1', () => {
   assert.match(localPg, /listen_addresses=\$\{ACCEPTANCE_TARGET\.host\}/);
   const readme = readFileSync(new URL('../../../../scripts/acceptance/README.md', import.meta.url), 'utf8');
   assert.doesNotMatch(readme, /@localhost:55433/);
+});
+
+test('acceptance documentation derives suite and migration counts from the executable plan', () => {
+  const readme = readFileSync(new URL('../../../../scripts/acceptance/README.md', import.meta.url), 'utf8');
+  assert.match(
+    readme,
+    new RegExp(`\\| PostgreSQL \\|[^\\n]*\\| ${POSTGRES_SUITES.length} \\|`),
+  );
+  assert.match(
+    readme,
+    new RegExp(`\\| logic \\|[^\\n]*\\| ${LOGIC_SUITES.length} \\|`),
+  );
+  assert.match(
+    readme,
+    new RegExp(`the ${POSTGRES_SUITES.length} live suites skip`),
+  );
+
+  const architecture = readFileSync(
+    new URL('../../../../docs/architecture/NOUS_LIVING_ARCHITECTURE.md', import.meta.url),
+    'utf8',
+  );
+  const migrationCount = readdirSync(
+    new URL('../../../../architecture/db/migrations/', import.meta.url),
+  ).filter((name) => name.endsWith('.sql')).length;
+  assert.match(
+    architecture,
+    new RegExp(
+      `Suites \\(${POSTGRES_SUITES.length + LOGIC_SUITES.length} registered[^\\n]*\\): ${POSTGRES_SUITES.length} PostgreSQL[^\\n]*plus ${LOGIC_SUITES.length} logic suites`,
+    ),
+  );
+  const migrationCountSurfaces = [
+    '../../../../AGENTS.md',
+    '../../../../README.md',
+    '../../../../docs/plans/NOUS_MASTER_PLAN.md',
+    '../../../../docs/product/NOUS_DEFINITION_OF_DONE.md',
+    '../../../../docs/product/NOUS_LIVING_PRD.md',
+    '../../../../docs/architecture/NOUS_LIVING_ARCHITECTURE.md',
+  ];
+  for (const path of migrationCountSurfaces) {
+    const document = readFileSync(new URL(path, import.meta.url), 'utf8');
+    assert.match(
+      document,
+      new RegExp(`synthetic semantic fixtures[^\\n]*\\b${migrationCount} migrations?\\b`),
+      path,
+    );
+  }
+  assert.match(architecture, new RegExp(`tree carries ${migrationCount} migrations`));
 });
 
 test('UJI EKO-1 docs do not hardcode a generic project slug', () => {
