@@ -1,5 +1,5 @@
 import type { resolveMissionKnowledgeAdvisory } from '../lib/knowledge/orientation-advisory.js';
-import type { recallDecisionAuthority } from '../lib/lifecycle/decision-invalidation-worker.js';
+import type { recallDecisionAuthority } from '../lib/lifecycle/decision-authority-recall.js';
 import type { resolveLifecycleProjectId } from '../lib/lifecycle/overview.js';
 import type { ArtifactRegistry } from '../lib/persistence/artifact-registry.js';
 

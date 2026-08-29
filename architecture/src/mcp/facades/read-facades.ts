@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { isAbsolute, normalize, resolve } from 'node:path';
 import { isKnownProject, projectRoot } from '../../lib/core/domain.js';
 import { mcpGraphifyQuery, mcpGraphifyStatus } from '../../lib/integrations/graphify.js';
-import { recallDecisionAuthority } from '../../lib/lifecycle/decision-invalidation-worker.js';
+import { recallDecisionAuthority } from '../../lib/lifecycle/decision-authority-recall.js';
 import { resolveLifecycleProjectId } from '../../lib/lifecycle/overview.js';
 import { getArtifactDetail } from '../../lib/persistence/artifact-query.js';
 import { inspectEvidence } from '../../lib/persistence/evidence-inspect.js';

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { mcpGraphifyStatus } from '../integrations/graphify.js';
-import { recallActiveDecisionAuthorities } from '../lifecycle/decision-invalidation-worker.js';
+import { recallActiveDecisionAuthorities } from '../lifecycle/decision-authority-recall.js';
 import {
   inspectEvidence,
   isUnderProjectsRoot,
