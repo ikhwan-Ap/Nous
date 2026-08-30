@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   K2_RESULT_VALIDATION_CONTRACT_VERSION,
   PROPOSAL_REVIEW_GROUPS,
+  REVIEW_REQUEST_KINDS,
+  REVIEW_REQUEST_REASONS,
   validateSemanticResult,
   type SemanticProposal,
 } from '../result-validation.js';
@@ -79,6 +81,16 @@ function result(
   };
 }
 
+test('attention markers are a versioned, immutable result-contract vocabulary', () => {
+  assert.equal(PROPOSAL_SCHEMA_VERSION, 2);
+  assert.equal(K2_RESULT_VALIDATION_CONTRACT_VERSION, 'k2_result_validation/v2');
+  assert.equal(Object.isFrozen(REVIEW_REQUEST_KINDS), true);
+  assert.equal(Object.isFrozen(REVIEW_REQUEST_REASONS), true);
+  assert.deepEqual(REVIEW_REQUEST_KINDS, [
+    'discussion_required', 'review_required', 'approval_requested',
+  ]);
+});
+
 test('accepts a typed result and returns candidate proposals with provenance back to capsule, evidence, and job', () => {
   const active = capsule();
   const validated = validateSemanticResult(result(active), active);
@@ -116,6 +128,41 @@ test('proposals are candidate only: no ratified, accepted, or published state ca
   for (const smuggled of ['state', 'disposition', 'ratified', 'accepted', 'published', 'authority']) {
     const bad = validateSemanticResult(result(active, [{ ...proposal(), [smuggled]: 'ratified' } as SemanticProposal]), active);
     assert.equal(bad.ok, false, `${smuggled} must be refused`);
+  }
+});
+
+test('a producer may request bounded discussion, review, or approval without granting authority', () => {
+  const active = capsule();
+  const cases = [
+    ['discussion_required', 'ambiguous_meaning'],
+    ['review_required', 'conflicting_evidence'],
+    ['approval_requested', 'normative_choice'],
+  ] as const;
+
+  for (const [kind, reason] of cases) {
+    const validated = validateSemanticResult(result(active, [{
+      ...proposal(),
+      reviewRequest: { kind, reason },
+    } as SemanticProposal]), active);
+
+    assert.equal(validated.ok, true, kind);
+    if (!validated.ok) continue;
+    const [item] = validated.value.proposals;
+    assert.equal(item.state, 'candidate');
+    assert.deepEqual(item.reviewRequest, { kind, reason });
+    assert.equal('authorityGranted' in item, false);
+    assert.equal('approved' in item, false);
+  }
+
+  for (const reviewRequest of [
+    { kind: 'approved', reason: 'normative_choice' },
+    { kind: 'approval_requested', reason: 'because_the_model_said_so' },
+  ]) {
+    const refused = validateSemanticResult(result(active, [{
+      ...proposal(),
+      reviewRequest,
+    } as SemanticProposal]), active);
+    assert.equal(refused.ok, false);
   }
 });
 
@@ -341,7 +388,7 @@ test('honours a capsule that narrowed the requested schema below the frozen ceil
 
 test('rejects a mismatched proposal schema version and a malformed or non-plain result', () => {
   const active = capsule();
-  assert.equal(validateSemanticResult(result(active, [proposal()], { proposalSchemaVersion: 2 }), active).ok, false);
+  assert.equal(validateSemanticResult(result(active, [proposal()], { proposalSchemaVersion: 1 }), active).ok, false);
   assert.equal(validateSemanticResult(null, active).ok, false);
   assert.equal(validateSemanticResult([], active).ok, false);
   assert.equal(validateSemanticResult('{}', active).ok, false);

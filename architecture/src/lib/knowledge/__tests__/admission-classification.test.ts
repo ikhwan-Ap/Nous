@@ -151,6 +151,7 @@ function codes(errors: { code: string }[]): string[] {
  * ------------------------------------------------------------------ */
 
 test('freezes the exact admission classification vocabulary', () => {
+  assert.equal(K3_ADMISSION_CLASSIFICATION_CONTRACT_VERSION, 'k3_admission_classification/v2');
   assert.deepEqual([...ADMISSION_CLASSES], [
     'exact_duplicate',
     'alias_candidate',
@@ -420,6 +421,51 @@ test('a stable identity and a normalized term agreeing on one record stays an ex
 /* ------------------------------------------------------------------ *
  * Proposals remain proposals
  * ------------------------------------------------------------------ */
+
+test('a producer-raised review request survives K3 and prevents silent deterministic closure', () => {
+  const active = capsule('project-1');
+  const validated = validateSemanticResult({
+    proposalSchemaVersion: PROPOSAL_SCHEMA_VERSION,
+    capsuleId: active.capsuleId,
+    capsuleDigest: active.capsuleDigest,
+    jobId: active.source.jobId,
+    projectId: active.projectId,
+    evidenceId: active.source.evidenceId,
+    sourceDigest: active.source.contentDigest,
+    proposals: [{
+      proposalId: 'proposal-review-1',
+      knowledgeKind: 'constraint',
+      deltaClass: 'stated',
+      statement: 'The lifecycle projection is scoped per session.',
+      dependencies: ['dep-1'],
+      governingDecisionIds: ['decision-1'],
+      reviewRequest: {
+        kind: 'approval_requested' as const,
+        reason: 'normative_choice' as const,
+      },
+    }],
+  }, active);
+  assert.equal(validated.ok, true);
+  if (!validated.ok) return;
+
+  const result = classify({
+    candidate: validated.value.proposals[0]!,
+    capsule: active,
+    scope: scope({ localKey: 'settlement' }),
+    neighborhood: [record({ knowledgeId: 'k-1', localKey: 'settlement' })],
+  });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.value.classification, 'exact_duplicate');
+  assert.equal(result.value.requiresReview, true);
+  assert.deepEqual(result.value.reviewRequest, {
+    kind: 'approval_requested',
+    reason: 'normative_choice',
+  });
+  assert.ok(result.value.reasonCodes.includes('producer_requested_approval'));
+  assert.equal(result.value.authorityGranted, false);
+});
 
 test('a validated alias proposal classifies as alias_candidate and requires review', () => {
   const result = classify({

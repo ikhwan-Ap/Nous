@@ -51,7 +51,13 @@
 
 import { KNOWLEDGE_KINDS, KNOWLEDGE_SCHEMA_VERSION, type KnowledgeError, type KnowledgeKind, type KnowledgeResult } from './contracts.js';
 import { normalizeLookupKey } from './canonical-identity.js';
-import type { ProposalProvenance, ValidatedSemanticProposal } from './result-validation.js';
+import {
+  REVIEW_REQUEST_KINDS,
+  REVIEW_REQUEST_REASONS,
+  type ProposalProvenance,
+  type ProposalReviewRequest,
+  type ValidatedSemanticProposal,
+} from './result-validation.js';
 import {
   CAPSULE_MAX_BYTES,
   K2_SEMANTIC_CAPSULE_CONTRACT_VERSION,
@@ -60,7 +66,7 @@ import {
 } from './semantic-capsule.js';
 import { createHash } from 'node:crypto';
 
-export const K3_ADMISSION_CLASSIFICATION_CONTRACT_VERSION = 'k3_admission_classification/v1' as const;
+export const K3_ADMISSION_CLASSIFICATION_CONTRACT_VERSION = 'k3_admission_classification/v2' as const;
 
 /**
  * The closed §2 admission vocabulary. Order is frozen: it runs from the single
@@ -169,11 +175,16 @@ export type KnowledgeAdmissionClassification = {
   contractVersion: typeof K3_ADMISSION_CLASSIFICATION_CONTRACT_VERSION;
   classification: AdmissionClass;
   matchBasis: MatchBasis;
-  /** True only when reached by deterministic identity rules, not by a proposal. */
+  /** True only when the classification was reached by deterministic identity rules. */
   deterministic: boolean;
-  /** False only for a deterministic exact duplicate and a deterministic new concept. */
+  /**
+   * Classification review or an explicit producer request still needs attention.
+   * An explicit request can therefore keep a deterministic classification open.
+   */
   requiresReview: boolean;
   reviewPriority: ReviewPriority;
+  /** Producer-raised attention only; never an approval or authority receipt. */
+  reviewRequest?: ProposalReviewRequest;
   /** Sorted, deduplicated knowledge IDs this classification is about. */
   targets: string[];
   /** Sorted bounded reason codes. No free text, no rationale prose. */
@@ -439,6 +450,7 @@ function checkId(value: unknown, field: string, code: string, errors: KnowledgeE
 type CandidateSnapshot = {
   proposalId: string;
   knowledgeKind: KnowledgeKind;
+  reviewRequest?: ProposalReviewRequest;
   provenance: ProposalProvenance;
 };
 
@@ -454,6 +466,7 @@ function checkCandidate(candidate: unknown, errors: KnowledgeError[]): Candidate
   const state = candidate.state;
   const proposalId = candidate.proposalId;
   const knowledgeKind = candidate.knowledgeKind;
+  const rawReviewRequest = candidate.reviewRequest;
   const rawProvenance = candidate.provenance;
 
   if (state !== 'candidate') {
@@ -475,9 +488,32 @@ function checkCandidate(candidate: unknown, errors: KnowledgeError[]): Candidate
     return null;
   }
 
-  // A detached snapshot: `provenance` was rebuilt field by field from primitive
-  // strings, so later caller mutation cannot reach the emitted result.
-  return { proposalId, knowledgeKind: knowledgeKind as KnowledgeKind, provenance };
+  let reviewRequest: ProposalReviewRequest | undefined;
+  if (rawReviewRequest !== undefined) {
+    if (!isPlainRecord(rawReviewRequest)) {
+      errors.push(error('K3_REVIEW_REQUEST_INVALID', 'candidate.reviewRequest', 'review request must be a validated plain object'));
+      return null;
+    }
+    const keys = Object.keys(rawReviewRequest);
+    const kind = rawReviewRequest.kind;
+    const reason = rawReviewRequest.reason;
+    const kindKnown = (REVIEW_REQUEST_KINDS as readonly unknown[]).includes(kind);
+    const reasonKnown = (REVIEW_REQUEST_REASONS as readonly unknown[]).includes(reason);
+    if (keys.length !== 2 || !keys.includes('kind') || !keys.includes('reason') || !kindKnown || !reasonKnown) {
+      errors.push(error('K3_REVIEW_REQUEST_INVALID', 'candidate.reviewRequest', 'review request must match the frozen K2 vocabulary'));
+      return null;
+    }
+    reviewRequest = { kind, reason } as ProposalReviewRequest;
+  }
+
+  // Detached snapshots: provenance and review request are rebuilt from primitive
+  // values, so later caller mutation cannot reach the emitted result.
+  return {
+    proposalId,
+    knowledgeKind: knowledgeKind as KnowledgeKind,
+    ...(reviewRequest !== undefined ? { reviewRequest } : {}),
+    provenance,
+  };
 }
 
 function checkNeighborhood(
@@ -782,6 +818,14 @@ export function classifyKnowledgeAdmission(
 
   const normalizedKey = candidateKey === undefined ? undefined : normalizeTerm(candidateKey, kind);
   const reasons = new Set<string>();
+  if (candidate.reviewRequest) {
+    const requestReason = candidate.reviewRequest.kind === 'discussion_required'
+      ? 'producer_requested_discussion'
+      : candidate.reviewRequest.kind === 'review_required'
+        ? 'producer_requested_review'
+        : 'producer_requested_approval';
+    reasons.add(requestReason);
+  }
 
   // A stable schema/API/external identity matches only inside its validated
   // project/context/kind contract. It is compared exactly — never case-folded,
@@ -809,37 +853,40 @@ export function classifyKnowledgeAdmission(
     classification: AdmissionClass,
     matchBasis: MatchBasis,
     deterministic: boolean,
-    requiresReview: boolean,
+    classificationRequiresReview: boolean,
     targets: Iterable<string>,
-  ): KnowledgeResult<KnowledgeAdmissionClassification> => ({
-    ok: true,
-    value: {
-      contractVersion: K3_ADMISSION_CLASSIFICATION_CONTRACT_VERSION,
-      classification,
-      matchBasis,
-      deterministic,
-      requiresReview,
-      // Confidence orders the review queue and does nothing else. It is read
-      // only here, after classification and targets are already fixed, and a
-      // closed outcome carries no review priority at all.
-      reviewPriority: requiresReview
-        && relation?.confidence !== undefined
-        && relation.confidence < CONFIDENCE_ELEVATED_REVIEW_BELOW
-        ? 'elevated'
-        : 'normal',
-      targets: [...new Set(targets)].sort(),
-      reasonCodes: [...reasons].sort(),
-      proposalId,
-      knowledgeKind: kind,
-      projectId,
-      contextId,
-      // Rebuilt field by field from the validated snapshot, so neither a
-      // hostile getter nor later caller mutation can reach this output.
-      provenance: { ...candidate.provenance },
-      merged: false,
-      authorityGranted: false,
-    },
-  });
+  ): KnowledgeResult<KnowledgeAdmissionClassification> => {
+    const requiresReview = classificationRequiresReview || candidate.reviewRequest !== undefined;
+    return {
+      ok: true,
+      value: {
+        contractVersion: K3_ADMISSION_CLASSIFICATION_CONTRACT_VERSION,
+        classification,
+        matchBasis,
+        deterministic,
+        requiresReview,
+        // Confidence orders relation review only. A producer request stays normal
+        // priority unless another deterministic policy explicitly escalates it.
+        reviewPriority: classificationRequiresReview
+          && relation?.confidence !== undefined
+          && relation.confidence < CONFIDENCE_ELEVATED_REVIEW_BELOW
+          ? 'elevated'
+          : 'normal',
+        ...(candidate.reviewRequest !== undefined ? { reviewRequest: { ...candidate.reviewRequest } } : {}),
+        targets: [...new Set(targets)].sort(),
+        reasonCodes: [...reasons].sort(),
+        proposalId,
+        knowledgeKind: kind,
+        projectId,
+        contextId,
+        // Rebuilt field by field from the validated snapshot, so neither a
+        // hostile getter nor later caller mutation can reach this output.
+        provenance: { ...candidate.provenance },
+        merged: false,
+        authorityGranted: false,
+      },
+    };
+  };
 
   if (matchedIds.size > 1) {
     // Two in-scope records answer to the same candidate. §2 forbids choosing the
