@@ -209,6 +209,28 @@ export type K2SemanticAdapter = {
   dispatch: (request: BoundedHostDispatchRequest) => Promise<unknown>;
 };
 
+/**
+ * The result of handing a capsule to the host without executing it here.
+ *
+ * `request` is the SAME `BoundedHostDispatchRequest` an in-process adapter
+ * would have received, so the host executes the contract the grader will later
+ * check against. `replayed` reports that this operation's identity was already
+ * durable — the handoff is inert, not a second dispatch.
+ */
+export type K2HandoffOutcome =
+  | {
+      status: 'handed_off';
+      contractVersion: typeof K2_TRANSPORT_CONTRACT_VERSION;
+      replayed: boolean;
+      request: BoundedHostDispatchRequest;
+    }
+  | {
+      status: 'rejected';
+      contractVersion: typeof K2_TRANSPORT_CONTRACT_VERSION;
+      reason: K2TransportRejection;
+      errors: KnowledgeError[];
+    };
+
 export type K2TransportOutcome =
   | {
       status: 'validated';
@@ -237,6 +259,18 @@ export type K2TransportOutcome =
 export type K2TransportService = {
   /** Derive, bind, dispatch, and validate in one bounded pass. */
   dispatch: (request: K2DispatchRequest) => Promise<K2TransportOutcome>;
+  /**
+   * Derive, fence, and durably record the capsule identity, then STOP and
+   * return the bounded request for the host to execute out of process.
+   *
+   * This is the opening of the asynchronous path, and the only one the
+   * architecture actually permits: Nous never owns the agent loop, so the
+   * in-process `adapter` can never be the door for genuine semantic work. It
+   * needs no adapter and contacts no host, and it grades nothing — the result
+   * comes back later through `validateDeliveredResult`, matched against this
+   * exact recorded identity.
+   */
+  handOffCapsuleToHost: (request: K2DispatchRequest) => Promise<K2HandoffOutcome>;
   /**
    * Validate a result that arrived separately — the asynchronous
    * `submit_result` path — against the capsule that was actually dispatched.
@@ -499,64 +533,72 @@ export function createK2TransportService(options: K2TransportOptions): K2Transpo
     return null;
   };
 
-  return {
-    async dispatch(request) {
-      const prepared = prepare(request, new Set<string>(), now());
-      if (!prepared.ok) return prepared.outcome;
-      const { capsule } = prepared;
-      const lease = prepared.request.lease;
+  /**
+   * Derive, fence, and durably record identity, yielding the bounded request.
+   *
+   * Shared by `dispatch` and `handOffCapsuleToHost` so there is exactly one
+   * definition of what a recorded dispatch is. The two callers differ only in
+   * what happens AFTER this returns: one calls an in-process adapter, the other
+   * returns the request for the host to execute.
+   */
+  const bindIdentity = async (
+    request: K2DispatchRequest,
+  ): Promise<
+    | { ok: true; replayed: boolean; capsule: SemanticCapsule; dispatchRequest: BoundedHostDispatchRequest }
+    | { ok: false; outcome: K2TransportOutcome }
+  > => {
+    const prepared = prepare(request, new Set<string>(), now());
+    if (!prepared.ok) return { ok: false, outcome: prepared.outcome };
+    const { capsule } = prepared;
+    const lease = prepared.request.lease;
 
-      // Availability is settled BEFORE any durable write. Recording an identity
-      // for a capsule no host could ever receive would durably assert a dispatch
-      // that never happened, and `validateDeliveredResult` would then admit a
-      // result for work Nous never sent.
-      if (!adapter) {
-        return { status: 'unavailable', contractVersion: K2_TRANSPORT_CONTRACT_VERSION, reason: 'adapter_unavailable' };
+    const existing = await read(capsule);
+    if (!existing.ok) return { ok: false, outcome: existing.outcome };
+
+    let replayed = false;
+    if (existing.stored) {
+      const conflict = reconcile(existing.stored, capsule, lease);
+      if (conflict) return { ok: false, outcome: conflict };
+      replayed = true;
+    } else {
+      const identity: CapsuleIdentityRecord = {
+        projectId: capsule.projectId,
+        projectSlug: capsule.projectSlug,
+        jobId: capsule.source.jobId,
+        leaseId: lease.leaseId,
+        attempt: lease.attempt,
+        operationIdempotencyKey: capsule.operationIdempotencyKey,
+        capsuleId: capsule.capsuleId,
+        capsuleDigest: capsule.capsuleDigest,
+        capsuleContractVersion: K2_SEMANTIC_CAPSULE_CONTRACT_VERSION,
+        proposalSchemaVersion: capsule.requestedProposalSchema.proposalSchemaVersion,
+        evidenceId: capsule.source.evidenceId,
+        sourceDigest: capsule.source.contentDigest,
+        sourceClass: capsule.source.sourceClass,
+      };
+      let recorded: RecordCapsuleIdentityResult;
+      try {
+        recorded = await persistence.recordCapsuleIdentity(identity);
+      } catch {
+        return { ok: false, outcome: reject('persistence_failed', [error('K2_TRANSPORT_PERSISTENCE_FAILED', undefined, 'capsule identity could not be recorded')]) };
       }
-
-      const existing = await read(capsule);
-      if (!existing.ok) return existing.outcome;
-
-      let replayed = false;
-      if (existing.stored) {
-        const conflict = reconcile(existing.stored, capsule, lease);
-        if (conflict) return conflict;
-        replayed = true;
-      } else {
-        const identity: CapsuleIdentityRecord = {
-          projectId: capsule.projectId,
-          projectSlug: capsule.projectSlug,
-          jobId: capsule.source.jobId,
-          leaseId: lease.leaseId,
-          attempt: lease.attempt,
-          operationIdempotencyKey: capsule.operationIdempotencyKey,
-          capsuleId: capsule.capsuleId,
-          capsuleDigest: capsule.capsuleDigest,
-          capsuleContractVersion: K2_SEMANTIC_CAPSULE_CONTRACT_VERSION,
-          proposalSchemaVersion: capsule.requestedProposalSchema.proposalSchemaVersion,
-          evidenceId: capsule.source.evidenceId,
-          sourceDigest: capsule.source.contentDigest,
-          sourceClass: capsule.source.sourceClass,
-        };
-        let recorded: RecordCapsuleIdentityResult;
-        try {
-          recorded = await persistence.recordCapsuleIdentity(identity);
-        } catch {
-          return reject('persistence_failed', [error('K2_TRANSPORT_PERSISTENCE_FAILED', undefined, 'capsule identity could not be recorded')]);
-        }
-        if (!recorded || !isPlainRecord(recorded.stored)) {
-          return reject('persistence_failed', [error('K2_TRANSPORT_PERSISTENCE_FAILED', undefined, 'capsule identity write returned no stored identity')]);
-        }
-        // A concurrent writer may have won the upsert. The row it stored is
-        // authoritative, so it is reconciled exactly like a prior attempt.
-        const conflict = reconcile(recorded.stored, capsule, lease);
-        if (conflict) return conflict;
-        replayed = recorded.status === 'duplicate';
+      if (!recorded || !isPlainRecord(recorded.stored)) {
+        return { ok: false, outcome: reject('persistence_failed', [error('K2_TRANSPORT_PERSISTENCE_FAILED', undefined, 'capsule identity write returned no stored identity')]) };
       }
+      // A concurrent writer may have won the upsert. The row it stored is
+      // authoritative, so it is reconciled exactly like a prior attempt.
+      const conflict = reconcile(recorded.stored, capsule, lease);
+      if (conflict) return { ok: false, outcome: conflict };
+      replayed = recorded.status === 'duplicate';
+    }
 
-      // Identity is now durable and the host has still not been contacted, so a
-      // result can always be matched back to the capsule that asked for it.
-      const dispatchRequest: BoundedHostDispatchRequest = {
+    // Identity is now durable and the host has still not been contacted, so a
+    // result can always be matched back to the capsule that asked for it.
+    return {
+      ok: true,
+      replayed,
+      capsule,
+      dispatchRequest: {
         contractVersion: K2_TRANSPORT_CONTRACT_VERSION,
         capsuleId: capsule.capsuleId,
         capsuleDigest: capsule.capsuleDigest,
@@ -570,7 +612,24 @@ export function createK2TransportService(options: K2TransportOptions): K2Transpo
           proposalSchemaVersion: capsule.requestedProposalSchema.proposalSchemaVersion,
           maxResultBytes: RESULT_MAX_BYTES,
         },
-      };
+      },
+    };
+  };
+
+  return {
+    async dispatch(request) {
+      // Availability is settled BEFORE any durable write. Recording an identity
+      // for a capsule no host could ever receive would durably assert a dispatch
+      // that never happened, and `validateDeliveredResult` would then admit a
+      // result for work Nous never sent. The handoff path is exempt precisely
+      // because its host IS reachable — out of process, by the caller.
+      if (!adapter) {
+        return { status: 'unavailable', contractVersion: K2_TRANSPORT_CONTRACT_VERSION, reason: 'adapter_unavailable' };
+      }
+
+      const bound = await bindIdentity(request);
+      if (!bound.ok) return bound.outcome;
+      const { capsule, replayed, dispatchRequest } = bound;
 
       let returned: unknown;
       try {
@@ -586,7 +645,34 @@ export function createK2TransportService(options: K2TransportOptions): K2Transpo
       const unwrapped = unwrapSubmission(returned);
       if (!unwrapped.ok) return reject(unwrapped.reason, unwrapped.errors);
 
-      return gradeResult(unwrapped.payload, capsule, { attempt: lease.attempt, replayed });
+      return gradeResult(unwrapped.payload, capsule, {
+        attempt: dispatchRequest.attempt,
+        replayed,
+      });
+    },
+
+    async handOffCapsuleToHost(request) {
+      const bound = await bindIdentity(request);
+      if (!bound.ok) {
+        const { outcome } = bound;
+        // `unavailable` is unreachable here: this path consults no adapter.
+        // Narrowing keeps that structural fact in the type rather than a
+        // comment, so a future edit that reintroduces it will not compile.
+        if (outcome.status !== 'rejected') {
+          return reject('persistence_failed', [error(
+            'K2_TRANSPORT_PERSISTENCE_FAILED',
+            undefined,
+            'capsule identity could not be bound',
+          )]) as K2HandoffOutcome;
+        }
+        return outcome;
+      }
+      return {
+        status: 'handed_off',
+        contractVersion: K2_TRANSPORT_CONTRACT_VERSION,
+        replayed: bound.replayed,
+        request: bound.dispatchRequest,
+      };
     },
 
     async validateDeliveredResult(input) {
