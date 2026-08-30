@@ -175,7 +175,23 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
  * a caller can never believe it published text that was silently dropped.
  */
 const RAW_VALUE_RE = /(?:raw\s*(?:prompt|transcript|source)|(?:prompt|transcript)\s*(?:text|body|content)|source\s*(?:body|quote|text|content)|model\s*(?:request|response|output)|stdout|stderr|(?:api[_ -]?key|secret|credential|password)\s*[:=]|\b(?:bearer|sk-[a-z0-9_-]{8,})\b)/i;
-const MACHINE_PATH_RE = /(?:^[A-Za-z]:[\\/]|^\\\\|^\/(?:Users|home|var|tmp|private|workspace)(?:\/|$))/;
+/**
+ * The path shapes themselves, authored once.
+ *
+ * Two regexes are built from this single source because the two callers ask
+ * different questions. A LOOKUP KEY is checked anchored: a key that is a path
+ * starts with one, and anchoring keeps an ordinary term containing `/var/` in
+ * prose from being refused as a key it was never going to be. A free-text
+ * STATEMENT is checked unanchored, because a sentence can carry a path
+ * anywhere in it and that path would become part of a permanent identity.
+ *
+ * Sharing the source is the point. The header note above says two copies of a
+ * refusal rule drift and the looser copy is the one that admits a secret; that
+ * applies just as much to a second copy written for a second caller.
+ */
+const MACHINE_PATH_BODY = String.raw`[A-Za-z]:[\\/]|\\\\|\/(?:Users|home|var|tmp|private|workspace)(?:\/|$)`;
+const MACHINE_PATH_RE = new RegExp(`^(?:${MACHINE_PATH_BODY})`);
+const MACHINE_PATH_ANYWHERE_RE = new RegExp(`(?:${MACHINE_PATH_BODY})`);
 
 function fail(errors: KnowledgeError[]): KnowledgeResult<never> {
   return { ok: false, errors };
@@ -202,6 +218,20 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
  */
 export function hasForbiddenLookupText(value: string): boolean {
   return RAW_VALUE_RE.test(value) || MACHINE_PATH_RE.test(value) || containsBareSecret(value);
+}
+
+/**
+ * The same refusal, widened for free text.
+ *
+ * A caller deriving an identity from a whole sentence cannot use the anchored
+ * check: `Config lives at C:\Users\...` carries a machine path that the
+ * anchored form does not see, and that path would then be normalized into a
+ * `localKey` and stored as a permanent identity — the exact durable leak core
+ * rule 7 forbids. Raw-value and bare-secret checks are unchanged; only the path
+ * shape needs to match anywhere.
+ */
+export function hasForbiddenStatementText(value: string): boolean {
+  return RAW_VALUE_RE.test(value) || MACHINE_PATH_ANYWHERE_RE.test(value) || containsBareSecret(value);
 }
 
 function hasForbiddenText(value: string): boolean {
