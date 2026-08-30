@@ -2,8 +2,26 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { resolveGraphifyIgnore } from '../integrations/graphify-stack-detect.js';
 
+/**
+ * Directories the staging copy never descends into.
+ *
+ * This is a containment boundary, not a speed tweak. `snapshotSource` reads
+ * every file it reaches into memory and rewrites it into staging, so a
+ * directory left off this list costs the walk twice over. The build/vendor
+ * names are structural noise; `.claude` and `projects` are host state — the
+ * former contains agent scratch and, under `worktrees/`, entire nested
+ * checkouts of this same repository, which made the walk re-enter the tree it
+ * had just copied. Measured on the real checkout, they were 17,447 of 18,335
+ * walked files (95%) against roughly 700 files of actual product source, and
+ * the copy alone outran the prepare timeout — surfacing as the flattened
+ * `graphify_prepare_failed` with no indication of where the time went.
+ *
+ * Matching is by basename at every depth, so a nested `.claude` inside a
+ * worktree is excluded on the same rule as the top-level one.
+ */
 const SNAPSHOT_EXCLUDES = new Set([
   'node_modules', '.git', 'vendor', 'dist', 'build', '.graphify', 'graphify-out',
+  '.claude', 'projects',
 ]);
 
 // Graphify-compatible ignore handling: same gitignore-line parsing and
