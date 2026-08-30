@@ -6,6 +6,7 @@ import {
   isNeutralFacadeTool,
 } from '../facades/surface.js';
 import type { McpHandlerContext } from '../handler-context.js';
+import { SERVER_INFO } from '../server-info.js';
 
 function fakeContext(): McpHandlerContext {
   return {
@@ -24,6 +25,10 @@ const submitDeps: SubmitResultDependencies = {
     error: 'not_configured',
   }),
 };
+
+test('MCP handshake identifies the project-local server as Nous', () => {
+  assert.deepEqual(SERVER_INFO, { name: 'nous', version: '0.1.0' });
+});
 
 test('MCP surface defaults to exact default-agent catalog', () => {
   const surface = createMcpSurface(fakeContext());

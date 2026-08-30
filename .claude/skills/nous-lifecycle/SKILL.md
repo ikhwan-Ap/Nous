@@ -1,6 +1,6 @@
 ---
 name: nous-lifecycle
-description: Coordinate governed project work through the neutral Nous lifecycle contracts while Claude Code owns execution, permissions, agents, cancellation, and worktrees.
+description: Use when planning, implementing, reviewing, retiring, or closing Nous-governed work, especially when ownership, callers, evidence, cleanup, or conflicting requirements are unclear.
 applyTo:
   - governance
   - planning
@@ -58,6 +58,30 @@ Legacy branded tools are compatibility-only behind an explicitly selected legacy
 8. **Observe.** Hooks append bounded redacted events. Use `job_status` for polling; progress percentages are not completion proof.
 9. **Project.** Deterministic workers advance lifecycle state, invalidation, workspace projection, milestones, and retention. Do not manually move plans to `achieved/` or promote continuity memory.
 10. **Close honestly.** Acceptance closes only from current deterministic evidence with no blocker or open approval. `answer_guard`, Graphify, and memory cannot close acceptance.
+
+## Reusable-practice lifecycle
+
+Any repeated setup, operation, project foundation, artifact, workspace, procedure, or integration is a lifecycle asset—not permanent residue.
+
+1. **Observe.** One bounded use stays direct. Before a second materially similar use, identify the stable invariant and concrete consumers.
+2. **Choose the smallest form.** Use config/helper/template for deterministic reuse, script for repeatable operations, hook for host events, skill for recurring judgment, and MCP only for an audited external boundary.
+3. **Declare.** Every reusable asset names its owner, consumers, authority ceiling, bounded parameters, validation, outputs, lifetime, and retirement predicate.
+4. **Prove.** Validate at least two materially different uses. A copied example or one self-test does not prove reuse.
+5. **Evolve semantically.** Consumers own their domain differences. Upgrade through reviewed diffs; never overwrite wholesale or retroactively claim existing consumers without an explicit migration decision.
+6. **Measure necessity.** On every checkpoint close, verify current/planned consumers and authority need. Tests, sunk cost, cheap storage, or possible future use are not necessity.
+7. **Retire completely.** Preserve only required bounded evidence or an authorized archive. Remove obsolete callers, config, tests, docs, workspaces, raw probes, caches, and generated residue together. Raw/prohibited output is destroyed, never promoted wholesale.
+
+No automatic caller does **not** imply deletion when a surface is deliberately reviewer/PM-gated or preserves an authority boundary. A “clean” worktree does **not** imply safe deletion until status, unique commits, ancestry/patch equivalence, and archive disposition are verified. Never invent a metadata schema or generic CI/tagging/retention convention where an existing repository contract owns the class.
+
+### Agent adoption contract
+
+When reuse or retirement is relevant, every host-owned plan/task/subagent brief includes these required slots:
+
+- `reuseDecision`: `direct|reuse|create|migrate|retire`, with existing alternatives inspected;
+- `assetLifecycle`: owner, consumers, validation, lifetime, retirement predicate;
+- `closure`: retained bounded outputs, disposable outputs, and unique-work verification.
+
+The coordinator rejects a result that creates a second convention without this decision, retains residue without a consumer, deletes authority-gated work as “uncalled,” or removes a workspace without unique-work proof.
 
 ## Context and result boundaries
 

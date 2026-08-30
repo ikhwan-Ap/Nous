@@ -32,6 +32,7 @@ const MCP_SERVER_SRC = resolve(
   '..',
   'mcp-server.ts',
 );
+const MCP_CONFIG = resolve(dirname(MCP_SERVER_SRC), '..', '..', '.mcp.json');
 
 type RegistrationRecord = { slug: string; sourceRoot: string };
 
@@ -367,6 +368,177 @@ test('a declared root inside Nous is still refused', async () => {
   }
 });
 
+test('explicit self-project mode admits only the exact Nous root with the Nous slug', async () => {
+  const f = fixture();
+  try {
+    let ensureCalls = 0;
+    const result = await bootstrapWorkspace({
+      cwd: f.nous,
+      nousRoot: f.nous,
+      projectRoot: f.nous,
+      explicitSlug: 'nous',
+      allowNousSelfProject: true,
+      allowedWorkspaceRoots: [f.root],
+      deps: deps({
+        resolveGitRoot: async () => f.nous,
+        lookupRegistration: async () => null,
+        ensureProject: async (input) => {
+          ensureCalls += 1;
+          assert.equal(input.slug, 'nous');
+          assert.equal(input.sourceRoot, resolve(f.nous));
+          return ensureResult(input.slug);
+        },
+        writeProfile: (args) => join(f.nous, 'projects', args.slug, 'runtime', 'profile.json'),
+      }),
+    });
+
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.slug, 'nous');
+    assert.equal(result.sourceRoot, resolve(f.nous));
+    assert.equal(ensureCalls, 1);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('self-project mode does not admit a Nous descendant or a different slug', async () => {
+  const f = fixture();
+  try {
+    const nested = join(f.nous, 'architecture');
+    mkdirSync(nested, { recursive: true });
+    for (const input of [
+      { projectRoot: nested, explicitSlug: 'nous' },
+      { projectRoot: f.nous, explicitSlug: 'other-project' },
+    ]) {
+      const result = await bootstrapWorkspace({
+        cwd: f.nous,
+        nousRoot: f.nous,
+        ...input,
+        allowNousSelfProject: true,
+        allowedWorkspaceRoots: [f.root],
+        deps: deps({ resolveGitRoot: async () => f.nous, lookupRegistration: async () => null }),
+      });
+      assert.equal(result.ok, false);
+      if (result.ok) continue;
+      assert.equal(result.error, 'workspace_nous_internal');
+    }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('the exact Nous root is refused when the self-project flag is absent', async () => {
+  // The flag is the whole exemption. Without it the exact root must fail closed,
+  // or `allowNousSelfProject` documents a boundary it does not actually hold.
+  const f = fixture();
+  try {
+    let ensureCalls = 0;
+    const result = await bootstrapWorkspace({
+      cwd: f.nous,
+      nousRoot: f.nous,
+      projectRoot: f.nous,
+      explicitSlug: 'nous',
+      allowedWorkspaceRoots: [f.root],
+      deps: deps({
+        resolveGitRoot: async () => f.nous,
+        lookupRegistration: async () => null,
+        ensureProject: async (input) => {
+          ensureCalls += 1;
+          return ensureResult(input.slug);
+        },
+      }),
+    });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.error, 'workspace_nous_internal');
+    assert.equal(ensureCalls, 0);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('a symlinked Nous root is still recognised as Nous itself', async (t) => {
+  // The candidate root is canonicalized but nousRoot was only resolved, so a
+  // junction or symlink in the Nous path made the two textually different: the
+  // internal guard stopped firing and the checkout could register under ANY
+  // slug with the flag off. Laragon's `www` is commonly a junction, so this is
+  // the deployed shape, not a hypothetical one.
+  const f = fixture();
+  try {
+    const link = join(f.root, 'nous-link');
+    try {
+      symlinkSync(f.nous, link, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      t.skip('platform cannot create symlink');
+      return;
+    }
+    let ensureCalls = 0;
+    const result = await bootstrapWorkspace({
+      cwd: f.nous,
+      nousRoot: link,
+      projectRoot: f.nous,
+      explicitSlug: 'some-other-slug',
+      allowedWorkspaceRoots: [f.root],
+      deps: deps({
+        resolveGitRoot: async () => f.nous,
+        lookupRegistration: async () => null,
+        ensureProject: async (input) => {
+          ensureCalls += 1;
+          return ensureResult(input.slug);
+        },
+      }),
+    });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.error, 'workspace_nous_internal');
+    assert.equal(ensureCalls, 0);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('self-project mode still admits the Nous root reached through a symlink', async (t) => {
+  // The same asymmetry fails the other way: `sameCanonicalRoot` compares a
+  // canonicalized candidate against a merely-resolved nousRoot, so the intended
+  // exemption is refused and the MCP server exits at startup.
+  const f = fixture();
+  try {
+    const link = join(f.root, 'nous-link-ok');
+    try {
+      symlinkSync(f.nous, link, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      t.skip('platform cannot create symlink');
+      return;
+    }
+    let ensureCalls = 0;
+    const result = await bootstrapWorkspace({
+      cwd: link,
+      nousRoot: link,
+      projectRoot: '.',
+      explicitSlug: 'nous',
+      allowNousSelfProject: true,
+      allowedWorkspaceRoots: [f.root],
+      deps: deps({
+        resolveGitRoot: async () => link,
+        lookupRegistration: async () => null,
+        ensureProject: async (input) => {
+          ensureCalls += 1;
+          assert.equal(input.slug, 'nous');
+          return ensureResult(input.slug);
+        },
+        writeProfile: (args) => join(f.nous, 'projects', args.slug, 'runtime', 'profile.json'),
+      }),
+    });
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.slug, 'nous');
+    assert.equal(ensureCalls, 1);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test('a declared root outside the allowed workspace roots is still refused', async () => {
   // Containment is the second independent guard. A declaration that could name
   // any directory on disk would make `allowedWorkspaceRoots` decorative.
@@ -508,6 +680,40 @@ test('ordinary read dispatch path never calls bootstrap; bootstrap runs once in 
   const buildLine = src.indexOf('buildProjectRuntime(');
   assert.ok(bootLine > -1 && bootLine < readyLine, 'bootstrap must run before ready announcement');
   assert.ok(buildLine > -1 && bootLine < buildLine, 'bootstrap must run before project-bound runtime build');
+});
+
+test('project-local MCP config binds this checkout to the nous project, not a sibling', () => {
+  // The host, hook, workers, and PostgreSQL must name ONE active project. When
+  // `.mcp.json` pointed at a sibling corpus repository, MCP reads and lifecycle
+  // state described two different projects in the same session.
+  const config = JSON.parse(readFileSync(MCP_CONFIG, 'utf8')) as {
+    mcpServers?: Record<string, { args?: string[]; env?: Record<string, string> }>;
+  };
+  const servers = config.mcpServers ?? {};
+  assert.deepEqual(Object.keys(servers), ['nous']);
+
+  const args = servers.nous?.args ?? [];
+  assert.deepEqual(args, ['tsx', 'architecture/src/mcp-server.ts']);
+  assert.equal(args.some((value) => value.includes('CLAUDE_PROJECT_DIR')), false);
+
+  const env = servers.nous?.env ?? {};
+  assert.equal(env.NOUS_PROJECT_SLUG, 'nous');
+  assert.equal(env.NOUS_ALLOW_SELF_PROJECT, 'true');
+
+  // `CLAUDE_PROJECT_DIR` is exported INTO the spawned server, not into the
+  // config expander, so `${CLAUDE_PROJECT_DIR:-.}` here always collapses to the
+  // launch cwd — which the MCP contract explicitly does not guarantee. Any root
+  // spelled that way would silently override a correct value.
+  for (const [key, value] of Object.entries(env)) {
+    assert.ok(!String(value).includes('CLAUDE_PROJECT_DIR'), `${key} must not depend on cwd`);
+  }
+  // NOUS_ROOT and NOUS_PROJECTS_ROOT resolve against the process cwd. Leaving
+  // them unset keeps the module-derived Nous root and its parent, both exact.
+  assert.equal(env.NOUS_ROOT, undefined);
+  assert.equal(env.NOUS_PROJECTS_ROOT, undefined);
+  // NOUS_PROJECT_ROOT resolves against nousRoot, so `.` names the Nous checkout
+  // itself — the exact root self-project mode requires.
+  assert.equal(env.NOUS_PROJECT_ROOT, '.');
 });
 
 test('default profile writer persists a minimal slug/root mapping that projectRoot can read', () => {

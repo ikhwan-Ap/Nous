@@ -81,6 +81,13 @@ export type WorkspaceBootstrapInput = {
    * workspace roots.
    */
   projectRoot?: string;
+  /**
+   * Narrow opt-in for Nous's own project-local host. This admits only the exact
+   * Nous root with the explicit slug `nous`; descendants and every other slug
+   * remain internal and refused. It changes repository binding, not K1 evidence
+   * eligibility, so governance files are never auto-promoted as knowledge.
+   */
+  allowNousSelfProject?: boolean;
   /** Explicit slug (NOUS_PROJECT_SLUG or similar). Wins over derived slug. */
   explicitSlug?: string;
   /** Explicit allowed workspace roots. Defaults to the parent of nousRoot. */
@@ -252,7 +259,15 @@ export function createDefaultWorkspaceBootstrapDeps(nousRoot: string): Workspace
 }
 
 export async function bootstrapWorkspace(input: WorkspaceBootstrapInput): Promise<WorkspaceBootstrapResult> {
-  const nousRoot = resolve(input.nousRoot);
+  let nousRoot: string;
+  try {
+    // Every later source root is canonicalized. Canonicalize Nous itself once as
+    // well, or a junction/symlink makes the self-project equality and internal
+    // containment guards compare a real path against an alias and fail open.
+    nousRoot = canonicalPath(input.nousRoot);
+  } catch {
+    return { ok: false, error: 'workspace_root_unresolvable' };
+  }
   const cwd = resolve(input.cwd);
   const allowedRoots = (input.allowedWorkspaceRoots ?? [resolve(nousRoot, '..')])
     .map((r) => resolve(r));
@@ -285,8 +300,13 @@ export async function bootstrapWorkspace(input: WorkspaceBootstrapInput): Promis
       return { ok: false, error: 'workspace_root_unresolvable' };
     }
 
-    // 3. Nous itself/descendants are never project sources.
-    if (isNousInternal(canonicalRoot, nousRoot)) {
+    // 3. Nous itself/descendants are never project sources by default. The one
+    // narrow exception binds Nous's own project-local host to the exact checkout:
+    // explicit opt-in + exact root + exact slug. It does not widen K1 eligibility.
+    const selfProject = input.allowNousSelfProject === true
+      && sameCanonicalRoot(canonicalRoot, nousRoot)
+      && input.explicitSlug?.trim() === 'nous';
+    if (isNousInternal(canonicalRoot, nousRoot) && !selfProject) {
       return { ok: false, error: 'workspace_nous_internal' };
     }
 
