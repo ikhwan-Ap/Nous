@@ -66,6 +66,21 @@ export type WorkspaceBootstrapInput = {
   /** Starting directory, typically process.cwd(). Must exist. */
   cwd: string;
   nousRoot: string;
+  /**
+   * Explicitly declared project source root (NOUS_PROJECT_ROOT or similar).
+   *
+   * WHY THIS EXISTS. A coding host runs with its cwd set to the Nous checkout —
+   * that is where the operator opened it — while the project it manages is a
+   * sibling. Deriving the root from cwd therefore yields the Nous checkout,
+   * which step 3 refuses, leaving the host unable to manage any project at all.
+   *
+   * WHAT IT DOES NOT DO. The declaration replaces cwd/git-root DERIVATION only.
+   * It is not an exemption: the declared root is canonicalized and then passes
+   * through the same existence, nous-internal, and containment guards as a
+   * derived one, so it can never name the Nous checkout or escape the allowed
+   * workspace roots.
+   */
+  projectRoot?: string;
   /** Explicit slug (NOUS_PROJECT_SLUG or similar). Wins over derived slug. */
   explicitSlug?: string;
   /** Explicit allowed workspace roots. Defaults to the parent of nousRoot. */
@@ -252,9 +267,14 @@ export async function bootstrapWorkspace(input: WorkspaceBootstrapInput): Promis
       return { ok: false, error: 'workspace_cwd_missing' };
     }
 
-    // 2. Canonical source root: git root when available, otherwise canonical cwd.
-    const gitRoot = await deps.resolveGitRoot(cwd);
-    const candidateRoot = gitRoot ?? cwd;
+    // 2. Canonical source root. A declared root replaces derivation entirely —
+    // consulting git under a cwd that is the Nous checkout would only produce
+    // the root step 3 refuses. Every guard below still applies to it.
+    // Resolved against nousRoot, never cwd: a launching host's working
+    // directory is not a documented guarantee, and `../sibling` must designate
+    // the same directory no matter where the server was started from.
+    const declaredRoot = input.projectRoot?.trim() ? resolve(nousRoot, input.projectRoot) : null;
+    const candidateRoot = declaredRoot ?? ((await deps.resolveGitRoot(cwd)) ?? cwd);
     if (!existsSync(candidateRoot) || !statSync(candidateRoot).isDirectory()) {
       return { ok: false, error: 'workspace_cwd_missing' };
     }

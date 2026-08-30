@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "nous": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["tsx", "${CLAUDE_PROJECT_DIR:-.}/architecture/src/mcp-server.ts"],
+      "env": {
+        "NOUS_ROOT": "${CLAUDE_PROJECT_DIR:-.}",
+        "NOUS_PROJECT_ROOT": "${NOUS_MANAGED_PROJECT_ROOT:-../my-monorepo}",
+        "NOUS_PROJECT_SLUG": "${NOUS_MANAGED_PROJECT_SLUG:-my-monorepo}",
+        "NOUS_PROJECTS_ROOT": "${NOUS_MANAGED_PROJECTS_ROOT:-..}"
+      }
+    }
+  }
+}
