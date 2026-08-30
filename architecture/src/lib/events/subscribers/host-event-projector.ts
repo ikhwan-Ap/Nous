@@ -189,9 +189,37 @@ export function validProjectedMainResume(value: unknown): value is ProjectedMain
   );
 }
 
+/**
+ * `lifecycle:`-prefixed types whose authority is owned by ANOTHER lane, and
+ * which this projector therefore acknowledges without projecting.
+ *
+ * Membership means exactly one thing: the cursor advances past the event and no
+ * projected state changes. That is not "ignore" — an event listed here has
+ * already committed its authority elsewhere, atomically, so there is nothing
+ * left for the projection state machine to derive:
+ *   - `lifecycle:decision:ratified` — `decision_authority_store`
+ *   - `lifecycle:evidence:verified` — the evidence/binding lane
+ *   - `lifecycle:artifact:promoted` — `artifact_registry`
+ *     (`lifecycle_state='promoted'`), the run receipt, and the evidence binding,
+ *     all written in the same transaction as the event by
+ *     `promoteVerifiedArtifact` in `../../persistence/artifact-lifecycle.ts`.
+ *     Its envelope carries `taskId: null` and a pointer/digest/class payload
+ *     with no `planId`, `planVersion`, or task status, so there is no
+ *     plan/task/session transition to apply; projecting one would make this
+ *     table a SECOND authority for a fact `artifact_registry` already holds.
+ *
+ * This set is deliberately NOT a catch-all. Anything `lifecycle:`-prefixed and
+ * absent here still fails the batch closed with `unsupported_lifecycle_event`,
+ * which is the invariant `../../knowledge/eligible-event.ts` and
+ * `../../lifecycle/graphify-rebuild-request.ts` both cite in their headers as
+ * the reason they avoid the `lifecycle:` prefix entirely. Adding a type here is
+ * an assertion that its authority is committed elsewhere — never a way to quiet
+ * a lane that is stalling.
+ */
 const WORKER_OWNED_LIFECYCLE_EVENTS = new Set([
   'lifecycle:decision:ratified',
   'lifecycle:evidence:verified',
+  'lifecycle:artifact:promoted',
 ]);
 
 function applyEvent(state: LifecycleProjectionState, event: StoredNousEvent): { applied: boolean; error?: string } {
