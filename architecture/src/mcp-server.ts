@@ -82,9 +82,11 @@ const neutralApprovedOperations = parseNeutralApprovedOperations(
 const workspaceBootstrap = await bootstrapWorkspace({
   cwd: process.cwd(),
   nousRoot: NOUS_ROOT,
-  // A host started inside the Nous checkout declares the sibling project it
-  // manages; the declared root still passes every bootstrap guard.
+  // A host may declare a sibling project, or narrowly opt into the exact Nous
+  // checkout for this repository's project-local MCP. Every root still passes
+  // canonical containment; self-project mode additionally requires slug `nous`.
   projectRoot: process.env.NOUS_PROJECT_ROOT || undefined,
+  allowNousSelfProject: process.env.NOUS_ALLOW_SELF_PROJECT === 'true',
   explicitSlug: process.env.NOUS_PROJECT_SLUG || undefined,
   allowedWorkspaceRoots: process.env.NOUS_PROJECTS_ROOT
     ? [process.env.NOUS_PROJECTS_ROOT]
