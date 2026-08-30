@@ -256,6 +256,166 @@ test('nous-internal root fails closed', async () => {
   }
 });
 
+/**
+ * A host runs INSIDE the Nous checkout — Claude Code's cwd is always this
+ * repository — while the project under management is a sibling. Without an
+ * explicit declaration the cwd-derived root is the Nous checkout itself, which
+ * step 3 correctly refuses, so the host can never manage anything at all.
+ *
+ * The declaration names the source root; it does not exempt it. Every later
+ * guard still runs against the declared root, which is what the following two
+ * tests pin down.
+ */
+test('declared project root is used instead of cwd when the host runs inside Nous', async () => {
+  const f = fixture();
+  try {
+    let ensureCalls = 0;
+    const insideNous = join(f.nous, 'architecture');
+    mkdirSync(insideNous, { recursive: true });
+    const result = await bootstrapWorkspace({
+      cwd: insideNous,
+      nousRoot: f.nous,
+      projectRoot: f.project,
+      allowedWorkspaceRoots: [f.root],
+      deps: deps({
+        // Would resolve the Nous checkout: the declaration must win before this
+        // is ever consulted, or the refusal in step 3 is unavoidable.
+        resolveGitRoot: async () => insideNous,
+        lookupRegistration: async () => null,
+        ensureProject: async (input) => {
+          ensureCalls += 1;
+          assert.equal(input.sourceRoot, resolve(f.project));
+          return ensureResult(input.slug);
+        },
+        writeProfile: (args) => join(f.nous, 'projects', args.slug, 'runtime', 'profile.json'),
+      }),
+    });
+
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.slug, 'test-project');
+    assert.equal(result.sourceRoot, resolve(f.project));
+    assert.equal(ensureCalls, 1);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('a relative declared root resolves against nousRoot, not the process cwd', async () => {
+  // An MCP server's working directory is not a documented guarantee, so
+  // resolving `../sibling` against cwd would silently designate a different
+  // directory whenever the host launched the server from elsewhere. nousRoot is
+  // known exactly, which makes the declaration mean one thing everywhere.
+  const f = fixture();
+  try {
+    let seenRoot: string | undefined;
+    const result = await bootstrapWorkspace({
+      // Deliberately NOT the Nous root, and not the parent of the project.
+      cwd: f.root,
+      nousRoot: f.nous,
+      projectRoot: `../${basename(f.project)}`,
+      allowedWorkspaceRoots: [f.root],
+      deps: deps({
+        resolveGitRoot: async () => f.root,
+        lookupRegistration: async () => null,
+        ensureProject: async (input) => {
+          seenRoot = input.sourceRoot;
+          return ensureResult(input.slug);
+        },
+        writeProfile: (args) => join(f.nous, 'projects', args.slug, 'runtime', 'profile.json'),
+      }),
+    });
+
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.equal(result.sourceRoot, resolve(f.project));
+    assert.equal(seenRoot, resolve(f.project));
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('a declared root inside Nous is still refused', async () => {
+  // The declaration must not become a way to smuggle the Nous checkout in as a
+  // project source: that is the self-governance loop step 3 exists to prevent.
+  const f = fixture();
+  try {
+    let ensureCalls = 0;
+    const nested = join(f.nous, 'architecture');
+    mkdirSync(nested, { recursive: true });
+    const result = await bootstrapWorkspace({
+      cwd: f.project,
+      nousRoot: f.nous,
+      projectRoot: nested,
+      allowedWorkspaceRoots: [f.root],
+      deps: deps({
+        resolveGitRoot: async () => f.project,
+        lookupRegistration: async () => null,
+        ensureProject: async (input) => {
+          ensureCalls += 1;
+          return ensureResult(input.slug);
+        },
+      }),
+    });
+
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.error, 'workspace_nous_internal');
+    assert.equal(ensureCalls, 0);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('a declared root outside the allowed workspace roots is still refused', async () => {
+  // Containment is the second independent guard. A declaration that could name
+  // any directory on disk would make `allowedWorkspaceRoots` decorative.
+  const f = fixture();
+  try {
+    const outside = mkdtempSync(join(tmpdir(), 'ws-boot-outside-'));
+    try {
+      const result = await bootstrapWorkspace({
+        cwd: f.project,
+        nousRoot: f.nous,
+        projectRoot: outside,
+        allowedWorkspaceRoots: [f.root],
+        deps: deps({
+          resolveGitRoot: async () => f.project,
+          lookupRegistration: async () => null,
+        }),
+      });
+      assert.equal(result.ok, false);
+      if (result.ok) return;
+      assert.equal(result.error, 'workspace_root_out_of_scope');
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('a declared root that does not exist fails closed', async () => {
+  const f = fixture();
+  try {
+    const result = await bootstrapWorkspace({
+      cwd: f.project,
+      nousRoot: f.nous,
+      projectRoot: join(f.root, 'no-such-project'),
+      allowedWorkspaceRoots: [f.root],
+      deps: deps({
+        resolveGitRoot: async () => f.project,
+        lookupRegistration: async () => null,
+      }),
+    });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.error, 'workspace_cwd_missing');
+  } finally {
+    f.cleanup();
+  }
+});
+
 test('symlink escape outside allowed roots fails closed', async (t) => {
   const f = fixture();
   try {

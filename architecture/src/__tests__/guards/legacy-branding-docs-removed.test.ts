@@ -39,7 +39,9 @@ import { join } from 'node:path';
 const ROOT = process.cwd();
 
 /** Every tracked Markdown/skill surface a reader could take as current truth. */
-const DOC_GLOBS = /^(?:docs\/|skills\/|[^/]+\.md$)/;
+// `.claude/skills/` is the host's discovery path; the retired top-level
+// `skills/` tree stays matched so a resurrected copy is still scanned.
+const DOC_GLOBS = /^(?:docs\/|skills\/|\.claude\/skills\/|[^/]+\.md$)/;
 
 /**
  * Files permitted to name Omni, each for a stated non-runtime reason. A new
@@ -80,7 +82,7 @@ test('the documentation guard scans a real population', () => {
   assert.ok(DOC_FILES.includes('README.md'), 'the root README must be in scope');
   assert.ok(DOC_FILES.includes('docs/README.md'), 'the docs index must be in scope');
   assert.ok(
-    DOC_FILES.includes('skills/governance/nous-lifecycle/SKILL.md'),
+    DOC_FILES.includes('.claude/skills/nous-lifecycle/SKILL.md'),
     'governance skills must be in scope',
   );
 });
@@ -161,8 +163,8 @@ const VERSION_LABEL_SCOPE = [
   'docs/architecture/NOUS_CONTEXT_AND_CACHE_SPEC.md',
   'docs/plans/contracts/CLAUDE_CODE_HOST_ADAPTER_V1.md',
   'docs/product/NOUS_DEFINITION_OF_DONE.md',
-  'skills/governance/nous-lifecycle/SKILL.md',
-  'skills/governance/nous-memory/SKILL.md',
+  '.claude/skills/nous-lifecycle/SKILL.md',
+  '.claude/skills/nous-memory/SKILL.md',
 ];
 
 test('owned docs carry no obsolete workspace version label as current identity', () => {

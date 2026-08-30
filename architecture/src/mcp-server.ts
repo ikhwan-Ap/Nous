@@ -82,6 +82,9 @@ const neutralApprovedOperations = parseNeutralApprovedOperations(
 const workspaceBootstrap = await bootstrapWorkspace({
   cwd: process.cwd(),
   nousRoot: NOUS_ROOT,
+  // A host started inside the Nous checkout declares the sibling project it
+  // manages; the declared root still passes every bootstrap guard.
+  projectRoot: process.env.NOUS_PROJECT_ROOT || undefined,
   explicitSlug: process.env.NOUS_PROJECT_SLUG || undefined,
   allowedWorkspaceRoots: process.env.NOUS_PROJECTS_ROOT
     ? [process.env.NOUS_PROJECTS_ROOT]

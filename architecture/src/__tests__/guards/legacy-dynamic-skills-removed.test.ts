@@ -27,13 +27,13 @@ test('hook runtime does not inject or validate projected skills', () => {
 
 test('generic Nous procedures do not retain removed Composer or local token-store guidance', () => {
   for (const path of [
-    'skills/governance/nous-lifecycle/references/composer-analysis-patterns.md',
-    'skills/governance/nous-lifecycle/references/token-usage-retrieval.md',
+    '.claude/skills/nous-lifecycle/references/composer-analysis-patterns.md',
+    '.claude/skills/nous-lifecycle/references/token-usage-retrieval.md',
   ]) {
     assert.equal(existsSync(join(ROOT, path)), false, `${path} must not exist`);
   }
   const lifecycle = readFileSync(
-    join(ROOT, 'skills/governance/nous-lifecycle/SKILL.md'),
+    join(ROOT, '.claude/skills/nous-lifecycle/SKILL.md'),
     'utf8',
   );
   assert.doesNotMatch(lifecycle, /composer-analysis-patterns|compose_context|synthesize_with_role/);
@@ -41,23 +41,31 @@ test('generic Nous procedures do not retain removed Composer or local token-stor
 
 test('exactly the three Nous procedures remain', () => {
   const retained = [
-    'skills/governance/nous-lifecycle/SKILL.md',
-    'skills/governance/nous-memory/SKILL.md',
-    'skills/governance/nous-workspace/SKILL.md',
+    '.claude/skills/nous-lifecycle/SKILL.md',
+    '.claude/skills/nous-memory/SKILL.md',
+    '.claude/skills/nous-workspace/SKILL.md',
   ];
   for (const path of retained) {
     assert.equal(existsSync(join(ROOT, path)), true, `${path} must remain`);
   }
-  for (const path of [
-    'skills/coding',
-    'skills/code-review',
-    'skills/devops',
-    'skills/executor',
-    'skills/ui-ux',
-    'skills/governance/code-quality-audit',
-    'skills/governance/devsecops-appsec',
-    'skills/README.md',
+  // Asserted under BOTH trees. The retained procedures moved to `.claude/skills`
+  // so the host discovers them; checking only the retired `skills/` tree would
+  // now pass vacuously, since that whole tree is gone — and would not notice a
+  // removed skill reappearing at the live path.
+  for (const removed of [
+    'coding',
+    'code-review',
+    'devops',
+    'executor',
+    'ui-ux',
+    'governance/code-quality-audit',
+    'governance/devsecops-appsec',
+    'README.md',
   ]) {
-    assert.equal(existsSync(join(ROOT, path)), false, `${path} must not exist`);
+    for (const path of [`skills/${removed}`, `.claude/skills/${removed}`]) {
+      assert.equal(existsSync(join(ROOT, path)), false, `${path} must not exist`);
+    }
   }
+  // The retired top-level tree is gone entirely, not merely emptied.
+  assert.equal(existsSync(join(ROOT, 'skills')), false, 'retired skills/ tree must not exist');
 });
