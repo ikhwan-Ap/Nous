@@ -56,7 +56,7 @@ import {
 } from './semantic-capsule.js';
 import { createHash } from 'node:crypto';
 
-export const K2_RESULT_VALIDATION_CONTRACT_VERSION = 'k2_result_validation/v1' as const;
+export const K2_RESULT_VALIDATION_CONTRACT_VERSION = 'k2_result_validation/v2' as const;
 
 /**
  * Closed review-grouping vocabulary (KNOWLEDGE_AND_DECISIONS_SPEC §3). These are
@@ -65,6 +65,32 @@ export const K2_RESULT_VALIDATION_CONTRACT_VERSION = 'k2_result_validation/v1' a
  */
 export const PROPOSAL_REVIEW_GROUPS = ['capability', 'entity', 'rule', 'unknown', 'workflow'] as const;
 export type ProposalReviewGroup = (typeof PROPOSAL_REVIEW_GROUPS)[number];
+
+/**
+ * A producer may raise a specific need for human attention. These are requests,
+ * never outcomes: none means approved, ratified, accepted, or published.
+ */
+export const REVIEW_REQUEST_KINDS = Object.freeze([
+  'discussion_required',
+  'review_required',
+  'approval_requested',
+] as const);
+export type ReviewRequestKind = (typeof REVIEW_REQUEST_KINDS)[number];
+
+/** Closed machine-readable reasons; free-form rationale is intentionally absent. */
+export const REVIEW_REQUEST_REASONS = Object.freeze([
+  'ambiguous_meaning',
+  'conflicting_evidence',
+  'insufficient_context',
+  'normative_choice',
+  'high_impact',
+] as const);
+export type ReviewRequestReason = (typeof REVIEW_REQUEST_REASONS)[number];
+
+export type ProposalReviewRequest = {
+  kind: ReviewRequestKind;
+  reason: ReviewRequestReason;
+};
 
 /** Hard ceiling on the serialized result, independent of the capsule's own bound. */
 export const RESULT_MAX_BYTES = 64 * 1024;
@@ -90,6 +116,8 @@ export type SemanticProposal = {
   statement: string;
   dependencies: string[];
   governingDecisionIds: string[];
+  /** Optional producer-raised attention request. It carries no authority. */
+  reviewRequest?: ProposalReviewRequest;
 };
 
 /** Provenance re-derived from the active capsule; never copied from the result. */
@@ -116,6 +144,8 @@ export type ValidatedSemanticProposal = {
   governingDecisionIds: string[];
   state: 'candidate';
   reviewGroup: ProposalReviewGroup;
+  /** Preserved as a request only; downstream review/PM authority decides it. */
+  reviewRequest?: ProposalReviewRequest;
   provenance: ProposalProvenance;
 };
 
@@ -140,7 +170,9 @@ const RESULT_KEYS = new Set([
 ]);
 const PROPOSAL_KEYS = new Set([
   'proposalId', 'knowledgeKind', 'deltaClass', 'statement', 'dependencies', 'governingDecisionIds',
+  'reviewRequest',
 ]);
+const REVIEW_REQUEST_KEYS = new Set(['kind', 'reason']);
 
 /**
  * Kinds whose own definition is uncertainty. Mirrors the frozen `contracts.ts`
@@ -265,6 +297,35 @@ function validCapsule(capsule: unknown): capsule is SemanticCapsule {
   if (Buffer.byteLength(canonicalBody, 'utf8') > CAPSULE_MAX_BYTES) return false;
   const recomputed = createHash('sha256').update(canonicalBody, 'utf8').digest('hex');
   return recomputed === capsuleDigest && capsuleId === `kcap_${recomputed.slice(0, 32)}`;
+}
+
+function checkReviewRequest(
+  value: unknown,
+  field: string,
+  errors: KnowledgeError[],
+): ProposalReviewRequest | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainRecord(value)) {
+    errors.push(error('K2_REVIEW_REQUEST_INVALID', field, 'reviewRequest must be a plain object'));
+    return undefined;
+  }
+  for (const key of Object.keys(value)) {
+    if (!REVIEW_REQUEST_KEYS.has(key)) {
+      errors.push(error('K2_REVIEW_REQUEST_FIELD_UNKNOWN', `${field}.${key}`, 'unknown review request field'));
+    }
+  }
+  const rawKind = value.kind;
+  const rawReason = value.reason;
+  if (!(REVIEW_REQUEST_KINDS as readonly unknown[]).includes(rawKind)) {
+    errors.push(error('K2_REVIEW_REQUEST_KIND_UNKNOWN', `${field}.kind`, 'unknown review request kind'));
+  }
+  if (!(REVIEW_REQUEST_REASONS as readonly unknown[]).includes(rawReason)) {
+    errors.push(error('K2_REVIEW_REQUEST_REASON_UNKNOWN', `${field}.reason`, 'unknown review request reason'));
+  }
+  if (errors.some((item) => item.field === field || item.field?.startsWith(`${field}.`))) {
+    return undefined;
+  }
+  return { kind: rawKind as ReviewRequestKind, reason: rawReason as ReviewRequestReason };
 }
 
 function checkIds(
@@ -422,6 +483,7 @@ export function validateSemanticResult(
 
     const dependencies = checkIds(raw.dependencies, `${field}.dependencies`, errors, schema.maxDependencies);
     const governingDecisionIds = checkIds(raw.governingDecisionIds, `${field}.governingDecisionIds`, errors, schema.maxDependencies);
+    const reviewRequest = checkReviewRequest(raw.reviewRequest, `${field}.reviewRequest`, errors);
 
     if (statement && kindKnown && classKnown && typeof raw.proposalId === 'string' && ID_RE.test(raw.proposalId)) {
       const knowledgeKind = raw.knowledgeKind as KnowledgeKind;
@@ -440,6 +502,7 @@ export function validateSemanticResult(
         // Uncertainty reviews as `unknown` whatever the kind claims, so an
         // uncertain capability cannot be reviewed as settled capability work.
         reviewGroup: assertionClass === 'unknown' ? 'unknown' : REVIEW_GROUP_BY_KIND[knowledgeKind],
+        ...(reviewRequest !== undefined ? { reviewRequest } : {}),
         provenance: {
           capsuleId: capsule.capsuleId,
           capsuleDigest: capsule.capsuleDigest,

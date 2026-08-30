@@ -54,7 +54,7 @@ import { K1_ELIGIBILITY_CONTRACT_VERSION, type HostDispatchIntent } from './elig
 export const K2_SEMANTIC_CAPSULE_CONTRACT_VERSION = 'k2_semantic_capsule/v1' as const;
 /** The structured proposal schema this capsule requests back. Versioned separately
  *  from the knowledge schema so a result contract can move without reopening §9.2. */
-export const PROPOSAL_SCHEMA_VERSION = 1 as const;
+export const PROPOSAL_SCHEMA_VERSION = 2 as const;
 
 /** Frozen §9.2 ceilings. A requested schema may narrow these; nothing may widen them. */
 export const PROPOSAL_MAX_COUNT = 64;
