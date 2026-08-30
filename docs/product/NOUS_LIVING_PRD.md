@@ -217,6 +217,20 @@ Typed knowledge uses stable project/context identities, scoped aliases, append-o
 
 Evidence, Graphify, pending registration, quarantine, staging, and cache runtime paths are created lazily by their owning deterministic lane at fixed contained destinations. Hooks and website intents do not create folders directly, worktrees never copy runtime data, and publication remains crash-recoverable through prepare, short idempotent admission, atomic byte publication, and finalization.
 
+### R15 — Operator-supplied inference credentials (BYOK)
+
+Nous does not sell inference, resell capacity, or become a provider. BYOK exists because two lanes in this product require a semantic worker and today have none: K2 bounded distillation, whose dispatch transport has no production caller and fails closed as `unavailable`, and the bounded small-worker decisions that deterministic logic provably cannot settle. Without an operator-supplied credential those lanes can only run through a coding host that already holds its own subscription, which is why neither has produced a candidate outside a test.
+
+Under BYOK the operator declares exactly one execution binding: one endpoint, one model identifier, and one credential *reference*. The secret value lives in the operator's own OS credential store or process environment. It is never written to PostgreSQL, Git, memory, logs, evidence, or any projection, and it is never echoed back through an API.
+
+One invariant separates BYOK from the provider/model gateway this repository deleted under P0 and still guards: **Nous never chooses.** It does not discover providers, enumerate or rank models, resolve aliases or lineups, route, load-balance, substitute, or fail over. A declared binding is used exactly as declared or the call is refused. There is no routing table, no compatibility wrapper, and no OpenAI-compatible surface — those stay outside core and deleted. BYOK supplies a credential and binds one execution target; it is not a gateway.
+
+Absence stays a first-class outcome. With no binding declared, every dependent lane fails closed exactly as it does today, no lifecycle state becomes unreachable, and the local product remains complete without an account, a key, or a network.
+
+What crosses the network is bounded by the existing evidence boundary and nothing wider: the frozen K2 capsule and the declared model identity. Raw prompts, transcripts, source bodies, command output, credentials, and secrets do not cross by default. Paid operation records bounded per-call receipts — binding identity, capsule digest, declared model identifier, provider-reported usage counts when the provider returns them, and outcome — never payload.
+
+**Open decision, not settled by this document:** whether the outbound call is made by a Nous worker process or delegated to a host adapter that already owns process and credential custody. The first is simpler and makes Nous the caller of record; the second preserves the existing "host owns execution" boundary and reuses the adapter contract. This choice determines which DoD gates apply and must be ratified before implementation begins, not during it.
+
 ### 6.1 Capability status at current checkpoint
 
 Status key: **Available** -- implemented, test evidence present. **Gate-blocked** -- implemented but pending acceptance gate closure. **Post-MVP** -- product direction accepted, implementation contract or code not yet complete. See DoD for current gate detail.
@@ -241,6 +255,19 @@ Status key: **Available** -- implemented, test evidence present. **Gate-blocked*
 | R13/K3 — Canonical knowledge lifecycle | Gate-blocked | Canonical identity, reviewed publication, exact current-version resolution, append-only lineage, scoped aliases, and durable four-facet freshness are accepted at `4260cfd`. Publication, lineage retirement, and alias acceptance remain host/PM-reviewed. Rebuild equivalence is proven at `1d11c7651e34cc5b1a73fdbbb8b80a55d2184382` under ratified derived-baseline semantics (first-publication anchor; a rebuild never clears staleness; declared wall-clock ordering ceiling pending a separate migration gate) |
 | R13/K4 — Truth resolution and bounded consumers | Gate-blocked | Default-off consumers and exact descriptive P2 task composition are shipped. A scoped disposable-PostgreSQL pilot used synthetic semantic fixtures through real production persistence/callers and enabled overview, mission advisory, and mandatory task composition across all 42 migrations: 6/6 overview and 13/13 mandatory-authority assertions passed with zero skips; P0 remained mandatory, descriptive exact knowledge entered P2, governed normative knowledge degraded, foreign-project knowledge was excluded, and reads stayed deterministic/read-only. The exact-HEAD Hermes pointer-metadata pilot at `7a99e0fd05a2ad30243153d2e92ac867cfe86c02` found 0/20 overlap and 20 degraded runtime/untracked pointers; real composition produced P0=4 and P2=0, invoked K4 without projecting an overview, and kept `activationEligible=false`. This proves mechanics and honest absence, not learned Hermes semantics. Defaults remain off. The current tree carries 43 migrations after the E5 `invalidation_pending` frontier; the 42-migration receipt stays true at its checkpoint. Remaining: second reviewed project corpus, measured thresholds, explicit activation decision, and live host delivery |
 | R14 — Lazy workspace/runtime boundary | Gate-blocked | Minimal `README.md`/`INDEX.md` bootstrap, artifact content identity, orientation view publication, and scheduled evidence publication/recovery lanes with digest-addressed durable staging are integrated incremental slices; an originating publication producer, cross-lane publication, and end-to-end acceptance remain open |
+| R15 — Operator-supplied inference credentials (BYOK) | Post-MVP | Product direction accepted as the settled paid model and scoped as checkpoint two. No contract, no code, no schema, and no gate exists today. The caller-of-record decision (Nous worker vs. host adapter) is unresolved and blocks implementation |
+
+### 6.2 Checkpoint order
+
+Capability status answers *what is built*. This answers *what is built next*, and it is deliberately short — a checkpoint that is not one of these three is not scheduled.
+
+| # | Checkpoint | Bar | State |
+|---|---|---|---|
+| 1 | **Local website UI** | Every projected surface a live operator reaches actually works against real data with its lane flags on. Defects that would break launch are fixed; the rest are recorded, not fixed | In progress; the launch checkpoint |
+| 2 | **BYOK (R15)** | Contract, gates, and one refused-by-default proof exist before any outbound call | Not started; blocked on checkpoint 1 and on the caller-of-record decision |
+| — | Tauri packaging | Unchanged: packages an already-accepted website experience | Deferred behind both |
+
+K4 and K5 are not a fourth checkpoint. They are DoD scope this document already claims, so they close inside checkpoint 1 rather than beside it — claiming them as product scope while their writers have no production caller is the specific dishonesty this ordering exists to prevent.
 
 ## 7. Moat hypothesis
 
@@ -295,7 +322,7 @@ This model remains trustworthy only when every record carries provenance and fre
 
 ### Outside core
 
-- Provider/account vaults, provider/model discovery, model aliases/lineups/selection/routing, direct inference, branded proxies, OpenAI-compatible gateways, and neutral compatibility wrappers preserving those semantics are outside Nous core and are removed rather than retained as advice.
+- Provider/account vaults, provider/model discovery, model aliases/lineups/selection/routing, direct inference, branded proxies, OpenAI-compatible gateways, and neutral compatibility wrappers preserving those semantics are outside Nous core and are removed rather than retained as advice. R15 (BYOK) does not reopen any of them: it accepts one operator-declared endpoint/model/credential-reference and uses it verbatim. The moment a candidate design needs to *pick* between two providers or models, it has left BYOK and re-entered the deleted gateway, and is refused on that ground alone.
 - Nous does not become an OS, generic terminal emulator, model provider, account manager, or universal autonomous agent.
 - Rust migration is justified only by measured bottlenecks and contract parity—not by architectural fashion.
 
