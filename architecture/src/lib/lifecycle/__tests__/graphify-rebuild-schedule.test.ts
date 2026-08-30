@@ -308,14 +308,18 @@ test('a file-change-only page keeps its existing fingerprint law byte-identical'
 });
 
 test('the coalescer contract requires a bound slug: omission is not a legal call', () => {
-  const source = readFileSync(join(import.meta.dirname, '..', 'graphify-schedule-worker.ts'), 'utf8');
+  // coalesceFileChangeEvents is defined in graphify-fingerprint.ts (extracted
+  // pure module) and re-exported from graphify-schedule-worker.ts; the
+  // required-parameter characterization must be checked at its definition site.
+  const source = readFileSync(join(import.meta.dirname, '..', 'graphify-fingerprint.ts'), 'utf8');
   // Characterization of the required parameter. An optional slug let a caller
   // silently degrade to file-only behaviour and score every rebuild request as
   // malformed — a wedge that looks like an empty page.
   assert.doesNotMatch(source, /boundSlug\?\s*:/, 'boundSlug must not be optional');
   assert.match(source, /boundSlug:\s*string/);
   // Both production callers pass their own registered slug explicitly.
-  assert.match(source, /coalesceFileChangeEvents\(lifecycleProjectId,\s*events,\s*registeredProjectSlug\)/);
+  const scheduleWorker = readFileSync(join(import.meta.dirname, '..', 'graphify-schedule-worker.ts'), 'utf8');
+  assert.match(scheduleWorker, /coalesceFileChangeEvents\(lifecycleProjectId,\s*events,\s*registeredProjectSlug\)/);
   const publication = readFileSync(join(import.meta.dirname, '..', 'graphify-publication-worker.ts'), 'utf8');
   assert.match(publication, /coalesceFileChangeEvents\(\s*[\s\S]{0,200}?slug,?\s*\)/);
 });

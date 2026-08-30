@@ -22,7 +22,14 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { ACCEPTANCE_TARGET, ACCEPTANCE_URL_EXAMPLE } from './guard.js';
 
-const DATA_DIR = join(tmpdir(), 'nous-acceptance-pg');
+// Defaults to the OS temp dir, but `NOUS_PG_DATA_DIR` moves the cluster off it.
+// On Windows `tmpdir()` sits on C:, and a cluster plus its WAL is easily a few
+// hundred MB — an override keeps that off a small system drive. The directory is
+// still disposable: `stop` deletes whatever path this resolves to, so never
+// point it at a path holding anything you intend to keep.
+const DATA_DIR = process.env.NOUS_PG_DATA_DIR?.trim()
+  ? resolve(process.env.NOUS_PG_DATA_DIR.trim())
+  : join(tmpdir(), 'nous-acceptance-pg');
 const EXE = process.platform === 'win32' ? '.exe' : '';
 const PORT = ACCEPTANCE_TARGET.port;
 const DB = ACCEPTANCE_TARGET.database;
