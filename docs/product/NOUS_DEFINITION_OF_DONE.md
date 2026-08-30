@@ -332,6 +332,21 @@ Marks below record the integrated default-off consumers through `8f0aafa`, guard
 
 **Proof:** bootstrap/idempotency/conflict tests, symlink/reparse containment, crash-point recovery, view rebuild parity, worktree scan, and two-project isolated PostgreSQL acceptance.
 
+### B1 — Operator-supplied inference credentials (BYOK)
+
+Checkpoint two, per PRD §6.2. No criterion below is marked, and none may be marked before the caller-of-record decision named in PRD R15 is ratified — that decision determines whether B1's outbound criteria bind a Nous worker or a host adapter, so marking any of them first would record a gate against an unbuilt architecture. Every criterion here is unstarted; this section is scope, not progress.
+
+- [ ] The binding contract is frozen before any outbound code: exactly one endpoint, one model identifier, and one credential *reference*. There is no provider list, model list, alias, lineup, ranking, routing rule, fallback, or retry-onto-a-different-target. A caller supplies no endpoint, model, credential, or header.
+- [ ] The secret value never reaches PostgreSQL, Git, memory, logs, evidence, projections, error messages, or any API response. Read paths return only the reference and a bounded presence/validity state. A dedicated forbidden-sink scan covers the secret the way the existing scans cover prompts and transcripts.
+- [ ] With no binding declared, every dependent lane fails closed with a stable reason, no lifecycle state becomes unreachable, and the full local product still passes its existing acceptance — proven by running the suite with BYOK absent, not by inspection.
+- [ ] A declared-but-invalid binding (revoked key, unreachable endpoint, refused model) degrades to the same closed failure as absence and never silently substitutes another target or credential.
+- [ ] What crosses the network is exactly the frozen K2 capsule plus the declared model identity — no raw prompts, transcripts, source bodies, command output, or secrets. Proven by asserting the serialized outbound body against the frozen contract, not by reviewing the call site.
+- [ ] Per-call receipts persist binding identity, capsule digest, declared model identifier, provider-reported usage counts where the provider returns them, and outcome. Receipts carry no payload. Usage the provider does not report is recorded as absent, never estimated.
+- [ ] Cross-project isolation holds: one project's binding cannot be read, spent, or attributed by another.
+- [ ] A guarded disposable-PostgreSQL acceptance run proves one real bounded K2 distillation end to end through the declared binding, producing a validated typed candidate under the existing K2 result contract — the first candidate this product has produced through a live model.
+
+**Proof:** frozen contract tests, absent/invalid/refused-path tests, an outbound-body assertion against the frozen capsule shape, a secret-specific forbidden-sink scan across PostgreSQL/logs/evidence/responses, cross-project isolation tests, and one guarded-cluster live-binding acceptance. Until the last of these exists, R15 stays Post-MVP and no paid claim may be made.
+
 ## 7. Portable multi-host product
 
 This horizon starts only after the stable reference checkpoint is recoverable.
