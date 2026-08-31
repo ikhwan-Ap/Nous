@@ -1,0 +1,61 @@
+-- ============================================================
+-- Task 556: extend the settled commit-visibility watermark to the GRAPHIFY
+-- build cursor.
+--
+-- Forward-only. Adds the same column pair
+-- 2026-08-28_ledger_worker_watermarks.sql added to milestone_projection_cursor
+-- and 2026-08-26_decision_invalidation_dead_letters.sql added to
+-- decision_invalidation_cursor, so the four id-cursor lanes finally share ONE
+-- definition of "safe to consume".
+--
+-- Why Graphify needs it too:
+--
+--   nous_events.id is BIGSERIAL, and nextval() is evaluated during INSERT —
+--   before the inserting transaction is assigned an xid and long before it
+--   commits. Id allocation order is therefore INDEPENDENT of commit order. Two
+--   Claude Code hooks writing host:file:changed concurrently can allocate 10
+--   and 11, with 11 committing first. G3 selects `id > cursor`, sees 11 and
+--   never 10, publishes the graph, and advances the cursor to 11. When 10
+--   commits it sits below the cursor and is excluded from every future graph
+--   FOREVER — no error, no dead letter, no retry.
+--
+--   The lost row is a FILE CHANGE, so the consequence is a published graph that
+--   permanently describes a tree which no longer exists. Nothing can notice: a
+--   file-change event is referenced by no other event, so no consistency check
+--   can detect its absence. Only a watermark can hold this line. Proven on the
+--   disposable cluster by graphify-cursor-visibility.acceptance.test.ts, which
+--   observed the cursor advance to 729 past an in-flight 728.
+--
+-- The columns, identical in meaning to the other three lanes:
+--
+--   watermark_event_id      the highest event id VISIBLE when the watermark was
+--                           observed. The lane never consumes past it.
+--   watermark_snapshot_xmax pg_snapshot_xmax(pg_current_snapshot()) at that
+--                           same instant: the first xid not yet assigned.
+--
+-- SETTLED once pg_snapshot_xmin(pg_current_snapshot()) has reached
+-- watermark_snapshot_xmax, proving every transaction in flight at observation
+-- time has ended. Any row still invisible then belonged to one of those
+-- transactions, so no id at or below watermark_event_id can subsequently
+-- appear. Absence below a settled watermark is therefore stable.
+--
+-- NULL watermark_snapshot_xmax means "never observed" (first run, or a row
+-- predating these columns). Not settled, so nothing is consumable until the
+-- first observation — the lane bootstraps, it does not skip. Existing rows
+-- across the fleet take exactly this path: one extra observe-only pass, then
+-- normal service.
+--
+-- Observation is owned by G2 (graphify_schedule) ALONE. G3
+-- (graphify_publication) only reads the stored value. Both lanes must bound
+-- their select identically or they would coalesce different ranges, derive
+-- different source fingerprints, and G3 would refuse every receipt as stale; a
+-- single observer is what guarantees they agree. G3 is also unreachable without
+-- G2, since only G2 writes the prepared receipt, so this costs no liveness.
+--
+-- xid8 (not xid): pg_snapshot_xmin/xmax return 64-bit values that do not wrap,
+-- so a plain >= comparison stays correct for the lifetime of the cluster.
+-- ============================================================
+
+ALTER TABLE graphify_build_state
+  ADD COLUMN IF NOT EXISTS watermark_event_id BIGINT NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS watermark_snapshot_xmax xid8;

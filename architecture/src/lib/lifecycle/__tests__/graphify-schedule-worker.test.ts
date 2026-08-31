@@ -47,6 +47,26 @@ const DIGEST_A = 'a'.repeat(64);
 const DIGEST_B = 'b'.repeat(64);
 const DIGEST_C = 'c'.repeat(64);
 
+/**
+ * Task 556 commit-visibility watermark, as these fixtures see it.
+ *
+ * This suite asserts claim/cursor/CAS/quarantine law against a fake client; it
+ * pre-dates the watermark and none of its cases are about visibility. Handing
+ * every state row a settled watermark at the bigint ceiling makes the barrier
+ * transparent: `watermarkDrained` is false so the lane never re-probes, and the
+ * bounded page select (`AND e.id <= consumeTo`) keeps exactly the rows it
+ * selected before the barrier existed. The suite therefore keeps testing what
+ * it was written to test, and a regression in the barrier cannot be masked here
+ * because here it is deliberately not under test.
+ *
+ * The barrier itself is proven in graphify-cursor-visibility.acceptance.test.ts
+ * against a real cluster with real concurrent transactions — the only place it
+ * CAN be proven. No fake reproduces BIGSERIAL allocation racing commit order,
+ * because the whole defect is that ids are handed out before commit.
+ */
+const WATERMARK_EVENT_ID = '9223372036854775807';
+const WATERMARK_XMAX = '100';
+
 type SqlCall = { sql: string; params: unknown[] };
 type Handler = { match: RegExp | ((sql: string) => boolean); respond: (call: SqlCall) => { rows: any[]; rowCount?: number } };
 
@@ -90,6 +110,15 @@ function fakeClient(handlers: Handler[] = []) {
         const ok = typeof h.match === 'function' ? h.match(trimmed) : h.match.test(trimmed);
         if (ok) return h.respond(call);
       }
+      // Watermark probe (task 556). `stateRow` hands every fixture an already
+      // settled watermark at the bigint ceiling, so the lane never finds it
+      // drained and never probes — this answers defensively and reports the
+      // stored bound back, which keeps `plan.persist` false and leaves the
+      // fixture's state row untouched. A genuinely unexpected query still
+      // throws below.
+      if (/COALESCE\(MAX\(e\.id\), 0\)/.test(trimmed)) {
+        return { rows: [{ max_id: WATERMARK_EVENT_ID, xmax: WATERMARK_XMAX }] };
+      }
       throw new Error('unexpected query: ' + sql.slice(0, 200));
     },
   };
@@ -111,6 +140,11 @@ function stateRow(overrides: Record<string, unknown> = {}) {
     attempts: 0,
     last_error: null,
     updated_at: new Date().toISOString(),
+    // See WATERMARK_EVENT_ID: settled and effectively unbounded, so the task
+    // 556 barrier is transparent to the law these fixtures assert.
+    watermark_event_id: WATERMARK_EVENT_ID,
+    watermark_snapshot_xmax: WATERMARK_XMAX,
+    settled: true,
     ...overrides,
   };
 }
@@ -395,9 +429,13 @@ test('event backlog overflow fails closed before claim', async () => {
     {
       match: /FROM nous_events/,
       respond: (call) => {
-        // limit+1 must be requested
-        const lim = Number(call.params[call.params.length - 1]);
-        assert.equal(lim, limit + 1);
+        // limit+1 must be requested, so a full page is distinguishable from an
+        // overflowing one. Read the LIMIT placeholder positionally rather than
+        // as "the last param": the task 556 barrier appends its consumeTo bound
+        // after it, and a positional read keeps asserting the limit itself.
+        const limitPlaceholder = Number(/LIMIT \$(\d+)/.exec(call.sql)?.[1]);
+        assert.ok(limitPlaceholder > 0, 'page select must bind LIMIT to a parameter');
+        assert.equal(Number(call.params[limitPlaceholder - 1]), limit + 1);
         return { rows };
       },
     },
