@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
@@ -12,7 +12,7 @@ type WorkerCall = { lane: string; input: Record<string, unknown> };
 
 function deps(
   calls: WorkerCall[],
-  failures: Partial<Record<'projection' | 'invalidation' | 'workspace_projection' | 'milestone' | 'retention' | 'payload_janitor' | 'graphify_schedule' | 'graphify_publication' | 'main_resume' | 'orientation_projection' | 'evidence_publication' | 'evidence_recovery' | 'knowledge' | 'knowledge_reconciliation', string>> = {},
+  failures: Partial<Record<'projection' | 'invalidation' | 'workspace_projection' | 'milestone' | 'retention' | 'payload_janitor' | 'graphify_schedule' | 'graphify_publication' | 'main_resume' | 'orientation_projection' | 'evidence_publication' | 'evidence_recovery' | 'knowledge' | 'knowledge_publication' | 'knowledge_reconciliation', string>> = {},
   quarantined?: number,
   halted = false,
 ): LifecycleWorkerDeps {
@@ -172,6 +172,12 @@ function deps(
       return failures.knowledge
         ? { ok: false, error: failures.knowledge as never }
         : { ok: true, status: 'ok', workUnits: 1, quarantined: 0 };
+    },
+    projectKnowledgePublication: async (input) => {
+      calls.push({ lane: 'knowledge_publication', input });
+      return failures.knowledge_publication
+        ? { ok: false, error: failures.knowledge_publication as never }
+        : { ok: true, status: 'ok', workUnits: 1, held: 0, failed: 0, truncated: false };
     },
     projectKnowledgeReconciliation: async (input) => {
       calls.push({ lane: 'knowledge_reconciliation', input });
@@ -407,7 +413,7 @@ test('a FULLY quarantined milestone batch is never reported healthy', async () =
   assert.notEqual(milestone.status, 'ok', 'an all-poison batch must NOT look healthy');
   assert.equal(milestone.status, 'degraded');
   // Deliberate: `degraded` is NOT a run failure. Quarantine is a permanent
-  // verdict and the cursor already advanced, so retrying reprocesses nothing —
+  // verdict and the cursor already advanced, so retrying reprocesses nothing â€”
   // exiting non-zero here would just crash-loop a supervisor over events that
   // can never succeed. The signal lives in the lane's status + count.
   assert.equal(result.ok, true, 'degraded must not be retried as a failure');
@@ -474,10 +480,11 @@ test('lifecycle worker runs mature lanes once in deterministic order with bounde
     'evidence_publication',
     'evidence_recovery',
     'knowledge',
+    'knowledge_publication',
     'knowledge_reconciliation',
   ]);
   assert.equal(result.lanes.every((lane) => lane.status === 'ok'), true);
-  assert.equal(calls.length, 14);
+  assert.equal(calls.length, 15);
   assert.deepEqual(calls.slice(0, 6), [
     {
       lane: 'projection',
@@ -571,6 +578,7 @@ test('lifecycle worker dispatches main_resume directly and includes it in all', 
     'evidence_publication',
     'evidence_recovery',
     'knowledge',
+    'knowledge_publication',
     'knowledge_reconciliation',
   ]);
 });
@@ -842,9 +850,10 @@ test('lifecycle worker continues independent lanes but returns stable failure de
     ['evidence_publication', 'ok'],
     ['evidence_recovery', 'ok'],
     ['knowledge', 'ok'],
+    ['knowledge_publication', 'ok'],
     ['knowledge_reconciliation', 'ok'],
   ]);
-  assert.equal(calls.length, 14);
+  assert.equal(calls.length, 15);
   assert.equal(JSON.stringify(result).includes('secret-host'), false);
   assert.equal(result.error, 'lifecycle_worker_failed');
 });
@@ -876,6 +885,7 @@ test('lifecycle worker runs milestone lane in deterministic order with bounded i
     'evidence_publication',
     'evidence_recovery',
     'knowledge',
+    'knowledge_publication',
     'knowledge_reconciliation',
   ]);
   assert.equal(result.lanes.every((lane) => lane.status === 'ok'), true);
@@ -1121,7 +1131,7 @@ test('lifecycle worker CLI validates args and emits one bounded JSON result', as
     stdout: '',
     stderr: 'lifecycle_worker_failed:invalid_arguments\n',
   });
-  // length check, not deepEqual (TS-narrowing hazard — see comment above).
+  // length check, not deepEqual (TS-narrowing hazard â€” see comment above).
   assert.equal(calls.length, 0);
 
   const successCalls: WorkerCall[] = [];
@@ -1304,7 +1314,7 @@ test('prepare failure ok:false maps graphify_schedule lane to failed without sta
   assert.doesNotMatch(src, /prepare_failed/);
 });
 
-test('graphify lane requires registeredProjectSlug — no projectId fallback', async () => {
+test('graphify lane requires registeredProjectSlug â€” no projectId fallback', async () => {
   const calls: WorkerCall[] = [];
   const missing = await runLifecycleWorkerOnce({
     databaseUrl: 'postgres://isolated-test',
@@ -1421,7 +1431,7 @@ test('lane=all fails closed before dispatch without lifecycle id', async () => {
 test('lifecycle worker thrown lane exception surfaces bounded errorCode distinct from returned failure', async () => {
   const calls: WorkerCall[] = [];
   const workerDeps = deps(calls);
-  // Simulate a thrown exception (e.g. DB driver crash) — not an ok:false return.
+  // Simulate a thrown exception (e.g. DB driver crash) â€” not an ok:false return.
   workerDeps.projectInvalidations = async () => {
     throw new Error('password failed at secret-host: connection terminated unexpectedly');
   };
@@ -1483,7 +1493,7 @@ test('a fully quarantined invalidation batch is not reported as a healthy succes
 
 test('a halted invalidation lane is distinguishable from an idle one', async () => {
   // A lane waiting on an unsettled watermark, or stuck at a supersession whose
-  // predecessor never arrives, does zero work — byte-identical to an idle lane
+  // predecessor never arrives, does zero work â€” byte-identical to an idle lane
   // unless `halted` is surfaced. Without it a permanent stall is invisible.
   const calls: WorkerCall[] = [];
   const stalled = await runLifecycleWorkerOnce({
@@ -1548,12 +1558,12 @@ test('a degraded invalidation lane is visible in CLI stdout and keeps exit code 
 });
 
 // ============================================================
-// K4 — the orientation lane supplies a real bounded knowledge overview
+// K4 â€” the orientation lane supplies a real bounded knowledge overview
 // ============================================================
 
 /**
  * The seam these close. `projectPendingOrientation` has always ACCEPTED a
- * precomputed overview, and both K4 producers were accepted and proven — but the
+ * precomputed overview, and both K4 producers were accepted and proven â€” but the
  * lane never built one, so every live projection published
  * `knowledgeOverview: null` no matter what the project knew. These tests pin the
  * lane's half of the wiring: that a resolver is invoked with the lane's own
@@ -1587,7 +1597,7 @@ test('the orientation lane resolves a bounded knowledge overview and hands it to
   }, overviewDeps);
   assert.equal(result.ok, true);
 
-  // The resolver ran with the lane's OWN trusted scope — both identifier spaces,
+  // The resolver ran with the lane's OWN trusted scope â€” both identifier spaces,
   // and the worker-scoped URL. Nothing here is caller-selected.
   assert.equal(resolverCalls.length, 1);
   assert.equal(resolverCalls[0].lifecycleProjectId, 'life-1');

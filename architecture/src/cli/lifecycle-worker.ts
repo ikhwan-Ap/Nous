@@ -19,6 +19,7 @@ import {
 } from '../lib/evidence/publication-worker.js';
 import { projectPendingKnowledgeEligibility } from '../lib/knowledge/eligible-worker.js';
 import { projectPendingKnowledgeFreshness } from '../lib/knowledge/reconciliation-worker.js';
+import { projectPendingKnowledgePublications } from '../lib/knowledge/publication-bridge-worker.js';
 import { resolveOrientationKnowledgeOverview } from '../lib/knowledge/orientation-overview.js';
 import { composeMandatoryOrientationProjection } from '../lib/context/mandatory-orientation-projection.js';
 import { projectRoot } from '../lib/core/domain.js';
@@ -44,6 +45,11 @@ export type LifecycleWorkerLane =
   | 'evidence_publication'
   | 'evidence_recovery'
   | 'knowledge'
+  // K3-B. Publishes admitted candidates a machine may attribute, and holds the
+  // ones a person must still decide. The one scheduled lane that writes
+  // authority, which it may do only because it mints no reviewer identity for
+  // itself: see `publication-bridge-worker.ts`.
+  | 'knowledge_publication'
   // K3 durable freshness. Separate from `knowledge` because they answer
   // different questions and must be schedulable apart: `knowledge` admits NEW
   // eligible work, while this lane recomputes what already-committed dependency
@@ -64,6 +70,7 @@ export type LifecycleWorkerDeps = {
   projectEvidencePublication: typeof runEvidencePublicationOnce;
   projectEvidenceRecovery: typeof runEvidenceRecoveryOnce;
   projectKnowledge: typeof projectPendingKnowledgeEligibility;
+  projectKnowledgePublication: typeof projectPendingKnowledgePublications;
   projectKnowledgeReconciliation: typeof projectPendingKnowledgeFreshness;
   /**
    * K4. Builds the bounded knowledge overview the orientation worker publishes.
@@ -121,6 +128,7 @@ const DEFAULT_DEPS: LifecycleWorkerDeps = {
   projectEvidencePublication: runEvidencePublicationOnce,
   projectEvidenceRecovery: runEvidenceRecoveryOnce,
   projectKnowledge: projectPendingKnowledgeEligibility,
+  projectKnowledgePublication: projectPendingKnowledgePublications,
   projectKnowledgeReconciliation: projectPendingKnowledgeFreshness,
   resolveKnowledgeOverview: resolveOrientationKnowledgeOverview,
   composeMandatoryOrientation: composeMandatoryOrientationProjection,
@@ -141,9 +149,15 @@ export const LANES: LifecycleWorkerLane[] = [
   // never reaches the grading pass at all.
   'evidence_publication',
   'evidence_recovery',
-  // Runs last: it consumes eligible events the promotion path emitted, so a
+  // Runs late: it consumes eligible events the promotion path emitted, so a
   // pass that just admitted evidence can enqueue it without waiting a cycle.
   'knowledge',
+  // K3-B, and AFTER `knowledge` for the same reason: a candidate admitted
+  // earlier in this pass can reach authority in the same drain instead of
+  // waiting a cycle. It must stay BEFORE `knowledge_reconciliation`, which
+  // grades the freshness of what is already durable — a publication written
+  // after that lane ran would go a full cycle without a freshness verdict.
+  'knowledge_publication',
   // K3, and AFTER `invalidation` on purpose. That lane is what marks a
   // knowledge dependent `stale_requires_revalidation` when its governing
   // decision moves; this one reads that verdict and persists what it implies
@@ -428,6 +442,22 @@ const LANE_HANDLERS: Record<LifecycleWorkerLane, LaneHandler> = {
       ...(quarantined > 0 ? { quarantined } : {}),
     };
   },
+  knowledge_publication: async (deps, input) => {
+    const result = await deps.projectKnowledgePublication({
+      databaseUrl: input.databaseUrl,
+      registeredProjectSlug: input.registeredProjectSlug,
+      limit: input.limit,
+    });
+    // `held` is deliberately NOT surfaced as degradation: a candidate awaiting
+    // a person is the review gate working. `failed` is — the rules admitted it
+    // and the publication gate refused it, which means the two disagree.
+    return {
+      lane: 'knowledge_publication',
+      status: !result.ok ? 'failed' : result.status,
+      workUnits: result.ok ? result.workUnits : 0,
+      ...(result.ok && result.truncated ? { halted: true } : {}),
+    };
+  },
   knowledge_reconciliation: async (deps, input) => {
     const result = await deps.projectKnowledgeReconciliation({
       databaseUrl: input.databaseUrl,
@@ -484,6 +514,7 @@ export async function runLifecycleWorkerOnce(
     || input.lane === 'evidence_publication'
     || input.lane === 'evidence_recovery'
     || input.lane === 'knowledge'
+    || input.lane === 'knowledge_publication'
     || input.lane === 'knowledge_reconciliation';
   let registeredProjectSlug = '';
   if (needsSlug && input.registeredProjectSlug) {
@@ -570,7 +601,12 @@ export async function runLifecycleWorkerCli(
   // themselves and never consume the TEXT lifecycle id. Checked separately
   // rather than folded into the condition below, which also demands a
   // lifecycle id.
-  if ((parsed.lane === 'knowledge' || parsed.lane === 'knowledge_reconciliation') && !registeredProjectSlug) {
+  if (
+    (parsed.lane === 'knowledge'
+      || parsed.lane === 'knowledge_publication'
+      || parsed.lane === 'knowledge_reconciliation')
+    && !registeredProjectSlug
+  ) {
     return {
       exitCode: 1,
       stdout: '{"ok":false,"error":"invalid_worker_input","lanes":[]}\n',

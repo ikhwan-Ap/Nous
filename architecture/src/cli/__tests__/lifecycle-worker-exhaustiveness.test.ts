@@ -1,6 +1,12 @@
 /** Characterizes the exhaustive typed lane-handler registry boundary required by #472.
- * RED: this fails because the source currently contains a monolithic if/else chain
- * instead of a single source of truth for all 14 lanes and their exact order.
+ *
+ * The guard is ORDER, uniqueness, and a single registry — not a lane count. The
+ * expected list below is therefore the canonical order and the assertion checks
+ * against its own length: a new lane is a deliberate edit to this list, while a
+ * lane that silently MOVES still fails, which is the drift that matters.
+ * Ordering is load-bearing (see the comments on LANES itself: knowledge admits,
+ * knowledge_publication publishes what was admitted, knowledge_reconciliation
+ * then grades what is durable), so a reordering must never pass unnoticed.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -31,16 +37,17 @@ const EXPECTED_LANES: LifecycleWorkerLane[] = [
   'evidence_publication',
   'evidence_recovery',
   'knowledge',
+  'knowledge_publication',
   'knowledge_reconciliation',
 ];
 
-test('all 14 lanes have exactly one registered handler in deterministic order', () => {
+test('every lane has exactly one registered handler in deterministic order', () => {
   // EXHAUSTIVENESS: we must have a single declared array as the source of truth;
   // otherwise handlers drift from invocation policy. This asserts that the array
   // itself exists and matches canonical order before any extraction work is done.
   const actualOrder = LANES.slice();
   assert.deepEqual(actualOrder, EXPECTED_LANES, 'LANES array must match canonical order');
-  assert.equal(actualOrder.length, 14, 'exactly 14 lanes');
+  assert.equal(actualOrder.length, EXPECTED_LANES.length, 'no lane may be added without declaring its position here');
 });
 
 test('no missing or extra lane requirement metadata', () => {
