@@ -37,11 +37,11 @@
  * second truncation here would silently execute a contract the compiler had
  * already declared whole.
  *
- * DEFAULT OFF, AND OFF MEANS ZERO WORK
+ * DEFAULT ON, AND EXPLICIT OFF MEANS ZERO WORK
  *
- * The flag is checked BEFORE the resolver, so a disabled deployment issues no
- * statement at all — not one that returns nothing, but none. This is the same
- * posture the K4 overview resolver takes, and the same accepted truth values.
+ * The flag is checked BEFORE the resolver, so an explicitly disabled deployment
+ * issues no statement at all. An absent flag enables the active trial; supplied
+ * values still use the same closed truth-value law as the K4 overview resolver.
  *
  * REFUSAL IS NOT ABSENCE
  *
@@ -80,9 +80,8 @@ import {
 export const MANDATORY_ORIENTATION_PROJECTION_CONTRACT = 'context_mandatory_orientation_projection/v1' as const;
 
 /**
- * The flag. Default OFF, and it accepts exactly the spellings the K4 overview
- * flag accepts — a control that admitted more would be the one that silently
- * switched a compiled surface on.
+ * The flag. Default ON for the active trial; supplied values accept exactly the
+ * spellings the K4 overview flag accepts.
  */
 export const MANDATORY_ORIENTATION_PROJECTION_FLAG = 'NOUS_MANDATORY_CONTEXT_ORIENTATION_ENABLED' as const;
 
@@ -187,7 +186,8 @@ const REASON_SET = new Set<string>(ORIENTATION_INCLUSION_REASONS);
  * pair that switched one surface on by accident.
  */
 export function isMandatoryContextOrientationEnabled(envValue?: string): boolean {
-  const raw = (envValue ?? '').trim().toLowerCase();
+  if (envValue === undefined) return true;
+  const raw = envValue.trim().toLowerCase();
   return raw === 'true' || raw === '1' || raw === 'yes';
 }
 

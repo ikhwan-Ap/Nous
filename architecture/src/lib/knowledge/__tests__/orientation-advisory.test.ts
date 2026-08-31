@@ -125,11 +125,11 @@ function withNousRoot(
 
 const MD = '# Orientation\n\nState: active\n';
 
-test('the flag mirrors the accepted truth-value law and is default-off', () => {
-  for (const on of ['true', '1', 'yes', 'TRUE', ' Yes ', '  1  ']) {
-    assert.equal(isMissionKnowledgeAdvisoryEnabled(on), true, on);
+test('the flag defaults on and accepts only the closed truth-value law', () => {
+  for (const on of [undefined, 'true', '1', 'yes', 'TRUE', ' Yes ', '  1  ']) {
+    assert.equal(isMissionKnowledgeAdvisoryEnabled(on), true, String(on));
   }
-  for (const off of [undefined, '', ' ', 'false', '0', 'no', 'on', 'enabled', 'y', 'true1']) {
+  for (const off of ['', ' ', 'false', '0', 'no', 'on', 'enabled', 'y', 'true1']) {
     assert.equal(isMissionKnowledgeAdvisoryEnabled(off), false, String(off));
   }
   assert.equal(MISSION_KNOWLEDGE_ADVISORY_FLAG, 'NOUS_MISSION_KNOWLEDGE_ADVISORY_ENABLED');
@@ -139,7 +139,7 @@ test('disabled yields undefined regardless of what the manifest says', () => {
   withNousRoot(({ nousRoot, publish }) => {
     // A manifest whose knowledge is maximally alarming. Disabled must not see it.
     publish(manifest(MD, { knowledgeOverview: knowledgeSummary({ attention: 'blocked' }) }), MD);
-    for (const env of [{}, { [MISSION_KNOWLEDGE_ADVISORY_FLAG]: 'false' }] as NodeJS.ProcessEnv[]) {
+    for (const env of [{ [MISSION_KNOWLEDGE_ADVISORY_FLAG]: 'false' }] as NodeJS.ProcessEnv[]) {
       assert.equal(
         resolveMissionKnowledgeAdvisory({ nousRoot, projectSlug: SLUG }, { env }),
         undefined,

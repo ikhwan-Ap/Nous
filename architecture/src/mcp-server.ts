@@ -58,6 +58,7 @@ import {
   resolveGitRootDefault,
 } from './lib/persistence/workspace-bootstrap.js';
 import { buildProjectRuntime, type McpProjectRuntime } from './mcp/mcp-runtime.js';
+import { createPostgresKnowledgeDispatchDependencies } from './lib/knowledge/knowledge-dispatch-runtime.js';
 
 // Bootstrap hook system — MUST run before any tool handler calls
 import { registerBuiltinHooks } from './lib/commands/hook-builtins.js';
@@ -125,6 +126,12 @@ const MCP_RUNTIME: McpProjectRuntime = buildProjectRuntime({
         resolveActiveSubmission: createResolveActiveSubmission({ databaseUrl }),
         appendEventsAtomically: createAppendSubmissionEventsAtomically({ databaseUrl }),
       }
+    : undefined,
+  knowledgeDispatchDeps: databaseUrl
+    ? createPostgresKnowledgeDispatchDependencies({
+        databaseUrl,
+        holderId: `nous-mcp:${process.pid}`,
+      })
     : undefined,
 });
 const MCP_TOOLS = MCP_RUNTIME.tools;

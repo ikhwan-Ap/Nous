@@ -57,7 +57,8 @@ const DIGEST_RE = /^[a-f0-9]{64}$/;
 const POSTGRES_INTEGER_MAX = 2_147_483_647;
 
 export function isMandatoryContextTaskEnabled(envValue?: string): boolean {
-  const raw = (envValue ?? '').trim().toLowerCase();
+  if (envValue === undefined) return true;
+  const raw = envValue.trim().toLowerCase();
   return raw === 'true' || raw === '1' || raw === 'yes';
 }
 

@@ -136,6 +136,11 @@ export const APPLIED_SCHEMA_MANIFEST: {
     //     present-but-wrong drift readback exists to catch.
     'knowledge_records',
     'knowledge_record_versions',
+    // Created by 2026-09-13_knowledge_candidate_receipts.sql. This append-only
+    // companion preserves bounded K2→K3 classification and attention without
+    // publishing or granting authority. If it is absent, submit would either
+    // lose producer-raised review requests or complete K1 before they are durable.
+    'knowledge_candidate_receipts',
     // Created by 2026-09-06_knowledge_publication.sql. TWO slots because they
     // are two identities with two different failure modes:
     //   * knowledge_publications is the reviewed act that turns an admitted
@@ -341,6 +346,14 @@ export const APPLIED_SCHEMA_MANIFEST: {
     { table: 'knowledge_record_versions', column: 'assertion_class' },
     { table: 'knowledge_record_versions', column: 'operation_id' },
     { table: 'knowledge_record_versions', column: 'capsule_id' },
+    // K3 candidate receipt authority boundary. Attention is typed, bounded, and
+    // permanently non-authoritative; these columns distinguish review request
+    // preservation from publication or producer self-approval.
+    { table: 'knowledge_candidate_receipts', column: 'proposal_id' },
+    { table: 'knowledge_candidate_receipts', column: 'classification' },
+    { table: 'knowledge_candidate_receipts', column: 'review_kind' },
+    { table: 'knowledge_candidate_receipts', column: 'review_reason' },
+    { table: 'knowledge_candidate_receipts', column: 'authority_granted' },
     // Added by 2026-09-06_knowledge_publication.sql. The authority a
     // publication CARRIED, which is the whole reason the table is separate
     // from the version it publishes: without these a publication row could not

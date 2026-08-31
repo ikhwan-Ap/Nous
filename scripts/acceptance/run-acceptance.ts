@@ -76,6 +76,10 @@ export const POSTGRES_SUITES = [
   'architecture/src/lib/lifecycle/__tests__/ledger-worker-visibility.acceptance.test.ts',
   'architecture/src/lib/knowledge/__tests__/knowledge-job-persistence.acceptance.test.ts',
   'architecture/src/lib/knowledge/__tests__/knowledge-capsule-identity.acceptance.test.ts',
+  // Current-session MCP pull/return bridge. This suite drives the production
+  // claim/submit facade across real K1 lease, durable K2 identity, unpublished
+  // K3 admission, attention receipt, atomic completion, and rollback fences.
+  'architecture/src/lib/knowledge/__tests__/knowledge-dispatch-runtime.acceptance.test.ts',
   'architecture/src/lib/evidence/__tests__/evidence-publication-persistence.acceptance.test.ts',
   // H0 canonical-execution resolver. The sibling logic suite asserts SQL text
   // against fake rows; only a real server can prove that the generation-scoped

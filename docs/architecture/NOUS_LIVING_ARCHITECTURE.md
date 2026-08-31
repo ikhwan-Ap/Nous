@@ -1,6 +1,6 @@
 # Nous — Living Architecture
 
-Status: living reference through pushed product checkpoint `1d11c7651e34cc5b1a73fdbbb8b80a55d2184382`: K3 rebuild equivalence is proven under ratified derived-baseline semantics (baseline reconstructed from append-only publications, first-publication anchor, a rebuild never clears staleness, declared wall-clock ordering ceiling pending a separate migration gate); default-off K4 exact descriptive P2 consumption has scoped flags-on PostgreSQL mechanics proof using synthetic semantic fixtures through real production persistence/callers, and the exact-HEAD Hermes pointer-metadata pilot records 0/20 overlap, 20 degraded runtime/untracked pointers, P0=4, P2=0, and `activationEligible=false`; neither proves learned Hermes semantics. Compiled-context cache retention planning/execution exists without a production caller, and E5 has a pure dependency-aggregate derivation core. Matches `NOUS_LIVING_PRD.md` v1.7 and `NOUS_DEFINITION_OF_DONE.md` v1.8. Canonical detail specifications:
+Status: living reference through pushed product checkpoint `1d11c7651e34cc5b1a73fdbbb8b80a55d2184382`: K3 rebuild equivalence is proven under ratified derived-baseline semantics (baseline reconstructed from append-only publications, first-publication anchor, a rebuild never clears staleness, declared wall-clock ordering ceiling pending a separate migration gate); flag-gated K4 exact descriptive P2 consumption is enabled in this checkout's branch-level trial and has scoped flags-on PostgreSQL mechanics proof using synthetic semantic fixtures through real production persistence/callers, and the exact-HEAD Hermes pointer-metadata pilot records 0/20 overlap, 20 degraded runtime/untracked pointers, P0=4, P2=0, and `activationEligible=false`; neither proves learned Hermes semantics. Compiled-context cache retention planning/execution exists without a production caller, and E5 has a pure dependency-aggregate derivation core. Matches `NOUS_LIVING_PRD.md` v1.7 and `NOUS_DEFINITION_OF_DONE.md` v1.8. Canonical detail specifications:
 - Multi-project continuity, workspace boundaries, outage, and worker scheduling: [`NOUS_MULTI_PROJECT_CONTINUITY.md`](./NOUS_MULTI_PROJECT_CONTINUITY.md)
 - Evidence deduplication, claim anchors, authority, confidentiality, invalidation, and supersession: [`NOUS_EVIDENCE_SPEC.md`](./NOUS_EVIDENCE_SPEC.md)
 - Multi-project mission interpretation, typed knowledge identity/granularity/freshness, and decision authority: [`NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](./NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md)
@@ -40,6 +40,12 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   │     evidence_recovery    → republish only from its own verified digest-addressed stage
   │     knowledge            → K1 eligibility projected from promoted evidence events
   │     knowledge_reconciliation → K3 freshness recomputed from state invalidation wrote
+  │
+  │     Project-local MCP pull/return bridge:
+  │     knowledge_dispatch.claim → one trusted K1 lease + durably recorded bounded K2 capsule
+  │     Claude Code reads the canonical source and owns Agent/model/tool execution
+  │     knowledge_dispatch.submit → exact capsule/lease restore + validation + unpublished K3 candidates
+  │                                + bounded attention receipts + atomic K1 completion
   │     Achievement is not a worker lane: atomic core exists; trusted candidate producer still blocked.
   │     Neither knowledge lane publishes, ratifies, persists lineage, nor accepts an alias.
   │
@@ -51,7 +57,7 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   │     [target, pending] task capsules (frozen, scope-bound, dependency-fingerprinted) → host dispatch
   │     submit_result (validates against active plan + generation + lease epoch)
   │
-  └─► Agents query current state through 12-contract neutral MCP surface
+  └─► Agents query current state through 13-contract neutral MCP surface
 ```
 
 ## Ownership
@@ -82,7 +88,7 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
 
 ## Current MCP audit baseline
 
-The runtime currently exposes 12 logical contracts from `architecture/src/mcp/facades/catalog.ts`; this is current implementation fact, not a sacred product count. Each tool and mode must survive a live-caller, correct-owner, non-duplication, no-domain-hardcode, project-isolation, and acceptance audit. Unsupported compatibility-only or hypothetical surfaces are removed/merged/moved rather than preserved. Legacy catalogs remain non-selectable.
+The runtime currently exposes 13 logical contracts from `architecture/src/mcp/facades/catalog.ts`; this is current implementation fact, not a sacred product count. Each tool and mode must survive a live-caller, correct-owner, non-duplication, no-domain-hardcode, project-isolation, and acceptance audit. Unsupported compatibility-only or hypothetical surfaces are removed/merged/moved rather than preserved. Legacy catalogs remain non-selectable.
 
 | Contract | Audience | Owner |
 |---|---|---|
@@ -98,8 +104,9 @@ The runtime currently exposes 12 logical contracts from `architecture/src/mcp/fa
 | `orchestrate` | Default agent | validates host-supplied plans |
 | `submit_result` | Host adapter | accepts bounded trusted-host results |
 | `job_status` | Default agent | executor job lifecycle and progress |
+| `knowledge_dispatch` | Default agent | current-session K1 claim and bounded K2 result submission under exact startup grants |
 
-Caller arguments **cannot** select trust, audience, or approval. Trusted startup selects only the neutral audience catalog.
+Caller arguments **cannot** select trust, audience, project binding, lease/fence identity, or approval. Trusted startup selects only the neutral audience catalog and exact mutating-operation grants. `knowledge_dispatch` is included only when a real database-backed dependency is configured; otherwise it is absent rather than published without a handler.
 
 ## Advisory verdicts, enforced policy
 
@@ -131,8 +138,8 @@ The `orchestrate` facade (`lib/orchestration/plan-provider.ts`) validates a host
 | Corrupt projection | `validStoredProjection` detects cursor/state/schema mismatch; fails closed. Projection is rebuildable from the event ledger. |
 | Graphify missing or stale | Structure hints degrade (`freshness: missing` or `stale_risk`). Live `repo_*` tools remain current-state authority. |
 | Memory authority lookup fails | Decision-class hits excluded from recall/status. Continuity hits still served with explicit non-authoritative label. |
-| Stale generation, lease, or task context | `submit_result` rejects a stale immutable generation or mismatched capsule/dependency identity; the transactional appender separately fences the server-resolved current lease epoch. |
-| Exact retry | Idempotency keys make retries inert (`ON CONFLICT DO NOTHING`). Changed-input retry on same key returns `idempotency_conflict`. |
+| Stale generation, lease, or task context | `submit_result` rejects a stale immutable generation or mismatched capsule/dependency identity; the transactional appender separately fences the server-resolved current lease epoch. `knowledge_dispatch.submit` separately restores only a live K1 lease held by this MCP process whose persisted K2 attempt/epoch/generation and capsule identity still match. |
+| Exact retry | Idempotency keys make retries inert (`ON CONFLICT DO NOTHING`). Changed-input retry on the same key conflicts. Candidate receipts additionally compare every bounded field before reporting a duplicate. |
 | MCP tool error | Return tool error; no autonomous fallback execution. |
 
 ## CDP: optional stable-MVP adapter
@@ -172,7 +179,7 @@ K4 production consumption is integrated through `8f0aafa`.
 - **Mission-advisory production consumers** (`lib/knowledge/orientation-advisory.ts` plus `mcp/facades/mission-knowledge.ts`) are independently default-off behind `NOUS_MISSION_KNOWLEDGE_ADVISORY_ENABLED`. The two live mission classifiers share one fail-soft caller that reads only the validated published orientation manifest. It projects one attention word onto the closed advisory vocabulary and can only raise the restriction floor; it cannot lower a verdict, clear activation, choose a model, or enforce a host permission.
 - **Task-context consumption** (`lib/context/task-record-mapping.ts` plus `mandatory-task-projection.ts`) reuses the accepted K4 authority/identity mapper and adds only the task compiler's current-state marker. Exact descriptive items enter as mandatory P2 only after the independent four-witness P0 floor. Resolution is lazy after the task flag, fails soft only for optional overview unavailability, and refuses malformed, changing, or cross-project resolved bodies. The task and overview flags remain independently default-off.
 
-**Current activation evidence and next action:** a scoped disposable-PostgreSQL pilot used synthetic semantic fixtures through real production persistence/callers and explicitly enabled the overview, mission-advisory, and mandatory-task flags across all 42 migrations. The overview suite passed 6/6 and mandatory-context authority suite 13/13 with zero skips; descriptive exact knowledge entered P2 while P0 remained, governed normative knowledge degraded, foreign-project knowledge was excluded, and resolution remained deterministic/read-only. The exact-HEAD Hermes pointer-metadata pilot is accepted at `7a99e0fd05a2ad30243153d2e92ac867cfe86c02`: 0/20 historical eligible pointers overlapped Git HEAD, all 20 degraded because their namespace is runtime/untracked, guarded PostgreSQL passed 13/13 after all migrations, mandatory production composition produced P0=4 and P2=0, the active K4 resolver was invoked but projected no overview, and `activationEligible` remained false. The compiled result was 1,060 bytes/characters with a 1,060 token ceiling and digest `b87ddf37d01b242b6d1435e90eb801a30871427359f2d58bf01b539eeb3130b7`; cost was not measured. These pilots prove mechanics and honest absence, not learned Hermes semantics. Defaults remain off. The current tree carries 43 migrations after the E5 `invalidation_pending` frontier; the pilot's 42-migration receipt stays true at its recorded checkpoint. Next are a second reviewed project corpus, measured quality/recall/latency/cost thresholds, an explicit activation decision, and live host delivery.
+**Current activation evidence and next action:** a scoped disposable-PostgreSQL pilot used synthetic semantic fixtures through real production persistence/callers and explicitly enabled the overview, mission-advisory, and mandatory-task flags across all 42 migrations. The overview suite passed 6/6 and mandatory-context authority suite 13/13 with zero skips; descriptive exact knowledge entered P2 while P0 remained, governed normative knowledge degraded, foreign-project knowledge was excluded, and resolution remained deterministic/read-only. The exact-HEAD Hermes pointer-metadata pilot is accepted at `7a99e0fd05a2ad30243153d2e92ac867cfe86c02`: 0/20 historical eligible pointers overlapped Git HEAD, all 20 degraded because their namespace is runtime/untracked, guarded PostgreSQL passed 13/13 after all migrations, mandatory production composition produced P0=4 and P2=0, the active K4 resolver was invoked but projected no overview, and `activationEligible` remained false. The compiled result was 1,060 bytes/characters with a 1,060 token ceiling and digest `b87ddf37d01b242b6d1435e90eb801a30871427359f2d58bf01b539eeb3130b7`; cost was not measured. These pilots prove mechanics and honest absence, not learned Hermes semantics. Defaults remain off. The current tree carries 44 migrations after the K3 candidate-receipt addition; the pilot's 42-migration receipt stays true at its recorded checkpoint. Next are a second reviewed project corpus, measured quality/recall/latency/cost thresholds, an explicit activation decision, and live host delivery.
 
 ## Incremental verification and future service boundary
 
@@ -211,7 +218,7 @@ Evidence is stored as bounded metadata plus contained pointers (`nous://`, `arti
 
 - Entry: `scripts/acceptance/run-acceptance.ts` — orchestrator that applies `architecture/db/migrations/` in filename order, then runs integration suites.
 - Guard: `scripts/acceptance/guard.ts` — requires `NOUS_ACCEPTANCE_DATABASE_URL` to resolve to exactly `127.0.0.1:55433/nous_acceptance` (`localhost` and `::1` are rejected) and to differ from `NOUS_DATABASE_URL` and `NOUS_WORKER_DATABASE_URL`. A missing migration file is a hard abort.
-- Disposable PG: `scripts/acceptance/local-pg.ts` — loopback port 55433, creates and destroys a temp data directory.
-- Suites (33 registered through `1c7223c`, reported with provenance, never flattened): 26 PostgreSQL, including the guarded K4 orientation-overview caller and compiled-context-cache suites, plus 7 logic suites. PostgreSQL counts never include logic suites, and a logic-only `--suites` selection is refused as database evidence with `postgres_suites_required`. The tree carries 43 migrations; older aggregate suite/migration counts in historical receipts remain true at their recorded SHAs but are not current-tree counts.
+- Disposable PG: `scripts/acceptance/local-pg.ts` — loopback port 55433, with OS temp default or an explicit disposable `NOUS_PG_DATA_DIR`; this workstation's verified cluster lives at `D:/App/laragon/data/nous-acceptance-pg`.
+- Suites (34 registered, reported with provenance, never flattened): 27 PostgreSQL, including the guarded K4 orientation-overview, compiled-context-cache, and current-session knowledge-dispatch suites, plus 7 logic suites. PostgreSQL counts never include logic suites, and a logic-only `--suites` selection is refused as database evidence with `postgres_suites_required`. The tree carries 44 migrations; older aggregate suite/migration counts in historical receipts remain true at their recorded SHAs but are not current-tree counts.
 - Full: canonical `npm test` package script runs the maintained architecture guards/tests plus the `src/lib` and `src/pages` frontend suites named in that script; the real-PG acceptance harness remains separate.
 - No GitHub Actions or Docker acceptance is required; verification completes locally before push.

@@ -170,7 +170,7 @@ Start with bounded `pg.Pool`, timeouts, short transactions, and capped jittered 
 
 ## 8. MCP and worker scheduling restraint
 
-The current 12 MCP contracts are an audit baseline, not a product target. Keep a function only when it has a live caller/outcome, correct owner, unique responsibility, no domain hardcode, trusted project isolation, and tested bounds/failure semantics. Otherwise merge, move, delete, or defer it. No fixed contract count is sacred.
+The current 13 MCP contracts are an audit baseline, not a product target. Keep a function only when it has a live caller/outcome, correct owner, unique responsibility, no domain hardcode, trusted project isolation, and tested bounds/failure semantics. Otherwise merge, move, delete, or defer it. No fixed contract count is sacred.
 
 Worker lanes face the same test. Normal operation is one deterministic one-shot invocation using fair round-robin across active projects:
 

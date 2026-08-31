@@ -16,6 +16,11 @@ import {
   createJobStatusHandler,
 } from './job-status.js';
 import {
+  KNOWLEDGE_DISPATCH_TOOL,
+  createKnowledgeDispatchHandler,
+  type KnowledgeDispatchDependencies,
+} from './knowledge-dispatch.js';
+import {
   ORCHESTRATE_TOOL,
   SUBMIT_RESULT_TOOL,
   createOrchestrateHandler,
@@ -53,6 +58,7 @@ export const NEUTRAL_FACADE_TOOLS = [
   ORCHESTRATE_TOOL,
   SUBMIT_RESULT_TOOL,
   JOB_STATUS_TOOL,
+  KNOWLEDGE_DISPATCH_TOOL,
 ] as const;
 
 export type NeutralFacadeAudience =
@@ -81,6 +87,7 @@ export const NEUTRAL_FACADE_AUDIENCE = {
   orchestrate: 'default_agent',
   submit_result: 'host_adapter',
   job_status: 'default_agent',
+  knowledge_dispatch: 'default_agent',
 } as const satisfies Record<
   (typeof NEUTRAL_FACADE_TOOLS)[number]['name'],
   NeutralFacadeAudience
@@ -99,6 +106,7 @@ export function filterNeutralFacadeToolsByAudience(
 export function createNeutralFacadeHandlers(
   ctx: McpHandlerContext,
   submitDeps?: SubmitResultDependencies,
+  knowledgeDispatchDeps?: KnowledgeDispatchDependencies,
 ): Readonly<Record<string, McpToolHandler>> {
   return {
     route_request: createRouteRequestHandler(ctx),
@@ -115,5 +123,13 @@ export function createNeutralFacadeHandlers(
       ? { submit_result: createSubmitResultHandler(submitDeps) }
       : {}),
     job_status: createJobStatusHandler(ctx),
+    ...(knowledgeDispatchDeps
+      ? {
+          knowledge_dispatch: createKnowledgeDispatchHandler(
+            ctx.projectSlug,
+            knowledgeDispatchDeps,
+          ),
+        }
+      : {}),
   };
 }
