@@ -180,9 +180,11 @@ export type OrientationLoadResult =
   | { ok: true; manifest: OrientationManifest; markdown: string }
   | { ok: false; reason: OrientationFailureReason };
 
+export type OrientationHookEvent = 'SessionStart' | 'UserPromptSubmit';
+
 export type HookOutput = {
   hookSpecificOutput?: {
-    hookEventName: 'SessionStart';
+    hookEventName: OrientationHookEvent;
     additionalContext: string;
   };
 };
@@ -751,11 +753,14 @@ export function makeSafeFallbackContext(reason: string): string {
   return `orientation_${reason}: mutation authority not established, inspect live repository/lifecycle authority before mutation;`;
 }
 
-export function formatOrientationContext(result: OrientationLoadResult): HookOutput {
+export function formatOrientationContext(
+  result: OrientationLoadResult,
+  hookEventName: OrientationHookEvent = 'SessionStart',
+): HookOutput {
   if (!result.ok) {
     return {
       hookSpecificOutput: {
-        hookEventName: 'SessionStart',
+        hookEventName,
         additionalContext: makeSafeFallbackContext(result.reason),
       },
     };
@@ -763,7 +768,7 @@ export function formatOrientationContext(result: OrientationLoadResult): HookOut
 
   return {
     hookSpecificOutput: {
-      hookEventName: 'SessionStart',
+      hookEventName,
       additionalContext: result.markdown,
     },
   };
@@ -839,8 +844,8 @@ export function runSessionStartOrientationCli(
     };
   }
 
-  if (!input || typeof input !== 'object' || input.hook_event_name !== 'SessionStart') {
-    // Non-SessionStart emits nothing
+  const hookEventName = input?.hook_event_name;
+  if (hookEventName !== 'SessionStart' && hookEventName !== 'UserPromptSubmit') {
     return { exitCode: 0, stdout: '', stderr: '' };
   }
 
@@ -850,7 +855,7 @@ export function runSessionStartOrientationCli(
       exitCode: 0,
       stdout: JSON.stringify({
         hookSpecificOutput: {
-          hookEventName: 'SessionStart',
+          hookEventName,
           additionalContext: makeSafeFallbackContext(parsedArgs.reason),
         },
       }),
@@ -865,7 +870,7 @@ export function runSessionStartOrientationCli(
     now,
   });
 
-  const formatted = formatOrientationContext(loadRes);
+  const formatted = formatOrientationContext(loadRes, hookEventName);
   return {
     exitCode: 0,
     stdout: JSON.stringify(formatted),

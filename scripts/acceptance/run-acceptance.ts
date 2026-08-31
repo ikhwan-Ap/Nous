@@ -80,6 +80,9 @@ export const POSTGRES_SUITES = [
   // claim/submit facade across real K1 lease, durable K2 identity, unpublished
   // K3 admission, attention receipt, atomic completion, and rollback fences.
   'architecture/src/lib/knowledge/__tests__/knowledge-dispatch-runtime.acceptance.test.ts',
+  // Genuine K1 production caller: explicit accepted-checkpoint authority drives
+  // real body publication, evidence binding, eligible event, and durable job.
+  'architecture/src/lib/knowledge/__tests__/accepted-checkpoint-producer.acceptance.test.ts',
   'architecture/src/lib/evidence/__tests__/evidence-publication-persistence.acceptance.test.ts',
   // H0 canonical-execution resolver. The sibling logic suite asserts SQL text
   // against fake rows; only a real server can prove that the generation-scoped

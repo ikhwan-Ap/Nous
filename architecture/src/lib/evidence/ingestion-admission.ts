@@ -68,7 +68,10 @@ export type IngestionBody = {
 };
 
 export type IngestionCandidate = {
+  /** Lifecycle authority identity, normally projects.id UUID. */
   projectId: string;
+  /** Filesystem project identity. Falls back to projectId for legacy same-id layouts. */
+  projectSlug?: string;
   ingestionId: string;
   declaredClass: IngestionClass;
   /** metadata_only only: bounded scalar receipt fields. */
@@ -137,8 +140,8 @@ function normalizedRelativePath(raw: string): string | null {
 /**
  * Is this path a contained child of one Nous-owned area of *this* project?
  *
- * Allowlist by construction: `projects/<projectId>/runtime/<area>/<child…>`.
- * The project segment must equal the candidate's own project, which is what
+ * Allowlist by construction: `projects/<projectSlug>/runtime/<area>/<child…>`.
+ * The project segment must equal the candidate's filesystem project identity, which is what
  * refuses a sibling project's staging directory. A bare area root is not a
  * child, so the area itself can never be handed over for deletion.
  */
@@ -251,6 +254,8 @@ export function admitIngestion(candidate: IngestionCandidate): IngestionAdmissio
   }
 
   if (!ID_RE.test(safe.projectId ?? '')) return denyClass(declaredClass, 'invalid_project_id');
+  const filesystemProjectId = safe.projectSlug ?? safe.projectId;
+  if (!ID_RE.test(filesystemProjectId)) return denyClass(declaredClass, 'invalid_project_slug');
   if (!ID_RE.test(safe.ingestionId ?? '')) return denyClass(declaredClass, 'invalid_ingestion_id');
 
   // Raw payload keys are prohibited material wherever they appear (§5), so the
@@ -308,7 +313,7 @@ export function admitIngestion(candidate: IngestionCandidate): IngestionAdmissio
     if (path.containmentVerified !== true) return denyClass(declaredClass, 'durable_bounded:containment_unverified');
     if (path.symlinkOrReparse !== false) return denyClass(declaredClass, 'durable_bounded:symlink_or_reparse');
     // Durable bytes live under the project's own contained evidence area only.
-    if (ownedProjectPath(safe.projectId, path.path, ['evidence']) === null) {
+    if (ownedProjectPath(filesystemProjectId, path.path, ['evidence']) === null) {
       return denyClass(declaredClass, 'durable_bounded:path_not_contained');
     }
     return {
@@ -329,7 +334,7 @@ export function admitIngestion(candidate: IngestionCandidate): IngestionAdmissio
     ok: true,
     ingestionClass: 'ephemeral_input',
     admitsBody: false,
-    destruction: gradeDestruction(safe.projectId, safe.staging),
+    destruction: gradeDestruction(filesystemProjectId, safe.staging),
   };
 }
 
