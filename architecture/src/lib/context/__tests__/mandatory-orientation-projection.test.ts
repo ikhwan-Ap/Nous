@@ -86,15 +86,15 @@ function countingClient() {
 }
 
 // ---------------------------------------------------------------------------
-// Flag posture — default OFF, exact accepted spellings
+// Flag posture — default ON, exact accepted spellings
 // ---------------------------------------------------------------------------
 
-test('the flag is default-off and accepts only true|1|yes, like the K4 flag', () => {
+test('the flag defaults on and accepts only true|1|yes, like the K4 flag', () => {
   assert.equal(MANDATORY_ORIENTATION_PROJECTION_FLAG, 'NOUS_MANDATORY_CONTEXT_ORIENTATION_ENABLED');
-  for (const accepted of ['true', '1', 'yes', 'TRUE', ' Yes ', '  1  ']) {
-    assert.equal(isMandatoryContextOrientationEnabled(accepted), true, accepted);
+  for (const accepted of [undefined, 'true', '1', 'yes', 'TRUE', ' Yes ', '  1  ']) {
+    assert.equal(isMandatoryContextOrientationEnabled(accepted), true, String(accepted));
   }
-  for (const refused of [undefined, '', 'false', '0', 'no', 'on', 'enabled', 'y', 'True!', '2']) {
+  for (const refused of ['', 'false', '0', 'no', 'on', 'enabled', 'y', 'True!', '2']) {
     assert.equal(isMandatoryContextOrientationEnabled(refused), false, String(refused));
   }
 });
@@ -105,7 +105,7 @@ test('the disabled path returns null BEFORE the resolver and issues zero queries
   const result = await composeMandatoryOrientationProjection(
     { projectId: PROJECT_ID, client },
     {
-      env: {},
+      env: { NOUS_MANDATORY_CONTEXT_ORIENTATION_ENABLED: 'false' },
       resolveSnapshot: resolverStub(okSnapshot(), calls),
     },
   );

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FACADE_NAMES } from '../../lib/lifecycle/contracts.js';
 import type { SubmitResultDependencies } from '../../lib/orchestration/submit-result.js';
+import type { KnowledgeDispatchDependencies } from '../facades/knowledge-dispatch.js';
 import {
   NEUTRAL_FACADE_TOOLS,
   NEUTRAL_FACADE_AUDIENCE,
@@ -30,6 +31,11 @@ const submitDeps: SubmitResultDependencies = {
   }),
 };
 
+const knowledgeDispatchDeps: KnowledgeDispatchDependencies = {
+  claim: async () => ({ status: 'empty' }),
+  submit: async () => ({ status: 'accepted', admitted: [] }),
+};
+
 test('neutral facade implementation does not depend on legacy handlers or direct LLM clients', () => {
   for (const path of [
     'architecture/src/mcp/handler-context.ts',
@@ -46,18 +52,22 @@ test('neutral facade implementation does not depend on legacy handlers or direct
   }
 });
 
-test('neutral facade catalog has exact 12-schema handler coverage', () => {
-  const handlers = createNeutralFacadeHandlers(fakeContext(), submitDeps);
+test('neutral facade catalog has exact 13-schema handler coverage', () => {
+  const handlers = createNeutralFacadeHandlers(
+    fakeContext(),
+    submitDeps,
+    knowledgeDispatchDeps,
+  );
   const registry = createToolRegistry(NEUTRAL_FACADE_TOOLS, handlers);
   const names = NEUTRAL_FACADE_TOOLS.map((tool) => tool.name);
 
   assert.deepEqual(names, [...FACADE_NAMES]);
   assert.deepEqual(Object.keys(registry), names);
-  assert.equal(names.length, 12);
-  assert.equal(new Set(names).size, 12);
+  assert.equal(names.length, 13);
+  assert.equal(new Set(names).size, 13);
 });
 
-test('neutral facade audiences derive exact 10 plus diagnostic and host catalogs', () => {
+test('neutral facade audiences derive exact 11 plus diagnostic and host catalogs', () => {
   assert.deepEqual(NEUTRAL_FACADE_AUDIENCE, {
     route_request: 'diagnostic',
     authorize_action: 'default_agent',
@@ -71,12 +81,14 @@ test('neutral facade audiences derive exact 10 plus diagnostic and host catalogs
     orchestrate: 'default_agent',
     submit_result: 'host_adapter',
     job_status: 'default_agent',
+    knowledge_dispatch: 'default_agent',
   });
   assert.deepEqual(
     filterNeutralFacadeToolsByAudience('default_agent').map((tool) => tool.name),
     [
       'authorize_action', 'workspace', 'authority', 'answer_guard', 'repo',
       'graph', 'evidence', 'memory', 'orchestrate', 'job_status',
+      'knowledge_dispatch',
     ],
   );
   assert.deepEqual(
@@ -87,7 +99,7 @@ test('neutral facade audiences derive exact 10 plus diagnostic and host catalogs
     filterNeutralFacadeToolsByAudience('host_adapter').map((tool) => tool.name),
     ['submit_result'],
   );
-  assert.equal(Object.keys(NEUTRAL_FACADE_AUDIENCE).length, 12);
+  assert.equal(Object.keys(NEUTRAL_FACADE_AUDIENCE).length, 13);
   assert.equal(parseNeutralFacadeAudience(undefined), 'default_agent');
   assert.equal(parseNeutralFacadeAudience(''), 'default_agent');
   assert.equal(parseNeutralFacadeAudience('diagnostic'), 'diagnostic');

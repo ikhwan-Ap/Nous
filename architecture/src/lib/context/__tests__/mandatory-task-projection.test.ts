@@ -104,18 +104,18 @@ function resolver(result: unknown, calls: unknown[] = []) {
   };
 }
 
-test('task consumption is default-off before resolver work', async () => {
+test('task consumption defaults on while explicit false and malformed values disable it', async () => {
   assert.equal(MANDATORY_TASK_PROJECTION_FLAG, 'NOUS_MANDATORY_CONTEXT_TASK_ENABLED');
-  for (const enabled of ['true', '1', 'yes', ' TRUE ']) {
+  for (const enabled of [undefined, 'true', '1', 'yes', ' TRUE ']) {
     assert.equal(isMandatoryContextTaskEnabled(enabled), true);
   }
-  for (const disabled of [undefined, '', 'false', '0', 'on', 'enabled']) {
+  for (const disabled of ['', 'false', '0', 'on', 'enabled']) {
     assert.equal(isMandatoryContextTaskEnabled(disabled), false);
   }
 
   const calls: unknown[] = [];
   const result = await composeMandatoryTaskProjection(input(), {
-    env: {},
+    env: { NOUS_MANDATORY_CONTEXT_TASK_ENABLED: 'false' },
     resolveSnapshot: resolver(snapshot(), calls),
   });
   assert.equal(result, null);
@@ -190,7 +190,7 @@ test('enabled task composition adds resolved K4 exact knowledge as mandatory P2'
 test('task-off skips the K4 resolver and an absent overview preserves P0-only bytes', async () => {
   const overviewCalls: unknown[] = [];
   const disabled = await composeMandatoryTaskProjection(input(), {
-    env: {},
+    env: { NOUS_MANDATORY_CONTEXT_TASK_ENABLED: 'false' },
     resolveSnapshot: resolver(snapshot()),
     resolveKnowledgeOverview: async (request) => { overviewCalls.push(request); return resolvedOverview() as never; },
     registeredProjectSlug: 'nous',

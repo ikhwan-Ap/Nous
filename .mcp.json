@@ -7,7 +7,8 @@
       "env": {
         "NOUS_PROJECT_ROOT": ".",
         "NOUS_PROJECT_SLUG": "nous",
-        "NOUS_ALLOW_SELF_PROJECT": "true"
+        "NOUS_ALLOW_SELF_PROJECT": "true",
+        "NOUS_MCP_NEUTRAL_APPROVED_OPERATIONS": "knowledge_dispatch.claim,knowledge_dispatch.submit"
       }
     }
   }

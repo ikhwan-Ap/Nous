@@ -62,6 +62,7 @@ const MODE_EFFECTS = freezeModeEffects({
   evidence: { inspect: 'read', promote: 'mutating' },
   memory: { recall: 'read', status: 'read', checkpoint: 'mutating' },
   job_status: { status: 'read', list: 'read' },
+  knowledge_dispatch: { claim: 'mutating', submit: 'mutating' },
 } as const satisfies Record<string, Readonly<Record<string, 'read' | 'mutating'>>>);
 
 export const NEUTRAL_FACADE_MODE_EFFECTS: typeof MODE_EFFECTS = MODE_EFFECTS;

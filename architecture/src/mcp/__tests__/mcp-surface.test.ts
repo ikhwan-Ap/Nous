@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { SubmitResultDependencies } from '../../lib/orchestration/submit-result.js';
+import type { KnowledgeDispatchDependencies } from '../facades/knowledge-dispatch.js';
 import {
   createMcpSurface,
   isNeutralFacadeTool,
@@ -26,6 +27,11 @@ const submitDeps: SubmitResultDependencies = {
   }),
 };
 
+const knowledgeDispatchDeps: KnowledgeDispatchDependencies = {
+  claim: async () => ({ status: 'empty' }),
+  submit: async () => ({ status: 'accepted', admitted: [] }),
+};
+
 test('MCP handshake identifies the project-local server as Nous', () => {
   assert.deepEqual(SERVER_INFO, { name: 'nous', version: '0.1.0' });
 });
@@ -37,6 +43,21 @@ test('MCP surface defaults to exact default-agent catalog', () => {
     'graph', 'evidence', 'memory', 'orchestrate', 'job_status',
   ]);
   assert.equal(Object.keys(surface.registry).length, 10);
+});
+
+test('configured knowledge dispatch joins the default-agent surface only', () => {
+  const surface = createMcpSurface(
+    fakeContext(),
+    undefined,
+    'default_agent',
+    knowledgeDispatchDeps,
+  );
+  assert.deepEqual(surface.tools.map((tool) => tool.name), [
+    'authorize_action', 'workspace', 'authority', 'answer_guard', 'repo',
+    'graph', 'evidence', 'memory', 'orchestrate', 'job_status',
+    'knowledge_dispatch',
+  ]);
+  assert.equal(typeof surface.registry.knowledge_dispatch, 'function');
 });
 
 test('trusted startup audiences remain isolated', () => {

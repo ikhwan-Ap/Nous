@@ -81,7 +81,7 @@ export const POINTER_SCHEMES = ['nous', 'artifact', 'git', 'omni-rewind'] as con
 export const POINTER_TRUST = ['artifact', 'evidence', 'continuity', 'structure', 'ephemeral'] as const;
 export const POINTER_FRESHNESS = ['current', 'stale_risk', 'stale', 'missing'] as const;
 
-export const FACADE_NAMES = ['route_request', 'authorize_action', 'workspace', 'authority', 'answer_guard', 'repo', 'graph', 'evidence', 'memory', 'orchestrate', 'submit_result', 'job_status'] as const;
+export const FACADE_NAMES = ['route_request', 'authorize_action', 'workspace', 'authority', 'answer_guard', 'repo', 'graph', 'evidence', 'memory', 'orchestrate', 'submit_result', 'job_status', 'knowledge_dispatch'] as const;
 
 /** Single source of truth: validator and published orchestrate schema. */
 export const ISOLATION_MODES = ['none', 'worktree'] as const;

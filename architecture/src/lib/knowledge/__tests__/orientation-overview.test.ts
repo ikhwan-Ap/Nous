@@ -374,9 +374,10 @@ test('no statement, label, or lookup key from any record reaches the summary the
   }
 });
 
-test('the overview is default-off and produces null until explicitly enabled', async () => {
+test('the overview defaults on while explicit false and malformed values disable it', async () => {
   const records = [fixture('supplier onboarding clause')];
 
+  assert.equal(isOrientationKnowledgeOverviewEnabled(undefined), true);
   assert.equal(isOrientationKnowledgeOverviewEnabled(''), false);
   assert.equal(isOrientationKnowledgeOverviewEnabled('false'), false);
   assert.equal(isOrientationKnowledgeOverviewEnabled('true'), true);
@@ -384,7 +385,7 @@ test('the overview is default-off and produces null until explicitly enabled', a
   const offClient = makeClient({ records });
   const off = await resolveOrientationKnowledgeOverview(
     { databaseUrl: '', lifecycleProjectId: PROJECT_UUID, registeredProjectSlug: SLUG },
-    { client: offClient, env: {} as NodeJS.ProcessEnv },
+    { client: offClient, env: { NOUS_ORIENTATION_KNOWLEDGE_OVERVIEW_ENABLED: 'false' } as NodeJS.ProcessEnv },
   );
   assert.equal(off, null, 'K4 consumption must not be default-on');
   // Default-off costs nothing: no scope resolution, no listing, no resolution.

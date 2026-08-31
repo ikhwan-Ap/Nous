@@ -3,6 +3,7 @@ import type { NeutralFacadeAudience } from './facades/catalog.js';
 import { createMcpSurface } from './facades/surface.js';
 import type { McpHandlerContext } from './handler-context.js';
 import type { SubmitResultDependencies } from '../lib/orchestration/submit-result.js';
+import type { KnowledgeDispatchDependencies } from './facades/knowledge-dispatch.js';
 import {
   createArtifactRegistry,
   type ArtifactRegistry,
@@ -25,6 +26,7 @@ export function buildProjectRuntime(input: {
   monorepoRoot?: string;
   neutralAudience?: NeutralFacadeAudience;
   submitDeps?: SubmitResultDependencies;
+  knowledgeDispatchDeps?: KnowledgeDispatchDependencies;
 }): McpProjectRuntime {
   const nousRoot = resolve(input.nousRoot);
   const projectSlug = input.projectSlug;
@@ -42,6 +44,7 @@ export function buildProjectRuntime(input: {
     ctx,
     input.submitDeps,
     input.neutralAudience,
+    input.knowledgeDispatchDeps,
   );
   return {
     nousRoot,

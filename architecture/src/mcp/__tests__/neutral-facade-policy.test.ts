@@ -149,7 +149,10 @@ test('every declared mutating mode has an approvable operation key', () => {
   }
   assert.deepEqual(
     mutating.sort(),
-    ['evidence.promote', 'memory.checkpoint', 'workspace.ensure'],
+    [
+      'evidence.promote', 'knowledge_dispatch.claim',
+      'knowledge_dispatch.submit', 'memory.checkpoint', 'workspace.ensure',
+    ],
   );
   // No approvable key may exist without a declared mutating mode behind it.
   assert.deepEqual([...NEUTRAL_APPROVABLE_OPERATIONS].sort(), mutating.sort());
@@ -283,7 +286,10 @@ test('exported approvable operations reject runtime mutation and stay authoritat
 
   // The declared surface is unchanged, and no invented key became approvable.
   assert.deepEqual([...NEUTRAL_APPROVABLE_OPERATIONS].sort(), baseline);
-  assert.deepEqual(baseline, ['evidence.promote', 'memory.checkpoint', 'workspace.ensure']);
+  assert.deepEqual(baseline, [
+    'evidence.promote', 'knowledge_dispatch.claim',
+    'knowledge_dispatch.submit', 'memory.checkpoint', 'workspace.ensure',
+  ]);
   assert.equal(NEUTRAL_APPROVABLE_OPERATIONS.has('workspace.summary'), false);
 
   // The grant parser still refuses the key the attacker tried to mint, and the
@@ -308,10 +314,15 @@ test('exported approvable operations keep their read and iteration behaviour', (
   assert.equal(NEUTRAL_APPROVABLE_OPERATIONS.has('workspace.ensure'), true);
   assert.equal(NEUTRAL_APPROVABLE_OPERATIONS.has('evidence.promote'), true);
   assert.equal(NEUTRAL_APPROVABLE_OPERATIONS.has('memory.checkpoint'), true);
+  assert.equal(NEUTRAL_APPROVABLE_OPERATIONS.has('knowledge_dispatch.claim'), true);
+  assert.equal(NEUTRAL_APPROVABLE_OPERATIONS.has('knowledge_dispatch.submit'), true);
   assert.equal(NEUTRAL_APPROVABLE_OPERATIONS.has('not.an.operation'), false);
-  assert.equal(NEUTRAL_APPROVABLE_OPERATIONS.size, 3);
+  assert.equal(NEUTRAL_APPROVABLE_OPERATIONS.size, 5);
 
-  const expected = ['evidence.promote', 'memory.checkpoint', 'workspace.ensure'];
+  const expected = [
+    'evidence.promote', 'knowledge_dispatch.claim',
+    'knowledge_dispatch.submit', 'memory.checkpoint', 'workspace.ensure',
+  ];
   assert.deepEqual([...NEUTRAL_APPROVABLE_OPERATIONS].sort(), expected);
   assert.deepEqual([...NEUTRAL_APPROVABLE_OPERATIONS.values()].sort(), expected);
   assert.deepEqual([...NEUTRAL_APPROVABLE_OPERATIONS.keys()].sort(), expected);

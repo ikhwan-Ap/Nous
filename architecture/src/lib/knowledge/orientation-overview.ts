@@ -39,10 +39,9 @@
  * bound what survives into the projection, and truncation is disclosed rather
  * than hidden.
  *
- * IT IS DEFAULT-OFF. K4 requires that "nothing in K4 is default-on". Without the
- * explicit flag this function performs no query at all and returns null, which
- * is the exact value orientation already publishes today — so the disabled path
- * is byte-identical to current behavior.
+ * IT IS DEFAULT-ON FOR THE ACTIVE TRIAL. An absent flag enables bounded reads;
+ * an explicit false or malformed value performs no query and returns null. The
+ * disable path remains byte-identical to the historical fail-closed behavior.
  */
 
 import { withNousEventClient } from '../events/store.js';
@@ -66,7 +65,7 @@ export const K4_ORIENTATION_OVERVIEW_CONTRACT = 'knowledge_orientation_overview/
  */
 export const ORIENTATION_OVERVIEW_RECORD_MAX = 64;
 
-/** The env flag. Absent or anything but an explicit truth value means off. */
+/** The env flag. Absent means on; only a closed true value enables when supplied. */
 export const ORIENTATION_OVERVIEW_FLAG = 'NOUS_ORIENTATION_KNOWLEDGE_OVERVIEW_ENABLED' as const;
 
 /**
@@ -130,7 +129,8 @@ function listingLimitFor(resolutionLimit: number): number {
  * would be the one that silently switched a K4 surface on.
  */
 export function isOrientationKnowledgeOverviewEnabled(envValue?: string): boolean {
-  const raw = (envValue ?? '').trim().toLowerCase();
+  if (envValue === undefined) return true;
+  const raw = envValue.trim().toLowerCase();
   return raw === 'true' || raw === '1' || raw === 'yes';
 }
 

@@ -41,9 +41,9 @@
  * that knowledge was sought and could not be had, while `undefined` records that
  * it was never sought at all. Only the disabled path is the latter.
  *
- * IT IS DEFAULT-OFF. Without the explicit flag this function reads nothing and
- * returns `undefined` — the exact value both consumers pass today, so the
- * disabled path is byte-identical to current behavior.
+ * IT IS DEFAULT-ON FOR THE ACTIVE TRIAL. An absent flag reads the bounded
+ * manifest; an explicit false or malformed value returns `undefined`, preserving
+ * the historical disabled behavior.
  */
 
 import {
@@ -52,7 +52,7 @@ import {
 } from '../integrations/session-start-orientation.js';
 import type { MissionKnowledgeAdvisory } from '../tools/mission-classifier.js';
 
-/** The env flag. Absent or anything but an explicit truth value means off. */
+/** The env flag. Absent means on; only a closed true value enables when supplied. */
 export const MISSION_KNOWLEDGE_ADVISORY_FLAG = 'NOUS_MISSION_KNOWLEDGE_ADVISORY_ENABLED' as const;
 
 export type MissionKnowledgeAdvisoryInput = {
@@ -76,7 +76,8 @@ export type MissionKnowledgeAdvisoryDeps = {
  * its neighbours would be the one that silently switched a verdict surface on.
  */
 export function isMissionKnowledgeAdvisoryEnabled(envValue?: string): boolean {
-  const raw = (envValue ?? '').trim().toLowerCase();
+  if (envValue === undefined) return true;
+  const raw = envValue.trim().toLowerCase();
   return raw === 'true' || raw === '1' || raw === 'yes';
 }
 

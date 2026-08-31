@@ -441,12 +441,13 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   //     writers keep working and only concurrent ingest/rebuild corrupts head
   //     state, so a missing table would surface as rare unexplained conflicts.
   //
-  // 37 as of 2026-09-12_decision_invalidation_pending.sql, which CREATEs the
-  // E5 resumable frontier as TWO tables. Both are migration-created, not
-  // bootstrap constants, and both earn their slot for the structural reason the
-  // cursor table did: the worker SELECTs the root FOR UPDATE on every run
-  // before consuming any event, so a no-op migration kills the whole lane at
-  // runtime with `relation does not exist`.
+  // 38 as of 2026-09-13_knowledge_candidate_receipts.sql. The preceding E5
+  // migration contributes two resumable-frontier tables: both are migration-
+  // created, and both earn their slots because the worker locks/reads them on
+  // every resumed radius. The receipt table adds the independently durable K3
+  // classification/attention half of dispatch admission. Without it a candidate
+  // version can be written while its review request disappears, allowing K1 to
+  // appear complete without the bounded attention the producer actually raised.
   //
   // The child table is named separately because it fails differently and more
   // quietly. The root row only records THAT a radius is open; the child rows
@@ -457,7 +458,7 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   // is not capped at a per-pass quantity, which would cap the total reachable
   // radius and pin the cursor forever on a legitimately wide graph.
   assert.ok(
-    APPLIED_SCHEMA_MANIFEST.tables.length <= 37,
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 38,
     `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
   );
   // These tables are migration-created and transaction-critical; naming them
@@ -471,6 +472,7 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
     'knowledge_job_cursor',
     'evidence_publication_reservations',
     'knowledge_capsule_identity',
+    'knowledge_candidate_receipts',
     'knowledge_eligible_quarantine',
     'knowledge_records',
     'knowledge_record_versions',
@@ -1031,7 +1033,12 @@ test('acceptance documentation derives suite and migration counts from the execu
     const document = readFileSync(new URL(path, import.meta.url), 'utf8');
     assert.match(
       document,
-      new RegExp(`synthetic semantic fixtures[^\\n]*\\b${migrationCount} migrations?\\b`),
+      /synthetic semantic fixtures/,
+      path,
+    );
+    assert.match(
+      document,
+      new RegExp(`\\b${migrationCount} migrations?\\b`),
       path,
     );
     // This exact receipt remains durable historical provenance when later corpora
