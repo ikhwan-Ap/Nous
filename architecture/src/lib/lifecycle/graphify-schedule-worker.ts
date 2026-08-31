@@ -30,6 +30,12 @@ import {
   snapshotSource,
 } from './graphify-ignore.js';
 import {
+  WATERMARK_CURSOR_SELECT_SQL,
+  WATERMARK_PROBE_SELECT_SQL,
+  planWatermarkConsumption,
+  watermarkDrained,
+} from './ledger-watermark.js';
+import {
   GRAPHIFY_FILE_CHANGED_EVENT_TYPE,
   GRAPHIFY_SOURCE_EVENT_TYPES,
   coalesceFileChangeEvents,
@@ -486,22 +492,88 @@ export async function projectPendingGraphifySchedule(opts: {
       const stateRows = await client.query(
         `SELECT project_id, pending_build_at, source_fingerprint, prepared_fingerprint,
                 prepared_digest, last_published_digest, last_published_at, in_flight,
-                cursor_last_event_id, stale_queued, attempts, last_error, updated_at
+                cursor_last_event_id, stale_queued, attempts, last_error, updated_at,
+                ${WATERMARK_CURSOR_SELECT_SQL}
            FROM graphify_build_state
           WHERE project_id = $1
           FOR UPDATE`,
         [lifecycleProjectId],
       );
       const row = stateRows.rows[0] ? normalizeBuildStateRow(stateRows.rows[0]) : null;
+      const cursor = row?.cursorLastEventId ?? '0';
+
+      // Commit-visibility barrier. `nous_events.id` comes from nextval() during
+      // INSERT, before the writer has an xid, so id order is independent of
+      // commit order: a concurrent hook can hold a LOWER id and commit LATER.
+      // Consuming the live tail would let G3 advance past that id, excluding a
+      // real file change from every future graph with no error and no dead
+      // letter. Only ids at or below a SETTLED watermark are provably safe,
+      // because every transaction in flight when it was observed has ended.
+      //
+      // G2 is the sole observer: G3 must bound its select to exactly the same
+      // range or the two lanes would coalesce different pages, derive different
+      // source fingerprints, and G3 would refuse every receipt as stale. G3
+      // cannot run without a G2 receipt anyway, so one observer costs no
+      // liveness.
+      const storedWatermark = stateRows.rows[0]?.watermark_event_id ?? '0';
+      const observed = stateRows.rows[0]?.watermark_snapshot_xmax != null;
+      const settled = stateRows.rows[0]?.settled === true;
+
+      // Re-observe only once the current watermark is drained. Refreshing an
+      // unsettled watermark every run would reset the settle clock and starve
+      // the lane under a steady stream of file changes.
+      let probedMax: string | null = null;
+      let probedXmax: unknown = null;
+      if (watermarkDrained(cursor, storedWatermark, observed)) {
+        const probe = await client.query(
+          `SELECT ${WATERMARK_PROBE_SELECT_SQL}
+             FROM nous_events e
+            WHERE e.project_id = $1 AND e.event_type = ANY($2)`,
+          [lifecycleProjectId, GRAPHIFY_SOURCE_EVENT_TYPES],
+        );
+        probedMax = String(probe.rows[0]?.max_id ?? '0');
+        probedXmax = probe.rows[0]?.xmax ?? null;
+      }
+      const plan = planWatermarkConsumption({ cursor, storedWatermark, settled, probedMax });
+      if (plan.persist) {
+        // Watermark only — never in_flight, never the cursor. A project with no
+        // row yet gets one here so the barrier can bootstrap; the claim below
+        // still owns every other column.
+        await client.query(
+          `INSERT INTO graphify_build_state
+             (project_id, cursor_last_event_id, watermark_event_id, watermark_snapshot_xmax, updated_at)
+           VALUES ($1, $2::bigint, $3::bigint, $4, $5)
+           ON CONFLICT (project_id) DO UPDATE SET
+             watermark_event_id = EXCLUDED.watermark_event_id,
+             watermark_snapshot_xmax = EXCLUDED.watermark_snapshot_xmax,
+             updated_at = EXCLUDED.updated_at`,
+          [lifecycleProjectId, cursor, probedMax, probedXmax, now().toISOString()],
+        );
+      }
+
+      // Nothing proven safe yet (first run, or the watermark has not settled).
+      // Commit so the observation above is durable, and report noop — the lane
+      // is waiting, not broken.
+      if (BigInt(plan.consumeTo) <= BigInt(cursor)) {
+        await client.query('COMMIT');
+        return { kind: 'skip', status: 'noop', candidate: null };
+      }
 
       const selected = await client.query(
         `SELECT e.* FROM nous_events e
           WHERE e.project_id = $1
             AND e.event_type = ANY($2)
             AND e.id > $3::bigint
+            AND e.id <= $5::bigint
           ORDER BY e.id ASC
           LIMIT $4`,
-        [lifecycleProjectId, GRAPHIFY_SOURCE_EVENT_TYPES, row?.cursorLastEventId ?? '0', limit + 1],
+        [
+          lifecycleProjectId,
+          GRAPHIFY_SOURCE_EVENT_TYPES,
+          cursor,
+          limit + 1,
+          plan.consumeTo,
+        ],
       );
       if (selected.rows.length > limit) {
         throw new Error('graphify_schedule_backlog_exceeds_limit');

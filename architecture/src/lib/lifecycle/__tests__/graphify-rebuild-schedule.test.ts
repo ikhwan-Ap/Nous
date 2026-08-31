@@ -130,11 +130,28 @@ function stateRow(over: Record<string, unknown> = {}) {
     attempts: 0,
     last_error: null,
     updated_at: new Date().toISOString(),
+    // Commit-visibility watermark (task 556). A row that has never observed one
+    // is NOT settled, which is the honest first-run state; `runSchedule` below
+    // drains that bootstrap pass the way a scheduler does.
+    watermark_event_id: '0',
+    watermark_snapshot_xmax: null,
+    settled: false,
     ...over,
   };
 }
 
-/** Run one schedule pass over a fixed page with a fixed prior state row. */
+/**
+ * Run the schedule lane over a fixed page with a fixed prior state row.
+ *
+ * Since task 556 the lane is observe-then-consume: it records a watermark and
+ * consumes nothing on the pass that first sees new events, then consumes up to
+ * it on the next. That is deliberate — `nous_events.id` is allocated by
+ * nextval() before commit, so only ids below a SETTLED watermark are provably
+ * safe to consume. This helper therefore runs to quiescence rather than once,
+ * which is exactly what a scheduler does and what the acceptance test proves
+ * against a real cluster. `writes` accumulates across passes so a caller can
+ * still assert on the claim.
+ */
 async function runSchedule(opts: {
   events: StoredNousEvent[];
   row?: Record<string, unknown> | null;
@@ -149,17 +166,44 @@ async function runSchedule(opts: {
       respond: () => ({ rows: stateRowValue ? [stateRowValue] : [] }),
     },
     {
+      // The watermark probe, matched BEFORE the page select: both read
+      // nous_events, but this one aggregates. Every event in the fixture is
+      // committed and visible, so the highest id is the honest observation.
+      match: /COALESCE\(MAX\(e\.id\), 0\)/,
+      respond: () => {
+        const maxId = opts.events.reduce(
+          (highest, event) => (BigInt(event.id) > BigInt(highest) ? event.id : highest),
+          '0',
+        );
+        return { rows: [{ max_id: maxId, xmax: '100' }] };
+      },
+    },
+    {
       match: /FROM nous_events/,
       respond: () => ({ rows: rowsToDbShape(opts.events) }),
     },
     {
       match: /INSERT INTO graphify_build_state/,
       respond: (call) => {
+        // A watermark-only observation is not a claim: reflect it onto the row
+        // and mark it settled, modelling the next run's snapshot having moved
+        // past the recorded xmax. Recording it as a `write` would make every
+        // caller's claim assertion ambiguous.
+        if (/watermark_event_id = EXCLUDED\.watermark_event_id/.test(call.sql)) {
+          stateRowValue = stateRow({
+            ...(stateRowValue ?? {}),
+            watermark_event_id: String(call.params[2]),
+            watermark_snapshot_xmax: call.params[3],
+            settled: true,
+          });
+          return { rows: [], rowCount: 1 };
+        }
         writes.push(call);
         // Reflect the claim so the completion transaction sees its own CAS
         // tuple, exactly as PostgreSQL would.
         if (/VALUES \(\$1,\$2,\$3,TRUE/.test(call.sql)) {
           stateRowValue = stateRow({
+            ...(stateRowValue ?? {}),
             pending_build_at: call.params[1],
             source_fingerprint: call.params[2],
             in_flight: true,
@@ -178,7 +222,7 @@ async function runSchedule(opts: {
     },
   ]);
 
-  const result = await projectPendingGraphifySchedule({
+  const pass = () => projectPendingGraphifySchedule({
     lifecycleProjectId: PROJECT,
     registeredProjectSlug: SLUG,
     nousRoot: 'root',
@@ -192,6 +236,14 @@ async function runSchedule(opts: {
         : { ok: true as const, preparedFingerprint: 'f'.repeat(64), preparedDigest: 'd'.repeat(64), bundlePath: '' };
     },
   });
+
+  // Pass one observes the watermark; pass two consumes below it. A failure or a
+  // decision that is genuinely terminal is returned as-is rather than retried,
+  // so a fail-closed refusal cannot be masked by a second attempt.
+  let result = await pass();
+  if (result.ok && result.status === 'noop' && prepareCalls.length === 0 && writes.length === 0) {
+    result = await pass();
+  }
   return { result, prepareCalls, writes, client };
 }
 

@@ -361,7 +361,8 @@ export async function publishPreparedGraphify(
 
       const stateRows = await client.query(
         `SELECT project_id, source_fingerprint, prepared_fingerprint, prepared_digest,
-                last_published_digest, in_flight, cursor_last_event_id, last_error
+                last_published_digest, in_flight, cursor_last_event_id, last_error,
+                watermark_event_id::text AS watermark_event_id
            FROM graphify_build_state
           WHERE project_id = $1
           FOR UPDATE`,
@@ -382,16 +383,26 @@ export async function publishPreparedGraphify(
       ) fail('graphify_publish_no_prepared_receipt');
 
       // Exactly the range and law G2 claimed on — same types, same order, same
-      // coalescer, same bound slug. Any divergence here would re-derive a
-      // different fingerprint and refuse every receipt as stale.
+      // coalescer, same bound slug, and now the same settled upper bound. Any
+      // divergence here would re-derive a different fingerprint and refuse every
+      // receipt as stale.
+      //
+      // The watermark is READ, never observed here. G2 owns observation: it is
+      // the lane that decides which range a receipt describes, and a second
+      // observer could move the bound between prepare and publish, splitting the
+      // two lanes onto different pages. This upper bound is what stops the
+      // cursor advancing past an id that was allocated but not yet committed —
+      // a file change lost that way never reaches any future graph.
+      const watermark = row?.watermark_event_id ? String(row.watermark_event_id) : '0';
       const selected = await client.query(
         `SELECT e.* FROM nous_events e
           WHERE e.project_id = $1
             AND e.event_type = ANY($2)
             AND e.id > $3::bigint
+            AND e.id <= $5::bigint
           ORDER BY e.id ASC
           LIMIT $4`,
-        [lifecycleProjectId, GRAPHIFY_SOURCE_EVENT_TYPES, cursor, limit + 1],
+        [lifecycleProjectId, GRAPHIFY_SOURCE_EVENT_TYPES, cursor, limit + 1, watermark],
       );
       const rows = selected.rows ?? [];
       if (rows.length > limit) fail('graphify_publish_backlog_exceeds_limit');
