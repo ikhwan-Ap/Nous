@@ -11,7 +11,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -293,6 +293,15 @@ test('every supported stack ships a real preset file', () => {
     const preset = join(PRESET_DIR, `${stack}.gitignore`);
     assert.ok(existsSync(preset), `missing preset for supported stack "${stack}": ${preset}`);
   }
+});
+
+test('node preset excludes generated outputs that violate graph publication bounds', () => {
+  const preset = join(PRESET_DIR, 'nodejs-generic.gitignore');
+  const body = readFileSync(preset, 'utf8');
+  assert.match(body, /^target\/$/m);
+  assert.match(body, /^\.cache\/$/m);
+  assert.match(body, /^\.tools\/$/m);
+  assert.match(body, /^\*\*\/prisma\/generated\/$/m);
 });
 
 test('the detection matrix exercises every supported stack', () => {

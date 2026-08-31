@@ -10,6 +10,8 @@ build/
 dist/
 out/
 lib/
+target/
+**/prisma/generated/
 *.tsbuildinfo
 
 # Bundle / minified
@@ -34,6 +36,7 @@ coverage/
 .idea/
 .vscode/
 .cache/
+.tools/
 .swc/
 
 # Env / secrets
