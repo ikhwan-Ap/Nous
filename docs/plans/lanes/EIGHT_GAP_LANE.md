@@ -1,0 +1,161 @@
+# Eight-gap lane — authorized 2026-08-31
+
+One user message authorized eight gaps at once. That list lived only in
+conversation context and did not survive compaction, so this file is the
+durable tracker. **Status here is authoritative over recollection.** A gap is
+marked closed only with live evidence recorded beside it; a checkpoint commit
+and a passing suite are not interchangeable with a live run.
+
+Authorizing message (verbatim, Indonesian):
+
+> ya di buat bro K3 jembatannya, ya di buat bro sampe nomor 2 selesai, ya udah
+> bro batas di longgarin kalau emagn harus longgar gak usah di paksain itu
+> cuman batas warning, cache mati ya udah di buat janitornya bro hit
+> endpointnya, nomor 5 tidak punya sumber hidup ? apa yang lu btuhin bro ? di
+> projects/ semua ada disiut md lengkap, cursor graphify yaudah bro di adjust
+> biar gak lambat, yaudah bro di kerjakan nomor 7, yaudah bro fix bugsnya bira
+> bisa selesai segampang itu ^^
+
+Source findings: `projects/nous/nous-workspace/audit/2026-08-31-five-audit-findings.md`
+(gitignored workspace). That audit was produced by reading source, not by
+running the product — see “Premise corrections” below.
+
+## Status
+
+| # | Gap | Task | Status |
+|---|---|---|---|
+| 1 | K3 candidate→publication bridge | #552 | **Closed** |
+| 2 | Graphify hints → K5, and create annotations | #553 | **Blocked upstream** |
+| 3 | Relax capsule hint node-ID grammar | #554 | **Withdrawn — premise false** |
+| 4 | Compiled-context cache janitor lane | #555 | Open, unblocked |
+| 5 | Live sources for `ratified` / `verified` | #558 | Open, source identified |
+| 6 | Graphify cursor settled watermark | #556 | In progress |
+| 7 | Durable slug → lifecycle-ID mapping | #557 | Open, unblocked |
+| 8 | Fix the bugs | — | #556 is one; others fold into 1–7 |
+
+## 1 — K3 candidate→publication bridge (closed)
+
+Commit `ebbb366`. `publication-bridge.ts` derives the reviewer from the tier via
+`publishAt()`, so clearance and tier can no longer be chosen independently — the
+defect that emitted `host@B` and was refused by `evaluateAuthority` as
+`insufficient_clearance:B:host`. All eleven prior unit tests passed through that
+bug because none called the authority gate; the sweep test now walks the full
+kind × class × review-kind space through the real gate.
+
+Evidence: 6/6 live PostgreSQL acceptance over a real chain (project → promoted
+artifact → evidence binding → K1 job → lease → K2 capsule → admitted version →
+candidate receipt); 13/13 existing publication acceptance; typecheck clean;
+`--lane all` shows `knowledge_publication: ok` at position 14 of 15.
+
+Known live consequence: the lane returns `workUnits: 0` on `nous` because the
+`nous` chain is dry upstream, not because it is idempotent. That is gap 5 /
+#546, not a bridge defect.
+
+## 2 — Graphify hints → K5 (blocked upstream)
+
+The audit called this two broken layers: `buildGraphifyCapsuleHints` has only
+test callers, and nothing creates a first annotation (G3 `reconcileCore` only
+copies active rows onto a new digest with `ON CONFLICT DO NOTHING`, or stales
+them).
+
+Live inspection found a **third** layer, which is the actual blocker.
+`validateAnnotationWrite` admits an annotation only when its `authorityRef`
+resolves active, and `createGraphAuthorityResolver` reads exactly three sources.
+For `nous` all three are empty:
+
+| Source | `nous` rows |
+|---|---|
+| `lifecycle_projection_state` → `tasks` | 0 |
+| `decision_authority_store` | 0 |
+| `orchestration_submissions` | 0 |
+| `graph_lifecycle_annotations` | 0 |
+
+The graph itself is healthy: digest `07bf7841f34f…`, 1,574 nodes, published
+2026-08-31T15:22. So a correct producer written today would create **zero**
+annotations. Writing it now would mean shipping a lane that can only ever be
+exercised with empty input.
+
+Unblocks when gap 5 lands: `nous` currently emits only `host:*` events plus one
+`lifecycle:main_resume:published`, and no production emitter of
+`lifecycle:task:updated` exists.
+
+## 3 — Node-ID grammar (withdrawn, premise false)
+
+The audit held that the hint regex `/^[A-Za-z0-9_.:-]{1,240}$/` is strictly
+narrower than the publication parser, the `VARCHAR(240)` column,
+`validateAnnotationWrite`, and `VIEW_MAX_ID_CHARS`, so a node could be published
+and stored and then silently dropped from capsule hints.
+
+Measured against the real published `nous` graph (probe:
+`projects/nous/nous-workspace/probes/check-hint-filters.mjs`):
+
+- 1,574 nodes; `NODE_ID_RE` rejects **0**
+- `normalizedPath` rejects **1** — the empty string, which must be rejected
+- longest node id 118 chars, against a 240 bound
+
+The grammar divergence is real in the abstract and drops nothing on the real
+corpus. Loosening it would widen what reaches a capsule for no measured gain,
+so it is deliberately **not** implemented. Revisit only if a real corpus
+produces a node id this regex rejects.
+
+## 4 — Compiled-context cache janitor (open)
+
+L1/L2, retention planner, delete executor, and candidate reader all have
+test-only importers; no janitor lane is registered; K5 compiles without touching
+the cache. `deriveTaskCacheKeyInputs` additionally requires a
+`bindingGeneration` the task compiler does not emit — resolve that before
+registering the lane, or the lane keys on a value that never arrives.
+
+## 5 — Live sources for ratified / verified (open)
+
+No non-test producer exists for `lifecycle:decision:ratified` or
+`lifecycle:evidence:verified`. Consequence: the invalidation lane has no live
+source, and two of the milestone lane's four event types are dormant.
+
+The user's correction stands: **the source already exists.** `projects/` holds
+1,569 markdown files across sixteen projects, including full plan/decision
+structure under `projects/<slug>/nous-workspace/`. Read that corpus before
+writing any emitter — do not invent a producer.
+
+## 6 — Graphify cursor settled watermark (in progress)
+
+G2 (`graphify-schedule-worker.ts`) and G3 (`graphify-publication-worker.ts`)
+both select `e.id > cursor` with no watermark, and G3 advances the cursor on
+that basis. Every other BIGSERIAL ledger lane carries the settled xid8 barrier
+from `2026-08-28_ledger_worker_watermarks.sql`, shared through
+`ledger-watermark.ts`.
+
+`nous_events.id` is allocated by `nextval()` during INSERT — before the
+transaction has an xid and long before it commits — so allocation order is
+independent of commit order. A writer taking id 10 can commit after a writer
+taking id 11. G3 sees 11, advances past it, and event 10 lands below the cursor
+permanently: no error, no dead letter, no retry. For Graphify that means a file
+change silently absent from every future graph.
+
+Fix: reuse `WATERMARK_CURSOR_SELECT_SQL`, `WATERMARK_PROBE_SELECT_SQL`,
+`watermarkDrained`, and `planWatermarkConsumption` rather than writing a fourth
+definition of “settled”. Forward-only migration adds the column pair to
+`graphify_build_state`.
+
+## 7 — Durable slug → lifecycle-ID mapping (open)
+
+`projects.id` is UUID and `projects.slug` is TEXT; `nous_events.project_id` is
+nullable TEXT that deliberately carries either form, and `store.ts` explicitly
+accepts `project_id = slug OR project_id = projects.id::text`. Mixed identity is
+observed, not theoretical.
+
+Two false-idle bugs already came from this and were each repaired locally rather
+than structurally: `evidence_publication_reservations.project_id` is UUID and
+the CLI passed a slug, with PostgreSQL's failure flattened into `[]` — a clean
+zero-work report over a real backlog. `project-identity.ts` still returns the
+slug itself for non-startup projects because `projects` has no
+`lifecycle_project_id` column. Every new lane crossing into UUID tables can
+repeat this until the mapping is durable.
+
+## Premise corrections
+
+Two of the eight rested on findings that live measurement contradicted (gap 3
+entirely, gap 2 in shape). The audit is a careful reading of source, so its
+findings are hypotheses with a file:line attached — not measurements. Before
+implementing any remaining gap, run the smallest read-only probe that reproduces
+its claim against live data, and record the result here.
