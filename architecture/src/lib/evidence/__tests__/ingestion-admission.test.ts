@@ -193,6 +193,29 @@ test('durable_bounded admits contained immutable evidence body metadata', () => 
   assert.equal(admitted.ok && admitted.destruction.requestable, false);
 });
 
+test('durable_bounded separates UUID authority scope from filesystem project slug', () => {
+  const admitted = admitIngestion(durable({
+    projectId: 'b4c8da69-2532-4bb1-83d6-47fc48626e5d',
+    projectSlug: 'proj-1',
+  }));
+  assert.equal(admitted.ok, true);
+
+  const liedAboutPath = admitIngestion(durable({
+    projectId: 'b4c8da69-2532-4bb1-83d6-47fc48626e5d',
+    projectSlug: 'proj-1',
+    body: {
+      digest: DIGEST_A,
+      sizeBytes: 1024,
+      path: inspected('projects/b4c8da69-2532-4bb1-83d6-47fc48626e5d/runtime/evidence/report.json'),
+    },
+  }));
+  assert.deepEqual(liedAboutPath, {
+    ok: false,
+    ingestionClass: 'durable_bounded',
+    error: 'durable_bounded:path_not_contained',
+  });
+});
+
 test('durable_bounded requires the body it promises', () => {
   assert.deepEqual(admitIngestion(durable({ body: undefined })), {
     ok: false, ingestionClass: 'durable_bounded', error: 'durable_bounded:body_required',

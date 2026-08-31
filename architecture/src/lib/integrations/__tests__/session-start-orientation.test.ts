@@ -473,12 +473,65 @@ test('parseOrientationCliArgs supports fixed argv and env fallback, rejecting ma
   if (!res4.ok) assert.equal(res4.reason, 'missing_flag_value');
 });
 
-test('CLI: non-SessionStart emits empty string and exit 0', () => {
+test('CLI: non-orientation hook emits empty string and exit 0', () => {
   const nonSessionInput = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Edit' });
   const res = runSessionStartOrientationCli(nonSessionInput, ['--nous-root', '/tmp', '--project-slug', 'hermes']);
   assert.equal(res.exitCode, 0);
   assert.equal(res.stdout, '');
   assert.equal(res.stderr, '');
+});
+
+test('CLI: UserPromptSubmit injects the precomputed bounded orientation without retaining the prompt', () => {
+  withTempNousDir((testDir) => {
+    const viewsDir = join(testDir, 'projects', 'hermes', 'views', 'orientation');
+    mkdirSync(viewsDir, { recursive: true });
+
+    const mdContent = '# Prompt orientation\n\nNext safe action: continue';
+    const manifest = makeValidManifest({
+      markdownDigest: sha256(Buffer.from(mdContent, 'utf8')),
+      projectSlug: 'hermes',
+    });
+    writeFileSync(join(viewsDir, 'current.json'), JSON.stringify(manifest), 'utf8');
+    writeFileSync(join(viewsDir, 'current.md'), mdContent, 'utf8');
+
+    const privatePrompt = 'PRIVATE_PROMPT_MUST_NOT_BE_RETAINED';
+    const input = JSON.stringify({
+      hook_event_name: 'UserPromptSubmit',
+      session_id: 's1',
+      prompt: privatePrompt,
+    });
+    const res = runSessionStartOrientationCli(
+      input,
+      ['--nous-root', testDir, '--project-slug', 'hermes'],
+    );
+
+    assert.equal(res.exitCode, 0);
+    assert.deepEqual(JSON.parse(res.stdout), {
+      hookSpecificOutput: {
+        hookEventName: 'UserPromptSubmit',
+        additionalContext: mdContent,
+      },
+    });
+    assert.doesNotMatch(res.stdout, new RegExp(privatePrompt));
+  });
+});
+
+test('CLI: UserPromptSubmit arg failure preserves the firing hook event in safe fallback', () => {
+  const input = JSON.stringify({
+    hook_event_name: 'UserPromptSubmit',
+    session_id: 's1',
+    prompt: 'PRIVATE_PROMPT_MUST_NOT_BE_RETAINED',
+  });
+  const res = runSessionStartOrientationCli(input, ['--unknown']);
+  assert.equal(res.exitCode, 0);
+  assert.deepEqual(JSON.parse(res.stdout), {
+    hookSpecificOutput: {
+      hookEventName: 'UserPromptSubmit',
+      additionalContext:
+        'orientation_unknown_argument: mutation authority not established, inspect live repository/lifecycle authority before mutation;',
+    },
+  });
+  assert.doesNotMatch(res.stdout, /PRIVATE_PROMPT_MUST_NOT_BE_RETAINED/);
 });
 
 test('CLI: malformed stdin emits safe fallback SessionStart context with exit 0', () => {

@@ -2,8 +2,8 @@
   "mcpServers": {
     "nous": {
       "type": "stdio",
-      "command": "npx",
-      "args": ["tsx", "architecture/src/mcp-server.ts"],
+      "command": "node",
+      "args": ["--env-file=.env", "--import", "tsx", "architecture/src/mcp-server.ts"],
       "env": {
         "NOUS_PROJECT_ROOT": ".",
         "NOUS_PROJECT_SLUG": "nous",
