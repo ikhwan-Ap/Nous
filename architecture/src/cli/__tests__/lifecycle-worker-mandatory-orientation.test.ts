@@ -74,6 +74,7 @@ function deps(
     projectEvidencePublication: unused as never,
     projectEvidenceRecovery: unused as never,
     projectKnowledge: unused as never,
+    projectKnowledgePublication: unused as never,
     projectKnowledgeReconciliation: unused as never,
     projectOrientation: (async (input: Record<string, unknown>) => {
       calls.push({ lane: 'orientation_projection', input });
