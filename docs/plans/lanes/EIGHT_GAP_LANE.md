@@ -29,7 +29,7 @@ running the product — see “Premise corrections” below.
 | 3 | Relax capsule hint node-ID grammar | #554 | **Withdrawn — premise false** |
 | 4 | Compiled-context cache janitor lane | #555 | Open, unblocked |
 | 5 | Live sources for `ratified` / `verified` | #558 | Open, source identified |
-| 6 | Graphify cursor settled watermark | #556 | In progress |
+| 6 | Graphify cursor settled watermark | #556 | **Closed** |
 | 7 | Durable slug → lifecycle-ID mapping | #557 | Open, unblocked |
 | 8 | Fix the bugs | — | #556 is one; others fold into 1–7 |
 
@@ -117,7 +117,7 @@ The user's correction stands: **the source already exists.** `projects/` holds
 structure under `projects/<slug>/nous-workspace/`. Read that corpus before
 writing any emitter — do not invent a producer.
 
-## 6 — Graphify cursor settled watermark (in progress)
+## 6 — Graphify cursor settled watermark (closed)
 
 G2 (`graphify-schedule-worker.ts`) and G3 (`graphify-publication-worker.ts`)
 both select `e.id > cursor` with no watermark, and G3 advances the cursor on
@@ -136,6 +136,36 @@ Fix: reuse `WATERMARK_CURSOR_SELECT_SQL`, `WATERMARK_PROBE_SELECT_SQL`,
 `watermarkDrained`, and `planWatermarkConsumption` rather than writing a fourth
 definition of “settled”. Forward-only migration adds the column pair to
 `graphify_build_state`.
+
+Closed by `6b38918`. G2 is the sole observer; G3 reads the stored bound only.
+If both observed they would coalesce different pages, derive different source
+fingerprints, and G3 would refuse every receipt as stale — and since G3 cannot
+run without a G2 receipt, one observer costs no liveness.
+
+Live evidence on the disposable acceptance cluster
+(`graphify-cursor-visibility.acceptance.test.ts`, two cases):
+
+| Check | Result |
+|---|---|
+| RED, worker change stashed | cursor advanced to **805**, past in-flight **804** |
+| GREEN, safety | cursor held below the in-flight id, before and after its commit |
+| GREEN, liveness | cursor still reaches a committed settled event — the barrier is not a starved lane |
+| graphify fake-DB suites | back to the pre-existing 1-failure baseline (`graphify-capsule-hints` #7, unrelated, confirmed by stash) |
+| `tsc --noEmit -p tsconfig.architecture.json` | clean |
+
+The liveness case is load-bearing: a lane that consumed nothing would satisfy
+the safety assertion trivially. It takes two passes by construction — observe a
+watermark, then consume up to it once settled — which is the same
+observe-then-consume shape the other three watermarked lanes have.
+
+Two fixture traps worth remembering, both caught while doing this:
+- A `host:file:changed` payload without a valid sha256 digest is *malformed* to
+  the coalescer, which routes the page down the **quarantine** branch — and that
+  branch advances the cursor by design. The first RED passed for that reason
+  rather than the real one. Fixtures now carry a real digest.
+- The overflow fixture read the LIMIT as “the last bound parameter”. The barrier
+  appends its `consumeTo` bound after it, so that shortcut broke; it now reads
+  the `LIMIT $n` placeholder positionally.
 
 ## 7 — Durable slug → lifecycle-ID mapping (open)
 
