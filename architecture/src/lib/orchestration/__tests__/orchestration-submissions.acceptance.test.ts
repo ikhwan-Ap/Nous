@@ -244,13 +244,25 @@ test('real PostgreSQL: register to resolve to submit persists one durable task e
 
     const durable = await observer.query(
       `SELECT id, event_type, event_class, project_id, run_id, task_id, generation, payload
-         FROM nous_events WHERE project_id = $1 AND run_id = $2`,
+         FROM nous_events WHERE project_id = $1 AND run_id = $2
+         ORDER BY id`,
       [id.projectId, id.runId],
     );
-    assert.equal(durable.rows.length, 1, 'exactly one durable lifecycle task event');
-    assert.equal(durable.rows[0].event_type, 'lifecycle:task:updated');
-    assert.equal(durable.rows[0].task_id, id.taskId);
-    assert.equal(Number(durable.rows[0].generation), 1);
+    // Two events, and the pair is the point: registration announces the task
+    // going live and the submission announces it finishing. Before the started
+    // producer existed a task was only ever unborn or terminal, which is why
+    // task authority could never resolve for live work.
+    assert.equal(durable.rows.length, 2, 'a dispatched-then-completed task is two durable events');
+    assert.deepEqual(
+      durable.rows.map((row) => row.payload.status),
+      ['started', 'completed'],
+    );
+    assert.equal(durable.rows.every((row) => row.event_type === 'lifecycle:task:updated'), true);
+    assert.equal(durable.rows.every((row) => row.task_id === id.taskId), true);
+    assert.equal(durable.rows.every((row) => Number(row.generation) === 1), true);
+    // The start carries only bounded identity — the same containment the result
+    // event is held to.
+    assert.equal(/prompt|transcript|stdout|stderr|secret/i.test(JSON.stringify(durable.rows[0].payload)), false);
 
     // Coordinator liveness may move while the logical task result does not. Release
     // and reacquire the SAME run/generation lease so the retry must carry the new
@@ -287,7 +299,7 @@ test('real PostgreSQL: register to resolve to submit persists one durable task e
       'SELECT COUNT(*)::int AS count FROM nous_events WHERE project_id = $1 AND run_id = $2',
       [id.projectId, id.runId],
     );
-    assert.equal(afterRetry.rows[0].count, 1, 'exact retry must not duplicate durable state');
+    assert.equal(afterRetry.rows[0].count, 2, 'exact retry must not duplicate durable state');
 
     // Host prompts stay host-owned: only digests reach PostgreSQL.
     const stored = await observer.query(
@@ -431,8 +443,11 @@ test('real PostgreSQL: the admitted task context fences every result append', { 
     if (unknownTask.ok) return;
     assert.equal(unknownTask.status, 'failed');
 
+    // Registration legitimately announced this task going live, so "nothing
+    // persisted" is scoped to RESULT events: a fenced result must add none.
     const rejected = await observer.query(
-      'SELECT COUNT(*)::int AS count FROM nous_events WHERE project_id = $1',
+      `SELECT COUNT(*)::int AS count FROM nous_events
+        WHERE project_id = $1 AND payload->>'status' <> 'started'`,
       [id.projectId],
     );
     assert.equal(rejected.rows[0].count, 0, 'a fenced result must persist nothing');
@@ -446,7 +461,8 @@ test('real PostgreSQL: the admitted task context fences every result append', { 
     assert.deepEqual(retry, { ok: true, status: 'deduped', eventIds: accepted.eventIds });
 
     const durable = await observer.query(
-      'SELECT payload FROM nous_events WHERE project_id = $1',
+      `SELECT payload FROM nous_events
+        WHERE project_id = $1 AND payload->>'status' <> 'started'`,
       [id.projectId],
     );
     assert.equal(durable.rows.length, 1, 'exact retry must not duplicate durable state');
@@ -558,9 +574,12 @@ test('real PostgreSQL: a superseded generation and a stale lease epoch are rejec
     }), { ok: false, status: 'failed', error: 'submission_authority_changed' });
 
     const events = await observer.query(
-      'SELECT COUNT(*)::int AS count FROM nous_events WHERE project_id = $1',
+      `SELECT COUNT(*)::int AS count FROM nous_events
+        WHERE project_id = $1 AND payload->>'status' <> 'started'`,
       [id.projectId],
     );
+    // Both registrations announced their own dispatch; the claim under test is
+    // that a REJECTED authority appends no result event.
     assert.equal(events.rows[0].count, 0, 'rejected authority must mutate no events');
 
     // The stale run is no longer submittable through the public entry point.
@@ -1354,8 +1373,11 @@ test('real PostgreSQL: another project cannot resolve or submit against this aut
     }, { resolveActiveSubmission: resolve, appendEventsAtomically: append });
     assert.deepEqual(foreignSubmit, { ok: false, status: 'failed', error: 'submission_not_found' });
 
+    // Each project's own registration announced its own dispatch; what must
+    // never appear is a RESULT event from the cross-project attempt.
     const leaked = await observer.query(
-      'SELECT COUNT(*)::int AS count FROM nous_events WHERE project_id = ANY($1::text[])',
+      `SELECT COUNT(*)::int AS count FROM nous_events
+        WHERE project_id = ANY($1::text[]) AND payload->>'status' <> 'started'`,
       [[id.projectId, other.projectId]],
     );
     assert.equal(leaked.rows[0].count, 0, 'cross-project attempts must persist nothing');
@@ -1436,9 +1458,13 @@ test('real PostgreSQL: a failed event rolls the whole submission batch back with
     assert.equal(failed.failedTaskId, secondTaskId);
 
     const rows = await observer.query(
-      'SELECT COUNT(*)::int AS count FROM nous_events WHERE project_id = $1',
+      `SELECT COUNT(*)::int AS count FROM nous_events
+        WHERE project_id = $1 AND payload->>'status' <> 'started'`,
       [id.projectId],
     );
+    // Scoped past the dispatch announcements, which committed with their own
+    // transaction: what must not survive is the first RESULT event of the batch
+    // the oversized payload aborted.
     assert.equal(rows.rows[0].count, 0, 'the first event must be rolled back with the batch');
 
     // The submission row itself must be byte-identical across the failed batch:

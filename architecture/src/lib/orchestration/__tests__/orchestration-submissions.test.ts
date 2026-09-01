@@ -202,6 +202,11 @@ test('submission registration persists only host-derived canonical execution met
       if (sql.includes('INSERT INTO orchestration_submissions')) {
         return { rows: [{ lease_epoch: 1, lease_expires_at: '2026-08-16T12:05:00.000Z' }] };
       }
+      // Registration now announces each dispatch on this same transaction, so
+      // the ledger append must return an id the way a live one does. Returning
+      // no row is how a REJECTED append looks, and that must abort the
+      // registration rather than commit a silent dispatch.
+      if (sql.includes('INSERT INTO nous_events')) return { rows: [{ id: '1' }] };
       return { rows: [] };
     },
   };
@@ -260,6 +265,7 @@ test('registration writes the maximum task batch in one bounded statement', asyn
         if (sql.includes('INSERT INTO orchestration_submissions')) {
           return { rows: [{ lease_epoch: 1, lease_expires_at: '2026-08-16T12:05:00.000Z' }] };
         }
+        if (sql.includes('INSERT INTO nous_events')) return { rows: [{ id: '1' }] };
         return { rows: [] };
       },
     },
@@ -473,6 +479,7 @@ test('registration validates receipt then atomically supersedes the active run',
           }],
         };
       }
+      if (sql.includes('INSERT INTO nous_events')) return { rows: [{ id: '1' }] };
       return { rows: [] };
     },
   };
@@ -502,6 +509,10 @@ test('registration validates receipt then atomically supersedes the active run',
     'UPDATE orchestration_submissions SET',
     'INSERT INTO orchestration_submissions',
     'INSERT INTO orchestration_executions',
+    // The dispatch announcement lands on this same transaction, BEFORE COMMIT:
+    // appended after, a crash between the two would leave dispatched work that
+    // no consumer ever sees as running.
+    'INSERT INTO nous_events',
     'COMMIT',
   ]);
   const insert = calls.find(({ sql }) => sql.includes('INSERT INTO orchestration_submissions'));
@@ -1257,6 +1268,7 @@ test('registered authority drives submit_result without persisting host prompts'
           capsule_generation: 1, dependency_digest: 'b'.repeat(64),
         }] };
       }
+      if (sql.includes('INSERT INTO nous_events')) return { rows: [{ id: '1' }] };
       return { rows: [] };
     },
   };

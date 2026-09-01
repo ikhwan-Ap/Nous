@@ -9,6 +9,7 @@ import {
   type HostDispatchReceipt,
 } from '../orchestration/host-dispatch-receipt.js';
 import type { SubmitResultDependencies } from '../orchestration/submit-result.js';
+import { emitTaskStartedEvents } from '../orchestration/task-started-emit.js';
 import { appendNousEvent, withNousEventClient } from '../events/store.js';
 
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
@@ -776,6 +777,36 @@ export async function registerActiveSubmission(
           executions.map((execution) => execution.dependencyDigest),
         ],
       );
+      // Announce the dispatch on the SAME open transaction as the executions
+      // insert. Until this, `orchestration_executions` held the only record
+      // that a task had gone live, so `lifecycle:task:updated` was only ever
+      // written with a terminal status by `submitOrchestrationResult` — five
+      // consumers read `started` off the projection and nothing produced it.
+      // Appended after COMMIT, a crash between the two would leave dispatched
+      // work no consumer ever sees as running, so an append failure aborts the
+      // registration rather than being swallowed.
+      const started = await emitTaskStartedEvents(
+        executions.map((execution) => ({
+          projectId: record.projectId,
+          planId: record.planId,
+          planVersion: record.planVersion,
+          runId: record.runId,
+          generation,
+          taskId: execution.taskId,
+          capsuleId: execution.capsuleId,
+          capsuleDigest: execution.capsuleDigest,
+          capsuleGeneration: execution.capsuleGeneration,
+          dependencyDigest: execution.dependencyDigest,
+          occurredAt: new Date().toISOString(),
+        })),
+        {
+          append: (envelope) => appendNousEvent(envelope, {
+            databaseUrl: opts.databaseUrl,
+            client,
+          }),
+        },
+      );
+      if (!started.ok) throw new Error(started.error);
       await client.query('COMMIT');
       return {
         status: 'registered' as const,
