@@ -80,7 +80,7 @@ exercised with empty input.
 Gap 5's ratification producer fills `decision_authority_store`, which is exactly
 the table the resolver's `decision` branch reads
 (`graph-authority-resolver.ts:73-82`). Reading that and declaring the blocker
-gone would have been a claim, so it was executed instead — commit `08db8a6`,
+gone would have been a claim, so it was executed instead — commit `bc89a67`,
 suite `graph-annotation-authority.acceptance.test.ts`, 4/4 on live PostgreSQL:
 
 | Step | Result |
