@@ -10,6 +10,7 @@ import {
   type CompiledTaskContext,
   type TaskContextLimits,
 } from './task-context-compiler.js';
+import type { TaskRecordInput } from './task-context-limits.js';
 
 /**
  * PROVENANCE for the compiled-context cache key.
@@ -113,6 +114,11 @@ export const COMPILED_CONTEXT_CACHE_KEY_INPUT_SOURCES: readonly CompiledContextC
       symbol: 'compiled-context-cache-inputs.ts:canonicalTaskLimitsProfile',
     },
     {
+      // Post-compile this is the SELECTED record set; pre-compile it is the
+      // candidate set the compiler was offered. Both are compiler inputs or
+      // outputs rather than anything this module invents — see
+      // `deriveTaskCandidateCacheKeyInputs` for why the read path must use the
+      // candidates.
       field: 'manifest',
       origin: 'compiler_output',
       symbol: 'task-context-compiler.ts:CompiledTaskContext.records',
@@ -180,6 +186,23 @@ export function canonicalTaskLimitsProfile(limits: TaskContextLimits): string {
 
 export type CompiledContextCacheKeyBinding = { bindingGeneration: number };
 
+/**
+ * Everything needed to key a task compile BEFORE it runs.
+ *
+ * `candidates` are the records offered to the compiler, not the ones it will
+ * select. `capsuleId` and `dependencyDigest` are deliberately absent: the key
+ * schema does not hash them, and including them here would imply they do.
+ */
+export type TaskCandidateCacheKeyInput = {
+  projectId: string;
+  taskId: string;
+  capsuleGeneration: number;
+  sourceStateDigest: string;
+  candidates: readonly TaskRecordInput[];
+  limits: TaskContextLimits;
+  bindingGeneration: number;
+};
+
 export type CompiledContextCacheKeyInputsResult =
   | { ok: true; value: CompiledContextCacheKeyInput }
   | { ok: false; gaps: readonly string[] };
@@ -230,6 +253,70 @@ export function deriveTaskCacheKeyInputs(
       compilerVersion: TASK_CONTEXT_COMPILER_VERSION,
       rendererVersion: TASK_CONTEXT_RENDERER_VERSION,
       limitsProfile: canonicalTaskLimitsProfile(compiled.limits),
+    },
+  };
+}
+
+/**
+ * Key a task compile from what is known BEFORE it runs.
+ *
+ * `deriveTaskCacheKeyInputs` above reads a finished compile, so it can only key
+ * a WRITE. The cache's read path needs the key first — resolve authority,
+ * derive key, try L1/L2, compile only on a miss — so it needs a derivation that
+ * never looks at the compiler's output. This is that derivation.
+ *
+ * The manifest here is the CANDIDATE set, not the selected one, and that is the
+ * substantive difference rather than a convenience:
+ *
+ *   - Keying on selected records would make the key depend on the compile it is
+ *     supposed to precede. Under a budget that drops records the pre-compile
+ *     key and the post-compile key genuinely differ, so the row written after a
+ *     miss could never satisfy the read that caused it — a cache that stores
+ *     faithfully and never hits.
+ *   - Keying on selected records is also unsound. `CompiledTaskContext` carries
+ *     `consideredCount` and the `dropped*` counts in its payload, and the key
+ *     schema hashes none of them; two candidate sets that select identically
+ *     would then share a key while compiling to different bytes, which the
+ *     cache correctly reports as `deterministic_compilation_conflict` forever.
+ *
+ * Candidates plus limits are sound because `compileTaskContext` is pure: given
+ * the same identity, the same candidate records, and the same budget, it emits
+ * the same bytes. Both halves of that determinant are in the key.
+ *
+ * Still no default for `bindingGeneration` — the same refusal, for the same
+ * reason, as the compiled-output derivation.
+ */
+export function deriveTaskCandidateCacheKeyInputs(
+  input: TaskCandidateCacheKeyInput,
+): CompiledContextCacheKeyInputsResult {
+  if (!input || typeof input !== 'object' || !isGeneration(input.bindingGeneration)) {
+    return { ok: false, gaps: ['bindingGeneration'] };
+  }
+  if (!Array.isArray(input.candidates)) return { ok: false, gaps: ['candidates'] };
+  if (!input.limits || typeof input.limits !== 'object') return { ok: false, gaps: ['limits'] };
+
+  const manifest: CompiledContextManifestEntry[] = input.candidates.map((record) => ({
+    recordId: record.recordId,
+    version: record.version,
+    digest: record.digest,
+    // Copied, not aliased: the key module sorts reasons, and it must never sort
+    // an array a caller still owns.
+    inclusionReasons: [...record.inclusionReasons],
+  }));
+
+  return {
+    ok: true,
+    value: {
+      projectId: input.projectId,
+      bindingGeneration: input.bindingGeneration,
+      purpose: TASK_CONTEXT_PURPOSE,
+      scopeId: input.taskId,
+      capsuleGeneration: input.capsuleGeneration,
+      sourceStateDigest: input.sourceStateDigest,
+      manifest,
+      compilerVersion: TASK_CONTEXT_COMPILER_VERSION,
+      rendererVersion: TASK_CONTEXT_RENDERER_VERSION,
+      limitsProfile: canonicalTaskLimitsProfile(input.limits),
     },
   };
 }
