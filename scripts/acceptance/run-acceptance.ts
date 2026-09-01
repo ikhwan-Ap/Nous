@@ -107,6 +107,13 @@ export const POSTGRES_SUITES = [
   // Distinct from the sibling job-persistence suite, which proves the lease and
   // cursor fencing but never exercises a producer or the anti-join selection.
   'architecture/src/lib/knowledge/__tests__/knowledge-eligible-event.acceptance.test.ts',
+  // The E3 PRODUCTION SEAM at the same transaction boundary: admitting a
+  // binding announces `lifecycle:evidence:verified`, a type that had two
+  // consumers and no producer until task 558. Registered separately from the
+  // K1 suite because the claim is different — not that work is enqueued, but
+  // that the milestone worker, dormant for this type, actually writes a
+  // milestone naming the binding.
+  'architecture/src/lib/evidence/__tests__/evidence-verified-event.acceptance.test.ts',
   // K3-A canonical identity and immutable versions: the durable record/statement
   // surface the K2 capsule provenance feeds. It is the only suite that drives a
   // real lease TAKEOVER through to admission, so it is the only place the

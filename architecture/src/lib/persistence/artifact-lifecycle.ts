@@ -23,6 +23,8 @@ import {
 } from '../lifecycle/contracts.js';
 import type { EventPersistResult } from '../events/types.js';
 import { emitKnowledgeEligibleEvent } from '../knowledge/eligible-emit.js';
+import { emitEvidenceVerifiedEvent } from '../evidence/evidence-verified-emit.js';
+import { admitEvidence } from '../evidence/evidence-authority.js';
 import {
   persistRunReceipt,
   assertRunReceiptIdentity,
@@ -616,6 +618,32 @@ export async function promoteVerifiedArtifact(
         { append: (envelope) => appendNousEvent(envelope, { client: bindingClient }) },
       );
       if (!eligible.ok) throw new Error(eligible.error);
+      // E3 seam: announce that this binding was ADMITTED — the fact
+      // `admitEvidence` established and `evidence_binding_events` recorded in
+      // its own private table, which nothing outside this module could observe.
+      // Emitted on the same open client as the admission, so a crash cannot
+      // leave verified evidence that no consumer ever hears about.
+      //
+      // `anchorOutcome` is read back from the same grader the binding was
+      // admitted through rather than re-derived here: a second derivation is a
+      // second implementation, and the two could disagree without anything
+      // noticing.
+      const graded = admitEvidence(input.evidenceBinding.authority);
+      if (!graded.ok) throw new EvidenceBindingConflictError('evidence_admission_revalidation_failed');
+      const verified = await emitEvidenceVerifiedEvent(
+        {
+          projectId: input.projectId,
+          evidenceBindingId: binding.id,
+          claimId: input.evidenceBinding.claimId,
+          criterionId: input.evidenceBinding.criterionId,
+          proofRole: input.evidenceBinding.proofRole,
+          tier: input.evidenceBinding.authority.tier,
+          anchorOutcome: graded.anchorOutcome,
+          occurredAt,
+        },
+        { append: (envelope) => appendNousEvent(envelope, { client: bindingClient }) },
+      );
+      if (!verified.ok) throw new Error(verified.error);
     }
     const receipt = await persistRunReceipt(client, receiptInput);
     if (!receipt.ok) {
