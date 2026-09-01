@@ -117,6 +117,32 @@ The user's correction stands: **the source already exists.** `projects/` holds
 structure under `projects/<slug>/nous-workspace/`. Read that corpus before
 writing any emitter — do not invent a producer.
 
+### Premise: measured, and the two halves differ
+
+The audit treated the two event types as one gap. They are not:
+
+| Probe | Result |
+|---|---|
+| `lifecycle:decision:ratified` in ledger | **13 rows** — the type is emitted |
+| …by source / project | ALL from `k3b-test`, `k3p-test`, `k3r-test`, `pm-controller`, every one against a **fixture** project (`k3b-e5-…`, `k4ov-authority-…`) |
+| …for the real `nous` project | **0** |
+| `lifecycle:evidence:verified` anywhere | **0 rows** — never emitted, by anything |
+| `decision_authority_store` rows | 17 |
+| `lifecycle:` types actually in the ledger | `artifact:promoted` 145, `decision:ratified` 13, `main_resume:published` 2 |
+
+So `ratified` has a WRITE PATH that tests exercise but no production caller,
+while `verified` has neither. Those need different work and should not be
+planned as one item. `lifecycle:artifact:promoted` (145 rows) is the shape to
+copy: `promoteVerifiedArtifact` writes the registry row, run receipt, evidence
+binding, and the event in ONE transaction — which is exactly why
+`host-event-projector.ts` can list it as worker-owned and merely advance the
+cursor past it.
+
+Corpus sizes, for scoping the reader: `my-monorepo` 1,226 md, `hermes` 304,
+`isic` 26, `fraud-report-system` 14, `inahrsregistry` 8, `nous` 4, rest ≤3.
+The bulk is one project, so a reader must be bounded per project rather than
+per corpus.
+
 ## 6 — Graphify cursor settled watermark (closed)
 
 G2 (`graphify-schedule-worker.ts`) and G3 (`graphify-publication-worker.ts`)
