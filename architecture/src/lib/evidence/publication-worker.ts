@@ -54,6 +54,7 @@
  */
 
 import { withNousEventClient } from '../events/store.js';
+import { resolveProjectUuid as resolveSharedProjectUuid } from '../lifecycle/project-identity.js';
 import { listUnfinalizedPage, listUnfinalizedStrict } from './publication-persistence.js';
 import {
   EVIDENCE_RECOVERY_MAX_BATCH,
@@ -106,15 +107,21 @@ async function resolveProjectUuid(
   projectId: string,
   projectSlug: string,
 ): Promise<string | null> {
-  if (UUID_RE.test(projectId)) return projectId;
-  // Only ever the registered slug is trusted as a lookup key. `projectId` is
-  // consulted first because the CLI passes the slug in that position, but a
-  // value that is not a valid slug is never sent to the database.
+  // Delegates to the shared resolver (task 557) rather than re-issuing the
+  // lookup: seventeen call sites across the tree had grown their own copy of
+  // `SELECT id FROM projects WHERE slug = $1`, each with its own failure
+  // handling, and that divergence is what let the same false-idle bug be
+  // diagnosed twice in two modules. Shape-checking, read-only behaviour, and
+  // fail-closed semantics now live in one tested place.
+  //
+  // The two-candidate loop stays here because it is this lane's own calling
+  // convention, not a property of resolution: the CLI passes the slug in the
+  // `projectId` position, so that value is tried first and the explicit slug
+  // second. `resolveProjectUuid` refuses malformed input without querying, so
+  // an unusable first candidate costs nothing.
   for (const candidate of [projectId, projectSlug]) {
-    if (typeof candidate !== 'string' || !SLUG_RE.test(candidate)) continue;
-    const found = await client.query('SELECT id FROM projects WHERE slug = $1 LIMIT 1', [candidate]);
-    const id = found.rows?.[0]?.id;
-    if (typeof id === 'string' && UUID_RE.test(id)) return id;
+    const resolved = await resolveSharedProjectUuid(candidate, client);
+    if (resolved) return resolved;
   }
   return null;
 }
