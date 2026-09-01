@@ -28,7 +28,7 @@ running the product — see “Premise corrections” below.
 | 2 | Graphify hints → K5, and create annotations | #553 | **Blocked upstream** |
 | 3 | Relax capsule hint node-ID grammar | #554 | **Withdrawn — premise false** |
 | 4 | Compiled-context cache janitor lane | #555 | **Blocked upstream** — cache has no writer |
-| 5 | Live sources for `ratified` / `verified` | #558 | Open — **two different problems**, see below |
+| 5 | Live sources for `ratified` / `verified` | #558 | **Blocked on a design decision** — corpus premise measured false; needs a PM ratification surface |
 | 6 | Graphify cursor settled watermark | #556 | **Closed** |
 | 7 | Durable slug → lifecycle-ID mapping | #557 | **Closed** — resolver + drift guard; remaining sites audited, no unmeasured bug |
 | 8 | Fix the bugs | — | #556 and #557 were the two real ones; 3 and 4 were not bugs |
