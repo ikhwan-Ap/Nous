@@ -79,6 +79,11 @@ export const POSTGRES_SUITES = [
   // halves of one path — that suite proved the consumer against hand-authored
   // events while nothing in production wrote them.
   'architecture/src/lib/lifecycle/__tests__/decision-ratification.acceptance.test.ts',
+  // The first CONSUMER of that authority: Graphify annotations are admitted
+  // only against a live authority row, so this suite is RED before the
+  // ratification and GREEN after it, on the same input. Registered here
+  // because it depends on the producer above actually working.
+  'architecture/src/lib/lifecycle/__tests__/graph-annotation-authority.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/ledger-worker-visibility.acceptance.test.ts',
   'architecture/src/lib/knowledge/__tests__/knowledge-job-persistence.acceptance.test.ts',
   'architecture/src/lib/knowledge/__tests__/knowledge-capsule-identity.acceptance.test.ts',

@@ -25,10 +25,10 @@ running the product — see “Premise corrections” below.
 | # | Gap | Task | Status |
 |---|---|---|---|
 | 1 | K3 candidate→publication bridge | #552 | **Closed** |
-| 2 | Graphify hints → K5, and create annotations | #553 | **Blocked upstream** |
+| 2 | Graphify hints → K5, and create annotations | #553 | **Unblocked and proven** — admission RED/GREEN on live PostgreSQL; a production annotation producer is still absent |
 | 3 | Relax capsule hint node-ID grammar | #554 | **Withdrawn — premise false** |
 | 4 | Compiled-context cache janitor lane | #555 | **Blocked upstream** — cache has no writer |
-| 5 | Live sources for `ratified` / `verified` | #558 | **Blocked on a design decision** — corpus premise measured false; needs a PM ratification surface |
+| 5 | Live sources for `ratified` / `verified` | #558 | **`ratified` half closed** — producer + CLI + live acceptance; `verified` half still has no producer and no owner |
 | 6 | Graphify cursor settled watermark | #556 | **Closed** |
 | 7 | Durable slug → lifecycle-ID mapping | #557 | **Closed** — resolver + drift guard; remaining sites audited, no unmeasured bug |
 | 8 | Fix the bugs | — | #556 and #557 were the two real ones; 3 and 4 were not bugs |
@@ -51,7 +51,7 @@ Known live consequence: the lane returns `workUnits: 0` on `nous` because the
 `nous` chain is dry upstream, not because it is idempotent. That is gap 5 /
 #546, not a bridge defect.
 
-## 2 — Graphify hints → K5 (blocked upstream)
+## 2 — Graphify hints → K5 (unblocked and proven by execution)
 
 The audit called this two broken layers: `buildGraphifyCapsuleHints` has only
 test callers, and nothing creates a first annotation (G3 `reconcileCore` only
@@ -75,9 +75,39 @@ The graph itself is healthy: digest `07bf7841f34f…`, 1,574 nodes, published
 annotations. Writing it now would mean shipping a lane that can only ever be
 exercised with empty input.
 
-Unblocks when gap 5 lands: `nous` currently emits only `host:*` events plus one
-`lifecycle:main_resume:published`, and no production emitter of
-`lifecycle:task:updated` exists.
+### Unblocked by gap 5, and proven rather than claimed
+
+Gap 5's ratification producer fills `decision_authority_store`, which is exactly
+the table the resolver's `decision` branch reads
+(`graph-authority-resolver.ts:73-82`). Reading that and declaring the blocker
+gone would have been a claim, so it was executed instead — commit `08db8a6`,
+suite `graph-annotation-authority.acceptance.test.ts`, 4/4 on live PostgreSQL:
+
+| Step | Result |
+|---|---|
+| RED — annotation citing `D-DEC-553` before ratification | refused, `GRA_AUTHORITY_UNRESOLVED`, 0 rows written |
+| ratify through the real CLI, drain the invalidation worker | authority row active |
+| GREEN — the identical annotation | admitted, `upserted: 1` |
+| the admitted annotation read as a capsule hint | one hint with its `graphDigest`/`nodeId`/`path` and a `graphify` fingerprint |
+| the same node outside the capsule read scope | withheld — live authority does not widen scope |
+| after supersession | the superseded ref stops resolving; no new annotation may cite it |
+
+The RED half is the load-bearing one: without it, a passing GREEN could mean the
+validator never gated on authority at all.
+
+**Fixture correction found by this run.** The first draft used a path-shaped
+node id and failed. Measured against the real published `nous` graph: node ids
+are underscore SYMBOL ids (`cli_audit_event_write`) and the path lives in a
+separate `source_file` field. The product was right and the fixture was wrong —
+and this independently re-confirms gap 3's withdrawal, since a real corpus id
+contains no character `NODE_ID_RE` rejects.
+
+### What remains open in this gap
+
+Admission is proven; **production annotation creation is still absent**. G3
+`reconcileCore` only copies or stales existing rows, and the only caller of
+`upsertAnnotations` outside tests is now this acceptance suite. A production
+producer is a separate piece of work and is not claimed here.
 
 ## 3 — Node-ID grammar (withdrawn, premise false)
 
