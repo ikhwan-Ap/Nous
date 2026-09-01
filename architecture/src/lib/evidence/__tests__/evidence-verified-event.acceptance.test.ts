@@ -227,6 +227,12 @@ async function setup(prefix: string): Promise<{
   return {
     suffix, projectId, projectSlug, observer, pool,
     cleanup: async () => {
+      // Rows are deliberately NOT deleted. An admitted binding writes to
+      // `evidence_binding_events`, which a BEFORE DELETE trigger rejects with
+      // `restrict_violation` — append-only is a product invariant, so a suite
+      // able to erase its own admissions would be proving the invariant false.
+      // The cluster is disposable (`local-pg.ts stop` removes the data
+      // directory); operator residue is cleared administratively, never here.
       await pool.end().catch(() => undefined);
       await observer.end().catch(() => undefined);
       rmSync(join(tmpdir(), `nous-evv-${suffix}`), { recursive: true, force: true });
