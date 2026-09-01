@@ -166,6 +166,12 @@ test('real PostgreSQL: a dispatched execution of the active submission resolves 
           capsuleDigest: 'a'.repeat(64),
           capsuleGeneration: 1,
           dependencyDigest: 'b'.repeat(64),
+          // The generation the REGISTRATION actually allocated, not a literal:
+          // this is what proves the resolver hands back the live binding rather
+          // than a number the test chose. It is deliberately compared against
+          // `registered.generation` so a schema or join change that silently
+          // returned the capsule generation instead would fail here.
+          bindingGeneration: registered.generation,
         },
         state: 'admitted',
       },
@@ -309,7 +315,19 @@ test('real PostgreSQL: a superseded generation is unreachable through the contro
       reason: 'unknown_execution',
     });
     // The current generation's execution remains controllable.
-    assert.equal((await resolve(id.projectId, secondExecutionId)).found, true);
+    const current = await resolve(id.projectId, secondExecutionId);
+    assert.equal(current.found, true);
+
+    // The whole point of keying the compiled-context cache on this number: a
+    // rebinding must MOVE it. `second.generation` is what the takeover actually
+    // allocated, and the resolver must report that, not the superseded one —
+    // otherwise a pre-rebinding compile and a post-rebinding compile would hash
+    // to the same key and the cache would serve context from a dead binding.
+    assert.equal(
+      current.found && current.execution.taskContextIdentity?.bindingGeneration,
+      second.generation,
+    );
+    assert.ok(second.generation > first.generation, 'a takeover must advance the generation');
   } finally {
     await close().finally(() => closeNousEventPool());
   }

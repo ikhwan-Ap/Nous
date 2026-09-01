@@ -9,7 +9,8 @@ export type ContractResult = { ok: true } | { ok: false; errors: ContractError[]
 const ok = (): ContractResult => ({ ok: true });
 const fail = (errors: ContractError[]): ContractResult => ({ ok: false, errors });
 export const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
-const POSTGRES_INTEGER_MAX = 2_147_483_647;
+/** Ceiling of a PostgreSQL `integer` column — the durable bound for generations. */
+export const POSTGRES_INTEGER_MAX = 2_147_483_647;
 const DIGEST_RE = /^[0-9a-f]{32,128}$/i;
 // Normalized (lowercase, separators stripped) so snake_case/camelCase host adapter spellings collapse.
 const RAW_KEY_PREFIXES = [
@@ -574,6 +575,15 @@ export type CanonicalHostExecution = {
     capsuleDigest: string;
     capsuleGeneration: number;
     dependencyDigest: string;
+    /**
+     * Generation of the submission binding this execution belongs to, read from
+     * `orchestration_executions.generation` under the active-submission join.
+     * Distinct from `capsuleGeneration`: the capsule can be recompiled within
+     * one binding, but a rebinding starts a new generation. The compiled-context
+     * cache keys on it, so it is optional only for legacy rows that predate the
+     * seam — never defaulted when a live row is available.
+     */
+    bindingGeneration?: number;
   };
   state: 'admitted' | 'running' | 'terminal';
 };

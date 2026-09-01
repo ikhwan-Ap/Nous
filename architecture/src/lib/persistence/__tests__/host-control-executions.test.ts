@@ -23,6 +23,9 @@ const storedRow = {
   capsule_digest: 'a'.repeat(64),
   capsule_generation: 1,
   dependency_digest: 'b'.repeat(64),
+  // The submission binding's generation, NOT the capsule's: the join pins it to
+  // the active submission, and the compiled-context cache keys on it.
+  generation: 1,
 };
 
 /**
@@ -103,6 +106,7 @@ test('resolves a dispatched execution of the active submission as admitted canon
         capsuleDigest: 'a'.repeat(64),
         capsuleGeneration: 1,
         dependencyDigest: 'b'.repeat(64),
+        bindingGeneration: 1,
       },
       state: 'admitted',
     },
@@ -123,6 +127,53 @@ test('resolves a dispatched execution of the active submission as admitted canon
     /\b(pid|native|host_url|command|cwd)\b/i,
     'the resolver SQL must not select or filter prohibited native host details',
   );
+});
+
+/**
+ * The compiled-context cache keys on a `bindingGeneration` that had no live
+ * producer anywhere in the tree, so `deriveTaskCacheKeyInputs` could never key a
+ * real compile. The value was never missing from the database — it is
+ * `orchestration_executions.generation`, which RESOLVE_SQL already JOINs on to
+ * pin the ACTIVE submission and then discarded.
+ *
+ * Surfacing it here rather than inventing it upstream is what keeps the key
+ * honest: the generation this seam returns is, by the join, the same generation
+ * whose submission is currently active. A defaulted or caller-supplied binding
+ * would silently merge pre- and post-rebinding compiles under one key.
+ */
+test('surfaces the active submission generation as the binding generation', async () => {
+  const captured: Captured[] = [];
+  const resolve = createCanonicalExecutionResolver({
+    sessionId: 'session-server-owned',
+    client: client([{ ...storedRow, generation: 7 }], captured),
+  });
+
+  const resolved = await resolve('nous', 'execution-1');
+  assert.equal(resolved.found, true);
+  assert.equal(
+    resolved.found && resolved.execution.taskContextIdentity?.bindingGeneration,
+    7,
+    'the generation the join already pinned must reach the caller',
+  );
+  // Read from the row, never recomputed or defaulted here.
+  assert.match(captured[0].sql, /e\.generation/, 'the column must actually be selected');
+});
+
+test('a row whose generation is missing or malformed is corrupt, not defaulted', async () => {
+  // A zero or absent generation would key every compile identically. The
+  // durable column is NOT NULL and submissions start at 1, so anything else is
+  // a corrupt row — refusing beats serving a cache key that means nothing.
+  for (const generation of [undefined, null, 0, -1, 1.5, '7', Number.MAX_SAFE_INTEGER]) {
+    const resolve = createCanonicalExecutionResolver({
+      sessionId: 'session-server-owned',
+      client: client([{ ...storedRow, generation }]),
+    });
+    assert.deepEqual(
+      await resolve('nous', 'execution-1'),
+      { found: false, reason: 'unknown_execution' },
+      `generation=${String(generation)} must not be admitted`,
+    );
+  }
 });
 
 test('binds project_id in SQL WHERE so another project cannot collide on execution_id', async () => {

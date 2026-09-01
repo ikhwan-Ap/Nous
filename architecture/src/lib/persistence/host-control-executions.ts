@@ -12,7 +12,7 @@
  * address, command, or cwd available to leak even by accident. Starting and
  * stopping remain the host adapter's job; Nous only proves identity.
  */
-import { ID_RE } from '../lifecycle/contracts.js';
+import { ID_RE, POSTGRES_INTEGER_MAX } from '../lifecycle/contracts.js';
 import { validateStoredExecutionIdentity } from './orchestration-submissions.js';
 import { withNousEventClient } from '../events/store.js';
 import type { CanonicalExecutionResolution } from '../integrations/host-control-adapter.js';
@@ -53,9 +53,22 @@ export type CanonicalExecutionResolverOptions = {
  * mistaken for it, while a foreign row still surfaces when it is the only one —
  * and the caller-side comparison below turns that into `cross_project`.
  */
+/**
+ * `e.generation` is the BINDING generation, and the join above is what makes it
+ * trustworthy: the row survives only when its generation equals the generation
+ * of the submission that is currently `active`. So the number returned here is
+ * not merely "a generation stored on the execution" — it is the generation whose
+ * binding is live right now.
+ *
+ * It is selected rather than recomputed because the compiled-context cache keys
+ * on it (`compiled-context-cache-inputs.ts:deriveTaskCacheKeyInputs`), and no
+ * task compiler emits it. A defaulted or caller-supplied binding would let a
+ * pre-rebinding compile and a post-rebinding compile share one key.
+ */
 const RESOLVE_SQL = `
   SELECT e.project_id, e.task_id, e.execution_id, e.parent_execution_id, e.state,
-         e.capsule_id, e.capsule_digest, e.capsule_generation, e.dependency_digest
+         e.capsule_id, e.capsule_digest, e.capsule_generation, e.dependency_digest,
+         e.generation
     FROM orchestration_executions e
     JOIN orchestration_submissions s
       ON s.project_id = e.project_id
@@ -110,6 +123,16 @@ export function createCanonicalExecutionResolver(
     // The persistence validator is the single authority on what a stored
     // identity row may look like; a row failing it is corrupt, not admitted.
     if (!validateStoredExecutionIdentity(identity).ok) return unknown;
+    // The binding generation is validated HERE rather than inside that
+    // validator: `generation` is a column of the row, not a member of the
+    // stored identity blob the validator owns, and its allow-list rejects
+    // unknown keys by design. Bounds match the durable column — a NOT NULL
+    // `integer` that submissions start at 1 — so anything else is a corrupt
+    // row rather than a value to be defaulted into a cache key.
+    const bindingGeneration = row.generation;
+    if (!Number.isSafeInteger(bindingGeneration)
+      || Number(bindingGeneration) < 1
+      || Number(bindingGeneration) > POSTGRES_INTEGER_MAX) return unknown;
     // Runtime validation above establishes these exact primitive shapes. Build a
     // typed copy rather than casting the untrusted row through the boundary.
     const validatedIdentity = {
@@ -137,6 +160,7 @@ export function createCanonicalExecutionResolver(
           capsuleDigest: validatedIdentity.capsuleDigest,
           capsuleGeneration: validatedIdentity.capsuleGeneration,
           dependencyDigest: validatedIdentity.dependencyDigest,
+          bindingGeneration: Number(bindingGeneration),
         },
         // `dispatched` is the only persisted state, and it means the host has
         // admitted the work. Live running/terminal state belongs to the host
