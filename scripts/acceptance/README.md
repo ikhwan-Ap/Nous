@@ -39,7 +39,7 @@ A `--suites` subset must name only built-in suites and include at least one Post
 | Class | What it proves | Count |
 | --- | --- | --- |
 | PostgreSQL | live connection to `127.0.0.1:55433/nous_acceptance` | 31 |
-| logic | fake client / mock pool, no database | 8 |
+| logic | fake client / mock pool, no database | 9 |
 
 `--print-suite-plan` lists both. PostgreSQL counts never include logic suites. An all-skipped PostgreSQL file (`node --test` exit 0) is not evidence: the run fails with `postgres_suites_skipped_not_evidence`. Logic-only `--suites` is refused with `postgres_suites_required`.
 
