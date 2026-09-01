@@ -73,6 +73,12 @@ export const POSTGRES_SUITES = [
   'architecture/src/lib/persistence/__tests__/artifact-run-receipt.acceptance.test.ts',
   'architecture/src/lib/persistence/__tests__/evidence-binding-promotion.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/decision-invalidation-visibility.acceptance.test.ts',
+  // The PRODUCER side of the same lane: a PM ratification typed at the CLI,
+  // through appendNousEvent, consumed by the invalidation worker, landing as an
+  // authority row. Registered beside the visibility suite because the two are
+  // halves of one path — that suite proved the consumer against hand-authored
+  // events while nothing in production wrote them.
+  'architecture/src/lib/lifecycle/__tests__/decision-ratification.acceptance.test.ts',
   'architecture/src/lib/lifecycle/__tests__/ledger-worker-visibility.acceptance.test.ts',
   'architecture/src/lib/knowledge/__tests__/knowledge-job-persistence.acceptance.test.ts',
   'architecture/src/lib/knowledge/__tests__/knowledge-capsule-identity.acceptance.test.ts',
