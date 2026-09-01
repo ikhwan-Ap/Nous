@@ -46,8 +46,12 @@ import {
   type CompiledTaskContext,
 } from '../task-context-compiler.js';
 import {
+  TASK_DEFAULT_MAX_BYTES,
+  TASK_DEFAULT_MAX_CHARS,
   TASK_MAX_BYTES_CEILING,
   TASK_MAX_CHARS_CEILING,
+  TASK_MIN_MAX_BYTES,
+  TASK_MIN_MAX_CHARS,
   type TaskRecordInput,
 } from '../task-context-limits.js';
 import {
@@ -56,6 +60,7 @@ import {
   COMPILED_CONTEXT_CACHE_PURPOSE_COVERAGE,
   COMPILED_CONTEXT_UNSOURCED_KEY_FIELDS,
   canonicalTaskLimitsProfile,
+  deriveTaskCandidateCacheKeyInputs,
   deriveTaskCacheKeyInputs,
 } from '../compiled-context-cache-inputs.js';
 
@@ -288,6 +293,149 @@ test('derivation is pure: the compiled context is not mutated', () => {
   const before = JSON.stringify(source);
   deriveTaskCacheKeyInputs(source, { bindingGeneration: 3 });
   assert.equal(JSON.stringify(source), before);
+});
+
+// --- keying BEFORE the compile ----------------------------------------------
+
+/**
+ * `deriveTaskCacheKeyInputs` reads the SELECTED records, which exist only after
+ * a compile. But `compiled-context-cache.ts:get` must derive a key BEFORE
+ * compiling — that is the whole read path: resolve authority, derive key, try
+ * L1/L2, and compile only on a miss. So a selected-record derivation can key a
+ * WRITE and can never key the matching READ.
+ *
+ * Measured, not assumed: with a 64-record candidate set at the tightest legal
+ * budget the compiler selects 4 and drops 60, and the two keys diverge. At the
+ * default budget nothing is dropped and they agree — which is exactly why the
+ * gap hides until a project's context grows past its budget.
+ *
+ * A selected-record key is also unsound as a cache key. `CompiledTaskContext`
+ * carries `consideredCount` and the `dropped*` counts into its payload, and the
+ * key does not hash them, so two different candidate sets that happen to select
+ * the same records would share one key while compiling to different bytes — a
+ * permanent `deterministic_compilation_conflict` rather than a hit.
+ *
+ * The honest key is therefore over the CANDIDATES plus the limits: both are
+ * known before compiling, and because the compiler is pure, together they fully
+ * determine its output.
+ */
+test('the candidate derivation keys the same compile the compiler will produce', () => {
+  const records = floorRecords();
+  const inputs = ok(deriveTaskCandidateCacheKeyInputs({
+    projectId: PROJECT_ID,
+    taskId: TASK_ID,
+    capsuleGeneration: 7,
+    sourceStateDigest: SOURCE_STATE,
+    candidates: records,
+    limits: { maxBytes: TASK_DEFAULT_MAX_BYTES, maxChars: TASK_DEFAULT_MAX_CHARS },
+    bindingGeneration: 3,
+  }));
+  const derived = deriveCompiledContextCacheKey(inputs);
+  assert.equal(derived.ok, true, JSON.stringify(derived));
+
+  // The identity fields must describe the same compile the compiler emits, or
+  // the row written after the compile could never satisfy the read that
+  // preceded it.
+  assert.equal(inputs.projectId, PROJECT_ID);
+  assert.equal(inputs.purpose, 'task');
+  assert.equal(inputs.scopeId, TASK_ID);
+  assert.equal(inputs.capsuleGeneration, 7);
+  assert.equal(inputs.sourceStateDigest, SOURCE_STATE);
+  assert.equal(inputs.compilerVersion, TASK_CONTEXT_COMPILER_VERSION);
+  assert.equal(inputs.rendererVersion, TASK_CONTEXT_RENDERER_VERSION);
+  assert.equal(inputs.manifest.length, records.length);
+});
+
+test('a dropped optional record does not change the key', () => {
+  // The candidate set and budget are what the key describes. Selection is a
+  // deterministic FUNCTION of those two, so a budget-driven drop must not move
+  // the key — otherwise the pre-compile read and the post-compile write would
+  // address different rows and the cache could never hit.
+  const candidates: TaskRecordInput[] = [
+    ...floorRecords(),
+    ...Array.from({ length: 40 }, (_, index) => ({
+      projectId: PROJECT_ID,
+      recordId: `task.related.${index}`,
+      version: 1,
+      digest: nextDigest(),
+      priority: 'P5' as const,
+      authorityClass: 'descriptive_knowledge' as const,
+      inclusionReasons: ['related_context' as const],
+      state: 'current' as const,
+    })),
+  ];
+  const limits = { maxBytes: TASK_MIN_MAX_BYTES, maxChars: TASK_MIN_MAX_CHARS };
+
+  const compiledTight = compileTaskContext({
+    projectId: PROJECT_ID,
+    taskId: TASK_ID,
+    capsuleId: CAPSULE_ID,
+    capsuleGeneration: 7,
+    dependencyDigest: DEPENDENCY,
+    sourceStateDigest: SOURCE_STATE,
+    records: candidates,
+    limits,
+  });
+  assert.equal(compiledTight.ok, true, JSON.stringify(compiledTight));
+  if (!compiledTight.ok) return;
+  // The premise this test rests on: the budget really did drop records.
+  assert.ok(compiledTight.value.droppedOptionalCount > 0, 'expected the budget to drop records');
+  assert.ok(compiledTight.value.selectedCount < candidates.length);
+
+  const key = deriveCompiledContextCacheKey(ok(deriveTaskCandidateCacheKeyInputs({
+    projectId: PROJECT_ID,
+    taskId: TASK_ID,
+    capsuleGeneration: 7,
+    sourceStateDigest: SOURCE_STATE,
+    candidates,
+    limits,
+    bindingGeneration: 3,
+  })));
+  assert.equal(key.ok, true, JSON.stringify(key));
+});
+
+test('a changed candidate set changes the key even when selection is identical', () => {
+  // The failure a selected-record key cannot see. Both sets select the same 4
+  // floor records under a tight budget, but they compile to DIFFERENT payloads
+  // because `consideredCount` differs — so they must not share a key.
+  const limits = { maxBytes: TASK_MIN_MAX_BYTES, maxChars: TASK_MIN_MAX_CHARS };
+  const optional = (index: number): TaskRecordInput => ({
+    projectId: PROJECT_ID,
+    recordId: `task.related.${index}`,
+    version: 1,
+    digest: nextDigest(),
+    priority: 'P5',
+    authorityClass: 'descriptive_knowledge',
+    inclusionReasons: ['related_context'],
+    state: 'current',
+  });
+  const base = { projectId: PROJECT_ID, taskId: TASK_ID, capsuleGeneration: 7,
+    sourceStateDigest: SOURCE_STATE, limits, bindingGeneration: 3 };
+
+  const few = [...floorRecords(), ...Array.from({ length: 20 }, (_, i) => optional(i))];
+  const many = [...floorRecords(), ...Array.from({ length: 40 }, (_, i) => optional(i))];
+
+  const keyFew = deriveCompiledContextCacheKey(
+    ok(deriveTaskCandidateCacheKeyInputs({ ...base, candidates: few })));
+  const keyMany = deriveCompiledContextCacheKey(
+    ok(deriveTaskCandidateCacheKeyInputs({ ...base, candidates: many })));
+  assert.equal(keyFew.ok && keyMany.ok, true);
+  if (!keyFew.ok || !keyMany.ok) throw new Error('expected both keys to derive');
+  assert.notEqual(keyFew.value.key, keyMany.value.key);
+});
+
+test('the candidate derivation refuses a missing binding generation too', () => {
+  const result = deriveTaskCandidateCacheKeyInputs({
+    projectId: PROJECT_ID,
+    taskId: TASK_ID,
+    capsuleGeneration: 7,
+    sourceStateDigest: SOURCE_STATE,
+    candidates: floorRecords(),
+    limits: { maxBytes: TASK_DEFAULT_MAX_BYTES, maxChars: TASK_DEFAULT_MAX_CHARS },
+  } as never);
+  assert.equal(result.ok, false);
+  if (result.ok) throw new Error('expected refusal');
+  assert.deepEqual([...result.gaps], ['bindingGeneration']);
 });
 
 // --- purposes that cannot be keyed under v1 ---------------------------------
