@@ -30,8 +30,8 @@ running the product — see “Premise corrections” below.
 | 4 | Compiled-context cache janitor lane | #555 | **Blocked upstream** — cache has no writer |
 | 5 | Live sources for `ratified` / `verified` | #558 | Open — **two different problems**, see below |
 | 6 | Graphify cursor settled watermark | #556 | **Closed** |
-| 7 | Durable slug → lifecycle-ID mapping | #557 | **Resolver landed**, converging callers |
-| 8 | Fix the bugs | — | #556 is one; others fold into 1–7 |
+| 7 | Durable slug → lifecycle-ID mapping | #557 | **Closed** — resolver + drift guard; remaining sites audited, no unmeasured bug |
+| 8 | Fix the bugs | — | #556 and #557 were the two real ones; 3 and 4 were not bugs |
 
 ## 1 — K3 candidate→publication bridge (closed)
 
