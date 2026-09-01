@@ -175,6 +175,50 @@ Corpus sizes, for scoping the reader: `my-monorepo` 1,226 md, `hermes` 304,
 The bulk is one project, so a reader must be bounded per project rather than
 per corpus.
 
+### The corpus cannot be the source for `ratified` — measured, premise false
+
+The authorizing message answered "nomor 5 tidak punya sumber hidup?" with *"di
+projects/ semua ada disiut md lengkap"*. That is the third premise to be checked
+against the corpus rather than assumed, and it does not hold for this half:
+
+| Probe | Result |
+|---|---|
+| corpus `.md` carrying a `X-DEC-000` decision id | **5 files**, all inside `my-monorepo` |
+| …with a parseable status/ratification marker (`Status:`, `State:`, `Ratified:`) | **0** |
+| shape of the decision text | free-form prose under `## Decision` / `**Authority:** PM decision` |
+| production emitter of `lifecycle:decision:ratified` anywhere in the tree | **0** — three consumers, no producer |
+| CLI or HTTP surface that ratifies a decision | **0** (`server.ts`, `cli/*` both clean) |
+
+So a corpus reader could only recover ratification by *interpreting* prose — and
+`lifecycle/invalidation.ts` states the governing rule in its own header:
+
+> LLM extraction stays candidate-only; only a ratified decision event
+> (`lifecycle:decision:ratified`, event_class DECISION_EVENT) activates authority.
+
+An LLM-backed corpus reader is therefore barred by contract from producing this
+event, and a deterministic reader has no marker to key on. **The missing piece is
+not an emitter — it is the human ratification act itself.** Nous has no surface
+through which the PM can ratify a decision, which is why the only 13 rows in the
+ledger are `*-test` sources against fixture projects.
+
+That makes the remaining work a design decision, not an implementation: what
+surface ratifies (CLI, MCP control, or workspace UI), and what it must capture
+(`decisionId`, `rationale`, optional `supersedes`, per the payload
+`milestone-worker.ts` and `decision-invalidation-worker.ts` already read).
+Flagged rather than guessed at, same as gap 4 step 1.
+
+### `evidence:verified` has no owner either — the comment naming one is wrong
+
+`host-event-projector.ts` lists the type as worker-owned and attributes it to
+"the evidence/binding lane". Measured: `lib/evidence/` contains **no reference to
+`nous_events` at all** — the lane emits nothing. The neighbouring entry for
+`lifecycle:artifact:promoted` is accurate (`promoteVerifiedArtifact` writes the
+registry row, receipt, binding, and event in one transaction, and
+`knowledge/accepted-checkpoint-producer.ts` calls it in production), which is
+what makes the `evidence:verified` line read as descriptive when it is
+aspirational. Worth correcting in place so the next reader does not go looking
+for a lane that was never built.
+
 ## 6 — Graphify cursor settled watermark (closed)
 
 G2 (`graphify-schedule-worker.ts`) and G3 (`graphify-publication-worker.ts`)

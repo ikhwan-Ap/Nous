@@ -197,8 +197,18 @@ export function validProjectedMainResume(value: unknown): value is ProjectedMain
  * projected state changes. That is not "ignore" — an event listed here has
  * already committed its authority elsewhere, atomically, so there is nothing
  * left for the projection state machine to derive:
- *   - `lifecycle:decision:ratified` — `decision_authority_store`
- *   - `lifecycle:evidence:verified` — the evidence/binding lane
+ *   - `lifecycle:decision:ratified` — `decision_authority_store`, written by
+ *     `../../lifecycle/decision-invalidation-worker.ts`. NOTE: that worker is a
+ *     consumer; the tree currently has NO production emitter of this type, so
+ *     membership here describes where the authority WOULD commit, not a path
+ *     any live event has taken. The 13 rows in the ledger are all `*-test`
+ *     sources against fixture projects.
+ *   - `lifecycle:evidence:verified` — no owner. This entry was written as
+ *     though the evidence/binding lane committed it, but `lib/evidence/` does
+ *     not reference `nous_events` anywhere and emits nothing; the type has
+ *     never been written by anything, in tests or otherwise. It stays listed
+ *     so a hand-written event cannot fail a batch closed, but do not read this
+ *     line as evidence that a lane exists.
  *   - `lifecycle:artifact:promoted` — `artifact_registry`
  *     (`lifecycle_state='promoted'`), the run receipt, and the evidence binding,
  *     all written in the same transaction as the event by
