@@ -276,15 +276,24 @@ than being hidden by the fix. Regression: publication worker 16/16,
 publication 30/30, persistence 4/4, authority 42/42, claim-anchor 76/76,
 identity resolver 6/6, grammar guard 3/3. Typecheck clean.
 
-### Remaining
+### Remaining — audited call site by call site, no bug left unmeasured
 
 First consumer converged (`evidence/publication-worker.ts` now delegates instead
-of keeping its private copy). The rest are not mechanical and must be read
-individually — the four `knowledge/*` workers already validate through
-`normalizeProjectSlug`, which is the registry authority, so they are *correct
-today* and converging them is a dedup, not a bug fix. That is why the grammar
-guard landed first: it proves the shared resolver admits exactly the same slug
-set the registry does, which is the precondition for touching them at all.
+of keeping its private copy). The other sixteen were then read individually
+rather than swept, because a mechanical replace would have been a refactor
+claiming to be a fix. Outcome:
+
+| Call site | Verdict |
+|---|---|
+| `knowledge/{eligible,publication-bridge,reconciliation}-worker.ts`, `knowledge/orientation-overview.ts` | **Correct today.** All four validate through `normalizeProjectSlug` — the registry authority — and check `UUID_RE` on the way out. Converging them is dedup, not a fix. |
+| `reporting/alerts.ts:83` | Builds `project_id = (SELECT id FROM projects WHERE slug = …)`. An unregistered slug makes the subselect NULL and `= NULL` is never true, so the filter would silently return nothing. **Measured: `alerts` holds 0 rows**, so the behaviour cannot be demonstrated. NOT claimed as a bug. |
+| `conversation/workspace-state.ts:130,207` | On an unregistered slug `projectId` stays null and the INSERT proceeds. **Measured: `workspace_sessions.project_id` IS NULLABLE, table holds 0 rows, 0 orphans.** Writing a NULL is permitted by the schema, so this is not a defect on current evidence. |
+| `persistence/artifact-query.ts`, `server.ts:633`, `persistence/{artifact-lifecycle,executor-persistence-internal}.ts`, `browser-tasks/store.ts`, `events/store.ts:309` | Each returns null / handles absence explicitly. No false-idle shape. |
+
+So the structural fix that was owed is the shared resolver plus its grammar
+guard, both landed. The remaining sixteen are a dedup with no measured defect
+behind it — worth doing, but it is cleanup, and calling it a bug fix would be
+the same premise inflation gap 3 was withdrawn for.
 
 ## Premise corrections
 
