@@ -173,6 +173,7 @@ export const LOGIC_SUITES = [
   'architecture/src/lib/lifecycle/__tests__/lifecycle-event-persistence.test.ts',
   'architecture/src/lib/orchestration/__tests__/orchestration-submissions.test.ts',
   'architecture/src/lib/orchestration/__tests__/task-started-emit.test.ts',
+  'architecture/src/cli/__tests__/graph-annotate.test.ts',
   'architecture/src/lib/events/__tests__/host-event-projector.test.ts',
   'architecture/src/lib/lifecycle/__tests__/decision-invalidation-worker.test.ts',
   'architecture/src/lib/lifecycle/__tests__/lifecycle-achievement.test.ts',
