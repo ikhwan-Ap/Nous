@@ -28,7 +28,7 @@ running the product — see “Premise corrections” below.
 | 2 | Graphify hints → K5, and create annotations | #553 | **Unblocked and proven** — admission RED/GREEN on live PostgreSQL; a production annotation producer is still absent |
 | 3 | Relax capsule hint node-ID grammar | #554 | **Withdrawn — premise false** |
 | 4 | Compiled-context cache janitor lane | #555 | **Blocked upstream** — cache has no writer |
-| 5 | Live sources for `ratified` / `verified` | #558 | **`ratified` half closed** — producer + CLI + live acceptance; `verified` half still has no producer and no owner |
+| 5 | Live sources for `ratified` / `verified` | #558 | **Both halves closed** — `ratified` via PM producer + CLI, `verified` via the promoter-transaction emit; each with live RED/GREEN acceptance |
 | 6 | Graphify cursor settled watermark | #556 | **Closed** |
 | 7 | Durable slug → lifecycle-ID mapping | #557 | **Closed** — resolver + drift guard; remaining sites audited, no unmeasured bug |
 | 8 | Fix the bugs | — | #556 and #557 were the two real ones; 3 and 4 were not bugs |
@@ -168,7 +168,7 @@ whether the frozen key schema moves or a new purpose is added beside it. That
 is a design question, not a mechanical fix, and it is flagged here rather than
 guessed at.
 
-## 5 — Live sources for ratified / verified (open)
+## 5 — Live sources for ratified / verified (closed)
 
 No non-test producer exists for `lifecycle:decision:ratified` or
 `lifecycle:evidence:verified`. Consequence: the invalidation lane has no live
@@ -237,17 +237,59 @@ surface ratifies (CLI, MCP control, or workspace UI), and what it must capture
 `milestone-worker.ts` and `decision-invalidation-worker.ts` already read).
 Flagged rather than guessed at, same as gap 4 step 1.
 
-### `evidence:verified` has no owner either — the comment naming one is wrong
+### `evidence:verified` had no owner either — now it does (closed, `6455ae8`)
 
-`host-event-projector.ts` lists the type as worker-owned and attributes it to
-"the evidence/binding lane". Measured: `lib/evidence/` contains **no reference to
-`nous_events` at all** — the lane emits nothing. The neighbouring entry for
-`lifecycle:artifact:promoted` is accurate (`promoteVerifiedArtifact` writes the
-registry row, receipt, binding, and event in one transaction, and
-`knowledge/accepted-checkpoint-producer.ts` calls it in production), which is
-what makes the `evidence:verified` line read as descriptive when it is
-aspirational. Worth correcting in place so the next reader does not go looking
-for a lane that was never built.
+The finding as measured: `host-event-projector.ts` listed the type as
+worker-owned and attributed it to "the evidence/binding lane", but
+`lib/evidence/` contained **no reference to `nous_events` at all** — the lane
+emitted nothing. The neighbouring entry for `lifecycle:artifact:promoted` was
+accurate (`promoteVerifiedArtifact` writes the registry row, receipt, binding,
+and event in one transaction), which is what made the `evidence:verified` line
+read as descriptive when it was aspirational.
+
+Unlike the `ratified` half, this one needed no new human act. The verification
+already happens: `admitEvidence` grades the inspection receipt, and
+`persistEvidenceBindingWithClient` records the admission in
+`evidence_binding_events` — that lane's own **private** table, not the
+lifecycle ledger. Nothing outside the persistence module could observe it. The
+missing piece was the announcement, not the judgement, so
+`evidence/evidence-verified-emit.ts` grades nothing itself and passes
+`anchorOutcome` back from the same grader the binding was admitted through
+rather than re-deriving it (a second derivation is a second implementation, and
+the two could disagree with nothing noticing).
+
+Wired at the same seam as the K1 eligible emit: inside the promoter
+transaction, after `persistEvidenceBindingWithClient` and before COMMIT, on the
+same client. Emitted after commit, a crash between the two would leave verified
+evidence no consumer ever hears about; emitted before the write, it could
+announce a verification that never landed. An append failure therefore rolls the
+promotion back.
+
+One deliberate divergence from the K1 hook, documented inline: a malformed
+admission FAILS rather than skipping. There, skipping is right because most
+promotions are simply not knowledge sources. Here the caller has already
+admitted a binding, so a build failure means the promoter passed something
+inconsistent with what it just wrote.
+
+| Evidence | Result |
+|---|---|
+| `evidence-verified-emit.test.ts` — validated through the real `validateEventEnvelope`, `classifyMilestoneEvent`, and `planMilestone` rather than a restatement of their rules | 14/14 |
+| `evidence-verified-event.acceptance.test.ts` on live PostgreSQL | 4/4 |
+| …the event lands with its bounded payload, atomic with the admission | case 1 |
+| …**the dormant milestone worker actually fires** and writes `Evidence <binding> verified` — not the subject-id fallback | case 1 |
+| …a rolled-back promotion leaves neither binding nor announcement | case 2 |
+| …an exact retry is inert (one event, one milestone) | case 3 |
+| …a correction announces its own distinct verification, and `criterionClosed` stays false on both | case 4 |
+| Registered suites | 30/37 → 31/38, guard 55/55 |
+
+Case 4 is the one that pins identity: the claim, criterion, and role are
+identical across a correction, so only the binding id distinguishes the two
+announcements. Had identity been derived without it, the correction would have
+vanished as a duplicate.
+
+Ceiling, stated so no reader infers more: this announces admission, never
+acceptance. Only the evaluator closes a criterion, and `criterionClosed: false`
+is carried explicitly rather than left to inference.
 
 ## 6 — Graphify cursor settled watermark (closed)
 
