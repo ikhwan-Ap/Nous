@@ -27,8 +27,8 @@ running the product — see “Premise corrections” below.
 | 1 | K3 candidate→publication bridge | #552 | **Closed** |
 | 2 | Graphify hints → K5, and create annotations | #553 | **Blocked upstream** |
 | 3 | Relax capsule hint node-ID grammar | #554 | **Withdrawn — premise false** |
-| 4 | Compiled-context cache janitor lane | #555 | Open, unblocked |
-| 5 | Live sources for `ratified` / `verified` | #558 | Open, source identified |
+| 4 | Compiled-context cache janitor lane | #555 | **Blocked upstream** — cache has no writer |
+| 5 | Live sources for `ratified` / `verified` | #558 | Open — **two different problems**, see below |
 | 6 | Graphify cursor settled watermark | #556 | **Closed** |
 | 7 | Durable slug → lifecycle-ID mapping | #557 | **Resolver landed**, converging callers |
 | 8 | Fix the bugs | — | #556 is one; others fold into 1–7 |
@@ -98,13 +98,45 @@ corpus. Loosening it would widen what reaches a capsule for no measured gain,
 so it is deliberately **not** implemented. Revisit only if a real corpus
 produces a node id this regex rejects.
 
-## 4 — Compiled-context cache janitor (open)
+## 4 — Compiled-context cache janitor (open — but not for the audited reason)
 
 L1/L2, retention planner, delete executor, and candidate reader all have
 test-only importers; no janitor lane is registered; K5 compiles without touching
 the cache. `deriveTaskCacheKeyInputs` additionally requires a
 `bindingGeneration` the task compiler does not emit — resolve that before
 registering the lane, or the lane keys on a value that never arrives.
+
+### Premise: measured, and the gap is upstream of the janitor
+
+| Probe | Result |
+|---|---|
+| `compiled_context_cache_entries` rows | **0** |
+| …per project | none |
+| Production callers of `writeCompiledContextCacheEntry` | **0** (tests only) |
+| Production callers of `createCompiledContextCache` | **0** (tests only) |
+| Production callers of `compiled-context-candidate-reader` | **0** |
+| Live producer of `bindingGeneration` anywhere in the tree | **0** — `expansion-context-compiler.ts` declares it, and nothing calls that compiler either |
+| Guard on the wiring | `guards/host-control-registration.test.ts` asserts `SERVER` does **not** match `/compiled-context-cache\|createCompiledContextCache/` — *"production cache stays unwired"* |
+
+**A janitor for an empty table with no writer would delete nothing, forever.**
+The cache is unwired at BOTH ends by an explicit, tested decision, and the
+server today calls `composeMandatoryTaskProjection` directly — no cache in the
+path. So "cache mati, buat janitornya" is real, but the janitor is the *last*
+step, not the first: a lane that evicts from a table nothing fills is
+ceremony, and registering it would report healthy zero-work passes forever —
+the same false-idle shape gap 7 just fixed.
+
+Order that actually closes this: (1) emit `bindingGeneration` from the task
+compile path, since without it `deriveTaskCacheKeyInputs` cannot key at all;
+(2) wire the write path so rows exist — which means amending that guard
+deliberately, not silently; (3) then register the janitor, which at that point
+has something to collect and can be proven by rows disappearing.
+
+Not started: step 1 is a change to a FROZEN compiler contract
+(`TASK_CONTEXT_COMPILER_VERSION`), so it needs an explicit decision about
+whether the frozen key schema moves or a new purpose is added beside it. That
+is a design question, not a mechanical fix, and it is flagged here rather than
+guessed at.
 
 ## 5 — Live sources for ratified / verified (open)
 
