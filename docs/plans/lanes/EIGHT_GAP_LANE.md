@@ -30,7 +30,7 @@ running the product — see “Premise corrections” below.
 | 4 | Compiled-context cache janitor lane | #555 | Open, unblocked |
 | 5 | Live sources for `ratified` / `verified` | #558 | Open, source identified |
 | 6 | Graphify cursor settled watermark | #556 | **Closed** |
-| 7 | Durable slug → lifecycle-ID mapping | #557 | Open, unblocked |
+| 7 | Durable slug → lifecycle-ID mapping | #557 | **Resolver landed**, converging callers |
 | 8 | Fix the bugs | — | #556 is one; others fold into 1–7 |
 
 ## 1 — K3 candidate→publication bridge (closed)
@@ -167,7 +167,7 @@ Two fixture traps worth remembering, both caught while doing this:
   appends its `consumeTo` bound after it, so that shortcut broke; it now reads
   the `LIMIT $n` placeholder positionally.
 
-## 7 — Durable slug → lifecycle-ID mapping (open)
+## 7 — Durable slug → lifecycle-ID mapping (resolver landed)
 
 `projects.id` is UUID and `projects.slug` is TEXT; `nous_events.project_id` is
 nullable TEXT that deliberately carries either form, and `store.ts` explicitly
@@ -181,6 +181,52 @@ zero-work report over a real backlog. `project-identity.ts` still returns the
 slug itself for non-startup projects because `projects` has no
 `lifecycle_project_id` column. Every new lane crossing into UUID tables can
 repeat this until the mapping is durable.
+
+### Premise: measured and CONFIRMED
+
+Unlike gap 3, live measurement supported this one exactly:
+
+| Probe | Result |
+|---|---|
+| `project_id` column types (public) | **46 tables UUID**, 21 TEXT |
+| `projects` columns | `id` uuid, `slug` text — **no `lifecycle_project_id`**, as claimed |
+| `nous_events` identity forms in use | **both**: 408 slug-form, 300 UUID-form |
+| `nous` registration | slug `nous` → `890050af-f06a-4a5a-8eae-8c5dc5655afd` |
+| `nous` ledger events | 392, **all** stamped with the slug form |
+| slug against a UUID-keyed table | `22P02 invalid input syntax for type uuid: "nous"` |
+| duplicated `SELECT id FROM projects WHERE slug = $1` | **17 call sites**, each with its own failure handling |
+
+The 17 divergent copies are the structural argument: the same false-idle was
+diagnosed twice, in two modules, and patched locally both times.
+
+### Landed
+
+`resolveProjectUuid` in `project-identity.ts` (`f929aa3`), with the shared
+grammar guard in `a23f7f0`. It is deliberately SEPARATE from
+`resolveRegisteredLifecycleProjectId`: one returns the registry UUID a foreign
+key points at, the other the lifecycle key an event stream is stamped with.
+Merging them would let a caller write rows no reader can find.
+
+Three properties, each load-bearing — exact (`projects.slug` is UNIQUE, no fuzzy
+matching), read-only (a publication lane must not create a project as a side
+effect of publishing into it), fail-closed (unregistered → `null`; malformed
+identity refused *before* any query, so caller text never reaches PostgreSQL).
+
+Evidence: 4/4 new live acceptance — including a case asserting the raw slug
+**still** raises `22P02`, so the bug being resolved away stays visible rather
+than being hidden by the fix. Regression: publication worker 16/16,
+publication 30/30, persistence 4/4, authority 42/42, claim-anchor 76/76,
+identity resolver 6/6, grammar guard 3/3. Typecheck clean.
+
+### Remaining
+
+First consumer converged (`evidence/publication-worker.ts` now delegates instead
+of keeping its private copy). The rest are not mechanical and must be read
+individually — the four `knowledge/*` workers already validate through
+`normalizeProjectSlug`, which is the registry authority, so they are *correct
+today* and converging them is a dedup, not a bug fix. That is why the grammar
+guard landed first: it proves the shared resolver admits exactly the same slug
+set the registry does, which is the precondition for touching them at all.
 
 ## Premise corrections
 
