@@ -4,6 +4,7 @@
   "description": "Nous development-mode controller",
   "main": "architecture/src/server.ts",
   "scripts": {
+    "doctor": "tsx scripts/local-doctor.ts",
     "project:bootstrap": "tsx scripts/project-bootstrap.ts",
     "task:index": "tsx architecture/src/cli/task-index-build.ts",
     "md:index": "tsx architecture/src/cli/md-index-build.ts",

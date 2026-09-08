@@ -212,6 +212,21 @@ Requires Node.js with npm and a reachable PostgreSQL instance.
 npm install
 ```
 
+Check local prerequisites after installing dependencies:
+
+```bash
+npm run doctor
+# Machine-readable output
+npm run --silent doctor -- --json
+```
+
+The doctor checks Node compatibility, dependency resolution, PostgreSQL binaries,
+explicit acceptance URL configuration, optional `.env` presence, the local
+acceptance port, and Claude CLI availability. It never loads `.env`, starts a
+database, runs migrations, or changes configuration. Missing optional setup is
+reported as a warning; passing diagnostics does not prove runtime or acceptance
+readiness. Details: [`scripts/acceptance/README.md`](scripts/acceptance/README.md#local-setup-diagnostics).
+
 Configure trusted startup values. Never put secrets in the browser.
 
 ```bash

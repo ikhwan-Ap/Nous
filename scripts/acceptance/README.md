@@ -36,6 +36,30 @@ A non-empty `NOUS_PG_BIN` takes precedence. If it is invalid or incomplete, the 
 
 ## Run
 
+### Local setup diagnostics
+
+After `npm ci` in the primary checkout, run `npm run doctor`, or
+`npm run --silent doctor -- --json` for JSON output. `--help` lists the supported
+options. Exit codes: `0` means no required check failed (warnings can remain),
+`1` means a required check failed, and `2` means invalid arguments.
+
+Required checks cover Node compatibility with Vite, resolution of `tsx`, `pg`,
+and `vite`, the same PostgreSQL executable discovery used by `local-pg.ts`, and
+the isolation guard when `NOUS_ACCEPTANCE_DATABASE_URL` is explicitly supplied.
+An unset acceptance URL and an unavailable Claude CLI are warnings. Full
+orientation acceptance requires a working, authenticated Claude CLI; the doctor
+only probes its version, using a native executable on Windows.
+
+The doctor checks optional `.env` presence without reading its contents. It
+does not print environment values or subprocess output. The bounded TCP probe
+only checks `127.0.0.1:55433`; a reachable port does not prove PostgreSQL identity
+or readiness, and an unreachable port is normal before starting the cluster.
+Binary discovery does not prove that `initdb` resources are installed correctly.
+No services are started, files changed, or SQL sent. Acceptance remains a
+separate command below.
+
+### Execute acceptance
+
 ```bash
 npx tsx scripts/acceptance/local-pg.ts start
 
