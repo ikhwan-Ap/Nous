@@ -199,6 +199,10 @@ test('graphify_publication lane runs after graphify_schedule directly and throug
     },
     // Idle K1 lane, present for the same reason as the W lanes above.
     projectKnowledge: async () => ({ ok: true as const, status: 'ok' as const, workUnits: 0, quarantined: 0 }),
+    // Idle K3 publication lane: this test owns Graphify ordering, not publication.
+    projectKnowledgePublication: async () => ({
+      ok: true as const, status: 'ok' as const, workUnits: 0, held: 0, failed: 0, truncated: false,
+    }),
     projectKnowledgeReconciliation: async () => ({
       ok: true as const, status: 'ok' as const, workUnits: 0, degraded: 0, truncated: false,
     }),
