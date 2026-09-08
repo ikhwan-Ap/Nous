@@ -30,6 +30,12 @@ A Nous capability is done only when:
 
 ## 2. Evidence ladder
 
+`npm run doctor` is a setup preflight only. Its success means no required local
+setup check failed; it does not replace any rung below. In particular, TCP
+reachability and executable discovery do not prove PostgreSQL identity,
+migrations, native host integration, or acceptance. See the
+[diagnostic scope](../../scripts/acceptance/README.md#local-setup-diagnostics).
+
 Every substantive slice climbs the smallest applicable ladder in order:
 
 1. **Contract:** exact outcome, owner, trust boundary, inputs, outputs, and failure semantics.
