@@ -16,7 +16,7 @@
  * disposable, local-only, and holds no real data.
  */
 import { spawnSync, type StdioOptions } from 'node:child_process';
-import { existsSync, rmSync } from 'node:fs';
+import { accessSync, constants, existsSync, rmSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -35,19 +35,50 @@ const PORT = ACCEPTANCE_TARGET.port;
 const DB = ACCEPTANCE_TARGET.database;
 const SUPERUSER = 'nous_acceptance';
 
-function pgBinDir(): string {
+function isExecutableFile(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function pgBinDir(options: {
+  platform?: NodeJS.Platform;
+  override?: string;
+  isExecutable?: (path: string) => boolean;
+} = {}): string {
+  const platform = options.platform ?? process.platform;
+  const override = (options.override ?? process.env.NOUS_PG_BIN)?.trim();
+  const isExecutable = options.isExecutable ?? isExecutableFile;
+  const exe = platform === 'win32' ? '.exe' : '';
+  const binaries = ['initdb', 'pg_ctl', 'createdb', 'postgres'];
+  const complete = (dir: string) => binaries.every((bin) => isExecutable(join(dir, bin + exe)));
+  // An explicit pin must never silently fall back to another major version.
+  if (override) {
+    if (complete(override)) return override;
+    throw new Error(`NOUS_PG_BIN must contain executable ${binaries.join(', ')} files from one PostgreSQL installation.`);
+  }
   const candidates = [
-    process.env.NOUS_PG_BIN,
+    ...(platform === 'darwin'
+      ? ['/opt/homebrew', '/usr/local'].flatMap((prefix) =>
+        ['18', '17', '16'].map((version) => join(prefix, 'opt', `postgresql@${version}`, 'bin')))
+      : []),
     'C:/Program Files/PostgreSQL/18/bin',
     'C:/Program Files/PostgreSQL/17/bin',
     'C:/Program Files/PostgreSQL/16/bin',
     '/usr/lib/postgresql/16/bin',
     '/usr/local/bin',
-  ].filter((c): c is string => Boolean(c));
+  ];
   for (const dir of candidates) {
-    if (existsSync(join(dir, `initdb${EXE}`))) return dir;
+    if (complete(dir)) return dir;
   }
-  throw new Error('PostgreSQL binaries not found. Set NOUS_PG_BIN to the bin directory containing initdb.');
+  const installHint = platform === 'darwin'
+    ? ' On macOS, install binaries with brew install postgresql@18 (no service needed).'
+    : '';
+  throw new Error(`PostgreSQL binaries not found. Set NOUS_PG_BIN to a directory containing executable ${binaries.join(', ')} files.${installHint}`);
 }
 
 export function childStdio(bin: string, args: string[]): StdioOptions {

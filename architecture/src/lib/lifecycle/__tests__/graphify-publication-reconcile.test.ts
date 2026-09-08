@@ -86,9 +86,13 @@ test('G3 prepared bundle publication, old-to-new reconcile, G4 stale exclusion',
     // --- Setup: seed events ---
     // Insert two file-changed events for pub1. Need valid nous_events rows.
     // Use full column list to avoid NOT NULL constraint issues.
-    await client.query(
-      `INSERT INTO nous_events ${nousEventColumns()} VALUES ${nousEventValues(1, 'src/a.ts')}, ${nousEventValues(2, 'src/b.ts')}`,
+    const events1 = await client.query<{ id: string }>(
+      `INSERT INTO nous_events ${nousEventColumns()} VALUES ${nousEventValues(1, 'src/a.ts')}, ${nousEventValues(2, 'src/b.ts')} RETURNING id::text`,
     );
+    // Model G2's prepared range. G3 must consume only events covered by it;
+    // this fixture does not prove G2's transaction-settlement protocol.
+    const watermark1 = events1.rows.reduce((max, row) => BigInt(row.id) > max ? BigInt(row.id) : max, 0n).toString();
+    await client.query('UPDATE graphify_build_state SET watermark_event_id = $2 WHERE project_id = $1', [lifecycleProjectId, watermark1]);
 
     // --- G3: First publication (no prior digest, no reconcile) ---
     const pub1 = await publishPreparedGraphify({
@@ -103,7 +107,7 @@ test('G3 prepared bundle publication, old-to-new reconcile, G4 stale exclusion',
     if (!pub1.ok) return;
     assert.equal(pub1.status, 'published');
     assert.equal(pub1.digest, g1Digest);
-    assert.ok(pub1.workUnits >= 1, `workUnits should be >= 1, got ${pub1.workUnits}`);
+    assert.equal(pub1.workUnits, 2);
 
     // Verify: last_published_digest set, prepared fields cleared, cursor advanced
     const state1 = await client.query(
@@ -117,6 +121,7 @@ test('G3 prepared bundle publication, old-to-new reconcile, G4 stale exclusion',
     assert.strictEqual(state1.rows[0].prepared_digest, null);
     assert.ok(state1.rows[0].last_published_at);
     const cursorAfterPub1 = String(state1.rows[0].cursor_last_event_id);
+    assert.equal(cursorAfterPub1, watermark1);
 
     // Verify canonical graph.json written to disk
     const canonical = readFileSync(join(graphifyDir, 'graph.json'));
@@ -165,9 +170,12 @@ test('G3 prepared bundle publication, old-to-new reconcile, G4 stale exclusion',
     );
 
     // --- Setup: new events for pub2 (ids > cursorAfterPub1) ---
-    await client.query(
-      `INSERT INTO nous_events ${nousEventColumns()} VALUES ${nousEventValues(3, 'src/c.ts')}`,
+    const events2 = await client.query<{ id: string }>(
+      `INSERT INTO nous_events ${nousEventColumns()} VALUES ${nousEventValues(3, 'src/c.ts')} RETURNING id::text`,
     );
+    const watermark2 = events2.rows[0].id;
+    assert.ok(BigInt(watermark2) > BigInt(cursorAfterPub1));
+    await client.query('UPDATE graphify_build_state SET watermark_event_id = $2 WHERE project_id = $1', [lifecycleProjectId, watermark2]);
 
     // --- G3: Second publication — reconcile old→new ---
     const pub2 = await publishPreparedGraphify({
@@ -182,6 +190,7 @@ test('G3 prepared bundle publication, old-to-new reconcile, G4 stale exclusion',
     if (!pub2.ok) return;
     assert.equal(pub2.status, 'published');
     assert.equal(pub2.digest, g2Digest);
+    assert.equal(pub2.workUnits, 1);
 
     // Verify state advanced
     const state2 = await client.query(
@@ -194,6 +203,7 @@ test('G3 prepared bundle publication, old-to-new reconcile, G4 stale exclusion',
     assert.strictEqual(state2.rows[0].prepared_fingerprint, null);
     assert.strictEqual(state2.rows[0].prepared_digest, null);
     const cursorAfterPub2 = String(state2.rows[0].cursor_last_event_id);
+    assert.equal(cursorAfterPub2, watermark2);
 
     // Verify reconciliation: src_a copied to new digest, src_b staled
     const annotations = await client.query(

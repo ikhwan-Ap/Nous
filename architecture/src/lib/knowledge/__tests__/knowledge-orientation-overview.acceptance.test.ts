@@ -8,8 +8,9 @@
  * because every one of them is a property of a real server operating on real
  * rows rather than of the strings the caller emits:
  *
- *   * DEFAULT-OFF COSTS NOTHING. Without the explicit flag the caller issues
- *     ZERO statements against a live connection. A fake can only show that a
+ *   * EXPLICIT DISABLE COSTS NOTHING. False or malformed flag values issue
+ *     ZERO statements against a live connection; an absent flag enables reads.
+ *     A fake can only show that a
  *     stub was not called; only a real client proves no query reached
  *     PostgreSQL.
  *
@@ -475,7 +476,7 @@ async function knowledgeSnapshot(observer: pg.Client, projectId: string): Promis
 
 // ---------------------------------------------------------------------------
 
-test('real PostgreSQL: default-off issues ZERO statements against a live connection', { skip }, async () => {
+test('real PostgreSQL: explicit disabled or malformed flags issue ZERO statements; absent flag enables reads', { skip }, async () => {
   assert.ok(databaseUrl);
   const observer = new pg.Client({ connectionString: databaseUrl });
   const pool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
@@ -503,19 +504,29 @@ test('real PostgreSQL: default-off issues ZERO statements against a live connect
 
     const before = await knowledgeSnapshot(observer, projectId);
 
-    for (const env of [{} as NodeJS.ProcessEnv, { NOUS_ORIENTATION_KNOWLEDGE_OVERVIEW_ENABLED: 'false' } as NodeJS.ProcessEnv]) {
+    for (const value of ['false', '', 'invalid']) {
+      const env = { NOUS_ORIENTATION_KNOWLEDGE_OVERVIEW_ENABLED: value };
       const client = observedClient(pool);
       const resolved = await resolveOrientationKnowledgeOverview(
         { databaseUrl, lifecycleProjectId: 'life-off', registeredProjectSlug: projectSlug },
         { client, env },
       );
-      assert.equal(resolved, null, 'K4 consumption must not be default-on');
+      assert.equal(resolved, null, 'explicit disabled or malformed flags must disable K4 consumption');
       // THE CLAIM: not merely "returned null", but "cost nothing". No scope
       // read, no listing, no resolution reached the server.
       assert.equal(client.statements.length, 0, 'the disabled path must issue no SQL at all');
     }
 
     assert.equal(await knowledgeSnapshot(observer, projectId), before, 'the disabled path must not mutate durable state');
+    const enabledClient = observedClient(pool);
+    const defaultOverview = await resolveOrientationKnowledgeOverview(
+      { databaseUrl, lifecycleProjectId: 'life-off', registeredProjectSlug: projectSlug },
+      { client: enabledClient, env: {} },
+    );
+    assert.ok(defaultOverview, 'an absent flag uses the current default-on behavior');
+    assert.ok(enabledClient.statements.length > 0);
+    assert.equal(defaultOverview.overview.items[0]?.knowledgeId, knowledgeId);
+    assert.equal(await knowledgeSnapshot(observer, projectId), before, 'default-on reads must not mutate durable state');
   } finally {
     await pool.end();
     await observer.end();
@@ -712,7 +723,7 @@ test('real PostgreSQL: task composition consumes project-scoped exact knowledge 
       }),
       resolveKnowledgeOverview: (input) => resolveOrientationKnowledgeOverview(
         input,
-        { client: disabledClient, env: {} },
+        { client: disabledClient, env: { NOUS_ORIENTATION_KNOWLEDGE_OVERVIEW_ENABLED: 'false' } },
       ),
     });
     assert.ok(disabledOverview);

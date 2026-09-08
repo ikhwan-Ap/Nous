@@ -35,8 +35,9 @@ test.afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
-test('does not send an empty bearer header', () => {
-  assert.deepEqual(authHeaders(), {});
+test('does not send an Authorization header', () => {
+  // A session-scoping header is allowed independently of browser credentials.
+  assert.equal(new Headers(authHeaders()).has('Authorization'), false);
 });
 
 test('describes unauthorized access as backend setup, not a login prompt', () => {
