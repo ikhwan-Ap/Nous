@@ -1,4 +1,5 @@
 #!/usr/bin/env npx tsx
+import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { runSessionStartOrientationCli } from '../lib/integrations/session-start-orientation.js';
 
@@ -45,12 +46,16 @@ export async function main(
  * (endsWith or ===) silently reports "not the entry point" for any checkout path
  * containing a space or non-ASCII character, so the hook CLI never runs. Convert
  * argv to a file URL and compare whole hrefs — that also rejects a mere suffix
- * match against an unrelated deeper module.
+ * match against an unrelated deeper module. Node normally resolves entrypoint
+ * symlinks in import.meta.url but leaves argv untouched (e.g. /var on macOS).
+ * Retry with the real argv path while preserving full URL identity, including
+ * rejection of imported query/fragment variants.
  */
 export function isDirectCliEntry(moduleUrl: string, argv1: string | undefined): boolean {
   if (!argv1) return false;
   try {
-    return moduleUrl === pathToFileURL(argv1).href;
+    return moduleUrl === pathToFileURL(argv1).href
+      || moduleUrl === pathToFileURL(realpathSync(argv1)).href;
   } catch {
     return false;
   }

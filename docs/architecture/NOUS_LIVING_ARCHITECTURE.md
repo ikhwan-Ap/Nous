@@ -8,6 +8,13 @@ Status: living reference through pushed product checkpoint `1d11c7651e34cc5b1a73
 
 ## Thesis
 
+Local developer diagnostics live in `scripts/local-doctor.ts`, exposed as
+`npm run doctor`. They reuse acceptance binary discovery and URL validation,
+inspect optional `.env` presence without loading it, and perform bounded TCP
+and CLI-version probes. No SQL or lifecycle mutation is issued. This utility
+is separate from the server, workers, and host adapter; see the
+[acceptance guide](../../scripts/acceptance/README.md#local-setup-diagnostics).
+
 Nous is a **durable orchestration, lifecycle, and context control plane for agentic software work**. Nous owns canonical work identity and continuity; the selected coding harness executes through a bounded adapter. Claude Code is the first proven reference adapter, not the product boundary. Nous does not replace a harness's model/tool loop, permissions, or private runtime state.
 
 ```

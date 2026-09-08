@@ -15,6 +15,11 @@
 
 ## 1. Product thesis
 
+Contributor setup is supported by read-only `npm run doctor` diagnostics
+([procedure](../../scripts/acceptance/README.md#local-setup-diagnostics)). This
+developer utility has no lifecycle authority, changes no configuration, and
+does not imply that host execution or product acceptance is available.
+
 Nous is a **durable orchestration, lifecycle, and context control plane for agentic software work**. It owns canonical work identity and continuity while using capable coding harnesses—Claude Code first, later other CLI/SDK adapters—for native model/tool execution. It does not replace their model loop, tools, permissions, cancellation semantics, or private runtime state.
 
 A host executes the work. Nous makes the work **continuable, inspectable, governable, and portable** across agents, sessions, hosts, and time.

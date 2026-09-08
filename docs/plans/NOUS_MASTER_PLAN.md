@@ -22,6 +22,14 @@
 
 ## 1. Product promise
 
+Local contributor tooling (2026-09-08, pending upstream integration):
+`npm run doctor` provides read-only setup diagnostics, documented in the
+[acceptance guide](../../scripts/acceptance/README.md#local-setup-diagnostics).
+The companion acceptance fixtures now model prepared Graphify watermarks,
+explicit knowledge disablement with a default-on read check, and canonical
+host transcript paths. These changes do not close a product lane or activate a
+host adapter. Guarded PostgreSQL acceptance remains the runtime evidence gate.
+
 Nous builds an evolving, inspectable understanding of a project from real evidence so future agents do not repeatedly reread the entire project and rediscover the same domain model.
 
 A PRD is a source, not the final model. It may project many small linked records:

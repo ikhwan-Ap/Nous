@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -123,14 +123,16 @@ function findTsxLoader(): string | null {
  * unique throwaway directory, so the newest transcript in that project folder is
  * unambiguously this run's.
  */
-function findHostTranscript(hostDir: string): string | null {
-  const projectsDir = join(homedir(), '.claude', 'projects');
+function findHostTranscript(hostDir: string, projectsDir = join(homedir(), '.claude', 'projects')): string | null {
   if (!existsSync(projectsDir)) return null;
   // The host dir is unique per run; match its folder by the slug Claude Code
   // derives from the path (non-alphanumeric runs collapse to '-').
-  const wanted = hostDir.replace(/[^a-zA-Z0-9]/g, '-');
+  // Hosts may canonicalize their cwd (macOS /var -> /private/var). Keep the
+  // supplied spelling too for hosts that retain it; never search other projects.
+  const wanted = new Set([hostDir, realpathSync(hostDir)]
+    .map((dir) => dir.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase()));
   const candidates = readdirSync(projectsDir).filter(
-    (d) => d === wanted || d.toLowerCase() === wanted.toLowerCase(),
+    (d) => wanted.has(d.toLowerCase()),
   );
   for (const dir of candidates) {
     const files = readdirSync(join(projectsDir, dir))
@@ -141,6 +143,28 @@ function findHostTranscript(hostDir: string): string | null {
   }
   return null;
 }
+
+test('host transcript lookup recognizes a canonical cwd behind a directory alias', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'nous-host-transcript-')));
+  try {
+    const hostDir = join(root, 'host');
+    const alias = join(root, 'alias');
+    const projectsDir = join(root, 'projects');
+    mkdirSync(hostDir);
+    symlinkSync(hostDir, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const transcriptDir = join(projectsDir, hostDir.replace(/[^a-zA-Z0-9]/g, '-'));
+    mkdirSync(transcriptDir, { recursive: true });
+    const transcript = join(transcriptDir, 'synthetic-session.jsonl');
+    writeFileSync(transcript, '{}\n');
+    assert.equal(findHostTranscript(alias, projectsDir), transcript);
+    assert.equal(findHostTranscript(hostDir, projectsDir), transcript);
+    const unrelated = join(root, 'unrelated');
+    mkdirSync(unrelated);
+    assert.equal(findHostTranscript(unrelated, projectsDir), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('production orientation projection derives from live PostgreSQL authority and a genuine configured Claude Code SessionStart host consumes the worker-produced bytes', {
   skip: databaseUrl ? false : 'isolated acceptance database not configured',
