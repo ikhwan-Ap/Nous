@@ -12,7 +12,27 @@ Nous lifecycle integration tests run only against a disposable local PostgreSQL 
 | Data directory | OS temp `nous-acceptance-pg`, or explicit disposable `NOUS_PG_DATA_DIR` (this workstation uses `D:/App/laragon/data/nous-acceptance-pg`) |
 | Auth | trust, acceptable only for this local disposable cluster |
 
-The cluster binds `127.0.0.1`. `localhost` and `::1` are rejected: on this Windows host `localhost` resolves to `::1` first, and nothing is listening there. Set `NOUS_PG_BIN` only when binaries are not in a built-in PostgreSQL 16–18 location.
+The cluster binds `127.0.0.1`. `localhost` and `::1` are rejected: on the reference Windows host `localhost` resolves to `::1` first, and nothing is listening there. Set `NOUS_PG_BIN` only when binaries are not in a built-in location or when selecting a specific installation.
+
+## macOS / Homebrew setup
+
+Install PostgreSQL with its normal Homebrew resource setup:
+
+```bash
+brew install postgresql@18
+```
+
+Then follow **Run** below; no Homebrew service needs to be started. The harness owns its temporary cluster on port `55433`, separate from any default cluster initialized by Homebrew. Do not skip Homebrew's post-install resource setup: PostgreSQL needs its versioned shared-data and library links even for a disposable cluster.
+
+On macOS, binary discovery checks `/opt/homebrew/opt/postgresql@{18,17,16}/bin` (Apple Silicon), then `/usr/local/opt/postgresql@{18,17,16}/bin` (Intel), in that order. The existing `/usr/local/bin` fallback is retained, as are the Windows PostgreSQL 18–16 and Linux `/usr/lib/postgresql/16/bin` locations. Discovery requires executable `initdb`, `pg_ctl`, `createdb`, and `postgres` files in one directory; incomplete installations are skipped.
+
+For a custom prefix or to pin a version, set an explicit directory for the entire start/test/stop session:
+
+```bash
+export NOUS_PG_BIN="$(brew --prefix postgresql@17)/bin"
+```
+
+A non-empty `NOUS_PG_BIN` takes precedence. If it is invalid or incomplete, the harness reports an error instead of silently selecting a different installation. Keep the same installation selected until the disposable cluster is stopped; do not upgrade PostgreSQL during an acceptance run.
 
 ## Run
 
