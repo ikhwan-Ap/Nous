@@ -11,6 +11,8 @@ import {
 import type { SubmitResultDependencies } from '../orchestration/submit-result.js';
 import { emitTaskStartedEvents } from '../orchestration/task-started-emit.js';
 import { appendNousEvent, withNousEventClient } from '../events/store.js';
+import { deriveSubmissionMandatoryAttestations } from '../context/submission-mandatory-attestations.js';
+import { ingestMandatoryContextAttestationsOnOpenTransaction } from '../context/mandatory-context-store.js';
 
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 const POSTGRES_INTEGER_MAX = 2_147_483_647;
@@ -610,6 +612,20 @@ export async function releaseCoordinatorLease(
   });
 }
 
+async function projectSubmissionFloor(
+  record: StoredOrchestrationSubmission,
+  createdAt: unknown,
+  client: QueryClient,
+): Promise<void> {
+  // Registration identity is immutable. Both initial write and retry use the
+  // same durable instant so an exact replay does not invent a new source event.
+  const timestamp = createdAt instanceof Date ? createdAt.toISOString() : String(createdAt ?? '');
+  const floor = deriveSubmissionMandatoryAttestations(record, { occurredAt: timestamp, receivedAt: timestamp });
+  if (!floor.ok) throw new Error(floor.error);
+  const ingested = await ingestMandatoryContextAttestationsOnOpenTransaction(floor.value, client);
+  if (!ingested.ok) throw new Error(ingested.error);
+}
+
 export async function registerActiveSubmission(
   input: {
     projectId: string;
@@ -619,7 +635,10 @@ export async function registerActiveSubmission(
     coordinatorHolderId: string;
     leaseTtlMs: number;
   },
-  opts: { databaseUrl?: string; client?: QueryClient } = {},
+  opts: {
+    databaseUrl?: string;
+    client?: QueryClient;
+  } = {},
 ): Promise<RegisterSubmissionResult> {
   let record: StoredOrchestrationSubmission;
   let executions: Array<StoredExecutionIdentity & { taskId: string }>;
@@ -652,7 +671,7 @@ export async function registerActiveSubmission(
         "SELECT pg_advisory_xact_lock(hashtext('nous:orchestration-submissions:v1'))",
       );
       const existing = await client.query(
-        `SELECT plan_version, plan_digest, generation, status,
+        `SELECT plan_version, plan_digest, generation, status, created_at,
                 lease_holder_id, lease_epoch, lease_expires_at,
                 lease_expires_at > clock_timestamp() AS lease_live
          FROM orchestration_submissions
@@ -685,6 +704,7 @@ export async function registerActiveSubmission(
         if (!sameExecutionRows(existingExecutions.rows, executions)) {
           throw new Error('submission_run_conflict');
         }
+        await projectSubmissionFloor({ ...record, generation, leaseEpoch: lease.leaseEpoch }, current.created_at, client);
         await client.query('COMMIT');
         return {
           status: 'deduped' as const,
@@ -721,7 +741,7 @@ export async function registerActiveSubmission(
            $1,$2,$3,$4,$5,'active',$6,$7,$8::jsonb,$9,$10::jsonb,$11::jsonb,$12::jsonb,
            $13,1,clock_timestamp() + ($14::integer * interval '1 millisecond')
          )
-         RETURNING lease_epoch, lease_expires_at`,
+         RETURNING lease_epoch, lease_expires_at, created_at`,
         [
           record.projectId,
           record.planId,
@@ -777,6 +797,12 @@ export async function registerActiveSubmission(
           executions.map((execution) => execution.dependencyDigest),
         ],
       );
+      // No dispatch may commit without its task-scoped floor; failure rolls
+      // back the submission, executions and all floor events on this transaction.
+      await projectSubmissionFloor(
+        { ...record, generation, leaseEpoch: lease.leaseEpoch }, inserted.rows[0]?.created_at, client,
+      );
+
       // Announce the dispatch on the SAME open transaction as the executions
       // insert. Until this, `orchestration_executions` held the only record
       // that a task had gone live, so `lifecycle:task:updated` was only ever

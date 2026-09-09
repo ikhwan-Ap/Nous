@@ -46,7 +46,16 @@ test('server supplies host-control scope it owns, never caller-supplied scope', 
     'knowledge scope comes from the server-resolved registered project');
   assert.match(SERVER, /capsuleId:\s*execution\.taskContextIdentity\?\.capsuleId\s*\?\?\s*''/, 'missing legacy capsule identity is never fabricated');
   assert.match(SERVER, /databaseUrl:\s*env\.NOUS_DATABASE_URL/, 'composer uses the same server-owned lifecycle database');
-  assert.doesNotMatch(SERVER, /compiled-context-cache|createCompiledContextCache/, 'production cache stays unwired');
+  // Deliberately amended (approved 2026-09-08 K5 correction): the production
+  // cache is now wired — ONE server-lifetime PostgreSQL-backed cache passed
+  // into the composer. The guard flips from "stays unwired" to pinning the
+  // exact wiring shape so a second cache instance or a caller-supplied cache
+  // cannot appear silently.
+  assert.match(SERVER, /createPostgresCompiledContextCache\(\{\s*databaseUrl:\s*env\.NOUS_DATABASE_URL\s*\}\)/,
+    'one server-owned postgres cache built from the lifecycle database');
+  assert.match(SERVER, /cache:\s*taskContextCache/, 'the composer receives the single server-lifetime cache');
+  assert.equal((SERVER.match(/createPostgresCompiledContextCache\(/g) ?? []).length, 1,
+    'exactly one cache instance per server lifetime');
 
   // Session scope is the ALREADY-RESOLVED bound session, never a second raw
   // header read. A re-extract would resurrect a token that resolution rejected

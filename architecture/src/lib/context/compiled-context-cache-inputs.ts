@@ -88,6 +88,8 @@ export const COMPILED_CONTEXT_CACHE_KEY_INPUT_SOURCES: readonly CompiledContextC
       origin: 'compiler_output',
       symbol: 'task-context-compiler.ts:CompiledTaskContext.taskId',
     },
+    { field: 'capsuleId', origin: 'compiler_output', symbol: 'task-context-compiler.ts:CompiledTaskContext.capsuleId' },
+    { field: 'dependencyDigest', origin: 'compiler_output', symbol: 'task-context-compiler.ts:CompiledTaskContext.dependencyDigest' },
     {
       field: 'capsuleGeneration',
       origin: 'compiler_output',
@@ -190,12 +192,14 @@ export type CompiledContextCacheKeyBinding = { bindingGeneration: number };
  * Everything needed to key a task compile BEFORE it runs.
  *
  * `candidates` are the records offered to the compiler, not the ones it will
- * select. `capsuleId` and `dependencyDigest` are deliberately absent: the key
- * schema does not hash them, and including them here would imply they do.
+ * select. V2 includes capsule/dependency identity, every record classification,
+ * and candidate multiplicity because all of them affect compiled output.
  */
 export type TaskCandidateCacheKeyInput = {
   projectId: string;
   taskId: string;
+  capsuleId: string;
+  dependencyDigest: string;
   capsuleGeneration: number;
   sourceStateDigest: string;
   candidates: readonly TaskRecordInput[];
@@ -232,9 +236,14 @@ export function deriveTaskCacheKeyInputs(
   }
 
   const manifest: CompiledContextManifestEntry[] = compiled.records.map((record) => ({
+    projectId: record.projectId,
     recordId: record.recordId,
     version: record.version,
     digest: record.digest,
+    priority: record.priority,
+    authorityClass: record.authorityClass,
+    state: record.state,
+    ...(record.maySupportPass === false ? { maySupportPass: false as const } : {}),
     // Copied, not aliased: the key module sorts reasons, and it must never sort
     // an array the compiler still owns.
     inclusionReasons: [...record.inclusionReasons],
@@ -247,6 +256,8 @@ export function deriveTaskCacheKeyInputs(
       bindingGeneration: binding.bindingGeneration,
       purpose: TASK_CONTEXT_PURPOSE,
       scopeId: compiled.taskId,
+      capsuleId: compiled.capsuleId,
+      dependencyDigest: compiled.dependencyDigest,
       capsuleGeneration: compiled.capsuleGeneration,
       sourceStateDigest: compiled.sourceStateDigest,
       manifest,
@@ -296,9 +307,14 @@ export function deriveTaskCandidateCacheKeyInputs(
   if (!input.limits || typeof input.limits !== 'object') return { ok: false, gaps: ['limits'] };
 
   const manifest: CompiledContextManifestEntry[] = input.candidates.map((record) => ({
+    projectId: record.projectId,
     recordId: record.recordId,
     version: record.version,
     digest: record.digest,
+    priority: record.priority,
+    authorityClass: record.authorityClass,
+    state: record.state,
+    ...(record.maySupportPass === false ? { maySupportPass: false as const } : {}),
     // Copied, not aliased: the key module sorts reasons, and it must never sort
     // an array a caller still owns.
     inclusionReasons: [...record.inclusionReasons],
@@ -311,6 +327,8 @@ export function deriveTaskCandidateCacheKeyInputs(
       bindingGeneration: input.bindingGeneration,
       purpose: TASK_CONTEXT_PURPOSE,
       scopeId: input.taskId,
+      capsuleId: input.capsuleId,
+      dependencyDigest: input.dependencyDigest,
       capsuleGeneration: input.capsuleGeneration,
       sourceStateDigest: input.sourceStateDigest,
       manifest,

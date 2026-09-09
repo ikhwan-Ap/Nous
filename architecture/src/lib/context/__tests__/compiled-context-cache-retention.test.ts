@@ -22,6 +22,8 @@ function entry(
     bindingGeneration: 4,
     purpose: 'task',
     scopeId: 'task-1',
+    capsuleId: 'capsule-1', dependencyDigest: 'e'.repeat(64),
+    sourceStateDigest: `sha256:${'a'.repeat(64)}`,
     capsuleGeneration: 2,
     keySchemaVersion: 'compiled-context-cache-key/v1',
     compilerVersion: 'context-task/v1',
@@ -52,6 +54,58 @@ function input(
     ...overrides,
   };
 }
+
+test('planner handles the frozen 10000 metadata-row ceiling in one bounded batch', () => {
+  const entries = Array.from({ length: 10000 }, (_, i) => entry({
+    cacheKey: i.toString(16).padStart(64, '0'), bindingGeneration: 1,
+  }));
+  const start = performance.now();
+  const result = planCompiledContextCacheRetention(input({ entries, maxDeletes: 512 }));
+  assert.ok(result.ok);
+  assert.equal(result.value.deletions.length, 512);
+  assert.equal(result.value.truncated, true);
+  assert.ok(performance.now() - start < 5000, 'bounded metadata planning must not stall one-shot worker');
+});
+
+test('active plans with distinct binding generations retain their exact capsule scopes', () => {
+  const a = entry();
+  const b = entry({ cacheKey: KEY_B, bindingGeneration: 9, capsuleId: 'capsule-2' });
+  const stale = entry({ cacheKey: KEY_C, capsuleId: 'old-capsule' });
+  const result = planCompiledContextCacheRetention(input({
+    currentBindingGeneration: undefined,
+    activeScopes: [a, b].map((row) => ({ purpose: row.purpose, scopeId: row.scopeId,
+      bindingGeneration: row.bindingGeneration, capsuleId: row.capsuleId,
+      capsuleGeneration: row.capsuleGeneration, dependencyDigest: row.dependencyDigest,
+      sourceStateDigest: row.sourceStateDigest })),
+    entries: [a, b, stale],
+  }));
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.deepEqual(result.value.deletions, [{ cacheKey: KEY_C, reason: 'inactive_scope' }]);
+  assert.equal(result.value.retainedEntries, 2);
+});
+
+test('scoped retention rejects missing or malformed source-state identity on either side', () => {
+  for (const sourceStateDigest of [undefined, '', 'a'.repeat(64), `sha256:${'A'.repeat(64)}`]) {
+    for (const side of ['entry', 'scope'] as const) {
+      const row = entry(side === 'entry' ? { sourceStateDigest } : {});
+      const scope = entry(side === 'scope' ? { sourceStateDigest } : {});
+      assert.deepEqual(planCompiledContextCacheRetention(input({
+        currentBindingGeneration: undefined, entries: [row], activeScopes: [scope],
+      })), { ok: false, code: 'invalid_input' }, `${side}: ${sourceStateDigest}`);
+    }
+  }
+});
+
+test('scoped retention does not alias two floor snapshots of the same capsule', () => {
+  const active = entry();
+  const stale = entry({ cacheKey: KEY_B, sourceStateDigest: `sha256:${'b'.repeat(64)}` });
+  const result = planCompiledContextCacheRetention(input({
+    currentBindingGeneration: undefined, activeScopes: [active], entries: [active, stale],
+  }));
+  assert.ok(result.ok);
+  assert.deepEqual(result.value.deletions, [{ cacheKey: KEY_B, reason: 'inactive_scope' }]);
+  assert.equal(result.value.retainedEntries, 1);
+});
 
 test('plans invalid generation, retired version, inactive scope, and age before byte pressure', () => {
   const result = planCompiledContextCacheRetention(input({

@@ -91,6 +91,10 @@ function deps(
             errors: [],
           };
     },
+    projectCompiledContextJanitor: async (input) => {
+      calls.push({ lane: 'compiled_context_janitor', input });
+      return { ok: true, deleted: 0, legacyDeleted: 0, scanned: 0, retainedEntries: 0, truncated: false };
+    },
     projectGraphifySchedule: async (input) => {
       calls.push({ lane: 'graphify_schedule', input });
       return failures.graphify_schedule
@@ -189,9 +193,6 @@ function deps(
     // default-off behavior, so every existing lane assertion keeps describing
     // exactly what an unconfigured deployment does.
     resolveKnowledgeOverview: async () => null,
-    // K5 default, and for the same reason: the composer is default-off, so an
-    // unconfigured deployment compiles nothing and publishes an explicit null.
-    composeMandatoryOrientation: async () => null,
   };
 }
 
@@ -214,6 +215,23 @@ function evidenceDeps(
     },
   };
 }
+
+test('cache janitor lane dispatches bounded project cleanup and surfaces truncation', async () => {
+  const calls: WorkerCall[] = [];
+  const result = await runLifecycleWorkerOnce({ databaseUrl: 'postgres://isolated-test',
+    nousRoot: 'D:/repo', projectId: 'life-1', registeredProjectSlug: 'nous',
+    lane: 'compiled_context_janitor', limit: 25 } as never, { ...deps(calls),
+    projectCompiledContextJanitor: async (input: Record<string, unknown>) => {
+      calls.push({ lane: 'compiled_context_janitor', input });
+      return { ok: true, deleted: 2, legacyDeleted: 0, scanned: 20, retainedEntries: 18, truncated: true };
+    },
+  } as never);
+  assert.ok(result.ok);
+  assert.deepEqual(result.lanes, [{ lane: 'compiled_context_janitor', status: 'degraded', workUnits: 2, halted: true }]);
+  assert.deepEqual(calls, [{ lane: 'compiled_context_janitor', input: {
+    projectId: 'life-1', databaseUrl: 'postgres://isolated-test', limit: 25,
+  } }]);
+});
 
 test('evidence lanes are dispatched with the identity split and a bounded limit', async () => {
   const calls: WorkerCall[] = [];
@@ -473,6 +491,7 @@ test('lifecycle worker runs mature lanes once in deterministic order with bounde
     'milestone',
     'retention',
     'payload_janitor',
+    'compiled_context_janitor',
     'graphify_schedule',
     'graphify_publication',
     'orientation_projection',
@@ -484,7 +503,7 @@ test('lifecycle worker runs mature lanes once in deterministic order with bounde
     'knowledge_reconciliation',
   ]);
   assert.equal(result.lanes.every((lane) => lane.status === 'ok'), true);
-  assert.equal(calls.length, 15);
+  assert.equal(calls.length, 16);
   assert.deepEqual(calls.slice(0, 6), [
     {
       lane: 'projection',
@@ -524,7 +543,7 @@ test('lifecycle worker runs mature lanes once in deterministic order with bounde
       },
     },
   ]);
-  const gCall = calls[6];
+  const gCall = calls[7];
   assert.equal(gCall.lane, 'graphify_schedule');
   assert.equal(gCall.input.lifecycleProjectId, 'nous');
   assert.equal(gCall.input.registeredProjectSlug, 'nous');
@@ -571,6 +590,7 @@ test('lifecycle worker dispatches main_resume directly and includes it in all', 
     'milestone',
     'retention',
     'payload_janitor',
+    'compiled_context_janitor',
     'graphify_schedule',
     'graphify_publication',
     'orientation_projection',
@@ -843,6 +863,7 @@ test('lifecycle worker continues independent lanes but returns stable failure de
     ['milestone', 'ok'],
     ['retention', 'ok'],
     ['payload_janitor', 'ok'],
+    ['compiled_context_janitor', 'ok'],
     ['graphify_schedule', 'ok'],
     ['graphify_publication', 'ok'],
     ['orientation_projection', 'ok'],
@@ -853,7 +874,7 @@ test('lifecycle worker continues independent lanes but returns stable failure de
     ['knowledge_publication', 'ok'],
     ['knowledge_reconciliation', 'ok'],
   ]);
-  assert.equal(calls.length, 15);
+  assert.equal(calls.length, 16);
   assert.equal(JSON.stringify(result).includes('secret-host'), false);
   assert.equal(result.error, 'lifecycle_worker_failed');
 });
@@ -878,6 +899,7 @@ test('lifecycle worker runs milestone lane in deterministic order with bounded i
     'milestone',
     'retention',
     'payload_janitor',
+    'compiled_context_janitor',
     'graphify_schedule',
     'graphify_publication',
     'orientation_projection',

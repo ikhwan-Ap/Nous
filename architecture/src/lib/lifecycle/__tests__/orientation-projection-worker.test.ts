@@ -110,6 +110,15 @@ const sampleProjection: LifecycleProjectionState = {
   hostSessions: {},
 };
 
+test('project orientation never selects one task for an unbound session', () => {
+  const result = deriveOrientationContent({ projectId: 'test-project-1', projectSlug: 'test-slug',
+    projectionState: sampleProjection, decisions: [], checkpoints: [] });
+  assert.doesNotMatch(result.manifest.nextSafeAction, /continue task|continue plan/);
+  assert.match(result.markdown, /No task selected for this session/);
+  assert.match(result.markdown, /Active work/);
+  assert.equal(result.manifest.mutationAllowed, false);
+});
+
 test('deriveOrientationContent produces deterministic derivation and canonical digests without dynamic decision injection', () => {
   const result1 = deriveOrientationContent({
     projectId: 'test-project-1',

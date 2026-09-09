@@ -32,6 +32,10 @@ export type CompiledContextCacheRetentionEntry = {
   purpose: CompiledContextCacheRetentionPurpose;
   scopeId: string;
   capsuleGeneration: number;
+  /** Required by v2; omitted only for retained v1 planning callers. */
+  capsuleId?: string;
+  dependencyDigest?: string;
+  sourceStateDigest?: string;
   keySchemaVersion: string;
   compilerVersion: string;
   rendererVersion: string;
@@ -41,14 +45,20 @@ export type CompiledContextCacheRetentionEntry = {
 };
 
 export type CompiledContextCacheActiveScope = {
+  bindingGeneration?: number;
   purpose: CompiledContextCacheRetentionPurpose;
   scopeId: string;
   capsuleGeneration: number;
+  /** Required by v2; omitted only for retained v1 planning callers. */
+  capsuleId?: string;
+  dependencyDigest?: string;
+  sourceStateDigest?: string;
 };
 
 export type CompiledContextCacheRetentionInput = {
   projectId: string;
-  currentBindingGeneration: number;
+  /** Legacy v1 only. V2 uses exact generation on each active scope. */
+  currentBindingGeneration?: number;
   currentKeySchemaVersion: string;
   currentCompilerVersion: string;
   currentRendererVersion: string;
@@ -159,8 +169,22 @@ function isValidEntry(value: unknown): value is CompiledContextCacheRetentionEnt
   );
 }
 
-function activeScopeKey(scope: CompiledContextCacheActiveScope): string {
-  return `${scope.purpose}\0${scope.scopeId}\0${scope.capsuleGeneration}`;
+function activeScopeKey(scope: CompiledContextCacheActiveScope, scoped: boolean): string {
+  return JSON.stringify(scoped
+    ? [scope.purpose, scope.scopeId, scope.bindingGeneration, scope.capsuleId, scope.capsuleGeneration, scope.dependencyDigest, scope.sourceStateDigest]
+    : [scope.purpose, scope.scopeId, scope.capsuleGeneration]);
+}
+
+const SOURCE_STATE_DIGEST = /^sha256:[0-9a-f]{64}$/;
+
+function validScopedIdentity(scope: CompiledContextCacheActiveScope): boolean {
+  // Every field of the scoped key tuple must be validated: an absent
+  // sourceStateDigest would key as null and alias any other absent one.
+  return isGeneration(scope.bindingGeneration) && typeof scope.capsuleId === 'string'
+    && IDENTIFIER.test(scope.capsuleId) && typeof scope.dependencyDigest === 'string'
+    && LOWERCASE_SHA256.test(scope.dependencyDigest)
+    && typeof scope.sourceStateDigest === 'string'
+    && SOURCE_STATE_DIGEST.test(scope.sourceStateDigest);
 }
 
 function compareOldest(
@@ -178,7 +202,7 @@ function classify(
   input: CompiledContextCacheRetentionInput,
   activeScopes: ReadonlySet<string>,
 ): ClassifiedEntry {
-  if (entry.bindingGeneration !== input.currentBindingGeneration) {
+  if (input.currentBindingGeneration !== undefined && entry.bindingGeneration !== input.currentBindingGeneration) {
     return { entry, reason: 'generation_mismatch' };
   }
   if (
@@ -189,7 +213,7 @@ function classify(
   ) {
     return { entry, reason: 'retired_version' };
   }
-  if (!activeScopes.has(activeScopeKey(entry))) {
+  if (!activeScopes.has(activeScopeKey(entry, input.currentBindingGeneration === undefined))) {
     return { entry, reason: 'inactive_scope' };
   }
   if (entry.lastUsedAtEpochMs < input.staleBeforeEpochMs) {
@@ -246,7 +270,7 @@ export function planCompiledContextCacheRetention(
     || typeof snapshot !== 'object'
     || typeof snapshot.projectId !== 'string'
     || !IDENTIFIER.test(snapshot.projectId)
-    || !isGeneration(snapshot.currentBindingGeneration)
+    || (snapshot.currentBindingGeneration !== undefined && !isGeneration(snapshot.currentBindingGeneration))
     || !isValidVersion(snapshot.currentKeySchemaVersion)
     || !isValidVersion(snapshot.currentCompilerVersion)
     || !isValidVersion(snapshot.currentRendererVersion)
@@ -286,7 +310,11 @@ export function planCompiledContextCacheRetention(
     seen.add(entry.cacheKey);
   }
 
-  const activeScopes = new Set(snapshot.activeScopes.map(activeScopeKey));
+  const scoped = snapshot.currentBindingGeneration === undefined;
+  if (scoped && (!snapshot.activeScopes.every(validScopedIdentity) || !snapshot.entries.every(validScopedIdentity))) {
+    return { ok: false, code: 'invalid_input' };
+  }
+  const activeScopes = new Set(snapshot.activeScopes.map((scope) => activeScopeKey(scope, scoped)));
   const classified = snapshot.entries.map((entry) => classify(entry, snapshot, activeScopes));
   const eligible = classified
     .filter((candidate): candidate is ClassifiedEntry & { reason: Exclude<CompiledContextCacheRetentionReason, 'pressure'> } => candidate.reason !== null)

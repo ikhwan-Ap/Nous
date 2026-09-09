@@ -318,6 +318,16 @@ test('bounded pilot report persists metadata and accounting without source bodie
   }
 });
 
+test('historical project-only pilot refuses before persistence without an admitted task scope', async () => {
+  let writes = 0;
+  const result = await runHermesPilotProductionComposition({
+    databaseUrl: 'postgresql://acceptance.invalid/db', projectId: 'hermes.pointer.pilot',
+    projectSlug: 'hermes', comparisonDigest: digest('a'),
+  }, { ingest: async () => { writes += 1; return { ok: true, status: 'appended', eventSequence: '1' }; } });
+  assert.equal(writes, 0);
+  assert.deepEqual(result, { ok: false, error: 'production_composition_refused' });
+});
+
 test('production composition reports overview invocation only when compose calls the seam', async () => {
   const result = await runHermesPilotProductionComposition({
     databaseUrl: 'postgresql://acceptance.invalid/db',

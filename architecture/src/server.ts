@@ -40,6 +40,7 @@ import { routeHostControl } from './routes/host-control-routes.js';
 import { createHostControlService } from './lib/integrations/host-control-adapter.js';
 import { createCanonicalExecutionResolver } from './lib/persistence/host-control-executions.js';
 import { composeMandatoryTaskProjection } from './lib/context/mandatory-task-projection.js';
+import { createPostgresCompiledContextCache } from './lib/context/compiled-context-cache.js';
 import { resolveOrientationKnowledgeOverview } from './lib/knowledge/orientation-overview.js';
 import { resolveRegisteredLifecycleProjectId } from './lib/lifecycle/project-identity.js';
 import { requestGraphifyRebuild, resolveRegisteredProjectIdOrThrow } from './lib/lifecycle/graphify-rebuild-request.js';
@@ -52,6 +53,7 @@ import { drainAllBrowsersForShutdown } from './lib/browser/engine.js';
 import { createSessionProjectBindingStore, resolveSessionProjectSlug, type ResolvedSessionProject } from './lib/server/session-project-binding.js';
 
 const env: ServerEnv = parseServerEnv(process.env);
+const taskContextCache = createPostgresCompiledContextCache({ databaseUrl: env.NOUS_DATABASE_URL });
 
 /**
  * The server's configured project. Immutable: it is the scope for requests that
@@ -501,12 +503,17 @@ const server = createServer((req, res) => {
         resolveCanonicalExecution,
         composeTaskContext: (execution) => composeMandatoryTaskProjection({
           projectId: execution.projectId,
+          planId: execution.taskContextIdentity?.planId ?? '',
+          runId: execution.taskContextIdentity?.runId ?? '',
+          bindingGeneration: execution.taskContextIdentity?.bindingGeneration ?? 0,
+          capsuleDigest: execution.taskContextIdentity?.capsuleDigest ?? '',
           taskId: execution.taskId,
           capsuleId: execution.taskContextIdentity?.capsuleId ?? '',
           capsuleGeneration: execution.taskContextIdentity?.capsuleGeneration ?? 0,
           dependencyDigest: execution.taskContextIdentity?.dependencyDigest ?? '',
           databaseUrl: env.NOUS_DATABASE_URL,
         }, {
+          cache: taskContextCache,
           registeredProjectSlug: requestProject,
           resolveKnowledgeOverview: (input) =>
             resolveOrientationKnowledgeOverview(input, { env: process.env }),

@@ -240,7 +240,7 @@ What crosses the network is bounded by the existing evidence boundary and nothin
 
 Status key: **Available** -- implemented, test evidence present. **Gate-blocked** -- implemented but pending acceptance gate closure. **Post-MVP** -- product direction accepted, implementation contract or code not yet complete. See DoD for current gate detail.
 
-Migration counts named in the rows below are historical receipts and stay true at the SHAs they record; the current tree carries 45 migrations.
+Migration counts named in the rows below are historical receipts and stay true at the SHAs they record; the current tree carries 47 migrations.
 
 | Capability | Status | Notes |
 |---|---|---|

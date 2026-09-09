@@ -36,6 +36,10 @@ import {
   releaseCoordinatorLease,
 } from '../../persistence/orchestration-submissions.js';
 import { APPLIED_SCHEMA_MANIFEST } from '../../../../../scripts/acceptance/run-acceptance.js';
+import { validateAcceptanceDatabaseUrl } from '../../../../../scripts/acceptance/guard.js';
+import { resolveMandatoryTaskContextSnapshot } from '../../context/mandatory-context-store.js';
+import { compileTaskContext } from '../../context/task-context-compiler.js';
+import { buildMandatoryOrientationRecords } from '../../context/mandatory-orientation-records.js';
 
 const databaseUrl = process.env.NOUS_ACCEPTANCE_DATABASE_URL;
 const skip = databaseUrl ? false : 'isolated acceptance database not configured';
@@ -142,6 +146,8 @@ async function observerFor(projectIds: string[]): Promise<{
   client: pg.Client;
   close: () => Promise<void>;
 }> {
+  const target = validateAcceptanceDatabaseUrl({ acceptanceUrl: databaseUrl });
+  assert.equal(target.ok, true, 'refuse anything except the disposable acceptance target');
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   return {
@@ -152,6 +158,11 @@ async function observerFor(projectIds: string[]): Promise<{
     close: async () => {
       const errors: unknown[] = [];
       for (const sql of [
+        'DELETE FROM task_mandatory_context_heads WHERE project_id = ANY($1::text[])',
+        'DELETE FROM task_mandatory_context_events WHERE project_id = ANY($1::text[])',
+        'DELETE FROM mandatory_context_heads WHERE project_id = ANY($1::text[])',
+        'DELETE FROM mandatory_context_events WHERE project_id = ANY($1::text[])',
+        'DELETE FROM mandatory_context_project_locks WHERE project_id = ANY($1::text[])',
         'DELETE FROM nous_events WHERE project_id = ANY($1::text[])',
         'DELETE FROM orchestration_executions WHERE project_id = ANY($1::text[])',
         'DELETE FROM orchestration_submissions WHERE project_id = ANY($1::text[])',
@@ -165,6 +176,128 @@ async function observerFor(projectIds: string[]): Promise<{
     },
   };
 }
+
+test('real PostgreSQL: scoped floor compiles, replays, rebuilds, and refuses a superseded run', { skip }, async () => {
+  const id = ids('floor');
+  const { client, close } = await observerFor([id.projectId]);
+  const input = {
+    projectId: id.projectId, runId: id.runId,
+    plan: plan(id.planId, id.taskId, 'bounded acceptance task'),
+    receipt: receipt(id.planId, id.runId, id.taskId),
+    coordinatorHolderId: id.holderA, leaseTtlMs: 300_000,
+  };
+  const identity = { projectId: id.projectId, planId: id.planId, runId: id.runId,
+    generation: 1, taskId: id.taskId, ...capsule(id.taskId) };
+  try {
+    assert.equal((await resolveMandatoryTaskContextSnapshot(identity, { databaseUrl })).ok, false);
+    const registered = await registerActiveSubmission(input, { databaseUrl });
+    assert.equal(registered.ok, true, JSON.stringify(registered));
+    const first = await resolveMandatoryTaskContextSnapshot(identity, { databaseUrl });
+    assert.ok(first.ok, JSON.stringify(first));
+    assert.equal(first.sources.length, 4);
+    assert.ok(first.sources.every((source) => source.availability === 'current' && source.version === 1));
+    const mandatory = buildMandatoryOrientationRecords({ projectId: id.projectId,
+      sources: first.sources, sourceStateDigest: first.sourceStateDigest });
+    assert.ok(mandatory.ok);
+    const compiled = compileTaskContext({ projectId: id.projectId, taskId: id.taskId,
+      capsuleId: identity.capsuleId, capsuleGeneration: identity.capsuleGeneration,
+      dependencyDigest: identity.dependencyDigest, sourceStateDigest: first.sourceStateDigest,
+      records: mandatory.value.records.map((record) => ({ ...record, state: 'current' as const })) });
+    assert.ok(compiled.ok, JSON.stringify(compiled));
+    assert.equal(compiled.value.records.filter((record) => record.priority === 'P0').length, 4);
+
+    const replay = await registerActiveSubmission(input, { databaseUrl });
+    assert.ok(replay.ok);
+    assert.equal(replay.status, 'deduped');
+    assert.deepEqual(await resolveMandatoryTaskContextSnapshot(identity, { databaseUrl }), first);
+    await client.query('DELETE FROM task_mandatory_context_heads WHERE project_id=$1', [id.projectId]);
+    assert.equal((await registerActiveSubmission(input, { databaseUrl })).ok, true);
+    assert.deepEqual(await resolveMandatoryTaskContextSnapshot(identity, { databaseUrl }), first);
+    for (const changed of [{ capsuleDigest: 'f'.repeat(64) }, { dependencyDigest: 'f'.repeat(64) },
+      { taskId: 'foreign-task' }, { projectId: 'foreign-project' }]) {
+      assert.equal((await resolveMandatoryTaskContextSnapshot({ ...identity, ...changed }, { databaseUrl })).ok, false);
+    }
+
+    const nextRun = `${id.runId}-next`;
+    const moved = await registerActiveSubmission({
+      ...input, runId: nextRun,
+      plan: { ...input.plan, stopConditions: ['blocked', 'acceptance_met'] },
+      receipt: receipt(id.planId, nextRun, id.taskId),
+    }, { databaseUrl });
+    assert.equal(moved.ok, true, JSON.stringify(moved));
+    const second = await resolveMandatoryTaskContextSnapshot({ ...identity, runId: nextRun, generation: 2 }, { databaseUrl });
+    assert.ok(second.ok, JSON.stringify(second));
+    assert.equal(second.sources.length, 4);
+    assert.equal((await resolveMandatoryTaskContextSnapshot(identity, { databaseUrl })).ok, false);
+    assert.notEqual(second.sourceStateDigest, first.sourceStateDigest);
+    assert.equal((await client.query('SELECT count(*)::int AS n FROM task_mandatory_context_events WHERE project_id=$1', [id.projectId])).rows[0].n, 8);
+  } finally { await close(); }
+});
+
+test('real PostgreSQL: scoped floor migration reapplies inertly and refuses missing digest law', { skip }, async () => {
+  const { client, close } = await observerFor([]);
+  const migration = readFileSync(new URL('../../../../db/migrations/2026-09-15_task_mandatory_context.sql', import.meta.url), 'utf8');
+  try {
+    await client.query(migration);
+    await client.query('BEGIN');
+    await client.query('ALTER TABLE task_mandatory_context_events DROP CONSTRAINT task_mandatory_context_events_digest_check');
+    await assert.rejects(client.query(migration), /incompatible task mandatory/, 'a same-shaped table without its digest law is not valid');
+  } finally {
+    await client.query('ROLLBACK');
+    await close();
+  }
+});
+
+test('task-scoped authority tables are required by acceptance schema readback', () => {
+  assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes('task_mandatory_context_events'));
+  assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes('task_mandatory_context_heads'));
+});
+
+test('real PostgreSQL: two active plans in one project register without competing for a project floor', { skip }, async () => {
+  const id = ids('floor-plans');
+  const { client, close } = await observerFor([id.projectId]);
+  try {
+    for (const suffix of ['a', 'b']) {
+      const planId = `${id.planId}-${suffix}`;
+      const taskId = `${id.taskId}-${suffix}`;
+      const runId = `${id.runId}-${suffix}`;
+      const registered = await registerActiveSubmission({
+        projectId: id.projectId, runId,
+        plan: plan(planId, taskId, 'bounded acceptance task'),
+        receipt: receipt(planId, runId, taskId),
+        coordinatorHolderId: id.holderA, leaseTtlMs: 300_000,
+      }, { databaseUrl });
+      assert.equal(registered.ok, true, `${suffix}: ${JSON.stringify(registered)}`);
+    }
+    assert.equal((await client.query("SELECT count(*)::int AS n FROM orchestration_submissions WHERE project_id=$1 AND status='active'", [id.projectId])).rows[0].n, 2);
+  } finally { await close(); }
+});
+
+test('real PostgreSQL: a late floor write failure rolls back submission and all prior floor events', { skip }, async () => {
+  const id = ids('floor-rollback');
+  const { client, close } = await observerFor([id.projectId]);
+  let writes = 0;
+  try {
+    const registered = await registerActiveSubmission({
+      projectId: id.projectId, runId: id.runId,
+      plan: plan(id.planId, id.taskId, 'bounded acceptance task'),
+      receipt: receipt(id.planId, id.runId, id.taskId),
+      coordinatorHolderId: id.holderA, leaseTtlMs: 300_000,
+    }, { client: {
+      async query(sql: string, params?: unknown[]) {
+        if (sql.includes('INSERT INTO public.task_mandatory_context_events') && ++writes === 3) {
+          throw new Error('injected late floor failure');
+        }
+        return client.query(sql, params);
+      },
+    } });
+    assert.equal(registered.ok, false);
+    assert.equal(writes, 3, 'failure is after two real floor writes');
+    for (const table of ['orchestration_submissions', 'orchestration_executions', 'task_mandatory_context_events', 'task_mandatory_context_heads', 'nous_events']) {
+      assert.equal((await client.query(`SELECT count(*)::int AS n FROM ${table} WHERE project_id=$1`, [id.projectId])).rows[0].n, 0, table);
+    }
+  } finally { await close(); }
+});
 
 test('real PostgreSQL: register to resolve to submit persists one durable task event and an exact retry is idempotent', { skip }, async () => {
   assert.ok(databaseUrl);

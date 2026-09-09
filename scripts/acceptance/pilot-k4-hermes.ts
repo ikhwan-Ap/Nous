@@ -372,6 +372,9 @@ export type HermesPilotProductionInput = {
   projectId: string;
   projectSlug: 'hermes';
   comparisonDigest: string;
+  /** Historical project-only pilots must supply a real admitted task now. */
+  taskIdentity?: Pick<MandatoryTaskProjectionInput,
+    'planId' | 'runId' | 'bindingGeneration' | 'capsuleDigest'>;
 };
 
 export type HermesPilotProductionResult = {
@@ -412,6 +415,9 @@ export async function runHermesPilotProductionComposition(
   if (!input || !DIGEST_RE.test(input.comparisonDigest)) {
     return { ok: false, error: 'production_composition_refused' };
   }
+  if (!input.taskIdentity && !deps.compose) {
+    return { ok: false, error: 'production_composition_refused' };
+  }
   const ingest = deps.ingest ?? ingestMandatoryContextAttestation;
   const compose = deps.compose ?? composeMandatoryTaskProjection;
   const resolveOverview = deps.resolveOverview ?? resolveOrientationKnowledgeOverview;
@@ -447,6 +453,10 @@ export async function runHermesPilotProductionComposition(
   let knowledgeOverviewProjected = false;
   const projection = await compose({
     projectId: input.projectId,
+    planId: input.taskIdentity?.planId ?? '',
+    runId: input.taskIdentity?.runId ?? '',
+    bindingGeneration: input.taskIdentity?.bindingGeneration ?? 0,
+    capsuleDigest: input.taskIdentity?.capsuleDigest ?? '',
     taskId,
     capsuleId: 'pilot.hermes.pointer.metadata',
     capsuleGeneration: 1,

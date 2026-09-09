@@ -324,6 +324,8 @@ test('the candidate derivation keys the same compile the compiler will produce',
   const inputs = ok(deriveTaskCandidateCacheKeyInputs({
     projectId: PROJECT_ID,
     taskId: TASK_ID,
+    capsuleId: CAPSULE_ID,
+    dependencyDigest: DEPENDENCY,
     capsuleGeneration: 7,
     sourceStateDigest: SOURCE_STATE,
     candidates: records,
@@ -385,6 +387,8 @@ test('a dropped optional record does not change the key', () => {
   const key = deriveCompiledContextCacheKey(ok(deriveTaskCandidateCacheKeyInputs({
     projectId: PROJECT_ID,
     taskId: TASK_ID,
+    capsuleId: CAPSULE_ID,
+    dependencyDigest: DEPENDENCY,
     capsuleGeneration: 7,
     sourceStateDigest: SOURCE_STATE,
     candidates,
@@ -409,7 +413,8 @@ test('a changed candidate set changes the key even when selection is identical',
     inclusionReasons: ['related_context'],
     state: 'current',
   });
-  const base = { projectId: PROJECT_ID, taskId: TASK_ID, capsuleGeneration: 7,
+  const base = { projectId: PROJECT_ID, taskId: TASK_ID, capsuleId: CAPSULE_ID,
+    dependencyDigest: DEPENDENCY, capsuleGeneration: 7,
     sourceStateDigest: SOURCE_STATE, limits, bindingGeneration: 3 };
 
   const few = [...floorRecords(), ...Array.from({ length: 20 }, (_, i) => optional(i))];
@@ -428,6 +433,8 @@ test('the candidate derivation refuses a missing binding generation too', () => 
   const result = deriveTaskCandidateCacheKeyInputs({
     projectId: PROJECT_ID,
     taskId: TASK_ID,
+    capsuleId: CAPSULE_ID,
+    dependencyDigest: DEPENDENCY,
     capsuleGeneration: 7,
     sourceStateDigest: SOURCE_STATE,
     candidates: floorRecords(),
@@ -438,7 +445,43 @@ test('the candidate derivation refuses a missing binding generation too', () => 
   assert.deepEqual([...result.gaps], ['bindingGeneration']);
 });
 
-// --- purposes that cannot be keyed under v1 ---------------------------------
+test('candidate keys cover every record determinant and preserve multiplicity', () => {
+  const floor = floorRecords();
+  const extra: TaskRecordInput = {
+    projectId: PROJECT_ID, recordId: 'optional-1', version: 1, digest: DEPENDENCY,
+    priority: 'P5', authorityClass: 'descriptive_knowledge',
+    inclusionReasons: ['related_context'], state: 'current',
+  };
+  const base = {
+    projectId: PROJECT_ID, taskId: TASK_ID, capsuleId: CAPSULE_ID,
+    dependencyDigest: DEPENDENCY, capsuleGeneration: 7, sourceStateDigest: SOURCE_STATE,
+    limits: { maxBytes: TASK_DEFAULT_MAX_BYTES, maxChars: TASK_DEFAULT_MAX_CHARS },
+    bindingGeneration: 3,
+  };
+  const key = (candidates: TaskRecordInput[]) => {
+    const result = deriveCompiledContextCacheKey(ok(deriveTaskCandidateCacheKeyInputs({ ...base, candidates })));
+    assert.ok(result.ok, JSON.stringify(result));
+    return result.value.key;
+  };
+  const original = key([...floor, extra]);
+  for (const change of [
+    { priority: 'P4' }, { authorityClass: 'evidence_metadata' }, { state: 'stale' },
+    { authorityClass: 'graphify_hint', maySupportPass: false },
+  ] as Partial<TaskRecordInput>[]) {
+    const changed = [...floor, { ...extra, ...change }];
+    // Real compiler accepts these distinct candidate sets; the cache must not alias them.
+    const { bindingGeneration: _, ...identity } = base;
+    const a = compileTaskContext({ ...identity, records: [...floor, extra] });
+    const b = compileTaskContext({ ...identity, records: changed });
+    assert.ok(a.ok && b.ok);
+    assert.notEqual(JSON.stringify(a.value), JSON.stringify(b.value));
+    assert.notEqual(key(changed), original, JSON.stringify(change));
+  }
+  assert.notEqual(key([...floor, extra, extra]), original, 'duplicate count changes compiler accounting');
+  assert.equal(key([extra, ...floor].reverse()), original, 'input order is not authority');
+});
+
+// --- purposes that cannot be keyed under v2 ---------------------------------
 
 test('orientation and expansion are declared uncacheable with concrete reasons', () => {
   const coverage = COMPILED_CONTEXT_CACHE_PURPOSE_COVERAGE;

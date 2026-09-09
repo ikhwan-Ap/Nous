@@ -160,6 +160,9 @@ test('graphify_publication lane runs after graphify_schedule directly and throug
     projectMilestones: async () => ({ ok: true, eventsProcessed: 0, milestonesWritten: 0, deduped: 0, lastEventId: '0' }),
     projectRetention: async () => ({ ok: true, scanned: 0, forgotten: 0, expiredRegistry: 0, payloadsPendingDeletion: 0, skippedReferenced: 0, skippedUnverified: 0, errors: [] }),
     projectPayloadJanitor: async () => ({ ok: true, scanned: 0, payloadsDeleted: 0, payloadsAlreadyAbsent: 0, payloadsSkippedReferenced: 0, payloadsSkippedUnverified: 0, payloadsSkippedNotContained: 0, errors: [] }),
+    // Idle compiled-context janitor: present so `lane: 'all'` does not reach a
+    // real database for a reason unrelated to graphify ordering.
+    projectCompiledContextJanitor: async () => ({ ok: true, deleted: 0, legacyDeleted: 0, scanned: 0, retainedEntries: 0, truncated: false }),
     projectGraphifySchedule: async (input: Record<string, unknown>) => {
       calls.push({ lane: 'graphify_schedule', input });
       return { ok: true as const, status: 'prepared' as const, workUnits: 1, eventsProcessed: 1, attempts: 1, takeover: false, prepared: true, skippedMalformed: 0, lastEventId: '1' };
@@ -214,7 +217,6 @@ test('graphify_publication lane runs after graphify_schedule directly and throug
     // and drops `all.ok` for a reason that has nothing to do with graphify
     // ordering, which is all this test owns.
     resolveKnowledgeOverview: async () => null,
-    composeMandatoryOrientation: async () => null,
   } as unknown as LifecycleWorkerDeps;
 
   const all = await runLifecycleWorkerOnce({

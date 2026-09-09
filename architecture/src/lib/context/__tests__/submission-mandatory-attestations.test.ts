@@ -9,6 +9,9 @@ import {
 } from '../mandatory-context-authority.js';
 import { MANDATORY_ORIENTATION_REQUIRED_KINDS } from '../mandatory-orientation-records.js';
 
+import * as floorStore from '../mandatory-context-store.js';
+import * as contracts from '../../lifecycle/contracts.js';
+
 const OCCURRED_AT = '2026-09-08T09:00:00.000Z';
 const RECEIVED_AT = '2026-09-08T09:00:01.000Z';
 
@@ -42,6 +45,18 @@ function submission(overrides: Record<string, unknown> = {}) {
 
 const stamps = { occurredAt: OCCURRED_AT, receivedAt: RECEIVED_AT };
 
+test('batch ceiling follows accepted task count times required floor roles', () => {
+  const taskMax = contracts.ORCHESTRATION_TASK_MAX_COUNT;
+  const batchMax = floorStore.SUBMISSION_MANDATORY_BATCH_MAX;
+  assert.equal(taskMax, 100);
+  assert.equal(batchMax, taskMax * MANDATORY_ORIENTATION_REQUIRED_KINDS.length);
+  const tasks = Array.from({ length: taskMax }, (_, i) => ({ ...submission().tasks[0], taskId: `task-${i}` }));
+  const floor = deriveSubmissionMandatoryAttestations(submission({ tasks }), stamps);
+  assert.ok(floor.ok);
+  assert.equal(floor.value.length, batchMax);
+  assert.equal(deriveSubmissionMandatoryAttestations(submission({ tasks: [...tasks, { ...tasks[0], taskId: 'too-many' }] }), stamps).ok, false);
+});
+
 test('an active submission yields one current attestation per required floor kind', () => {
   const result = deriveSubmissionMandatoryAttestations(submission(), stamps);
   assert.equal(result.ok, true);
@@ -54,7 +69,8 @@ test('an active submission yields one current attestation per required floor kin
   for (const item of result.value) {
     // Every derived attestation must pass the ledger's OWN validator, not a
     // second opinion written here: the ingester admits nothing else.
-    assert.equal(validateMandatoryContextAttestation(item).ok, true, item.kind);
+    const { scope: _, ...attestation } = item;
+    assert.equal(validateMandatoryContextAttestation(attestation).ok, true, item.kind);
     assert.equal(item.projectId, 'nous');
     assert.equal(item.availability, 'current');
     // NOT the submission generation. The ledger admits version 1 for an absent
@@ -111,6 +127,21 @@ test('an empty floor input is attested unavailable, never fabricated as current'
   );
 });
 
+test('an explicit empty capability bound is current while an absent bound is unavailable', () => {
+  const empty = deriveSubmissionMandatoryAttestations(submission({
+    capabilityRequirements: [], tasks: [{ ...submission().tasks[0], capabilityRequirements: [] }],
+  }), stamps);
+  assert.ok(empty.ok);
+  assert.equal(empty.value.find((item) => item.kind === 'scope_bound')?.availability, 'current');
+  const absent = deriveSubmissionMandatoryAttestations(submission({ capabilityRequirements: undefined }), stamps);
+  assert.ok(absent.ok);
+  assert.equal(absent.value.find((item) => item.kind === 'scope_bound')?.availability, 'unavailable');
+  assert.notEqual(
+    empty.value.find((item) => item.kind === 'scope_bound')?.digest,
+    absent.value.find((item) => item.kind === 'scope_bound')?.digest,
+  );
+});
+
 test('a known prior version advances by exactly one only where the digest moved', () => {
   // The ledger refuses anything but head.version (same digest) or
   // head.version + 1 (new digest), so the caller's known heads decide the
@@ -163,6 +194,49 @@ test('a malformed submission or timestamp refuses rather than defaulting', () =>
   }
 });
 
+test('a new run of the same plan has distinct task-scoped records', () => {
+  const left = deriveSubmissionMandatoryAttestations(submission(), stamps);
+  const right = deriveSubmissionMandatoryAttestations(
+    submission({ runId: 'run.k5.floor.002' }),
+    stamps,
+  );
+  assert.equal(left.ok && right.ok, true);
+  if (!left.ok || !right.ok) return;
+  assert.notDeepEqual(
+    left.value.map((item) => item.recordId),
+    right.value.map((item) => item.recordId),
+    'one exact run/task owns each floor; stale-run records cannot be adopted',
+  );
+  assert.notDeepEqual(
+    left.value.map((item) => item.idempotencyKey),
+    right.value.map((item) => item.idempotencyKey),
+    'each run remains a distinct source event',
+  );
+});
+
+test('each task receives its own four attestations and task capability bound', () => {
+  const base = submission();
+  const result = deriveSubmissionMandatoryAttestations(submission({ tasks: [
+    base.tasks[0], { ...base.tasks[0], taskId: 'task.other', capabilityRequirements: [] },
+  ] }), stamps);
+  assert.ok(result.ok);
+  assert.equal(result.value.length, 8);
+  const first = result.value.filter((item) => item.scope.taskId === 'task.k5.floor');
+  const second = result.value.filter((item) => item.scope.taskId === 'task.other');
+  assert.equal(first.length, 4);
+  assert.equal(second.length, 4);
+  for (const item of result.value) {
+    assert.deepEqual(item.scope, {
+      planId: base.planId, runId: base.runId, generation: base.generation,
+      taskId: item.scope.taskId,
+    });
+    assert.equal(item.availability, 'current');
+  }
+  assert.notEqual(first.find((item) => item.kind === 'scope_bound')?.digest,
+    second.find((item) => item.kind === 'scope_bound')?.digest);
+  assert.equal(new Set(result.value.map((item) => item.recordId)).size, 8);
+});
+
 test('two different submissions never collide on record or idempotency identity', () => {
   const left = deriveSubmissionMandatoryAttestations(submission(), stamps);
   const right = deriveSubmissionMandatoryAttestations(
@@ -173,6 +247,13 @@ test('two different submissions never collide on record or idempotency identity'
   if (!left.ok || !right.ok) return;
   const keys = [...left.value, ...right.value].map((item) => item.idempotencyKey);
   assert.equal(new Set(keys).size, keys.length, 'idempotency keys must be unique');
-  const records = [...left.value, ...right.value].map((item) => item.recordId);
-  assert.equal(new Set(records).size, records.length, 'record ids must be unique');
+  // The compiler requires active_task.recordId === taskId. Scope columns, not
+  // a renamed task, isolate that same task label across plans and runs.
+  const records = [...left.value, ...right.value].map((item) => JSON.stringify([
+    item.projectId, item.scope, item.kind, item.recordId,
+  ]));
+  assert.equal(new Set(records).size, records.length, 'scoped record identities must be unique');
+  for (const result of [left, right]) {
+    assert.equal(result.value.find((item) => item.kind === 'active_task')?.recordId, 'task.k5.floor');
+  }
 });
