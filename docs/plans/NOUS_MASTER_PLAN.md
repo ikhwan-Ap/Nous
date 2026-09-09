@@ -284,6 +284,23 @@ projection; consumer: planned live pane. Retain only source/tests and bounded
 verification counts. No raw terminal data is persisted and no capability is
 activated by this correction.
 
+Implemented against `ca154c3624287d22cc01a1b6e3e02a1abaf6c924`: five behavioral
+RED failures, then a distinct `readinessTimedOut` flag kept apart from `failed`,
+phase-gated to a requested launch/resume, cleared only by later valid readiness,
+described as missing readiness while a transport failure still outranks it.
+Review found two Important defects — an ungated `startup_ready` could promote an
+unrequested (idle) session and open input via the null-incarnation match, and
+the start hint claimed "already running" for a session that never became ready —
+both fixed (readiness now answers only a requested launch/resume; hint says
+"already owned") plus stronger identity/precedence assertions; re-review CLEAN.
+Focused 36/36, full suite 4,461 pass / 0 fail / 215 skips after bundle restamp,
+typecheck/build pass, security audit 0 high/medium with the one existing low,
+diff check clean. coverageClosure: pure reducer event semantics and control/copy
+truthfulness for readiness timeout. invalidatedBy: reducer/event vocabulary or
+control-surface changes, or any native readiness producer. Ceiling unchanged: no
+readiness producer exists, admission stays refused by `UnavailableAuthority`, no
+live pane, and no PostgreSQL rerun (no persistence touched).
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

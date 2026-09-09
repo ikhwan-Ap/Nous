@@ -156,11 +156,75 @@ describe('events', () => {
     assert.equal(session.failed, false, 'an expired deadline is not a transport failure');
   });
 
-  test('a startup timeout is not an exit', () => {
+  test('a startup timeout is not an exit and not a transport failure', () => {
     let session: HostSession = { ...emptySession(ID, EPOCH), phase: 'launch_requested' };
     session = applyEvent(session, event('startup_timeout'));
     assert.equal(session.exited, false, 'the process may still be alive');
+    assert.equal(session.failed, false, 'missing readiness does not prove the transport broke');
+    assert.equal(session.readinessTimedOut, true);
+    assert.equal(session.phase, 'launch_requested', 'a timeout is a non-observation, not a phase change');
+  });
+
+  test('a repeated startup timeout is idempotent', () => {
+    let session: HostSession = { ...emptySession(ID, EPOCH), phase: 'launch_requested' };
+    session = applyEvent(session, event('startup_timeout'));
+    const again = applyEvent(session, event('startup_timeout'));
+    assert.deepEqual(again, session);
+  });
+
+  test('a stale startup timeout after readiness is ignored', () => {
+    let session: HostSession = { ...emptySession(ID, EPOCH), phase: 'launch_requested' };
+    session = applyEvent(session, event('startup_ready'));
+    assert.equal(session.phase, 'running');
+    const stale = applyEvent(session, event('startup_timeout'));
+    assert.equal(stale, session, 'the host only times out a session that never became ready');
+  });
+
+  test('a startup timeout with a foreign detail is ignored', () => {
+    const session: HostSession = { ...emptySession(ID, EPOCH), phase: 'launch_requested' };
+    assert.equal(applyEvent(session, event('startup_timeout', { detail: 'transport_error' })), session);
+    assert.equal(applyEvent(session, event('startup_timeout', { detail: 'process_exit' })), session);
+  });
+
+  test('late valid readiness clears only the timeout', () => {
+    let session: HostSession = { ...emptySession(ID, EPOCH), phase: 'launch_requested' };
+    session = applyEvent(session, event('startup_timeout'));
+    session = applyEvent(session, event('startup_ready'));
+    assert.equal(session.readinessTimedOut, false, 'readiness observed late is still readiness');
+    assert.equal(session.phase, 'running');
+  });
+
+  test('readiness never clears a real transport failure', () => {
+    let session: HostSession = { ...emptySession(ID, EPOCH), phase: 'launch_requested' };
+    session = applyEvent(session, event('transport_failed', { detail: 'transport_error' }));
+    const after = applyEvent(session, event('startup_ready'));
+    assert.equal(after, session, 'a broken reader is not repaired by a ready report');
+    assert.equal(after.failed, true);
+  });
+
+  test('readiness never revives a closing session', () => {
+    let session: HostSession = { ...emptySession(ID, EPOCH), phase: 'close_requested' };
+    session = applyEvent(session, event('startup_timeout'));
+    const after = applyEvent(session, event('startup_ready'));
+    assert.equal(after, session, 'close was requested; ready changes nothing, not even the timeout flag');
+  });
+
+  test('a stray readiness report never promotes an unrequested session', () => {
+    const idle = emptySession(ID, EPOCH);
+    assert.equal(applyEvent(idle, event('startup_ready')), idle,
+      'an idle projection asked for nothing; a stale ready event from a previous incarnation must not open input');
+    const running: HostSession = { ...emptySession(ID, EPOCH), phase: 'running' };
+    assert.equal(applyEvent(running, event('startup_ready')), running);
+  });
+
+  test('a transport failure outranks a readiness timeout in the description', () => {
+    let session: HostSession = { ...emptySession(ID, EPOCH), phase: 'launch_requested' };
+    session = applyEvent(session, event('startup_timeout'));
+    session = applyEvent(session, event('transport_failed', { detail: 'transport_error' }));
     assert.equal(session.failed, true);
+    assert.equal(session.readinessTimedOut, true);
+    assert.match(describeSession(session), /transport failed/i,
+      'a broken reader must not be described as merely slow to report readiness');
   });
 
   test('overflow records the gap at the sequence the lost bytes would have used', () => {
@@ -228,6 +292,16 @@ describe('controls', () => {
     assert.equal(controls.start.enabled, false);
   });
 
+  test('a readiness timeout keeps interrupt and close, refuses input', () => {
+    const session = applyEvent({ ...emptySession(ID, EPOCH), phase: 'launch_requested' },
+      event('startup_timeout'));
+    const controls = describeControls({ hostPresent: true, admitted: true, session });
+    assert.equal(controls.input.enabled, false, 'input still waits for correlated readiness');
+    assert.equal(controls.interrupt.enabled, true, 'a timeout does not prove the process is gone');
+    assert.equal(controls.close.enabled, true);
+    assert.equal(controls.start.enabled, false, 'the launch is still owned');
+  });
+
   test('a failed reader still permits closing the owned child', () => {
     const controls = describeControls({
       hostPresent: true,
@@ -254,6 +328,15 @@ describe('copy', () => {
     const line = describeSession({ ...emptySession(ID, EPOCH), phase: 'close_requested' });
     assert.match(line, /still owned/i);
     assert.doesNotMatch(line, /\bexited\b/i);
+  });
+
+  test('a readiness timeout is described as missing readiness, not failure', () => {
+    const session = applyEvent({ ...emptySession(ID, EPOCH), phase: 'launch_requested' },
+      event('startup_timeout'));
+    const line = describeSession(session);
+    assert.match(line, /did not report|readiness/i);
+    assert.doesNotMatch(line, /transport failed|\bfailed\b|\bexited\b/i,
+      'a non-observation must not be described as a failure');
   });
 
   test('an observed exit says so plainly', () => {

@@ -32,12 +32,16 @@ export interface HostSession {
   chunks: Array<{ sequence: number; text: string } | { sequence: number; lost: true }>;
   exited: boolean;
   failed: boolean;
+  // Readiness was not observed within the host's deadline. This is a
+  // non-observation, not proof the transport broke or the process exited,
+  // so it is kept apart from `failed` and cleared by later valid readiness.
+  readinessTimedOut: boolean;
   interruptUnconfirmed: boolean;
   lastSequence: number | null;
 }
 export function emptySession(identity: HostIdentity, hostEpoch: string, incarnation: string | null = null): HostSession {
   return { identity: { ...identity }, hostEpoch, incarnation, phase: 'idle', chunks: [],
-    exited: false, failed: false, interruptUnconfirmed: false, lastSequence: null };
+    exited: false, failed: false, readinessTimedOut: false, interruptUnconfirmed: false, lastSequence: null };
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -88,11 +92,20 @@ export function applyEvent(session: HostSession, value: unknown): HostSession {
   const base = { ...session, incarnation: value.incarnation as string };
   switch (value.event) {
     case 'startup_ready':
-      if (value.detail !== undefined || value.sequence !== undefined || session.failed || session.phase === 'close_requested') return session;
-      return { ...base, phase: 'running' };
+      if (value.detail !== undefined || value.sequence !== undefined || session.failed) return session;
+      // Readiness answers a launch or resume this projection requested. A
+      // session that asked for nothing (idle, ended, closing, already running)
+      // does not adopt a stray ready report, so a stale event from a previous
+      // incarnation cannot promote an unrequested session and open input.
+      if (session.phase !== 'launch_requested' && session.phase !== 'resume_requested') return session;
+      // Late readiness is still readiness: it clears only the timeout, never
+      // a real transport failure (refused above) or a requested close.
+      return { ...base, phase: 'running', readinessTimedOut: false };
     case 'startup_timeout':
+      // The host emits this once, only while the launch never became ready.
       if (value.detail !== undefined && value.detail !== 'deadline_expired') return session;
-      return { ...base, failed: true };
+      if (session.phase !== 'launch_requested' && session.phase !== 'resume_requested') return session;
+      return { ...base, readinessTimedOut: true };
     case 'interrupt_observed':
       if (value.detail !== undefined && value.detail !== 'turn_stopped') return session;
       return { ...base, interruptUnconfirmed: false,
@@ -131,7 +144,7 @@ export function describeControls({ hostPresent, admitted, startCapable = false, 
   const running = owned && !session.failed && (session.phase === 'running' || session.phase === 'interrupt_requested');
   return {
     start: { enabled: startCapable && admitted && !owned && !session.exited && !session.failed,
-      hint: !admitted ? NOT_ADMITTED : !startCapable ? 'The desktop admission bridge is not connected yet.' : owned ? 'A session is already running.' : undefined },
+      hint: !admitted ? NOT_ADMITTED : !startCapable ? 'The desktop admission bridge is not connected yet.' : owned ? 'A session is already owned.' : undefined },
     input: { enabled: running, hint: running ? undefined : 'The session is not ready for input.' },
     interrupt: { enabled: owned && !closing && !session.failed, hint: 'Interrupt requests do not prove the turn stopped.' },
     close: { enabled: owned && !closing, hint: closing ? 'Waiting for observed process exit.' : 'End the owned CLI process.' },
@@ -141,6 +154,7 @@ export function describeSession(session: HostSession): string {
   if (session.exited) return 'The process was observed exiting.';
   if (session.phase === 'close_requested') return 'Close requested. The process is still owned until its exit is seen.';
   if (session.failed) return 'The transport failed; process exit is not confirmed. Close remains available.';
+  if (session.readinessTimedOut) return 'The CLI did not report readiness within the deadline. The process is still owned; close remains available.';
   if (session.interruptUnconfirmed) return 'Interrupt was not confirmed. The CLI process remains owned.';
   switch (session.phase) {
     case 'idle': return 'No session is running.';
