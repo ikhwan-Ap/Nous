@@ -229,7 +229,8 @@ and merely binding it advertises `connected:true`. Returning an intent from a
 pull request proves neither. Keep the old `/start` response and unbound
 capabilities unchanged.
 
-The bounded TS slice is in review against base
+The bounded TS slice was published at
+`ca154c3624287d22cc01a1b6e3e02a1abaf6c924` against base
 `2b7131b339babc119423c3cc0ba66c1a19f67edb`. It extracts the existing canonical
 resolve/context composition into one internal helper (`host-control-admission.ts`)
 consumed by `createHostControlService.start`; the other controls share its
@@ -288,11 +289,13 @@ Implemented against `ca154c3624287d22cc01a1b6e3e02a1abaf6c924`: five behavioral
 RED failures, then a distinct `readinessTimedOut` flag kept apart from `failed`,
 phase-gated to a requested launch/resume, cleared only by later valid readiness,
 described as missing readiness while a transport failure still outranks it.
-Review found two Important defects — an ungated `startup_ready` could promote an
-unrequested (idle) session and open input via the null-incarnation match, and
-the start hint claimed "already running" for a session that never became ready —
-both fixed (readiness now answers only a requested launch/resume; hint says
-"already owned") plus stronger identity/precedence assertions; re-review CLEAN.
+Review found an Important stale-readiness defect: `startup_ready` could promote
+an unrequested idle session through the null-incarnation match. It was fixed by
+requiring a requested launch/resume. The separate Important request for resume
+coverage was not added in that checkpoint; it remains a regression-test gap,
+not closed by the later re-review's CLEAN verdict on the fixes it inspected.
+The misleading "already running" start hint was a Minor, changed to "already
+owned" alongside stronger identity/precedence assertions.
 Focused 36/36, full suite 4,461 pass / 0 fail / 215 skips after bundle restamp,
 typecheck/build pass, security audit 0 high/medium with the one existing low,
 diff check clean. coverageClosure: pure reducer event semantics and control/copy
@@ -314,10 +317,14 @@ click handlers). Mounted desktop-only in `WorkPage`, off the Browser canvas,
 moving no existing element. Review found three Important defects (a rejected
 subscription channel leaked the settled listener, the hook's `bridge` field was
 unreachable by render, controls trusted the resting state instead of being
-forced off) and four Minors (silent rebind chunk loss, incarnation-blind rebind
-that would mute a restarted process, action-describing hints on forced-disabled
-buttons, canvas overlap) — all fixed; re-review CLEAN with the two closing
-Minors verified. Focused 55/55; full suite 4,480 pass / 0 fail / 215 skips;
+forced off). Re-review confirmed those fixes but returned two remaining Minors
+(tooltips and incarnation rebinding). Follow-up code was tested, but no final
+independent review of those last edits was obtained before publication; the
+prior CLEAN claim was overstated. At current inspection, an unbound disabled
+Close still inherits "End the owned CLI process", and a null-to-explicit
+incarnation rebind is still ignored. Both need bounded follow-up tests/fixes.
+This is an empty-state scaffold in production, not a demonstrated live terminal.
+Focused 55/55; full suite 4,480 pass / 0 fail / 215 skips;
 typecheck/build pass; security audit 0 high/medium. One transient full-suite
 failure was the corpus inventory guard reacting to `git add -N` intent-to-add
 entries (three empty blobs sharing one digest), resolved by genuine staging —
@@ -326,6 +333,53 @@ loss visibility, forced-disabled control truthfulness. invalidatedBy: reducer or
 bridge contract changes, an admission/launch consumer, or wiring any control.
 Ceiling: no identity is bound in production (`bind` has no caller), no
 readiness producer, no admission, no CPR/device-status answering, no launch.
+
+### Shared H0 wire fixtures — scoped parsing proof
+
+Base: `71306dc06ce29773c6deba44b36a811b34cfe878`. Task #576 adds 40 synthetic
+messages under `docs/plans/contracts/fixtures/nous_local_host_v1/fixtures.json`,
+consumed by `src/lib/host-contract-fixtures.test.ts` and
+`src-tauri/src/contract_fixtures.rs` (test-only registration in `src-tauri/src/lib.rs`).
+No runtime, dependency, schema, credential or frozen-contract change.
+
+The TS suite checks actual outgoing `host_control` args against input/resize
+request fixtures, validates responses via the production bridge, and checks
+recognition/ignore behavior via the production reducers. Rust checks serde
+round-trip/rejection over all four message kinds. Seven named genuine refusals
+cannot be replaced by fallback expectations (removal mutations assert each
+coverage guard fails); five named hostile serde cases are required on both sides.
+Seven events, five details and all six accepted operation phases are represented.
+The 16,384/16,385-byte fixtures test the renderer limit; Rust serde accepts both
+as strings, not as admissible producer output. Enum additions and full reducer
+state semantics are explicitly outside this fixture proof.
+
+Initial missing-file RED was an infrastructure failure, not behavioral TDD.
+First review found two Important test gaps (fallback-contaminated refusal
+coverage and missing outgoing request comparison); both are corrected.
+Independent re-review: specification PASS, quality PASS with one retained
+cosmetic Minor (malformed request fixtures fail deep equality rather than an
+explicit body-presence diagnostic). Checks below were run by the coordinator,
+not by the read-only reviewer. Focused TS: 44/44 plus typecheck; Rust full
+library baseline: 109/109, then changed fixture module 1/1 (108 filtered), fmt
+and all-target clippy with warnings denied PASS. Final convergence: 4,524 TS
+tests passed, zero failed, 215 skipped; build passed with the existing chunk-size
+warning; security audit zero high/medium and one existing missing-backup-folder
+low; `git diff HEAD --check` passed. No new native window or PostgreSQL acceptance
+was run for this test-only slice.
+
+reuseDecision: create one shared fixture set using existing bridge/reducers and
+serde structs. assetLifecycle: H0 contract lane owns it; TS and Rust suites are
+consumers; retire/migrate on contract supersession. closure: synthetic fixtures,
+tests, bounded check counts only. coverageClosure: the four named test/fixture
+paths and their existing wire consumers. invalidatedBy: any fixture, serializer,
+bridge/reducer validation or frozen wire contract change. No PostgreSQL rerun
+is needed because no persistence boundary changed. No native activation,
+readiness, K5 delivery or H0 parent acceptance is claimed.
+
+The next native admission step still needs an agreed privileged host channel
+and credential bootstrap before binding a real endpoint. An HTTP client class
+or dependency alone would not close that boundary; no endpoint/token is
+invented as part of this fixture slice.
 
 ### This wave
 

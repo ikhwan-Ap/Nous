@@ -46,6 +46,9 @@ pub use state::{decide, occupies_slot, Outcome, TransportState};
 pub use supervisor::{Emission, OutputFrame, ProcessObserver, Supervisor};
 
 #[cfg(test)]
+mod contract_fixtures;
+
+#[cfg(test)]
 mod contract_tests {
     use super::*;
     use serde_json::json;
