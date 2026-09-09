@@ -1,0 +1,272 @@
+/**
+ * Pure subscription/store core behind the host session pane.
+ *
+ * No DOM, no React: the store is a plain reducer + listener set, and
+ * `attachHostBridge` wires a fake bridge's onOutput/onEvent into it. The
+ * React hook (untested here) is a thin useSyncExternalStore wrapper around
+ * exactly this core.
+ */
+import assert from 'node:assert/strict';
+import test, { describe } from 'node:test';
+import {
+  attachHostBridge,
+  createHostSessionStore,
+  hostSessionReducer,
+  type HostBridgeSubscription,
+  type HostSessionState,
+} from './use-host-session';
+import { HOST_CONTRACT_VERSION, type HostEventEnvelope, type HostIdentity, type HostOutputFrame } from './host-session';
+
+const ID: HostIdentity = { projectId: 'nous', sessionId: 's1', executionId: 'e1' };
+const EPOCH = '11111111-1111-4111-8111-111111111111';
+const INCARNATION = '22222222-2222-4222-8222-222222222222';
+
+function frame(sequence: number, text: string, over: Partial<HostOutputFrame> = {}): HostOutputFrame {
+  return { hostEpoch: EPOCH, identity: ID, incarnation: INCARNATION, sequence, text, ...over };
+}
+
+function event(name: HostEventEnvelope['event'], over: Partial<HostEventEnvelope> = {}): HostEventEnvelope {
+  return {
+    contractVersion: HOST_CONTRACT_VERSION,
+    hostEpoch: EPOCH,
+    identity: ID,
+    incarnation: INCARNATION,
+    event: name,
+    ...over,
+  };
+}
+
+describe('hostSessionReducer', () => {
+  const initial: HostSessionState = { session: null, hostPresent: false };
+
+  test('starts with no session and no host', () => {
+    assert.equal(initial.session, null);
+    assert.equal(initial.hostPresent, false);
+  });
+
+  test('host presence toggles independent of session', () => {
+    const next = hostSessionReducer(initial, { type: 'host', present: true });
+    assert.equal(next.hostPresent, true);
+    assert.equal(next.session, null);
+  });
+
+  test('bind creates an empty session for the given identity and epoch', () => {
+    const next = hostSessionReducer(initial, { type: 'bind', identity: ID, hostEpoch: EPOCH });
+    assert.notEqual(next.session, null);
+    assert.deepEqual(next.session?.identity, ID);
+    assert.equal(next.session?.hostEpoch, EPOCH);
+    assert.deepEqual(next.session?.chunks, []);
+  });
+
+  test('output before any bind is ignored: no session to apply into', () => {
+    const next = hostSessionReducer(initial, { type: 'output', payload: frame(0, 'hello') });
+    assert.equal(next, initial, 'unbound state is not honest to mutate');
+  });
+
+  test('event before any bind is ignored', () => {
+    const next = hostSessionReducer(initial, { type: 'event', payload: event('exited', { detail: 'process_exit' }) });
+    assert.equal(next, initial);
+  });
+
+  test('output after bind is applied via applyOutput, in order', () => {
+    let state = hostSessionReducer(initial, { type: 'bind', identity: ID, hostEpoch: EPOCH });
+    state = hostSessionReducer(state, { type: 'output', payload: frame(0, 'first') });
+    state = hostSessionReducer(state, { type: 'output', payload: frame(1, 'second') });
+    assert.deepEqual(state.session?.chunks, [
+      { sequence: 0, text: 'first' },
+      { sequence: 1, text: 'second' },
+    ]);
+  });
+
+  test('a lost-output marker survives the reducer, never silently merged', () => {
+    let state = hostSessionReducer(initial, { type: 'bind', identity: ID, hostEpoch: EPOCH });
+    state = hostSessionReducer(state, { type: 'output', payload: frame(0, 'kept') });
+    state = hostSessionReducer(state, {
+      type: 'event',
+      payload: event('output_overflow', { sequence: 1, detail: 'buffer_limit' }),
+    });
+    assert.deepEqual(state.session?.chunks, [
+      { sequence: 0, text: 'kept' },
+      { sequence: 1, lost: true },
+    ]);
+  });
+
+  test('a malformed output payload does not throw and leaves the session untouched', () => {
+    const bound = hostSessionReducer(initial, { type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const next = hostSessionReducer(bound, { type: 'output', payload: { not: 'a frame' } });
+    assert.equal(next, bound);
+  });
+
+  test('a rebind to the same identity and epoch keeps retained output', () => {
+    let state = hostSessionReducer(initial, { type: 'bind', identity: ID, hostEpoch: EPOCH });
+    state = hostSessionReducer(state, { type: 'output', payload: frame(0, 'kept') });
+    const rebound = hostSessionReducer(state, { type: 'bind', identity: ID, hostEpoch: EPOCH });
+    assert.equal(rebound, state, 'an identical rebind must not silently destroy retained chunks');
+    const other = hostSessionReducer(state, {
+      type: 'bind', identity: { ...ID, executionId: 'e2' }, hostEpoch: EPOCH,
+    });
+    assert.deepEqual(other.session?.chunks, [], 'a different execution genuinely starts empty');
+  });
+
+  test('a rebind naming a new incarnation starts fresh instead of going silent', () => {
+    let state = hostSessionReducer(initial, { type: 'bind', identity: ID, hostEpoch: EPOCH, incarnation: INCARNATION });
+    state = hostSessionReducer(state, { type: 'output', payload: frame(0, 'old process') });
+    const restarted = hostSessionReducer(state, {
+      type: 'bind', identity: ID, hostEpoch: EPOCH, incarnation: '33333333-3333-4333-8333-333333333333',
+    });
+    assert.deepEqual(restarted.session?.chunks, [],
+      'keeping the old incarnation would reject every frame from the restarted process');
+    const applied = hostSessionReducer(restarted, {
+      type: 'output', payload: frame(0, 'new process', { incarnation: '33333333-3333-4333-8333-333333333333' }),
+    });
+    assert.deepEqual(applied.session?.chunks, [{ sequence: 0, text: 'new process' }]);
+    const unpinned = hostSessionReducer(state, { type: 'bind', identity: ID, hostEpoch: EPOCH });
+    assert.equal(unpinned, state, 'a rebind that pins nothing keeps the adopted incarnation and its chunks');
+  });
+
+  test('retention stays bounded through the reducer with an explicit loss prefix', () => {
+    let state = hostSessionReducer(initial, { type: 'bind', identity: ID, hostEpoch: EPOCH });
+    for (let i = 0; i < 600; i += 1) {
+      state = hostSessionReducer(state, { type: 'output', payload: frame(i, `line ${i}`) });
+    }
+    const chunks = state.session?.chunks ?? [];
+    assert.ok(chunks.length <= 500, 'the pane must not grow without bound');
+    assert.equal('lost' in chunks[0], true, 'the discarded prefix is marked, never concealed');
+  });
+});
+
+describe('createHostSessionStore', () => {
+  test('getState reflects dispatched actions and subscribe notifies listeners', () => {
+    const store = createHostSessionStore();
+    assert.equal(store.getState().session, null);
+
+    let notifications = 0;
+    const unsubscribe = store.subscribe(() => { notifications += 1; });
+
+    store.dispatch({ type: 'host', present: true });
+    assert.equal(store.getState().hostPresent, true);
+    assert.equal(notifications, 1);
+
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    assert.notEqual(store.getState().session, null);
+    assert.equal(notifications, 2);
+
+    unsubscribe();
+    store.dispatch({ type: 'output', payload: frame(0, 'x') });
+    assert.equal(notifications, 2, 'unsubscribed listener must not be called again');
+  });
+
+  test('a no-op dispatch (unbound output) does not notify listeners', () => {
+    const store = createHostSessionStore();
+    let notifications = 0;
+    store.subscribe(() => { notifications += 1; });
+    store.dispatch({ type: 'output', payload: frame(0, 'x') });
+    assert.equal(notifications, 0);
+  });
+});
+
+describe('attachHostBridge', () => {
+  function fakeBridge() {
+    let outputHandler: ((payload: unknown) => void) | null = null;
+    let eventHandler: ((payload: unknown) => void) | null = null;
+    let outputUnsubs = 0;
+    let eventUnsubs = 0;
+    const bridge: HostBridgeSubscription = {
+      onOutput: async (handler) => {
+        outputHandler = handler;
+        return () => { outputUnsubs += 1; };
+      },
+      onEvent: async (handler) => {
+        eventHandler = handler;
+        return () => { eventUnsubs += 1; };
+      },
+    };
+    return {
+      bridge,
+      emitOutput: (payload: unknown) => outputHandler?.(payload),
+      emitEvent: (payload: unknown) => eventHandler?.(payload),
+      get outputUnsubs() { return outputUnsubs; },
+      get eventUnsubs() { return eventUnsubs; },
+    };
+  }
+
+  test('delivered output and events are applied into the store once bound', async () => {
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const fake = fakeBridge();
+    await attachHostBridge(store, fake.bridge);
+
+    fake.emitOutput(frame(0, 'hello'));
+    fake.emitEvent(event('exited', { detail: 'process_exit' }));
+
+    assert.deepEqual(store.getState().session?.chunks, [{ sequence: 0, text: 'hello' }]);
+    assert.equal(store.getState().session?.exited, true);
+  });
+
+  test('cleanup stops further application: a payload delivered after dispose is ignored', async () => {
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const fake = fakeBridge();
+    const dispose = await attachHostBridge(store, fake.bridge);
+
+    fake.emitOutput(frame(0, 'first'));
+    dispose();
+    fake.emitOutput(frame(1, 'ignored-after-cleanup'));
+
+    assert.deepEqual(store.getState().session?.chunks, [{ sequence: 0, text: 'first' }],
+      'a chunk delivered after cleanup must never appear');
+  });
+
+  test('dispose unsubscribes both bridge channels exactly once, even if called twice', async () => {
+    const store = createHostSessionStore();
+    const fake = fakeBridge();
+    const dispose = await attachHostBridge(store, fake.bridge);
+
+    dispose();
+    dispose();
+
+    assert.equal(fake.outputUnsubs, 1);
+    assert.equal(fake.eventUnsubs, 1);
+  });
+
+  test('no session bound: applied payloads are no-ops but do not throw', async () => {
+    const store = createHostSessionStore();
+    const fake = fakeBridge();
+    await attachHostBridge(store, fake.bridge);
+
+    fake.emitOutput(frame(0, 'unbound'));
+    assert.equal(store.getState().session, null);
+  });
+
+  test('one rejected channel disposes the other instead of leaking its listener', async () => {
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const captured: Array<(payload: unknown) => void> = [];
+    let outputUnsubs = 0;
+    const bridge: HostBridgeSubscription = {
+      onOutput: async (handler) => {
+        captured.push(handler);
+        return () => { outputUnsubs += 1; };
+      },
+      onEvent: async () => { throw new Error('event channel unavailable'); },
+    };
+    await assert.rejects(attachHostBridge(store, bridge));
+    assert.equal(outputUnsubs, 1, 'the settled channel must be unsubscribed, not leaked');
+    captured[0]?.(frame(0, 'late'));
+    assert.deepEqual(store.getState().session?.chunks, [],
+      'a payload from the leaked path must not be applied');
+  });
+});
+
+describe('pane source guards', () => {
+  test('the pane renders text only and wires no click handlers', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const source = await readFile(new URL('../components/workspace/HostSessionPane.tsx', import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /dangerouslySetInnerHTML/,
+      'terminal bytes must never be interpreted as HTML');
+    assert.doesNotMatch(source, /onClick|onMouseDown|onPointerDown/,
+      'display-only slice: an interactive control without a wired admission path is a fake control');
+    assert.match(source, /enabled:\s*false/,
+      'controls must be forced disabled rather than trusting the resting state');
+  });
+});

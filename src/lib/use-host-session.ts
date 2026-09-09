@@ -1,0 +1,177 @@
+/**
+ * Pure store core for the live host output pane, plus a thin React hook.
+ *
+ * The reducer/store below have no DOM, no Tauri, no React dependency, so
+ * `use-host-session.test.ts` can exercise them directly under
+ * `tsx --test`. `useHostSession` is the only piece that touches React, and
+ * it does nothing but wire `connectHostBridge()` into this store and
+ * project it with `useSyncExternalStore`.
+ *
+ * Ceiling: this hook renders whatever chunks/events the bridge delivers. It
+ * does not answer terminal device-status queries (cursor-position etc, see
+ * NOUS_TAURI_HOST_ADAPTER_V1.md section "Renderer obligation") and it does
+ * not bind or invent an admitted identity — callers decide if/when to call
+ * `bind`.
+ */
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { applyEvent, applyOutput, emptySession, type HostIdentity, type HostSession } from './host-session';
+import { connectHostBridge } from './host-bridge';
+
+export interface HostSessionState {
+  session: HostSession | null;
+  hostPresent: boolean;
+}
+
+export type HostSessionAction =
+  | { type: 'host'; present: boolean }
+  | { type: 'bind'; identity: HostIdentity; hostEpoch: string; incarnation?: string | null }
+  | { type: 'output'; payload: unknown }
+  | { type: 'event'; payload: unknown };
+
+function sameBinding(session: HostSession, action: Extract<HostSessionAction, { type: 'bind' }>): boolean {
+  // Incarnation participates: a rebind announcing a DIFFERENT incarnation must
+  // produce a fresh session, or matches() would silently reject every later
+  // frame as superseded and the pane would go permanently quiet. A rebind that
+  // pins no incarnation (null) keeps whatever the session already adopted —
+  // dropping retained chunks over an unstated incarnation would be the silent
+  // loss this guard exists to prevent.
+  const incarnationDiffers = action.incarnation != null && session.incarnation !== null
+    && action.incarnation !== session.incarnation;
+  return !incarnationDiffers
+    && session.hostEpoch === action.hostEpoch
+    && session.identity.projectId === action.identity.projectId
+    && session.identity.sessionId === action.identity.sessionId
+    && session.identity.executionId === action.identity.executionId;
+}
+
+export function hostSessionReducer(state: HostSessionState, action: HostSessionAction): HostSessionState {
+  switch (action.type) {
+    case 'host':
+      if (action.present === state.hostPresent) return state;
+      return { ...state, hostPresent: action.present };
+    case 'bind':
+      // A rebind to the same identity and epoch keeps the session: silently
+      // dropping already-retained output would be exactly the concealed loss
+      // the chunk markers exist to prevent.
+      if (state.session && sameBinding(state.session, action)) return state;
+      return { ...state, session: emptySession(action.identity, action.hostEpoch, action.incarnation ?? null) };
+    case 'output': {
+      if (!state.session) return state;
+      const next = applyOutput(state.session, action.payload);
+      if (next === state.session) return state;
+      return { ...state, session: next };
+    }
+    case 'event': {
+      if (!state.session) return state;
+      const next = applyEvent(state.session, action.payload);
+      if (next === state.session) return state;
+      return { ...state, session: next };
+    }
+    default:
+      return state;
+  }
+}
+
+export interface HostSessionStore {
+  getState(): HostSessionState;
+  dispatch(action: HostSessionAction): void;
+  subscribe(listener: () => void): () => void;
+}
+
+export function createHostSessionStore(): HostSessionStore {
+  let state: HostSessionState = { session: null, hostPresent: false };
+  const listeners = new Set<() => void>();
+  return {
+    getState: () => state,
+    dispatch(action) {
+      const next = hostSessionReducer(state, action);
+      if (next === state) return;
+      state = next;
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
+/** The slice of `HostBridge` the store needs: output/event subscription only. */
+export interface HostBridgeSubscription {
+  onOutput(handler: (payload: unknown) => void): Promise<() => void>;
+  onEvent(handler: (payload: unknown) => void): Promise<() => void>;
+}
+
+/**
+ * Subscribes a store to a bridge's output/event channels. Returns a
+ * synchronous dispose function; once called, no later-delivered payload is
+ * applied, even if the bridge's own unsubscribe has not settled yet.
+ */
+export async function attachHostBridge(store: HostSessionStore, bridge: HostBridgeSubscription): Promise<() => void> {
+  let active = true;
+  // Settle both channels independently: if one rejects, the other's already
+  // registered listener must still be disposed rather than leak and keep
+  // dispatching into a store whose owner may have unmounted.
+  const settled = await Promise.allSettled([
+    bridge.onOutput((payload) => { if (active) store.dispatch({ type: 'output', payload }); }),
+    bridge.onEvent((payload) => { if (active) store.dispatch({ type: 'event', payload }); }),
+  ]);
+  const disposers = settled.filter(
+    (result): result is PromiseFulfilledResult<() => void> => result.status === 'fulfilled',
+  ).map((result) => result.value);
+  const dispose = () => {
+    if (!active) return;
+    active = false;
+    for (const unsubscribe of disposers) unsubscribe();
+  };
+  if (settled.some((result) => result.status === 'rejected')) {
+    dispose();
+    throw new Error('host bridge subscription failed');
+  }
+  return dispose;
+}
+
+export interface UseHostSessionResult {
+  /** null hostPresent means "not yet known" is folded into false: no bridge, no claim. */
+  hostPresent: boolean;
+  /** null until a session identity is bound. The pane must render this honestly empty. */
+  session: HostSession | null;
+  /** Exposed so a future admitted flow can bind an identity; unused in production today. */
+  bind(identity: HostIdentity, hostEpoch: string, incarnation?: string | null): void;
+}
+
+export function useHostSession(): UseHostSessionResult {
+  const storeRef = useRef<HostSessionStore | null>(null);
+  if (!storeRef.current) storeRef.current = createHostSessionStore();
+  const store = storeRef.current;
+
+  useEffect(() => {
+    let disposed = false;
+    let detach: (() => void) | null = null;
+    void connectHostBridge().then(async (bridge) => {
+      if (disposed) return;
+      store.dispatch({ type: 'host', present: bridge !== null });
+      if (!bridge) return;
+      detach = await attachHostBridge(store, bridge);
+      if (disposed) {
+        detach();
+        detach = null;
+      }
+    }).catch(() => {
+      // A failed subscription is an absent host, not an unhandled rejection;
+      // attachHostBridge already disposed whichever channel had registered.
+      if (!disposed) store.dispatch({ type: 'host', present: false });
+    });
+    return () => {
+      disposed = true;
+      detach?.();
+    };
+  }, [store]);
+
+  const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
+  return {
+    hostPresent: state.hostPresent,
+    session: state.session,
+    bind: (identity, hostEpoch, incarnation = null) => store.dispatch({ type: 'bind', identity, hostEpoch, incarnation }),
+  };
+}

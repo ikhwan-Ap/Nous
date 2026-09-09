@@ -15,6 +15,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { useOutletContext } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Globe, MessagesSquare } from 'lucide-react';
+import { isTauri } from '@tauri-apps/api/core';
 import { useAuthStore } from '@/stores/authStore';
 import { useLayoutStore } from '@/stores/layoutStore';
 import { fetchWithAuth, withProjectSlug } from '@/lib/api';
@@ -23,6 +24,7 @@ import { SHELL_SESSIONS_WIDTH, describeWorkspaceRoot, type PanelDescription } fr
 import { SessionPanel } from '@/components/workspace/SessionPanel';
 import { BrowserSurface } from '@/components/workspace/BrowserSurface';
 import { DesktopHostStatus } from '@/components/workspace/DesktopHostStatus';
+import { HostSessionPane } from '@/components/workspace/HostSessionPane';
 import { describeBrowserSurface, readBrowserStatus, readBrowserTextCapture } from '@/lib/browser-capture';
 import {
   LIFECYCLE_WORK_MAX_ENTRIES,
@@ -329,6 +331,17 @@ export function WorkPage() {
               : <Globe aria-hidden="true" className="h-4 w-4" />}
           </button>
         </div>
+
+        {/* Minimal desktop-only mount point: the pane's own hook returns an
+            honest empty state until a session is bound, so this conditional
+            render adds nothing when the bridge is absent. Kept off the
+            Browser canvas so it does not consume that surface. No existing
+            element moves. */}
+        {isTauri() && canvas !== 'browser' && (
+          <div className="flex-none border-b border-border px-8 py-3">
+            <HostSessionPane />
+          </div>
+        )}
 
         {canvas === 'browser' ? (
           <BrowserSurface

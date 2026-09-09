@@ -301,6 +301,32 @@ control-surface changes, or any native readiness producer. Ceiling unchanged: no
 readiness producer exists, admission stays refused by `UnavailableAuthority`, no
 live pane, and no PostgreSQL rerun (no persistence touched).
 
+### Host output pane in the existing UI — display-only integration
+
+Implemented against `5eb770a5c94f5e0e34dd50d54b8766c2bd8b5d9e`: a pure
+subscription store (`use-host-session.ts`) wires `connectHostBridge` output and
+status events through the existing `applyOutput`/`applyEvent` reducer, and
+`HostSessionPane` renders retained chunks as JSX-escaped monospace text with
+explicit "output lost" markers, the honest `describeSession` line, and four
+force-disabled controls (a wired click handler does not exist, so no control may
+render enabled; a source-scan test pins no `dangerouslySetInnerHTML` and no
+click handlers). Mounted desktop-only in `WorkPage`, off the Browser canvas,
+moving no existing element. Review found three Important defects (a rejected
+subscription channel leaked the settled listener, the hook's `bridge` field was
+unreachable by render, controls trusted the resting state instead of being
+forced off) and four Minors (silent rebind chunk loss, incarnation-blind rebind
+that would mute a restarted process, action-describing hints on forced-disabled
+buttons, canvas overlap) — all fixed; re-review CLEAN with the two closing
+Minors verified. Focused 55/55; full suite 4,480 pass / 0 fail / 215 skips;
+typecheck/build pass; security audit 0 high/medium. One transient full-suite
+failure was the corpus inventory guard reacting to `git add -N` intent-to-add
+entries (three empty blobs sharing one digest), resolved by genuine staging —
+not a code defect. coverageClosure: display-only pane, subscription lifecycle,
+loss visibility, forced-disabled control truthfulness. invalidatedBy: reducer or
+bridge contract changes, an admission/launch consumer, or wiring any control.
+Ceiling: no identity is bound in production (`bind` has no caller), no
+readiness producer, no admission, no CPR/device-status answering, no launch.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.
