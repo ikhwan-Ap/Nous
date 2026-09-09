@@ -60,11 +60,13 @@ You are inside the Nous workspace. Project-local MCP server `nous` exposes deter
 
 ## Bounded worktrees and runtime storage
 
-- Worktrees contain tracked source plus the task's declared write scope only. Never copy `projects/*/runtime`, evidence corpora, databases, logs, apply kits, or another `.claude/worktrees` tree into a worktree.
-- Never run `npm install` inside `.claude/worktrees`. Reuse the primary checkout's ancestor `node_modules` while `package-lock.json` is unchanged. If dependencies change, serialize one install in the primary checkout after review; do not create per-worktree dependency trees or junctions.
+- The host owns worktree creation, placement, and removal; Nous owns what may be shared into one. Resolve the host's worktree root from `git worktree list` rather than assuming a path. The current host places them under `.claude/worktrees`, which is an example of the layout, not its definition.
+- A worktree contains tracked source plus the task's declared write scope only. Never copy `projects/*/runtime`, evidence corpora, databases, logs, apply kits, or another host worktree tree into a worktree.
+- Never install dependencies inside a host worktree. If the lockfile changes, serialize one install in the primary checkout after review; do not create a per-worktree dependency tree.
+- Sharing is decided per artifact class and per detected stack, not from a fixed path list. Deterministic lockfile output may be shared; a build cache may be shared through its own documented environment variable; mutable, per-run, or secret state never is. Ancestor reuse — the reason Node currently needs no link — works only while the host places worktrees inside the primary checkout; re-decide it per host rather than carrying the conclusion across. Where ancestor reuse does not apply, a link is permitted only onto a path that does not already exist, and never onto the must-stay-private set above. See `.claude/skills/nous-worktree-sharing/SKILL.md`.
 - PostgreSQL stores lifecycle authority and bounded typed metadata: events, project/context identities, pointers, digests/byte counts, claim/dependency edges, classifications, receipts, lineage, and retention state. It never stores raw runtime/evidence bodies merely to save disk space or arbitrary JSON/text escape fields.
 - Large raw runs, Graphify staging, browser/process output, and intermediate evidence are disposable filesystem data with explicit class-specific retention. Keep only required immutable canonical/derived evidence and referenced final reports; janitor expired/intermediate copies instead of cloning them across worktrees. Prohibited raw data is destroyed rather than retained in quarantine.
-- No nested worktrees. Remove a worktree when its reviewed result is transferred or rejected; preserve dirty/unique work only until its disposition is recorded.
+- No worktree inside a worktree. Remove a worktree when its reviewed result is transferred or rejected; preserve dirty/unique work only until its disposition is recorded. A clean status alone does not authorize removal — verify unique commits, ancestry or patch equivalence, and archive disposition first.
 
 ## Checkpoint verification
 

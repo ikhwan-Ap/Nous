@@ -435,7 +435,7 @@ The source trace is current through pushed checkpoint `c067f8ba50edc93090526339c
 | Command safety | `architecture/src/lib/tools/action-gate.ts:3` | Remain untouched by knowledge |
 | Dormant ownership projection | `architecture/src/lib/tools/ownership.ts:29` | Do not activate; only `isReadOnlyIntent` currently has a production caller |
 
-Historical copies under `.claude/worktrees/*` are not production source and never enter this map.
+Historical copies under any host worktree root are not production source and never enter this map.
 
 ## 8. Current program order and implementation DAG
 

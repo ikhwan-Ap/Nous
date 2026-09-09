@@ -103,7 +103,7 @@ agent discovers an ownership conflict, it stops and returns a delta proposal.
 - Agent worktrees remain local-only. Agents do not push their branches.
 - Do not create, remove, reset, clean, or repoint worktrees unless the user
   explicitly requested that operation and unique work was checked first.
-- Do not run `npm install` inside `.claude/worktrees`.
+- Do not install dependencies inside a host worktree.
 - Do not use repository-wide stash, reset, checkout, or cleanup to compare work.
 - A mutation agent returns a diff and test evidence; the coordinator stages
   explicit reviewed paths and owns commit/push.
