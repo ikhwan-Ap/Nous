@@ -193,7 +193,7 @@ Fresh start and continuation are equally valid. Missing native history returns
 `resume_unavailable`; it never silently launches a different task. The user may
 explicitly choose fresh continuation from current Nous context instead.
 
-## 6. Initial resource profile
+## 5a. Initial resource profile
 
 These are conservative V1 resource ceilings to test, not measured throughput or
 semantic quality claims. Code and shared fixtures must pin the same values.
@@ -221,6 +221,18 @@ ledger is full. Apply backpressure when the renderer cannot
 keep up. If loss cannot be prevented within the buffer cap, stop delivery with
 `output_overflow` and an explicit sequence gap; never silently drop bytes and
 report an intact terminal. No replay of discarded bytes is promised on reconnect.
+
+### Renderer obligation: terminal queries
+
+Measured on Windows/ConPTY at `c24fa0e`: the CLI opens by emitting a
+cursor-position query (`ESC [ 6 n`) and writes nothing further — not even its
+banner — until the terminal answers. An unanswered query leaves a permanently
+blank pane that is indistinguishable from a hung launch.
+
+Answering is the renderer's obligation, not the host's. The host does not parse
+escape sequences (section 2), so it cannot answer without becoming a terminal
+emulator. A renderer that does not reply to device-status queries is incomplete,
+and "no output" must not be read as "no process".
 
 ## 6. State, refusal, and recovery
 
