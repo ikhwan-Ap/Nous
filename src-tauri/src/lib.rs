@@ -25,6 +25,7 @@
 
 pub mod admission;
 pub mod contract;
+pub mod discovery;
 pub mod host;
 pub mod ledger;
 pub mod ownership;
@@ -34,6 +35,7 @@ pub use contract::{
     Event, EventDetail, EventEnvelope, HostControlIdentity, Operation, OperationBody, Phase,
     Refusal, Request, Response, Status, CONTRACT_VERSION,
 };
+pub use discovery::{DiscoveryError, LaunchPlan};
 pub use host::{AdmissionAuthority, Host, ProcessTransport};
 pub use ledger::{Admit, RequestLedger};
 pub use ownership::{OwnedProcess, OwnershipRegistry};
