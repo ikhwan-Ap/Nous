@@ -77,11 +77,33 @@ launch-capability claim: the desktop still uses `UnavailableAuthority`.
   Invalidated by changes to these files, Tauri/toolchain pins, ACL/config, frontend
   assets, or admission/process activation. No PostgreSQL or model was needed for
   this shell proof.
-- Next: bound the actual PTY reader queue (its current unbounded channel is not
-  protected by registry accounting), implement real output/reap and native
-  cleanup, then bind the trusted TypeScript admission/context bridge. Native
-  session correlation, honest interrupt outcomes, UI terminal integration,
-  resume and exact K5 consumption still require their own proof.
+- Next: implement real output/reap and native cleanup, then bind the trusted
+  TypeScript admission/context bridge. Native session correlation, honest
+  interrupt outcomes, UI terminal integration, resume and exact K5 consumption
+  still require their own proof.
+
+### PTY reader memory slice — checkpoint
+
+Based on `29995100baed642c4954c93decc705c34a796c9f`. The actual reader previously
+used an unbounded channel; registry limits did not bound that queue. The current
+`src-tauri/src/pty.rs` delta uses a 1 MiB byte queue and 16 KiB chunks, waits for
+space before reading, wakes on drain/disposal, and distinguishes read failure
+from EOF. An injected reader carrying more than 2 MiB proves full-buffer pause
+and exact bytes after draining. Review asked for one further proof, because a
+small-output test cannot show that ConPTY shutdown is safe while the reader is
+parked: a native `cmd.exe` now emits roughly 2.4 MB with nothing draining it,
+the test waits until the queue is actually saturated, then closes, observes the
+child exit and disposes while full. It finishes in about five seconds with no
+owned process left, so disposal does not deadlock against `ClosePseudoConsole`.
+Current checks: 88 library tests, six native cmd PTY tests, Clippy all-targets
+and fmt clean.
+
+This bounds the Rust reader queue only. Two activation gaps stay open and are
+not weakened by this bound: no production code drains the queue yet, so the
+future output loop must drain regardless of window focus or visibility, and
+`Overflow`/`ReadFailed` still need honest wire events rather than being folded
+into EOF. Registry byte accounting and this queue budget must not be allowed to
+contradict each other once both are live. No desktop admission is enabled here.
 
 ### This wave
 

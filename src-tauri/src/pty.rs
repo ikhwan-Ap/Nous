@@ -18,10 +18,9 @@ use crate::contract::{limits, HostControlIdentity, Refusal};
 use crate::discovery::LaunchPlan;
 use crate::host::ProcessTransport;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, PtySystem};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 /// Default terminal geometry for a freshly launched process, within the
 /// contract's bounds. The renderer resizes once it knows its own dimensions.
@@ -35,15 +34,191 @@ pub enum PtySignal {
     Output(Vec<u8>),
     /// The reader saw end-of-file, which means the process closed its side.
     Eof,
+    /// Output was lost beyond the byte budget; subsequent delivery is stopped.
+    Overflow,
+    /// Read failed. Never alias an I/O error to clean EOF or observed process exit.
+    ReadFailed,
+}
+
+#[derive(Clone, Copy)]
+enum ReaderEnd {
+    Eof,
+    Overflow,
+    Failed,
+}
+
+/// Contiguous byte accounting avoids one allocation per tiny OS read. The
+/// reader owns only a Weak reference so disposing a PTY clears queued bytes
+/// even if the OS read is still blocked.
+struct OutputBuffer {
+    bytes: VecDeque<u8>,
+    end: Option<ReaderEnd>,
+    end_delivered: bool,
+}
+
+impl OutputBuffer {
+    fn new() -> Self {
+        Self {
+            bytes: VecDeque::new(),
+            end: None,
+            end_delivered: false,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> bool {
+        if self.end.is_some() {
+            return false;
+        }
+        if bytes.len() > limits::MAX_PENDING_OUTPUT_BYTES - self.bytes.len() {
+            self.finish(ReaderEnd::Overflow);
+            return false;
+        }
+        let needed = self.bytes.len() + bytes.len();
+        if needed > self.bytes.capacity() {
+            let capacity = needed
+                .max(self.bytes.capacity().saturating_mul(2))
+                .min(limits::MAX_PENDING_OUTPUT_BYTES);
+            self.bytes.reserve_exact(capacity - self.bytes.len());
+        }
+        self.bytes.extend(bytes);
+        true
+    }
+
+    fn finish(&mut self, end: ReaderEnd) {
+        if self.end.is_none() {
+            self.end = Some(end);
+        }
+    }
+
+    fn drain(&mut self) -> Vec<PtySignal> {
+        let mut signals = Vec::new();
+        while !self.bytes.is_empty() {
+            let size = self.bytes.len().min(limits::MAX_OUTPUT_CHUNK_BYTES);
+            signals.push(PtySignal::Output(self.bytes.drain(..size).collect()));
+        }
+        if let Some(end) = self.end {
+            if !self.end_delivered {
+                signals.push(match end {
+                    ReaderEnd::Eof => PtySignal::Eof,
+                    ReaderEnd::Overflow => PtySignal::Overflow,
+                    ReaderEnd::Failed => PtySignal::ReadFailed,
+                });
+                self.end_delivered = true;
+            }
+        }
+        signals
+    }
+}
+
+struct SharedOutput {
+    output: Mutex<OutputBuffer>,
+    room: Condvar,
+}
+
+impl SharedOutput {
+    fn new() -> Self {
+        Self {
+            output: Mutex::new(OutputBuffer::new()),
+            room: Condvar::new(),
+        }
+    }
+
+    fn wait_for_room(&self) -> bool {
+        let Ok(mut output) = self.output.lock() else {
+            return false;
+        };
+        while output.end.is_none()
+            && output.bytes.len()
+                > limits::MAX_PENDING_OUTPUT_BYTES - limits::MAX_OUTPUT_CHUNK_BYTES
+        {
+            match self.room.wait(output) {
+                Ok(next) => output = next,
+                Err(_) => return false,
+            }
+        }
+        output.end.is_none()
+    }
+
+    fn drain(&self) -> Vec<PtySignal> {
+        let mut output = match self.output.lock() {
+            Ok(output) => output,
+            Err(poisoned) => {
+                let mut output = poisoned.into_inner();
+                output.bytes.clear();
+                output.finish(ReaderEnd::Failed);
+                output
+            }
+        };
+        let drained = output.drain();
+        self.room.notify_all();
+        drained
+    }
+
+    fn dispose(&self) {
+        let mut output = self
+            .output
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        output.bytes.clear();
+        output.finish(ReaderEnd::Failed);
+        self.room.notify_all();
+    }
+}
+
+fn pump_output(mut reader: impl std::io::Read, reader_signals: std::sync::Weak<SharedOutput>) {
+    let mut buf = vec![0u8; limits::MAX_OUTPUT_CHUNK_BYTES];
+    loop {
+        {
+            let Some(signals) = reader_signals.upgrade() else {
+                break;
+            };
+            if !signals.wait_for_room() {
+                break;
+            }
+        }
+        let read = reader.read(&mut buf);
+        let Some(signals) = reader_signals.upgrade() else {
+            break;
+        };
+        let mut output = match signals.output.lock() {
+            Ok(output) => output,
+            Err(poisoned) => {
+                poisoned.into_inner().finish(ReaderEnd::Failed);
+                break;
+            }
+        };
+        match read {
+            Ok(0) => {
+                output.finish(ReaderEnd::Eof);
+                break;
+            }
+            Ok(n) => {
+                if !output.push(&buf[..n]) {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                output.finish(ReaderEnd::Failed);
+                break;
+            }
+        }
+    }
 }
 
 struct LivePty {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
-    /// Receives output from the reader thread. The renderer drains it; if it
-    /// cannot keep up, the ownership registry's buffer cap trips first.
-    signals: Receiver<PtySignal>,
+    /// The cap is applied before reader bytes enter this queue, not in a
+    /// separate registry after unbounded allocation has already happened.
+    signals: Arc<SharedOutput>,
+}
+
+impl Drop for LivePty {
+    fn drop(&mut self) {
+        self.signals.dispose();
+    }
 }
 
 /// Owns live PTYs and performs the operations the host has already authorized.
@@ -93,11 +268,7 @@ impl PtyTransport {
     /// ended. Returns `None` when the identity is not owned.
     pub fn drain_signals(&self, id: &HostControlIdentity) -> Option<Vec<PtySignal>> {
         let live = self.live.get(&key(id))?;
-        let mut out = Vec::new();
-        while let Ok(signal) = live.signals.try_recv() {
-            out.push(signal);
-        }
-        Some(out)
+        Some(live.signals.drain())
     }
 
     /// Whether the process has exited, without blocking.
@@ -162,32 +333,14 @@ impl ProcessTransport for PtyTransport {
             .master
             .take_writer()
             .map_err(|_| Refusal::HostUnavailable)?;
-        let mut reader = pair
+        let reader = pair
             .master
             .try_clone_reader()
             .map_err(|_| Refusal::HostUnavailable)?;
 
-        let (tx, rx): (Sender<PtySignal>, Receiver<PtySignal>) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut buf = vec![0u8; limits::MAX_OUTPUT_CHUNK_BYTES];
-            loop {
-                match std::io::Read::read(&mut reader, &mut buf) {
-                    Ok(0) => {
-                        let _ = tx.send(PtySignal::Eof);
-                        break;
-                    }
-                    Ok(n) => {
-                        if tx.send(PtySignal::Output(buf[..n].to_vec())).is_err() {
-                            break; // receiver gone: the process was disposed
-                        }
-                    }
-                    Err(_) => {
-                        let _ = tx.send(PtySignal::Eof);
-                        break;
-                    }
-                }
-            }
-        });
+        let signals = Arc::new(SharedOutput::new());
+        let reader_signals = Arc::downgrade(&signals);
+        std::thread::spawn(move || pump_output(reader, reader_signals));
 
         // A start token that distinguishes this launch from a later one that
         // happens to receive the same recycled PID.
@@ -199,7 +352,7 @@ impl ProcessTransport for PtyTransport {
                 master: pair.master,
                 writer,
                 child,
-                signals: rx,
+                signals,
             },
         );
         Ok((pid, start_token))
@@ -299,6 +452,217 @@ mod tests {
     fn draining_an_unowned_identity_yields_nothing_rather_than_an_empty_success() {
         let t = PtyTransport::new("x".into());
         assert!(t.drain_signals(&ident()).is_none());
+    }
+
+    #[test]
+    fn reader_buffer_accepts_exactly_the_byte_budget_then_reports_loss_once() {
+        let mut buffer = OutputBuffer::new();
+        for _ in 0..limits::MAX_PENDING_OUTPUT_BYTES / limits::MAX_OUTPUT_CHUNK_BYTES {
+            assert!(buffer.push(&vec![b'x'; limits::MAX_OUTPUT_CHUNK_BYTES]));
+        }
+        assert_eq!(buffer.bytes.len(), limits::MAX_PENDING_OUTPUT_BYTES);
+        assert!(!buffer.push(b"lost"));
+        assert_eq!(buffer.bytes.len(), limits::MAX_PENDING_OUTPUT_BYTES);
+        assert!(!buffer.push(b"also lost"));
+        let signals = buffer.drain();
+        let sizes: Vec<_> = signals
+            .iter()
+            .filter_map(|s| match s {
+                PtySignal::Output(bytes) => Some(bytes.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sizes.iter().sum::<usize>(),
+            limits::MAX_PENDING_OUTPUT_BYTES
+        );
+        assert!(sizes
+            .iter()
+            .all(|size| *size <= limits::MAX_OUTPUT_CHUNK_BYTES));
+        assert!(matches!(signals.last(), Some(PtySignal::Overflow)));
+        assert!(buffer.drain().is_empty());
+        assert!(!buffer.push(b"must not restart after loss"));
+    }
+
+    #[test]
+    fn one_byte_reads_cannot_allocate_an_unbounded_queue_of_frames() {
+        let mut buffer = OutputBuffer::new();
+        for _ in 0..limits::MAX_PENDING_OUTPUT_BYTES {
+            assert!(buffer.push(b"a"));
+        }
+        assert_eq!(buffer.bytes.len(), limits::MAX_PENDING_OUTPUT_BYTES);
+        assert!(!buffer.push(b"b"));
+        assert_eq!(
+            buffer.drain().len(),
+            limits::MAX_PENDING_OUTPUT_BYTES / limits::MAX_OUTPUT_CHUNK_BYTES + 1
+        );
+    }
+
+    #[test]
+    fn draining_returns_capacity_without_changing_output_order() {
+        let mut buffer = OutputBuffer::new();
+        for text in [b"abc".as_slice(), b"def"] {
+            assert!(buffer.push(text));
+        }
+        let first = buffer.drain();
+        assert!(matches!(&first[..], [PtySignal::Output(bytes)] if bytes == b"abcdef"));
+        assert_eq!(buffer.bytes.len(), 0);
+        assert!(buffer.push(&vec![b'x'; limits::MAX_PENDING_OUTPUT_BYTES]));
+    }
+
+    #[test]
+    fn read_error_is_not_reported_as_clean_eof() {
+        let mut buffer = OutputBuffer::new();
+        assert!(buffer.push(b"before failure"));
+        buffer.finish(ReaderEnd::Failed);
+        buffer.finish(ReaderEnd::Eof);
+        let signals = buffer.drain();
+        assert!(matches!(signals.last(), Some(PtySignal::ReadFailed)));
+        assert!(!buffer.push(b"after failure"));
+        assert!(buffer.drain().is_empty());
+    }
+
+    #[test]
+    fn a_full_reader_waits_until_drain_releases_space() {
+        let shared = Arc::new(SharedOutput::new());
+        assert!(shared
+            .output
+            .lock()
+            .unwrap()
+            .push(&vec![0; limits::MAX_PENDING_OUTPUT_BYTES]));
+        let waiting = Arc::clone(&shared);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            tx.send(waiting.wait_for_room()).unwrap();
+        });
+        assert!(rx
+            .recv_timeout(std::time::Duration::from_millis(50))
+            .is_err());
+        shared.drain();
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn disposal_wakes_a_backpressured_reader_and_clears_bytes() {
+        let shared = Arc::new(SharedOutput::new());
+        assert!(shared
+            .output
+            .lock()
+            .unwrap()
+            .push(&vec![0; limits::MAX_PENDING_OUTPUT_BYTES]));
+        let waiting = Arc::clone(&shared);
+        let worker = std::thread::spawn(move || waiting.wait_for_room());
+        shared.dispose();
+        assert!(!worker.join().unwrap());
+        assert!(shared.output.lock().unwrap().bytes.is_empty());
+    }
+
+    #[test]
+    fn the_reader_applies_backpressure_and_delivers_all_bytes_after_drain() {
+        use std::io::Cursor;
+        use std::time::{Duration, Instant};
+        let expected = vec![b'z'; limits::MAX_PENDING_OUTPUT_BYTES * 2 + 17];
+        let shared = Arc::new(SharedOutput::new());
+        let weak = Arc::downgrade(&shared);
+        let source = Cursor::new(expected.clone());
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            pump_output(source, weak);
+            done_tx.send(()).unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shared.output.lock().unwrap().bytes.len() < limits::MAX_PENDING_OUTPUT_BYTES
+            && Instant::now() < deadline
+        {
+            std::thread::yield_now();
+        }
+        let paused_bytes = shared.output.lock().unwrap().bytes.len();
+        let paused = done_rx.try_recv().is_err();
+        let mut received = Vec::new();
+        let mut eof = false;
+        let mut failed = false;
+        while !eof && Instant::now() < deadline {
+            for signal in shared.drain() {
+                match signal {
+                    PtySignal::Output(bytes) => received.extend(bytes),
+                    PtySignal::Eof => eof = true,
+                    _ => failed = true,
+                }
+            }
+            std::thread::yield_now();
+        }
+        shared.dispose();
+        done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+        assert_eq!(paused_bytes, limits::MAX_PENDING_OUTPUT_BYTES);
+        assert!(paused, "reader must wait before exhausting its source");
+        assert!(eof && !failed);
+        assert_eq!(received, expected);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn native_close_and_dispose_finish_when_the_reader_is_backpressured() {
+        use std::time::{Duration, Instant};
+        let mut transport = PtyTransport::new("cmd.exe".into());
+        let id = ident();
+        transport.spawn(&id).expect("native cmd spawn");
+        let mut killer = transport.live.get(&key(&id)).unwrap().child.clone_killer();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            // Synthetic terminal CPR, not application logic or model input.
+            transport.write_input(&id, "\u{1b}[1;1R").unwrap();
+            let command = format!("for /L %i in (1,1,30000) do @echo {}\r\n", "x".repeat(80));
+            transport.write_input(&id, &command).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(12);
+            let threshold = limits::MAX_PENDING_OUTPUT_BYTES - limits::MAX_OUTPUT_CHUNK_BYTES;
+            let mut saturated = false;
+            while Instant::now() < deadline {
+                let bytes = transport
+                    .live
+                    .get(&key(&id))
+                    .unwrap()
+                    .signals
+                    .output
+                    .lock()
+                    .unwrap()
+                    .bytes
+                    .len();
+                if bytes > threshold {
+                    saturated = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            transport.request_close(&id).ok();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut reaped = false;
+            while Instant::now() < deadline {
+                if transport.try_exit_status(&id) == Some(true) {
+                    reaped = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            transport.dispose(&id);
+            done_tx
+                .send((saturated, reaped, transport.owned_count()))
+                .ok();
+        });
+        let outcome = done_rx.recv_timeout(Duration::from_secs(22));
+        if outcome.is_err() {
+            let _ = killer.kill();
+        }
+        let (saturated, reaped, remaining) =
+            outcome.expect("native close/dispose exceeded 22 seconds");
+        worker.join().unwrap();
+        assert!(
+            saturated,
+            "must actually reach backpressure before testing disposal"
+        );
+        assert!(reaped, "must observe child exit");
+        assert_eq!(remaining, 0);
     }
 
     #[test]
