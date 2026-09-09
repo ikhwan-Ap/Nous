@@ -1,0 +1,163 @@
+// Pure desktop-session projection. Terminal bytes are transient display data,
+// never lifecycle evidence. Requests and observations remain separate.
+export const HOST_CONTRACT_VERSION = 'nous_local_host/v1';
+export const HOST_OUTPUT_EVENT = 'nous://output';
+export const HOST_STATUS_EVENT = 'nous://event';
+export const MAX_RETAINED_CHUNKS = 500;
+export const MAX_OUTPUT_FRAME_BYTES = 16_384;
+export const MAX_RETAINED_BYTES = 1_048_576;
+
+export interface HostIdentity { projectId: string; sessionId: string; executionId: string }
+export interface HostOutputFrame {
+  hostEpoch: string; identity: HostIdentity; incarnation: string; sequence: number; text: string;
+}
+export type HostEventName = 'startup_ready' | 'startup_timeout' | 'interrupt_observed'
+  | 'interrupt_unconfirmed' | 'exited' | 'output_overflow' | 'transport_failed';
+export interface HostEventEnvelope {
+  contractVersion: string; hostEpoch: string; identity: HostIdentity;
+  incarnation: string; event: HostEventName; sequence?: number; detail?: string;
+}
+export type HostRefusal = string;
+export interface HostResponse {
+  contractVersion: string; requestId: string; hostEpoch: string; identity: HostIdentity;
+  status: 'accepted' | 'rejected' | 'already_active' | 'already_closed'; phase: string; reason?: HostRefusal;
+}
+export type SessionPhase = 'idle' | 'launch_requested' | 'resume_requested' | 'running'
+  | 'interrupt_requested' | 'close_requested' | 'ended';
+export interface HostSession {
+  identity: HostIdentity;
+  hostEpoch: string;
+  incarnation: string | null;
+  phase: SessionPhase;
+  chunks: Array<{ sequence: number; text: string } | { sequence: number; lost: true }>;
+  exited: boolean;
+  failed: boolean;
+  interruptUnconfirmed: boolean;
+  lastSequence: number | null;
+}
+export function emptySession(identity: HostIdentity, hostEpoch: string, incarnation: string | null = null): HostSession {
+  return { identity: { ...identity }, hostEpoch, incarnation, phase: 'idle', chunks: [],
+    exited: false, failed: false, interruptUnconfirmed: false, lastSequence: null };
+}
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const encoder = new TextEncoder();
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function sequence(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+function matches(session: HostSession, value: Record<string, unknown>): boolean {
+  return value.hostEpoch === session.hostEpoch && record(value.identity)
+    && value.identity.projectId === session.identity.projectId
+    && value.identity.sessionId === session.identity.sessionId
+    && value.identity.executionId === session.identity.executionId
+    && typeof value.incarnation === 'string' && uuid.test(value.incarnation)
+    && (session.incarnation === null || session.incarnation === value.incarnation);
+}
+function bounded(chunks: HostSession['chunks']): HostSession['chunks'] {
+  let bytes = 0;
+  let start = chunks.length;
+  while (start > 0 && chunks.length - start < MAX_RETAINED_CHUNKS) {
+    const chunk = chunks[start - 1];
+    const length = 'text' in chunk ? encoder.encode(chunk.text).byteLength : 0;
+    if (bytes + length > MAX_RETAINED_BYTES) break;
+    bytes += length;
+    start--;
+  }
+  if (start === 0) return chunks;
+  // Reserve one bounded entry for the discarded prefix; never conceal loss.
+  start = Math.max(start, chunks.length - MAX_RETAINED_CHUNKS + 1);
+  return [{ sequence: chunks[start - 1].sequence, lost: true }, ...chunks.slice(start)];
+}
+
+export function applyOutput(session: HostSession, value: unknown): HostSession {
+  if (session.exited || !record(value) || !matches(session, value) || !sequence(value.sequence)
+    || value.sequence <= (session.lastSequence ?? -1) || typeof value.text !== 'string'
+    || value.text.length > MAX_OUTPUT_FRAME_BYTES || encoder.encode(value.text).byteLength > MAX_OUTPUT_FRAME_BYTES) return session;
+  const expected = (session.lastSequence ?? -1) + 1;
+  const chunks = [...session.chunks];
+  if (value.sequence > expected) chunks.push({ sequence: expected, lost: true });
+  chunks.push({ sequence: value.sequence, text: value.text });
+  return { ...session, incarnation: value.incarnation as string, chunks: bounded(chunks), lastSequence: value.sequence };
+}
+
+export function applyEvent(session: HostSession, value: unknown): HostSession {
+  if (session.exited || !record(value) || value.contractVersion !== HOST_CONTRACT_VERSION || !matches(session, value)) return session;
+  const base = { ...session, incarnation: value.incarnation as string };
+  switch (value.event) {
+    case 'startup_ready':
+      if (value.detail !== undefined || value.sequence !== undefined || session.failed || session.phase === 'close_requested') return session;
+      return { ...base, phase: 'running' };
+    case 'startup_timeout':
+      if (value.detail !== undefined && value.detail !== 'deadline_expired') return session;
+      return { ...base, failed: true };
+    case 'interrupt_observed':
+      if (value.detail !== undefined && value.detail !== 'turn_stopped') return session;
+      return { ...base, interruptUnconfirmed: false,
+        phase: session.phase === 'interrupt_requested' ? 'running' : session.phase };
+    case 'interrupt_unconfirmed':
+      if (value.detail !== 'deadline_expired') return session;
+      return { ...base, interruptUnconfirmed: true,
+        phase: session.phase === 'interrupt_requested' ? 'running' : session.phase };
+    case 'output_overflow':
+      if (!sequence(value.sequence) || value.sequence <= (session.lastSequence ?? -1) || value.detail !== 'buffer_limit') return session;
+      return { ...base, chunks: bounded([...base.chunks, { sequence: value.sequence, lost: true }]), lastSequence: value.sequence };
+    case 'transport_failed':
+      if (value.detail !== 'transport_error' && value.detail !== 'deadline_expired') return session;
+      return { ...base, failed: true };
+    case 'exited':
+      if (value.detail !== 'process_exit') return session;
+      return { ...base, phase: 'ended', exited: true };
+    default: return session;
+  }
+}
+
+export type ControlName = 'start' | 'input' | 'interrupt' | 'close';
+export interface ControlAvailability { enabled: boolean; hint?: string }
+export const NO_HOST = 'This build has no local host, so it cannot run a coding CLI.';
+export const NOT_ADMITTED = 'Nous has not admitted this work, so the host will not start it.';
+export interface ControlInput {
+  hostPresent: boolean; admitted: boolean; startCapable?: boolean; session: HostSession;
+}
+export function describeControls({ hostPresent, admitted, startCapable = false, session }: ControlInput): Record<ControlName, ControlAvailability> {
+  if (!hostPresent) {
+    const off = { enabled: false, hint: NO_HOST };
+    return { start: off, input: off, interrupt: off, close: off };
+  }
+  const owned = !session.exited && session.phase !== 'idle' && session.phase !== 'ended';
+  const closing = session.phase === 'close_requested';
+  const running = owned && !session.failed && (session.phase === 'running' || session.phase === 'interrupt_requested');
+  return {
+    start: { enabled: startCapable && admitted && !owned && !session.exited && !session.failed,
+      hint: !admitted ? NOT_ADMITTED : !startCapable ? 'The desktop admission bridge is not connected yet.' : owned ? 'A session is already running.' : undefined },
+    input: { enabled: running, hint: running ? undefined : 'The session is not ready for input.' },
+    interrupt: { enabled: owned && !closing && !session.failed, hint: 'Interrupt requests do not prove the turn stopped.' },
+    close: { enabled: owned && !closing, hint: closing ? 'Waiting for observed process exit.' : 'End the owned CLI process.' },
+  };
+}
+export function describeSession(session: HostSession): string {
+  if (session.exited) return 'The process was observed exiting.';
+  if (session.phase === 'close_requested') return 'Close requested. The process is still owned until its exit is seen.';
+  if (session.failed) return 'The transport failed; process exit is not confirmed. Close remains available.';
+  if (session.interruptUnconfirmed) return 'Interrupt was not confirmed. The CLI process remains owned.';
+  switch (session.phase) {
+    case 'idle': return 'No session is running.';
+    case 'launch_requested': return 'Launch requested. Waiting for the CLI to report it is ready.';
+    case 'resume_requested': return 'Resume requested. Waiting for the CLI to report it is ready.';
+    case 'running': return 'Running.';
+    case 'interrupt_requested': return 'Interrupt requested. Whether the turn stopped is not known yet.';
+    case 'ended': return 'The session ended.';
+  }
+}
+export function phaseFromResponse(response: HostResponse): SessionPhase | null {
+  if (response.contractVersion !== HOST_CONTRACT_VERSION || response.status !== 'accepted') return null;
+  switch (response.phase) {
+    case 'launch_requested': return 'launch_requested';
+    case 'resume_requested': return 'resume_requested';
+    case 'interrupt_requested': return 'interrupt_requested';
+    case 'close_requested': return 'close_requested';
+    default: return null;
+  }
+}

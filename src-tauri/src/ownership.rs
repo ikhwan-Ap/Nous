@@ -18,6 +18,9 @@ pub struct OwnedProcess {
     /// identity, even when a native resume reuses the CLI's session UUID.
     pub incarnation: Uuid,
     pub state: TransportState,
+    /// An observation failure is not a terminal process state. Keep the slot
+    /// and local close control until this process has actually been reaped.
+    pub transport_failed: bool,
     /// OS process id, plus enough to detect reuse. A PID alone is not an
     /// identifier: the OS recycles them, and a recycled PID must never be
     /// mistaken for the process we launched.
@@ -115,6 +118,18 @@ impl OwnershipRegistry {
         self.get(id).map(|p| p.state)
     }
 
+    /// Identities of processes still holding a slot.
+    ///
+    /// The observation loop iterates this rather than the whole map: a mapping
+    /// that has already been reaped has nothing left to observe.
+    pub fn live_identities(&self) -> Vec<HostControlIdentity> {
+        self.processes
+            .values()
+            .filter(|p| occupies_slot(p.state))
+            .map(|p| p.identity.clone())
+            .collect()
+    }
+
     /// Processes currently holding a slot.
     pub fn occupied_slots(&self) -> usize {
         self.processes
@@ -148,6 +163,7 @@ impl OwnershipRegistry {
                 identity,
                 incarnation,
                 state: TransportState::Starting,
+                transport_failed: false,
                 pid,
                 start_token,
                 next_sequence: 0,

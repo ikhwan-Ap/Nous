@@ -105,6 +105,76 @@ future output loop must drain regardless of window focus or visibility, and
 into EOF. Registry byte accounting and this queue budget must not be allowed to
 contradict each other once both are live. No desktop admission is enabled here.
 
+### Host observation and renderer bridge — in review
+
+Base: `6b7db7f1ddb45387570bac887ab13ff394191ab4`. The bounded PTY queue now has
+a production consumer. The supervisor polls owned processes independently of
+renderer visibility, emits sequenced frames and frozen events, and iteratively
+decodes UTF-8 across reads. Decoded frames remain at most 16 KiB even when invalid
+bytes expand into replacement characters. Overflow consumes a missing sequence
+before its marker. EOF alone releases nothing; disposal requires both observed
+child exit and reader termination, preserving queued output and the final
+incomplete UTF-8 replacement character before exit.
+
+Review found and corrected an ownership defect: a read failure previously made
+the child disappear from the poll set. It now records `transport_failed` without
+freeing the slot; input/resize refuse, another start cannot replace the child,
+and local close remains available. A close past ten seconds emits a failure
+without escalating into another kill. Application exit separately requests close
+and waits within one shared ten-second reap budget; it returns any unobserved
+identities rather than claiming clean teardown. A native two-child test proves
+the observed-exit shutdown path with undrained output.
+
+The minimal existing-UI slice adds the official Tauri API, a single-epoch bridge
+with reply validation, and pure session reducers with epoch/incarnation/replay
+fences, bounded display retention, and visible loss markers. IPC connectivity
+never enables Start by itself: launch also requires genuine admission and a
+bound capability. Transport failure leaves local Close available. No redesign,
+raw durable output, alternative lifecycle authority, or Node PTY is introduced.
+
+Review then measured its own remaining Critical live (I1): with the two-fact
+reap, ConPTY delivers no EOF while the host still holds the pseudoconsole, so a
+native `cmd` exit was observed but never reaped — a session-scoped stall. The
+fix is `finalize_reader`: once the exit is observed with the reader still
+parked, the host drops its own master/writer handles (child handle and queued
+output untouched) so the reader reaches its end and the reap completes on a
+later poll. A unit test pins finalize-before-dispose ordering and a native test
+proves the production supervisor observes a real `cmd.exe` exit and releases
+the slot. Input/interrupt/resize on a finalized terminal answer
+`transport_failed`. The contract now records the failed-row/overlay semantics:
+`failed` is the reserved reaped-with-failure row with no current producer, the
+read-failure overlay refuses only `input`/`resize` on the occupied states, and
+shared fixtures must key on `(state, transport_failed, operation)`.
+
+The three tracked-tree guard failures were a scanner defect, not raw-data
+residue: the committed Windows `.ico` (binary by construction) was scanned as
+tracked text. A frozen exact-path binary-asset allowlist now exempts it in
+both scanners, and a companion guard proves every listed path is tracked,
+non-empty, and genuinely binary, so the exemption cannot smuggle text past the
+scan.
+
+The bootstrap-gated UI never mounted the Work page in a backend-free desktop,
+so the status chip was unreachable. The connection indicator now also renders
+on the bootstrap loading/error screens — real IPC probe, no backend response
+faked, Start still impossible. The packaged real-WebView smoke asserts the
+indicator plus epoch IPC, refused unadmitted start, and blocked navigation.
+
+Current checks: 105 Rust library tests (including the native supervisor-exit
+proof), six native cmd PTY tests, Clippy all-targets and fmt clean; full
+TypeScript convergence 4,442 pass / 0 fail / 215 skips; packaged smoke PASS
+with the indicator assertion. Focused re-review closed C1/I2/M9; the fix for
+its live I1 finding awaits the final review pass.
+
+Ceilings: `UnavailableAuthority` still refuses every start. Startup-ready,
+startup-timeout and interrupt confirmation producers are not wired; native
+session correlation, admission, K5 consumption and a live terminal pane remain
+open. The bridge/reducers do not yet establish live terminal consumption. The
+registry byte counter drains within a poll and is not a second backlog budget;
+the PTY queue owns actual pending bytes; the overflow gap burns one sequence
+regardless of loss volume. Poll mutex latency under sustained output,
+unobserved shutdown failure and abnormal-exit coverage remain review items for
+the activation slice. No parent gate closes from these library checks.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

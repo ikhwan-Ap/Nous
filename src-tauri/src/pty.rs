@@ -207,8 +207,11 @@ fn pump_output(mut reader: impl std::io::Read, reader_signals: std::sync::Weak<S
 }
 
 struct LivePty {
-    master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// Present while the process may still consume the terminal. Dropped by
+    /// `finalize_reader` after the exit is observed, which closes the host's
+    /// side of the pseudoconsole so the parked reader reaches its end.
+    master: Option<Box<dyn MasterPty + Send>>,
+    writer: Option<Box<dyn Write + Send>>,
     child: Box<dyn Child + Send + Sync>,
     /// The cap is applied before reader bytes enter this queue, not in a
     /// separate registry after unbounded allocation has already happened.
@@ -292,8 +295,66 @@ impl PtyTransport {
         self.pending_resume.remove(&key(id));
     }
 
+    /// Close the host's side of the terminal after the exit was observed.
+    ///
+    /// ConPTY keeps the reader blocked while the host holds the
+    /// pseudoconsole. Dropping the master (and writer) here lets the parked
+    /// reader observe its end so the two-fact reap can complete. The child
+    /// handle and queued output stay untouched until `dispose`.
+    pub fn finalize_reader(&mut self, id: &HostControlIdentity) {
+        if let Some(live) = self.live.get_mut(&key(id)) {
+            live.writer = None;
+            live.master = None;
+        }
+    }
+
     pub fn owned_count(&self) -> usize {
         self.live.len()
+    }
+
+    /// End every owned process on host shutdown and wait, bounded, for each
+    /// reap. Returns the identities whose exit was *not* observed.
+    ///
+    /// Application exit is the one moment where a still-running child cannot be
+    /// left to a later poll: the loop is about to stop. Close is still
+    /// requested rather than assumed, and an unobserved exit is reported back
+    /// instead of being silently treated as a clean shutdown.
+    pub fn shutdown(&mut self, deadline: std::time::Duration) -> Vec<HostControlIdentity> {
+        let owned: Vec<HostControlIdentity> = self
+            .live
+            .keys()
+            .map(
+                |(project_id, session_id, execution_id)| HostControlIdentity {
+                    project_id: project_id.clone(),
+                    session_id: session_id.clone(),
+                    execution_id: execution_id.clone(),
+                },
+            )
+            .collect();
+
+        for id in &owned {
+            // A child that already exited is not an error here.
+            let _ = self.request_close(id);
+        }
+
+        let expires = std::time::Instant::now() + deadline;
+        let mut unreaped = Vec::new();
+        for id in owned {
+            loop {
+                if self.try_exit_status(&id) == Some(true) {
+                    break;
+                }
+                if std::time::Instant::now() >= expires {
+                    unreaped.push(id.clone());
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // Dropping the mapping disposes the queue and wakes a parked
+            // reader, whether or not the exit was observed.
+            self.dispose(&id);
+        }
+        unreaped
     }
 }
 
@@ -349,8 +410,8 @@ impl ProcessTransport for PtyTransport {
         self.live.insert(
             key(identity),
             LivePty {
-                master: pair.master,
-                writer,
+                master: Some(pair.master),
+                writer: Some(writer),
                 child,
                 signals,
             },
@@ -360,25 +421,27 @@ impl ProcessTransport for PtyTransport {
 
     fn write_input(&mut self, identity: &HostControlIdentity, text: &str) -> Result<(), Refusal> {
         let live = self.live.get_mut(&key(identity)).ok_or(Refusal::NotOwned)?;
+        let writer = live.writer.as_mut().ok_or(Refusal::TransportFailed)?;
         // Bytes are written exactly as given. No implicit newline is appended:
         // the contract forbids the host deciding to submit on the user's
         // behalf, and an added newline could answer a permission prompt.
-        live.writer
+        writer
             .write_all(text.as_bytes())
             .map_err(|_| Refusal::TransportFailed)?;
-        live.writer.flush().map_err(|_| Refusal::TransportFailed)
+        writer.flush().map_err(|_| Refusal::TransportFailed)
     }
 
     fn request_interrupt(&mut self, identity: &HostControlIdentity) -> Result<(), Refusal> {
         let live = self.live.get_mut(&key(identity)).ok_or(Refusal::NotOwned)?;
+        let writer = live.writer.as_mut().ok_or(Refusal::TransportFailed)?;
         // ETX (Ctrl-C) through the PTY, which is what an interactive terminal
         // sends. This is a *request*: whether the turn stops is observed
         // separately, and an unconfirmed interrupt is never escalated to a kill
         // here.
-        live.writer
+        writer
             .write_all(&[0x03])
             .map_err(|_| Refusal::TransportFailed)?;
-        live.writer.flush().map_err(|_| Refusal::TransportFailed)
+        writer.flush().map_err(|_| Refusal::TransportFailed)
     }
 
     fn resize(
@@ -388,9 +451,10 @@ impl ProcessTransport for PtyTransport {
         rows: u32,
     ) -> Result<(), Refusal> {
         let live = self.live.get_mut(&key(identity)).ok_or(Refusal::NotOwned)?;
+        let master = live.master.as_mut().ok_or(Refusal::TransportFailed)?;
         // Bounds were already validated against the contract ceilings, which
         // fit u16; this conversion cannot truncate meaningfully.
-        live.master
+        master
             .resize(PtySize {
                 rows: rows as u16,
                 cols: cols as u16,
@@ -405,6 +469,24 @@ impl ProcessTransport for PtyTransport {
         // Ask the process to end. The mapping stays until the exit is observed,
         // so the slot is not handed to a replacement while this one is alive.
         live.child.kill().map_err(|_| Refusal::TransportFailed)
+    }
+}
+
+impl crate::supervisor::ProcessObserver for PtyTransport {
+    fn drain_signals(&mut self, identity: &HostControlIdentity) -> Option<Vec<PtySignal>> {
+        PtyTransport::drain_signals(self, identity)
+    }
+
+    fn try_exit_status(&mut self, identity: &HostControlIdentity) -> Option<bool> {
+        PtyTransport::try_exit_status(self, identity)
+    }
+
+    fn finalize_reader(&mut self, identity: &HostControlIdentity) {
+        PtyTransport::finalize_reader(self, identity)
+    }
+
+    fn dispose(&mut self, identity: &HostControlIdentity) {
+        PtyTransport::dispose(self, identity)
     }
 }
 
@@ -662,6 +744,86 @@ mod tests {
             "must actually reach backpressure before testing disposal"
         );
         assert!(reaped, "must observe child exit");
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn shutdown_reaps_live_children_rather_than_abandoning_them() {
+        use std::time::Duration;
+        // Application exit with children still running and output still
+        // arriving — the teardown path a per-process close never reaches.
+        let mut transport = PtyTransport::new("cmd.exe".into());
+        let mut ids = Vec::new();
+        for index in 0..2 {
+            let id = HostControlIdentity {
+                project_id: "nous".into(),
+                session_id: "s1".into(),
+                execution_id: format!("e{index}"),
+            };
+            transport.spawn(&id).expect("native cmd spawn");
+            transport.write_input(&id, "\u{1b}[1;1R").unwrap();
+            let command = format!("for /L %i in (1,1,20000) do @echo {}\r\n", "y".repeat(80));
+            transport.write_input(&id, &command).unwrap();
+            ids.push(id);
+        }
+        // Let output accumulate against an undrained queue.
+        std::thread::sleep(Duration::from_millis(300));
+
+        let unreaped = transport.shutdown(Duration::from_secs(10));
+
+        assert!(
+            unreaped.is_empty(),
+            "shutdown must observe each exit, not assume it: {unreaped:?}"
+        );
+        assert_eq!(transport.owned_count(), 0);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn supervisor_observes_native_exit_and_releases_ownership() {
+        use crate::host::Host;
+        use crate::supervisor::{Emission, Supervisor};
+        use std::time::{Duration, Instant};
+        let mut transport = PtyTransport::new("cmd.exe".into());
+        let id = ident();
+        let (pid, token) = transport.spawn(&id).expect("native cmd spawn");
+        let mut host = Host::new(uuid::Uuid::new_v4());
+        host.registry_mut()
+            .admit_new(id.clone(), pid, token)
+            .unwrap();
+        let mut supervisor = Supervisor::new();
+        transport.write_input(&id, "\u{1b}[1;1R").unwrap();
+        // Plain `exit` ends the interactive cmd process; `/b` would only
+        // leave a batch context and keep the shell alive.
+        transport.write_input(&id, "exit 7\r\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut exited = false;
+        let mut reap_seen = false;
+        while Instant::now() < deadline {
+            reap_seen |= transport.try_exit_status(&id) == Some(true);
+            exited |= supervisor
+                .poll(&mut host, &mut transport, Instant::now())
+                .iter()
+                .any(|emission| {
+                    matches!(emission,
+                    Emission::Event(event) if event.event == crate::contract::Event::Exited)
+                });
+            if exited {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let slots = host.registry().occupied_slots();
+        let remaining = transport.owned_count();
+        // Cleanup precedes assertions so a failed proof cannot orphan its child.
+        transport.shutdown(Duration::from_secs(5));
+        assert!(
+            exited,
+            "the production supervisor must observe native process exit \
+             (child reap observed: {reap_seen})"
+        );
+        assert_eq!(slots, 0);
         assert_eq!(remaining, 0);
     }
 

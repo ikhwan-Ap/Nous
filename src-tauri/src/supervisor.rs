@@ -1,0 +1,818 @@
+//! The observation loop: turns what the transport saw into contract events.
+//!
+//! Requests travel down through [`crate::host::Host`]; observations travel back
+//! up through here. The separation matters because the two directions have
+//! different truth rules. A request can be answered the moment it is admitted.
+//! An observation may only be reported once it has actually been seen.
+//!
+//! Three of those rules are easy to violate and are enforced by tests:
+//!
+//! 1. **EOF is not a reap.** The reader seeing end-of-file means the process
+//!    closed its side of the PTY. The process may still be alive. The slot is
+//!    released only after `try_wait` reports an exit.
+//! 2. **Overflow is not EOF.** Losing output past the byte budget is reported
+//!    as `output_overflow` with a sequence gap, never as a clean end of stream.
+//! 3. **A missed deadline is not a kill.** A close that exceeds its deadline is
+//!    reported as `transport_failed` and ownership is retained; the host does
+//!    not escalate into termination on its own.
+//!
+//! The loop drains unconditionally. Whether a window is focused, visible, or
+//! even present is not an input here: a renderer that stops reading must not be
+//! able to stall the reader thread it is backpressuring.
+
+use crate::contract::{Event, EventDetail, EventEnvelope, HostControlIdentity, CONTRACT_VERSION};
+use crate::pty::PtySignal;
+#[cfg(test)]
+use crate::state::TransportState;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+/// How long a `close_requested` process may take to be observed reaped before
+/// the host reports a transport failure. Ownership is retained past this.
+pub const CLOSE_REAP_DEADLINE: Duration = Duration::from_secs(10);
+
+/// One chunk of terminal output for the renderer.
+///
+/// Transport-only. This crosses the IPC boundary to the local window and is
+/// never persisted, logged, or turned into lifecycle evidence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputFrame {
+    #[serde(rename = "hostEpoch")]
+    pub host_epoch: Uuid,
+    pub identity: HostControlIdentity,
+    pub incarnation: Uuid,
+    pub sequence: u64,
+    pub text: String,
+}
+
+/// What one poll produced, in the order it was observed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Emission {
+    Output(OutputFrame),
+    Event(EventEnvelope),
+}
+
+/// What the supervisor needs from the process layer.
+///
+/// Separated from [`crate::host::ProcessTransport`] because these are
+/// observations, not commands, and because it lets the loop be tested against
+/// a transport that never touches the operating system.
+pub trait ProcessObserver {
+    /// Non-blocking. An empty result means nothing new, never an exit.
+    fn drain_signals(&mut self, identity: &HostControlIdentity) -> Option<Vec<PtySignal>>;
+    /// `Some(true)` only when an exit was actually observed.
+    fn try_exit_status(&mut self, identity: &HostControlIdentity) -> Option<bool>;
+    /// The exit was observed but the reader has not finished: close the
+    /// host's own side of the terminal so the reader can reach its end.
+    ///
+    /// ConPTY reports no EOF while the host still holds the pseudoconsole
+    /// open, so without this step the reader outlives every observed exit
+    /// and the two-fact reap never completes.
+    fn finalize_reader(&mut self, identity: &HostControlIdentity);
+    /// Release the PTY. Only valid after the exit was observed.
+    fn dispose(&mut self, identity: &HostControlIdentity);
+}
+
+/// Decodes PTY bytes into text across chunk boundaries.
+///
+/// A 16 KiB read can split a multi-byte character. Decoding each chunk
+/// independently would corrupt it, so the trailing partial sequence is held
+/// until the bytes that complete it arrive.
+#[derive(Default)]
+struct StreamingUtf8 {
+    partial: Vec<u8>,
+}
+
+impl StreamingUtf8 {
+    fn decode(&mut self, bytes: &[u8]) -> String {
+        let mut pending = std::mem::take(&mut self.partial);
+        pending.extend_from_slice(bytes);
+        let mut remaining = pending.as_slice();
+        let mut text = String::new();
+        while !remaining.is_empty() {
+            match std::str::from_utf8(remaining) {
+                Ok(valid) => {
+                    text.push_str(valid);
+                    break;
+                }
+                Err(error) => {
+                    let valid = error.valid_up_to();
+                    text.push_str(
+                        std::str::from_utf8(&remaining[..valid]).expect("valid UTF-8 prefix"),
+                    );
+                    match error.error_len() {
+                        Some(len) => {
+                            text.push('\u{fffd}');
+                            remaining = &remaining[valid + len..];
+                        }
+                        None => {
+                            self.partial.extend_from_slice(&remaining[valid..]);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        text
+    }
+
+    fn finish(&mut self) -> String {
+        if self.partial.is_empty() {
+            return String::new();
+        }
+        self.partial.clear();
+        "\u{fffd}".into()
+    }
+}
+
+type OwnerKey = (String, String, String);
+
+fn key(id: &HostControlIdentity) -> OwnerKey {
+    (
+        id.project_id.clone(),
+        id.session_id.clone(),
+        id.execution_id.clone(),
+    )
+}
+
+/// Per-process observation state the registry has no reason to hold.
+#[derive(Default)]
+struct Watch {
+    decoder: StreamingUtf8,
+    /// Set when `close` was accepted, so the reap deadline can be judged.
+    closing_since: Option<Instant>,
+    /// Reported once. A slow close is one failure, not one per poll.
+    close_failure_reported: bool,
+    /// The reader is finished; only the reap is still outstanding.
+    reader_ended: bool,
+}
+
+#[derive(Default)]
+pub struct Supervisor {
+    watches: HashMap<OwnerKey, Watch>,
+}
+
+impl Supervisor {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Note that a close was requested, starting its reap deadline.
+    pub fn close_requested(&mut self, identity: &HostControlIdentity, now: Instant) {
+        let watch = self.watches.entry(key(identity)).or_default();
+        if watch.closing_since.is_none() {
+            watch.closing_since = Some(now);
+        }
+    }
+
+    /// Drain every owned process once and report what was observed.
+    ///
+    /// Unconditional by design: renderer state is not consulted.
+    pub fn poll(
+        &mut self,
+        host: &mut crate::host::Host,
+        observer: &mut dyn ProcessObserver,
+        now: Instant,
+    ) -> Vec<Emission> {
+        let epoch = host.epoch();
+        let mut emissions = Vec::new();
+        // Snapshot first: the loop mutates the registry, and an owned process
+        // may be released within it.
+        let owned: Vec<HostControlIdentity> = host.registry().live_identities();
+
+        for identity in owned {
+            self.observe(&identity, epoch, host, observer, now, &mut emissions);
+        }
+        emissions
+    }
+
+    fn observe(
+        &mut self,
+        identity: &HostControlIdentity,
+        epoch: Uuid,
+        host: &mut crate::host::Host,
+        observer: &mut dyn ProcessObserver,
+        now: Instant,
+        out: &mut Vec<Emission>,
+    ) {
+        let Some(signals) = observer.drain_signals(identity) else {
+            return;
+        };
+        let watch = self.watches.entry(key(identity)).or_default();
+
+        for signal in signals {
+            match signal {
+                PtySignal::Output(bytes) => {
+                    let len = bytes.len();
+                    let text = watch.decoder.decode(&bytes);
+                    let Some(process) = host.registry_mut().get_mut(identity) else {
+                        return;
+                    };
+                    // Registry accounting and the reader's byte budget describe
+                    // the same bytes; they are debited here and credited on the
+                    // same pass, so the two cannot drift apart.
+                    if !process.buffer_output(len) {
+                        process.next_sequence(); // Missing frame; never emitted.
+                        let sequence = process.next_sequence();
+                        out.push(Emission::Event(event(
+                            epoch,
+                            identity,
+                            process.incarnation,
+                            Event::OutputOverflow,
+                            Some(sequence),
+                            Some(EventDetail::BufferLimit),
+                        )));
+                        continue;
+                    }
+                    process.drain_output(len);
+                    // An incomplete trailing character yields no text yet; do
+                    // not spend a sequence number on an empty frame.
+                    if text.is_empty() {
+                        continue;
+                    }
+                    emit_text(epoch, process, &text, out);
+                }
+                PtySignal::Overflow => {
+                    watch.reader_ended = true;
+                    let Some(process) = host.registry_mut().get_mut(identity) else {
+                        return;
+                    };
+                    // Force the overflow flag even if the accounting above has
+                    // room: the reader already dropped bytes.
+                    process.buffer_output(crate::contract::limits::MAX_OUTPUT_CHUNK_BYTES + 1);
+                    process.next_sequence(); // Missing frame; never emitted.
+                    let sequence = process.next_sequence();
+                    out.push(Emission::Event(event(
+                        epoch,
+                        identity,
+                        process.incarnation,
+                        Event::OutputOverflow,
+                        Some(sequence),
+                        Some(EventDetail::BufferLimit),
+                    )));
+                }
+                PtySignal::Eof => {
+                    // The process closed its side of the PTY. That is not an
+                    // exit, so nothing is reported and no slot is freed.
+                    watch.reader_ended = true;
+                }
+                PtySignal::ReadFailed => {
+                    watch.reader_ended = true;
+                    let Some(process) = host.registry_mut().get_mut(identity) else {
+                        return;
+                    };
+                    let incarnation = process.incarnation;
+                    out.push(Emission::Event(event(
+                        epoch,
+                        identity,
+                        incarnation,
+                        Event::TransportFailed,
+                        None,
+                        Some(EventDetail::TransportError),
+                    )));
+                    process.transport_failed = true;
+                }
+            }
+        }
+
+        if watch.reader_ended {
+            let tail = watch.decoder.finish();
+            if let Some(process) = host.registry_mut().get_mut(identity) {
+                emit_text(epoch, process, &tail, out);
+            }
+        }
+        // Reaping the child does not imply its reader has delivered the tail.
+        // Keep polling until both facts are observed, so disposal loses no bytes.
+        let reaped = observer.try_exit_status(identity) == Some(true);
+        if reaped && !watch.reader_ended {
+            // The child is gone; only the host's own handle keeps the reader
+            // blocked. Releasing it lets the queued tail drain on later polls.
+            observer.finalize_reader(identity);
+        }
+        if reaped && watch.reader_ended {
+            let incarnation = match host.registry().get(identity) {
+                Some(process) => process.incarnation,
+                None => return,
+            };
+            out.push(Emission::Event(event(
+                epoch,
+                identity,
+                incarnation,
+                Event::Exited,
+                None,
+                Some(EventDetail::ProcessExit),
+            )));
+            host.registry_mut().release_reaped(identity);
+            observer.dispose(identity);
+            self.watches.remove(&key(identity));
+            return;
+        }
+
+        // A close that outlives its deadline is a reported failure, never an
+        // escalation: the process is still owned and still alive.
+        let watch = self.watches.entry(key(identity)).or_default();
+        if let Some(since) = watch.closing_since {
+            if !watch.close_failure_reported && now.duration_since(since) > CLOSE_REAP_DEADLINE {
+                watch.close_failure_reported = true;
+                if let Some(process) = host.registry().get(identity) {
+                    out.push(Emission::Event(event(
+                        epoch,
+                        identity,
+                        process.incarnation,
+                        Event::TransportFailed,
+                        None,
+                        Some(EventDetail::DeadlineExpired),
+                    )));
+                }
+            }
+        }
+    }
+}
+
+fn emit_text(
+    epoch: Uuid,
+    process: &mut crate::ownership::OwnedProcess,
+    mut text: &str,
+    out: &mut Vec<Emission>,
+) {
+    while !text.is_empty() {
+        let mut end = text
+            .len()
+            .min(crate::contract::limits::MAX_OUTPUT_CHUNK_BYTES);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.push(Emission::Output(OutputFrame {
+            host_epoch: epoch,
+            identity: process.identity.clone(),
+            incarnation: process.incarnation,
+            sequence: process.next_sequence(),
+            text: text[..end].into(),
+        }));
+        text = &text[end..];
+    }
+}
+
+fn event(
+    epoch: Uuid,
+    identity: &HostControlIdentity,
+    incarnation: Uuid,
+    event: Event,
+    sequence: Option<u64>,
+    detail: Option<EventDetail>,
+) -> EventEnvelope {
+    EventEnvelope {
+        contract_version: CONTRACT_VERSION.to_string(),
+        host_epoch: epoch,
+        identity: identity.clone(),
+        incarnation,
+        event,
+        sequence,
+        detail,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::Host;
+
+    fn ident(execution: &str) -> HostControlIdentity {
+        HostControlIdentity {
+            project_id: "nous".into(),
+            session_id: "s1".into(),
+            execution_id: execution.into(),
+        }
+    }
+
+    /// A transport that reports exactly what a test scripted, so observation
+    /// rules can be asserted without an operating system process.
+    #[derive(Default)]
+    struct ScriptedObserver {
+        /// One entry per poll, consumed front to back.
+        signals: HashMap<OwnerKey, std::collections::VecDeque<Vec<PtySignal>>>,
+        exited: HashMap<OwnerKey, bool>,
+        finalized: Vec<HostControlIdentity>,
+        disposed: Vec<HostControlIdentity>,
+    }
+
+    impl ScriptedObserver {
+        fn queue(&mut self, id: &HostControlIdentity, polls: Vec<Vec<PtySignal>>) {
+            self.signals.insert(key(id), polls.into());
+        }
+        fn exits(&mut self, id: &HostControlIdentity) {
+            self.exited.insert(key(id), true);
+        }
+    }
+
+    impl ProcessObserver for ScriptedObserver {
+        fn drain_signals(&mut self, id: &HostControlIdentity) -> Option<Vec<PtySignal>> {
+            let queued = self.signals.get_mut(&key(id))?;
+            Some(queued.pop_front().unwrap_or_default())
+        }
+        fn try_exit_status(&mut self, id: &HostControlIdentity) -> Option<bool> {
+            match self.exited.get(&key(id)) {
+                Some(true) => Some(true),
+                _ => None,
+            }
+        }
+        fn finalize_reader(&mut self, id: &HostControlIdentity) {
+            self.finalized.push(id.clone());
+        }
+        fn dispose(&mut self, id: &HostControlIdentity) {
+            self.disposed.push(id.clone());
+        }
+    }
+
+    /// Register a live owned process without going through admission.
+    fn owned(host: &mut Host, execution: &str) -> Uuid {
+        let id = ident(execution);
+        let incarnation = host.registry_mut().admit_new(id.clone(), 4242, 7).unwrap();
+        host.registry_mut().set_state(&id, TransportState::Ready);
+        incarnation
+    }
+
+    fn host() -> Host {
+        let mut h = Host::new(Uuid::new_v4());
+        h.authorize_window();
+        h
+    }
+
+    #[test]
+    fn output_is_decoded_and_numbered_in_order() {
+        let mut host = host();
+        let incarnation = owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(
+            &id,
+            vec![vec![
+                PtySignal::Output(b"first".to_vec()),
+                PtySignal::Output(b"second".to_vec()),
+            ]],
+        );
+
+        let mut supervisor = Supervisor::new();
+        let out = supervisor.poll(&mut host, &mut observer, Instant::now());
+
+        let frames: Vec<&OutputFrame> = out
+            .iter()
+            .filter_map(|e| match e {
+                Emission::Output(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].text, "first");
+        assert_eq!(frames[0].sequence, 0);
+        assert_eq!(frames[1].text, "second");
+        assert_eq!(frames[1].sequence, 1);
+        assert_eq!(frames[0].incarnation, incarnation);
+    }
+
+    #[test]
+    fn a_character_split_across_reads_is_not_corrupted() {
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        // "é" is 0xC3 0xA9; the read boundary falls between them.
+        let mut observer = ScriptedObserver::default();
+        observer.queue(
+            &id,
+            vec![
+                vec![PtySignal::Output(vec![b'a', 0xC3])],
+                vec![PtySignal::Output(vec![0xA9, b'b'])],
+            ],
+        );
+
+        let mut supervisor = Supervisor::new();
+        let first = supervisor.poll(&mut host, &mut observer, Instant::now());
+        let second = supervisor.poll(&mut host, &mut observer, Instant::now());
+
+        let text: String = first
+            .iter()
+            .chain(second.iter())
+            .filter_map(|e| match e {
+                Emission::Output(f) => Some(f.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "aéb", "a split character must not become garbage");
+    }
+
+    #[test]
+    fn incomplete_utf8_tail_is_flushed_before_exit() {
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(
+            &id,
+            vec![vec![PtySignal::Output(vec![0xe2, 0x82]), PtySignal::Eof]],
+        );
+        observer.exits(&id);
+        let out = Supervisor::new().poll(&mut host, &mut observer, Instant::now());
+        assert!(matches!(out.first(), Some(Emission::Output(frame)) if frame.text == "\u{fffd}"));
+        assert!(matches!(out.last(), Some(Emission::Event(ev)) if ev.event == Event::Exited));
+    }
+
+    #[test]
+    fn an_observed_reap_with_a_parked_reader_finalizes_the_terminal_before_disposal() {
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        // Poll 1: exit observed, reader still parked (no end signal yet).
+        // Poll 2: the released reader delivers its end.
+        observer.queue(&id, vec![vec![], vec![PtySignal::Eof]]);
+        observer.exits(&id);
+        let mut supervisor = Supervisor::new();
+        let first = supervisor.poll(&mut host, &mut observer, Instant::now());
+        assert!(
+            first.is_empty(),
+            "no exit may be reported before the reader ends"
+        );
+        assert_eq!(observer.finalized, vec![id.clone()]);
+        assert!(observer.disposed.is_empty());
+        let second = supervisor.poll(&mut host, &mut observer, Instant::now());
+        assert!(matches!(second.last(), Some(Emission::Event(ev)) if ev.event == Event::Exited));
+        assert_eq!(observer.disposed, vec![id]);
+    }
+
+    #[test]
+    fn observed_reap_does_not_discard_output_still_in_reader() {
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(
+            &id,
+            vec![
+                vec![],
+                vec![PtySignal::Output(b"last bytes".to_vec()), PtySignal::Eof],
+            ],
+        );
+        observer.exits(&id);
+        let mut supervisor = Supervisor::new();
+        assert!(supervisor
+            .poll(&mut host, &mut observer, Instant::now())
+            .is_empty());
+        assert!(observer.disposed.is_empty());
+        let out = supervisor.poll(&mut host, &mut observer, Instant::now());
+        assert!(matches!(out.first(), Some(Emission::Output(frame)) if frame.text == "last bytes"));
+        assert!(matches!(out.last(), Some(Emission::Event(ev)) if ev.event == Event::Exited));
+    }
+
+    #[test]
+    fn invalid_utf8_and_read_boundary_carry_stay_within_frame_limit() {
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(
+            &id,
+            vec![vec![PtySignal::Output(vec![0xff; 6000]), PtySignal::Eof]],
+        );
+        let out = Supervisor::new().poll(&mut host, &mut observer, Instant::now());
+        let mut text = String::new();
+        for emission in out {
+            if let Emission::Output(frame) = emission {
+                assert!(frame.text.len() <= crate::contract::limits::MAX_OUTPUT_CHUNK_BYTES);
+                text.push_str(&frame.text);
+            }
+        }
+        assert_eq!(text, "\u{fffd}".repeat(6000));
+    }
+
+    #[test]
+    fn eof_alone_is_never_reported_as_an_exit() {
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(&id, vec![vec![PtySignal::Eof]]);
+        // Deliberately no exit observation.
+
+        let mut supervisor = Supervisor::new();
+        let out = supervisor.poll(&mut host, &mut observer, Instant::now());
+
+        assert!(
+            !out.iter().any(|e| matches!(
+                e,
+                Emission::Event(EventEnvelope {
+                    event: Event::Exited,
+                    ..
+                })
+            )),
+            "the process closed its PTY; that is not proof it exited"
+        );
+        assert_eq!(
+            host.registry().occupied_slots(),
+            1,
+            "the slot is held until the reap is observed"
+        );
+        assert!(observer.disposed.is_empty());
+    }
+
+    #[test]
+    fn an_observed_exit_releases_the_slot_and_disposes_once() {
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(&id, vec![vec![PtySignal::Eof], vec![]]);
+        observer.exits(&id);
+
+        let mut supervisor = Supervisor::new();
+        let out = supervisor.poll(&mut host, &mut observer, Instant::now());
+
+        let exits: Vec<&EventEnvelope> = out
+            .iter()
+            .filter_map(|e| match e {
+                Emission::Event(ev) if ev.event == Event::Exited => Some(ev),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(exits.len(), 1);
+        assert_eq!(exits[0].detail, Some(EventDetail::ProcessExit));
+        assert_eq!(host.registry().occupied_slots(), 0);
+        assert_eq!(observer.disposed.len(), 1);
+
+        // A second poll must not report the same exit again.
+        let again = supervisor.poll(&mut host, &mut observer, Instant::now());
+        assert!(again.is_empty());
+        assert_eq!(observer.disposed.len(), 1);
+    }
+
+    #[test]
+    fn overflow_reports_a_gap_and_is_not_an_end_of_stream() {
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(
+            &id,
+            vec![vec![
+                PtySignal::Output(b"kept".to_vec()),
+                PtySignal::Overflow,
+            ]],
+        );
+
+        let mut supervisor = Supervisor::new();
+        let out = supervisor.poll(&mut host, &mut observer, Instant::now());
+
+        let overflow = out
+            .iter()
+            .find_map(|e| match e {
+                Emission::Event(ev) if ev.event == Event::OutputOverflow => Some(ev),
+                _ => None,
+            })
+            .expect("lost output must be announced");
+        assert_eq!(overflow.detail, Some(EventDetail::BufferLimit));
+        assert_eq!(
+            overflow.sequence,
+            Some(2),
+            "sequence 1 is absent: the overflow marker follows the lost frame"
+        );
+        assert!(
+            !out.iter().any(|e| matches!(
+                e,
+                Emission::Event(EventEnvelope {
+                    event: Event::Exited,
+                    ..
+                })
+            )),
+            "overflow must never be reported as a clean end"
+        );
+        assert!(host.registry().get(&id).unwrap().has_overflowed());
+    }
+
+    #[test]
+    fn a_read_failure_is_reported_as_transport_failure_not_exit() {
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(&id, vec![vec![PtySignal::ReadFailed]]);
+
+        let mut supervisor = Supervisor::new();
+        let out = supervisor.poll(&mut host, &mut observer, Instant::now());
+
+        let failure = out
+            .iter()
+            .find_map(|e| match e {
+                Emission::Event(ev) if ev.event == Event::TransportFailed => Some(ev),
+                _ => None,
+            })
+            .expect("an I/O error must be reported");
+        assert_eq!(failure.detail, Some(EventDetail::TransportError));
+        assert_eq!(
+            host.registry().state_of(&id),
+            Some(TransportState::Ready),
+            "read failure must not pretend the child was reaped"
+        );
+        assert!(host.registry().get(&id).unwrap().transport_failed);
+    }
+
+    #[test]
+    fn read_failure_keeps_ownership_until_a_later_observed_reap() {
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(&id, vec![vec![PtySignal::ReadFailed], vec![]]);
+        let mut supervisor = Supervisor::new();
+        supervisor.poll(&mut host, &mut observer, Instant::now());
+        assert_eq!(
+            host.registry().occupied_slots(),
+            1,
+            "a read error is not a reap"
+        );
+        assert_eq!(
+            host.registry_mut().admit_new(id.clone(), 999, 8),
+            Err(crate::Refusal::NotOwned)
+        );
+        observer.exits(&id);
+        let later = supervisor.poll(&mut host, &mut observer, Instant::now());
+        assert!(later
+            .iter()
+            .any(|e| matches!(e, Emission::Event(ev) if ev.event == Event::Exited)));
+        assert_eq!(observer.disposed, vec![id]);
+        assert_eq!(host.registry().occupied_slots(), 0);
+        assert!(supervisor.watches.is_empty());
+    }
+
+    #[test]
+    fn a_close_that_misses_its_deadline_fails_without_killing() {
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        host.registry_mut().set_state(&id, TransportState::Closing);
+        let mut observer = ScriptedObserver::default();
+        observer.queue(&id, vec![vec![], vec![]]);
+        // The process never exits.
+
+        let start = Instant::now();
+        let mut supervisor = Supervisor::new();
+        supervisor.close_requested(&id, start);
+
+        let early = supervisor.poll(&mut host, &mut observer, start + Duration::from_secs(9));
+        assert!(early.is_empty(), "a slow close is not yet a failure");
+
+        let late = supervisor.poll(
+            &mut host,
+            &mut observer,
+            start + CLOSE_REAP_DEADLINE + Duration::from_secs(1),
+        );
+        let failure = late
+            .iter()
+            .find_map(|e| match e {
+                Emission::Event(ev) if ev.event == Event::TransportFailed => Some(ev),
+                _ => None,
+            })
+            .expect("an unreaped close must be reported");
+        assert_eq!(failure.detail, Some(EventDetail::DeadlineExpired));
+        assert_eq!(
+            host.registry().occupied_slots(),
+            1,
+            "ownership is retained until the reap is observed"
+        );
+        assert!(
+            observer.disposed.is_empty(),
+            "the host must not escalate a slow close into a kill"
+        );
+
+        // Reported once, not once per poll.
+        let repeat = supervisor.poll(
+            &mut host,
+            &mut observer,
+            start + CLOSE_REAP_DEADLINE + Duration::from_secs(2),
+        );
+        assert!(repeat.is_empty());
+    }
+
+    #[test]
+    fn a_poll_without_output_subscribers_still_returns_a_frame() {
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(&id, vec![vec![PtySignal::Output(b"x".to_vec())]]);
+
+        let mut supervisor = Supervisor::new();
+        let out = supervisor.poll(&mut host, &mut observer, Instant::now());
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn an_unowned_identity_produces_nothing() {
+        let mut host = host();
+        let mut observer = ScriptedObserver::default();
+        let mut supervisor = Supervisor::new();
+        assert!(supervisor
+            .poll(&mut host, &mut observer, Instant::now())
+            .is_empty());
+    }
+}

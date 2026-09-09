@@ -71,6 +71,21 @@ try {
     console.log(JSON.stringify({ renderErrors: failures.slice(0, 5), rootChildren: await page.locator('#root > *').count() }));
     throw new Error('packaged UI did not render');
   }
+  try {
+    await page.getByRole('status', { name: 'Desktop host connection' })
+      .filter({ hasText: 'Desktop connected · launch unavailable' })
+      .waitFor({ state: 'visible', timeout: 5_000 });
+  } catch {
+    // Structural diagnostics only; never dump rendered user content or storage.
+    console.log(JSON.stringify(await page.evaluate(() => ({
+      route: location.pathname,
+      nativePresent: Boolean(window.__TAURI_INTERNALS__),
+      statusMounted: Boolean(document.querySelector('[aria-label="Desktop host connection"]')),
+      inputCount: document.querySelectorAll('input').length,
+      rootChildren: document.querySelector('#root')?.childElementCount,
+    }))));
+    throw new Error('packaged desktop connection indicator did not become visible');
+  }
   const result = await page.evaluate(async () => {
     const invoke = window.__TAURI_INTERNALS__.invoke;
     const epoch = await invoke('host_epoch');

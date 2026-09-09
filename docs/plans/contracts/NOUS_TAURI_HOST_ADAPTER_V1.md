@@ -171,6 +171,23 @@ is observed reaped.
 owned mapping. A new start after `exited` or `failed` still requires fresh
 canonical admission; it never reuses an arbitrary process or session.
 
+The `exited` and `failed` rows apply only to a mapping whose process has
+already been observed reaped (section 5a: a slot is released only after an
+observed reap). `failed` is the reserved terminal-failure row and currently has
+no producer: a reap always records `exited`, so nothing today reaches `failed`,
+and fixture authors must not go looking for that transition.
+
+An observation failure on a **live** owned process is not a state in this
+matrix. It is a `transport_failed` flag overlaid on the still-occupied mapping
+(`starting`, `ready`, or `closing`): while the flag is set, `input` and
+`resize` — and only those two operations — answer `rejected`
+(`transport_failed`) ahead of the matrix row, including over `starting`'s
+`not_running`. `start`, `resume`, `interrupt`, and `close` deliberately fall
+through to the occupied row unchanged, because a broken reader must never
+disable the user's local interrupt/close or hand the slot to a replacement
+before the reap is observed. Shared TS/Rust fixtures therefore key on
+`(state, transport_failed, operation)`, not `(state, operation)` alone.
+
 ## 5. Operation behavior
 
 | Operation | Closed body | Behavior |

@@ -15,15 +15,28 @@
 //! a process while claiming admission it never resolved would be lying in the
 //! exact way the contract exists to prevent.
 
-use nous_local_host::contract::{HostControlIdentity, Refusal, Request, Response};
+use nous_local_host::contract::{
+    HostControlIdentity, Operation, Refusal, Request, Response, Status,
+};
 use nous_local_host::discovery::{resolve_from_path, DiscoveryError};
 use nous_local_host::host::{AdmissionAuthority, Host};
 use nous_local_host::ipc::{allows_navigation, dispatch, CallerContext};
 use nous_local_host::pty::PtyTransport;
+use nous_local_host::supervisor::{Emission, Supervisor};
 use std::path::Path;
 use std::sync::Mutex;
-use tauri::{Manager, State};
+use std::time::{Duration, Instant};
+use tauri::{Emitter, Manager, State};
 use uuid::Uuid;
+
+/// How often the host looks for output and exits.
+///
+/// Polling rather than waking on the reader thread keeps the drain independent
+/// of renderer state: nothing the window does can stall it.
+const POLL_INTERVAL: Duration = Duration::from_millis(30);
+
+/// Bound on waiting for owned processes to be reaped at application exit.
+const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Admission that refuses everything, honestly.
 ///
@@ -45,6 +58,7 @@ impl AdmissionAuthority for UnavailableAuthority {
 struct HostState {
     host: Mutex<Host>,
     transport: Mutex<PtyTransport>,
+    supervisor: Mutex<Supervisor>,
 }
 
 fn local_caller(window: &tauri::WebviewWindow) -> bool {
@@ -81,13 +95,22 @@ fn host_control(
         Ok(guard) => guard,
         Err(_) => return Response::rejected(&request, Refusal::HostUnavailable),
     };
-    dispatch(
+    let response = dispatch(
         &caller,
         &mut host,
         &request,
         &mut UnavailableAuthority,
         &mut *transport,
-    )
+    );
+
+    // An accepted close starts its reap deadline. The supervisor reports a
+    // missed deadline; it never escalates into a kill.
+    if request.operation == Operation::Close && response.status == Status::Accepted {
+        if let Ok(mut supervisor) = state.supervisor.lock() {
+            supervisor.close_requested(&request.identity, Instant::now());
+        }
+    }
+    response
 }
 
 /// Report the host epoch to the authorized window at startup.
@@ -141,6 +164,7 @@ fn main() {
     let state = HostState {
         host: Mutex::new(host),
         transport: Mutex::new(PtyTransport::new(executable)),
+        supervisor: Mutex::new(Supervisor::new()),
     };
 
     tauri::Builder::default()
@@ -161,9 +185,76 @@ fn main() {
             tauri::WebviewWindowBuilder::from_config(app, config)?
                 .on_navigation(move |url| allows_navigation(url, dev_url.as_ref()))
                 .build()?;
+
+            // The drain runs on its own thread and consults nothing about the
+            // window. A hidden, unfocused, or unresponsive renderer must not be
+            // able to stall a reader that is applying backpressure to a CLI.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || observe_forever(handle));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![host_control, host_epoch])
-        .run(tauri::generate_context!())
-        .expect("failed to start the Nous desktop host");
+        .build(tauri::generate_context!())
+        .expect("failed to start the Nous desktop host")
+        .run(|app, event| {
+            // Application exit is the one point where a live child cannot be
+            // left to the next poll: close each one and wait, bounded, for the
+            // reap rather than assuming it.
+            if let tauri::RunEvent::Exit = event {
+                let state = app.state::<HostState>();
+                let unreaped = match state.transport.lock() {
+                    Ok(mut transport) => transport.shutdown(SHUTDOWN_DEADLINE),
+                    Err(_) => Vec::new(),
+                };
+                if !unreaped.is_empty() {
+                    eprintln!(
+                        "nous: {} owned process(es) were not observed exiting within {:?}",
+                        unreaped.len(),
+                        SHUTDOWN_DEADLINE
+                    );
+                }
+            }
+        });
+}
+
+/// Drain owned processes and forward what was observed to the operator window.
+///
+/// Output frames and events are separate channels on purpose: a frame is
+/// transport bytes for display, an event is a bounded observation. Neither is
+/// written to disk, a log, or lifecycle state.
+fn observe_forever(app: tauri::AppHandle) {
+    loop {
+        std::thread::sleep(POLL_INTERVAL);
+        let state: State<'_, HostState> = app.state();
+        let emissions = {
+            let (Ok(mut host), Ok(mut transport), Ok(mut supervisor)) = (
+                state.host.lock(),
+                state.transport.lock(),
+                state.supervisor.lock(),
+            ) else {
+                // A poisoned lock means a previous operation panicked. Stop
+                // observing rather than reporting over unknown state.
+                return;
+            };
+            supervisor.poll(&mut host, &mut *transport, Instant::now())
+        };
+
+        for emission in emissions {
+            let sent = match emission {
+                Emission::Output(frame) => app.emit_to(
+                    nous_local_host::ipc::OPERATOR_WINDOW_LABEL,
+                    "nous://output",
+                    frame,
+                ),
+                Emission::Event(event) => app.emit_to(
+                    nous_local_host::ipc::OPERATOR_WINDOW_LABEL,
+                    "nous://event",
+                    event,
+                ),
+            };
+            // A window that has gone away is not a host failure; the drain
+            // continues either way.
+            let _ = sent;
+        }
+    }
 }

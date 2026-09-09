@@ -123,6 +123,15 @@ impl Host {
         authority: &mut dyn AdmissionAuthority,
         transport: &mut dyn ProcessTransport,
     ) -> Response {
+        // Read-side failure cannot free a live slot or disable local close.
+        if self
+            .registry
+            .get(&req.identity)
+            .is_some_and(|p| p.transport_failed && crate::state::occupies_slot(p.state))
+            && matches!(req.operation, Operation::Input | Operation::Resize)
+        {
+            return Response::rejected(req, Refusal::TransportFailed);
+        }
         // State matrix after validation and dedupe.
         let state = self.registry.state_of(&req.identity);
         match decide(state, req.operation) {
@@ -632,6 +641,41 @@ mod tests {
             Status::Accepted
         );
         assert_eq!(t.spawned.len(), 1);
+    }
+
+    #[test]
+    fn read_failure_refuses_work_but_keeps_close_and_ownership() {
+        let mut host = authorized_host();
+        let mut t = RecordingTransport::default();
+        started_and_ready(&mut host, &mut t, "e1");
+        host.registry_mut()
+            .get_mut(&ident("e1"))
+            .unwrap()
+            .transport_failed = true;
+        let input = req(
+            &host,
+            Operation::Input,
+            OperationBody::Input { text: "x".into() },
+            "e1",
+        );
+        assert_eq!(
+            host.handle(&input, &mut AlwaysAdmits, &mut t).reason,
+            Some(Refusal::TransportFailed)
+        );
+        assert!(t.inputs.is_empty());
+        let restart = req(&host, Operation::Start, OperationBody::Empty {}, "e1");
+        assert_eq!(
+            host.handle(&restart, &mut AlwaysAdmits, &mut t).status,
+            Status::AlreadyActive
+        );
+        assert_eq!(t.spawned.len(), 1);
+        let close = req(&host, Operation::Close, OperationBody::Empty {}, "e1");
+        assert_eq!(
+            host.handle(&close, &mut AlwaysAdmits, &mut t).phase,
+            Phase::CloseRequested
+        );
+        assert_eq!(t.closes, 1);
+        assert_eq!(host.registry().occupied_slots(), 1);
     }
 
     #[test]

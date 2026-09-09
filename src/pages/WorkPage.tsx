@@ -22,6 +22,7 @@ import { lifecycleWorkSelection } from '@/lib/inspector-selection';
 import { SHELL_SESSIONS_WIDTH, describeWorkspaceRoot, type PanelDescription } from '@/lib/shell-design';
 import { SessionPanel } from '@/components/workspace/SessionPanel';
 import { BrowserSurface } from '@/components/workspace/BrowserSurface';
+import { DesktopHostStatus } from '@/components/workspace/DesktopHostStatus';
 import { describeBrowserSurface, readBrowserStatus, readBrowserTextCapture } from '@/lib/browser-capture';
 import {
   LIFECYCLE_WORK_MAX_ENTRIES,
@@ -314,6 +315,7 @@ export function WorkPage() {
           <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">
             {canvas === 'browser' ? 'Browser' : 'Work'}
           </span>
+          <DesktopHostStatus />
           <button
             type="button"
             onClick={() => setCanvas((mode) => (mode === 'browser' ? 'chat' : 'browser'))}

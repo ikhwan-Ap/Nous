@@ -32,6 +32,7 @@ pub mod ledger;
 pub mod ownership;
 pub mod pty;
 pub mod state;
+pub mod supervisor;
 
 pub use contract::{
     Event, EventDetail, EventEnvelope, HostControlIdentity, Operation, OperationBody, Phase,
@@ -42,6 +43,7 @@ pub use host::{AdmissionAuthority, Host, ProcessTransport};
 pub use ledger::{Admit, RequestLedger};
 pub use ownership::{OwnedProcess, OwnershipRegistry};
 pub use state::{decide, occupies_slot, Outcome, TransportState};
+pub use supervisor::{Emission, OutputFrame, ProcessObserver, Supervisor};
 
 #[cfg(test)]
 mod contract_tests {
