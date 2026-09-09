@@ -31,7 +31,15 @@ use uuid::Uuid;
 
 /// How long a `close_requested` process may take to be observed reaped before
 /// the host reports a transport failure. Ownership is retained past this.
-pub const CLOSE_REAP_DEADLINE: Duration = Duration::from_secs(10);
+pub const CLOSE_REAP_DEADLINE: Duration =
+    Duration::from_secs(crate::contract::limits::CLOSE_REAP_DEADLINE_SECS);
+
+/// How long a launched process may stay `starting` before the silence is
+/// reported. The report says only that nothing was observed within the
+/// contract ceiling — an unanswered terminal query looks identical to a hung
+/// CLI, so this is never escalated into a close or a kill.
+pub const STARTUP_DEADLINE: Duration =
+    Duration::from_secs(crate::contract::limits::STARTUP_DEADLINE_SECS);
 
 /// One chunk of terminal output for the renderer.
 ///
@@ -145,6 +153,10 @@ struct Watch {
     closing_since: Option<Instant>,
     /// Reported once. A slow close is one failure, not one per poll.
     close_failure_reported: bool,
+    /// Set when a launch was accepted, so the startup deadline can be judged.
+    launched_since: Option<Instant>,
+    /// Reported once. A silent startup is one report, not one per poll.
+    startup_timeout_reported: bool,
     /// The reader is finished; only the reap is still outstanding.
     reader_ended: bool,
 }
@@ -164,6 +176,14 @@ impl Supervisor {
         let watch = self.watches.entry(key(identity)).or_default();
         if watch.closing_since.is_none() {
             watch.closing_since = Some(now);
+        }
+    }
+
+    /// Note that a launch was accepted, starting the startup deadline.
+    pub fn launch_requested(&mut self, identity: &HostControlIdentity, now: Instant) {
+        let watch = self.watches.entry(key(identity)).or_default();
+        if watch.launched_since.is_none() {
+            watch.launched_since = Some(now);
         }
     }
 
@@ -325,6 +345,29 @@ impl Supervisor {
                         None,
                         Some(EventDetail::DeadlineExpired),
                     )));
+                }
+            }
+        }
+
+        // A startup that outlives its deadline is reported once and only says
+        // that nothing was observed: an unanswered terminal query looks
+        // identical to a hung CLI, so this never escalates into a close.
+        if let Some(since) = watch.launched_since {
+            if !watch.startup_timeout_reported && now.duration_since(since) > STARTUP_DEADLINE {
+                if let Some(process) = host.registry().get(identity) {
+                    // Readiness ends the deadline; only a still-starting
+                    // process can time out.
+                    if process.state == crate::state::TransportState::Starting {
+                        watch.startup_timeout_reported = true;
+                        out.push(Emission::Event(event(
+                            epoch,
+                            identity,
+                            process.incarnation,
+                            Event::StartupTimeout,
+                            None,
+                            Some(EventDetail::DeadlineExpired),
+                        )));
+                    }
                 }
             }
         }
@@ -516,6 +559,78 @@ mod tests {
         let out = Supervisor::new().poll(&mut host, &mut observer, Instant::now());
         assert!(matches!(out.first(), Some(Emission::Output(frame)) if frame.text == "\u{fffd}"));
         assert!(matches!(out.last(), Some(Emission::Event(ev)) if ev.event == Event::Exited));
+    }
+
+    /// Register a process that is still starting: admitted, never marked ready.
+    fn starting(host: &mut Host, execution: &str) -> Uuid {
+        let id = ident(execution);
+        host.registry_mut().admit_new(id, 4242, 7).unwrap()
+    }
+
+    #[test]
+    fn a_silent_startup_times_out_once_and_keeps_the_slot() {
+        let mut host = host();
+        starting(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(&id, vec![vec![], vec![], vec![]]);
+        let mut supervisor = Supervisor::new();
+        let t0 = Instant::now();
+        supervisor.launch_requested(&id, t0);
+
+        // Within the deadline: silence is not yet a timeout.
+        let early = supervisor.poll(&mut host, &mut observer, t0 + Duration::from_secs(29));
+        assert!(
+            early.is_empty(),
+            "no timeout may be reported before the deadline"
+        );
+
+        let late = supervisor.poll(&mut host, &mut observer, t0 + Duration::from_secs(31));
+        assert!(matches!(late.as_slice(), [Emission::Event(ev)]
+            if ev.event == Event::StartupTimeout && ev.detail == Some(EventDetail::DeadlineExpired)));
+
+        // Reported once, ownership retained, never escalated into a close.
+        let again = supervisor.poll(&mut host, &mut observer, t0 + Duration::from_secs(60));
+        assert!(
+            again.is_empty(),
+            "a slow startup is one report, not one per poll"
+        );
+        assert_eq!(host.registry().occupied_slots(), 1);
+        assert!(observer.disposed.is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_launch_reports_no_startup_timeout_while_closing() {
+        // A user may close a hanging launch before its deadline; the close
+        // path owns reporting from there, not the startup deadline.
+        let mut host = host();
+        starting(&mut host, "e1");
+        let id = ident("e1");
+        host.registry_mut().set_state(&id, TransportState::Closing);
+        let mut observer = ScriptedObserver::default();
+        observer.queue(&id, vec![vec![]]);
+        let mut supervisor = Supervisor::new();
+        let t0 = Instant::now();
+        supervisor.launch_requested(&id, t0);
+        let out = supervisor.poll(&mut host, &mut observer, t0 + Duration::from_secs(31));
+        assert!(
+            out.is_empty(),
+            "a closing process is no longer a silent startup"
+        );
+    }
+
+    #[test]
+    fn a_process_that_became_ready_never_reports_startup_timeout() {
+        let mut host = host();
+        owned(&mut host, "e1"); // helper marks the process Ready
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(&id, vec![vec![]]);
+        let mut supervisor = Supervisor::new();
+        let t0 = Instant::now();
+        supervisor.launch_requested(&id, t0);
+        let out = supervisor.poll(&mut host, &mut observer, t0 + Duration::from_secs(120));
+        assert!(out.is_empty(), "readiness ends the startup deadline");
     }
 
     #[test]

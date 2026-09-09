@@ -110,6 +110,15 @@ fn host_control(
             supervisor.close_requested(&request.identity, Instant::now());
         }
     }
+    // An accepted start or resume opens the startup deadline: silence past the
+    // contract ceiling is reported as startup_timeout, never escalated.
+    if matches!(request.operation, Operation::Start | Operation::Resume)
+        && response.status == Status::Accepted
+    {
+        if let Ok(mut supervisor) = state.supervisor.lock() {
+            supervisor.launch_requested(&request.identity, Instant::now());
+        }
+    }
     response
 }
 

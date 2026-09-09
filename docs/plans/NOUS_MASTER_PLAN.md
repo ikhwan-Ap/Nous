@@ -175,6 +175,34 @@ regardless of loss volume. Poll mutex latency under sustained output,
 unobserved shutdown failure and abnormal-exit coverage remain review items for
 the activation slice. No parent gate closes from these library checks.
 
+### Startup timeout producer — in review
+
+Based on `d1b4c12`. First producer for the startup vocabulary, shipped
+timeout-first because readiness has no honest local signal yet: `startup_ready`
+requires the correlated native-session startup event that does not exist, while
+the timeout is a pure local deadline. An accepted `start`/`resume` opens the
+30-second contract ceiling in the supervisor; a process still `starting` past
+it emits exactly one `startup_timeout`/`deadline_expired`, keeps its slot and
+ownership, and is never escalated into a close — an unanswered terminal query
+looks identical to a hung CLI, so the report claims only that nothing was
+observed. A process that became ready never reports the timeout.
+
+Review returned no Critical/Important findings; its two cheap minors are
+closed (a `Closing`-state regression test, and `CLOSE_REAP_DEADLINE` now
+derives from the frozen limits like the new constant). One reviewer point is
+recorded rather than fixed: with no production writer for the ready state,
+every genuinely admitted launch would time out at 30 seconds by construction —
+the event truthfully reports non-observation, and only the future
+`startup_ready` producer (needs the correlated native-session startup event)
+makes it discriminating. Renderers must not surface it as a fault indicator
+until then.
+
+Current checks: 108 library tests, clippy all-targets and fmt clean. Ceiling:
+no readiness producer, no admission (start is still refused by
+`UnavailableAuthority`, so the armed deadline is reachable only by unit test
+today), no interrupt confirmation, no renderer consumption of the event beyond
+the already-shipped reducer validation.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.
