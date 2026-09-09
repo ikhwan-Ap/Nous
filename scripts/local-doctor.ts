@@ -56,16 +56,71 @@ export function probeAcceptancePort(connect: () => Socket = () => createConnecti
   });
 }
 
+/**
+ * Absolute path to the native Claude executable inside the installed npm
+ * package. npm only puts wrapper shims (`claude`, `claude.cmd`, `claude.ps1`)
+ * on PATH, so a PATH lookup alone reports "unavailable" on a perfectly working
+ * install. Resolving the package gives the real binary, which is what we are
+ * allowed to execute. Throws when the package or binary is absent.
+ */
+export const CLAUDE_BINARY_NAME = process.platform === 'win32' ? 'claude.exe' : 'claude';
+
+/**
+ * Where npm places the Claude CLI's own executable inside its package. Declared
+ * here, in tooling, and imported by the test: `architecture/src` is fenced by
+ * the non-host-lifecycle guard from naming the host package at all, and the
+ * lifecycle runtime has no business knowing this path. Diagnostics only — this
+ * is used to run `--version`, never to start a host or an agent.
+ */
+export const CLAUDE_PACKAGE_BINARY = `@anthropic-ai/claude-code/bin/${CLAUDE_BINARY_NAME}`;
+
+export function nativeClaudePath(
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+  exists: (path: string) => boolean = existsSync,
+): string {
+  const suffix = CLAUDE_PACKAGE_BINARY;
+  // The shim's own directory locates the package without ever running it:
+  // npm-global puts the package in `<dir>/node_modules`, a local dependency
+  // puts the shim in `node_modules/.bin` with the package one level up.
+  const entries = (env.PATH ?? env.Path ?? '').split(process.platform === 'win32' ? ';' : ':');
+  // Bounded: a pathological PATH must not turn a diagnostic into a long scan.
+  for (const entry of entries.slice(0, 128)) {
+    if (!entry) continue;
+    // Separators are normalised and the parent is taken by dropping the last
+    // segment rather than appending `..`, so every candidate is a plain path
+    // that can be compared and probed without resolution against the cwd.
+    const base = entry.replace(/\\/g, '/').replace(/\/+$/, '');
+    const parent = base.slice(0, base.lastIndexOf('/'));
+    const candidates = [`${base}/node_modules/${suffix}`];
+    if (parent) candidates.push(`${parent}/${suffix}`);
+    for (const candidate of candidates) if (exists(candidate)) return candidate;
+  }
+  throw new Error('claude_binary_absent');
+}
+
 /** No shell or .cmd wrapper on Windows; use the native Claude executable.
+ * PATH first, then the installed package's own binary. Both attempts execute a
+ * native executable with `shell: false`; a shim is never run.
  * Only success/failure leaves this function, never subprocess output. */
-export function probeClaude(run: typeof execFile = execFile): Promise<ClaudeResult> {
-  return new Promise((resolve) => {
+export function probeClaude(
+  run: typeof execFile = execFile,
+  resolveNative: () => string = () => nativeClaudePath(),
+): Promise<ClaudeResult> {
+  const attempt = (command: string) => new Promise<ClaudeResult>((resolve) => {
     try {
-      run(process.platform === 'win32' ? 'claude.exe' : 'claude', ['--version'], {
+      run(command, ['--version'], {
         timeout: 1500, killSignal: 'SIGKILL', maxBuffer: 4096,
         windowsHide: true, shell: false,
       }, (error) => resolve(error ? 'unavailable' : 'available'));
     } catch { resolve('unavailable'); }
+  });
+  return attempt(process.platform === 'win32' ? 'claude.exe' : 'claude').then((onPath) => {
+    if (onPath === 'available') return onPath;
+    // Resolution failure is an absent install, not an error worth surfacing:
+    // no path, message, or stack from either attempt may leave this function.
+    let native: string;
+    try { native = resolveNative(); } catch { return 'unavailable'; }
+    return attempt(native);
   });
 }
 
