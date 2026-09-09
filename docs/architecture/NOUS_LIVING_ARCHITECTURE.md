@@ -1,6 +1,6 @@
 # Nous — Living Architecture
 
-Status: living reference through the current documented direction (2026-09-09): K3 rebuild equivalence, K4/K5 production context composition, exact-identity cache v2, and compiled-context janitor are integrated and proven at their recorded ceilings. The target host runtime is Tauri/Rust: it owns the installed Claude Code child process and PTY while PostgreSQL/TypeScript remain lifecycle authority; the website is a collaborator-owned UI/contract preview. K4 semantic quality and native K5 delivery remain separate parent acceptance gates. The new Tauri adapter contract defines the implementation baseline, with proposed resource bounds still requiring validation; no Rust runtime is shipped yet. Matches the current PRD/DoD after this documentation reconciliation. Canonical detail specifications:
+Status: living reference through the current documented checkpoints (2026-09-10): K3 rebuild equivalence, K4/K5 production context composition, exact-identity cache v2, and compiled-context janitor are integrated and proven at their recorded ceilings. The target host runtime is Tauri/Rust: it owns the installed Claude Code child process and PTY while PostgreSQL/TypeScript remain lifecycle authority; the website is a collaborator-owned UI/contract preview. K4 semantic quality and native K5 delivery remain separate parent acceptance gates. The Tauri adapter contract defines the implementation baseline. Packaged shell, bounded PTY reader, observation/reap and startup-timeout code exist at the exact checkpoints below; canonical admission, native readiness and K5 consumption remain unbound. Matches the current PRD/DoD after this documentation reconciliation. Canonical detail specifications:
 - Multi-project continuity, workspace boundaries, outage, and worker scheduling: [`NOUS_MULTI_PROJECT_CONTINUITY.md`](./NOUS_MULTI_PROJECT_CONTINUITY.md)
 - Evidence deduplication, claim anchors, authority, confidentiality, invalidation, and supersession: [`NOUS_EVIDENCE_SPEC.md`](./NOUS_EVIDENCE_SPEC.md)
 - Multi-project mission interpretation, typed knowledge identity/granularity/freshness, and decision authority: [`NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](./NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md)
@@ -14,11 +14,28 @@ Explicit command ACL and navigation/current-origin checks retain the local
 boundary. `custom-protocol` is the default direct-Cargo build; no Node PTY host
 or production website host was added. `UnavailableAuthority` still refuses
 start/resume: no desktop process can yet receive canonical admission or K5.
-Output/reap integration, true byte-budget backpressure and normal-exit/crash
-containment must precede admission activation. Build/probe steps and the measured
+The reader budget and output/reap integration are implemented; process-tree
+crash containment and end-to-end activation still need native proof. Build/probe steps and the measured
 Cytoscape/prototype-freeze compatibility constraint are in the
 [Tauri contract](../plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md#7a-local-desktop-development-and-shell-proof).
 This delta supersedes earlier whole-runtime-absence wording, not parent gates.
+
+At `d1b4c12d3b50095f1865a796261704d02c8dc84f`, the supervisor drains the
+bounded reader queue, decodes/chunks UTF-8, emits sequenced output/loss events,
+retains ownership after read failure and releases only after exit and reader-end
+observations. ConPTY finalization closes host-side terminal handles after the
+child exit; native `cmd.exe` proof covers the normal observed-exit path, not
+arbitrary descendants or crash recovery. The official Tauri API bridge and
+session reducers exist; a bootstrap/Work indicator proves IPC reachability,
+not workspace bootstrap or launch capability. No live terminal pane consumes
+these events yet.
+
+At `49ef2d0b158112824c3654cac8a7740b8f7a2655`, accepted start/resume replies arm
+a one-shot 30-second startup deadline. Its unit proof preserves ownership and
+suppresses timeout for Ready/Closing states. `UnavailableAuthority` still
+prevents such accepted launches in the binary, and no readiness producer exists.
+The deadline is preparation for activation, not a working handshake. Proof
+counts, review verdicts and coverage invalidators live in the master plan.
 
 ## Thesis
 

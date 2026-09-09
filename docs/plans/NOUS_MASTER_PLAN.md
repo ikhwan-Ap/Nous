@@ -105,8 +105,10 @@ future output loop must drain regardless of window focus or visibility, and
 into EOF. Registry byte accounting and this queue budget must not be allowed to
 contradict each other once both are live. No desktop admission is enabled here.
 
-### Host observation and renderer bridge — in review
+### Host observation and renderer bridge — checkpoint
 
+Published head: `d1b4c12d3b50095f1865a796261704d02c8dc84f` on
+`docs/tauri-host-direction`; local/remote equality verified.
 Base: `6b7db7f1ddb45387570bac887ab13ff394191ab4`. The bounded PTY queue now has
 a production consumer. The supervisor polls owned processes independently of
 renderer visibility, emits sequenced frames and frozen events, and iteratively
@@ -162,11 +164,17 @@ indicator plus epoch IPC, refused unadmitted start, and blocked navigation.
 Current checks: 105 Rust library tests (including the native supervisor-exit
 proof), six native cmd PTY tests, Clippy all-targets and fmt clean; full
 TypeScript convergence 4,442 pass / 0 fail / 215 skips; packaged smoke PASS
-with the indicator assertion. Focused re-review closed C1/I2/M9; the fix for
-its live I1 finding awaits the final review pass.
+with the indicator assertion. Final independent re-review was CLEAN for the
+four reviewed corrections, closing C1/I1/I2/M9. The 21 changed paths are enumerated
+by that immutable commit; coverageClosure includes Rust ownership/observation,
+the two tracked-tree guards, official renderer bridge/reducers and bootstrap
+indicator. invalidatedBy: edits to these paths, transport/contract semantics,
+frontend/ACL packaging, dependencies or toolchain. No DB proof was rerun: this
+slice did not change the TypeScript authority/persistence path. This checkpoint
+is not production readiness or a model-consumption receipt.
 
-Ceilings: `UnavailableAuthority` still refuses every start. Startup-ready,
-startup-timeout and interrupt confirmation producers are not wired; native
+Ceilings at that checkpoint: `UnavailableAuthority` refuses every start.
+Startup-ready, startup-timeout and interrupt confirmation producers were not wired; native
 session correlation, admission, K5 consumption and a live terminal pane remain
 open. The bridge/reducers do not yet establish live terminal consumption. The
 registry byte counter drains within a poll and is not a second backlog budget;
@@ -175,9 +183,12 @@ regardless of loss volume. Poll mutex latency under sustained output,
 unobserved shutdown failure and abnormal-exit coverage remain review items for
 the activation slice. No parent gate closes from these library checks.
 
-### Startup timeout producer — in review
+### Startup timeout producer — checkpoint
 
-Based on `d1b4c12`. First producer for the startup vocabulary, shipped
+Published head: `49ef2d0b158112824c3654cac8a7740b8f7a2655`, based on
+`d1b4c12d3b50095f1865a796261704d02c8dc84f`, on `docs/tauri-host-direction`;
+local/remote equality verified. Changed paths: `src-tauri/src/supervisor.rs`,
+`src-tauri/src/bin/nous-host.rs`, and this plan. First producer for the startup vocabulary, implemented
 timeout-first because readiness has no honest local signal yet: `startup_ready`
 requires the correlated native-session startup event that does not exist, while
 the timeout is a pure local deadline. An accepted `start`/`resume` opens the
@@ -197,11 +208,46 @@ the event truthfully reports non-observation, and only the future
 makes it discriminating. Renderers must not surface it as a fault indicator
 until then.
 
-Current checks: 108 library tests, clippy all-targets and fmt clean. Ceiling:
-no readiness producer, no admission (start is still refused by
-`UnavailableAuthority`, so the armed deadline is reachable only by unit test
-today), no interrupt confirmation, no renderer consumption of the event beyond
-the already-shipped reducer validation.
+Checks at that head: 108 library tests, clippy all-targets and fmt clean;
+independent review found no Critical/Important defects. coverageClosure: local
+startup-clock arming, one-shot deadline emission, Ready/Closing suppression,
+unchanged slot ownership and frozen deadline values. invalidatedBy: supervisor,
+command arming, state/ledger changes or any native admission/readiness producer.
+Native desktop activation was not exercised; unchanged earlier shell/PTY proof
+is not a startup-handshake proof. Ceiling: no readiness producer, no admission
+(start is still refused by `UnavailableAuthority`, so the armed deadline is
+reachable only by unit test today), no interrupt confirmation, no live terminal
+consumer. The existing renderer reducer marks `startup_timeout` as failed;
+activation must separate missing readiness from a broken transport before that
+reducer is connected to a live pane.
+
+### Next admission slice — internal preparation, not launch
+
+The proposed capture of `deliverStartIntent` into an HTTP response was rejected
+after live code inspection: the push adapter converts delivery into `started`,
+and merely binding it advertises `connected:true`. Returning an intent from a
+pull request proves neither. Keep the old `/start` response and unbound
+capabilities unchanged.
+
+The next bounded TS slice extracts the existing canonical resolve/context
+composition into one internal helper (`host-control-admission.ts`) consumed by
+`createHostControlService.start`. Internally distinguish resolver outage
+(`authority_unavailable`) from absent execution and context failure; the old
+start boundary retains its existing closed wire mapping. Tests must cover
+canonical project/session/execution equality, invalid/foreign/absent identity,
+resolver outage, disabled/refused/throwing context composition, valid context
+passthrough, and unchanged unbound capabilities/start responses. No endpoint,
+credential, adapter binding, database schema or event changes in this slice.
+
+reuseDecision: reuse the existing resolver/composer, not a fake delivery adapter.
+assetLifecycle: host-control integration owner; current caller is service start,
+planned caller is native admission preparation; focused tests plus existing
+service/route/registration consumers; retain while either needs the boundary,
+retire with both callers. closure: source/tests and bounded check counts only;
+no runtime payloads or private state retained. Native channel credential
+bootstrap and privileged-vs-preview access still need an explicit host-owned
+contract before any compiled context is exposed. No new HTTP resolve endpoint
+or process launch is implied by this internal extraction.
 
 ### This wave
 

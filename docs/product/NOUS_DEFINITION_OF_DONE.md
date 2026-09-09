@@ -66,6 +66,14 @@ The current-status table below is a capability-level acceptance summary subordin
 
 ### 3.1 Capability status at current checkpoint
 
+Desktop checkpoints `d1b4c12` (output/reap and existing-UI bridge) and `49ef2d0`
+(startup timeout) close bounded implementation slices only. Their exact heads,
+checks and review ceilings are in the master plan. The real-WebView assertion
+covers IPC reachability even when workspace bootstrap is unavailable; it does
+not prove a usable Work session. Native `cmd.exe` exit proof does not establish
+Claude startup, context consumption, descendants/crash cleanup or recovery.
+H0/D1 and K4/K5 parent status remain open.
+
 | Capability | Status | Blocker |
 |---|---|---|
 | D1 — Contracts and public boundary | `[x]` | Released baseline `89dc450` accepted the then-current neutral audience surface; current catalog remains subject to caller-backed keep/merge/move/delete audit with no required count |
