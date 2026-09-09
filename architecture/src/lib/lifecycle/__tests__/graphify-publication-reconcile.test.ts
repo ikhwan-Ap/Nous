@@ -47,6 +47,27 @@ function nousEventValues(index: number, path: string) {
   return `('${lifecycleProjectId}', 'host:file:changed', 'acceptance', '${JSON.stringify({ path, digest: payloadDigest }).replace(/'/g, "''")}'::jsonb, NOW())`;
 }
 
+/**
+ * Every table this fixture writes to, deleted by its own project id only.
+ * Scoped deliberately: `lifecycleProjectId` is a fixture-only identity that no
+ * real project uses, so this can never reach another suite's or a developer's
+ * data. Ordered children-first so foreign keys cannot block the cleanup.
+ */
+const FIXTURE_TABLES = [
+  'graph_lifecycle_annotations',
+  'lifecycle_projection_state',
+  'graphify_build_state',
+  'nous_events',
+] as const;
+
+async function clearFixtureRows(client: pg.Client): Promise<void> {
+  for (const table of FIXTURE_TABLES) {
+    // A table missing on an older schema must not mask the real assertion.
+    await client.query(`DELETE FROM ${table} WHERE project_id = $1`, [lifecycleProjectId])
+      .catch(() => undefined);
+  }
+}
+
 test('G3 prepared bundle publication, old-to-new reconcile, G4 stale exclusion', {
   skip: databaseUrl ? false : 'isolated acceptance database not configured',
 }, async () => {
@@ -69,6 +90,12 @@ test('G3 prepared bundle publication, old-to-new reconcile, G4 stale exclusion',
 
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
+
+  // This suite seeds a FIXED project id, so a row surviving any earlier run
+  // makes the seeding INSERT fail with a duplicate key and the suite becomes
+  // pass-once-per-database. Clear this fixture's own rows up front so a crashed
+  // or killed prior run cannot poison every later one.
+  await clearFixtureRows(client);
 
   try {
     // --- Setup: seed graphify_build_state with prepared receipt ---
@@ -308,6 +335,9 @@ test('G3 prepared bundle publication, old-to-new reconcile, G4 stale exclusion',
     assert.strictEqual(stateAfterReplay.rows[0].prepared_digest, null);
     assert.equal(String(stateAfterReplay.rows[0].cursor_last_event_id), cursorAfterPub2);
   } finally {
+    // Leave the database as it was found: the filesystem cleanup below was
+    // never enough on its own, because the seeded row outlives the temp dir.
+    await clearFixtureRows(client).catch(() => undefined);
     await client.end().catch(() => undefined);
     try { rmSync(nousRoot, { recursive: true, force: true }); } catch { /* ignore */ }
     await closeNousEventPool().catch(() => undefined);
