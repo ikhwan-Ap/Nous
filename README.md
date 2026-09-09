@@ -2,7 +2,7 @@
 
 **A durable lifecycle, orchestration, and context control plane for agentic software work.**
 
-Nous attaches to a capable coding harness without replacing its agent loop, models, tools, permissions, or cancellation. The harness executes the work. Nous makes that work **continuable, inspectable, governable, and portable** across agents, sessions, and time.
+Nous presents and controls the user's installed coding harness without replacing its agent loop, models, tools, permissions, or native runtime. The target Tauri/Rust host owns the Claude Code CLI process and PTY; Nous makes that work **continuable, inspectable, governable, and portable** across sessions and time. The website is a UI and contract preview, not a competing production host runtime.
 
 > Leave the session, not the work. Change the agent, not the project memory.
 
@@ -19,7 +19,7 @@ Nous answers the questions a transcript cannot:
 - What is the smallest context the next agent can safely resume from?
 - Does any of this survive changing the harness?
 
-The product is not another AI coding CLI. It is the layer underneath one.
+The product is not another AI coding CLI. It is a local orchestration and presentation layer around the installed Claude Code CLI. The website is a UI reference/preview during development; the target operator runtime is Tauri with a Rust host adapter.
 
 ## Current status
 
@@ -29,9 +29,9 @@ What that means concretely:
 
 - Core lifecycle identities, durable events, projections, decision invalidation, bounded memory/retention, and verified resume have implemented production paths with test evidence.
 - Evidence publication, Graphify structure, the knowledge lanes, the local workspace UI, and harness controls are integrated slices with acceptance still open at recorded ceilings. The Work page's Browser surface consumes the live digest-only read at `a2c881c2d8b966fb59b0b34378afff12fffedcd0`, with the screenshot choice disabled and its reason exposed because no host advertises that capability; the removed screenshot and evidence endpoints stay `410 FEATURE_REMOVED`, and no browser capability criterion is closed by that wiring.
-- Host dispatch/result v2 persists and exact-equality fences host-supplied task-context identity (`capsuleId`, capsule/dependency digests, and capsule generation) across registration, result admission, and transactional event append. Canonical host-control resolution now preserves that validated identity, and the server wires the existing mandatory task projection into the start seam behind its now default-ON flag. Explicitly disabled behavior retains the v1 identity-only intent; enabled refusal fails closed; successful projection produces a revalidated metadata-only v2 intent. The web/dev server still binds no live host adapter, and Nous neither builds a capsule nor independently verifies what the opaque dependency token represents.
+- Host dispatch/result v2 persists and exact-equality fences host-supplied task-context identity (`capsuleId`, capsule/dependency digests, and capsule generation) across registration, result admission, and transactional event append. Canonical host-control resolution now preserves that validated identity, and the server wires the existing mandatory task projection into the start seam behind its now default-ON flag. Explicitly disabled behavior retains the v1 identity-only intent; enabled refusal fails closed; successful projection produces a revalidated metadata-only v2 intent. The current web/dev server still binds no live host adapter; the target Tauri/Rust adapter will own the Claude CLI process and PTY without moving the model/tool loop or permission authority into Nous.
 - Knowledge lane **K4 has flag-gated production consumers** and exact descriptive P2 task composition; checkpoint `c067f8ba50edc93090526339c70602083d870e7b` makes overview, mission advisory, mandatory task, and mandatory orientation default ON for the live trial, with explicit disable retained. A scoped disposable-PostgreSQL pilot used synthetic semantic fixtures through the real production persistence/caller path and enabled the overview, mission-advisory, and mandatory-task flags across all 42 migrations: overview 6/6 and mandatory-authority 13/13 passed with zero skips; descriptive exact knowledge entered P2 while P0 remained mandatory, governed normative knowledge degraded, foreign-project knowledge was excluded, and reads stayed deterministic/read-only. The exact-HEAD Hermes pointer-metadata pilot is accepted at `7a99e0fd05a2ad30243153d2e92ac867cfe86c02`: 0/20 historical eligible pointers overlapped Git HEAD, all 20 degraded because the baseline namespace is runtime/untracked, real mandatory composition produced P0=4 and P2=0, the K4 resolver was invoked but projected no overview, and `activationEligible` remained false. These pilots prove mechanics and honest absence, not learned Hermes semantics. The code default is ON for the live trial while an explicit false or malformed value stays fail-closed; closure still requires the authorized read-only `my-monorepo`, `routersmartpos`, and `fraud-report-system` corpus, measured quality/provenance/recall/capsule-size/fallback/latency/cost thresholds, and live host delivery. The current tree carries 47 migrations including the task-scoped mandatory-context successor; the pilot's 42-migration receipt remains true at its recorded checkpoint.
-- K5 has accepted pure orientation/task/expansion compilers and the exact descriptive P2 mapper. The exact-key L1/L2 compiled-context cache is accepted at `1c7223ce6323a0b4f677a5ea75f3f90675c65323`; pure bounded eviction planning at `3a527e7e2c9d13b94c297b9eb6c2dd71ae9deadc` and project-scoped PostgreSQL execution at `6255622b040273b8ce680608e8011e32e665e9e4` are also shipped. Pure cache-input derivation, a pure candidate reader, and K4 activation-measurement/corpus-qualification libraries landed at `8f9d5c8bbd524f5a7a6f28a1ad2915154becffed`; none has a non-test importer, so they are reviewable modules, not a wired path. Production cache resolution, authoritative binding-generation/limits inputs, janitor policy/registration, expansion delivery, and live host consumption remain concrete next work.
+- K5 has pure orientation/task/expansion compilers and the exact descriptive P2 mapper. Checkpoint `a27275f` wires task-scoped mandatory authority, the exact-identity v2 L1/L2 cache, per-caller payload validation, and the bounded `compiled_context_janitor` into production code. PostgreSQL proof covers authority-outage refusal, byte parity, active-entry retention, and positive deletion. Remaining K5 work is host consumption through H0, the expansion resolver/caller/delivery, and representative K4/K5 acceptance—not rebuilding the cache. Indexing three repositories is structural evidence, not semantic quality or end-to-end delivery proof.
 - Achievement stays fail-closed: the atomic core exists, but no trusted candidate producer is wired, so verified plans remain open rather than being guessed into `achieved`.
 
 Per-capability status lives in [`docs/product/NOUS_DEFINITION_OF_DONE.md`](docs/product/NOUS_DEFINITION_OF_DONE.md); execution order lives in [`docs/plans/NOUS_MASTER_PLAN.md`](docs/plans/NOUS_MASTER_PLAN.md). Those documents are authoritative over this one.
@@ -47,7 +47,7 @@ Per-capability status lives in [`docs/product/NOUS_DEFINITION_OF_DONE.md`](docs/
 | Blast-radius invalidation | Typed dependency edges mark dependents stale when a plan, repository, evidence, or governing decision moves |
 | Verified resume | One bounded continuity capsule per project/session/digest, capped and redacted, delivered at most once until the host supports acknowledgment |
 | Evidence layer | Immutable content-addressed artifacts plus bounded PostgreSQL identity, claim, receipt, lineage, and retention metadata |
-| Neutral MCP surface | 12 audited contracts with fixed audiences; caller arguments cannot select trust, audience, or approval |
+| Neutral MCP surface | 13 logical contracts with fixed audiences; caller arguments cannot select trust, audience, or approval |
 | Structure hints | Graphify 0.17.1 supplies replaceable, digest-bound source structure plus bounded deterministic communities and verified membership drill-down that never prove acceptance |
 | Local workspace | A React app reading projected PostgreSQL state, with unavailable controls kept visibly closed |
 
@@ -153,7 +153,8 @@ Progress indicators, confidence scores, LLM judgements, memory records, graph ou
 | Memory | Bounded continuity with authority pointers | Project knowledge or current PASS proof |
 | Graphify | Replaceable source structure and freshness | Decisions, memory, or acceptance proof |
 | CDP adapter | Optional server-owned disposable browser target with digest-only evidence | Default runtime or arbitrary user-tab attachment |
-| Local website | Projected-state workspace and bounded intent | Direct database mutation or a second backend |
+| Website preview | Collaborator-owned UI reference and bounded intent fixtures | Production CLI/PTY control, direct DB mutation, or a second authority |
+| Tauri/Rust host (target) | Owned CLI process/PTY, native control transport, local UI IPC | Model/tool loop, permission bypass, credential vault, or lifecycle-policy rewrite |
 
 ### Persistence
 
@@ -180,7 +181,7 @@ Evidence is stored as bounded metadata plus contained pointers carrying project,
 
 `lifecycle-worker` is a deterministic **one-shot** CLI. It never schedules itself; a harness or external scheduler owns repetition. The current lanes are:
 
-`projection`, `invalidation`, `workspace_projection`, `milestone`, `retention`, `payload_janitor`, `graphify_schedule`, `graphify_publication`, `orientation_projection`, `main_resume`, `evidence_publication`, `evidence_recovery`, `knowledge`, `knowledge_reconciliation`.
+`projection`, `invalidation`, `workspace_projection`, `milestone`, `retention`, `payload_janitor`, `compiled_context_janitor`, `graphify_schedule`, `graphify_publication`, `orientation_projection`, `main_resume`, `evidence_publication`, `evidence_recovery`, `knowledge`, `knowledge_reconciliation`.
 
 Lane order is deliberate — for example, `knowledge_reconciliation` runs after `invalidation` so it reads the staleness verdict that lane just wrote.
 
@@ -288,14 +289,14 @@ Stated plainly, because overstating them is the failure mode this project exists
 
 **Not available today**
 
-- **No generic harness control.** The Claude adapter declares `start` only; `stop`, `liveInput`, and `nativeResume` are all `false`, and no adapter is bound at server startup, so live capabilities report unavailable. Generic launch, input, resume, and cancel transport remain open work.
+- **No Tauri host runtime yet.** The Claude adapter contract is bounded, but no Tauri/Rust process owner or PTY transport is implemented or bound. `stop`, `liveInput`, and `nativeResume` remain `false` until the Tauri host owns the Claude CLI process and proves signal/input/resume behavior. The website does not become the production host; it remains a UI reference/preview.
 - **No accepted semantic intelligence.** K4 truth resolution, the bounded knowledge overview, its production orientation caller, and the read-only mission-advisory consumers exist and now default ON in code at `c067f8ba50edc93090526339c70602083d870e7b` for the live trial, with explicit false/malformed values retaining the fail-closed path. That code default is not acceptance: a single-repository project-derived corpus remains a mechanically classified bounded ceiling with a lane-declared P0 floor and historical `activationEligible: false`, and multi-project corpus proof plus measured quality/provenance/recall/capsule-size/fallback/latency/cost thresholds remain open.
-- **No live task-capsule transport.** The pure frozen `task` compiler now has a default-ON mandatory-authority caller at the canonical host-control start seam, with explicit disable retained. It can form a bounded metadata-only v2 start intent, but web/dev binds no outbound host adapter, the compiled-context cache remains unwired, and no live host transport consumes that intent yet. The pure capped `expansion` compiler remains unwired. The deleted legacy builder must not be restored.
+- **No Tauri task-context delivery yet.** The pure frozen `task` compiler has a default-ON mandatory-authority caller at the canonical host-control start seam, with explicit disable retained. It can form a bounded metadata-only v2 start intent, and the production cache path is wired, but the Tauri/Rust host and PTY have not yet consumed that intent. The pure capped `expansion` compiler remains without a delivery caller. The deleted legacy builder must not be restored.
 - **No automatic achievement.** Blocked until a trusted producer supplies current dependency fingerprints.
 - **No automatic knowledge ratification.** Publication, lineage retirement, and alias acceptance each require a reviewer identity that database constraints refuse to let a worker mint for itself. These stay human-driven by design.
 - **No wired three-purpose context compiler.** Pure compiler cores now exist for all three output purposes — orientation, frozen `task`, and capped `expansion` — plus a pure overview-v2 record mapper; the mapper translates only ungoverned `explicit_fact` items into P2 metadata and cannot satisfy mandatory P0 by itself. The compiled-context cache is production-wired: the task composer consumes it authority-first through the forward-only v2 store with exact-identity keys and payload-schema validation, and the registered `compiled_context_janitor` lane bounds its lifetime — but no live outbound host delivery exists. The task compiler has synthetic and single-repository project-derived measurements, neither of which closes representative sampling or activation.
 - **No multi-harness proof.** Claude Code is the only proven reference adapter. A second heterogeneous adapter is deferred until lifecycle acceptance closes.
-- **No Tauri packaging.** Optional later packaging of an accepted website experience, never a second authority.
+- **No Tauri runtime yet.** Tauri/Rust is the target operator runtime and will own the local Claude CLI process/PTY while reusing the lifecycle APIs and authority. The website remains a visual and contract preview, not a competing host runtime.
 
 **In progress**
 

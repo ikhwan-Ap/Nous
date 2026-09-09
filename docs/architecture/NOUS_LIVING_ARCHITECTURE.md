@@ -1,6 +1,6 @@
 # Nous — Living Architecture
 
-Status: living reference through pushed product checkpoint `1d11c7651e34cc5b1a73fdbbb8b80a55d2184382`: K3 rebuild equivalence is proven under ratified derived-baseline semantics (baseline reconstructed from append-only publications, first-publication anchor, a rebuild never clears staleness, declared wall-clock ordering ceiling pending a separate migration gate); flag-gated K4 exact descriptive P2 consumption is enabled in this checkout's branch-level trial and has scoped flags-on PostgreSQL mechanics proof using synthetic semantic fixtures through real production persistence/callers, and the exact-HEAD Hermes pointer-metadata pilot records 0/20 overlap, 20 degraded runtime/untracked pointers, P0=4, P2=0, and `activationEligible=false`; neither proves learned Hermes semantics. Compiled-context cache retention planning/execution exists without a production caller, and E5 has a pure dependency-aggregate derivation core. Matches `NOUS_LIVING_PRD.md` v1.7 and `NOUS_DEFINITION_OF_DONE.md` v1.8. Canonical detail specifications:
+Status: living reference through the current documented direction (2026-09-09): K3 rebuild equivalence, K4/K5 production context composition, exact-identity cache v2, and compiled-context janitor are integrated and proven at their recorded ceilings. The target host runtime is Tauri/Rust: it owns the installed Claude Code child process and PTY while PostgreSQL/TypeScript remain lifecycle authority; the website is a collaborator-owned UI/contract preview. K4 semantic quality and native K5 delivery remain separate parent acceptance gates. The new Tauri adapter contract defines the implementation baseline, with proposed resource bounds still requiring validation; no Rust runtime is shipped yet. Matches the current PRD/DoD after this documentation reconciliation. Canonical detail specifications:
 - Multi-project continuity, workspace boundaries, outage, and worker scheduling: [`NOUS_MULTI_PROJECT_CONTINUITY.md`](./NOUS_MULTI_PROJECT_CONTINUITY.md)
 - Evidence deduplication, claim anchors, authority, confidentiality, invalidation, and supersession: [`NOUS_EVIDENCE_SPEC.md`](./NOUS_EVIDENCE_SPEC.md)
 - Multi-project mission interpretation, typed knowledge identity/granularity/freshness, and decision authority: [`NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](./NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md)
@@ -39,6 +39,7 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   │     milestone     → memory_records via transition key
   │     retention     → soft-deletes expired payloads; preserves authority/evidence
   │     payload_janitor → expires disposable artifact payloads
+  │     compiled_context_janitor → bounds disposable compiled-context rows
   │     graphify_schedule   → prepared fingerprint/digest receipt
   │     graphify_publication → publish bundle, reconcile annotations, advance cursor
   │     orientation_projection → bounded file projection for adapter startup delivery
@@ -56,8 +57,8 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   │     Achievement is not a worker lane: atomic core exists; trusted candidate producer still blocked.
   │     Neither knowledge lane publishes, ratifies, persists lineage, nor accepts an alias.
   │
-  │     Target lanes pending implementation/acceptance:
-  │     context compilation/cache     → orientation/task/expansion capsules
+  │     Integrated service: task composition + authority-first L1/L2 cache
+  │     Pending: Tauri/Rust native context handoff and expansion resolver/delivery
   │
   ├─► Orchestration flow:
   │     plan → orchestration_submissions (active lease, generation fence, row-locked)
@@ -77,12 +78,13 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
 | PostgreSQL | Immutable events and authoritative operational projections | Raw prompts, transcripts, stdout/stderr, source bodies, secrets |
 | One-shot worker CLI (`cli/lifecycle-worker.ts`, `lib/lifecycle/*-worker.ts`) | Run selected bounded projection, invalidation, workspace_projection, milestone, retention, janitor, Graphify schedule/publication, orientation-projection, main-resume, evidence-publication, evidence-recovery, knowledge, and knowledge-reconciliation lanes once; atomic achievement core is not a lane and is not yet fed by a trusted candidate producer | Repetition, scheduling, PM authority, evidence binding admission, supplying source bytes for evidence recovery, full context compilation, or unconstrained autonomous work |
 | Evidence layer | Resolvable immutable artifacts under `runtime/evidence/` plus bounded PostgreSQL identity, claim, digest, receipt, lineage, and retention metadata | Lifecycle authority, unrestricted raw output, or self-verification |
-| Project knowledge (target; implementation pending) | Typed project-scoped concepts/assertions, provenance, freshness facets, correction/supersession, and reviewed taxonomy | Decisions, implementation truth, conversation memory, or global domain vocabulary |
+| Project knowledge (K3 integrated; broader acceptance remains open) | Typed project-scoped concepts/assertions, provenance, freshness facets, correction/supersession, and reviewed taxonomy | Decisions, implementation truth, conversation memory, or global domain vocabulary |
 | Memory (`lib/persistence/memory-hybrid.ts`) | Bounded continuity and provenance-bound checkpoints | Project knowledge or current PASS proof |
 | Graphify (`lib/integrations/graphify.ts`) | Replaceable source structure and freshness | Decisions, memory, or acceptance proof |
 | Browser (`lib/browser/`) | Playwright CDP mechanics, evidence capture | Lifecycle authority or an automatic MCP entitlement |
-| Local website | First projected-state orchestration workspace and bounded Continue intent | Direct database mutation, arbitrary process launch, or second authority |
-| Tauri shell (later) | Optional packaging of the accepted website experience | First orchestration-workspace dependency or second backend authority |
+| Local website preview | UI/reference surface and contract preview backed by projected state | Production process ownership, arbitrary process launch, or a second authority |
+| Tauri/Rust host | Target local operator runtime; owns the installed Claude CLI child process, PTY, bounded input/output, interrupt, and native-session mapping | A second agent/model/tool loop, credential authority, lifecycle authority, or direct DB mutation |
+| Host adapter contract | Stable translation between Tauri/Rust host operations and Nous lifecycle identity/events | Business rules, authority decisions, or unrestricted shell execution |
 
 ## PostgreSQL topology
 
@@ -153,11 +155,36 @@ The `orchestrate` facade (`lib/orchestration/plan-provider.ts`) validates a host
 
 Playwright-based CDP is confined to `architecture/src/lib/browser/` (`engine.ts`, `store.ts`, `evidence.ts`, `url-policy.ts`) and is never the default runtime. Stable MVP accepts only controlled disposable browser provenance, explicit real target IDs, session/target/origin-bound scoped approval with expiry, per-target mutation locking, cancellation, post-redirect origin validation, and digest-only evidence; it never attaches implicitly to the first or an arbitrary user tab and never persists raw page text, DOM, storage, or screenshots. Browser capabilities remain an optional host-native adapter rather than a second lifecycle authority or an automatically entitled public MCP contract. Stable MVP deliberately supports one server-owned disposable target per session: a temp profile and loopback debug port are created server-side, Playwright's page is matched to the exact CDP target ID, mutations require scoped expiring origin-bound approval, evidence is digest-only, and cancellation closes the owned context and removes the profile. The React direct-control panel remains fail-closed; browser task status is separately visible. Rich multi-target recovery and the Tauri control-room experience remain post-stable.
 
-## Local orchestration workspace first; Tauri later
+## Website preview and Tauri/Rust host runtime
 
-The existing local React website is the first orchestration-workspace target. The workspace base and its adaptive modes are integrated at `381da04` with acceptance still open; they use projected work/evidence/structure data and keep unavailable execution controls closed. Current accepted continuation is the published main-resume summary: a deterministic worker derives and publishes a bounded capsule, projection stores it, and the Claude reference adapter delivers that digest-bound summary through SessionStart. The Work page's Browser surface is wired to that live contract at `a2c881c2d8b966fb59b0b34378afff12fffedcd0`: the Pen capture calls `POST /api/browser/read` and renders only what the digest-only response carries, and the Lightning screenshot choice stays disabled with its reason exposed through `aria-describedby` because no host advertises the capability. `POST /api/browser/screenshot` and `GET /api/browser/evidence/*` remain `410 FEATURE_REMOVED`; that checkpoint wires a read, and closes none of the browser capability criteria in the Definition of Done — capsule binding, scoped expiring approvals, and capture-time redaction all stay open. Generic adapter launch, live input, native resume, cancellation, canonical-to-native handle mapping, worker health, and notifications remain H0 work. Hooks never start harnesses.
+The existing local React website is a UI and contract preview. It remains useful for
+visualizing projected work/evidence/structure data and validating bounded intent
+shapes, but it is not the production process host and must not grow a competing
+Node PTY runtime. The UI lane may evolve independently under its declared owner.
 
-Fresh start remains available with no usable checkpoint. On Continue, the selected harness revalidates repository, authority, blockers, evidence, and state digest. A live process may continue over its adapter channel; otherwise native resume is optional and Nous may start a new run from bounded continuation state. Tauri starts only after K4, the complete K5 compiler and cache parity, remaining authority/workspace gates, D0 website acceptance, H0 transport, and one exact-SHA web/dev convergence pass are reviewed green. It then packages that proven website and adapter contract; it is not the first workspace dependency and never becomes a second authority.
+Tauri/Rust is the target local operator runtime. Each admitted execution has
+one owned CLI process/PTY within the contract's bounded desktop process cap.
+Rust does not implement the Claude model loop, tools, permissions, worktree
+policy, credentials, or lifecycle authority. The renderer supplies bounded
+canonical lookup identity, never executable, argv, cwd, environment, model,
+credential or native-session handle.
+
+```text
+Transient: Tauri UI ⇄ Rust owned PTY ⇄ installed coding CLI
+Authority: Rust ⇄ authenticated TypeScript admission/context bridge ⇄ PostgreSQL
+Lifecycle: correlated CLI hooks/results → bounded validation → durable metadata
+```
+
+Raw terminal frames never flow into lifecycle events or evidence. The TypeScript
+bridge resolves admission and K5 bytes; Rust transports them. `input_written`
+is not consumption, and `interrupt_requested` is not a confirmed turn stop.
+Explicit process `close` is separate and never a silent escalation. Resume uses
+only correlated native mappings. Windows/version-specific behavior and exact
+K5 V2 consumption require native proof under the
+[H0 contract](../plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md). No operation is a
+free-form shell or Agent SDK loop. Hooks never launch the host. Website preview
+and desktop may share projections/fixtures, but the first H0 implementation is
+Tauri/Rust, not a Node host followed by packaging.
 
 ## Graphify: code structure only
 
@@ -169,7 +196,7 @@ View-DTO alignment includes exact node/edge omission counts (`bbe3db6`), backend
 
 The current deterministic worker (`architecture/src/lib/lifecycle/main-resume-worker.ts`) derives bounded resume input from projected authority: active plan/task, blockers, active decisions (max 3), latest checkpoint, freshness warnings, and next safe action. The renderer (`architecture/src/lib/context/resume-renderer.ts`) produces a capped capsule (1500 tokens max) with priority-aware shrink, secret redaction before text and digest, and a once-per-digest claim guard (256 digests/scope, bounded scope count). Publication (`architecture/src/lib/lifecycle/main-resume-publication.ts`) binds project, rendered digest, source-state digest, and renderer version (`8`). Delivery is tracked in `main_resume_deliveries` for exactly-once per `(project, session, digest)`.
 
-This resume path is not the complete target compiler. A separate orientation-only pure compiler core exists at `0288fa97325924804aad4be546990b8ca130e716`: it deterministically validates, sorts, deduplicates, budgets, and digest-covers metadata-only P0–P6 records; drops optional tiers P6→P3; and refuses mandatory overflow. The pure `context_orientation_record_mapping/v2` seam now maps exact `knowledge_overview/v2` items to verbatim P2 `exact_knowledge` records. Only ungoverned `explicit_fact` publications carry `descriptive_knowledge`; governed normative assertions remain qualified/degraded anonymous counts and cannot map. Synthetic governed `answered/current` input may conservatively collapse to `unknown`/`none`, and mapped P2 records alone cannot satisfy the mandatory P0 floor. Guarded PostgreSQL proves the overview producer and authority projection across the then-current 38 migrations with 5/5 assertions. A pure frozen `task` compiler and a pure capped `expansion` compiler exist at `f2769aa27e0d0764e6251d1f5a87e800bbf6a6d7`. Canonical host-control resolution preserves validated host-attested task identity, and server-owned default-ON mandatory composition can produce a revalidated metadata-only v2 start intent after admission; explicit disable retains the v1 identity-only intent. At `bb575ab4d05ff22bf07f6d178c3ee4a921aa0beb`, the accepted K4 mapper is consumed through a narrow task adapter: exact descriptive knowledge becomes current P2 after four independent role-distinct P0 witnesses, while the durable knowledge UUID remains private. The task and overview controls are independently default-ON, and guarded PostgreSQL preserves explicit-disable P0-only behavior with zero knowledge SQL. Web/dev still binds no outbound host adapter, expansion has no delivery integration, and the compiled cache remains unwired. A bounded project-derived evaluator at `ffe80f9` measures one mechanically classified repository with a lane-declared P0 floor and hard `activationEligible: false`; it does not close representative sampling or activation. K4/K5 parent closure remains open.
+This resume path is not the complete target compiler. A separate orientation-only pure compiler core exists at `0288fa97325924804aad4be546990b8ca130e716`: it deterministically validates, sorts, deduplicates, budgets, and digest-covers metadata-only P0–P6 records; drops optional tiers P6→P3; and refuses mandatory overflow. The pure `context_orientation_record_mapping/v2` seam now maps exact `knowledge_overview/v2` items to verbatim P2 `exact_knowledge` records. Only ungoverned `explicit_fact` publications carry `descriptive_knowledge`; governed normative assertions remain qualified/degraded anonymous counts and cannot map. Synthetic governed `answered/current` input may conservatively collapse to `unknown`/`none`, and mapped P2 records alone cannot satisfy the mandatory P0 floor. Guarded PostgreSQL proves the overview producer and authority projection across the then-current 38 migrations with 5/5 assertions. A pure frozen `task` compiler and a pure capped `expansion` compiler exist at `f2769aa27e0d0764e6251d1f5a87e800bbf6a6d7`. Canonical host-control resolution preserves validated host-attested task identity, and server-owned default-ON mandatory composition can produce a revalidated metadata-only v2 start intent after admission; explicit disable retains the v1 identity-only intent. At `bb575ab4d05ff22bf07f6d178c3ee4a921aa0beb`, the accepted K4 mapper is consumed through a narrow task adapter: exact descriptive knowledge becomes current P2 after four independent role-distinct P0 witnesses, while the durable knowledge UUID remains private. The task and overview controls are independently default-ON, and guarded PostgreSQL preserves explicit-disable P0-only behavior with zero knowledge SQL. The Tauri process host is not implemented, and expansion has no delivery integration. The compiled cache is production-wired at `a27275f`, as detailed below. A bounded project-derived evaluator at `ffe80f9` measures one mechanically classified repository with a lane-declared P0 floor and hard `activationEligible: false`; it does not close representative sampling or activation. K4/K5 parent closure remains open.
 
 Compiled results are rebuildable projections. The cache library integrated at `1c7223ce6323a0b4f677a5ea75f3f90675c65323` implements bounded L1/L2 exact-key behavior and authority-first failure. A pure deterministic retention planner is accepted at `3a527e7e2c9d13b94c297b9eb6c2dd71ae9deadc`; the bounded parameterized project-scoped PostgreSQL executor is accepted at `6255622b040273b8ce680608e8011e32e665e9e4`, including foreign-project preservation and idempotent retry. Pure cache-input derivation and a pure bounded candidate reader are accepted at `8f9d5c8bbd524f5a7a6f28a1ad2915154becffed`. The read path is now production-wired: `server.ts` builds one `createPostgresCompiledContextCache` and `composeMandatoryTaskProjection` consumes it authority-first — exact task authority is resolved on every call including warm hits, the exact-identity v2 key (capsuleId, dependencyDigest, and full candidate classification) is derived from candidates before compile, and `validateTaskContextOutput` gates the L2 serve/write boundary. The `compiled_context_janitor` lane owns bounded lifetime under the frozen `COMPILED_CONTEXT_JANITOR_POLICY` (resource ceilings only, never authority lifetime), with active rows witnessed by dispatched executions of the active submission plus exactly four distinct current mandatory-floor heads. Cache is never authority; no Redis, filesystem payload cache, or provider/model tokenizer is introduced.
 

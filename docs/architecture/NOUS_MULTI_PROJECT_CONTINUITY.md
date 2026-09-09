@@ -217,7 +217,8 @@ Checkpoint retention keeps the latest current pause, referenced verified/achieve
 
 ## 10. Progress board, notification projection, and continuation UX
 
-The first control room is the local website. It pulls bounded PostgreSQL projections for:
+The target control room is Tauri, with a collaborator-owned website preview.
+Both display bounded PostgreSQL-backed projections for:
 
 - plan/task progress, pending, running, deferred, blocked, failed, and rejected state;
 - stale/conflict/unavailable warnings and discussion-required proposals;
@@ -226,7 +227,7 @@ The first control room is the local website. It pulls bounded PostgreSQL project
 
 Progress is descriptive lifecycle state, never proof by percentage. Task completion, verified criteria, plan achievement, and checkpoint class are displayed separately.
 
-A website Resume action sends only project, checkpoint, and expected state-digest intent to a bounded local launcher. The backend chooses the registered root and fixed Claude Code executable. Hooks never spawn processes: SessionStart binds and delivers precomputed resume; other hooks remain sensors.
+Desktop Resume sends bounded canonical identity through window-scoped IPC to the Rust H0 host. The trusted lifecycle service resolves admission and current context; Rust selects the verified installed CLI/root and any previously correlated native-session mapping. The renderer cannot supply arbitrary argv, paths, environment or native handle. Hooks never spawn processes; they deliver prepared context and bounded facts. A missing native session does not prevent an explicitly chosen fresh continuation from current Nous context.
 
 Claude Code revalidates repository, plan/task, decisions, blockers, evidence, and state digest before continuing. A stale checkpoint opens orientation/discussion instead of auto-execution.
 
@@ -239,7 +240,7 @@ PostgreSQL stores events, projection rows, `dueAt`/expiry metadata, leases, curs
 | Host and Website closed, no scheduler | State remains safely durable; background projection and exact-time notifications are unavailable |
 | Background/offline freshness required | Explicit OS/host scheduler invokes the same one-shot worker command; Nous contains no daemon |
 
-Notifications are derived UX projections, not lifecycle authority. Tauri packaging is deferred until after the website flow is accepted.
+Notifications are derived UX projections, not lifecycle authority. Tauri/Rust host implementation follows the documentation/contract checkpoint; website UI acceptance proceeds separately and converges with desktop acceptance before release.
 
 ## 11. Acceptance
 
@@ -263,4 +264,4 @@ Use at least two isolated registered projects and prove:
 - No automatic inheritance of another project's decisions.
 - No raw document, prompt, transcript, source, or command output in PostgreSQL projections.
 - No hook-spawned worker or Claude Code process.
-- No mandatory daemon, scheduler, PgBouncer, Tauri, second coding CLI, or distributed queue for the initial accepted flow.
+- No mandatory resident scheduler, PgBouncer, second coding CLI, or distributed queue for the initial lifecycle flow. Tauri is the approved operator host, not a new lifecycle authority or background scheduler.
