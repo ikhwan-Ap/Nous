@@ -48,6 +48,17 @@ shared JSON wire fixtures for representative TS bridge/Rust serde checks, not
 native activation. Remaining pane regressions and exact proof ceilings are
 tracked in the master plan; these slices do not close H0 or K5.
 
+`src-tauri/src/bridge.rs` adds a loopback HTTP client implementing the existing
+`AdmissionAuthority` trait, so admission *can* be asked of the trusted
+TypeScript resolver. It is not wired into the binary: `nous-host.rs` still
+installs `UnavailableAuthority`, and the endpoint plus credential bootstrap
+remain an open PM decision, so the module has no consumer in the tree. It adds
+no Cargo dependency and leaves the lockfile unchanged. Every failure — including
+a non-2xx body that claims admission — resolves to a closed refusal, so no
+broken bridge can produce a launch. Loopback is containment, not authentication
+of whoever holds the port; that is a constraint on the pending endpoint
+decision, not a property this module establishes.
+
 ## Thesis
 
 Local developer diagnostics live in `scripts/local-doctor.ts`, exposed as

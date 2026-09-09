@@ -426,6 +426,89 @@ binding, reducer, presenter, bridge or native-control integration changes.
 No Rust, database, credentials, launch controls or lifecycle authority changed;
 no native window, CPR handling, or live K5 consumption is proven by this slice.
 
+### Admission bridge client — a caller, not a binding
+
+Task #578, base `f82855a002bdbf43b44ecba9ba8ac607d5aac59f`. Adds
+`src-tauri/src/bridge.rs`: a loopback HTTP/1.1 client implementing the existing
+`AdmissionAuthority` trait, so Rust can *ask* the trusted TypeScript resolver
+whether an identity was admitted. Registered in `src-tauri/src/lib.rs`.
+
+It is deliberately not wired into `src-tauri/src/bin/nous-host.rs`. The binary
+still installs `UnavailableAuthority` and still refuses every start, because
+the endpoint and credential bootstrap remain an open PM decision. Nothing in
+this slice invents an endpoint, reads a default from the environment, or
+constructs a caller: the module has no consumer in the tree, by design.
+
+HTTP is hand-written over `std::net::TcpStream`. The alternative was an HTTP
+client crate, which for one fixed POST and one small JSON answer would have
+added a dependency tree and invalidated the lockfile carry-forward, pulling a
+full toolchain convergence tier into an otherwise contained slice. If this ever
+needs TLS, redirects, chunked encoding, or connection reuse it should become a
+crate rather than grow. `Cargo.toml` and `Cargo.lock` are unmodified.
+
+Every failure mode resolves to a closed refusal; there is no path from a broken
+bridge to a launched process. `Answer::Admitted` is constructed at exactly one
+place, requiring 2xx **and** an exact `contractVersion` **and**
+`status == "admitted"`. A non-2xx body is never parsed, so a 500 page
+containing `"status":"admitted"` admits nothing. An unrecognised refusal reason
+falls to `not_admitted` rather than through. The resolver may not name a
+transport-layer refusal the host owns (`stale_host`, `unauthorized_window`):
+those collapse to `not_admitted` too.
+
+RED: 10 compile errors against the absent module. GREEN: 13 tests, then 22
+across two review rounds.
+
+The first review found no false-admission path and confirmed the declared
+ceiling, and returned three Important items, all fixed with covering tests:
+(1) the claimed network bound was per-syscall only, so a responder trickling
+one byte at a time could hold the calling thread indefinitely — split into
+`STEP_DEADLINE` plus a wall-clock `TOTAL_DEADLINE`, since once bound that
+thread answers IPC and an unbounded read would freeze the user's own interrupt
+and close; (2) `sessionRef` was forwarded unvalidated although a later slice
+passes it to a CLI as an argument, so a value like `--dangerously-skip-permissions`
+would arrive as a flag — now bounded to 128 bytes of graphic ASCII, no leading
+`-`; (3) `BridgeEndpoint` derived `Debug` while holding the token, latent
+rather than live, now a hand-written impl printing `<redacted>`.
+
+The re-review confirmed those three closed and found one more Important, which
+the fix for (1) had exposed: completeness was still decided by EOF alone. Two
+consequences, one availability and one honesty. `Connection: close` is a
+request, not a guarantee — HTTP/1.1 defaults to keep-alive and typical
+TypeScript frameworks hold the socket, so a **correct** resolver would have
+looked like a ten-second outage on every start. And a body cut short after a
+complete JSON object would have been parsed as whole. Both close with one fix:
+read exactly the declared `Content-Length`, and treat EOF before it as
+truncation. A mutation check confirms the guard is load-bearing — removing the
+length check reds 11 of the 22 tests, not just the two written for it.
+
+Two added tests initially passed for the wrong reason and were corrected rather
+than kept: a hostile `sessionRef` written with a literal quote exercised the
+malformed-JSON path instead (now built through serde), and the trickle test
+asserted only an upper time bound, which any early failure would satisfy (now
+asserts the lower bound too, proving the caller actually rode the ceiling).
+
+Checks at this state: `cargo test --lib` 131 passed / 0 failed (up from a 109
+baseline), `cargo fmt --check` clean, `cargo clippy --all-targets -D warnings`
+clean, `Cargo.toml`/`Cargo.lock` unmodified. No TypeScript, database, or
+renderer path changed, so no full TS suite, PostgreSQL acceptance, or build was
+rerun for this slice.
+
+reuseDecision: create, implementing the existing `AdmissionAuthority` trait
+rather than a second authority convention. assetLifecycle: the H0 host lane
+owns it; the binary becomes its consumer once the endpoint decision lands;
+retire it if admission moves off HTTP. closure: source and tests only —
+disposable command output was removed rather than retained.
+coverageClosure: response parsing, refusal mapping, bounds, and endpoint
+construction. invalidatedBy: the frozen wire contract, the `AdmissionAuthority`
+trait, the resolver's response shape, or binding it into the binary.
+
+Ceiling: no caller, no endpoint, no credential bootstrap, no readiness
+producer, no launch. Loopback is containment, not authentication of whoever
+holds the port — the reviewer's standing point that whatever answers that
+address receives the bearer token is a **constraint on the pending PM endpoint
+decision**, not something this slice closes. Start remains refused. H0, K4, and
+K5 parents remain open.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.
