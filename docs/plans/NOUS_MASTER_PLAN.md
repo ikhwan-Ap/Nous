@@ -229,9 +229,11 @@ and merely binding it advertises `connected:true`. Returning an intent from a
 pull request proves neither. Keep the old `/start` response and unbound
 capabilities unchanged.
 
-The next bounded TS slice extracts the existing canonical resolve/context
-composition into one internal helper (`host-control-admission.ts`) consumed by
-`createHostControlService.start`. Internally distinguish resolver outage
+The bounded TS slice is in review against base
+`2b7131b339babc119423c3cc0ba66c1a19f67edb`. It extracts the existing canonical
+resolve/context composition into one internal helper (`host-control-admission.ts`)
+consumed by `createHostControlService.start`; the other controls share its
+identity resolver via the unchanged public refusal mapping. Internally distinguish resolver outage
 (`authority_unavailable`) from absent execution and context failure; the old
 start boundary retains its existing closed wire mapping. Tests must cover
 canonical project/session/execution equality, invalid/foreign/absent identity,
@@ -248,6 +250,39 @@ no runtime payloads or private state retained. Native channel credential
 bootstrap and privileged-vs-preview access still need an explicit host-owned
 contract before any compiled context is exposed. No new HTTP resolve endpoint
 or process launch is implied by this internal extraction.
+
+Initial verification: seven behavioral RED failures against the minimal helper;
+83 focused helper/service/Claude-adapter/HTTP-route/registration tests now pass,
+and TypeScript typecheck passes. The P0 test fixture initially failed compilation
+because its active-task record did not name the task; it now uses the existing
+compiler's exact task identity. Full convergence: 4,451 pass, zero fail, 215
+skips; build passes with the existing large-chunk warning; security audit has
+zero high/medium and one existing low backup-folder finding; diff check passes.
+Independent review is CLEAN (no Critical/Important findings); the reviewer
+read primary paths without Git and the coordinator independently verifies base
+SHA. Changed paths: `host-control-admission.ts`, `host-control-adapter.ts`,
+`__tests__/host-control-admission.test.ts` under `architecture/src/lib/integrations`,
+and this plan. coverageClosure: internal canonical identity/context preparation
+and existing start/stop/input/resume consumer semantics. invalidatedBy: changes
+to those paths, resolver/composer return contracts, wire results, native route
+binding or context validation. No PostgreSQL acceptance was run for this
+extraction: query/schema/persistence code is unchanged; this is in-process
+control-boundary proof only. Current canonical states, including running/terminal idempotence, are
+preserved; the helper is not a native spawn authorization. Its output still
+requires the existing `buildClaudeStartIntent` validation before outbound use.
+
+### Renderer timeout correction — activation prerequisite
+
+Reuse `src/lib/host-session.ts` and its tests, without adding a pane or changing
+layout. A valid startup deadline event records readiness non-observation, not
+`transport_failed`; preserve local interrupt/close and keep input unavailable
+until correlated readiness. A later valid ready event clears only the startup
+timeout; it must not clear a real transport failure or revive an exited/closing
+process. Test hostile/stale events, repeat timeout, late readiness and control
+availability before enabling any desktop launch. Owner: existing host session
+projection; consumer: planned live pane. Retain only source/tests and bounded
+verification counts. No raw terminal data is persisted and no capability is
+activated by this correction.
 
 ### This wave
 

@@ -6,13 +6,13 @@ import {
   type HostControlEvent,
 } from '../lifecycle/contracts.js';
 import { containsBareSecret } from '../security/redaction.js';
+import { resolveAdmittedStartExecution, resolveHostExecution } from './host-control-admission.js';
 import type {
   MandatoryTaskProjection,
   MandatoryTaskProjectionResult,
 } from '../context/mandatory-task-projection.js';
 
 const EVENT_MAX_BYTES = 10 * 1024;
-const TERMINAL_STATES = new Set<CanonicalHostExecution['state']>(['terminal']);
 
 /**
  * Strict RFC3339 instant for `occurredAt`.
@@ -222,49 +222,15 @@ function validId(value: unknown): value is string {
   return typeof value === 'string' && ID_RE.test(value);
 }
 
-function isCanonicalExecution(value: unknown): value is CanonicalHostExecution {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const execution = value as Record<string, unknown>;
-  return validId(execution.projectId)
-    && validId(execution.sessionId)
-    && validId(execution.executionId)
-    && validId(execution.taskId)
-    && (execution.state === 'admitted' || execution.state === 'running' || execution.state === 'terminal');
-}
-
 async function resolve(
   identity: HostControlIdentity,
   resolveCanonicalExecution: HostControlServiceOptions['resolveCanonicalExecution'],
 ): Promise<Resolution> {
-  if (!validId(identity?.projectId) || !validId(identity?.sessionId) || !validId(identity?.executionId)) {
-    return { ok: false, result: { status: 'rejected', reason: 'invalid_identity' } };
-  }
-  let resolution: CanonicalExecutionResolution;
-  try {
-    resolution = await resolveCanonicalExecution(identity.projectId, identity.executionId);
-  } catch {
-    return { ok: false, result: rejected('unknown_execution') };
-  }
-  if (!resolution || resolution.found === false) {
-    return {
-      ok: false,
-      result: rejected(resolution?.reason === 'cross_project' ? 'project_mismatch' : 'unknown_execution'),
-    };
-  }
-  if (!isCanonicalExecution(resolution.execution)) {
-    return { ok: false, result: rejected('unknown_execution') };
-  }
-  const execution = resolution.execution;
-  if (execution.projectId !== identity.projectId || execution.executionId !== identity.executionId) {
-    return { ok: false, result: { status: 'rejected', reason: 'project_mismatch' } };
-  }
-  if (execution.sessionId !== identity.sessionId) {
-    return { ok: false, result: { status: 'rejected', reason: 'session_mismatch' } };
-  }
-  if (execution.state !== 'admitted' && execution.state !== 'running' && !TERMINAL_STATES.has(execution.state)) {
-    return { ok: false, result: { status: 'rejected', reason: 'execution_not_admitted' } };
-  }
-  return { ok: true, execution };
+  const resolved = await resolveHostExecution(identity, resolveCanonicalExecution);
+  if (resolved.ok) return resolved;
+  // Keep the existing public control vocabulary; the internal helper retains
+  // the outage distinction for a future native admission boundary.
+  return { ok: false, result: rejected(resolved.reason === 'authority_unavailable' ? 'unknown_execution' : resolved.reason) };
 }
 
 function validEvent(event: unknown): event is HostControlEvent {
@@ -315,28 +281,17 @@ export function createHostControlService(options: HostControlServiceOptions): Ho
     async start(identity) {
       if (!adapter) return { status: 'unavailable', reason: 'host_unavailable' };
       if (!adapter.capabilities.start) return { status: 'unavailable', reason: 'start_unsupported' };
-      const resolved = await resolve(identity, options.resolveCanonicalExecution);
-      if (!resolved.ok) return (resolved as Extract<Resolution, { ok: false }>).result;
-      const execution = (resolved as KnownResolution).execution;
-      let startExecution: HostStartExecution = execution;
-      if (options.composeTaskContext) {
-        let taskContext: MandatoryTaskProjectionResult;
-        try {
-          taskContext = await options.composeTaskContext(execution);
-        } catch {
-          return rejected('execution_not_admitted');
-        }
-        if (taskContext === false) {
-          return rejected('execution_not_admitted');
-        }
-        if (taskContext !== null) {
-          startExecution = { ...execution, taskContext };
-        }
+      const prepared = await resolveAdmittedStartExecution(identity, options);
+      if (!prepared.ok) {
+        const reason = prepared.reason === 'authority_unavailable' ? 'unknown_execution'
+          : prepared.reason === 'context_incomplete' || prepared.reason === 'context_unavailable'
+            ? 'execution_not_admitted' : prepared.reason;
+        return rejected(reason);
       }
-      const result = await adapter.start(startExecution);
+      const result = await adapter.start(prepared.execution);
       return result.status === 'rejected'
         ? rejected('execution_not_admitted')
-        : { status: result.status, executionId: execution.executionId };
+        : { status: result.status, executionId: prepared.execution.executionId };
     },
     async stop(identity) {
       if (!adapter) return { status: 'unavailable', reason: 'host_unavailable' };
