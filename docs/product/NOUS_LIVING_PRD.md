@@ -20,8 +20,11 @@ integration; visual redesign remains the collaborator's separate lane. The
 packaged shell and local IPC have real-WebView proof. Checkpoints `d1b4c12` and
 `49ef2d0` add bounded output/reap, the existing-UI connection indicator, and a
 startup-timeout producer. Admission remains explicitly unavailable; no live
-terminal pane or readiness producer is connected. Native `cmd.exe` cleanup
-proof and a visible window do not close genuine CLI controls, K5 consumption,
+terminal pane or readiness producer is connected. A later desktop Work pane
+scaffold at `71306dc` shows an empty state with unwired controls; no production
+execution identity is bound to it. Shared wire fixtures at `eb2052f` are parsing
+proof, not activation. Native `cmd.exe` cleanup proof and a visible window do
+not close genuine CLI controls, K5 consumption,
 process-tree crash recovery, or release.
 Reproduction commands and compatibility constraints are in the
 [Tauri contract](../plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md#7a-local-desktop-development-and-shell-proof).

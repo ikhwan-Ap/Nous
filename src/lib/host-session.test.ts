@@ -165,6 +165,28 @@ describe('events', () => {
     assert.equal(session.phase, 'launch_requested', 'a timeout is a non-observation, not a phase change');
   });
 
+  test('a resumed session times out without failure and accepts only matching late readiness', () => {
+    const pending: HostSession = { ...emptySession(ID, EPOCH, INCARNATION), phase: 'resume_requested' };
+    const timedOut = applyEvent(pending, event('startup_timeout', { detail: 'deadline_expired' }));
+    assert.equal(timedOut.phase, 'resume_requested');
+    assert.equal(timedOut.readinessTimedOut, true);
+    assert.equal(timedOut.failed, false);
+    assert.equal(timedOut.exited, false);
+    const controls = describeControls({ hostPresent: true, admitted: false, session: timedOut });
+    assert.equal(controls.input.enabled, false);
+    assert.equal(controls.interrupt.enabled, true);
+    assert.equal(controls.close.enabled, true);
+    assert.equal(applyEvent(timedOut, event('startup_ready', { hostEpoch: INCARNATION })), timedOut);
+    assert.equal(applyEvent(timedOut, event('startup_ready', {
+      incarnation: '33333333-3333-4333-8333-333333333333',
+    })), timedOut);
+    const ready = applyEvent(timedOut, event('startup_ready'));
+    assert.equal(ready.phase, 'running');
+    assert.equal(ready.readinessTimedOut, false);
+    assert.equal(ready.failed, false);
+    assert.equal(describeControls({ hostPresent: true, admitted: false, session: ready }).input.enabled, true);
+  });
+
   test('a repeated startup timeout is idempotent', () => {
     let session: HostSession = { ...emptySession(ID, EPOCH), phase: 'launch_requested' };
     session = applyEvent(session, event('startup_timeout'));

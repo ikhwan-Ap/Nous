@@ -336,6 +336,7 @@ readiness producer, no admission, no CPR/device-status answering, no launch.
 
 ### Shared H0 wire fixtures — scoped parsing proof
 
+Published head: `eb2052fe15374d22b06d134867a2340e2acedde7`.
 Base: `71306dc06ce29773c6deba44b36a811b34cfe878`. Task #576 adds 40 synthetic
 messages under `docs/plans/contracts/fixtures/nous_local_host_v1/fixtures.json`,
 consumed by `src/lib/host-contract-fixtures.test.ts` and
@@ -380,6 +381,50 @@ The next native admission step still needs an agreed privileged host channel
 and credential bootstrap before binding a real endpoint. An HTTP client class
 or dependency alone would not close that boundary; no endpoint/token is
 invented as part of this fixture slice.
+
+### Renderer regression follow-up — no new runtime capability
+
+Task #577, base `eb2052fe15374d22b06d134867a2340e2acedde7`, closes the gaps
+retained above without redesigning the existing pane. Scope:
+`src/components/workspace/HostSessionPane.tsx`, `src/lib/use-host-session.ts`,
+`src/lib/use-host-session.test.ts`, `src/lib/host-session.test.ts`,
+new `src/lib/host-session-pane.test.ts`, and this plan.
+
+An explicit incarnation now pins a previously unpinned binding; a wrong first
+frame is refused, while repeated/unspecified rebinding preserves adopted output.
+All four display-only controls explain either host absence or unwired handlers,
+not actions unavailable to the user. The unused fabricated identity for deriving
+hints is removed. A small presentational view remains called by the same runtime
+hook wrapper and is tested through installed ReactDOM's static renderer: disabled
+attributes/tooltips, escaped HTML-shaped text, and explicit ordered loss markers.
+No layout change or dependency is added. The living architecture and PRD also name the already-published
+scaffold/wire checkpoints with their unchanged activation ceiling. A resume-timeout regression now pins
+unchanged ownership, local controls and matching late readiness; production
+resume logic did not change.
+
+RED: explicit binding stayed null; two rendered-tooltip assertions failed after
+separately correcting the test renderer's JSX setup. GREEN: 104 focused tests
+including the shared wire suite; typecheck and diff check PASS. The resume test
+is added coverage of existing behavior, not claimed as a behavioral RED.
+Independent source review: specification PASS, quality PASS, no blocking
+findings; the explicit React import is retained because the Node test JSX
+transform uses it at runtime (the production build uses automatic JSX).
+Final diagnostic rerun: 4,529 passed, zero failed, 215 skipped. The preceding
+full run had two failures whose names were lost to summary-only filtering;
+without a code change the diagnostic rerun passed. Their cause remains unknown,
+not claimed fixed. Build passed with the existing chunk-size warning, security
+audit zero high/medium and one existing backup-folder low, typecheck/diff PASS.
+These results do not establish flake-free or native acceptance. This follow-up
+closes the specifically tested renderer gaps retained in the prior receipts.
+
+reuseDecision: reuse reducer/pane contracts, split only a rendered view consumed
+by its real hook wrapper and markup tests. assetLifecycle: renderer owns it;
+retire with pane replacement, not with a standalone parallel UI. closure:
+source/tests and bounded receipts only. coverageClosure: renderer binding,
+disabled copy, markup safety and resume timeout projection. invalidatedBy:
+binding, reducer, presenter, bridge or native-control integration changes.
+No Rust, database, credentials, launch controls or lifecycle authority changed;
+no native window, CPR handling, or live K5 consumption is proven by this slice.
 
 ### This wave
 

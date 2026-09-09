@@ -35,8 +35,7 @@ function sameBinding(session: HostSession, action: Extract<HostSessionAction, { 
   // pins no incarnation (null) keeps whatever the session already adopted —
   // dropping retained chunks over an unstated incarnation would be the silent
   // loss this guard exists to prevent.
-  const incarnationDiffers = action.incarnation != null && session.incarnation !== null
-    && action.incarnation !== session.incarnation;
+  const incarnationDiffers = action.incarnation != null && action.incarnation !== session.incarnation;
   return !incarnationDiffers
     && session.hostEpoch === action.hostEpoch
     && session.identity.projectId === action.identity.projectId

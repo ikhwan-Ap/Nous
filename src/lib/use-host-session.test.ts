@@ -124,6 +124,23 @@ describe('hostSessionReducer', () => {
     assert.equal(unpinned, state, 'a rebind that pins nothing keeps the adopted incarnation and its chunks');
   });
 
+  test('an explicit incarnation pins a previously unpinned binding before any frame arrives', () => {
+    const unpinned = hostSessionReducer(initial, { type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const pinned = hostSessionReducer(unpinned, {
+      type: 'bind', identity: ID, hostEpoch: EPOCH, incarnation: INCARNATION,
+    });
+    assert.equal(pinned.session?.incarnation, INCARNATION);
+    const stale = hostSessionReducer(pinned, {
+      type: 'output', payload: frame(0, 'stale', { incarnation: '33333333-3333-4333-8333-333333333333' }),
+    });
+    assert.equal(stale, pinned, 'the first stale frame cannot win the incarnation binding');
+    const current = hostSessionReducer(pinned, { type: 'output', payload: frame(0, 'current') });
+    assert.deepEqual(current.session?.chunks, [{ sequence: 0, text: 'current' }]);
+    assert.equal(hostSessionReducer(current, {
+      type: 'bind', identity: ID, hostEpoch: EPOCH, incarnation: INCARNATION,
+    }), current, 'repeating the same explicit binding preserves output');
+  });
+
   test('retention stays bounded through the reducer with an explicit loss prefix', () => {
     let state = hostSessionReducer(initial, { type: 'bind', identity: ID, hostEpoch: EPOCH });
     for (let i = 0; i < 600; i += 1) {

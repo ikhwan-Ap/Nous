@@ -1,4 +1,5 @@
-import { describeControls, describeSession, emptySession, type ControlName } from '@/lib/host-session';
+import React from 'react';
+import { describeSession, NO_HOST, type ControlName, type HostSession } from '@/lib/host-session';
 import { useHostSession } from '@/lib/use-host-session';
 
 /**
@@ -22,21 +23,12 @@ const CONTROL_LABEL: Record<ControlName, string> = {
 
 export function HostSessionPane() {
   const { hostPresent, session } = useHostSession();
-  const described = describeControls({ hostPresent, admitted: false, startCapable: false,
-    session: session ?? emptySession({ projectId: 'none', sessionId: 'none', executionId: 'none' }, 'none') });
-  // Display-only ceiling: this slice wires no click handler, so no control may
-  // ever render enabled here — an enabled button that does nothing would be a
-  // fake control. Where describeControls would have enabled a control, its
-  // action-describing hint would lie on a forced-disabled button, so the
-  // not-wired explanation replaces it; genuine refusal hints stay.
-  const controls = Object.fromEntries(CONTROL_ORDER.map((name) => [
-    name, {
-      enabled: false,
-      hint: described[name].enabled || described[name].hint === undefined
-        ? 'Controls are not wired in this build.'
-        : described[name].hint,
-    },
-  ])) as Record<ControlName, { enabled: boolean; hint: string }>;
+  return <HostSessionPaneView hostPresent={hostPresent} session={session} />;
+}
+
+export function HostSessionPaneView({ hostPresent, session }: { hostPresent: boolean; session: HostSession | null }): React.JSX.Element {
+  // No handler exists in this display-only pane, even for an owned session.
+  const control = { enabled: false, hint: hostPresent ? 'Controls are not wired in this build.' : NO_HOST };
 
   return (
     <section aria-label="Live host output" className="flex min-h-0 flex-col gap-2">
@@ -62,8 +54,8 @@ export function HostSessionPane() {
           <button
             key={name}
             type="button"
-            disabled={!controls[name].enabled}
-            title={controls[name].hint}
+            disabled={!control.enabled}
+            title={control.hint}
             aria-label={CONTROL_LABEL[name]}
             className="rounded-[var(--radius)] border border-border px-2 py-1 text-[11px] text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
           >

@@ -37,6 +37,17 @@ prevents such accepted launches in the binary, and no readiness producer exists.
 The deadline is preparation for activation, not a working handshake. Proof
 counts, review verdicts and coverage invalidators live in the master plan.
 
+The later `ca154c3624287d22cc01a1b6e3e02a1abaf6c924` helper extracts canonical
+start preparation without binding admission or changing public replies.
+`5eb770a5c94f5e0e34dd50d54b8766c2bd8b5d9e` separates readiness timeout from
+transport failure in the renderer. The pane scaffold at
+`71306dc06ce29773c6deba44b36a811b34cfe878` is mounted on desktop Work, but its
+identity has no production binder: empty-state display and disabled controls
+are not live terminal delivery. `eb2052fe15374d22b06d134867a2340e2acedde7` adds
+shared JSON wire fixtures for representative TS bridge/Rust serde checks, not
+native activation. Remaining pane regressions and exact proof ceilings are
+tracked in the master plan; these slices do not close H0 or K5.
+
 ## Thesis
 
 Local developer diagnostics live in `scripts/local-doctor.ts`, exposed as
