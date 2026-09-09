@@ -135,6 +135,11 @@ architecture/count_db.mjs
 # === Build artifacts (Phase 1 — clean build artifact policy) ===
 dist/
 .vite/
+# Rust build output. Cargo.lock is tracked for a binary crate; the blanket
+# *.lock rule above would otherwise swallow it.
+src-tauri/target/
+!Cargo.lock
+!src-tauri/Cargo.lock
 tmp_*.py
 # One-time migration runner (not source)
 architecture/scripts/nous/run-migration.cjs
