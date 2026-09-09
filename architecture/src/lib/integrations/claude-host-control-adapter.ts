@@ -66,6 +66,11 @@
  * genuine gate in `claude-host-control-native.acceptance.test.ts` proves the
  * delivery path that does exist.
  *
+ * Read that as a statement about what this repository has built, not about
+ * what is possible. The missing piece is a local host that owns the CLI
+ * process; once one exists it supplies `deliverStartIntent` and the real
+ * controls, and this adapter is already shaped to receive it.
+ *
  * Note also that a transport binding could not be configured at that seam even
  * if one existed: the wiring guard forbids any endpoint, port, or credential in
  * the `routeHostControl` call, precisely so Nous cannot start choosing where
@@ -97,7 +102,20 @@ import {
   type HostStartExecution,
 } from './host-control-adapter.js';
 
-/** Frozen honest capability set. Flipping one of these to true requires a real host API. */
+/**
+ * Frozen honest capability set for THIS adapter, which is handed an injected
+ * delivery and owns no process.
+ *
+ * Corrected 2026-09-09: these three are false because nothing here owns a host
+ * process — NOT because Claude Code lacks an API. A local host that spawns the
+ * CLI in a pty can stop it (signal), write live input (stdin), and resume it
+ * (`--resume <sessionId>`, and the session id is already captured from the
+ * SessionStart hook). The ratified product is exactly that host: Nous presents
+ * and starts the user's installed Claude Code rather than duplicating its
+ * runtime. So flipping one of these to true requires PROCESS OWNERSHIP in a
+ * local host adapter, which is ordinary work inside this repository, not an
+ * upstream API that must first appear.
+ */
 export const CLAUDE_HOST_CONTROL_CONTROLS: AdapterControlCapabilities = Object.freeze({
   start: true,
   stop: false,
