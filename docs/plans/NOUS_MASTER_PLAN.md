@@ -47,10 +47,14 @@ is [NOUS_TAURI_HOST_ADAPTER_V1.md](contracts/NOUS_TAURI_HOST_ADAPTER_V1.md).
   reachability, achievement, E5 aggregate/version-invalidation, or workspace criteria.
 - Use the DoD criteria and live source, not task labels, to close any parent.
 
-### Desktop shell checkpoint in progress — 2026-09-09
+### Desktop shell checkpoint — 2026-09-09
 
-Work is based on pushed `90e66a102dc83f89f48751b020e6aa1fa4a9452b` on
-`docs/tauri-host-direction`, not the earlier `main` direction baseline above.
+Reviewed shell checkpoint `d239201520c7b816fe322e5fb80ae441f770ff33` is pushed on
+`docs/tauri-host-direction`, based on `90e66a102dc83f89f48751b020e6aa1fa4a9452b`,
+not the earlier `main` direction baseline above. Local/remote SHA equality was
+verified. Changed paths are the 22-file checkpoint diff (Rust shell/IPC and ledger
+validation, Tauri config/ACL/lock/icon, development helper/smoke and living docs).
+Repository/documentation guards passed 209/209 with zero skips.
 The packaged existing React UI and local operator IPC are implemented in
 `src-tauri/`; the real-WebView smoke proves visible DOM, epoch IPC, explicit
 unavailable-admission refusal and external-navigation denial. This is not a
