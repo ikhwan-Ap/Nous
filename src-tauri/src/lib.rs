@@ -29,6 +29,7 @@ pub mod discovery;
 pub mod host;
 pub mod ledger;
 pub mod ownership;
+pub mod pty;
 pub mod state;
 
 pub use contract::{
