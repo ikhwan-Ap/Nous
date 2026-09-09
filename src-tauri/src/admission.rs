@@ -116,7 +116,10 @@ mod tests {
     }
 
     fn ctx(epoch: Uuid) -> RequestContext {
-        RequestContext { window_authorized: true, host_epoch: epoch }
+        RequestContext {
+            window_authorized: true,
+            host_epoch: epoch,
+        }
     }
 
     fn req(epoch: Uuid, operation: Operation, body: OperationBody) -> Request {
@@ -133,7 +136,10 @@ mod tests {
     #[test]
     fn a_well_formed_request_passes() {
         let e = Uuid::new_v4();
-        assert_eq!(validate(&ctx(e), &req(e, Operation::Start, OperationBody::Empty {})), Ok(()));
+        assert_eq!(
+            validate(&ctx(e), &req(e, Operation::Start, OperationBody::Empty {})),
+            Ok(())
+        );
     }
 
     #[test]
@@ -141,18 +147,30 @@ mod tests {
         let e = Uuid::new_v4();
         let mut r = req(e, Operation::Start, OperationBody::Empty {});
         r.contract_version = "nous_local_host/v2".into();
-        let unauthorized = RequestContext { window_authorized: false, host_epoch: e };
+        let unauthorized = RequestContext {
+            window_authorized: false,
+            host_epoch: e,
+        };
         // Both are wrong; precedence says the version wins.
-        assert_eq!(validate(&unauthorized, &r), Err(Refusal::UnsupportedVersion));
+        assert_eq!(
+            validate(&unauthorized, &r),
+            Err(Refusal::UnsupportedVersion)
+        );
     }
 
     #[test]
     fn an_unauthorized_window_cannot_probe_epoch_or_identity() {
         let e = Uuid::new_v4();
         let r = req(Uuid::new_v4(), Operation::Start, OperationBody::Empty {});
-        let unauthorized = RequestContext { window_authorized: false, host_epoch: e };
+        let unauthorized = RequestContext {
+            window_authorized: false,
+            host_epoch: e,
+        };
         // The epoch is also stale, but the window refusal must come first.
-        assert_eq!(validate(&unauthorized, &r), Err(Refusal::UnauthorizedWindow));
+        assert_eq!(
+            validate(&unauthorized, &r),
+            Err(Refusal::UnauthorizedWindow)
+        );
     }
 
     #[test]
@@ -180,7 +198,11 @@ mod tests {
     #[test]
     fn a_body_from_the_wrong_operation_is_an_envelope_violation() {
         let e = Uuid::new_v4();
-        let r = req(e, Operation::Start, OperationBody::Input { text: "hi".into() });
+        let r = req(
+            e,
+            Operation::Start,
+            OperationBody::Input { text: "hi".into() },
+        );
         assert_eq!(validate(&ctx(e), &r), Err(Refusal::InvalidRequest));
     }
 
@@ -200,7 +222,11 @@ mod tests {
     fn empty_and_nul_bearing_input_are_refused() {
         let e = Uuid::new_v4();
         for text in ["", "ok\0then"] {
-            let r = req(e, Operation::Input, OperationBody::Input { text: text.into() });
+            let r = req(
+                e,
+                Operation::Input,
+                OperationBody::Input { text: text.into() },
+            );
             assert_eq!(validate(&ctx(e), &r), Err(Refusal::InvalidInput));
         }
     }

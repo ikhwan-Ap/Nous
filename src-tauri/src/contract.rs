@@ -41,8 +41,13 @@ pub enum Operation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OperationBody {
-    Input { text: String },
-    Resize { cols: u32, rows: u32 },
+    Input {
+        text: String,
+    },
+    Resize {
+        cols: u32,
+        rows: u32,
+    },
     /// `start`, `interrupt`, `resume`, and `close` all take `{}`.
     Empty {},
 }

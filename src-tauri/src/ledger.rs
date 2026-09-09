@@ -42,7 +42,10 @@ pub enum Admit {
 
 impl RequestLedger {
     pub fn new() -> Self {
-        Self { entries: HashMap::new(), reserved_control: 0 }
+        Self {
+            entries: HashMap::new(),
+            reserved_control: 0,
+        }
     }
 
     /// Keep `interrupt`/`close` reachable for `owned` processes.
@@ -119,7 +122,11 @@ mod tests {
     fn fill(ledger: &mut RequestLedger, n: usize) {
         for _ in 0..n {
             let id = Uuid::new_v4();
-            let r = request(id, Operation::Input, OperationBody::Input { text: "x".into() });
+            let r = request(
+                id,
+                Operation::Input,
+                OperationBody::Input { text: "x".into() },
+            );
             ledger.record(id, 1, Response::accepted(&r, Phase::InputWritten));
         }
     }
@@ -127,14 +134,21 @@ mod tests {
     #[test]
     fn an_unseen_request_is_fresh() {
         let ledger = RequestLedger::new();
-        assert_eq!(ledger.admit(Uuid::new_v4(), 7, Operation::Input), Admit::Fresh);
+        assert_eq!(
+            ledger.admit(Uuid::new_v4(), 7, Operation::Input),
+            Admit::Fresh
+        );
     }
 
     #[test]
     fn an_exact_repeat_replays_rather_than_reruns() {
         let mut ledger = RequestLedger::new();
         let id = Uuid::new_v4();
-        let r = request(id, Operation::Input, OperationBody::Input { text: "hi".into() });
+        let r = request(
+            id,
+            Operation::Input,
+            OperationBody::Input { text: "hi".into() },
+        );
         let recorded = Response::accepted(&r, Phase::InputWritten);
         ledger.record(id, 42, recorded.clone());
 
@@ -151,7 +165,11 @@ mod tests {
     fn the_same_id_with_a_different_request_conflicts() {
         let mut ledger = RequestLedger::new();
         let id = Uuid::new_v4();
-        let r = request(id, Operation::Input, OperationBody::Input { text: "hi".into() });
+        let r = request(
+            id,
+            Operation::Input,
+            OperationBody::Input { text: "hi".into() },
+        );
         ledger.record(id, 42, Response::accepted(&r, Phase::InputWritten));
         assert_eq!(
             ledger.admit(id, 43, Operation::Input),
@@ -182,8 +200,14 @@ mod tests {
             Admit::Reject(Refusal::RequestCapacity)
         );
         // The user can still stop the process.
-        assert_eq!(ledger.admit(Uuid::new_v4(), 1, Operation::Interrupt), Admit::Fresh);
-        assert_eq!(ledger.admit(Uuid::new_v4(), 1, Operation::Close), Admit::Fresh);
+        assert_eq!(
+            ledger.admit(Uuid::new_v4(), 1, Operation::Interrupt),
+            Admit::Fresh
+        );
+        assert_eq!(
+            ledger.admit(Uuid::new_v4(), 1, Operation::Close),
+            Admit::Fresh
+        );
     }
 
     #[test]
@@ -201,9 +225,16 @@ mod tests {
     fn a_replay_is_returned_even_when_the_ledger_is_full() {
         let mut ledger = RequestLedger::new();
         let id = Uuid::new_v4();
-        let r = request(id, Operation::Input, OperationBody::Input { text: "hi".into() });
+        let r = request(
+            id,
+            Operation::Input,
+            OperationBody::Input { text: "hi".into() },
+        );
         ledger.record(id, 9, Response::accepted(&r, Phase::InputWritten));
         fill(&mut ledger, limits::MAX_REQUEST_LEDGER - 1);
-        assert!(matches!(ledger.admit(id, 9, Operation::Input), Admit::Replay(_)));
+        assert!(matches!(
+            ledger.admit(id, 9, Operation::Input),
+            Admit::Replay(_)
+        ));
     }
 }

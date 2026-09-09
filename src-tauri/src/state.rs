@@ -182,8 +182,14 @@ mod tests {
 
     #[test]
     fn restart_after_exit_still_requires_admission() {
-        assert_eq!(decide(Some(S::Exited), O::Start), Outcome::RequiresAdmission);
-        assert_eq!(decide(Some(S::Exited), O::Resume), Outcome::RequiresAdmission);
+        assert_eq!(
+            decide(Some(S::Exited), O::Start),
+            Outcome::RequiresAdmission
+        );
+        assert_eq!(
+            decide(Some(S::Exited), O::Resume),
+            Outcome::RequiresAdmission
+        );
         assert_eq!(
             decide(Some(S::Exited), O::Input),
             Outcome::Idempotent(Status::AlreadyClosed)
@@ -204,7 +210,10 @@ mod tests {
             decide(Some(S::Failed), O::Close),
             Outcome::Idempotent(Status::AlreadyClosed)
         );
-        assert_eq!(decide(Some(S::Failed), O::Start), Outcome::RequiresAdmission);
+        assert_eq!(
+            decide(Some(S::Failed), O::Start),
+            Outcome::RequiresAdmission
+        );
     }
 
     #[test]
@@ -221,7 +230,14 @@ mod tests {
         // Guards against a future state or operation silently falling through
         // a catch-all arm.
         for state in [S::Starting, S::Ready, S::Closing, S::Exited, S::Failed] {
-            for op in [O::Start, O::Input, O::Interrupt, O::Resume, O::Resize, O::Close] {
+            for op in [
+                O::Start,
+                O::Input,
+                O::Interrupt,
+                O::Resume,
+                O::Resize,
+                O::Close,
+            ] {
                 let _ = decide(Some(state), op);
             }
         }

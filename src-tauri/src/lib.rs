@@ -25,14 +25,18 @@
 
 pub mod admission;
 pub mod contract;
+pub mod host;
 pub mod ledger;
+pub mod ownership;
 pub mod state;
 
 pub use contract::{
     Event, EventDetail, EventEnvelope, HostControlIdentity, Operation, OperationBody, Phase,
     Refusal, Request, Response, Status, CONTRACT_VERSION,
 };
+pub use host::{AdmissionAuthority, Host, ProcessTransport};
 pub use ledger::{Admit, RequestLedger};
+pub use ownership::{OwnedProcess, OwnershipRegistry};
 pub use state::{decide, occupies_slot, Outcome, TransportState};
 
 #[cfg(test)]
@@ -57,7 +61,9 @@ mod contract_tests {
                 session_id: "s1".into(),
                 execution_id: "e1".into(),
             },
-            body: OperationBody::Input { text: "hello".into() },
+            body: OperationBody::Input {
+                text: "hello".into(),
+            },
         };
 
         let v = serde_json::to_value(&req).unwrap();
