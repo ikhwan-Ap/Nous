@@ -283,6 +283,51 @@ Expansion still needs its own trusted resolver/caller/delivery, independent of
 this initial task handoff. Representative K4/K5 quality/invalidation measurement
 and automatic-achievement criteria are not closed by the desktop implementation.
 
+## 7a. Local desktop development and shell proof
+
+The shell can serve the existing React build without a web development server.
+This is a window/IPC checkpoint, not admitted CLI execution or K5 delivery.
+`UnavailableAuthority` keeps launch refused until the next bridge slice.
+
+On Windows with installed rustup/Cargo and WebView2, run from the primary checkout:
+
+```powershell
+# Optional only for a nonstandard installed toolchain/linker:
+# $env:NOUS_RUST_TOOLCHAIN = 'stable-x86_64-pc-windows-gnullvm'
+# $env:NOUS_LLVM_BIN = '<installed LLVM-MinGW bin directory>'
+# $env:CARGO_HOME = '<explicitly shared Cargo home>'
+. ./scripts/rust-env.ps1
+npm run build
+& $env:NOUS_CARGO "+$env:NOUS_RUST_TOOLCHAIN" build --manifest-path src-tauri/Cargo.toml --bin nous-host
+node scripts/acceptance/tauri-window.mjs
+```
+
+The helper installs nothing, guesses no sibling project, changes no persistent
+settings, and uses the primary checkout's shared target/cache directories. A
+nonstandard Cargo home must be explicitly supplied; normal rustup installations
+use their standard home/PATH. gnullvm requires its LLVM-MinGW `libunwind.dll` on
+PATH at runtime as well as its linker at build time. The helper sets that PATH
+for this shell. This is not a standalone installer/distributable claim.
+
+`custom-protocol` is the default Cargo feature so direct builds embed `dist/`.
+To use the configured UI-only dev server instead, explicitly build/run with
+`--no-default-features`; that server must already be running. Do not run the
+combined `npm run dev` against an unapproved developer database.
+
+The real-WebView smoke uses a new disposable profile below the project test
+workspace and a loopback CDP port scoped to the child it launched; it retains no
+page content, screenshots, CLI output, or private profile. It asserts visible
+React DOM, real epoch/control IPC with a refused unadmitted start, and blocked
+external navigation, then terminates only its owned test process tree and
+removes its profile. This proves neither normal CLI cleanup nor model delivery.
+
+`freezePrototype` is false (the Tauri default): installed Cytoscape 3.34.0
+initializes selector prototypes with `Object.assign`, including `toString`.
+Freezing `Object.prototype` caused a measured startup TypeError before React
+mounted. CSP, generated command ACL, local-only operator-webview capability,
+origin checks and external-navigation denial stay enabled; this compatibility
+choice does not grant shell, remote IPC, or wider command permissions.
+
 ## 8. Acceptance and activation
 
 1. Shared TS/Rust fixtures: versions, identities, every operation/result, limits,

@@ -35,9 +35,12 @@ still owns its agent/model/tool loop, native permissions, and private session
 state. Owning a child process is not permission to reimplement Agent/Workflow,
 read credentials, or claim that interrupt/input/resume already work.
 
-The UI lane is owned by the PM's collaborator. Backend/contract workers do not
-edit `src/`, UI mockups, shared package locks, or desktop/frontend wiring unless
-those paths are explicitly assigned. Fetch and inspect the shared branch before
+Visual redesign remains owned by the PM's collaborator. The PM's follow-up on
+2026-09-09 assigns minimal integration of the existing React UI to the Tauri
+host lane; do not replace/redesign it or wait for redesign before native proof.
+Backend/contract workers may edit only the specific UI call sites/tests and
+package/desktop wiring assigned in their capsule; mockups and unrelated UI
+remain outside that handoff. Fetch and inspect the shared branch before
 publication, stage only reviewed owned files, and never reset or overwrite
 another contributor's changes. Documentation is checkpointed and pushed before
 the desktop implementation wave begins. No force push or implicit merge to

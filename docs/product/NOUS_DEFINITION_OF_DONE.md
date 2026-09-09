@@ -86,6 +86,16 @@ The current-status table below is a capability-level acceptance summary subordin
 | K4 — Bounded consumption and project-aware interpretation | `[~]` | Default-ON consumers and exact descriptive P2 composition are shipped at `c067f8ba50edc93090526339c70602083d870e7b`. A scoped flags-on disposable-PostgreSQL pilot used synthetic semantic fixtures through real production persistence/callers, applied all 42 migrations, and passed 6/6 overview plus 13/13 mandatory-authority assertions with zero skips. The exact-HEAD Hermes pointer-metadata pilot at `7a99e0fd05a2ad30243153d2e92ac867cfe86c02` found 0/20 overlap and 20 degraded runtime/untracked pointers; real composition produced P0=4 and P2=0, invoked K4 without projecting an overview, and kept `activationEligible=false`. It proved enabled mechanics and honest absence—not learned Hermes semantics. The controls default ON in code under PM direction for the live trial; that code default is not parent activation acceptance, which stays open. The historical 42-migration receipt and `activationEligible=false` evaluator result remain historical only. The current tree carries 47 migrations. Remaining: measure the authorized read-only `my-monorepo`, `routersmartpos`, and `fraud-report-system` corpus, fix observed defects, and complete genuine host delivery |
 | K5 — Deterministic context compiler and cache economy | `[~]` | Pure orientation/task/expansion compilers and default-ON P0+P2 composition are integrated. Exact-key L1/L2 cache is accepted at `1c7223ce6323a0b4f677a5ea75f3f90675c65323`; bounded retention planning at `3a527e7e2c9d13b94c297b9eb6c2dd71ae9deadc` and project-scoped PostgreSQL execution at `6255622b040273b8ce680608e8011e32e665e9e4` are shipped. The task-scoped authority-first v2 cache caller, candidate reader/input derivation, policy owner and registered janitor are integrated at `a27275f`. Remaining: expansion resolver/caller/delivery, native Tauri host consumption and representative parent acceptance |
 
+### Desktop shell proof ceiling — 2026-09-09
+
+The existing React build mounts in the real Tauri WebView. A bounded native smoke
+checks local epoch/control IPC, refusal of an unadmitted start and rejection of
+external navigation, then cleans only its owned test process/profile. This closes
+none of the parent H0/K5 or release rows: `UnavailableAuthority` still prevents
+CLI launch; interactive controls, bounded output/reap, normal-exit/crash recovery
+and exact compiled-context consumption still need current integration proof.
+See [reproduction procedure](../plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md#7a-local-desktop-development-and-shell-proof).
+
 ## 4. Global release invariants
 
 All must remain true at every milestone.

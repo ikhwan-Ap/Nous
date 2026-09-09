@@ -6,6 +6,20 @@ Status: living reference through the current documented direction (2026-09-09): 
 - Multi-project mission interpretation, typed knowledge identity/granularity/freshness, and decision authority: [`NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](./NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md)
 - Deterministic context compiler, L1/L2 compiled-context cache, and Graphify structural integration: [`NOUS_CONTEXT_AND_CACHE_SPEC.md`](./NOUS_CONTEXT_AND_CACHE_SPEC.md)
 
+## Desktop shell delta — 2026-09-09
+
+`src-tauri/src/bin/nous-host.rs` now serves the packaged existing React UI and
+routes local operator-webview IPC through `ipc.rs` to the Rust host library.
+Explicit command ACL and navigation/current-origin checks retain the local
+boundary. `custom-protocol` is the default direct-Cargo build; no Node PTY host
+or production website host was added. `UnavailableAuthority` still refuses
+start/resume: no desktop process can yet receive canonical admission or K5.
+Output/reap integration, true byte-budget backpressure and normal-exit/crash
+containment must precede admission activation. Build/probe steps and the measured
+Cytoscape/prototype-freeze compatibility constraint are in the
+[Tauri contract](../plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md#7a-local-desktop-development-and-shell-proof).
+This delta supersedes earlier whole-runtime-absence wording, not parent gates.
+
 ## Thesis
 
 Local developer diagnostics live in `scripts/local-doctor.ts`, exposed as

@@ -13,6 +13,16 @@
 
 > This PRD defines the destination and product boundaries. It does not authorize runtime changes, migrations, host activation, releases, or autonomous action. The master implementation plan and live code remain authoritative for sequencing and current state.
 
+## Desktop implementation ceiling — 2026-09-09
+
+The current host lane reuses the existing React UI for functional Tauri
+integration; visual redesign remains the collaborator's separate lane. The
+packaged shell and local IPC now have real-WebView proof, but admission remains
+explicitly unavailable. Process transport library tests and a visible window do
+not close native controls, K5 consumption, normal-exit recovery, or release.
+Reproduction commands and compatibility constraints are in the
+[Tauri contract](../plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md#7a-local-desktop-development-and-shell-proof).
+
 ## 1. Product thesis
 
 Contributor setup is supported by read-only `npm run doctor` diagnostics

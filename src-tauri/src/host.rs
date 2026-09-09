@@ -1,7 +1,7 @@
 //! The single entry point a request travels through.
 //!
-//! Order is fixed and enforced here rather than in the caller: ledger replay â†’
-//! envelope validation â†’ state matrix â†’ side effect â†’ record. Putting it in one
+//! Order is fixed here: envelope validation, ledger replay, state matrix,
+//! side effect, then record. Putting it in one
 //! place is the point; a transport that decides its own order eventually
 //! disagrees with the contract.
 //!
@@ -94,9 +94,16 @@ impl Host {
         authority: &mut dyn AdmissionAuthority,
         transport: &mut dyn ProcessTransport,
     ) -> Response {
+        let ctx = RequestContext {
+            window_authorized: self.window_authorized,
+            host_epoch: self.epoch,
+        };
+        if let Err(reason) = admission::validate(&ctx, req) {
+            return Response::rejected(req, reason);
+        }
         let digest = digest_of(req);
 
-        // 1. Ledger first: an exact repeat must not replay input or spawn again.
+        // Only valid envelopes enter the non-evicting ledger.
         self.ledger
             .set_owned_process_count(self.registry.occupied_slots());
         match self.ledger.admit(req.request_id, digest, req.operation) {
@@ -116,16 +123,7 @@ impl Host {
         authority: &mut dyn AdmissionAuthority,
         transport: &mut dyn ProcessTransport,
     ) -> Response {
-        // 2. Envelope, in the contract's fixed refusal precedence.
-        let ctx = RequestContext {
-            window_authorized: self.window_authorized,
-            host_epoch: self.epoch,
-        };
-        if let Err(reason) = admission::validate(&ctx, req) {
-            return Response::rejected(req, reason);
-        }
-
-        // 3. State matrix.
+        // State matrix after validation and dedupe.
         let state = self.registry.state_of(&req.identity);
         match decide(state, req.operation) {
             Outcome::Idempotent(status) => Response::idempotent(req, status),
@@ -614,6 +612,26 @@ mod tests {
             t.spawned.is_empty(),
             "a missing session must not fall back to a fresh launch"
         );
+    }
+
+    #[test]
+    fn invalid_envelopes_do_not_exhaust_the_request_ledger() {
+        let mut host = authorized_host();
+        let mut t = RecordingTransport::default();
+        for _ in 0..crate::contract::limits::MAX_REQUEST_LEDGER + 1 {
+            let mut invalid = req(&host, Operation::Start, OperationBody::Empty {}, "e1");
+            invalid.host_epoch = Uuid::new_v4();
+            assert_eq!(
+                host.handle(&invalid, &mut AlwaysAdmits, &mut t).reason,
+                Some(Refusal::StaleHost)
+            );
+        }
+        let valid = req(&host, Operation::Start, OperationBody::Empty {}, "e1");
+        assert_eq!(
+            host.handle(&valid, &mut AlwaysAdmits, &mut t).status,
+            Status::Accepted
+        );
+        assert_eq!(t.spawned.len(), 1);
     }
 
     #[test]

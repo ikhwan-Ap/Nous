@@ -1,0 +1,118 @@
+// Bounded Windows desktop smoke: existing packaged UI and real Tauri IPC.
+// No backend, model calls, screenshots, browser storage reuse, or raw logs.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright-core';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const binary = path.join(process.env.CARGO_TARGET_DIR || path.join(root, '.cache/cargo-target-shared'), 'debug/nous-host.exe');
+assert.equal(process.platform, 'win32', 'this proof requires the Windows desktop host');
+const scratch = path.join(root, 'projects/nous/test');
+await mkdir(scratch, { recursive: true });
+const profile = await mkdtemp(path.join(scratch, 'tauri-window-'));
+const server = net.createServer();
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const port = server.address().port;
+await new Promise(resolve => server.close(resolve));
+let browser;
+let child;
+let exited;
+let spawnError;
+let failure;
+try {
+  child = spawn(binary, [], {
+    cwd: root,
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      WEBVIEW2_USER_DATA_FOLDER: profile,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1`,
+    },
+  });
+  child.once('exit', code => { exited = code; });
+  child.once('error', () => { spawnError = true; });
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    assert.ok(!spawnError, 'desktop executable could not be launched');
+    assert.equal(exited, undefined, `desktop exited before window readiness (code ${exited})`);
+    try {
+      browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 700 });
+      break;
+    } catch { await delay(150); }
+  }
+  assert.ok(browser, 'desktop WebView did not become available within 20 seconds');
+  const context = browser.contexts()[0];
+  let page;
+  const pageDeadline = Date.now() + 10_000;
+  while (Date.now() < pageDeadline) {
+    page = context.pages().find(p => p.url().startsWith('http://tauri.localhost') || p.url().startsWith('https://tauri.localhost'));
+    if (page) break;
+    await delay(100);
+  }
+  assert.ok(page, 'desktop must load packaged tauri.localhost assets, not a development server');
+  const failures = [];
+  page.on('pageerror', error => failures.push({
+    kind: error.name,
+    readOnlyProperty: /read.only|readonly/i.test(error.message),
+    property: /(?:property|properties) ['"]([A-Za-z_]+)['"]/.exec(error.message)?.[1],
+    stackLocations: [...(error.stack || '').matchAll(/index-[A-Za-z0-9_-]+\.js:(\d+):(\d+)/g)].slice(0, 3).map(m => [Number(m[1]), Number(m[2])]),
+  }));
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  try {
+    await page.locator('#root > *').first().waitFor({ state: 'visible', timeout: 10_000 });
+  } catch {
+    console.log(JSON.stringify({ renderErrors: failures.slice(0, 5), rootChildren: await page.locator('#root > *').count() }));
+    throw new Error('packaged UI did not render');
+  }
+  const result = await page.evaluate(async () => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const epoch = await invoke('host_epoch');
+    const response = await invoke('host_control', {
+      request: {
+        contractVersion: 'nous_local_host/v1',
+        requestId: crypto.randomUUID(),
+        hostEpoch: epoch,
+        identity: { projectId: 'nous', sessionId: 'desktop-smoke', executionId: 'unadmitted' },
+        operation: 'start',
+        body: {},
+      },
+    });
+    return { epoch, status: response.status, reason: response.reason };
+  });
+  assert.match(result.epoch, /^[0-9a-f-]{36}$/);
+  assert.equal(result.status, 'rejected');
+  assert.equal(result.reason, 'authority_unavailable');
+  const packagedUrl = page.url();
+  await page.goto('data:text/html,untrusted-navigation-probe', { timeout: 2_000 }).catch(() => {});
+  assert.equal(page.url(), packagedUrl, 'operator window must refuse navigation away from its packaged origin');
+  assert.equal(await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('host_epoch')), result.epoch);
+  console.log('PASS: packaged React root visible; real host epoch IPC; unadmitted start refused; external navigation blocked');
+} catch (error) {
+  failure = error;
+} finally {
+  await browser?.close().catch(() => {});
+  const cleanupErrors = [];
+  try {
+    if (child?.pid && exited === undefined) {
+      // Only the exact process tree created above, never a name-based kill.
+      const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+      await Promise.race([once(killer, 'exit'), delay(5_000)]);
+      if (exited === undefined) await Promise.race([once(child, 'exit'), delay(5_000)]);
+      assert.notEqual(exited, undefined, 'owned desktop process did not exit within cleanup deadline');
+    }
+  } catch { cleanupErrors.push(new Error('owned desktop process cleanup failed')); }
+  try {
+    await rm(profile, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 });
+  } catch { cleanupErrors.push(new Error('disposable WebView profile cleanup failed')); }
+  if (cleanupErrors.length) {
+    failure = new AggregateError(failure ? [failure, ...cleanupErrors] : cleanupErrors, 'desktop smoke or cleanup failed');
+  }
+}
+if (failure) throw failure;

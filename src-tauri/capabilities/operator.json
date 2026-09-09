@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "operator-host",
+  "description": "Local operator webview may request bounded host controls, never shell or remote-content access.",
+  "local": true,
+  "webviews": ["operator"],
+  "permissions": ["allow-host-control", "allow-host-epoch"]
+}

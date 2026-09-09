@@ -14,9 +14,12 @@ The PM approved this sequence:
 2. Implement H0/D1 directly in **Tauri/Rust**, first the typed host contract and
    owned PTY/process lifecycle, then native control and K5 delivery. No Node PTY
    implementation is a prerequisite.
-3. Integrate the collaborator-owned React UI. The website is a **UI/reference
-   preview**, not the production CLI host. Do not edit the collaborator's UI
-   files without an explicit path handoff.
+3. Integrate the existing React UI. The PM's 2026-09-09 follow-up assigns minimal
+   desktop/control integration to this host lane; visual redesign remains the
+   collaborator's work. Reuse the current UI rather than waiting for redesign or
+   replacing its layout. The website remains a **UI/reference preview**, not the
+   production CLI host. Integration owns only the required UI call sites/tests
+   and package wiring; unrelated UI changes remain outside this handoff.
 4. Close integrated desktop acceptance with all remaining authority, K4/K5,
    recovery, security, and UI criteria. BYOK and second-host work remain later.
 
@@ -43,6 +46,38 @@ is [NOUS_TAURI_HOST_ADAPTER_V1.md](contracts/NOUS_TAURI_HOST_ADAPTER_V1.md).
   established by the current source audit. This does not close upstream
   reachability, achievement, E5 aggregate/version-invalidation, or workspace criteria.
 - Use the DoD criteria and live source, not task labels, to close any parent.
+
+### Desktop shell checkpoint in progress — 2026-09-09
+
+Work is based on pushed `90e66a102dc83f89f48751b020e6aa1fa4a9452b` on
+`docs/tauri-host-direction`, not the earlier `main` direction baseline above.
+The packaged existing React UI and local operator IPC are implemented in
+`src-tauri/`; the real-WebView smoke proves visible DOM, epoch IPC, explicit
+unavailable-admission refusal and external-navigation denial. This is not a
+launch-capability claim: the desktop still uses `UnavailableAuthority`.
+
+- Reuse: existing React assets, Tauri ACL, the Rust host library, existing
+  TypeScript canonical resolver/composer; no new lifecycle store or Node PTY.
+- Current checks: Rust library 80/80; all-targets runner reports another 9
+  integration results (CLI discovery tests can early-return, so no new genuine
+  CLI-consumption claim); fmt/clippy/build pass. Current React build and
+  TypeScript typecheck pass. Security audit has 0 high/medium, one unrelated
+  low finding for an absent backup folder; do not start a database to satisfy it.
+- Review corrections: reject invalid envelopes before ledger capacity, explicit
+  local command ACL and origin guard, remove machine-specific toolchain scanning,
+  independently bound probe readiness/cleanup, and document Cytoscape's measured
+  incompatibility with prototype freezing. Independent review and focused cleanup
+  re-review are CLEAN for the shell-only scope; current native smoke passes.
+- Coverage: packaged asset loading, local epoch/control refusal, local-navigation
+  fence, request-validation ordering, developer helper and test-owned cleanup.
+  Invalidated by changes to these files, Tauri/toolchain pins, ACL/config, frontend
+  assets, or admission/process activation. No PostgreSQL or model was needed for
+  this shell proof.
+- Next: bound the actual PTY reader queue (its current unbounded channel is not
+  protected by registry accounting), implement real output/reap and native
+  cleanup, then bind the trusted TypeScript admission/context bridge. Native
+  session correlation, honest interrupt outcomes, UI terminal integration,
+  resume and exact K5 consumption still require their own proof.
 
 ### This wave
 

@@ -27,6 +27,7 @@ pub mod admission;
 pub mod contract;
 pub mod discovery;
 pub mod host;
+pub mod ipc;
 pub mod ledger;
 pub mod ownership;
 pub mod pty;
