@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import type { Socket } from 'node:net';
 import { execFile, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runDoctor, doctorCli, supportsNode, probeAcceptancePort, probeClaude, type DoctorDependencies } from '../../../../scripts/local-doctor.js';
+import { runDoctor, doctorCli, supportsNode, probeAcceptancePort, probeClaude, nativeClaudePath, CLAUDE_BINARY_NAME, CLAUDE_PACKAGE_BINARY, type DoctorDependencies } from '../../../../scripts/local-doctor.js';
 
 const healthy: DoctorDependencies = {
   nodeVersion: '22.12.0', env: {}, envFileExists: () => false,
@@ -94,7 +94,7 @@ test('TCP probe bounds silent peers and destroys sockets on every completion pat
 test('Claude executable probe has no shell, bounded output/timeout, and redacts errors', async () => {
   for (const failure of [false, true]) {
     const run = ((command: string, args: string[], options: Record<string, unknown>, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
-      assert.equal(command, process.platform === 'win32' ? 'claude.exe' : 'claude');
+      assert.equal(command, CLAUDE_BINARY_NAME);
       assert.deepEqual(args, ['--version']);
       assert.equal(options.shell, false);
       assert.equal(options.timeout, 1500);
@@ -106,6 +106,57 @@ test('Claude executable probe has no shell, bounded output/timeout, and redacts 
   }
   assert.equal(await probeClaude((() => { throw Error('secret'); }) as unknown as typeof execFile), 'unavailable');
 });
+test('the Claude probe falls back to the npm package native executable, never a shell wrapper', async () => {
+  // npm puts `claude`/`claude.cmd`/`claude.ps1` shims on PATH and the real
+  // executable inside the installed package. Refusing the shims is correct, but
+  // reporting "unavailable" while a working native binary sits in node_modules
+  // is a false negative every Windows npm user would hit.
+  const nativePath = `/synthetic/node_modules/${CLAUDE_PACKAGE_BINARY}`;
+  const attempted: string[] = [];
+  const run = ((command: string, args: string[], options: Record<string, unknown>,
+    callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+    attempted.push(command);
+    assert.deepEqual(args, ['--version']);
+    assert.equal(options.shell, false, 'no shell on any attempt');
+    assert.equal(options.timeout, 1500);
+    assert.equal(options.maxBuffer, 4096);
+    // PATH lookup fails (only shims are there); the package executable works.
+    callback(command === nativePath ? null : Error('secret ENOENT'), 'secret out', 'secret err');
+  }) as unknown as typeof execFile;
+
+  assert.equal(await probeClaude(run, () => nativePath), 'available');
+  assert.equal(attempted.at(-1), nativePath, 'fallback runs the native executable directly');
+  assert.ok(attempted.every((command) => !/\.(cmd|bat|ps1)$/i.test(command)),
+    'a shell wrapper is never executed');
+
+  // An unresolvable package must stay unavailable rather than throw or leak.
+  assert.equal(await probeClaude(run, () => { throw Error('secret unresolvable'); }), 'unavailable');
+});
+
+test('the native path resolver finds both npm layouts and refuses to guess', () => {
+  const sep = process.platform === 'win32' ? ';' : ':';
+  // The host package name is imported, never spelled here: the
+  // non-host-lifecycle guard fences `architecture/src` from naming it.
+  const globalDir = '/npm-global';
+  const globalBinary = `${globalDir}/node_modules/${CLAUDE_PACKAGE_BINARY}`;
+  assert.equal(
+    nativeClaudePath({ PATH: `/usr/bin${sep}${globalDir}` }, (path) => path === globalBinary),
+    globalBinary,
+  );
+  // Local dependency: shims live in node_modules/.bin, package one level up.
+  const binDir = '/project/node_modules/.bin';
+  const localBinary = `/project/node_modules/${CLAUDE_PACKAGE_BINARY}`;
+  assert.equal(
+    nativeClaudePath({ PATH: binDir }, (path) => path === localBinary),
+    localBinary,
+  );
+  // Nothing on disk, no PATH at all, and a PATH of pure noise all refuse rather
+  // than return a path that was never verified to exist.
+  for (const env of [{ PATH: globalDir }, {}, { PATH: `${sep}${sep}` }]) {
+    assert.throws(() => nativeClaudePath(env, () => false));
+  }
+});
+
 test('actual CLI help and invalid arguments have correct exit codes without running checks', () => {
   const script = fileURLToPath(new URL('../../../../scripts/local-doctor.ts', import.meta.url));
   for (const [arg, status] of [['--help', 0], ['--unknown-secret', 2]] as const) {
