@@ -12,6 +12,7 @@ import {
 } from '../task-context-compiler.js';
 import {
   compiledContextOutputDigest,
+  COMPILED_CONTEXT_CACHE_COLUMNS,
   readCompiledContextCacheEntry,
   writeCompiledContextCacheEntry,
   type CompiledContextCacheEntryRecord,
@@ -26,6 +27,17 @@ import {
   type CompiledContextL2Entry,
   type CompiledContextManifestResolution,
 } from '../compiled-context-cache.js';
+
+/**
+ * Local deferred. `Promise.withResolvers` is ES2024 and this project compiles
+ * against an earlier lib, so the same shape is built explicitly rather than
+ * widening the whole project's target for one test.
+ */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((settle) => { resolve = settle; });
+  return { promise, resolve };
+}
 
 const HEX_A = 'a'.repeat(64);
 const HEX_B = 'b'.repeat(64);
@@ -125,13 +137,11 @@ function authority(sourceStateDigest = HEX_S): CompiledContextAuthority {
           projectId: 'project-1',
           bindingGeneration: 1,
           purpose: 'task',
-          scopeId: 'task-1',
+          scopeId: 'task-1', capsuleId: 'capsule-1', dependencyDigest: HEX_A,
           capsuleGeneration: 1,
           sourceStateDigest,
           manifest: RECORDS.map((entry) => ({
-            recordId: entry.recordId,
-            version: entry.version,
-            digest: entry.digest,
+            ...entry, maySupportPass: entry.maySupportPass === false ? false as const : undefined,
             inclusionReasons: [...entry.inclusionReasons],
           })),
           compilerVersion: TASK_CONTEXT_COMPILER_VERSION,
@@ -196,6 +206,47 @@ test('a hit compiles zero times', async () => {
   await cache.get(authority(), counted);
   assert.equal(compiles, 1, 'only the first miss may compile');
 });
+
+test('an L1 fill never bypasses a later caller payload validator', async () => {
+  const cache = createCompiledContextCache({ l2: memoryL2() });
+  assert.ok((await cache.get(authority(), compileTask())).ok);
+  const rejected = await cache.get(authority(), compileTask(), () => false);
+  assert.deepEqual(rejected, { ok: false, error: 'context_incomplete' });
+  assert.equal(cache.stats().l1Hits, 0);
+});
+
+for (const firstValidator of [undefined, () => true]) {
+  test(`in-flight sharing preserves each caller validator (${firstValidator ? 'different validators' : 'unvalidated leader'})`, async () => {
+    const l2 = memoryL2();
+    const entered = deferred();
+    const release = deferred();
+    const followerResolved = deferred();
+    const cache = createCompiledContextCache({ l2: {
+      ...l2,
+      async read(key) {
+        entered.resolve();
+        await release.promise;
+        return l2.read(key);
+      },
+    } });
+    const first = cache.get(authority(), compileTask(), firstValidator);
+    await entered.promise;
+    let followerCompiles = 0;
+    const second = cache.get({ async resolve() {
+      const resolved = await authority().resolve();
+      followerResolved.resolve();
+      return resolved;
+    } }, () => {
+      followerCompiles += 1;
+      return compileTask()();
+    }, () => false);
+    await followerResolved.promise;
+    release.resolve();
+    assert.ok((await first).ok);
+    assert.deepEqual(await second, { ok: false, error: 'context_incomplete' });
+    assert.equal(followerCompiles, 0, 'equal-key work remains deduplicated');
+  });
+}
 
 test('losing L1 and deleting L2 changes no compiled truth', async () => {
   const l2 = memoryL2();
@@ -443,26 +494,9 @@ test('the REAL store read result wires into the cache and serves an l2 hit', asy
       if (sql.includes('INSERT INTO')) {
         const key = String(params[0]);
         if (rows.has(key)) return { rows: [], rowCount: 0 };
-        rows.set(key, {
-          cache_key: params[0],
-          key_schema_version: params[1],
-          project_id: params[2],
-          binding_generation: params[3],
-          purpose: params[4],
-          scope_id: params[5],
-          capsule_generation: params[6],
-          source_state_digest: params[7],
-          compiler_version: params[8],
-          renderer_version: params[9],
-          limits_profile: params[10],
-          // node-postgres returns jsonb as a parsed object, which is the
-          // production reality this must survive.
-          manifest: JSON.parse(String(params[11])),
-          manifest_entry_count: params[12],
-          payload: params[13],
-          output_digest: params[14],
-          output_bytes: params[15],
-        });
+        const row = Object.fromEntries(COMPILED_CONTEXT_CACHE_COLUMNS.map((column, index) => [column, params[index]]));
+        row.manifest = JSON.parse(String(row.manifest));
+        rows.set(key, row);
         return { rows: [{ cache_key: key }], rowCount: 1 };
       }
       const found = rows.get(String(params[0]));
@@ -483,11 +517,13 @@ test('the REAL store read result wires into the cache and serves an l2 hit', asy
       return writeCompiledContextCacheEntry(
         {
           cacheKey: key,
-          keySchemaVersion: 'compiled-context-cache-key/v1',
+          keySchemaVersion: 'compiled-context-cache-key/v2',
           projectId: resolution.projectId,
           bindingGeneration: resolution.bindingGeneration,
           purpose: resolution.purpose,
           scopeId: resolution.scopeId,
+          capsuleId: resolution.capsuleId,
+          dependencyDigest: resolution.dependencyDigest,
           capsuleGeneration: resolution.capsuleGeneration,
           sourceStateDigest: resolution.sourceStateDigest,
           compilerVersion: resolution.compilerVersion,
@@ -532,11 +568,13 @@ test('the real store read carries every identity field exactly as stored', async
   const payload = '{"contractVersion":"context_task/v1","records":[]}';
   const stored: Record<string, unknown> = {
     cache_key: 'a'.repeat(64),
-    key_schema_version: 'compiled-context-cache-key/v1',
+    key_schema_version: 'compiled-context-cache-key/v2',
     project_id: resolution.value.projectId,
     binding_generation: resolution.value.bindingGeneration,
     purpose: resolution.value.purpose,
     scope_id: resolution.value.scopeId,
+    capsule_id: resolution.value.capsuleId,
+    dependency_digest: resolution.value.dependencyDigest,
     capsule_generation: resolution.value.capsuleGeneration,
     source_state_digest: resolution.value.sourceStateDigest,
     compiler_version: resolution.value.compilerVersion,
@@ -589,11 +627,11 @@ test('the durable store row satisfies the identity contract without reshaping', 
   // row becomes a served one.
   const record: CompiledContextCacheEntryRecord = {
     cacheKey: 'a'.repeat(64),
-    keySchemaVersion: 'compiled-context-cache-key/v1',
+    keySchemaVersion: 'compiled-context-cache-key/v2',
     projectId: 'project-1',
     bindingGeneration: 1,
     purpose: 'task',
-    scopeId: 'task-1',
+    scopeId: 'task-1', capsuleId: 'capsule-1', dependencyDigest: HEX_A,
     capsuleGeneration: 1,
     sourceStateDigest: HEX_S,
     compilerVersion: '1',
@@ -615,7 +653,7 @@ test('the durable store row satisfies the identity contract without reshaping', 
   // into the key, and re-comparing it on every read would cost more than the
   // recompile the cache exists to avoid.
   assert.ok(!(COMPILED_CONTEXT_IDENTITY_FIELDS as readonly string[]).includes('manifest'));
-  assert.equal(COMPILED_CONTEXT_IDENTITY_FIELDS.length, 9);
+  assert.equal(COMPILED_CONTEXT_IDENTITY_FIELDS.length, 11);
 });
 
 test('no cached payload carries a raw body, prompt, transcript, or secret', async () => {

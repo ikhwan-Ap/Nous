@@ -1,11 +1,15 @@
 import { createHash } from 'node:crypto';
-import { COMPILED_CONTEXT_LIMITS_PROFILE } from './compiled-context-cache-key.js';
+import {
+  COMPILED_CONTEXT_LIMITS_PROFILE, COMPILED_CONTEXT_CACHE_KEY_SCHEMA_VERSION,
+  type CompiledContextManifestEntry,
+} from './compiled-context-cache-key.js';
+import { TASK_AUTHORITY_CLASSES, TASK_PRIORITIES, TASK_STATES } from './task-context-limits.js';
 
 /**
  * L2: bounded PostgreSQL compiled-context cache.
  *
  * This module is a thin, verified read/write boundary over
- * `public.compiled_context_cache_entries`. It never computes cache identity
+ * `public.compiled_context_cache_v2_entries`. It never computes cache identity
  * (that is `compiled-context-cache-key.ts`) and never invokes a compiler. It
  * only stores/serves an already-derived key plus an already-rendered payload,
  * and it verifies every byte it serves back.
@@ -23,7 +27,7 @@ const VERSION_LABEL = /^[A-Za-z0-9_.:/-]{1,64}$/;
 const REASON = /^[a-z][a-z0-9_]{0,63}$/;
 /** The three closed compiler purposes, shared by the write and read paths. */
 const PURPOSES: readonly string[] = ['orientation', 'task', 'expansion'];
-export const COMPILED_CONTEXT_CACHE_KEY_SCHEMA_VERSION_CURRENT = 'compiled-context-cache-key/v1' as const;
+export const COMPILED_CONTEXT_CACHE_KEY_SCHEMA_VERSION_CURRENT = COMPILED_CONTEXT_CACHE_KEY_SCHEMA_VERSION;
 export const COMPILED_CONTEXT_PAYLOAD_MAX_BYTES = 262_144;
 export const COMPILED_CONTEXT_MANIFEST_ENTRY_MAX = 384;
 export const COMPILED_CONTEXT_MANIFEST_REASON_MAX = 16;
@@ -45,6 +49,8 @@ export const COMPILED_CONTEXT_CACHE_COLUMNS = Object.freeze([
   'binding_generation',
   'purpose',
   'scope_id',
+  'capsule_id',
+  'dependency_digest',
   'capsule_generation',
   'source_state_digest',
   'compiler_version',
@@ -57,12 +63,7 @@ export const COMPILED_CONTEXT_CACHE_COLUMNS = Object.freeze([
   'output_bytes',
 ] as const);
 
-export type CompiledContextManifestRow = {
-  recordId: string;
-  version: number;
-  digest: string;
-  inclusionReasons: readonly string[];
-};
+export type CompiledContextManifestRow = CompiledContextManifestEntry;
 
 export type CompiledContextCacheRowInput = {
   cacheKey: string;
@@ -71,6 +72,8 @@ export type CompiledContextCacheRowInput = {
   bindingGeneration: number;
   purpose: 'orientation' | 'task' | 'expansion';
   scopeId: string;
+  capsuleId: string;
+  dependencyDigest: string;
   capsuleGeneration: number;
   sourceStateDigest: string;
   compilerVersion: string;
@@ -88,6 +91,8 @@ export type CompiledContextCacheEntryRecord = {
   bindingGeneration: number;
   purpose: 'orientation' | 'task' | 'expansion';
   scopeId: string;
+  capsuleId: string;
+  dependencyDigest: string;
   capsuleGeneration: number;
   sourceStateDigest: string;
   compilerVersion: string;
@@ -123,6 +128,23 @@ function isValidCacheKey(value: unknown): value is string {
   return typeof value === 'string' && LOWERCASE_SHA256.test(value);
 }
 
+function validClassification(entry: CompiledContextManifestRow): boolean {
+  return typeof entry.projectId === 'string' && IDENTIFIER.test(entry.projectId)
+    && (TASK_PRIORITIES as readonly unknown[]).includes(entry.priority)
+    && (TASK_AUTHORITY_CLASSES as readonly unknown[]).includes(entry.authorityClass)
+    && (TASK_STATES as readonly unknown[]).includes(entry.state)
+    && (entry.authorityClass === 'graphify_hint'
+      ? entry.priority === 'P5' && entry.maySupportPass === false
+      : entry.maySupportPass === undefined);
+}
+
+function copyManifestEntry(entry: CompiledContextManifestRow): CompiledContextManifestRow {
+  return { projectId: entry.projectId, recordId: entry.recordId, version: entry.version,
+    digest: entry.digest, priority: entry.priority, authorityClass: entry.authorityClass,
+    state: entry.state, ...(entry.maySupportPass === false ? { maySupportPass: false as const } : {}),
+    inclusionReasons: [...entry.inclusionReasons] };
+}
+
 function validateRowInput(input: CompiledContextCacheRowInput): string | null {
   if (!isValidCacheKey(input.cacheKey)) return 'invalid_cache_key';
   // Only the CURRENT key schema version may ever be written. Accepting any
@@ -137,6 +159,8 @@ function validateRowInput(input: CompiledContextCacheRowInput): string | null {
   }
   if (!PURPOSES.includes(input.purpose)) return 'invalid_purpose';
   if (typeof input.scopeId !== 'string' || !IDENTIFIER.test(input.scopeId)) return 'invalid_scope_id';
+  if (typeof input.capsuleId !== 'string' || !IDENTIFIER.test(input.capsuleId)) return 'invalid_capsule_id';
+  if (typeof input.dependencyDigest !== 'string' || !LOWERCASE_SHA256.test(input.dependencyDigest)) return 'invalid_dependency_digest';
   if (!Number.isSafeInteger(input.capsuleGeneration) || input.capsuleGeneration < 0) {
     return 'invalid_capsule_generation';
   }
@@ -157,6 +181,7 @@ function validateRowInput(input: CompiledContextCacheRowInput): string | null {
   for (const entry of input.manifest) {
     if (
       !entry ||
+      !validClassification(entry) || entry.projectId !== input.projectId ||
       typeof entry.recordId !== 'string' ||
       !IDENTIFIER.test(entry.recordId) ||
       !Number.isSafeInteger(entry.version) ||
@@ -199,12 +224,7 @@ export async function writeCompiledContextCacheEntry(
   if (invalid) return { ok: false, error: invalid };
 
   const manifestJson = JSON.stringify(
-    input.manifest.map((entry) => ({
-      recordId: entry.recordId,
-      version: entry.version,
-      digest: entry.digest,
-      inclusionReasons: [...entry.inclusionReasons],
-    })),
+    input.manifest.map(copyManifestEntry),
   );
   // Refuse an oversize manifest here as well as in the database. The entry
   // ceiling alone does not bound bytes — 384 entries with long identifiers can
@@ -215,8 +235,8 @@ export async function writeCompiledContextCacheEntry(
 
   try {
     const inserted = await options.client.query(
-      `INSERT INTO public.compiled_context_cache_entries (${COMPILED_CONTEXT_CACHE_COLUMNS.join(', ')})
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+      `INSERT INTO public.compiled_context_cache_v2_entries (${COMPILED_CONTEXT_CACHE_COLUMNS.join(', ')})
+       VALUES (${COMPILED_CONTEXT_CACHE_COLUMNS.map((_, i) => `$${i + 1}`).join(',')})
        ON CONFLICT (cache_key) DO NOTHING
        RETURNING cache_key`,
       [
@@ -226,6 +246,8 @@ export async function writeCompiledContextCacheEntry(
         input.bindingGeneration,
         input.purpose,
         input.scopeId,
+        input.capsuleId,
+        input.dependencyDigest,
         input.capsuleGeneration,
         input.sourceStateDigest,
         input.compilerVersion,
@@ -245,7 +267,7 @@ export async function writeCompiledContextCacheEntry(
     // Lost the race (or the row already existed): read the committed row and
     // compare. Never assume the loser's payload is the truth.
     const committed = await options.client.query(
-      'SELECT output_digest, payload FROM public.compiled_context_cache_entries WHERE cache_key = $1',
+      'SELECT output_digest, payload FROM public.compiled_context_cache_v2_entries WHERE cache_key = $1',
       [input.cacheKey],
     );
     const row = committed.rows[0];
@@ -293,6 +315,7 @@ function toManifest(raw: unknown): readonly CompiledContextManifestRow[] | null 
     if (
       !item ||
       typeof item !== 'object' ||
+      !validClassification(item) ||
       typeof item.recordId !== 'string' ||
       !IDENTIFIER.test(item.recordId) ||
       !Number.isSafeInteger(item.version) ||
@@ -308,12 +331,7 @@ function toManifest(raw: unknown): readonly CompiledContextManifestRow[] | null 
     ) {
       return null;
     }
-    entries.push({
-      recordId: item.recordId,
-      version: item.version,
-      digest: item.digest,
-      inclusionReasons: [...item.inclusionReasons],
-    });
+    entries.push(copyManifestEntry(item));
   }
   return entries;
 }
@@ -332,7 +350,7 @@ export async function readCompiledContextCacheEntry(
   let row: any;
   try {
     const result = await options.client.query(
-      `SELECT ${COMPILED_CONTEXT_CACHE_COLUMNS.join(', ')}, output_bytes FROM public.compiled_context_cache_entries WHERE cache_key = $1`,
+      `SELECT ${COMPILED_CONTEXT_CACHE_COLUMNS.join(', ')}, output_bytes FROM public.compiled_context_cache_v2_entries WHERE cache_key = $1`,
       [cacheKey],
     );
     row = result.rows[0];
@@ -367,6 +385,8 @@ export async function readCompiledContextCacheEntry(
     bindingGeneration: Number(row.binding_generation),
     purpose: row.purpose,
     scopeId: row.scope_id,
+    capsuleId: row.capsule_id,
+    dependencyDigest: row.dependency_digest,
     capsuleGeneration: Number(row.capsule_generation),
     sourceStateDigest: row.source_state_digest,
     compilerVersion: row.compiler_version,
@@ -378,6 +398,9 @@ export async function readCompiledContextCacheEntry(
     !Number.isSafeInteger(identity.bindingGeneration) || identity.bindingGeneration < 0 ||
     !PURPOSES.includes(identity.purpose) ||
     typeof identity.scopeId !== 'string' || !IDENTIFIER.test(identity.scopeId) ||
+    typeof identity.capsuleId !== 'string' || !IDENTIFIER.test(identity.capsuleId) ||
+    typeof identity.dependencyDigest !== 'string' || !LOWERCASE_SHA256.test(identity.dependencyDigest) ||
+    manifest.some((entry) => entry.projectId !== identity.projectId) ||
     !Number.isSafeInteger(identity.capsuleGeneration) || identity.capsuleGeneration < 0 ||
     typeof identity.sourceStateDigest !== 'string' || !SOURCE_STATE_DIGEST.test(identity.sourceStateDigest) ||
     typeof identity.compilerVersion !== 'string' || !VERSION_LABEL.test(identity.compilerVersion) ||

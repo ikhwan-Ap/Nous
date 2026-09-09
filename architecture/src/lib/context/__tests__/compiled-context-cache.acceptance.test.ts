@@ -36,8 +36,13 @@ import {
   COMPILED_CONTEXT_MANIFEST_BYTES_MAX,
   COMPILED_CONTEXT_PAYLOAD_MAX_BYTES,
   compiledContextOutputDigest,
+  writeCompiledContextCacheEntry,
+  readCompiledContextCacheEntry,
 } from '../compiled-context-cache-store.js';
 import { executeCompiledContextCacheRetention } from '../compiled-context-cache-retention-store.js';
+
+import { validateAcceptanceDatabaseUrl } from '../../../../../scripts/acceptance/guard.js';
+import { deriveCompiledContextCacheKey } from '../compiled-context-cache-key.js';
 
 const databaseUrl = process.env.NOUS_ACCEPTANCE_DATABASE_URL;
 const skip = databaseUrl ? false : 'isolated acceptance database not configured';
@@ -134,7 +139,9 @@ async function withSchema(
   body: (client: pg.Client) => Promise<void>,
 ): Promise<void> {
   assert.ok(databaseUrl);
-  const client = new pg.Client({ connectionString: databaseUrl });
+  const guarded = validateAcceptanceDatabaseUrl({ acceptanceUrl: databaseUrl });
+  assert.ok(guarded.ok, 'refuse any non-disposable acceptance database');
+  const client = new pg.Client({ connectionString: guarded.url });
   await client.connect();
   try {
     // The migration is the object under test: apply it, then prove the APPLIED
@@ -150,6 +157,41 @@ async function withSchema(
     await client.end();
   }
 }
+
+test('real PostgreSQL: v2 store roundtrips complete candidate identity and leaves v1 reapply intact', { skip }, async () => {
+  await withSchema(async (client) => {
+    const v2Migration = readFileSync(new URL('../../../../db/migrations/2026-09-16_compiled_context_cache_v2.sql', import.meta.url), 'utf8');
+    await client.query(v2Migration);
+    const manifest = [{ projectId: 'cache-v2-proof', recordId: 'task-1', version: 1,
+      digest: 'a'.repeat(64), priority: 'P0' as const, authorityClass: 'lifecycle_state' as const,
+      state: 'current' as const, inclusionReasons: ['active_task'] }];
+    const input = { projectId: 'cache-v2-proof', bindingGeneration: 1, purpose: 'task' as const,
+      scopeId: 'task-1', capsuleId: 'capsule-1', dependencyDigest: 'c'.repeat(64), capsuleGeneration: 1,
+      sourceStateDigest: `sha256:${'b'.repeat(64)}`, compilerVersion: '1', rendererVersion: '1',
+      limitsProfile: 'task/b100000/c100000', manifest };
+    const key = deriveCompiledContextCacheKey(input);
+    assert.ok(key.ok);
+    const payload = JSON.stringify({ contractVersion: 'context_task/v1', records: manifest });
+    const candidate = { ...input, cacheKey: key.value.key, keySchemaVersion: key.value.schemaVersion,
+      payload, outputDigest: compiledContextOutputDigest(payload) };
+    const write = await writeCompiledContextCacheEntry(candidate, { client });
+    assert.deepEqual(write, { ok: true, status: 'inserted' });
+    assert.deepEqual(await writeCompiledContextCacheEntry(candidate, { client }), { ok: true, status: 'deduped' });
+    const read = await readCompiledContextCacheEntry(key.value.key, { client });
+    assert.ok(read.ok && read.status === 'hit');
+    assert.equal(read.entry.capsuleId, input.capsuleId);
+    assert.equal(read.entry.dependencyDigest, input.dependencyDigest);
+    assert.deepEqual(read.entry.manifest, manifest);
+    await client.query(v2Migration);
+    await client.query(readFileSync(MIGRATION, 'utf8'));
+    const legacy = await client.query('SELECT count(*)::int AS count FROM public.compiled_context_cache_entries WHERE cache_key=$1', [key.value.key]);
+    assert.equal(legacy.rows[0].count, 0);
+    await client.query('SAVEPOINT weakened_v2');
+    await client.query('ALTER TABLE public.compiled_context_cache_v2_entries DROP CONSTRAINT cache_v2_dependency_check');
+    await assert.rejects(client.query(v2Migration));
+    await client.query('ROLLBACK TO SAVEPOINT weakened_v2');
+  });
+});
 
 test('suite is registered as guarded PostgreSQL acceptance', async () => {
   const { POSTGRES_SUITES, classifySuite } = await import(

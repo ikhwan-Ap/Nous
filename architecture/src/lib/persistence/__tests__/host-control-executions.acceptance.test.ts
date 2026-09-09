@@ -35,7 +35,10 @@ import {
   type ClaudeStartIntent,
 } from '../../integrations/claude-host-control-adapter.js';
 import { composeMandatoryTaskProjection } from '../../context/mandatory-task-projection.js';
-import { ingestMandatoryContextAttestation } from '../../context/mandatory-context-store.js';
+import { validateAcceptanceDatabaseUrl } from '../../../../../scripts/acceptance/guard.js';
+import * as contextCache from '../../context/compiled-context-cache.js';
+import * as cacheRetention from '../../context/compiled-context-cache-retention-store.js';
+import { readFileSync } from 'node:fs';
 
 const databaseUrl = process.env.NOUS_ACCEPTANCE_DATABASE_URL;
 const skip = databaseUrl ? false : 'isolated acceptance database not configured';
@@ -104,6 +107,7 @@ async function observerFor(projectIds: string[]): Promise<{
   client: pg.Client;
   close: () => Promise<void>;
 }> {
+  assert.equal(validateAcceptanceDatabaseUrl({ acceptanceUrl: databaseUrl }).ok, true);
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   return {
@@ -113,6 +117,8 @@ async function observerFor(projectIds: string[]): Promise<{
     close: async () => {
       const errors: unknown[] = [];
       for (const sql of [
+        'DELETE FROM task_mandatory_context_heads WHERE project_id = ANY($1::text[])',
+        'DELETE FROM task_mandatory_context_events WHERE project_id = ANY($1::text[])',
         'DELETE FROM nous_events WHERE project_id = ANY($1::text[])',
         'DELETE FROM mandatory_context_heads WHERE project_id = ANY($1::text[])',
         'DELETE FROM mandatory_context_events WHERE project_id = ANY($1::text[])',
@@ -162,6 +168,8 @@ test('real PostgreSQL: a dispatched execution of the active submission resolves 
         executionId: id.executionId,
         taskId: id.taskId,
         taskContextIdentity: {
+          planId: id.planId,
+          runId: id.runId,
           capsuleId: `acc-capsule-${id.taskId}`,
           capsuleDigest: 'a'.repeat(64),
           capsuleGeneration: 1,
@@ -184,28 +192,7 @@ test('real PostgreSQL: a dispatched execution of the active submission resolves 
     assert.doesNotMatch(serialized, /hostAgentId|acc-agent-/);
     assert.doesNotMatch(serialized, /pid|cwd|command|executable|worktree|model|apiKey/i);
 
-    const stamp = new Date().toISOString();
-    const attest = async (kind: string, recordId: string, digest: string) => {
-      const result = await ingestMandatoryContextAttestation({
-        projectId: id.projectId,
-        kind,
-        recordId,
-        version: 1,
-        digest,
-        digestSchemaVersion: 'mandatory-context-digest/v1',
-        availability: 'current',
-        sourceProvenance: 'trusted-host',
-        sourceEventId: `event-${recordId}`,
-        idempotencyKey: `idem-${recordId}`,
-        occurredAt: stamp,
-        receivedAt: stamp,
-      }, { databaseUrl });
-      assert.equal(result.ok, true, JSON.stringify(result));
-    };
-    await attest('active_task', id.taskId, '1'.repeat(64));
-    await attest('acceptance_criterion', `${id.taskId}.acceptance`, '2'.repeat(64));
-    await attest('scope_bound', `${id.taskId}.scope`, '3'.repeat(64));
-    await attest('stop_condition', `${id.taskId}.stop`, '4'.repeat(64));
+    // The real registration above owns the floor; no test-only attester seeds it.
 
     const delivered: ClaudeStartIntent[] = [];
     const service = createHostControlService({
@@ -218,6 +205,10 @@ test('real PostgreSQL: a dispatched execution of the active submission resolves 
       resolveCanonicalExecution: resolve,
       composeTaskContext: (execution) => composeMandatoryTaskProjection({
         projectId: execution.projectId,
+        planId: execution.taskContextIdentity?.planId ?? '',
+        runId: execution.taskContextIdentity?.runId ?? '',
+        bindingGeneration: execution.taskContextIdentity?.bindingGeneration ?? 0,
+        capsuleDigest: execution.taskContextIdentity?.capsuleDigest ?? '',
         taskId: execution.taskId,
         capsuleId: execution.taskContextIdentity?.capsuleId ?? '',
         capsuleGeneration: execution.taskContextIdentity?.capsuleGeneration ?? 0,
@@ -252,6 +243,63 @@ test('real PostgreSQL: a dispatched execution of the active submission resolves 
     assert.equal(intent.taskContext.compiled.records.length, 4);
     assert.doesNotMatch(JSON.stringify(intent), /acc prompt for|hostAgentId|pid|cwd|command|model|provider|apiKey/i);
   } finally {
+    await close().finally(() => closeNousEventPool());
+  }
+});
+
+test('real PostgreSQL: registration to composer uses durable v2 cache without authority fallback', { skip }, async () => {
+  const id = ids('cache');
+  const { client, close } = await observerFor([id.projectId]);
+  try {
+    await client.query(readFileSync(new URL('../../../../db/migrations/2026-09-16_compiled_context_cache_v2.sql', import.meta.url), 'utf8'));
+    const registered = await registerActiveSubmission({ projectId: id.projectId, runId: id.runId,
+      plan: plan(id.planId, id.taskId), receipt: receipt(id.planId, id.runId, id.taskId, id.executionId),
+      coordinatorHolderId: id.holder, leaseTtlMs: 300_000 }, { databaseUrl });
+    assert.ok(registered.ok);
+    const factory = contextCache.createPostgresCompiledContextCache;
+    assert.equal(typeof factory, 'function', 'production PostgreSQL cache adapter is required');
+    const cache = factory({ client });
+    const request = { projectId: id.projectId, planId: id.planId, runId: id.runId,
+      bindingGeneration: registered.generation, taskId: id.taskId, capsuleId: `acc-capsule-${id.taskId}`,
+      capsuleDigest: 'a'.repeat(64), capsuleGeneration: 1, dependencyDigest: 'b'.repeat(64), databaseUrl };
+    const fresh = await composeMandatoryTaskProjection(request, { cache });
+    assert.ok(fresh);
+    const persisted = await client.query('SELECT count(*)::int AS count FROM public.compiled_context_cache_v2_entries WHERE project_id=$1', [id.projectId]);
+    assert.equal(persisted.rows[0].count, 1, 'real production composer writes one v2 row');
+    assert.deepEqual(await composeMandatoryTaskProjection(request, { cache }), fresh);
+    assert.equal(cache.stats().l1Hits, 1);
+    const restarted = factory({ client });
+    assert.deepEqual(await composeMandatoryTaskProjection(request, { cache: restarted }), fresh);
+    assert.equal(restarted.stats().l2Hits, 1);
+    assert.equal(restarted.stats().compiles, 0);
+    const nextRun = `${id.runId}-next`;
+    assert.ok((await registerActiveSubmission({ projectId: id.projectId, runId: nextRun,
+      plan: plan(id.planId, id.taskId), receipt: receipt(id.planId, nextRun, id.taskId, `${id.executionId}-next`),
+      coordinatorHolderId: id.holder, leaseTtlMs: 300_000 }, { databaseUrl })).ok);
+    assert.equal(await composeMandatoryTaskProjection(request, { cache }), false);
+    assert.equal(cache.stats().l1Hits, 1, 'superseded authority is refused despite warm L1');
+    const next = await composeMandatoryTaskProjection({ ...request, runId: nextRun,
+      bindingGeneration: registered.generation + 1 }, { cache });
+    assert.ok(next);
+    const otherPlan = `${id.planId}-other`;
+    const otherRun = `${id.runId}-other`;
+    const other = await registerActiveSubmission({ projectId: id.projectId, runId: otherRun,
+      plan: plan(otherPlan, id.taskId), receipt: receipt(otherPlan, otherRun, id.taskId, `${id.executionId}-other`),
+      coordinatorHolderId: id.holder, leaseTtlMs: 300_000 }, { databaseUrl });
+    assert.ok(other.ok);
+    assert.ok(await composeMandatoryTaskProjection({ ...request, planId: otherPlan, runId: otherRun,
+      bindingGeneration: other.generation }, { cache }));
+    const janitor = cacheRetention.runCompiledContextCacheJanitor;
+    assert.equal(typeof janitor, 'function', 'one-shot janitor must consume actual cache rows');
+    const swept = await janitor({ projectId: id.projectId, databaseUrl, limit: 512 });
+    assert.ok(swept.ok, JSON.stringify(swept));
+    assert.equal(swept.deleted, 1, 'delete superseded run only, retain two active plans');
+    assert.equal(swept.retainedEntries, 2);
+    const retry = await janitor({ projectId: id.projectId, databaseUrl, limit: 512 });
+    assert.ok(retry.ok);
+    assert.equal(retry.deleted, 0);
+  } finally {
+    await client.query('DELETE FROM public.compiled_context_cache_v2_entries WHERE project_id=$1', [id.projectId]);
     await close().finally(() => closeNousEventPool());
   }
 });

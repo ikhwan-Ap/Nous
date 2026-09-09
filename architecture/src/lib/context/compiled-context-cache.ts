@@ -8,7 +8,12 @@ import {
   type CompiledContextL1Cache,
   type CompiledContextL1Options,
 } from './compiled-context-cache-l1.js';
-import { compiledContextOutputDigest } from './compiled-context-cache-store.js';
+import {
+  compiledContextOutputDigest, readCompiledContextCacheEntry, writeCompiledContextCacheEntry,
+  COMPILED_CONTEXT_CACHE_KEY_SCHEMA_VERSION_CURRENT, type QueryClient,
+} from './compiled-context-cache-store.js';
+import { withNousEventClient } from '../events/store.js';
+import { selectCompiledContextCandidate } from './compiled-context-candidate-reader.js';
 
 /**
  * The read path that binds authority resolution, L1, L2, and deterministic
@@ -39,6 +44,8 @@ export type CompiledContextManifestResolution = {
   bindingGeneration: number;
   purpose: CompiledContextCachePurpose;
   scopeId: string;
+  capsuleId: string;
+  dependencyDigest: string;
   capsuleGeneration: number;
   sourceStateDigest: string;
   manifest: readonly CompiledContextManifestEntry[];
@@ -57,6 +64,8 @@ export type CompiledContextCompileOutcome =
   | { ok: true; payload: string }
   | { ok: false; code: string };
 
+export type CompiledContextPayloadValidator = (payload: string) => boolean;
+
 export type CompiledContextCompile = () =>
   | CompiledContextCompileOutcome
   | Promise<CompiledContextCompileOutcome>;
@@ -73,6 +82,8 @@ export const COMPILED_CONTEXT_IDENTITY_FIELDS = Object.freeze([
   'bindingGeneration',
   'purpose',
   'scopeId',
+  'capsuleId',
+  'dependencyDigest',
   'capsuleGeneration',
   'sourceStateDigest',
   'compilerVersion',
@@ -85,6 +96,8 @@ export type CompiledContextCacheIdentity = {
   bindingGeneration: number;
   purpose: CompiledContextCachePurpose;
   scopeId: string;
+  capsuleId: string;
+  dependencyDigest: string;
   capsuleGeneration: number;
   sourceStateDigest: string;
   compilerVersion: string;
@@ -101,6 +114,8 @@ export function compiledContextCacheIdentity(
     bindingGeneration: resolution.bindingGeneration,
     purpose: resolution.purpose,
     scopeId: resolution.scopeId,
+    capsuleId: resolution.capsuleId,
+    dependencyDigest: resolution.dependencyDigest,
     capsuleGeneration: resolution.capsuleGeneration,
     sourceStateDigest: resolution.sourceStateDigest,
     compilerVersion: resolution.compilerVersion,
@@ -197,10 +212,32 @@ export type CompiledContextCache = {
   get(
     authority: CompiledContextAuthority,
     compile: CompiledContextCompile,
+    validatePayload?: CompiledContextPayloadValidator,
   ): Promise<CompiledContextCacheResult>;
   clearL1(): void;
   stats(): CompiledContextCacheStats;
 };
+
+/** One cache per server lifetime; the shared event pool owns connections. */
+export function createPostgresCompiledContextCache(options: {
+  databaseUrl?: string;
+  client?: QueryClient;
+}): CompiledContextCache {
+  return createCompiledContextCache({ l2: {
+    async read(key) {
+      const result = await withNousEventClient(
+        (client) => readCompiledContextCacheEntry(key, { client }), options.databaseUrl ?? '', options.client);
+      return result.ok ? result.value : { ok: false, error: 'compiled_context_cache_read_failed' };
+    },
+    async write(key, payload, outputDigest, resolution) {
+      const result = await withNousEventClient((client) => writeCompiledContextCacheEntry({
+        ...resolution, cacheKey: key, keySchemaVersion: COMPILED_CONTEXT_CACHE_KEY_SCHEMA_VERSION_CURRENT,
+        payload, outputDigest,
+      }, { client }), options.databaseUrl ?? '', options.client);
+      return result.ok ? result.value : { ok: false, error: 'compiled_context_cache_write_failed' };
+    },
+  } });
+}
 
 export function createCompiledContextCache(
   options: CompiledContextCacheOptions,
@@ -218,6 +255,7 @@ export function createCompiledContextCache(
     key: string,
     resolution: CompiledContextManifestResolution,
     compile: CompiledContextCompile,
+    validatePayload?: CompiledContextPayloadValidator,
   ): Promise<CompiledContextCacheResult> {
     // L2. A corrupt or unreadable row must never short-circuit into a hit.
     let durable: CompiledContextL2Read;
@@ -234,11 +272,9 @@ export function createCompiledContextCache(
       // same compile identity the caller just resolved from authority. Digest
       // agreement alone only proves the row is internally consistent — it says
       // nothing about whether it describes THIS compile.
-      const identityAgrees = compiledContextIdentityMatches(
-        entry,
-        compiledContextCacheIdentity(resolution),
-      );
-      if (compiledContextOutputDigest(entry.payload) === entry.outputDigest && identityAgrees) {
+      const selected = selectCompiledContextCandidate(key, compiledContextCacheIdentity(resolution),
+        [{ ...entry, cacheKey: key }]);
+      if (selected.status === 'hit' && (!validatePayload || validatePayload(entry.payload))) {
         l2Hits += 1;
         l1.set({
           key,
@@ -271,6 +307,7 @@ export function createCompiledContextCache(
     }
 
     const payload = compiled.payload;
+    if (validatePayload && !validatePayload(payload)) return { ok: false, error: 'context_incomplete' };
     const outputDigest = compiledContextOutputDigest(payload);
 
     let write: CompiledContextL2Write;
@@ -300,6 +337,7 @@ export function createCompiledContextCache(
   async function get(
     authority: CompiledContextAuthority,
     compile: CompiledContextCompile,
+    validatePayload?: CompiledContextPayloadValidator,
   ): Promise<CompiledContextCacheResult> {
     // Authority BEFORE cache. Without a current resolved manifest there is no
     // key, so no cached payload is reachable during an outage.
@@ -315,9 +353,10 @@ export function createCompiledContextCache(
     if (!derived.ok) return { ok: false, error: 'context_incomplete' };
     const key = derived.value.key;
 
-    // L1 exact hit.
+    // Validation belongs to this request. Another caller may have populated
+    // this exact key with no validator or a different validation policy.
     const memory = l1.get(key);
-    if (memory) {
+    if (memory && (!validatePayload || validatePayload(memory.payload))) {
       l1Hits += 1;
       return {
         ok: true,
@@ -329,11 +368,17 @@ export function createCompiledContextCache(
       };
     }
 
-    // In-process dedupe: equal concurrent misses share one compile.
+    // Share compilation, never another caller's payload-validation decision.
     const pending = inFlight.get(key);
-    if (pending) return pending;
+    if (pending) {
+      const shared = await pending;
+      if (shared.ok && validatePayload && !validatePayload(shared.payload)) {
+        return { ok: false, error: 'context_incomplete' };
+      }
+      return shared;
+    }
 
-    const task = load(key, resolved.value, compile).finally(() => {
+    const task = load(key, resolved.value, compile, validatePayload).finally(() => {
       inFlight.delete(key);
     });
     inFlight.set(key, task);

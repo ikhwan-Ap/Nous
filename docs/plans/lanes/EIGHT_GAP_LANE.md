@@ -27,7 +27,7 @@ running the product — see “Premise corrections” below.
 | 1 | K3 candidate→publication bridge | #552 | **Closed** |
 | 2 | Graphify hints → K5, and create annotations | #553 | **Unblocked and proven** — admission RED/GREEN on live PostgreSQL; a production annotation producer is still absent |
 | 3 | Relax capsule hint node-ID grammar | #554 | **Withdrawn — premise false** |
-| 4 | Compiled-context cache janitor lane | #555 | **Blocked upstream** — cache has no writer |
+| 4 | Compiled-context cache janitor lane | #555 | **Closed** — production wiring, positive deletion proof, review CLEAN, and all convergence gates green |
 | 5 | Live sources for `ratified` / `verified` | #558 | **Both halves closed** — `ratified` via PM producer + CLI, `verified` via the promoter-transaction emit; each with live RED/GREEN acceptance |
 | 6 | Graphify cursor settled watermark | #556 | **Closed** |
 | 7 | Durable slug → lifecycle-ID mapping | #557 | **Closed** — resolver + drift guard; remaining sites audited, no unmeasured bug |
@@ -128,7 +128,28 @@ corpus. Loosening it would widen what reaches a capsule for no measured gain,
 so it is deliberately **not** implemented. Revisit only if a real corpus
 produces a node id this regex rejects.
 
-## 4 — Compiled-context cache janitor (open — but not for the audited reason)
+## 4 — Compiled-context cache janitor (closed)
+
+> Closure (2026-09-09, uncommitted working tree): the wiring described below
+> exists and every verification gate has now been run serially against the
+> disposable acceptance cluster — guarded PostgreSQL acceptance 221 pass / 0
+> fail / 1 skipped, `npm test` 4406 pass / 0 fail, typecheck clean, build
+> succeeded, `security:audit` `ok: true` (0 high, 0 medium, 1 pre-existing low),
+> and independent review CLEAN. `orchestration-submissions.ts` emits `bindingGeneration`
+> from the active submission; `server.ts` builds one
+> `createPostgresCompiledContextCache` and passes it into
+> `composeMandatoryTaskProjection` (guard amended deliberately); the key moved
+> forward-only to `compiled-context-cache-key/v2` (capsuleId, dependencyDigest,
+> full candidate classification, duplicates counted) over the new
+> `compiled_context_cache_v2_entries` table (migration
+> `2026-09-16_compiled_context_cache_v2.sql`); `validateTaskContextOutput`
+> gates the L2 serve/write boundary; the `compiled_context_janitor` lane runs
+> `runCompiledContextCacheJanitor` under frozen `COMPILED_CONTEXT_JANITOR_POLICY`.
+> Guarded PostgreSQL proof: write→L1 hit→L2 hit with compiles:0, authority-outage
+> refusal with warm L1, superseded-run row deleted (deleted=1) while two active
+> plans retained (retainedEntries=2), idempotent retry deleted=0. The original
+> audit text below is retained as history of why this was once blocked.
+
 
 L1/L2, retention planner, delete executor, and candidate reader all have
 test-only importers; no janitor lane is registered; K5 compiles without touching

@@ -24,18 +24,18 @@ function rowInput(
   const payload = overrides.payload ?? payloadOf({ contractVersion: 'context_task/v1', records: [] });
   return {
     cacheKey: KEY,
-    keySchemaVersion: 'compiled-context-cache-key/v1',
+    keySchemaVersion: 'compiled-context-cache-key/v2',
     projectId: 'project-1',
     bindingGeneration: 1,
     purpose: 'task',
-    scopeId: 'task-1',
+    scopeId: 'task-1', capsuleId: 'capsule-1', dependencyDigest: 'd'.repeat(64),
     capsuleGeneration: 1,
     sourceStateDigest: HEX_S,
     compilerVersion: '1',
     rendererVersion: '1',
     limitsProfile: 'task:100000:100000',
     manifest: [
-      { recordId: 'record-1', version: 1, digest: 'c'.repeat(64), inclusionReasons: ['active_task'] },
+      { projectId: 'project-1', priority: 'P0' as const, authorityClass: 'lifecycle_state' as const, state: 'current' as const, recordId: 'record-1', version: 1, digest: 'c'.repeat(64), inclusionReasons: ['active_task'] },
     ],
     payload,
     outputDigest: compiledContextOutputDigest(payload),
@@ -156,7 +156,7 @@ test('a read verifies output digest and byte count before returning a hit', asyn
           project_id: input.projectId,
           binding_generation: 1,
           purpose: input.purpose,
-          scope_id: input.scopeId,
+          scope_id: input.scopeId, capsule_id: input.capsuleId, dependency_digest: input.dependencyDigest,
           capsule_generation: 1,
           source_state_digest: input.sourceStateDigest,
           compiler_version: input.compilerVersion,
@@ -195,7 +195,7 @@ test('a corrupt stored row is rejected as a miss and never returned as a hit', a
           project_id: input.projectId,
           binding_generation: 1,
           purpose: input.purpose,
-          scope_id: input.scopeId,
+          scope_id: input.scopeId, capsule_id: input.capsuleId, dependency_digest: input.dependencyDigest,
           capsule_generation: 1,
           source_state_digest: input.sourceStateDigest,
           compiler_version: input.compilerVersion,
@@ -234,7 +234,7 @@ test('a row whose byte count disagrees with its payload is rejected as corrupt',
           project_id: input.projectId,
           binding_generation: 1,
           purpose: input.purpose,
-          scope_id: input.scopeId,
+          scope_id: input.scopeId, capsule_id: input.capsuleId, dependency_digest: input.dependencyDigest,
           capsule_generation: 1,
           source_state_digest: input.sourceStateDigest,
           compiler_version: input.compilerVersion,
@@ -271,7 +271,7 @@ test('a row carrying a retired key schema version is rejected rather than served
           project_id: input.projectId,
           binding_generation: 1,
           purpose: input.purpose,
-          scope_id: input.scopeId,
+          scope_id: input.scopeId, capsule_id: input.capsuleId, dependency_digest: input.dependencyDigest,
           capsule_generation: 1,
           source_state_digest: input.sourceStateDigest,
           compiler_version: input.compilerVersion,
@@ -299,7 +299,7 @@ test('a row carrying a retired key schema version is rejected rather than served
 
 test('every manifest entry is validated for reason vocabulary and reason count', async () => {
   const { client, calls } = fakeClient([]);
-  const good = { recordId: 'record-1', version: 1, digest: 'c'.repeat(64), inclusionReasons: ['active_task'] };
+  const good = { projectId: 'project-1', priority: 'P0' as const, authorityClass: 'lifecycle_state' as const, state: 'current' as const, recordId: 'record-1', version: 1, digest: 'c'.repeat(64), inclusionReasons: ['active_task'] };
 
   // A second entry that is malformed must be caught, not skipped after the first passes.
   const badReasonToken = await writeCompiledContextCacheEntry(
@@ -360,7 +360,7 @@ function rowWithManifest(manifest: unknown) {
     project_id: input.projectId,
     binding_generation: 1,
     purpose: input.purpose,
-    scope_id: input.scopeId,
+    scope_id: input.scopeId, capsule_id: input.capsuleId, dependency_digest: input.dependencyDigest,
     capsule_generation: 1,
     source_state_digest: input.sourceStateDigest,
     compiler_version: input.compilerVersion,
@@ -375,7 +375,7 @@ function rowWithManifest(manifest: unknown) {
 }
 
 test('a stored manifest is validated on READ against the same ceilings as on write', async () => {
-  const good = { recordId: 'record-1', version: 1, digest: 'c'.repeat(64), inclusionReasons: ['active_task'] };
+  const good = { projectId: 'project-1', priority: 'P0' as const, authorityClass: 'lifecycle_state' as const, state: 'current' as const, recordId: 'record-1', version: 1, digest: 'c'.repeat(64), inclusionReasons: ['active_task'] };
   // Each of these WROTE successfully under some earlier/looser rule, or was
   // edited in place. A read that accepts what a write refuses lets exactly that
   // drift be served back as authority-shaped truth.
@@ -410,6 +410,8 @@ test('a legal stored manifest at the ceilings is still served as a hit', async (
   // The read bound must refuse what the write bound refuses and admit what it
   // admits — a read stricter than the write would silently void legal rows.
   const atCeiling = Array.from({ length: 384 }, (_, index) => ({
+    projectId: 'project-1', priority: 'P0' as const,
+    authorityClass: 'lifecycle_state' as const, state: 'current' as const,
     recordId: `record-${index}`,
     version: 0,
     digest: 'c'.repeat(64),

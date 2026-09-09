@@ -7,6 +7,10 @@ import {
   MANDATORY_TASK_PROJECTION_FLAG,
 } from '../mandatory-task-projection.js';
 
+import { createCompiledContextCache, type CompiledContextL2Entry } from '../compiled-context-cache.js';
+import { compiledContextCacheIdentity } from '../compiled-context-cache.js';
+import { compiledContextOutputDigest } from '../compiled-context-cache-store.js';
+
 const PROJECT_ID = 'nous.main';
 const TASK_ID = 'task-481';
 const SOURCE_STATE_DIGEST = `sha256:${'a'.repeat(64)}`;
@@ -89,6 +93,10 @@ function snapshot(overrides: Record<string, unknown> = {}) {
 function input() {
   return {
     projectId: PROJECT_ID,
+    planId: 'plan-481',
+    runId: 'run-481',
+    bindingGeneration: 3,
+    capsuleDigest: 'c'.repeat(64),
     taskId: TASK_ID,
     capsuleId: 'capsule-task-481',
     capsuleGeneration: 8,
@@ -98,11 +106,81 @@ function input() {
 }
 
 function resolver(result: unknown, calls: unknown[] = []) {
-  return async (projectId: string, options: unknown) => {
-    calls.push({ projectId, options });
+  return async (identity: unknown, options: unknown) => {
+    calls.push({ identity, options });
     return result as never;
   };
 }
+
+test('task composition resolves authority before L1/L2 and writes exact candidate-keyed payloads', async () => {
+  const rows = new Map<string, CompiledContextL2Entry>();
+  const cache = createCompiledContextCache({ l2: {
+    async read(key) { const entry = rows.get(key); return entry
+      ? { ok: true, status: 'hit', entry } : { ok: true, status: 'miss' }; },
+    async write(key, payload, outputDigest, resolution) {
+      rows.set(key, { ...compiledContextCacheIdentity(resolution), payload, outputDigest });
+      return { ok: true, status: 'inserted' };
+    },
+  } });
+  const calls: unknown[] = [];
+  const deps = { cache, resolveSnapshot: resolver(snapshot(), calls) };
+  const first = await composeMandatoryTaskProjection(input(), deps);
+  assert.ok(first);
+  assert.equal(rows.size, 1, 'production composer must write cache on miss');
+  assert.deepEqual(await composeMandatoryTaskProjection(input(), deps), first);
+  assert.equal(cache.stats().l1Hits, 1);
+  cache.clearL1();
+  assert.deepEqual(await composeMandatoryTaskProjection(input(), deps), first);
+  assert.equal(cache.stats().l2Hits, 1);
+  assert.equal(calls.length, 3, 'every hit still resolves fresh task authority');
+  const refused = await composeMandatoryTaskProjection(input(), { cache, resolveSnapshot: resolver({ ok: false }) });
+  assert.equal(refused, false, 'authority outage must not use warm cache');
+  assert.equal(cache.stats().l1Hits, 1);
+});
+
+test('digest-valid but incomplete cached output is rejected before L1 and recompiled', async () => {
+  const valid = await composeMandatoryTaskProjection(input(), { resolveSnapshot: resolver(snapshot()) });
+  assert.ok(valid);
+  const partial = { projectId: PROJECT_ID, taskId: TASK_ID, capsuleId: input().capsuleId,
+    capsuleGeneration: input().capsuleGeneration, dependencyDigest: DEPENDENCY_DIGEST,
+    sourceStateDigest: SOURCE_STATE_DIGEST };
+  const cache = createCompiledContextCache({ l2: {
+    async read() { return { ok: true, status: 'hit', entry: {
+      ...partial, bindingGeneration: 3, purpose: 'task', scopeId: TASK_ID,
+      compilerVersion: '1', rendererVersion: '1', limitsProfile: 'task/b100000/c100000',
+      payload: JSON.stringify(partial), outputDigest: compiledContextOutputDigest(JSON.stringify(partial)),
+    } }; },
+    async write() { return { ok: false, error: 'unavailable' }; },
+  } });
+  const actual = await composeMandatoryTaskProjection(input(), { cache, resolveSnapshot: resolver(snapshot()) });
+  assert.deepEqual(actual, valid);
+  assert.equal(cache.stats().l2Hits, 0);
+  assert.equal(cache.stats().corrupt, 1);
+});
+
+test('caller mutation during authority and cache awaits cannot relabel or rekey a compile', async () => {
+  const request = input();
+  const limits = { maxBytes: 100000, maxChars: 100000 };
+  const cache = createCompiledContextCache({ l2: {
+    async read() { limits.maxBytes = 4096; return { ok: true, status: 'miss' }; },
+    async write(_key, payload, _digest, identity) {
+      assert.equal(identity.limitsProfile, 'task/b100000/c100000');
+      assert.equal(JSON.parse(payload).limits.maxBytes, 100000);
+      return { ok: true, status: 'inserted' };
+    },
+  } });
+  const actual = await composeMandatoryTaskProjection(request, { cache, limits,
+    resolveSnapshot: async () => {
+      request.capsuleId = 'swapped-capsule';
+      request.dependencyDigest = 'e'.repeat(64);
+      return snapshot() as never;
+    },
+  });
+  assert.ok(actual);
+  assert.equal(actual.compiled.capsuleId, input().capsuleId);
+  assert.equal(actual.compiled.dependencyDigest, DEPENDENCY_DIGEST);
+  assert.deepEqual(actual.compiled.limits, { maxBytes: 100000, maxChars: 100000 });
+});
 
 test('task consumption defaults on while explicit false and malformed values disable it', async () => {
   assert.equal(MANDATORY_TASK_PROJECTION_FLAG, 'NOUS_MANDATORY_CONTEXT_TASK_ENABLED');
@@ -120,6 +198,19 @@ test('task consumption defaults on while explicit false and malformed values dis
   });
   assert.equal(result, null);
   assert.deepEqual(calls, []);
+});
+
+test('task resolution receives exact plan, run, binding and capsule identity', async () => {
+  const calls: unknown[] = [];
+  const projected = await composeMandatoryTaskProjection(input(), {
+    resolveSnapshot: resolver(snapshot(), calls),
+  });
+  assert.ok(projected);
+  assert.deepEqual(calls, [{ identity: {
+    projectId: PROJECT_ID, planId: 'plan-481', runId: 'run-481', generation: 3,
+    taskId: TASK_ID, capsuleId: 'capsule-task-481', capsuleDigest: 'c'.repeat(64),
+    capsuleGeneration: 8, dependencyDigest: DEPENDENCY_DIGEST,
+  }, options: { databaseUrl: 'postgres://unused' } }]);
 });
 
 test('enabled consumption maps exact lifecycle witnesses into one host-bound task context', async () => {

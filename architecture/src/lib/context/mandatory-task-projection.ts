@@ -1,11 +1,14 @@
-import { resolveMandatoryContextSnapshot } from './mandatory-context-store.js';
+import { resolveMandatoryTaskContextSnapshot } from './mandatory-context-store.js';
 import { buildMandatoryOrientationRecords } from './mandatory-orientation-records.js';
 import {
   compileTaskContext,
+  validateTaskContextOutput,
   type CompiledTaskContext,
   type TaskContextLimits,
 } from './task-context-compiler.js';
-import type { TaskRecordInput } from './task-context-limits.js';
+import { TASK_DEFAULT_MAX_BYTES, TASK_DEFAULT_MAX_CHARS, type TaskRecordInput } from './task-context-limits.js';
+import { deriveTaskCandidateCacheKeyInputs } from './compiled-context-cache-inputs.js';
+import type { CompiledContextCache } from './compiled-context-cache.js';
 import { mapOverviewToTaskRecords } from './task-record-mapping.js';
 import type {
   OrientationOverviewInput,
@@ -30,6 +33,10 @@ type QueryClient = {
 
 export type MandatoryTaskProjectionInput = {
   projectId: string;
+  planId: string;
+  runId: string;
+  bindingGeneration: number;
+  capsuleDigest: string;
   taskId: string;
   capsuleId: string;
   capsuleGeneration: number;
@@ -40,12 +47,13 @@ export type MandatoryTaskProjectionInput = {
 
 export type MandatoryTaskProjectionDeps = {
   env?: Record<string, string | undefined>;
-  resolveSnapshot?: typeof resolveMandatoryContextSnapshot;
+  resolveSnapshot?: typeof resolveMandatoryTaskContextSnapshot;
   resolveKnowledgeOverview?: (
     input: OrientationOverviewInput,
   ) => Promise<ResolvedOrientationKnowledgeOverview | null>;
   registeredProjectSlug?: string;
   limits?: TaskContextLimits;
+  cache?: CompiledContextCache;
 };
 
 export type MandatoryTaskProjectionResult = MandatoryTaskProjection | null | false;
@@ -76,7 +84,25 @@ export async function composeMandatoryTaskProjection(
   }
 
   if (!input || typeof input !== 'object') return false;
-  if (!ID_RE.test(input.projectId)
+  let frozenLimits: TaskContextLimits;
+  try {
+    // Capture host-owned values once before any resolver/cache await. Keep the
+    // connection handle opaque; only identity and policy are copied.
+    input = Object.freeze({ projectId: input.projectId, planId: input.planId,
+      runId: input.runId, bindingGeneration: input.bindingGeneration,
+      taskId: input.taskId, capsuleId: input.capsuleId, capsuleDigest: input.capsuleDigest,
+      capsuleGeneration: input.capsuleGeneration, dependencyDigest: input.dependencyDigest,
+      client: input.client, databaseUrl: input.databaseUrl });
+    const suppliedLimits = deps.limits;
+    frozenLimits = Object.freeze(suppliedLimits === undefined
+      ? { maxBytes: TASK_DEFAULT_MAX_BYTES, maxChars: TASK_DEFAULT_MAX_CHARS }
+      : structuredClone(suppliedLimits));
+  } catch { return false; }
+  if (![input.projectId, input.planId, input.runId, input.taskId, input.capsuleId]
+    .every((value) => typeof value === 'string' && ID_RE.test(value))
+    || !Number.isSafeInteger(input.bindingGeneration) || input.bindingGeneration < 1
+    || input.bindingGeneration > POSTGRES_INTEGER_MAX
+    || typeof input.capsuleDigest !== 'string' || !DIGEST_RE.test(input.capsuleDigest)
     || !ID_RE.test(input.taskId)
     || !ID_RE.test(input.capsuleId)
     || !Number.isSafeInteger(input.capsuleGeneration)
@@ -85,12 +111,14 @@ export async function composeMandatoryTaskProjection(
     || !DIGEST_RE.test(input.dependencyDigest)) return false;
   if (!input.client && !input.databaseUrl) return false;
 
-  const resolve = deps.resolveSnapshot ?? resolveMandatoryContextSnapshot;
+  const resolve = deps.resolveSnapshot ?? resolveMandatoryTaskContextSnapshot;
   try {
-    const snapshot = await resolve(
-      input.projectId,
-      input.client ? { client: input.client } : { databaseUrl: input.databaseUrl },
-    );
+    const snapshot = await resolve({
+      projectId: input.projectId, planId: input.planId, runId: input.runId,
+      generation: input.bindingGeneration, taskId: input.taskId,
+      capsuleId: input.capsuleId, capsuleDigest: input.capsuleDigest,
+      capsuleGeneration: input.capsuleGeneration, dependencyDigest: input.dependencyDigest,
+    }, input.client ? { client: input.client } : { databaseUrl: input.databaseUrl });
     if (!snapshot.ok) return false;
     if (!SOURCE_STATE_DIGEST_RE.test(snapshot.sourceStateDigest)
       || !WATERMARK_RE.test(snapshot.watermark)) return false;
@@ -152,7 +180,7 @@ export async function composeMandatoryTaskProjection(
       }
     }
 
-    const compiled = compileTaskContext({
+    const compileInput = {
       projectId: input.projectId,
       taskId: input.taskId,
       capsuleId: input.capsuleId,
@@ -160,14 +188,36 @@ export async function composeMandatoryTaskProjection(
       dependencyDigest: input.dependencyDigest,
       sourceStateDigest: snapshot.sourceStateDigest,
       records,
-      ...(deps.limits === undefined ? {} : { limits: deps.limits }),
-    });
-    if (!compiled.ok) return false;
-
+      // The frozen snapshot above is the ONLY limits source; no fallback here.
+      limits: frozenLimits,
+    };
+    let value: CompiledTaskContext;
+    if (deps.cache) {
+      // The exact task and optional knowledge were resolved above on EVERY call,
+      // including warm hits. Only the deterministic compile is accelerated.
+      const keyInput = deriveTaskCandidateCacheKeyInputs({ ...compileInput,
+        candidates: records, bindingGeneration: input.bindingGeneration });
+      if (!keyInput.ok) return false;
+      const cached = await deps.cache.get({ resolve: async () => keyInput }, () => {
+        const result = compileTaskContext(compileInput);
+        return result.ok ? { ok: true, payload: JSON.stringify(result.value) }
+          : { ok: false, code: result.code };
+      }, (payload) => validateTaskContextOutput(payload, compileInput));
+      if (!cached.ok) return false;
+      value = JSON.parse(cached.payload) as CompiledTaskContext;
+      if (!value || value.projectId !== input.projectId || value.taskId !== input.taskId
+        || value.capsuleId !== input.capsuleId || value.capsuleGeneration !== input.capsuleGeneration
+        || value.dependencyDigest !== input.dependencyDigest
+        || value.sourceStateDigest !== snapshot.sourceStateDigest) return false;
+    } else {
+      const compiled = compileTaskContext(compileInput);
+      if (!compiled.ok) return false;
+      value = compiled.value;
+    }
     return {
       contractVersion: MANDATORY_TASK_PROJECTION_CONTRACT,
       watermark: snapshot.watermark,
-      compiled: compiled.value,
+      compiled: value,
     };
   } catch {
     return false;

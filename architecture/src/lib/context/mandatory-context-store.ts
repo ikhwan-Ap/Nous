@@ -1,6 +1,10 @@
 import pg from 'pg';
+import { ORCHESTRATION_TASK_MAX_COUNT } from '../lifecycle/contracts.js';
+import type { MandatoryTaskScope, ScopedMandatoryContextAttestation } from './submission-mandatory-attestations.js';
+import { createResolveActiveSubmission } from '../persistence/orchestration-submissions.js';
 import {
   MANDATORY_CONTEXT_SOURCE_MAX,
+  MANDATORY_CONTEXT_KINDS,
   canonicalMandatorySourceStateDigest,
   validateMandatoryContextAttestation,
   type MandatoryContextAttestation,
@@ -56,6 +60,105 @@ function equalRow(row: any, input: MandatoryContextAttestation): boolean {
     && row.idempotency_key === input.idempotencyKey
     && new Date(row.occurred_at).toISOString() === new Date(input.occurredAt).toISOString()
     && new Date(row.received_at).toISOString() === new Date(input.receivedAt).toISOString();
+}
+
+const taskColumns = `${columns}, plan_id, run_id, generation, task_id`;
+const scopeValues = (scope: MandatoryTaskScope) => [scope.planId, scope.runId, scope.generation, scope.taskId];
+
+function validTaskScope(scope: unknown): scope is MandatoryTaskScope {
+  if (!scope || typeof scope !== 'object' || Array.isArray(scope)) return false;
+  const value = scope as Record<string, unknown>;
+  return Object.keys(value).length === 4
+    && ['planId', 'runId', 'taskId'].every((key) => Object.hasOwn(value, key)
+      && typeof value[key] === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(value[key]))
+    && Object.hasOwn(value, 'generation') && Number.isSafeInteger(value.generation)
+    && Number(value.generation) > 0 && Number(value.generation) <= 2_147_483_647;
+}
+
+async function persistValidatedAttestation(
+  input: ScopedMandatoryContextAttestation,
+  client: NonNullable<Options['client']>,
+): Promise<{ status: 'appended' | 'deduped'; eventSequence: string }> {
+  const replay = await client.query(`SELECT event_sequence, ${taskColumns} FROM public.task_mandatory_context_events WHERE project_id=$1 AND idempotency_key=$2`, [input.projectId, input.idempotencyKey]);
+  if (replay.rows[0]) {
+    const row = replay.rows[0];
+    if (!equalRow(row, input) || row.plan_id !== input.scope.planId || row.run_id !== input.scope.runId
+      || Number(row.generation) !== input.scope.generation || row.task_id !== input.scope.taskId) {
+      throw new Error('idempotency_conflict');
+    }
+    // Reconstructible head: an exact replay can repair a missing projection.
+    await upsertTaskHead(input, String(row.event_sequence), client);
+    return { status: 'deduped', eventSequence: String(row.event_sequence) };
+  }
+  const headResult = await client.query(`SELECT ${taskColumns}, event_sequence FROM public.task_mandatory_context_heads
+    WHERE project_id=$1 AND context_kind=$2 AND record_id=$3 AND plan_id=$4 AND run_id=$5 AND generation=$6 AND task_id=$7 FOR UPDATE`,
+  [input.projectId, input.kind, input.recordId, ...scopeValues(input.scope)]);
+  const current = headResult.rows[0];
+  if (current) {
+    const sameIdentity = Number(current.version) === input.version && current.digest === input.digest;
+    const nextIdentity = input.version === Number(current.version) + 1 && input.digest !== current.digest;
+    if (!sameIdentity && !nextIdentity) throw new Error('version_conflict');
+  } else if (input.version !== 1) throw new Error('version_conflict');
+  const inserted = await client.query(`INSERT INTO public.task_mandatory_context_events (${taskColumns})
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING event_sequence`,
+  [...values(input), ...scopeValues(input.scope)]);
+  const sequence = String(inserted.rows[0].event_sequence);
+  await upsertTaskHead(input, sequence, client);
+  return { status: 'appended', eventSequence: sequence };
+}
+
+async function upsertTaskHead(input: ScopedMandatoryContextAttestation, sequence: string, client: NonNullable<Options['client']>) {
+  await client.query(`INSERT INTO public.task_mandatory_context_heads (${taskColumns}, event_sequence)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+    ON CONFLICT (project_id, plan_id, run_id, generation, task_id, context_kind, record_id) DO UPDATE SET
+    version=EXCLUDED.version,digest=EXCLUDED.digest,digest_schema_version=EXCLUDED.digest_schema_version,
+    availability=EXCLUDED.availability,source_provenance=EXCLUDED.source_provenance,
+    source_event_id=EXCLUDED.source_event_id,idempotency_key=EXCLUDED.idempotency_key,
+    occurred_at=EXCLUDED.occurred_at,received_at=EXCLUDED.received_at,event_sequence=EXCLUDED.event_sequence,updated_at=clock_timestamp()
+    WHERE task_mandatory_context_heads.event_sequence < EXCLUDED.event_sequence`,
+  [...values(input), ...scopeValues(input.scope), sequence]);
+}
+
+/**
+ * Persist a complete derived floor on the caller's OPEN transaction.
+ * Validation happens for the whole batch before the first write; any refusal
+ * is returned before durable state moves, and any later error aborts the
+ * caller's transaction. This is the atomic seam submission registration uses.
+ */
+export const SUBMISSION_MANDATORY_BATCH_MAX = ORCHESTRATION_TASK_MAX_COUNT * MANDATORY_CONTEXT_KINDS.length;
+
+export async function ingestMandatoryContextAttestationsOnOpenTransaction(
+  raw: unknown[],
+  client: NonNullable<Options['client']>,
+): Promise<{ ok: true; appended: number; deduped: number } | { ok: false; error: string }> {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > SUBMISSION_MANDATORY_BATCH_MAX || !client) return { ok: false, error: 'invalid_mandatory_context_batch' };
+  const validated: ScopedMandatoryContextAttestation[] = [];
+  try {
+    for (const item of raw) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return { ok: false, error: 'invalid_mandatory_context_batch' };
+      const { scope, ...attestation } = item as ScopedMandatoryContextAttestation;
+      if (!validTaskScope(scope)) return { ok: false, error: 'invalid_task_scope' };
+      const checked = validateMandatoryContextAttestation(attestation);
+      if (!checked.ok) return checked;
+      validated.push({ ...checked.value, scope: { ...scope } });
+    }
+  } catch { return { ok: false, error: 'invalid_mandatory_context_batch' }; }
+  const projectId = validated[0].projectId;
+  if (validated.some((item) => item.projectId !== projectId)) return { ok: false, error: 'mixed_project_batch' };
+  try {
+    await fenceProject(client, projectId);
+    let appended = 0;
+    let deduped = 0;
+    for (const item of validated) {
+      const result = await persistValidatedAttestation(item, client);
+      if (result.status === 'appended') appended += 1;
+      else deduped += 1;
+    }
+    return { ok: true, appended, deduped };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    return { ok: false, error: ['idempotency_conflict', 'version_conflict'].includes(message) ? message : 'mandatory_context_ingestion_failed' };
+  }
 }
 
 export async function ingestMandatoryContextAttestation(raw: unknown, opts: Options = {}): Promise<Result> {
@@ -121,6 +224,52 @@ function head(row: any): MandatoryContextHead {
     idempotencyKey: row.idempotency_key, occurredAt: new Date(row.occurred_at).toISOString(),
     // Exact decimal identity: pg returns BIGINT as a string, and it stays one.
     receivedAt: new Date(row.received_at).toISOString(), eventSequence: String(row.event_sequence) };
+}
+
+export type MandatoryTaskSnapshotIdentity = MandatoryTaskScope & {
+  projectId: string;
+  capsuleId: string;
+  capsuleDigest: string;
+  capsuleGeneration: number;
+  dependencyDigest: string;
+};
+
+/** Read-only exact task authority and heads from one repeatable snapshot. */
+export async function resolveMandatoryTaskContextSnapshot(identity: MandatoryTaskSnapshotIdentity, opts: Options = {}) {
+  try {
+    const { projectId, capsuleId, capsuleDigest, capsuleGeneration, dependencyDigest, ...scope } = identity;
+    if (!validTaskScope(scope) || typeof projectId !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(projectId)) {
+      return { ok: false as const, error: 'invalid_task_scope' };
+    }
+    return await connection(opts, async (client) => {
+      if (!client) throw new Error('no_database_url');
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      try {
+        const active = await createResolveActiveSubmission({ client })({ projectId, planId: scope.planId, runId: scope.runId });
+        const task = active?.tasks.find((item) => item.taskId === scope.taskId);
+        if (!active || active.runId !== scope.runId || active.generation !== scope.generation
+          || !task || task.capsuleId !== capsuleId || task.capsuleDigest !== capsuleDigest
+          || task.capsuleGeneration !== capsuleGeneration || task.dependencyDigest !== dependencyDigest) {
+          throw new Error('task_authority_changed');
+        }
+        const params = [projectId, ...scopeValues(scope)];
+        const result = await client.query(`SELECT ${columns}, event_sequence FROM public.task_mandatory_context_heads
+          WHERE project_id=$1 AND plan_id=$2 AND run_id=$3 AND generation=$4 AND task_id=$5
+          ORDER BY context_kind, record_id LIMIT $6`, [...params, MANDATORY_CONTEXT_SOURCE_MAX + 1]);
+        const latest = await client.query(`SELECT COALESCE(MAX(event_sequence),0)::TEXT AS watermark
+          FROM public.task_mandatory_context_events
+          WHERE project_id=$1 AND plan_id=$2 AND run_id=$3 AND generation=$4 AND task_id=$5`, params);
+        if (result.rows.length > MANDATORY_CONTEXT_SOURCE_MAX) throw new Error('source_limit_exceeded');
+        const heads = result.rows.map(head);
+        const watermark = String(latest.rows[0]?.watermark ?? '0');
+        await client.query('COMMIT');
+        return { ok: true as const,
+          sources: heads.map((item) => ({ projectId: item.projectId, kind: item.kind, recordId: item.recordId,
+            version: item.version, digest: item.digest, availability: item.availability })),
+          sourceStateDigest: canonicalMandatorySourceStateDigest(heads, watermark), watermark };
+      } catch (error) { await client.query('ROLLBACK').catch(() => undefined); throw error; }
+    });
+  } catch { return { ok: false as const, error: 'mandatory_task_context_resolution_failed' }; }
 }
 
 export async function resolveMandatoryContextSnapshot(projectId: string, opts: Options = {}) {

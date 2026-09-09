@@ -1,6 +1,6 @@
 # Nous — Context and Cache Specification
 
-- **Status:** Ratified product/architecture specification; pure orientation/task/expansion compilers, exact-key L1/L2 cache, bounded retention planner, and project-scoped PostgreSQL delete executor are integrated. Scoped flags-on PostgreSQL proof reaches P0+P2 task composition; production cache resolution/janitor and live host delivery remain active next work
+- **Status:** Ratified product/architecture specification; pure orientation/task/expansion compilers, exact-key L1/L2 cache, bounded retention planner, and project-scoped PostgreSQL delete executor are integrated. Scoped flags-on PostgreSQL proof reaches P0+P2 task composition; the production authority-first cache path (exact-identity v2 key/store, `composeMandatoryTaskProjection` consumer, payload-schema validation) and the registered `compiled_context_janitor` lane are wired and proven on guarded PostgreSQL; live host delivery remains active next work
 - **Updated:** 2026-08-29
 - **Owner:** Nous context compilation, token budgeting, compilation cache, and Graphify structural indexing
 - **Depends on:** `NOUS_LIVING_PRD.md`, `NOUS_MULTI_PROJECT_CONTINUITY.md`, `NOUS_EVIDENCE_SPEC.md`, `NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`, PostgreSQL lifecycle authority
@@ -12,6 +12,18 @@
 - **Non-goals:** No compile-time LLM summarizer or context rewriting; no provider/model tokenizers or context-window configurations in Nous; no Redis or filesystem payload caches; no Graphify semantic or PASS authority
 
 ---
+
+## Approved task-scope correction — 2026-09-08 (implementation open)
+
+The PM approved task-scoped mandatory context and execution via `/loop 1m yuk kerjakan gass saya setuju`. Multiple plans may remain active in one project. A task floor belongs to the exact durable `(projectId, planId, runId, generation, taskId)` identity, not whichever plan registered last. Resolution must verify the current active submission and its execution/capsule binding; a supplied identifier is not authority. Superseded runs must not resolve even if old attestations or cache bytes remain.
+
+Project overview and executable task context are distinct: an unbound project overview may list bounded active work, but has no selected task and must not advertise a mandatory execution floor. It must not select the newest plan, aggregate all plans into one executable scope, or label an incomplete task as ready. Existing pure compilers remain metadata-only; scope is established by their trusted resolver and exact source identities.
+
+An explicit empty capability array is a valid deny-all scope. Missing scope is unavailable. Task registration and its floor projection must commit or roll back together, without an exported no-op bypass. Exact retries must verify or reconstruct the projection from validated durable metadata with deterministic provenance; no invented authority or historical timestamp is allowed.
+
+Use forward-only schema evolution. Preserve old ledger provenance as historical/unscoped rather than assigning it to a task by guess. Cache identity must cover every output-affecting identity, including capsule ID and dependency digest; use a versioned key rather than weakening payload identity checks. Resolve authority before every hit. Janitor removes only disposable cache entries in bounded project batches and never modifies execution authority.
+
+Acceptance requires two simultaneous plans and multiple tasks with isolated floors; exact replay and reconstruction; stale run/capsule and cross-project refusal; whole-transaction rollback; project overview with no selected task; cached/uncached byte parity and identity misses; and actual janitor deletion with active-entry preservation. Native host delivery is a separate ceiling: compilation cannot claim an adapter is connected when it is absent.
 
 ## 1. Deterministic context compiler and native token-economy law
 

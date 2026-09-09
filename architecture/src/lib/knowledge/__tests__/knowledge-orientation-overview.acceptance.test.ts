@@ -666,6 +666,8 @@ test('real PostgreSQL: task composition consumes project-scoped exact knowledge 
     const knowledgeClient = observedClient(pool);
     const projected = await composeMandatoryTaskProjection({
       projectId: lifecycleProjectId,
+      planId: `plan-${suffix}`, runId: `run-${suffix}`, bindingGeneration: 1,
+      capsuleDigest: 'c'.repeat(64),
       taskId,
       capsuleId: `capsule-${suffix}`,
       capsuleGeneration: 1,
@@ -707,6 +709,8 @@ test('real PostgreSQL: task composition consumes project-scoped exact knowledge 
     const disabledClient = observedClient(pool);
     const disabledOverview = await composeMandatoryTaskProjection({
       projectId: lifecycleProjectId,
+      planId: `plan-${suffix}`, runId: `run-${suffix}`, bindingGeneration: 1,
+      capsuleDigest: 'c'.repeat(64),
       taskId,
       capsuleId: `capsule-${suffix}`,
       capsuleGeneration: 1,

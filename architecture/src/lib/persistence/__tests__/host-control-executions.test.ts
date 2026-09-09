@@ -15,6 +15,8 @@ function client(rows: Array<Record<string, unknown>>, captured: Captured[] = [])
 
 const storedRow = {
   project_id: 'nous',
+  plan_id: 'plan-1',
+  run_id: 'run-1',
   task_id: 'task-1',
   execution_id: 'execution-1',
   parent_execution_id: null,
@@ -102,6 +104,8 @@ test('resolves a dispatched execution of the active submission as admitted canon
       executionId: 'execution-1',
       taskId: 'task-1',
       taskContextIdentity: {
+        planId: 'plan-1',
+        runId: 'run-1',
         capsuleId: 'capsule-task-1',
         capsuleDigest: 'a'.repeat(64),
         capsuleGeneration: 1,

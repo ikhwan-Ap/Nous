@@ -30,6 +30,7 @@ const EXPECTED_LANES: LifecycleWorkerLane[] = [
   'milestone',
   'retention',
   'payload_janitor',
+  'compiled_context_janitor',
   'graphify_schedule',
   'graphify_publication',
   'orientation_projection',

@@ -68,7 +68,7 @@ export type CanonicalExecutionResolverOptions = {
 const RESOLVE_SQL = `
   SELECT e.project_id, e.task_id, e.execution_id, e.parent_execution_id, e.state,
          e.capsule_id, e.capsule_digest, e.capsule_generation, e.dependency_digest,
-         e.generation
+         e.generation, e.plan_id, e.run_id
     FROM orchestration_executions e
     JOIN orchestration_submissions s
       ON s.project_id = e.project_id
@@ -145,7 +145,9 @@ export function createCanonicalExecutionResolver(
 
     const storedProjectId = typeof row.project_id === 'string' ? row.project_id : '';
     const taskId = typeof row.task_id === 'string' ? row.task_id : '';
-    if (!ID_RE.test(storedProjectId) || !ID_RE.test(taskId)) return unknown;
+    const planId = typeof row.plan_id === 'string' ? row.plan_id : '';
+    const runId = typeof row.run_id === 'string' ? row.run_id : '';
+    if (![storedProjectId, taskId, planId, runId].every((value) => ID_RE.test(value))) return unknown;
     if (storedProjectId !== projectId) return { found: false, reason: 'cross_project' };
 
     return {
@@ -156,6 +158,8 @@ export function createCanonicalExecutionResolver(
         executionId: validatedIdentity.executionId,
         taskId,
         taskContextIdentity: {
+          planId,
+          runId,
           capsuleId: validatedIdentity.capsuleId,
           capsuleDigest: validatedIdentity.capsuleDigest,
           capsuleGeneration: validatedIdentity.capsuleGeneration,

@@ -493,7 +493,7 @@ export function deriveOrientationContent(params: {
   const activePlan = plans.at(-1)?.plan;
 
   const tasks = Object.entries(projectionState.tasks ?? {}).sort(([a], [b]) => a.localeCompare(b));
-  const activeTaskEntry = tasks.find(([, item]) => item.status === 'started');
+  const activeTasks = tasks.filter(([, item]) => item.status === 'started');
   const blockedTasks = tasks.filter(([, item]) => item.status === 'blocked');
 
   for (const [taskId] of blockedTasks) {
@@ -513,20 +513,18 @@ export function deriveOrientationContent(params: {
     blockerCodes = [...rawBlockerCodes];
   }
 
-  if (activeTaskEntry) {
-    const [taskId, task] = activeTaskEntry;
-    authorityGeneration = Math.max(authorityGeneration, task.lastGeneration ?? 0);
-    activeTaskSummary = `Task ${taskId} (plan ${task.planId}@${task.planVersion})`;
+  if (activeTasks.length > 0) {
+    authorityGeneration = activeTasks.reduce((maximum, [, task]) => Math.max(maximum, task.lastGeneration ?? 0), 0);
+    activeTaskSummary = `${activeTasks.length} started task(s) across the project; no session task selected`;
     activeLane = 'execution';
     state = blockerCodes.length > 0 ? 'blocked' : 'active';
-    nextSafeAction = `continue task ${taskId} after revalidating live repository state`.slice(0, MAX_NEXT_SAFE_ACTION_CHARS);
+    nextSafeAction = 'select an admitted task in the host and revalidate its exact run and scope';
   } else if (activePlan) {
-    const planLastGen = plans.at(-1)?.lastGeneration ?? 0;
-    authorityGeneration = Math.max(authorityGeneration, planLastGen);
-    activePlanSummary = `Plan ${activePlan.planId}@${activePlan.planVersion}`;
+    authorityGeneration = plans.reduce((maximum, item) => Math.max(maximum, item.lastGeneration ?? 0), 0);
+    activePlanSummary = `${plans.length} active plan(s); no session plan selected`;
     activeLane = 'planning';
     state = blockerCodes.length > 0 ? 'blocked' : 'active';
-    nextSafeAction = `continue plan ${activePlan.planId} after revalidating live repository state`.slice(0, MAX_NEXT_SAFE_ACTION_CHARS);
+    nextSafeAction = 'select an admitted task in the host before requesting executable context';
   } else {
     state = blockerCodes.length > 0 ? 'blocked' : 'active';
   }
@@ -583,12 +581,9 @@ export function deriveOrientationContent(params: {
     '',
   ];
 
-  if (activePlanSummary) {
-    mdLines.push(`## Active Plan\n\n- ${activePlanSummary}\n`);
-  }
-  if (activeTaskSummary) {
-    mdLines.push(`## Active Task\n\n- ${activeTaskSummary}\n`);
-  }
+  mdLines.push('## Active work\n\n- No task selected for this session. Project activity below is navigation, not execution scope.\n');
+  if (activePlanSummary) mdLines.push(`- ${activePlanSummary}\n`);
+  if (activeTaskSummary) mdLines.push(`- ${activeTaskSummary}\n`);
 
   if (blockerCodes.length > 0) {
     mdLines.push('## Blockers\n');

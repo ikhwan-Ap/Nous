@@ -312,6 +312,69 @@ function digestFor(input: {
   return createHash('sha256').update(canonical, 'utf8').digest('hex');
 }
 
+/** Validate cached output against the current candidates without trusting cached
+ * accounting or repeating candidate selection. Reuses the frozen record laws. */
+export function validateTaskContextOutput(payload: string, input: TaskContextCompileInput): boolean {
+  try {
+    if (Buffer.byteLength(payload, 'utf8') > 262_144) return false;
+    const value = JSON.parse(payload) as CompiledTaskContext;
+    const keys = ['contractVersion','purpose','projectId','taskId','capsuleId','capsuleGeneration',
+      'dependencyDigest','sourceStateDigest','compilerVersion','rendererVersion','limits','records',
+      'capsuleDigest','bytes','chars','tokenCeiling','consideredCount','uniqueCount','selectedCount',
+      'droppedOptionalCount','droppedOptionalPriorities','droppedStaleCount','droppedUnavailableCount','droppedConflictedCount'];
+    if (!isPlainRecord(value) || !keysExactly(value, new Set(keys), keys.length)
+      || value.contractVersion !== TASK_CONTEXT_COMPILER_CONTRACT || value.purpose !== TASK_CONTEXT_PURPOSE
+      || value.compilerVersion !== TASK_CONTEXT_COMPILER_VERSION || value.rendererVersion !== TASK_CONTEXT_RENDERER_VERSION
+      || value.projectId !== input.projectId || value.taskId !== input.taskId || value.capsuleId !== input.capsuleId
+      || value.capsuleGeneration !== input.capsuleGeneration || value.dependencyDigest !== input.dependencyDigest
+      || value.sourceStateDigest !== input.sourceStateDigest) return false;
+    const limits = input.limits ?? { maxBytes: TASK_DEFAULT_MAX_BYTES, maxChars: TASK_DEFAULT_MAX_CHARS };
+    if (!isPlainRecord(value.limits) || !keysExactly(value.limits, LIMIT_KEYS, 2)
+      || value.limits.maxBytes !== limits.maxBytes || value.limits.maxChars !== limits.maxChars
+      || !isBoundedInteger(limits.maxBytes, TASK_MIN_MAX_BYTES, TASK_MAX_BYTES_CEILING)
+      || !isBoundedInteger(limits.maxChars, TASK_MIN_MAX_CHARS, TASK_MAX_CHARS_CEILING)
+      || !Array.isArray(value.records) || value.records.length > TASK_RECORD_MAX
+      || !Array.isArray(input.records) || input.records.length > TASK_RECORD_MAX) return false;
+    const candidates = input.records.map((record) => parseRecord(record, input.projectId));
+    if (candidates.some((record) => record === null)) return false;
+    const unique = mergeRecords(candidates as TaskRecordInput[]);
+    if (!unique) return false;
+    const selected = value.records.map((record) => parseRecord(record, input.projectId));
+    if (selected.some((record) => record === null)) return false;
+    const tuples = (records: readonly TaskRecordInput[]) => JSON.stringify(records.map((record) =>
+      TASK_RECORD_KEYS.map((key) => record[key])));
+    const selectedRecords = selected as TaskRecordInput[];
+    if (tuples(value.records) !== tuples(selectedRecords)) return false;
+    const priorities = value.droppedOptionalPriorities;
+    if (!Array.isArray(priorities) || priorities.length > TASK_OPTIONAL_DROP_ORDER.length
+      || JSON.stringify(priorities) !== JSON.stringify(TASK_OPTIONAL_DROP_ORDER.filter((p) => priorities.includes(p)))) return false;
+    const expectedSelected = unique.filter((record) => !priorities.includes(record.priority));
+    const dropped = unique.filter((record) => priorities.includes(record.priority));
+    if (tuples(selectedRecords) !== tuples(expectedSelected)
+      || value.consideredCount !== input.records.length || value.uniqueCount !== unique.length
+      || value.selectedCount !== selectedRecords.length || value.droppedOptionalCount !== dropped.length
+      || value.droppedStaleCount !== dropped.filter((r) => r.state === 'stale').length
+      || value.droppedUnavailableCount !== dropped.filter((r) => r.state === 'unavailable').length
+      || value.droppedConflictedCount !== dropped.filter((r) => r.state === 'conflicted').length) return false;
+    // The cached selection must follow the exact priority-drop prefix. Verify
+    // that each preceding tier was necessary, not merely within budget.
+    let retained = unique;
+    const actualDrops: TaskPriority[] = [];
+    for (const priority of TASK_OPTIONAL_DROP_ORDER) {
+      if (canonicalTaskRecordBytes(retained) <= limits.maxBytes && canonicalTaskRecordChars(retained) <= limits.maxChars) break;
+      if (retained.some((r) => r.priority === priority)) actualDrops.push(priority);
+      retained = retained.filter((r) => r.priority !== priority);
+    }
+    if (JSON.stringify(actualDrops) !== JSON.stringify(priorities)) return false;
+    // Revalidate only the selected P0 floor/canonical bytes, not the original
+    // candidate selection. This is verification work, never a cache compile.
+    const checked = compileTaskContext({ ...input, records: selectedRecords });
+    return checked.ok && checked.value.capsuleDigest === value.capsuleDigest
+      && checked.value.bytes === value.bytes && checked.value.chars === value.chars
+      && checked.value.tokenCeiling === value.tokenCeiling;
+  } catch { return false; }
+}
+
 export function compileTaskContext(input: unknown): TaskContextCompileResult {
   if (!isPlainRecord(input)) return incomplete('task context request must be a plain object');
   const inputKeys = safeOwnKeys(input);

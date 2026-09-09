@@ -1,4 +1,8 @@
 import { createHash } from 'node:crypto';
+import {
+  TASK_AUTHORITY_CLASSES, TASK_PRIORITIES, TASK_STATES,
+  type TaskAuthorityClass, type TaskPriority, type TaskState,
+} from './task-context-limits.js';
 
 /**
  * Content-addressed cache identity for compiled context.
@@ -19,7 +23,7 @@ import { createHash } from 'node:crypto';
  */
 
 /** Bumping this invalidates every previously derived key by construction. */
-export const COMPILED_CONTEXT_CACHE_KEY_SCHEMA_VERSION = 'compiled-context-cache-key/v1' as const;
+export const COMPILED_CONTEXT_CACHE_KEY_SCHEMA_VERSION = 'compiled-context-cache-key/v2' as const;
 
 /**
  * Exact ordered pre-image fields. Order is part of the contract: the canonical
@@ -31,6 +35,8 @@ export const COMPILED_CONTEXT_CACHE_KEY_FIELDS = Object.freeze([
   'bindingGeneration',
   'purpose',
   'scopeId',
+  'capsuleId',
+  'dependencyDigest',
   'capsuleGeneration',
   'sourceStateDigest',
   'compilerVersion',
@@ -77,9 +83,14 @@ const VERSION_LABEL = /^[A-Za-z0-9_.:/-]{1,64}$/;
 export const COMPILED_CONTEXT_LIMITS_PROFILE = /^[A-Za-z0-9_.:/-]{1,256}$/;
 
 export type CompiledContextManifestEntry = {
+  projectId: string;
   recordId: string;
   version: number;
   digest: string;
+  priority: TaskPriority;
+  authorityClass: TaskAuthorityClass;
+  state: TaskState;
+  maySupportPass?: false;
   inclusionReasons: readonly string[];
 };
 
@@ -88,6 +99,8 @@ export type CompiledContextCacheKeyInput = {
   bindingGeneration: number;
   purpose: CompiledContextCachePurpose;
   scopeId: string;
+  capsuleId: string;
+  dependencyDigest: string;
   capsuleGeneration: number;
   sourceStateDigest: string;
   manifest: readonly CompiledContextManifestEntry[];
@@ -134,8 +147,16 @@ function normalizeEntry(
     errors.push({ field, message: 'entry must be an object' });
     return null;
   }
-  const { recordId, version, digest, inclusionReasons } = raw;
+  const { projectId, recordId, version, digest, priority, authorityClass, state, maySupportPass, inclusionReasons } = raw;
   let failed = false;
+  if (typeof projectId !== 'string' || !IDENTIFIER.test(projectId)
+    || !(TASK_PRIORITIES as readonly unknown[]).includes(priority)
+    || !(TASK_AUTHORITY_CLASSES as readonly unknown[]).includes(authorityClass)
+    || !(TASK_STATES as readonly unknown[]).includes(state)
+    || (authorityClass === 'graphify_hint' ? priority !== 'P5' || maySupportPass !== false : maySupportPass !== undefined)) {
+    errors.push({ field, message: 'record project, priority, authority, state or pass boundary is invalid' });
+    failed = true;
+  }
 
   if (typeof recordId !== 'string' || !IDENTIFIER.test(recordId)) {
     errors.push({ field: `${field}.recordId`, message: 'recordId must be a bounded identifier' });
@@ -165,9 +186,14 @@ function normalizeEntry(
 
   if (failed) return null;
   return {
+    projectId: projectId as string,
     recordId: recordId as string,
     version: version as number,
     digest: digest as string,
+    priority: priority as TaskPriority,
+    authorityClass: authorityClass as TaskAuthorityClass,
+    state: state as TaskState,
+    ...(maySupportPass === false ? { maySupportPass: false as const } : {}),
     inclusionReasons: [...(inclusionReasons as string[])].sort(),
   };
 }
@@ -176,10 +202,15 @@ function compareEntries(
   left: CompiledContextManifestEntry,
   right: CompiledContextManifestEntry,
 ): number {
-  if (left.recordId !== right.recordId) return left.recordId < right.recordId ? -1 : 1;
-  if (left.version !== right.version) return left.version - right.version;
-  if (left.digest !== right.digest) return left.digest < right.digest ? -1 : 1;
-  return 0;
+  const a = JSON.stringify(manifestTuple(left));
+  const b = JSON.stringify(manifestTuple(right));
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function manifestTuple(entry: CompiledContextManifestEntry): unknown[] {
+  return [entry.projectId, entry.recordId, entry.version, entry.digest,
+    entry.priority, entry.authorityClass, entry.state, entry.maySupportPass ?? null,
+    [...entry.inclusionReasons]];
 }
 
 export function deriveCompiledContextCacheKey(
@@ -195,6 +226,8 @@ export function deriveCompiledContextCacheKey(
     bindingGeneration,
     purpose,
     scopeId,
+    capsuleId,
+    dependencyDigest,
     capsuleGeneration,
     sourceStateDigest,
     manifest,
@@ -217,6 +250,12 @@ export function deriveCompiledContextCacheKey(
   }
   if (typeof scopeId !== 'string' || !IDENTIFIER.test(scopeId)) {
     errors.push({ field: 'scopeId', message: 'scopeId must be a bounded identifier' });
+  }
+  if (typeof capsuleId !== 'string' || !IDENTIFIER.test(capsuleId)) {
+    errors.push({ field: 'capsuleId', message: 'capsuleId must be a bounded identifier' });
+  }
+  if (typeof dependencyDigest !== 'string' || !LOWERCASE_SHA256.test(dependencyDigest)) {
+    errors.push({ field: 'dependencyDigest', message: 'dependencyDigest must be lowercase sha256 hex' });
   }
   if (!isGeneration(capsuleGeneration)) {
     errors.push({ field: 'capsuleGeneration', message: 'capsuleGeneration must be a non-negative integer' });
@@ -254,14 +293,9 @@ export function deriveCompiledContextCacheKey(
     if (entries.length === manifest.length) {
       // Sort a COPY: the caller's array is an input, never a scratch buffer.
       normalized = [...entries].sort(compareEntries);
-      for (let index = 1; index < normalized.length; index += 1) {
-        if (compareEntries(normalized[index - 1]!, normalized[index]!) === 0) {
-          errors.push({
-            field: 'manifest',
-            message: `duplicate selected identity ${normalized[index]!.recordId}`,
-          });
-          break;
-        }
+      // Preserve repeated candidates: their count affects compiler accounting.
+      if (normalized.some((entry) => entry.projectId !== projectId)) {
+        errors.push({ field: 'manifest', message: 'candidate project must match cache project' });
       }
     }
   }
@@ -274,17 +308,14 @@ export function deriveCompiledContextCacheKey(
     bindingGeneration,
     purpose,
     scopeId,
+    capsuleId,
+    dependencyDigest,
     capsuleGeneration,
     sourceStateDigest,
     compilerVersion,
     rendererVersion,
     limitsProfile,
-    manifest: normalized.map((entry) => [
-      entry.recordId,
-      entry.version,
-      entry.digest,
-      [...entry.inclusionReasons],
-    ]),
+    manifest: normalized.map(manifestTuple),
   };
 
   // Positional array of independently JSON-framed fields. Framing each field

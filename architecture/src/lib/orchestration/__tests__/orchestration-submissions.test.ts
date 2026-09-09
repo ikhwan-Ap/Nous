@@ -12,13 +12,41 @@ import {
   acquireCoordinatorLease,
   createAppendSubmissionEventsAtomically,
   createResolveActiveSubmission,
-  registerActiveSubmission,
+  registerActiveSubmission as registerSubmission,
   releaseCoordinatorLease,
   renewCoordinatorLease,
   toSubmissionRecord,
   validateStoredExecutionIdentity,
   validateStoredOrchestrationAuthority,
 } from '../../persistence/orchestration-submissions.js';
+
+// SQL fixture for the floor tables shared by registration tests. The production
+// registration function still derives, validates and writes every attestation.
+async function registerActiveSubmission(
+  input: Parameters<typeof registerSubmission>[0],
+  opts: Parameters<typeof registerSubmission>[1] = {},
+) {
+  if (!opts?.client) return registerSubmission(input, opts);
+  const inner = opts.client;
+  let sequence = 0;
+  return registerSubmission(input, { ...opts, client: {
+    async query(sql: string, params: unknown[] = []) {
+      if (sql.includes('mandatory_context_project_locks')) {
+        return { rows: sql.startsWith('SELECT') ? [{ project_id: params[0] }] : [] };
+      }
+      if (sql.includes('task_mandatory_context_')) {
+        return { rows: sql.includes('RETURNING event_sequence') ? [{ event_sequence: String(++sequence) }] : [] };
+      }
+      const result = await inner.query(sql, params);
+      if (sql.includes('FROM orchestration_submissions') || sql.includes('INSERT INTO orchestration_submissions')) {
+        return { ...result, rows: result.rows.map((row) => ({
+          ...row, created_at: row.created_at ?? '2026-08-16T12:00:00.000Z',
+        })) };
+      }
+      return result;
+    },
+  } });
+}
 
 function plan(prompt = 'Implement the bounded task.'): OrchestrationPlan {
   return {

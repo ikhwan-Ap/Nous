@@ -173,6 +173,10 @@ export const APPLIED_SCHEMA_MANIFEST: {
     'mandatory_context_events',
     'mandatory_context_heads',
     'mandatory_context_project_locks',
+    'task_mandatory_context_events',
+    'task_mandatory_context_heads',
+    // Active cache writer/reader and one-shot janitor require the v2 successor.
+    'compiled_context_cache_v2_entries',
   ],
   columns: [
     // Added by 2026-06-25_artifact_registry_fk_fix.sql (ADD COLUMN IF NOT EXISTS);

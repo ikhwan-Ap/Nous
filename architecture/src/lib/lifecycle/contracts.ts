@@ -63,7 +63,7 @@ const PAYLOAD_MAX_BYTES = 10 * 1024;
 const PAYLOAD_MAX_DEPTH = 100;
 const POINTER_URI_MAX_CHARS = 2048;
 const ORCHESTRATION_PROMPT_MAX_BYTES = 32 * 1024;
-const ORCHESTRATION_TASK_MAX_COUNT = 100;
+export const ORCHESTRATION_TASK_MAX_COUNT = 100;
 export const PAYLOAD_CYCLE = Symbol('lifecycle-contract-cycle');
 export const PAYLOAD_TOO_DEEP = Symbol('lifecycle-contract-depth');
 
@@ -571,6 +571,9 @@ export type CanonicalHostExecution = {
   executionId: string;
   taskId: string;
   taskContextIdentity?: {
+    /** Durable scope; absent legacy identities cannot compile task context. */
+    planId?: string;
+    runId?: string;
     capsuleId: string;
     capsuleDigest: string;
     capsuleGeneration: number;

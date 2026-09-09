@@ -458,7 +458,10 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
   // is not capped at a per-pass quantity, which would cap the total reachable
   // radius and pin the cursor forever on a legitimately wide graph.
   assert.ok(
-    APPLIED_SCHEMA_MANIFEST.tables.length <= 38,
+    // Scoped event/head successors are FK-bound to admitted executions and
+    // independently required by registration and task-context resolution.
+    // V2 cache is now written/read by the composer and swept by its own lane.
+    APPLIED_SCHEMA_MANIFEST.tables.length <= 41,
     `manifest grew to ${APPLIED_SCHEMA_MANIFEST.tables.length}; justify the migration-created claim before raising the cap`,
   );
   // These tables are migration-created and transaction-critical; naming them
@@ -481,6 +484,9 @@ test('applied-schema manifest names lifecycle authority objects only', () => {
     'mandatory_context_events',
     'mandatory_context_heads',
     'mandatory_context_project_locks',
+    'task_mandatory_context_events',
+    'task_mandatory_context_heads',
+    'compiled_context_cache_v2_entries',
   ]) {
     assert.ok(APPLIED_SCHEMA_MANIFEST.tables.includes(table), table);
   }

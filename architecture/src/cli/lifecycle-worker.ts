@@ -21,9 +21,9 @@ import { projectPendingKnowledgeEligibility } from '../lib/knowledge/eligible-wo
 import { projectPendingKnowledgeFreshness } from '../lib/knowledge/reconciliation-worker.js';
 import { projectPendingKnowledgePublications } from '../lib/knowledge/publication-bridge-worker.js';
 import { resolveOrientationKnowledgeOverview } from '../lib/knowledge/orientation-overview.js';
-import { composeMandatoryOrientationProjection } from '../lib/context/mandatory-orientation-projection.js';
 import { projectRoot } from '../lib/core/domain.js';
 import { normalizeProjectSlug } from '../lib/persistence/project-ensure.js';
+import { runCompiledContextCacheJanitor } from '../lib/context/compiled-context-cache-retention-store.js';
 
 export type LifecycleWorkerLane =
   | 'projection'
@@ -32,6 +32,7 @@ export type LifecycleWorkerLane =
   | 'milestone'
   | 'retention'
   | 'payload_janitor'
+  | 'compiled_context_janitor'
   | 'graphify_schedule'
   | 'graphify_publication'
   | 'main_resume'
@@ -63,6 +64,7 @@ export type LifecycleWorkerDeps = {
   projectMilestones: typeof projectPendingMilestones;
   projectRetention: typeof projectPendingRetention;
   projectPayloadJanitor: typeof projectPendingPayloadDeletion;
+  projectCompiledContextJanitor: typeof runCompiledContextCacheJanitor;
   projectGraphifySchedule: typeof projectPendingGraphifySchedule;
   projectGraphifyPublication: typeof publishPreparedGraphify;
   projectMainResume: typeof projectPendingMainResume;
@@ -82,16 +84,6 @@ export type LifecycleWorkerDeps = {
    * exactly today's behavior.
    */
   resolveKnowledgeOverview: typeof resolveOrientationKnowledgeOverview;
-  /**
-   * K5. Compiles the mandatory orientation the projection worker publishes.
-   *
-   * Injected for the same reasons the K4 resolver is: the lane stays testable
-   * without a ledger fixture, and the worker never imports the context
-   * compilation graph into its own decision path. It is default-off inside the
-   * composer itself, so an unconfigured deployment gets exactly today's
-   * behavior and issues zero mandatory-context statements.
-   */
-  composeMandatoryOrientation: typeof composeMandatoryOrientationProjection;
 };
 
 type LifecycleWorkerLaneResult = {
@@ -121,6 +113,7 @@ const DEFAULT_DEPS: LifecycleWorkerDeps = {
   projectMilestones: projectPendingMilestones,
   projectRetention: projectPendingRetention,
   projectPayloadJanitor: projectPendingPayloadDeletion,
+  projectCompiledContextJanitor: runCompiledContextCacheJanitor,
   projectGraphifySchedule: projectPendingGraphifySchedule,
   projectGraphifyPublication: publishPreparedGraphify,
   projectMainResume: projectPendingMainResume,
@@ -131,7 +124,6 @@ const DEFAULT_DEPS: LifecycleWorkerDeps = {
   projectKnowledgePublication: projectPendingKnowledgePublications,
   projectKnowledgeReconciliation: projectPendingKnowledgeFreshness,
   resolveKnowledgeOverview: resolveOrientationKnowledgeOverview,
-  composeMandatoryOrientation: composeMandatoryOrientationProjection,
 };
 export const LANES: LifecycleWorkerLane[] = [
   'projection',
@@ -140,6 +132,7 @@ export const LANES: LifecycleWorkerLane[] = [
   'milestone',
   'retention',
   'payload_janitor',
+  'compiled_context_janitor',
   'graphify_schedule',
   'graphify_publication',
   'orientation_projection',
@@ -276,6 +269,15 @@ const LANE_HANDLERS: Record<LifecycleWorkerLane, LaneHandler> = {
       workUnits: result.ok ? result.payloadsDeleted + result.payloadsAlreadyAbsent : 0,
     };
   },
+  compiled_context_janitor: async (deps, input) => {
+    const result = await deps.projectCompiledContextJanitor({ projectId: input.projectId,
+      databaseUrl: input.databaseUrl, limit: input.limit });
+    return { lane: 'compiled_context_janitor',
+      status: !result.ok ? 'failed' : result.truncated ? 'degraded' : 'ok',
+      workUnits: result.ok ? result.deleted : 0,
+      ...(result.ok && result.truncated ? { halted: true } : {}),
+    };
+  },
   graphify_schedule: async (deps, input) => {
     if (!ID_RE.test(input.projectId)) {
       return { lane: 'graphify_schedule', status: 'failed', workUnits: 0 };
@@ -342,32 +344,10 @@ const LANE_HANDLERS: Record<LifecycleWorkerLane, LaneHandler> = {
     } catch {
       resolvedOverview = null;
     }
-    // K5. Compiled AFTER the overview, because the composer maps that
-    // already-resolved overview into the P2 tier; composing first would
-    // silently drop the whole tier the lane just paid to resolve.
-    //
-    // NOT fail-soft, and deliberately unlike the overview above. The
-    // mandatory floor is the position a reader orients FROM — an active
-    // task, its acceptance, its scope, its stop condition. A lane that
-    // degraded a refusal to `null` would publish an orientation whose
-    // mandatory contract had silently vanished, which is exactly the
-    // truncated contract the ladder exists to prevent. So `false` fails the
-    // lane and `projectOrientation` is never reached.
-    let mandatoryOrientation: unknown = null;
-    try {
-      const composed = await deps.composeMandatoryOrientation({
-        projectId: input.projectId,
-        databaseUrl: input.databaseUrl,
-      }, {
-        knowledgeOverview: resolvedOverview?.overview,
-      });
-      if (composed === false) {
-        return { lane: 'orientation_projection', status: 'failed', workUnits: 0 };
-      }
-      mandatoryOrientation = composed;
-    } catch {
-      return { lane: 'orientation_projection', status: 'failed', workUnits: 0 };
-    }
+    // This lane is project navigation, not a host-selected execution. Task
+    // composition resolves its own exact run/task floor at host admission.
+    // Never consult the legacy project-wide ledger to select a task implicitly.
+    const mandatoryOrientation = null;
     const result = await deps.projectOrientation({
       projectId: input.projectId,
       registeredProjectSlug: input.registeredProjectSlug,

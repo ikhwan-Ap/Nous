@@ -56,6 +56,13 @@ test('deletes only bounded keys under an exact parameterized project fence', asy
   assert.deepEqual(calls[0]!.params, ['project-1', [KEY_A, KEY_B]]);
 });
 
+test('v2 deletion uses only the closed successor table', async () => {
+  const { client, calls } = fakeClient({ rows: [{ cache_key: KEY_A }], rowCount: 1 });
+  const result = await executeCompiledContextCacheRetention(input({ cacheKeys: [KEY_A] }), { client, version: 'v2' } as never);
+  assert.ok(result.ok);
+  assert.match(calls[0].sql, /^DELETE FROM public\.compiled_context_cache_v2_entries/);
+});
+
 test('an already-absent disposable row is an idempotent success', async () => {
   const { client } = fakeClient({ rows: [], rowCount: 0 });
   const result = await executeCompiledContextCacheRetention(

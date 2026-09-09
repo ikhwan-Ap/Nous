@@ -25,6 +25,10 @@ function entry(
   overrides: Partial<CompiledContextManifestEntry> = {},
 ): CompiledContextManifestEntry {
   return {
+    projectId: 'project-1',
+    priority: 'P0',
+    authorityClass: 'lifecycle_state',
+    state: 'current',
     recordId: 'record-1',
     version: 1,
     digest: HEX_A,
@@ -41,9 +45,11 @@ function input(
     bindingGeneration: 1,
     purpose: 'task',
     scopeId: 'task-1',
+    capsuleId: 'capsule-1',
+    dependencyDigest: HEX_A,
     capsuleGeneration: 1,
     sourceStateDigest: SOURCE_B,
-    manifest: [entry()],
+    manifest: [entry({ projectId: overrides.projectId ?? 'project-1' })],
     compilerVersion: '1',
     rendererVersion: '1',
     limitsProfile: 'task:100000:100000',
@@ -56,6 +62,17 @@ function keyOf(overrides: Partial<CompiledContextCacheKeyInput> = {}): string {
   assert.equal(result.ok, true, JSON.stringify(result));
   return result.ok ? result.value.key : '';
 }
+
+test('task cache keys include capsule identity and dependency identity', () => {
+  const base = { ...input(), capsuleId: 'capsule-1', dependencyDigest: HEX_A };
+  const derived = deriveCompiledContextCacheKey(base);
+  const capsuleChanged = deriveCompiledContextCacheKey({ ...base, capsuleId: 'capsule-2' });
+  const dependencyChanged = deriveCompiledContextCacheKey({ ...base, dependencyDigest: HEX_B });
+  assert.ok(derived.ok && capsuleChanged.ok && dependencyChanged.ok);
+  assert.notEqual(derived.value.key, capsuleChanged.value.key);
+  assert.notEqual(derived.value.key, dependencyChanged.value.key);
+  assert.equal(derived.value.schemaVersion, 'compiled-context-cache-key/v2');
+});
 
 test('the derived key is lowercase full sha256 hex', () => {
   const key = keyOf();
@@ -72,6 +89,8 @@ test('the key field list is frozen, closed, and covers every spec-named authorit
       'bindingGeneration',
       'purpose',
       'scopeId',
+      'capsuleId',
+      'dependencyDigest',
       'capsuleGeneration',
       'sourceStateDigest',
       'compilerVersion',
@@ -185,11 +204,8 @@ test('malformed identity input is refused rather than keyed', () => {
   }
 });
 
-test('duplicate manifest identities are refused so one record cannot be double-counted', () => {
-  const result = deriveCompiledContextCacheKey(
-    input({ manifest: [entry(), entry()] }),
-  );
-  assert.equal(result.ok, false);
+test('duplicate candidate identities remain counted in the key', () => {
+  assert.notEqual(keyOf({ manifest: [entry(), entry()] }), keyOf({ manifest: [entry()] }));
 });
 
 test('manifest and reason ceilings are bounded and enforced', () => {
