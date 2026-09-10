@@ -18,6 +18,9 @@ cloudflared.out
 config.yaml
 auth.json
 auth.lock
+# Native desktop rendezvous contains a generated local bearer credential.
+host-endpoint.json
+host-endpoint.json.*.tmp
 *.token
 *.key
 *.pem

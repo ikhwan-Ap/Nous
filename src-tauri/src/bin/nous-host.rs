@@ -6,20 +6,18 @@
 //!
 //! What this binary deliberately does NOT do yet:
 //!
-//! - Resolve canonical admission. That requires the trusted TypeScript bridge,
-//!   which is separate work; until it exists, `start` is refused with
-//!   `authority_unavailable` rather than launching something unadmitted.
-//! - Deliver K5 compiled context.
+//! - Deliver K5 compiled context. Admission now uses the local user-directory
+//!   handoff and TypeScript resolver. Missing handoff refuses authority;
+//!   mandatory V2 context refuses until its native delivery path is wired.
 //!
 //! Both are refusals, not stubs that pretend to succeed. A host that launched
 //! a process while claiming admission it never resolved would be lying in the
 //! exact way the contract exists to prevent.
 
-use nous_local_host::contract::{
-    HostControlIdentity, Operation, Refusal, Request, Response, Status,
-};
+use nous_local_host::contract::{Operation, Refusal, Request, Response, Status};
 use nous_local_host::discovery::{resolve_from_path, DiscoveryError};
-use nous_local_host::host::{AdmissionAuthority, Host};
+use nous_local_host::endpoint::LocalAdmissionAuthority;
+use nous_local_host::host::Host;
 use nous_local_host::ipc::{allows_navigation, dispatch, CallerContext};
 use nous_local_host::pty::PtyTransport;
 use nous_local_host::supervisor::{Emission, Supervisor};
@@ -37,23 +35,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(30);
 
 /// Bound on waiting for owned processes to be reaped at application exit.
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(10);
-
-/// Admission that refuses everything, honestly.
-///
-/// The real implementation resolves canonical task/run/plan identity through
-/// the trusted TypeScript boundary. Until that bridge is built, refusing is the
-/// correct behaviour: the alternative is spawning a CLI for work no lifecycle
-/// authority admitted.
-struct UnavailableAuthority;
-
-impl AdmissionAuthority for UnavailableAuthority {
-    fn resolve_start(&mut self, _: &HostControlIdentity) -> Result<(), Refusal> {
-        Err(Refusal::AuthorityUnavailable)
-    }
-    fn resolve_resume(&mut self, _: &HostControlIdentity) -> Result<String, Refusal> {
-        Err(Refusal::AuthorityUnavailable)
-    }
-}
 
 struct HostState {
     host: Mutex<Host>,
@@ -99,7 +80,7 @@ fn host_control(
         &caller,
         &mut host,
         &request,
-        &mut UnavailableAuthority,
+        &mut LocalAdmissionAuthority::default(),
         &mut *transport,
     );
 

@@ -130,13 +130,22 @@ impl HttpAdmissionAuthority {
 
     fn ask(&self, path: &str, identity: &HostControlIdentity) -> Result<Answer, Refusal> {
         let body = request_body(identity);
-        let raw = self.exchange(path, &body)?;
+        if identity.session_id.is_empty()
+            || identity.session_id.len() > 160
+            || !identity
+                .session_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+        {
+            return Err(Refusal::IdentityMismatch);
+        }
+        let raw = self.exchange(path, &body, &identity.session_id)?;
         parse_response(&raw)
     }
 
     /// One request, one response, one connection. No pooling: a reused socket
     /// would outlive the host epoch it was authorized under.
-    fn exchange(&self, path: &str, body: &str) -> Result<Vec<u8>, Refusal> {
+    fn exchange(&self, path: &str, body: &str, session: &str) -> Result<Vec<u8>, Refusal> {
         let started = Instant::now();
         let mut stream = TcpStream::connect_timeout(&self.endpoint.address, STEP_DEADLINE)
             .map_err(|_| Refusal::AuthorityUnavailable)?;
@@ -151,6 +160,7 @@ impl HttpAdmissionAuthority {
             "POST {path} HTTP/1.1\r\n\
              Host: {host}\r\n\
              Authorization: Bearer {token}\r\n\
+             X-Nous-Session: {session}\r\n\
              Content-Type: application/json\r\n\
              Content-Length: {len}\r\n\
              Connection: close\r\n\
@@ -488,9 +498,41 @@ mod tests {
         let seen = responder.handle.join().expect("responder thread");
         assert!(seen.starts_with("POST /api/host-control/admission/start HTTP/1.1"));
         assert!(seen.contains("Authorization: Bearer test-token"));
+        assert!(seen.contains("X-Nous-Session: s1\r\n"));
         assert!(seen.contains(r#""projectId":"nous""#));
         assert!(seen.contains(r#""executionId":"e1""#));
         assert!(seen.contains(r#""contractVersion":"nous_local_host/v1""#));
+    }
+
+    #[test]
+    fn session_header_uses_the_canonical_160_character_bound() {
+        let responder = respond_with(Box::leak(
+            ok_body(r#"{"contractVersion":"nous_local_host/v1","status":"admitted"}"#)
+                .into_boxed_str(),
+        ));
+        let mut id = identity();
+        id.session_id = "s".repeat(160);
+        let outcome = authority_for(responder.address).resolve_start(&id);
+        if outcome.is_err() {
+            // Release the fixture accept even when validation refuses before IO.
+            let _ = TcpStream::connect(responder.address);
+        }
+        let _ = responder.handle.join();
+        assert_eq!(outcome, Ok(()));
+    }
+
+    #[test]
+    fn an_invalid_session_header_is_refused_before_connecting() {
+        let mut authority = authority_for("127.0.0.1:1".parse().unwrap());
+        for session in [
+            "\r\nInjected: yes".to_owned(),
+            "s".repeat(161),
+            "".to_owned(),
+        ] {
+            let mut id = identity();
+            id.session_id = session;
+            assert_eq!(authority.resolve_start(&id), Err(Refusal::IdentityMismatch));
+        }
     }
 
     #[test]

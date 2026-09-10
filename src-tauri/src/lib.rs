@@ -27,6 +27,7 @@ pub mod admission;
 pub mod bridge;
 pub mod contract;
 pub mod discovery;
+pub mod endpoint;
 pub mod host;
 pub mod ipc;
 pub mod ledger;

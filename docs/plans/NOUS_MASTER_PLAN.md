@@ -832,6 +832,93 @@ host reads it, retire when admission moves to an OS keystore or an inherited
 launch channel. closure: source and tests only. invalidatedBy: a change to the
 session-token scheme, or Tauri taking over launching the server.
 
+### Local admission bootstrap — the caller, and two corrected premises
+
+Base `211459ea95d94c7589c6dc3f0cb50cf4b0f06af6`. New paths:
+`architecture/src/lib/integrations/host-endpoint-startup.ts`,
+`architecture/src/routes/native-admission-routes.ts`,
+`scripts/acceptance/native-admission-fixture.ts`, `src-tauri/src/endpoint.rs`,
+three new test files and one new guard. Modified: `architecture/src/server.ts`,
+`host-endpoint-handoff.ts` and its test, `host-control-registration.test.ts`,
+`src-tauri/src/bridge.rs`, `src-tauri/src/bin/nous-host.rs`, `src-tauri/src/lib.rs`,
+`.gitignore`.
+
+**Two premises in the receipt above were wrong, and a read-only audit before
+writing code is what caught them.** First: the frozen Rust contract does not
+POST to `/api/host-control/start`. `bridge.rs` targets
+`/api/host-control/admission/start` and `/admission/resume` — paths with **no
+TypeScript producer at all** — and expects `{contractVersion, status:
+'admitted'|'refused', reason?, sessionRef?}`, a response vocabulary that
+likewise had no producer. Second: the bridge authenticated with `Authorization:
+Bearer` only, so "the credential header is the existing `x-nous-session`"
+conflated two orthogonal things. They are not interchangeable: **the bearer
+authenticates the native host process; `x-nous-session` selects which
+server-owned session scope the request lands in.** The correct fix was to build
+the missing TypeScript producer, not to bend the frozen Rust contract to an
+endpoint that answers a different shape.
+
+`routeNativeAdmission` is that producer. It adds no authority of its own: it
+reuses `resolveAdmittedStartExecution` and `buildClaudeStartIntent`, and the
+server now hoists **one** `composeTaskContext` shared by the native route and
+`createHostControlService`, so the two paths cannot drift into disagreeing
+about context. Server-owned scope is compared before any lookup runs, so a
+foreign session is refused without touching the ledger. Envelope violations
+(anything but the exact four keys, or an id outside `ID_RE`) never reach
+authority.
+
+`attachHostEndpoint` generates 32 random bytes per server run and publishes
+the handoff **only after a successful loopback listen** — a `0.0.0.0` listener
+never publishes — removing it on close and on process exit. Removal is
+owner-token-gated: a stale instance's cleanup cannot delete a newer server's
+handoff. Restart rotates the credential, and `LocalAdmissionAuthority` re-reads
+the file on every admission attempt rather than caching it, so rotation is
+picked up without restarting the host.
+
+The cross-language test is the part worth citing: `endpoint.rs` spawns Node
+running the real `routeNativeAdmission` over a real loopback socket and asserts
+`resolve_start == Ok(())`, `resolve_resume == Err(ResumeUnavailable)`, a foreign
+session `Err(NotAdmitted)`, and that the handoff file is gone after the fixture
+exits. It exercises the actual route code, not a Rust-side mock of it.
+
+Secrets and Git: `host-endpoint.json` and `host-endpoint.json.*.tmp` are
+gitignored, verified by `git check-ignore -v` resolving both to `.gitignore:22`
+and `:23` from repository root and from a nested directory. The token is never
+logged, never printed by the fixture, and redacted from `BridgeEndpoint`'s
+`Debug`.
+
+Review returned CLEAN after one correction: its Critical finding ("the bridge
+never sends `x-nous-session`") rested on a read that predated the edit, and it
+retracted against `bridge.rs:163`.
+
+Verification: Rust 141 lib tests + 9 integration pass, `fmt --check` clean,
+`clippy --all-targets -D warnings` exit 0. TypeScript full suite 4,804 tests /
+0 failed / 216 skipped; typecheck, build and security audit clean (one
+pre-existing low advisory). One earlier full run failed a single unrelated
+browser test (`compact/dark: each route is reachable from the rail`) under
+parallel load; it passed 36/36 in isolation and the re-run exited 0. That is
+the known browser-suite race already recorded in this plan, not a regression
+from this wave.
+
+Ceilings, explicitly. **Start is admitted only for a canonical admitted
+execution whose intent is `schemaVersion '1'`.** A `'2'` intent — compiled K5
+context — is refused `context_incomplete`, because the native transport cannot
+carry those bytes yet and silently stripping context would be worse than
+refusing. **Resume is refused `resume_unavailable` in every case**; no native
+resume mapping exists anywhere in the stack, and the adapter still hardcodes
+rejection. **There is no end-to-end proof against the production server and
+PostgreSQL** — the cross-language test used a stub resolver, so what is proven
+is the wire and the refusal vocabulary, not a real admitted launch. The pane
+still hardcodes `startCapable`/`admitted` false, so nothing in the UI can reach
+this yet.
+
+reuseDecision: create the native route and the startup publisher; reuse
+admission authority, the intent compiler, the context composer, and the handoff
+module unchanged. assetLifecycle: server owns publication and the bearer, Rust
+owns reading, retire when V2 transport or an OS keystore replaces the file.
+closure: source, tests, and one disposable acceptance fixture; no runtime
+residue. invalidatedBy: a change to `ID_RE`, to the frozen refusal vocabulary,
+or to who owns session scope.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

@@ -7,6 +7,7 @@ import {
   handoffPath,
   readHostEndpointHandoff,
   writeHostEndpointHandoff,
+  removeHostEndpointHandoff,
 } from '../host-endpoint-handoff.js';
 
 function scratch(): string {
@@ -100,7 +101,52 @@ describe('writeHostEndpointHandoff', () => {
   });
 });
 
+describe('removeHostEndpointHandoff', () => {
+  test('shutdown removes only its own published credential', () => {
+    const dir = scratch();
+    try {
+      writeHostEndpointHandoff({ bind: '127.0.0.1', port: 4500, token: 'owner' }, dir);
+      assert.equal(removeHostEndpointHandoff('other', dir), false);
+      assert.equal(readHostEndpointHandoff(dir)?.token, 'owner');
+      assert.equal(removeHostEndpointHandoff('owner', dir), true);
+      assert.equal(readHostEndpointHandoff(dir), null);
+      assert.equal(removeHostEndpointHandoff('owner', dir), false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('shutdown preserves a replacement handoff and malformed unknown content', () => {
+    const dir = scratch();
+    try {
+      writeHostEndpointHandoff({ bind: '127.0.0.1', port: 4500, token: 'new-owner' }, dir);
+      assert.equal(removeHostEndpointHandoff('old-owner', dir), false);
+      writeFileSync(handoffPath(dir), 'unrelated-content');
+      assert.equal(removeHostEndpointHandoff('old-owner', dir), false);
+      assert.equal(readFileSync(handoffPath(dir), 'utf8'), 'unrelated-content');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
 describe('readHostEndpointHandoff', () => {
+  test('header-breaking tokens are refused on write and read', () => {
+    const dir = scratch();
+    try {
+      mkdirSync(join(dir, 'nous'), { recursive: true });
+      for (const token of ['bad\r\nheader', 'with space', 'x'.repeat(513)]) {
+        assert.throws(() => writeHostEndpointHandoff({ bind: '127.0.0.1', port: 4500, token }, dir), /token/);
+        writeFileSync(handoffPath(dir), JSON.stringify({ bind: '127.0.0.1', port: 4500, token }));
+        assert.equal(readHostEndpointHandoff(dir), null);
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('an oversized handoff is not consumed', () => {
+    const dir = scratch();
+    try {
+      mkdirSync(join(dir, 'nous'), { recursive: true });
+      writeFileSync(handoffPath(dir), JSON.stringify({ bind: '127.0.0.1', port: 4500, token: 'ok', padding: 'x'.repeat(4096) }));
+      assert.equal(readHostEndpointHandoff(dir), null);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   test('an absent handoff reads as null, not as an error', () => {
     // No handoff means the host has not started. That is an ordinary state at
     // boot, not a failure worth throwing over.

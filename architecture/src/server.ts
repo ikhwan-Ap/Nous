@@ -37,7 +37,9 @@ import { routeProjectImport } from './routes/project-import-routes.js';
 import { routeEvents } from './routes/events-routes.js';
 import { routeLifecycle } from './routes/lifecycle-routes.js';
 import { routeHostControl } from './routes/host-control-routes.js';
-import { createHostControlService } from './lib/integrations/host-control-adapter.js';
+import { createHostControlService, type HostControlServiceOptions } from './lib/integrations/host-control-adapter.js';
+import { attachHostEndpoint, isNativeAdmissionPath } from './lib/integrations/host-endpoint-startup.js';
+import { routeNativeAdmission } from './routes/native-admission-routes.js';
 import { createCanonicalExecutionResolver } from './lib/persistence/host-control-executions.js';
 import { composeMandatoryTaskProjection } from './lib/context/mandatory-task-projection.js';
 import { createPostgresCompiledContextCache } from './lib/context/compiled-context-cache.js';
@@ -377,7 +379,10 @@ const server = createServer((req, res) => {
     return;
   }
   if (requiresProtection(req.url)) {
-    if (!authorized(req)) {
+    const requestAuthorized = isNativeAdmissionPath(req.url)
+      ? req.headers.origin === undefined && nativeEndpoint.authorized(req.url, req.headers.authorization)
+      : authorized(req);
+    if (!requestAuthorized) {
       res.writeHead(401, corsHeaders(req, { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer realm="nous-v2"' }));
       res.end(JSON.stringify({ error: { message: 'unauthorized', type: 'invalid_request_error' } }));
       return;
@@ -492,16 +497,7 @@ const server = createServer((req, res) => {
       sessionId: sessionToken,
       databaseUrl: env.NOUS_DATABASE_URL,
     });
-    if (await routeHostControl(req, res, {
-      allowedOrigins: ALLOWED_ORIGINS,
-      maxBodyBytes: MAX_BODY_BYTES,
-      activeProjectId: activeProjectId ?? '',
-      activeSessionId: sessionToken,
-      resolveCanonicalExecution,
-      appendHostEvent: (event) => appendNousEvent(event, { databaseUrl: env.NOUS_DATABASE_URL }),
-      service: createHostControlService({
-        resolveCanonicalExecution,
-        composeTaskContext: (execution) => composeMandatoryTaskProjection({
+    const composeTaskContext: NonNullable<HostControlServiceOptions['composeTaskContext']> = (execution) => composeMandatoryTaskProjection({
           projectId: execution.projectId,
           planId: execution.taskContextIdentity?.planId ?? '',
           runId: execution.taskContextIdentity?.runId ?? '',
@@ -517,8 +513,22 @@ const server = createServer((req, res) => {
           registeredProjectSlug: requestProject,
           resolveKnowledgeOverview: (input) =>
             resolveOrientationKnowledgeOverview(input, { env: process.env }),
-        }),
-      }),
+        });
+    if (await routeNativeAdmission(req, res, {
+      maxBodyBytes: MAX_BODY_BYTES,
+      activeProjectId: activeProjectId ?? '',
+      activeSessionId: sessionToken,
+      resolveCanonicalExecution,
+      composeTaskContext,
+    })) return;
+    if (await routeHostControl(req, res, {
+      allowedOrigins: ALLOWED_ORIGINS,
+      maxBodyBytes: MAX_BODY_BYTES,
+      activeProjectId: activeProjectId ?? '',
+      activeSessionId: sessionToken,
+      resolveCanonicalExecution,
+      appendHostEvent: (event) => appendNousEvent(event, { databaseUrl: env.NOUS_DATABASE_URL }),
+      service: createHostControlService({ resolveCanonicalExecution, composeTaskContext }),
     })) return;
   }
   if (await routeGovernanceData(req, res, {
@@ -658,6 +668,7 @@ const server = createServer((req, res) => {
   });
 });
 
+const nativeEndpoint = attachHostEndpoint(server);
 const port = Number(env.NOUS_V2_PORT) || Number(DEFAULTS.V2_PORT);
 server.listen(port, env.NOUS_V2_BIND, () => {
   void ensureNousEventsTable(env.NOUS_DATABASE_URL).then((result) => {

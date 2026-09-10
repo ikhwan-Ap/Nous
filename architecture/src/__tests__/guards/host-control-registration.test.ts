@@ -39,7 +39,9 @@ test('server supplies host-control scope it owns, never caller-supplied scope', 
   assert.match(SERVER, /resolveRegisteredLifecycleProjectId/, 'uses durable registry resolver');
   assert.match(SERVER, /resolveCanonicalExecution\s*=\s*createCanonicalExecutionResolver/, 'resolver injected once for both surface and ingest');
   assert.match(SERVER, /composeMandatoryTaskProjection/, 'server injects the default-off task-context composer');
-  assert.match(SERVER, /composeTaskContext:\s*\(execution\)\s*=>/, 'service owns task-context composition');
+  assert.ok(/const composeTaskContext:[^\n]+ = \(execution\) => composeMandatoryTaskProjection\(/.test(block),
+    'one server-owned composer is shared by native admission and controls');
+  assert.ok(/createHostControlService\(\{ resolveCanonicalExecution, composeTaskContext \}\)/.test(block));
   assert.match(SERVER, /resolveKnowledgeOverview:\s*\(input\)\s*=>\s*resolveOrientationKnowledgeOverview\(input,\s*\{\s*env:\s*process\.env\s*\}\)/s,
     'task composer receives the existing flag-gated K4 resolver lazily');
   assert.match(SERVER, /registeredProjectSlug:\s*requestProject/,
