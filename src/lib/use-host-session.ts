@@ -13,9 +13,9 @@
  * "Renderer obligation"). A frame is data, never an address — it cannot
  * redirect a write at another execution.
  *
- * Ceiling: this hook still does not bind or invent an admitted identity —
- * callers decide if/when to call `bind`. With no session there is nothing to
- * answer for, so in production today the writer never fires.
+ * This hook never invents an identity: it exposes `bind` and the epoch the host
+ * reported, and the caller supplies an identity some authority admitted. With
+ * nothing bound there is no session, so nothing is answered.
  */
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { applyEvent, applyOutput, emptySession, type HostIdentity, type HostSession } from './host-session';
@@ -29,10 +29,19 @@ function record(value: unknown): value is Record<string, unknown> {
 export interface HostSessionState {
   session: HostSession | null;
   hostPresent: boolean;
+  /**
+   * The epoch the host reported to this window, once it has.
+   *
+   * Kept beside the session rather than inside it: binding an admitted identity
+   * NEEDS the epoch, and before the first bind there is no session to read it
+   * from. An absent host clears it, so a restarted host's pane can never keep
+   * offering controls under the epoch of a process that is gone.
+   */
+  hostEpoch: string | null;
 }
 
 export type HostSessionAction =
-  | { type: 'host'; present: boolean }
+  | { type: 'host'; present: boolean; hostEpoch?: string }
   | { type: 'bind'; identity: HostIdentity; hostEpoch: string; incarnation?: string | null }
   | { type: 'output'; payload: unknown }
   | { type: 'event'; payload: unknown };
@@ -54,9 +63,13 @@ function sameBinding(session: HostSession, action: Extract<HostSessionAction, { 
 
 export function hostSessionReducer(state: HostSessionState, action: HostSessionAction): HostSessionState {
   switch (action.type) {
-    case 'host':
-      if (action.present === state.hostPresent) return state;
-      return { ...state, hostPresent: action.present };
+    case 'host': {
+      // An absent host reports no epoch: keeping the last one would leave a
+      // pane claiming it can address a process that is gone.
+      const hostEpoch = action.present ? action.hostEpoch ?? state.hostEpoch : null;
+      if (action.present === state.hostPresent && hostEpoch === state.hostEpoch) return state;
+      return { ...state, hostPresent: action.present, hostEpoch };
+    }
     case 'bind':
       // A rebind to the same identity and epoch keeps the session: silently
       // dropping already-retained output would be exactly the concealed loss
@@ -87,7 +100,7 @@ export interface HostSessionStore {
 }
 
 export function createHostSessionStore(): HostSessionStore {
-  let state: HostSessionState = { session: null, hostPresent: false };
+  let state: HostSessionState = { session: null, hostPresent: false, hostEpoch: null };
   const listeners = new Set<() => void>();
   return {
     getState: () => state,
@@ -187,7 +200,9 @@ export interface UseHostSessionResult {
   hostPresent: boolean;
   /** null until a session identity is bound. The pane must render this honestly empty. */
   session: HostSession | null;
-  /** Exposed so a future admitted flow can bind an identity; unused in production today. */
+  /** The epoch this host reported, or null while no host is connected. */
+  hostEpoch: string | null;
+  /** Binds an admitted identity. The caller supplies the epoch it saw. */
   bind(identity: HostIdentity, hostEpoch: string, incarnation?: string | null): void;
 }
 
@@ -201,7 +216,7 @@ export function useHostSession(): UseHostSessionResult {
     let detach: (() => void) | null = null;
     void connectHostBridge().then(async (bridge) => {
       if (disposed) return;
-      store.dispatch({ type: 'host', present: bridge !== null });
+      store.dispatch({ type: 'host', present: bridge !== null, hostEpoch: bridge?.epoch });
       if (!bridge) return;
       // Terminal replies can unblock startup without opening user input early.
       detach = await attachHostBridge(store, {
@@ -228,6 +243,7 @@ export function useHostSession(): UseHostSessionResult {
   return {
     hostPresent: state.hostPresent,
     session: state.session,
+    hostEpoch: state.hostEpoch,
     bind: (identity, hostEpoch, incarnation = null) => store.dispatch({ type: 'bind', identity, hostEpoch, incarnation }),
   };
 }

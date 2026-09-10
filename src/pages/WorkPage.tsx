@@ -279,6 +279,12 @@ export function WorkPage() {
   const status = selected ? describeLifecycleWorkStatus(selected) : null;
   const detail = selected ? describeLifecycleWorkDetail(selected, new Date()) : null;
 
+  // The canvas hands the pane WHICH execution the operator opened, and nothing
+  // more. Asking whether it is admitted is a host-boundary question, so it
+  // belongs to the pane that owns that boundary — this surface stays a
+  // read-only lifecycle projection and owns no host route.
+  const selectedExecutionId = selected?.executionId ?? null;
+
   const panel = (
     <SessionPanel
       groups={groups}
@@ -339,7 +345,7 @@ export function WorkPage() {
             element moves. */}
         {isTauri() && canvas !== 'browser' && (
           <div className="flex-none border-b border-border px-8 py-3">
-            <HostSessionPane />
+            <HostSessionPane executionId={selectedExecutionId} projectSlug={activeProject} />
           </div>
         )}
 

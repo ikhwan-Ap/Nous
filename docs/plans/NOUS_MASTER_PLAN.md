@@ -993,6 +993,57 @@ assetLifecycle: Rust owns the reply bytes and the ceiling, the renderer owns
 parsing; retire when the CLI no longer probes the terminal or a real cursor
 model exists. closure: source, tests, contract section; no runtime residue.
 
+### A pane bound to work an authority admitted
+
+The pane had no production identity binder: `bind` existed and nothing called
+it, so Start could never name real work whatever the host reported. Closing that
+needed an identity the renderer is not allowed to invent, so it is assembled
+from two places that already own it.
+
+Recent-work now carries `executionId`, taken from the event's own
+`host_execution` subject — the same subject the host-control ingest stamps —
+under the identifier grammar admission enforces. Rows describing something else
+carry null; a value the resolver would refuse carries null. The payload is never
+consulted, so an unrelated event cannot advertise an execution it does not
+describe.
+
+`GET /api/host-control/admission-status?executionId=<id>` then answers whether
+that one execution is admitted, reusing the existing `resolveHostExecution`.
+Project and session in the answer are the server's own resolved scope; an
+unresolved execution answers `admitted: false` with no identity at all, because
+echoing the requested id back would let a pane offer controls over work nothing
+vouched for.
+
+That read belongs to the pane, not the work canvas. Wiring it into WorkPage
+tripped the existing guard forbidding `/api/host-control` there — correctly: the
+canvas is a read-only lifecycle projection, and a second surface holding a path
+to an owned process splits the audit of who can touch one. The canvas hands over
+an execution id; the pane owns the boundary. The guard was left as it was.
+
+Binding requires an admitted answer, an identity inside it, and an epoch the
+host reported to this window; `hostEpoch` moved into store state because reading
+it off an existing session is circular before the first bind. An absent host
+clears it, so a restarted host cannot inherit a pane.
+
+Evidence: full TypeScript suite 4816 tests, 4600 passed, 0 failed, 216 skipped
+after rebuild; documentation/governance guards 212 passed. RED first at each
+step — the subject-derived identity, the route, the readable-answer contract, and
+the epoch in state each failed before their implementation existed.
+
+Ceilings: the controls render their real availability but still send nothing —
+pressing Start performs no host operation, so this pane observes an admitted
+session rather than driving one. The packaged build still needs a fetch base URL
+and a CSP `connect-src` allowance for loopback, so this path is exercised
+against the development server, not a shipped bundle. `startup_ready` still has
+no producer.
+
+reuseDecision: reuse `resolveHostExecution`, the event subject the ingest already
+stamps, and the existing pane/controls projection; no new authority and no
+visual redesign. assetLifecycle: the route is read-only and server-scoped, the
+pane owns the host boundary, retire when execution identity reaches the renderer
+through a richer admitted-work contract. closure: source, tests, contract and
+DoD text; no runtime residue.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

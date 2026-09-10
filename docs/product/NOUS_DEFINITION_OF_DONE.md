@@ -101,10 +101,14 @@ checks local epoch/control IPC, refusal of an unadmitted start and rejection of
 external navigation, then cleans only its owned test process/profile. This closes
 none of the parent H0/K5 or release rows. The later `6db95bd` checkpoint binds
 V1 admission through a rotating user-directory endpoint; its cross-language
-fixture uses a stub resolver. V2 context and resume remain refused, and the
-pane still lacks a production identity binder. Interactive controls, bounded
-output/reap, normal-exit/crash recovery and exact compiled-context consumption
-still need current integration proof.
+fixture uses a stub resolver. V2 context and resume remain refused. The pane now
+binds the execution the server admits: recent-work carries the canonical
+execution from the event's own subject, and the pane — never the lifecycle
+canvas — asks `GET /api/host-control/admission-status` for that one id. The
+controls still only render their real availability; pressing them sends no host
+operation yet. Interactive controls, bounded output/reap, normal-exit/crash
+recovery and exact compiled-context consumption still need current integration
+proof.
 See [reproduction procedure](../plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md#7a-local-desktop-development-and-shell-proof).
 
 ## 4. Global release invariants

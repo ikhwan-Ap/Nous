@@ -1,27 +1,30 @@
 import React from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   describeControls, describeSession, emptySession,
   type ControlName, type HostIdentity, type HostSession,
 } from '@/lib/host-session';
 import { useHostSession } from '@/lib/use-host-session';
+import { readAdmissionStatus, type AdmissionStatus } from '@/lib/host-admission';
+import { fetchWithAuth, withProjectSlug } from '@/lib/api';
 
 /**
  * Minimal live host output pane.
  *
  * Renders whatever session exists on the bridge's output/event stream as
  * plain, monospace text — never HTML, never terminal-escape interpretation.
- * There is no admitted execution yet, so `session` is null until something
- * calls the hook's exposed `bind`, which nothing in production does today:
- * this pane's honest resting state is "no session", not an invented one.
+ * The session is bound from the server's admission answer for the work the
+ * operator opened; with no admitted answer the honest resting state is "no
+ * session", never an invented one.
  *
- * Terminal device-status queries ARE answered now: `useHostSession` wires
- * `@/lib/device-status` to the bridge's `input` operation, so a CLI that opens
- * with a cursor-position query is unblocked rather than left silent. See
+ * Terminal device-status queries ARE answered: `useHostSession` wires
+ * `@/lib/device-status` to the bounded terminal-reply channel, so a CLI that
+ * opens with a cursor-position query is unblocked rather than left silent. See
  * NOUS_TAURI_HOST_ADAPTER_V1.md, "Renderer obligation: terminal queries".
  *
- * Ceiling: that path is unreachable in production today. Answering needs a
- * bound admitted identity, and start is still refused, so no session exists to
- * answer for — the same admission gap the controls below are waiting on.
+ * Ceiling: the controls render their real availability but do not yet send —
+ * pressing Start still performs no host operation, so this pane observes an
+ * admitted session rather than driving one.
  */
 /**
  * Placeholder identity for the unbound case.
@@ -40,9 +43,75 @@ const CONTROL_LABEL: Record<ControlName, string> = {
   start: 'Start', input: 'Input', interrupt: 'Interrupt', close: 'Close',
 };
 
-export function HostSessionPane() {
-  const { hostPresent, session } = useHostSession();
-  return <HostSessionPaneView hostPresent={hostPresent} session={session} />;
+/**
+ * Binds the pane to the execution the server admitted — and to nothing else.
+ *
+ * Every precondition is the server's, not the renderer's: an admission it
+ * declined, an answer that named no execution, or a host that reported no epoch
+ * all bind nothing. Extracted from the component so the rule is testable
+ * without a DOM, since it decides which process a control can address.
+ */
+export function bindAdmittedSession(
+  status: AdmissionStatus,
+  hostEpoch: string,
+  bind: (identity: HostIdentity, hostEpoch: string) => void,
+): void {
+  if (!status.admitted || !status.identity || !hostEpoch) return;
+  bind(status.identity, hostEpoch);
+}
+
+export interface HostSessionPaneProps {
+  /** Which execution the operator opened, from the lifecycle projection. */
+  executionId?: string | null;
+  /** Project scope for the read. The route proves this identity itself. */
+  projectSlug?: string | null;
+}
+
+/**
+ * The pane owns the host boundary, so the admission read lives here.
+ *
+ * The lifecycle canvas hands over an execution id and nothing more: it is a
+ * read-only projection of what work exists and holds no host route, so a
+ * second surface can never acquire a path to an owned process.
+ */
+export function HostSessionPane({ executionId = null, projectSlug = null }: HostSessionPaneProps = {}) {
+  const { hostPresent, session, hostEpoch, bind } = useHostSession();
+
+  const admissionQuery = useQuery({
+    queryKey: ['host-admission', projectSlug, executionId],
+    queryFn: () => fetchWithAuth<unknown>(withProjectSlug(
+      `/api/host-control/admission-status?executionId=${encodeURIComponent(executionId ?? '')}`,
+      projectSlug,
+    )),
+    enabled: Boolean(projectSlug) && Boolean(executionId),
+  });
+  // A failed request is not a refusal the server gave. Reporting it as one
+  // would name a decision no authority made.
+  const admission: AdmissionStatus | undefined = admissionQuery.isError
+    ? { admitted: false, identity: null, reason: 'unreadable_response' }
+    : admissionQuery.data === undefined ? undefined : readAdmissionStatus(admissionQuery.data);
+  const admitted = admission?.admitted === true;
+
+  // Bind when the admitted identity or the host epoch actually changes. A
+  // rebind to the same identity is a no-op in the reducer, but repeating it on
+  // every render would still churn; a changed epoch means a restarted host,
+  // which is a different process and must not inherit this pane's session.
+  React.useEffect(() => {
+    if (!admission) return;
+    bindAdmittedSession(admission, hostEpoch ?? '', bind);
+  }, [admission?.identity?.projectId, admission?.identity?.sessionId,
+    admission?.identity?.executionId, admission?.admitted, hostEpoch]);
+
+  return (
+    <HostSessionPaneView
+      hostPresent={hostPresent}
+      session={session}
+      admitted={admitted}
+      // Start also needs the admission bridge, which only exists once the host
+      // has reported an epoch to this window.
+      startCapable={admitted && Boolean(hostEpoch)}
+    />
+  );
 }
 
 export interface HostSessionPaneViewProps {

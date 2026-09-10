@@ -51,6 +51,19 @@ describe('hostSessionReducer', () => {
     assert.equal(next.session, null);
   });
 
+  test('the host epoch is carried in state, not only inside a session', () => {
+    // A caller must be able to bind an admitted identity, and binding needs the
+    // epoch the host reported. Reading it off an existing session is circular:
+    // before the first bind there is no session to read it from.
+    const connected = hostSessionReducer(initial, { type: 'host', present: true, hostEpoch: EPOCH });
+    assert.equal(connected.hostEpoch, EPOCH);
+    assert.equal(connected.session, null, 'reporting an epoch is not a binding');
+
+    // An absent host reports no epoch, so nothing stale stays bindable.
+    const gone = hostSessionReducer(connected, { type: 'host', present: false });
+    assert.equal(gone.hostEpoch, null);
+  });
+
   test('bind creates an empty session for the given identity and epoch', () => {
     const next = hostSessionReducer(initial, { type: 'bind', identity: ID, hostEpoch: EPOCH });
     assert.notEqual(next.session, null);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { HostSessionPaneView } from '../components/workspace/HostSessionPane';
+import { bindAdmittedSession, HostSessionPaneView } from '../components/workspace/HostSessionPane';
 import { emptySession, NO_HOST, type HostSession } from './host-session';
 
 const identity = { projectId: 'nous', sessionId: 's1', executionId: 'e1' };
@@ -111,6 +111,21 @@ test('a missing admission bridge is named as the reason start is refused', () =>
   // user can act on exactly one of them.
   const html = markup(true, null, { admitted: true, startCapable: false });
   assert.match(html, /admission bridge is not connected/);
+});
+
+test('the pane binds the identity the server admitted, and only that one', () => {
+  // The pane had no production caller for bind: nothing carried an admitted
+  // identity into it, so Start could never name real work. Binding must follow
+  // the server's answer exactly — an unadmitted or unnamed answer binds nothing.
+  const bound: Array<{ identity: typeof identity; epoch: string }> = [];
+  const bind = (id: typeof identity, hostEpoch: string) => { bound.push({ identity: id, epoch: hostEpoch }); };
+
+  bindAdmittedSession({ admitted: true, identity, reason: null }, epoch, bind);
+  assert.deepEqual(bound, [{ identity, epoch }]);
+
+  bindAdmittedSession({ admitted: false, identity: null, reason: 'unknown_execution' }, epoch, bind);
+  bindAdmittedSession({ admitted: true, identity, reason: null }, '', bind);
+  assert.equal(bound.length, 1, 'no admission and no epoch each bind nothing');
 });
 
 test('bound output stays escaped with explicit loss and controls remain disabled', () => {

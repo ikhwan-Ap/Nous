@@ -136,6 +136,60 @@ test('advertises only bounded capability DTO for active project and session', as
   });
 });
 
+/** A context whose authority lookup is bound, as the server binds it. */
+function resolving() {
+  return { ...context(adapter()), resolveCanonicalExecution };
+}
+
+test('reports admission status for one execution under server-owned scope', async () => {
+  // The desktop pane cannot invent an identity: project and session are the
+  // server's, and whether the named execution is admitted is the authority's
+  // answer, not the renderer's guess.
+  const admitted = new MockResponse();
+  assert.equal(await routeHostControl(
+    request('GET', `/api/host-control/admission-status?executionId=${canonical.executionId}`),
+    admitted as never,
+    resolving(),
+  ), true);
+  assert.equal(admitted.statusCode, 200);
+  assert.deepEqual(JSON.parse(admitted.body), {
+    admitted: true,
+    identity: {
+      projectId: canonical.projectId,
+      sessionId: canonical.sessionId,
+      executionId: canonical.executionId,
+    },
+    reason: null,
+  });
+
+  // An unknown execution is reported as not admitted, and carries no identity
+  // the pane could bind to. Echoing the requested id back would let the pane
+  // offer a control over work no authority ever resolved.
+  const unknown = new MockResponse();
+  await routeHostControl(
+    request('GET', '/api/host-control/admission-status?executionId=missing-execution'),
+    unknown as never,
+    resolving(),
+  );
+  assert.equal(unknown.statusCode, 200);
+  assert.deepEqual(JSON.parse(unknown.body), {
+    admitted: false, identity: null, reason: 'unknown_execution',
+  });
+
+  // A malformed or absent identifier never reaches the resolver.
+  for (const query of ['', '?executionId=', '?executionId=not%20an%20id']) {
+    const invalid = new MockResponse();
+    await routeHostControl(
+      request('GET', `/api/host-control/admission-status${query}`),
+      invalid as never,
+      resolving(),
+    );
+    assert.deepEqual(JSON.parse(invalid.body), {
+      admitted: false, identity: null, reason: 'invalid_identity',
+    }, `${query || '(no query)'} is not a bindable execution`);
+  }
+});
+
 test('does not allow request fields to select project or session', async () => {
   const res = new MockResponse();
   await routeHostControl(

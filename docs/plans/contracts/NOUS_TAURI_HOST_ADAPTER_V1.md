@@ -309,6 +309,27 @@ Errors carry no command, environment, private path, raw stderr, or credentials.
 - Optional runtime controls remain unsupported until verified on the selected
   executable/version/platform. Installation or `--version` only proves discovery.
 
+### Which execution a pane may address
+
+A pane never invents the identity it controls. The lifecycle projection carries
+the canonical execution a row describes — taken from the event's own
+`host_execution` subject, under the same identifier grammar admission enforces,
+and absent on rows that describe something else. The renderer then asks the
+server, over `GET /api/host-control/admission-status?executionId=<id>`, whether
+that one execution is admitted. Project and session in the answer are the
+server's own resolved scope, never the caller's; an unresolved execution is
+answered `admitted: false` with NO identity, because echoing the requested id
+back would let a pane offer controls over work no authority vouched for.
+
+That read belongs to the pane, not to the work canvas. The canvas is a read-only
+lifecycle projection and owns no host route at all, so only one surface holds a
+path to an owned process. A guard asserts the canvas contains no
+`/api/host-control` reference.
+
+Binding requires all of: an admitted answer, an identity in that answer, and a
+host epoch reported to this window. A restarted host reports a new epoch and the
+old pane binds nothing under it.
+
 ## 7. K5 handoff and compatibility
 
 Rust does not recompile context, mint capsule authority, or copy raw source into

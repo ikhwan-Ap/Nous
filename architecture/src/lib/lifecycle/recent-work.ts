@@ -10,7 +10,7 @@
  */
 import { withNousEventClient } from '../events/store.js';
 import { resolveRegisteredLifecycleProjectId } from './project-identity.js';
-import { validatePointer, type EvidencePointer } from './contracts.js';
+import { ID_RE, validatePointer, type EvidencePointer } from './contracts.js';
 
 // Canonical identity resolution is shared with the sibling lifecycle read
 // surfaces; re-exported here for existing importers.
@@ -62,6 +62,15 @@ export type RecentWorkEntry = {
   runId: string | null;
   taskId: string | null;
   sessionId: string | null;
+  /**
+   * Canonical host execution this row describes, when it describes one.
+   *
+   * Only rows whose subject IS a host execution carry it, and only when the
+   * value satisfies the same identifier grammar admission enforces. Anything
+   * else is null: a desktop pane binding to a value the resolver would refuse
+   * would offer a control over work no authority ever admitted.
+   */
+  executionId: string | null;
   workerId?: string;
   evidence?: EvidencePointer[];
 };
@@ -206,6 +215,20 @@ function extractEvidencePointers(payload: Record<string, unknown> | null): Evide
   return pointers.length > 0 ? pointers : undefined;
 }
 
+/**
+ * The execution identity, taken from the event's own subject.
+ *
+ * `host_execution` is the subject type the host-control ingest stamps, so it is
+ * the one place a row states which canonical execution it belongs to. The
+ * payload is not consulted: a caller-shaped field there would let an unrelated
+ * event advertise an execution it does not describe.
+ */
+function extractExecutionId(row: Record<string, unknown>): string | null {
+  if (row.subject_type !== 'host_execution') return null;
+  const subjectId = row.subject_id;
+  return typeof subjectId === 'string' && ID_RE.test(subjectId) ? subjectId : null;
+}
+
 export function sanitizeRecentWorkRow(row: Record<string, unknown>): RecentWorkEntry {
   const payload = row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)
     ? row.payload as Record<string, unknown>
@@ -229,6 +252,7 @@ export function sanitizeRecentWorkRow(row: Record<string, unknown>): RecentWorkE
     runId: row.run_id ? String(row.run_id) : (payload?.runId ? String(payload.runId) : null),
     taskId: row.task_id ? String(row.task_id) : (payload?.taskId ? String(payload.taskId) : null),
     sessionId: row.session_id ? String(row.session_id) : (payload?.sessionId ? String(payload.sessionId) : null),
+    executionId: extractExecutionId(row),
     ...(workerId !== undefined ? { workerId } : {}),
     ...(evidence !== undefined ? { evidence } : {}),
   };
