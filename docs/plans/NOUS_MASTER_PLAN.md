@@ -636,6 +636,44 @@ is *not* fixed by this slice; the answer exists but is not yet delivered. No
 native ConPTY re-verification was run. This is not a terminal emulator and
 models no cursor.
 
+### Pane status coverage — and an isolated pre-existing flake
+
+Base `89a9082ee096d8a76055139b5a4c4c89d97ab9c4`. Two renderer paths:
+`src/lib/host-session-pane.test.ts` and a corrected ceiling comment in
+`src/components/workspace/HostSessionPane.tsx`.
+
+The reducer's handling of `interrupt_unconfirmed` and `readinessTimedOut` was
+tested; whether either ever reached the DOM was not. That gap matters
+precisely because those two slices exist to end a silence — a status the pane
+never renders leaves the user exactly as uninformed as before. Three markup
+tests now pin it: the unconfirmed interrupt states that the process remains
+owned, a readiness timeout is stated without claiming a transport failure, and
+a real failure outranks the timeout when both flags are set.
+
+Honest framing: all three passed on first run. This is **added coverage, not a
+fixed defect** — no production behaviour changed. A mutation check confirms the
+tests bind: deleting the pane's unconfirmed-interrupt line reds exactly the one
+test written for it. The pane's ceiling comment still claimed device-status
+queries were "out of this slice"; the answerer now exists at `89a9082`, so the
+comment names the real remaining gap instead — the answerer has no writer.
+
+**Pre-existing flake, isolated and NOT introduced here.** The full suite failed
+on `disposable browser smoke ... profile gone` twice running: after a
+successful `disconnectBrowser`, the disposable Chrome profile directory still
+existed. Isolation: the test passes alone; the failure appears only under the
+full suite's parallel load; and a full run at the pushed baseline with these
+changes stashed **also failed** — with a *different* browser test
+(`cancelSession removes session and locks synchronously`). A failure that moves
+between tests across runs, reproduces without the change, and disappears in
+isolation is a race in the browser suite's teardown on Windows, where Chrome
+releases profile handles asynchronously after exit. The final run with these
+changes rebuilt and applied: 4,549 passed / 0 failed / 215 skipped.
+
+Recorded rather than fixed: the browser lane is not this lane, the cause is
+diagnosed but unproven, and the smoke test does clean up after itself in its
+`finally` (verified — no profile residue accumulates from these runs). Worth a
+bounded slice of its own; not worth widening this one to reach it.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.
