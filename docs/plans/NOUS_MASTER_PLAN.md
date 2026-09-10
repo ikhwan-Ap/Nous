@@ -1152,6 +1152,63 @@ handoff. closure: source, tests, probe assertions; `runtime/*.txt` scratch
 deleted. invalidatedBy: a change to who may hold the endpoint credential, or a
 path entering the allow-list that is not a pure read.
 
+### The desktop runs: a packaged window bootstrapped against a live service
+
+The previous receipt could only claim the desktop *could* reach the service.
+This one is the launch it named as its own ceiling: production server on
+`127.0.0.1:4500` against the disposable acceptance cluster
+(`127.0.0.1:55433/nous_acceptance`, 47 migrations applied, acceptance PASS),
+packaged window, real WebView. Result: **workspace BOOTSTRAPPED — the Work
+surface and its host pane mounted**, reached through the host read path with no
+API token in the renderer.
+
+Two defects stood between the last receipt and that result, and neither was
+visible from reasoning alone.
+
+**Chunked reads reported a healthy service as an outage.** The bridge decided
+completeness by `Content-Length` only. Reading the wire showed the service
+answers GET with `Transfer-Encoding: chunked` and no length at all, so the read
+ran to EOF and returned `authority_unavailable` — a working service
+indistinguishable from a missing one. The read loop now also completes on the
+terminating zero chunk, and the body is joined before it reaches the renderer;
+malformed framing is refused rather than passed on half-decoded. The refusal
+path for a genuinely absent service is unchanged.
+
+**The probe measured too early.** Bootstrap is asynchronous; sampling the DOM
+immediately caught the "Connecting…" frame and reported a successful bootstrap
+as a failed one. The probe now waits for either outcome to settle. This was a
+false negative in the *measurement*, and it had been about to be recorded as a
+product failure.
+
+The probe is now honest in both directions, which is what makes the PASS worth
+anything: with the service running it reports BOOTSTRAPPED and asserts the
+allow-listed read answered 200; with the service stopped it reports the
+authority unavailable and that the app stopped at its service screen. Both were
+observed on this workstation by starting and then stopping the server —
+verified by killing the exact PID after finding the first stop had left the
+child process listening.
+
+Evidence: full TypeScript suite 4826 tests, 4610 passed, 0 failed, 216 skipped;
+Rust lib 150 passed, 0 failed; acceptance harness `acceptance_pass` on the
+isolated cluster; packaged WebView probe PASS in both service-up and
+service-down modes. RED first for chunked decoding, reproducing the live
+`authority_unavailable` before fixing it.
+
+Ceilings: this proves bootstrap and bounded reads, NOT an admitted launch. An
+unadmitted start is now refused `not_admitted` by the live authority rather
+than `authority_unavailable` — the authority was reached and said no, which is
+progress, but no execution has been admitted and no CLI has been launched.
+Mutations still do not travel the host path. `input` has no text affordance;
+`startup_ready` has no producer; resume remains refused everywhere. The
+disposable cluster was stopped and removed after the run.
+
+reuseDecision: reuse the existing bridge exchange, endpoint handoff, acceptance
+harness, and probe; no new transport and no new credential. assetLifecycle: the
+chunked decoder belongs to the bridge that frames these requests, retire it if
+that transport is replaced. closure: source, tests, probe assertions; scratch
+and cluster removed. invalidatedBy: the service adopting a different transfer
+encoding, or reads moving off this host path.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

@@ -88,12 +88,19 @@ try {
   }
   // The pane's controls now send, so if one is on screen here it must refuse.
   //
-  // This smoke runs with no Nous service, so workspace bootstrap fails and the
-  // app stops at its service-unavailable screen — the Work page, and therefore
-  // the pane, never mount. That is the honest behaviour: a desktop that cannot
-  // reach its lifecycle authority must not show controls over work it cannot
-  // resolve. So the pane is asserted CONDITIONALLY, and its absence is checked
-  // to be the bootstrap screen rather than a silent render failure.
+  // Whether the pane mounts depends on whether a Nous service is running. With
+  // one, workspace bootstrap succeeds and the Work surface appears; without
+  // one, the app stops at its service screen — a desktop that cannot reach its
+  // lifecycle authority must not show controls over work it cannot resolve.
+  // Both are honest, so the pane is asserted CONDITIONALLY, and its absence is
+  // checked to be the bootstrap screen rather than a silent render failure.
+  //
+  // Bootstrap is asynchronous: sampling the DOM immediately would catch the
+  // "Connecting…" frame and misreport a healthy service as a failed one. So
+  // wait for either outcome to settle first.
+  await page.waitForFunction(() => Boolean(document.querySelector('[aria-label="Live host output"]'))
+    || /Nous service unavailable/.test(document.body.textContent ?? ''), null, { timeout: 15_000 })
+    .catch(() => {});
   const pane = await page.evaluate(() => {
     const section = document.querySelector('[aria-label="Live host output"]');
     if (!section) {
@@ -115,6 +122,9 @@ try {
     assert.equal(pane.serviceUnavailable, true,
       'without a lifecycle service the desktop must say so, not render controls or a blank surface');
   }
+  // Record how far the app actually got, so a run cannot report success while
+  // still sitting on the bootstrap screen.
+  const bootstrapped = pane.mounted;
 
   const result = await page.evaluate(async () => {
     const invoke = window.__TAURI_INTERNALS__.invoke;
@@ -133,7 +143,15 @@ try {
   });
   assert.match(result.epoch, /^[0-9a-f-]{36}$/);
   assert.equal(result.status, 'rejected');
-  assert.equal(result.reason, 'authority_unavailable');
+  // An unadmitted start must be refused either way, but WHICH refusal is the
+  // interesting part. With no service the host cannot reach an authority at
+  // all; with one running it reaches it and is told this execution was never
+  // admitted. Both are correct here — what must never appear is acceptance.
+  assert.ok(['authority_unavailable', 'not_admitted'].includes(result.reason),
+    `an unadmitted start must be refused, got ${result.reason}`);
+  // Record which boundary answered, so a run that silently lost its service
+  // is not mistaken for one that proved the live path.
+  const serviceReachable = result.reason === 'not_admitted';
   const terminal = await page.evaluate(async (epoch) => {
     const runtime = window.__TAURI_INTERNALS__;
     const listeners = [];
@@ -172,8 +190,19 @@ try {
     } catch (reason) { attempts.forbidden = `refused:${reason}`; }
     return attempts;
   });
-  assert.equal(read.allowed, 'refused:authority_unavailable',
-    'without a published endpoint the host must report the authority is unavailable');
+  if (serviceReachable) {
+    // The live path: the host spent its credential and the service answered.
+    // 200 is the proof that a packaged window with no API token of its own can
+    // read the data its UI renders.
+    assert.equal(read.allowed?.status, 200,
+      `an allow-listed read must succeed through the host against a live service, got ${JSON.stringify(read.allowed)}`);
+    assert.equal(typeof read.allowed?.body, 'string');
+  } else {
+    assert.equal(read.allowed, 'refused:authority_unavailable',
+      'without a published endpoint the host must report the authority is unavailable');
+  }
+  // The allow-list is refused by the host itself, before any credential is
+  // spent — so this holds whether or not a service is running.
   assert.equal(read.forbidden, 'refused:unsupported_operation',
     'a path outside the read allow-list must be refused by the host, not forwarded');
 
@@ -181,7 +210,11 @@ try {
   await page.goto('data:text/html,untrusted-navigation-probe', { timeout: 2_000 }).catch(() => {});
   assert.equal(page.url(), packagedUrl, 'operator window must refuse navigation away from its packaged origin');
   assert.equal(await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('host_epoch')), result.epoch);
-  console.log('PASS: packaged React root visible; real host epoch IPC; unadmitted start refused; external navigation blocked');
+  console.log(`PASS: packaged React root visible; real host epoch IPC; unadmitted start refused; external navigation blocked; ${
+    serviceReachable
+      ? 'live service reached — allow-listed read answered 200, forbidden path refused by the host'
+      : 'no service running — reads reported the authority unavailable (live read path NOT exercised)'
+  }; workspace ${bootstrapped ? 'BOOTSTRAPPED — the Work surface and its host pane mounted' : 'did not bootstrap — the app stopped at its service screen'}`);
 } catch (error) {
   failure = error;
 } finally {

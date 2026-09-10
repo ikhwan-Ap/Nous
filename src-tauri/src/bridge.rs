@@ -104,6 +104,57 @@ impl BridgeEndpoint {
     }
 }
 
+/// Whether a chunked response has delivered its terminating chunk.
+///
+/// `false` until a full head has arrived and that head declares chunked
+/// encoding, so a length-delimited response is never judged by this rule.
+fn chunked_complete(raw: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(raw) else {
+        return false;
+    };
+    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+        return false;
+    };
+    is_chunked(head) && decode_chunked(body).is_some()
+}
+
+/// Whether a response head declares chunked transfer encoding.
+fn is_chunked(head: &str) -> bool {
+    head.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.eq_ignore_ascii_case("transfer-encoding")
+                && value.to_ascii_lowercase().split(',').any(|v| v.trim() == "chunked")
+        })
+    })
+}
+
+/// Join a chunked body into the bytes it encodes.
+///
+/// `None` for any malformed framing — a body we cannot decode is not a body we
+/// may hand on as if it were whole. Deliberately minimal: sizes are hex,
+/// chunk extensions after `;` are ignored, and a missing terminating `0` chunk
+/// is a failure rather than a truncated success.
+fn decode_chunked(body: &str) -> Option<String> {
+    let mut rest = body;
+    let mut decoded = String::new();
+    loop {
+        let (header, tail) = rest.split_once("\r\n")?;
+        let size_text = header.split(';').next()?.trim();
+        let size = usize::from_str_radix(size_text, 16).ok()?;
+        if size == 0 {
+            return Some(decoded);
+        }
+        if tail.len() < size {
+            return None;
+        }
+        // Chunk sizes count bytes; slicing on a non-boundary would panic, so
+        // the split is checked rather than indexed blindly.
+        let (chunk, after) = tail.split_at_checked(size)?;
+        decoded.push_str(chunk);
+        rest = after.strip_prefix("\r\n")?;
+    }
+}
+
 /// Whether a session token is safe to place in a header value.
 ///
 /// The load-bearing part is rejecting CR and LF: this value is interpolated
@@ -179,6 +230,12 @@ impl HttpAdmissionAuthority {
             .ok_or(Refusal::AuthorityUnavailable)?
             .parse()
             .map_err(|_| Refusal::AuthorityUnavailable)?;
+        // The service answers GET reads chunked, with no `Content-Length`.
+        // Returning the framing bytes verbatim would hand the renderer a body
+        // that cannot be parsed, so the chunks are joined here.
+        if is_chunked(head) {
+            return Ok((status, decode_chunked(body).ok_or(Refusal::AuthorityUnavailable)?));
+        }
         Ok((status, body.to_string()))
     }
 
@@ -265,6 +322,13 @@ impl HttpAdmissionAuthority {
                         expected = declared_total(&raw);
                     }
                     if expected.is_some_and(|total| raw.len() >= total) {
+                        return Ok(raw);
+                    }
+                    // A chunked response declares no length, so completeness is
+                    // its terminating zero-size chunk instead. Without this the
+                    // read runs to EOF and a working service reports as an
+                    // outage.
+                    if chunked_complete(&raw) {
                         return Ok(raw);
                     }
                 }
@@ -954,6 +1018,49 @@ mod tests {
         assert!(!printed.contains("super-secret-token"), "{printed}");
         assert!(printed.contains("redacted"), "{printed}");
         assert!(printed.contains("4321"), "the address stays diagnosable");
+    }
+
+    #[test]
+    fn a_chunked_read_is_decoded_rather_than_reported_as_an_outage() {
+        // The service answers GET reads with `Transfer-Encoding: chunked` and no
+        // `Content-Length`. Deciding completion by declared length alone made
+        // the read run to EOF and report `authority_unavailable` — a working
+        // service looking like a missing one.
+        let body = r#"{"activeProject":"nous"}"#;
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+            body.len(),
+            body
+        );
+        let responder = respond_with(Box::leak(raw.into_boxed_str()));
+        let authority = authority_for(responder.address);
+        assert_eq!(
+            authority.read("/api/project", "s1"),
+            Ok((200, body.to_string()))
+        );
+    }
+
+    #[test]
+    fn a_read_reports_the_services_own_refusal_rather_than_an_outage() {
+        // 401 and "could not reach the service" are different facts, and the UI
+        // says different things about them.
+        let raw = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}";
+        let responder = respond_with(raw);
+        let authority = authority_for(responder.address);
+        assert_eq!(authority.read("/api/project", "s1"), Ok((401, "{}".into())));
+    }
+
+    #[test]
+    fn a_read_still_refuses_a_forbidden_path_and_a_hostile_session() {
+        let authority = authority_for("127.0.0.1:1".parse().unwrap());
+        assert_eq!(
+            authority.read("/api/project/switch", "s1"),
+            Err(Refusal::UnsupportedOperation)
+        );
+        assert_eq!(
+            authority.read("/api/project", "\r\nInjected: yes"),
+            Err(Refusal::IdentityMismatch)
+        );
     }
 
     #[test]
