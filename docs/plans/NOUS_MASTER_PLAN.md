@@ -572,6 +572,70 @@ the unconfirmed half only. No native Windows/ConPTY interrupt proof was run,
 the renderer is not yet asserted to surface the event, and no control is
 activated. Start remains refused.
 
+### Device-status answerer — the renderer obligation, unwired
+
+Task #580, base `139a4f3ae789f1241af0fa7533115d24f5a33829`. Adds
+`src/lib/device-status.ts` and its tests. Nothing else changes.
+
+The contract records a measured ConPTY behaviour: the CLI opens with a
+cursor-position query (`ESC [ 6 n`) and writes **nothing further — not even its
+banner** — until the terminal answers. Unanswered, the pane stays permanently
+blank and looks exactly like a hung launch. The contract assigns answering to
+the renderer, because the host deliberately does not parse escape sequences and
+could not answer without becoming a terminal emulator.
+
+This is a pure scanner: text in, replies out. It writes nothing. The real
+engineering is the streaming case — the PTY reader splits on byte counts, so a
+query straddling two frames is the normal case, and a carry buffer is required.
+Recognition is exact (`ESC[16n`, `ESC[?6n`, `ESC[6m` are not answered), because
+a reply becomes a write into the CLI's stdin: input the user never typed.
+
+Review returned two Important items, both fixed. (1) The match loop re-sliced
+the buffer per hit and capped nothing, so a megabyte of query bytes — a CLI
+printing a log, not necessarily an attacker — meant quadratic copying plus
+unbounded unsolicited writes; it now scans by index with
+`MAX_REPLIES_PER_CHUNK`, and the scan continues past the cap so the carry tail
+stays correct. (2) **Recorded, not fixed:** CPR is also used to *measure* a
+terminal — write `ESC[999C`, query, read the column back as the width. A fixed
+`1;1` answers "one column wide" and can drive such a CLI into pathological
+wrapping. That is a different and lesser failure than the blank pane, but it is
+real, and fixing it needs the pane's live column count rather than a constant.
+The comment now names the consequence instead of calling `1;1` unconditionally
+honest. If garbled wrapping appears once a writer exists, suspect this first.
+Also recorded: only `ESC[6n` is answered, so a CLI using the private
+`ESC[?6n` variant would still get silence and still show a blank pane.
+
+Two tests passed for the wrong reason and were replaced rather than kept: one
+asserted only `pendingBytes() === 0` under a name promising more, and the cap
+test asserted `<= 64` where the true value is `0`, so it held under almost any
+mutation. The carry state is now pinned exactly (`=== 3` after a genuine
+prefix, `=== 0` after a dead one). Coverage added for a realistic CSI prelude,
+an invalidated prefix, a mid-query chunk split, a re-query after bulk output,
+and the two-escape case that justifies taking the last escape.
+
+RED: module absent. GREEN: 10 tests, then 17 after review. Mutation check:
+removing the carry buffer reds exactly the two split-chunk tests. Full suite
+4,546 passed / 0 failed / 215 skipped; build passes with the existing
+chunk-size warning. One earlier full run reported a single failure whose name
+was lost to summary-only filtering; it occurred before the new files were
+staged — the same shape as the corpus-inventory guard reacting to unstaged
+files seen at `71306dc` — and two subsequent runs were clean. Recorded as
+unreproduced with cause unconfirmed, not claimed diagnosed.
+
+reuseDecision: create; no existing module scans terminal output, and the Rust
+side must not (contract section 2). assetLifecycle: the renderer owns it; its
+consumer is the future writer seam; retire it if the pane becomes a real
+terminal emulator. closure: source and tests only. coverageClosure: query
+recognition, streaming carry, and reply bounds. invalidatedBy: the recognised
+query set, the reply value, or wiring a writer.
+
+Ceiling: **no caller.** Nothing writes these replies, because writing means
+`send('input', ...)`, which needs a bound admitted identity production does not
+have — the same gap that blocks every other control. So the blank-pane failure
+is *not* fixed by this slice; the answer exists but is not yet delivered. No
+native ConPTY re-verification was run. This is not a terminal emulator and
+models no cursor.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.
