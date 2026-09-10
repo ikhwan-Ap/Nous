@@ -3,6 +3,11 @@
 import { z } from 'zod';
 
 import { config } from '@/config';
+import {
+  desktopTransportAvailable,
+  readThroughDesktopHost,
+  type DesktopApiResult,
+} from './desktop-api-transport';
 import { useAuthStore } from '@/stores/authStore';
 import type { Project } from '@/types';
 
@@ -200,6 +205,23 @@ export async function loadWorkspaceIdentity(): Promise<WorkspaceIdentity> {
 type Decoder<T> = (payload: unknown) => T;
 
 /**
+ * Read through the desktop host when that is what this build is.
+ *
+ * Returns `null` whenever the request must go over `fetch` instead: outside
+ * Tauri, for anything that is not a plain GET, and for any path the host does
+ * not allow-list. A mutation must never be silently routed through a
+ * credential the browser build does not have — the two builds would then
+ * disagree about what is permitted.
+ */
+async function readViaDesktopHost(url: string, options: RequestInit): Promise<DesktopApiResult | null> {
+  const method = (options.method ?? 'GET').toUpperCase();
+  if (method !== 'GET' || url.startsWith('http') || !desktopTransportAvailable()) return null;
+  const session = browserSessionToken();
+  if (!session) return null;
+  return readThroughDesktopHost(url, session);
+}
+
+/**
  * With a decoder, `T` is whatever the decoder proves and the body is validated
  * before it reaches the caller. Without one, the body is returned as `T` on the
  * caller's assertion, exactly as before -- migration is per endpoint, and an
@@ -207,6 +229,19 @@ type Decoder<T> = (payload: unknown) => T;
  */
 async function request<T>(url: string, options?: RequestInit, decode?: Decoder<T>): Promise<T>;
 async function request<T>(url: string, options: RequestInit = {}, decode?: Decoder<T>): Promise<T> {
+  // The packaged desktop has no API token — no development proxy stands in
+  // front of `tauri.localhost` — so its reads travel through the host, which
+  // holds the local endpoint credential. Only reads the host allow-lists take
+  // this path; everything else falls through to `fetch` and is answered by the
+  // service exactly as it is in the browser.
+  const desktop = await readViaDesktopHost(url, options);
+  if (desktop) {
+    if (!desktop.ok) {
+      throw new ApiError(desktop.status || null,
+        desktop.status === 401 ? 'unauthorized' : desktop.status === 404 ? 'not_found' : 'request_failed');
+    }
+    return decode ? decode(desktop.data) : (desktop.data as T);
+  }
   const fullUrl = url.startsWith('http') ? url : `${config.api.baseUrl}${url}`;
   // Session binding belongs to the transport: every request, including a project
   // switch, is scoped by the same token so no call can escape this browser session.

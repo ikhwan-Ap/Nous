@@ -8,6 +8,7 @@
     "allow-host-control",
     "allow-host-epoch",
     "allow-host-terminal-reply",
+    "allow-host-api-read",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

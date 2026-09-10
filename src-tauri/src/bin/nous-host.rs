@@ -137,6 +137,49 @@ fn host_terminal_reply(
     dispatch_terminal_reply(&caller, &mut host, &request, &mut *transport)
 }
 
+/// One allow-listed service read, answered with the local handoff credential.
+///
+/// This exists because the packaged window has no API token: it is served as
+/// static assets with no development proxy, so without this its own bootstrap
+/// reads answer 401 and the operator sees "service unavailable" over work that
+/// is actually there.
+///
+/// The renderer names a path and its browser session; it never receives the
+/// credential. The path is checked against the allow-list here and again by the
+/// service, and only the operator window may call at all — a read is not
+/// privileged in the way `start` is, but it is still the operator's data.
+#[tauri::command]
+fn host_api_read(
+    window: tauri::WebviewWindow,
+    path: String,
+    session: String,
+) -> Result<ApiReadReply, Refusal> {
+    let caller = CallerContext {
+        window_label: if local_caller(&window) {
+            window.label()
+        } else {
+            ""
+        },
+    };
+    if !caller.is_operator_window() {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let (status, body) = LocalAdmissionAuthority::default().read(&path, &session)?;
+    Ok(ApiReadReply { status, body })
+}
+
+/// The service's own answer, passed through unread.
+///
+/// The status travels beside the body so the renderer can tell "the service
+/// refused" from "the service could not be reached" — collapsing those would
+/// make an authorization problem look like an outage.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiReadReply {
+    status: u16,
+    body: String,
+}
+
 /// Report the host epoch to the authorized window at startup.
 ///
 /// Returned only to that window, and only as a stale-handle fence — it is not
@@ -220,7 +263,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             host_control,
             host_epoch,
-            host_terminal_reply
+            host_terminal_reply,
+            host_api_read
         ])
         .build(tauri::generate_context!())
         .expect("failed to start the Nous desktop host")

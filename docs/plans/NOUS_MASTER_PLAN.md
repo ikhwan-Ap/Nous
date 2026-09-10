@@ -1091,6 +1091,67 @@ gate lives beside the pane that renders availability, retire if control
 availability ever moves out of the renderer. closure: source, tests, guard
 rewrite, probe; no runtime residue.
 
+### The packaged window can reach its own service
+
+A premise recorded in the previous receipt was wrong and is corrected here.
+That receipt said the packaged build needed `VITE_API_BASE_URL` and a CSP
+`connect-src` loopback allowance. Reading the auth path showed a third and
+larger obstacle: the browser preview only works because the Vite proxy injects
+`Authorization: Bearer $NOUS_V2_API_TOKEN`. A packaged build has no proxy, so
+`/api/project` and `/api/session` answer 401, `bootstrapWorkspace()` fails, and
+the app stops at its service-unavailable screen — exactly what the live probe
+showed. Origin and CSP were never the binding constraint; the missing
+credential was.
+
+Handing the token to the webview was rejected: `endpoint.rs` states that
+secrets never enter renderer state or argv, and a token in a renderer is a
+token in every page that renderer can be made to load. Loosening `authorized()`
+for the desktop origin was rejected too — an Origin header is renderer-supplied
+and proves nothing. So the Rust host, which already holds the local handoff
+credential, makes the read itself: the renderer sends a path, never the token.
+
+The credential's reach is bounded on both sides independently. The service
+grants it four exact GET paths beside admission (`isDesktopReadPath`), and the
+host checks the same list before spending it (`api_read.rs`). Exact paths, not
+prefixes: a prefix on `/api/project` would carry `/api/project/switch` and turn
+a read credential into one that re-scopes the operator's project. The method is
+part of the decision — admission stays POST-only, reads GET-only, and an
+unnamed method authorizes nothing — so a read path can never be written through
+this credential. Admission remains native-only; every other protected path
+keeps its API-token check and merely *also* accepts the native credential, so
+the website preview is unaffected.
+
+Because reads travel IPC, no loopback CSP allowance and no
+`NOUS_V2_ALLOWED_ORIGIN` entry were needed: the attack surface is smaller than
+the plan this replaces. `tauri.conf.json` is unchanged.
+
+The probe caught a real ordering defect that reasoning had missed: `read`
+consulted the endpoint before the allow-list, so a forbidden path reported
+`authority_unavailable` whenever no service was running — a permanent refusal
+disguised as a temporary one. The allow-list now runs first, pinned by a unit
+test as well as the probe.
+
+Evidence: full TypeScript suite 4826 tests, 4610 passed, 0 failed, 216 skipped;
+Rust lib 147 passed, 0 failed; packaged WebView probe PASS, now asserting that
+an allow-listed read reports `authority_unavailable` with no service and a
+forbidden path is refused `unsupported_operation` by the host itself. RED first
+for the allow-list, the server gate, and the renderer reply reader.
+
+Ceilings: this proves the desktop *can* reach the service and that the
+credential is bounded; it does NOT prove a successful bootstrap against a
+running service, which needs the production server and isolated PostgreSQL.
+Only GET reads take this path — mutations still fall through to `fetch` and are
+unavailable to a packaged build. `input` still has no text affordance;
+`startup_ready` still has no producer; resume is still refused everywhere.
+
+reuseDecision: reuse the existing endpoint handoff, its bearer, and the bridge's
+HTTP exchange; no new credential, no new transport, no widened contract
+vocabulary. assetLifecycle: the service owns its allow-list and the host owns
+its own, retire both when a V2 transport or an OS keystore replaces the file
+handoff. closure: source, tests, probe assertions; `runtime/*.txt` scratch
+deleted. invalidatedBy: a change to who may hold the endpoint credential, or a
+path entering the allow-list that is not a pure read.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

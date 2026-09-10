@@ -7,6 +7,32 @@ export function isNativeAdmissionPath(path: string): boolean {
   return path === '/api/host-control/admission/start' || path === '/api/host-control/admission/resume';
 }
 
+/**
+ * Reads the packaged desktop needs to render its own UI.
+ *
+ * The packaged origin serves static assets with no Vite proxy, so it holds no
+ * `NOUS_V2_API_TOKEN` and every protected read answers 401 — workspace
+ * bootstrap fails and the operator sees the service-unavailable screen instead
+ * of their work. The native handoff credential is the one secret the desktop
+ * legitimately has, so it also authorizes this bounded read set.
+ *
+ * Exact paths, never prefixes. A prefix match on `/api/project` would carry
+ * `/api/project/switch` with it and turn a read credential into one that can
+ * re-scope the operator's active project. The query string is stripped before
+ * matching because callers append `?projectSlug=`; nothing else is tolerated.
+ */
+const DESKTOP_READ_PATHS = new Set([
+  '/api/project',
+  '/api/session',
+  '/api/lifecycle/recent-work',
+  '/api/host-control/admission-status',
+]);
+
+export function isDesktopReadPath(path: string): boolean {
+  const [route] = path.split('?', 1);
+  return DESKTOP_READ_PATHS.has(route);
+}
+
 /** Generate a per-server native credential, publish only after listen succeeds. */
 export function attachHostEndpoint(server: Server, userDir?: string) {
   let token = randomBytes(32).toString('hex');
@@ -35,8 +61,20 @@ export function attachHostEndpoint(server: Server, userDir?: string) {
   server.once('close', dispose);
   process.once('exit', dispose);
   return {
-    authorized(path: string, header: string | undefined): boolean {
-      return published && isNativeAdmissionPath(path) && isAuthorized(header ?? null, token);
+    /**
+     * Whether this credential may serve the given request.
+     *
+     * The method is part of the decision, not decoration: admission is POST
+     * and the desktop read set is GET, so a read path can never be written
+     * through this credential and admission can never be triggered by a
+     * navigation. An unnamed method authorizes nothing.
+     */
+    authorized(path: string, header: string | undefined, method: string | undefined): boolean {
+      if (!published) return false;
+      const permitted = method === 'POST'
+        ? isNativeAdmissionPath(path)
+        : method === 'GET' && isDesktopReadPath(path);
+      return permitted && isAuthorized(header ?? null, token);
     },
     dispose,
   };

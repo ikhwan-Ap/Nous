@@ -7,7 +7,9 @@ import { routeNativeAdmission } from '../../architecture/src/routes/native-admis
 const directory = process.argv[2];
 if (!directory) throw new Error('fixture directory required');
 const server = createServer((req, res) => {
-  if (!endpoint.authorized(req.url ?? '', req.headers.authorization)) {
+  // The method is part of the authorization decision, exactly as in the real
+  // server: admission is POST-only and the desktop read set is GET-only.
+  if (!endpoint.authorized(req.url ?? '', req.headers.authorization, req.method)) {
     const body = '{}';
     res.writeHead(401, { 'Content-Length': '2' }).end(body);
     return;

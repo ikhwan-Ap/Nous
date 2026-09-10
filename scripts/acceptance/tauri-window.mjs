@@ -155,6 +155,28 @@ try {
     } catch (reason) { return reason === 'not_owned' ? 'not_owned' : 'wrong_refusal'; }
   }, result.epoch);
   assert.equal(terminal, 'not_owned', 'terminal IPC is registered but never writes to an unowned process');
+  // The packaged window reads the service through the host, because it holds
+  // no API token of its own. With no service running there is no endpoint
+  // handoff to read, so the honest answer is that the authority is
+  // unavailable — never a fabricated body, and never the credential itself.
+  const read = await page.evaluate(async () => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const attempts = {};
+    try {
+      attempts.allowed = await invoke('host_api_read', { path: '/api/project', session: 'probe' });
+    } catch (reason) { attempts.allowed = `refused:${reason}`; }
+    try {
+      // A path outside the allow-list must be refused by the host itself,
+      // before any credential is spent on it.
+      attempts.forbidden = await invoke('host_api_read', { path: '/api/project/switch', session: 'probe' });
+    } catch (reason) { attempts.forbidden = `refused:${reason}`; }
+    return attempts;
+  });
+  assert.equal(read.allowed, 'refused:authority_unavailable',
+    'without a published endpoint the host must report the authority is unavailable');
+  assert.equal(read.forbidden, 'refused:unsupported_operation',
+    'a path outside the read allow-list must be refused by the host, not forwarded');
+
   const packagedUrl = page.url();
   await page.goto('data:text/html,untrusted-navigation-probe', { timeout: 2_000 }).catch(() => {});
   assert.equal(page.url(), packagedUrl, 'operator window must refuse navigation away from its packaged origin');

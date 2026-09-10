@@ -67,6 +67,21 @@ impl Default for LocalAdmissionAuthority {
 }
 
 impl LocalAdmissionAuthority {
+    /// Read one allow-listed service path using the local handoff credential.
+    ///
+    /// The credential is re-read per call and never returned: the renderer
+    /// receives the service's answer, never the means to ask for itself.
+    pub fn read(&self, path: &str, session: &str) -> Result<(u16, String), Refusal> {
+        // The allow-list is checked BEFORE connecting. Otherwise a forbidden
+        // path would report `authority_unavailable` whenever no service was
+        // running, which reads as "try again later" for something that must
+        // never be permitted at all.
+        if !crate::api_read::is_desktop_read_path(path) {
+            return Err(Refusal::UnsupportedOperation);
+        }
+        self.connect()?.read(path, session)
+    }
+
     fn connect(&self) -> Result<HttpAdmissionAuthority, Refusal> {
         // Re-read for each admission attempt: server restart rotates its token.
         self.path
@@ -185,6 +200,26 @@ mod tests {
         assert_eq!(refused, Err(Refusal::NotAdmitted));
         assert!(stopped.success());
         assert!(removed);
+    }
+
+    #[test]
+    fn a_forbidden_read_is_refused_even_when_no_authority_is_reachable() {
+        // Ordering matters: if `connect` ran first, a path that must never be
+        // permitted would report `authority_unavailable` while the service was
+        // down — a refusal that looks temporary. It is not.
+        let authority = LocalAdmissionAuthority {
+            path: Some(std::env::temp_dir().join(format!("missing-{}", Uuid::new_v4()))),
+        };
+        assert_eq!(
+            authority.read("/api/project/switch", "s1"),
+            Err(Refusal::UnsupportedOperation)
+        );
+        // An allow-listed path with no reachable authority still reports the
+        // outage, so the two failures stay distinguishable.
+        assert_eq!(
+            authority.read("/api/project", "s1"),
+            Err(Refusal::AuthorityUnavailable)
+        );
     }
 
     #[test]

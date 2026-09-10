@@ -104,6 +104,19 @@ impl BridgeEndpoint {
     }
 }
 
+/// Whether a session token is safe to place in a header value.
+///
+/// The load-bearing part is rejecting CR and LF: this value is interpolated
+/// into the request head, so an unvalidated token could inject headers of its
+/// own. The 160-byte ceiling matches the canonical bound the service enforces.
+fn is_usable_session(session: &str) -> bool {
+    !session.is_empty()
+        && session.len() <= 160
+        && session
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+}
+
 fn is_loopback(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback(),
@@ -130,22 +143,54 @@ impl HttpAdmissionAuthority {
 
     fn ask(&self, path: &str, identity: &HostControlIdentity) -> Result<Answer, Refusal> {
         let body = request_body(identity);
-        if identity.session_id.is_empty()
-            || identity.session_id.len() > 160
-            || !identity
-                .session_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
-        {
+        if !is_usable_session(&identity.session_id) {
             return Err(Refusal::IdentityMismatch);
         }
-        let raw = self.exchange(path, &body, &identity.session_id)?;
+        let raw = self.exchange("POST", path, &body, &identity.session_id)?;
         parse_response(&raw)
+    }
+
+    /// Read one bounded allow-listed path on behalf of the operator window.
+    ///
+    /// The packaged webview has no API token — only this host holds the local
+    /// handoff credential — so without this the desktop cannot read the
+    /// lifecycle data its own UI renders. The path allow-list is enforced here
+    /// AND at the service; neither side relies on the other.
+    ///
+    /// Returns the HTTP status and body so the renderer can distinguish "the
+    /// service said no" from "the service could not be reached". The body is
+    /// never logged and never inspected here.
+    pub fn read(&self, path: &str, session: &str) -> Result<(u16, String), Refusal> {
+        if !crate::api_read::is_desktop_read_path(path) {
+            return Err(Refusal::UnsupportedOperation);
+        }
+        if !is_usable_session(session) {
+            return Err(Refusal::IdentityMismatch);
+        }
+        let raw = self.exchange("GET", path, "", session)?;
+        let text = std::str::from_utf8(&raw).map_err(|_| Refusal::AuthorityUnavailable)?;
+        let (head, body) = text
+            .split_once("\r\n\r\n")
+            .ok_or(Refusal::AuthorityUnavailable)?;
+        let status: u16 = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1).map(str::to_owned))
+            .ok_or(Refusal::AuthorityUnavailable)?
+            .parse()
+            .map_err(|_| Refusal::AuthorityUnavailable)?;
+        Ok((status, body.to_string()))
     }
 
     /// One request, one response, one connection. No pooling: a reused socket
     /// would outlive the host epoch it was authorized under.
-    fn exchange(&self, path: &str, body: &str, session: &str) -> Result<Vec<u8>, Refusal> {
+    fn exchange(
+        &self,
+        method: &str,
+        path: &str,
+        body: &str,
+        session: &str,
+    ) -> Result<Vec<u8>, Refusal> {
         let started = Instant::now();
         let mut stream = TcpStream::connect_timeout(&self.endpoint.address, STEP_DEADLINE)
             .map_err(|_| Refusal::AuthorityUnavailable)?;
@@ -157,7 +202,7 @@ impl HttpAdmissionAuthority {
             .map_err(|_| Refusal::AuthorityUnavailable)?;
 
         let request = format!(
-            "POST {path} HTTP/1.1\r\n\
+            "{method} {path} HTTP/1.1\r\n\
              Host: {host}\r\n\
              Authorization: Bearer {token}\r\n\
              X-Nous-Session: {session}\r\n\

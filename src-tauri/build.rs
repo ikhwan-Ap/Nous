@@ -9,6 +9,7 @@ fn main() {
         "host_control",
         "host_epoch",
         "host_terminal_reply",
+        "host_api_read",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("Tauri build and command permissions must be valid");

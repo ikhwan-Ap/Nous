@@ -379,9 +379,21 @@ const server = createServer((req, res) => {
     return;
   }
   if (requiresProtection(req.url)) {
+    // The desktop holds the native handoff credential and nothing else: its
+    // packaged origin has no Vite proxy, so it never sees NOUS_V2_API_TOKEN.
+    // A renderer `fetch` always sends an Origin; the Rust host's loopback
+    // request does not, so an absent Origin is what distinguishes the trusted
+    // local host from the webview it owns. The allow-list and method live in
+    // the endpoint module, not here.
+    const nativeAuthorized = req.headers.origin === undefined
+      && nativeEndpoint.authorized(req.url, req.headers.authorization, req.method);
     const requestAuthorized = isNativeAdmissionPath(req.url)
-      ? req.headers.origin === undefined && nativeEndpoint.authorized(req.url, req.headers.authorization)
-      : authorized(req);
+      // Admission is native-only: the API token must never become a second
+      // way to start work.
+      ? nativeAuthorized
+      // Everything else keeps API-token auth — the website preview depends on
+      // it — and additionally accepts the native credential for its reads.
+      : authorized(req) || nativeAuthorized;
     if (!requestAuthorized) {
       res.writeHead(401, corsHeaders(req, { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer realm="nous-v2"' }));
       res.end(JSON.stringify({ error: { message: 'unauthorized', type: 'invalid_request_error' } }));

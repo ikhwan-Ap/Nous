@@ -24,6 +24,7 @@
 //! proves none of: context consumption, task completion, or achievement.
 
 pub mod admission;
+pub mod api_read;
 pub mod bridge;
 pub mod contract;
 pub mod discovery;

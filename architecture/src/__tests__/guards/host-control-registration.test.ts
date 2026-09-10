@@ -110,6 +110,37 @@ test('host-control is auth-protected and rate-limited like every other control s
   );
 });
 
+test('the native credential authorizes admission exclusively, and reads only alongside the API token', () => {
+  // Two boundaries meet at this gate and neither may absorb the other.
+  //
+  // Admission stays reachable ONLY by the native credential: the top-level API
+  // token must not become a second way to start work. Desktop reads are the
+  // opposite — the website preview reaches them with the API token through the
+  // Vite proxy, so the native credential is an ADDITIONAL path, not a
+  // replacement, or the browser UI loses its own data.
+  const gate = SERVER.slice(
+    SERVER.indexOf('if (requiresProtection(req.url))'),
+    SERVER.indexOf('const requestSession = await requestSessionScope(req)'),
+  );
+  assert.ok(gate.length > 0, 'the protection gate must be locatable');
+  // Comments are allowed to sit between the condition and its branches, so the
+  // branch is matched on its own line rather than adjacent to the condition.
+  assert.match(gate, /isNativeAdmissionPath\(req\.url\)/,
+    'admission must be distinguished from ordinary protected paths');
+  assert.match(gate, /^\s*\?\s*nativeAuthorized\s*$/m,
+    'admission must resolve to the native credential alone');
+  assert.match(gate, /authorized\(req\)\s*\|\|\s*nativeAuthorized/,
+    'every other protected path keeps API-token auth and gains the native credential');
+
+  // The renderer must never be able to spend this credential itself. A fetch
+  // from the webview always carries an Origin; the Rust host's loopback request
+  // does not, so an absent Origin is what separates them.
+  assert.match(gate, /req\.headers\.origin === undefined\s*&&\s*nativeEndpoint\.authorized\(/s,
+    'a native-credential request must carry no Origin');
+  assert.match(gate, /nativeEndpoint\.authorized\(req\.url, req\.headers\.authorization, req\.method\)/,
+    'the method must reach the allow-list so a read path cannot be written');
+});
+
 test('host-control seam never imports a host-specific execution controller', () => {
   const adapter = readFileSync(
     join(ROOT, 'architecture/src/lib/integrations/host-control-adapter.ts'),
