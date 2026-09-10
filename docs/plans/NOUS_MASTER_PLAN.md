@@ -773,6 +773,65 @@ logic in the view. assetLifecycle: the contract module owns availability, the
 pane consumes it, retire together. closure: source and tests only.
 invalidatedBy: handlers being wired, or admission landing.
 
+### Endpoint handoff — the bootstrap decision, resolved and narrowed
+
+Base `8ff67138d331a61fabb90a9f1e16b7c6a8230245`. New paths:
+`architecture/src/lib/integrations/host-endpoint-handoff.ts` and its test.
+
+**The blocking decision was partly a false premise, and measuring it first
+shrank the work.** Earlier receipts recorded "the bridge needs an endpoint
+address and token bootstrap" as an open question. Inspecting live state shows
+most of it already exists: the admission endpoint is
+`POST /api/host-control/start` (`routes/host-control-routes.ts:153`, mounted at
+`server.ts:495`, resolving through `resolveAdmittedStartExecution`), the bind
+and port are the established `NOUS_V2_BIND`/`NOUS_V2_PORT` (127.0.0.1:4500),
+and the credential header is the existing `x-nous-session`. No new endpoint,
+port convention, or auth scheme was invented. The genuine gap was only this:
+Rust does not know the port or the token.
+
+PM chose the user-directory handoff. The reason it beat an environment
+variable is specific rather than stylistic: **this host spawns CLI child
+processes, and children inherit the parent environment**, so an env-carried
+token would attach the admission credential to every CLI the host launches,
+readable from an ordinary process listing. A file read once at startup and
+held in memory is inherited by nothing.
+
+What the module refuses is as important as what it writes. It will not publish
+a token beside a non-loopback bind, and will not publish an endpoint with no
+token — both failures are silent otherwise, looking fine until something else
+is already reading the port. The same checks run again on **read**, because
+the file lives on disk and could have been edited after it was written;
+trusting it because this module once wrote it correctly would trust an
+attacker's edit just as readily. A mutation check confirms the read-side
+loopback guard binds. Writes go through write-then-rename so a host reading
+mid-write sees a live endpoint rather than a truncated one, with owner-only
+permissions set before the file holds the token.
+
+Also recorded, because it justifies treating the session token as a
+credential rather than a label: request scope is **server-owned**
+(`host-control-routes.ts:82-83`) — `projectId`/`sessionId` in a request body
+are compared but never select a scope. The header is what determines which
+execution gets admitted.
+
+RED was genuine (module absent). Full suite 4,573 passed / 0 failed / 216
+skipped; typecheck clean. The one skip is the permission-bit assertion, which
+is meaningless on Windows and skipped there rather than faked.
+
+Ceiling: **nothing calls this yet.** Nous does not write the handoff at
+startup, `nous-host.rs` still installs `UnavailableAuthority`, and `start`
+remains refused end to end. This is the mechanism only, deliberately landed
+before the caller so the security properties could be reviewed without a live
+admission path riding along. Residual risk stated in the module: the file is
+protected by filesystem permissions, so anything already running as this user
+can read it — the same boundary as the user's shell history or SSH keys.
+Defending past that needs OS-level secret storage, a separate decision.
+
+reuseDecision: reuse the existing endpoint, port convention, and session
+header; create only the handoff file. assetLifecycle: Nous writes it, the Rust
+host reads it, retire when admission moves to an OS keystore or an inherited
+launch channel. closure: source and tests only. invalidatedBy: a change to the
+session-token scheme, or Tauri taking over launching the server.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.
