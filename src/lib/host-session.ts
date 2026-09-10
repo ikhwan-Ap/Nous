@@ -146,8 +146,13 @@ export function describeControls({ hostPresent, admitted, startCapable = false, 
     start: { enabled: startCapable && admitted && !owned && !session.exited && !session.failed,
       hint: !admitted ? NOT_ADMITTED : !startCapable ? 'The desktop admission bridge is not connected yet.' : owned ? 'A session is already owned.' : undefined },
     input: { enabled: running, hint: running ? undefined : 'The session is not ready for input.' },
-    interrupt: { enabled: owned && !closing && !session.failed, hint: 'Interrupt requests do not prove the turn stopped.' },
-    close: { enabled: owned && !closing, hint: closing ? 'Waiting for observed process exit.' : 'End the owned CLI process.' },
+    // Both hints describe acting on an owned process, so neither may appear
+    // when none is owned: a disabled Close reading "End the owned CLI process"
+    // asserts a process exists that does not.
+    interrupt: { enabled: owned && !closing && !session.failed,
+      hint: owned ? 'Interrupt requests do not prove the turn stopped.' : 'No session is owned.' },
+    close: { enabled: owned && !closing,
+      hint: !owned ? 'No session is owned.' : closing ? 'Waiting for observed process exit.' : 'End the owned CLI process.' },
   };
 }
 export function describeSession(session: HostSession): string {

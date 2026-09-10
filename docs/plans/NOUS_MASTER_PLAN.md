@@ -722,6 +722,57 @@ Still open and unchanged: the constant `1;1` reply misreports terminal width
 to a CLI that measures by CPR, and start remains refused pending the endpoint
 and token bootstrap decision.
 
+### Control availability — naming the real refusal
+
+Base `be956f81f71253d406a5d3bf7377d2058d726ba6`. Changed paths:
+`src/components/workspace/HostSessionPane.tsx`, `src/lib/host-session.ts`,
+`src/lib/host-session-pane.test.ts`, `src/lib/use-host-session.test.ts`, plan.
+
+The pane hardcoded one blanket hint — "Controls are not wired in this build" —
+on all four controls, while `describeControls` already existed, was tested
+against every phase, and knew the actual reason. Blaming the build sends the
+user hunting a bug that is not there; the truth is either that Nous has not
+admitted this work or that the admission bridge is not connected, and only one
+of those is something anyone can act on. The pane now derives availability
+from the contract instead of asserting it.
+
+**A real defect surfaced, and only because an old assertion resisted.** The
+displaced test required no owned-process language on an unbound pane. It kept
+failing after the swap: `describeControls` emitted "End the owned CLI process."
+and "Interrupt requests do not prove the turn stopped." unconditionally — hints
+describing action on a process that did not exist. Fixed at the source in
+`host-session.ts` (both now read "No session is owned." when nothing is), not
+by relaxing the test. Had the assertion been loosened first, a disabled Close
+button would still be claiming an owned process today.
+
+One test of mine was wrong and was corrected rather than accommodated: I
+asserted that an unadmitted running session refuses all four controls. It does
+not, and should not — admission gates *starting*, never *stopping*. A process
+this pane already owns stays interruptible, closable and writable, or the user
+cannot end what is theirs. Only start refuses, because one session is already
+owned.
+
+The `pane source guards` check required a literal `enabled: false` in the pane
+source. That literal no longer exists and pinning it would pin a dead
+implementation, so the guard now asserts the pane calls `describeControls` and
+contains no literal `enabled: true` — an invented `true` is how a dead control
+starts looking live.
+
+RED was genuine: 4 of 5 new tests failed against the hardcoded hint. Full
+suite 4,563 passed / 0 failed / 215 skipped; build OK; typecheck clean.
+
+Ceiling: **the controls still do nothing.** No `onClick` is wired, and the
+source guard still forbids one — an enabled button without a wired admission
+path is a fake control, which is worse than a disabled one. What changed is
+that each control now states truthfully why it refuses. Start also remains
+refused end to end by `UnavailableAuthority`, so `startCapable`/`admitted` are
+false in production and the enabled paths above are reachable only by test.
+
+reuseDecision: reuse `describeControls` rather than duplicating availability
+logic in the view. assetLifecycle: the contract module owns availability, the
+pane consumes it, retire together. closure: source and tests only.
+invalidatedBy: handlers being wired, or admission landing.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

@@ -8,15 +8,22 @@ import { emptySession, NO_HOST, type HostSession } from './host-session';
 const identity = { projectId: 'nous', sessionId: 's1', executionId: 'e1' };
 const epoch = '11111111-1111-4111-8111-111111111111';
 
-function markup(hostPresent: boolean, session: HostSession | null = null): string {
-  return renderToStaticMarkup(createElement(HostSessionPaneView, { hostPresent, session }));
+function markup(
+  hostPresent: boolean,
+  session: HostSession | null = null,
+  over: { admitted?: boolean; startCapable?: boolean } = {},
+): string {
+  return renderToStaticMarkup(createElement(HostSessionPaneView, {
+    hostPresent, session, admitted: false, startCapable: false, ...over,
+  }));
 }
 
-test('unbound desktop controls explain they are unwired, never offer a process action', () => {
+test('unbound desktop controls never offer a process action', () => {
+  // With nothing bound there is no process, so no control may describe acting
+  // on one. Why the controls refuse is asserted separately, below.
   const html = markup(true);
   assert.equal((html.match(/<button\b/g) ?? []).length, 4);
   assert.equal((html.match(/disabled=""/g) ?? []).length, 4);
-  assert.equal((html.match(/title="Controls are not wired in this build\."/g) ?? []).length, 4);
   assert.doesNotMatch(html, /End the owned CLI process|Interrupt requests do not/);
   assert.match(html, /No session is bound\./);
 });
@@ -66,6 +73,46 @@ test('a transport failure outranks a readiness timeout in the pane', () => {
   assert.doesNotMatch(html, /did not report readiness/);
 });
 
+test('an unadmitted pane says so, rather than blaming an unwired build', () => {
+  // The pane hardcoded "Controls are not wired in this build." while
+  // describeControls already knew the real reason. Saying the build is broken
+  // when the truth is "nothing admitted this work" sends the user hunting the
+  // wrong bug.
+  const html = markup(true);
+  assert.match(html, /has not admitted this work/);
+  assert.doesNotMatch(html, /not wired in this build/);
+});
+
+test('every control stays disabled while nothing is admitted', () => {
+  // The reason text changes; the refusal does not.
+  const html = markup(true);
+  assert.equal((html.match(/<button\b/g) ?? []).length, 4);
+  assert.equal((html.match(/disabled=""/g) ?? []).length, 4);
+});
+
+test('an owned running session offers interrupt and close, never start', () => {
+  // Proves the pane projects real availability rather than one blanket state:
+  // a session already owned must not offer to start a second one.
+  const session: HostSession = { ...emptySession(identity, epoch), phase: 'running' };
+  const html = markup(true, session, { admitted: true, startCapable: true });
+  assert.equal((html.match(/disabled=""/g) ?? []).length, 1, 'only start stays refused');
+  assert.match(html, /A session is already owned\./);
+});
+
+test('the interrupt control never promises the turn stopped', () => {
+  // The frozen distinction: a request is not a confirmation.
+  const session: HostSession = { ...emptySession(identity, epoch), phase: 'running' };
+  const html = markup(true, session, { admitted: true, startCapable: true });
+  assert.match(html, /Interrupt requests do not prove the turn stopped\./);
+});
+
+test('a missing admission bridge is named as the reason start is refused', () => {
+  // Admitted but no bridge is a different failure from not admitted, and the
+  // user can act on exactly one of them.
+  const html = markup(true, null, { admitted: true, startCapable: false });
+  assert.match(html, /admission bridge is not connected/);
+});
+
 test('bound output stays escaped with explicit loss and controls remain disabled', () => {
   const session: HostSession = { ...emptySession(identity, epoch), phase: 'running', chunks: [
     { sequence: 0, text: '<img src=x onerror="alert(1)">' },
@@ -73,8 +120,11 @@ test('bound output stays escaped with explicit loss and controls remain disabled
     { sequence: 2, text: 'after the gap' },
   ] };
   const html = markup(true, session);
-  assert.equal((html.match(/disabled=""/g) ?? []).length, 4);
-  assert.equal((html.match(/title="Controls are not wired in this build\."/g) ?? []).length, 4);
+  // Admission gates starting, not driving: a process this pane already owns
+  // stays interruptible, closable, and writable, or the user cannot control
+  // what is theirs. Only start is refused — one session is already owned.
+  assert.equal((html.match(/disabled=""/g) ?? []).length, 1);
+  assert.match(html, /End the owned CLI process\./);
   assert.doesNotMatch(html, /<img\b/);
   assert.match(html, /&lt;img/);
   assert.match(html, /aria-label="Output lost"/);

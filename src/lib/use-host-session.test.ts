@@ -418,7 +418,15 @@ describe('pane source guards', () => {
       'terminal bytes must never be interpreted as HTML');
     assert.doesNotMatch(source, /onClick|onMouseDown|onPointerDown/,
       'display-only slice: an interactive control without a wired admission path is a fake control');
-    assert.match(source, /enabled:\s*false/,
-      'controls must be forced disabled rather than trusting the resting state');
+    // This used to require a literal `enabled: false` in the pane, standing in
+    // for "never trust the resting state". Availability now comes from
+    // describeControls, which is directly tested against every phase, so the
+    // literal would only pin an implementation that no longer exists. What
+    // still matters is that the pane derives availability rather than inventing
+    // it — an invented `true` is how a dead control starts looking live.
+    assert.match(source, /describeControls\(/,
+      'availability must be derived from the contract, never asserted by the pane');
+    assert.doesNotMatch(source, /enabled:\s*true/,
+      'the pane must never hand itself an enabled control');
   });
 });

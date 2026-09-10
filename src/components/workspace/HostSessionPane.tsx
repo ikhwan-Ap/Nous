@@ -1,5 +1,8 @@
 import React from 'react';
-import { describeSession, NO_HOST, type ControlName, type HostSession } from '@/lib/host-session';
+import {
+  describeControls, describeSession, emptySession,
+  type ControlName, type HostIdentity, type HostSession,
+} from '@/lib/host-session';
 import { useHostSession } from '@/lib/use-host-session';
 
 /**
@@ -20,6 +23,18 @@ import { useHostSession } from '@/lib/use-host-session';
  * bound admitted identity, and start is still refused, so no session exists to
  * answer for — the same admission gap the controls below are waiting on.
  */
+/**
+ * Placeholder identity for the unbound case.
+ *
+ * `describeControls` reasons over a session's phase, and with nothing bound
+ * there is no session to reason over. An idle placeholder is the honest stand
+ * in: every ownership predicate reads false, so the controls refuse for the
+ * real reason (no admission, no bridge) rather than for a fabricated one.
+ * These values never reach the host — nothing is sent while unbound.
+ */
+const UNBOUND: HostIdentity = { projectId: '', sessionId: '', executionId: '' };
+const UNBOUND_EPOCH = '';
+
 const CONTROL_ORDER: ControlName[] = ['start', 'input', 'interrupt', 'close'];
 const CONTROL_LABEL: Record<ControlName, string> = {
   start: 'Start', input: 'Input', interrupt: 'Interrupt', close: 'Close',
@@ -30,9 +45,26 @@ export function HostSessionPane() {
   return <HostSessionPaneView hostPresent={hostPresent} session={session} />;
 }
 
-export function HostSessionPaneView({ hostPresent, session }: { hostPresent: boolean; session: HostSession | null }): React.JSX.Element {
-  // No handler exists in this display-only pane, even for an owned session.
-  const control = { enabled: false, hint: hostPresent ? 'Controls are not wired in this build.' : NO_HOST };
+export interface HostSessionPaneViewProps {
+  hostPresent: boolean;
+  session: HostSession | null;
+  /** Whether Nous has admitted this work. No admission, no start. */
+  admitted?: boolean;
+  /** Whether the desktop admission bridge is connected. */
+  startCapable?: boolean;
+}
+
+export function HostSessionPaneView({
+  hostPresent, session, admitted = false, startCapable = false,
+}: HostSessionPaneViewProps): React.JSX.Element {
+  // Project the real availability rather than one blanket refusal. The pane
+  // used to claim "Controls are not wired in this build", which named the
+  // wrong cause: describeControls already distinguishes an absent host from
+  // unadmitted work from a missing bridge, and only one of those is something
+  // the user can act on.
+  const controls = describeControls({
+    hostPresent, admitted, startCapable, session: session ?? emptySession(UNBOUND, UNBOUND_EPOCH),
+  });
 
   return (
     <section aria-label="Live host output" className="flex min-h-0 flex-col gap-2">
@@ -58,8 +90,8 @@ export function HostSessionPaneView({ hostPresent, session }: { hostPresent: boo
           <button
             key={name}
             type="button"
-            disabled={!control.enabled}
-            title={control.hint}
+            disabled={!controls[name].enabled}
+            title={controls[name].hint}
             aria-label={CONTROL_LABEL[name]}
             className="rounded-[var(--radius)] border border-border px-2 py-1 text-[11px] text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
           >
