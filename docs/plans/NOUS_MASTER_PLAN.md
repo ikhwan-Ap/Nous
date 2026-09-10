@@ -949,6 +949,50 @@ contracts; no new agent runtime or visual redesign. assetLifecycle: reply frames
 are transient per owned process, dropped at disposal; retained outputs are source,
 tests and bounded receipts only. Parent H0/K5 gates remain open.
 
+### Owned terminal startup replies — `nous_terminal_reply/v1`
+
+Diagnosis: the CLI writes nothing until its `ESC[6n` cursor query is answered,
+but the renderer's answer travelled the `input` operation, which `Starting`
+correctly refuses. Widening that refusal would have let any pane write arbitrary
+bytes into a process before readiness, so the frozen `nous_local_host/v1`
+enum and its `(Starting, Input) => Reject(NotRunning)` cell are unchanged.
+
+The reply now travels a separate Tauri command, `host_terminal_reply`, carrying
+a closed shape with `deny_unknown_fields` and no text field at all: the renderer
+claims "frame N carried K cursor queries", Rust constructs only `ESC[1;1R`
+repeated K times. Accepted only for the operator window, the current epoch, an
+owned identity at the exact incarnation, a sequence the host already emitted,
+and states `Starting|Ready`. Retries dedupe on the last `(sequence, count,
+result)` slot; the write is reserved before I/O so a failed write never repeats.
+A per-frame cap alone would still make ordinary output containing query bytes an
+unbounded stdin channel, so each owned process also carries a lifetime ceiling of
+64 replies, past which the answer is `request_capacity`.
+
+A real defect surfaced from the live WebView probe, not from reasoning:
+`capabilities/operator.json` never granted `core:event:allow-listen` /
+`core:event:allow-unlisten`, so the packaged window could never subscribe to
+`nous://output` or `nous://event` — the pane would have stayed blank in a
+shipped build while every test passed. Both permissions are now granted and the
+probe re-run asserts the registration.
+
+Evidence: Rust serial run green (fmt/clippy clean; 141 lib, 8 terminal_reply,
+6 pty_live, 2 claude_cli_live, 1 discovery), including a real `cmd.exe` ConPTY
+that emitted its query, received the reply through the real dispatch path,
+resumed output, stayed `Starting`, and reaped cleanly. TypeScript suite green
+after rebuild; the packaged smoke passes with the event-listen and
+unowned-reply refusal probes active.
+
+Ceilings: no production caller binds a pane to an execution yet, so the
+handshake is proven by tests and probes rather than by a shipped launch;
+the reply is fixed at row/column 1;1, a display limitation, not a claim about
+the real cursor; `startup_ready` still has no producer; the pty backpressure
+test remains load-sensitive under parallel runs and is asserted serially.
+
+reuseDecision: create a bounded side channel rather than widen a frozen enum.
+assetLifecycle: Rust owns the reply bytes and the ceiling, the renderer owns
+parsing; retire when the CLI no longer probes the terminal or a real cursor
+model exists. closure: source, tests, contract section; no runtime residue.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

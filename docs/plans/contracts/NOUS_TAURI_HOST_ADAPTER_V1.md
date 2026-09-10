@@ -251,6 +251,35 @@ escape sequences (section 2), so it cannot answer without becoming a terminal
 emulator. A renderer that does not reply to device-status queries is incomplete,
 and "no output" must not be read as "no process".
 
+### Terminal reply side channel — `nous_terminal_reply/v1`
+
+`host_terminal_reply` is a separate operator-window IPC command, not a new
+`nous_local_host/v1` operation. It receives exactly `{contractVersion,
+hostEpoch, identity, incarnation, sequence, cursorPositionReplies}`. The count
+is an integer 1–8; the host constructs only `ESC[1;1R` repeated that many times.
+No text, command, cursor coordinate, executable or lifecycle assertion is accepted.
+
+The renderer counts queries only in frames accepted by its existing identity,
+epoch, incarnation, sequence and byte checks. Query carry is cleared across
+binding changes or output gaps. One batch is issued per accepted output frame.
+Rust checks local window capability, epoch, canonical identity grammar, exact
+owned incarnation and an already allocated output sequence. Only `starting`
+and `ready` may receive replies, never broken/overflowed/closing/reaped processes.
+One last sequence/count/result per process provides bounded monotonic dedupe;
+identical retries return the last result, older/conflicting retries refuse.
+A lifetime ceiling of 64 replies per owned process bounds the total: the
+per-frame cap alone is none, because ordinary output containing query bytes
+arrives across many frames and each would otherwise refresh the budget.
+Past the ceiling the host answers `request_capacity` and writes nothing.
+A write error is retained before retry, since partially written bytes must not
+be sent again. The slot disappears with its process mapping.
+
+Success is Tauri `null` (`Result<(), Refusal>`); failure is a closed refusal.
+Neither changes readiness or lifecycle state. User `input` remains refused
+while `starting`. Query parsing remains renderer-owned: Rust validates the
+bounded reply claim, not the semantic contents of terminal output. The fixed
+1;1 cursor answer is a temporary display limitation, not a full terminal model.
+
 ## 6. State, refusal, and recovery
 
 Transport states are `starting`, `ready`, `closing`, `exited`, `failed`.

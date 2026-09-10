@@ -9,6 +9,9 @@
 //! - Deliver K5 compiled context. Admission now uses the local user-directory
 //!   handoff and TypeScript resolver. Missing handoff refuses authority;
 //!   mandatory V2 context refuses until its native delivery path is wired.
+//! - Bind a canonical execution to the window's pane. Terminal replies and
+//!   output frames therefore have no production caller yet, so the ConPTY
+//!   startup handshake is proven by tests rather than by a shipped launch.
 //!
 //! Both are refusals, not stubs that pretend to succeed. A host that launched
 //! a process while claiming admission it never resolved would be lying in the
@@ -21,6 +24,7 @@ use nous_local_host::host::Host;
 use nous_local_host::ipc::{allows_navigation, dispatch, CallerContext};
 use nous_local_host::pty::PtyTransport;
 use nous_local_host::supervisor::{Emission, Supervisor};
+use nous_local_host::terminal_reply::{dispatch_terminal_reply, TerminalReplyRequest};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -111,6 +115,28 @@ fn host_control(
     response
 }
 
+/// Only fixed protocol replies, never arbitrary input or a readiness signal.
+#[tauri::command]
+fn host_terminal_reply(
+    window: tauri::WebviewWindow,
+    state: State<'_, HostState>,
+    request: TerminalReplyRequest,
+) -> Result<(), Refusal> {
+    let caller = CallerContext {
+        window_label: if local_caller(&window) {
+            window.label()
+        } else {
+            ""
+        },
+    };
+    let mut host = state.host.lock().map_err(|_| Refusal::HostUnavailable)?;
+    let mut transport = state
+        .transport
+        .lock()
+        .map_err(|_| Refusal::HostUnavailable)?;
+    dispatch_terminal_reply(&caller, &mut host, &request, &mut *transport)
+}
+
 /// Report the host epoch to the authorized window at startup.
 ///
 /// Returned only to that window, and only as a stale-handle fence — it is not
@@ -191,7 +217,11 @@ fn main() {
             std::thread::spawn(move || observe_forever(handle));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![host_control, host_epoch])
+        .invoke_handler(tauri::generate_handler![
+            host_control,
+            host_epoch,
+            host_terminal_reply
+        ])
         .build(tauri::generate_context!())
         .expect("failed to start the Nous desktop host")
         .run(|app, event| {

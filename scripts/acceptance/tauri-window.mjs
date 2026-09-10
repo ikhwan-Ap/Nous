@@ -104,6 +104,27 @@ try {
   assert.match(result.epoch, /^[0-9a-f-]{36}$/);
   assert.equal(result.status, 'rejected');
   assert.equal(result.reason, 'authority_unavailable');
+  const terminal = await page.evaluate(async (epoch) => {
+    const runtime = window.__TAURI_INTERNALS__;
+    const listeners = [];
+    for (const event of ['nous://output', 'nous://event']) {
+      const eventId = await runtime.invoke('plugin:event|listen', {
+        event, target: { kind: 'WebviewWindow', label: 'operator' },
+        handler: runtime.transformCallback(() => {}),
+      });
+      listeners.push({ event, eventId });
+    }
+    for (const listener of listeners) await runtime.invoke('plugin:event|unlisten', listener);
+    try {
+      await runtime.invoke('host_terminal_reply', { request: {
+        contractVersion: 'nous_terminal_reply/v1', hostEpoch: epoch,
+        identity: { projectId: 'nous', sessionId: 'desktop-smoke', executionId: 'unadmitted' },
+        incarnation: crypto.randomUUID(), sequence: 0, cursorPositionReplies: 1,
+      } });
+      return 'unexpected_success';
+    } catch (reason) { return reason === 'not_owned' ? 'not_owned' : 'wrong_refusal'; }
+  }, result.epoch);
+  assert.equal(terminal, 'not_owned', 'terminal IPC is registered but never writes to an unowned process');
   const packagedUrl = page.url();
   await page.goto('data:text/html,untrusted-navigation-probe', { timeout: 2_000 }).catch(() => {});
   assert.equal(page.url(), packagedUrl, 'operator window must refuse navigation away from its packaged origin');

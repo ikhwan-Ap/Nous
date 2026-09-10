@@ -35,6 +35,7 @@ pub mod ownership;
 pub mod pty;
 pub mod state;
 pub mod supervisor;
+pub mod terminal_reply;
 
 pub use contract::{
     Event, EventDetail, EventEnvelope, HostControlIdentity, Operation, OperationBody, Phase,

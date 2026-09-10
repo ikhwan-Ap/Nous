@@ -200,9 +200,11 @@ describe('attachHostBridge', () => {
         return () => { eventUnsubs += 1; };
       },
       ...(omitSend ? {} : {
-        write: async (identity: HostIdentity, text: string) => {
+        replyCursorPosition: async (identity: HostIdentity, incarnation: string, sequence: number, count: number) => {
           if (failWrites) throw new Error('refused');
-          writes.push({ identity, text });
+          assert.equal(incarnation, INCARNATION);
+          assert.ok(Number.isSafeInteger(sequence) && sequence >= 0);
+          writes.push({ identity, text: CURSOR_POSITION_REPLY.repeat(count) });
         },
       }),
     };
@@ -299,6 +301,40 @@ describe('attachHostBridge', () => {
     await Promise.resolve();
 
     assert.deepEqual(fake.writes.map((write) => write.identity), [ID]);
+  });
+
+  test('rejected, stale and duplicate frames cannot trigger terminal writes', async () => {
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const fake = fakeBridge();
+    await attachHostBridge(store, fake.bridge);
+    const query = '[6n';
+    fake.emitOutput(frame(0, query, { identity: { ...ID, executionId: 'foreign' } }));
+    fake.emitOutput(frame(0, query, { hostEpoch: '33333333-3333-4333-8333-333333333333' }));
+    fake.emitOutput(frame(0, query.repeat(5000)));
+    fake.emitOutput(frame(0, 'accepted'));
+    fake.emitOutput(frame(0, query));
+    await Promise.resolve();
+    assert.deepEqual(fake.writes, []);
+  });
+
+  test('query carry cannot cross a binding change or an output gap', async () => {
+    for (const change of ['binding', 'gap']) {
+      const store = createHostSessionStore();
+      store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+      const fake = fakeBridge();
+      await attachHostBridge(store, fake.bridge);
+      fake.emitOutput(frame(0, '['));
+      if (change === 'binding') {
+        const next = { ...ID, executionId: 'e2' };
+        store.dispatch({ type: 'bind', identity: next, hostEpoch: EPOCH });
+        fake.emitOutput(frame(0, '6n', { identity: next }));
+      } else {
+        fake.emitOutput(frame(2, '6n'));
+      }
+      await Promise.resolve();
+      assert.deepEqual(fake.writes, [], change);
+    }
   });
 
   test('no query is answered while nothing is bound', async () => {

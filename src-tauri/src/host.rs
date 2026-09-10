@@ -80,6 +80,10 @@ impl Host {
         self.window_authorized = true;
     }
 
+    pub(crate) fn window_authorized(&self) -> bool {
+        self.window_authorized
+    }
+
     pub fn registry(&self) -> &OwnershipRegistry {
         &self.registry
     }

@@ -59,6 +59,25 @@ test('requests keep the connected epoch rather than adopting a restarted host', 
   assert.equal(r.calls.filter((call) => call.command === 'host_epoch').length, 1);
 });
 
+test('terminal replies use their own IPC without arbitrary input or an epoch refresh', async () => {
+  const r = runtime();
+  const bridge = (await connectHostBridge(r.native))!;
+  r.native.invoke = async (command, args) => { r.calls.push({ command, args }); return null; };
+  const incarnation = '22222222-2222-4222-8222-222222222222';
+  assert.equal(await bridge.terminalReply(identity, incarnation, 3, 2), true);
+  assert.deepEqual(r.calls[1], { command: 'host_terminal_reply', args: { request: {
+    contractVersion: 'nous_terminal_reply/v1', hostEpoch: epoch, identity,
+    incarnation, sequence: 3, cursorPositionReplies: 2,
+  } } });
+  const count = r.calls.length;
+  assert.equal(await bridge.terminalReply(identity, incarnation, 3, 9), false);
+  assert.equal(await bridge.terminalReply(identity, incarnation, -1, 1), false);
+  assert.equal(await bridge.terminalReply(identity, 'invalid', 3, 1), false);
+  assert.equal(r.calls.length, count);
+  r.native.invoke = async () => { throw new Error('private'); };
+  assert.equal(await bridge.terminalReply(identity, incarnation, 4, 1), false);
+});
+
 test('replay can retain an explicit request ID', async () => {
   const r = runtime();
   const bridge = (await connectHostBridge(r.native))!;

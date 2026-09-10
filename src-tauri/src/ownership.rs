@@ -28,6 +28,12 @@ pub struct OwnedProcess {
     pub start_token: u64,
     /// Strictly increasing per incarnation, so a gap is detectable.
     next_sequence: u64,
+    /// Last terminal-reply frame/result; constant-space dedupe, no raw bytes.
+    pub(crate) terminal_reply: Option<(u64, u8, Result<(), Refusal>)>,
+    /// Replies written over this process lifetime. The per-frame cap alone is
+    /// no bound: CLI output containing queries arrives across many frames, and
+    /// each one would otherwise refresh the budget.
+    pub(crate) terminal_replies_written: u32,
     pending_output_bytes: usize,
     /// Set once output has been dropped; the renderer is told rather than
     /// shown an intact-looking terminal.
@@ -40,6 +46,10 @@ impl OwnedProcess {
         let seq = self.next_sequence;
         self.next_sequence += 1;
         seq
+    }
+
+    pub(crate) fn has_emitted(&self, sequence: u64) -> bool {
+        sequence < self.next_sequence
     }
 
     pub fn has_overflowed(&self) -> bool {
@@ -167,6 +177,8 @@ impl OwnershipRegistry {
                 pid,
                 start_token,
                 next_sequence: 0,
+                terminal_reply: None,
+                terminal_replies_written: 0,
                 pending_output_bytes: 0,
                 overflowed: false,
             },

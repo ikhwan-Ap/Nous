@@ -4,5 +4,11 @@
   "description": "Local operator webview may request bounded host controls, never shell or remote-content access.",
   "local": true,
   "webviews": ["operator"],
-  "permissions": ["allow-host-control", "allow-host-epoch"]
+  "permissions": [
+    "allow-host-control",
+    "allow-host-epoch",
+    "allow-host-terminal-reply",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
 }

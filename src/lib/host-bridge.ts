@@ -17,6 +17,7 @@ export interface HostBridge {
   send(operation: HostOperation, identity: HostIdentity, body?: HostOperationBody, requestId?: string): Promise<HostResponse>;
   onOutput(handler: (payload: unknown) => void): Promise<() => void>;
   onEvent(handler: (payload: unknown) => void): Promise<() => void>;
+  terminalReply(identity: HostIdentity, incarnation: string, sequence: number, count: number): Promise<boolean>;
 }
 
 const native: HostRuntime = {
@@ -94,6 +95,20 @@ export async function connectHostBridge(runtime: HostRuntime = native): Promise<
         }
         return failed;
       } catch { return failed; }
+    },
+    async terminalReply(identity, incarnation, sequence, count) {
+      if (!UUID.test(incarnation) || !Number.isSafeInteger(sequence) || sequence < 0
+        || !Number.isInteger(count) || count < 1 || count > 8) return false;
+      try {
+        // No arbitrary text: Rust constructs only the fixed protocol reply.
+        const reply = await runtime.invoke('host_terminal_reply', { request: {
+          contractVersion: 'nous_terminal_reply/v1', hostEpoch: epoch,
+          identity: { ...identity }, incarnation, sequence, cursorPositionReplies: count,
+        } });
+        // `Result<(), Refusal>` puts `Ok(())` on the wire as null/undefined; a
+        // refusal rejects. Anything else is a shape this build did not expect.
+        return reply === null || reply === undefined;
+      } catch { return false; }
     },
     onOutput: (handler) => subscribe(HOST_OUTPUT_EVENT, handler),
     onEvent: (handler) => subscribe(HOST_STATUS_EVENT, handler),

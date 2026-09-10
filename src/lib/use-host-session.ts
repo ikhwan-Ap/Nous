@@ -8,7 +8,7 @@
  * project it with `useSyncExternalStore`.
  *
  * It also discharges the renderer's one obligation to the CLI: terminal
- * device-status queries in delivered output are answered as input, addressed
+ * device-status queries in accepted output use a narrow terminal reply, addressed
  * to the identity this projection owns (see NOUS_TAURI_HOST_ADAPTER_V1.md,
  * "Renderer obligation"). A frame is data, never an address — it cannot
  * redirect a write at another execution.
@@ -108,13 +108,13 @@ export function createHostSessionStore(): HostSessionStore {
  * The slice of `HostBridge` the store needs: output/event subscription, plus
  * an optional writer used only to answer terminal device-status queries.
  *
- * `write` is optional so a read-only bridge stays read-only: absent it, the
- * pane still renders every frame and simply answers nothing.
+ * The reply channel is optional so a read-only bridge stays read-only: absent
+ * it, the pane still renders every frame and simply answers nothing.
  */
 export interface HostBridgeSubscription {
   onOutput(handler: (payload: unknown) => void): Promise<() => void>;
   onEvent(handler: (payload: unknown) => void): Promise<() => void>;
-  write?(identity: HostIdentity, text: string): Promise<unknown>;
+  replyCursorPosition?(identity: HostIdentity, incarnation: string, sequence: number, count: number): Promise<unknown>;
 }
 
 /**
@@ -126,20 +126,22 @@ export async function attachHostBridge(store: HostSessionStore, bridge: HostBrid
   let active = true;
   // One answerer for the whole attachment, not one per frame: a query can
   // straddle two frames, so its carry state must survive between them.
-  const answerer = createDeviceStatusAnswerer();
+  let answerer = createDeviceStatusAnswerer();
+  let answeredSession: HostSession | null = null;
 
-  const answerQueries = (payload: unknown) => {
-    if (!bridge.write) return;
+  // `session` is the state this frame produced, never a re-read: a listener
+  // that rebinds during notification would otherwise retarget this write.
+  const answerQueries = (payload: unknown, session: HostSession) => {
+    if (!bridge.replyCursorPosition) return;
     // The frame is data from the host; the identity written to is the one this
     // projection owns. A frame therefore cannot redirect a write at another
     // execution. No session means no owned identity, so nothing is answered.
-    const session = store.getState().session;
-    if (!session || session.exited) return;
+    if (session.exited || !session.incarnation || session.lastSequence === null) return;
     if (!record(payload) || typeof payload.text !== 'string') return;
-    for (const reply of answerer.consume(payload.text)) {
-      // Best effort: a refused write must not become an unhandled rejection,
-      // and must never cost the user the output that carried the query.
-      void bridge.write(session.identity, reply).catch(() => {});
+    const count = answerer.consume(payload.text).length;
+    if (count) {
+      // One bounded batch per accepted output sequence; never arbitrary input.
+      void bridge.replyCursorPosition(session.identity, session.incarnation, session.lastSequence, count).catch(() => {});
     }
   };
 
@@ -149,8 +151,19 @@ export async function attachHostBridge(store: HostSessionStore, bridge: HostBrid
   const settled = await Promise.allSettled([
     bridge.onOutput((payload) => {
       if (!active) return;
+      const before = store.getState().session;
       store.dispatch({ type: 'output', payload });
-      answerQueries(payload);
+      const after = store.getState().session;
+      // Rejected/replayed frames must not bypass the reducer into the writer.
+      if (!after || after === before) return;
+      if (!answeredSession || before?.identity !== answeredSession.identity
+        || after.hostEpoch !== answeredSession.hostEpoch
+        || after.incarnation !== answeredSession.incarnation
+        || after.lastSequence !== (answeredSession.lastSequence ?? -1) + 1) {
+        answerer = createDeviceStatusAnswerer();
+      }
+      answeredSession = after;
+      answerQueries(payload, after);
     }),
     bridge.onEvent((payload) => { if (active) store.dispatch({ type: 'event', payload }); }),
   ]);
@@ -190,13 +203,11 @@ export function useHostSession(): UseHostSessionResult {
       if (disposed) return;
       store.dispatch({ type: 'host', present: bridge !== null });
       if (!bridge) return;
-      // The device-status writer is the bridge's `input` operation, addressed
-      // to the identity this projection owns. Until admission exists the host
-      // refuses it by contract, which is a refusal — not a blank pane.
+      // Terminal replies can unblock startup without opening user input early.
       detach = await attachHostBridge(store, {
         onOutput: bridge.onOutput,
         onEvent: bridge.onEvent,
-        write: (identity, text) => bridge.send('input', identity, { text }),
+        replyCursorPosition: bridge.terminalReply,
       });
       if (disposed) {
         detach();
