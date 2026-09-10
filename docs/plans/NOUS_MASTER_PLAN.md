@@ -674,6 +674,54 @@ diagnosed but unproven, and the smoke test does clean up after itself in its
 `finally` (verified — no profile residue accumulates from these runs). Worth a
 bounded slice of its own; not worth widening this one to reach it.
 
+### Device-status writer — the obligation discharged, still unreachable
+
+Base `416b7bf1d8d6ce205dcf6fd9d51bb72ee16e44a8`. Changed paths:
+`src/lib/use-host-session.ts`, `src/lib/use-host-session.test.ts`,
+`src/components/workspace/HostSessionPane.tsx`, plan.
+
+The answerer landed at `89a9082` with nothing calling it. This connects it:
+`attachHostBridge` now feeds delivered output through one answerer per
+attachment and writes each reply back through the bridge's `input` operation.
+One answerer per attachment, not per frame — the PTY reader splits on byte
+counts, so a query straddling two frames is the normal case and its carry
+state must survive between them.
+
+Two boundaries were designed in rather than discovered: the reply is addressed
+to the identity this projection owns, never to anything in the frame, so host
+output cannot redirect a write at another execution; and `write` is optional
+on the bridge interface, so a read-only bridge stays read-only and simply
+answers nothing.
+
+RED was genuine: 3 of 9 new tests failed against the absent writer. The other
+6 assert that nothing is written (no session, after dispose, after exit,
+ordinary output, refused write, absent writer) and passed before the change —
+they are guards, not evidence of the feature, and are recorded as such.
+Mutation checks confirm two guards bind: dropping `session.exited` reds the
+exited test, dropping the `active` check reds three including the dispose
+test. Full suite 4,558 passed / 0 failed / 215 skipped, build OK, typecheck
+clean. The browser flake recorded above did not reproduce this run, which is
+what an intermittent race looks like — it is not evidence it is gone.
+
+Ceiling, and it is the whole point: **this path cannot execute in production
+today.** Answering requires a bound admitted identity; start is still refused
+by `UnavailableAuthority`, so no session exists and the writer never fires. No
+native ConPTY handshake was proven — a CLI has never actually been unblocked
+by this code, only by its tests. What this closes is the renderer half of the
+contract obligation, so that when admission lands the pane is not silently
+blank for a reason nobody remembers.
+
+reuseDecision: reuse the existing answerer and the bridge's frozen `input`
+operation; no new transport, no new vocabulary. assetLifecycle: the hook owns
+the wiring, the pane consumes it, retire with the renderer obligation.
+closure: source and tests only. invalidatedBy: admission landing (which makes
+this reachable and demands a live ConPTY proof), or the reply becoming
+layout-derived rather than constant.
+
+Still open and unchanged: the constant `1;1` reply misreports terminal width
+to a CLI that measures by CPR, and start remains refused pending the endpoint
+and token bootstrap decision.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

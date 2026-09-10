@@ -7,15 +7,24 @@
  * it does nothing but wire `connectHostBridge()` into this store and
  * project it with `useSyncExternalStore`.
  *
- * Ceiling: this hook renders whatever chunks/events the bridge delivers. It
- * does not answer terminal device-status queries (cursor-position etc, see
- * NOUS_TAURI_HOST_ADAPTER_V1.md section "Renderer obligation") and it does
- * not bind or invent an admitted identity — callers decide if/when to call
- * `bind`.
+ * It also discharges the renderer's one obligation to the CLI: terminal
+ * device-status queries in delivered output are answered as input, addressed
+ * to the identity this projection owns (see NOUS_TAURI_HOST_ADAPTER_V1.md,
+ * "Renderer obligation"). A frame is data, never an address — it cannot
+ * redirect a write at another execution.
+ *
+ * Ceiling: this hook still does not bind or invent an admitted identity —
+ * callers decide if/when to call `bind`. With no session there is nothing to
+ * answer for, so in production today the writer never fires.
  */
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { applyEvent, applyOutput, emptySession, type HostIdentity, type HostSession } from './host-session';
 import { connectHostBridge } from './host-bridge';
+import { createDeviceStatusAnswerer } from './device-status';
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 export interface HostSessionState {
   session: HostSession | null;
@@ -95,10 +104,17 @@ export function createHostSessionStore(): HostSessionStore {
   };
 }
 
-/** The slice of `HostBridge` the store needs: output/event subscription only. */
+/**
+ * The slice of `HostBridge` the store needs: output/event subscription, plus
+ * an optional writer used only to answer terminal device-status queries.
+ *
+ * `write` is optional so a read-only bridge stays read-only: absent it, the
+ * pane still renders every frame and simply answers nothing.
+ */
 export interface HostBridgeSubscription {
   onOutput(handler: (payload: unknown) => void): Promise<() => void>;
   onEvent(handler: (payload: unknown) => void): Promise<() => void>;
+  write?(identity: HostIdentity, text: string): Promise<unknown>;
 }
 
 /**
@@ -108,11 +124,34 @@ export interface HostBridgeSubscription {
  */
 export async function attachHostBridge(store: HostSessionStore, bridge: HostBridgeSubscription): Promise<() => void> {
   let active = true;
+  // One answerer for the whole attachment, not one per frame: a query can
+  // straddle two frames, so its carry state must survive between them.
+  const answerer = createDeviceStatusAnswerer();
+
+  const answerQueries = (payload: unknown) => {
+    if (!bridge.write) return;
+    // The frame is data from the host; the identity written to is the one this
+    // projection owns. A frame therefore cannot redirect a write at another
+    // execution. No session means no owned identity, so nothing is answered.
+    const session = store.getState().session;
+    if (!session || session.exited) return;
+    if (!record(payload) || typeof payload.text !== 'string') return;
+    for (const reply of answerer.consume(payload.text)) {
+      // Best effort: a refused write must not become an unhandled rejection,
+      // and must never cost the user the output that carried the query.
+      void bridge.write(session.identity, reply).catch(() => {});
+    }
+  };
+
   // Settle both channels independently: if one rejects, the other's already
   // registered listener must still be disposed rather than leak and keep
   // dispatching into a store whose owner may have unmounted.
   const settled = await Promise.allSettled([
-    bridge.onOutput((payload) => { if (active) store.dispatch({ type: 'output', payload }); }),
+    bridge.onOutput((payload) => {
+      if (!active) return;
+      store.dispatch({ type: 'output', payload });
+      answerQueries(payload);
+    }),
     bridge.onEvent((payload) => { if (active) store.dispatch({ type: 'event', payload }); }),
   ]);
   const disposers = settled.filter(
@@ -151,7 +190,14 @@ export function useHostSession(): UseHostSessionResult {
       if (disposed) return;
       store.dispatch({ type: 'host', present: bridge !== null });
       if (!bridge) return;
-      detach = await attachHostBridge(store, bridge);
+      // The device-status writer is the bridge's `input` operation, addressed
+      // to the identity this projection owns. Until admission exists the host
+      // refuses it by contract, which is a refusal — not a blank pane.
+      detach = await attachHostBridge(store, {
+        onOutput: bridge.onOutput,
+        onEvent: bridge.onEvent,
+        write: (identity, text) => bridge.send('input', identity, { text }),
+      });
       if (disposed) {
         detach();
         detach = null;

@@ -16,6 +16,7 @@ import {
   type HostSessionState,
 } from './use-host-session';
 import { HOST_CONTRACT_VERSION, type HostEventEnvelope, type HostIdentity, type HostOutputFrame } from './host-session';
+import { CURSOR_POSITION_REPLY } from './device-status';
 
 const ID: HostIdentity = { projectId: 'nous', sessionId: 's1', executionId: 'e1' };
 const EPOCH = '11111111-1111-4111-8111-111111111111';
@@ -183,11 +184,12 @@ describe('createHostSessionStore', () => {
 });
 
 describe('attachHostBridge', () => {
-  function fakeBridge() {
+  function fakeBridge({ failWrites = false, omitSend = false } = {}) {
     let outputHandler: ((payload: unknown) => void) | null = null;
     let eventHandler: ((payload: unknown) => void) | null = null;
     let outputUnsubs = 0;
     let eventUnsubs = 0;
+    const writes: { identity: HostIdentity; text: string }[] = [];
     const bridge: HostBridgeSubscription = {
       onOutput: async (handler) => {
         outputHandler = handler;
@@ -197,9 +199,16 @@ describe('attachHostBridge', () => {
         eventHandler = handler;
         return () => { eventUnsubs += 1; };
       },
+      ...(omitSend ? {} : {
+        write: async (identity: HostIdentity, text: string) => {
+          if (failWrites) throw new Error('refused');
+          writes.push({ identity, text });
+        },
+      }),
     };
     return {
       bridge,
+      writes,
       emitOutput: (payload: unknown) => outputHandler?.(payload),
       emitEvent: (payload: unknown) => eventHandler?.(payload),
       get outputUnsubs() { return outputUnsubs; },
@@ -232,6 +241,132 @@ describe('attachHostBridge', () => {
 
     assert.deepEqual(store.getState().session?.chunks, [{ sequence: 0, text: 'first' }],
       'a chunk delivered after cleanup must never appear');
+  });
+
+  test('a cursor-position query in delivered output is answered as input', async () => {
+    // Without this the CLI writes nothing at all — not even its banner — and
+    // the pane is permanently blank, indistinguishable from a hung launch.
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const fake = fakeBridge();
+    await attachHostBridge(store, fake.bridge);
+
+    fake.emitOutput(frame(0, `[6n`));
+    await Promise.resolve();
+
+    assert.deepEqual(fake.writes, [{ identity: ID, text: CURSOR_POSITION_REPLY }]);
+  });
+
+  test('ordinary output is never written back as input', async () => {
+    // Every write is input the user did not type. Silence is the default.
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const fake = fakeBridge();
+    await attachHostBridge(store, fake.bridge);
+
+    fake.emitOutput(frame(0, 'ordinary banner text\n'));
+    await Promise.resolve();
+
+    assert.deepEqual(fake.writes, []);
+  });
+
+  test('a query split across two frames is answered once the second arrives', async () => {
+    // The PTY reader splits on byte counts, so the answerer's carry state must
+    // survive between frames rather than being rebuilt per chunk.
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const fake = fakeBridge();
+    await attachHostBridge(store, fake.bridge);
+
+    fake.emitOutput(frame(0, `banner[`));
+    await Promise.resolve();
+    assert.deepEqual(fake.writes, [], 'half a query is not a query');
+
+    fake.emitOutput(frame(1, '6n'));
+    await Promise.resolve();
+    assert.deepEqual(fake.writes, [{ identity: ID, text: CURSOR_POSITION_REPLY }]);
+  });
+
+  test('the reply is addressed to the bound identity, not to the frame own', async () => {
+    // A frame is data from the host. The identity written to is the one this
+    // projection owns, so a frame cannot redirect a write at another execution.
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const fake = fakeBridge();
+    await attachHostBridge(store, fake.bridge);
+
+    fake.emitOutput(frame(0, `[6n`));
+    await Promise.resolve();
+
+    assert.deepEqual(fake.writes.map((write) => write.identity), [ID]);
+  });
+
+  test('no query is answered while nothing is bound', async () => {
+    // With no session there is no owned identity to write to, and inventing
+    // one would be a write at an execution this pane does not own.
+    const store = createHostSessionStore();
+    const fake = fakeBridge();
+    await attachHostBridge(store, fake.bridge);
+
+    fake.emitOutput(frame(0, `[6n`));
+    await Promise.resolve();
+
+    assert.deepEqual(fake.writes, []);
+  });
+
+  test('a query delivered after dispose is not answered', async () => {
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const fake = fakeBridge();
+    const dispose = await attachHostBridge(store, fake.bridge);
+
+    dispose();
+    fake.emitOutput(frame(0, `[6n`));
+    await Promise.resolve();
+
+    assert.deepEqual(fake.writes, [], 'a disposed pane must not write into a CLI');
+  });
+
+  test('a query is not answered after the process exited', async () => {
+    // Writing into an exited process is a write with no reader. The pane knows
+    // it exited, so it must not keep answering.
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const fake = fakeBridge();
+    await attachHostBridge(store, fake.bridge);
+
+    fake.emitEvent(event('exited', { detail: 'process_exit' }));
+    fake.emitOutput(frame(0, `[6n`));
+    await Promise.resolve();
+
+    assert.deepEqual(fake.writes, []);
+  });
+
+  test('a rejected write neither throws nor blocks output from being applied', async () => {
+    // The answer is best-effort: a refused write must not become an unhandled
+    // rejection, and must not cost the user the output that carried the query.
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const fake = fakeBridge({ failWrites: true });
+    await attachHostBridge(store, fake.bridge);
+
+    fake.emitOutput(frame(0, `visible[6n`));
+    await Promise.resolve();
+
+    assert.deepEqual(store.getState().session?.chunks, [{ sequence: 0, text: `visible[6n` }]);
+  });
+
+  test('a bridge with no send channel applies output and answers nothing', async () => {
+    // The writer is optional on purpose: a read-only bridge stays read-only.
+    const store = createHostSessionStore();
+    store.dispatch({ type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const fake = fakeBridge({ omitSend: true });
+    await attachHostBridge(store, fake.bridge);
+
+    fake.emitOutput(frame(0, `[6n`));
+    await Promise.resolve();
+
+    assert.deepEqual(store.getState().session?.chunks, [{ sequence: 0, text: `[6n` }]);
   });
 
   test('dispose unsubscribes both bridge channels exactly once, even if called twice', async () => {

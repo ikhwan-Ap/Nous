@@ -11,12 +11,14 @@ import { useHostSession } from '@/lib/use-host-session';
  * calls the hook's exposed `bind`, which nothing in production does today:
  * this pane's honest resting state is "no session", not an invented one.
  *
- * Ceiling: this still does not answer terminal device-status queries. The
- * answerer exists (`@/lib/device-status`), but nothing writes its replies —
- * writing means `send('input', ...)`, which needs the same bound admitted
- * identity the controls are waiting on. So a CLI that opens with a
- * cursor-position query still looks blank here. See
+ * Terminal device-status queries ARE answered now: `useHostSession` wires
+ * `@/lib/device-status` to the bridge's `input` operation, so a CLI that opens
+ * with a cursor-position query is unblocked rather than left silent. See
  * NOUS_TAURI_HOST_ADAPTER_V1.md, "Renderer obligation: terminal queries".
+ *
+ * Ceiling: that path is unreachable in production today. Answering needs a
+ * bound admitted identity, and start is still refused, so no session exists to
+ * answer for — the same admission gap the controls below are waiting on.
  */
 const CONTROL_ORDER: ControlName[] = ['start', 'input', 'interrupt', 'close'];
 const CONTROL_LABEL: Record<ControlName, string> = {
