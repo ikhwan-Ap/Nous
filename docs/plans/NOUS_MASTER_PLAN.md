@@ -1044,6 +1044,53 @@ pane owns the host boundary, retire when execution identity reaches the renderer
 through a richer admitted-work contract. closure: source, tests, contract and
 DoD text; no runtime residue.
 
+### Controls that actually send
+
+The pane rendered honest availability and pressed nothing: `phaseFromResponse`
+had no consumer and no button had a handler, so a user with admitted work still
+could not start it. A guard even pinned that state, forbidding `onClick` in the
+pane because "an interactive control without a wired admission path is a fake
+control" — true while the path was missing, and no longer the thing to protect.
+
+Sending goes through one gate. `sendControl` re-checks the SAME
+`describeControls` result the button renders and refuses on an unbound session,
+so a control the pane shows as unavailable cannot reach the host by a shortcut.
+The guard now asserts that gate instead of forbidding interaction: a handler
+calling the bridge, `invoke`, or `fetch` directly fails it. `input` still sends
+nothing — it needs text this pane does not collect.
+
+An accepted response advances the session through a new `response` action, which
+applies only for the bound identity and current epoch; a refusal moves no phase,
+so a refused Start leaves the pane telling the truth. `send` resolves false when
+no bridge exists, which is not a refusal the host gave.
+
+The live probe then found something worth keeping: with no Nous service running,
+workspace bootstrap fails and the app stops at its service-unavailable screen —
+the Work page and its pane never mount. That is correct behaviour, not a defect:
+a desktop that cannot reach its lifecycle authority must not offer controls over
+work it cannot resolve. The probe's first assertion demanded the pane
+unconditionally and was wrong; it now asserts the pane's controls when it is on
+screen, and otherwise asserts the bootstrap screen is what replaced it, so a
+silent render failure still fails.
+
+Evidence: full TypeScript suite 4819 tests, 4603 passed, 0 failed, 216 skipped;
+`nous-host` rebuilt; the packaged WebView probe passes with the pane/bootstrap
+check, event-listen registration and unowned terminal-reply refusal active. RED
+first for both the gate and the response action.
+
+Ceilings: the send path is proven by unit tests and by a packaged build that
+refuses; an accepted Start against a live admitted execution still needs the
+production server and isolated PostgreSQL. The packaged build continues to need
+`VITE_API_BASE_URL` and a CSP `connect-src` loopback allowance before it can
+reach that server at all. `input` has no text affordance; `startup_ready` still
+has no producer.
+
+reuseDecision: reuse `describeControls`, `phaseFromResponse` and the existing
+bridge `send`; no new operation and no widened vocabulary. assetLifecycle: the
+gate lives beside the pane that renders availability, retire if control
+availability ever moves out of the renderer. closure: source, tests, guard
+rewrite, probe; no runtime residue.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

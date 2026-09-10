@@ -2,7 +2,7 @@ import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   describeControls, describeSession, emptySession,
-  type ControlName, type HostIdentity, type HostSession,
+  type ControlAvailability, type ControlName, type HostIdentity, type HostSession,
 } from '@/lib/host-session';
 import { useHostSession } from '@/lib/use-host-session';
 import { readAdmissionStatus, type AdmissionStatus } from '@/lib/host-admission';
@@ -60,6 +60,30 @@ export function bindAdmittedSession(
   bind(status.identity, hostEpoch);
 }
 
+/** What the pane may ask the host to do. `input` needs text and is not here. */
+export type SendableControl = Exclude<ControlName, 'input'>;
+
+/**
+ * Sends ONE control, and only when the projection says it is available.
+ *
+ * The rendered availability and the sent operation come from the same
+ * `describeControls` result, so a control the pane shows as refused cannot
+ * reach the host by another path. With no bound session there is no identity to
+ * address, and nothing is sent: the unbound placeholder names no process.
+ *
+ * Extracted from the component so this rule is testable without a DOM — it
+ * decides whether a real CLI process is signalled.
+ */
+export async function sendControl(
+  name: SendableControl,
+  controls: Record<ControlName, ControlAvailability>,
+  session: HostSession | null,
+  send: (operation: SendableControl, identity: HostIdentity) => Promise<boolean>,
+): Promise<boolean> {
+  if (!session || !controls[name].enabled) return false;
+  return send(name, session.identity);
+}
+
 export interface HostSessionPaneProps {
   /** Which execution the operator opened, from the lifecycle projection. */
   executionId?: string | null;
@@ -75,7 +99,7 @@ export interface HostSessionPaneProps {
  * second surface can never acquire a path to an owned process.
  */
 export function HostSessionPane({ executionId = null, projectSlug = null }: HostSessionPaneProps = {}) {
-  const { hostPresent, session, hostEpoch, bind } = useHostSession();
+  const { hostPresent, session, hostEpoch, bind, send } = useHostSession();
 
   const admissionQuery = useQuery({
     queryKey: ['host-admission', projectSlug, executionId],
@@ -110,6 +134,7 @@ export function HostSessionPane({ executionId = null, projectSlug = null }: Host
       // Start also needs the admission bridge, which only exists once the host
       // has reported an epoch to this window.
       startCapable={admitted && Boolean(hostEpoch)}
+      onControl={send}
     />
   );
 }
@@ -121,10 +146,15 @@ export interface HostSessionPaneViewProps {
   admitted?: boolean;
   /** Whether the desktop admission bridge is connected. */
   startCapable?: boolean;
+  /**
+   * Sends one control to the host. Absent, the pane renders availability and
+   * presses nothing — which is what a view rendered without a host does.
+   */
+  onControl?: (operation: SendableControl, identity: HostIdentity) => Promise<boolean>;
 }
 
 export function HostSessionPaneView({
-  hostPresent, session, admitted = false, startCapable = false,
+  hostPresent, session, admitted = false, startCapable = false, onControl,
 }: HostSessionPaneViewProps): React.JSX.Element {
   // Project the real availability rather than one blanket refusal. The pane
   // used to claim "Controls are not wired in this build", which named the
@@ -162,6 +192,12 @@ export function HostSessionPaneView({
             disabled={!controls[name].enabled}
             title={controls[name].hint}
             aria-label={CONTROL_LABEL[name]}
+            // `input` needs text this pane does not collect yet, so it renders
+            // its availability and sends nothing. The rest go to the host
+            // through the same availability the button already shows.
+            onClick={name === 'input' || !onControl
+              ? undefined
+              : () => { void sendControl(name, controls, session, onControl); }}
             className="rounded-[var(--radius)] border border-border px-2 py-1 text-[11px] text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
           >
             {CONTROL_LABEL[name]}

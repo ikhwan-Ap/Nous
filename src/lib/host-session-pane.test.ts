@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { bindAdmittedSession, HostSessionPaneView } from '../components/workspace/HostSessionPane';
-import { emptySession, NO_HOST, type HostSession } from './host-session';
+import { bindAdmittedSession, HostSessionPaneView, sendControl } from '../components/workspace/HostSessionPane';
+import { describeControls, emptySession, NO_HOST, type HostSession } from './host-session';
 
 const identity = { projectId: 'nous', sessionId: 's1', executionId: 'e1' };
 const epoch = '11111111-1111-4111-8111-111111111111';
@@ -126,6 +126,50 @@ test('the pane binds the identity the server admitted, and only that one', () =>
   bindAdmittedSession({ admitted: false, identity: null, reason: 'unknown_execution' }, epoch, bind);
   bindAdmittedSession({ admitted: true, identity, reason: null }, '', bind);
   assert.equal(bound.length, 1, 'no admission and no epoch each bind nothing');
+});
+
+test('a refused control sends no host operation, an enabled one sends exactly its own', () => {
+  // The pane rendered real availability but pressed nothing: every button was
+  // inert, so a user with admitted work still could not start it. Sending must
+  // follow the same availability the pane displays — a control the projection
+  // refuses must not reach the host just because something invoked its handler.
+  const sent: Array<{ operation: string; identity: typeof identity }> = [];
+  const send = async (operation: string, id: typeof identity) => {
+    sent.push({ operation, identity: id });
+    return true;
+  };
+
+  const running: HostSession = { ...emptySession(identity, epoch), phase: 'running' };
+  const controls = describeControls({
+    hostPresent: true, admitted: true, startCapable: true, session: running,
+  });
+
+  // Start is refused here: a session is already owned.
+  void sendControl('start', controls, running, send);
+  assert.deepEqual(sent, [], 'a refused control never reaches the host');
+
+  void sendControl('close', controls, running, send);
+  assert.deepEqual(sent, [{ operation: 'close', identity }],
+    'the enabled control sends its own operation for the bound identity');
+
+  // Interrupt is enabled on the same session, and is a distinct operation.
+  void sendControl('interrupt', controls, running, send);
+  assert.deepEqual(sent.map((entry) => entry.operation), ['close', 'interrupt']);
+});
+
+test('nothing is sent for a session that was never bound', () => {
+  // With no session there is no identity to address. Sending under the unbound
+  // placeholder would name a process that does not exist.
+  const sent: string[] = [];
+  const controls = describeControls({
+    hostPresent: true, admitted: true, startCapable: true,
+    session: emptySession(identity, epoch),
+  });
+  void sendControl('start', controls, null, async (operation) => {
+    sent.push(operation);
+    return true;
+  });
+  assert.deepEqual(sent, []);
 });
 
 test('bound output stays escaped with explicit loss and controls remain disabled', () => {

@@ -64,6 +64,37 @@ describe('hostSessionReducer', () => {
     assert.equal(gone.hostEpoch, null);
   });
 
+  test('an accepted response advances the bound session, a refusal does not', () => {
+    // `phaseFromResponse` existed with no consumer, so a control could be
+    // accepted by the host and the pane would keep saying nothing had happened.
+    const bound = hostSessionReducer(initial, { type: 'bind', identity: ID, hostEpoch: EPOCH });
+    const accepted = hostSessionReducer(bound, { type: 'response', response: {
+      contractVersion: 'nous_local_host/v1', requestId: 'r1', hostEpoch: EPOCH,
+      identity: ID, status: 'accepted', phase: 'launch_requested',
+    } });
+    assert.equal(accepted.session?.phase, 'launch_requested');
+
+    const refused = hostSessionReducer(accepted, { type: 'response', response: {
+      contractVersion: 'nous_local_host/v1', requestId: 'r2', hostEpoch: EPOCH,
+      identity: ID, status: 'rejected', phase: 'none', reason: 'not_admitted',
+    } });
+    assert.equal(refused, accepted, 'a refusal changes no phase it never reached');
+
+    // A response for another identity or a stale epoch describes a different
+    // session; applying it here would move a phase the host never moved.
+    for (const foreign of [
+      { ...ID, executionId: 'e2' },
+      ID,
+    ].map((identity, index) => ({
+      contractVersion: 'nous_local_host/v1', requestId: `r${index + 3}`,
+      hostEpoch: index === 1 ? '99999999-9999-4999-8999-999999999999' : EPOCH,
+      identity, status: 'accepted' as const, phase: 'close_requested',
+    }))) {
+      assert.equal(hostSessionReducer(accepted, { type: 'response', response: foreign }), accepted,
+        'only the bound identity and epoch may advance this session');
+    }
+  });
+
   test('bind creates an empty session for the given identity and epoch', () => {
     const next = hostSessionReducer(initial, { type: 'bind', identity: ID, hostEpoch: EPOCH });
     assert.notEqual(next.session, null);
@@ -465,8 +496,14 @@ describe('pane source guards', () => {
     const source = await readFile(new URL('../components/workspace/HostSessionPane.tsx', import.meta.url), 'utf8');
     assert.doesNotMatch(source, /dangerouslySetInnerHTML/,
       'terminal bytes must never be interpreted as HTML');
-    assert.doesNotMatch(source, /onClick|onMouseDown|onPointerDown/,
-      'display-only slice: an interactive control without a wired admission path is a fake control');
+    // The controls now send. What must stay true is that they send through the
+    // single gated path: `sendControl` re-checks the SAME availability the
+    // button renders, so a refused control cannot reach the host by a shortcut.
+    // A handler invoking the bridge, invoke, or fetch directly would bypass it.
+    assert.match(source, /onClick=\{[^}]*sendControl\(/s,
+      'a control must send through the gate that re-checks its availability');
+    assert.doesNotMatch(source, /onClick=\{[^}]*\b(invoke|fetch|send)\(/s,
+      'no handler may reach the host without passing the availability gate');
     // This used to require a literal `enabled: false` in the pane, standing in
     // for "never trust the resting state". Availability now comes from
     // describeControls, which is directly tested against every phase, so the

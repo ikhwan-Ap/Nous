@@ -18,8 +18,11 @@
  * nothing bound there is no session, so nothing is answered.
  */
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { applyEvent, applyOutput, emptySession, type HostIdentity, type HostSession } from './host-session';
-import { connectHostBridge } from './host-bridge';
+import {
+  applyEvent, applyOutput, emptySession, phaseFromResponse,
+  type HostIdentity, type HostResponse, type HostSession,
+} from './host-session';
+import { connectHostBridge, type HostBridge, type HostOperation } from './host-bridge';
 import { createDeviceStatusAnswerer } from './device-status';
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -44,7 +47,8 @@ export type HostSessionAction =
   | { type: 'host'; present: boolean; hostEpoch?: string }
   | { type: 'bind'; identity: HostIdentity; hostEpoch: string; incarnation?: string | null }
   | { type: 'output'; payload: unknown }
-  | { type: 'event'; payload: unknown };
+  | { type: 'event'; payload: unknown }
+  | { type: 'response'; response: HostResponse };
 
 function sameBinding(session: HostSession, action: Extract<HostSessionAction, { type: 'bind' }>): boolean {
   // Incarnation participates: a rebind announcing a DIFFERENT incarnation must
@@ -87,6 +91,22 @@ export function hostSessionReducer(state: HostSessionState, action: HostSessionA
       const next = applyEvent(state.session, action.payload);
       if (next === state.session) return state;
       return { ...state, session: next };
+    }
+    case 'response': {
+      // An accepted control moved the host; the pane must say so or the user
+      // presses Start and sees nothing change. A refusal moved nothing.
+      if (!state.session) return state;
+      const { response } = action;
+      // A response for another identity or a superseded epoch describes a
+      // different session. Applying it here would report a transition this
+      // session never made.
+      if (response.hostEpoch !== state.session.hostEpoch
+        || response.identity?.projectId !== state.session.identity.projectId
+        || response.identity?.sessionId !== state.session.identity.sessionId
+        || response.identity?.executionId !== state.session.identity.executionId) return state;
+      const phase = phaseFromResponse(response);
+      if (phase === null || phase === state.session.phase) return state;
+      return { ...state, session: { ...state.session, phase } };
     }
     default:
       return state;
@@ -204,18 +224,32 @@ export interface UseHostSessionResult {
   hostEpoch: string | null;
   /** Binds an admitted identity. The caller supplies the epoch it saw. */
   bind(identity: HostIdentity, hostEpoch: string, incarnation?: string | null): void;
+  /**
+   * Sends one control to the host and applies whatever it answered.
+   *
+   * Resolves false when no bridge exists or the host refused: the caller learns
+   * the operation did not happen rather than assuming it did. The phase only
+   * moves for an accepted response, so a refusal leaves the pane telling the
+   * truth about a session that never advanced.
+   */
+  send(operation: HostOperation, identity: HostIdentity): Promise<boolean>;
 }
 
 export function useHostSession(): UseHostSessionResult {
   const storeRef = useRef<HostSessionStore | null>(null);
   if (!storeRef.current) storeRef.current = createHostSessionStore();
   const store = storeRef.current;
+  // The connected bridge, held so controls can send on it. Kept in a ref rather
+  // than state: it is not rendered, and re-rendering on connection would say
+  // nothing the presence flag does not already say.
+  const bridgeRef = useRef<HostBridge | null>(null);
 
   useEffect(() => {
     let disposed = false;
     let detach: (() => void) | null = null;
     void connectHostBridge().then(async (bridge) => {
       if (disposed) return;
+      bridgeRef.current = bridge;
       store.dispatch({ type: 'host', present: bridge !== null, hostEpoch: bridge?.epoch });
       if (!bridge) return;
       // Terminal replies can unblock startup without opening user input early.
@@ -245,5 +279,13 @@ export function useHostSession(): UseHostSessionResult {
     session: state.session,
     hostEpoch: state.hostEpoch,
     bind: (identity, hostEpoch, incarnation = null) => store.dispatch({ type: 'bind', identity, hostEpoch, incarnation }),
+    async send(operation, identity) {
+      const bridge = bridgeRef.current;
+      // No bridge is not a refusal the host gave; report that nothing happened.
+      if (!bridge) return false;
+      const response = await bridge.send(operation, identity);
+      store.dispatch({ type: 'response', response });
+      return response.status === 'accepted';
+    },
   };
 }

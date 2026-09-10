@@ -86,6 +86,36 @@ try {
     }))));
     throw new Error('packaged desktop connection indicator did not become visible');
   }
+  // The pane's controls now send, so if one is on screen here it must refuse.
+  //
+  // This smoke runs with no Nous service, so workspace bootstrap fails and the
+  // app stops at its service-unavailable screen — the Work page, and therefore
+  // the pane, never mount. That is the honest behaviour: a desktop that cannot
+  // reach its lifecycle authority must not show controls over work it cannot
+  // resolve. So the pane is asserted CONDITIONALLY, and its absence is checked
+  // to be the bootstrap screen rather than a silent render failure.
+  const pane = await page.evaluate(() => {
+    const section = document.querySelector('[aria-label="Live host output"]');
+    if (!section) {
+      return { mounted: false, serviceUnavailable: /Nous service unavailable|Connecting to the local Nous service/.test(document.body.textContent ?? '') };
+    }
+    const buttons = Array.from(section.querySelectorAll('button'));
+    return {
+      mounted: true,
+      buttons: buttons.length,
+      enabled: buttons.filter((button) => !button.disabled).length,
+      unbound: /No session is bound\./.test(section.textContent ?? ''),
+    };
+  });
+  if (pane.mounted) {
+    assert.equal(pane.buttons, 4, 'every host control is rendered');
+    assert.equal(pane.enabled, 0, 'no control may be pressable while nothing is admitted');
+    assert.equal(pane.unbound, true, 'an unbound pane says so rather than implying a session');
+  } else {
+    assert.equal(pane.serviceUnavailable, true,
+      'without a lifecycle service the desktop must say so, not render controls or a blank surface');
+  }
+
   const result = await page.evaluate(async () => {
     const invoke = window.__TAURI_INTERNALS__.invoke;
     const epoch = await invoke('host_epoch');

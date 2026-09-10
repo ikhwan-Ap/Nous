@@ -105,10 +105,13 @@ fixture uses a stub resolver. V2 context and resume remain refused. The pane now
 binds the execution the server admits: recent-work carries the canonical
 execution from the event's own subject, and the pane — never the lifecycle
 canvas — asks `GET /api/host-control/admission-status` for that one id. The
-controls still only render their real availability; pressing them sends no host
-operation yet. Interactive controls, bounded output/reap, normal-exit/crash
-recovery and exact compiled-context consumption still need current integration
-proof.
+controls send through a gate that re-checks the same availability they render,
+and an accepted response advances the session while a refusal moves nothing.
+That path is proven by tests and by a packaged build that correctly refuses;
+with no lifecycle service reachable the desktop stops at its service-unavailable
+screen rather than offering controls. An accepted control against a live
+admitted execution, bounded output/reap, normal-exit/crash recovery and exact
+compiled-context consumption still need current integration proof.
 See [reproduction procedure](../plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md#7a-local-desktop-development-and-shell-proof).
 
 ## 4. Global release invariants
