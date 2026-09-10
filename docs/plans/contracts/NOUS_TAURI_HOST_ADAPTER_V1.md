@@ -304,7 +304,11 @@ and automatic-achievement criteria are not closed by the desktop implementation.
 
 The shell can serve the existing React build without a web development server.
 This is a window/IPC checkpoint, not admitted CLI execution or K5 delivery.
-`UnavailableAuthority` keeps launch refused until the next bridge slice.
+At `6db95bd`, `LocalAdmissionAuthority` reads the rotating user-directory
+handoff and calls the authenticated TypeScript native-admission routes. Only
+V1 admission is wired; V2 context refuses `context_incomplete`, resume refuses
+`resume_unavailable`, and the pane identity binder remains open. The socket
+fixture uses a stub resolver, not production PostgreSQL.
 
 On Windows with installed rustup/Cargo and WebView2, run from the primary checkout:
 

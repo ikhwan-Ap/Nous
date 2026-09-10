@@ -919,6 +919,36 @@ closure: source, tests, and one disposable acceptance fixture; no runtime
 residue. invalidatedBy: a change to `ID_RE`, to the frozen refusal vocabulary,
 or to who owns session scope.
 
+### Post-bootstrap reconciliation and next executable slice
+
+At `6db95bd644a36a6adc94f0d77cca4b1dd8d61739`, README, governance,
+PRD, DoD, living architecture and the shell reproduction section are reconciled
+to wired V1 admission, not the removed unavailable-authority stub. Independent
+source review: CLEAN. Documentation/acceptance guards: 65 passed, zero skipped;
+`git diff --check` clean. Fresh offline desktop build and real-WebView smoke
+passed: packaged React visible, actual epoch IPC, refused unadmitted start,
+external navigation blocked. This remains shell proof, not an admitted session.
+
+Next implementation order under the existing H0/K5 approval:
+1. Close the startup terminal-query cycle with RED -> GREEN tests. User `input`
+   is correctly refused while `starting`, but the renderer's terminal reply
+   currently uses that same operation. Add a separately bounded, owned terminal
+   protocol reply rather than enabling arbitrary input before readiness.
+2. Bind packaged UI data to the local backend (the Vite proxy does not exist
+   for packaged `tauri.localhost` assets); retain private bearer handling in
+   Rust and existing server-owned session scope.
+3. Carry canonical selected execution identity to the existing pane, revalidate
+   admission at launch, then bind correlated startup/context delivery using the
+   existing SessionStart compiler/consumer. Do not disable mandatory context to
+   make a launch look accepted.
+4. Run an admitted real CLI/Desktop path with isolated PostgreSQL and flags ON,
+   checking visible output, input/close and exact context consumption separately.
+
+reuseDecision: reuse host ownership, renderer query parser and current hook/context
+contracts; no new agent runtime or visual redesign. assetLifecycle: reply frames
+are transient per owned process, dropped at disposal; retained outputs are source,
+tests and bounded receipts only. Parent H0/K5 gates remain open.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

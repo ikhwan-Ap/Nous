@@ -99,9 +99,12 @@ H0/D1 and K4/K5 parent status remain open.
 The existing React build mounts in the real Tauri WebView. A bounded native smoke
 checks local epoch/control IPC, refusal of an unadmitted start and rejection of
 external navigation, then cleans only its owned test process/profile. This closes
-none of the parent H0/K5 or release rows: `UnavailableAuthority` still prevents
-CLI launch; interactive controls, bounded output/reap, normal-exit/crash recovery
-and exact compiled-context consumption still need current integration proof.
+none of the parent H0/K5 or release rows. The later `6db95bd` checkpoint binds
+V1 admission through a rotating user-directory endpoint; its cross-language
+fixture uses a stub resolver. V2 context and resume remain refused, and the
+pane still lacks a production identity binder. Interactive controls, bounded
+output/reap, normal-exit/crash recovery and exact compiled-context consumption
+still need current integration proof.
 See [reproduction procedure](../plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md#7a-local-desktop-development-and-shell-proof).
 
 ## 4. Global release invariants

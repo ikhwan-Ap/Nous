@@ -1,6 +1,6 @@
 # Nous — Living Architecture
 
-Status: living reference through the current documented checkpoints (2026-09-10): K3 rebuild equivalence, K4/K5 production context composition, exact-identity cache v2, and compiled-context janitor are integrated and proven at their recorded ceilings. The target host runtime is Tauri/Rust: it owns the installed Claude Code child process and PTY while PostgreSQL/TypeScript remain lifecycle authority; the website is a collaborator-owned UI/contract preview. K4 semantic quality and native K5 delivery remain separate parent acceptance gates. The Tauri adapter contract defines the implementation baseline. Packaged shell, bounded PTY reader, observation/reap and startup-timeout code exist at the exact checkpoints below; canonical admission, native readiness and K5 consumption remain unbound. Matches the current PRD/DoD after this documentation reconciliation. Canonical detail specifications:
+Status: living reference through the current documented checkpoints (2026-09-10): K3 rebuild equivalence, K4/K5 production context composition, exact-identity cache v2, and compiled-context janitor are integrated and proven at their recorded ceilings. The target host runtime is Tauri/Rust: it owns the installed Claude Code child process and PTY while PostgreSQL/TypeScript remain lifecycle authority; the website is a collaborator-owned UI/contract preview. K4 semantic quality and native K5 delivery remain separate parent acceptance gates. The Tauri adapter contract defines the implementation baseline. Packaged shell, bounded PTY reader, observation/reap and startup-timeout code exist at the exact checkpoints below; V1 canonical admission now reaches the TypeScript bridge, while pane identity binding, native readiness and K5 consumption remain unbound. Matches the current PRD/DoD after this documentation reconciliation. Canonical detail specifications:
 - Multi-project continuity, workspace boundaries, outage, and worker scheduling: [`NOUS_MULTI_PROJECT_CONTINUITY.md`](./NOUS_MULTI_PROJECT_CONTINUITY.md)
 - Evidence deduplication, claim anchors, authority, confidentiality, invalidation, and supersession: [`NOUS_EVIDENCE_SPEC.md`](./NOUS_EVIDENCE_SPEC.md)
 - Multi-project mission interpretation, typed knowledge identity/granularity/freshness, and decision authority: [`NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md`](./NOUS_KNOWLEDGE_AND_DECISIONS_SPEC.md)
@@ -12,8 +12,9 @@ Status: living reference through the current documented checkpoints (2026-09-10)
 routes local operator-webview IPC through `ipc.rs` to the Rust host library.
 Explicit command ACL and navigation/current-origin checks retain the local
 boundary. `custom-protocol` is the default direct-Cargo build; no Node PTY host
-or production website host was added. `UnavailableAuthority` still refuses
-start/resume: no desktop process can yet receive canonical admission or K5.
+or production website host was added. At `6db95bd644a36a6adc94f0d77cca4b1dd8d61739`,
+`LocalAdmissionAuthority` replaces the unavailable authority: V1 admission is
+wired, while V2 context and native resume remain refused.
 The reader budget and output/reap integration are implemented; process-tree
 crash containment and end-to-end activation still need native proof. Build/probe steps and the measured
 Cytoscape/prototype-freeze compatibility constraint are in the
@@ -48,16 +49,24 @@ shared JSON wire fixtures for representative TS bridge/Rust serde checks, not
 native activation. Remaining pane regressions and exact proof ceilings are
 tracked in the master plan; these slices do not close H0 or K5.
 
-`src-tauri/src/bridge.rs` adds a loopback HTTP client implementing the existing
-`AdmissionAuthority` trait, so admission *can* be asked of the trusted
-TypeScript resolver. It is not wired into the binary: `nous-host.rs` still
-installs `UnavailableAuthority`, and the endpoint plus credential bootstrap
-remain an open PM decision, so the module has no consumer in the tree. It adds
-no Cargo dependency and leaves the lockfile unchanged. Every failure — including
-a non-2xx body that claims admission — resolves to a closed refusal, so no
-broken bridge can produce a launch. Loopback is containment, not authentication
-of whoever holds the port; that is a constraint on the pending endpoint
-decision, not a property this module establishes.
+The local admission bootstrap is wired at `6db95bd644a36a6adc94f0d77cca4b1dd8d61739`.
+The server generates a per-run native bearer and publishes its loopback endpoint
+in the user-directory handoff after listening. Rust re-reads it per attempt and
+sends both the bearer (host authentication) and `x-nous-session` (session scope).
+The `/api/host-control/admission/start` and `/admission/resume` routes reuse
+canonical execution resolution and the shared authority-first context composer;
+they are not the web control operation routes. Missing/invalid handoff, auth,
+scope, authority or context refuses rather than launching. Shutdown removes only
+the owning token's handoff. The credential and staging filenames are gitignored;
+same-user processes remain inside the filesystem trust boundary.
+
+Cross-language proof covers Rust -> actual TypeScript route over loopback with a
+stub resolver, not a production PostgreSQL launch. Only schemaVersion '1' intent
+is admitted; V2 refuses `context_incomplete` until exact-byte transport exists,
+and resume refuses `resume_unavailable`. The mounted pane now has status/control
+and terminal-query reply code, but no production execution-identity binder.
+Native readiness, context consumption and integrated desktop acceptance remain
+open. The earlier absent-consumer/bootstrap-decision wording is superseded.
 
 ## Thesis
 
