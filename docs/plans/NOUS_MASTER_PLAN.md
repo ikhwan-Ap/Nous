@@ -509,6 +509,69 @@ address receives the bearer token is a **constraint on the pending PM endpoint
 decision**, not something this slice closes. Start remains refused. H0, K4, and
 K5 parents remain open.
 
+### Unconfirmed interrupt — closing the other half of a silent control
+
+Task #579, base `cb339035fc5b0d7ea34e8f17d4a5066ed0a2d30d`. Scope:
+`src-tauri/src/supervisor.rs` and the arming call site in
+`src-tauri/src/bin/nous-host.rs`.
+
+The contract has defined `INTERRUPT_DEADLINE_SECS = 5` and the
+`interrupt_observed` / `interrupt_unconfirmed` events since it was frozen, with
+no producer for either. The supervisor armed the startup and close deadlines
+only, so a user who pressed interrupt was told the request had been delivered
+and then never learned whether the turn stopped — the same silence the startup
+timeout work already corrected for launch.
+
+`Supervisor::interrupt_requested` now arms a one-shot deadline, mirroring
+`launch_requested` and `close_requested`. Expiry reports exactly that no
+confirmation was observed. It never escalates into a kill or a close, never
+mutates state, and retains ownership so the user's explicit close stays
+available. A second press while one is outstanding does not restart the clock:
+rearming would let impatience postpone the report indefinitely.
+
+Review found the first implementation guarded on `occupies_slot`, which is
+vacuous there — `poll` already iterates `live_identities()`, which applies that
+same filter. Worse, the case it appeared to defend was reached through a path
+it could not see: a reap needs both the observed exit **and** the reader
+finishing, so between them a process is known dead while its registry state is
+still `Ready`. The deadline crossing in that window would have reported "the
+turn never stopped" about a process whose exit is reported one poll later. The
+predicate is now `!reaped`, plus an explicit `Closing` exclusion matching the
+startup deadline's existing rule that the close path owns reporting once the
+user has closed. A mutation check confirms both are load-bearing: restoring the
+old guard reds both regression tests.
+
+One test also passed for the wrong reason and was replaced rather than kept —
+it queued the exit and the reader end on the same poll, so the function
+returned at the reap before the interrupt block was ever evaluated.
+
+RED: four compile errors against the absent method. GREEN: `cargo test --lib`
+135 passed / 0 failed (up from 131), `cargo fmt --check` clean, `cargo clippy
+--all-targets -D warnings` clean, `cargo check --bin nous-host` clean.
+
+An incident worth recording: a PowerShell mutation-check script rewrote the
+file with `-Encoding utf8`, which corrupted every non-ASCII literal — including
+the `"aéb"` assertion in an unrelated UTF-8 decoding test, turning a real
+guarantee into mojibake that still passed against its equally-corrupted input.
+It was caught because that test failed during the mutation run for a reason
+unrelated to the mutation. Repaired per line; the diff is 195 insertions and
+one deletion, confirming no residue. Whole-file rewrites are not an acceptable
+mutation technique on files with non-ASCII content.
+
+reuseDecision: reuse the existing `Watch`/deadline pattern rather than adding a
+second timing mechanism. assetLifecycle: the supervisor owns it; the renderer
+projection is its consumer; retire with the event vocabulary. closure: source
+and tests only. coverageClosure: interrupt deadline arming, one-shot emission,
+and the reaped/closing exclusions. invalidatedBy: the event vocabulary, the
+reap ordering in `observe`, or an `interrupt_observed` producer.
+
+Ceiling: no `interrupt_observed` producer exists. Confirming that a turn
+actually stopped needs an observation source that does not exist yet, and
+terminal text reading "done" may never drive lifecycle status — so this closes
+the unconfirmed half only. No native Windows/ConPTY interrupt proof was run,
+the renderer is not yet asserted to surface the event, and no control is
+activated. Start remains refused.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

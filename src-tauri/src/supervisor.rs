@@ -1,4 +1,4 @@
-//! The observation loop: turns what the transport saw into contract events.
+﻿//! The observation loop: turns what the transport saw into contract events.
 //!
 //! Requests travel down through [`crate::host::Host`]; observations travel back
 //! up through here. The separation matters because the two directions have
@@ -40,6 +40,13 @@ pub const CLOSE_REAP_DEADLINE: Duration =
 /// CLI, so this is never escalated into a close or a kill.
 pub const STARTUP_DEADLINE: Duration =
     Duration::from_secs(crate::contract::limits::STARTUP_DEADLINE_SECS);
+
+/// How long an accepted `interrupt` may go unconfirmed before the host says so.
+///
+/// Expiry is not success. It is never escalated into a kill or a close: the
+/// contract keeps ownership so the user's own explicit close stays available.
+pub const INTERRUPT_DEADLINE: Duration =
+    Duration::from_secs(crate::contract::limits::INTERRUPT_DEADLINE_SECS);
 
 /// One chunk of terminal output for the renderer.
 ///
@@ -157,6 +164,12 @@ struct Watch {
     launched_since: Option<Instant>,
     /// Reported once. A silent startup is one report, not one per poll.
     startup_timeout_reported: bool,
+    /// Set when an interrupt was accepted, so its confirmation deadline can be
+    /// judged. Never rearmed while outstanding: repeated presses are
+    /// impatience, and rearming would let them postpone the report forever.
+    interrupted_since: Option<Instant>,
+    /// Reported once. An unconfirmed interrupt is one report, not one per poll.
+    interrupt_unconfirmed_reported: bool,
     /// The reader is finished; only the reap is still outstanding.
     reader_ended: bool,
 }
@@ -176,6 +189,16 @@ impl Supervisor {
         let watch = self.watches.entry(key(identity)).or_default();
         if watch.closing_since.is_none() {
             watch.closing_since = Some(now);
+        }
+    }
+
+    /// Note that an interrupt was accepted, starting its confirmation deadline.
+    ///
+    /// A second request while one is outstanding does not restart the clock.
+    pub fn interrupt_requested(&mut self, identity: &HostControlIdentity, now: Instant) {
+        let watch = self.watches.entry(key(identity)).or_default();
+        if watch.interrupted_since.is_none() {
+            watch.interrupted_since = Some(now);
         }
     }
 
@@ -349,6 +372,42 @@ impl Supervisor {
             }
         }
 
+        // An interrupt whose confirmation deadline expires reports exactly
+        // that: no confirmation was observed. Expiry is not success and is
+        // never escalated into a kill or a close: the process stays owned so
+        // the user can still close it deliberately. Already-completed side
+        // effects are not undone by anything here.
+        if let Some(since) = watch.interrupted_since {
+            if !watch.interrupt_unconfirmed_reported
+                && now.duration_since(since) > INTERRUPT_DEADLINE
+            {
+                // Two exclusions, for two different reasons.
+                //
+                // `reaped`: the process has been observed exiting even if its
+                // tail has not finished draining, so its state is still
+                // `Ready` here. The turn did stop — the whole process did.
+                // Reading the registry state would report the opposite.
+                //
+                // `Closing`: the user already took the further action the
+                // contract points them to, and the close path owns reporting
+                // from there. This matches the startup deadline directly
+                // below, which excludes `Closing` for the same reason.
+                if let Some(process) = host.registry().get(identity) {
+                    if !reaped && process.state != crate::state::TransportState::Closing {
+                        watch.interrupt_unconfirmed_reported = true;
+                        out.push(Emission::Event(event(
+                            epoch,
+                            identity,
+                            process.incarnation,
+                            Event::InterruptUnconfirmed,
+                            None,
+                            Some(EventDetail::DeadlineExpired),
+                        )));
+                    }
+                }
+            }
+        }
+
         // A startup that outlives its deadline is reported once and only says
         // that nothing was observed: an unanswered terminal query looks
         // identical to a hung CLI, so this never escalates into a close.
@@ -483,6 +542,16 @@ mod tests {
         h
     }
 
+    fn events_of(emissions: &[Emission]) -> Vec<Event> {
+        emissions
+            .iter()
+            .filter_map(|e| match e {
+                Emission::Event(ev) => Some(ev.event),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn output_is_decoded_and_numbered_in_order() {
         let mut host = host();
@@ -597,6 +666,131 @@ mod tests {
         );
         assert_eq!(host.registry().occupied_slots(), 1);
         assert!(observer.disposed.is_empty());
+    }
+
+    #[test]
+    fn an_unconfirmed_interrupt_is_reported_without_escalating() {
+        // The contract's hardest interrupt rule: expiry is not success, and it
+        // is never silently upgraded into a kill or a close. The user asked for
+        // a turn to stop; all the host can honestly say is that it never saw it
+        // stop. Ownership stays, so the user can still close explicitly.
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(&id, vec![vec![], vec![], vec![]]);
+        let mut supervisor = Supervisor::new();
+        let t0 = Instant::now();
+        supervisor.interrupt_requested(&id, t0);
+
+        let early = supervisor.poll(&mut host, &mut observer, t0 + Duration::from_secs(4));
+        assert!(early.is_empty(), "the deadline has not expired yet");
+
+        let late = supervisor.poll(&mut host, &mut observer, t0 + Duration::from_secs(6));
+        assert!(
+            matches!(late.as_slice(), [Emission::Event(ev)]
+                if ev.event == Event::InterruptUnconfirmed
+                    && ev.detail == Some(EventDetail::DeadlineExpired)),
+            "an expired interrupt reports unconfirmed, not stopped: {late:?}"
+        );
+
+        let again = supervisor.poll(&mut host, &mut observer, t0 + Duration::from_secs(60));
+        assert!(
+            again.is_empty(),
+            "an unconfirmed interrupt is one report, not one per poll"
+        );
+        // The load-bearing assertion: nothing was killed, closed, or released.
+        assert_eq!(host.registry().occupied_slots(), 1);
+        assert!(observer.disposed.is_empty(), "interrupt is not a kill");
+        assert_eq!(
+            host.registry().get(&id).map(|p| p.state),
+            Some(TransportState::Ready),
+            "an unconfirmed interrupt must not move the process toward closing"
+        );
+    }
+
+    #[test]
+    fn a_second_interrupt_does_not_restart_the_confirmation_deadline() {
+        // Pressing interrupt again while one is outstanding is impatience, not
+        // a new turn to confirm. Rearming would let a user postpone the report
+        // indefinitely by pressing repeatedly.
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(&id, vec![vec![], vec![]]);
+        let mut supervisor = Supervisor::new();
+        let t0 = Instant::now();
+        supervisor.interrupt_requested(&id, t0);
+        supervisor.interrupt_requested(&id, t0 + Duration::from_secs(4));
+
+        let out = supervisor.poll(&mut host, &mut observer, t0 + Duration::from_secs(6));
+        assert!(
+            matches!(out.as_slice(), [Emission::Event(ev)]
+                if ev.event == Event::InterruptUnconfirmed),
+            "the deadline runs from the first request: {out:?}"
+        );
+    }
+
+    #[test]
+    fn a_process_reaped_with_its_tail_still_draining_reports_no_unconfirmed_interrupt() {
+        // The dangerous window, and the reason the registry state cannot be
+        // the predicate here. A reap needs two facts: the exit AND the reader
+        // finishing. Between them the process is observed dead while its
+        // registry state is still `Ready`. Reporting "we never saw the turn
+        // stop" in that gap contradicts the exit reported one poll later.
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        // Poll 1: exit observed, reader still parked. Poll 2: tail arrives.
+        observer.queue(&id, vec![vec![], vec![PtySignal::Eof]]);
+        observer.exits(&id);
+        let mut supervisor = Supervisor::new();
+        let t0 = Instant::now();
+        supervisor.interrupt_requested(&id, t0);
+
+        // The deadline crosses on the poll where the reap is still half-known.
+        let during = supervisor.poll(&mut host, &mut observer, t0 + Duration::from_secs(6));
+        let mid: Vec<Event> = events_of(&during);
+        assert!(
+            !mid.contains(&Event::InterruptUnconfirmed),
+            "a process observed exiting did not fail to be interrupted: {mid:?}"
+        );
+
+        let after = supervisor.poll(&mut host, &mut observer, t0 + Duration::from_secs(7));
+        let end: Vec<Event> = events_of(&after);
+        assert!(
+            end.contains(&Event::Exited),
+            "the reap is still reported once the tail drains: {end:?}"
+        );
+        assert!(
+            !end.contains(&Event::InterruptUnconfirmed),
+            "nor is it reported after the reap completes: {end:?}"
+        );
+    }
+
+    #[test]
+    fn a_closed_process_reports_no_unconfirmed_interrupt() {
+        // The user interrupted, then closed. They already took the further
+        // action the contract points them to, so the close path owns reporting
+        // from here — exactly as a cancelled launch stops being a silent
+        // startup. Two deadline reports for one stuck process is noise.
+        let mut host = host();
+        owned(&mut host, "e1");
+        let id = ident("e1");
+        let mut observer = ScriptedObserver::default();
+        observer.queue(&id, vec![vec![]]);
+        let mut supervisor = Supervisor::new();
+        let t0 = Instant::now();
+        supervisor.interrupt_requested(&id, t0);
+        host.registry_mut().set_state(&id, TransportState::Closing);
+
+        let out = supervisor.poll(&mut host, &mut observer, t0 + Duration::from_secs(6));
+        assert!(
+            !events_of(&out).contains(&Event::InterruptUnconfirmed),
+            "a closing process is no longer an unconfirmed interrupt: {out:?}"
+        );
     }
 
     #[test]

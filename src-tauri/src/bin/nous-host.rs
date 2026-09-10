@@ -119,6 +119,14 @@ fn host_control(
             supervisor.launch_requested(&request.identity, Instant::now());
         }
     }
+    // An accepted interrupt opens its confirmation deadline. Expiry reports
+    // interrupt_unconfirmed and stops there: the host never upgrades a
+    // stubborn turn into a kill on the user's behalf.
+    if request.operation == Operation::Interrupt && response.status == Status::Accepted {
+        if let Ok(mut supervisor) = state.supervisor.lock() {
+            supervisor.interrupt_requested(&request.identity, Instant::now());
+        }
+    }
     response
 }
 
