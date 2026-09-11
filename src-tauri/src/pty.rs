@@ -1,4 +1,4 @@
-﻿//! The real PTY transport.
+//! The real PTY transport.
 //!
 //! This is the only module that touches the operating system. Everything above
 //! it decided *whether* an operation may happen; this decides *how*, and reports
@@ -743,11 +743,14 @@ mod tests {
         // ConPTY opens with a cursor-position query and the shell blocks until
         // it is answered; without this reply the probe below is never read.
         // Synthetic terminal CPR, not application input.
-        transport.write_input(&id, "\u{1b}[1;1R").expect("answer CPR");
+        transport
+            .write_input(&id, "\u{1b}[1;1R")
+            .expect("answer CPR");
         // Ask the child itself what it inherited. `echo %VAR%` prints the
         // literal name when the variable is unset, so the two outcomes are
         // distinguishable rather than both looking like silence.
-        let echo = "@echo %NOUS_START_PROJECT_ID%/%NOUS_START_SESSION_ID%/%NOUS_START_EXECUTION_ID%";
+        let echo =
+            "@echo %NOUS_START_PROJECT_ID%/%NOUS_START_SESSION_ID%/%NOUS_START_EXECUTION_ID%";
         let expected = format!("{}/{}/{}", id.project_id, id.session_id, id.execution_id);
         transport
             .write_input(&id, &format!("{}\r\n", echo))
@@ -766,7 +769,10 @@ mod tests {
                 .bytes
                 .clone();
             seen = String::from_utf8_lossy(&bytes.iter().copied().collect::<Vec<u8>>()).to_string();
-            if seen.split_once(echo).is_some_and(|(_, answer)| answer.contains(&expected)) {
+            if seen
+                .split_once(echo)
+                .is_some_and(|(_, answer)| answer.contains(&expected))
+            {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -828,9 +834,13 @@ mod tests {
 
         let mut transport = PtyTransport::new("cmd.exe".into());
         let id = ident();
-        transport.spawn(&id, Some(root.as_path())).expect("native cmd spawn");
+        transport
+            .spawn(&id, Some(root.as_path()))
+            .expect("native cmd spawn");
         let mut killer = transport.live.get(&key(&id)).unwrap().child.clone_killer();
-        transport.write_input(&id, "\u{1b}[1;1R").expect("answer CPR");
+        transport
+            .write_input(&id, "\u{1b}[1;1R")
+            .expect("answer CPR");
         let echo = "@echo cwd=%CD%";
         transport
             .write_input(&id, &format!("{}\r\n", echo))
@@ -849,7 +859,10 @@ mod tests {
                 .bytes
                 .clone();
             seen = String::from_utf8_lossy(&bytes.iter().copied().collect::<Vec<u8>>()).to_string();
-            if seen.split_once(echo).is_some_and(|(_, a)| a.contains(&expected)) {
+            if seen
+                .split_once(echo)
+                .is_some_and(|(_, a)| a.contains(&expected))
+            {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));

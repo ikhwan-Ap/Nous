@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { config } from '@/config';
 import {
   desktopTransportAvailable,
+  bootstrapDesktopSession,
+  desktopSessionToken,
   readThroughDesktopHost,
   type DesktopApiResult,
 } from './desktop-api-transport';
@@ -184,12 +186,13 @@ function decodeIdentity<T>(schema: z.ZodType<T>, payload: unknown): T {
 }
 
 export async function loadWorkspaceIdentity(): Promise<WorkspaceIdentity> {
+  const native = desktopTransportAvailable() ? await bootstrapDesktopSession() : null;
   const project = await request('/api/project', {}, (payload) => decodeIdentity(projectIdentitySchema, payload));
   const activeProject = project.activeProject;
   const projects = project.known ?? project.projects ?? [];
 
   const session = await request('/api/session', {}, (payload) => decodeIdentity(sessionIdentitySchema, payload));
-  if (session.projectSlug !== activeProject) {
+  if (session.projectSlug !== activeProject || (native && native.projectSlug !== activeProject)) {
     throw new ApiError(null, 'invalid_project_identity');
   }
 
@@ -216,9 +219,11 @@ type Decoder<T> = (payload: unknown) => T;
 async function readViaDesktopHost(url: string, options: RequestInit): Promise<DesktopApiResult | null> {
   const method = (options.method ?? 'GET').toUpperCase();
   if (method !== 'GET' || url.startsWith('http') || !desktopTransportAvailable()) return null;
-  const session = browserSessionToken();
-  if (!session) return null;
-  return readThroughDesktopHost(url, session);
+  const session = desktopSessionToken();
+  if (!session) throw new ApiError(null, 'invalid_project_identity');
+  const result = await readThroughDesktopHost(url, session);
+  if (!result) throw new ApiError(null, 'request_failed');
+  return result;
 }
 
 /**

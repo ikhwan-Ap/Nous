@@ -1314,6 +1314,44 @@ reuseDecision: reuse handoff, compiler validation, hook envelope and reducers;
 assetLifecycle: ephemeral per-start delivery, no new durable state; closure:
 source/tests and bounded check counts only. No parent H0/K5 criterion closes.
 
+### Desktop usability follow-through — PM-approved 2026-09-11
+
+The PM explicitly requested items 2–5 of the observed usability gaps: launch
+local dependencies from the app, start a new CLI session through the UI, send
+operator input and see replies, and select/resume previous sessions. This is
+minimal integration of the existing UI, not a redesign or permission bypass.
+
+Execution order: finish native session binding (#591), correlated readiness and
+K5 delivery (#590), new-session admission from the UI (#600), operator input
+(#598), exited-session recovery (#593) and verified native resume (#599), then
+cold/warm dependency startup (#597). Dependencies must be reused when already
+running; no preserved database may be overwritten or silently migrated by a
+probe. No model/tool loop is moved into Nous.
+
+Current uncommitted slice after `566f934616cc69b8c32b4be08a7b0d4a4094d20e`:
+- An exact native-only POST bootstraps a server-issued durable workspace session.
+  Empty body only; the server selects the registered project. GET stays read-only,
+  stale supplied sessions refuse, and both minted and reused sessions are checked
+  against registration and a subsequent durable lookup.
+- Rust exposes only that fixed POST to the local operator window. The handoff
+  credential stays native. Renderer scope is held in module memory; browser hex
+  session storage and auth state remain unchanged.
+- Local-use measurement against the separately initialized `nous_live` database:
+  fresh packaged UI, no browser token injection or SQL session adaptation, a
+  newly dispatched task selected, Start enabled and clicked, terminal output
+  received, no control refusal, then `startup_timeout`. Readiness is NOT proved.
+  The submission still came from the host CLI, not a New Session UI action.
+- Focused checks: route/auth 10 passing, renderer bootstrap 8 passing, Rust lib
+  161 passing; typecheck, Vite and packaged host build pass. Vite retains the
+  large-chunk warning. Independent review and guarded PostgreSQL acceptance are
+  still pending; the live-use measurement is not formal acceptance.
+
+reuseDecision: reuse existing workspace session persistence, bounded HTTP bridge,
+registration owner and React bootstrap. assetLifecycle: H0 owns the native-only
+bootstrap; its consumer is packaged startup, and it retires with that bridge.
+closure: retain source/tests and bounded results only; local probes, screenshots
+and WebView profiles are disposable. No H0/K5 parent closes from this slice.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

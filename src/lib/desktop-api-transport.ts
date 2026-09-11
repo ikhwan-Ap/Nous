@@ -54,6 +54,41 @@ export function readDesktopApiReply(reply: DesktopApiReply): DesktopApiResult {
   }
 }
 
+interface DesktopSession { projectSlug: string; sessionToken: string }
+let boundSession: DesktopSession | null = null;
+let bootstrapping: Promise<DesktopSession> | null = null;
+
+/** Native scope is server-issued and kept only for this renderer lifetime. */
+export function desktopSessionToken(): string | null {
+  return boundSession?.sessionToken ?? null;
+}
+
+export function bootstrapDesktopSession(): Promise<DesktopSession> {
+  if (bootstrapping) return bootstrapping;
+  bootstrapping = (async () => {
+    try {
+      const reply = await invoke('host_session_bootstrap', { session: boundSession?.sessionToken ?? '' });
+      const decoded = readDesktopApiReply(reply as DesktopApiReply);
+      if (!decoded.ok || !decoded.data || typeof decoded.data !== 'object') throw new Error();
+      const value = decoded.data as Record<string, unknown>;
+      if (typeof value.sessionToken !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(value.sessionToken)
+        || typeof value.projectSlug !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(value.projectSlug)
+        || (boundSession && (value.sessionToken !== boundSession.sessionToken || value.projectSlug !== boundSession.projectSlug))) {
+        throw new Error();
+      }
+      boundSession = { projectSlug: value.projectSlug, sessionToken: value.sessionToken };
+      return boundSession;
+    } catch {
+      // Never fall back to a browser-minted token or silently replace an old
+      // binding on failure. A later explicit bootstrap may retry the same scope.
+      throw new Error('desktop_session_unavailable');
+    } finally {
+      bootstrapping = null;
+    }
+  })();
+  return bootstrapping;
+}
+
 /** Whether reads should go through the host rather than `fetch`. */
 export function desktopTransportAvailable(): boolean {
   try {

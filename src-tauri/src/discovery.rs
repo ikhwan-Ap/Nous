@@ -177,10 +177,8 @@ impl LaunchPlan {
     /// project orientation, which is a smaller context — never a wrong one.
     pub fn with_start_execution(mut self, execution_id: &str) -> Self {
         if is_usable_id(execution_id) {
-            self.env.push((
-                START_EXECUTION_ENV.to_string(),
-                execution_id.to_string(),
-            ));
+            self.env
+                .push((START_EXECUTION_ENV.to_string(), execution_id.to_string()));
         }
         self
     }

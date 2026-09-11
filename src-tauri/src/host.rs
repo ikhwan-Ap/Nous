@@ -305,7 +305,8 @@ mod tests {
                 return Err(r);
             }
             self.spawned.push(identity.clone());
-            self.spawned_roots.push(project_root.map(|p| p.to_path_buf()));
+            self.spawned_roots
+                .push(project_root.map(|p| p.to_path_buf()));
             self.next_pid += 1;
             Ok((1000 + self.next_pid, self.next_pid as u64))
         }
