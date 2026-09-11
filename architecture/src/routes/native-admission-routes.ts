@@ -9,6 +9,14 @@ const VERSION = 'nous_local_host/v1';
 export type NativeAdmissionContext = StartAdmissionOptions & {
   activeProjectId: string;
   activeSessionId: string;
+  /**
+   * Absolute directory the admitted CLI should run in, when the registry knows
+   * one. The host launches into it so the project's own hooks are discovered;
+   * a CLI started elsewhere collects no task context, however healthy the
+   * launch looks. Resolved here from the registered project, never from a
+   * request field — a caller that could name this could run a CLI anywhere.
+   */
+  activeProjectRoot?: string | null;
   maxBodyBytes: number;
 };
 
@@ -87,7 +95,11 @@ export async function routeNativeStartContext(req: IncomingMessage, res: ServerR
 export async function routeNativeAdmission(req: IncomingMessage, res: ServerResponse, ctx: NativeAdmissionContext): Promise<boolean> {
   if (!isNativeAdmissionPath(req.url ?? '')) return false;
   const respond = (reason?: string) => {
-    const text = JSON.stringify({ contractVersion: VERSION, status: reason ? 'refused' : 'admitted', ...(reason ? { reason } : {}) });
+    // The directory rides only on an admission. A refusal names no place to
+    // run, and attaching one would invite a caller to read it as a hint.
+    const root = !reason && typeof ctx.activeProjectRoot === 'string' && ctx.activeProjectRoot
+      ? { projectRoot: ctx.activeProjectRoot } : {};
+    const text = JSON.stringify({ contractVersion: VERSION, status: reason ? 'refused' : 'admitted', ...(reason ? { reason } : {}), ...root });
     // The Rust reader requires Content-Length; never stream a chunked reply.
     res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(text)), 'Cache-Control': 'no-store' });
     res.end(text);
@@ -115,8 +127,18 @@ export async function routeNativeAdmission(req: IncomingMessage, res: ServerResp
   const intent = buildClaudeStartIntent(result.execution);
   if (!intent) return respond('context_incomplete');
   if (req.url!.endsWith('/resume')) return respond('resume_unavailable');
-  // The current Rust response is admission-only. Until its transport carries
-  // validated V2 bytes, never discard mandatory context and admit anyway.
-  if (intent.schemaVersion === '2') return respond('context_incomplete');
+  // A V2 intent means mandatory context exists for this execution. It is not
+  // carried here: the CLI collects it from the pickup route below, in its own
+  // SessionStart hook. That hook is registered relative to the project, so a
+  // CLI started anywhere else never runs it — the floor would silently not
+  // arrive while this answer claimed a healthy launch. Admitting therefore
+  // requires a project directory for the host to start in.
+  //
+  // This is a check that delivery is REACHABLE, not that it happened:
+  // admission necessarily precedes the spawn that would collect it.
+  if (intent.schemaVersion === '2'
+    && !(typeof ctx.activeProjectRoot === 'string' && ctx.activeProjectRoot)) {
+    return respond('context_incomplete');
+  }
   return respond();
 }

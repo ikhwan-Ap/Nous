@@ -70,6 +70,27 @@ test('missing, refused or corrupt mandatory context cannot admit a launch', asyn
   assert.equal((await call(body, context({ composeTaskContext: async () => ({ contractVersion: 'broken' } as never) }))).body.reason, 'context_incomplete');
 });
 
+test('a start with mandatory context is admitted once its delivery path exists', async () => {
+  // The context is NOT carried on this answer. The CLI collects it itself, in
+  // its SessionStart hook, over the authenticated pickup below — and it only
+  // discovers that hook when it starts inside the project. So the directory is
+  // what makes delivery reachable, and admitting a V2 start without one would
+  // launch a session whose mandatory floor silently never arrives.
+  const execution = admittedWithContext();
+  const resolveCanonicalExecution = async () => ({ found: true as const, execution });
+  const withRoot = await call(body, context({ resolveCanonicalExecution, activeProjectRoot: 'D:\\projects\\p1' }));
+  assert.equal(withRoot.body.status, 'admitted');
+  assert.equal(withRoot.body.projectRoot, 'D:\\projects\\p1');
+  // Compiled context never rides on the admission answer itself.
+  assert.doesNotMatch(JSON.stringify(withRoot.body), /taskContext|hostCapsuleDigest|schemaVersion/);
+
+  for (const root of [undefined, null, '']) {
+    const reply = await call(body, context({ resolveCanonicalExecution, activeProjectRoot: root }));
+    assert.equal(reply.body.reason, 'context_incomplete',
+      `without a project directory the hook is never found, so ${JSON.stringify(root)} cannot admit`);
+  }
+});
+
 test('resume refuses when no verified native-session mapping exists', async () => {
   const reply = await call(body, context(), 'resume');
   assert.equal(reply.body.reason, 'resume_unavailable');

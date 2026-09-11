@@ -124,6 +124,13 @@ pub struct LaunchPlan {
     /// Bounded environment additions for the child. Only the correlation above
     /// is ever placed here, and only when its value passes `is_usable_id`.
     pub env: Vec<(String, String)>,
+    /// Directory the child runs in, when a trusted authority named one.
+    ///
+    /// `None` means the child inherits this host's directory. That is the
+    /// honest default, not a good one: a CLI that starts outside its project
+    /// finds no project hook, so it never collects the compiled context the
+    /// pickup endpoint is holding for it.
+    pub cwd: Option<PathBuf>,
 }
 
 /// Whether a value may be handed to a child process as the start correlation.
@@ -145,7 +152,22 @@ impl LaunchPlan {
             executable,
             args: Vec::new(),
             env: Vec::new(),
+            cwd: None,
         }
+    }
+
+    /// Run the child in a directory a trusted authority named.
+    ///
+    /// A path that is not an existing absolute directory is DROPPED rather
+    /// than passed through. Spawning into a missing or relative path would
+    /// either fail opaquely or silently resolve against this host's own
+    /// directory, which is the very confusion this field exists to end.
+    pub fn in_project_root(mut self, root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
+        if root.is_absolute() && root.is_dir() {
+            self.cwd = Some(root);
+        }
+        self
     }
 
     /// Tell the child which admitted execution it is running.
@@ -173,6 +195,7 @@ impl LaunchPlan {
             executable,
             args: vec!["--resume".to_string(), native_session_id.to_string()],
             env: Vec::new(),
+            cwd: None,
         }
     }
 }

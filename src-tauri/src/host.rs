@@ -27,7 +27,17 @@ use uuid::Uuid;
 /// not that the model consumed them.
 pub trait ProcessTransport {
     /// Launch a process for an admitted execution. Returns `(pid, start_token)`.
-    fn spawn(&mut self, identity: &HostControlIdentity) -> Result<(u32, u64), Refusal>;
+    ///
+    /// `project_root` is the directory the child runs in, as named by the
+    /// trusted admission answer. It is a parameter rather than staged state
+    /// because a launch that silently forgets it is indistinguishable from a
+    /// correct one until a session turns out to have no context: the CLI finds
+    /// its project hook only when it starts inside the project.
+    fn spawn(
+        &mut self,
+        identity: &HostControlIdentity,
+        project_root: Option<&std::path::Path>,
+    ) -> Result<(u32, u64), Refusal>;
     fn write_input(&mut self, identity: &HostControlIdentity, text: &str) -> Result<(), Refusal>;
     /// Request interruption of the current turn. Returning `Ok` means the
     /// request was delivered, never that the turn stopped.
@@ -47,7 +57,14 @@ pub trait ProcessTransport {
 /// Rust never mints this authority. A `false` here is not a transport problem;
 /// it means the lifecycle authority did not admit the work.
 pub trait AdmissionAuthority {
-    fn resolve_start(&mut self, identity: &HostControlIdentity) -> Result<(), Refusal>;
+    /// Admit a fresh start, and report the project directory the authority
+    /// named for it. `None` means the authority named none — the child then
+    /// inherits this host's directory and finds no project hook, so the
+    /// caller should treat it as a launch without context, not a normal one.
+    fn resolve_start(
+        &mut self,
+        identity: &HostControlIdentity,
+    ) -> Result<Option<std::path::PathBuf>, Refusal>;
     /// Resolve a previously verified native session for resume. `None` means
     /// no history exists â€” never a licence to launch something else.
     fn resolve_resume(&mut self, identity: &HostControlIdentity) -> Result<String, Refusal>;
@@ -192,19 +209,23 @@ impl Host {
         // should not consume a slot even momentarily.
         let admitted = match req.operation {
             Operation::Start => authority.resolve_start(id),
-            Operation::Resume => authority.resolve_resume(id).map(|_| ()),
+            // Resume reaches for the same project hooks and settings a fresh
+            // start does, so it runs in the same place. The session reference
+            // itself is staged separately by the transport.
+            Operation::Resume => authority.resolve_resume(id).map(|_| None),
             _ => Err(Refusal::UnsupportedOperation),
         };
-        if let Err(reason) = admitted {
-            return Response::rejected(req, reason);
-        }
+        let project_root = match admitted {
+            Ok(root) => root,
+            Err(reason) => return Response::rejected(req, reason),
+        };
 
         // Capacity is checked before spawning so a refusal leaves no orphan.
         if self.registry.occupied_slots() >= crate::contract::limits::MAX_OWNED_PROCESSES {
             return Response::rejected(req, Refusal::ProcessLimit);
         }
 
-        let (pid, token) = match transport.spawn(id) {
+        let (pid, token) = match transport.spawn(id, project_root.as_deref()) {
             Ok(v) => v,
             Err(reason) => return Response::rejected(req, reason),
         };
@@ -262,6 +283,10 @@ mod tests {
     #[derive(Default)]
     struct RecordingTransport {
         spawned: Vec<HostControlIdentity>,
+        /// What the host passed the transport as the child's directory, per
+        /// spawn. Recorded so a test can prove the authority's answer reaches
+        /// the launch rather than being resolved and then dropped.
+        spawned_roots: Vec<Option<std::path::PathBuf>>,
         inputs: Vec<String>,
         interrupts: usize,
         closes: usize,
@@ -271,11 +296,16 @@ mod tests {
     }
 
     impl ProcessTransport for RecordingTransport {
-        fn spawn(&mut self, identity: &HostControlIdentity) -> Result<(u32, u64), Refusal> {
+        fn spawn(
+            &mut self,
+            identity: &HostControlIdentity,
+            project_root: Option<&std::path::Path>,
+        ) -> Result<(u32, u64), Refusal> {
             if let Some(r) = self.fail_spawn {
                 return Err(r);
             }
             self.spawned.push(identity.clone());
+            self.spawned_roots.push(project_root.map(|p| p.to_path_buf()));
             self.next_pid += 1;
             Ok((1000 + self.next_pid, self.next_pid as u64))
         }
@@ -299,8 +329,25 @@ mod tests {
 
     struct AlwaysAdmits;
     impl AdmissionAuthority for AlwaysAdmits {
-        fn resolve_start(&mut self, _: &HostControlIdentity) -> Result<(), Refusal> {
-            Ok(())
+        fn resolve_start(
+            &mut self,
+            _: &HostControlIdentity,
+        ) -> Result<Option<std::path::PathBuf>, Refusal> {
+            Ok(None)
+        }
+        fn resolve_resume(&mut self, _: &HostControlIdentity) -> Result<String, Refusal> {
+            Ok("native-session-1".into())
+        }
+    }
+
+    /// Admits, and names a project directory the way the real resolver does.
+    struct AdmitsIntoRoot(std::path::PathBuf);
+    impl AdmissionAuthority for AdmitsIntoRoot {
+        fn resolve_start(
+            &mut self,
+            _: &HostControlIdentity,
+        ) -> Result<Option<std::path::PathBuf>, Refusal> {
+            Ok(Some(self.0.clone()))
         }
         fn resolve_resume(&mut self, _: &HostControlIdentity) -> Result<String, Refusal> {
             Ok("native-session-1".into())
@@ -309,7 +356,10 @@ mod tests {
 
     struct NeverAdmits(Refusal);
     impl AdmissionAuthority for NeverAdmits {
-        fn resolve_start(&mut self, _: &HostControlIdentity) -> Result<(), Refusal> {
+        fn resolve_start(
+            &mut self,
+            _: &HostControlIdentity,
+        ) -> Result<Option<std::path::PathBuf>, Refusal> {
             Err(self.0)
         }
         fn resolve_resume(&mut self, _: &HostControlIdentity) -> Result<String, Refusal> {
@@ -371,6 +421,33 @@ mod tests {
             t.spawned.is_empty(),
             "nothing may spawn for an unauthorized window"
         );
+    }
+
+    #[test]
+    fn the_directory_the_authority_named_reaches_the_launch() {
+        // Resolving a project root and then dropping it looks identical to a
+        // correct start until the session turns out to have no context: the
+        // CLI discovers its project hook only when it starts in the project.
+        let root = std::path::PathBuf::from("D:\\projects\\example");
+        let mut host = authorized_host();
+        let mut t = RecordingTransport::default();
+        let r = req(&host, Operation::Start, OperationBody::Empty {}, "e1");
+        let res = host.handle(&r, &mut AdmitsIntoRoot(root.clone()), &mut t);
+
+        assert_eq!(res.status, Status::Accepted);
+        assert_eq!(t.spawned_roots, vec![Some(root)]);
+    }
+
+    #[test]
+    fn an_authority_that_names_no_directory_launches_without_one() {
+        // The honest reading of silence: the host does not invent a directory
+        // for a start the authority did not place.
+        let mut host = authorized_host();
+        let mut t = RecordingTransport::default();
+        let r = req(&host, Operation::Start, OperationBody::Empty {}, "e1");
+        host.handle(&r, &mut AlwaysAdmits, &mut t);
+
+        assert_eq!(t.spawned_roots, vec![None]);
     }
 
     #[test]

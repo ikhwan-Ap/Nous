@@ -6,6 +6,9 @@ import { routeNativeAdmission } from '../../architecture/src/routes/native-admis
 
 const directory = process.argv[2];
 if (!directory) throw new Error('fixture directory required');
+// The Rust caller launches this from the repository root, and asserts the
+// admission answer names exactly that directory.
+const repoRoot = process.cwd();
 const server = createServer((req, res) => {
   // The method is part of the authorization decision, exactly as in the real
   // server: admission is POST-only and the desktop read set is GET-only.
@@ -15,7 +18,10 @@ const server = createServer((req, res) => {
     return;
   }
   void routeNativeAdmission(req, res, {
-    maxBodyBytes: 4096, activeProjectId: 'p1',
+    // The repository itself: a real absolute directory, so the Rust side's
+    // "is this a directory I may launch into" check is exercised for real
+    // rather than against a path that happens to be well-formed.
+    maxBodyBytes: 4096, activeProjectId: 'p1', activeProjectRoot: repoRoot,
     activeSessionId: req.headers['x-nous-session'] === 's1' ? 's1' : '',
     resolveCanonicalExecution: async (_project, execution) => execution === 'e1'
       ? { found: true, execution: { projectId: 'p1', sessionId: 's1', executionId: 'e1', taskId: 't1', state: 'admitted' } }

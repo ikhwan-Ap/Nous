@@ -1,4 +1,4 @@
-//! The real PTY transport.
+﻿//! The real PTY transport.
 //!
 //! This is the only module that touches the operating system. Everything above
 //! it decided *whether* an operation may happen; this decides *how*, and reports
@@ -259,7 +259,7 @@ impl PtyTransport {
     /// Stage a native session id for the next spawn of this identity.
     ///
     /// The id comes from the trusted resolver. Nothing here scans a session
-    /// directory or picks the most recent file — that would attach to an
+    /// directory or picks the most recent file â€” that would attach to an
     /// arbitrary unrelated session.
     pub fn stage_resume(&mut self, id: &HostControlIdentity, native_session_id: String) {
         self.pending_resume.insert(key(id), native_session_id);
@@ -276,7 +276,7 @@ impl PtyTransport {
 
     /// Whether the process has exited, without blocking.
     ///
-    /// `None` means still running or not owned — the caller must not treat an
+    /// `None` means still running or not owned â€” the caller must not treat an
     /// absent answer as an exit.
     pub fn try_exit_status(&mut self, id: &HostControlIdentity) -> Option<bool> {
         let live = self.live.get_mut(&key(id))?;
@@ -359,7 +359,11 @@ impl PtyTransport {
 }
 
 impl ProcessTransport for PtyTransport {
-    fn spawn(&mut self, identity: &HostControlIdentity) -> Result<(u32, u64), Refusal> {
+    fn spawn(
+        &mut self,
+        identity: &HostControlIdentity,
+        project_root: Option<&std::path::Path>,
+    ) -> Result<(u32, u64), Refusal> {
         let plan = match self.pending_resume.remove(&key(identity)) {
             // Resume continues a session the CLI already holds context for.
             Some(session) => LaunchPlan::resume(self.executable.clone(), &session),
@@ -369,6 +373,24 @@ impl ProcessTransport for PtyTransport {
             // identity is the one this host already resolved through admission.
             None => LaunchPlan::fresh(self.executable.clone())
                 .with_start_execution(&identity.execution_id),
+        };
+        // Both launch shapes run in the project: resume reaches for the same
+        // project hooks and settings a fresh start does.
+        //
+        // A named directory that cannot be honoured refuses the launch. The
+        // authority verified it when it admitted the start, but that was an
+        // earlier moment; falling back to this host's own directory here would
+        // start the CLI where its project hook is not found, and no context
+        // would ever be collected for a session that looked healthy.
+        let plan = match project_root {
+            Some(root) => {
+                let placed = plan.in_project_root(root);
+                if placed.cwd.is_none() {
+                    return Err(Refusal::ContextIncomplete);
+                }
+                placed
+            }
+            None => plan,
         };
 
         let pair = self
@@ -385,6 +407,11 @@ impl ProcessTransport for PtyTransport {
         let mut cmd = CommandBuilder::new(&plan.executable);
         for arg in &plan.args {
             cmd.arg(arg);
+        }
+        // The project directory the trusted authority named. Absent, the child
+        // inherits this host's â€” which finds no project hook.
+        if let Some(cwd) = &plan.cwd {
+            cmd.cwd(cwd);
         }
         // Start correlation and admitted scope are identifiers, never context
         // or endpoint credentials. The child otherwise keeps the environment
@@ -544,7 +571,7 @@ mod tests {
     #[test]
     fn spawning_a_missing_executable_reports_host_unavailable() {
         let mut t = PtyTransport::new("definitely-not-a-real-binary-xyz".into());
-        assert_eq!(t.spawn(&ident()), Err(Refusal::HostUnavailable));
+        assert_eq!(t.spawn(&ident(), None), Err(Refusal::HostUnavailable));
         assert_eq!(t.owned_count(), 0, "a failed spawn must leave no mapping");
     }
 
@@ -711,7 +738,7 @@ mod tests {
         use std::time::{Duration, Instant};
         let mut transport = PtyTransport::new("cmd.exe".into());
         let id = ident();
-        transport.spawn(&id).expect("native cmd spawn");
+        transport.spawn(&id, None).expect("native cmd spawn");
         let mut killer = transport.live.get(&key(&id)).unwrap().child.clone_killer();
         // ConPTY opens with a cursor-position query and the shell blocks until
         // it is answered; without this reply the probe below is never read.
@@ -764,12 +791,90 @@ mod tests {
     }
 
     #[test]
+    fn a_project_root_that_cannot_be_honoured_refuses_the_spawn() {
+        // The authority validated this directory when it admitted the start;
+        // it can still be gone by the time we spawn. Launching anyway would
+        // silently run the CLI in this host's own directory, where its project
+        // hook is never found — the exact silence the directory exists to end.
+        let missing = std::env::temp_dir().join(format!("nous-gone-{}", uuid::Uuid::new_v4()));
+        let mut transport = PtyTransport::new("cmd.exe".into());
+        assert_eq!(
+            transport.spawn(&ident(), Some(missing.as_path())),
+            Err(Refusal::ContextIncomplete)
+        );
+        assert!(
+            transport.live.is_empty(),
+            "a refused launch must leave no live process"
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_spawned_child_really_runs_in_its_staged_project_root() {
+        // The project hook is registered with ${CLAUDE_PROJECT_DIR} paths, so a
+        // CLI only discovers it when it starts inside that project. A child that
+        // inherits the desktop host's directory finds no hook at all, and the
+        // compiled context delivered over the pickup endpoint never arrives â€”
+        // while every layer above reads as though it had.
+        use std::time::{Duration, Instant};
+        let leaf = format!("nous-cwd-{}", uuid::Uuid::new_v4());
+        let root = std::env::temp_dir().join(&leaf);
+        std::fs::create_dir_all(&root).expect("fixture root");
+        // Match on the unique leaf, not the whole path: Windows may report the
+        // parents in 8.3 short form, which differs textually from the path we
+        // passed while naming the same directory. The leaf is a fresh UUID, so
+        // no other directory on the machine can satisfy this.
+        let expected = leaf;
+
+        let mut transport = PtyTransport::new("cmd.exe".into());
+        let id = ident();
+        transport.spawn(&id, Some(root.as_path())).expect("native cmd spawn");
+        let mut killer = transport.live.get(&key(&id)).unwrap().child.clone_killer();
+        transport.write_input(&id, "\u{1b}[1;1R").expect("answer CPR");
+        let echo = "@echo cwd=%CD%";
+        transport
+            .write_input(&id, &format!("{}\r\n", echo))
+            .expect("write probe");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = String::new();
+        while Instant::now() < deadline {
+            let bytes = transport
+                .live
+                .get(&key(&id))
+                .unwrap()
+                .signals
+                .output
+                .lock()
+                .unwrap()
+                .bytes
+                .clone();
+            seen = String::from_utf8_lossy(&bytes.iter().copied().collect::<Vec<u8>>()).to_string();
+            if seen.split_once(echo).is_some_and(|(_, a)| a.contains(&expected)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = killer.kill();
+        transport.dispose(&id);
+        let _ = std::fs::remove_dir_all(&root);
+        // Only what follows the terminal's own echo is the child's answer.
+        let answer = seen
+            .split_once(echo)
+            .map(|(_, rest)| rest.to_string())
+            .unwrap_or_default();
+        assert!(
+            answer.contains(&expected),
+            "the child did not run in its project root; it answered: {answer:?}"
+        );
+    }
+
+    #[test]
     #[cfg(windows)]
     fn native_close_and_dispose_finish_when_the_reader_is_backpressured() {
         use std::time::{Duration, Instant};
         let mut transport = PtyTransport::new("cmd.exe".into());
         let id = ident();
-        transport.spawn(&id).expect("native cmd spawn");
+        transport.spawn(&id, None).expect("native cmd spawn");
         let mut killer = transport.live.get(&key(&id)).unwrap().child.clone_killer();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
@@ -832,7 +937,7 @@ mod tests {
     fn shutdown_reaps_live_children_rather_than_abandoning_them() {
         use std::time::Duration;
         // Application exit with children still running and output still
-        // arriving — the teardown path a per-process close never reaches.
+        // arriving â€” the teardown path a per-process close never reaches.
         let mut transport = PtyTransport::new("cmd.exe".into());
         let mut ids = Vec::new();
         for index in 0..2 {
@@ -841,7 +946,7 @@ mod tests {
                 session_id: "s1".into(),
                 execution_id: format!("e{index}"),
             };
-            transport.spawn(&id).expect("native cmd spawn");
+            transport.spawn(&id, None).expect("native cmd spawn");
             transport.write_input(&id, "\u{1b}[1;1R").unwrap();
             let command = format!("for /L %i in (1,1,20000) do @echo {}\r\n", "y".repeat(80));
             transport.write_input(&id, &command).unwrap();
@@ -867,7 +972,7 @@ mod tests {
         use std::time::{Duration, Instant};
         let mut transport = PtyTransport::new("cmd.exe".into());
         let id = ident();
-        let (pid, token) = transport.spawn(&id).expect("native cmd spawn");
+        let (pid, token) = transport.spawn(&id, None).expect("native cmd spawn");
         let mut host = Host::new(uuid::Uuid::new_v4());
         host.registry_mut()
             .admit_new(id.clone(), pid, token)

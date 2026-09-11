@@ -1,9 +1,9 @@
-//! Admission resolved over the trusted local TypeScript boundary.
+﻿//! Admission resolved over the trusted local TypeScript boundary.
 //!
 //! Rust never mints admission. This module is a *client*: it asks the local
 //! lifecycle service whether an identity was admitted, and translates the
-//! answer into the contract's closed refusals. Every failure mode â€”
-//! unreachable, non-2xx, malformed, oversized â€” resolves to a refusal. There
+//! answer into the contract's closed refusals. Every failure mode Ã¢â‚¬â€
+//! unreachable, non-2xx, malformed, oversized Ã¢â‚¬â€ resolves to a refusal. There
 //! is no path from a broken bridge to a launched process.
 //!
 //! # Why hand-written HTTP
@@ -18,7 +18,7 @@
 //!
 //! Out: canonical identity fields and the contract version. In: a status token
 //! and, for resume, an opaque native session reference. No prompts, no output,
-//! no credentials, no task content. Response bodies are never logged â€” a parse
+//! no credentials, no task content. Response bodies are never logged Ã¢â‚¬â€ a parse
 //! failure reports *that* it failed, never what it read.
 
 use crate::contract::{HostControlIdentity, Refusal, CONTRACT_VERSION};
@@ -130,7 +130,7 @@ fn is_chunked(head: &str) -> bool {
 
 /// Join a chunked body into the bytes it encodes.
 ///
-/// `None` for any malformed framing — a body we cannot decode is not a body we
+/// `None` for any malformed framing â€” a body we cannot decode is not a body we
 /// may hand on as if it were whole. Deliberately minimal: sizes are hex,
 /// chunk extensions after `;` are ignored, and a missing terminating `0` chunk
 /// is a failure rather than a truncated success.
@@ -203,8 +203,8 @@ impl HttpAdmissionAuthority {
 
     /// Read one bounded allow-listed path on behalf of the operator window.
     ///
-    /// The packaged webview has no API token — only this host holds the local
-    /// handoff credential — so without this the desktop cannot read the
+    /// The packaged webview has no API token â€” only this host holds the local
+    /// handoff credential â€” so without this the desktop cannot read the
     /// lifecycle data its own UI renders. The path allow-list is enforced here
     /// AND at the service; neither side relies on the other.
     ///
@@ -339,9 +339,25 @@ impl HttpAdmissionAuthority {
 }
 
 impl AdmissionAuthority for HttpAdmissionAuthority {
-    fn resolve_start(&mut self, identity: &HostControlIdentity) -> Result<(), Refusal> {
+    fn resolve_start(
+        &mut self,
+        identity: &HostControlIdentity,
+    ) -> Result<Option<std::path::PathBuf>, Refusal> {
         match self.ask("/api/host-control/admission/start", identity)? {
-            Answer::Admitted { .. } => Ok(()),
+            // A named directory this host cannot verify is a refusal, not a
+            // reason to fall back to its own. Starting a CLI outside its
+            // project means no project hook is found and the compiled context
+            // waiting at the pickup endpoint is never collected â€” a session
+            // with no mandatory floor that looks exactly like a healthy one.
+            Answer::Admitted {
+                project_root: Some(root),
+                ..
+            } => usable_project_root(&root).ok_or(Refusal::ContextIncomplete).map(Some),
+            // Silence means the authority named none. The host does not invent
+            // one; the child inherits this process's directory.
+            Answer::Admitted {
+                project_root: None, ..
+            } => Ok(None),
             Answer::Refused(reason) => Err(reason),
         }
     }
@@ -351,10 +367,10 @@ impl AdmissionAuthority for HttpAdmissionAuthority {
             // Admission without a usable session reference is not a resume: the
             // contract returns `resume_unavailable` for missing history rather
             // than launching something else. A reference that is present but
-            // malformed takes the same path â€” this host would forward it to a
+            // malformed takes the same path Ã¢â‚¬â€ this host would forward it to a
             // CLI as an argument, so an unvalidated value is a smuggling seam,
             // not merely a cosmetic problem.
-            Answer::Admitted { session_ref } => session_ref
+            Answer::Admitted { session_ref, .. } => session_ref
                 .filter(|s| is_usable_session_ref(s))
                 .ok_or(Refusal::ResumeUnavailable),
             Answer::Refused(reason) => Err(reason),
@@ -364,8 +380,24 @@ impl AdmissionAuthority for HttpAdmissionAuthority {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Answer {
-    Admitted { session_ref: Option<String> },
+    Admitted {
+        session_ref: Option<String>,
+        /// Directory the admitted CLI should run in, as the authority named it.
+        project_root: Option<String>,
+    },
     Refused(Refusal),
+}
+
+/// Whether a named project directory is one this host may launch into.
+///
+/// Absolute and presently a directory. Both checks are load-bearing: a
+/// relative path would resolve against this host's own directory, and a path
+/// that does not exist would either fail the spawn opaquely or, worse, be
+/// created by something else later. The value is host-facing configuration
+/// from a trusted resolver, so this bounds mistakes rather than hostility.
+fn usable_project_root(raw: &str) -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(raw.trim());
+    (!raw.trim().is_empty() && path.is_absolute() && path.is_dir()).then_some(path)
 }
 
 /// Serialize the identity by hand so the body cannot pick up fields from a
@@ -383,7 +415,7 @@ fn request_body(identity: &HostControlIdentity) -> String {
 /// Whether a session reference is safe to forward to a CLI as an argument.
 ///
 /// Bounded and conservative: printable ASCII without whitespace, not
-/// leading with `-`. The leading-dash rule is the load-bearing one â€” a
+/// leading with `-`. The leading-dash rule is the load-bearing one Ã¢â‚¬â€ a
 /// reference such as `--dangerously-skip-permissions` would otherwise arrive
 /// at an argv builder as a flag rather than a value. Legitimate native session
 /// identifiers are UUIDs, comfortably inside this shape.
@@ -404,7 +436,7 @@ fn json_string(value: &str) -> String {
 ///
 /// `None` until a full head has arrived, or if it declares no usable
 /// `Content-Length`. A response without one cannot be read to a known end, so
-/// it is never treated as complete â€” the caller ends up refusing rather than
+/// it is never treated as complete Ã¢â‚¬â€ the caller ends up refusing rather than
 /// guessing where the body stopped.
 fn declared_total(raw: &[u8]) -> Option<usize> {
     let text = std::str::from_utf8(raw).ok()?;
@@ -424,8 +456,8 @@ fn declared_total(raw: &[u8]) -> Option<usize> {
 /// Split an HTTP/1.1 response into a status code and a body.
 ///
 /// Deliberately strict: only the shape this bridge's own resolver produces is
-/// accepted. Anything else â€” no status line, no blank line, a body that is not
-/// one JSON object â€” is `authority_unavailable`, because an answer we cannot
+/// accepted. Anything else Ã¢â‚¬â€ no status line, no blank line, a body that is not
+/// one JSON object Ã¢â‚¬â€ is `authority_unavailable`, because an answer we cannot
 /// read is not an answer.
 fn parse_response(raw: &[u8]) -> Result<Answer, Refusal> {
     let text = std::str::from_utf8(raw).map_err(|_| Refusal::AuthorityUnavailable)?;
@@ -462,6 +494,12 @@ fn parse_response(raw: &[u8]) -> Result<Answer, Refusal> {
         Some("admitted") => Ok(Answer::Admitted {
             session_ref: object
                 .get("sessionRef")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            // Carried as written. Whether it is usable is decided by the
+            // caller that would launch into it, not here.
+            project_root: object
+                .get("projectRoot")
                 .and_then(|v| v.as_str())
                 .map(str::to_string),
         }),
@@ -519,6 +557,7 @@ mod tests {
     use crate::host::AdmissionAuthority;
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+    use uuid::Uuid;
     use std::thread;
 
     fn identity() -> HostControlIdentity {
@@ -600,7 +639,7 @@ mod tests {
                 .into_boxed_str(),
         ));
         let mut authority = authority_for(responder.address);
-        assert_eq!(authority.resolve_start(&identity()), Ok(()));
+        assert_eq!(authority.resolve_start(&identity()), Ok(None));
 
         // The outgoing request carries the canonical identity and the token,
         // and nothing else that could leak scope.
@@ -611,6 +650,54 @@ mod tests {
         assert!(seen.contains(r#""projectId":"nous""#));
         assert!(seen.contains(r#""executionId":"e1""#));
         assert!(seen.contains(r#""contractVersion":"nous_local_host/v1""#));
+    }
+
+    #[test]
+    fn an_admitted_start_carries_the_projects_directory() {
+        // The CLI finds its project hook only when it starts in the project,
+        // so the directory is part of the admission answer, not a renderer
+        // choice. A real existing directory is used: the host refuses a named
+        // root it cannot verify rather than launching somewhere else.
+        let dir = std::env::temp_dir().join(format!("nous-bridge-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("fixture dir");
+        let body = serde_json::json!({
+            "contractVersion": "nous_local_host/v1",
+            "status": "admitted",
+            "projectRoot": dir.to_string_lossy(),
+        })
+        .to_string();
+        let responder = respond_with(Box::leak(ok_body(&body).into_boxed_str()));
+        let mut authority = authority_for(responder.address);
+        let resolved = authority.resolve_start(&identity());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(resolved, Ok(Some(dir)));
+    }
+
+    #[test]
+    fn a_named_directory_the_host_cannot_verify_refuses_the_start() {
+        // Launching anyway would start a CLI outside its project, where no
+        // hook is found and no compiled context is ever collected â€” a session
+        // with no floor that looks exactly like a healthy one.
+        let missing = std::env::temp_dir().join(format!("nous-absent-{}", Uuid::new_v4()));
+        for root in [
+            missing.to_string_lossy().to_string(),
+            "relative/project".to_string(),
+            String::new(),
+        ] {
+            let body = serde_json::json!({
+                "contractVersion": "nous_local_host/v1",
+                "status": "admitted",
+                "projectRoot": root,
+            })
+            .to_string();
+            let responder = respond_with(Box::leak(ok_body(&body).into_boxed_str()));
+            let mut authority = authority_for(responder.address);
+            assert_eq!(
+                authority.resolve_start(&identity()),
+                Err(Refusal::ContextIncomplete),
+                "{root:?} must not launch somewhere else"
+            );
+        }
     }
 
     #[test]
@@ -627,7 +714,7 @@ mod tests {
             let _ = TcpStream::connect(responder.address);
         }
         let _ = responder.handle.join();
-        assert_eq!(outcome, Ok(()));
+        assert_eq!(outcome, Ok(None));
     }
 
     #[test]
@@ -921,7 +1008,7 @@ mod tests {
 
     #[test]
     fn a_keep_alive_resolver_is_answered_without_waiting_for_a_close() {
-        // `Connection: close` is a request, not a guarantee â€” HTTP/1.1 defaults
+        // `Connection: close` is a request, not a guarantee Ã¢â‚¬â€ HTTP/1.1 defaults
         // to keep-alive and most frameworks hold the socket. Waiting for EOF
         // would turn a correct answer into a wall-clock timeout on every start.
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
@@ -956,7 +1043,7 @@ mod tests {
         let elapsed = started.elapsed();
         open.store(false, std::sync::atomic::Ordering::Relaxed);
 
-        assert_eq!(result, Ok(()));
+        assert_eq!(result, Ok(None));
         assert!(
             elapsed < super::STEP_DEADLINE,
             "the answer took {elapsed:?}; it should not have waited on a close"
@@ -967,7 +1054,7 @@ mod tests {
     fn a_trickling_responder_cannot_hold_the_caller_past_the_total_deadline() {
         // The per-read timeout resets on every byte, so a slow drip would stall
         // the calling thread indefinitely without a wall-clock ceiling. Once
-        // this bridge is bound into the host, that thread answers IPC â€” an
+        // this bridge is bound into the host, that thread answers IPC Ã¢â‚¬â€ an
         // unbounded read there would freeze the user's own interrupt and close.
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
         let address = listener.local_addr().expect("local address");
@@ -995,7 +1082,7 @@ mod tests {
 
         assert_eq!(result, Err(Refusal::AuthorityUnavailable));
         // Both bounds matter. The upper one is the fix; the lower one keeps
-        // this test honest â€” without it, any early failure (a broken connect,
+        // this test honest Ã¢â‚¬â€ without it, any early failure (a broken connect,
         // a deleted elapsed check) would satisfy the assertion and the test
         // would pass while proving nothing about the ceiling.
         assert!(
@@ -1024,7 +1111,7 @@ mod tests {
     fn a_chunked_read_is_decoded_rather_than_reported_as_an_outage() {
         // The service answers GET reads with `Transfer-Encoding: chunked` and no
         // `Content-Length`. Deciding completion by declared length alone made
-        // the read run to EOF and report `authority_unavailable` — a working
+        // the read run to EOF and report `authority_unavailable` â€” a working
         // service looking like a missing one.
         let body = r#"{"activeProject":"nous"}"#;
         let raw = format!(

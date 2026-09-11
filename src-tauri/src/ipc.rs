@@ -88,7 +88,11 @@ mod tests {
     }
 
     impl ProcessTransport for SpyTransport {
-        fn spawn(&mut self, _: &HostControlIdentity) -> Result<(u32, u64), Refusal> {
+        fn spawn(
+            &mut self,
+            _: &HostControlIdentity,
+            _: Option<&std::path::Path>,
+        ) -> Result<(u32, u64), Refusal> {
             self.spawns += 1;
             Ok((4242, 1))
         }
@@ -109,8 +113,11 @@ mod tests {
 
     struct Admits;
     impl AdmissionAuthority for Admits {
-        fn resolve_start(&mut self, _: &HostControlIdentity) -> Result<(), Refusal> {
-            Ok(())
+        fn resolve_start(
+            &mut self,
+            _: &HostControlIdentity,
+        ) -> Result<Option<std::path::PathBuf>, Refusal> {
+            Ok(None)
         }
         fn resolve_resume(&mut self, _: &HostControlIdentity) -> Result<String, Refusal> {
             Ok("s".into())

@@ -93,7 +93,10 @@ impl LocalAdmissionAuthority {
 }
 
 impl AdmissionAuthority for LocalAdmissionAuthority {
-    fn resolve_start(&mut self, identity: &HostControlIdentity) -> Result<(), Refusal> {
+    fn resolve_start(
+        &mut self,
+        identity: &HostControlIdentity,
+    ) -> Result<Option<std::path::PathBuf>, Refusal> {
         self.connect()?.resolve_start(identity)
     }
     fn resolve_resume(&mut self, identity: &HostControlIdentity) -> Result<String, Refusal> {
@@ -195,7 +198,11 @@ mod tests {
         let stopped = child.wait().unwrap();
         let removed = !root.join("nous/host-endpoint.json").exists();
         fs::remove_dir_all(root).unwrap();
-        assert_eq!(admitted, Ok(()));
+        // The whole chain, in one assertion: the TypeScript route names the
+        // project directory, it survives the wire, and this host accepts it as
+        // one it may launch into. Without it the CLI starts outside its
+        // project and never finds the hook that collects its context.
+        assert_eq!(admitted, Ok(Some(repo.to_path_buf())));
         assert_eq!(resume, Err(Refusal::ResumeUnavailable));
         assert_eq!(refused, Err(Refusal::NotAdmitted));
         assert!(stopped.success());

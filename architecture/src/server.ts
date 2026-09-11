@@ -530,6 +530,11 @@ const server = createServer((req, res) => {
       maxBodyBytes: MAX_BODY_BYTES,
       activeProjectId: activeProjectId ?? '',
       activeSessionId: sessionToken,
+      // The registered project's own directory. The host launches the CLI
+      // here so the project's hooks are found; started anywhere else it
+      // collects no task context while still looking like a healthy session.
+      // Read from the registry, never from the request.
+      activeProjectRoot: projectRoot(requestProject),
       resolveCanonicalExecution,
       composeTaskContext,
     };
