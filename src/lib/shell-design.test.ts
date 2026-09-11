@@ -53,18 +53,22 @@ describe('desktop shell dimensions', () => {
 });
 
 describe('shell source contract', () => {
-  test('defines the approved light and dark semantic tokens', () => {
+  test('defines a complete light and dark semantic token set', () => {
+    // Structure only. The VALUES belong to the approved mockup, and
+    // src/lib/theme-mockup-parity.test.ts asserts them by reading that file —
+    // restating them here made this a second copy that went stale the moment
+    // the palette was corrected, and failed the real change rather than
+    // catching a real defect.
     const source = css();
-    for (const token of [
-      '--background: 60 11% 96%',
-      '--foreground: 60 3% 12%',
-      '--primary: 26 90% 37%',
-      '--border: 45 12% 87%',
-      '--background: 60 4% 9%',
-      '--foreground: 48 20% 95%',
-      '--primary: 38 92% 50%',
-      '--border: 45 7% 20%',
-    ]) assert.match(source, new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    for (const selector of [':root', '.dark']) {
+      const at = source.indexOf(`${selector} {`);
+      assert.notEqual(at, -1, `${selector} must define a palette`);
+      const block = source.slice(at, source.indexOf('}', at));
+      for (const token of ['background', 'foreground', 'primary', 'border', 'ring', 'muted-foreground']) {
+        assert.match(block, new RegExp(`--${token}:\\s*[\\d.]+ [\\d.]+% [\\d.]+%;`),
+          `${selector} must define --${token} as an HSL triple`);
+      }
+    }
   });
 
   test('keeps the viewport fixed while the designated work pane scrolls', () => {

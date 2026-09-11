@@ -1,10 +1,12 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { Keyboard, Play, Square, X, type LucideIcon } from 'lucide-react';
 import {
   describeControls, describeSession, emptySession,
   type ControlAvailability, type ControlName, type HostIdentity, type HostSession,
 } from '@/lib/host-session';
 import { useHostSession } from '@/lib/use-host-session';
+import { displayableOutput } from '@/lib/terminal-text';
 import { readAdmissionStatus, type AdmissionStatus } from '@/lib/host-admission';
 import { fetchWithAuth, withProjectSlug } from '@/lib/api';
 
@@ -43,6 +45,14 @@ const UNBOUND_EPOCH = '';
 const CONTROL_ORDER: ControlName[] = ['start', 'input', 'interrupt', 'close'];
 const CONTROL_LABEL: Record<ControlName, string> = {
   start: 'Start', input: 'Input', interrupt: 'Interrupt', close: 'Close',
+};
+/**
+ * The approved mockup renders every stage action as an icon button carrying its
+ * accessible name — it contains no "Start"/"Stop"/"Resume" text at all. The
+ * label above stays the accessible name; the glyph is decorative.
+ */
+const CONTROL_ICON: Record<ControlName, LucideIcon> = {
+  start: Play, input: Keyboard, interrupt: Square, close: X,
 };
 
 /**
@@ -169,9 +179,13 @@ export function HostSessionPaneView({
 
   return (
     <section aria-label="Live host output" className="flex min-h-0 flex-col gap-2">
-      <p className="text-[11px] text-muted-foreground">
-        {session ? describeSession(session) : 'No session is bound.'}
-      </p>
+      {/* With nothing bound there is no session status to report, and the
+          composer above already states that the host is not connected.
+          Printing "No session is bound." here repeated the same fact a third
+          time; the controls below still carry their own refusal reasons. */}
+      {session && (
+        <p className="text-[11px] text-muted-foreground">{describeSession(session)}</p>
+      )}
       {session?.lastRefusal && (
         <p role="status" className="text-[11px] text-muted-foreground">
           Control refused: {session.lastRefusal}.
@@ -182,39 +196,63 @@ export function HostSessionPaneView({
           Host replied: {session.lastAnswer}. No new transition was requested.
         </p>
       )}
+      {/* A stream, not a terminal panel. The mockup reads top to bottom in one
+          column; a bordered box with its own scrollbar and muted ground is the
+          terminal widget this product deliberately does not show. An empty
+          stream renders nothing rather than announcing its own emptiness. */}
       <ol
         aria-label="Host output"
-        className="min-h-0 max-h-64 overflow-y-auto rounded-[var(--radius)] border border-border bg-muted/30 p-2 font-mono text-[11.5px] leading-relaxed text-foreground scrollbar-thin"
+        className="min-h-0 font-mono text-[11.5px] leading-relaxed text-foreground"
       >
-        {!session || session.chunks.length === 0 ? (
-          <li className="text-muted-foreground">No output yet.</li>
-        ) : (
-          session.chunks.map((chunk) => (
-            'text' in chunk
-              ? <li key={chunk.sequence} className="whitespace-pre-wrap break-words">{chunk.text}</li>
-              : <li key={chunk.sequence} aria-label="Output lost" className="italic text-muted-foreground">… output lost …</li>
-          ))
+        {!session || session.chunks.length === 0 ? null : (
+          session.chunks.map((chunk) => {
+            if (!('text' in chunk)) {
+              return <li key={chunk.sequence} aria-label="Output lost" className="italic text-muted-foreground">… output lost …</li>;
+            }
+            // Display-only: the store keeps exactly what the host sent. What is
+            // dropped here is the CLI's own startup chrome and control
+            // sequences — the host getting itself running, which is not the
+            // output anyone asked for. A chunk that was nothing but chrome
+            // renders nothing rather than an empty row.
+            const text = displayableOutput(chunk.text);
+            if (!text) return null;
+            return <li key={chunk.sequence} className="whitespace-pre-wrap break-words">{text}</li>;
+          })
         )}
       </ol>
-      <div className="flex flex-wrap gap-2">
-        {CONTROL_ORDER.map((name) => (
-          <button
-            key={name}
-            type="button"
-            disabled={!controls[name].enabled}
-            title={controls[name].hint}
-            aria-label={CONTROL_LABEL[name]}
-            // `input` needs text this pane does not collect yet, so it renders
-            // its availability and sends nothing. The rest go to the host
-            // through the same availability the button already shows.
-            onClick={name === 'input' || !onControl
-              ? undefined
-              : () => { void sendControl(name, controls, session, onControl); }}
-            className="rounded-[var(--radius)] border border-border px-2 py-1 text-[11px] text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {CONTROL_LABEL[name]}
-          </button>
-        ))}
+      <div aria-label="Host controls" className="flex flex-wrap items-start gap-2">
+        {CONTROL_ORDER.map((name) => {
+          const Icon = CONTROL_ICON[name];
+          // A hint on an ENABLED control describes the action, not a refusal;
+          // only a refused control gets the visible reason the mockup requires.
+          const reason = controls[name].enabled ? undefined : controls[name].hint;
+          const reasonId = `host-control-reason-${name}`;
+          return (
+            <div key={name} className="flex min-w-0 flex-col gap-0.5">
+              <button
+                type="button"
+                disabled={!controls[name].enabled}
+                title={controls[name].hint}
+                aria-label={CONTROL_LABEL[name]}
+                aria-describedby={reason ? reasonId : undefined}
+                // `input` needs text this pane does not collect yet, so it renders
+                // its availability and sends nothing. The rest go to the host
+                // through the same availability the button already shows.
+                onClick={name === 'input' || !onControl
+                  ? undefined
+                  : () => { void sendControl(name, controls, session, onControl); }}
+                className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Icon aria-hidden="true" className="h-4 w-4" />
+              </button>
+              {reason && (
+                <span id={reasonId} className="max-w-[13rem] text-[10px] leading-snug text-muted-foreground/80">
+                  {reason}
+                </span>
+              )}
+            </div>
+          );
+        })}
       </div>
     </section>
   );

@@ -14,7 +14,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Globe, MessagesSquare } from 'lucide-react';
+import { Globe, Maximize2, MessagesSquare, PanelRight } from 'lucide-react';
 import { isTauri } from '@tauri-apps/api/core';
 import { useAuthStore } from '@/stores/authStore';
 import { useLayoutStore } from '@/stores/layoutStore';
@@ -34,11 +34,22 @@ import {
   describeLifecycleWorkStep,
   describeLogAnchor,
   groupLifecycleWork,
+  isHostChatter,
   isNearBottom,
   orderLifecycleWorkForLog,
   readLifecycleWork,
   type LifecycleWorkEntry,
 } from '@/lib/work-canvas';
+
+/**
+ * Why the Details and Focus stage actions are refused.
+ *
+ * Both belong to the shell layout, not to this canvas: it receives the work
+ * panel and its toggle through the outlet context and is handed no inspector
+ * or focus control. Rendering them enabled would offer a press that answers
+ * nothing, so they refuse and say why instead.
+ */
+const STAGE_ACTION_UNAVAILABLE = 'Details and focus are owned by the workspace shell, which has not wired them to this canvas.';
 
 /**
  * The activity log for the selected work.
@@ -52,7 +63,12 @@ function Timeline({ entries, anchorKey }: { entries: LifecycleWorkEntry[]; ancho
   const now = new Date();
   // The route returns newest-first; the projection keeps the newest window and
   // flips it so this log reads oldest → newest and appends at the end.
-  const ordered = orderLifecycleWorkForLog(entries);
+  // Display-only, exactly like the terminal-chrome filter in the host pane:
+  // the harness writing about its own tool calls (`tool:Write`,
+  // `host:file:changed`) is machinery, not the work anyone asked to see. The
+  // projection and the stored ledger keep every entry; this surface does not
+  // render them.
+  const ordered = orderLifecycleWorkForLog(entries).filter((item) => !isHostChatter(item));
 
   // Reading oldest → newest means the interesting end is the BOTTOM, so the
   // log must be moved there rather than opening on ancient history.
@@ -260,7 +276,11 @@ export function WorkPage() {
   const read = workQuery.data === undefined
     ? null
     : readLifecycleWork(workQuery.data);
-  const entries = read?.state === 'ready' ? read.entries : [];
+  // Display-only. The harness writing about its own tool calls is machinery,
+  // not the operator's work: dropping it here keeps the list, the selection,
+  // and the log showing the same thing, so opening a row can never land on an
+  // entry the surface refuses to render. The projection keeps every event.
+  const entries = (read?.state === 'ready' ? read.entries : []).filter((item) => !isHostChatter(item));
   const unavailable = workQuery.isError || (read !== null && read.state === 'unavailable');
 
   const groups = groupLifecycleWork(entries, new Date());
@@ -320,34 +340,71 @@ export function WorkPage() {
         {/* The stage header. It is rendered once, outside the surface swap, so
             moving between Work and Browser never rebuilds the identity row. */}
         <div className="flex flex-none items-center gap-2 border-b border-border px-8 py-2.5">
-          <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">
-            {canvas === 'browser' ? 'Browser' : 'Work'}
-          </span>
-          <DesktopHostStatus />
-          <button
-            type="button"
-            onClick={() => setCanvas((mode) => (mode === 'browser' ? 'chat' : 'browser'))}
-            aria-pressed={canvas === 'browser'}
-            aria-label="Browser"
-            title={canvas === 'browser' ? 'Open Work' : 'Open Browser'}
-            className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {canvas === 'browser'
-              ? <MessagesSquare aria-hidden="true" className="h-4 w-4" />
-              : <Globe aria-hidden="true" className="h-4 w-4" />}
-          </button>
-        </div>
-
-        {/* Minimal desktop-only mount point: the pane's own hook returns an
-            honest empty state until a session is bound, so this conditional
-            render adds nothing when the bridge is absent. Kept off the
-            Browser canvas so it does not consume that surface. No existing
-            element moves. */}
-        {isTauri() && canvas !== 'browser' && (
-          <div className="flex-none border-b border-border px-8 py-3">
-            <HostSessionPane executionId={selectedExecutionId} projectSlug={activeProject} />
+          {/* The mockup's identity group: the project this work belongs to, the
+              work's own title, and a monospace detail line. Naming only the
+              surface ("Work") left the operator unable to tell which project or
+              which piece of work was on screen. Each part is omitted rather
+              than invented when the projection does not supply it. */}
+          <div aria-label="Work identity" className="flex min-w-0 flex-1 items-center gap-1.5">
+            {workspace.label && (
+              <span id="stage-crumb" className="flex-none text-[13px] text-muted-foreground">
+                {workspace.label} /
+              </span>
+            )}
+            <span id="stage-identity" className="min-w-0 truncate text-[13px] font-semibold text-foreground">
+              {detail?.title ?? (canvas === 'browser' ? 'Browser' : 'Work')}
+            </span>
+            {status?.line && (
+              <span id="stage-detail" className="min-w-0 truncate font-mono text-[11.5px] text-muted-foreground">
+                {status.line}
+              </span>
+            )}
           </div>
-        )}
+          <DesktopHostStatus />
+          {/* `.stage-actions` in the mockup: three icon buttons, each carrying
+              its accessible name. Details and Focus are owned by the shell, not
+              this canvas, so they state that rather than rendering a control
+              that answers nothing when pressed. */}
+          <div aria-label="Stage actions" className="flex flex-none items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => setCanvas((mode) => (mode === 'browser' ? 'chat' : 'browser'))}
+              aria-pressed={canvas === 'browser'}
+              aria-label="Browser"
+              title={canvas === 'browser' ? 'Open Work' : 'Open Browser'}
+              className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {canvas === 'browser'
+                ? <MessagesSquare aria-hidden="true" className="h-4 w-4" />
+                : <Globe aria-hidden="true" className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              disabled
+              aria-label="Details"
+              aria-describedby="stage-action-reason"
+              title={STAGE_ACTION_UNAVAILABLE}
+              className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <PanelRight aria-hidden="true" className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              disabled
+              aria-label="Focus canvas"
+              aria-describedby="stage-action-reason"
+              title={STAGE_ACTION_UNAVAILABLE}
+              className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Maximize2 aria-hidden="true" className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+        {/* A refused control explains itself on the surface, the way every
+            disabled action in the mockup does. */}
+        <p id="stage-action-reason" className="flex-none border-b border-border px-8 py-1 text-[10px] leading-snug text-muted-foreground/80">
+          {STAGE_ACTION_UNAVAILABLE}
+        </p>
 
         {canvas === 'browser' ? (
           <BrowserSurface
@@ -399,27 +456,53 @@ export function WorkPage() {
         <div
           className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-8 pb-6"
         >
-          <div className="pointer-events-auto flex w-full max-w-[600px] items-center gap-3 rounded-xl border border-border bg-card/95 px-4 py-3 shadow-sm backdrop-blur">
-            <label htmlFor="work-composer" className="sr-only">
-              Say something
-            </label>
-            {/* Quietly disabled: the host seam that would carry this is not
-                connected, so the field states the boundary rather than
-                accepting input it cannot deliver. */}
-            <input
-              id="work-composer"
-              type="text"
-              disabled
-              readOnly
-              value=""
-              placeholder={composer.hint}
-              aria-describedby="work-composer-hint"
-              className="min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
-            />
-          </div>
-          <p id="work-composer-hint" className="sr-only">
-            {composer.hint}
-          </p>
+          {/* The approved mockup's composer: a named form wrapping an inner
+              shell, a screen-reader label, and a send affordance. */}
+          <form
+            aria-label="Work composer"
+            className="pointer-events-auto w-full max-w-[600px]"
+            onSubmit={(event) => event.preventDefault()}
+          >
+            <div className="flex items-center gap-3 rounded-xl border border-border bg-card/95 px-4 py-3 shadow-sm backdrop-blur">
+              <label htmlFor="work-composer" className="sr-only">
+                Continue this work
+              </label>
+              {/* Quietly disabled: the host seam that would carry this is not
+                  connected, so the field states the boundary rather than
+                  accepting input it cannot deliver. */}
+              <input
+                id="work-composer"
+                type="text"
+                disabled
+                readOnly
+                value=""
+                placeholder={composer.hint}
+                aria-describedby="work-composer-hint"
+                className="min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
+              />
+              {/* Decorative, exactly as in the mockup: the accessible boundary
+                  is the disabled field and its stated reason, not this glyph. */}
+              <span aria-hidden="true" className="composer-send flex-none text-sm text-muted-foreground/60">
+                ↑
+              </span>
+            </div>
+            {/* Announced, not repeated. The field's own placeholder already
+                carries this sentence, exactly as the approved mockup renders
+                the composer; painting it again underneath stacked the same
+                words twice on the live surface. It stays in the DOM so the
+                described-by reference still reaches assistive tech. */}
+            <p id="work-composer-hint" className="sr-only">
+              {composer.hint}
+            </p>
+            {/* The host boundary lives with the composer, not above the work.
+                Starting and stopping a CLI is part of continuing this work, and
+                the canvas above stays what the user came to read. */}
+            {isTauri() && (
+              <div className="mt-2">
+                <HostSessionPane executionId={selectedExecutionId} projectSlug={activeProject} />
+              </div>
+            )}
+          </form>
         </div>
         )}
       </div>

@@ -617,6 +617,34 @@ export function orderLifecycleWorkForLog(
   return entries.slice(0, LIFECYCLE_WORK_MAX_ENTRIES).reverse();
 }
 
+/**
+ * Labels the harness writes about ITSELF, which are not the operator's work.
+ *
+ * Measured live from the packaged desktop: the canvas rendered one row per
+ * tool call — `tool:Write Complete · 156ms`, `tool:PowerShell`,
+ * `host:file:changed` — so the surface filled with the machinery of running
+ * rather than with what was produced. This is the same class of noise as the
+ * CLI's startup banner, and it belongs in the background for the same reason.
+ *
+ * Anchored and namespaced deliberately. A loose match on "tool" would also
+ * hide "toolkit migration"; a loose match on "host" would hide "hosting
+ * review". Only an exact `tool:`/`host:` event namespace is chatter, so real
+ * work that merely contains those letters still reaches the operator.
+ */
+const HOST_CHATTER_LABEL = /^(?:tool|host):/;
+
+/**
+ * Whether this entry is the harness operating itself rather than work.
+ *
+ * Display-only, like the terminal-chrome filter: nothing here changes the
+ * lifecycle projection, the stored events, or what any other surface may read.
+ * The ledger stays complete; the canvas stays legible.
+ */
+export function isHostChatter(entry: LifecycleWorkEntry): boolean {
+  const label = text(entry.label);
+  return label !== null && HOST_CHATTER_LABEL.test(label);
+}
+
 export interface LifecycleWorkStep {
   /** The human sentence, at reading size. */
   line: string;

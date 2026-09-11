@@ -87,7 +87,9 @@ test('unbound desktop controls never offer a process action', () => {
   assert.equal((html.match(/<button\b/g) ?? []).length, 4);
   assert.equal((html.match(/disabled=""/g) ?? []).length, 4);
   assert.doesNotMatch(html, /End the owned CLI process|Interrupt requests do not/);
-  assert.match(html, /No session is bound\./);
+  // Why they refuse is stated on the surface; the pane no longer repeats the
+  // composer's "not connected" as a third copy of the same fact.
+  assert.match(html, /has not admitted this work/);
 });
 
 test('missing host is explained on every disabled control', () => {
@@ -232,6 +234,122 @@ test('nothing is sent for a session that was never bound', () => {
     return true;
   });
   assert.deepEqual(sent, []);
+});
+
+test('an idle pane does not repeat what the composer already said', () => {
+  // Measured live from the packaged desktop: the surface read "Nous is not
+  // connected to a host right now." (composer), then "No session is bound."
+  // and "No output yet." (pane) — the same fact three times, stacked. With
+  // nothing bound there is no session status and no output to report, so the
+  // pane contributes its controls and their refusal reasons, nothing else.
+  const html = markup(true);
+  assert.doesNotMatch(html, /No session is bound\./);
+  assert.doesNotMatch(html, /No output yet\./);
+  // The controls and the reason they are refused still reach the user.
+  assert.equal((html.match(/<button\b/g) ?? []).length, 4);
+  assert.match(html, /has not admitted this work/);
+});
+
+test('a bound session still states what it is doing', () => {
+  // The suppression above is for the empty case only. Once a session exists,
+  // its status is the one place the user learns what the host is doing, and
+  // silencing it would be the gap the pane exists to close.
+  const session: HostSession = { ...emptySession(identity, epoch), phase: 'running' };
+  const html = markup(true, session, { admitted: true, startCapable: true });
+  assert.match(html, /Running\./);
+});
+
+test('output reads as a stream, not as a boxed terminal panel', () => {
+  // The mockup has no terminal widget: work reads top to bottom in one
+  // column. A bordered, independently scrolling, muted-background box is a
+  // different surface — it reintroduces the terminal the product deliberately
+  // does not show.
+  const session: HostSession = { ...emptySession(identity, epoch), phase: 'running', chunks: [
+    { sequence: 0, text: 'the answer the user asked for' },
+  ] };
+  const html = markup(true, session, { admitted: true, startCapable: true });
+  assert.match(html, /the answer the user asked for/);
+  const list = html.slice(html.indexOf('aria-label="Host output"'));
+  for (const boxed of ['max-h-64', 'overflow-y-auto', 'bg-muted/30']) {
+    assert.equal(list.includes(boxed), false, `${boxed} makes the output a panel, not a stream`);
+  }
+});
+
+test('controls are icon buttons, as the approved mockup renders every stage action', () => {
+  // The approved mockup (docs/design/mockups/nous-product-workspace.html) contains
+  // the strings "Start", "Stop" and "Resume" zero times: every control there is
+  // `<button class="icon-button" aria-label=… title=…>` wrapping one svg. A row
+  // of text buttons is a different product surface, not a styling difference.
+  const session: HostSession = { ...emptySession(identity, epoch), phase: 'running' };
+  const html = markup(true, session, { admitted: true, startCapable: true });
+  const controlRow = html.slice(html.indexOf('aria-label="Host controls"'));
+  assert.equal((controlRow.match(/<svg\b/g) ?? []).length, 4,
+    'each control carries its own icon');
+  // The accessible name stays on the button; the glyph is decorative.
+  assert.equal((controlRow.match(/aria-hidden="true"/g) ?? []).length, 4);
+  for (const label of ['Start', 'Input', 'Interrupt', 'Close']) {
+    assert.match(controlRow, new RegExp(`aria-label="${label}"`));
+    assert.doesNotMatch(controlRow, new RegExp(`>${label}</button>`),
+      `${label} must not render as button text`);
+  }
+});
+
+test('a disabled control states its reason on the surface, not only in a tooltip', () => {
+  // The mockup never leaves a disabled control unexplained: its disabled capture
+  // action carries aria-describedby pointing at visible text that reads
+  // "unavailable: host has not advertised screenshot capability". A title=
+  // attribute is invisible to touch, to screen readers on some paths, and to
+  // anyone who does not hover — which is the silence this pane exists to end.
+  const html = markup(true, null, { admitted: true, startCapable: false });
+  assert.match(html, /aria-describedby="host-control-reason-start"/);
+  assert.match(html,
+    /id="host-control-reason-start"[^>]*>The desktop admission bridge is not connected yet\./);
+});
+
+test('an enabled control claims no refusal reason', () => {
+  // describeControls gives close a hint even when enabled ("End the owned CLI
+  // process."). That is a description of the action, not a reason it is refused,
+  // so it must not be wired as the disabled explanation.
+  const session: HostSession = { ...emptySession(identity, epoch), phase: 'running' };
+  const html = markup(true, session, { admitted: true, startCapable: true });
+  assert.doesNotMatch(html, /aria-describedby="host-control-reason-close"/);
+  assert.match(html, /aria-describedby="host-control-reason-start"/);
+  assert.match(html, /id="host-control-reason-start"[^>]*>A session is already owned\./);
+});
+
+test('the CLI startup banner is not put in front of the user', () => {
+  // The pane showed every byte the CLI wrote, so its splash screen, the
+  // "Try ..." hint, the box-drawing rules, and the shortcut footer occupied the
+  // surface before any work appeared. None of that is the user's output — it is
+  // the host getting itself running, and it belongs out of sight.
+  const session: HostSession = { ...emptySession(identity, epoch), phase: 'running', chunks: [
+    { sequence: 0, text: ' ▐▛███▜▌Claude Codev2.1.224' },
+    { sequence: 1, text: '────────────────❯ Try "write a test for <filepath>"' },
+    { sequence: 2, text: '⏸ manual mode on · ? for shortcuts   install gh for PR status' },
+    { sequence: 3, text: 'the answer the user asked for' },
+  ] };
+  const html = markup(true, session);
+  assert.match(html, /the answer the user asked for/, 'real output still shows');
+  for (const noise of ['Claude Codev2.1.224', 'Try &quot;write a test', 'for shortcuts', '────']) {
+    assert.equal(html.includes(noise), false, `${noise} is host chatter, not output`);
+  }
+});
+
+test('terminal control sequences never reach the rendered output', () => {
+  // Captured live from the packaged desktop: the CLI's banner arrived with a
+  // mouse-tracking toggle already stripped of its ESC byte, and the pane showed
+  // the user a literal `[?1004h` next to box-drawing rules.
+  const session: HostSession = { ...emptySession(identity, epoch), phase: 'running', chunks: [
+    { sequence: 0, text: '[?1004h   ▐▛███▜▌Claude Codev2.1.224' },
+    { sequence: 1, text: '[31mred[0m and [INFO] kept' },
+  ] };
+  const html = markup(true, session);
+  assert.doesNotMatch(html, /\[\?1004h/, 'the escape must not be shown to the user');
+  // The banner line itself is dropped as host chrome by the test above; what
+  // this one proves is that the escape never survives into the markup.
+  assert.match(html, /red and/, 'the readable text survives');
+  assert.doesNotMatch(html, /\[31m/);
+  assert.match(html, /red and \[INFO\] kept/, 'ordinary bracketed output is untouched');
 });
 
 test('bound output stays escaped with explicit loss and controls remain disabled', () => {
