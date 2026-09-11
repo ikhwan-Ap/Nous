@@ -19,10 +19,10 @@
  */
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import {
-  applyEvent, applyOutput, emptySession, phaseFromResponse,
+  applyEvent, applyOutput, emptySession, phaseFromResponse, HOST_CONTRACT_VERSION,
   type HostIdentity, type HostResponse, type HostSession,
 } from './host-session';
-import { connectHostBridge, type HostBridge, type HostOperation } from './host-bridge';
+import { connectHostBridge, isHostRefusal, type HostBridge, type HostOperation } from './host-bridge';
 import { createDeviceStatusAnswerer } from './device-status';
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -94,7 +94,9 @@ export function hostSessionReducer(state: HostSessionState, action: HostSessionA
     }
     case 'response': {
       // An accepted control moved the host; the pane must say so or the user
-      // presses Start and sees nothing change. A refusal moved nothing.
+      // presses Start and sees nothing change. A refusal moved no phase, but
+      // it is still an answer: keeping its reason is what separates "the host
+      // declined, and here is why" from a button that appears to do nothing.
       if (!state.session) return state;
       const { response } = action;
       // A response for another identity or a superseded epoch describes a
@@ -104,9 +106,22 @@ export function hostSessionReducer(state: HostSessionState, action: HostSessionA
         || response.identity?.projectId !== state.session.identity.projectId
         || response.identity?.sessionId !== state.session.identity.sessionId
         || response.identity?.executionId !== state.session.identity.executionId) return state;
+      if (response.contractVersion !== HOST_CONTRACT_VERSION) return state;
+      if (response.status === 'rejected' && response.phase === 'none' && isHostRefusal(response.reason)) {
+        if (state.session.lastRefusal === response.reason && !state.session.lastAnswer) return state;
+        return { ...state, session: { ...state.session, lastRefusal: response.reason, lastAnswer: null } };
+      }
+      // Idempotent replies acknowledge the control without observing readiness
+      // or exit. Show the answer, but never manufacture a phase from it.
+      if ((response.status === 'already_active' || response.status === 'already_closed')
+        && response.phase === 'none' && response.reason === undefined) {
+        if (state.session.lastAnswer === response.status && !state.session.lastRefusal) return state;
+        return { ...state, session: { ...state.session, lastRefusal: null, lastAnswer: response.status } };
+      }
       const phase = phaseFromResponse(response);
-      if (phase === null || phase === state.session.phase) return state;
-      return { ...state, session: { ...state.session, phase } };
+      if (phase === null || response.reason !== undefined
+        || (phase === state.session.phase && !state.session.lastRefusal && !state.session.lastAnswer)) return state;
+      return { ...state, session: { ...state.session, phase, lastRefusal: null, lastAnswer: null } };
     }
     default:
       return state;
@@ -228,9 +243,9 @@ export interface UseHostSessionResult {
    * Sends one control to the host and applies whatever it answered.
    *
    * Resolves false when no bridge exists or the host refused: the caller learns
-   * the operation did not happen rather than assuming it did. The phase only
-   * moves for an accepted response, so a refusal leaves the pane telling the
-   * truth about a session that never advanced.
+   * the operation did not happen rather than assuming it did. Accepted controls
+   * may move phase; refusals and idempotent answers update only transient
+   * feedback (`lastRefusal` / `lastAnswer`), never readiness or observed exit.
    */
   send(operation: HostOperation, identity: HostIdentity): Promise<boolean>;
 }

@@ -40,7 +40,7 @@ test('a reply that is not the host\'s shape is refused rather than coerced', () 
   // this host produces is treated as no answer at all.
   for (const hostile of [null, undefined, 'ok', 42, [], { status: '200', body: '{}' },
     { status: 200 }, { body: '{}' }, { status: 200, body: 7 }]) {
-    assert.deepEqual(readDesktopApiReply(hostile as DesktopApiReply), { ok: false, status: 0 },
+    assert.deepEqual(readDesktopApiReply(hostile as unknown as DesktopApiReply), { ok: false, status: 0 },
       JSON.stringify(hostile ?? null));
   }
 });

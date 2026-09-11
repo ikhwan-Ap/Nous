@@ -40,6 +40,7 @@ import { validateAcceptanceDatabaseUrl } from '../../../../../scripts/acceptance
 import { resolveMandatoryTaskContextSnapshot } from '../../context/mandatory-context-store.js';
 import { compileTaskContext } from '../../context/task-context-compiler.js';
 import { buildMandatoryOrientationRecords } from '../../context/mandatory-orientation-records.js';
+import { readRecentWork } from '../../lifecycle/recent-work.js';
 
 const databaseUrl = process.env.NOUS_ACCEPTANCE_DATABASE_URL;
 const skip = databaseUrl ? false : 'isolated acceptance database not configured';
@@ -176,6 +177,72 @@ async function observerFor(projectIds: string[]): Promise<{
     },
   };
 }
+
+test('real PostgreSQL: a dispatched task exposes only its exact active execution in recent work', { skip }, async () => {
+  const id = ids('desktop');
+  const foreignProject = `${id.projectId}-foreign`;
+  const { client, close } = await observerFor([id.projectId, foreignProject]);
+  const input = {
+    projectId: id.projectId, runId: id.runId,
+    plan: plan(id.planId, id.taskId, 'bounded desktop read'),
+    receipt: receipt(id.planId, id.runId, id.taskId),
+    coordinatorHolderId: id.holderA, leaseTtlMs: 300_000,
+  };
+  const read = () => readRecentWork({ projectSlug: id.projectId }, {
+    databaseUrl, resolveProjectId: () => id.projectId,
+  });
+  try {
+    assert.equal((await registerActiveSubmission(input, { databaseUrl })).ok, true);
+    // Same plan/run/task in another project must neither replace nor duplicate
+    // this row's execution. The admission read remains a separate launch gate.
+    const foreignReceipt = structuredClone(input.receipt);
+    foreignReceipt.tasks[0].executionId += '-foreign';
+    assert.equal((await registerActiveSubmission({ ...input,
+      projectId: foreignProject, receipt: foreignReceipt,
+    }, { databaseUrl })).ok, true);
+    const first = await read();
+    assert.equal(first.state, 'ready');
+    const started = first.entries.filter((row) => row.taskId === id.taskId && row.status === 'started');
+    assert.equal(started.length, 1);
+    assert.equal(started[0].executionId, input.receipt.tasks[0].executionId);
+    const eventId = started[0].id;
+    // One event stays one entry. The join reads identity, so a second matching
+    // execution would have to widen the capped window to be seen at all.
+    const stored = (await client.query(
+      'SELECT count(*)::int AS n FROM nous_events WHERE project_id=$1', [id.projectId])).rows[0].n;
+    assert.equal(first.entries.length, Math.min(stored, 50));
+    const original = (await client.query('SELECT * FROM nous_events WHERE id=$1', [eventId])).rows[0];
+    // Incomplete, stale, or caller-shaped events never acquire a current
+    // execution merely because a task id happens to match.
+    for (const patch of [
+      { generation: 2 }, { run_id: `${id.runId}-other` }, { task_id: `${id.taskId}-other` },
+      { subject_id: `${id.taskId}-other` }, { subject_type: 'artifact' },
+      { event_type: 'host:tool:completed' }, { source: 'claude-code-hook' },
+      ...[{ planId: 'other' }, { planVersion: 'v2' }, { status: 'completed' },
+        { capsuleId: 'other' }, { capsuleDigest: 'c'.repeat(64) },
+        { capsuleGeneration: 2 }, { dependencyDigest: 'c'.repeat(64) },
+      ].map((payload) => ({ payload: { ...original.payload, ...payload } })),
+    ]) {
+      const row = { ...original, ...patch };
+      await client.query(`UPDATE nous_events SET generation=$2, run_id=$3, task_id=$4,
+        subject_id=$5, subject_type=$6, event_type=$7, source=$8, payload=$9 WHERE id=$1`,
+      [eventId, row.generation, row.run_id, row.task_id, row.subject_id,
+        row.subject_type, row.event_type, row.source, JSON.stringify(row.payload)]);
+      const result = await read();
+      assert.equal(result.state, 'ready');
+      assert.equal(result.entries.find((entry) => entry.id === eventId)?.executionId, null, JSON.stringify(patch));
+    }
+    await client.query(`UPDATE nous_events SET generation=$2, run_id=$3, task_id=$4,
+      subject_id=$5, subject_type=$6, event_type=$7, source=$8, payload=$9 WHERE id=$1`,
+    [eventId, original.generation, original.run_id, original.task_id, original.subject_id,
+      original.subject_type, original.event_type, original.source, JSON.stringify(original.payload)]);
+    await client.query("UPDATE orchestration_submissions SET status='superseded' WHERE project_id=$1", [id.projectId]);
+    assert.equal((await read()).entries.find((entry) => entry.id === eventId)?.executionId, null);
+  } finally {
+    await close();
+    await closeNousEventPool();
+  }
+});
 
 test('real PostgreSQL: scoped floor compiles, replays, rebuilds, and refuses a superseded run', { skip }, async () => {
   const id = ids('floor');

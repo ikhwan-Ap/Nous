@@ -15,8 +15,24 @@ test('server owns native endpoint publication and installs a separate restricted
 });
 
 test('native route reuses resolved session and canonical composer without an outbound adapter', () => {
-  assert.match(server, /routeNativeAdmission\(req, res, \{/);
+  assert.match(server, /const nativeContext = \{/);
+  assert.match(server, /routeNativeAdmission\(req, res, nativeContext\)/);
   assert.match(server, /activeSessionId: sessionToken/);
   assert.match(server, /composeTaskContext,/);
   assert.ok(server.indexOf('const sessionToken = requestSession.boundSessionToken') < server.indexOf('routeNativeAdmission(req'));
+  // No endpoint, port, or host credential may be configured at this seam:
+  // choosing where and how a host runs is not Nous's to decide. The bound
+  // SESSION token is the request's own resolved scope and is required above,
+  // so the forbidden set names host location and secrets rather than "token".
+  const seam = server.slice(server.indexOf('const nativeContext = {'), server.indexOf('routeNativeStartContext(req'));
+  assert.doesNotMatch(seam, /endpoint|\bport\b|apiKey|credential|password|Bearer/i);
+});
+
+test('the start-context pickup shares the admission route\'s exact scope', () => {
+  // A pickup built from its own context could resolve a different project,
+  // session, or composer than the start route validated — a second and weaker
+  // path to the mandatory floor. Passing the same object is what forbids that.
+  assert.match(server, /routeNativeStartContext\(req, res, nativeContext\)/);
+  assert.ok(server.indexOf('routeNativeAdmission(req, res, nativeContext)') < server.indexOf('routeNativeStartContext(req, res, nativeContext)'));
+  assert.equal(server.match(/nativeContext\b/g)?.length, 3, 'one context, built once and passed to both routes');
 });

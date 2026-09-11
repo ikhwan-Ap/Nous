@@ -38,6 +38,8 @@ export interface HostSession {
   readinessTimedOut: boolean;
   interruptUnconfirmed: boolean;
   lastSequence: number | null;
+  lastRefusal?: HostRefusal | null;
+  lastAnswer?: 'already_active' | 'already_closed' | null;
 }
 export function emptySession(identity: HostIdentity, hostEpoch: string, incarnation: string | null = null): HostSession {
   return { identity: { ...identity }, hostEpoch, incarnation, phase: 'idle', chunks: [],

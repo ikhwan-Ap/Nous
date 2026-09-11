@@ -26,6 +26,11 @@ const DESKTOP_READ_PATHS = new Set([
   '/api/session',
   '/api/lifecycle/recent-work',
   '/api/host-control/admission-status',
+  // Start-context pickup. The reader is the SessionStart hook of a CLI this
+  // host spawned — a same-user child that finds the credential in the handoff
+  // file rather than receiving it through argv or the environment. It is a GET
+  // because collecting context must not be able to change lifecycle state.
+  '/api/host-control/start-context',
 ]);
 
 export function isDesktopReadPath(path: string): boolean {

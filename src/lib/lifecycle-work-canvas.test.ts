@@ -308,6 +308,18 @@ describe('the work list is grouped, bounded and truthful about what it dropped',
 // --- Empty, unavailable and truncated stay three distinct states ----------
 
 describe('empty, unavailable and truncated are told apart truthfully', () => {
+  test('execution identity stays exact and malformed values fail closed', () => {
+    for (const executionId of ['exec-1', 'e'.repeat(160), null, undefined]) {
+      const read = readLifecycleWork({ state: 'ready', entries: [{ ...entry(), executionId }] });
+      assert.equal(read.state, 'ready');
+      assert.equal(read.entries[0].executionId, executionId);
+    }
+    for (const executionId of ['', ' exec-1', 'exec 1', 'e'.repeat(161), 42, {}]) {
+      const read = readLifecycleWork({ state: 'ready', entries: [{ ...entry(), executionId }] });
+      assert.equal(read.state, 'unavailable');
+    }
+  });
+
   test('a ready projection reports its entries and claims no failure', () => {
     const read = readLifecycleWork({
       state: 'ready',

@@ -12,6 +12,77 @@ export type NativeAdmissionContext = StartAdmissionOptions & {
   maxBodyBytes: number;
 };
 
+export const NATIVE_START_CONTEXT_PATH = '/api/host-control/start-context';
+
+/**
+ * Resolve one admitted execution to the bounded intent the start route would
+ * itself accept, or to the reason it refuses.
+ *
+ * Shared with the admission route rather than reimplemented so the two can
+ * never disagree: a caller must not be able to collect context here that the
+ * start route would have refused, which would route around the mandatory floor.
+ */
+async function resolveStartIntent(executionId: string, ctx: NativeAdmissionContext) {
+  if (!ctx.activeProjectId || !ctx.activeSessionId) return { reason: 'not_admitted' as const };
+  const identity = { projectId: ctx.activeProjectId, sessionId: ctx.activeSessionId, executionId };
+  if (!ctx.composeTaskContext) return { reason: 'context_incomplete' as const };
+  const result = await resolveAdmittedStartExecution(identity, ctx);
+  if (!result.ok) {
+    const reason = result.reason === 'context_unavailable' ? 'authority_unavailable'
+      : result.reason === 'project_mismatch' || result.reason === 'session_mismatch' ? 'identity_mismatch'
+        : result.reason === 'invalid_identity' || result.reason === 'execution_not_admitted' ? 'not_admitted' : result.reason;
+    return { reason };
+  }
+  if (result.execution.state !== 'admitted') return { reason: 'not_admitted' as const };
+  const intent = buildClaudeStartIntent(result.execution);
+  if (!intent) return { reason: 'context_incomplete' as const };
+  return { intent };
+}
+
+/**
+ * Hand the compiled mandatory context to a CLI this host started.
+ *
+ * The reader is that CLI's SessionStart hook: a same-user child that finds the
+ * loopback credential in the endpoint handoff file. This is a GET because
+ * collecting context must not be able to change lifecycle state, and it is one
+ * exact path rather than a family of them.
+ *
+ * It delivers ONLY a schemaVersion 2 intent. A V1 intent carries identity with
+ * no compiled context, so returning one here would hand a host an empty
+ * envelope while looking like a successful pickup — the same silence the
+ * mandatory floor exists to prevent.
+ */
+export async function routeNativeStartContext(req: IncomingMessage, res: ServerResponse, ctx: NativeAdmissionContext): Promise<boolean> {
+  const [route, query = ''] = (req.url ?? '').split('?', 2);
+  if (route !== NATIVE_START_CONTEXT_PATH || req.method !== 'GET') return false;
+  const respond = (body: Record<string, unknown>) => {
+    const text = JSON.stringify({ contractVersion: VERSION, ...body });
+    // The Rust reader requires Content-Length; never stream a chunked reply.
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(text)), 'Cache-Control': 'no-store' });
+    res.end(text);
+    return true;
+  };
+  const refuse = (reason: string) => respond({ status: 'refused', reason });
+
+  // Exactly one executionId. A repeated parameter is ambiguous, and resolving
+  // the ambiguity in either direction would let a caller pair one identity with
+  // another's answer.
+  const values = new URLSearchParams(query).getAll('executionId');
+  if (values.length !== 1 || !ID_RE.test(values[0])) return refuse('not_admitted');
+
+  let resolved: Awaited<ReturnType<typeof resolveStartIntent>>;
+  try {
+    resolved = await resolveStartIntent(values[0], ctx);
+  } catch {
+    // Authority detail (queries, connection strings, stacks) never reaches a
+    // pickup response.
+    return refuse('authority_unavailable');
+  }
+  if (!resolved.intent) return refuse(resolved.reason ?? 'not_admitted');
+  if (resolved.intent.schemaVersion !== '2') return refuse('context_incomplete');
+  return respond({ status: 'admitted', intent: resolved.intent });
+}
+
 /** Called only after native bearer auth and trusted session/project resolution. */
 export async function routeNativeAdmission(req: IncomingMessage, res: ServerResponse, ctx: NativeAdmissionContext): Promise<boolean> {
   if (!isNativeAdmissionPath(req.url ?? '')) return false;

@@ -439,6 +439,7 @@ test('routes: /api/lifecycle/recent-work serves 200 while /api/workspace/recent-
         runId: 'run-1',
         taskId: 'task-1',
         sessionId: 'sess-1',
+        executionId: null,
       },
     ],
     items: [],

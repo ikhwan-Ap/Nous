@@ -2,6 +2,7 @@
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { runSessionStartOrientationCli } from '../lib/integrations/session-start-orientation.js';
+import { runSessionStartTaskContextCli } from '../lib/integrations/session-start-task-context.js';
 
 const MAX_STDIN_BYTES = 64 * 1024; // 64 KiB
 
@@ -30,7 +31,8 @@ export async function main(
     rawStdin = '';
   }
 
-  const result = runSessionStartOrientationCli(rawStdin, argv, env);
+  const result = await runSessionStartTaskContextCli(rawStdin, argv, env)
+    ?? runSessionStartOrientationCli(rawStdin, argv, env);
   if (result.stdout) {
     process.stdout.write(result.stdout);
   }

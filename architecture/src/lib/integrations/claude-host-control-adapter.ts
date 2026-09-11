@@ -84,7 +84,7 @@ import {
   TASK_CONTEXT_PURPOSE,
   TASK_CONTEXT_RENDERER_VERSION,
 } from '../context/task-context-compiler.js';
-import { MANDATORY_TASK_PROJECTION_CONTRACT } from '../context/mandatory-task-projection.js';
+import { MANDATORY_TASK_PROJECTION_CONTRACT } from '../context/task-context-limits.js';
 import type { EventPersistResult } from '../events/types.js';
 import {
   ID_RE,

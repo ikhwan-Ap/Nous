@@ -38,7 +38,7 @@ function event(name: HostEventEnvelope['event'], over: Partial<HostEventEnvelope
 }
 
 describe('hostSessionReducer', () => {
-  const initial: HostSessionState = { session: null, hostPresent: false };
+  const initial: HostSessionState = { session: null, hostPresent: false, hostEpoch: null };
 
   test('starts with no session and no host', () => {
     assert.equal(initial.session, null);
@@ -78,7 +78,22 @@ describe('hostSessionReducer', () => {
       contractVersion: 'nous_local_host/v1', requestId: 'r2', hostEpoch: EPOCH,
       identity: ID, status: 'rejected', phase: 'none', reason: 'not_admitted',
     } });
-    assert.equal(refused, accepted, 'a refusal changes no phase it never reached');
+    assert.equal(refused.session?.phase, accepted.session?.phase, 'a refusal changes no phase it never reached');
+    assert.equal(refused.session?.lastRefusal, 'not_admitted');
+
+    // `already_active` and `already_closed` are answers, not refusals: the host
+    // states the control was unnecessary, not that it was declined. They move
+    // no phase — but leaving an EARLIER refusal on screen would attribute a
+    // stale reason to the control just pressed, which is the same silence the
+    // rendered reason exists to remove.
+    for (const status of ['already_active', 'already_closed'] as const) {
+      const answered = hostSessionReducer(refused, { type: 'response', response: {
+        contractVersion: 'nous_local_host/v1', requestId: `r-${status}`, hostEpoch: EPOCH,
+        identity: ID, status, phase: 'none',
+      } });
+      assert.equal(answered.session?.phase, refused.session?.phase, `${status} moves no phase`);
+      assert.equal(answered.session?.lastRefusal, null, `${status} answered; the old refusal is not this control's`);
+    }
 
     // A response for another identity or a stale epoch describes a different
     // session; applying it here would move a phase the host never moved.
@@ -90,6 +105,10 @@ describe('hostSessionReducer', () => {
       hostEpoch: index === 1 ? '99999999-9999-4999-8999-999999999999' : EPOCH,
       identity, status: 'accepted' as const, phase: 'close_requested',
     }))) {
+      // Reference equality, not a field comparison: `createHostSessionStore`
+      // skips notifying listeners only when the reducer returns the IDENTICAL
+      // object. A reducer allocating a fresh equal object per ignored response
+      // would re-render the pane on every frame and still pass a field check.
       assert.equal(hostSessionReducer(accepted, { type: 'response', response: foreign }), accepted,
         'only the bound identity and epoch may advance this session');
     }

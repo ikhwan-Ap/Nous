@@ -20,7 +20,7 @@ const startPath = '/api/host-control/admission/start';
  */
 test('the desktop read allow-list admits only exact GET read paths', () => {
   for (const allowed of ['/api/project', '/api/session', '/api/lifecycle/recent-work',
-    '/api/host-control/admission-status']) {
+    '/api/host-control/admission-status', '/api/host-control/start-context']) {
     assert.equal(isDesktopReadPath(allowed), true, allowed);
     assert.equal(isDesktopReadPath(`${allowed}?projectSlug=nous`), true, `${allowed} with a query`);
   }
@@ -32,6 +32,9 @@ test('the desktop read allow-list admits only exact GET read paths', () => {
     // Path trickery around the exact match.
     '/api/projectile', '/api/project/', '//api/project', '/API/PROJECT',
     '/api/project/../project/switch', '/api/lifecycle', '',
+    // The start-context pickup is one exact read, not a family of them.
+    '/api/host-control/start-context/', '/api/host-control/start',
+    '/api/host-control/start-contexts',
   ]) {
     assert.equal(isDesktopReadPath(denied), false, denied);
   }
@@ -114,7 +117,7 @@ test('restarts rotate the credential and older shutdown preserves a newer instan
     second.listen(0, '127.0.0.1'); await once(second, 'listening');
     const current = readHostEndpointHandoff(dir)!;
     assert.notEqual(old.token, current.token);
-    assert.equal(b.authorized(startPath, `Bearer ${old.token}`), false);
+    assert.equal(b.authorized(startPath, `Bearer ${old.token}`, 'POST'), false);
     a.dispose();
     assert.deepEqual(readHostEndpointHandoff(dir), current);
     b.dispose();

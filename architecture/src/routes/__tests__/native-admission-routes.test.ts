@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Readable } from 'node:stream';
-import { routeNativeAdmission, type NativeAdmissionContext } from '../native-admission-routes.js';
+import { routeNativeAdmission, routeNativeStartContext, type NativeAdmissionContext } from '../native-admission-routes.js';
+import { buildClaudeStartIntent } from '../../lib/integrations/claude-host-control-adapter.js';
+import { compileTaskContext } from '../../lib/context/task-context-compiler.js';
 
 const identity = { projectId: 'p1', sessionId: 's1', executionId: 'e1' };
 const canonical = { ...identity, taskId: 't1', state: 'admitted' as const };
@@ -72,4 +74,116 @@ test('resume refuses when no verified native-session mapping exists', async () =
   const reply = await call(body, context(), 'resume');
   assert.equal(reply.body.reason, 'resume_unavailable');
   assert.equal(reply.body.status, 'refused');
+});
+
+/* -------------------------------------------------------------------------- */
+/* Start-context pickup                                                        */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The pickup exists so a CLI this host spawned can collect the SAME mandatory
+ * context the start route validated. It is a read: it resolves the execution
+ * through the same authority, rebuilds the intent with the same production
+ * builder, and hands back only what that builder already approved. A caller
+ * that could get bytes here which the start route would refuse would have
+ * found a way around the mandatory floor.
+ */
+async function pickup(query: string, ctx = context()) {
+  const req = { method: 'GET', url: `/api/host-control/start-context${query}`, headers: {} };
+  let status = 0;
+  let headers: Record<string, string> = {};
+  let text = '';
+  const res = { writeHead(code: number, h: Record<string, string>) { status = code; headers = h; }, end(value: string) { text = value; } };
+  assert.equal(await routeNativeStartContext(req as never, res as never, ctx), true);
+  assert.equal(Number(headers['Content-Length']), Buffer.byteLength(text));
+  assert.equal(headers['Cache-Control'], 'no-store');
+  return { status, body: JSON.parse(text) };
+}
+
+test('the pickup is a GET read that never admits and never mutates', async () => {
+  // A POST to this path is not a pickup. If this route answered writes it
+  // would be a second, unreviewed way to reach admission.
+  const req = { method: 'POST', url: '/api/host-control/start-context?executionId=e1', headers: {} };
+  const res = { writeHead() {}, end() {} };
+  assert.equal(await routeNativeStartContext(req as never, res as never, context()), false);
+  // A different path is not this route's business at all.
+  const other = { method: 'GET', url: '/api/host-control/admission-status?executionId=e1', headers: {} };
+  assert.equal(await routeNativeStartContext(other as never, res as never, context()), false);
+});
+
+test('the pickup hands back only what the start route would itself accept', async () => {
+  // No mandatory context composed: the start route refuses this execution, so
+  // the pickup must refuse it too rather than deliver a thinner V1 intent.
+  assert.equal((await pickup('?executionId=e1')).body.reason, 'context_incomplete');
+  assert.equal((await pickup('?executionId=e1', context({ composeTaskContext: undefined }))).body.reason, 'context_incomplete');
+  assert.equal((await pickup('?executionId=e1', context({
+    composeTaskContext: async () => { throw new Error('private'); },
+  }))).body.reason, 'authority_unavailable');
+});
+
+/**
+ * The positive case. Without it every assertion above is satisfied by a route
+ * that refuses unconditionally, which would deliver nothing while looking
+ * correct.
+ */
+const identityFor = {
+  capsuleId: 'capsule-t1', capsuleDigest: 'a'.repeat(64),
+  capsuleGeneration: 1, dependencyDigest: 'b'.repeat(64),
+};
+function admittedWithContext() {
+  const compiled = compileTaskContext({
+    projectId: identity.projectId, taskId: canonical.taskId,
+    capsuleId: identityFor.capsuleId, capsuleGeneration: identityFor.capsuleGeneration,
+    dependencyDigest: identityFor.dependencyDigest, sourceStateDigest: `sha256:${'c'.repeat(64)}`,
+    records: [
+      ['t1', 'active_task', '1'], ['t1.acceptance', 'acceptance_criterion', '2'],
+      ['t1.scope', 'scope_bound', '3'], ['t1.stop', 'stop_condition', '4'],
+    ].map(([recordId, reason, seed]) => ({
+      projectId: identity.projectId, recordId, version: 1, digest: (seed as string).repeat(64),
+      priority: 'P0' as const, authorityClass: 'lifecycle_state' as const,
+      inclusionReasons: [reason] as ['active_task' | 'acceptance_criterion' | 'scope_bound' | 'stop_condition'],
+      state: 'current' as const,
+    })),
+  });
+  assert.ok(compiled.ok, 'the fixture context must compile');
+  return {
+    ...canonical, taskContextIdentity: identityFor,
+    taskContext: { contractVersion: 'context_mandatory_task_projection/v1' as const, watermark: '42', compiled: compiled.value },
+  };
+}
+
+test('an admitted execution with mandatory context yields exactly the production intent', async () => {
+  const execution = admittedWithContext();
+  const ctx = context({ resolveCanonicalExecution: async () => ({ found: true, execution }) });
+  const reply = await pickup('?executionId=e1', ctx);
+  assert.equal(reply.status, 200);
+  assert.equal(reply.body.status, 'admitted');
+  // Byte-identical to what the production builder validated. A route that
+  // assembled its own payload could drift from what start already approved.
+  assert.deepEqual(reply.body.intent, JSON.parse(JSON.stringify(buildClaudeStartIntent(execution))));
+  assert.equal(reply.body.intent.schemaVersion, '2');
+  assert.equal(reply.body.intent.executionId, identity.executionId);
+  // The seam carries identity and compiled context — never host configuration.
+  assert.deepEqual(Object.keys(reply.body.intent).sort(), [
+    'executionId', 'hostCapsuleDigest', 'projectId', 'schemaVersion', 'sessionId', 'taskContext', 'taskId',
+  ]);
+  assert.doesNotMatch(JSON.stringify(reply.body), /prompt|transcript|model|executable|cwd|worktree|apiKey|credential|Bearer/i);
+});
+
+test('the pickup refuses unbound scope, foreign work and malformed identity', async () => {
+  const ctx = context({ resolveCanonicalExecution: async () => { throw new Error('must not query'); } });
+  for (const query of ['', '?executionId=', '?executionId=%0D%0A', '?executionId=' + 'e'.repeat(161),
+    '?executionId=e1&executionId=e2']) {
+    assert.equal((await pickup(query, ctx)).body.status, 'refused', query);
+  }
+  assert.equal((await pickup('?executionId=e1', { ...ctx, activeSessionId: '' })).body.reason, 'not_admitted');
+  assert.equal((await pickup('?executionId=e1', { ...ctx, activeProjectId: '' })).body.reason, 'not_admitted');
+  assert.equal((await pickup('?executionId=e1', context({
+    resolveCanonicalExecution: async () => ({ found: false, reason: 'unknown_execution' }),
+  }))).body.reason, 'unknown_execution');
+  for (const state of ['terminal', 'running'] as const) {
+    assert.equal((await pickup('?executionId=e1', context({
+      resolveCanonicalExecution: async () => ({ found: true, execution: { ...canonical, state } }),
+    }))).body.reason, 'not_admitted');
+  }
 });

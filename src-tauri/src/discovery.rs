@@ -103,12 +103,40 @@ fn package_binary_in(base: &Path) -> PathBuf {
     p
 }
 
+/// The environment variable a spawned CLI's SessionStart hook reads to learn
+/// which admitted execution it belongs to.
+///
+/// It carries an IDENTIFIER, never context and never a credential. The hook
+/// exchanges it for the compiled context over loopback, authenticating with the
+/// endpoint handoff file it can read as the same user. Putting the context or
+/// the token here instead would place both in the process environment, where
+/// any sibling process listing could read them.
+pub const START_EXECUTION_ENV: &str = "NOUS_START_EXECUTION_ID";
+pub const START_PROJECT_ENV: &str = "NOUS_START_PROJECT_ID";
+pub const START_SESSION_ENV: &str = "NOUS_START_SESSION_ID";
+
 /// Fixed argv for one launch. There is no caller-supplied variant: a renderer
 /// that could choose arguments could choose any program's arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
     pub executable: PathBuf,
     pub args: Vec<String>,
+    /// Bounded environment additions for the child. Only the correlation above
+    /// is ever placed here, and only when its value passes `is_usable_id`.
+    pub env: Vec<(String, String)>,
+}
+
+/// Whether a value may be handed to a child process as the start correlation.
+///
+/// Same grammar the lifecycle contract uses for canonical identifiers. The
+/// load-bearing exclusions are control characters and `=`: this value is
+/// written into a process environment, and neither belongs in one.
+pub fn is_usable_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 160
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
 }
 
 impl LaunchPlan {
@@ -116,7 +144,23 @@ impl LaunchPlan {
         Self {
             executable,
             args: Vec::new(),
+            env: Vec::new(),
         }
+    }
+
+    /// Tell the child which admitted execution it is running.
+    ///
+    /// A value that fails the grammar is DROPPED rather than passed through:
+    /// the child then starts with no correlation and its hook falls back to
+    /// project orientation, which is a smaller context — never a wrong one.
+    pub fn with_start_execution(mut self, execution_id: &str) -> Self {
+        if is_usable_id(execution_id) {
+            self.env.push((
+                START_EXECUTION_ENV.to_string(),
+                execution_id.to_string(),
+            ));
+        }
+        self
     }
 
     /// Continue a previously verified native session.
@@ -128,6 +172,7 @@ impl LaunchPlan {
         Self {
             executable,
             args: vec!["--resume".to_string(), native_session_id.to_string()],
+            env: Vec::new(),
         }
     }
 }
@@ -250,6 +295,50 @@ mod tests {
             plan.args,
             vec!["--resume".to_string(), "sess-123".to_string()]
         );
+    }
+
+    #[test]
+    fn a_fresh_launch_carries_the_start_correlation_and_nothing_else() {
+        let plan = LaunchPlan::fresh(PathBuf::from("claude.exe")).with_start_execution("exec-1");
+        assert_eq!(
+            plan.env,
+            vec![(START_EXECUTION_ENV.to_string(), "exec-1".to_string())]
+        );
+        // The correlation is an identifier. Carrying context or a credential
+        // here would put both in a process environment any sibling can list.
+        assert!(plan.args.is_empty(), "a correlation is not an argument");
+        assert_eq!(plan.env.len(), 1, "exactly one variable is ever added");
+    }
+
+    #[test]
+    fn a_malformed_correlation_is_dropped_rather_than_passed_to_a_child() {
+        // Dropping degrades the child to project orientation — a smaller
+        // context. Passing these through would put control characters, an
+        // extra assignment, or an unbounded value into its environment.
+        for hostile in [
+            "",
+            "exec 1",
+            "exec=1",
+            "exec\nNOUS_OTHER=2",
+            "exec\0null",
+            "../../etc/passwd",
+            &"e".repeat(161),
+        ] {
+            let plan = LaunchPlan::fresh(PathBuf::from("claude.exe")).with_start_execution(hostile);
+            assert!(plan.env.is_empty(), "{hostile:?} must not reach a child");
+        }
+        // The boundary value itself is still accepted.
+        let longest = "e".repeat(160);
+        let plan = LaunchPlan::fresh(PathBuf::from("claude.exe")).with_start_execution(&longest);
+        assert_eq!(plan.env.len(), 1);
+    }
+
+    #[test]
+    fn a_resume_launch_carries_no_start_correlation() {
+        // Resume continues a session the CLI already has context for. Adding
+        // the correlation would invite a second injection into a live session.
+        let plan = LaunchPlan::resume(PathBuf::from("claude.exe"), "sess-123");
+        assert!(plan.env.is_empty());
     }
 
     #[test]

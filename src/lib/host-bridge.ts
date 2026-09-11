@@ -39,6 +39,9 @@ const refusals = new Set([
   'host_unavailable', 'unsupported_operation', 'not_owned', 'not_running',
   'process_limit', 'invalid_input', 'invalid_size', 'resume_unavailable', 'transport_failed',
 ]);
+export function isHostRefusal(value: unknown): value is string {
+  return typeof value === 'string' && refusals.has(value);
+}
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -90,7 +93,7 @@ export async function connectHostBridge(runtime: HostRuntime = native): Promise<
           return { ...base, status: reply.status, phase: 'none' };
         }
         if (reply.status === 'rejected' && reply.phase === 'none'
-          && typeof reply.reason === 'string' && refusals.has(reply.reason)) {
+          && isHostRefusal(reply.reason)) {
           return { ...base, status: 'rejected', phase: 'none', reason: reply.reason };
         }
         return failed;

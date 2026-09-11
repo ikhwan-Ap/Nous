@@ -423,6 +423,8 @@ export interface LifecycleWorkEntry {
   runId: string | null;
   taskId: string | null;
   sessionId: string | null;
+  /** Lookup identity only; the host pane separately verifies admission. */
+  executionId?: string | null;
   workerId?: string;
   evidence?: LifecycleEvidencePointer[];
 }
@@ -783,6 +785,10 @@ export function readLifecycleWork(response: unknown): LifecycleWorkRead {
       return unavailable('unreadable_response');
     }
     if (candidate.time !== null && typeof candidate.time !== 'string') {
+      return unavailable('unreadable_response');
+    }
+    if (candidate.executionId !== undefined && candidate.executionId !== null
+      && (typeof candidate.executionId !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(candidate.executionId))) {
       return unavailable('unreadable_response');
     }
     for (const binding of [candidate.runId, candidate.taskId, candidate.sessionId]) {

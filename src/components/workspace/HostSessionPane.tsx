@@ -22,9 +22,11 @@ import { fetchWithAuth, withProjectSlug } from '@/lib/api';
  * opens with a cursor-position query is unblocked rather than left silent. See
  * NOUS_TAURI_HOST_ADAPTER_V1.md, "Renderer obligation: terminal queries".
  *
- * Ceiling: the controls render their real availability but do not yet send —
- * pressing Start still performs no host operation, so this pane observes an
- * admitted session rather than driving one.
+ * Ceiling: pressing Start does reach the host, and its answer — including a
+ * refusal and that refusal's reason — is rendered. It does not follow that a
+ * CLI runs: the native route still declines a schemaVersion 2 start with
+ * `context_incomplete` because no bounded transport delivers that context yet.
+ * The pane must keep showing the refusal as a refusal until one does.
  */
 /**
  * Placeholder identity for the unbound case.
@@ -170,6 +172,16 @@ export function HostSessionPaneView({
       <p className="text-[11px] text-muted-foreground">
         {session ? describeSession(session) : 'No session is bound.'}
       </p>
+      {session?.lastRefusal && (
+        <p role="status" className="text-[11px] text-muted-foreground">
+          Control refused: {session.lastRefusal}.
+        </p>
+      )}
+      {session?.lastAnswer && (
+        <p role="status" className="text-[11px] text-muted-foreground">
+          Host replied: {session.lastAnswer}. No new transition was requested.
+        </p>
+      )}
       <ol
         aria-label="Host output"
         className="min-h-0 max-h-64 overflow-y-auto rounded-[var(--radius)] border border-border bg-muted/30 p-2 font-mono text-[11.5px] leading-relaxed text-foreground scrollbar-thin"

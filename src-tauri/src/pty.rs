@@ -361,8 +361,14 @@ impl PtyTransport {
 impl ProcessTransport for PtyTransport {
     fn spawn(&mut self, identity: &HostControlIdentity) -> Result<(u32, u64), Refusal> {
         let plan = match self.pending_resume.remove(&key(identity)) {
+            // Resume continues a session the CLI already holds context for.
             Some(session) => LaunchPlan::resume(self.executable.clone(), &session),
-            None => LaunchPlan::fresh(self.executable.clone()),
+            // A fresh launch tells the child which admitted execution it is,
+            // so its SessionStart hook can collect that execution's compiled
+            // context instead of starting with project orientation alone. The
+            // identity is the one this host already resolved through admission.
+            None => LaunchPlan::fresh(self.executable.clone())
+                .with_start_execution(&identity.execution_id),
         };
 
         let pair = self
@@ -379,6 +385,18 @@ impl ProcessTransport for PtyTransport {
         let mut cmd = CommandBuilder::new(&plan.executable);
         for arg in &plan.args {
             cmd.arg(arg);
+        }
+        // Start correlation and admitted scope are identifiers, never context
+        // or endpoint credentials. The child otherwise keeps the environment
+        // the user configured for their CLI.
+        for (name, value) in &plan.env {
+            cmd.env(name, value);
+        }
+        if !plan.env.is_empty() {
+            // The CLI's own session_id is not the Nous session scope. Carry
+            // the admitted scope so pickup can authenticate AND resolve it.
+            cmd.env(crate::discovery::START_PROJECT_ENV, &identity.project_id);
+            cmd.env(crate::discovery::START_SESSION_ENV, &identity.session_id);
         }
 
         let child = pair
@@ -681,6 +699,68 @@ mod tests {
         assert!(paused, "reader must wait before exhausting its source");
         assert!(eof && !failed);
         assert_eq!(received, expected);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_spawned_child_really_receives_the_start_correlation() {
+        // A real child, not the plan struct: `LaunchPlan` holding the variable
+        // proves nothing if the spawn never passes it on, and that gap would
+        // leave every hook falling back to project orientation while the code
+        // read as though context were delivered.
+        use std::time::{Duration, Instant};
+        let mut transport = PtyTransport::new("cmd.exe".into());
+        let id = ident();
+        transport.spawn(&id).expect("native cmd spawn");
+        let mut killer = transport.live.get(&key(&id)).unwrap().child.clone_killer();
+        // ConPTY opens with a cursor-position query and the shell blocks until
+        // it is answered; without this reply the probe below is never read.
+        // Synthetic terminal CPR, not application input.
+        transport.write_input(&id, "\u{1b}[1;1R").expect("answer CPR");
+        // Ask the child itself what it inherited. `echo %VAR%` prints the
+        // literal name when the variable is unset, so the two outcomes are
+        // distinguishable rather than both looking like silence.
+        let echo = "@echo %NOUS_START_PROJECT_ID%/%NOUS_START_SESSION_ID%/%NOUS_START_EXECUTION_ID%";
+        let expected = format!("{}/{}/{}", id.project_id, id.session_id, id.execution_id);
+        transport
+            .write_input(&id, &format!("{}\r\n", echo))
+            .expect("write probe");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = String::new();
+        while Instant::now() < deadline {
+            let bytes = transport
+                .live
+                .get(&key(&id))
+                .unwrap()
+                .signals
+                .output
+                .lock()
+                .unwrap()
+                .bytes
+                .clone();
+            seen = String::from_utf8_lossy(&bytes.iter().copied().collect::<Vec<u8>>()).to_string();
+            if seen.split_once(echo).is_some_and(|(_, answer)| answer.contains(&expected)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = killer.kill();
+        transport.dispose(&id);
+        // The terminal echoes the typed command, so the variable NAME always
+        // appears. Only what follows that echo is the child's answer: an unset
+        // variable prints the literal `%NAME%` there, a set one prints a value.
+        let answer = seen
+            .split_once(echo)
+            .map(|(_, rest)| rest.to_string())
+            .unwrap_or_default();
+        assert!(
+            answer.contains(&expected),
+            "the child never reported the complete scope; it answered: {answer:?}"
+        );
+        assert!(
+            !answer.contains(&format!("%{}%", crate::discovery::START_EXECUTION_ENV)),
+            "the variable was unset in the child; it answered: {answer:?}"
+        );
     }
 
     #[test]

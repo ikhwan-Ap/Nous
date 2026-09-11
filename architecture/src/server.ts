@@ -39,7 +39,7 @@ import { routeLifecycle } from './routes/lifecycle-routes.js';
 import { routeHostControl } from './routes/host-control-routes.js';
 import { createHostControlService, type HostControlServiceOptions } from './lib/integrations/host-control-adapter.js';
 import { attachHostEndpoint, isNativeAdmissionPath } from './lib/integrations/host-endpoint-startup.js';
-import { routeNativeAdmission } from './routes/native-admission-routes.js';
+import { routeNativeAdmission, routeNativeStartContext } from './routes/native-admission-routes.js';
 import { createCanonicalExecutionResolver } from './lib/persistence/host-control-executions.js';
 import { composeMandatoryTaskProjection } from './lib/context/mandatory-task-projection.js';
 import { createPostgresCompiledContextCache } from './lib/context/compiled-context-cache.js';
@@ -526,13 +526,18 @@ const server = createServer((req, res) => {
           resolveKnowledgeOverview: (input) =>
             resolveOrientationKnowledgeOverview(input, { env: process.env }),
         });
-    if (await routeNativeAdmission(req, res, {
+    const nativeContext = {
       maxBodyBytes: MAX_BODY_BYTES,
       activeProjectId: activeProjectId ?? '',
       activeSessionId: sessionToken,
       resolveCanonicalExecution,
       composeTaskContext,
-    })) return;
+    };
+    if (await routeNativeAdmission(req, res, nativeContext)) return;
+    // Start-context pickup: the same scope, the same resolver, the same
+    // composer. Reusing this context is what keeps the pickup from becoming a
+    // second, weaker way to reach the mandatory floor.
+    if (await routeNativeStartContext(req, res, nativeContext)) return;
     if (await routeHostControl(req, res, {
       allowedOrigins: ALLOWED_ORIGINS,
       maxBodyBytes: MAX_BODY_BYTES,

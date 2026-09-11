@@ -65,10 +65,12 @@ export type RecentWorkEntry = {
   /**
    * Canonical host execution this row describes, when it describes one.
    *
-   * Only rows whose subject IS a host execution carry it, and only when the
-   * value satisfies the same identifier grammar admission enforces. Anything
-   * else is null: a desktop pane binding to a value the resolver would refuse
-   * would offer a control over work no authority ever admitted.
+   * Two kinds of row carry it: one whose subject IS a host execution, and a
+   * dispatched task-started row, whose execution is read from the execution
+   * table itself. Either way the value must satisfy the same identifier
+   * grammar admission enforces. Anything else is null: a desktop pane binding
+   * to a value the resolver would refuse would offer a control over work no
+   * authority ever admitted.
    */
   executionId: string | null;
   workerId?: string;
@@ -216,17 +218,25 @@ function extractEvidencePointers(payload: Record<string, unknown> | null): Evide
 }
 
 /**
- * The execution identity, taken from the event's own subject.
+ * The execution identity, taken from durable authority rather than a claim.
  *
- * `host_execution` is the subject type the host-control ingest stamps, so it is
- * the one place a row states which canonical execution it belongs to. The
- * payload is not consulted: a caller-shaped field there would let an unrelated
- * event advertise an execution it does not describe.
+ * `host_execution` is the subject type the host-control ingest stamps, so such
+ * a row states its own canonical execution. A dispatched task-started row does
+ * not: its execution is matched against, never sourced from, the payload, so an
+ * unrelated or superseded event cannot advertise work it does not describe.
  */
 function extractExecutionId(row: Record<string, unknown>): string | null {
-  if (row.subject_type !== 'host_execution') return null;
-  const subjectId = row.subject_id;
-  return typeof subjectId === 'string' && ID_RE.test(subjectId) ? subjectId : null;
+  if (row.subject_type === 'host_execution') {
+    const subjectId = row.subject_id;
+    return typeof subjectId === 'string' && ID_RE.test(subjectId) ? subjectId : null;
+  }
+  // This alias comes only from the exact active-submission join below, never
+  // from payload.executionId or from treating a task identifier as an execution.
+  const executionId = row.dispatch_execution_id;
+  return row.subject_type === 'lifecycle_task'
+    && row.event_type === 'lifecycle:task:updated'
+    && row.source === 'nous-mcp'
+    && typeof executionId === 'string' && ID_RE.test(executionId) ? executionId : null;
 }
 
 export function sanitizeRecentWorkRow(row: Record<string, unknown>): RecentWorkEntry {
@@ -285,12 +295,44 @@ export async function readRecentWork(
     }
 
     const queryResult = await client.query(
-      `SELECT id, event_type, source, subject_type, subject_id, task_id, run_id, session_id,
-              payload, occurred_at, created_at, project_id
-       FROM nous_events
-       WHERE project_id = $1
-       ORDER BY id DESC
-       LIMIT $2`,
+      `WITH recent AS (
+         SELECT id, event_type, source, subject_type, subject_id, task_id, run_id,
+                session_id, payload, occurred_at, created_at, project_id, generation
+         FROM nous_events
+         WHERE project_id = $1
+         ORDER BY id DESC
+         LIMIT $2
+       )
+       SELECT recent.*, dispatch.execution_id AS dispatch_execution_id
+       FROM recent
+       LEFT JOIN LATERAL (
+         SELECT e.execution_id
+         FROM orchestration_executions e
+         JOIN orchestration_submissions s
+           ON s.project_id = e.project_id AND s.plan_id = e.plan_id
+          AND s.run_id = e.run_id AND s.generation = e.generation
+         WHERE recent.event_type = 'lifecycle:task:updated'
+           AND recent.source = 'nous-mcp'
+           AND recent.subject_type = 'lifecycle_task'
+           AND recent.subject_id = recent.task_id
+           AND recent.payload->>'status' = 'started'
+           AND e.project_id = recent.project_id
+           AND e.plan_id = recent.payload->>'planId'
+           AND s.plan_version = recent.payload->>'planVersion'
+           AND e.run_id = recent.run_id AND e.task_id = recent.task_id
+           AND e.generation = recent.generation AND s.status = 'active'
+           AND e.state = 'dispatched'
+           AND e.capsule_id = recent.payload->>'capsuleId'
+           AND e.capsule_digest = recent.payload->>'capsuleDigest'
+           AND to_jsonb(e.capsule_generation) = recent.payload->'capsuleGeneration'
+           AND e.dependency_digest = recent.payload->>'dependencyDigest'
+         -- The identity above is unique per execution today, so this bounds
+         -- nothing that is currently reachable. It keeps the capped event
+         -- window a property of this query rather than of a distant migration:
+         -- a relaxed constraint must not fan one event into several entries.
+         LIMIT 1
+       ) dispatch ON true
+       ORDER BY recent.id DESC`,
       [projectId, limit],
     );
 

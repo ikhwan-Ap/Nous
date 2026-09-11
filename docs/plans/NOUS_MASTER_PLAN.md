@@ -1209,6 +1209,111 @@ that transport is replaced. closure: source, tests, probe assertions; scratch
 and cluster removed. invalidatedBy: the service adopting a different transfer
 encoding, or reads moving off this host path.
 
+#### Receipt — the packaged Start reaches the host and its refusal is legible
+
+Measured on this workstation against the isolated disposable cluster, the real
+production service, and the packaged WebView, by clicking Start in the window
+rather than by calling a function. Result: **the control reached the native
+route and the route's answer is now visible — `context_incomplete`. No CLI was
+launched, and none should have been.**
+
+Two defects sat between an admitted execution and a legible answer.
+
+**An admitted dispatch could not be selected.** Registration emits
+`lifecycle:task:updated` under a `lifecycle_task` subject, while recent work
+read an execution identity only from `host_execution` subjects. The direct
+admission read said `admitted: true` and the Work row still carried no
+execution, so Start stayed disabled over work an authority had already
+admitted. Recent work now reads that identity from the execution table itself,
+joined on the exact active submission — project, plan, plan version, run, task,
+generation, `status='active'`, `state='dispatched'`, and all four
+capsule/dependency values. The identity is matched against the payload, never
+sourced from it, so no event can advertise work it does not describe, and no
+task id is promoted to an execution. The event window is still capped before
+the join.
+
+**A refusal looked like a dead button.** The bridge decoded the rejected
+response and the reducer discarded its reason, projecting accepted phase
+changes only. Pressing Start against a schemaVersion 2 intent therefore
+appeared to do nothing at all. One validated refusal is now retained per
+session and rendered independently of phase; an accepted control or a new
+binding clears it. Foreign identity, stale epoch, wrong contract version, and
+unrecognized reasons still move nothing.
+
+Evidence: full TypeScript suite 4829 tests, 4612 passed, 0 failed, 217 skipped;
+`npm run typecheck` exit 0; acceptance harness `acceptance_pass` on a freshly
+created disposable cluster, 47 migrations applied, every suite passing; the
+real-PostgreSQL dispatch-identity regression written RED first, failing with a
+null execution before the join existed, and covering fourteen identity
+mismatches plus a cross-project collision and a superseded submission; the
+packaged probe reporting `registered`, `intentVersion 2`, `selectedRecords 4`,
+`admitted true`, `startEnabled true`, and finally `clickedStart true`,
+`refusedVisible true`, `refusal context_incomplete`, `launched false`.
+
+Ceilings: this proves the control path end to end, NOT a launch. The native
+route still refuses schemaVersion 2 with `context_incomplete` because no
+bounded transport delivers that context — that refusal is the next
+implementation boundary and must not be disabled to manufacture a launch.
+`startup_ready` still has no producer; `input` has no text affordance; resume
+remains refused. The probe's browser session was a fixture: `initWorkspaceSession`
+issues a prefixed token the browser contract rejects, so the probe adapted it to
+hex in the database. Fresh desktop session binding is therefore unproven and
+still owed. The disposable cluster and probe scratch were removed after the run.
+
+reuseDecision: reuse the existing registration, admission read, bridge exchange,
+acceptance harness and packaged probe; no new event, no widened payload, no new
+refusal token. assetLifecycle: the dispatch join belongs to recent work and
+retires with the task-started event shape; the retained refusal belongs to the
+session reducer. closure: source, tests and bounded receipt only; probe script,
+screenshot and cluster disposed. invalidatedBy: the task-started payload or the
+execution identity changing, or V2 delivery making the refusal unreachable.
+
+### V2 startup delivery — working slice, not packaged acceptance
+
+Based on `99ed9b41b9de7e176029516cbed6b3506b0a5145`; these changes are not yet
+published. The native V2 admission refusal remains in place.
+
+- The exact GET `start-context` route resolves current admitted scope and returns
+  the existing production-built V2 intent. It does not mark a launch or delivery.
+- The real orientation CLI now calls `session-start-task-context.ts`. Correlated
+  fresh SessionStart reads the existing user-directory handoff, requests context
+  with the Nous session header, validates exact project/session/execution and the
+  whole V2 body using the existing builder, then emits `additionalContext`.
+  Missing/corrupt/wrong-source correlated starts emit the existing safe fallback;
+  uncorrelated sessions keep the ordinary orientation path. Responses are capped
+  at 512 KiB and two seconds total; redirects are not followed.
+- A real PTY child initially received only the execution id: its project/session
+  variables were absent. The host now passes all three admitted identifiers.
+  No endpoint credential or context body travels in the environment.
+- Dependency inspection found two paths pulling PostgreSQL into the hook merely
+  to import a constant or slug validator. Both pure values now have driver-free
+  owners with backward-compatible re-exports; validation law is unchanged. A
+  fresh-process module-cache guard detects PostgreSQL transitively and has a
+  positive control against the former database-bearing import target.
+- Review also corrected transient control feedback: validated `already_active`
+  and `already_closed` replace stale refusal text without changing phase, exit,
+  or readiness. An identical rebind remains a no-op, not an invented host event.
+
+Checks so far: 94 focused renderer/bridge tests; 73 focused task-hook, existing
+orientation, real Node CLI entrypoint and intent-adapter tests; typecheck passes.
+The native scope regression failed before the fix and passed afterward on the
+installed gnullvm toolchain. Initial MSVC invocation failed at the linker; that
+is not counted as a product test result. Independent review of the hook corrections
+found no blocking defect. Its undeclared-esbuild concern was removed by using
+Node's actual module cache instead (no package/lock change).
+
+Still to execute: trusted project-root selection (the native child was observed
+at the user home, not the repository), a per-launch delivery acknowledgment that
+cannot replay across ownership/incarnations, the `startup_ready` producer,
+fresh durable desktop session bootstrap, then a real packaged-window/CLI and
+isolated-PostgreSQL proof. Neither successful hook stdout nor a process spawn is
+that proof. The previous probe's SQL token adaptation remains fixture-only;
+changing token grammar alone cannot create the missing durable session binding.
+
+reuseDecision: reuse handoff, compiler validation, hook envelope and reducers;
+assetLifecycle: ephemeral per-start delivery, no new durable state; closure:
+source/tests and bounded check counts only. No parent H0/K5 criterion closes.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

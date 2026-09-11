@@ -15,8 +15,8 @@ import type {
   ResolvedOrientationKnowledgeOverview,
 } from '../knowledge/orientation-overview.js';
 
-export const MANDATORY_TASK_PROJECTION_CONTRACT =
-  'context_mandatory_task_projection/v1' as const;
+export { MANDATORY_TASK_PROJECTION_CONTRACT } from './task-context-limits.js';
+import { MANDATORY_TASK_PROJECTION_CONTRACT } from './task-context-limits.js';
 export const MANDATORY_TASK_PROJECTION_FLAG =
   'NOUS_MANDATORY_CONTEXT_TASK_ENABLED' as const;
 
