@@ -1,4 +1,4 @@
-﻿//! Admission resolved over the trusted local TypeScript boundary.
+//! Admission resolved over the trusted local TypeScript boundary.
 //!
 //! Rust never mints admission. This module is a *client*: it asks the local
 //! lifecycle service whether an identity was admitted, and translates the
@@ -123,7 +123,10 @@ fn is_chunked(head: &str) -> bool {
     head.lines().any(|line| {
         line.split_once(':').is_some_and(|(name, value)| {
             name.eq_ignore_ascii_case("transfer-encoding")
-                && value.to_ascii_lowercase().split(',').any(|v| v.trim() == "chunked")
+                && value
+                    .to_ascii_lowercase()
+                    .split(',')
+                    .any(|v| v.trim() == "chunked")
         })
     })
 }
@@ -219,7 +222,66 @@ impl HttpAdmissionAuthority {
             return Err(Refusal::IdentityMismatch);
         }
         let raw = self.exchange("GET", path, "", session)?;
-        let text = std::str::from_utf8(&raw).map_err(|_| Refusal::AuthorityUnavailable)?;
+        Self::api_reply(&raw)
+    }
+
+    /// Ask whether the service observed this launch reaching its CLI.
+    ///
+    /// The evidence is a start-context pickup, which only a CLI this host
+    /// spawned can make: it carries `NOUS_START_EXECUTION_ID` and reads the
+    /// loopback credential from the endpoint handoff file. So a `ready` answer
+    /// means that process launched and ran its SessionStart hook — the
+    /// correlated startup observation `startup_ready` always required, and
+    /// never an inference from terminal text.
+    ///
+    /// Not part of the renderer's allow-listed read set, deliberately: taking
+    /// the signal consumes it, so a webview that could reach this path would
+    /// silently steal the one observation this host needs to promote its
+    /// process. It is asked for here, by the credential holder, and nowhere
+    /// else.
+    ///
+    /// A refusal, an unreachable service, or any answer that is not exactly
+    /// `ready` reports `false`. Nothing is observed is not a failure: the
+    /// process keeps its slot and its startup deadline.
+    pub fn start_readiness(&self, execution_id: &str, session: &str) -> Result<bool, Refusal> {
+        // The id is interpolated into a request line, so it is bounded and
+        // restricted to unreserved characters before it is ever formatted.
+        if execution_id.is_empty()
+            || execution_id.len() > 160
+            || !execution_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
+        {
+            return Err(Refusal::IdentityMismatch);
+        }
+        if !is_usable_session(session) {
+            return Err(Refusal::IdentityMismatch);
+        }
+        let path = format!("/api/host-control/start-readiness?executionId={execution_id}");
+        let raw = self.exchange("GET", &path, "", session)?;
+        let (status, body) = Self::api_reply(&raw)?;
+        if status != 200 {
+            return Ok(false);
+        }
+        // Parsed, not substring-matched: `"status":"not_observed"` contains no
+        // `"ready"` today, but a future field could, and this must never
+        // promote a process on a coincidence.
+        let value: serde_json::Value =
+            serde_json::from_str(&body).map_err(|_| Refusal::AuthorityUnavailable)?;
+        Ok(value.get("status").and_then(|s| s.as_str()) == Some("ready"))
+    }
+
+    /// A fixed native bootstrap, never a renderer-selected write path or body.
+    pub fn bootstrap_session(&self, session: &str) -> Result<(u16, String), Refusal> {
+        if !session.is_empty() && !is_usable_session(session) {
+            return Err(Refusal::IdentityMismatch);
+        }
+        let raw = self.exchange("POST", "/api/host-control/session/bootstrap", "{}", session)?;
+        Self::api_reply(&raw)
+    }
+
+    fn api_reply(raw: &[u8]) -> Result<(u16, String), Refusal> {
+        let text = std::str::from_utf8(raw).map_err(|_| Refusal::AuthorityUnavailable)?;
         let (head, body) = text
             .split_once("\r\n\r\n")
             .ok_or(Refusal::AuthorityUnavailable)?;
@@ -234,7 +296,10 @@ impl HttpAdmissionAuthority {
         // Returning the framing bytes verbatim would hand the renderer a body
         // that cannot be parsed, so the chunks are joined here.
         if is_chunked(head) {
-            return Ok((status, decode_chunked(body).ok_or(Refusal::AuthorityUnavailable)?));
+            return Ok((
+                status,
+                decode_chunked(body).ok_or(Refusal::AuthorityUnavailable)?,
+            ));
         }
         Ok((status, body.to_string()))
     }
@@ -352,7 +417,9 @@ impl AdmissionAuthority for HttpAdmissionAuthority {
             Answer::Admitted {
                 project_root: Some(root),
                 ..
-            } => usable_project_root(&root).ok_or(Refusal::ContextIncomplete).map(Some),
+            } => usable_project_root(&root)
+                .ok_or(Refusal::ContextIncomplete)
+                .map(Some),
             // Silence means the authority named none. The host does not invent
             // one; the child inherits this process's directory.
             Answer::Admitted {
@@ -557,8 +624,8 @@ mod tests {
     use crate::host::AdmissionAuthority;
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, SocketAddr, TcpListener};
-    use uuid::Uuid;
     use std::thread;
+    use uuid::Uuid;
 
     fn identity() -> HostControlIdentity {
         HostControlIdentity {
@@ -630,6 +697,32 @@ mod tests {
             body.len(),
             body
         )
+    }
+
+    #[test]
+    fn bootstrap_posts_only_empty_body_and_keeps_session_scope_separate() {
+        for session in ["", "cli-bound-session"] {
+            let responder = respond_with(Box::leak(
+                ok_body(r#"{"projectSlug":"nous","sessionToken":"cli-bound-session"}"#)
+                    .into_boxed_str(),
+            ));
+            let result = authority_for(responder.address).bootstrap_session(session);
+            assert!(matches!(result, Ok((200, _))));
+            let seen = responder.handle.join().unwrap();
+            assert!(seen.starts_with("POST /api/host-control/session/bootstrap HTTP/1.1\r\n"));
+            assert!(seen.ends_with("\r\n\r\n{}"));
+            assert!(!seen.contains("Origin:"));
+            assert!(seen.contains(&format!("X-Nous-Session: {session}\r\n")));
+        }
+        let authority = authority_for("127.0.0.1:1".parse().unwrap());
+        assert_eq!(
+            authority.bootstrap_session("bad\r\nheader"),
+            Err(Refusal::IdentityMismatch)
+        );
+        assert_eq!(
+            authority.bootstrap_session(&"x".repeat(161)),
+            Err(Refusal::IdentityMismatch)
+        );
     }
 
     #[test]

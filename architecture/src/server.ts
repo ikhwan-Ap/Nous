@@ -38,7 +38,10 @@ import { routeEvents } from './routes/events-routes.js';
 import { routeLifecycle } from './routes/lifecycle-routes.js';
 import { routeHostControl } from './routes/host-control-routes.js';
 import { createHostControlService, type HostControlServiceOptions } from './lib/integrations/host-control-adapter.js';
-import { attachHostEndpoint, isNativeAdmissionPath } from './lib/integrations/host-endpoint-startup.js';
+import { attachHostEndpoint, isNativeAdmissionPath, isNativeSessionPath } from './lib/integrations/host-endpoint-startup.js';
+import { createStartReadiness } from './lib/integrations/native-start-readiness.js';
+import { routeNativeStartReadiness } from './routes/native-start-readiness-route.js';
+import { routeNativeSession } from './routes/native-session-routes.js';
 import { routeNativeAdmission, routeNativeStartContext } from './routes/native-admission-routes.js';
 import { createCanonicalExecutionResolver } from './lib/persistence/host-control-executions.js';
 import { composeMandatoryTaskProjection } from './lib/context/mandatory-task-projection.js';
@@ -56,6 +59,16 @@ import { createSessionProjectBindingStore, resolveSessionProjectSlug, type Resol
 
 const env: ServerEnv = parseServerEnv(process.env);
 const taskContextCache = createPostgresCompiledContextCache({ databaseUrl: env.NOUS_DATABASE_URL });
+
+/**
+ * Correlated native-session startup observations, held for the host to read.
+ *
+ * A start-context pickup can only be made by a CLI this host spawned, so the
+ * delivery itself is evidence that the process launched and ran its
+ * SessionStart hook. In-memory and process-lifetime by design: this is a
+ * transport observation, never lifecycle state, and it is never persisted.
+ */
+const startReadiness = createStartReadiness();
 
 /**
  * The server's configured project. Immutable: it is the scope for requests that
@@ -387,9 +400,9 @@ const server = createServer((req, res) => {
     // the endpoint module, not here.
     const nativeAuthorized = req.headers.origin === undefined
       && nativeEndpoint.authorized(req.url, req.headers.authorization, req.method);
-    const requestAuthorized = isNativeAdmissionPath(req.url)
-      // Admission is native-only: the API token must never become a second
-      // way to start work.
+    const requestAuthorized = (isNativeAdmissionPath(req.url) || isNativeSessionPath(req.url))
+      // Admission and desktop bootstrap are native-only: an API token is
+      // neither an execution grant nor authority to initialize native scope.
       ? nativeAuthorized
       // Everything else keeps API-token auth — the website preview depends on
       // it — and additionally accepts the native credential for its reads.
@@ -409,6 +422,27 @@ const server = createServer((req, res) => {
   // the requesting session, never to a value another session left behind.
   const requestSession = await requestSessionScope(req);
   const requestProject = requestSession.projectSlug;
+  if (await routeNativeSession(req, res, {
+    configuredProject: configuredProjectSlug,
+    sessionToken: extractSessionToken(req) ?? '',
+    maxBodyBytes: MAX_BODY_BYTES,
+    lookupSession: async (token) => {
+      if (!env.NOUS_DATABASE_URL) throw new Error('database_unavailable');
+      return getWorkspaceSession(token, env.NOUS_DATABASE_URL);
+    },
+    registeredProjectId: async (slug) => {
+      if (!isKnownProject(slug) || !env.NOUS_DATABASE_URL) return null;
+      const result = await withNousEventClient(async (client) => {
+        const rows = await client.query('SELECT id FROM projects WHERE slug = $1', [slug]);
+        return typeof rows.rows[0]?.id === 'string' ? rows.rows[0].id : null;
+      }, env.NOUS_DATABASE_URL);
+      return result.ok ? result.value : null;
+    },
+    initSession: async (slug) => {
+      if (!env.NOUS_DATABASE_URL) throw new Error('database_unavailable');
+      return initWorkspaceSession({ databaseUrl: env.NOUS_DATABASE_URL, source: 'cli', projectSlug: slug, nousRoot: env.NOUS_ROOT });
+    },
+  })) return;
   if (await routeGovernance(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     databaseUrl: env.NOUS_DATABASE_URL,
@@ -537,8 +571,17 @@ const server = createServer((req, res) => {
       activeProjectRoot: projectRoot(requestProject),
       resolveCanonicalExecution,
       composeTaskContext,
+      // A delivered pickup is the correlated startup observation: only a CLI
+      // this host spawned can reach that route, so the collection proves the
+      // process launched and ran its SessionStart hook. The host reads it back
+      // below and promotes its owned process to ready on that evidence.
+      onStartContextDelivered: (executionId: string) => { startReadiness.record(executionId); },
     };
     if (await routeNativeAdmission(req, res, nativeContext)) return;
+    // The host's own readiness read. Not in the desktop read set: taking the
+    // signal consumes it, so a renderer that could reach it would steal the one
+    // observation the host needs.
+    if (routeNativeStartReadiness(req, res, { readiness: startReadiness })) return;
     // Start-context pickup: the same scope, the same resolver, the same
     // composer. Reusing this context is what keeps the pickup from becoming a
     // second, weaker way to reach the mandatory floor.

@@ -82,6 +82,20 @@ impl LocalAdmissionAuthority {
         self.connect()?.read(path, session)
     }
 
+    pub fn bootstrap_session(&self, session: &str) -> Result<(u16, String), Refusal> {
+        self.connect()?.bootstrap_session(session)
+    }
+
+    /// Whether the service observed this launch reaching its CLI.
+    ///
+    /// Called by the host's own observation loop, never by the renderer: the
+    /// read consumes the signal, so a second caller would take the evidence the
+    /// promotion depends on. An unreachable service is not an answer and is
+    /// reported as such, leaving the launch on its existing startup deadline.
+    pub fn start_readiness(&self, execution_id: &str, session: &str) -> Result<bool, Refusal> {
+        self.connect()?.start_readiness(execution_id, session)
+    }
+
     fn connect(&self) -> Result<HttpAdmissionAuthority, Refusal> {
         // Re-read for each admission attempt: server restart rotates its token.
         self.path

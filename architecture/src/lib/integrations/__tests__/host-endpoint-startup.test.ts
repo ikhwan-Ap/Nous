@@ -56,6 +56,13 @@ test('listening publishes a generated bearer for native routes only; close remov
     assert.equal(handoff.port, address.port);
     assert.equal(endpoint.authorized(startPath, `Bearer ${handoff.token}`, 'POST'), true);
     assert.equal(endpoint.authorized('/api/host-control/admission/resume', `Bearer ${handoff.token}`, 'POST'), true);
+    const bootstrap = '/api/host-control/session/bootstrap';
+    assert.equal(endpoint.authorized(bootstrap, `Bearer ${handoff.token}`, 'POST'), true);
+    for (const method of ['GET', 'PUT', 'DELETE']) {
+      assert.equal(endpoint.authorized(bootstrap, `Bearer ${handoff.token}`, method), false);
+    }
+    assert.equal(endpoint.authorized(`${bootstrap}?projectSlug=foreign`, `Bearer ${handoff.token}`, 'POST'), false);
+    assert.equal(endpoint.authorized(bootstrap, 'Bearer guessed', 'POST'), false);
     assert.equal(endpoint.authorized('/api/project/switch', `Bearer ${handoff.token}`, 'POST'), false);
     assert.equal(endpoint.authorized(startPath, 'Bearer guessed', 'POST'), false);
     assert.equal(endpoint.authorized(startPath, undefined, 'POST'), false);

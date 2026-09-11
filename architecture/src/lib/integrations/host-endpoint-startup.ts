@@ -3,8 +3,26 @@ import type { Server } from 'node:http';
 import { isAuthorized } from '../security/auth.js';
 import { removeHostEndpointHandoff, writeHostEndpointHandoff } from './host-endpoint-handoff.js';
 
+export function isNativeSessionPath(path: string): boolean {
+  return path === '/api/host-control/session/bootstrap';
+}
+
 export function isNativeAdmissionPath(path: string): boolean {
   return path === '/api/host-control/admission/start' || path === '/api/host-control/admission/resume';
+}
+
+/**
+ * The host's own readiness read.
+ *
+ * Kept out of the desktop read set on purpose. Reading readiness CONSUMES the
+ * signal, so a renderer that could reach it would silently steal the one
+ * observation the host needs to promote its process to `ready`. This path is
+ * therefore authorized for the credential holder — the Rust host — and is not
+ * in the allow-list the host will spend that credential on for the webview.
+ */
+export function isNativeReadinessPath(path: string): boolean {
+  const [route] = path.split('?', 1);
+  return route === '/api/host-control/start-readiness';
 }
 
 /**
@@ -77,8 +95,8 @@ export function attachHostEndpoint(server: Server, userDir?: string) {
     authorized(path: string, header: string | undefined, method: string | undefined): boolean {
       if (!published) return false;
       const permitted = method === 'POST'
-        ? isNativeAdmissionPath(path)
-        : method === 'GET' && isDesktopReadPath(path);
+        ? isNativeAdmissionPath(path) || isNativeSessionPath(path)
+        : method === 'GET' && (isDesktopReadPath(path) || isNativeReadinessPath(path));
       return permitted && isAuthorized(header ?? null, token);
     },
     dispose,

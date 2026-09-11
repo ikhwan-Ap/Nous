@@ -1,4 +1,4 @@
-﻿//! The observation loop: turns what the transport saw into contract events.
+//! The observation loop: turns what the transport saw into contract events.
 //!
 //! Requests travel down through [`crate::host::Host`]; observations travel back
 //! up through here. The separation matters because the two directions have
@@ -24,6 +24,7 @@ use crate::contract::{Event, EventDetail, EventEnvelope, HostControlIdentity, CO
 use crate::pty::PtySignal;
 #[cfg(test)]
 use crate::state::TransportState;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -208,6 +209,48 @@ impl Supervisor {
         if watch.launched_since.is_none() {
             watch.launched_since = Some(now);
         }
+    }
+
+    /// Promote a launch the service observed reaching its CLI.
+    ///
+    /// This is the producer `startup_ready` never had. Every `set_state(…,
+    /// Ready)` in this crate previously lived behind `#[cfg(test)]`, and
+    /// [`crate::ownership`] starts every process `Starting`, so the startup
+    /// deadline below was the only outcome a real launch could reach — a
+    /// healthy CLI and a hung one both reported `startup_timeout`.
+    ///
+    /// The observation is correlated, never inferred: the caller learns it from
+    /// the service, which saw a start-context pickup that only a CLI this host
+    /// spawned can make. Nothing here reads terminal bytes.
+    ///
+    /// Returns the one event to publish, or `None` when there is nothing to
+    /// promote. Two exclusions, matching the startup deadline exactly: a
+    /// process this host does not own is not ours to report, and a process
+    /// already past `starting` (ready, closing, failed) has either reported
+    /// readiness or moved to a phase whose own path owns reporting.
+    pub fn readiness_observed(
+        &mut self,
+        host: &mut crate::host::Host,
+        identity: &HostControlIdentity,
+    ) -> Option<Emission> {
+        let epoch = host.epoch();
+        let process = host.registry().get(identity)?;
+        if process.state != crate::state::TransportState::Starting {
+            return None;
+        }
+        let incarnation = process.incarnation;
+        host.registry_mut()
+            .set_state(identity, crate::state::TransportState::Ready);
+        Some(Emission::Event(event(
+            epoch,
+            identity,
+            incarnation,
+            Event::StartupReady,
+            None,
+            // No detail: readiness is a plain observation. The detail vocabulary
+            // carries deadlines and faults, and this is neither.
+            None,
+        )))
     }
 
     /// Drain every owned process once and report what was observed.
@@ -825,6 +868,77 @@ mod tests {
         supervisor.launch_requested(&id, t0);
         let out = supervisor.poll(&mut host, &mut observer, t0 + Duration::from_secs(120));
         assert!(out.is_empty(), "readiness ends the startup deadline");
+    }
+
+    #[test]
+    fn an_observed_pickup_promotes_the_launch_and_reports_readiness_once() {
+        // `startup_ready` had no producer: every `set_state(…, Ready)` lived in
+        // a test, so `startup_timeout` was the only reachable outcome of a real
+        // launch and a healthy CLI looked exactly like a hung one.
+        //
+        // The observation is correlated, not inferred from terminal text: only
+        // a CLI this host spawned can collect its start context, so the service
+        // reporting that collection proves the process launched and ran its
+        // SessionStart hook.
+        let mut host = host();
+        starting(&mut host, "e1");
+        let id = ident("e1");
+        let mut supervisor = Supervisor::new();
+        let t0 = Instant::now();
+        supervisor.launch_requested(&id, t0);
+
+        let emitted = supervisor.readiness_observed(&mut host, &id);
+        let Some(Emission::Event(envelope)) = emitted else {
+            panic!("an observed pickup must report readiness: {emitted:?}");
+        };
+        assert_eq!(envelope.event, Event::StartupReady);
+        assert_eq!(
+            envelope.detail, None,
+            "readiness is an observation, not a deadline or a fault"
+        );
+        assert_eq!(envelope.identity, id);
+        assert_eq!(
+            host.registry().get(&id).map(|p| p.state),
+            Some(TransportState::Ready),
+            "the promotion is what ends the startup deadline"
+        );
+
+        // Once. A second observation for the same incarnation must not report a
+        // second readiness — the process is already ready.
+        assert!(supervisor.readiness_observed(&mut host, &id).is_none());
+
+        // And the deadline is genuinely over.
+        let mut observer = ScriptedObserver::default();
+        observer.queue(&id, vec![vec![]]);
+        let out = supervisor.poll(&mut host, &mut observer, t0 + Duration::from_secs(120));
+        assert!(
+            out.is_empty(),
+            "a ready process never reports a startup timeout"
+        );
+    }
+
+    #[test]
+    fn readiness_is_refused_for_anything_this_host_does_not_own_and_starting() {
+        let mut host = host();
+        let mut supervisor = Supervisor::new();
+        // Nothing owned at all: there is no process to promote, and inventing
+        // one would report readiness for a launch that never happened.
+        assert!(supervisor
+            .readiness_observed(&mut host, &ident("ghost"))
+            .is_none());
+
+        // Owned but already closing: the user took a further action and the
+        // close path owns reporting from there, exactly as the startup deadline
+        // excludes `Closing`.
+        starting(&mut host, "e1");
+        let id = ident("e1");
+        host.registry_mut().set_state(&id, TransportState::Closing);
+        assert!(supervisor.readiness_observed(&mut host, &id).is_none());
+        assert_eq!(
+            host.registry().get(&id).map(|p| p.state),
+            Some(TransportState::Closing),
+            "a refused promotion must not rewrite the state it declined to change"
+        );
     }
 
     #[test]

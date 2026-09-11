@@ -40,6 +40,15 @@ const POLL_INTERVAL: Duration = Duration::from_millis(30);
 /// Bound on waiting for owned processes to be reaped at application exit.
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(10);
 
+/// How often the host asks the service whether a launch reached its CLI.
+///
+/// Far slower than [`POLL_INTERVAL`], because this one crosses a socket: the
+/// output drain must stay at 30ms so a busy process is never starved, while
+/// asking about readiness thirty times a second would be a self-inflicted load
+/// for an event that happens once per launch. The startup deadline is 30
+/// seconds, so this resolves readiness well inside it.
+const READINESS_INTERVAL: Duration = Duration::from_millis(750);
+
 struct HostState {
     host: Mutex<Host>,
     transport: Mutex<PtyTransport>,
@@ -168,6 +177,20 @@ fn host_api_read(
     Ok(ApiReadReply { status, body })
 }
 
+/// Initialize native scope without giving the renderer a project selector or
+/// a general write proxy. The service chooses and persists the binding.
+#[tauri::command]
+fn host_session_bootstrap(
+    window: tauri::WebviewWindow,
+    session: String,
+) -> Result<ApiReadReply, Refusal> {
+    if !local_caller(&window) || window.label() != nous_local_host::ipc::OPERATOR_WINDOW_LABEL {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let (status, body) = LocalAdmissionAuthority::default().bootstrap_session(&session)?;
+    Ok(ApiReadReply { status, body })
+}
+
 /// The service's own answer, passed through unread.
 ///
 /// The status travels beside the body so the renderer can tell "the service
@@ -264,7 +287,8 @@ fn main() {
             host_control,
             host_epoch,
             host_terminal_reply,
-            host_api_read
+            host_api_read,
+            host_session_bootstrap
         ])
         .build(tauri::generate_context!())
         .expect("failed to start the Nous desktop host")
@@ -295,10 +319,11 @@ fn main() {
 /// transport bytes for display, an event is a bounded observation. Neither is
 /// written to disk, a log, or lifecycle state.
 fn observe_forever(app: tauri::AppHandle) {
+    let mut readiness_due = Instant::now();
     loop {
         std::thread::sleep(POLL_INTERVAL);
         let state: State<'_, HostState> = app.state();
-        let emissions = {
+        let mut emissions = {
             let (Ok(mut host), Ok(mut transport), Ok(mut supervisor)) = (
                 state.host.lock(),
                 state.transport.lock(),
@@ -310,6 +335,46 @@ fn observe_forever(app: tauri::AppHandle) {
             };
             supervisor.poll(&mut host, &mut *transport, Instant::now())
         };
+
+        // Ask about readiness on its own slower cadence, and only for launches
+        // that are still `starting` — the only state a promotion applies to.
+        // The service is asked outside the locks: a slow or unreachable
+        // resolver must never stall the output drain, which is the one loop a
+        // running process depends on.
+        if Instant::now() >= readiness_due {
+            readiness_due = Instant::now() + READINESS_INTERVAL;
+            let starting: Vec<_> = match state.host.lock() {
+                Ok(host) => host
+                    .registry()
+                    .live_identities()
+                    .into_iter()
+                    .filter(|id| {
+                        host.registry().state_of(id)
+                            == Some(nous_local_host::state::TransportState::Starting)
+                    })
+                    .collect(),
+                Err(_) => return,
+            };
+            for identity in starting {
+                // Only an answered `ready` promotes. A refusal, an unreachable
+                // service, or "nothing observed" all leave the process exactly
+                // where it was, still inside its startup deadline.
+                let observed = LocalAdmissionAuthority::default()
+                    .start_readiness(&identity.execution_id, &identity.session_id)
+                    .unwrap_or(false);
+                if !observed {
+                    continue;
+                }
+                let (Ok(mut host), Ok(mut supervisor)) =
+                    (state.host.lock(), state.supervisor.lock())
+                else {
+                    return;
+                };
+                if let Some(emission) = supervisor.readiness_observed(&mut host, &identity) {
+                    emissions.push(emission);
+                }
+            }
+        }
 
         for emission in emissions {
             let sent = match emission {

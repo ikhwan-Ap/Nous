@@ -9,6 +9,7 @@
     "allow-host-epoch",
     "allow-host-terminal-reply",
     "allow-host-api-read",
+    "allow-host-session-bootstrap",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

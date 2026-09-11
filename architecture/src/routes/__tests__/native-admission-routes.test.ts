@@ -191,6 +191,42 @@ test('an admitted execution with mandatory context yields exactly the production
   assert.doesNotMatch(JSON.stringify(reply.body), /prompt|transcript|model|executable|cwd|worktree|apiKey|credential|Bearer/i);
 });
 
+test('a delivered pickup is reported exactly once, naming only the execution', async () => {
+  // The host had no honest readiness signal: every `set_state(…, Ready)` lived
+  // in a test, so `startup_timeout` was the only reachable startup outcome and
+  // a genuinely healthy CLI looked identical to a hung one after 30 seconds.
+  //
+  // The collection itself is the evidence. Only a CLI this host spawned reaches
+  // this route — it carries NOUS_START_EXECUTION_ID and finds the credential in
+  // the handoff file — so a successful delivery proves that process launched,
+  // ran its SessionStart hook, and took its mandatory floor. A refusal proves
+  // nothing of the kind and must report nothing.
+  const delivered: string[] = [];
+  const ctx = context({
+    resolveCanonicalExecution: async () => ({ found: true, execution: admittedWithContext() }),
+    onStartContextDelivered: (executionId: string) => { delivered.push(executionId); },
+  } as Partial<NativeAdmissionContext>);
+  assert.equal((await pickup('?executionId=e1', ctx)).body.status, 'admitted');
+  assert.deepEqual(delivered, ['e1']);
+
+  // A refusal is not a delivery.
+  const refusing = context({
+    composeTaskContext: undefined,
+    onStartContextDelivered: (executionId: string) => { delivered.push(executionId); },
+  } as Partial<NativeAdmissionContext>);
+  assert.equal((await pickup('?executionId=e1', refusing)).body.status, 'refused');
+  assert.deepEqual(delivered, ['e1'], 'a refused pickup reports no delivery');
+
+  // A sink that throws must not turn a successful delivery into a refusal: the
+  // CLI already has its context by then, and answering "refused" would strand a
+  // process that is genuinely running.
+  const throwing = context({
+    resolveCanonicalExecution: async () => ({ found: true, execution: admittedWithContext() }),
+    onStartContextDelivered: () => { throw new Error('sink failure'); },
+  } as Partial<NativeAdmissionContext>);
+  assert.equal((await pickup('?executionId=e1', throwing)).body.status, 'admitted');
+});
+
 test('the pickup refuses unbound scope, foreign work and malformed identity', async () => {
   const ctx = context({ resolveCanonicalExecution: async () => { throw new Error('must not query'); } });
   for (const query of ['', '?executionId=', '?executionId=%0D%0A', '?executionId=' + 'e'.repeat(161),

@@ -17,6 +17,21 @@ export type NativeAdmissionContext = StartAdmissionOptions & {
    * request field — a caller that could name this could run a CLI anywhere.
    */
   activeProjectRoot?: string | null;
+  /**
+   * Called once when a start-context pickup actually delivered.
+   *
+   * This is the correlated native-session startup signal the readiness
+   * vocabulary was waiting for. Only a CLI this host spawned can reach the
+   * pickup — it carries `NOUS_START_EXECUTION_ID` and reads the loopback
+   * credential from the endpoint handoff file — so a successful delivery is
+   * evidence that the process launched and ran its SessionStart hook. A refused
+   * pickup is evidence of nothing and never calls this.
+   *
+   * It receives the execution id and nothing else: no context bytes, no
+   * capsule, no credential. Failures here are contained, because the CLI has
+   * already been handed its floor by the time this runs.
+   */
+  onStartContextDelivered?: (executionId: string) => void;
   maxBodyBytes: number;
 };
 
@@ -88,7 +103,17 @@ export async function routeNativeStartContext(req: IncomingMessage, res: ServerR
   }
   if (!resolved.intent) return refuse(resolved.reason ?? 'not_admitted');
   if (resolved.intent.schemaVersion !== '2') return refuse('context_incomplete');
-  return respond({ status: 'admitted', intent: resolved.intent });
+  const answer = respond({ status: 'admitted', intent: resolved.intent });
+  // Reported after the answer is written, and never able to withdraw it: the
+  // CLI holds its context by this point, so a failing sink must not be turned
+  // into a refusal that strands a process which is genuinely running.
+  try {
+    ctx.onStartContextDelivered?.(values[0]);
+  } catch {
+    // Contained deliberately. Losing the readiness signal degrades a launch to
+    // the startup deadline it already had; it must not break the delivery.
+  }
+  return answer;
 }
 
 /** Called only after native bearer auth and trusted session/project resolution. */
