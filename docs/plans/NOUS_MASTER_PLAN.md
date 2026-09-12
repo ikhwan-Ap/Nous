@@ -1395,7 +1395,7 @@ implementation row remains open. Existing dated receipts retain their own scope.
 
 | Area | Existing connection / owner | Measured gap and next bounded action |
 | --- | --- | --- |
-| Desktop read transport | `src/lib/api.ts` → `desktop-api-transport.ts` → `host_api_read` → native handoff/service. Rust `src-tauri/src/api_read.rs:27` permits only project, session, recent-work and admission-status reads. | **Cross-page blocker.** Evidence list/detail, Graphify projects/status/view, Health/gates, Alerts, Checks and Browser status are outside the renderer allow-list. A refused native GET throws; it does not fall back to fetch. The service also restricts its native credential (`host-endpoint-startup.ts`; its additional start-context path serves the CLI hook, not the renderer). Extend only audited, project-bound, bounded read contracts on both sides; preserve method/window/scope guards, never add a general proxy. |
+| Desktop read transport | `src/lib/api.ts` → `desktop-api-transport.ts` → `host_api_read` → native handoff/service. Rust `src-tauri/src/api_read.rs:27` permits only project, session, recent-work and admission-status reads. | **Cross-page blocker, and the Rust half is now BLOCKED on tooling** — `api_read.rs` is edited at `c098450` but no Rust toolchain or C++ linker exists on this machine, so it has never been compiled. See the resume board for the exact install needed. Evidence list/detail, Graphify projects/status/view, Health/gates, Alerts, Checks and Browser status are outside the renderer allow-list. A refused native GET throws; it does not fall back to fetch. The service also restricts its native credential (`host-endpoint-startup.ts`; its additional start-context path serves the CLI hook, not the renderer). Extend only audited, project-bound, bounded read contracts on both sides; preserve method/window/scope guards, never add a general proxy. |
 | Shared shell and navigation | All six routes are mounted in `src/App.tsx:67`; the rail uses `RAIL_SECTIONS`; theme has a persisted store and CSS tokens. Work collapse reaches `layoutStore`. | **CLOSED by D0 slices 7 and 8.** The column is shell chrome (`ShellWorkColumn`, fed by the shared `useLifecycleWork` read): it survives leaving Work on all five other routes, at the same width, showing the same work, and focus still removes it — on Work and away from it. The stage header is shell chrome too (`ShellStageHeader` + `describeStageIdentity`), naming each section in the mockup's own words and giving the Details overlay the 44px band it anchors to; Work keeps its own header because only that canvas knows which work is open. Historical statement of the gap: **Partial slicing.** Mockup work/project column and stage header persist across sections; shipped `SessionPanel` and stage header live only in `WorkPage`. Mockup details overlay is 320px; shell inspector docks at 312px. Mockup compact breakpoint is 900px, current shell is 1024px with a top strip. Surface inset, request row and composer sizing also differ. Reconcile shared composition with the approved mockup using existing owners, not a new shell/store. |
 | Details / Focus | `Layout.tsx:40` owns selection, inspector and focus; Graphify already calls `toggleFocus`. Work row selection already opens the inspector at wide widths. | **CLOSED by D0 slices 3, 13, 14 and 15.** Proven through the real controls in Chromium against a built bundle: Details opens and closes; it is offered only where a panel can actually dock (`canOpenDetails`, so no clickable control opens nothing at compact widths); focus hides the work column and exiting returns the operator's OWN width rather than re-expanding to a default; and focus closes Details without reopening it unasked. Historical statement of the gap: **Local wiring plus layout semantics.** Work's stage buttons are disabled (`WorkPage.tsx:381`); outlet context exposes only work collapse. Merely attaching callbacks is insufficient: current focus leaves collapsed 44px rails, while the mockup hides the work column/closes details; compact mode omits the inspector. Prove open/close/focus/restore through the controls at supported widths. |
 | Work identity and timeline | `recent-work.ts:297` reads bounded project-wide events carrying event id plus optional task/run/session/execution ids; Work renders those rows and polls every 15s. | **CLOSED by D0 slice 4** — `selectWorkActivity` groups on explicit identity only. Historical statement of the gap: `WorkPage.tsx:430` passed all entries to Timeline for every selection; changing its key only remounted the same project log. The list is events, not grouped work/executions. Group/filter using explicit identities; keep uncorrelated events separate, preserve truncation, and do not infer missing execution membership. Agent instructions/tool durations in the mockup have no equivalent bounded detail feed here. |
@@ -1405,7 +1405,7 @@ implementation row remains open. Existing dated receipts retain their own scope.
 | Session creation, recovery and resume | Native workspace-session bootstrap exists; the pane can select an already dispatched execution. Host bridge names resume and PTY has `LaunchPlan::resume`. | **Not just buttons.** No New Session UI/admission producer is connected. Native admission explicitly returns `resume_unavailable` (`native-admission-routes.ts:154`). Behind that refusal, `host.rs:215` discards the resolved resume reference and `PtyTransport::stage_resume` has no caller, so it must be wired before enabling resume. Renderer host state belongs to a mounted hook and is lost on pane unmount; no snapshot/rebind command exists among registered IPC commands. Complete exact native history/identity recovery, not a guessed start under an old label. |
 | Dependency startup | The packaged binary discovers a CLI, creates PTY state/window and starts its observation thread (`bin/nous-host.rs:225`). React can retry bootstrap. | **Implementation missing.** It does not start/reuse the lifecycle service or PostgreSQL. `beforeDevCommand` is development tooling, not packaged startup. Existing #597 covers cold/warm startup; preserved DBs must never be recreated or silently migrated. |
 | Evidence | List/detail routes reach artifact persistence; ledger filters, reload, detail, Map and Checklist toggles exist (`pages/artifacts/index.tsx`). | **Visual and data gaps differ.** Current details expand inline and also select the shell inspector, rather than the mockup's one detail surface. Map groups by artifact state; Checklist reports field presence, not lifecycle relationships/acceptance. Artifact detail SQL exposes content identity/history but no version-lineage edge (`artifact-query.ts:40`). Reuse canonical workspace relationships where identities match; remaining lineage/association fields need a bounded read projection, not invented edges or integrity PASS from a stored digest. |
-| Structure | Real Cytoscape component, node selection, adjacency, breadcrumb/reset, verified contents/community navigation and Graphify status/view routes exist. | **Mostly composition/presentation after desktop reads.** The graph is a 320px card with details below plus the shell inspector; mockup is a canvas with connected-node sidebar. Selection adds a border/dimming, not mockup recenter/enlarge. Explicit zoom/fit controls are absent although Cytoscape supports them. Hardcoded canvas colors bypass theme tokens. Keep real DTO capabilities, including verified contents; the mockup's empty deeper-structure fixture is not authority to remove newer data. |
+| Structure | Real Cytoscape component, node selection, adjacency, breadcrumb/reset, verified contents/community navigation and Graphify status/view routes exist. | **Mostly composition/presentation after desktop reads.** The graph is a 320px card with details below plus the shell inspector; mockup is a canvas with connected-node sidebar. Selection adds a border/dimming, not mockup recenter/enlarge. Explicit zoom/fit controls are absent although Cytoscape supports them. Hardcoded canvas colors bypass theme tokens — premise re-verified against live source 2026-09-12: `GraphView.tsx:144,146,155,168,169` plus `graphify-model.ts:382-388`, ten literal hex values. **First obstacle is harness reach, not the fix:** the parity harness leaves `/api/graphify/view` unstubbed, so this canvas has never been drawn in any test. See the resume board. Keep real DTO capabilities, including verified contents; the mockup's empty deeper-structure fixture is not authority to remove newer data. |
 | Health | Page reads health and governance gates; service/runtime, policy posture and project binding are mapped with a local detail dialog. | **Incomplete aggregation, not wholly missing data.** Browser status, Graphify status and native IPC presence already have separate owners but Health does not consume them. DB latency, evidence watermark and worker last-observation facts shown by mockup lack a matching health field. Integrate existing bounded facts first; report genuinely absent measurements as unknown, never derive process health from a policy flag. |
 | Alerts / Attention | Scoped alerts route/persistence, severity/status filters, local search, queue ranking, source-group Map and selected detail exist. | **UI and typed-relation gap.** Detail is a permanent side column, not the mockup's dismissible overlay. Frontend DTO does not carry typed task/run, blocker, expected-evidence or next-action relationships. Backend additionally returns generic payload/correlation metadata; those are not proof of those semantics. Reuse exact canonical relationships only through a reviewed mapping; do not label generic detail text a blocker or draw causal edges from source counts. |
 | Checks / Acceptance | UI reads smoke files through summary/checklist routes, renders grouped gates and dialog, and separately exposes manual checklist edits. | **An existing better source is unwired.** `/api/lifecycle/workspace-projection` is mounted (`lifecycle-routes.ts:60`) and its PostgreSQL reader returns tasks, dependsOn, required criteria, verificationOwner, closureReason and candidateEvidenceRefs (`workspace-projection.ts:85`); no frontend caller exists. Use it for canonical checklist/map and preserve its open/candidate ceiling. Smoke files remain diagnostics/manual claims, not canonical acceptance. Full task→criterion→artifact edges still require explicit associations; do not invent joins. |
@@ -2155,6 +2155,66 @@ raising the retry budget would be a change justified by a story rather than by
 evidence — the exact pattern the eight-gap review caught twice before. The
 next occurrence should be captured with the engine's stderr retained, since the
 presence or absence of that one marker distinguishes the two candidate causes.
+
+### Resume board — where D0 stands at `c098450`, 2026-09-12
+
+Written for the next session to start from, so nothing below has to be
+re-derived by reading fifteen slice receipts.
+
+**Published:** `c098450` on `docs/tauri-host-direction` carries D0 slices 7–15.
+Full suite at that commit: 4932 tests, 4715 passing, 0 failures, 217 skipped,
+against a build stamped from those sources.
+
+**Closed inventory rows:** Shared shell and navigation (slices 7, 8);
+Details / Focus (slices 3, 13, 14, 15); Work identity and timeline (slice 4);
+Work evidence detail (slice 5); Checks canonical read (slice 6).
+
+**What that GREEN does and does not cover.** `shell-mockup-parity.browser.test.ts`
+drives the built `dist/` in Chromium against the mockup served same-origin. In
+that browser `isTauri()` is false, so `WorkPage.tsx:502` never mounts
+`HostSessionPane` and `desktopTransportAvailable()` returns false. This is a
+property of the harness, not of the product: in the packaged desktop the same
+call is true and both surfaces mount. So every native claim — start, input,
+readiness, resume, and the desktop read transport — is **untested here**, and no
+number of passing parity tests moves it. The packaged app is where that is
+proven, and it has not been run in this wave.
+
+**Blockers, each with its exact next action:**
+
+1. **Rust half of the desktop read allow-list — BLOCKED, not open work.**
+   `src-tauri/src/api_read.rs` is edited and shipped in `c098450` but has never
+   been compiled: this machine has no Rust toolchain at all (`rustup`, `rustc`
+   and `cargo` are absent; `~/.cargo/bin` does not exist) and no MSVC C++
+   toolchain (`vswhere` absent). The `link.exe` on PATH is Git's Unix `link`,
+   not a linker. Next action is an install, not a code change: either the VS
+   Build Tools "Desktop development with C++" workload plus `rustup`, or a
+   GNU-target `rustup` with mingw-w64. Until `cargo test --lib api_read` runs,
+   the desktop path for canonical Checks is OPEN. Do not record it as green on
+   the strength of the TypeScript half.
+
+2. **Structure canvas colours — open, premise verified, no RED written.**
+   `GraphView.tsx:144,146,155,168,169` and `graphify-model.ts:382-388` hold ten
+   literal hex values, so the graph does not follow the theme. Verified against
+   live source per the standing "verify audit premises" rule. A first attempt at
+   the harness fixture was reverted before `c098450` so the commit would carry
+   only proven-green state. The real obstacle is that `/api/graphify/view` is
+   unstubbed in the parity harness — it answers `{}`, so the canvas renders its
+   unavailable sentence and **no graph is ever drawn in any test**. Serve a small
+   live-graph fixture first; only then can RED be written at the rendered
+   boundary (same hex before and after a theme switch).
+
+3. **`cancelSession` flake — unreproduced, deliberately unfixed.** See the
+   section above for the mechanism hypothesis and what was ruled out. It has
+   never failed in isolation (4/4) and did not fail in the run behind
+   `c098450`. The next occurrence must be captured with the engine's stderr
+   retained: the presence or absence of `browser profile cleanup failed`
+   separates the two candidate causes. Raising the retry budget now would be a
+   fix justified by a story.
+
+**Not started, each for a stated reason:** Browser shared/split viewport (the
+plan itself requires a bounded same-target viewer/input contract to be reviewed
+first); native input/readiness/resume (blocked on the host adapter, see above);
+the remaining Evidence / Health / Alerts presentation rows in the D0 inventory.
 
 ### This wave
 
