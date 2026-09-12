@@ -416,15 +416,22 @@ test('the artifacts page selects on view and clears when the detail closes', () 
 });
 
 test('the work canvas builds its selection with the tested producer', () => {
-  const page = readSrc('pages', 'WorkPage.tsx');
-  assert.match(page, /lifecycleWorkSelection\(/, 'selection must be built by the tested producer');
-  assert.match(page, /useAuthStore\(\(s\) => s\.activeProject\)/,
+  // The work column became shell chrome, so selecting a row moved with it into
+  // the shared read. The rule did not move: whichever module turns a row into a
+  // selection must use the tested producer and bind the authoritative project.
+  const source = readSrc('lib', 'use-lifecycle-work.ts');
+  assert.match(source, /lifecycleWorkSelection\(/, 'selection must be built by the tested producer');
+  assert.match(source, /useAuthStore\(\(s\) => s\.activeProject\)/,
     'the selection must bind the authoritative project identity');
 });
 
 test('no producer page mutates lifecycle state to project a selection', () => {
   // Selection is a read path: no page may gain a write to publish one.
-  for (const parts of [['pages', 'graphify', 'index.tsx'], ['pages', 'artifacts', 'index.tsx'], ['pages', 'WorkPage.tsx']]) {
+  for (const parts of [['pages', 'graphify', 'index.tsx'], ['pages', 'artifacts', 'index.tsx'],
+    ['pages', 'WorkPage.tsx'],
+    // The shell's shared read projects the work selection now, so it is held
+    // to the same rule as the pages that project their own.
+    ['lib', 'use-lifecycle-work.ts']]) {
     const page = readSrc(...parts);
     const selectionCalls = page.match(/setSelection\([\s\S]{0,200}?\)/g) ?? [];
     for (const call of selectionCalls) {

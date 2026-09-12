@@ -19,7 +19,12 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
 import test, { describe } from 'node:test';
-import { describeShellPanels, type ShellPanelState } from './shell-design';
+import {
+  SHELL_SESSIONS_COLLAPSED_WIDTH,
+  describeShellPanels,
+  describeStageIdentity,
+  type ShellPanelState,
+} from './shell-design';
 
 const root = process.cwd();
 const readSrc = (...parts: string[]) => readFileSync(join(root, 'src', ...parts), 'utf8');
@@ -62,27 +67,38 @@ const SURFACES: readonly (readonly [route: string, ...file: string[]])[] = [
 ];
 
 describe('every route names itself', () => {
-  test('each surface source declares at least one h1', () => {
-    // Scope note: this is a source-text check, so it proves a heading is
-    // *written*, not that exactly one *renders*. Several of these pages spread
-    // h1s across mutually exclusive early-return branches, which source text
-    // cannot distinguish from two h1s in one branch — a real blind spot, not a
-    // theoretical one: adding a second h1 to a single branch leaves this test
-    // green. What is guarded here is the weaker but still load-bearing claim
-    // that no route ships with no heading at all, since the shell deleted the
-    // route header that used to supply one.
+  test('the shell supplies the heading, and no surface repeats it', () => {
+    // This premise changed. The shell used to have no route header, so each
+    // page had to supply its own heading. The approved mockup keeps ONE
+    // `.stage-head` above every surface, so the shell now names each section —
+    // and a page that also names it prints the identity twice on one screen.
     //
-    // The exactly-one-per-render property is covered by
-    // shell-runtime.browser.test.ts, which drives the built bundle in Chromium.
+    // Scope note, unchanged in kind: source text proves what is WRITTEN, not
+    // what renders. The exactly-one-per-render property is covered by
+    // shell-runtime.browser.test.ts and shell-mockup-parity.browser.test.ts,
+    // both of which drive the built bundle in Chromium.
     for (const [route, ...file] of SURFACES) {
       const count = (readSrc(...file).match(/<h1[\s>]/g) ?? []).length;
-      assert.ok(count >= 1, `${route} must own a semantic h1 — the shell has no route header to supply one`);
+      if (describeStageIdentity(route, 'nous') === null) {
+        // Work is the one surface the shell deliberately does not name: only
+        // that canvas knows WHICH work is open, and a generic section title
+        // would overwrite it. So it still owns its heading.
+        assert.ok(count >= 1, `${route} is not named by the shell, so it must name itself`);
+        continue;
+      }
+      assert.equal(count, 0, `${route} must not repeat the identity the shell's stage header renders`);
     }
+    const header = readSrc('components', 'layout', 'ShellStageHeader.tsx');
+    assert.match(header, /<h1 id="stage-identity"/, 'the shell owns the route heading');
   });
 
-  test('the shell supplies no route title of its own', () => {
+  test('the shell names sections from the design, not from a route-title catalog', () => {
+    // The deleted header carried its own title catalog. The identity is a
+    // projection of the approved mockup's own section names instead.
     assert.doesNotMatch(layout(), /getPageMeta|pageMeta/,
       'the route title catalog belongs to the deleted header');
+    assert.match(layout(), /describeStageIdentity/,
+      'the shell asks the contract what a section is called');
   });
 });
 
@@ -114,21 +130,33 @@ describe('collapse is not focus', () => {
     assert.equal(after.work.collapsed, true, 'focus must not clear the operator own collapse');
   });
 
-  test('the collapsed column stays on screen as a rail, so the way back is visible', () => {
+  test('focus removes the column outright, and names the way back', () => {
+    // This used to require the column to survive focus as a rail. The approved
+    // mockup is explicit that it does not: `.app[data-focus=on] .work-list
+    // {display:none}` — focus gives the canvas the whole width.
+    //
+    // The way back therefore cannot be the column itself, so it must be the
+    // focus control's own label. That is asserted here rather than dropped,
+    // and shell-mockup-parity.browser proves the round trip by clicking it.
     const focused = describeShellPanels({ ...base, focusMode: true });
-    assert.equal(focused.work.visible, true);
-    assert.ok(focused.work.width > 0, 'a collapsed work panel is a narrow rail, never a disappearance');
+    assert.equal(focused.work.visible, false, 'focus is the canvas alone');
+    assert.match(focused.focus.toggleLabel, /exit/i, 'focus names its own exit');
+
+    const normal = describeShellPanels(base);
+    assert.equal(normal.work.visible, true, 'outside focus the column is present');
   });
 
-  test('the compact strip offers no column collapse, but never hides the list', () => {
-    // Verified in the browser at 1023x768: below the compact width the work
-    // list is a strip above the canvas, so there is no column to collapse and
-    // the control is correctly absent. What must not happen is the list itself
-    // going away — it is the only route to other work.
-    const strip = describeShellPanels({ ...base, compact: true });
-    assert.equal(strip.work.visible, true, 'the work list survives the compact viewport');
-    assert.equal(strip.work.asStrip, true, 'it rides above the canvas instead of beside it');
-    assert.equal(strip.work.width, 0, 'a strip reserves no fixed column');
+  test('the compact rail offers no column collapse, but never hides the list', () => {
+    // The compact form is the mockup's 44px rail —
+    // `@media(max-width:900px){.work-list{width:44px}}` — not the strip the
+    // shell used to build. The width is the viewport's decision, so no
+    // collapse control is offered. What must still not happen is the list
+    // itself going away: it is the only route to other work.
+    const rail = describeShellPanels({ ...base, compact: true });
+    assert.equal(rail.work.visible, true, 'the work list survives the compact viewport');
+    assert.equal(rail.work.toggleable, false, 'the operator has no width to choose here');
+    assert.equal(rail.work.width, SHELL_SESSIONS_COLLAPSED_WIDTH,
+      'compact narrows the same column rather than restacking it');
   });
 
   test('focus and collapse carry distinct labels', () => {
@@ -158,7 +186,11 @@ describe('exactly one Focus action', () => {
       .filter((file) => /\.toggleFocus\b|setFocusMode\(\s*(?:!|true)/.test(readFileSync(file, 'utf8')))
       .map((file) => relative(join(root, 'src'), file).replace(/\\/g, '/'))
       .sort();
-    assert.deepEqual(owners, ['pages/graphify/index.tsx'],
+    // The shell is the owner now: it resolves focus once and hands each canvas
+    // the state and the toggle through the outlet context. Graphify used to
+    // read the store directly, which made a second owner of the same flag the
+    // moment the Work stage also needed it.
+    assert.deepEqual(owners, ['components/layout/Layout.tsx'],
       'exactly one component may toggle shell focus');
   });
 
@@ -174,7 +206,7 @@ describe('exactly one Focus action', () => {
   test('leaving the route drops focus, so it never follows the operator', () => {
     const source = layout();
     assert.match(source, /setFocusMode\(false\)/, 'focus is released on navigation');
-    assert.match(source, /\[location\.pathname[^\]]*setFocusMode\]/,
+    assert.match(source, /\[location\.pathname[^\]]*setFocusMode[^\]]*\]/,
       'the release is keyed on the route and project identity');
   });
 });

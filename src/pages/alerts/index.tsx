@@ -101,10 +101,10 @@ export function AlertsPage() {
           >
             <MaterialSymbol name="notifications" size={19} />
           </span>
-          <div className="min-w-0">
-            <h1 className="text-base font-semibold text-foreground">Attention</h1>
-            <p className="mt-1 text-sm text-muted-foreground">{description}</p>
-          </div>
+          {/* The shell's stage header names this section ("Attention queue"),
+              so the page heading repeated it. The description states what the
+              queue currently holds, which the title cannot. */}
+          <p className="min-w-0 text-sm text-muted-foreground">{description}</p>
         </div>
       </header>
 

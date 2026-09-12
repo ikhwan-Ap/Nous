@@ -61,7 +61,6 @@ export function SessionPanel({
   loading,
   unavailable,
   truncated = false,
-  compact = false,
   panel,
   onToggleCollapsed,
 }: {
@@ -73,24 +72,27 @@ export function SessionPanel({
   unavailable: boolean;
   /** True when more work exists than this window carries. */
   truncated?: boolean;
-  /** Narrow viewport: the list becomes a strip above the canvas, not a column. */
-  compact?: boolean;
   /** Resolved by the shell contract; absent means the panel is always expanded. */
   panel?: PanelDescription;
   onToggleCollapsed?: () => void;
 }) {
   const empty = !loading && !unavailable && groups.now.length === 0 && groups.earlier.length === 0;
-  const collapsed = Boolean(panel?.collapsed) && !compact;
+  // Compact is not a second layout: the mockup narrows this same column to a
+  // 44px rail (`@media(max-width:900px){.work-list{width:44px}}`), which is the
+  // collapsed state the shell already resolves. So the panel reads one flag.
+  const collapsed = Boolean(panel?.collapsed);
   const toggleLabel = panel?.toggleLabel ?? 'Collapse work list';
   const toggle = onToggleCollapsed && (
     <button
       type="button"
       onClick={onToggleCollapsed}
       aria-expanded={!collapsed}
-      // The compact branch renders a strip, not #work-list. Pointing at a
-      // region that branch never mounts would announce a control over
-      // nothing, so the reference is omitted exactly where the target is.
-      aria-controls={compact ? undefined : 'work-list'}
+      // The list region is always `#work-list`, expanded or railed, so this
+      // control can always name what it expands. It used to be omitted at
+      // compact widths because that branch rendered a strip with no such
+      // region — announcing a control over nothing. Compact is the same
+      // column now, so the reference is unconditional.
+      aria-controls="work-list"
       aria-label={toggleLabel}
       title={toggleLabel}
       className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -100,42 +102,6 @@ export function SessionPanel({
         : <PanelLeftClose aria-hidden="true" className="h-4 w-4" />}
     </button>
   );
-
-  if (compact) {
-    // Open work first — at this width only a few rows fit, and finished work is
-    // the part that can wait.
-    const visible = [...groups.now, ...groups.earlier];
-    return (
-      <div className="border-b border-border bg-muted/30">
-        <div className="flex items-center gap-2 px-4 pb-1 pt-3">
-          <span className="truncate text-[13px] font-medium text-muted-foreground">{workspaceLabel}</span>
-          {loading && <span className="text-xs text-muted-foreground">loading…</span>}
-          {unavailable && <span className="text-xs text-muted-foreground">unavailable</span>}
-          {empty && <span className="text-xs text-muted-foreground">no work yet</span>}
-        </div>
-        <div className="flex gap-2 overflow-x-auto px-4 pb-3 scrollbar-thin">
-          {visible.map((entry) => {
-            const status = describeLifecycleWorkStatus(entry);
-            const selected = entry.id === selectedId;
-            return (
-              <button
-                key={entry.id}
-                type="button"
-                onClick={() => onSelect(entry)}
-                aria-current={selected ? 'true' : undefined}
-                className={`flex max-w-[240px] flex-none items-center gap-2 rounded-[var(--radius)] border px-3 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                  selected ? 'border-primary/40 bg-accent/60' : 'border-border hover:bg-muted/60'
-                }`}
-              >
-                <span aria-hidden="true" className={`h-1.5 w-1.5 flex-none rounded-full ${TONE_DOT[status.tone]}`} />
-                <span className="truncate text-xs text-foreground">{rowTitle(entry)}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }
 
   if (collapsed) {
     // A rail, not a disappearance: every open item keeps a reachable target,

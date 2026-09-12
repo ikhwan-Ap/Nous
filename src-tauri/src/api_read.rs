@@ -24,10 +24,19 @@
 /// Exact paths, deliberately. A prefix match on `/api/project` would also admit
 /// `/api/project/switch`, turning a read into the power to re-scope the
 /// operator's active project. Every entry here must be a GET that only reads.
-const DESKTOP_READ_PATHS: [&str; 4] = [
+const DESKTOP_READ_PATHS: [&str; 5] = [
     "/api/project",
     "/api/session",
     "/api/lifecycle/recent-work",
+    // The canonical acceptance projection. Without it the packaged desktop
+    // cannot read what the lifecycle model records as accepted, so the Checks
+    // page is left with smoke diagnostics and hand-edited operator claims.
+    //
+    // It earns its place by carrying the same guards as recent-work, not by
+    // being useful: GET only, a validated project slug, a known-project check,
+    // and a 403 unless the slug matches the active project. One exact bounded
+    // read — never a family, never a prefix, never a proxy.
+    "/api/lifecycle/workspace-projection",
     "/api/host-control/admission-status",
 ];
 
@@ -102,9 +111,26 @@ mod tests {
             "/api/lifecycle",
             "",
             "/",
+            // The canonical acceptance read is exact too. A prefix match on
+            // `/api/lifecycle` would admit every route beneath it.
+            "/api/lifecycle/workspace-projections",
+            "/api/lifecycle/workspace-projection/",
+            "/api/lifecycle/workspace",
         ] {
             assert!(!is_desktop_read_path(path), "{path}");
         }
+    }
+
+    #[test]
+    fn the_canonical_acceptance_read_is_admitted() {
+        // Without it the packaged desktop cannot read what the lifecycle model
+        // records as accepted: the Checks page falls back to smoke diagnostics
+        // and hand-edited operator claims. It carries the same guards as
+        // recent-work — GET, validated slug, active-project match.
+        assert!(is_desktop_read_path("/api/lifecycle/workspace-projection"));
+        assert!(is_desktop_read_path(
+            "/api/lifecycle/workspace-projection?projectSlug=nous"
+        ));
     }
 
     #[test]

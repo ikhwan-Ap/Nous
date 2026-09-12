@@ -248,5 +248,13 @@ export function lifecycleWorkSelection(
     kind: 'Work',
     id: entry.id,
     rows: detail.rows,
+    // The bounded pointers this same read already carried. The panel used to
+    // take `id` — a lifecycle EVENT id — and ask the browser-task evidence
+    // route about it, which is the wrong owner asked about the wrong identity.
+    evidence: detail.evidence.map((pointer) => ({
+      uri: pointer.uri,
+      trust: pointer.trust,
+      freshness: pointer.freshness,
+    })),
   };
 }

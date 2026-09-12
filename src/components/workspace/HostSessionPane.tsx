@@ -1,9 +1,10 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Keyboard, Play, Square, X, type LucideIcon } from 'lucide-react';
+import { Loader, Play, Square, X, type LucideIcon } from 'lucide-react';
 import {
-  describeControls, describeSession, emptySession,
+  describeControls, describePrimaryControl, describeSession, emptySession,
   type ControlAvailability, type ControlName, type HostIdentity, type HostSession,
+  type PrimaryAction,
 } from '@/lib/host-session';
 import { useHostSession } from '@/lib/use-host-session';
 import { displayableOutput } from '@/lib/terminal-text';
@@ -42,18 +43,22 @@ import { fetchWithAuth, withProjectSlug } from '@/lib/api';
 const UNBOUND: HostIdentity = { projectId: '', sessionId: '', executionId: '' };
 const UNBOUND_EPOCH = '';
 
-const CONTROL_ORDER: ControlName[] = ['start', 'input', 'interrupt', 'close'];
 const CONTROL_LABEL: Record<ControlName, string> = {
   start: 'Start', input: 'Input', interrupt: 'Interrupt', close: 'Close',
 };
 /**
  * The approved mockup renders every stage action as an icon button carrying its
  * accessible name — it contains no "Start"/"Stop"/"Resume" text at all. The
- * label above stays the accessible name; the glyph is decorative.
+ * accessible name carries the meaning; the glyph is decorative.
+ *
+ * One icon per state of the single primary control, not one per operation:
+ * `start` and `interrupt` are the two directions of the same control, and
+ * `none` is the waiting state while a requested close has not been observed.
  */
-const CONTROL_ICON: Record<ControlName, LucideIcon> = {
-  start: Play, input: Keyboard, interrupt: Square, close: X,
+const PRIMARY_ICON: Record<PrimaryAction, LucideIcon> = {
+  start: Play, interrupt: Square, none: Loader,
 };
+const CloseIcon = X;
 
 /**
  * Binds the pane to the execution the server admitted — and to nothing else.
@@ -173,9 +178,18 @@ export function HostSessionPaneView({
   // wrong cause: describeControls already distinguishes an absent host from
   // unadmitted work from a missing bridge, and only one of those is something
   // the user can act on.
-  const controls = describeControls({
-    hostPresent, admitted, startCapable, session: session ?? emptySession(UNBOUND, UNBOUND_EPOCH),
-  });
+  const resolved = session ?? emptySession(UNBOUND, UNBOUND_EPOCH);
+  const controls = describeControls({ hostPresent, admitted, startCapable, session: resolved });
+  // The one control the operator can act on right now, and the one reason if
+  // they cannot. A projection of the same availabilities above, not a second
+  // authority over them.
+  const primary = describePrimaryControl({ hostPresent, admitted, startCapable, session: resolved });
+  const PrimaryIcon = PRIMARY_ICON[primary.action];
+  // `none` is a state, not an operation: while the session is closing there is
+  // no next legal action to send. Narrowing here rather than inside the handler
+  // is what keeps the send seam typed to operations the host actually accepts,
+  // so an unsendable state can never reach it.
+  const primaryOperation: SendableControl | null = primary.action === 'none' ? null : primary.action;
 
   return (
     <section aria-label="Live host output" className="flex min-h-0 flex-col gap-2">
@@ -220,39 +234,49 @@ export function HostSessionPaneView({
           })
         )}
       </ol>
-      <div aria-label="Host controls" className="flex flex-wrap items-start gap-2">
-        {CONTROL_ORDER.map((name) => {
-          const Icon = CONTROL_ICON[name];
-          // A hint on an ENABLED control describes the action, not a refusal;
-          // only a refused control gets the visible reason the mockup requires.
-          const reason = controls[name].enabled ? undefined : controls[name].hint;
-          const reasonId = `host-control-reason-${name}`;
-          return (
-            <div key={name} className="flex min-w-0 flex-col gap-0.5">
-              <button
-                type="button"
-                disabled={!controls[name].enabled}
-                title={controls[name].hint}
-                aria-label={CONTROL_LABEL[name]}
-                aria-describedby={reason ? reasonId : undefined}
-                // `input` needs text this pane does not collect yet, so it renders
-                // its availability and sends nothing. The rest go to the host
-                // through the same availability the button already shows.
-                onClick={name === 'input' || !onControl
-                  ? undefined
-                  : () => { void sendControl(name, controls, session, onControl); }}
-                className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <Icon aria-hidden="true" className="h-4 w-4" />
-              </button>
-              {reason && (
-                <span id={reasonId} className="max-w-[13rem] text-[10px] leading-snug text-muted-foreground/80">
-                  {reason}
-                </span>
-              )}
-            </div>
-          );
-        })}
+      {/* One stateful control, plus Close.
+          Start and stop are one direction, so they share one button whose icon
+          and name change with the state. Input is not here at all: input is the
+          composer field and the Enter key. Close stays separate because ending
+          the process is genuinely not the same act as stopping a turn. */}
+      <div aria-label="Host controls" className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={!primary.enabled}
+          title={primary.hint}
+          aria-label={primary.label}
+          aria-describedby={primary.refusal ? 'host-control-reason' : undefined}
+          onClick={!primaryOperation || !onControl
+            ? undefined
+            : () => { void sendControl(primaryOperation, controls, session, onControl); }}
+          className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <PrimaryIcon aria-hidden="true" className="h-4 w-4" />
+        </button>
+        {/* Close carries its meaning in its tooltip only. A second visible
+            reason here is what made the pane print four sentences at once. */}
+        <button
+          type="button"
+          disabled={!controls.close.enabled}
+          title={controls.close.hint}
+          aria-label={CONTROL_LABEL.close}
+          onClick={!onControl
+            ? undefined
+            : () => { void sendControl('close', controls, session, onControl); }}
+          className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <CloseIcon aria-hidden="true" className="h-4 w-4" />
+        </button>
+        {/* The one reason, for the one control that is refused. */}
+        {primary.refusal && (
+          <span
+            id="host-control-reason"
+            data-host-refusal
+            className="min-w-0 flex-1 text-[10px] leading-snug text-muted-foreground/80"
+          >
+            {primary.refusal}
+          </span>
+        )}
       </div>
     </section>
   );

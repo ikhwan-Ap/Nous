@@ -29,7 +29,11 @@ test('a refused Start is visible without claiming a launched process', () => {
   const html = markup(true, refused.session, { admitted: true, startCapable: true });
   assert.match(html, /Control refused: context_incomplete/);
   assert.match(html, /No session is running/);
-  assert.equal((html.match(/disabled=""/g) ?? []).length, 3);
+  // A refusal did not start anything, so nothing is owned: Close refuses.
+  // Start stays offered — the operator may try again once the cause is fixed,
+  // and the pane must not treat one refusal as a permanent verdict.
+  assert.equal((html.match(/disabled=""/g) ?? []).length, 1);
+  assert.match(html, /aria-label="Start"/);
   for (const changed of [{ hostEpoch: 'other' }, { identity: { ...identity, executionId: 'other' } },
     { contractVersion: 'wrong' }, { reason: '<script>private detail</script>' }]) {
     assert.equal(hostSessionReducer(bound, { type: 'response', response: { ...response, ...changed } }), bound);
@@ -82,19 +86,83 @@ test('idempotent host answers are visible without inventing readiness or exit', 
 
 test('unbound desktop controls never offer a process action', () => {
   // With nothing bound there is no process, so no control may describe acting
-  // on one. Why the controls refuse is asserted separately, below.
+  // on one. Why the control refuses is asserted separately, below.
   const html = markup(true);
-  assert.equal((html.match(/<button\b/g) ?? []).length, 4);
-  assert.equal((html.match(/disabled=""/g) ?? []).length, 4);
   assert.doesNotMatch(html, /End the owned CLI process|Interrupt requests do not/);
-  // Why they refuse is stated on the surface; the pane no longer repeats the
+  // Why it refuses is stated on the surface; the pane no longer repeats the
   // composer's "not connected" as a third copy of the same fact.
   assert.match(html, /has not admitted this work/);
 });
 
-test('missing host is explained on every disabled control', () => {
+/**
+ * The PM rejected the four-button row on design grounds, not wording grounds.
+ *
+ * Start and stop are one direction, so they are ONE control whose icon changes
+ * with the state — not buttons sitting next to each other waiting their turn.
+ * "Input" is not a control at all: input is the composer field and the Enter
+ * key, which the Work composer now owns. And a surface that prints four
+ * reasons at once cannot be acted on, so exactly one is stated.
+ *
+ * Close survives as a second control because it is genuinely a different act:
+ * stopping a turn is not ending the process. Pause/Resume is deliberately NOT
+ * drawn — native resume still answers `resume_unavailable`, and drawing an
+ * icon would not make it exist.
+ */
+test('the host offers one stateful control, not a row of four', () => {
+  const html = markup(true, null, { admitted: true, startCapable: true });
+  const buttons = (html.match(/<button\b/g) ?? []).length;
+  assert.ok(buttons <= 2, `the pane renders one primary control plus Close, got ${buttons}`);
+  assert.equal(html.includes('aria-label="Input"'), false,
+    'Input is the composer and the Enter key, not a button');
+});
+
+test('exactly one reason is stated, never a stack of them', () => {
+  // Measured from the packaged desktop, the pane read: "Nous is not connected
+  // to a host right now. Nous has not admitted this work… The session is not
+  // ready for input. No session is owned. No session is owned."
+  for (const over of [{}, { admitted: true }, { admitted: true, startCapable: true }]) {
+    const html = markup(false, null, over);
+    const reasons = (html.match(/data-host-refusal/g) ?? []).length;
+    assert.equal(reasons, 1, `one refusal is rendered, got ${reasons} for ${JSON.stringify(over)}`);
+  }
+});
+
+test('missing host is explained once, on the control that refuses', () => {
   const html = markup(false);
-  assert.equal(html.split(`title="${NO_HOST}"`).length - 1, 4);
+  // What the PM rejected was the stack of visible sentences, so that is what
+  // is counted: the reason appears once as rendered text. Per-control tooltips
+  // are affordance text on the control the pointer is over, not a stack.
+  const visible = html.match(/data-host-refusal[^>]*>([^<]*)</);
+  assert.ok(visible, 'the refusal is rendered as text, not only as a tooltip');
+  assert.equal(visible[1], NO_HOST);
+  assert.equal((html.match(/data-host-refusal/g) ?? []).length, 1,
+    'the reason belongs to the one control, not repeated across four');
+});
+
+test('the primary control names the single next legal action', () => {
+  // Nothing owned and admitted → Start. Running → Stop. The icon and the
+  // accessible name move together, so the control is readable without its
+  // tooltip.
+  const idle = markup(true, null, { admitted: true, startCapable: true });
+  assert.match(idle, /aria-label="Start"/);
+  assert.doesNotMatch(idle, /aria-label="Stop"/);
+
+  const bound = hostSessionReducer({ session: null, hostPresent: true, hostEpoch: epoch },
+    { type: 'bind', identity, hostEpoch: epoch });
+  const running = hostSessionReducer(bound, { type: 'response', response: {
+    contractVersion: 'nous_local_host/v1', requestId: 'go', hostEpoch: epoch,
+    identity, status: 'accepted' as const, phase: 'launch_requested',
+  } });
+  // `payload`, which is the field the reducer reads. Written as `event` this
+  // action carried nothing, so the ready event never reached the reducer and
+  // the assertion below was being met by the pre-ready state instead.
+  const live = hostSessionReducer(running, { type: 'event', payload: {
+    contractVersion: 'nous_local_host/v1', hostEpoch: epoch, identity,
+    kind: 'ready', detail: 'cli_ready', sequence: 1,
+  } });
+  const html = markup(true, live.session, { admitted: true, startCapable: true });
+  assert.match(html, /aria-label="Stop"/, 'a running turn offers stop, not start');
+  assert.doesNotMatch(html, /aria-label="Start"/);
 });
 
 test('an unconfirmed interrupt is stated in the rendered pane', () => {
@@ -150,17 +218,23 @@ test('an unadmitted pane says so, rather than blaming an unwired build', () => {
 test('every control stays disabled while nothing is admitted', () => {
   // The reason text changes; the refusal does not.
   const html = markup(true);
-  assert.equal((html.match(/<button\b/g) ?? []).length, 4);
-  assert.equal((html.match(/disabled=""/g) ?? []).length, 4);
+  assert.equal((html.match(/<button\b/g) ?? []).length, 2);
+  assert.equal((html.match(/disabled=""/g) ?? []).length, 2);
 });
 
-test('an owned running session offers interrupt and close, never start', () => {
+test('an owned running session offers stop and close, never start', () => {
   // Proves the pane projects real availability rather than one blanket state:
-  // a session already owned must not offer to start a second one.
+  // a session already owned must not offer to start a second one. The old
+  // surface expressed that as a disabled Start reading "A session is already
+  // owned." — a button explaining why it is not the button you want. The one
+  // stateful control simply becomes Stop instead.
   const session: HostSession = { ...emptySession(identity, epoch), phase: 'running' };
   const html = markup(true, session, { admitted: true, startCapable: true });
-  assert.equal((html.match(/disabled=""/g) ?? []).length, 1, 'only start stays refused');
-  assert.match(html, /A session is already owned\./);
+  assert.equal((html.match(/disabled=""/g) ?? []).length, 0, 'both acts are available');
+  assert.match(html, /aria-label="Stop"/);
+  assert.doesNotMatch(html, /aria-label="Start"/, 'no second session may be offered');
+  assert.equal(html.includes('A session is already owned.'), false,
+    'the state is shown by the control, not explained in prose');
 });
 
 test('the interrupt control never promises the turn stopped', () => {
@@ -245,8 +319,8 @@ test('an idle pane does not repeat what the composer already said', () => {
   const html = markup(true);
   assert.doesNotMatch(html, /No session is bound\./);
   assert.doesNotMatch(html, /No output yet\./);
-  // The controls and the reason they are refused still reach the user.
-  assert.equal((html.match(/<button\b/g) ?? []).length, 4);
+  // The controls and the one reason they are refused still reach the user.
+  assert.equal((html.match(/<button\b/g) ?? []).length, 2);
   assert.match(html, /has not admitted this work/);
 });
 
@@ -283,15 +357,19 @@ test('controls are icon buttons, as the approved mockup renders every stage acti
   const session: HostSession = { ...emptySession(identity, epoch), phase: 'running' };
   const html = markup(true, session, { admitted: true, startCapable: true });
   const controlRow = html.slice(html.indexOf('aria-label="Host controls"'));
-  assert.equal((controlRow.match(/<svg\b/g) ?? []).length, 4,
+  assert.equal((controlRow.match(/<svg\b/g) ?? []).length, 2,
     'each control carries its own icon');
   // The accessible name stays on the button; the glyph is decorative.
-  assert.equal((controlRow.match(/aria-hidden="true"/g) ?? []).length, 4);
-  for (const label of ['Start', 'Input', 'Interrupt', 'Close']) {
+  assert.equal((controlRow.match(/aria-hidden="true"/g) ?? []).length, 2);
+  // On a running session the one stateful control reads Stop. Input is gone
+  // entirely: it was never a control, it is the composer and the Enter key.
+  for (const label of ['Stop', 'Close']) {
     assert.match(controlRow, new RegExp(`aria-label="${label}"`));
     assert.doesNotMatch(controlRow, new RegExp(`>${label}</button>`),
       `${label} must not render as button text`);
   }
+  assert.equal(controlRow.includes('aria-label="Input"'), false,
+    'Input is not a host control');
 });
 
 test('a disabled control states its reason on the surface, not only in a tooltip', () => {
@@ -301,20 +379,25 @@ test('a disabled control states its reason on the surface, not only in a tooltip
   // attribute is invisible to touch, to screen readers on some paths, and to
   // anyone who does not hover — which is the silence this pane exists to end.
   const html = markup(true, null, { admitted: true, startCapable: false });
-  assert.match(html, /aria-describedby="host-control-reason-start"/);
+  assert.match(html, /aria-describedby="host-control-reason"/);
   assert.match(html,
-    /id="host-control-reason-start"[^>]*>The desktop admission bridge is not connected yet\./);
+    /id="host-control-reason"[^>]*>The desktop admission bridge is not connected yet\./);
 });
 
 test('an enabled control claims no refusal reason', () => {
   // describeControls gives close a hint even when enabled ("End the owned CLI
   // process."). That is a description of the action, not a reason it is refused,
   // so it must not be wired as the disabled explanation.
+  // On a running session both acts are available, so the pane states no
+  // reason at all — an enabled surface has nothing to excuse.
   const session: HostSession = { ...emptySession(identity, epoch), phase: 'running' };
   const html = markup(true, session, { admitted: true, startCapable: true });
-  assert.doesNotMatch(html, /aria-describedby="host-control-reason-close"/);
-  assert.match(html, /aria-describedby="host-control-reason-start"/);
-  assert.match(html, /id="host-control-reason-start"[^>]*>A session is already owned\./);
+  assert.doesNotMatch(html, /aria-describedby="host-control-reason"/);
+  assert.equal((html.match(/data-host-refusal/g) ?? []).length, 0,
+    'an enabled surface has nothing to excuse');
+  // Close's hint stays where an action description belongs — its tooltip —
+  // and is never promoted to the rendered refusal slot.
+  assert.match(html, /title="End the owned CLI process\."/);
 });
 
 test('the CLI startup banner is not put in front of the user', () => {
@@ -360,9 +443,10 @@ test('bound output stays escaped with explicit loss and controls remain disabled
   ] };
   const html = markup(true, session);
   // Admission gates starting, not driving: a process this pane already owns
-  // stays interruptible, closable, and writable, or the user cannot control
-  // what is theirs. Only start is refused — one session is already owned.
-  assert.equal((html.match(/disabled=""/g) ?? []).length, 1);
+  // stays stoppable and closable, or the user cannot control what is theirs.
+  // With a session owned there is no start to refuse, so nothing is disabled.
+  assert.equal((html.match(/disabled=""/g) ?? []).length, 0);
+  assert.match(html, /aria-label="Stop"/);
   assert.match(html, /End the owned CLI process\./);
   assert.doesNotMatch(html, /<img\b/);
   assert.match(html, /&lt;img/);

@@ -27,6 +27,15 @@ const root = process.cwd();
 const readSrc = (...parts: string[]) => readFileSync(join(root, 'src', ...parts), 'utf8');
 
 const workCanvas = () => readSrc('pages', 'WorkPage.tsx');
+/**
+ * The module that now OWNS the lifecycle read.
+ *
+ * The work column became shell chrome, so the read moved to one shared hook
+ * that the column and this canvas both consume. The rules about that read —
+ * project-scoped cache key, bounded limit — did not move: they are asserted
+ * against whichever module issues the request, which is this one.
+ */
+const workRead = () => readSrc('lib', 'use-lifecycle-work.ts');
 
 describe('one semantic activity log owns the canvas scroll', () => {
   test('the log is a labelled live region, not an anonymous div', () => {
@@ -106,9 +115,15 @@ describe('the log belongs to one selection and does not re-announce another’s 
   });
 
   test('the lifecycle read stays scoped to the project it renders', () => {
-    const source = workCanvas();
-    assert.match(source, /queryKey:\s*\[['"]lifecycle-work['"],\s*activeProject\]/,
+    assert.match(workRead(), /queryKey:\s*\[['"]lifecycle-work['"],\s*activeProject\]/,
       'a remount must not widen the cache key across projects');
+    // And the canvas must not have kept a second read of its own: two readers
+    // means two parse results and a column that can disagree with the canvas
+    // standing beside it.
+    // Matched on the REQUEST, not on prose: the canvas header still names the
+    // contract it renders, and documenting a route is not issuing it.
+    assert.doesNotMatch(workCanvas(), /queryKey:\s*\[['"]lifecycle-work['"]/,
+      'the canvas consumes the shared read; it must not issue its own');
   });
 });
 
@@ -159,7 +174,7 @@ describe('the surface renders the ordered window, not the raw payload', () => {
   });
 
   test('the request still asks for no more than the rendered bound', () => {
-    assert.match(workCanvas(), /limit=\$\{LIFECYCLE_WORK_MAX_ENTRIES\}/);
+    assert.match(workRead(), /limit=\$\{LIFECYCLE_WORK_MAX_ENTRIES\}/);
   });
 });
 
@@ -279,7 +294,10 @@ describe('disabled copy is truthful and promises nothing', () => {
 
   test('the model hint itself makes no forward-looking promise', () => {
     assert.doesNotMatch(HOST_NOT_CONNECTED, /will|soon|yet|once/i);
-    assert.equal(describeComposer().enabled, false);
+    // The draft is always writable; what is refused is delivery, and that
+    // refusal is the single sentence above.
+    assert.equal(describeComposer().canSend, false);
+    assert.equal(describeComposer({ draft: 'x' }).refusal, HOST_NOT_CONNECTED);
   });
 
   test('the disabled control is announced, not merely greyed', () => {
@@ -294,13 +312,23 @@ describe('the header mode slot is consumed, not redesigned', () => {
   test('the canvas takes shell state through the existing outlet props', () => {
     const source = workCanvas();
     assert.match(source, /useOutletContext/, 'shell state arrives through the existing seam');
-    assert.match(source, /compact/);
+    // Details and Focus are shell state the canvas both shows and changes.
+    assert.match(source, /details/, 'the Details control reads shell state');
+    assert.match(source, /onToggleFocus/, 'the Focus control changes shell state');
     assert.doesNotMatch(source, /from '@\/components\/layout\/(?:Header|Sidebar)'/,
       'the canvas must not import or redesign shell chrome');
+    // The work column is chrome now, so the canvas must not render a second
+    // one. One marker on screen is what keeps the parity suite's width
+    // measurement unambiguous.
+    assert.doesNotMatch(source, /data-shell-work|<SessionPanel/,
+      'the work column belongs to the shell; the canvas must not draw its own');
   });
 
   test('the canvas measures no viewport of its own', () => {
-    assert.doesNotMatch(workCanvas(), /window\.(?:innerWidth|matchMedia)|resize/,
+    // The bare word `resize` also matched the composer's `resize-none` class,
+    // which is a CSS property, not a measurement. Matching the listener name
+    // as a quoted string keeps the real rule and drops the false positive.
+    assert.doesNotMatch(workCanvas(), /window\.(?:innerWidth|matchMedia)|['"]resize['"]/,
       'the shell owns width; a second measurement would disagree');
   });
 });

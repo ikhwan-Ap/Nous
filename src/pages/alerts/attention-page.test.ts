@@ -37,10 +37,28 @@ const PAGES: [string, string][] = [
 // Heading before skeleton
 // ---------------------------------------------------------------------------
 
-test('every operator page owns exactly one h1', () => {
+test('the route is named once, and the shell owns that name', () => {
+  // The rule was: every operator page owns exactly one <h1>, so the route is
+  // never an unnamed grey block. The shell now renders the section identity
+  // itself, unconditionally, in its stage header — so a page that kept its own
+  // <h1> printed the identity TWICE on one screen.
+  //
+  // The guarantee is unchanged and moved to its new owner: exactly one <h1>
+  // per rendered route, present whatever the page's query is doing. The
+  // rendered check lives in `shell-mockup-parity.browser.test.ts`; this pins
+  // the structure that makes it possible.
   for (const [name, source] of PAGES) {
-    assert.equal((source.match(/<h1[\s>]/g) ?? []).length, 1, `${name} must own exactly one <h1>`);
+    assert.equal((source.match(/<h1[\s>]/g) ?? []).length, 0,
+      `${name} must not repeat the section identity the shell already renders`);
   }
+  const header = read('components', 'layout', 'ShellStageHeader.tsx');
+  // Counted as ELEMENTS, not as text: the comment above the heading explains
+  // why it moved here and mentions the tag, which a bare `<h1` count reads as
+  // a second heading.
+  assert.equal((header.match(/<\/h1>/g) ?? []).length, 1,
+    'the shell stage header owns the route heading');
+  assert.match(header, /<h1 id="stage-identity"/,
+    'the heading is the stage identity itself, not a second element beside it');
 });
 
 test('no page returns a bare loading skeleton before its heading', () => {

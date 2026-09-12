@@ -52,7 +52,16 @@ import {
 
 const root = process.cwd();
 const readSrc = (...parts: string[]) => readFileSync(join(root, 'src', ...parts), 'utf8');
-const workCanvas = () => readSrc('pages', 'WorkPage.tsx');
+/**
+ * The Work surface as it is actually composed.
+ *
+ * The work column became shell chrome in the mockup re-slice, so the lifecycle
+ * read moved out of the page and into the one hook the column and the canvas
+ * share. Both files are read together here: every rule below still binds the
+ * surface as a whole, and reading both keeps each `doesNotMatch` covering MORE
+ * source than before rather than less.
+ */
+const workCanvas = () => `${readSrc('pages', 'WorkPage.tsx')}\n${readSrc('lib', 'use-lifecycle-work.ts')}`;
 
 const NOW = new Date('2026-08-25T12:00:00.000Z');
 const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
@@ -675,15 +684,20 @@ describe('the surface stays bounded, read-only and honest about the host', () =>
     // docs/design/mockups/nous-product-workspace.html renders the composer as
     // `<form class="composer" aria-label="Work composer">` wrapping an inner
     // element, a screen-reader label reading "Continue this work", and a send
-    // affordance marked aria-hidden. The canvas had a bare div, the copy "Say
-    // something", and no send affordance at all — a different surface, not a
-    // styling difference.
+    // affordance. The canvas had a bare div, the copy "Say something", and no
+    // send affordance at all — a different surface, not a styling difference.
+    //
+    // The send affordance used to be a decorative `composer-send` span next to
+    // a disabled field. It is now a real submit control with an accessible
+    // name, which is what the PM asked for: one action, reached by this
+    // control or by Enter.
     const source = workCanvas();
     assert.match(source, /aria-label="Work composer"/, 'the composer names itself as the mockup does');
     assert.match(source, /<form/, 'the mockup composer is a form, not a bare div');
     assert.match(source, /Continue this work/, 'the mockup label copy');
     assert.equal(source.includes('Say something'), false, 'the invented copy is gone');
-    assert.match(source, /composer-send/, 'the mockup shows a send affordance');
+    assert.match(source, /type="submit"/, 'the mockup shows a send affordance');
+    assert.match(source, /composer\.sendLabel/, 'and the send affordance carries an accessible name');
   });
 
   test('the composer states its reason once, not stacked under itself', () => {
@@ -774,21 +788,31 @@ describe('the surface stays bounded, read-only and honest about the host', () =>
     const source = workCanvas();
     const headerAt = source.indexOf('aria-label="Stage actions"');
     assert.notEqual(headerAt, -1, 'the action group names itself as the mockup does');
-    const actions = source.slice(headerAt, headerAt + 3000);
-    for (const label of ['Browser', 'Details', 'Focus canvas']) {
-      assert.match(actions, new RegExp(`aria-label="${label}"`), `${label} is offered`);
-    }
+    const actions = source.slice(headerAt, headerAt + 4000);
+    assert.match(actions, /aria-label="Browser"/, 'Browser is offered');
+    // Details and Focus name the action they will perform, which is why each
+    // carries two names rather than one fixed label. The mockup does the same:
+    // its own toggles swap between "Open Details"/"Close Details" and
+    // "Focus canvas"/"Exit focus".
+    assert.match(actions, /'Close Details' : 'Open Details'/, 'Details names its next action');
+    assert.match(actions, /'Exit focus' : 'Focus canvas'/, 'Focus names its next action');
     assert.doesNotMatch(actions, />Details</, 'Details must not render as button text');
   });
 
-  test('a stage action that does nothing yet says so instead of lying', () => {
-    // A control that renders enabled but is wired to nothing is the same
-    // silence the pane work exists to end: the user presses it and the product
-    // simply does not answer. Any header action without a behaviour must be
-    // disabled and carry its reason as text the surface states.
+  test('a stage action is wired to shell state rather than explaining itself', () => {
+    // This previously required a standing `#stage-action-reason` paragraph,
+    // because Details and Focus were disabled and had to say why. The PM
+    // rejected that surface: routine explanatory prose does not belong on the
+    // main canvas. The honest fix was to WIRE the controls, so the rule now is
+    // that each one carries a real handler and the paragraph is gone.
     const source = workCanvas();
-    assert.match(source, /id="stage-action-reason"/,
-      'an unavailable stage action states its reason on the surface');
+    assert.equal(source.includes('id="stage-action-reason"'), false,
+      'the standing reason paragraph is removed, not relocated');
+    assert.match(source, /onClick=\{onToggleDetails\}/, 'Details is bound to shell state');
+    assert.match(source, /onClick=\{onToggleFocus\}/, 'Focus is bound to shell state');
+    // A control still refuses honestly when the shell offers it nothing.
+    assert.match(source, /disabled=\{!onToggleDetails \|\| !details\?\.available\}/,
+      'Details refuses when the shell hands the canvas no way to open it');
   });
 
   test('no host control is offered that the backend would refuse', () => {

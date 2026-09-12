@@ -413,11 +413,14 @@ test('the graphify page renders no raw HTML, no iframe, and no Tree HTML surface
   }
 });
 
-test('the structure page owns one heading and states its non-authoritative standing', () => {
-  // The shell route header was removed in the rail recomposition, so the page
-  // owns its heading.
+test('the structure page states its non-authoritative standing without a second heading', () => {
+  // The shell header is shared chrome again and names this section, so a page
+  // <h1> would print the identity twice. The caveat below is NOT a restatement
+  // of the title — it is the authority boundary (AGENTS.md rule 9) — so it
+  // must survive the heading's removal.
   const source = readPage();
-  assert.equal((source.match(/<h1[\s>]/g) ?? []).length, 1, 'the page must own exactly one <h1>');
+  assert.equal((source.match(/<h1[\s>]/g) ?? []).length, 0,
+    'the page must not repeat the section identity the shell renders');
   // The boundary must still be stated in copy a person reads, whatever wording
   // carries it: structure hints are never acceptance proof.
   assert.match(source, /Never proof|non-authoritative/i,

@@ -17,8 +17,10 @@ import test, { describe } from 'node:test';
 import {
   RAIL_SECTIONS,
   SHELL_RAIL_WIDTH,
+  SHELL_SESSIONS_COLLAPSED_WIDTH,
   SHELL_SESSIONS_WIDTH,
   describeRailSection,
+  describeShellPanels,
 } from './shell-design';
 
 const root = process.cwd();
@@ -28,7 +30,18 @@ const app = () => readSrc('App.tsx');
 const layout = () => readSrc('components', 'layout', 'Layout.tsx');
 const sidebar = () => readSrc('components', 'layout', 'Sidebar.tsx');
 const config = () => readSrc('config.ts');
-const workCanvas = () => readSrc('pages', 'WorkPage.tsx');
+/**
+ * The Work surface as composed: the canvas page, the shared lifecycle read it
+ * consumes, and the work column that read feeds. The column became shell
+ * chrome in the mockup re-slice, so a rule about "the work surface" now spans
+ * three files instead of one. Reading them together keeps every `doesNotMatch`
+ * covering more source than before, never less.
+ */
+const workCanvas = () => [
+  readSrc('pages', 'WorkPage.tsx'),
+  readSrc('lib', 'use-lifecycle-work.ts'),
+  readSrc('components', 'layout', 'ShellWorkColumn.tsx'),
+].join('\n');
 const taskEvidence = () => readSrc('components', 'workspace', 'TaskEvidence.tsx');
 
 describe('column composition', () => {
@@ -271,8 +284,17 @@ describe('accessibility and responsive behaviour survive the recomposition', () 
     const source = workCanvas();
     assert.doesNotMatch(source, /className="hidden [^"]*lg:block"/,
       'the work list must not simply vanish at compact widths');
-    assert.match(source, /compact/,
-      'the canvas must adapt the work list rather than drop it');
+    // Adaptation is now decided once, in the contract, and applied to the same
+    // column rather than re-decided per surface: compact resolves to the
+    // mockup's rail. Asserted on the contract, since that is where the rule
+    // moved when the column became shell chrome.
+    const compact = describeShellPanels({
+      compact: true, focusMode: false, workCollapsed: false,
+      inspectorCollapsed: false, inspectorAvailable: false,
+    });
+    assert.equal(compact.work.visible, true, 'the compact viewport still reaches other work');
+    assert.equal(compact.work.width, SHELL_SESSIONS_COLLAPSED_WIDTH,
+      'it narrows to the rail rather than being dropped');
   });
 
   test('the shell paints from semantic tokens, not raw palette colours', () => {

@@ -157,6 +157,73 @@ export function describeControls({ hostPresent, admitted, startCapable = false, 
       hint: !owned ? 'No session is owned.' : closing ? 'Waiting for observed process exit.' : 'End the owned CLI process.' },
   };
 }
+/** What the one primary control will do if pressed right now. */
+export type PrimaryAction = 'start' | 'interrupt' | 'none';
+
+export interface PrimaryControl {
+  action: PrimaryAction;
+  enabled: boolean;
+  /** Names the action, so the icon and the label move together. */
+  label: string;
+  /** Describes the action when enabled; the reason when refused. */
+  hint?: string;
+  /** Exactly one reason, or none. Never a list. */
+  refusal: string | null;
+}
+
+/**
+ * The host's single stateful control.
+ *
+ * Start and stop are one direction, so they are one control whose icon changes
+ * with the state — not four buttons side by side, each printing its own
+ * refusal. A surface that states four reasons at once cannot be acted on: the
+ * operator needs the one thing that is true now.
+ *
+ * This is a projection of `describeControls`, not a second authority: it picks
+ * which of those availabilities is the current one. The refusal vocabulary is
+ * unchanged and still frozen.
+ *
+ * Pause/resume is deliberately absent. Native admission still answers
+ * `resume_unavailable`, and an icon does not make a capability exist.
+ */
+export function describePrimaryControl(input: ControlInput): PrimaryControl {
+  const controls = describeControls(input);
+  const { session } = input;
+  const owned = !session.exited && session.phase !== 'idle' && session.phase !== 'ended';
+
+  // A close already requested is neither start nor stop: the process is still
+  // owned, and the only honest report is that we are waiting to see it exit.
+  if (owned && session.phase === 'close_requested') {
+    return {
+      action: 'none',
+      enabled: false,
+      label: 'Working',
+      hint: 'Waiting for observed process exit.',
+      refusal: 'Waiting for observed process exit.',
+    };
+  }
+
+  if (owned) {
+    const interrupt = controls.interrupt;
+    return {
+      action: 'interrupt',
+      enabled: interrupt.enabled,
+      label: 'Stop',
+      hint: interrupt.hint,
+      refusal: interrupt.enabled ? null : (interrupt.hint ?? null),
+    };
+  }
+
+  const start = controls.start;
+  return {
+    action: 'start',
+    enabled: start.enabled,
+    label: 'Start',
+    hint: start.hint,
+    refusal: start.enabled ? null : (start.hint ?? null),
+  };
+}
+
 export function describeSession(session: HostSession): string {
   if (session.exited) return 'The process was observed exiting.';
   if (session.phase === 'close_requested') return 'Close requested. The process is still owned until its exit is seen.';

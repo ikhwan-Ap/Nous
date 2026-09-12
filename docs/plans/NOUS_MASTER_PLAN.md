@@ -1352,6 +1352,810 @@ bootstrap; its consumer is packaged startup, and it retires with that bridge.
 closure: retain source/tests and bounded results only; local probes, screenshots
 and WebView profiles are disposable. No H0/K5 parent closes from this slice.
 
+### PM follow-up backlog — 2026-09-11
+
+These are pending follow-ups recorded at the PM's request, not implementation
+or acceptance receipts. Static source inspection only; no tests or rendered
+UI verification were run for these notes. Revalidate source before execution.
+
+- [ ] **Server reuse cleanup:** `architecture/src/server.ts` duplicates
+  `resolveOrigin`, `corsHeaders`, and the allowed request-header list already
+  owned by `architecture/src/lib/http/cors.ts`. Reuse that helper instead of
+  maintaining two CORS policies. Its general and mutation rate limiters also
+  repeat the same fixed-window algorithm: use the smallest local helper if
+  parity is proven, retaining separate buckets and limits. `reuseDecision`:
+  reuse the existing HTTP owner; only extract the duplicated local algorithm,
+  with no speculative cross-project/global asset. `assetLifecycle`: HTTP owns
+  the helpers, existing HTTP consumers use them, CORS parity and independent
+  quota/reset tests validate them, and they retire with those consumers.
+  `closure`: retain source/tests and bounded results; no raw probes or new
+  skill/convention. This note does not authorize implementation or publication.
+- [ ] **D0 mockup-to-UI reconciliation:** continue the existing D0 handoff,
+  not a second implementation plan. Inventory the approved
+  `docs/design/mockups/nous-product-workspace.html` against shipped components,
+  separating visual parity, local interaction wiring, live API/IPC wiring, and
+  missing contracts. Initial source observation: `WorkPage.tsx` renders Details
+  and Focus disabled; `Layout.tsx` owns an inspector and focus state but does not
+  expose those actions through its outlet context, while `layoutStore.ts` already
+  provides `toggleFocus`. This is a local wiring candidate, not evidence that a
+  backend is missing. Existing theme-parity tests cover palette, not full rendered
+  or interaction parity. Enumerate remaining gaps and reuse current shell/store
+  owners before proposing changes; preserve the collaborator's approved design.
+  Do not copy mockup fixture data or simulated success into production, and do
+  not mark a required control complete merely because it refuses honestly.
+
+### D0 gap inventory — source audit 2026-09-11
+
+Audit baseline: `edd582c0b065290708fbc419e03d60a2652f60b5`, branch
+`docs/tauri-host-direction`, with the preceding PM backlog edit present. This
+inventory covers all six mockup sections, Browser, shared shell and native host
+connections. It is source inspection, not rendered parity or runtime acceptance:
+no application, CLI, database or test suite was launched for this audit. Each
+implementation row remains open. Existing dated receipts retain their own scope.
+
+| Area | Existing connection / owner | Measured gap and next bounded action |
+| --- | --- | --- |
+| Desktop read transport | `src/lib/api.ts` → `desktop-api-transport.ts` → `host_api_read` → native handoff/service. Rust `src-tauri/src/api_read.rs:27` permits only project, session, recent-work and admission-status reads. | **Cross-page blocker.** Evidence list/detail, Graphify projects/status/view, Health/gates, Alerts, Checks and Browser status are outside the renderer allow-list. A refused native GET throws; it does not fall back to fetch. The service also restricts its native credential (`host-endpoint-startup.ts`; its additional start-context path serves the CLI hook, not the renderer). Extend only audited, project-bound, bounded read contracts on both sides; preserve method/window/scope guards, never add a general proxy. |
+| Shared shell and navigation | All six routes are mounted in `src/App.tsx:67`; the rail uses `RAIL_SECTIONS`; theme has a persisted store and CSS tokens. Work collapse reaches `layoutStore`. | **CLOSED by D0 slices 7 and 8.** The column is shell chrome (`ShellWorkColumn`, fed by the shared `useLifecycleWork` read): it survives leaving Work on all five other routes, at the same width, showing the same work, and focus still removes it — on Work and away from it. The stage header is shell chrome too (`ShellStageHeader` + `describeStageIdentity`), naming each section in the mockup's own words and giving the Details overlay the 44px band it anchors to; Work keeps its own header because only that canvas knows which work is open. Historical statement of the gap: **Partial slicing.** Mockup work/project column and stage header persist across sections; shipped `SessionPanel` and stage header live only in `WorkPage`. Mockup details overlay is 320px; shell inspector docks at 312px. Mockup compact breakpoint is 900px, current shell is 1024px with a top strip. Surface inset, request row and composer sizing also differ. Reconcile shared composition with the approved mockup using existing owners, not a new shell/store. |
+| Details / Focus | `Layout.tsx:40` owns selection, inspector and focus; Graphify already calls `toggleFocus`. Work row selection already opens the inspector at wide widths. | **CLOSED by D0 slices 3, 13, 14 and 15.** Proven through the real controls in Chromium against a built bundle: Details opens and closes; it is offered only where a panel can actually dock (`canOpenDetails`, so no clickable control opens nothing at compact widths); focus hides the work column and exiting returns the operator's OWN width rather than re-expanding to a default; and focus closes Details without reopening it unasked. Historical statement of the gap: **Local wiring plus layout semantics.** Work's stage buttons are disabled (`WorkPage.tsx:381`); outlet context exposes only work collapse. Merely attaching callbacks is insufficient: current focus leaves collapsed 44px rails, while the mockup hides the work column/closes details; compact mode omits the inspector. Prove open/close/focus/restore through the controls at supported widths. |
+| Work identity and timeline | `recent-work.ts:297` reads bounded project-wide events carrying event id plus optional task/run/session/execution ids; Work renders those rows and polls every 15s. | **CLOSED by D0 slice 4** — `selectWorkActivity` groups on explicit identity only. Historical statement of the gap: `WorkPage.tsx:430` passed all entries to Timeline for every selection; changing its key only remounted the same project log. The list is events, not grouped work/executions. Group/filter using explicit identities; keep uncorrelated events separate, preserve truncation, and do not infer missing execution membership. Agent instructions/tool durations in the mockup have no equivalent bounded detail feed here. |
+| Work evidence detail | Recent-work already carries bounded evidence pointers; Work's `Evidence` renders them. | **CLOSED by D0 slice 5** — the selection carries its own pointers and the panel renders those; no browser-task request is made. Historical statement of the gap: **Wrong endpoint/identity.** `lifecycleWorkSelection` uses the event id (`inspector-selection.ts:249`); `InspectorPanel.tsx:130` passes it as taskId to `TaskEvidence`, which calls `/api/browser-tasks/:id/evidence`. That route checks a browser-task identity, not lifecycle work. Reuse the selected lifecycle pointers/canonical evidence owner instead of treating a lifecycle event as a browser task. Work's inline pointers also lack the mockup's open-detail action. |
+| Start / readiness / output | Admitted selection → pane → hook → `host_control` → Rust dispatch/admission → PTY is connected in source. Registered project cwd, start-context pickup and supervisor readiness polling now exist. Output/events return to the pane. | **Real-path acceptance open, not an absent host.** Older comments claiming no pane binding or V2 transport are stale. `DesktopHostStatus.tsx:22` always says launch unavailable even when admission enables Start. Derive current copy from actual state; test the shipped cold/warm start and correlated context/readiness before claiming success. |
+| Composer and host controls | `host-bridge.ts:17` can send an input body; Rust handles bounded input and interrupt/close. | **UI connection missing.** Work input is disabled and submit only prevents default. `useHostSession.send` accepts no body and `HostSessionPane.tsx:241` gives Input no handler even when enabled. The pane renders four controls and multiple reasons instead of the PM-requested single stateful action and Enter submission. Reuse the existing bridge, preserve interrupt-versus-observed-stop semantics, and never equate interrupt with native session resume. |
+| Session creation, recovery and resume | Native workspace-session bootstrap exists; the pane can select an already dispatched execution. Host bridge names resume and PTY has `LaunchPlan::resume`. | **Not just buttons.** No New Session UI/admission producer is connected. Native admission explicitly returns `resume_unavailable` (`native-admission-routes.ts:154`). Behind that refusal, `host.rs:215` discards the resolved resume reference and `PtyTransport::stage_resume` has no caller, so it must be wired before enabling resume. Renderer host state belongs to a mounted hook and is lost on pane unmount; no snapshot/rebind command exists among registered IPC commands. Complete exact native history/identity recovery, not a guessed start under an old label. |
+| Dependency startup | The packaged binary discovers a CLI, creates PTY state/window and starts its observation thread (`bin/nous-host.rs:225`). React can retry bootstrap. | **Implementation missing.** It does not start/reuse the lifecycle service or PostgreSQL. `beforeDevCommand` is development tooling, not packaged startup. Existing #597 covers cold/warm startup; preserved DBs must never be recreated or silently migrated. |
+| Evidence | List/detail routes reach artifact persistence; ledger filters, reload, detail, Map and Checklist toggles exist (`pages/artifacts/index.tsx`). | **Visual and data gaps differ.** Current details expand inline and also select the shell inspector, rather than the mockup's one detail surface. Map groups by artifact state; Checklist reports field presence, not lifecycle relationships/acceptance. Artifact detail SQL exposes content identity/history but no version-lineage edge (`artifact-query.ts:40`). Reuse canonical workspace relationships where identities match; remaining lineage/association fields need a bounded read projection, not invented edges or integrity PASS from a stored digest. |
+| Structure | Real Cytoscape component, node selection, adjacency, breadcrumb/reset, verified contents/community navigation and Graphify status/view routes exist. | **Mostly composition/presentation after desktop reads.** The graph is a 320px card with details below plus the shell inspector; mockup is a canvas with connected-node sidebar. Selection adds a border/dimming, not mockup recenter/enlarge. Explicit zoom/fit controls are absent although Cytoscape supports them. Hardcoded canvas colors bypass theme tokens. Keep real DTO capabilities, including verified contents; the mockup's empty deeper-structure fixture is not authority to remove newer data. |
+| Health | Page reads health and governance gates; service/runtime, policy posture and project binding are mapped with a local detail dialog. | **Incomplete aggregation, not wholly missing data.** Browser status, Graphify status and native IPC presence already have separate owners but Health does not consume them. DB latency, evidence watermark and worker last-observation facts shown by mockup lack a matching health field. Integrate existing bounded facts first; report genuinely absent measurements as unknown, never derive process health from a policy flag. |
+| Alerts / Attention | Scoped alerts route/persistence, severity/status filters, local search, queue ranking, source-group Map and selected detail exist. | **UI and typed-relation gap.** Detail is a permanent side column, not the mockup's dismissible overlay. Frontend DTO does not carry typed task/run, blocker, expected-evidence or next-action relationships. Backend additionally returns generic payload/correlation metadata; those are not proof of those semantics. Reuse exact canonical relationships only through a reviewed mapping; do not label generic detail text a blocker or draw causal edges from source counts. |
+| Checks / Acceptance | UI reads smoke files through summary/checklist routes, renders grouped gates and dialog, and separately exposes manual checklist edits. | **An existing better source is unwired.** `/api/lifecycle/workspace-projection` is mounted (`lifecycle-routes.ts:60`) and its PostgreSQL reader returns tasks, dependsOn, required criteria, verificationOwner, closureReason and candidateEvidenceRefs (`workspace-projection.ts:85`); no frontend caller exists. Use it for canonical checklist/map and preserve its open/candidate ceiling. Smoke files remain diagnostics/manual claims, not canonical acceptance. Full task→criterion→artifact edges still require explicit associations; do not invent joins. |
+| Projects, Browser and live refresh | Graphify has project activation through `switchProjectWithConfirm` → POST `/api/project`; Work has Browser toggle/status and POST `/api/browser/read`; service has connect/disconnect and selection reads. | **Partial transport/placement.** No mockup project switcher in the work column, and no Browser connect/disconnect or selection-read UI caller. Current capture reads a page-body text digest, not selected-element text/bounds/DOM digest. Desktop POSTs use ordinary fetch rather than the native credential/session bridge; packaged CSP is not a permission to widen it. Exact mutations require their own trusted scope. SSE also uses ordinary EventSource, not native transport; Work polling does not make every other feed live. |
+| Deliberate boundaries | Browser navigation/selection-mode mutation routes refuse without server-owned approval; screenshot route is removed (410); manual release approval remains human-owned. | Keep these boundaries. Do not enable screenshot, fabricate approval, publish raw content, or count an honest refusal as feature completion. Browser is optional and must not block finishing the primary Work loop. |
+
+**Bounded execution order (same D0/H0 work, not another plan):**
+1. Re-slice the shared shell and Work surface from the approved mockup, including
+   icons, spacing, compact behavior and Details/Focus. Preserve working logic;
+   replace conflicting presentation rather than patching its palette. Verify
+   rendered parity first; missing API data does not block this visual work.
+2. Repair the audited desktop reads and selected-work identity, timeline and
+   evidence joins; wire them into those same mockup controls. Then connect the
+   real composer and one stateful action. Scope-gate each newly exposed read;
+   no general native proxy or second host-control panel.
+3. Complete the existing new-session, recovery/resume and dependency-startup
+   tasks. Integrate the already available canonical workspace read into Checks
+   and compatible evidence views. Re-slice the remaining pages against their
+   mockup surfaces, retaining useful existing logic and newer proven DTO data.
+4. Keep Browser transport/approval, absent telemetry and unresolved relationship
+   projections explicit. They do not justify blocking local UI fixes or adding
+   a second task/evidence store. Visual parity is not permission to invent data.
+
+**Acceptance scenarios for those implementations:** launch the packaged app
+against authorized isolated dependencies; navigate each rail page and observe
+its own real data; select work A then B and prove no cross-work timeline/evidence;
+click Details/Focus/restore in light/dark and supported viewport widths; start
+an admitted CLI, observe correlated readiness/context, submit a bounded safe
+input with Enter and observe that CLI's reply; leave/reopen the pane, interrupt,
+observe exit and resume the verified native session without spawning a disguised
+fresh one. Repeat empty, stale, unavailable and wrong-project cases without
+injecting success at the tested connection. Layout-only browser checks may use
+controlled data but cannot certify the desktop/API/PTY chain.
+
+**Verification debt:** existing theme parity tests compare tokens, not layout;
+`shell-runtime.browser.test.ts` serves the bundle with stubbed API reads, not
+native IPC or PostgreSQL; `host-session-pane.test.ts:83` explicitly expects four
+buttons and repeated refusal hints. Those assertions preserve the current
+implementation, not the PM's single-control acceptance. Replace obsolete
+expectations as part of the behavior change using the real scenario; do not
+manufacture RED or loosen expectations to keep historical counts green.
+
+reuseDecision: reuse the approved mockup, canonical master plan, React/store,
+scoped routes, workspace projection and native bridge; no new skill or runtime
+framework. assetLifecycle: D0/H0 own the inventory for their existing consumers;
+validate through the scenarios above and retire each gap when its exact behavior
+is proven or explicitly deferred. closure: retain this bounded source inventory
+only; no raw output, screenshots, credentials or source dumps were produced or
+persisted. This audit does not close D0, H0 or K5 acceptance.
+
+### D0 presentation correction — PM direction 2026-09-11
+
+The PM reports that visual parity is essentially token-only: icon shapes,
+placement, interaction, density and compact behavior have not followed the
+approved mockup. The source audit above supports structural divergence; a
+rendered comparison has not yet been performed in this session. Recommended
+approach: re-slice the presentation from the existing approved mockup and revise
+that design incrementally where each module's real workflow requires it. The
+PM explicitly clarifies that design revision is welcome: the mockup is a
+baseline, not an immutable restriction. Desktop density must preserve primary
+features and discoverability. This is not a backend rewrite. A palette patch
+preserves the wrong structure; a full application rewrite discards working
+owners. Neither is the requested outcome. This records direction/proposed
+implementation boundaries, not implemented UI or a new lifecycle execution grant.
+
+- **Visual owner:** port the mockup's layout, icons, proportions, spacing, type,
+  panel overlays, scroll ownership, focus and compact states to React. Preserve
+  existing query/store/native implementations that are correct. Revise the same
+  mockup when a module needs a design adjustment; do not fork a competing design
+  or task store. TailAdmin or any component kit is not design authority. Existing
+  local Apache-2.0 Material Symbols (`MaterialSymbol.tsx`) and installed Lucide
+  are available; extend the existing local icon owner with required official
+  assets and keep a coherent weight/size/style, rather than inventing glyphs or
+  pulling a whole new UI framework. New host states extend the approved slots,
+  not a competing control panel.
+- **Module-specific density:** Work prioritizes conversation/control; Evidence
+  prioritizes the ledger and selected proof; Structure prioritizes graph and node
+  navigation; Browser prioritizes the actual page; Health/Alerts/Checks prioritize
+  their statuses and next actions. Share visual primitives, not one dashboard
+  template forced onto every module. Compact layouts reclaim auxiliary chrome
+  first, preserve primary actions and reachable panel exits, and retain usable
+  pointer/keyboard targets rather than merely shrinking everything.
+- **Needs-first information hierarchy:** surface what the module's current work
+  actually needs, compactly; place secondary detail behind a clear disclosure.
+  Do not hide a useful feature merely to force one focus, and do not stack every
+  available feature on the main canvas. Icons provide recognisable visual cues
+  and actions; short text provides specific meaning, identity or values. Choose
+  icon, text or both by that purpose, not an icon-only/text-only rule. Keep
+  accessible names, tooltips, necessary evidence state, actionable errors and
+  consequential-action confirmation. Routine explanatory prose, repeated
+  descriptions and usage instructions do not belong on the main canvas; place
+  them in detail/help on demand. Use one brief relevant status/refusal rather
+  than duplicated reasons. Examples such as Add or Print describe copy style,
+  not new features.
+- **One composer/action:** draft text uses a send icon or Enter; a multiline
+  field uses Shift+Enter for a newline and IME composition must not submit.
+  Sending/loading, working, stop-requested, waiting and exited are distinct
+  observed states. The primary icon follows the next legal action; no separate
+  Input button. Use the existing mockup loading treatment without inventing
+  progress percentages or marking a stop complete on click.
+- **Control semantics:** stop-turn/interrupt is not process close. Continuing a
+  still-owned CLI is not native resume of an exited session. Show pause/resume
+  only when the adapter can actually supply the represented behavior; no frozen
+  operation/refusal vocabulary changes are implied by the visual request.
+  Existing input, native resume, history/rebind and new-session gaps remain work
+  to implement, not features made real by drawing icons.
+- **Directional toggles:** icons, accessible names and expanded/pressed state
+  describe the action that will happen, derived from the same panel state. A
+  left panel collapses left and reopens right; a right panel is the reverse.
+  Focus has a reachable exit and restores the prior arrangement. Do not flip
+  every icon indiscriminately: switch-mode and close/dismiss have their own
+  semantics. The PM's unchanged-chevron example is an acceptance requirement,
+  not a runtime defect reproduced by this audit.
+- **Browser shared/split intent:** compact the Nous chrome, not the inspected
+  website's layout viewport. A shared view must identify one actual owned target
+  and generation for both human and agent; a split view must preserve that same
+  page state rather than independently navigating a second copy. Fitting the
+  presentation may scale the viewport representation, but must not resize the
+  target into a different responsive layout; any pointer mapping must account
+  for scale, offsets and scroll and reject stale-frame interaction. Actual
+  viewport/zoom and connection freshness remain inspectable. The current CDP
+  surface exposes digest reads, not a shared interactive page stream; neither
+  the mockup nor the installed CDP library proves that transport exists. A
+  bounded transient same-target viewer/input contract needs separate review
+  before implementation. No removal of the existing screenshot-durability,
+  raw-data or server-owned approval boundaries is authorized here.
+
+Acceptance must exercise the actual controls: compare mockup and rendered React
+at equivalent supported viewport/theme/state, verify toggles and focus restore,
+submit via icon and Enter, observe real CLI reply/stop and the correct continue
+or native resume path. For Browser, compare actual target viewport dimensions,
+page state and target identity before/after shared/split changes, not merely the
+outer panel width. Visual-only controlled data is labelled as such; it cannot
+close native/API/CLI/CDP acceptance. Verify one assembled Shell/Work slice before
+replicating it across pages. No application code has changed for this direction.
+
+### D0 slice 1 result — Shell + Work presentation, 2026-09-11
+
+Base `edd582c`, primary checkout, `docs/tauri-host-direction`. Working-tree
+changes only; nothing staged, committed or pushed.
+
+**Verified at the rendered boundary.** New `src/lib/shell-mockup-parity.browser.test.ts`
+loads the approved mockup AND the built `dist/` bundle in the same Chromium at
+the same viewport and compares measured geometry and real interaction. It reads
+the mockup's own tokens rather than restating them, so the design stays the
+authority. RED was observed first against the shipped bundle (Details disabled,
+composer disabled, standing reason paragraph present), then GREEN after the fix:
+
+- Details is a control, and its rendered width equals the mockup's `--details`
+  (320; the shell shipped 312).
+- Focus hides the work column and its exit restores it, matching
+  `.app[data-focus=on] .work-list{display:none}`.
+- The collapse control's icon changes with the panel state.
+- The composer accepts a draft; Enter sends, Shift+Enter does not, IME
+  composition does not. A refused send states exactly one reason and KEEPS the
+  draft — clearing it would assert delivery at the seam that is not connected.
+- Compact engages at the mockup's inclusive `max-width:900px` edge, not 1024.
+- The standing `#stage-action-reason` paragraph is removed, not relocated.
+
+Suite: 4894 tests, 0 failures, both browser matrices against a fresh build.
+Obsolete expectations that encoded the rejected design (1024/312, composer
+`enabled:false` with no send affordance, the required reason paragraph) were
+replaced as part of the behaviour change, with their coverage retained. Focus
+ownership moved to the shell so Graphify and Work read one resolved state.
+
+**Explicitly NOT closed by this slice — still open work, not findings:**
+
+- **Compact form.** The breakpoint matches; the shape does not. The mockup keeps
+  a 44px column, the shell moves the list above the canvas as a full-width
+  strip. A deliberate design decision, deliberately not settled here.
+- **Native input, readiness, resume.** Untouched. `isTauri()` is false in this
+  harness, so the host pane never mounts and nothing here reaches them.
+- **Icon density pass** across Evidence/Structure/Health/Alerts/Checks, and the
+  **Browser shared/split viewport** work, are untouched.
+
+### D0 slice 2 result — one stateful host control, 2026-09-11
+
+The packaged desktop rendered Start / Input / Interrupt / Close side by side,
+each disabled with its own visible reason, so the pane read as five stacked
+sentences. The PM rejected that on design grounds.
+
+`describePrimaryControl` in `src/lib/host-session.ts` now projects
+`describeControls` into the single next legal action, and the pane renders it as
+one button whose icon and accessible name change with the state:
+
+- nothing owned → **Start**; running → **Stop**; close requested → a waiting
+  state that claims neither.
+- **Input is gone.** Input is the composer field and the Enter key, which the
+  Work composer owns after slice 1.
+- **Exactly one refusal** renders, in one `data-host-refusal` slot, and only
+  when the primary control is actually refused. Close keeps its own tooltip;
+  an action description is never promoted into the refusal slot.
+- **Close survives as a second control** because ending a process is genuinely
+  not the same act as stopping a turn.
+- **Pause/Resume is deliberately not drawn.** Native admission still answers
+  `resume_unavailable`; an icon does not make a capability exist.
+
+The refusal and event vocabularies are unchanged — this was a rendering
+decision, as the PM framed it.
+
+RED was observed first (4 buttons, no single-refusal slot, no Start/Stop
+naming), then GREEN. Suite: 4897 tests, 0 failures, against a fresh build.
+Obsolete expectations that pinned the four-button shape were replaced with
+their intent preserved.
+
+**Verification boundary, stated exactly.** This slice is proven at the
+COMPONENT render boundary — `renderToStaticMarkup(HostSessionPaneView)` — which
+is a real render of real markup, not a source-text check. It is NOT the
+packaged desktop: the pane mounts only under `isTauri()`, so the browser matrix
+never reaches it. Native start, input, readiness and resume acceptance remain
+exactly as open as before this slice; nothing here closes them.
+
+### D0 slice 3 result — Details is an overlay, 2026-09-11
+
+The mockup declares `.details{position:absolute;top:44px;right:0;bottom:0}` with
+`translateX(100%)` when closed: it slides OVER the canvas. The shell docked it
+as a flex column, so asking for details silently took 320px away from the work
+being read.
+
+Width parity could not catch this — a 320px column and a 320px overlay measure
+identically. What separates them is what happens to the canvas, so the new test
+measures exactly that, in the mockup and in the app:
+
+- RED, measured: opening Details took **320px** from the shipped canvas; the
+  mockup's canvas changed by **0**.
+- GREEN: the canvas width is unchanged on open, the panel computes to
+  `position:absolute`, and it sits flush to the right edge.
+
+`SHELL_STAGE_HEADER_HEIGHT = 44` now owns both the stage header's height and the
+overlay's top edge, so the two cannot drift into a visible seam. The stage
+header previously sized itself from padding and did not match the mockup's 44px.
+
+Suite: 4898 tests, 0 failures, against a fresh build. One unrelated flake was
+observed on the first full run (`cancelSession removes session and locks
+synchronously` — a real-browser launch under contention with the parity matrix);
+it passed in isolation and on a clean re-run of the full suite. Recorded rather
+than hidden: it is a suite-contention flake, not a regression from this slice.
+
+### D0 slice 4 result — one work log shows one work, 2026-09-11
+
+`WorkPage` handed the timeline EVERY entry the project read returned, for every
+selection, so opening other work re-rendered the same project-wide log under a
+new title. Remounting on `key={selected.id}` never helped: it replaced the same
+list with itself.
+
+The audit row is confirmed against live code, not assumed. Entries already carry
+explicit `taskId` / `runId` / `executionId` / `sessionId`; none of them was used
+to decide what the log showed.
+
+`selectWorkActivity` in `work-canvas.ts` now decides membership from EXPLICIT
+shared identity only, with three refusals to infer:
+
+- **A null identity is not an identity.** Two entries that both lack a task do
+  not thereby belong together, so an uncorrelated event is never adopted by
+  whatever happens to be selected.
+- **Membership is not transitive.** A shares a run with B, B shares a task with
+  C — C still does not join A's log, because nothing stated that relationship.
+- **The selection is always its own first member.**
+
+RED, at the rendered boundary through the real `/api/lifecycle/recent-work`
+contract: selecting ALPHA rendered BETA's activity and an unbound ORPHAN event
+alongside it. GREEN: each selection shows only its own activity, and ORPHAN
+appears under neither. Controlled DATA through the production parse/render path
+— not a mocked component.
+
+Five unit tests cover the inference refusals the rendered boundary cannot reach
+(transitivity, null-identity grouping, empty selection).
+
+Suite: 4904 tests, 0 failures, against a fresh build.
+
+### D0 slice 5 result — Details asks the right owner, 2026-09-11
+
+`lifecycleWorkSelection` carries the lifecycle EVENT id, and `InspectorPanel`
+handed that id to `TaskEvidence`, which calls `/api/browser-tasks/:id/evidence`.
+That route resolves a browser-task identity. A lifecycle event is not a browser
+task, so the request asked the wrong owner about the wrong identity — and the
+Evidence tab was offered on the Work ROUTE regardless, so it could open empty.
+
+The canonical pointers were already in hand: the same recent-work read carries
+them and the Work canvas renders them inline. They now travel with the
+selection, and the panel renders those. `TaskEvidence` has no caller.
+
+The tab is now earned by DATA, not by route: offered exactly when the selection
+carries pointers. The existing test asserting a route-based tab contradicted its
+own title — "tabs appear only where real data sits behind them" — and was
+replaced with both cases.
+
+**RED was proven, not assumed.** The first fix attempt still failed, and the
+cause was the FIXTURE, not the app: the contract's `POINTER_URI_SHAPE` requires
+`scheme://…`, and `artifact:review:v3` is correctly rejected as malformed. The
+fixture was corrected to follow the contract — the contract was not widened to
+accept the fixture. Then the old call was temporarily restored and rebuilt to
+confirm the test genuinely fails against it: it did, on
+"lifecycle work must never be resolved through the browser-task route".
+
+GREEN: the work's own pointer renders, and no `/api/browser-tasks` request is
+made at all — asserted by watching the network, not by reading source.
+
+Suite: 4905 tests, 0 failures, against a fresh build.
+
+### D0 slice 6 result — Checks reads the canonical projection, 2026-09-11
+
+`/api/lifecycle/workspace-projection` reads the lifecycle model from PostgreSQL
+and was mounted with **zero** frontend callers, while the Checks page projected
+smoke files — probe diagnostics and a hand-edited operator checklist.
+
+`src/lib/workspace-projection.ts` is the new read, and everything about it is
+shaped by one rule: **this read never claims acceptance.** Its ceiling is
+`closure: 'candidate'` — evidence recorded, not verified — because the
+projection itself reports `evidenceExistence: unavailable`. So:
+
+- `candidate` renders as "Evidence recorded · not verified", never passed,
+  accepted, achieved or done. A unit test asserts the copy against that list.
+- The summary counts candidates as candidates and models no passed tally.
+- Evidence pointers are COUNTED, never turned into a tick.
+- `verificationOwner` is spoken, never inferred: a `completed` status does not
+  promote an operator-required criterion to agent-satisfiable.
+- Parsing fails CLOSED. One malformed row invalidates the snapshot rather than
+  being dropped, and an unrecognised `closure` or `verificationOwner` is
+  unreadable rather than coerced — the plausible default here is the dangerous
+  one. An unavailable read says so instead of falling back to smoke files.
+
+The Checks page renders this section first, above the smoke sections, which keep
+their existing framing as diagnostics and manual claims.
+
+**Desktop allow-list, extended on both sides for this one read.** It earns its
+place by carrying the same guards as `recent-work`, not by being useful: GET
+only, validated slug, known-project check, and a 403 unless the slug matches the
+active project. Exact path — tests assert the sibling, trailing-slash and
+`/api/lifecycle` prefix forms are all still refused, on both sides.
+
+RED then GREEN at the rendered boundary (the canonical criteria were absent;
+now both appear and the candidate one does not read as a pass), plus 14 unit
+tests on the read contract. Suite: 4920 tests, 0 failures, fresh build.
+
+**UNVERIFIED, with the exact blocker: the Rust half of the allow-list.**
+`src-tauri/src/api_read.rs` was edited (array widened to 5, plus tests for the
+admitted path and its refused look-alikes). It is **not compiled and not
+tested**, so the packaged desktop path is NOT proven. The service half IS
+verified. Treat desktop-side canonical Checks as open until `cargo test` runs.
+
+**The exact blocker: no native linker for either installed toolchain.** This
+was diagnosed in three wrong steps before the right one, so the findings are
+recorded in order to stop the next attempt repeating them:
+
+1. "No Rust toolchain is installed" — **wrong**. That checked only PATH and
+   `~/.cargo/bin`. Two toolchains exist under `~/.rustup/toolchains/`
+   (`stable-x86_64-pc-windows-msvc` and `…-gnullvm`), neither on PATH.
+2. "The msvc failure is PATH ordering" — **wrong, though the symptom is real**.
+   The `link` it invokes is GNU coreutils' `link` from Git Bash, which errors
+   `extra operand …rcgu.o`. But reordering PATH cannot fix it: there is no
+   MSVC linker to find. `C:\Program Files\Microsoft Visual Studio`,
+   `C:\Program Files (x86)\Microsoft Visual Studio` and
+   `C:\Program Files (x86)\Windows Kits` do not exist.
+3. gnullvm gets further — its build scripts link — but the crate itself needs
+   `x86_64-w64-mingw32-clang`, which is not installed.
+4. `cargo check --lib --tests` does not avoid this: this crate's own
+   `tauri-build` build script must still be linked, so type-checking fails too.
+
+So the Rust half cannot be compiled, type-checked or tested here at all —
+**not even partially**. Unblocking needs one of: the VS Build Tools C++
+workload (for the msvc toolchain), or an LLVM/mingw-w64 clang providing
+`x86_64-w64-mingw32-clang` (for gnullvm). This is an environment install, which
+is the PM's call, not something to work around.
+
+### D0 slice 7 result — the work column is shell chrome, 2026-09-12
+
+The mockup keeps the work column beside every section
+(`.app[data-section]:not([data-section=work]) .work-list{display:flex}`) and
+removes it in exactly one case, focus.
+
+**Read that rule to the end of the file.** The identical selector appears
+TWICE, and the first occurrence says the opposite:
+
+```
+offset 13525:  .app[data-section]:not([data-section=work]) .work-list{display:none}
+offset 21666:  .app[data-section]:not([data-section=work]) .work-list{display:flex}
+               .app[data-section]:not([data-section=work])[data-focus=on] .work-list{display:none}
+```
+
+Later wins, so the column is SHOWN and focus is what removes it. Grepping the
+first hit alone gives the exact opposite of the approved design — this was
+re-verified against the file after the slice landed, and the implementation
+matches the winning rule.
+
+The shipped app rendered it **only**
+inside `WorkPage`, so leaving Work took the operator's work list with it and
+`/evidence`, `/structure`, `/health`, `/alerts` and `/checks` showed no column
+at all. This is the D0 inventory's "partial slicing" row.
+
+The premise was measured before it was fixed: `data-shell-work` and
+`SessionPanel` appeared only in `WorkPage.tsx`, `SessionPanel.tsx` and tests.
+
+**What moved, and why it had to move as one piece.** The column and the Work
+canvas show the same work, so two owners would mean two reads, two parse
+results, and a column that can disagree with the canvas beside it. So:
+
+- `src/lib/use-lifecycle-work.ts` is the one read. Both callers ask for it and
+  React Query's cache key makes that one request, not one per caller.
+- `selectedWorkId` moved into the shell store. The column outlives a route
+  change, so the operator's open row has to outlive it too. It is deliberately
+  NOT cleared with `selection`, which is route-scoped by contract.
+- `src/components/layout/ShellWorkColumn.tsx` renders the column from the
+  shell, keeping `work.visible === false` under focus so focus still removes
+  the marker rather than leaving an empty box of reclaimed width.
+- `WorkPage` is the canvas alone. It no longer reads panel geometry.
+
+RED first, and confirmed failing against the existing build — the column was
+never visible on `/evidence`. GREEN at the same boundary after: real Chromium,
+`dist/` from a fresh build, all five routes walked, same width as on Work and
+the same work visible (`ALPHA planned the audit`).
+
+**Seven source-pattern tests were rewritten, none loosened.** Their subject
+moved modules; their rules did not. The read rules (project-scoped cache key,
+bounded `limit`, session-bound transport, no browser-adapter queue) now assert
+against whichever module issues the request, and the composed-surface suites
+read canvas + hook + column together — so every `doesNotMatch` in them covers
+MORE source than before, not less. Two rules were ADDED from this slice: the
+canvas must not issue its own lifecycle read, and must not draw a second work
+column.
+
+**Three pre-existing typecheck errors fixed on the way** (PM asked for them):
+`PrimaryAction: 'none'` reaching the `SendableControl` send seam — narrowed
+before the handler rather than inside it; a `Record<string, unknown>` cast that
+did not overlap; and `host-session-pane.test.ts` dispatching `{type:'event',
+event:…}` where the reducer reads `payload`, so its ready event never reached
+the reducer and the assertion was being met by the pre-ready state.
+
+Typecheck clean. Parity matrix 12/12. Suite: 4921 tests, 4704 passing, 0
+failures, 217 skipped, against a fresh build.
+
+Still open, deliberately not folded in: the **stage header** is Work-specific
+(identity row plus Browser/Details/Focus) while the mockup shares it across
+sections too; giving it per-route identity is its own slice.
+
+### D0 slice 8 result — the stage header is shell chrome, 2026-09-12
+
+The mockup has ONE `.stage-head` inside `.stage`, above every surface, and
+anchors the Details overlay to it (`.details{top:44px}`). It also names each
+section in that row:
+
+```
+{evidence:'Evidence ledger', graphify:'Project structure',
+ health:'Runtime health', alerts:'Attention queue', checks:'Acceptance checks'}
+```
+
+The shipped header lived only in `WorkPage`, while Details opens on
+`/evidence` and `/structure` too — so on those routes the overlay began 44px
+below a header that did not exist, and the gap showed the canvas behind it.
+
+RED, confirmed against the existing build: `/evidence must carry the same stage
+actions the shell anchors to — 0 !== 1`.
+
+- `describeStageIdentity` projects the row for the sections the mockup names,
+  using the design's own words verbatim. It returns **null on Work**: only that
+  canvas knows WHICH work is open, and a generic "Work" would overwrite it.
+- `ShellStageHeader` renders it above the outlet, inside a new stage column, so
+  the overlay's anchor and the header are the same 44px band.
+- The parity test reads BOTH numbers out of the mockup and asserts they agree
+  there before measuring the app, so header and overlay cannot drift apart
+  without the design moving first.
+
+**A second RED found while wiring it, and fixed.** The first implementation
+drew Details disabled on `/health`, `/alerts` and `/checks` — where the shell
+describes no canvas, so it can never open. That is the dead-control pattern the
+stage had removed once already: a button that can never act reads as a promise
+the surface does not keep. The control is now absent there, Focus stays and
+stays operable. (The first version of that test also matched those pages' own
+row-level "details" buttons — 6 !== 0 — so it was scoped to the stage actions;
+the rule was narrowed to the right subject, not relaxed.)
+
+Parity matrix 15/15. Suite: 4924 tests, 4707 passing, 0 failures, 217 skipped,
+against a fresh build. One unrelated browser-adapter smoke test failed on the
+first full run and passed both in isolation and on a clean re-run — recorded as
+a flake, not as proof.
+
+**Also verified, not changed: `focus` away from Work.** The mockup carries a
+combined rule `[data-section]:not([data-section=work])[data-focus=on]
+.work-list{display:none}`. A rendered test on `/structure` shows focus already
+clears the shared column and the exit restores it. That passed on the existing
+build — it is recorded as a **baseline with new regression coverage**, not as a
+fix.
+
+### D0 slice 9 result — compact is the mockup's rail, 2026-09-12
+
+The last recorded-open presentation item. The direction is explicit that the
+port covers "focus and compact states", and the mockup's compact state is a
+narrower COLUMN, still beside the canvas:
+
+```
+@media(max-width:900px){.work-list{width:44px}.work-copy{display:none}}
+```
+
+The shell instead restyled it as a full-width strip ABOVE the canvas. That is a
+different layout, not a narrower one: it takes height at exactly the width
+where height is scarcest, and it moves the only route to other work away from
+where it sits at every other width.
+
+RED, measured: `compact must narrow the column to 44px, not restyle it as a
+strip — 848 !== 44`.
+
+The fix is in the contract, not the components. `describeShellPanels` folds
+compact into the one `workCollapsed` flag, so the compact form IS the rail the
+manual collapse already produced. The strip branch in `SessionPanel`, the
+`compact` prop threaded to it, and the shell's compact `flex-col` wrapper were
+all deleted — they existed only to build the other layout.
+
+**A bug I introduced mid-slice, caught by the suite, not by me.** First I put
+compact into `collapsed` and `width` but left `toggleLabel` on the old flag, so
+a railed column still offered to "Collapse work list". One flag now feeds all
+three.
+
+**That surfaced a real question the mockup answers badly.** It keeps the toggle
+visible at compact, but its own media query pins the width regardless — so
+pressing it there does nothing. Rather than copy an inert control, the contract
+gained `toggleable`: false wherever the width is not the operator's to choose
+(compact, focus). The column withholds the handler instead of rendering a
+disabled button — the same rule applied to Details in slice 8.
+
+**Four tests encoded the old strip and were rewritten to the mockup's rule**,
+with their intent kept: the list must survive compact, must remain the route to
+other work, and must not offer a control that cannot act.
+
+**One test was moved rather than rewritten.** "No toggle points aria-controls
+at a region its own branch does not render" tried to count branches in source
+text and miscounted a nested row's `return (` as a component branch — a false
+positive of exactly the kind that assertion exists to prevent. The dangling-
+reference invariant now runs in the real DOM at both widths, checking every
+`[aria-controls]` resolves; the source test keeps only the part source can
+know.
+
+Parity matrix 17/17 (two new). Suite: 4926 tests, 4709 passing, 0 failures, 217
+skipped, against a fresh build. The `cancelSession` browser-adapter test failed
+once on a full run and passed on the clean re-run — the same flake recorded in
+slice 7, not a new one.
+
+**D0 presentation items now all closed or explicitly deferred.** Remaining
+open, each for a stated reason: the icon-density/standing-prose editorial pass
+across Evidence/Structure/Health/Alerts/Checks (needs per-sentence judgment —
+some prose there is a REQUIRED truncation disclosure the plan forbids removing);
+Browser shared/split viewport (the plan itself requires separate review of a
+bounded same-target viewer/input contract before implementation); and native
+input/readiness/resume (blocked on the host adapter).
+
+### D0 slice 10 result — the section is named once, 2026-09-12
+
+Slice 8 gave the shell a header that names each section. The pages kept their
+own `<h1>` saying the same thing, so from that moment the identity rendered
+TWICE on one screen — the shell's "Evidence ledger" directly above the page's
+"Evidence". A regression I introduced, found by looking for the icon-density
+pass's first target rather than by assuming the previous slice was clean.
+
+RED, measured: `/evidence repeats the shell's "Evidence ledger" in its own
+heading — ['Evidence'] !== []`.
+
+**The removal had a trap, and the suite named it.** Two page tests required
+exactly one `<h1>` per page so a loading route is never an unnamed grey block.
+Deleting the page headings without replacing them would have satisfied "no
+duplicate" by making routes anonymous — trading a real accessibility guarantee
+for a cosmetic one. So the shell's `#stage-identity` became the `<h1>`: it
+renders unconditionally, which is exactly the property those tests protected.
+
+Work is excluded by design and the tests now say so: `describeStageIdentity`
+returns null there, because only that canvas knows WHICH work is open, so it
+still owns its heading.
+
+**What was kept, deliberately.** Each page's remaining line is a reading, not a
+restatement of its title: Structure's authority boundary (AGENTS.md rule 9 —
+hints are never proof), Evidence's read-only registry statement, Health's live
+summary, Attention's current-queue description. The truncation disclosures
+("Showing the first N records — a bounded slice, not a registry total") were
+not touched; the plan forbids removing them and they are not identity copy.
+
+**Five source tests followed the rule to its new owner**, none loosened; two
+gained assertions they could not make before (the shell owns the heading; the
+shell names sections from the design rather than a route-title catalog). One of
+my own new assertions counted `<h1` in a comment as a second heading and was
+corrected to count elements.
+
+Parity 18/18, runtime browser suite 54/54 combined, both against a fresh build.
+Suite: 4927 tests, 4710 passing, 0 failures, 217 skipped.
+
+### D0 slice 11 result — one failed read, stated once, 2026-09-12
+
+The direction's rule: "Use one brief relevant status/refusal rather than
+duplicated reasons." Evidence announced a single unreachable registry THREE
+times at once — a dismissible transport banner, an "Evidence unavailable"
+title, and an in-place sentence — so the operator read three failures where
+there was one.
+
+RED, measured through the real error path (the route answers 500 via Playwright
+routing; no component was stubbed and no success was injected):
+
+```
+one failed read must be stated once, got
+["ErrorThe local Nous service is unavailable.",
+ "Evidence unavailable",
+ "The registry could not be read. The list above is not a verdict on what exists."]
+```
+
+**Which one is the duplicate matters.** The in-place state was kept: it sits
+where the missing rows would be, and it carries the honesty caveat that the
+list is not a verdict on what exists. The banner was removed — and its bounded
+reason (`describeApiFailure`, so no raw backend message, path or stack) now
+travels WITH the state it explains, so nothing actionable was dropped.
+`ErrorAlert` remains in use for the per-row detail failure, which is a
+different read with a different place.
+
+**The first version of the test was too blunt and was sharpened, not
+weakened.** It counted paragraphs, which made a heading plus its explanation
+look like two claims — a normal empty state. It now counts independent PLACES
+that report the failure, folding nested and sibling matches into their block.
+That is the rule as written: one place, not one sentence.
+
+Parity 19/19 against a fresh build. Suite: 4928 tests, 4711 passing, 0
+failures, 217 skipped.
+
+### D0 slice 12 result — the one-refusal rule, applied where it was not checked, 2026-09-12
+
+Slice 11 fixed Evidence. The rule is not module-specific, so the same probe was
+run against the other sections, each with the read that section owns failing —
+one failure, so one statement is the honest answer.
+
+`/alerts` and `/checks` were already clean; that is recorded as a **baseline**,
+not as work. `/structure` reported one unavailable registry in three places:
+
+```
+["Graph view unavailable for the active project.…",
+ "…Request rebuild / Rebuild requests are disabled while the registry…",
+ "No project is registered. Project switching is disabled while the registry is unavailable."]
+```
+
+Two of those were the SAME reason written twice, once beside each mutating
+control. The precedent set by the host-control slice applies: a refusal belongs
+to the control it refuses, stated once. Both standing paragraphs are gone; each
+disabled control carries the reason in its `title`, and the feed's own
+unavailable line states the cause once.
+
+The phrase is now a single constant (`REGISTRY_UNAVAILABLE`), because two
+literals saying the same thing are two sentences that can drift apart — which
+is how the duplication started.
+
+Parity 20/20 against a fresh build. Suite: 4929 tests, 4712 passing, 0
+failures, 217 skipped. The `cancelSession` browser-adapter flake appeared once
+again on the first full run and passed on the clean re-run — same flake as
+slices 7 and 9, still not investigated, still not claimed as proof.
+
+### D0 slice 13 result — Details offered only where it opens, 2026-09-12
+
+The "Details / Focus" inventory row asks for open/close/focus/restore proven
+through the controls "at supported widths", plural. At compact width the shell
+withholds the docked inspector entirely (`inspectorVisible = !compact && …`),
+but the header's `available` flag asked only whether the route is a known
+canvas. So the control was drawn, was clickable, and opened nothing.
+
+This is the third instance of the dead-control pattern in this wave, and the
+first one I created myself — by making the stage header shared chrome in slice
+8 without asking the second question the shell already knew the answer to.
+
+RED, at the compact breakpoint: clicking Details timed out waiting for
+`[data-shell-details]` to become visible.
+
+`canOpenDetails(pathname, compact)` now answers it in one place, used by both
+the shell header and the Work canvas's own header through the outlet context —
+so the two cannot disagree about whether a panel can dock.
+
+**The test asserts the converse too**, deliberately: at a wide width Details is
+offered, opens, and closes again. Without that half, "hide the control
+everywhere" would have passed.
+
+Parity 21/21 against a fresh build. Suite: 4930 tests, 4713 passing, 0
+failures, 217 skipped.
+
+### D0 slice 14 result — focus restore proven, and a measurement bug in my own tests, 2026-09-12
+
+The "Details / Focus" row asks for focus AND **restore** proven through the
+controls. The existing test proved the column comes back; it did not prove it
+comes back **the way the operator left it**, which is the stronger claim the
+shell contract makes — focus is held apart from the collapse flags precisely so
+leaving it cannot overwrite the operator's arrangement.
+
+New test: collapse by hand, focus, exit, compare against what the operator
+chose rather than against the expanded default.
+
+**It failed first, and the failure was mine, not the app's.** `44 !== 228` —
+228 is not a layout, it is a frame of the 232→44 animation (`transition:width
+.18s`). Per the policy, a failure caused by broken test setup is not behavioural
+RED, so the measurement was fixed and the app was not touched. The result is
+recorded as a **BASELINE with new regression coverage**: focus restore was
+already correct.
+
+**The same bug was latent in two more of my own assertions.** The shared-column
+test compares widths across five navigations and the compact test measures a
+freshly-painted column — both could have reported a difference that does not
+exist, producing a false RED for a future slice to "fix". All width comparisons
+now go through `settledWidth`, which waits for two equal readings, so what is
+asserted is the arrangement rather than the animation.
+
+Parity 22/22, run twice for stability. Suite: 4931 tests, 4714 passing, 0
+failures, 217 skipped.
+
+### D0 slice 15 result — the Details half of focus, 2026-09-12
+
+The inventory row names both halves: the mockup "hides the work column /
+closes details". Slice 14 covered the column. This covers Details, whose rule
+(`toggleFocus` clears `detailsOpen`) had never been exercised through the
+controls.
+
+Two assertions, the second being the one that carries the honesty: focus closes
+Details, and **leaving focus does not reopen it**. Details is something the
+operator asks for, so restoring a work arrangement and re-opening a panel are
+different promises — a shell that conflated them would show a surface nobody
+asked for twice.
+
+It passed unchanged, so it is recorded as a **BASELINE with new regression
+coverage**, not as a fix.
+
+**The "Details / Focus" inventory row is now covered end to end**: open/close
+through the controls (slice 3), availability only where a panel can dock
+(slice 13), the work column's restore-to-the-operator's-arrangement (slice 14),
+and Details closing with focus without returning unasked (this slice) — each
+driven through the real controls in Chromium against a built bundle.
+
+Suite: 4932 tests, 4715 passing, 0 failures, 217 skipped. Parity 23/23.
+
+### The `cancelSession` flake — investigated, NOT fixed, 2026-09-12
+
+It has now appeared three times across full runs, and every GREEN in this wave
+rests on the full suite, so it was investigated rather than re-noted.
+
+**What was established:** 4/4 isolated runs of `browser-launch.test.ts` pass.
+2/2 full-suite runs today pass. The `browser profile cleanup failed` marker —
+the engine's own give-up signal — did not appear in any captured run.
+
+**The mechanism hypothesis, with its numbers:** `teardown` retries `rm` six
+times at 250ms, so it gives up permanently after ~1.5s and only logs. The test
+then waits up to 10s for the profile to disappear — patience that cannot help,
+because nothing is retrying any more. Under full-suite load Chromium releases
+its Windows profile handles more slowly, which would fit "isolated always
+passes, loaded sometimes fails".
+
+**Ruled out by reading:** session capacity. The ceiling is 4 and this file holds
+at most one slot at a time, so `SESSION_CAPACITY_FULL` is not the path.
+
+**Not fixed, and deliberately so.** The hypothesis was not reproduced, so
+raising the retry budget would be a change justified by a story rather than by
+evidence — the exact pattern the eight-gap review caught twice before. The
+next occurrence should be captured with the engine's stderr retained, since the
+presence or absence of that one marker distinguishes the two candidate causes.
+
 ### This wave
 
 - [ ] Documentation/contract reconciliation reviewed and published.

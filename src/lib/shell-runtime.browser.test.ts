@@ -86,7 +86,10 @@ const MIME: Record<string, string> = {
 const ROUTES = ['/', '/evidence', '/structure', '/health', '/alerts', '/checks'] as const;
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900 },
-  { name: 'compact', width: 1023, height: 768 },
+  // The approved mockup switches at `@media(max-width:900px)`, and a CSS
+  // max-width query is inclusive — so 900 is the widest compact viewport.
+  // This read 1023 while the shell used its own 1024 edge.
+  { name: 'compact', width: 900, height: 768 },
 ] as const;
 const THEMES = ['light', 'dark'] as const;
 
@@ -475,7 +478,7 @@ describe('shell runtime', { skip: SKIP ? SKIP_REASON : false }, () => {
           await show(page, '/');
           const collapse = page.locator('button[aria-label="Collapse work list"]');
 
-          if (viewport.width < 1024) {
+          if (viewport.width <= 900) {
             // Below the compact width the list is a strip above the canvas, so
             // there is no column to collapse — but the list itself must remain.
             assert.equal(await collapse.count(), 0, 'the compact strip offers no column collapse');

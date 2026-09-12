@@ -4,12 +4,12 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   SHELL_INSPECTOR_WIDTH,
+  SHELL_STAGE_HEADER_HEIGHT,
   describeInspector,
   type InspectorSelection,
   type InspectorTabId,
   type PanelDescription,
 } from '@/lib/shell-design';
-import { TaskEvidence } from './TaskEvidence';
 
 /**
  * Read-only detail panel for one item a canvas selected.
@@ -57,8 +57,13 @@ export function InspectorPanel(
     return (
       <aside
         aria-label="Details"
-        className="shell-panel flex h-full flex-none flex-col items-center border-l border-border bg-muted/30"
-        style={{ width: panel?.width }}
+        // Measured by shell-mockup-parity.browser: rendered width must equal
+        // the mockup's --details token. A class name could not be asserted
+        // against the design file; this marker can.
+        data-shell-details
+        data-collapsed="true"
+        className="shell-panel absolute bottom-0 right-0 z-20 flex flex-none flex-col items-center border-l border-border bg-card shadow-lg"
+        style={{ width: panel?.width, top: SHELL_STAGE_HEADER_HEIGHT }}
       >
         <div className="flex h-12 flex-none items-center">{toggle}</div>
       </aside>
@@ -66,10 +71,16 @@ export function InspectorPanel(
   }
 
   return (
+    // An overlay, as the mockup declares it: absolute, anchored below the
+    // stage header and flush to the right edge, sliding over the canvas rather
+    // than taking width from it. Asking for details must not shrink the work
+    // being read.
     <aside
       aria-label="Details"
-      className="shell-panel flex h-full flex-none flex-col border-l border-border bg-muted/30"
-      style={{ width: panel?.width ?? SHELL_INSPECTOR_WIDTH }}
+      data-shell-details
+      data-collapsed="false"
+      className="shell-panel absolute bottom-0 right-0 z-20 flex flex-none flex-col border-l border-border bg-card shadow-lg"
+      style={{ width: panel?.width ?? SHELL_INSPECTOR_WIDTH, top: SHELL_STAGE_HEADER_HEIGHT }}
     >
       <Tabs
         id="inspector-body"
@@ -127,7 +138,18 @@ export function InspectorPanel(
           <TabsContent value="evidence" className="min-h-0 flex-1 overflow-y-auto scrollbar-thin p-4">
             <p className="truncate text-sm font-medium text-foreground">{inspector.title}</p>
             <p className="mt-0.5 text-xs text-muted-foreground">{inspector.summary}</p>
-            <TaskEvidence taskId={selection.id} activeProject={activeProject} />
+            {/* The pointers the selection itself carried. No second request,
+                and no asking one owner about another owner's identity. */}
+            <ul className="mt-4 space-y-2">
+              {inspector.evidence.map((pointer) => (
+                <li key={pointer.uri} className="min-w-0">
+                  <p className="truncate font-mono text-[11.5px] text-foreground">{pointer.uri}</p>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    {pointer.trust} · {pointer.freshness}
+                  </p>
+                </li>
+              ))}
+            </ul>
           </TabsContent>
         )}
       </Tabs>

@@ -1,6 +1,7 @@
 // The orchestration canvas.
 //
-// Wires the trusted, project-scoped lifecycle read contract:
+// Reads the trusted, project-scoped lifecycle contract through the shell's
+// single `useLifecycleWork` read:
 //   GET /api/lifecycle/recent-work?projectSlug=<slug>&limit=<n>
 //
 // That route is lifecycle authority. Unlike the browser adapter queue — an
@@ -8,48 +9,38 @@
 // its project from the query string, so the slug is sent explicitly and the
 // service still proves the identity against its own registration authority.
 //
+// The work column that lists those entries is shell chrome, not part of this
+// page: the approved mockup keeps it beside every section. This canvas renders
+// the activity of whichever row that column has open.
+//
 // Starting, continuing and cancelling work all require the trusted host seam,
 // which is not wired. The composer states that instead of offering a control.
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import { useLocation, useOutletContext } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Globe, Maximize2, MessagesSquare, PanelRight } from 'lucide-react';
+import { ArrowUp, Globe, Maximize2, MessagesSquare, Minimize2, PanelRight, PanelRightClose } from 'lucide-react';
 import { isTauri } from '@tauri-apps/api/core';
 import { useAuthStore } from '@/stores/authStore';
-import { useLayoutStore } from '@/stores/layoutStore';
 import { fetchWithAuth, withProjectSlug } from '@/lib/api';
-import { lifecycleWorkSelection } from '@/lib/inspector-selection';
-import { SHELL_SESSIONS_WIDTH, describeWorkspaceRoot, type PanelDescription } from '@/lib/shell-design';
-import { SessionPanel } from '@/components/workspace/SessionPanel';
+import { SHELL_STAGE_HEADER_HEIGHT } from '@/lib/shell-design';
+import { useLifecycleWork } from '@/lib/use-lifecycle-work';
 import { BrowserSurface } from '@/components/workspace/BrowserSurface';
 import { DesktopHostStatus } from '@/components/workspace/DesktopHostStatus';
 import { HostSessionPane } from '@/components/workspace/HostSessionPane';
 import { describeBrowserSurface, readBrowserStatus, readBrowserTextCapture } from '@/lib/browser-capture';
 import {
-  LIFECYCLE_WORK_MAX_ENTRIES,
   describeComposer,
   describeLifecycleWorkDetail,
   describeLifecycleWorkStatus,
   describeLifecycleWorkStep,
   describeLogAnchor,
-  groupLifecycleWork,
   isHostChatter,
   isNearBottom,
   orderLifecycleWorkForLog,
-  readLifecycleWork,
+  selectWorkActivity,
   type LifecycleWorkEntry,
 } from '@/lib/work-canvas';
-
-/**
- * Why the Details and Focus stage actions are refused.
- *
- * Both belong to the shell layout, not to this canvas: it receives the work
- * panel and its toggle through the outlet context and is handed no inspector
- * or focus control. Rendering them enabled would offer a press that answers
- * nothing, so they refuse and say why instead.
- */
-const STAGE_ACTION_UNAVAILABLE = 'Details and focus are owned by the workspace shell, which has not wired them to this canvas.';
 
 /**
  * The activity log for the selected work.
@@ -179,31 +170,55 @@ function Evidence({ entry }: { entry: LifecycleWorkEntry }) {
 }
 
 export function WorkPage() {
-  // The shell owns viewport width, so the canvas is told rather than measuring
-  // it a second time and risking disagreement about what is on screen.
-  const { compact, work, onToggleWork } = useOutletContext<{
-    compact: boolean;
-    work?: PanelDescription;
-    onToggleWork?: () => void;
-  }>() ?? { compact: false };
+  const location = useLocation();
+  // Details and Focus are shell state, so the shell hands this canvas both the
+  // state and the way to change it. The work column it affects is the shell's
+  // own chrome now, which is why no panel geometry is read here.
+  const {
+    details,
+    onToggleDetails,
+    focus,
+    onToggleFocus,
+  } = useOutletContext<{
+    details?: { open: boolean; available: boolean };
+    onToggleDetails?: () => void;
+    focus?: { active: boolean; toggleLabel: string };
+    onToggleFocus?: () => void;
+  }>() ?? {};
   const activeProject = useAuthStore((s) => s.activeProject);
-  const projects = useAuthStore((s) => s.projects);
-  const setSelection = useLayoutStore((s) => s.setSelection);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // The SAME read the shell's work column uses, by cache key — one request,
+  // one selection. The column is chrome now, so this page renders only the
+  // canvas for whichever row that column has open.
+  const { entries, selected, unavailable, workspaceLabel } = useLifecycleWork(location.pathname);
   // Which surface the stage is showing. The header above it is the same row in
   // both modes, so switching swaps the canvas and nothing else.
   const [canvas, setCanvas] = useState<'chat' | 'browser'>('chat');
-  const composer = describeComposer();
-  const workspace = describeWorkspaceRoot({ activeProject, projects });
+  // The draft is the operator's, so it lives here and survives a refused send.
+  // Clearing it on a refusal would look like the message went somewhere.
+  const [draft, setDraft] = useState('');
+  const [sendRefusal, setSendRefusal] = useState<string | null>(null);
+  const composingRef = useRef(false);
 
-  const workQuery = useQuery({
-    queryKey: ['lifecycle-work', activeProject],
-    queryFn: () => fetchWithAuth<unknown>(
-      withProjectSlug(`/api/lifecycle/recent-work?limit=${LIFECYCLE_WORK_MAX_ENTRIES}`, activeProject),
-    ),
-    enabled: Boolean(activeProject),
-    refetchInterval: 15_000,
-  });
+  // This surface owns no host route. Until the host seam carries a draft, the
+  // honest answer to a send is one refusal, not a cleared field.
+  const composer = describeComposer({ draft, hostConnected: false });
+
+  const submitDraft = (event?: { preventDefault: () => void }) => {
+    event?.preventDefault();
+    if (draft.trim().length === 0) return;
+    if (!composer.canSend) {
+      setSendRefusal(composer.refusal);
+      return;
+    }
+    setSendRefusal(null);
+    setDraft('');
+  };
+
+  // A new draft clears the previous refusal: the reason described the attempt
+  // that just failed, not the sentence being typed now.
+  useEffect(() => {
+    setSendRefusal(null);
+  }, [draft]);
 
   // The optional browser adapter, read only while its surface is open so an
   // unused adapter is never polled. It is an adapter status, never lifecycle
@@ -271,31 +286,6 @@ export function WorkPage() {
     });
   };
 
-  // The read fails CLOSED: a malformed or unavailable body is never rendered
-  // as "no work", because that is a claim this surface has no right to make.
-  const read = workQuery.data === undefined
-    ? null
-    : readLifecycleWork(workQuery.data);
-  // Display-only. The harness writing about its own tool calls is machinery,
-  // not the operator's work: dropping it here keeps the list, the selection,
-  // and the log showing the same thing, so opening a row can never land on an
-  // entry the surface refuses to render. The projection keeps every event.
-  const entries = (read?.state === 'ready' ? read.entries : []).filter((item) => !isHostChatter(item));
-  const unavailable = workQuery.isError || (read !== null && read.state === 'unavailable');
-
-  const groups = groupLifecycleWork(entries, new Date());
-  const selected = entries.find((item) => item.id === selectedId)
-    ?? groups.now[0]
-    ?? groups.earlier[0]
-    ?? null;
-
-  // Selecting a row is what fills the inspector, so the panel always shows
-  // the work the operator just opened.
-  const select = (item: LifecycleWorkEntry) => {
-    setSelectedId(item.id);
-    setSelection(lifecycleWorkSelection(item, activeProject));
-  };
-
   const status = selected ? describeLifecycleWorkStatus(selected) : null;
   const detail = selected ? describeLifecycleWorkDetail(selected, new Date()) : null;
 
@@ -305,50 +295,33 @@ export function WorkPage() {
   // read-only lifecycle projection and owns no host route.
   const selectedExecutionId = selected?.executionId ?? null;
 
-  const panel = (
-    <SessionPanel
-      groups={groups}
-      selectedId={selected?.id ?? null}
-      onSelect={select}
-      workspaceLabel={workspace.label}
-      loading={!activeProject || workQuery.isLoading}
-      unavailable={unavailable}
-      truncated={read?.truncated ?? false}
-      compact={compact}
-      panel={work}
-      onToggleCollapsed={onToggleWork}
-    />
-  );
-
-  // Below the compact width the 232px column would leave the canvas unreadable,
-  // but the list is the only route to other work — so it moves above the canvas
-  // as a strip rather than being dropped.
+  // The work column is the shell's chrome now, so this page is the canvas
+  // alone. Focus still lives in the stage header here because it belongs to
+  // the canvas being read, but the column it removes is rendered by the shell.
   return (
-    <div className={`flex h-full min-w-0 ${compact ? 'flex-col' : ''}`}>
-      {compact ? (
-        <div className="flex-none">{panel}</div>
-      ) : (
-        <div className="shell-panel h-full flex-none overflow-hidden" style={{ width: work?.width ?? SHELL_SESSIONS_WIDTH }}>
-          {panel}
-        </div>
-      )}
-
+    <div className="flex h-full min-w-0">
       {/* The canvas is a chat surface: a fixed request line, one scrolling
           activity log, and a composer floating inset over it. The canvas itself
           never scrolls — the log is the sole scroll owner. */}
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* The stage header. It is rendered once, outside the surface swap, so
             moving between Work and Browser never rebuilds the identity row. */}
-        <div className="flex flex-none items-center gap-2 border-b border-border px-8 py-2.5">
+        {/* The mockup's `.stage-head{height:44px}`. The Details overlay
+            anchors to this same constant, so the two cannot drift into a
+            visible seam. */}
+        <div
+          className="flex flex-none items-center gap-2 border-b border-border px-8"
+          style={{ height: SHELL_STAGE_HEADER_HEIGHT }}
+        >
           {/* The mockup's identity group: the project this work belongs to, the
               work's own title, and a monospace detail line. Naming only the
               surface ("Work") left the operator unable to tell which project or
               which piece of work was on screen. Each part is omitted rather
               than invented when the projection does not supply it. */}
           <div aria-label="Work identity" className="flex min-w-0 flex-1 items-center gap-1.5">
-            {workspace.label && (
+            {workspaceLabel && (
               <span id="stage-crumb" className="flex-none text-[13px] text-muted-foreground">
-                {workspace.label} /
+                {workspaceLabel} /
               </span>
             )}
             <span id="stage-identity" className="min-w-0 truncate text-[13px] font-semibold text-foreground">
@@ -362,9 +335,9 @@ export function WorkPage() {
           </div>
           <DesktopHostStatus />
           {/* `.stage-actions` in the mockup: three icon buttons, each carrying
-              its accessible name. Details and Focus are owned by the shell, not
-              this canvas, so they state that rather than rendering a control
-              that answers nothing when pressed. */}
+              its accessible name. Details and Focus are shell state, and the
+              shell now hands this canvas both the state and the way to change
+              it, so they are controls rather than explanations. */}
           <div aria-label="Stage actions" className="flex flex-none items-center gap-0.5">
             <button
               type="button"
@@ -378,33 +351,36 @@ export function WorkPage() {
                 ? <MessagesSquare aria-hidden="true" className="h-4 w-4" />
                 : <Globe aria-hidden="true" className="h-4 w-4" />}
             </button>
+            {/* The icon names the state it will move to, so the control is
+                readable without reading its tooltip. */}
             <button
               type="button"
-              disabled
-              aria-label="Details"
-              aria-describedby="stage-action-reason"
-              title={STAGE_ACTION_UNAVAILABLE}
-              className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={onToggleDetails}
+              disabled={!onToggleDetails || !details?.available}
+              aria-pressed={Boolean(details?.open)}
+              aria-label={details?.open ? 'Close Details' : 'Open Details'}
+              title={details?.open ? 'Close Details' : 'Open Details'}
+              className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <PanelRight aria-hidden="true" className="h-4 w-4" />
+              {details?.open
+                ? <PanelRightClose aria-hidden="true" className="h-4 w-4" />
+                : <PanelRight aria-hidden="true" className="h-4 w-4" />}
             </button>
             <button
               type="button"
-              disabled
-              aria-label="Focus canvas"
-              aria-describedby="stage-action-reason"
-              title={STAGE_ACTION_UNAVAILABLE}
-              className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={onToggleFocus}
+              disabled={!onToggleFocus}
+              aria-pressed={Boolean(focus?.active)}
+              aria-label={focus?.active ? 'Exit focus' : 'Focus canvas'}
+              title={focus?.active ? 'Exit focus' : 'Focus canvas'}
+              className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <Maximize2 aria-hidden="true" className="h-4 w-4" />
+              {focus?.active
+                ? <Minimize2 aria-hidden="true" className="h-4 w-4" />
+                : <Maximize2 aria-hidden="true" className="h-4 w-4" />}
             </button>
           </div>
         </div>
-        {/* A refused control explains itself on the surface, the way every
-            disabled action in the mockup does. */}
-        <p id="stage-action-reason" className="flex-none border-b border-border px-8 py-1 text-[10px] leading-snug text-muted-foreground/80">
-          {STAGE_ACTION_UNAVAILABLE}
-        </p>
 
         {canvas === 'browser' ? (
           <BrowserSurface
@@ -427,7 +403,8 @@ export function WorkPage() {
             {/* Keyed by selection: opening other work is a different log, not
                 new entries in this one. Without the remount the live region
                 would announce the replaced history as if it had just happened. */}
-            <Timeline key={selected.id} entries={entries} anchorKey={selected.id} />
+            {/* The activity of THIS work, not the project's whole log. */}
+            <Timeline key={selected.id} entries={selectWorkActivity(entries, selected)} anchorKey={selected.id} />
           </>
         ) : unavailable ? (
           <div className="flex-none px-8 pt-8">
@@ -461,31 +438,56 @@ export function WorkPage() {
           <form
             aria-label="Work composer"
             className="pointer-events-auto w-full max-w-[600px]"
-            onSubmit={(event) => event.preventDefault()}
+            onSubmit={submitDraft}
           >
-            <div className="flex items-center gap-3 rounded-xl border border-border bg-card/95 px-4 py-3 shadow-sm backdrop-blur">
+            <div className="flex items-end gap-3 rounded-xl border border-border bg-card/95 px-4 py-3 shadow-sm backdrop-blur">
               <label htmlFor="work-composer" className="sr-only">
                 Continue this work
               </label>
-              {/* Quietly disabled: the host seam that would carry this is not
-                  connected, so the field states the boundary rather than
-                  accepting input it cannot deliver. */}
-              <input
+              {/* A textarea, not an input, because Shift+Enter has to be able
+                  to produce a newline. Enter sends; an IME composition never
+                  does, since committing a candidate is not sending. */}
+              <textarea
                 id="work-composer"
-                type="text"
-                disabled
-                readOnly
-                value=""
+                rows={1}
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onCompositionStart={() => { composingRef.current = true; }}
+                onCompositionEnd={() => { composingRef.current = false; }}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' || event.shiftKey) return;
+                  // `isComposing` where the browser reports it, the ref
+                  // everywhere else. Either means the key belongs to the
+                  // input method rather than to this form.
+                  if (event.nativeEvent.isComposing || composingRef.current) return;
+                  event.preventDefault();
+                  submitDraft();
+                }}
                 placeholder={composer.hint}
                 aria-describedby="work-composer-hint"
-                className="min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
+                className="max-h-32 min-w-0 flex-1 resize-none bg-transparent text-sm leading-5 text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
               />
-              {/* Decorative, exactly as in the mockup: the accessible boundary
-                  is the disabled field and its stated reason, not this glyph. */}
-              <span aria-hidden="true" className="composer-send flex-none text-sm text-muted-foreground/60">
-                ↑
-              </span>
+              {/* One action, reached by this control or by Enter. It carries
+                  the boundary: the field stays writable, and pressing send
+                  when nothing can carry the draft states one reason. */}
+              <button
+                type="submit"
+                disabled={draft.trim().length === 0}
+                aria-label={composer.sendLabel}
+                title={composer.sendLabel}
+                className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] bg-muted text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <ArrowUp aria-hidden="true" className="h-4 w-4" />
+              </button>
             </div>
+            {/* The one refusal, shown only after the operator actually tried to
+                send. Stating it before then would be the standing paragraph
+                the PM rejected, just relocated. */}
+            {sendRefusal && (
+              <p role="status" className="mt-1.5 px-1 text-[11px] leading-snug text-muted-foreground">
+                {sendRefusal}
+              </p>
+            )}
             {/* Announced, not repeated. The field's own placeholder already
                 carries this sentence, exactly as the approved mockup renders
                 the composer; painting it again underneath stacked the same

@@ -1,10 +1,15 @@
 /**
  * Adaptive panel contract.
  *
- * The approved composition is unchanged: 52px rail, 232px work panel, canvas, 312px
- * inspector. What is new is that the operator can reclaim the side columns —
- * collapse either one, or focus the canvas outright — without the shell ever
- * inventing a panel, a session, or a control that no contract backs.
+ * The approved composition is the mockup's own: a rail, a work panel, the
+ * canvas, and a details surface. The widths are READ from
+ * `docs/design/mockups/nous-product-workspace.html` rather than restated here,
+ * because restating them is exactly how the inspector came to ship at 312 while
+ * the approved design said 320.
+ *
+ * The operator can reclaim the side columns — collapse either one, or focus the
+ * canvas outright — without the shell ever inventing a panel, a session, or a
+ * control that no contract backs.
  */
 
 import assert from 'node:assert/strict';
@@ -22,6 +27,14 @@ import {
 const root = process.cwd();
 const readSrc = (...parts: string[]) => readFileSync(join(root, 'src', ...parts), 'utf8');
 
+/** A `--name:<n>px` token from the approved mockup, which owns these values. */
+function mockupToken(name: string): number {
+  const source = readFileSync(join(root, 'docs', 'design', 'mockups', 'nous-product-workspace.html'), 'utf8');
+  const found = new RegExp(`--${name}\\s*:\\s*(\\d+(?:\\.\\d+)?)px`).exec(source);
+  assert.ok(found, `the mockup must declare --${name}`);
+  return Number(found[1]);
+}
+
 const layout = () => readSrc('components', 'layout', 'Layout.tsx');
 const sessionPanel = () => readSrc('components', 'workspace', 'SessionPanel.tsx');
 const inspectorPanel = () => readSrc('components', 'workspace', 'InspectorPanel.tsx');
@@ -38,9 +51,13 @@ const base: ShellPanelState = {
 };
 
 describe('panel widths', () => {
-  test('the approved widths are unchanged and the collapsed rail stays a rail', () => {
-    assert.equal(SHELL_SESSIONS_WIDTH, 232);
-    assert.equal(SHELL_INSPECTOR_WIDTH, 312);
+  test('the approved widths come from the mockup and the collapsed rail stays a rail', () => {
+    // These used to be restated numbers, and the inspector's 312 had drifted
+    // from the design's 320. Reading the mockup's own tokens makes it the
+    // authority: if the approved design moves, this follows it rather than
+    // pinning a value someone must remember to update.
+    assert.equal(SHELL_SESSIONS_WIDTH, mockupToken('work'));
+    assert.equal(SHELL_INSPECTOR_WIDTH, mockupToken('details'));
     assert.ok(
       SHELL_SESSIONS_COLLAPSED_WIDTH > 0 && SHELL_SESSIONS_COLLAPSED_WIDTH < 72,
       `a collapsed work panel is a narrow rail, got ${SHELL_SESSIONS_COLLAPSED_WIDTH}px`,
@@ -131,10 +148,19 @@ describe('focus mode', () => {
 });
 
 describe('compact viewports are unchanged by the new controls', () => {
-  test('below the compact width the work list stays a strip and no column is claimed', () => {
+  test('below the compact width the work list narrows to the mockup’s rail', () => {
+    // The approved compact state is a narrower COLUMN, still beside the
+    // canvas: `@media(max-width:900px){.work-list{width:44px}}`. The shell
+    // used to restyle it as a full-width strip above the canvas, taking
+    // height at exactly the width where height is scarcest.
     const panels = describeShellPanels({ ...base, compact: true });
-    assert.equal(panels.work.asStrip, true, 'the compact list is a horizontal strip, not a column');
-    assert.equal(panels.work.width, 0, 'no fixed column is reserved at compact widths');
+    assert.equal(panels.work.asStrip, false, 'compact narrows the column; it does not restack it');
+    assert.equal(panels.work.collapsed, true, 'the compact form IS the rail');
+    assert.equal(panels.work.width, SHELL_SESSIONS_COLLAPSED_WIDTH,
+      'the compact column is the same rail the manual collapse produces');
+    // The viewport decided that width, so the operator has none to choose.
+    assert.equal(panels.work.toggleable, false,
+      'a toggle here could not act, and an inert control is a promise not kept');
   });
 
   test('the docked inspector never appears at compact widths, focused or not', () => {
@@ -144,9 +170,13 @@ describe('compact viewports are unchanged by the new controls', () => {
     }
   });
 
-  test('collapse state is ignored rather than applied twice at compact widths', () => {
-    const panels = describeShellPanels({ ...base, compact: true, workCollapsed: true });
-    assert.equal(panels.work.asStrip, true, 'the strip is already the compact form');
+  test('collapse state is absorbed rather than applied twice at compact widths', () => {
+    // Already railed by the viewport: an operator collapse cannot narrow it
+    // further, and must not produce a second, different narrow state.
+    const wide = describeShellPanels({ ...base, compact: true });
+    const alsoCollapsed = describeShellPanels({ ...base, compact: true, workCollapsed: true });
+    assert.deepEqual(alsoCollapsed.work, wide.work,
+      'compact already IS the collapsed column; collapsing again changes nothing');
   });
 });
 
@@ -176,9 +206,12 @@ describe('the shell wires the contract rather than re-deciding it', () => {
     // markup cannot keep. A dangling reference is worse than no reference:
     // a screen reader announces a control over a region that is not there.
     //
-    // The invariant, not the spelling: aria-controls must be conditional
-    // wherever its target is conditional, so it is expressed as a guarded
-    // value rather than a bare string literal.
+    // The invariant is the REFERENCE, not its spelling: every id a toggle
+    // names must actually be rendered. A guarded expression satisfies that by
+    // omitting the attribute where the region is absent; a plain literal
+    // satisfies it when the region exists in every branch — which is now the
+    // case for `#work-list`, since the compact strip that lacked one is gone
+    // and both the rail and the expanded list carry the id.
     for (const [name, source] of [
       ['SessionPanel', sessionPanel()],
       ['InspectorPanel', inspectorPanel()],
@@ -186,20 +219,35 @@ describe('the shell wires the contract rather than re-deciding it', () => {
       const refs = [...source.matchAll(/aria-controls=(?:"([^"]*)"|\{([^}]*)\})/g)];
       assert.ok(refs.length > 0, `${name} should still wire a control to its region`);
       for (const [, literal, expression] of refs) {
-        assert.equal(literal, undefined,
-          `${name} must not hardcode aria-controls="${literal}" — the region is conditional, so the reference must be too`);
+        if (literal !== undefined) {
+          // The region must at least exist in this module. Whether it exists
+          // in the branch that is actually on screen is checked where that can
+          // be known for certain — in the rendered DOM, by
+          // `shell-mockup-parity.browser.test.ts`. Counting branches in source
+          // text cannot tell a component's own return from a nested row's.
+          const rendered = [...source.matchAll(/id="([^"]*)"/g)].map(([, id]) => id);
+          assert.ok(rendered.includes(literal),
+            `${name} names #${literal} but never renders it — a dangling reference announces a control over nothing`);
+          continue;
+        }
         assert.match(expression ?? '', /\?|&&|:/,
           `${name} must guard aria-controls so it is omitted where the region is absent`);
       }
     }
   });
 
-  test('the compact work strip renders no region-bound toggle at all', () => {
-    // The compact branch is the horizontal strip; there is no column to
-    // collapse there, so the collapse control has nothing to control.
-    const source = sessionPanel();
-    assert.match(source, /collapsed = Boolean\(panel\?\.collapsed\) && !compact/,
-      'compact width never enters the collapsed column state');
+  test('the compact rail renders no toggle, because its width is not chosen', () => {
+    // Previously compact was a strip with no column to collapse. It is now the
+    // mockup's 44px rail, which the VIEWPORT pins — so the operator still has
+    // no width to choose, and the control is withheld by the contract rather
+    // than drawn inert.
+    assert.equal(describeShellPanels({ ...base, compact: true }).work.toggleable, false);
+    assert.equal(describeShellPanels({ ...base, compact: false }).work.toggleable, true,
+      'where the width IS the operator’s, the toggle must be offered');
+    // And the column obeys it rather than rendering a disabled button.
+    assert.match(readSrc('components', 'layout', 'ShellWorkColumn.tsx'),
+      /work\.toggleable \? onToggleCollapsed : undefined/,
+      'the column must withhold the handler where the toggle cannot act');
   });
 
   test('the structure canvas offers focus and nothing it cannot back', () => {

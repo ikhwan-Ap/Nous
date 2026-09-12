@@ -43,6 +43,11 @@ const DESKTOP_READ_PATHS = new Set([
   '/api/project',
   '/api/session',
   '/api/lifecycle/recent-work',
+  // The canonical acceptance projection, so the packaged desktop can read what
+  // the lifecycle model records as accepted rather than falling back to smoke
+  // diagnostics. Same guard shape as recent-work: GET, validated slug, known
+  // project, and a 403 unless it matches the active project.
+  '/api/lifecycle/workspace-projection',
   '/api/host-control/admission-status',
   // Start-context pickup. The reader is the SessionStart hook of a CLI this
   // host spawned — a same-user child that finds the credential in the handoff

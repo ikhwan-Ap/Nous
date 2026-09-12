@@ -175,8 +175,12 @@ test('badge variants map each state to a distinct solid colour', () => {
   assert.equal(badgeVariant('unavailable'), 'neutral');
 });
 
-test('the health page owns exactly one heading', () => {
-  assert.equal((readPage().match(/<h1[\s>]/g) ?? []).length, 1);
+test('the health page does not repeat the heading the shell renders', () => {
+  // The shell's stage header names this section, so a page <h1> saying
+  // "Runtime health" put the identity on screen twice. One heading per route
+  // still holds — it is now the shell's, and the rendered check for that lives
+  // in `shell-mockup-parity.browser.test.ts`.
+  assert.equal((readPage().match(/<h1[\s>]/g) ?? []).length, 0);
 });
 
 test('the page renders the model, an accessible dialog, and honest unavailable copy', () => {
