@@ -372,28 +372,70 @@ export function graphElements(view: GraphifyViewDto | undefined, activeProject: 
 /** Cytoscape node shapes, narrowed to the few this pane draws. */
 export type KindShape = 'round-rectangle' | 'ellipse' | 'diamond' | 'hexagon';
 
+/**
+ * The design-system tokens this pane is allowed to paint with.
+ *
+ * These are the names `src/index.css` defines in `:root` and `.dark`, which
+ * `theme-mockup-parity.test.ts` proves equal to the approved mockup's own
+ * `--fg` / `--bg` / `--line` / `--blue` …. Naming the token rather than a
+ * literal is the whole point: the canvas cannot hold a colour the theme does
+ * not currently have.
+ */
+export type ThemeToken =
+  | 'background'
+  | 'foreground'
+  | 'border'
+  | 'primary'
+  | 'muted-foreground'
+  | 'accent-foreground'
+  | 'destructive';
+
 export interface KindStyle {
-  color: string;
+  /** A design-system token name, never a literal colour. */
+  token: ThemeToken;
   shape: KindShape;
 }
 
-// Deterministic palette: the same structural kind always draws the same way.
+/**
+ * Deterministic palette: the same structural kind always draws the same way,
+ * and always in the CURRENT theme.
+ *
+ * The mockup paints its own graph entirely from tokens — `fill:var(--panel)`,
+ * `stroke:var(--line)`, `fill:var(--blue)` for the focused node — so the kinds
+ * are mapped onto the app's equivalents rather than onto ten hex literals that
+ * survive a theme switch unchanged. The kinds differ by SHAPE, which is what
+ * the legend and the canvas agree on in either theme; the two that carry their
+ * own semantics (the entry point, and configuration) take the accent and the
+ * semantic red the theme already defines.
+ */
 const KIND_STYLES: Record<string, KindStyle> = {
-  module: { color: '#2563eb', shape: 'round-rectangle' },
-  test: { color: '#16a34a', shape: 'ellipse' },
-  config: { color: '#d97706', shape: 'diamond' },
-  entry: { color: '#7c3aed', shape: 'hexagon' },
+  module: { token: 'primary', shape: 'round-rectangle' },
+  test: { token: 'accent-foreground', shape: 'ellipse' },
+  config: { token: 'destructive', shape: 'diamond' },
+  entry: { token: 'foreground', shape: 'hexagon' },
 };
 
-const FALLBACK_STYLE: KindStyle = { color: '#64748b', shape: 'round-rectangle' };
+const FALLBACK_STYLE: KindStyle = { token: 'muted-foreground', shape: 'round-rectangle' };
 
 /** Stable style for a structural kind; unknown kinds share one neutral style. */
 export function kindStyle(kind: string): KindStyle {
   return KIND_STYLES[kind] ?? FALLBACK_STYLE;
 }
 
+/**
+ * A token name as a CSS value the browser can resolve.
+ *
+ * The tokens are bare `H S% L%` triples consumed as `hsl(var(--token))`, so
+ * this is the one place that spelling is written. Anything painted into a DOM
+ * style can use this directly; Cytoscape cannot, because it takes concrete
+ * colour strings, so `GraphView` resolves the computed value instead.
+ */
+export function themeTokenValue(token: ThemeToken): string {
+  return `hsl(var(--${token}))`;
+}
+
 /** Node kinds present in the payload, with counts, for the legend. */
-export function graphLegend(view: GraphifyViewDto): Array<{ kind: string; count: number; color: string; shape: string }> {
+export function graphLegend(view: GraphifyViewDto): Array<{ kind: string; count: number; token: ThemeToken; shape: string }> {
   const counts = new Map<string, number>();
   for (const node of view.nodes) counts.set(node.kind, (counts.get(node.kind) ?? 0) + 1);
   return [...counts.entries()]

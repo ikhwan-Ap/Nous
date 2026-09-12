@@ -95,7 +95,7 @@ fn a_spawned_process_produces_real_output_through_the_pty() {
     let mut transport = PtyTransport::new(echo_binary());
     let id = ident("e-output");
 
-    let (pid, token) = transport.spawn(&id).expect("spawn should succeed");
+    let (pid, token) = transport.spawn(&id, None).expect("spawn should succeed");
     assert!(pid > 0, "a live process must report a real pid");
     assert!(token > 0);
 
@@ -131,7 +131,7 @@ fn input_is_written_verbatim_without_an_implicit_newline() {
     // them, so the marker appears once rather than twice.
     let mut transport = PtyTransport::new(echo_binary());
     let id = ident("e-verbatim");
-    transport.spawn(&id).expect("spawn");
+    transport.spawn(&id, None).expect("spawn");
     answer_cursor_query(&mut transport, &id);
 
     transport
@@ -173,7 +173,7 @@ fn input_is_written_verbatim_without_an_implicit_newline() {
 fn a_closed_process_is_observed_as_exited() {
     let mut transport = PtyTransport::new(echo_binary());
     let id = ident("e-exit");
-    transport.spawn(&id).expect("spawn");
+    transport.spawn(&id, None).expect("spawn");
 
     transport
         .request_close(&id)
@@ -198,7 +198,7 @@ fn a_closed_process_is_observed_as_exited() {
 fn resize_is_accepted_by_a_live_pty() {
     let mut transport = PtyTransport::new(echo_binary());
     let id = ident("e-resize");
-    transport.spawn(&id).expect("spawn");
+    transport.spawn(&id, None).expect("spawn");
 
     assert_eq!(transport.resize(&id, 120, 40), Ok(()));
     assert_eq!(transport.resize(&id, 80, 24), Ok(()));
@@ -213,8 +213,8 @@ fn two_processes_are_owned_independently() {
     let a = ident("e-a");
     let b = ident("e-b");
 
-    let (pid_a, token_a) = transport.spawn(&a).expect("spawn a");
-    let (pid_b, token_b) = transport.spawn(&b).expect("spawn b");
+    let (pid_a, token_a) = transport.spawn(&a, None).expect("spawn a");
+    let (pid_b, token_b) = transport.spawn(&b, None).expect("spawn b");
 
     assert_ne!(pid_a, pid_b, "two live processes must have distinct pids");
     assert_ne!(token_a, token_b);
@@ -235,7 +235,7 @@ fn two_processes_are_owned_independently() {
 fn a_disposed_process_no_longer_accepts_operations() {
     let mut transport = PtyTransport::new(echo_binary());
     let id = ident("e-disposed");
-    transport.spawn(&id).expect("spawn");
+    transport.spawn(&id, None).expect("spawn");
     transport.request_close(&id).ok();
     transport.dispose(&id);
 

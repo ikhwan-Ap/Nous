@@ -16,7 +16,11 @@ struct Transport {
     fail: bool,
 }
 impl ProcessTransport for Transport {
-    fn spawn(&mut self, _: &HostControlIdentity) -> Result<(u32, u64), Refusal> {
+    fn spawn(
+        &mut self,
+        _: &HostControlIdentity,
+        _: Option<&std::path::Path>,
+    ) -> Result<(u32, u64), Refusal> {
         Ok((123, 1))
     }
     fn write_input(&mut self, _: &HostControlIdentity, text: &str) -> Result<(), Refusal> {
@@ -39,8 +43,13 @@ impl ProcessTransport for Transport {
 }
 struct Admits;
 impl AdmissionAuthority for Admits {
-    fn resolve_start(&mut self, _: &HostControlIdentity) -> Result<(), Refusal> {
-        Ok(())
+    fn resolve_start(
+        &mut self,
+        _: &HostControlIdentity,
+    ) -> Result<Option<std::path::PathBuf>, Refusal> {
+        // Admits without naming a directory: this suite is about terminal
+        // replies, not about where the child runs.
+        Ok(None)
     }
     fn resolve_resume(&mut self, _: &HostControlIdentity) -> Result<String, Refusal> {
         Err(Refusal::ResumeUnavailable)

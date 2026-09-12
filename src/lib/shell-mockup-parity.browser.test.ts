@@ -179,6 +179,55 @@ const WORKSPACE_PROJECTION = {
   },
 };
 
+/**
+ * A small published structure, served through the real `/api/graphify/view`
+ * contract so the Structure canvas actually draws.
+ *
+ * Without this the stub answered `{}` for that route, the pane rendered its
+ * "unavailable" sentence, and no graph was ever drawn in any test here — so
+ * nothing could observe how the canvas paints. The shape is `GraphifyViewDto`
+ * exactly as `graphify-view.ts` emits it: every field is present, the omission
+ * counts are real numbers, and `mayTreatAsPassProof` stays false. The fixture
+ * follows the contract; the contract is not widened to accept the fixture.
+ *
+ * The kinds are deliberately every kind the palette names plus one it does not,
+ * so the canvas exercises both the mapped styles and the fallback.
+ */
+const GRAPHIFY_VIEW = {
+  state: 'live',
+  projectSlug: 'nous',
+  digest: 'a'.repeat(64),
+  builtAt: '2026-09-11T09:00:00.000Z',
+  freshness: 'fresh',
+  nodes: [
+    { id: 'src/index.ts', label: 'index.ts', kind: 'entry', path: 'src/index.ts' },
+    { id: 'src/session.ts', label: 'session.ts', kind: 'module', path: 'src/session.ts' },
+    { id: 'src/session.test.ts', label: 'session.test.ts', kind: 'test', path: 'src/session.test.ts' },
+    { id: 'tsconfig.json', label: 'tsconfig.json', kind: 'config', path: 'tsconfig.json' },
+    { id: 'docs/notes.md', label: 'notes.md', kind: 'prose-not-in-the-palette', path: 'docs/notes.md' },
+  ],
+  edges: [
+    { id: 'e1', source: 'src/index.ts', target: 'src/session.ts', kind: 'imports' },
+    { id: 'e2', source: 'src/session.test.ts', target: 'src/session.ts', kind: 'imports' },
+    { id: 'e3', source: 'src/index.ts', target: 'tsconfig.json', kind: 'reads' },
+  ],
+  truncated: { nodes: 0, edges: 0 },
+  communities: { total: 0, items: [], truncated: 0, omitted: 0, membershipComplete: true },
+  mayTreatAsPassProof: false,
+};
+
+/** The status feed for the same published index, in its own vocabulary. */
+const GRAPHIFY_STATUS = {
+  available: true,
+  version: '0.15.0',
+  nodes: GRAPHIFY_VIEW.nodes.length,
+  edges: GRAPHIFY_VIEW.edges.length,
+  communities: 0,
+  builtAt: GRAPHIFY_VIEW.builtAt,
+  ageHours: 1,
+  freshness: 'fresh',
+};
+
 interface TestServer {
   server: Server;
   origin: string;
@@ -234,7 +283,13 @@ function serve(): Promise<TestServer> {
               entries: RECENT_WORK_ENTRIES,
               count: RECENT_WORK_ENTRIES.length,
             }
-            : {};
+            : path === '/api/graphify/view'
+              ? GRAPHIFY_VIEW
+              : path === '/api/graphify/status'
+                ? GRAPHIFY_STATUS
+                : path === '/api/projects'
+                  ? { projects: [{ slug: 'nous', label: 'nous' }] }
+                  : {};
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
       return;
@@ -1019,6 +1074,231 @@ describe('the shipped shell renders the approved mockup', { skip: SKIP ? SKIP_RE
       } finally {
         await context.close();
       }
+    }
+  });
+
+  /**
+   * The Structure canvas, once Cytoscape has actually drawn it.
+   *
+   * Cytoscape renders to `<canvas>`, so the painted colours are not in the DOM.
+   * They are read back from the live instance the renderer itself draws from —
+   * `ele.style(name)` is the same computed value `pstyle(name).value` gives the
+   * canvas renderer — rather than restated from source, so a wrong colour on
+   * the canvas is a wrong value here.
+   */
+  async function readGraphPaint(page: Page) {
+    // No named local functions inside the evaluated body: the TypeScript loader
+    // compiles this file with `keepNames`, which rewrites a named arrow into a
+    // `__name(...)` call that does not exist in the page.
+    return page.evaluate(() => {
+      const container = document.querySelector('div[role="img"][aria-label^="Structure graph"]');
+      const cy = (container as unknown as { _cyreg?: { cy?: any } } | null)?._cyreg?.cy;
+      if (!cy || cy.destroyed?.()) return null;
+
+      // The same colour a DOM consumer would get from the token, resolved by
+      // the browser so it can be compared with what Cytoscape reports.
+      const probe = document.createElement('span');
+      probe.style.display = 'none';
+      document.body.appendChild(probe);
+      const tokens: Record<string, string> = {};
+      for (const token of ['background', 'foreground', 'border', 'primary', 'muted-foreground']) {
+        probe.style.color = '';
+        probe.style.color = `hsl(var(--${token}))`;
+        tokens[token] = getComputedStyle(probe).color.replace(/\s+/g, '');
+      }
+      probe.remove();
+
+      const kinds: Record<string, string> = {};
+      cy.nodes().forEach((n: any) => {
+        kinds[n.data('kind')] = String(n.style('background-color')).replace(/\s+/g, '');
+      });
+      const first = cy.nodes()[0];
+      const edge = cy.edges()[0];
+      const focused = cy.nodes('.focused');
+
+      return {
+        kinds,
+        label: String(first.style('color')).replace(/\s+/g, ''),
+        outline: String(first.style('text-outline-color')).replace(/\s+/g, ''),
+        edge: String(edge.style('line-color')).replace(/\s+/g, ''),
+        arrow: String(edge.style('target-arrow-color')).replace(/\s+/g, ''),
+        focusedBorder: focused.length > 0
+          ? String(focused[0].style('border-color')).replace(/\s+/g, '')
+          : null,
+        tokens: {
+          background: tokens.background,
+          foreground: tokens.foreground,
+          border: tokens.border,
+          primary: tokens.primary,
+          mutedForeground: tokens['muted-foreground'],
+        },
+        // Set once and re-read after the theme switch: a graph that only picks
+        // up a theme by remounting would lose this, and that is not acceptable.
+        sameInstance: cy.__parityStamp === true,
+        nodeCount: cy.nodes().length,
+      };
+    });
+  }
+
+  /** Stamps the live instance so a later read can tell a restyle from a remount. */
+  async function stampGraphInstance(page: Page) {
+    await page.evaluate(() => {
+      const container = document.querySelector('div[role="img"][aria-label^="Structure graph"]');
+      const cy = (container as unknown as { _cyreg?: { cy?: any } } | null)?._cyreg?.cy;
+      if (cy) cy.__parityStamp = true;
+    });
+  }
+
+  /** Waits until Cytoscape has drawn a graph with elements in it. */
+  async function waitForGraph(page: Page) {
+    await page.waitForFunction(() => {
+      const container = document.querySelector('div[role="img"][aria-label^="Structure graph"]');
+      const cy = (container as unknown as { _cyreg?: { cy?: any } } | null)?._cyreg?.cy;
+      return Boolean(cy && !cy.destroyed?.() && cy.nodes().length > 0);
+    }, undefined, { timeout: 15_000 });
+  }
+
+  test('the Structure canvas paints from the theme, and follows a live theme switch', async () => {
+    // The mockup paints its own graph entirely from tokens —
+    //   .edge{stroke:var(--line)} .node rect{fill:var(--panel);stroke:var(--line)}
+    //   .node text{fill:var(--fg)} .node[data-rank=focus] rect{fill:var(--blue)}
+    // — while the shipped canvas hardcoded ten literal hex values. So switching
+    // light/dark left the graph painted the same, and in dark mode the canvas
+    // disagreed with everything around it.
+    //
+    // This is measured at the rendered boundary: the graph is drawn, a node is
+    // focused by a REAL click on the canvas, the painted colours are read back
+    // from the live instance, the theme is switched through the real control,
+    // and the same colours are read again. Each is compared against the app's
+    // own computed token for that theme — so a canvas that keeps the old
+    // palette, or paints a colour the theme does not name, fails here.
+    const { context, page } = await openApp();
+    try {
+      await page.goto(`${origin}/structure`, { waitUntil: 'domcontentloaded' });
+      await waitForGraph(page);
+
+      // A real click on the canvas, at the position the graph itself reports.
+      const spot = await page.evaluate(() => {
+        const container = document.querySelector('div[role="img"][aria-label^="Structure graph"]')!;
+        const cy = (container as unknown as { _cyreg: { cy: any } })._cyreg.cy;
+        const node = cy.nodes()[0];
+        const box = container.getBoundingClientRect();
+        const at = node.renderedPosition();
+        return { x: box.left + at.x, y: box.top + at.y };
+      });
+      await page.mouse.click(spot.x, spot.y);
+      await page.waitForFunction(() => {
+        const container = document.querySelector('div[role="img"][aria-label^="Structure graph"]')!;
+        const cy = (container as unknown as { _cyreg: { cy: any } })._cyreg.cy;
+        return cy.nodes('.focused').length === 1;
+      }, undefined, { timeout: 5000 });
+
+      await stampGraphInstance(page);
+      const light = await readGraphPaint(page);
+      assert.ok(light, 'the Structure canvas must actually draw a graph');
+      assert.equal(light.nodeCount, GRAPHIFY_VIEW.nodes.length,
+        'the whole published payload must be on the canvas');
+
+      // Light: every painted colour is a colour the theme names.
+      assert.equal(light.label, light.tokens.foreground,
+        `node labels painted ${light.label}; the theme's ink is ${light.tokens.foreground}`);
+      assert.equal(light.outline, light.tokens.background,
+        `the label outline painted ${light.outline}; the theme's ground is ${light.tokens.background}`);
+      assert.equal(light.edge, light.tokens.border,
+        `edges painted ${light.edge}; the design draws them with the hairline ${light.tokens.border}`);
+      assert.equal(light.arrow, light.tokens.border, 'the arrow follows its own edge');
+      assert.equal(light.focusedBorder, light.tokens.primary,
+        `the focused border painted ${light.focusedBorder}; the design's focus is ${light.tokens.primary}`);
+      assert.equal(light.kinds.module, light.tokens.primary,
+        `module nodes painted ${light.kinds.module}, not the theme's accent`);
+      assert.equal(light.kinds['prose-not-in-the-palette'], light.tokens.mutedForeground,
+        'an unknown kind takes the theme\'s neutral, not an invented grey');
+
+      // Switch the theme through the real control, with the graph on screen.
+      await page.getByRole('button', { name: /switch to dark theme/i }).first().click();
+      await page.waitForFunction(() => document.documentElement.classList.contains('dark'),
+        undefined, { timeout: 5000 });
+      // The restyle is applied in an effect; give it the frame it needs.
+      await page.waitForTimeout(200);
+
+      const dark = await readGraphPaint(page);
+      assert.ok(dark, 'the graph must survive a theme switch');
+      assert.equal(dark.sameInstance, true,
+        'the canvas must restyle in place; a graph that only follows the theme by remounting is not acceptable');
+
+      // The tokens really did change, so "same colours" below means something.
+      assert.notEqual(dark.tokens.background, light.tokens.background,
+        'the theme switch must actually change the palette');
+
+      assert.notEqual(dark.label, light.label,
+        `node labels stayed ${dark.label} across a theme switch`);
+      assert.notEqual(dark.outline, light.outline,
+        `the label outline stayed ${dark.outline} across a theme switch`);
+      assert.notEqual(dark.edge, light.edge,
+        `edges stayed ${dark.edge} across a theme switch`);
+      assert.notEqual(dark.focusedBorder, light.focusedBorder,
+        `the focused border stayed ${dark.focusedBorder} across a theme switch`);
+      assert.notEqual(dark.kinds.module, light.kinds.module,
+        `module nodes stayed ${dark.kinds.module} across a theme switch`);
+
+      // And they changed TO the new theme's values, not to something else.
+      assert.equal(dark.label, dark.tokens.foreground);
+      assert.equal(dark.outline, dark.tokens.background);
+      assert.equal(dark.edge, dark.tokens.border);
+      assert.equal(dark.arrow, dark.tokens.border);
+      assert.equal(dark.focusedBorder, dark.tokens.primary);
+      assert.equal(dark.kinds.module, dark.tokens.primary);
+      assert.equal(dark.kinds['prose-not-in-the-palette'], dark.tokens.mutedForeground);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('the Structure legend swatches paint the same colours the canvas does', async () => {
+    // `GraphView` paints the legend swatch from `entry.color` and the canvas
+    // from the same palette. If one follows the theme and the other does not,
+    // the legend stops describing the graph it sits under.
+    const { context, page } = await openApp();
+    try {
+      await page.goto(`${origin}/structure`, { waitUntil: 'domcontentloaded' });
+      await waitForGraph(page);
+
+      const agreement = async () => page.evaluate(() => {
+        const container = document.querySelector('div[role="img"][aria-label^="Structure graph"]')!;
+        const cy = (container as unknown as { _cyreg: { cy: any } })._cyreg.cy;
+        const painted: Record<string, string> = {};
+        cy.nodes().forEach((n: any) => {
+          painted[n.data('kind')] = String(n.style('background-color')).replace(/\s+/g, '');
+        });
+        // The legend is the list beside the canvas: each row is a kind and its swatch.
+        const rows = [...document.querySelectorAll('li')]
+          .filter((li) => li.querySelector('span[aria-hidden="true"]') && /\(\d+\)/.test(li.textContent ?? ''));
+        return rows.map((li) => {
+          const kind = (li.textContent ?? '').replace(/\s*\(\d+\)\s*$/, '').trim();
+          const swatch = li.querySelector('span[aria-hidden="true"]')!;
+          return {
+            kind,
+            swatch: getComputedStyle(swatch).backgroundColor.replace(/\s+/g, ''),
+            canvas: painted[kind] ?? null,
+          };
+        });
+      });
+
+      for (const theme of ['light', 'dark'] as const) {
+        if (theme === 'dark') {
+          await page.getByRole('button', { name: /switch to dark theme/i }).first().click();
+          await page.waitForFunction(() => document.documentElement.classList.contains('dark'));
+          await page.waitForTimeout(200);
+        }
+        const rows = await agreement();
+        assert.ok(rows.length > 0, 'the legend must describe the kinds on the canvas');
+        for (const row of rows) {
+          assert.equal(row.swatch, row.canvas,
+            `in ${theme}, the legend swatch for ${row.kind} is ${row.swatch} but the canvas paints ${row.canvas}`);
+        }
+      }
+    } finally {
+      await context.close();
     }
   });
 

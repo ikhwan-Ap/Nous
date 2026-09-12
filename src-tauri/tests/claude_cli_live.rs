@@ -52,7 +52,7 @@ fn the_real_cli_launches_and_streams_through_the_adapter() {
 
     // A fresh launch carries no arguments — the renderer cannot choose argv,
     // so this is the same code path a real start takes.
-    let (pid, token) = transport.spawn(&id).expect("the real CLI should spawn");
+    let (pid, token) = transport.spawn(&id, None).expect("the real CLI should spawn");
     assert!(pid > 0, "a live CLI process must report a real pid");
     assert!(token > 0);
 
@@ -144,7 +144,7 @@ fn closing_the_real_cli_leaves_no_owned_process_behind() {
 
     let mut transport = PtyTransport::new(binary);
     let id = ident();
-    transport.spawn(&id).expect("spawn");
+    transport.spawn(&id, None).expect("spawn");
     assert_eq!(transport.owned_count(), 1);
 
     transport.request_close(&id).ok();
