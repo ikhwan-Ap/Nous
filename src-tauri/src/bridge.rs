@@ -280,6 +280,64 @@ impl HttpAdmissionAuthority {
         Self::api_reply(&raw)
     }
 
+    /// Create one interactive desktop execution through lifecycle authority.
+    ///
+    /// Like bootstrap, this is one exact POST with an empty body. The caller can
+    /// name no project/run/task/execution and no arbitrary path; the service
+    /// resolves scope from the durable session header and returns the identity
+    /// it registered.
+    pub fn start_session(&self, session: &str) -> Result<(u16, String), Refusal> {
+        if !is_usable_session(session) {
+            return Err(Refusal::IdentityMismatch);
+        }
+        // These are HOST facts, so the host — not Nous and never the renderer —
+        // produces them. Distinct UUID-backed namespaces satisfy the dispatch
+        // contract's explicit non-aliasing rules. The two digest fields are
+        // opaque host attestations: Nous validates their shape and exact-equality
+        // fences them; it does not recompute or interpret them.
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let capsule_digest = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let dependency_digest = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let body = serde_json::json!({
+            "receipt": {
+                "schemaVersion": "2",
+                // One plan identity per native session. The service validates
+                // the `nous.desktop.session.` namespace and keeps the plan shape
+                // fixed. Reusing one global plan would supersede every prior
+                // interactive execution on each New Session and make honest
+                // history/resume impossible.
+                "planId": format!("nous.desktop.session.{id}"),
+                "planVersion": "1",
+                "runId": format!("desktop.run.{id}"),
+                "tasks": [{
+                    "taskId": format!("desktop.task.{id}"),
+                    "hostAgentId": format!("desktop.agent.{id}"),
+                    "executionId": format!("desktop.exec.{id}"),
+                    "capsuleId": format!("desktop.capsule.{id}"),
+                    "capsuleDigest": capsule_digest,
+                    "capsuleGeneration": 1,
+                    "dependencyDigest": dependency_digest
+                }]
+            }
+        })
+        .to_string();
+        let raw = self.exchange(
+            "POST",
+            "/api/host-control/session/start",
+            &body,
+            session,
+        )?;
+        Self::api_reply(&raw)
+    }
+
     fn api_reply(raw: &[u8]) -> Result<(u16, String), Refusal> {
         let text = std::str::from_utf8(raw).map_err(|_| Refusal::AuthorityUnavailable)?;
         let (head, body) = text
@@ -723,6 +781,51 @@ mod tests {
             authority.bootstrap_session(&"x".repeat(161)),
             Err(Refusal::IdentityMismatch)
         );
+    }
+
+    #[test]
+    fn interactive_session_start_posts_one_host_receipt_and_bound_session() {
+        let answer = r#"{"status":"started","executionId":"desktop.exec.1","taskId":"desktop.task.1"}"#;
+        let responder = respond_with(Box::leak(ok_body(answer).into_boxed_str()));
+        let result = authority_for(responder.address).start_session("cli-bound-session");
+        assert_eq!(result, Ok((200, answer.to_string())));
+        let seen = responder.handle.join().expect("responder thread");
+        assert!(seen.starts_with("POST /api/host-control/session/start HTTP/1.1\r\n"));
+        assert!(seen.contains("Authorization: Bearer test-token"));
+        assert!(seen.contains("X-Nous-Session: cli-bound-session\r\n"));
+        let (_, raw_body) = seen.split_once("\r\n\r\n").expect("request body");
+        let value: serde_json::Value = serde_json::from_str(raw_body).expect("one JSON body");
+        let object = value.as_object().expect("body object");
+        assert_eq!(object.len(), 1);
+        let receipt = object.get("receipt").and_then(|v| v.as_object()).expect("host receipt");
+        assert_eq!(receipt.get("schemaVersion").and_then(|v| v.as_str()), Some("2"));
+        assert!(receipt
+            .get("planId")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| id.starts_with("nous.desktop.session.")));
+        let tasks = receipt.get("tasks").and_then(|v| v.as_array()).expect("one task");
+        assert_eq!(tasks.len(), 1);
+        let task = tasks[0].as_object().expect("task receipt");
+        let ids: Vec<_> = ["runId", "taskId", "hostAgentId", "executionId", "capsuleId"]
+            .into_iter()
+            .map(|key| if key == "runId" { receipt } else { task }.get(key).and_then(|v| v.as_str()).unwrap())
+            .collect();
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len(),
+            "run/task/agent/execution/capsule identities must not alias");
+        for key in ["capsuleDigest", "dependencyDigest"] {
+            let value = task.get(key).and_then(|v| v.as_str()).expect("digest");
+            assert_eq!(value.len(), 64);
+            assert!(value.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+        }
+        // Project and durable session are service-owned/header-bound; neither is
+        // a host-receipt field the request body may choose.
+        assert!(!raw_body.contains("projectId"));
+        assert!(!raw_body.contains("sessionId"));
+
+        let authority = authority_for("127.0.0.1:1".parse().unwrap());
+        for invalid in ["", "bad\r\nheader"] {
+            assert_eq!(authority.start_session(invalid), Err(Refusal::IdentityMismatch));
+        }
     }
 
     #[test]

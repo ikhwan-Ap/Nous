@@ -86,6 +86,15 @@ impl LocalAdmissionAuthority {
         self.connect()?.bootstrap_session(session)
     }
 
+    /// Ask lifecycle authority for one admitted interactive execution.
+    ///
+    /// Fixed path and empty body: this is not a renderer-selected mutation, and
+    /// the renderer cannot name project, task, run or execution identity. The
+    /// server resolves all of those from the durable session this header names.
+    pub fn start_session(&self, session: &str) -> Result<(u16, String), Refusal> {
+        self.connect()?.start_session(session)
+    }
+
     /// Whether the service observed this launch reaching its CLI.
     ///
     /// Called by the host's own observation loop, never by the renderer: the

@@ -16,10 +16,10 @@
 // Starting, continuing and cancelling work all require the trusted host seam,
 // which is not wired. The composer states that instead of offering a control.
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useOutletContext } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ArrowUp, Globe, Maximize2, MessagesSquare, Minimize2, PanelRight, PanelRightClose } from 'lucide-react';
+import { ArrowUp, Globe, Loader, Maximize2, MessagesSquare, Minimize2, PanelRight, PanelRightClose, Play } from 'lucide-react';
 import { isTauri } from '@tauri-apps/api/core';
 import { useAuthStore } from '@/stores/authStore';
 import { fetchWithAuth, withProjectSlug } from '@/lib/api';
@@ -35,12 +35,19 @@ import {
   describeLifecycleWorkStatus,
   describeLifecycleWorkStep,
   describeLogAnchor,
+  HOST_NOT_CONNECTED,
   isHostChatter,
   isNearBottom,
   orderLifecycleWorkForLog,
   selectWorkActivity,
   type LifecycleWorkEntry,
 } from '@/lib/work-canvas';
+import { NOT_ADMITTED, submittedInput, type ComposerConnection, type HostIdentity } from '@/lib/host-session';
+import {
+  describeSessionLauncher,
+  startDesktopSession,
+} from '@/lib/desktop-session-start';
+import type { SendableControl } from '@/components/workspace/HostSessionPane';
 
 /**
  * The activity log for the selected work.
@@ -197,21 +204,63 @@ export function WorkPage() {
   // Clearing it on a refusal would look like the message went somewhere.
   const [draft, setDraft] = useState('');
   const [sendRefusal, setSendRefusal] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [createdExecutionId, setCreatedExecutionId] = useState<string | null>(null);
+  const [startingSession, setStartingSession] = useState(false);
+  const [sessionRefusal, setSessionRefusal] = useState<string | null>(null);
+  const [composerConnection, setComposerConnection] = useState<(ComposerConnection & {
+    hostPresent: boolean;
+    send: ((operation: SendableControl | 'input', identity: HostIdentity, body?: { text: string }) => Promise<boolean>) | null;
+  }) | null>(null);
   const composingRef = useRef(false);
 
-  // This surface owns no host route. Until the host seam carries a draft, the
-  // honest answer to a send is one refusal, not a cleared field.
-  const composer = describeComposer({ draft, hostConnected: false });
+  // The pane owns host/admission/session state. It reports the same input
+  // availability its controls use, so the composer never hardcodes either
+  // direction and never grows a second opinion about whether the PTY can take a
+  // write.
+  const composer = describeComposer({
+    draft,
+    hostConnected: composerConnection?.hostConnected ?? false,
+    sending,
+  });
 
-  const submitDraft = (event?: { preventDefault: () => void }) => {
+  const submitDraft = async (event?: { preventDefault: () => void }) => {
     event?.preventDefault();
-    if (draft.trim().length === 0) return;
-    if (!composer.canSend) {
+    const text = submittedInput(draft);
+    if (!text) return;
+    const identity = composerConnection?.identity;
+    const send = composerConnection?.send;
+    if (!composer.canSend || !identity || !send) {
       setSendRefusal(composer.refusal);
       return;
     }
     setSendRefusal(null);
-    setDraft('');
+    setSending(true);
+    const accepted = await send('input', identity, { text });
+    setSending(false);
+    // A cleared field asserts delivery. Keep the operator's draft unless the
+    // host said the write itself was accepted; a refusal updates the pane with
+    // its frozen reason and this field remains exactly as typed.
+    if (accepted) setDraft('');
+  };
+
+  const startSession = async () => {
+    if (startingSession) return;
+    setSessionRefusal(null);
+    setStartingSession(true);
+    const result = await startDesktopSession();
+    setStartingSession(false);
+    if (!result.ok) {
+      // Keep the frozen refusal vocabulary. Transport absence has its existing
+      // composer sentence; every answered non-admission keeps the existing
+      // admission sentence. Service reason tokens are not user-facing copy.
+      setSessionRefusal(result.reason === HOST_NOT_CONNECTED ? HOST_NOT_CONNECTED : NOT_ADMITTED);
+      return;
+    }
+    // The service named this identity after registering it. Selecting it now
+    // makes Start reachable immediately; the 15-second recent-work refresh is
+    // confirmation/history, not a delay in the control path.
+    setCreatedExecutionId(result.executionId);
   };
 
   // A new draft clears the previous refusal: the reason described the attempt
@@ -219,6 +268,19 @@ export function WorkPage() {
   useEffect(() => {
     setSendRefusal(null);
   }, [draft]);
+
+  // The pane can unmount when the operator opens Browser. Clear the observed
+  // connection then rather than leaving the hidden host surface capable of
+  // sending through a stale function if the chat composer later reappears.
+  const receiveComposerConnection = useCallback((connection: ComposerConnection & {
+    hostPresent: boolean;
+    send: ((operation: SendableControl | 'input', identity: HostIdentity, body?: { text: string }) => Promise<boolean>) | null;
+  }) => {
+    setComposerConnection(connection);
+  }, []);
+  useEffect(() => {
+    if (canvas === 'browser') setComposerConnection(null);
+  }, [canvas]);
 
   // The optional browser adapter, read only while its surface is open so an
   // unused adapter is never polled. It is an adapter status, never lifecycle
@@ -293,7 +355,17 @@ export function WorkPage() {
   // more. Asking whether it is admitted is a host-boundary question, so it
   // belongs to the pane that owns that boundary — this surface stays a
   // read-only lifecycle projection and owns no host route.
-  const selectedExecutionId = selected?.executionId ?? null;
+  const selectedExecutionId = createdExecutionId ?? selected?.executionId ?? null;
+  const launcher = describeSessionLauncher({
+    hostPresent: composerConnection?.hostPresent ?? false,
+    executionId: selectedExecutionId,
+    // An execution id outlives its process. Measured on the live window:
+    // pressing Close left Start disabled, Close disabled, the composer back to
+    // its refusal and NO launcher — the stale id read as "work is open". The
+    // pane owns the session, so the pane says when it is over.
+    ended: composerConnection?.ended ?? false,
+    starting: startingSession,
+  });
 
   // The work column is the shell's chrome now, so this page is the canvas
   // alone. Focus still lives in the stage header here because it belongs to
@@ -498,10 +570,40 @@ export function WorkPage() {
             </p>
             {/* The host boundary lives with the composer, not above the work.
                 Starting and stopping a CLI is part of continuing this work, and
-                the canvas above stays what the user came to read. */}
+                the canvas above stays what the user came to read.
+
+                With no execution, the pane still mounts to report whether this
+                build has a host, but renders no dead control. New Session obtains
+                the canonical execution from lifecycle authority; once it answers,
+                this same pane binds it and exposes Start. */}
             {isTauri() && (
               <div className="mt-2">
-                <HostSessionPane executionId={selectedExecutionId} projectSlug={activeProject} />
+                {launcher.offered && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!launcher.enabled}
+                      aria-label={launcher.label}
+                      title={launcher.refusal ?? launcher.label}
+                      onClick={() => { void startSession(); }}
+                      className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {startingSession
+                        ? <Loader aria-hidden="true" className="h-4 w-4 animate-spin" />
+                        : <Play aria-hidden="true" className="h-4 w-4" />}
+                    </button>
+                    {(sessionRefusal ?? launcher.refusal) && (
+                      <span className="min-w-0 flex-1 text-[10px] leading-snug text-muted-foreground/80">
+                        {sessionRefusal ?? launcher.refusal}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <HostSessionPane
+                  executionId={selectedExecutionId}
+                  projectSlug={activeProject}
+                  onConnectionChange={receiveComposerConnection}
+                />
               </div>
             )}
           </form>

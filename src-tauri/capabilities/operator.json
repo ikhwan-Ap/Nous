@@ -10,6 +10,7 @@
     "allow-host-terminal-reply",
     "allow-host-api-read",
     "allow-host-session-bootstrap",
+    "allow-host-session-start",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

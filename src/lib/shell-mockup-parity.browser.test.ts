@@ -216,6 +216,26 @@ const GRAPHIFY_VIEW = {
   mayTreatAsPassProof: false,
 };
 
+/**
+ * Two attention records served through the real `/api/alerts` contract.
+ * Generic `detail` text is intentionally present: the UI may label it Detail,
+ * but must not relabel it as a causal blocker the DTO never declared.
+ */
+const ALERTS = [
+  {
+    id: 'alert-stale', severity: 'high', status: 'open', source: 'projection',
+    event_type: 'evidence.stale', summary: 'Evidence anchor stale',
+    detail: 'Current source digest differs from the recorded run.',
+    created_at: '2026-09-11T09:55:00.000Z',
+  },
+  {
+    id: 'alert-worker', severity: 'low', status: 'open', source: 'worker',
+    event_type: 'worker.paused', summary: 'Worker paused',
+    detail: 'The milestone lane has no current observation.',
+    created_at: '2026-09-11T09:50:00.000Z',
+  },
+];
+
 /** The status feed for the same published index, in its own vocabulary. */
 const GRAPHIFY_STATUS = {
   available: true,
@@ -275,6 +295,8 @@ function serve(): Promise<TestServer> {
           ? { projectSlug: 'nous', sessionToken: 'browser-test' }
           : path === '/api/lifecycle/workspace-projection'
             ? WORKSPACE_PROJECTION
+            : path === '/api/alerts'
+              ? { alerts: ALERTS, count: ALERTS.length }
             : path === '/api/lifecycle/recent-work'
             ? {
               state: 'ready',
@@ -977,6 +999,59 @@ describe('the shipped shell renders the approved mockup', { skip: SKIP ? SKIP_RE
       } finally {
         await context.close();
       }
+    }
+  });
+
+  test('Attention detail is the mockup’s dismissible overlay, without inventing a blocker', async () => {
+    // The approved surface keeps the queue at full width and opens one
+    // absolutely positioned drawer over it. The shipped page permanently
+    // reserves a second grid column for detail instead, even before an issue is
+    // selected, and offers no close control once one is selected.
+    //
+    // The alert fixture carries generic `detail` text. It is a real DTO field,
+    // but the contract assigns it no causal meaning, so the drawer may call it
+    // Detail and must not relabel it "Blocked by".
+    const mockup = await openMockup();
+    try {
+      await mockup.page.getByRole('button', { name: /^Alerts$/ }).click();
+      await mockup.page.locator('[data-attention="stale"]').click();
+      const designDrawer = mockup.page.locator('#attention-drawer');
+      await designDrawer.waitFor({ state: 'visible' });
+      const designPosition = await designDrawer.evaluate((el) => getComputedStyle(el).position);
+      assert.equal(designPosition, 'absolute', 'the approved Attention detail is an overlay');
+
+      const app = await openApp();
+      try {
+        await app.page.goto(`${origin}/alerts`, { waitUntil: 'domcontentloaded' });
+        const row = app.page.getByRole('button', { name: /open attention detail for Evidence anchor stale/i });
+        await row.waitFor({ state: 'visible' });
+        assert.equal(await row.getAttribute('aria-controls'), 'attention-drawer');
+        const drawer = app.page.locator('#attention-drawer');
+        assert.equal(await drawer.count(), 1,
+          'the drawer region must exist before selection because the queue control names it');
+        assert.equal(await drawer.isVisible(), false,
+          'the drawer starts closed rather than reserving a permanent detail column');
+
+        await row.click();
+
+        await drawer.getByText('Current source digest differs from the recorded run.').waitFor({ state: 'visible' });
+        const position = await drawer.evaluate((el) => getComputedStyle(el).position);
+        assert.equal(position, designPosition,
+          `Attention detail is positioned ${position}; the approved drawer is ${designPosition}`);
+
+        const labels = await drawer.locator('dt').allTextContents();
+        assert.ok(labels.includes('Detail'), 'generic alert text keeps its contract label');
+        assert.ok(!labels.includes('Blocked by'), 'generic detail must not be promoted into a causal blocker');
+
+        const close = drawer.getByRole('button', { name: /close attention detail/i });
+        assert.equal(await close.count(), 1, 'an opened Attention drawer must be dismissible');
+        await close.click();
+        await drawer.waitFor({ state: 'hidden' });
+      } finally {
+        await app.context.close();
+      }
+    } finally {
+      await mockup.context.close();
     }
   });
 

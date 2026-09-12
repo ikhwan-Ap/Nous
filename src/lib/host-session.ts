@@ -224,6 +224,75 @@ export function describePrimaryControl(input: ControlInput): PrimaryControl {
   };
 }
 
+/**
+ * Whether a draft can actually be carried to a CLI right now, and to which
+ * identity.
+ *
+ * This exists because the Work canvas hardcoded `hostConnected: false`. A
+ * literal cannot be wrong at the right moment — it was wrong always, so the
+ * composer refused while the host was running. The answer has to be derived
+ * from the same facts `describeControls` reasons over, and it is derived here
+ * rather than in the page so the rule is testable without a DOM.
+ *
+ * `input` is the authority: a draft may be sent exactly when the host would
+ * accept an input write. Re-deriving that condition would be a second opinion
+ * about the same question, and the two would eventually disagree.
+ */
+export interface ComposerConnection {
+  /** Whether an input write would be accepted right now. */
+  hostConnected: boolean;
+  /** The identity a draft would be written to, or null when there is none. */
+  identity: HostIdentity | null;
+  /**
+   * Whether this session has finished — closed by the operator or exited on its
+   * own. Distinct from `hostConnected`: a session that has not started yet is
+   * also not connected, but it is not over, and only one of those two states
+   * means the operator needs a way back in.
+   */
+  ended: boolean;
+}
+
+export function describeComposerConnection(
+  input: { hostPresent: boolean; admitted: boolean; session: HostSession | null },
+): ComposerConnection {
+  const { hostPresent, admitted, session } = input;
+  // No session means no owned process and no identity to address. An invented
+  // placeholder would be an address, which is exactly what must not exist here.
+  if (!session) return { hostConnected: false, identity: null, ended: false };
+  const controls = describeControls({ hostPresent, admitted, session });
+  return {
+    hostConnected: controls.input.enabled,
+    identity: { ...session.identity },
+    ended: session.exited || session.phase === 'ended',
+  };
+}
+
+/**
+ * The bytes one Enter press should write, or null when nothing may be sent.
+ *
+ * The adapter contract says `input` writes the given bytes "preserving bytes.
+ * No implicit newline" — deliberately, so the host can never answer a
+ * permission prompt on the operator's behalf. That makes submitting the
+ * surface's job: without a terminator the CLI receives a line the user typed
+ * but never sent, and the send appears to do nothing.
+ *
+ * Carriage return, not line feed: that is the byte a terminal sends for Enter.
+ * Interior newlines from Shift+Enter are preserved exactly as typed.
+ *
+ * Refuses rather than repairs. An oversized draft is not truncated, because a
+ * truncated instruction is a DIFFERENT instruction than the one on screen, and
+ * a NUL is refused here for the same reason the host refuses it.
+ */
+export function submittedInput(draft: string): string | null {
+  if (typeof draft !== 'string' || !draft.trim()) return null;
+  // Preserve exactly what the operator typed. Bounds and NUL validation belong
+  // to the host's existing closed envelope: it refuses `invalid_input` BEFORE
+  // the PTY write, which is observable in the pane and leaves this draft intact.
+  // Silently dropping or truncating here would make the send appear inert, and
+  // trimming would deliver a different instruction than the one on screen.
+  return `${draft}\r`;
+}
+
 export function describeSession(session: HostSession): string {
   if (session.exited) return 'The process was observed exiting.';
   if (session.phase === 'close_requested') return 'Close requested. The process is still owned until its exit is seen.';

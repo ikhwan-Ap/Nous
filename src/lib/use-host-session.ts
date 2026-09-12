@@ -17,12 +17,12 @@
  * reported, and the caller supplies an identity some authority admitted. With
  * nothing bound there is no session, so nothing is answered.
  */
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import {
   applyEvent, applyOutput, emptySession, phaseFromResponse, HOST_CONTRACT_VERSION,
   type HostIdentity, type HostResponse, type HostSession,
 } from './host-session';
-import { connectHostBridge, isHostRefusal, type HostBridge, type HostOperation } from './host-bridge';
+import { connectHostBridge, isHostRefusal, type HostBridge, type HostOperation, type HostOperationBody } from './host-bridge';
 import { createDeviceStatusAnswerer } from './device-status';
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -230,6 +230,44 @@ export async function attachHostBridge(store: HostSessionStore, bridge: HostBrid
   return dispose;
 }
 
+/**
+ * The bridge slice a control needs to send. Narrower than `HostBridge` so this
+ * seam can be exercised against a real store without a Tauri runtime.
+ */
+export interface HostSendBridge {
+  send(
+    operation: HostOperation,
+    identity: HostIdentity,
+    body?: HostOperationBody,
+    requestId?: string,
+  ): Promise<HostResponse>;
+}
+
+/**
+ * Send one operation and apply whatever the host answered.
+ *
+ * Extracted from the hook so the rule is testable: the BODY travels. Before
+ * this, `send` took an operation and an identity only, so an `input` could not
+ * carry its text — enabling the composer would have lit a control that wrote
+ * nothing, which is worse than refusing honestly.
+ *
+ * An absent bridge resolves false WITHOUT recording a refusal: nothing
+ * happened, and naming a reason would attribute a decision to a host that was
+ * never asked.
+ */
+export async function sendHostOperation(
+  store: HostSessionStore,
+  bridge: HostSendBridge | null,
+  operation: HostOperation,
+  identity: HostIdentity,
+  body?: HostOperationBody,
+): Promise<boolean> {
+  if (!bridge) return false;
+  const response = await bridge.send(operation, identity, body);
+  store.dispatch({ type: 'response', response });
+  return response.status === 'accepted';
+}
+
 export interface UseHostSessionResult {
   /** null hostPresent means "not yet known" is folded into false: no bridge, no claim. */
   hostPresent: boolean;
@@ -246,8 +284,11 @@ export interface UseHostSessionResult {
    * the operation did not happen rather than assuming it did. Accepted controls
    * may move phase; refusals and idempotent answers update only transient
    * feedback (`lastRefusal` / `lastAnswer`), never readiness or observed exit.
+   *
+   * `body` is what makes an `input` real: the operation carries the operator's
+   * bytes, so a send that reports success actually wrote them.
    */
-  send(operation: HostOperation, identity: HostIdentity): Promise<boolean>;
+  send(operation: HostOperation, identity: HostIdentity, body?: HostOperationBody): Promise<boolean>;
 }
 
 export function useHostSession(): UseHostSessionResult {
@@ -289,18 +330,18 @@ export function useHostSession(): UseHostSessionResult {
   }, [store]);
 
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
+  const bind = useCallback((identity: HostIdentity, hostEpoch: string, incarnation: string | null = null) => {
+    store.dispatch({ type: 'bind', identity, hostEpoch, incarnation });
+  }, [store]);
+  const send = useCallback((operation: HostOperation, identity: HostIdentity, body?: HostOperationBody) =>
+    // No bridge is not a refusal the host gave; `sendHostOperation` reports
+    // that nothing happened rather than naming a decision nobody made.
+    sendHostOperation(store, bridgeRef.current, operation, identity, body), [store]);
   return {
     hostPresent: state.hostPresent,
     session: state.session,
     hostEpoch: state.hostEpoch,
-    bind: (identity, hostEpoch, incarnation = null) => store.dispatch({ type: 'bind', identity, hostEpoch, incarnation }),
-    async send(operation, identity) {
-      const bridge = bridgeRef.current;
-      // No bridge is not a refusal the host gave; report that nothing happened.
-      if (!bridge) return false;
-      const response = await bridge.send(operation, identity);
-      store.dispatch({ type: 'response', response });
-      return response.status === 'accepted';
-    },
+    bind,
+    send,
   };
 }

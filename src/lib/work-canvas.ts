@@ -407,7 +407,7 @@ export function describeComposer(state: ComposerState = {}): ComposerDescription
     editable: true,
     canSend: hostConnected && !sending && draft.length > 0,
     refusal,
-    hint: HOST_NOT_CONNECTED,
+    hint: hostConnected ? 'Continue this work' : HOST_NOT_CONNECTED,
     sendLabel: sending ? 'Sending' : 'Send',
   };
 }

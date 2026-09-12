@@ -7,6 +7,15 @@ export function isNativeSessionPath(path: string): boolean {
   return path === '/api/host-control/session/bootstrap';
 }
 
+/**
+ * The renderer's one way to ask lifecycle authority for an admitted interactive
+ * execution. Exact and native-only, like bootstrap: this is not a prefix and
+ * cannot turn the handoff credential into a general write proxy.
+ */
+export function isNativeSessionStartPath(path: string): boolean {
+  return path === '/api/host-control/session/start';
+}
+
 export function isNativeAdmissionPath(path: string): boolean {
   return path === '/api/host-control/admission/start' || path === '/api/host-control/admission/resume';
 }
@@ -100,7 +109,7 @@ export function attachHostEndpoint(server: Server, userDir?: string) {
     authorized(path: string, header: string | undefined, method: string | undefined): boolean {
       if (!published) return false;
       const permitted = method === 'POST'
-        ? isNativeAdmissionPath(path) || isNativeSessionPath(path)
+        ? isNativeAdmissionPath(path) || isNativeSessionPath(path) || isNativeSessionStartPath(path)
         : method === 'GET' && (isDesktopReadPath(path) || isNativeReadinessPath(path));
       return permitted && isAuthorized(header ?? null, token);
     },

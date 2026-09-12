@@ -2,8 +2,8 @@ import React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Loader, Play, Square, X, type LucideIcon } from 'lucide-react';
 import {
-  describeControls, describePrimaryControl, describeSession, emptySession,
-  type ControlAvailability, type ControlName, type HostIdentity, type HostSession,
+  describeComposerConnection, describeControls, describePrimaryControl, describeSession, emptySession,
+  type ComposerConnection, type ControlAvailability, type ControlName, type HostIdentity, type HostSession,
   type PrimaryAction,
 } from '@/lib/host-session';
 import { useHostSession } from '@/lib/use-host-session';
@@ -106,6 +106,18 @@ export interface HostSessionPaneProps {
   executionId?: string | null;
   /** Project scope for the read. The route proves this identity itself. */
   projectSlug?: string | null;
+  /**
+   * Reports the live composer boundary upward.
+   *
+   * The pane owns the host session, and the composer lives in the canvas above
+   * it, so the fact "an input write would be accepted, to THIS identity" has to
+   * travel between them. It travels as an observation, not as a route: the
+   * canvas still cannot reach the host except through the `send` handed here.
+   */
+  onConnectionChange?: (connection: ComposerConnection & {
+    hostPresent: boolean;
+    send: ((operation: SendableControl | 'input', identity: HostIdentity, body?: { text: string }) => Promise<boolean>) | null;
+  }) => void;
 }
 
 /**
@@ -115,7 +127,9 @@ export interface HostSessionPaneProps {
  * read-only projection of what work exists and holds no host route, so a
  * second surface can never acquire a path to an owned process.
  */
-export function HostSessionPane({ executionId = null, projectSlug = null }: HostSessionPaneProps = {}) {
+export function HostSessionPane({
+  executionId = null, projectSlug = null, onConnectionChange,
+}: HostSessionPaneProps = {}) {
   const { hostPresent, session, hostEpoch, bind, send } = useHostSession();
 
   const admissionQuery = useQuery({
@@ -132,6 +146,12 @@ export function HostSessionPane({ executionId = null, projectSlug = null }: Host
     ? { admitted: false, identity: null, reason: 'unreadable_response' }
     : admissionQuery.data === undefined ? undefined : readAdmissionStatus(admissionQuery.data);
   const admitted = admission?.admitted === true;
+  // A previous execution can remain in the shared store until the new
+  // admission answer binds. It must not leak input availability or output into
+  // the newly-selected pane during that window.
+  const activeSession = executionId && session?.identity.executionId === executionId
+    ? session
+    : null;
 
   // Bind when the admitted identity or the host epoch actually changes. A
   // rebind to the same identity is a no-op in the reducer, but repeating it on
@@ -143,10 +163,24 @@ export function HostSessionPane({ executionId = null, projectSlug = null }: Host
   }, [admission?.identity?.projectId, admission?.identity?.sessionId,
     admission?.identity?.executionId, admission?.admitted, hostEpoch]);
 
+  // The composer's boundary, derived from the SAME availability the controls
+  // render. Reported upward rather than recomputed there, so the field and the
+  // pane can never disagree about whether the host would take a write.
+  const connection = describeComposerConnection({ hostPresent, admitted, session: activeSession });
+  React.useEffect(() => {
+    onConnectionChange?.({ ...connection, hostPresent, send: hostPresent ? send : null });
+  }, [connection.hostConnected, connection.ended, connection.identity?.projectId,
+    connection.identity?.sessionId, connection.identity?.executionId, hostPresent, send]);
+
+  // With no execution there is nothing for the host-control pane to address.
+  // Its hook remains mounted so the New Session affordance above can learn
+  // whether a host exists, but no dead Start control is rendered beside it.
+  if (!executionId) return null;
+
   return (
     <HostSessionPaneView
       hostPresent={hostPresent}
-      session={session}
+      session={activeSession}
       admitted={admitted}
       // Start also needs the admission bridge, which only exists once the host
       // has reported an epoch to this window.

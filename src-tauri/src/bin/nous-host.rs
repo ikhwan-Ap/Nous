@@ -191,6 +191,24 @@ fn host_session_bootstrap(
     Ok(ApiReadReply { status, body })
 }
 
+/// Ask lifecycle authority for one admitted interactive execution.
+///
+/// This is deliberately separate from `host_control(start)`: it registers the
+/// identity that makes Start meaningful but launches nothing. The command takes
+/// only the durable session the renderer already holds; the fixed native call
+/// has an empty body, and the service owns every execution identifier.
+#[tauri::command]
+fn host_session_start(
+    window: tauri::WebviewWindow,
+    session: String,
+) -> Result<ApiReadReply, Refusal> {
+    if !local_caller(&window) || window.label() != nous_local_host::ipc::OPERATOR_WINDOW_LABEL {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let (status, body) = LocalAdmissionAuthority::default().start_session(&session)?;
+    Ok(ApiReadReply { status, body })
+}
+
 /// The service's own answer, passed through unread.
 ///
 /// The status travels beside the body so the renderer can tell "the service
@@ -288,7 +306,8 @@ fn main() {
             host_epoch,
             host_terminal_reply,
             host_api_read,
-            host_session_bootstrap
+            host_session_bootstrap,
+            host_session_start
         ])
         .build(tauri::generate_context!())
         .expect("failed to start the Nous desktop host")

@@ -2156,6 +2156,74 @@ evidence — the exact pattern the eight-gap review caught twice before. The
 next occurrence should be captured with the engine's stderr retained, since the
 presence or absence of that one marker distinguishes the two candidate causes.
 
+### D0 slice 16 result — Attention detail is a drawer, not a column, 2026-09-12
+
+The inventory's Alerts row names two things. Only one of them survived contact
+with live source, and the receipt records both outcomes rather than only the
+convenient one.
+
+**Premise 1 — confirmed, and fixed.** "Detail is a permanent side column, not
+the mockup's dismissible overlay." True at `alerts/index.tsx`: the page laid
+out `grid lg:grid-cols-[minmax(0,1fr)_22rem]`, so a 22rem column was reserved
+at every wide width — before any issue was selected, holding only a "Select an
+issue" placeholder — and once selected it offered no way to dismiss it. The
+approved design is one rule, single-defined in the mockup (checked for the
+duplicate-selector trap): `.op-drawer{position:absolute;z-index:9;top:0;
+right:0;bottom:0;width:min(340px,calc(100% - 60px))}`.
+
+**Premise 2 — FALSE, and not implemented.** The coordinator's brief said the
+queue "does not label generic detail text". The live model already does exactly
+the right thing: `attention-model.ts:233` renders `alert.detail` under the
+label **Detail**, with an explicit comment that labelling it "Blocked by" would
+assert a causal relationship the contract never records, and `Task / run`,
+`Expected evidence`, `Current pointer` and `Next safe action` are already
+explicit unavailables. Nothing was changed here; it is now pinned by assertion
+instead. Per the standing rule, a wrong premise is reported, not implemented.
+
+**RED, at the rendered boundary.** A new parity test opens the mockup's own
+Attention drawer, reads `position` from it, then drives the shipped page
+through a real click on a real queue row served by the real `/api/alerts`
+contract (a new two-record fixture; the route previously answered `{}`, so the
+queue had never rendered a row in this harness).
+
+    Attention detail is positioned static; the approved drawer is absolute
+    + actual 'static'   - expected 'absolute'
+
+**A second RED, found by reading my own diff.** The first fix rendered the
+drawer only when selected. But every queue row carries
+`aria-controls="attention-drawer"`, so unmounting it left each control naming a
+region that was not in the DOM — the exact defect the existing "no control
+announces a region the page is not rendering" test guards, which did not catch
+it because that test never selects an alert. The tightened assertion failed for
+the right reason before the second fix:
+
+    the drawer region must exist before selection because the queue control names it
+    0 !== 1
+
+**Changed.** `src/pages/alerts/index.tsx` only: the two-column grid became a
+`relative` full-width queue; the drawer became an overlay pinned to the mockup's
+own geometry, **mounted but `hidden` while closed** so the `aria-controls`
+promise holds, carrying a titled head with an explicit "Close attention detail"
+control. The placeholder card is gone — absent is honest, and a column that
+exists to say "nothing selected" is neither. No model, contract, DTO or fact
+row was touched: the drawer renders the same `attentionDrawer` projection it
+always did.
+
+**Verified.** `npm run build` (stamp `e4ac26171aee`); parity suite **26/26
+passing, 0 skipped, 0 failures** in Chromium against that build; focused units
+`src/lib/*.test.ts` + `src/pages/**/*.test.ts` **962/962 passing, 0 skipped**;
+`npm run typecheck` clean. Chromium was present, so the browser suite really
+ran — this is not a skip reported as a pass.
+
+**Ceiling.** This is presentation and accessibility on a stubbed read. It proves
+nothing about live PostgreSQL alerts, and nothing native: `isTauri()` is false
+in this harness. The Alerts row's typed task/run, blocker and expected-evidence
+relationships remain genuinely absent from the contract and stay rendered as
+unavailable — no mapping was invented to fill the mockup's rows.
+
+**Still open in this row:** the mockup's Map view as a task → blocker → evidence
+projection, which cannot be drawn until a contract carries those edges.
+
 ### Resume board — where D0 stands at `c098450`, 2026-09-12
 
 Written for the next session to start from, so nothing below has to be
