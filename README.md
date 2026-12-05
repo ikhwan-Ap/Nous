@@ -346,6 +346,6 @@ Two rules matter more than the rest:
 
 Nous is licensed under the GNU Affero General Public License v3.0 only. The full license text is in [LICENSE](LICENSE).
 
-Copyright (C) 2026 Adit Suit (ikhwan-Ap).
+Copyright (C) 2026 Ikhwan Aditya Putra (ikhwan-Ap).
 
 Modified versions, including versions offered over a network or as a service, must release their corresponding source under the same license and keep this attribution. See [NOTICE](NOTICE).
