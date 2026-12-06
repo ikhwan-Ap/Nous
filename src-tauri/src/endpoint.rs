@@ -67,6 +67,10 @@ impl Default for LocalAdmissionAuthority {
 }
 
 impl LocalAdmissionAuthority {
+    pub fn with_path(path: Option<PathBuf>) -> Self {
+        Self { path }
+    }
+
     /// Read one allow-listed service path using the local handoff credential.
     ///
     /// The credential is re-read per call and never returned: the renderer
@@ -107,6 +111,26 @@ impl LocalAdmissionAuthority {
     /// reported as such, leaving the launch on its existing startup deadline.
     pub fn start_readiness(&self, execution_id: &str, session: &str) -> Result<bool, Refusal> {
         self.connect()?.start_readiness(execution_id, session)
+    }
+
+    /// Read the admitted schemaVersion `"2"` K5 start-context intent within
+    /// `bridge::START_CONTEXT_DEADLINE`. Fail-closed on any unavailability or refusal.
+    pub fn read_start_context(
+        &self,
+        execution_id: &str,
+        session: &str,
+    ) -> Result<serde_json::Value, Refusal> {
+        self.connect()?.read_start_context(execution_id, session)
+    }
+
+    pub fn read_start_context_with_timeout(
+        &self,
+        execution_id: &str,
+        session: &str,
+        timeout: std::time::Duration,
+    ) -> Result<serde_json::Value, Refusal> {
+        self.connect()?
+            .read_start_context_with_timeout(execution_id, session, timeout)
     }
 
     fn connect(&self) -> Result<HttpAdmissionAuthority, Refusal> {

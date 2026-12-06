@@ -11,12 +11,16 @@
 //! PostgreSQL receives only the bounded activity the TypeScript mapper accepts.
 
 pub mod commands;
+pub mod context_bridge;
 pub(crate) mod harnesses;
 pub mod permissions;
 pub(crate) mod protocol;
 pub mod stderr_ring;
 
 use crate::endpoint::LocalAdmissionAuthority;
+use context_bridge::{
+    fetch_first_prompt_k5_context, is_k5_context_echo, ContextStatusDto, K5_START_CONTEXT_TIMEOUT,
+};
 use harnesses::cursor::cursor_model_from_env;
 use harnesses::grok::grok_model_from_env;
 use harnesses::{driver_named, initial_kind, AuthChoice, ALL_HARNESSES};
@@ -203,6 +207,10 @@ pub(in crate::acp) struct Thread {
     pub(in crate::acp) thinking_ms: u64,
     pub(in crate::acp) thinking_started_at: Option<Instant>,
     pub(in crate::acp) config_options: Vec<ConfigOptionDto>,
+    pub(in crate::acp) uses_modes: bool,
+    pub(in crate::acp) first_prompt_dispatched: bool,
+    pub(in crate::acp) k5_attached: bool,
+    pub(in crate::acp) k5_capsule_id: Option<String>,
     pub(in crate::acp) usage: String,
     pub(in crate::acp) agent_bytes: usize,
     pub(in crate::acp) pending_stop_reason: Option<String>,
@@ -291,6 +299,7 @@ pub(in crate::acp) struct Shared {
     pub(in crate::acp) thread_grants: Mutex<ThreadGrantMap>,
     pub(in crate::acp) pending_permissions: Mutex<HashMap<String, PendingPermissionEntry>>,
     pub(in crate::acp) permission_timeout: Mutex<Duration>,
+    pub(in crate::acp) k5_context_timeout: Mutex<Duration>,
     pub(in crate::acp) grok_watchdog_timeout: Mutex<Duration>,
     pub(in crate::acp) grok_watchdogs: Mutex<HashMap<String, GrokWatchdogState>>,
     pub(in crate::acp) next_watchdog_token: Mutex<u64>,
@@ -298,6 +307,8 @@ pub(in crate::acp) struct Shared {
     pub(in crate::acp) recorded_for_test: Mutex<Vec<Value>>,
     #[cfg(test)]
     pub(in crate::acp) emitted_for_test: Mutex<Vec<Value>>,
+    #[cfg(test)]
+    pub(in crate::acp) admission_endpoint_for_test: Mutex<Option<PathBuf>>,
 }
 
 pub(in crate::acp) struct Meta {
@@ -403,6 +414,141 @@ pub(in crate::acp) fn usable_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
 }
 
+/// Validate a selectable ACP config option value or mode identifier.
+/// Permits bracketed model slugs up to 120 chars (such as
+/// `composer-2.5[fast=true]` or `default[]`) while rejecting whitespace,
+/// newlines, control characters, quotes, backslashes, and `--` flags.
+pub(in crate::acp) fn config_option_value_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 120
+        && !value.starts_with("--")
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b'"' && byte != b'\\')
+}
+
+fn parse_config_option_choice(raw: &Value) -> Option<ConfigOptionChoiceDto> {
+    let id = raw
+        .get("value")
+        .or_else(|| raw.get("id"))
+        .or_else(|| raw.get("optionId"))
+        .and_then(Value::as_str)
+        .filter(|value| config_option_value_ok(value))?;
+    let label = raw
+        .get("name")
+        .or_else(|| raw.get("label"))
+        .and_then(Value::as_str)
+        .unwrap_or(id);
+    let description = raw
+        .get("description")
+        .and_then(Value::as_str)
+        .map(|text| clip(text, 160))
+        .filter(|text| !text.is_empty());
+    Some(ConfigOptionChoiceDto {
+        id: id.to_string(),
+        label: clip(label, 80),
+        description,
+    })
+}
+
+fn parse_config_option_dto(raw: &Value) -> Option<ConfigOptionDto> {
+    let id = raw
+        .get("id")
+        .or_else(|| raw.get("configId"))
+        .and_then(Value::as_str)
+        .filter(|value| usable_id(value))?;
+    let label = raw
+        .get("name")
+        .or_else(|| raw.get("label"))
+        .and_then(Value::as_str)
+        .unwrap_or(id);
+    let category = raw
+        .get("category")
+        .and_then(Value::as_str)
+        .filter(|value| usable_id(value))
+        .unwrap_or(id);
+    let kind = raw
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|value| usable_id(value))
+        .unwrap_or("select");
+    let current_value = raw
+        .get("currentValue")
+        .or_else(|| raw.get("value"))
+        .and_then(Value::as_str)
+        .filter(|value| config_option_value_ok(value))
+        .map(str::to_string);
+    let options = raw
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .take(64)
+                .filter_map(parse_config_option_choice)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(ConfigOptionDto {
+        id: id.to_string(),
+        label: clip(label, 80),
+        category: clip(category, 40),
+        kind: clip(kind, 24),
+        current_value,
+        options,
+    })
+}
+
+/// Harness-neutral parser for `session/new` `configOptions` (plus `modes`
+/// synthesis when the server reports `modes` without an explicit `"mode"`
+/// config option entry).
+pub(in crate::acp) fn parse_session_config_options(created: &Value) -> Vec<ConfigOptionDto> {
+    let mut parsed: Vec<ConfigOptionDto> = created
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .take(16)
+                .filter_map(parse_config_option_dto)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if !parsed.iter().any(|opt| opt.id == "mode") {
+        if let Some(modes) = created.get("modes").and_then(Value::as_object) {
+            let current_value = modes
+                .get("currentModeId")
+                .and_then(Value::as_str)
+                .filter(|value| config_option_value_ok(value))
+                .map(str::to_string);
+            let options: Vec<ConfigOptionChoiceDto> = modes
+                .get("availableModes")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .take(32)
+                        .filter_map(parse_config_option_choice)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if current_value.is_some() || !options.is_empty() {
+                parsed.push(ConfigOptionDto {
+                    id: "mode".into(),
+                    label: "Mode".into(),
+                    category: "mode".into(),
+                    kind: "select".into(),
+                    current_value,
+                    options,
+                });
+            }
+        }
+    }
+
+    parsed
+}
+
 impl AcpRuntime {
     pub fn new() -> Arc<Self> {
         let harness = initial_kind();
@@ -429,6 +575,7 @@ impl AcpRuntime {
                 thread_grants: Mutex::new(ThreadGrantMap::default()),
                 pending_permissions: Mutex::new(HashMap::new()),
                 permission_timeout: Mutex::new(PERMISSION_PROMPT_TIMEOUT),
+                k5_context_timeout: Mutex::new(K5_START_CONTEXT_TIMEOUT),
                 grok_watchdog_timeout: Mutex::new(Duration::from_secs(
                     GROK_PERMISSION_WATCHDOG_SECS,
                 )),
@@ -438,6 +585,8 @@ impl AcpRuntime {
                 recorded_for_test: Mutex::new(Vec::new()),
                 #[cfg(test)]
                 emitted_for_test: Mutex::new(Vec::new()),
+                #[cfg(test)]
+                admission_endpoint_for_test: Mutex::new(None),
             },
         })
     }
@@ -691,12 +840,17 @@ impl AcpRuntime {
         let Ok(driver) = driver_named(&harness) else {
             return AcpReply::failure("harness_unsupported");
         };
-        let outcome = driver.post_create_session(
+        let mut outcome = driver.post_create_session(
             &acp_session_id,
             &created,
             &model,
             &mut |method, params, timeout| self.request(method, params, timeout),
         );
+        if outcome.config_options.is_empty() {
+            outcome.config_options = parse_session_config_options(&created);
+        }
+        let uses_modes = created.get("modes").and_then(Value::as_object).is_some();
+        let initial_config_options = outcome.config_options.clone();
         {
             let mut meta = self.shared.meta.lock().expect("acp meta");
             meta.session_token = session.to_string();
@@ -725,6 +879,10 @@ impl AcpRuntime {
                 thinking_ms: 0,
                 thinking_started_at: None,
                 config_options: outcome.config_options,
+                uses_modes,
+                first_prompt_dispatched: false,
+                k5_attached: false,
+                k5_capsule_id: None,
                 usage: String::new(),
                 agent_bytes: 0,
                 pending_stop_reason: None,
@@ -749,6 +907,9 @@ impl AcpRuntime {
             "kind": "status",
             "status": "waiting",
         }));
+        if !initial_config_options.is_empty() {
+            self.emit_config_options(&execution_id, &initial_config_options, "waiting");
+        }
         AcpReply::success(Some(execution_id), &harness, "waiting")
     }
 
@@ -756,7 +917,8 @@ impl AcpRuntime {
         if !usable_id(execution_id) || text.trim().is_empty() || text.len() > PROMPT_LIMIT {
             return AcpReply::failure("invalid_input");
         }
-        let (acp_session_id, thread_harness) = {
+        let user_text = text.trim();
+        let (acp_session_id, thread_harness, is_first_prompt) = {
             let mut threads = self.shared.threads.lock().expect("acp threads");
             let Some(thread) = threads
                 .iter_mut()
@@ -767,31 +929,66 @@ impl AcpRuntime {
             if thread.status == "running" {
                 return AcpReply::failure("busy");
             }
+            let first = !thread.first_prompt_dispatched;
+            thread.first_prompt_dispatched = true;
             thread.status = "running".into();
             thread.pending_stop_reason = None;
             thread.watchdog_tripped = false;
-            thread.unconsumed_user_prompt = Some(text.trim().to_string());
+            thread.unconsumed_user_prompt = Some(user_text.to_string());
             thread.consumed_prompt_message_id = None;
-            let title = text.trim().chars().take(48).collect::<String>();
+            let title = user_text.chars().take(48).collect::<String>();
             if thread.title == "New thread" {
                 thread.title = title;
             }
-            push_message(&mut thread.messages, "user", text.trim());
-            (thread.acp_session_id.clone(), thread.harness.clone())
+            push_message(&mut thread.messages, "user", user_text);
+            (thread.acp_session_id.clone(), thread.harness.clone(), first)
         };
         self.emit(json!({
             "executionId": execution_id,
             "kind": "message",
             "role": "user",
-            "text": text.trim(),
+            "text": user_text,
             "status": "running",
         }));
+        let mut prompt_blocks = Vec::with_capacity(2);
+        if is_first_prompt {
+            let session_token = self
+                .shared
+                .meta
+                .lock()
+                .expect("acp meta")
+                .session_token
+                .clone();
+            let timeout = *self
+                .shared
+                .k5_context_timeout
+                .lock()
+                .expect("acp k5_context_timeout");
+            let authority = self.k5_authority();
+            let attachment =
+                fetch_first_prompt_k5_context(&authority, execution_id, &session_token, timeout);
+            {
+                let mut threads = self.shared.threads.lock().expect("acp threads");
+                if let Some(thread) = threads
+                    .iter_mut()
+                    .find(|thread| thread.execution_id == execution_id)
+                {
+                    thread.k5_attached = attachment.k5_attached;
+                    thread.k5_capsule_id = attachment.capsule_id.clone();
+                }
+            }
+            self.emit(attachment.status_dto(execution_id).emit_payload());
+            if let Some(k5_block) = attachment.context_block {
+                prompt_blocks.push(json!({ "type": "text", "text": k5_block }));
+            }
+        }
+        prompt_blocks.push(json!({ "type": "text", "text": user_text }));
         let result = self.request_for_thread(
             execution_id,
             "session/prompt",
             json!({
                 "sessionId": acp_session_id,
-                "prompt": [{ "type": "text", "text": text.trim() }],
+                "prompt": prompt_blocks,
             }),
             Duration::from_secs(600),
         );
@@ -1223,6 +1420,151 @@ impl AcpRuntime {
             meta.harness.clone()
         };
         AcpReply::success(None, &harness, "model")
+    }
+
+    /// Dynamically switch a harness-advertised session config option or mode.
+    ///
+    /// Uses `session/set_mode` when `config_id == "mode"` and the open session
+    /// advertised ACP `modes`, otherwise `session/set_config_option`.
+    pub fn set_option(
+        self: &Arc<Self>,
+        execution_id: &str,
+        config_id: &str,
+        value: &str,
+    ) -> AcpReply {
+        if !usable_id(execution_id) || !usable_id(config_id) || !config_option_value_ok(value) {
+            return AcpReply::failure("invalid_input");
+        }
+        let (acp_session_id, uses_modes, thread_harness) = {
+            let threads = self.shared.threads.lock().expect("acp threads");
+            let Some(thread) = threads
+                .iter()
+                .find(|thread| thread.execution_id == execution_id)
+            else {
+                return AcpReply::failure("unknown_thread");
+            };
+            if !thread.config_options.is_empty() {
+                let Some(option) = thread.config_options.iter().find(|opt| opt.id == config_id)
+                else {
+                    return AcpReply::failure("model_rejected");
+                };
+                if !option.options.is_empty()
+                    && !option.options.iter().any(|choice| choice.id == value)
+                {
+                    return AcpReply::failure("model_rejected");
+                }
+            }
+            (
+                thread.acp_session_id.clone(),
+                thread.uses_modes,
+                thread.harness.clone(),
+            )
+        };
+        let rpc_result = if config_id == "mode" && uses_modes {
+            self.request(
+                "session/set_mode",
+                json!({
+                    "sessionId": acp_session_id,
+                    "modeId": value,
+                }),
+                Duration::from_secs(15),
+            )
+        } else {
+            self.request(
+                "session/set_config_option",
+                json!({
+                    "sessionId": acp_session_id,
+                    "configId": config_id,
+                    "value": value,
+                }),
+                Duration::from_secs(15),
+            )
+        };
+        let Ok(rpc_value) = rpc_result else {
+            return AcpReply::failure("model_rejected");
+        };
+        if config_id == "model" {
+            self.shared.meta.lock().expect("acp meta").model = value.to_string();
+        }
+        let (updated_options, thread_status) = {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(thread) = threads
+                .iter_mut()
+                .find(|thread| thread.execution_id == execution_id)
+            {
+                if let Some(arr) = rpc_value.get("configOptions").and_then(Value::as_array) {
+                    let parsed: Vec<ConfigOptionDto> = arr
+                        .iter()
+                        .take(16)
+                        .filter_map(parse_config_option_dto)
+                        .collect();
+                    if !parsed.is_empty() {
+                        thread.config_options = parsed;
+                    }
+                }
+                for opt in &mut thread.config_options {
+                    if opt.id == config_id {
+                        opt.current_value = Some(value.to_string());
+                    }
+                }
+                (thread.config_options.clone(), thread.status.clone())
+            } else {
+                (Vec::new(), "waiting".to_string())
+            }
+        };
+        self.emit_config_options(execution_id, &updated_options, &thread_status);
+        AcpReply::success(Some(execution_id.to_string()), &thread_harness, &thread_status)
+    }
+
+    pub fn context_status(&self, execution_id: Option<&str>) -> ContextStatusDto {
+        let threads = self.shared.threads.lock().expect("acp threads");
+        let target = match execution_id {
+            Some(id) => threads.iter().find(|thread| thread.execution_id == id),
+            None => threads.last(),
+        };
+        match target {
+            Some(thread) => ContextStatusDto {
+                execution_id: thread.execution_id.clone(),
+                k5_attached: thread.k5_attached,
+                capsule_id: if thread.k5_attached {
+                    thread.k5_capsule_id.clone()
+                } else {
+                    None
+                },
+            },
+            None => ContextStatusDto::absent(execution_id.unwrap_or("")),
+        }
+    }
+
+    fn emit_config_options(
+        &self,
+        execution_id: &str,
+        config_options: &[ConfigOptionDto],
+        status: &str,
+    ) {
+        self.emit(json!({
+            "executionId": execution_id,
+            "kind": "config_options",
+            "configOptions": config_options,
+            "status": status,
+        }));
+    }
+
+    fn k5_authority(&self) -> LocalAdmissionAuthority {
+        #[cfg(test)]
+        {
+            let override_path = self
+                .shared
+                .admission_endpoint_for_test
+                .lock()
+                .expect("acp admission_endpoint_for_test")
+                .clone();
+            LocalAdmissionAuthority::with_path(override_path)
+        }
+        #[cfg(not(test))]
+        {
+            LocalAdmissionAuthority::default()
+        }
     }
 
     pub fn shutdown(&self, deadline: Duration) -> bool {
@@ -2008,7 +2350,7 @@ impl AcpRuntime {
                     .pointer("/content/text")
                     .and_then(|value| value.as_str())
                     .unwrap_or("");
-                if text.is_empty() {
+                if text.is_empty() || is_k5_context_echo(text) {
                     return;
                 }
                 let msg_id = extract_message_id(update);
@@ -2077,6 +2419,9 @@ impl AcpRuntime {
                         .and_then(|value| value.as_str())
                         == Some("user")
                 {
+                    if is_k5_context_echo(text) {
+                        return;
+                    }
                     if msg_id.is_some() && thread.consumed_prompt_message_id == msg_id {
                         return;
                     }
@@ -2460,6 +2805,82 @@ impl AcpRuntime {
                     self.emit(payload);
                 }
             }
+            "config_option_update" => {
+                let mut changed = false;
+                if let Some(arr) = update.get("configOptions").and_then(Value::as_array) {
+                    let parsed: Vec<ConfigOptionDto> = arr
+                        .iter()
+                        .take(16)
+                        .filter_map(parse_config_option_dto)
+                        .collect();
+                    if !parsed.is_empty() {
+                        thread.config_options = parsed;
+                        changed = true;
+                    }
+                } else if let Some(config_id) = update
+                    .get("configId")
+                    .or_else(|| update.get("id"))
+                    .and_then(Value::as_str)
+                    .filter(|value| usable_id(value))
+                {
+                    let next_value = update
+                        .get("currentValue")
+                        .or_else(|| update.get("value"))
+                        .and_then(Value::as_str)
+                        .filter(|value| config_option_value_ok(value))
+                        .map(str::to_string);
+                    let next_choices: Option<Vec<ConfigOptionChoiceDto>> =
+                        update.get("options").and_then(Value::as_array).map(|items| {
+                            items
+                                .iter()
+                                .take(64)
+                                .filter_map(parse_config_option_choice)
+                                .collect()
+                        });
+                    if let Some(existing) =
+                        thread.config_options.iter_mut().find(|opt| opt.id == config_id)
+                    {
+                        if let Some(val) = next_value {
+                            existing.current_value = Some(val);
+                            changed = true;
+                        }
+                        if let Some(choices) = next_choices {
+                            existing.options = choices;
+                            changed = true;
+                        }
+                    } else if let Some(parsed) = parse_config_option_dto(update) {
+                        thread.config_options.push(parsed);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let snapshot = thread.config_options.clone();
+                    let status = thread.status.clone();
+                    drop(threads);
+                    self.emit_config_options(&execution_id, &snapshot, &status);
+                }
+            }
+            "current_mode_update" => {
+                if let Some(mode_id) = update
+                    .get("currentModeId")
+                    .or_else(|| update.get("modeId"))
+                    .and_then(Value::as_str)
+                    .filter(|value| config_option_value_ok(value))
+                {
+                    let mut changed = false;
+                    if let Some(opt) = thread.config_options.iter_mut().find(|opt| opt.id == "mode")
+                    {
+                        opt.current_value = Some(mode_id.to_string());
+                        changed = true;
+                    }
+                    if changed {
+                        let snapshot = thread.config_options.clone();
+                        let status = thread.status.clone();
+                        drop(threads);
+                        self.emit_config_options(&execution_id, &snapshot, &status);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -2675,6 +3096,10 @@ mod tests {
                 thinking_ms: 0,
                 thinking_started_at: None,
                 config_options: Vec::new(),
+                uses_modes: false,
+                first_prompt_dispatched: false,
+                k5_attached: false,
+                k5_capsule_id: None,
                 usage: String::new(),
                 agent_bytes: 0,
                 pending_stop_reason: None,
@@ -2716,6 +3141,10 @@ mod tests {
                 thinking_ms: 0,
                 thinking_started_at: None,
                 config_options: Vec::new(),
+                uses_modes: false,
+                first_prompt_dispatched: false,
+                k5_attached: false,
+                k5_capsule_id: None,
                 usage: String::new(),
                 agent_bytes: 0,
                 pending_stop_reason: None,
@@ -2832,6 +3261,10 @@ mod tests {
             thinking_ms: 0,
             thinking_started_at: None,
             config_options: Vec::new(),
+            uses_modes: false,
+            first_prompt_dispatched: false,
+            k5_attached: false,
+            k5_capsule_id: None,
             usage: String::new(),
             agent_bytes: 0,
             pending_stop_reason: None,
@@ -2880,6 +3313,10 @@ mod tests {
             thinking_ms: 0,
             thinking_started_at: None,
             config_options: Vec::new(),
+            uses_modes: false,
+            first_prompt_dispatched: false,
+            k5_attached: false,
+            k5_capsule_id: None,
             usage: String::new(),
             agent_bytes: 0,
             pending_stop_reason: None,
@@ -3675,6 +4112,10 @@ mod tests {
                 thinking_ms: 0,
                 thinking_started_at: None,
                 config_options: Vec::new(),
+                uses_modes: false,
+                first_prompt_dispatched: false,
+                k5_attached: false,
+                k5_capsule_id: None,
                 usage: String::new(),
                 agent_bytes: 0,
                 pending_stop_reason: None,
@@ -3741,6 +4182,546 @@ mod tests {
         assert_eq!(snap.status, "interrupted");
         assert_eq!(snap.messages.len(), 1);
         assert_eq!(snap.messages[0].text, "Run edit");
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn drop_in_option_and_context_commands_are_auto_registered_by_build_script() {
+        for cmd in ["acp_set_option", "acp_context_status"] {
+            assert!(
+                commands::is_registered(cmd),
+                "{cmd} must be registered in commands_gen"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_session_config_options_preserves_bracketed_slugs_and_synthesizes_mode() {
+        let cursor_created = json!({
+            "sessionId": "acp-cur-1",
+            "modes": {
+                "currentModeId": "agent",
+                "availableModes": [
+                    { "id": "agent", "name": "Agent" },
+                    { "id": "plan", "name": "Plan" }
+                ]
+            },
+            "configOptions": [{
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "default[]",
+                "options": [
+                    { "value": "default[]", "name": "Auto" },
+                    { "value": "composer-2.5[fast=true]", "name": "composer-2.5" }
+                ]
+            }]
+        });
+        let options = parse_session_config_options(&cursor_created);
+        assert_eq!(options.len(), 2);
+        let model = options.iter().find(|o| o.id == "model").expect("model opt");
+        assert_eq!(model.current_value.as_deref(), Some("default[]"));
+        assert!(model
+            .options
+            .iter()
+            .any(|c| c.id == "composer-2.5[fast=true]"));
+        let mode = options.iter().find(|o| o.id == "mode").expect("mode opt");
+        assert_eq!(mode.current_value.as_deref(), Some("agent"));
+        assert_eq!(mode.options.len(), 2);
+
+        assert!(config_option_value_ok("composer-2.5[fast=true]"));
+        assert!(config_option_value_ok(
+            "grok-4.7[context=256k,reasoning_effort=high,fast=true]"
+        ));
+        assert!(!config_option_value_ok(""));
+        assert!(!config_option_value_ok("has space"));
+        assert!(!config_option_value_ok("--always-approve"));
+        assert!(!config_option_value_ok("line1\nline2"));
+        assert!(!config_option_value_ok(&"a".repeat(121)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn set_option_validates_dispatches_mode_and_config_option_and_handles_updates() {
+        let runtime = AcpRuntime::new();
+        let seeded_options = vec![
+            ConfigOptionDto {
+                id: "model".into(),
+                label: "Model".into(),
+                category: "model".into(),
+                kind: "select".into(),
+                current_value: Some("default[]".into()),
+                options: vec![
+                    ConfigOptionChoiceDto {
+                        id: "default[]".into(),
+                        label: "Auto".into(),
+                        description: None,
+                    },
+                    ConfigOptionChoiceDto {
+                        id: "composer-2.5[fast=true]".into(),
+                        label: "composer-2.5".into(),
+                        description: None,
+                    },
+                ],
+            },
+            ConfigOptionDto {
+                id: "mode".into(),
+                label: "Mode".into(),
+                category: "mode".into(),
+                kind: "select".into(),
+                current_value: Some("agent".into()),
+                options: vec![
+                    ConfigOptionChoiceDto {
+                        id: "agent".into(),
+                        label: "Agent".into(),
+                        description: None,
+                    },
+                    ConfigOptionChoiceDto {
+                        id: "plan".into(),
+                        label: "Plan".into(),
+                        description: None,
+                    },
+                ],
+            },
+        ];
+        runtime.shared.threads.lock().expect("threads").push(Thread {
+            execution_id: "exec-opt".into(),
+            acp_session_id: "acp-opt".into(),
+            harness: "cursor-agent".into(),
+            title: "Option test".into(),
+            status: "waiting".into(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            plan: Vec::new(),
+            files: Vec::new(),
+            opened_files: Vec::new(),
+            edited_files: Vec::new(),
+            base_sha: None,
+            head_sha: None,
+            thinking_active: false,
+            thinking_ms: 0,
+            thinking_started_at: None,
+            config_options: seeded_options,
+            uses_modes: true,
+            first_prompt_dispatched: false,
+            k5_attached: false,
+            k5_capsule_id: None,
+            usage: String::new(),
+            agent_bytes: 0,
+            pending_stop_reason: None,
+            queued_prompts: 0,
+            unconsumed_user_prompt: None,
+            consumed_prompt_message_id: None,
+            active_prompt_rpc_id: None,
+            watchdog_tripped: false,
+        });
+
+        // Closed refusal tokens before RPC dispatch.
+        assert_eq!(
+            runtime
+                .set_option("exec-opt", "model", "--dangerously-skip")
+                .reason
+                .as_deref(),
+            Some("invalid_input")
+        );
+        assert_eq!(
+            runtime
+                .set_option("exec-opt", "model", "bad value")
+                .reason
+                .as_deref(),
+            Some("invalid_input")
+        );
+        assert_eq!(
+            runtime
+                .set_option("no-such-thread", "model", "composer-2.5[fast=true]")
+                .reason
+                .as_deref(),
+            Some("unknown_thread")
+        );
+        assert_eq!(
+            runtime
+                .set_option("exec-opt", "model", "unadvertised-model")
+                .reason
+                .as_deref(),
+            Some("model_rejected")
+        );
+        assert_eq!(
+            runtime
+                .set_option("exec-opt", "unknown_opt", "x")
+                .reason
+                .as_deref(),
+            Some("model_rejected")
+        );
+
+        let reader = attach_echo_pipe(&runtime);
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let captured_clone = Arc::clone(&captured);
+        let rt_for_peer = Arc::clone(&runtime);
+        std::thread::spawn(move || {
+            let mut reader = reader;
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let Ok(req) = serde_json::from_str::<Value>(&line) else {
+                            continue;
+                        };
+                        captured_clone.lock().expect("captured").push(req.clone());
+                        let id = req.get("id").cloned().unwrap_or(json!(1));
+                        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                        let result = match method {
+                            "session/set_config_option" => json!({ "configOptions": [] }),
+                            "session/set_mode" => json!({}),
+                            _ => json!({}),
+                        };
+                        rt_for_peer.on_line(
+                            &json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string(),
+                        );
+                    }
+                }
+            }
+        });
+
+        let model_reply = runtime.set_option("exec-opt", "model", "composer-2.5[fast=true]");
+        assert!(model_reply.ok, "set_option model failed: {model_reply:?}");
+        let mode_reply = runtime.set_option("exec-opt", "mode", "plan");
+        assert!(mode_reply.ok, "set_option mode failed: {mode_reply:?}");
+
+        let snap = &runtime.threads()[0];
+        assert_eq!(
+            snap.config_options
+                .iter()
+                .find(|o| o.id == "model")
+                .and_then(|o| o.current_value.as_deref()),
+            Some("composer-2.5[fast=true]")
+        );
+        assert_eq!(
+            snap.config_options
+                .iter()
+                .find(|o| o.id == "mode")
+                .and_then(|o| o.current_value.as_deref()),
+            Some("plan")
+        );
+
+        // Server-initiated config_option_update updates state & emits config_options.
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-opt",
+                    "update": {
+                        "sessionUpdate": "config_option_update",
+                        "configId": "model",
+                        "currentValue": "default[]"
+                    }
+                }
+            })
+            .to_string(),
+        );
+        assert_eq!(
+            runtime.threads()[0]
+                .config_options
+                .iter()
+                .find(|o| o.id == "model")
+                .and_then(|o| o.current_value.as_deref()),
+            Some("default[]")
+        );
+
+        let rpcs = captured.lock().expect("captured").clone();
+        assert_eq!(rpcs.len(), 2);
+        assert_eq!(rpcs[0]["method"], "session/set_config_option");
+        assert_eq!(rpcs[0]["params"]["configId"], "model");
+        assert_eq!(rpcs[0]["params"]["value"], "composer-2.5[fast=true]");
+        assert_eq!(rpcs[1]["method"], "session/set_mode");
+        assert_eq!(rpcs[1]["params"]["modeId"], "plan");
+
+        let emitted = runtime
+            .shared
+            .emitted_for_test
+            .lock()
+            .expect("emitted")
+            .clone();
+        let cfg_emits: Vec<&Value> = emitted
+            .iter()
+            .filter(|e| e["kind"] == "config_options" && e["executionId"] == "exec-opt")
+            .collect();
+        assert_eq!(cfg_emits.len(), 3);
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn first_prompt_attaches_k5_context_only_once_keeps_thread_messages_clean_and_fails_closed() {
+        use super::context_bridge::test_support::spawn_mock_start_context_endpoint;
+
+        let ok_body = json!({
+            "contractVersion": "nous_local_host/v1",
+            "status": "admitted",
+            "intent": {
+                "schemaVersion": "2",
+                "projectId": "nous",
+                "sessionId": "acp.sess.k5",
+                "executionId": "exec.k5.ok",
+                "taskId": "task.k5.1",
+                "hostCapsuleDigest": "a".repeat(64),
+                "taskContext": {
+                    "contractVersion": "context_mandatory_task_projection/v1",
+                    "watermark": "55",
+                    "compiled": {
+                        "contractVersion": "context_task/v1",
+                        "purpose": "task",
+                        "projectId": "nous",
+                        "taskId": "task.k5.1",
+                        "capsuleId": "desktop.capsule.k5",
+                        "capsuleGeneration": 1,
+                        "capsuleDigest": "d".repeat(64),
+                        "dependencyDigest": "b".repeat(64),
+                        "records": [{
+                            "projectId": "nous",
+                            "recordId": "task.k5.1",
+                            "version": 1,
+                            "digest": "1".repeat(64),
+                            "priority": "P0",
+                            "authorityClass": "lifecycle_state",
+                            "inclusionReasons": ["active_task"],
+                            "state": "current"
+                        }]
+                    }
+                }
+            }
+        })
+        .to_string();
+        let mock_ok = spawn_mock_start_context_endpoint("tok-mod", ok_body, Duration::ZERO);
+
+        let runtime = AcpRuntime::new();
+        runtime.shared.meta.lock().expect("meta").session_token = "acp.sess.k5".into();
+        *runtime
+            .shared
+            .admission_endpoint_for_test
+            .lock()
+            .expect("endpoint") = Some(mock_ok.endpoint_path.clone());
+        runtime.shared.threads.lock().expect("threads").push(Thread {
+            execution_id: "exec.k5.ok".into(),
+            acp_session_id: "acp.k5.ok".into(),
+            harness: "cursor-agent".into(),
+            title: "New thread".into(),
+            status: "waiting".into(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            plan: Vec::new(),
+            files: Vec::new(),
+            opened_files: Vec::new(),
+            edited_files: Vec::new(),
+            base_sha: None,
+            head_sha: None,
+            thinking_active: false,
+            thinking_ms: 0,
+            thinking_started_at: None,
+            config_options: Vec::new(),
+            uses_modes: false,
+            first_prompt_dispatched: false,
+            k5_attached: false,
+            k5_capsule_id: None,
+            usage: String::new(),
+            agent_bytes: 0,
+            pending_stop_reason: None,
+            queued_prompts: 0,
+            unconsumed_user_prompt: None,
+            consumed_prompt_message_id: None,
+            active_prompt_rpc_id: None,
+            watchdog_tripped: false,
+        });
+
+        let reader = attach_echo_pipe(&runtime);
+        let sent_prompts = Arc::new(Mutex::new(Vec::<Vec<Value>>::new()));
+        let sent_clone = Arc::clone(&sent_prompts);
+        let rt_for_peer = Arc::clone(&runtime);
+        std::thread::spawn(move || {
+            let mut reader = reader;
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let Ok(req) = serde_json::from_str::<Value>(&line) else {
+                            continue;
+                        };
+                        if req.get("method").and_then(Value::as_str) == Some("session/prompt") {
+                            let blocks = req
+                                .pointer("/params/prompt")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            sent_clone.lock().expect("sent").push(blocks);
+                            // Simulate a harness echoing the K5 context prefix back via user_message_chunk,
+                            // then answering the prompt normally.
+                            rt_for_peer.on_line(
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "session/update",
+                                    "params": {
+                                        "sessionId": "acp.k5.ok",
+                                        "update": {
+                                            "sessionUpdate": "user_message_chunk",
+                                            "content": {
+                                                "type": "text",
+                                                "text": "[Nous K5 Task Context v1]\nechoed block\n[/Nous K5 Task Context]"
+                                            }
+                                        }
+                                    }
+                                })
+                                .to_string(),
+                            );
+                            rt_for_peer.on_line(
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "session/update",
+                                    "params": {
+                                        "sessionId": "acp.k5.ok",
+                                        "update": {
+                                            "sessionUpdate": "agent_message_chunk",
+                                            "content": { "type": "text", "text": "Ack." }
+                                        }
+                                    }
+                                })
+                                .to_string(),
+                            );
+                            let id = req.get("id").cloned().unwrap_or(json!(1));
+                            rt_for_peer.on_line(
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": { "stopReason": "end_turn" }
+                                })
+                                .to_string(),
+                            );
+                        }
+                    }
+                }
+            }
+        });
+
+        // First prompt: fetches K5 once, prepends K5 block, emits context_status(k5Attached: true).
+        let r1 = runtime.prompt("exec.k5.ok", "First question");
+        assert!(r1.ok, "first prompt failed: {r1:?}");
+        // Second prompt on the same thread: skips K5 pickup and sends only user text.
+        let r2 = runtime.prompt("exec.k5.ok", "Follow-up question");
+        assert!(r2.ok, "second prompt failed: {r2:?}");
+
+        assert_eq!(
+            mock_ok.requests.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "start-context must be fetched only once on first prompt"
+        );
+        assert_eq!(
+            mock_ok.seen_paths.lock().expect("seen_paths").as_slice(),
+            &["GET /api/host-control/start-context?executionId=exec.k5.ok HTTP/1.1"]
+        );
+        let prompts = sent_prompts.lock().expect("sent").clone();
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[0].len(), 2);
+        assert!(prompts[0][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("[Nous K5 Task Context v1]"));
+        assert_eq!(prompts[0][1]["text"], "First question");
+        assert_eq!(prompts[1].len(), 1);
+        assert_eq!(prompts[1][0]["text"], "Follow-up question");
+
+        let status = runtime.context_status(Some("exec.k5.ok"));
+        assert!(status.k5_attached);
+        assert_eq!(status.capsule_id.as_deref(), Some("desktop.capsule.k5"));
+
+        // Neither stored thread.messages nor emitted message events expose K5 context text.
+        let snap = runtime
+            .threads()
+            .into_iter()
+            .find(|t| t.execution_id == "exec.k5.ok")
+            .expect("ok thread");
+        assert_eq!(snap.messages.len(), 4);
+        assert_eq!(snap.messages[0].text, "First question");
+        assert_eq!(snap.messages[2].text, "Follow-up question");
+        assert!(snap
+            .messages
+            .iter()
+            .all(|m| !m.text.contains("[Nous K5 Task Context v1]")));
+        let emitted = runtime
+            .shared
+            .emitted_for_test
+            .lock()
+            .expect("emitted")
+            .clone();
+        assert!(emitted.iter().any(|e| {
+            e["executionId"] == "exec.k5.ok"
+                && e["kind"] == "context_status"
+                && e["k5Attached"] == true
+                && e["capsuleId"] == "desktop.capsule.k5"
+        }));
+        assert!(emitted
+            .iter()
+            .filter(|e| e["kind"] == "message")
+            .all(|e| !e["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("[Nous K5 Task Context v1]")));
+
+        // Refused/unavailable start-context fails closed cleanly without blocking prompt delivery.
+        let refused_body = json!({
+            "contractVersion": "nous_local_host/v1",
+            "status": "refused",
+            "reason": "context_incomplete"
+        })
+        .to_string();
+        let mock_ref = spawn_mock_start_context_endpoint("tok-ref", refused_body, Duration::ZERO);
+        *runtime
+            .shared
+            .admission_endpoint_for_test
+            .lock()
+            .expect("endpoint") = Some(mock_ref.endpoint_path.clone());
+        runtime.shared.threads.lock().expect("threads").push(Thread {
+            execution_id: "exec.k5.ref".into(),
+            acp_session_id: "acp.k5.ok".into(),
+            harness: "cursor-agent".into(),
+            title: "New thread".into(),
+            status: "waiting".into(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            plan: Vec::new(),
+            files: Vec::new(),
+            opened_files: Vec::new(),
+            edited_files: Vec::new(),
+            base_sha: None,
+            head_sha: None,
+            thinking_active: false,
+            thinking_ms: 0,
+            thinking_started_at: None,
+            config_options: Vec::new(),
+            uses_modes: false,
+            first_prompt_dispatched: false,
+            k5_attached: false,
+            k5_capsule_id: None,
+            usage: String::new(),
+            agent_bytes: 0,
+            pending_stop_reason: None,
+            queued_prompts: 0,
+            unconsumed_user_prompt: None,
+            consumed_prompt_message_id: None,
+            active_prompt_rpc_id: None,
+            watchdog_tripped: false,
+        });
+        let r_ref = runtime.prompt("exec.k5.ref", "Run without K5");
+        assert!(r_ref.ok, "prompt must proceed fail-closed on refused K5");
+        let ref_status = runtime.context_status(Some("exec.k5.ref"));
+        assert!(!ref_status.k5_attached);
+        assert!(ref_status.capsule_id.is_none());
+        let prompts_after_ref = sent_prompts.lock().expect("sent").clone();
+        assert_eq!(prompts_after_ref.len(), 3);
+        assert_eq!(prompts_after_ref[2].len(), 1);
+        assert_eq!(prompts_after_ref[2][0]["text"], "Run without K5");
+
         assert!(runtime.shutdown(Duration::from_secs(2)));
     }
 }

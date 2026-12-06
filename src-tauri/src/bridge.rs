@@ -31,6 +31,10 @@ use std::time::{Duration, Instant};
 /// larger is a misconfigured endpoint, not a bigger truth.
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
+/// Cap on a `start-context` pickup response (`context_task/v1` ceiling is
+/// 256 KiB plus bounded JSON envelope metadata).
+const START_CONTEXT_MAX_RESPONSE_BYTES: usize = 320 * 1024;
+
 /// Bound on a single blocking socket operation.
 ///
 /// This alone is NOT a bound on the exchange: a responder that trickles one
@@ -44,6 +48,10 @@ const STEP_DEADLINE: Duration = Duration::from_secs(5);
 /// Once this bridge is bound into the host that thread is the one answering
 /// IPC, so an unbounded read would stall the user's own interrupt and close.
 const TOTAL_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Wall-clock ceiling for ACP first-prompt `start-context` pickup so a stalled
+/// or slow endpoint never freezes user prompt submission (`<= 2s`).
+pub const START_CONTEXT_DEADLINE: Duration = Duration::from_secs(2);
 
 /// Cap on an opaque native session reference.
 ///
@@ -171,6 +179,14 @@ fn is_usable_session(session: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
 }
 
+fn is_valid_execution_query_id(execution_id: &str) -> bool {
+    !execution_id.is_empty()
+        && execution_id.len() <= 160
+        && execution_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
+}
+
 fn is_loopback(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback(),
@@ -246,15 +262,7 @@ impl HttpAdmissionAuthority {
     pub fn start_readiness(&self, execution_id: &str, session: &str) -> Result<bool, Refusal> {
         // The id is interpolated into a request line, so it is bounded and
         // restricted to unreserved characters before it is ever formatted.
-        if execution_id.is_empty()
-            || execution_id.len() > 160
-            || !execution_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
-        {
-            return Err(Refusal::IdentityMismatch);
-        }
-        if !is_usable_session(session) {
+        if !is_valid_execution_query_id(execution_id) || !is_usable_session(session) {
             return Err(Refusal::IdentityMismatch);
         }
         let path = format!("/api/host-control/start-readiness?executionId={execution_id}");
@@ -269,6 +277,76 @@ impl HttpAdmissionAuthority {
         let value: serde_json::Value =
             serde_json::from_str(&body).map_err(|_| Refusal::AuthorityUnavailable)?;
         Ok(value.get("status").and_then(|s| s.as_str()) == Some("ready"))
+    }
+
+    /// Collect the admitted schemaVersion `"2"` K5 start-context intent for an
+    /// ACP execution within [`START_CONTEXT_DEADLINE`] (`<= 2s`). Refuses fail-closed
+    /// on missing context, V1-only envelopes, identity mismatch, or outage.
+    pub fn read_start_context(
+        &self,
+        execution_id: &str,
+        session: &str,
+    ) -> Result<serde_json::Value, Refusal> {
+        self.read_start_context_with_timeout(execution_id, session, START_CONTEXT_DEADLINE)
+    }
+
+    /// Bounded [`HttpAdmissionAuthority::read_start_context`] variant parameterized
+    /// by timeout (clamped never to exceed [`START_CONTEXT_DEADLINE`] / [`STEP_DEADLINE`]).
+    pub fn read_start_context_with_timeout(
+        &self,
+        execution_id: &str,
+        session: &str,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, Refusal> {
+        if !is_valid_execution_query_id(execution_id) || !is_usable_session(session) {
+            return Err(Refusal::IdentityMismatch);
+        }
+        let bounded = timeout.min(START_CONTEXT_DEADLINE);
+        let step = bounded.min(STEP_DEADLINE);
+        let total = bounded.min(TOTAL_DEADLINE);
+        let path = format!("/api/host-control/start-context?executionId={execution_id}");
+        let raw = self.exchange_with_bounds(
+            "GET",
+            &path,
+            "",
+            session,
+            step,
+            total,
+            START_CONTEXT_MAX_RESPONSE_BYTES,
+        )?;
+        let (status, body) = Self::api_reply(&raw)?;
+        if !(200..300).contains(&status) {
+            return Err(refusal_for_status(status));
+        }
+        let parsed: serde_json::Value =
+            serde_json::from_str(body.trim()).map_err(|_| Refusal::AuthorityUnavailable)?;
+        let object = parsed.as_object().ok_or(Refusal::AuthorityUnavailable)?;
+        match object.get("contractVersion").and_then(|v| v.as_str()) {
+            Some(version) if version == CONTRACT_VERSION => {}
+            _ => return Err(Refusal::AuthorityUnavailable),
+        }
+        match object.get("status").and_then(|v| v.as_str()) {
+            Some("admitted") => {
+                let intent = object.get("intent").ok_or(Refusal::ContextIncomplete)?;
+                let intent_obj = intent.as_object().ok_or(Refusal::ContextIncomplete)?;
+                if intent_obj.get("schemaVersion").and_then(|v| v.as_str()) != Some("2") {
+                    return Err(Refusal::ContextIncomplete);
+                }
+                if intent_obj.get("executionId").and_then(|v| v.as_str()) != Some(execution_id) {
+                    return Err(Refusal::IdentityMismatch);
+                }
+                if !intent_obj.get("taskContext").is_some_and(|v| v.is_object()) {
+                    return Err(Refusal::ContextIncomplete);
+                }
+                Ok(intent.clone())
+            }
+            Some("refused") => Err(object
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .and_then(refusal_for_reason)
+                .unwrap_or(Refusal::NotAdmitted)),
+            _ => Err(Refusal::AuthorityUnavailable),
+        }
     }
 
     /// A fixed native bootstrap, never a renderer-selected write path or body.
@@ -382,14 +460,39 @@ impl HttpAdmissionAuthority {
         body: &str,
         session: &str,
     ) -> Result<Vec<u8>, Refusal> {
+        self.exchange_with_bounds(
+            method,
+            path,
+            body,
+            session,
+            STEP_DEADLINE,
+            TOTAL_DEADLINE,
+            MAX_RESPONSE_BYTES,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exchange_with_bounds(
+        &self,
+        method: &str,
+        path: &str,
+        body: &str,
+        session: &str,
+        step_deadline: Duration,
+        total_deadline: Duration,
+        max_response_bytes: usize,
+    ) -> Result<Vec<u8>, Refusal> {
+        if step_deadline.is_zero() || total_deadline.is_zero() {
+            return Err(Refusal::AuthorityUnavailable);
+        }
         let started = Instant::now();
-        let mut stream = TcpStream::connect_timeout(&self.endpoint.address, STEP_DEADLINE)
+        let mut stream = TcpStream::connect_timeout(&self.endpoint.address, step_deadline)
             .map_err(|_| Refusal::AuthorityUnavailable)?;
         stream
-            .set_read_timeout(Some(STEP_DEADLINE))
+            .set_read_timeout(Some(step_deadline))
             .map_err(|_| Refusal::AuthorityUnavailable)?;
         stream
-            .set_write_timeout(Some(STEP_DEADLINE))
+            .set_write_timeout(Some(step_deadline))
             .map_err(|_| Refusal::AuthorityUnavailable)?;
 
         let request = format!(
@@ -428,7 +531,7 @@ impl HttpAdmissionAuthority {
         let mut chunk = [0u8; 4096];
         let mut expected: Option<usize> = None;
         loop {
-            let remaining = TOTAL_DEADLINE.checked_sub(started.elapsed());
+            let remaining = total_deadline.checked_sub(started.elapsed());
             let Some(remaining) = remaining.filter(|r| !r.is_zero()) else {
                 return Err(Refusal::AuthorityUnavailable);
             };
@@ -436,7 +539,7 @@ impl HttpAdmissionAuthority {
             // so a read entered just under the ceiling cannot overshoot it by
             // another full step.
             stream
-                .set_read_timeout(Some(remaining.min(STEP_DEADLINE)))
+                .set_read_timeout(Some(remaining.min(step_deadline)))
                 .map_err(|_| Refusal::AuthorityUnavailable)?;
 
             match stream.read(&mut chunk) {
@@ -449,7 +552,7 @@ impl HttpAdmissionAuthority {
                     raw.extend_from_slice(&chunk[..read]);
                     // Hitting the cap is a failure, not a truncated body parsed
                     // as though it were complete.
-                    if raw.len() > MAX_RESPONSE_BYTES {
+                    if raw.len() > max_response_bytes {
                         return Err(Refusal::AuthorityUnavailable);
                     }
                     if expected.is_none() {
@@ -1373,6 +1476,122 @@ mod tests {
         assert_eq!(
             authority.resolve_start(&identity()),
             Err(Refusal::AuthorityUnavailable)
+        );
+    }
+
+    #[test]
+    fn start_context_reads_admitted_schema_v2_intent_with_auth_and_session_headers() {
+        let body = serde_json::json!({
+            "contractVersion": "nous_local_host/v1",
+            "status": "admitted",
+            "intent": {
+                "schemaVersion": "2",
+                "projectId": "nous",
+                "sessionId": "s1",
+                "executionId": "exec.k5.1",
+                "taskId": "task.k5.1",
+                "hostCapsuleDigest": "a".repeat(64),
+                "taskContext": {
+                    "contractVersion": "context_mandatory_task_projection/v1",
+                    "watermark": "10",
+                    "compiled": {
+                        "contractVersion": "context_task/v1",
+                        "capsuleId": "capsule.k5.1",
+                        "capsuleDigest": "b".repeat(64),
+                        "records": []
+                    }
+                }
+            }
+        })
+        .to_string();
+        let responder = respond_with(Box::leak(ok_body(&body).into_boxed_str()));
+        let intent = authority_for(responder.address)
+            .read_start_context("exec.k5.1", "s1")
+            .expect("admitted v2 start-context");
+        assert_eq!(intent["schemaVersion"], "2");
+        assert_eq!(intent["executionId"], "exec.k5.1");
+        assert_eq!(
+            intent["taskContext"]["compiled"]["capsuleId"],
+            "capsule.k5.1"
+        );
+        let seen = responder.handle.join().expect("responder thread");
+        assert!(seen.starts_with("GET /api/host-control/start-context?executionId=exec.k5.1 HTTP/1.1\r\n"));
+        assert!(seen.contains("Authorization: Bearer test-token\r\n"));
+        assert!(seen.contains("X-Nous-Session: s1\r\n"));
+    }
+
+    #[test]
+    fn start_context_fails_closed_on_refusals_v1_mismatch_bad_ids_and_timeout() {
+        assert!(super::START_CONTEXT_DEADLINE <= Duration::from_secs(2));
+        let offline = authority_for("127.0.0.1:1".parse().unwrap());
+        assert_eq!(
+            offline.read_start_context("bad id", "s1"),
+            Err(Refusal::IdentityMismatch)
+        );
+        assert_eq!(
+            offline.read_start_context("exec.1", "bad\r\nsession"),
+            Err(Refusal::IdentityMismatch)
+        );
+
+        let refused = respond_with(Box::leak(
+            ok_body(r#"{"contractVersion":"nous_local_host/v1","status":"refused","reason":"context_incomplete"}"#)
+                .into_boxed_str(),
+        ));
+        assert_eq!(
+            authority_for(refused.address).read_start_context("exec.1", "s1"),
+            Err(Refusal::ContextIncomplete)
+        );
+        let _ = refused.handle.join();
+
+        let v1_only = respond_with(Box::leak(
+            ok_body(r#"{"contractVersion":"nous_local_host/v1","status":"admitted","intent":{"schemaVersion":"1","executionId":"exec.1","taskContext":{}}}"#)
+                .into_boxed_str(),
+        ));
+        assert_eq!(
+            authority_for(v1_only.address).read_start_context("exec.1", "s1"),
+            Err(Refusal::ContextIncomplete)
+        );
+        let _ = v1_only.handle.join();
+
+        let mismatched = respond_with(Box::leak(
+            ok_body(r#"{"contractVersion":"nous_local_host/v1","status":"admitted","intent":{"schemaVersion":"2","executionId":"other.exec","taskContext":{}}}"#)
+                .into_boxed_str(),
+        ));
+        assert_eq!(
+            authority_for(mismatched.address).read_start_context("exec.1", "s1"),
+            Err(Refusal::IdentityMismatch)
+        );
+        let _ = mismatched.handle.join();
+
+        // Stalled/trickling endpoint cannot block past the bounded start-context timeout.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind loopback");
+        let address = listener.local_addr().expect("local address");
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                if stream.write_all(b"H").is_err() {
+                    return;
+                }
+                let _ = stream.flush();
+                thread::sleep(Duration::from_millis(40));
+            }
+        });
+        let started = Instant::now();
+        let res = authority_for(address).read_start_context_with_timeout(
+            "exec.1",
+            "s1",
+            Duration::from_millis(120),
+        );
+        let elapsed = started.elapsed();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(res, Err(Refusal::AuthorityUnavailable));
+        assert!(
+            elapsed < Duration::from_millis(800),
+            "start-context read took too long: {elapsed:?}"
         );
     }
 }
