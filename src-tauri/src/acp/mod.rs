@@ -18,6 +18,7 @@ pub mod stderr_ring;
 
 use crate::endpoint::LocalAdmissionAuthority;
 use harnesses::cursor::cursor_model_from_env;
+use harnesses::grok::grok_model_from_env;
 use harnesses::{driver_named, initial_kind, AuthChoice, ALL_HARNESSES};
 use permissions::{
     evaluate_permission, policy_change_fact, resolve_user_permission_choice, PendingPermissionDto,
@@ -25,23 +26,24 @@ use permissions::{
     ThreadGrantMap, PERMISSION_PROMPT_TIMEOUT,
 };
 use protocol::{
-    classify_tool_category, clip, push_message, relative_location, tool_diff, tool_sha,
-    tool_target, TEXT_LIMIT,
+    classify_tool_category, clip, extract_message_id, push_message, push_message_with_id,
+    relative_location, tool_diff, tool_sha, tool_target, TEXT_LIMIT,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use stderr_ring::{pump_stderr, StderrRing};
 use tauri::{AppHandle, Emitter};
 
 const OPERATOR: &str = crate::ipc::OPERATOR_WINDOW_LABEL;
 const PROMPT_LIMIT: usize = 4_000;
+pub const GROK_PERMISSION_WATCHDOG_SECS: u64 = 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,6 +133,8 @@ impl AcpReply {
 pub struct Message {
     pub role: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -201,6 +205,76 @@ pub(in crate::acp) struct Thread {
     pub(in crate::acp) config_options: Vec<ConfigOptionDto>,
     pub(in crate::acp) usage: String,
     pub(in crate::acp) agent_bytes: usize,
+    pub(in crate::acp) pending_stop_reason: Option<String>,
+    pub(in crate::acp) queued_prompts: usize,
+    pub(in crate::acp) unconsumed_user_prompt: Option<String>,
+    pub(in crate::acp) consumed_prompt_message_id: Option<String>,
+    pub(in crate::acp) active_prompt_rpc_id: Option<i64>,
+    pub(in crate::acp) watchdog_tripped: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::acp) struct GrokWatchdogState {
+    pub(in crate::acp) armed_token: u64,
+    pub(in crate::acp) last_activity_at: Instant,
+}
+
+struct StderrTap<R> {
+    inner: R,
+    runtime: Weak<AcpRuntime>,
+    tail: String,
+}
+
+impl<R: Read> Read for StderrTap<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.inner.read(buf)?;
+        if count > 0 {
+            let chunk = String::from_utf8_lossy(&buf[..count]).to_ascii_lowercase();
+            self.tail.push_str(&chunk);
+            if self.tail.len() > 512 {
+                let mut start = self.tail.len() - 256;
+                while start < self.tail.len() && !self.tail.is_char_boundary(start) {
+                    start += 1;
+                }
+                self.tail.drain(..start);
+            }
+            if stderr_indicates_interactive_prompt(&self.tail) {
+                if let Some(runtime) = self.runtime.upgrade() {
+                    runtime.check_stderr_hint(&self.tail);
+                }
+            }
+        }
+        Ok(count)
+    }
+}
+
+fn stderr_indicates_interactive_prompt(lower: &str) -> bool {
+    [
+        "[y/n]",
+        "(y/n)",
+        "(yes/no)",
+        "[yes/no]",
+        "approve?",
+        "allow?",
+        "confirm?",
+        "continue?",
+        "press y",
+        "press enter to confirm",
+        "requires approval",
+        "awaiting approval",
+        "waiting for confirmation",
+        "interactive prompt",
+    ]
+    .iter()
+    .any(|hint| lower.contains(hint))
+}
+
+fn initial_model_for_harness(harness: &str) -> String {
+    match harness {
+        "grok-build" => grok_model_from_env(),
+        "cursor-agent" => cursor_model_from_env(),
+        _ => String::new(),
+    }
 }
 
 pub(in crate::acp) struct Shared {
@@ -217,6 +291,9 @@ pub(in crate::acp) struct Shared {
     pub(in crate::acp) thread_grants: Mutex<ThreadGrantMap>,
     pub(in crate::acp) pending_permissions: Mutex<HashMap<String, PendingPermissionEntry>>,
     pub(in crate::acp) permission_timeout: Mutex<Duration>,
+    pub(in crate::acp) grok_watchdog_timeout: Mutex<Duration>,
+    pub(in crate::acp) grok_watchdogs: Mutex<HashMap<String, GrokWatchdogState>>,
+    pub(in crate::acp) next_watchdog_token: Mutex<u64>,
     #[cfg(test)]
     pub(in crate::acp) recorded_for_test: Mutex<Vec<Value>>,
     #[cfg(test)]
@@ -339,8 +416,8 @@ impl AcpRuntime {
                 next_id: Mutex::new(1),
                 generation: Mutex::new(0),
                 meta: Mutex::new(Meta {
+                    model: initial_model_for_harness(&harness),
                     harness,
-                    model: cursor_model_from_env(),
                     models: Vec::new(),
                     ready: false,
                     reason: None,
@@ -352,6 +429,11 @@ impl AcpRuntime {
                 thread_grants: Mutex::new(ThreadGrantMap::default()),
                 pending_permissions: Mutex::new(HashMap::new()),
                 permission_timeout: Mutex::new(PERMISSION_PROMPT_TIMEOUT),
+                grok_watchdog_timeout: Mutex::new(Duration::from_secs(
+                    GROK_PERMISSION_WATCHDOG_SECS,
+                )),
+                grok_watchdogs: Mutex::new(HashMap::new()),
+                next_watchdog_token: Mutex::new(1),
                 #[cfg(test)]
                 recorded_for_test: Mutex::new(Vec::new()),
                 #[cfg(test)]
@@ -488,6 +570,14 @@ impl AcpRuntime {
 
     pub fn bind_app(self: &Arc<Self>, app: AppHandle) {
         *self.shared.app.lock().expect("acp app") = Some(app);
+    }
+
+    pub fn set_grok_permission_watchdog_timeout(&self, timeout: Duration) {
+        *self
+            .shared
+            .grok_watchdog_timeout
+            .lock()
+            .expect("acp grok_watchdog_timeout") = timeout;
     }
 
     pub fn status(self: &Arc<Self>) -> AcpReply {
@@ -637,6 +727,12 @@ impl AcpRuntime {
                 config_options: outcome.config_options,
                 usage: String::new(),
                 agent_bytes: 0,
+                pending_stop_reason: None,
+                queued_prompts: 0,
+                unconsumed_user_prompt: None,
+                consumed_prompt_message_id: None,
+                active_prompt_rpc_id: None,
+                watchdog_tripped: false,
             });
         }
         self.record(
@@ -672,6 +768,10 @@ impl AcpRuntime {
                 return AcpReply::failure("busy");
             }
             thread.status = "running".into();
+            thread.pending_stop_reason = None;
+            thread.watchdog_tripped = false;
+            thread.unconsumed_user_prompt = Some(text.trim().to_string());
+            thread.consumed_prompt_message_id = None;
             let title = text.trim().chars().take(48).collect::<String>();
             if thread.title == "New thread" {
                 thread.title = title;
@@ -686,7 +786,8 @@ impl AcpRuntime {
             "text": text.trim(),
             "status": "running",
         }));
-        let result = self.request(
+        let result = self.request_for_thread(
+            execution_id,
             "session/prompt",
             json!({
                 "sessionId": acp_session_id,
@@ -694,11 +795,36 @@ impl AcpRuntime {
             }),
             Duration::from_secs(600),
         );
+        self.disarm_grok_watchdog(execution_id);
+        let (pending_stop, already_tripped) = {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(thread) = threads
+                .iter_mut()
+                .find(|thread| thread.execution_id == execution_id)
+            {
+                (thread.pending_stop_reason.take(), thread.watchdog_tripped)
+            } else {
+                (None, false)
+            }
+        };
+        if already_tripped
+            || matches!(&result, Err(reason) if reason == "grok_not_honoring_permissions")
+        {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(thread) = threads
+                .iter_mut()
+                .find(|thread| thread.execution_id == execution_id)
+            {
+                thread.status = "interrupted".into();
+            }
+            return AcpReply::failure("grok_not_honoring_permissions");
+        }
         let (status, outcome, activity) = match &result {
             Ok(value) => {
                 let stop = value
                     .get("stopReason")
                     .and_then(|item| item.as_str())
+                    .or(pending_stop.as_deref())
                     .unwrap_or("end_turn");
                 if stop == "cancelled" {
                     ("interrupted", "cancelled", "turn_cancelled")
@@ -761,6 +887,7 @@ impl AcpRuntime {
                 None => return AcpReply::failure("unknown_thread"),
             }
         };
+        self.disarm_grok_watchdog(execution_id);
         self.clear_thread_grants_and_pending(execution_id);
         if self
             .notify("session/cancel", json!({ "sessionId": acp_session_id }))
@@ -812,6 +939,7 @@ impl AcpRuntime {
             }
         };
         let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
+        self.disarm_grok_watchdog(execution_id);
         self.shared
             .thread_grants
             .lock()
@@ -886,7 +1014,12 @@ impl AcpRuntime {
             ring.clear();
         }
         let stderr_ring = Arc::clone(&self.shared.stderr);
-        std::thread::spawn(move || pump_stderr(stderr, stderr_ring));
+        let tap = StderrTap {
+            inner: stderr,
+            runtime: Arc::downgrade(self),
+            tail: String::new(),
+        };
+        std::thread::spawn(move || pump_stderr(tap, stderr_ring));
         *self.shared.stdin.lock().expect("acp stdin") = Some(stdin);
         *self.shared.child.lock().expect("acp child") = Some(child);
         {
@@ -1014,6 +1147,7 @@ impl AcpRuntime {
         self.stop_child(Duration::from_secs(2));
         let mut meta = self.shared.meta.lock().expect("acp meta");
         meta.harness = kind.to_string();
+        meta.model = initial_model_for_harness(kind);
         meta.models.clear();
         meta.ready = false;
         meta.reason = None;
@@ -1116,6 +1250,11 @@ impl AcpRuntime {
         *self.shared.stdin.lock().expect("acp stdin") = None;
         self.shared.pending.lock().expect("acp pending").clear();
         self.shared
+            .grok_watchdogs
+            .lock()
+            .expect("acp grok_watchdogs")
+            .clear();
+        self.shared
             .thread_grants
             .lock()
             .expect("acp thread_grants")
@@ -1196,6 +1335,7 @@ impl AcpRuntime {
             );
             return;
         };
+        self.disarm_grok_watchdog(&execution_id);
 
         let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
         let policy = *self
@@ -1460,7 +1600,394 @@ impl AcpRuntime {
         self.stop_child(Duration::from_secs(2));
     }
 
-    pub(in crate::acp) fn apply_update(&self, session_id: &str, update: &Value) {
+    pub(in crate::acp) fn check_stderr_hint(self: &Arc<Self>, excerpt_lower: &str) {
+        if !stderr_indicates_interactive_prompt(excerpt_lower) {
+            return;
+        }
+        let target = {
+            let threads = self.shared.threads.lock().expect("acp threads");
+            threads
+                .iter()
+                .rev()
+                .find(|thread| thread.harness == "grok-build" && thread.status == "running")
+                .map(|thread| (thread.execution_id.clone(), thread.acp_session_id.clone()))
+        };
+        if let Some((execution_id, acp_session_id)) = target {
+            self.arm_grok_watchdog(&execution_id, &acp_session_id);
+        }
+    }
+
+    fn arm_grok_watchdog(self: &Arc<Self>, execution_id: &str, acp_session_id: &str) {
+        let token = {
+            let mut next = self
+                .shared
+                .next_watchdog_token
+                .lock()
+                .expect("acp next_watchdog_token");
+            let mut watchdogs = self
+                .shared
+                .grok_watchdogs
+                .lock()
+                .expect("acp grok_watchdogs");
+            if let Some(existing) = watchdogs.get_mut(execution_id) {
+                existing.last_activity_at = Instant::now();
+                return;
+            }
+            let token = *next;
+            *next = next.saturating_add(1);
+            watchdogs.insert(
+                execution_id.to_string(),
+                GrokWatchdogState {
+                    armed_token: token,
+                    last_activity_at: Instant::now(),
+                },
+            );
+            token
+        };
+        let captured_gen = *self.shared.generation.lock().expect("acp generation");
+        let timeout = *self
+            .shared
+            .grok_watchdog_timeout
+            .lock()
+            .expect("acp grok_watchdog_timeout");
+        let exec_id = execution_id.to_string();
+        let acp_sid = acp_session_id.to_string();
+        let runtime = Arc::clone(self);
+        std::thread::spawn(move || {
+            loop {
+                let sleep_for = {
+                    if *runtime.shared.generation.lock().expect("acp generation") != captured_gen {
+                        return;
+                    }
+                    let mut watchdogs = runtime
+                        .shared
+                        .grok_watchdogs
+                        .lock()
+                        .expect("acp grok_watchdogs");
+                    let Some(entry) = watchdogs.get(&exec_id) else {
+                        return;
+                    };
+                    if entry.armed_token != token {
+                        return;
+                    }
+                    let elapsed = Instant::now().saturating_duration_since(entry.last_activity_at);
+                    if elapsed >= timeout {
+                        watchdogs.remove(&exec_id);
+                        drop(watchdogs);
+                        runtime.fire_grok_permission_watchdog(&exec_id, &acp_sid, captured_gen);
+                        return;
+                    }
+                    (timeout - elapsed).min(Duration::from_millis(250))
+                };
+                std::thread::sleep(sleep_for);
+            }
+        });
+    }
+
+    fn touch_grok_watchdog(&self, execution_id: &str) {
+        let mut watchdogs = self
+            .shared
+            .grok_watchdogs
+            .lock()
+            .expect("acp grok_watchdogs");
+        if let Some(entry) = watchdogs.get_mut(execution_id) {
+            entry.last_activity_at = Instant::now();
+        }
+    }
+
+    fn disarm_grok_watchdog(&self, execution_id: &str) {
+        self.shared
+            .grok_watchdogs
+            .lock()
+            .expect("acp grok_watchdogs")
+            .remove(execution_id);
+    }
+
+    fn fire_grok_permission_watchdog(
+        &self,
+        execution_id: &str,
+        acp_session_id: &str,
+        captured_gen: u64,
+    ) {
+        if *self.shared.generation.lock().expect("acp generation") != captured_gen {
+            return;
+        }
+        let has_pending_permission = self
+            .shared
+            .pending_permissions
+            .lock()
+            .expect("acp pending_permissions")
+            .values()
+            .any(|entry| entry.execution_id == execution_id);
+        if has_pending_permission {
+            return;
+        }
+        let rpc_id = {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            let Some(thread) = threads
+                .iter_mut()
+                .find(|thread| thread.execution_id == execution_id)
+            else {
+                return;
+            };
+            if thread.harness != "grok-build" || thread.watchdog_tripped {
+                return;
+            }
+            if thread.thinking_active {
+                if let Some(started) = thread.thinking_started_at.take() {
+                    thread.thinking_ms = thread
+                        .thinking_ms
+                        .saturating_add(started.elapsed().as_millis() as u64);
+                }
+                thread.thinking_active = false;
+            }
+            thread.status = "interrupted".into();
+            thread.watchdog_tripped = true;
+            thread.active_prompt_rpc_id.take()
+        };
+        if let Some(id) = rpc_id {
+            if let Some(sender) = self
+                .shared
+                .pending
+                .lock()
+                .expect("acp pending")
+                .remove(&id)
+            {
+                let _ = sender.send(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32000, "message": "grok_not_honoring_permissions" }
+                }));
+            }
+        }
+        let _ = self.notify("session/cancel", json!({ "sessionId": acp_session_id }));
+        self.emit(json!({
+            "executionId": execution_id,
+            "kind": "status",
+            "status": "interrupted",
+            "text": "grok_not_honoring_permissions",
+        }));
+        self.record(
+            execution_id,
+            "turn_cancelled",
+            json!({
+                "label": "Turn cancelled",
+                "status": "cancelled",
+                "outcome": "blocked",
+                "reasonCode": "grok_not_honoring_permissions",
+                "harness": "grok-build",
+            }),
+        );
+    }
+
+    pub(in crate::acp) fn handle_xai_prompt_complete(&self, params: &Value) {
+        let session_id = params
+            .get("sessionId")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let stop_reason = params
+            .get("stopReason")
+            .and_then(|value| value.as_str())
+            .unwrap_or("end_turn")
+            .trim()
+            .to_ascii_lowercase();
+        let (execution_id, status_to_emit) = {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            let Some(thread) = threads
+                .iter_mut()
+                .find(|thread| thread.acp_session_id == session_id)
+            else {
+                return;
+            };
+            thread.pending_stop_reason = Some(stop_reason.clone());
+            thread.unconsumed_user_prompt = None;
+            if thread.thinking_active {
+                if let Some(started) = thread.thinking_started_at.take() {
+                    thread.thinking_ms = thread
+                        .thinking_ms
+                        .saturating_add(started.elapsed().as_millis() as u64);
+                }
+                thread.thinking_active = false;
+            }
+            if !thread.watchdog_tripped {
+                thread.status = if stop_reason == "cancelled" {
+                    "interrupted".into()
+                } else if thread.status == "idle" {
+                    "idle".into()
+                } else {
+                    "waiting".into()
+                };
+            }
+            (thread.execution_id.clone(), thread.status.clone())
+        };
+        self.disarm_grok_watchdog(&execution_id);
+        self.emit(json!({
+            "executionId": execution_id,
+            "kind": "status",
+            "status": status_to_emit,
+        }));
+    }
+
+    pub(in crate::acp) fn handle_xai_queue_changed(&self, params: &Value) {
+        let session_id = params
+            .get("sessionId")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let queued_count = params
+            .get("queuedCount")
+            .or_else(|| params.get("count"))
+            .or_else(|| params.get("length"))
+            .and_then(|value| value.as_u64())
+            .map(|n| (n as usize).min(64))
+            .or_else(|| {
+                params
+                    .get("queue")
+                    .or_else(|| params.get("entries"))
+                    .or_else(|| params.get("items"))
+                    .or_else(|| params.get("queuedPrompts"))
+                    .and_then(|value| value.as_array())
+                    .map(|items| items.len().min(64))
+            })
+            .unwrap_or(0);
+        let (execution_id, status) = {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            let Some(thread) = threads
+                .iter_mut()
+                .find(|thread| thread.acp_session_id == session_id)
+            else {
+                return;
+            };
+            thread.queued_prompts = queued_count;
+            (thread.execution_id.clone(), thread.status.clone())
+        };
+        self.touch_grok_watchdog(&execution_id);
+        self.emit(json!({
+            "executionId": execution_id,
+            "kind": "status",
+            "status": status,
+            "text": format!("queued:{queued_count}"),
+        }));
+    }
+
+    pub(in crate::acp) fn handle_xai_sessions_changed(&self, params: &Value) {
+        let entries = params
+            .get("upserted")
+            .or_else(|| params.get("sessions"))
+            .and_then(|value| value.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if entries.is_empty() {
+            return;
+        }
+        let mut emits: Vec<Value> = Vec::new();
+        let mut touch_ids: Vec<String> = Vec::new();
+        let mut disarm_ids: Vec<String> = Vec::new();
+        {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            for entry in entries.iter().take(16) {
+                let entry_sid = entry
+                    .get("sessionId")
+                    .or_else(|| entry.get("id"))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                if entry_sid.is_empty() {
+                    continue;
+                }
+                let Some(thread) = threads
+                    .iter_mut()
+                    .find(|thread| thread.acp_session_id == entry_sid)
+                else {
+                    continue;
+                };
+                touch_ids.push(thread.execution_id.clone());
+                if let Some(title) = entry
+                    .get("title")
+                    .or_else(|| entry.get("name"))
+                    .and_then(|value| value.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    thread.title = clip(title, 80);
+                    emits.push(json!({
+                        "executionId": thread.execution_id,
+                        "kind": "title",
+                        "title": thread.title,
+                    }));
+                }
+                if let Some(model) = entry
+                    .get("model")
+                    .or_else(|| entry.get("modelId"))
+                    .or_else(|| entry.pointer("/_meta/modelId"))
+                    .and_then(|value| value.as_str())
+                    .map(str::trim)
+                    .filter(|s| {
+                        !s.is_empty()
+                            && s.len() <= 120
+                            && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+                    })
+                {
+                    for opt in &mut thread.config_options {
+                        if opt.id == "model" || opt.category == "model" {
+                            opt.current_value = Some(model.to_string());
+                        }
+                    }
+                    emits.push(json!({
+                        "executionId": thread.execution_id,
+                        "kind": "model",
+                        "text": model,
+                        "status": thread.status,
+                    }));
+                }
+                if let Some(activity) = entry
+                    .get("activity")
+                    .or_else(|| entry.get("state"))
+                    .or_else(|| entry.get("status"))
+                    .and_then(|value| value.as_str())
+                    .map(|s| s.trim().to_ascii_lowercase())
+                {
+                    if !thread.watchdog_tripped {
+                        let mapped = match activity.as_str() {
+                            "idle" => Some("idle"),
+                            "waiting" | "ready" => Some("waiting"),
+                            "running" | "busy" | "in_progress" | "active" => Some("running"),
+                            "cancelled" | "interrupted" => Some("interrupted"),
+                            _ => None,
+                        };
+                        if let Some(next_status) = mapped {
+                            if next_status != "running" {
+                                disarm_ids.push(thread.execution_id.clone());
+                                if thread.thinking_active {
+                                    if let Some(started) = thread.thinking_started_at.take() {
+                                        thread.thinking_ms = thread
+                                            .thinking_ms
+                                            .saturating_add(started.elapsed().as_millis() as u64);
+                                    }
+                                    thread.thinking_active = false;
+                                }
+                            }
+                            thread.status = next_status.into();
+                            emits.push(json!({
+                                "executionId": thread.execution_id,
+                                "kind": "status",
+                                "status": thread.status,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        for id in touch_ids {
+            self.touch_grok_watchdog(&id);
+        }
+        for id in disarm_ids {
+            self.disarm_grok_watchdog(&id);
+        }
+        for payload in emits {
+            self.emit(payload);
+        }
+    }
+
+    pub(in crate::acp) fn apply_update(self: &Arc<Self>, session_id: &str, update: &Value) {
         let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
         let kind = update
             .get("sessionUpdate")
@@ -1476,6 +2003,64 @@ impl AcpRuntime {
         let execution_id = thread.execution_id.clone();
         let thread_harness = thread.harness.clone();
         match kind {
+            "user_message_chunk" => {
+                let text = update
+                    .pointer("/content/text")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                if text.is_empty() {
+                    return;
+                }
+                let msg_id = extract_message_id(update);
+                if msg_id.is_some() && thread.consumed_prompt_message_id == msg_id {
+                    return;
+                }
+                let trimmed = text.trim();
+                if let Some(expected) = thread.unconsumed_user_prompt.as_deref() {
+                    if trimmed == expected {
+                        if msg_id.is_some() {
+                            thread.consumed_prompt_message_id = msg_id;
+                        }
+                        thread.unconsumed_user_prompt = None;
+                        return;
+                    }
+                    if let Some(stripped) = expected.strip_prefix(text) {
+                        let remainder = stripped.to_string();
+                        if msg_id.is_some() {
+                            thread.consumed_prompt_message_id = msg_id;
+                        }
+                        thread.unconsumed_user_prompt = if remainder.is_empty() {
+                            None
+                        } else {
+                            Some(remainder)
+                        };
+                        return;
+                    }
+                }
+                if thread
+                    .messages
+                    .last()
+                    .is_some_and(|last| last.role == "user" && last.text == trimmed)
+                {
+                    if msg_id.is_some() {
+                        thread.consumed_prompt_message_id = msg_id;
+                    }
+                    return;
+                }
+                push_message_with_id(&mut thread.messages, "user", text, msg_id.as_deref());
+                let mut payload = json!({
+                    "executionId": execution_id,
+                    "kind": "message",
+                    "role": "user",
+                    "text": text.chars().take(TEXT_LIMIT).collect::<String>(),
+                    "status": thread.status,
+                });
+                if let (Some(mid), Some(obj)) = (msg_id, payload.as_object_mut()) {
+                    obj.insert("messageId".into(), json!(mid));
+                }
+                drop(threads);
+                self.emit(payload);
+            }
             "agent_message_chunk" | "agent_thought_chunk" => {
                 let text = update
                     .pointer("/content/text")
@@ -1484,6 +2069,37 @@ impl AcpRuntime {
                 if text.is_empty() {
                     return;
                 }
+                let msg_id = extract_message_id(update);
+                if kind == "agent_message_chunk"
+                    && update
+                        .get("role")
+                        .or_else(|| update.pointer("/content/role"))
+                        .and_then(|value| value.as_str())
+                        == Some("user")
+                {
+                    if msg_id.is_some() && thread.consumed_prompt_message_id == msg_id {
+                        return;
+                    }
+                    if thread
+                        .unconsumed_user_prompt
+                        .as_deref()
+                        .is_some_and(|expected| expected == text.trim())
+                        || thread
+                            .messages
+                            .last()
+                            .is_some_and(|last| last.role == "user" && last.text == text.trim())
+                    {
+                        if msg_id.is_some() {
+                            thread.consumed_prompt_message_id = msg_id;
+                        }
+                        thread.unconsumed_user_prompt = None;
+                        return;
+                    }
+                }
+                if msg_id.is_some() && thread.consumed_prompt_message_id == msg_id {
+                    return;
+                }
+                thread.unconsumed_user_prompt = None;
                 let role = if kind == "agent_thought_chunk" {
                     if !thread.thinking_active {
                         thread.thinking_active = true;
@@ -1501,18 +2117,22 @@ impl AcpRuntime {
                     }
                     "agent"
                 };
-                push_message(&mut thread.messages, role, text);
+                push_message_with_id(&mut thread.messages, role, text, msg_id.as_deref());
                 if role == "agent" {
                     thread.agent_bytes = thread.agent_bytes.saturating_add(text.len());
                 }
-                let payload = json!({
+                let mut payload = json!({
                     "executionId": execution_id,
                     "kind": "message",
                     "role": role,
                     "text": text.chars().take(TEXT_LIMIT).collect::<String>(),
                     "status": thread.status,
                 });
+                if let (Some(mid), Some(obj)) = (msg_id, payload.as_object_mut()) {
+                    obj.insert("messageId".into(), json!(mid));
+                }
                 drop(threads);
+                self.disarm_grok_watchdog(&execution_id);
                 self.emit(payload);
             }
             "tool_call" | "tool_call_update" => {
@@ -1605,6 +2225,27 @@ impl AcpRuntime {
                         }
                     }
                 }
+                let raw_kind_lower = name.trim().to_ascii_lowercase();
+                let mutating_or_exec = matches!(category, "write" | "command")
+                    || matches!(
+                        raw_kind_lower.as_str(),
+                        "create" | "patch" | "replace" | "run" | "exec"
+                    );
+                let status_lower = status.trim().to_ascii_lowercase();
+                let terminal_tool_status = matches!(
+                    status_lower.as_str(),
+                    "completed" | "failed" | "declined" | "stopped" | "cancelled"
+                );
+                let any_active_mutating = thread.tools.iter().any(|tool| {
+                    let t_status = tool.status.trim().to_ascii_lowercase();
+                    let t_name = tool.name.trim().to_ascii_lowercase();
+                    !matches!(
+                        t_status.as_str(),
+                        "completed" | "failed" | "declined" | "stopped" | "cancelled"
+                    ) && (matches!(tool.category.as_str(), "write" | "command")
+                        || matches!(t_name.as_str(), "create" | "patch" | "replace" | "run" | "exec"))
+                });
+                let watchdog_tripped = thread.watchdog_tripped;
                 let tool_name = clip(name, 40);
                 let file_path = path.clone();
                 let edits_files = category == "write";
@@ -1623,6 +2264,15 @@ impl AcpRuntime {
                     "sha": sha,
                 });
                 drop(threads);
+                if thread_harness == "grok-build" && !watchdog_tripped {
+                    if !terminal_tool_status && mutating_or_exec {
+                        self.arm_grok_watchdog(&execution_id, session_id);
+                    } else if terminal_tool_status && !any_active_mutating {
+                        self.disarm_grok_watchdog(&execution_id);
+                    } else if any_active_mutating {
+                        self.touch_grok_watchdog(&execution_id);
+                    }
+                }
                 self.emit(payload);
                 if status == "completed" || status == "failed" {
                     self.record(
@@ -1651,6 +2301,86 @@ impl AcpRuntime {
                         }
                     }
                 }
+            }
+            "state_update" => {
+                let state = update
+                    .get("state")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let stop_reason = update
+                    .get("stopReason")
+                    .or_else(|| update.pointer("/_meta/stopReason"))
+                    .and_then(|value| value.as_str())
+                    .map(|s| s.trim().to_ascii_lowercase());
+                let model_id = update
+                    .pointer("/_meta/modelId")
+                    .or_else(|| update.get("modelId"))
+                    .and_then(|value| value.as_str())
+                    .map(str::trim)
+                    .filter(|s| {
+                        !s.is_empty()
+                            && s.len() <= 120
+                            && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+                    })
+                    .map(str::to_string);
+                if let Some(ref reason) = stop_reason {
+                    thread.pending_stop_reason = Some(reason.clone());
+                }
+                if !thread.watchdog_tripped {
+                    let next_status = if stop_reason.as_deref() == Some("cancelled")
+                        || state == "cancelled"
+                    {
+                        Some("interrupted")
+                    } else {
+                        match state.as_str() {
+                            "idle" => Some("idle"),
+                            "waiting" => Some("waiting"),
+                            "running" | "in_progress" | "active" | "streaming" => Some("running"),
+                            _ => stop_reason.as_deref().map(|_| "waiting"),
+                        }
+                    };
+                    if let Some(next_status) = next_status {
+                        if next_status != "running" {
+                            thread.unconsumed_user_prompt = None;
+                            if thread.thinking_active {
+                                if let Some(started) = thread.thinking_started_at.take() {
+                                    thread.thinking_ms = thread
+                                        .thinking_ms
+                                        .saturating_add(started.elapsed().as_millis() as u64);
+                                }
+                                thread.thinking_active = false;
+                            }
+                        }
+                        thread.status = next_status.into();
+                    }
+                }
+                if let Some(ref mid) = model_id {
+                    for opt in &mut thread.config_options {
+                        if opt.id == "model" || opt.category == "model" {
+                            opt.current_value = Some(mid.clone());
+                        }
+                    }
+                }
+                let final_status = thread.status.clone();
+                drop(threads);
+                if final_status != "running" {
+                    self.disarm_grok_watchdog(&execution_id);
+                }
+                if let Some(mid) = model_id {
+                    self.emit(json!({
+                        "executionId": execution_id,
+                        "kind": "model",
+                        "text": mid,
+                        "status": final_status,
+                    }));
+                }
+                self.emit(json!({
+                    "executionId": execution_id,
+                    "kind": "status",
+                    "status": final_status,
+                }));
             }
             "plan" => {
                 let entries = update
@@ -1947,6 +2677,12 @@ mod tests {
                 config_options: Vec::new(),
                 usage: String::new(),
                 agent_bytes: 0,
+                pending_stop_reason: None,
+                queued_prompts: 0,
+                unconsumed_user_prompt: None,
+                consumed_prompt_message_id: None,
+                active_prompt_rpc_id: None,
+                watchdog_tripped: false,
             });
         }
         assert!(runtime.select("cursor-agent").ok);
@@ -1982,6 +2718,12 @@ mod tests {
                 config_options: Vec::new(),
                 usage: String::new(),
                 agent_bytes: 0,
+                pending_stop_reason: None,
+                queued_prompts: 0,
+                unconsumed_user_prompt: None,
+                consumed_prompt_message_id: None,
+                active_prompt_rpc_id: None,
+                watchdog_tripped: false,
             });
         }
         runtime.apply_update(
@@ -2092,6 +2834,12 @@ mod tests {
             config_options: Vec::new(),
             usage: String::new(),
             agent_bytes: 0,
+            pending_stop_reason: None,
+            queued_prompts: 0,
+            unconsumed_user_prompt: None,
+            consumed_prompt_message_id: None,
+            active_prompt_rpc_id: None,
+            watchdog_tripped: false,
         });
         runtime.apply_update(
             "acp-think",
@@ -2134,6 +2882,12 @@ mod tests {
             config_options: Vec::new(),
             usage: String::new(),
             agent_bytes: 0,
+            pending_stop_reason: None,
+            queued_prompts: 0,
+            unconsumed_user_prompt: None,
+            consumed_prompt_message_id: None,
+            active_prompt_rpc_id: None,
+            watchdog_tripped: false,
         });
     }
 
@@ -2471,6 +3225,522 @@ mod tests {
         for item in &recorded {
             assert_closed_permission_record(item);
         }
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn grok_xai_extensions_and_state_update_transition_cleanly_to_idle() {
+        let runtime = AcpRuntime::new();
+        push_test_thread(&runtime, "exec-xai", "acp-xai");
+
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "_x.ai/queue/changed",
+                "params": {
+                    "sessionId": "acp-xai",
+                    "queue": [{ "prompt": "secret prompt text must never persist" }, { "prompt": "second" }]
+                }
+            })
+            .to_string(),
+        );
+        {
+            let emitted = runtime
+                .shared
+                .emitted_for_test
+                .lock()
+                .expect("emitted")
+                .clone();
+            assert!(
+                emitted
+                    .iter()
+                    .any(|p| p["kind"] == "status" && p["text"] == "queued:2"),
+                "expected queued:2 status emission, got {emitted:?}"
+            );
+            assert!(
+                !format!("{emitted:?}").contains("secret prompt text"),
+                "raw queued prompt text must never appear in emissions"
+            );
+        }
+
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "_x.ai/sessions/changed",
+                "params": {
+                    "upserted": [{
+                        "sessionId": "acp-xai",
+                        "title": "Harden Grok ACP",
+                        "model": "grok-4",
+                        "activity": "running"
+                    }]
+                }
+            })
+            .to_string(),
+        );
+        assert_eq!(runtime.threads()[0].title, "Harden Grok ACP");
+
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-xai",
+                    "update": {
+                        "sessionUpdate": "state_update",
+                        "state": "idle",
+                        "stopReason": "end_turn",
+                        "_meta": { "modelId": "grok-4" }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        assert_eq!(runtime.threads()[0].status, "idle");
+
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "_x.ai/session/prompt_complete",
+                "params": { "sessionId": "acp-xai", "stopReason": "cancelled" }
+            })
+            .to_string(),
+        );
+        assert_eq!(runtime.threads()[0].status, "interrupted");
+    }
+
+    #[test]
+    fn acp_v2_message_id_coalesces_same_id_splits_distinct_ids_and_dedups_prompt_echo() {
+        let runtime = AcpRuntime::new();
+        push_test_thread(&runtime, "exec-mid", "acp-mid");
+        {
+            let mut threads = runtime.shared.threads.lock().expect("threads");
+            push_message(&mut threads[0].messages, "user", "Explain permissions");
+        }
+
+        // Echoed user prompt notification must not duplicate the user message.
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-mid",
+                    "update": {
+                        "sessionUpdate": "user_message_chunk",
+                        "messageId": "u-1",
+                        "content": { "type": "text", "text": "Explain permissions" }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        // Replayed duplicate by consumed messageId must also stay suppressed.
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-mid",
+                    "update": {
+                        "sessionUpdate": "user_message_chunk",
+                        "messageId": "u-1",
+                        "content": { "type": "text", "text": "Explain permissions" }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        assert_eq!(runtime.threads()[0].messages.len(), 1);
+
+        // Two chunks with same messageId coalesce; different messageId starts a new message.
+        for (mid, text) in [
+            ("a-1", "First "),
+            ("a-1", "turn."),
+            ("a-2", "Second turn."),
+        ] {
+            runtime.on_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "acp-mid",
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "_meta": { "messageId": mid },
+                            "content": { "type": "text", "text": text }
+                        }
+                    }
+                })
+                .to_string(),
+            );
+        }
+
+        let msgs = &runtime.threads()[0].messages;
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[0].role, "user");
+        assert_eq!(msgs[1].role, "agent");
+        assert_eq!(msgs[1].text, "First turn.");
+        assert_eq!(msgs[1].message_id.as_deref(), Some("a-1"));
+        assert_eq!(msgs[2].role, "agent");
+        assert_eq!(msgs[2].text, "Second turn.");
+        assert_eq!(msgs[2].message_id.as_deref(), Some("a-2"));
+
+        let emitted = runtime
+            .shared
+            .emitted_for_test
+            .lock()
+            .expect("emitted")
+            .clone();
+        assert!(emitted
+            .iter()
+            .any(|p| p["kind"] == "message" && p["messageId"] == "a-1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mock_grok_permissions_obey_wp04_containment_and_pathless_prompt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+        let runtime = AcpRuntime::new();
+        runtime.shared.meta.lock().expect("meta").cwd = dir.path().to_path_buf();
+        push_test_thread(&runtime, "exec-gperm", "acp-gperm");
+        let mut reader = attach_echo_pipe(&runtime);
+
+        // Inside workspace: auto-allowed.
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 201,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "acp-gperm",
+                    "toolCall": { "kind": "edit", "title": "Edit src/main.rs", "locations": [{ "path": "src/main.rs" }] },
+                    "options": [{ "optionId": "allow_once", "kind": "allow_once" }, { "optionId": "reject_once", "kind": "reject_once" }]
+                }
+            })
+            .to_string(),
+        );
+        let mut l1 = String::new();
+        reader.read_line(&mut l1).expect("read allow");
+        let p1: Value = serde_json::from_str(&l1).expect("parse allow");
+        assert_eq!(p1["id"], 201);
+        assert_eq!(p1["result"]["outcome"]["optionId"], "allow_once");
+
+        // Outside workspace: denied.
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 202,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "acp-gperm",
+                    "toolCall": { "kind": "read", "title": "Read /etc/passwd", "locations": [{ "path": "/etc/passwd" }] },
+                    "options": [{ "optionId": "allow_once", "kind": "allow_once" }, { "optionId": "reject_once", "kind": "reject_once" }]
+                }
+            })
+            .to_string(),
+        );
+        let mut l2 = String::new();
+        reader.read_line(&mut l2).expect("read deny");
+        let p2: Value = serde_json::from_str(&l2).expect("parse deny");
+        assert_eq!(p2["id"], 202);
+        assert_eq!(p2["result"]["outcome"]["optionId"], "reject_once");
+
+        // Pathless command: emits permission_pending without blocking.
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 203,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "acp-gperm",
+                    "toolCall": { "kind": "command", "title": "Run tests", "rawInput": { "command": "cargo test" } }
+                }
+            })
+            .to_string(),
+        );
+        assert_eq!(runtime.pending_permissions(Some("exec-gperm")).len(), 1);
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn grok_permission_silence_watchdog_aborts_stalled_tool_turn_without_hanging() {
+        let runtime = AcpRuntime::new();
+        runtime.set_grok_permission_watchdog_timeout(Duration::from_millis(50));
+        push_test_thread(&runtime, "exec-wd", "acp-wd");
+        let reader = attach_echo_pipe(&runtime);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = reader;
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if tx.send(line).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-wd",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "edit-stall",
+                        "kind": "write",
+                        "title": "Write file",
+                        "status": "inProgress"
+                    }
+                }
+            })
+            .to_string(),
+        );
+
+        let cancel_line = rx
+            .recv_timeout(Duration::from_millis(400))
+            .expect("watchdog must write session/cancel within timeout");
+        let cancel: Value = serde_json::from_str(&cancel_line).expect("parse cancel");
+        assert_eq!(cancel["method"], "session/cancel");
+        assert_eq!(cancel["params"]["sessionId"], "acp-wd");
+
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            let emitted = runtime
+                .shared
+                .emitted_for_test
+                .lock()
+                .expect("emitted")
+                .clone();
+            let recorded = runtime
+                .shared
+                .recorded_for_test
+                .lock()
+                .expect("recorded")
+                .clone();
+            let has_emit = emitted
+                .iter()
+                .any(|p| p["kind"] == "status" && p["text"] == "grok_not_honoring_permissions");
+            let has_rec = recorded.iter().any(|r| {
+                r["activity"] == "turn_cancelled"
+                    && r["outcome"] == "blocked"
+                    && r["reasonCode"] == "grok_not_honoring_permissions"
+            });
+            if (has_emit && has_rec) || Instant::now() >= deadline {
+                assert!(has_emit, "expected watchdog status emission, got {emitted:?}");
+                assert!(has_rec, "expected watchdog turn_cancelled record, got {recorded:?}");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let final_recorded = runtime
+            .shared
+            .recorded_for_test
+            .lock()
+            .expect("recorded")
+            .clone();
+        let cancelled = final_recorded
+            .iter()
+            .find(|r| r["activity"] == "turn_cancelled")
+            .expect("turn_cancelled record");
+        let keys: std::collections::BTreeSet<&str> = cancelled
+            .as_object()
+            .expect("turn_cancelled obj")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let expected_keys: std::collections::BTreeSet<&str> = [
+            "executionId",
+            "activity",
+            "observationId",
+            "label",
+            "status",
+            "outcome",
+            "reasonCode",
+            "harness",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(keys, expected_keys);
+        assert_eq!(runtime.threads()[0].status, "interrupted");
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn grok_watchdog_disarms_on_permission_and_tool_completion_and_arms_on_stderr_hint() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = AcpRuntime::new();
+        std::fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+        runtime.shared.meta.lock().expect("meta").cwd = dir.path().to_path_buf();
+        runtime.set_grok_permission_watchdog_timeout(Duration::from_millis(60));
+        push_test_thread(&runtime, "exec-wd-ok", "acp-wd-ok");
+        let _reader = attach_echo_pipe(&runtime);
+
+        // Start a write tool, then issue session/request_permission => watchdog MUST disarm.
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-wd-ok",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "t-1",
+                        "kind": "write",
+                        "status": "inProgress"
+                    }
+                }
+            })
+            .to_string(),
+        );
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 301,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "acp-wd-ok",
+                    "toolCall": { "kind": "edit", "locations": [{ "path": "src/ok.rs" }] },
+                    "options": [{ "optionId": "allow_once", "kind": "allow_once" }]
+                }
+            })
+            .to_string(),
+        );
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(runtime.threads()[0].status, "running");
+
+        // Complete tool after re-arming => also disarms cleanly.
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-wd-ok",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "t-1",
+                        "kind": "write",
+                        "status": "completed"
+                    }
+                }
+            })
+            .to_string(),
+        );
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(runtime.threads()[0].status, "running");
+
+        // Interactive stderr confirmation hint on a running grok-build turn arms watchdog.
+        runtime.check_stderr_hint("approve command? [y/n]");
+        let deadline = Instant::now() + Duration::from_millis(400);
+        loop {
+            if runtime.threads()[0].status == "interrupted" || Instant::now() >= deadline {
+                assert_eq!(runtime.threads()[0].status, "interrupted");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mock_grok_prompt_turn_echo_dedup_and_watchdog_unblocks_prompt() {
+        let runtime = AcpRuntime::new();
+        runtime.set_grok_permission_watchdog_timeout(Duration::from_millis(60));
+        {
+            let mut threads = runtime.shared.threads.lock().expect("threads");
+            threads.push(Thread {
+                execution_id: "exec-turn".into(),
+                acp_session_id: "acp-turn".into(),
+                harness: "grok-build".into(),
+                title: "New thread".into(),
+                status: "waiting".into(),
+                messages: Vec::new(),
+                tools: Vec::new(),
+                plan: Vec::new(),
+                files: Vec::new(),
+                opened_files: Vec::new(),
+                edited_files: Vec::new(),
+                base_sha: None,
+                head_sha: None,
+                thinking_active: false,
+                thinking_ms: 0,
+                thinking_started_at: None,
+                config_options: Vec::new(),
+                usage: String::new(),
+                agent_bytes: 0,
+                pending_stop_reason: None,
+                queued_prompts: 0,
+                unconsumed_user_prompt: None,
+                consumed_prompt_message_id: None,
+                active_prompt_rpc_id: None,
+                watchdog_tripped: false,
+            });
+        }
+        let reader = attach_echo_pipe(&runtime);
+        let rt_for_peer = Arc::clone(&runtime);
+        std::thread::spawn(move || {
+            let mut reader = reader;
+            let mut first_line = String::new();
+            if reader.read_line(&mut first_line).is_ok() {
+                // Mock grok echoes the user prompt, then stalls on an unpermissioned write tool.
+                rt_for_peer.on_line(
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": "acp-turn",
+                            "update": {
+                                "sessionUpdate": "user_message_chunk",
+                                "messageId": "echo-1",
+                                "content": { "type": "text", "text": "Run edit" }
+                            }
+                        }
+                    })
+                    .to_string(),
+                );
+                rt_for_peer.on_line(
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": "acp-turn",
+                            "update": {
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": "w-stall",
+                                "kind": "edit",
+                                "status": "inProgress"
+                            }
+                        }
+                    })
+                    .to_string(),
+                );
+            }
+        });
+
+        let started = Instant::now();
+        let reply = runtime.prompt("exec-turn", "Run edit");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "watchdog must unblock 600s session/prompt wait"
+        );
+        assert!(!reply.ok);
+        assert_eq!(
+            reply.reason.as_deref(),
+            Some("grok_not_honoring_permissions")
+        );
+        let snap = &runtime.threads()[0];
+        assert_eq!(snap.status, "interrupted");
+        assert_eq!(snap.messages.len(), 1);
+        assert_eq!(snap.messages[0].text, "Run edit");
         assert!(runtime.shutdown(Duration::from_secs(2)));
     }
 }

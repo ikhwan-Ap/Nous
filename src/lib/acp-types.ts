@@ -48,6 +48,7 @@ export interface AcpConfigOption {
 export interface AcpMessageDto {
   readonly role: AcpMessageRole;
   readonly text: string;
+  readonly messageId?: string;
 }
 
 export interface AcpToolRowDto {
@@ -146,6 +147,7 @@ export type AcpUpdatePayload =
       readonly role: AcpMessageRole;
       readonly text: string;
       readonly status: AcpRunStatus | string;
+      readonly messageId?: string;
     }
   | {
       readonly executionId: string;

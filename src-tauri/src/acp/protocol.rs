@@ -18,6 +18,26 @@ impl AcpRuntime {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
+        self.request_inner(None, method, params, timeout)
+    }
+
+    pub(in crate::acp) fn request_for_thread(
+        self: &Arc<Self>,
+        execution_id: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        self.request_inner(Some(execution_id), method, params, timeout)
+    }
+
+    fn request_inner(
+        self: &Arc<Self>,
+        active_execution: Option<&str>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         let id = {
             let mut next = self.shared.next_id.lock().expect("acp id");
             let id = *next;
@@ -30,6 +50,15 @@ impl AcpRuntime {
             .lock()
             .expect("acp pending")
             .insert(id, sender);
+        if let Some(execution_id) = active_execution {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(thread) = threads
+                .iter_mut()
+                .find(|thread| thread.execution_id == execution_id)
+            {
+                thread.active_prompt_rpc_id = Some(id);
+            }
+        }
         let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         if self.write_line(&line.to_string()).is_err() {
             self.shared
@@ -37,12 +66,29 @@ impl AcpRuntime {
                 .lock()
                 .expect("acp pending")
                 .remove(&id);
+            if let Some(execution_id) = active_execution {
+                let mut threads = self.shared.threads.lock().expect("acp threads");
+                if let Some(thread) = threads
+                    .iter_mut()
+                    .find(|thread| thread.execution_id == execution_id && thread.active_prompt_rpc_id == Some(id))
+                {
+                    thread.active_prompt_rpc_id = None;
+                }
+            }
             return Err("not_running".into());
         }
-        match receiver.recv_timeout(timeout) {
+        let result = match receiver.recv_timeout(timeout) {
             Ok(value) => {
-                if value.get("error").is_some() {
-                    Err("harness_refused".into())
+                if let Some(err) = value.get("error") {
+                    let msg = err
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if msg == "grok_not_honoring_permissions" {
+                        Err("grok_not_honoring_permissions".into())
+                    } else {
+                        Err("harness_refused".into())
+                    }
                 } else {
                     Ok(value.get("result").cloned().unwrap_or(json!({})))
                 }
@@ -55,7 +101,17 @@ impl AcpRuntime {
                     .remove(&id);
                 Err("harness_timeout".into())
             }
+        };
+        if let Some(execution_id) = active_execution {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(thread) = threads
+                .iter_mut()
+                .find(|thread| thread.execution_id == execution_id && thread.active_prompt_rpc_id == Some(id))
+            {
+                thread.active_prompt_rpc_id = None;
+            }
         }
+        result
     }
 
     pub(in crate::acp) fn notify(&self, method: &str, params: Value) -> Result<(), ()> {
@@ -91,17 +147,27 @@ impl AcpRuntime {
             }
             return;
         }
-        if message.get("method").and_then(|value| value.as_str()) != Some("session/update") {
-            return;
-        }
-        let Some(update) = message.pointer("/params/update") else {
-            return;
-        };
-        let session_id = message
-            .pointer("/params/sessionId")
+        let method = message
+            .get("method")
             .and_then(|value| value.as_str())
             .unwrap_or("");
-        self.apply_update(session_id, update);
+        let params = message.get("params").unwrap_or(&Value::Null);
+        match method {
+            "session/update" => {
+                let Some(update) = params.get("update") else {
+                    return;
+                };
+                let session_id = params
+                    .get("sessionId")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                self.apply_update(session_id, update);
+            }
+            "_x.ai/session/prompt_complete" => self.handle_xai_prompt_complete(params),
+            "_x.ai/queue/changed" => self.handle_xai_queue_changed(params),
+            "_x.ai/sessions/changed" => self.handle_xai_sessions_changed(params),
+            _ => {}
+        }
     }
 
     fn answer_agent(self: &Arc<Self>, message: &Value) {
@@ -127,23 +193,62 @@ impl AcpRuntime {
     }
 }
 
+pub(in crate::acp) fn extract_message_id(update: &Value) -> Option<String> {
+    update
+        .get("messageId")
+        .or_else(|| update.pointer("/_meta/messageId"))
+        .or_else(|| update.pointer("/content/_meta/messageId"))
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| {
+            !value.is_empty() && value.len() <= 160 && !value.chars().any(char::is_control)
+        })
+        .map(str::to_string)
+}
+
+fn append_bounded(target: &mut String, chunk: &str, limit: usize) {
+    target.push_str(chunk);
+    if target.len() > limit {
+        let mut end = limit;
+        while !target.is_char_boundary(end) {
+            end -= 1;
+        }
+        target.truncate(end);
+    }
+}
+
 pub(in crate::acp) fn push_message(messages: &mut Vec<Message>, role: &str, text: &str) {
-    if let Some(last) = messages.last_mut() {
-        if last.role == role && last.text.len() < TEXT_LIMIT {
-            last.text.push_str(text);
-            if last.text.len() > TEXT_LIMIT {
-                let mut end = TEXT_LIMIT;
-                while !last.text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                last.text.truncate(end);
+    push_message_with_id(messages, role, text, None);
+}
+
+pub(in crate::acp) fn push_message_with_id(
+    messages: &mut Vec<Message>,
+    role: &str,
+    text: &str,
+    message_id: Option<&str>,
+) {
+    if let Some(mid) = message_id {
+        for msg in messages.iter_mut().rev() {
+            if role != "user" && msg.role == "user" {
+                break;
             }
+            if msg.role == role && msg.message_id.as_deref() == Some(mid) {
+                if msg.text.len() < TEXT_LIMIT {
+                    append_bounded(&mut msg.text, text, TEXT_LIMIT);
+                }
+                return;
+            }
+        }
+    } else if let Some(last) = messages.last_mut() {
+        if last.role == role && last.message_id.is_none() && last.text.len() < TEXT_LIMIT {
+            append_bounded(&mut last.text, text, TEXT_LIMIT);
             return;
         }
     }
     messages.push(Message {
         role: role.to_string(),
         text: clip(text, TEXT_LIMIT),
+        message_id: message_id.map(str::to_string),
     });
     if messages.len() > MESSAGE_LIMIT {
         let extra = messages.len() - MESSAGE_LIMIT;
