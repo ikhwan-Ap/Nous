@@ -1,3 +1,7 @@
+import {
+  BRAND_SCHEME_NAME,
+  normalizeBrandPointer,
+} from '../brand/brand-identity.js';
 import { containsBareSecret } from '../security/redaction.js';
 
 export const LIFECYCLE_CONTRACT_VERSION = '1' as const;
@@ -78,7 +82,7 @@ export const EVENT_CLASSES = ['RAW_EVENT', 'INSIGHT_EVENT', 'DECISION_EVENT', 'A
 export const TRUST_LEVELS = ['low', 'medium', 'high', 'canonical'] as const;
 
 export const FINGERPRINT_KINDS = ['plan_version', 'decision_authority', 'git_head', 'worktree', 'files', 'evidence', 'graphify', 'capsule_digest'] as const;
-export const POINTER_SCHEMES = ['nous', 'artifact', 'git', 'omni-rewind'] as const;
+export const POINTER_SCHEMES = [BRAND_SCHEME_NAME, 'artifact', 'git', 'omni-rewind'] as const;
 export const POINTER_TRUST = ['artifact', 'evidence', 'continuity', 'structure', 'ephemeral'] as const;
 export const POINTER_FRESHNESS = ['current', 'stale_risk', 'stale', 'missing'] as const;
 
@@ -171,15 +175,16 @@ export type EvidencePointer = {
 
 export function validatePointer(pointer: EvidencePointer): ContractResult {
   const errors: ContractError[] = [];
-  const uri = typeof pointer?.uri === 'string' ? pointer.uri : '';
+  const rawUri = typeof pointer?.uri === 'string' ? pointer.uri : '';
+  const uri = normalizeBrandPointer(rawUri) ?? rawUri;
   const match = /^([a-z-]+):\/\/(.+)$/.exec(uri);
   if (!match || !(POINTER_SCHEMES as readonly string[]).includes(match[1])) {
     errors.push({ code: 'LCE_POINTER_SCHEME_UNKNOWN', field: 'uri', message: 'unknown or empty pointer URI' });
   }
-  if (uri.length > POINTER_URI_MAX_CHARS) {
+  if (rawUri.length > POINTER_URI_MAX_CHARS) {
     errors.push({ code: 'LCE_POINTER_URI_TOO_LONG', field: 'uri', message: 'pointer URI exceeds 2048 characters' });
   }
-  if (uri && containsBareSecret(uri)) {
+  if (rawUri && containsBareSecret(rawUri)) {
     errors.push({ code: 'LCE_POINTER_SECRET_FORBIDDEN', field: 'uri', message: 'pointer URI cannot contain secret material' });
   }
   if (!(POINTER_TRUST as readonly string[]).includes(pointer.trust)) {

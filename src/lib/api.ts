@@ -2,6 +2,7 @@
 
 import { z } from 'zod';
 
+import { BRAND_SESSION_HEADER, BRAND_SESSION_STORAGE_KEY } from './brand-identity';
 import { config } from '@/config';
 import {
   desktopTransportAvailable,
@@ -33,7 +34,7 @@ export type WorkspaceIdentity = {
 };
 
 /** The trusted header the service resolves the active project from. */
-export const SESSION_HEADER = 'X-Nous-Session';
+export const SESSION_HEADER = BRAND_SESSION_HEADER;
 
 /**
  * Browser session identity.
@@ -45,7 +46,7 @@ export const SESSION_HEADER = 'X-Nous-Session';
  * it survives a reload but never outlives the session, and derived from nothing
  * the caller supplies. It carries no meaning -- the server binds meaning to it.
  */
-const SESSION_STORAGE_KEY = 'nous.session';
+const SESSION_STORAGE_KEY = BRAND_SESSION_STORAGE_KEY;
 const SESSION_TOKEN_BYTES = 16;
 /** Hex only: header-safe by construction, and bounded on both ends. */
 const SESSION_TOKEN_SHAPE = /^[0-9a-f]{32,64}$/;

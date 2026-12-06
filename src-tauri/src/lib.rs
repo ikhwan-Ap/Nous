@@ -26,6 +26,7 @@
 pub mod acp;
 pub mod admission;
 pub mod api_read;
+pub mod brand;
 pub mod bridge;
 pub mod contract;
 pub mod discovery;
@@ -39,6 +40,10 @@ pub mod state;
 pub mod supervisor;
 pub mod terminal_reply;
 
+pub use brand::{
+    ACP_EVENT_CHANNEL, ENV_PREFIX, EVENTS_ALIAS_VIEW, EVENTS_TABLE, IPC_SCHEME,
+    KEYCHAIN_SERVICE, SESSION_HEADER,
+};
 pub use contract::{
     Event, EventDetail, EventEnvelope, HostControlIdentity, Operation, OperationBody, Phase,
     Refusal, Request, Response, Status, CONTRACT_VERSION,
