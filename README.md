@@ -312,7 +312,7 @@ Nous does not become an OS, terminal emulator, model provider, account manager, 
 
 Reviewed work lands as exact-SHA checkpoints. A later slice reuses accepted proof only after demonstrating that its changed paths do not intersect the proof's bounded coverage; schema, authority/security, and toolchain changes deliberately invalidate broader gates. Independent lanes may run in parallel, but semantic fan-in is serial and each reviewed green slice is committed and pushed immediately instead of waiting for the entire roadmap.
 
-Nous currently remains one local product. After stability, a possible open-core/hosted split must preserve a fully useful account-free local core: lifecycle authority, harness execution, deterministic context, evidence identity, and private project data stay local. A hosted tier may synchronize or manage bounded pointers, hashes, receipts, and projections, but never becomes lifecycle authority, permission enforcement, a provider/model gateway, or the default recipient of raw source, prompts, transcripts, output, credentials, or secrets. No license or repository split is selected yet.
+Nous currently remains one local product. After stability, a possible open-core/hosted split must preserve a fully useful account-free local core: lifecycle authority, harness execution, deterministic context, evidence identity, and private project data stay local. A hosted tier may synchronize or manage bounded pointers, hashes, receipts, and projections, but never becomes lifecycle authority, permission enforcement, a provider/model gateway, or the default recipient of raw source, prompts, transcripts, output, credentials, or secrets. The product license is the GNU AGPL v3 (see [License](#license)). No repository split is selected yet.
 
 ## Documentation
 
@@ -341,3 +341,11 @@ Two rules matter more than the rest:
 
 1. **Evidence before achievement.** "Implemented", "tests pass", and "an agent said PASS" are inputs to done, not synonyms for it.
 2. **Live reality outranks continuity.** Live repository and runtime beat structure hints, which beat inspected evidence, which beats memory. Verify current-state claims against live source.
+
+## License
+
+Nous is licensed under the GNU Affero General Public License v3.0 only. The full license text is in [LICENSE](LICENSE).
+
+Copyright (C) 2026 Ikhwan Aditya Putra (ikhwan-Ap).
+
+Modified versions, including versions offered over a network or as a service, must release their corresponding source under the same license and keep this attribution. See [NOTICE](NOTICE).
