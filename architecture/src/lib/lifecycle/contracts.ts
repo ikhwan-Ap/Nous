@@ -73,7 +73,7 @@ export type PlanState = (typeof PLAN_STATES)[number];
 export const ACCEPTANCE_CLOSURE_CLASSES = ['deterministic', 'pm_review', 'security_review', 'legal_review'] as const;
 export type AcceptanceClosureClass = (typeof ACCEPTANCE_CLOSURE_CLASSES)[number];
 
-export const EVENT_SOURCES = ['claude-code-hook', 'nous-worker', 'nous-mcp', 'pm-controller'] as const;
+export const EVENT_SOURCES = ['claude-code-hook', 'nous-worker', 'nous-mcp', 'pm-controller', 'acp-host'] as const;
 export const EVENT_CLASSES = ['RAW_EVENT', 'INSIGHT_EVENT', 'DECISION_EVENT', 'ACTION_EVENT', 'FEEDBACK_EVENT', 'POLICY_PROPOSAL_EVENT', 'CALIBRATION_EVENT'] as const;
 export const TRUST_LEVELS = ['low', 'medium', 'high', 'canonical'] as const;
 

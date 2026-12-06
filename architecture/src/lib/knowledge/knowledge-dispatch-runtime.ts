@@ -2,6 +2,7 @@ import { withNousEventClient } from '../events/store.js';
 import { admitKnowledgeVersion } from './canonical-identity.js';
 import { persistKnowledgeCandidateReceipt } from './candidate-receipt-persistence.js';
 import { createDurableK2TransportService } from './capsule-dispatch.js';
+import { createConfiguredK2Adapter } from './k2-adapter-config.js';
 import { ELIGIBLE_SOURCE_CLASSES, deriveKnowledgeJobIdentity } from './contracts.js';
 import { toSizeBytes } from './job-persistence.js';
 import {
@@ -373,7 +374,8 @@ export function createPostgresKnowledgeDispatchRuntimeDependencies(
     || leaseTtlMs > MAX_LEASE_TTL_MS) {
     throw new Error('invalid_knowledge_dispatch_runtime');
   }
-  const transport = createDurableK2TransportService({ client });
+  const adapter = createConfiguredK2Adapter(process.env);
+  const transport = createDurableK2TransportService({ client, adapter });
 
   return {
     async claimNext(projectSlug) {
@@ -389,6 +391,7 @@ export function createPostgresKnowledgeDispatchRuntimeDependencies(
       return dispatch;
     },
     handOff: (request) => transport.handOffCapsuleToHost(request),
+    ...(adapter ? { dispatchSemantic: (request: Parameters<typeof transport.dispatch>[0]) => transport.dispatch(request) } : {}),
     async restore(projectSlug, capsuleId, capsuleDigest) {
       const result = await client.query(KNOWLEDGE_DISPATCH_RESTORE_SQL, [
         projectSlug,

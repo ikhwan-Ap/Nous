@@ -11,6 +11,12 @@
     "allow-host-api-read",
     "allow-host-session-bootstrap",
     "allow-host-session-start",
+    "allow-acp-status",
+    "allow-acp-open",
+    "allow-acp-prompt",
+    "allow-acp-interrupt",
+    "allow-acp-resume",
+    "allow-acp-threads",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

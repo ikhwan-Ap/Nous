@@ -27,6 +27,7 @@ import { SHELL_STAGE_HEADER_HEIGHT } from '@/lib/shell-design';
 import { useLifecycleWork } from '@/lib/use-lifecycle-work';
 import { BrowserSurface } from '@/components/workspace/BrowserSurface';
 import { DesktopHostStatus } from '@/components/workspace/DesktopHostStatus';
+import { AgentDesk } from '@/components/workspace/AgentDesk';
 import { HostSessionPane } from '@/components/workspace/HostSessionPane';
 import { describeBrowserSurface, readBrowserStatus, readBrowserTextCapture } from '@/lib/browser-capture';
 import {
@@ -462,7 +463,18 @@ export function WorkPage() {
             captureError={captureErrorForActiveProject}
             onCaptureText={captureText}
           />
-        ) : selected ? (
+        ) : (<>
+        {isTauri() && (
+          <AgentDesk recorded={entries.map((entry) => ({
+            id: entry.id,
+            label: entry.label,
+            status: entry.status,
+            outcome: entry.outcome,
+            time: entry.time,
+            executionId: entry.executionId ?? null,
+          }))} />
+        )}
+        {selected ? (
           <>
             <div className="flex-none px-8 pt-8">
               <p className="text-[11px] uppercase tracking-wide text-muted-foreground/70">The work</p>
@@ -493,6 +505,7 @@ export function WorkPage() {
             </p>
           </div>
         )}
+        </>)}
 
         {/* The overlay lane spans the canvas but passes clicks through, so only
             the control itself is interactive and the log stays readable under it.

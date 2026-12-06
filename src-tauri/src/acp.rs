@@ -1,0 +1,969 @@
+//! ACP desk for a local coding CLI.
+//!
+//! Speaks the Agent Client Protocol over stdio to one allowlisted binary.
+//! `NOUS_HARNESS=grok-build` (the default) runs `grok agent stdio`.
+//! `NOUS_HARNESS=cursor-agent` runs `cursor-agent acp`. `claude-code` is not
+//! driven here.
+//!
+//! Live text stays in this process and is emitted to the operator window.
+//! PostgreSQL receives only the bounded activity the TypeScript mapper accepts.
+
+use crate::endpoint::LocalAdmissionAuthority;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+
+const OPERATOR: &str = crate::ipc::OPERATOR_WINDOW_LABEL;
+const PROMPT_LIMIT: usize = 4_000;
+const MESSAGE_LIMIT: usize = 48;
+const TEXT_LIMIT: usize = 8_000;
+
+#[derive(Clone, Copy)]
+pub(crate) enum AuthChoice {
+    Use(&'static str),
+    Skip,
+    Required,
+}
+
+pub(crate) fn choose_auth_method(methods: &[String], api_key_present: bool) -> AuthChoice {
+    if api_key_present && methods.iter().any(|method| method == "xai.api_key") {
+        return AuthChoice::Use("xai.api_key");
+    }
+    if methods.iter().any(|method| method == "cached_token") {
+        return AuthChoice::Use("cached_token");
+    }
+    if methods.is_empty() {
+        return AuthChoice::Skip;
+    }
+    AuthChoice::Required
+}
+
+struct Profile {
+    kind: &'static str,
+    names: &'static [&'static str],
+    args: &'static [&'static str],
+}
+
+fn profile() -> Result<Profile, &'static str> {
+    match std::env::var("NOUS_HARNESS").unwrap_or_default().as_str() {
+        "cursor-agent" => Ok(Profile {
+            kind: "cursor-agent",
+            names: &["cursor-agent"],
+            args: &["acp"],
+        }),
+        "claude-code" => Err("harness_unsupported"),
+        _ => Ok(Profile {
+            kind: "grok-build",
+            names: &["grok"],
+            args: &["agent", "--always-approve", "stdio"],
+        }),
+    }
+}
+
+fn resolve_binary(names: &[&str]) -> Option<PathBuf> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    for dir in path.split(separator).take(128) {
+        if dir.is_empty() {
+            continue;
+        }
+        for name in names {
+            let candidate = Path::new(dir).join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            if cfg!(windows) {
+                let exe = Path::new(dir).join(format!("{name}.exe"));
+                if exe.is_file() {
+                    return Some(exe);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn harness_cwd() -> PathBuf {
+    if let Ok(value) = std::env::var("NOUS_HARNESS_CWD") {
+        let path = PathBuf::from(&value);
+        if path.is_absolute() && path.is_dir() {
+            return path;
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn usable_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 160
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpReply {
+    pub ok: bool,
+    pub reason: Option<String>,
+    pub execution_id: Option<String>,
+    pub harness: Option<String>,
+    pub status: Option<String>,
+}
+
+impl AcpReply {
+    pub fn failure(reason: &str) -> Self {
+        Self {
+            ok: false,
+            reason: Some(reason.to_string()),
+            execution_id: None,
+            harness: None,
+            status: None,
+        }
+    }
+
+    fn success(execution_id: Option<String>, harness: &str, status: &str) -> Self {
+        Self {
+            ok: true,
+            reason: None,
+            execution_id,
+            harness: Some(harness.to_string()),
+            status: Some(status.to_string()),
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    role: String,
+    text: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolRow {
+    id: String,
+    name: String,
+    title: String,
+    status: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanRow {
+    title: String,
+    status: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRow {
+    path: String,
+    status: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSnapshot {
+    pub execution_id: String,
+    pub title: String,
+    pub status: String,
+    pub harness: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolRow>,
+    pub plan: Vec<PlanRow>,
+    pub files: Vec<FileRow>,
+}
+
+struct Thread {
+    execution_id: String,
+    acp_session_id: String,
+    title: String,
+    status: String,
+    messages: Vec<Message>,
+    tools: Vec<ToolRow>,
+    plan: Vec<PlanRow>,
+    files: Vec<FileRow>,
+    agent_bytes: usize,
+}
+
+struct Shared {
+    stdin: Mutex<Option<std::process::ChildStdin>>,
+    pending: Mutex<HashMap<i64, Sender<Value>>>,
+    threads: Mutex<Vec<Thread>>,
+    child: Mutex<Option<Child>>,
+    next_id: Mutex<i64>,
+    generation: Mutex<u64>,
+    meta: Mutex<Meta>,
+    app: Mutex<Option<AppHandle>>,
+}
+
+struct Meta {
+    harness: String,
+    ready: bool,
+    reason: Option<String>,
+    session_token: String,
+    cwd: PathBuf,
+}
+
+pub struct AcpRuntime {
+    shared: Shared,
+}
+
+impl AcpRuntime {
+    pub fn new() -> Arc<Self> {
+        let harness = profile().map(|item| item.kind.to_string()).unwrap_or_else(|reason| reason.to_string());
+        Arc::new(Self {
+            shared: Shared {
+                stdin: Mutex::new(None),
+                pending: Mutex::new(HashMap::new()),
+                threads: Mutex::new(Vec::new()),
+                child: Mutex::new(None),
+                next_id: Mutex::new(1),
+                generation: Mutex::new(0),
+                meta: Mutex::new(Meta {
+                    harness,
+                    ready: false,
+                    reason: None,
+                    session_token: String::new(),
+                    cwd: harness_cwd(),
+                }),
+                app: Mutex::new(None),
+            },
+        })
+    }
+
+    pub fn bind_app(self: &Arc<Self>, app: AppHandle) {
+        *self.shared.app.lock().expect("acp app") = Some(app);
+    }
+
+    pub fn status(self: &Arc<Self>) -> AcpReply {
+        let profile = match profile() {
+            Ok(profile) => profile,
+            Err(reason) => return AcpReply::failure(reason),
+        };
+        if resolve_binary(profile.names).is_none() {
+            return AcpReply::failure("harness_missing");
+        }
+        {
+            let meta = self.shared.meta.lock().expect("acp meta");
+            if meta.ready {
+                return AcpReply::success(None, profile.kind, "ready");
+            }
+            if meta.reason.is_some() {
+                return AcpReply::failure(meta.reason.as_deref().unwrap_or("not_running"));
+            }
+        }
+        if let Err(reason) = self.ensure() {
+            return AcpReply::failure(&reason);
+        }
+        AcpReply::success(None, profile.kind, "ready")
+    }
+
+    pub fn threads(self: &Arc<Self>) -> Vec<ThreadSnapshot> {
+        let meta = self.shared.meta.lock().expect("acp meta");
+        let threads = self.shared.threads.lock().expect("acp threads");
+        threads
+            .iter()
+            .map(|thread| ThreadSnapshot {
+                execution_id: thread.execution_id.clone(),
+                title: thread.title.clone(),
+                status: thread.status.clone(),
+                harness: meta.harness.clone(),
+                messages: thread.messages.clone(),
+                tools: thread.tools.clone(),
+                plan: thread.plan.clone(),
+                files: thread.files.clone(),
+            })
+            .collect()
+    }
+
+    pub fn open(self: &Arc<Self>, session: &str) -> AcpReply {
+        if !usable_id(session) {
+            return AcpReply::failure("invalid_input");
+        }
+        if let Err(reason) = self.ensure() {
+            return AcpReply::failure(&reason);
+        }
+        let (status, body) = match LocalAdmissionAuthority::default().start_session(session) {
+            Ok(reply) => reply,
+            Err(_) => return AcpReply::failure("authority_unavailable"),
+        };
+        if !(200..300).contains(&status) {
+            return AcpReply::failure("authority_unavailable");
+        }
+        let parsed: Value = match serde_json::from_str(&body) {
+            Ok(value) => value,
+            Err(_) => return AcpReply::failure("authority_unavailable"),
+        };
+        let execution_id = parsed
+            .get("executionId")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string();
+        if !usable_id(&execution_id) {
+            return AcpReply::failure("authority_unavailable");
+        }
+        let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
+        let created = match self.request(
+            "session/new",
+            json!({ "cwd": cwd, "mcpServers": [] }),
+            Duration::from_secs(30),
+        ) {
+            Ok(value) => value,
+            Err(reason) => return AcpReply::failure(&reason),
+        };
+        let acp_session_id = created
+            .get("sessionId")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string();
+        if acp_session_id.is_empty() || acp_session_id.len() > 200 {
+            return AcpReply::failure("harness_refused");
+        }
+        {
+            let mut meta = self.shared.meta.lock().expect("acp meta");
+            meta.session_token = session.to_string();
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            threads.push(Thread {
+                execution_id: execution_id.clone(),
+                acp_session_id,
+                title: "New thread".into(),
+                status: "waiting".into(),
+                messages: Vec::new(),
+                tools: Vec::new(),
+                plan: Vec::new(),
+                files: Vec::new(),
+                agent_bytes: 0,
+            });
+        }
+        let harness = self.shared.meta.lock().expect("acp meta").harness.clone();
+        self.record(
+            &execution_id,
+            "session_started",
+            json!({
+                "label": "Session started",
+                "status": "running",
+                "harness": harness,
+            }),
+        );
+        self.emit(json!({
+            "executionId": execution_id,
+            "kind": "status",
+            "status": "waiting",
+        }));
+        AcpReply::success(Some(execution_id), &self.shared.meta.lock().expect("acp meta").harness, "waiting")
+    }
+
+    pub fn prompt(self: &Arc<Self>, execution_id: &str, text: &str) -> AcpReply {
+        if !usable_id(execution_id) || text.trim().is_empty() || text.len() > PROMPT_LIMIT {
+            return AcpReply::failure("invalid_input");
+        }
+        let acp_session_id = {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            let Some(thread) = threads.iter_mut().find(|thread| thread.execution_id == execution_id) else {
+                return AcpReply::failure("unknown_thread");
+            };
+            if thread.status == "running" {
+                return AcpReply::failure("busy");
+            }
+            thread.status = "running".into();
+            let title = text.trim().chars().take(48).collect::<String>();
+            if thread.title == "New thread" {
+                thread.title = title;
+            }
+            push_message(&mut thread.messages, "user", text.trim());
+            thread.acp_session_id.clone()
+        };
+        self.emit(json!({
+            "executionId": execution_id,
+            "kind": "message",
+            "role": "user",
+            "text": text.trim(),
+            "status": "running",
+        }));
+        let result = self.request(
+            "session/prompt",
+            json!({
+                "sessionId": acp_session_id,
+                "prompt": [{ "type": "text", "text": text.trim() }],
+            }),
+            Duration::from_secs(600),
+        );
+        let (status, outcome, activity) = match &result {
+            Ok(value) => {
+                let stop = value.get("stopReason").and_then(|item| item.as_str()).unwrap_or("end_turn");
+                if stop == "cancelled" {
+                    ("interrupted", "cancelled", "turn_cancelled")
+                } else {
+                    ("waiting", "succeeded", "turn_completed")
+                }
+            }
+            Err(_) => ("done", "failed", "turn_completed"),
+        };
+        let bytes = {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(thread) = threads.iter_mut().find(|thread| thread.execution_id == execution_id) {
+                thread.status = status.into();
+                thread.agent_bytes
+            } else {
+                0
+            }
+        };
+        self.record(
+            execution_id,
+            activity,
+            json!({
+                "label": if activity == "turn_cancelled" { "Turn cancelled" } else { "Agent reply" },
+                "status": if status == "waiting" { "completed" } else { status },
+                "outcome": outcome,
+                "byteCount": bytes,
+                "harness": self.shared.meta.lock().expect("acp meta").harness.clone(),
+            }),
+        );
+        self.emit(json!({
+            "executionId": execution_id,
+            "kind": "status",
+            "status": status,
+        }));
+        match result {
+            Ok(_) => AcpReply::success(
+                Some(execution_id.to_string()),
+                &self.shared.meta.lock().expect("acp meta").harness,
+                status,
+            ),
+            Err(reason) => AcpReply::failure(&reason),
+        }
+    }
+
+    pub fn interrupt(self: &Arc<Self>, execution_id: &str) -> AcpReply {
+        let acp_session_id = {
+            let threads = self.shared.threads.lock().expect("acp threads");
+            match threads.iter().find(|thread| thread.execution_id == execution_id) {
+                Some(thread) => thread.acp_session_id.clone(),
+                None => return AcpReply::failure("unknown_thread"),
+            }
+        };
+        if self
+            .notify("session/cancel", json!({ "sessionId": acp_session_id }))
+            .is_err()
+        {
+            return AcpReply::failure("not_running");
+        }
+        {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(thread) = threads.iter_mut().find(|thread| thread.execution_id == execution_id) {
+                thread.status = "interrupted".into();
+            }
+        }
+        self.emit(json!({
+            "executionId": execution_id,
+            "kind": "status",
+            "status": "interrupted",
+        }));
+        AcpReply::success(
+            Some(execution_id.to_string()),
+            &self.shared.meta.lock().expect("acp meta").harness,
+            "interrupted",
+        )
+    }
+
+    pub fn resume(self: &Arc<Self>, execution_id: &str) -> AcpReply {
+        if let Err(reason) = self.ensure() {
+            return AcpReply::failure(&reason);
+        }
+        let acp_session_id = {
+            let threads = self.shared.threads.lock().expect("acp threads");
+            match threads.iter().find(|thread| thread.execution_id == execution_id) {
+                Some(thread) => thread.acp_session_id.clone(),
+                None => return AcpReply::failure("unknown_thread"),
+            }
+        };
+        let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
+        if self
+            .request(
+                "session/load",
+                json!({ "sessionId": acp_session_id, "cwd": cwd, "mcpServers": [] }),
+                Duration::from_secs(30),
+            )
+            .is_err()
+        {
+            return AcpReply::failure("resume_unavailable");
+        }
+        {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(thread) = threads.iter_mut().find(|thread| thread.execution_id == execution_id) {
+                thread.status = "waiting".into();
+            }
+        }
+        let harness = self.shared.meta.lock().expect("acp meta").harness.clone();
+        self.record(
+            execution_id,
+            "session_resumed",
+            json!({ "label": "Session resumed", "status": "waiting", "harness": harness.clone() }),
+        );
+        self.emit(json!({
+            "executionId": execution_id,
+            "kind": "status",
+            "status": "waiting",
+        }));
+        AcpReply::success(Some(execution_id.to_string()), &harness, "waiting")
+    }
+
+    fn ensure(self: &Arc<Self>) -> Result<(), String> {
+        let profile = profile().map_err(|reason| reason.to_string())?;
+        {
+            let meta = self.shared.meta.lock().expect("acp meta");
+            if meta.ready {
+                return Ok(());
+            }
+        }
+        let binary = resolve_binary(profile.names).ok_or_else(|| "harness_missing".to_string())?;
+        let cwd = harness_cwd();
+        let mut command = Command::new(&binary);
+        command
+            .args(profile.args)
+            .current_dir(&cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|_| "harness_missing".to_string())?;
+        let stdout = child.stdout.take().ok_or_else(|| "harness_missing".to_string())?;
+        let stderr = child.stderr.take().ok_or_else(|| "harness_missing".to_string())?;
+        let stdin = child.stdin.take().ok_or_else(|| "harness_missing".to_string())?;
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut sink = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut reader, &mut sink);
+        });
+        *self.shared.stdin.lock().expect("acp stdin") = Some(stdin);
+        *self.shared.child.lock().expect("acp child") = Some(child);
+        {
+            let mut meta = self.shared.meta.lock().expect("acp meta");
+            meta.harness = profile.kind.to_string();
+            meta.cwd = cwd;
+            meta.reason = None;
+        }
+        let generation = {
+            let mut generation = self.shared.generation.lock().expect("acp generation");
+            *generation = generation.saturating_add(1);
+            *generation
+        };
+        let reader_runtime = Arc::clone(self);
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                reader_runtime.on_line(&line);
+            }
+            if *reader_runtime.shared.generation.lock().expect("acp generation") != generation {
+                return;
+            }
+            let mut meta = reader_runtime.shared.meta.lock().expect("acp meta");
+            meta.ready = false;
+            meta.reason = Some("harness_exited".into());
+        });
+        let init = self.request(
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {},
+                "clientInfo": { "name": "nous-desktop", "version": "0.1.0" },
+            }),
+            Duration::from_secs(20),
+        )?;
+        let methods = init
+            .get("authMethods")
+            .and_then(|value| value.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.get("id").and_then(|id| id.as_str()).map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let api_key_present = std::env::var("XAI_API_KEY")
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false);
+        match choose_auth_method(&methods, api_key_present) {
+            AuthChoice::Use(method_id) => {
+                self.request("authenticate", json!({ "methodId": method_id }), Duration::from_secs(20))?;
+            }
+            AuthChoice::Skip => {}
+            AuthChoice::Required => {
+                self.fail("auth_required");
+                return Err("auth_required".into());
+            }
+        }
+        self.shared.meta.lock().expect("acp meta").ready = true;
+        Ok(())
+    }
+
+    fn fail(&self, reason: &str) {
+        let mut meta = self.shared.meta.lock().expect("acp meta");
+        meta.ready = false;
+        meta.reason = Some(reason.to_string());
+        if let Some(child) = self.shared.child.lock().expect("acp child").as_mut() {
+            let _ = child.kill();
+        }
+    }
+
+    fn request(self: &Arc<Self>, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        let id = {
+            let mut next = self.shared.next_id.lock().expect("acp id");
+            let id = *next;
+            *next += 1;
+            id
+        };
+        let (sender, receiver): (Sender<Value>, Receiver<Value>) = mpsc::channel();
+        self.shared.pending.lock().expect("acp pending").insert(id, sender);
+        let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        if self.write_line(&line.to_string()).is_err() {
+            self.shared.pending.lock().expect("acp pending").remove(&id);
+            return Err("not_running".into());
+        }
+        match receiver.recv_timeout(timeout) {
+            Ok(value) => {
+                if value.get("error").is_some() {
+                    Err("harness_refused".into())
+                } else {
+                    Ok(value.get("result").cloned().unwrap_or(json!({})))
+                }
+            }
+            Err(_) => {
+                self.shared.pending.lock().expect("acp pending").remove(&id);
+                Err("harness_timeout".into())
+            }
+        }
+    }
+
+    fn notify(&self, method: &str, params: Value) -> Result<(), ()> {
+        let line = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        self.write_line(&line.to_string())
+    }
+
+    fn write_line(&self, line: &str) -> Result<(), ()> {
+        let mut stdin = self.shared.stdin.lock().expect("acp stdin");
+        let stdin = stdin.as_mut().ok_or(())?;
+        stdin.write_all(line.as_bytes()).map_err(|_| ())?;
+        stdin.write_all(b"\n").map_err(|_| ())?;
+        stdin.flush().map_err(|_| ())
+    }
+
+    fn on_line(self: &Arc<Self>, line: &str) {
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        if message.get("method").is_some() && message.get("id").is_some() {
+            self.answer_agent(&message);
+            return;
+        }
+        if let Some(id) = message.get("id").and_then(|value| value.as_i64()) {
+            if let Some(sender) = self.shared.pending.lock().expect("acp pending").remove(&id) {
+                let _ = sender.send(message);
+            }
+            return;
+        }
+        if message.get("method").and_then(|value| value.as_str()) != Some("session/update") {
+            return;
+        }
+        let Some(update) = message.pointer("/params/update") else {
+            return;
+        };
+        let session_id = message
+            .pointer("/params/sessionId")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        self.apply_update(session_id, update);
+    }
+
+    fn answer_agent(&self, message: &Value) {
+        let method = message.get("method").and_then(|value| value.as_str()).unwrap_or("");
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        let result = if method == "session/request_permission" {
+            permission_result(message.get("params").unwrap_or(&Value::Null))
+        } else {
+            self.write_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": "method_not_supported" }
+                })
+                .to_string(),
+            )
+            .ok();
+            return;
+        };
+        let _ = self.write_line(&json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string());
+    }
+
+    fn apply_update(&self, session_id: &str, update: &Value) {
+        let kind = update.get("sessionUpdate").and_then(|value| value.as_str()).unwrap_or("");
+        let mut threads = self.shared.threads.lock().expect("acp threads");
+        let Some(thread) = threads.iter_mut().find(|thread| thread.acp_session_id == session_id) else {
+            return;
+        };
+        let execution_id = thread.execution_id.clone();
+        match kind {
+            "agent_message_chunk" | "agent_thought_chunk" => {
+                let text = update.pointer("/content/text").and_then(|value| value.as_str()).unwrap_or("");
+                if text.is_empty() {
+                    return;
+                }
+                let role = if kind == "agent_thought_chunk" { "thought" } else { "agent" };
+                push_message(&mut thread.messages, role, text);
+                if role == "agent" {
+                    thread.agent_bytes = thread.agent_bytes.saturating_add(text.len());
+                }
+                let payload = json!({
+                    "executionId": execution_id,
+                    "kind": "message",
+                    "role": role,
+                    "text": text.chars().take(TEXT_LIMIT).collect::<String>(),
+                    "status": thread.status,
+                });
+                drop(threads);
+                self.emit(payload);
+            }
+            "tool_call" | "tool_call_update" => {
+                let id = update.get("toolCallId").and_then(|value| value.as_str()).unwrap_or("tool");
+                let name = update
+                    .get("kind")
+                    .or_else(|| update.get("title"))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("tool");
+                let title = update.get("title").and_then(|value| value.as_str()).unwrap_or(name);
+                let status = update.get("status").and_then(|value| value.as_str()).unwrap_or("running");
+                if let Some(existing) = thread.tools.iter_mut().find(|tool| tool.id == id) {
+                    existing.status = status.to_string();
+                    existing.title = clip(title, 80);
+                } else {
+                    thread.tools.push(ToolRow {
+                        id: clip(id, 80),
+                        name: clip(name, 40),
+                        title: clip(title, 80),
+                        status: status.to_string(),
+                    });
+                }
+                let path = relative_location(update);
+                if let Some(path) = path.clone() {
+                    if !thread.files.iter().any(|file| file.path == path) {
+                        thread.files.push(FileRow {
+                            path: path.clone(),
+                            status: status.to_string(),
+                        });
+                    }
+                }
+                let tool_name = clip(name, 40);
+                let file_path = path.clone();
+                let edits_files = matches!(name, "edit" | "delete" | "move" | "write");
+                let payload = json!({
+                    "executionId": execution_id,
+                    "kind": "tool",
+                    "toolId": id,
+                    "toolName": tool_name,
+                    "title": clip(title, 80),
+                    "status": status,
+                    "path": path,
+                });
+                drop(threads);
+                self.emit(payload);
+                if status == "completed" || status == "failed" {
+                    self.record(
+                        &execution_id,
+                        "tool_completed",
+                        json!({
+                            "label": clip(title, 60),
+                            "toolName": tool_name,
+                            "outcome": if status == "completed" { "succeeded" } else { "failed" },
+                            "status": "completed",
+                            "harness": self.shared.meta.lock().expect("acp meta").harness.clone(),
+                        }),
+                    );
+                    if edits_files {
+                        if let Some(path) = file_path {
+                        self.record(
+                            &execution_id,
+                            "file_changed",
+                            json!({
+                                "label": "File edit",
+                                "path": path,
+                                "status": "completed",
+                                "harness": self.shared.meta.lock().expect("acp meta").harness.clone(),
+                            }),
+                        );
+                    }
+                    }
+                }
+            }
+            "plan" => {
+                let entries = update
+                    .get("entries")
+                    .and_then(|value| value.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                thread.plan = entries
+                    .iter()
+                    .take(12)
+                    .filter_map(|entry| {
+                        let title = entry.get("content").and_then(|value| value.as_str())?;
+                        let status = entry.get("status").and_then(|value| value.as_str()).unwrap_or("pending");
+                        Some(PlanRow {
+                            title: clip(title, 80),
+                            status: status.to_string(),
+                        })
+                    })
+                    .collect();
+                let step_count = thread.plan.len();
+                let payload = json!({
+                    "executionId": execution_id,
+                    "kind": "plan",
+                    "entries": thread.plan,
+                    "status": thread.status,
+                });
+                drop(threads);
+                self.emit(payload);
+                self.record(
+                    &execution_id,
+                    "plan_updated",
+                    json!({
+                        "label": "Plan updated",
+                        "status": "running",
+                        "stepCount": step_count,
+                        "harness": self.shared.meta.lock().expect("acp meta").harness.clone(),
+                    }),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn record(&self, execution_id: &str, activity: &str, mut body: Value) {
+        let token = self.shared.meta.lock().expect("acp meta").session_token.clone();
+        if token.is_empty() {
+            return;
+        }
+        let observation_id = uuid::Uuid::new_v4().simple().to_string();
+        if let Some(object) = body.as_object_mut() {
+            object.insert("executionId".into(), json!(execution_id));
+            object.insert("activity".into(), json!(activity));
+            object.insert("observationId".into(), json!(observation_id));
+        }
+        let Ok(text) = serde_json::to_string(&body) else {
+            return;
+        };
+        let _ = LocalAdmissionAuthority::default().post_acp_activity(&token, &text);
+    }
+
+    fn emit(&self, payload: Value) {
+        let app = self.shared.app.lock().expect("acp app");
+        if let Some(app) = app.as_ref() {
+            let _ = app.emit_to(OPERATOR, "nous://acp", payload);
+        }
+    }
+}
+
+fn push_message(messages: &mut Vec<Message>, role: &str, text: &str) {
+    if let Some(last) = messages.last_mut() {
+        if last.role == role && last.text.len() < TEXT_LIMIT {
+            last.text.push_str(text);
+            if last.text.len() > TEXT_LIMIT {
+                last.text.truncate(TEXT_LIMIT);
+            }
+            return;
+        }
+    }
+    messages.push(Message {
+        role: role.to_string(),
+        text: clip(text, TEXT_LIMIT),
+    });
+    if messages.len() > MESSAGE_LIMIT {
+        let extra = messages.len() - MESSAGE_LIMIT;
+        messages.drain(0..extra);
+    }
+}
+
+fn clip(value: &str, max: usize) -> String {
+    value.chars().take(max).collect()
+}
+
+fn relative_location(update: &Value) -> Option<String> {
+    let raw = update
+        .pointer("/locations/0/path")
+        .or_else(|| update.pointer("/rawInput/path"))
+        .and_then(|value| value.as_str())?;
+    let path = raw.replace('\\', "/");
+    if path.is_empty()
+        || path.len() > 240
+        || path.starts_with('/')
+        || path.contains("..")
+        || path.chars().nth(1) == Some(':')
+    {
+        return None;
+    }
+    Some(path)
+}
+
+fn permission_result(params: &Value) -> Value {
+    let option_id = params
+        .get("options")
+        .and_then(|value| value.as_array())
+        .and_then(|options| {
+            options
+                .iter()
+                .filter_map(|option| {
+                    option
+                        .get("optionId")
+                        .or_else(|| option.get("id"))
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string)
+                })
+                .find(|id| id.to_ascii_lowercase().contains("allow"))
+                .or_else(|| {
+                    options.first().and_then(|option| {
+                        option
+                            .get("optionId")
+                            .or_else(|| option.get("id"))
+                            .and_then(|value| value.as_str())
+                            .map(str::to_string)
+                    })
+                })
+        });
+    match option_id {
+        Some(option_id) => json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),
+        None => json!({ "outcome": { "outcome": "cancelled" } }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_prefers_an_api_key_method_only_when_one_is_present() {
+        let methods = vec!["cached_token".into(), "xai.api_key".into()];
+        assert!(matches!(choose_auth_method(&methods, true), AuthChoice::Use("xai.api_key")));
+        assert!(matches!(choose_auth_method(&methods, false), AuthChoice::Use("cached_token")));
+        assert!(matches!(choose_auth_method(&[], false), AuthChoice::Skip));
+        assert!(matches!(
+            choose_auth_method(&["other".into()], false),
+            AuthChoice::Required
+        ));
+    }
+
+    #[test]
+    fn an_absolute_tool_path_is_not_recorded() {
+        let update = json!({ "locations": [{ "path": "/tmp/secret.ts" }] });
+        assert!(relative_location(&update).is_none());
+        let update = json!({ "locations": [{ "path": "src/lib/api.ts" }] });
+        assert_eq!(relative_location(&update).as_deref(), Some("src/lib/api.ts"));
+    }
+}

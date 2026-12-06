@@ -23,6 +23,7 @@
 //! A successful spawn, an accepted input write, terminal output, or exit code 0
 //! proves none of: context consumption, task completion, or achievement.
 
+pub mod acp;
 pub mod admission;
 pub mod api_read;
 pub mod bridge;

@@ -37,6 +37,60 @@ What that means concretely:
 
 Per-capability status lives in [`docs/product/NOUS_DEFINITION_OF_DONE.md`](docs/product/NOUS_DEFINITION_OF_DONE.md); execution order lives in [`docs/plans/NOUS_MASTER_PLAN.md`](docs/plans/NOUS_MASTER_PLAN.md). Those documents are authoritative over this one.
 
+## Running the desktop
+
+The Tauri host is the operator app. It shows the React workspace and, on the Work page, an Agent desk that drives one local CLI over the Agent Client Protocol. Claude Code is unchanged and is not what this desk launches.
+
+### Install
+
+- Node 22, Rust (stable), and PostgreSQL. Apply `architecture/db/migrations/` in filename order to an empty database.
+- Linux also needs the Tauri system libraries (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`). A headless machine can launch the window with `xvfb-run`.
+- Install one harness and sign in. The desk does not call a model API itself.
+
+```bash
+# Grok Build CLI (default)
+curl -fsSL https://x.ai/cli/install.sh | bash
+# This CLI's ACP handshake advertises the `grok.com` sign-in method.
+# On a machine with a browser: grok login
+# On SSH or a remote VM: grok login --device-auth
+# If a build also lists `xai.api_key`, export XAI_API_KEY="xai-..." instead.
+
+# Cursor CLI (alternative)
+# install cursor-agent, then: cursor-agent login
+```
+
+### Start
+
+```bash
+export NOUS_DATABASE_URL="postgresql://USER:PASSWORD@127.0.0.1:5432/nous"
+export NOUS_V2_API_TOKEN="$(openssl rand -hex 32)"
+export NOUS_V2_BIND=127.0.0.1
+export NOUS_V2_PORT=4500
+export NOUS_PROJECT_SLUG=nous
+export NOUS_ROOT="$PWD"
+npm install
+npm run build
+npm run nous:v2:server
+# second terminal, from this repo:
+cargo run --manifest-path src-tauri/Cargo.toml
+```
+
+`NOUS_HARNESS_CWD` may be an absolute project directory. When it is unset the CLI starts in the host's current directory.
+
+Open the window, choose **New thread**, then **Send**. Interrupt and Resume are on the same thread. The transcript stays in the window. Nous stores a short label, status, tool name, relative path, and digest for each observation. Those rows show under **Recorded in Nous** and in the evidence the lifecycle projection already reads. They are not a copy of the chat.
+
+### Switch harness and K2
+
+| Variable | Values | Effect |
+|---|---|---|
+| `NOUS_HARNESS` | `grok-build` (default), `cursor-agent` | Which binary the desk spawns. `grok` uses `grok agent --always-approve stdio`. `cursor-agent` uses `cursor-agent acp`. `claude-code` is refused by this desk. |
+| `NOUS_K2_ADAPTER` | unset, `grok-build`, `jev` | Unset leaves K2 unavailable. `grok-build` sends one bounded capsule through the local Grok CLI. `jev` is the System One seam. |
+| `NOUS_K2_JEV_ENDPOINT` | one `http(s)` URL | Used only when the adapter is `jev`. A list is refused. |
+| `NOUS_K2_MODEL` | one model id | The single classifier id for that endpoint. |
+| `NOUS_K2_JEV_TOKEN` | bearer token | Optional. Sent only as a header, never stored. |
+
+A missing binary, a missing key, or an unset Jev endpoint fails closed. The desk says which command or variable is missing. It does not invent an agent reply.
+
 ## Core capabilities
 
 | Capability | What it does |

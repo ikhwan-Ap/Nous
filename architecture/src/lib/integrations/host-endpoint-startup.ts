@@ -16,6 +16,12 @@ export function isNativeSessionStartPath(path: string): boolean {
   return path === '/api/host-control/session/start';
 }
 
+/** One bounded ACP observation. Exact path, POST, native credential only. */
+export function isNativeAcpActivityPath(path: string): boolean {
+  const [route] = path.split('?', 1);
+  return route === '/api/host-control/acp-activity';
+}
+
 export function isNativeAdmissionPath(path: string): boolean {
   return path === '/api/host-control/admission/start' || path === '/api/host-control/admission/resume';
 }
@@ -109,7 +115,7 @@ export function attachHostEndpoint(server: Server, userDir?: string) {
     authorized(path: string, header: string | undefined, method: string | undefined): boolean {
       if (!published) return false;
       const permitted = method === 'POST'
-        ? isNativeAdmissionPath(path) || isNativeSessionPath(path) || isNativeSessionStartPath(path)
+        ? isNativeAdmissionPath(path) || isNativeSessionPath(path) || isNativeSessionStartPath(path) || isNativeAcpActivityPath(path)
         : method === 'GET' && (isDesktopReadPath(path) || isNativeReadinessPath(path));
       return permitted && isAuthorized(header ?? null, token);
     },

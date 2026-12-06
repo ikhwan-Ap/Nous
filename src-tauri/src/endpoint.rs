@@ -95,6 +95,10 @@ impl LocalAdmissionAuthority {
         self.connect()?.start_session(session)
     }
 
+    pub fn post_acp_activity(&self, session: &str, body: &str) -> Result<(u16, String), Refusal> {
+        self.connect()?.post_acp_activity(session, body)
+    }
+
     /// Whether the service observed this launch reaching its CLI.
     ///
     /// Called by the host's own observation loop, never by the renderer: the
