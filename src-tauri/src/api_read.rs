@@ -24,7 +24,7 @@
 /// Exact paths, deliberately. A prefix match on `/api/project` would also admit
 /// `/api/project/switch`, turning a read into the power to re-scope the
 /// operator's active project. Every entry here must be a GET that only reads.
-const DESKTOP_READ_PATHS: [&str; 5] = [
+const DESKTOP_READ_PATHS: [&str; 14] = [
     "/api/project",
     "/api/session",
     "/api/lifecycle/recent-work",
@@ -38,6 +38,15 @@ const DESKTOP_READ_PATHS: [&str; 5] = [
     // read — never a family, never a prefix, never a proxy.
     "/api/lifecycle/workspace-projection",
     "/api/host-control/admission-status",
+    "/api/artifacts",
+    "/api/projects",
+    "/api/graphify/status",
+    "/api/graphify/view",
+    "/api/health",
+    "/api/governance/gates",
+    "/api/alerts",
+    "/api/smoke/summary",
+    "/api/smoke/checklist/v2",
 ];
 
 /// Maximum length of a renderer-supplied path, query included.
