@@ -455,24 +455,30 @@ fn main() {
             std::thread::spawn(move || observe_forever(handle));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            host_control,
-            host_epoch,
-            host_terminal_reply,
-            host_api_read,
-            host_session_bootstrap,
-            host_session_start,
-            acp_status,
-            acp_open,
-            acp_prompt,
-            acp_interrupt,
-            acp_resume,
-            acp_catalog,
-            acp_select,
-            acp_models,
-            acp_model,
-            acp_threads
-        ])
+        .invoke_handler(|invoke: tauri::ipc::Invoke| {
+            if nous_local_host::acp::commands::is_registered(invoke.message.command()) {
+                return nous_local_host::acp::commands::dispatch_invoke(invoke);
+            }
+            let base_handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+                host_control,
+                host_epoch,
+                host_terminal_reply,
+                host_api_read,
+                host_session_bootstrap,
+                host_session_start,
+                acp_status,
+                acp_open,
+                acp_prompt,
+                acp_interrupt,
+                acp_resume,
+                acp_catalog,
+                acp_select,
+                acp_models,
+                acp_model,
+                acp_threads
+            ];
+            base_handler(invoke)
+        })
         .build(tauri::generate_context!())
         .expect("failed to start the Nous desktop host")
         .run(|app, event| {
@@ -480,6 +486,7 @@ fn main() {
             // left to the next poll: close each one and wait, bounded, for the
             // reap rather than assuming it.
             if let tauri::RunEvent::Exit = event {
+                let exit_started = Instant::now();
                 let state = app.state::<HostState>();
                 let unreaped = match state.transport.lock() {
                     Ok(mut transport) => transport.shutdown(SHUTDOWN_DEADLINE),
@@ -489,6 +496,14 @@ fn main() {
                     eprintln!(
                         "nous: {} owned process(es) were not observed exiting within {:?}",
                         unreaped.len(),
+                        SHUTDOWN_DEADLINE
+                    );
+                }
+                let acp = app.state::<std::sync::Arc<AcpRuntime>>();
+                let remaining = SHUTDOWN_DEADLINE.saturating_sub(exit_started.elapsed());
+                if !acp.shutdown(remaining) {
+                    eprintln!(
+                        "nous: ACP child process was not observed exiting within {:?}",
                         SHUTDOWN_DEADLINE
                     );
                 }
