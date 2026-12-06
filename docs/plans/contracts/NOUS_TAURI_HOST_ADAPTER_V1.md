@@ -38,7 +38,16 @@ fail-closed until an explicitly implemented bridge is verified. This decision
 does not remove the TypeScript services or require a Rust database migration.
 
 Owning the CLI process does not authorize a second Agent/Workflow loop, provider
-API calls, credential discovery, permission bypass, or automatic acceptance.
+API calls, credential discovery, permission bypass, or automatic acceptance. This
+contract's PTY path (`claude-code`) never answers permission prompts for the user.
+The separate ACP desk (`grok-build`, `cursor-agent`, `agy`) is the one place the
+host decides `session/request_permission` under the fixed policy in §7b
+(canonicalized workspace auto-allow, outside deny, in-workspace sensitive files
+never auto-allowed, pathless commands ask the user, in one Rust module controlled
+exclusively by operator-window IPC); that is a bounded host policy, not a bypass.
+Rust (Tauri host) owns OS credential-store custody for declared K2 Jev and optional
+harness keys (injecting secrets only into child process env for Tauri-spawned K2/ACP
+runs; standalone `architecture/src/mcp-server.ts` remains `process.env`-only).
 Hooks remain bounded sensors/delivery points, not launchers. Do not scrape
 session registries, transcripts, or private messaging sockets to take control
 of unrelated CLI sessions.
@@ -193,7 +202,7 @@ before the reap is observed. Shared TS/Rust fixtures therefore key on
 | Operation | Closed body | Behavior |
 |---|---|---|
 | `start` | `{}` | Resolve canonical admission and current K5 context; select the installed executable/root from the trusted local binding; create one owned PTY/CLI process; wait for correlated startup readiness separately. |
-| `input` | `{ text: string }` | Write bounded UTF-8 input to the exact live owned PTY, preserving bytes. No implicit newline or auto-answering permission prompts. Input while busy follows CLI behavior and may queue; do not claim immediate model consumption. |
+| `input` | `{ text: string }` | Write bounded UTF-8 input to the exact live owned PTY, preserving bytes. No implicit newline or auto-answering permission prompts (PTY path; ACP permission policy is §7b). Input while busy follows CLI behavior and may queue; do not claim immediate model consumption. |
 | `interrupt` | `{}` | Request interruption of the current turn through the version/OS-tested CLI transport. Keep the CLI session alive where the host supports it. Return requested, then report observed outcome separately. |
 | `resume` | `{}` | Revalidate authority and resolve a previously verified project-scoped native session mapping. Construct fixed `--resume <native-id>` argv. Never select the latest arbitrary session or revive a terminal lifecycle execution; a new admitted run may continue old work. |
 | `resize` | `{ cols: integer, rows: integer }` | Resize only the matching live owned PTY within bounds. |
@@ -398,6 +407,20 @@ Freezing `Object.prototype` caused a measured startup TypeError before React
 mounted. CSP, generated command ACL, local-only operator-webview capability,
 origin checks and external-navigation denial stay enabled; this compatibility
 choice does not grant shell, remote IPC, or wider command permissions.
+
+## 7b. ACP desk permission policy
+
+Applies only to the ACP client (`grok-build`, `cursor-agent`, `agy`); `claude-code` is refused by this desk. The Rust host decides every `session/request_permission` in one module (`src-tauri/src/acp/permissions.rs`, transitional `protocol.rs`). Agent harnesses, untrusted repository content, and the website preview cannot change, widen, or bypass this policy; only authenticated Tauri operator-window IPC may update operator-visible switches (`Decision 10`), and every switch change emits a bounded `permission_policy_changed` fact to `nous_events`.
+
+| Input | Decision |
+|---|---|
+| Target resolves, after canonicalization (workspace & ancestors), inside the project workspace root | allow (when `workspaceAutoAllow` is enabled; excluding in-workspace sensitive files below) |
+| Target outside the root (including any outside-workspace sensitive file), a `..` escape, a symlink/junction leaving the root, a UNC/other-drive path, or a Windows short-name alias escaping the root | deny (permanently non-overridable `outside_workspace` / `path_escape`) |
+| In-workspace sensitive files (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credentials*`) | never auto-allowed (`blocked-on-owner` pending `OQ-3`; safe default: interactive `AskUser` vs hard `Denied`) |
+| Target cannot be resolved to a path (for example an opaque/pathless shell command such as `cat .env`) | ask the user via non-blocking interactive `permission_pending` (`Decision 5`; `60s` timeout -> `cancelled`) |
+| Harness flag or mode that suppresses permission requests (such as `--always-approve`) | forbidden (`Decision 6`); policy is not in force if suppressed (`grok-build` stays `mock-proven only` with bounded tool-turn watchdog `"grok_not_honoring_permissions"` while `grok` CLI is absent per `OQ-7`) |
+
+Durable output is a bounded fact only: harness, closed `toolKind`, `decision` (`allowed`\|`denied`), closed `reasonCode` (`inside_workspace`, `outside_workspace`, `path_escape`, `unresolved_target`, `sensitive_file`, `thread_allow_granted`/`used`/`expired`, `permission_timeout`, `workspace_auto_allow_changed`), optional `activeSource` kind enum (`env`\|`keychain`\|`cli_login`\|`none`) on session/fallback facts, and an `observationId` carried by `acp_activity/v1`. Paths, commands, tool titles, `rawInput`, `optionId`, message text, and secret values stay in the local operator window and are never persisted to PostgreSQL.
 
 ## 8. Acceptance and activation
 

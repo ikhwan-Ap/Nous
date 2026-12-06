@@ -92,12 +92,12 @@ Open the window. The Agent desk has a harness picker with installed, signed-in, 
 
 | Variable | Values | Effect |
 |---|---|---|
-| `NOUS_HARNESS` | `grok-build` (default), `cursor-agent` | Starting harness. `grok` uses `grok agent --always-approve stdio`. `cursor-agent` uses `cursor-agent acp`. `claude-code` is refused by this desk. The picker can change this while no thread is running. |
+| `NOUS_HARNESS` | `grok-build` (default), `cursor-agent`, `agy` | Starting harness. `grok-build` uses `grok agent stdio` (no `--always-approve`; obeys workspace permission policy; currently **`mock-proven only`** when `grok` CLI is absent). `cursor-agent` uses `cursor-agent acp`. `agy` uses `agy acp`. `claude-code` is refused by this desk. Never auto-invokes `login` / `--login`. The picker can change this while no thread is running. |
 | `NOUS_CURSOR_MODEL` | one model id | Cursor only. Sent with `session/set_config_option` after the CLI advertises it. Unset leaves the provider default. An id the session did not list is not sent. |
-| `NOUS_K2_ADAPTER` | unset, `grok-build`, `jev` | Unset leaves K2 unavailable. `grok-build` sends one bounded capsule through the local Grok CLI. `jev` is the System One seam. |
+| `NOUS_K2_ADAPTER` | unset, `grok-build`, `cursor-agent` (planned), `jev` | Unset leaves K2 unavailable (`agy` is excluded from K2 and fails closed). `grok-build` / `cursor-agent` drive the local CLI without `--always-approve`. `jev` is the System One HTTP seam. |
 | `NOUS_K2_JEV_ENDPOINT` | one `http(s)` URL | Used only when the adapter is `jev`. A list is refused. |
-| `NOUS_K2_MODEL` | one model id | The single classifier id for that endpoint. |
-| `NOUS_K2_JEV_TOKEN` | bearer token | Optional. Sent only as a header, never stored. |
+| `NOUS_K2_MODEL` | one model id | Confined classifier id from operator settings or checked-in list; zero network discovery. |
+| `NOUS_K2_JEV_TOKEN` | bearer token | Optional override. Sent only as an authorization header, never stored in files/DB/logs. **Non-empty process env wins over the Rust-owned OS credential store** (empty/whitespace env never shadows). OS keychain custody applies strictly to Tauri-spawned K2 runs (`k2-dispatch-once.ts` / Tauri-spawned MCP child); standalone host-spawned `architecture/src/mcp-server.ts` reads `process.env` only. On headless Linux without a Secret Service daemon, env-only applies with zero file fallback (`providers.secrets.json` forbidden). |
 
 A missing binary, a missing key, or an unset Jev endpoint fails closed. The desk says which command or variable is missing. It does not invent an agent reply.
 
@@ -171,7 +171,7 @@ flowchart LR
     NOUS -.->|"bounded capsules,<br/>never a second agent loop"| HOST
 ```
 
-Neither side may cross the line: the harness must not own Nous persistence or lifecycle policy, and Nous must not own a model/tool loop, credentials, or permissions.
+Neither side may cross the line: the harness must not own Nous persistence or lifecycle policy, and Nous core must not own a harness's model/tool loop or decide permissions. The Tauri/Rust host adapter, acting as the ACP client (`grok-build`, `cursor-agent`, `agy`), decides permission requests (`inside_workspace` auto-allow when enabled, outside-workspace always deny, pathless commands ask the user interactively; operator-window IPC only); the MCP surface and TypeScript services never do. Rust also owns the OS credential store for declared K2 Jev and harness credentials (`XAI_API_KEY`, `CURSOR_API_KEY`, `GEMINI_API_KEY`), injecting secrets strictly into spawned child environments for Tauri-spawned K2 runs (`k2-dispatch-once.ts`), while standalone `architecture/src/mcp-server.ts` remains `process.env`-only.
 
 ### Why a plan does not become "achieved" easily
 
@@ -219,7 +219,7 @@ Progress indicators, confidence scores, LLM judgements, memory records, graph ou
 | Graphify | Replaceable source structure and freshness | Decisions, memory, or acceptance proof |
 | CDP adapter | Optional server-owned disposable browser target with digest-only evidence | Default runtime or arbitrary user-tab attachment |
 | Website preview | Collaborator-owned UI reference and bounded intent fixtures | Production CLI/PTY control, direct DB mutation, or a second authority |
-| Tauri/Rust host (target) | Owned CLI process/PTY, native control transport, local UI IPC | Model/tool loop, permission bypass, credential vault, or lifecycle-policy rewrite |
+| Tauri/Rust host | Owned CLI process/PTY (`claude-code`), ACP client (`grok-build`, `cursor-agent`, `agy`), native control transport, local UI IPC, OS credential store custody, host-side ACP permission policy (workspace auto-allow, outside deny, pathless ask) | Model/tool loop, permission bypass, general credential vault, plaintext keyfiles, or lifecycle-policy rewrite |
 
 ### Persistence
 
@@ -372,7 +372,7 @@ Stated plainly, because overstating them is the failure mode this project exists
 
 **Out of scope**
 
-Nous does not become an OS, terminal emulator, model provider, account manager, credential vault, model-routing gateway, or universal autonomous agent. Provider and model gateway scope was deliberately removed rather than retained.
+Nous does not become an OS, terminal emulator, model provider, account manager, general credential vault, model-routing gateway, or universal autonomous agent. Provider and model gateway scope was deliberately removed rather than retained. The narrow exception is BYOK: Rust (Tauri host) stores declared K2 Jev and optional harness keys in the OS credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service — never in a plaintext file such as `providers.secrets.json`, with headless Linux falling back strictly to non-empty `process.env` and UI/API exposing only `configured` + source metadata) and injects the K2 secret strictly into Tauri-spawned K2 runs, leaving standalone `architecture/src/mcp-server.ts` env-only.
 
 ## Delivery and future service boundary
 

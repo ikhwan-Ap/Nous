@@ -1068,3 +1068,40 @@ test('UJI EKO-1 docs do not hardcode a generic project slug', () => {
   const readme = readFileSync(new URL('../../../../scripts/acceptance/README.md', import.meta.url), 'utf8');
   assert.doesNotMatch(readme, /NOUS_PROJECT_SLUG=hermes/);
 });
+
+test('G8: DoD 2.3 and PRD 2.2 maintain BYOK/H0-ACP governance revisions and chronological change logs', () => {
+  const dod = readFileSync(new URL('../../../../docs/product/NOUS_DEFINITION_OF_DONE.md', import.meta.url), 'utf8');
+  const prd = readFileSync(new URL('../../../../docs/product/NOUS_LIVING_PRD.md', import.meta.url), 'utf8');
+
+  assert.match(dod, /^\*\*Version:\*\*\s+2\.3$/m);
+  assert.match(dod, /^\*\*Updated:\*\*\s+2026-12-07$/m);
+  assert.match(dod, /\|\s*B1 — Operator-supplied inference credentials \(BYOK\)\s*\|\s*`\[ \]`/);
+  assert.match(dod, /\|\s*H0-ACP — ACP desk/);
+  assert.match(dod, /^### H0-ACP — ACP desk is done when$/m);
+  assert.match(dod, /credential store/);
+  assert.match(dod, /`configured`/);
+  assert.match(dod, /\*\*No silent failover\.\*\*/);
+  assert.match(dod, /UNPROVEN/);
+  assert.match(dod, /mock-proven only/);
+
+  const obsoleteClaimRe =
+    /direct inference, provider URLs\/API keys, branded\/OpenAI-compatible gateways, and neutral compatibility wrappers are absent/;
+  for (const [idx, line] of dod.split(/\r?\n/).entries()) {
+    if (!obsoleteClaimRe.test(line)) continue;
+    assert.ok(
+      line.includes('Superseded 2.3') || /^\|\s*2\.2\s*\|/.test(line),
+      `DoD line ${idx + 1} retains superseded D10 text without Superseded 2.3 label`,
+    );
+  }
+
+  const changeLogSection = dod.split(/\n##\s+12\.\s+Change log\s*\n/)[1] ?? '';
+  const versions = [...changeLogSection.matchAll(/^\|\s*(\d+\.\d+)\s*\|/gm)].map((m) => m[1]);
+  assert.ok(versions.length >= 20, `expected full DoD change log history, got ${versions.length}`);
+  assert.deepEqual(versions.slice(0, 4), ['2.3', '2.2', '2.1', '2.0']);
+  assert.equal(versions.at(-1), '0.1');
+
+  assert.match(prd, /^\*\*Version:\*\*\s+2\.2$/m);
+  assert.match(prd, /^\*\*Updated:\*\*\s+2026-12-07$/m);
+  assert.match(prd, /Nous is a caller, never a gateway/);
+  assert.match(prd, /no silent failover/);
+});
