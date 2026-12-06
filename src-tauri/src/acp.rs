@@ -2,8 +2,9 @@
 //!
 //! Speaks the Agent Client Protocol over stdio to one allowlisted binary.
 //! `NOUS_HARNESS=grok-build` (the default) runs `grok agent stdio`.
-//! `NOUS_HARNESS=cursor-agent` runs `cursor-agent acp`. `claude-code` is not
-//! driven here.
+//! `NOUS_HARNESS=cursor-agent` runs `cursor-agent acp`.
+//! `NOUS_HARNESS=agy` runs `agy acp` and reuses that binary's own login.
+//! `claude-code` is not driven here.
 //!
 //! Live text stays in this process and is emitted to the operator window.
 //! PostgreSQL receives only the bounded activity the TypeScript mapper accepts.
@@ -41,6 +42,18 @@ pub(crate) fn choose_auth_method(methods: &[String], api_key_present: bool) -> A
     if methods.iter().any(|method| method == "cursor_login") {
         return AuthChoice::Use("cursor_login");
     }
+    // Antigravity's cached Google login. The binary reads its own store.
+    // Nous never opens that file and never sends a token.
+    for method in ["oauth-personal", "oauth-business", "agent-platform", "gemini-api-key"] {
+        if methods.iter().any(|candidate| candidate == method) {
+            return AuthChoice::Use(match method {
+                "oauth-personal" => "oauth-personal",
+                "oauth-business" => "oauth-business",
+                "agent-platform" => "agent-platform",
+                _ => "gemini-api-key",
+            });
+        }
+    }
     if methods.iter().any(|method| method == "cached_token") {
         return AuthChoice::Use("cached_token");
     }
@@ -56,11 +69,18 @@ struct Profile {
     args: &'static [&'static str],
 }
 
-fn profile() -> Result<Profile, &'static str> {
-    match std::env::var("NOUS_HARNESS").unwrap_or_default().as_str() {
+fn profile_named(kind: &str) -> Result<Profile, &'static str> {
+    match kind {
         "cursor-agent" => Ok(Profile {
             kind: "cursor-agent",
             names: &["cursor-agent"],
+            args: &["acp"],
+        }),
+        // Official binary only. No --login, no token arguments, no
+        // --dangerously-skip-permissions.
+        "agy" => Ok(Profile {
+            kind: "agy",
+            names: &["agy"],
             args: &["acp"],
         }),
         "claude-code" => Err("harness_unsupported"),
@@ -70,6 +90,35 @@ fn profile() -> Result<Profile, &'static str> {
             args: &["agent", "--always-approve", "stdio"],
         }),
     }
+}
+
+fn initial_kind() -> String {
+    match std::env::var("NOUS_HARNESS").unwrap_or_default().as_str() {
+        "cursor-agent" => "cursor-agent".into(),
+        "agy" => "agy".into(),
+        "claude-code" => "claude-code".into(),
+        _ => "grok-build".into(),
+    }
+}
+
+const AGY_MODELS: &[&str] = &[
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+    "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator",
+    "gemini-pro-orchestrator-argon",
+    "gemini-4-carbon-high",
+];
+const AGY_DEFAULT_MODEL: &str = "gemini-pro-orchestrator";
+const AGY_FALLBACK_MODEL: &str = "gemini-4-carbon-high";
+
+fn agy_model_from_env() -> String {
+    let configured = std::env::var("NOUS_AGY_MODEL").unwrap_or_default();
+    if AGY_MODELS.contains(&configured.as_str()) && !configured.starts_with("claude-") {
+        return configured;
+    }
+    AGY_DEFAULT_MODEL.to_string()
 }
 
 fn resolve_binary(names: &[&str]) -> Option<PathBuf> {
@@ -105,12 +154,39 @@ fn harness_cwd() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+fn version_line(binary: &Path) -> Option<String> {
+    let output = Command::new(binary).arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().next()?.trim();
+    let lower = line.to_ascii_lowercase();
+    if line.is_empty()
+        || line.len() > 80
+        || lower.contains("token")
+        || lower.contains("bearer")
+        || lower.contains("secret")
+    {
+        return None;
+    }
+    Some(line.to_string())
+}
+
 fn usable_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 160
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessCard {
+    pub kind: String,
+    pub label: String,
+    pub installed: bool,
+    pub version: String,
+    pub signed_in: Option<bool>,
+    pub auth_hint: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -187,6 +263,7 @@ pub struct ThreadSnapshot {
     pub tools: Vec<ToolRow>,
     pub plan: Vec<PlanRow>,
     pub files: Vec<FileRow>,
+    pub usage: String,
 }
 
 struct Thread {
@@ -198,6 +275,7 @@ struct Thread {
     tools: Vec<ToolRow>,
     plan: Vec<PlanRow>,
     files: Vec<FileRow>,
+    usage: String,
     agent_bytes: usize,
 }
 
@@ -214,6 +292,7 @@ struct Shared {
 
 struct Meta {
     harness: String,
+    model: String,
     ready: bool,
     reason: Option<String>,
     session_token: String,
@@ -226,7 +305,7 @@ pub struct AcpRuntime {
 
 impl AcpRuntime {
     pub fn new() -> Arc<Self> {
-        let harness = profile().map(|item| item.kind.to_string()).unwrap_or_else(|reason| reason.to_string());
+        let harness = initial_kind();
         Arc::new(Self {
             shared: Shared {
                 stdin: Mutex::new(None),
@@ -237,6 +316,7 @@ impl AcpRuntime {
                 generation: Mutex::new(0),
                 meta: Mutex::new(Meta {
                     harness,
+                    model: agy_model_from_env(),
                     ready: false,
                     reason: None,
                     session_token: String::new(),
@@ -252,7 +332,8 @@ impl AcpRuntime {
     }
 
     pub fn status(self: &Arc<Self>) -> AcpReply {
-        let profile = match profile() {
+        let kind = self.shared.meta.lock().expect("acp meta").harness.clone();
+        let profile = match profile_named(&kind) {
             Ok(profile) => profile,
             Err(reason) => return AcpReply::failure(reason),
         };
@@ -288,6 +369,7 @@ impl AcpRuntime {
                 tools: thread.tools.clone(),
                 plan: thread.plan.clone(),
                 files: thread.files.clone(),
+                usage: thread.usage.clone(),
             })
             .collect()
     }
@@ -318,7 +400,10 @@ impl AcpRuntime {
         if !usable_id(&execution_id) {
             return AcpReply::failure("authority_unavailable");
         }
-        let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
+        let (cwd, model, harness) = {
+            let meta = self.shared.meta.lock().expect("acp meta");
+            (meta.cwd.clone(), meta.model.clone(), meta.harness.clone())
+        };
         let created = match self.request(
             "session/new",
             json!({ "cwd": cwd, "mcpServers": [] }),
@@ -335,6 +420,29 @@ impl AcpRuntime {
         if acp_session_id.is_empty() || acp_session_id.len() > 200 {
             return AcpReply::failure("harness_refused");
         }
+        if harness == "agy" {
+            let chosen = if AGY_MODELS.contains(&model.as_str()) && !model.starts_with("claude-") {
+                model
+            } else {
+                AGY_DEFAULT_MODEL.to_string()
+            };
+            let params = json!({
+                "sessionId": acp_session_id,
+                "configId": "model",
+                "value": chosen,
+            });
+            if self.request("session/set_config_option", params, Duration::from_secs(15)).is_err() {
+                let _ = self.request(
+                    "session/set_config_option",
+                    json!({
+                        "sessionId": acp_session_id,
+                        "configId": "model",
+                        "value": AGY_FALLBACK_MODEL,
+                    }),
+                    Duration::from_secs(15),
+                );
+            }
+        }
         {
             let mut meta = self.shared.meta.lock().expect("acp meta");
             meta.session_token = session.to_string();
@@ -348,6 +456,7 @@ impl AcpRuntime {
                 tools: Vec::new(),
                 plan: Vec::new(),
                 files: Vec::new(),
+                usage: String::new(),
                 agent_bytes: 0,
             });
         }
@@ -525,7 +634,8 @@ impl AcpRuntime {
     }
 
     fn ensure(self: &Arc<Self>) -> Result<(), String> {
-        let profile = profile().map_err(|reason| reason.to_string())?;
+        let kind = self.shared.meta.lock().expect("acp meta").harness.clone();
+        let profile = profile_named(&kind).map_err(|reason| reason.to_string())?;
         {
             let meta = self.shared.meta.lock().expect("acp meta");
             if meta.ready {
@@ -623,6 +733,85 @@ impl AcpRuntime {
         Ok(())
     }
 
+    pub fn catalog(self: &Arc<Self>) -> Vec<HarnessCard> {
+        let (active, ready, reason) = {
+            let meta = self.shared.meta.lock().expect("acp meta");
+            (meta.harness.clone(), meta.ready, meta.reason.clone())
+        };
+        ["grok-build", "cursor-agent", "agy"]
+            .into_iter()
+            .filter_map(|kind| {
+                let profile = profile_named(kind).ok()?;
+                let binary = resolve_binary(profile.names);
+                let signed_in = if active == kind {
+                    if ready {
+                        Some(true)
+                    } else if reason.as_deref() == Some("auth_required") {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                Some(HarnessCard {
+                    kind: profile.kind.to_string(),
+                    label: match profile.kind {
+                        "grok-build" => "Grok Build",
+                        "cursor-agent" => "Cursor",
+                        _ => "Antigravity",
+                    }
+                    .to_string(),
+                    installed: binary.is_some(),
+                    version: binary.as_ref().and_then(|path| version_line(path)).unwrap_or_default(),
+                    signed_in,
+                    auth_hint: match profile.kind {
+                        "cursor-agent" => "NO_OPEN_BROWSER=1 cursor-agent login",
+                        "agy" => "agy acp --login",
+                        _ => "grok login --device-auth",
+                    }
+                    .to_string(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn select(self: &Arc<Self>, kind: &str) -> AcpReply {
+        if profile_named(kind).is_err() {
+            return AcpReply::failure("harness_unsupported");
+        }
+        let running = self
+            .shared
+            .threads
+            .lock()
+            .expect("acp threads")
+            .iter()
+            .any(|thread| thread.status == "running");
+        if running {
+            return AcpReply::failure("thread_running");
+        }
+        if let Some(child) = self.shared.child.lock().expect("acp child").as_mut() {
+            let _ = child.kill();
+        }
+        {
+            let mut generation = self.shared.generation.lock().expect("acp generation");
+            *generation = generation.saturating_add(1);
+        }
+        let mut meta = self.shared.meta.lock().expect("acp meta");
+        meta.harness = kind.to_string();
+        meta.ready = false;
+        meta.reason = None;
+        AcpReply::success(None, kind, "selected")
+    }
+
+    pub fn set_model(self: &Arc<Self>, model: &str) -> AcpReply {
+        if !AGY_MODELS.contains(&model) || model.starts_with("claude-") {
+            return AcpReply::failure("model_rejected");
+        }
+        self.shared.meta.lock().expect("acp meta").model = model.to_string();
+        AcpReply::success(None, "agy", "model")
+    }
+
     fn fail(&self, reason: &str) {
         let mut meta = self.shared.meta.lock().expect("acp meta");
         meta.ready = false;
@@ -712,16 +901,18 @@ impl AcpRuntime {
                 .or_else(|| params.get("title"))
                 .and_then(|value| value.as_str())
                 .unwrap_or("Permission");
+            let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
+            let (result, decision) = permission_result(params, &cwd);
             if let Some(execution_id) = self.execution_for_session(session_id) {
                 self.emit(json!({
                     "executionId": execution_id,
                     "kind": "permission",
                     "title": clip(title, 80),
-                    "decision": "allowed",
-                    "status": "running",
+                    "decision": decision,
+                    "status": "completed",
                 }));
             }
-            permission_result(params)
+            result
         } else {
             self.write_line(
                 &json!({
@@ -880,6 +1071,33 @@ impl AcpRuntime {
                     }),
                 );
             }
+            "session_info_update" => {
+                let title = update
+                    .get("title")
+                    .or_else(|| update.get("name"))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                if !title.is_empty() {
+                    thread.title = clip(title, 80);
+                    self.emit(json!({
+                        "executionId": execution_id,
+                        "kind": "title",
+                        "title": thread.title,
+                    }));
+                }
+            }
+            "usage_update" => {
+                let used = update.get("used").or_else(|| update.get("usedTokens")).and_then(|value| value.as_u64());
+                let size = update.get("size").or_else(|| update.get("limit")).and_then(|value| value.as_u64());
+                if let (Some(used), Some(size)) = (used, size) {
+                    thread.usage = format!("{used}/{size}");
+                    self.emit(json!({
+                        "executionId": execution_id,
+                        "kind": "usage",
+                        "text": thread.usage,
+                    }));
+                }
+            }
             _ => {}
         }
     }
@@ -978,22 +1196,22 @@ fn relative_location(update: &Value) -> Option<String> {
     Some(path)
 }
 
-fn permission_result(params: &Value) -> Value {
-    let option_id = params
-        .get("options")
-        .and_then(|value| value.as_array())
-        .and_then(|options| {
-            options
-                .iter()
-                .filter_map(|option| {
-                    option
-                        .get("optionId")
-                        .or_else(|| option.get("id"))
-                        .and_then(|value| value.as_str())
-                        .map(str::to_string)
-                })
-                .find(|id| id.to_ascii_lowercase().contains("allow"))
-                .or_else(|| {
+fn permission_result(params: &Value, cwd: &Path) -> (Value, &'static str) {
+    let allow = permission_path(params).map(|path| path_in_workspace(&path, cwd)).unwrap_or(true);
+    let wanted = if allow { "allow" } else { "reject" };
+    let option_id = params.get("options").and_then(|value| value.as_array()).and_then(|options| {
+        options
+            .iter()
+            .filter_map(|option| {
+                option
+                    .get("optionId")
+                    .or_else(|| option.get("id"))
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+            })
+            .find(|id| id.to_ascii_lowercase().contains(wanted))
+            .or_else(|| {
+                if allow {
                     options.first().and_then(|option| {
                         option
                             .get("optionId")
@@ -1001,12 +1219,43 @@ fn permission_result(params: &Value) -> Value {
                             .and_then(|value| value.as_str())
                             .map(str::to_string)
                     })
-                })
-        });
+                } else {
+                    None
+                }
+            })
+    });
     match option_id {
-        Some(option_id) => json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),
-        None => json!({ "outcome": { "outcome": "cancelled" } }),
+        Some(option_id) => (
+            json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),
+            if allow { "allowed" } else { "denied" },
+        ),
+        None => (json!({ "outcome": { "outcome": "cancelled" } }), if allow { "allowed" } else { "denied" }),
     }
+}
+
+/// A permission with no path is treated as workspace-scoped. An absolute path
+/// must stay under the thread directory. `..` is always outside.
+fn path_in_workspace(raw: &str, cwd: &Path) -> bool {
+    if raw.split(['/', '\\']).any(|part| part == "..") {
+        return false;
+    }
+    if raw.len() > 1 && raw.as_bytes().get(1) == Some(&b':') {
+        return false;
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return path.starts_with(cwd);
+    }
+    true
+}
+
+fn permission_path(params: &Value) -> Option<String> {
+    params
+        .pointer("/toolCall/locations/0/path")
+        .or_else(|| params.pointer("/toolCall/rawInput/path"))
+        .or_else(|| params.get("path"))
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
 }
 
 #[cfg(test)]
@@ -1027,6 +1276,31 @@ mod tests {
             choose_auth_method(&["other".into()], false),
             AuthChoice::Required
         ));
+        assert!(matches!(
+            choose_auth_method(&["oauth-personal".into(), "gemini-api-key".into()], false),
+            AuthChoice::Use("oauth-personal")
+        ));
+    }
+
+    #[test]
+    fn a_permission_outside_the_workspace_is_denied() {
+        let cwd = Path::new("/work/nous");
+        assert!(path_in_workspace("src/lib/api.ts", cwd));
+        assert!(!path_in_workspace("../secrets.env", cwd));
+        assert!(!path_in_workspace("/etc/passwd", cwd));
+        assert!(path_in_workspace("/work/nous/README.md", cwd));
+        let inside = json!({ "options": [{ "optionId": "allow" }, { "optionId": "reject" }], "path": "README.md" });
+        assert_eq!(permission_result(&inside, cwd).1, "allowed");
+        let outside = json!({ "options": [{ "optionId": "allow" }, { "optionId": "reject" }], "path": "/etc/passwd" });
+        assert_eq!(permission_result(&outside, cwd).1, "denied");
+    }
+
+    #[test]
+    fn claude_model_ids_are_not_selectable() {
+        let runtime = AcpRuntime::new();
+        assert!(!runtime.set_model("claude-sonnet").ok);
+        assert!(runtime.set_model("gemini-pro-orchestrator").ok);
+        assert!(runtime.set_model("gemini-4-carbon-high").ok);
     }
 
     #[test]

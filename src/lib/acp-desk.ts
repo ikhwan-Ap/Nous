@@ -48,6 +48,8 @@ export interface AgentThread {
   files: AgentFile[];
   permissions: AgentPermission[];
   step: string;
+  usage?: string;
+  model?: string;
 }
 
 export interface RecordedActivity {
@@ -143,6 +145,13 @@ export function applyAcpUpdate(threads: readonly AgentThread[], payload: unknown
       step: title,
       permissions: [...next.permissions, { title, decision: text(payload.decision, 20) || 'allowed' }].slice(-12),
     };
+  } else if (payload.kind === 'title') {
+    const title = text(payload.title, 80);
+    if (title) next = { ...next, title };
+  } else if (payload.kind === 'usage') {
+    next = { ...next, usage: text(payload.text, 40) };
+  } else if (payload.kind === 'model') {
+    next = { ...next, model: text(payload.text, 80) };
   } else if (payload.kind === 'plan' && Array.isArray(payload.entries)) {
     const plan = payload.entries.slice(0, 12).flatMap((entry) => {
       if (!record(entry) || typeof entry.title !== 'string') return [];
@@ -197,6 +206,7 @@ export function replaceThreads(snapshots: unknown): AgentThread[] {
         : [],
       permissions: [],
       step: '',
+      usage: text(item.usage, 40) || undefined,
     }];
   });
 }
@@ -213,19 +223,25 @@ export function recordedForExecution(
 export function describeAcpRefusal(reason: string | null, harness: string): string | null {
   if (!reason) return null;
   if (reason === 'auth_required' && harness === 'cursor-agent') {
-    return 'Cursor CLI is not signed in. Run NO_OPEN_BROWSER=1 cursor-agent login and approve the link it prints.';
+    return 'Authentication required. Run NO_OPEN_BROWSER=1 cursor-agent login once and approve the link it prints. Nous will not start another login.';
+  }
+  if (reason === 'auth_required' && harness === 'agy') {
+    return 'Authentication required. Run `agy acp --login` once on this machine. Nous will not start another login.';
   }
   if (reason === 'auth_required') {
-    return 'Grok is not signed in. Run `grok login --device-auth` on this machine, or set XAI_API_KEY if this CLI offers that method.';
+    return 'Authentication required. Run `grok login --device-auth` on this machine, or set XAI_API_KEY if this CLI offers that method.';
   }
   if (reason === 'harness_missing' && harness === 'cursor-agent') {
-    return 'cursor-agent is not on PATH. Install the Cursor CLI, or set NOUS_HARNESS=grok-build.';
+    return 'cursor-agent is not on PATH. Install the Cursor CLI, or choose another harness.';
+  }
+  if (reason === 'harness_missing' && harness === 'agy') {
+    return 'agy is not on PATH. Install the Antigravity CLI (1.5.22 or newer).';
   }
   if (reason === 'harness_missing') {
-    return 'grok is not on PATH. Install the Grok Build CLI, or set NOUS_HARNESS=cursor-agent.';
+    return 'grok is not on PATH. Install the Grok Build CLI, or choose another harness.';
   }
   if (reason === 'harness_unsupported') {
-    return 'NOUS_HARNESS=claude-code is not driven by this desk. Use grok-build or cursor-agent.';
+    return 'NOUS_HARNESS=claude-code is not driven by this desk. Use grok-build, cursor-agent, or agy.';
   }
   if (reason === 'authority_unavailable') return 'Nous did not admit this session. Check that the backend and Postgres are running.';
   if (reason === 'resume_unavailable') return 'This harness did not resume the session.';

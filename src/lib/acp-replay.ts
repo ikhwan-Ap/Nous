@@ -24,6 +24,18 @@ export function deskEventFromAcpLine(line: string, executionId: string): Record<
     return null;
   }
   if (!record(message) || typeof message.method !== 'string') return null;
+  if (message.method === 'session/set_config_option') {
+    const params = record(message.params) ? message.params : {};
+    const value = text(params.value, 80);
+    if (params.configId !== 'model' || !value || value.startsWith('claude-')) return null;
+    return { executionId, kind: 'model', text: value, status: 'waiting' };
+  }
+  if (message.method === 'session/cancel') {
+    return { executionId, kind: 'status', status: 'interrupted', text: 'cancelled' };
+  }
+  if (message.method === 'session/load') {
+    return { executionId, kind: 'status', status: 'waiting', text: 'loaded' };
+  }
   if (message.method === 'session/request_permission') {
     const params = record(message.params) ? message.params : {};
     const tool = record(params.toolCall) ? params.toolCall : {};
@@ -66,6 +78,16 @@ export function deskEventFromAcpLine(line: string, executionId: string): Record<
       target,
       path: typeof location === 'string' && !location.startsWith('/') ? location : undefined,
     };
+  }
+  if (kind === 'session_info_update') {
+    const title = text(update.title ?? update.name, 80);
+    return title ? { executionId, kind: 'title', title } : null;
+  }
+  if (kind === 'usage_update') {
+    const used = typeof update.used === 'number' ? update.used : update.usedTokens;
+    const size = typeof update.size === 'number' ? update.size : update.limit;
+    if (typeof used !== 'number' || typeof size !== 'number') return null;
+    return { executionId, kind: 'usage', text: `${used}/${size}` };
   }
   if (kind === 'plan' && Array.isArray(update.entries)) {
     return {

@@ -21,6 +21,25 @@ interface DeskReply {
   status?: string | null;
 }
 
+interface HarnessCard {
+  kind: string;
+  label: string;
+  installed: boolean;
+  version: string;
+  signedIn: boolean | null;
+  authHint: string;
+}
+
+const AGY_MODELS: ReadonlyArray<readonly [string, string]> = [
+  ['gemini-pro-orchestrator', 'Orchestrator (Carbon)'],
+  ['gemini-pro-orchestrator-neon', 'Orchestrator (Neon)'],
+  ['gemini-pro-orchestrator-argon', 'Orchestrator (Argon)'],
+  ['gemini-4-neon', 'Gemini 4 Neon'],
+  ['gemini-4-carbon', 'Gemini 4 Carbon'],
+  ['gemini-4-hydrogen', 'Gemini 4 Hydrogen'],
+  ['gemini-4-carbon-high', 'Gemini 4 Carbon, high'],
+];
+
 function replyOf(value: unknown): DeskReply {
   return value && typeof value === 'object' ? value as DeskReply : {};
 }
@@ -39,6 +58,8 @@ export function AgentDesk({ recorded }: { recorded: readonly RecordedActivity[] 
   const [busy, setBusy] = React.useState(false);
   const [notice, setNotice] = React.useState<string | null>(null);
   const [harness, setHarness] = React.useState('grok-build');
+  const [catalog, setCatalog] = React.useState<HarnessCard[]>([]);
+  const [model, setModel] = React.useState('gemini-pro-orchestrator');
 
   const refresh = React.useCallback(async () => {
     try {
@@ -46,6 +67,8 @@ export function AgentDesk({ recorded }: { recorded: readonly RecordedActivity[] 
       const reported = typeof status.harness === 'string' ? status.harness : 'grok-build';
       if (typeof status.harness === 'string') setHarness(status.harness);
       if (status.ok === false) setNotice(describeAcpRefusal(status.reason ?? null, reported));
+      const cards = await invoke('acp_catalog');
+      if (Array.isArray(cards)) setCatalog(cards as HarnessCard[]);
       const snapshots = await invoke('acp_threads');
       const next = replaceThreads(snapshots);
       setThreads(next);
@@ -148,8 +171,37 @@ export function AgentDesk({ recorded }: { recorded: readonly RecordedActivity[] 
         <div className="min-w-0">
           <h2 className="text-[13px] font-medium text-foreground">Agent</h2>
           <p className="truncate text-[11px] text-muted-foreground">
-            {harness === 'cursor-agent' ? 'Cursor CLI' : harness === 'grok-build' ? 'Grok' : 'Checking the harness'} over ACP. Turns are recorded in Nous as evidence, not as a chat log.
+            {harness === 'cursor-agent' ? 'Cursor' : harness === 'agy' ? 'Antigravity' : harness === 'grok-build' ? 'Grok Build' : 'Checking the harness'} over ACP. Turns are recorded in Nous as evidence, not as a chat log.
           </p>
+        </div>
+        <div className="flex items-center gap-1" role="group" aria-label="Harness">
+          {(catalog.length > 0 ? catalog : [
+            { kind: 'grok-build', label: 'Grok Build', installed: false, version: '', signedIn: null, authHint: '' },
+            { kind: 'cursor-agent', label: 'Cursor', installed: false, version: '', signedIn: null, authHint: '' },
+            { kind: 'agy', label: 'Antigravity', installed: false, version: '', signedIn: null, authHint: '' },
+          ]).map((card) => (
+            <button
+              key={card.kind}
+              type="button"
+              aria-pressed={harness === card.kind}
+              title={[card.installed ? 'installed' : 'not installed', card.signedIn === true ? 'signed in' : card.signedIn === false ? 'signed out' : 'sign-in not checked', card.version].filter(Boolean).join(', ')}
+              onClick={() => {
+                void invoke('acp_select', { kind: card.kind }).then((value) => {
+                  const reply = replyOf(value);
+                  if (reply.ok === false) setNotice(describeAcpRefusal(reply.reason ?? null, card.kind));
+                  else void refresh();
+                }).catch(() => setNotice('This window cannot reach the desktop host.'));
+              }}
+              className={harness === card.kind
+                ? 'h-7 rounded-[var(--radius)] border border-border bg-accent px-2 text-[12px] text-foreground'
+                : 'h-7 rounded-[var(--radius)] border border-border px-2 text-[12px] text-muted-foreground'}
+            >
+              {card.label}
+              <span className="ml-1 text-[10px] uppercase text-muted-foreground">
+                {card.installed ? (card.signedIn === false ? 'signed out' : card.version || 'installed') : 'missing'}
+              </span>
+            </button>
+          ))}
         </div>
         <button
           type="button"
@@ -195,6 +247,30 @@ export function AgentDesk({ recorded }: { recorded: readonly RecordedActivity[] 
                 {selected.step ? (
                   <span className="min-w-0 truncate text-[12px] text-foreground">Now: {selected.step}</span>
                 ) : null}
+                {selected.usage ? (
+                  <span className="text-[11px] text-muted-foreground" aria-label="Context used">{selected.usage}</span>
+                ) : null}
+                {harness === 'agy' ? (
+                  <label className="ml-auto text-[11px] text-muted-foreground">
+                    Model
+                    <select
+                      aria-label="Antigravity model"
+                      value={model}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        setModel(next);
+                        void invoke('acp_model', { model: next });
+                      }}
+                      className="ml-1 rounded-[var(--radius)] border border-border bg-transparent px-1 text-[12px] text-foreground"
+                    >
+                      {AGY_MODELS.map(([id, label]) => (
+                        <option key={id} value={id}>{label}</option>
+                      ))}
+                    </select>
+                  </label>
+                ) : harness === 'cursor-agent' ? (
+                  <span className="ml-auto text-[11px] text-muted-foreground">Model: provider default</span>
+                ) : null}
                 <button type="button" onClick={() => { void interrupt(); }} disabled={busy || selected.status !== 'running'} className="flex h-7 items-center gap-1 rounded-[var(--radius)] border border-border px-2 text-[12px] disabled:opacity-50">
                   <Square className="h-3 w-3" /> Interrupt
                 </button>
@@ -204,10 +280,17 @@ export function AgentDesk({ recorded }: { recorded: readonly RecordedActivity[] 
               </div>
               <div className="max-h-64 space-y-3 overflow-auto px-4 py-3">
                 {selected.messages.map((message, index) => (
-                  <p key={`${message.role}-${index}`} className={message.role === 'thought' ? 'text-[12px] italic text-muted-foreground' : 'text-[13px] text-foreground'}>
-                    <span className="mr-2 text-[10px] uppercase tracking-wide text-muted-foreground">{message.role}</span>
-                    {message.text}
-                  </p>
+                  message.role === 'thought' ? (
+                    <details key={`${message.role}-${index}`} className="text-[12px] text-muted-foreground">
+                      <summary className="cursor-pointer text-[10px] uppercase tracking-wide">Thought</summary>
+                      <p className="mt-1 italic">{message.text}</p>
+                    </details>
+                  ) : (
+                    <p key={`${message.role}-${index}`} className="text-[13px] text-foreground">
+                      <span className="mr-2 text-[10px] uppercase tracking-wide text-muted-foreground">{message.role}</span>
+                      {message.text}
+                    </p>
+                  )
                 ))}
                 {selected.plan.length > 0 && (
                   <ol aria-label="Plan" className="space-y-1">

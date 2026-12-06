@@ -59,6 +59,10 @@ curl -fsSL https://x.ai/cli/install.sh | bash
 # curl -fsSL https://cursor.com/install | bash
 # Headless sign-in prints a browser URL. Approve it, then `cursor-agent status` says logged in.
 # NO_OPEN_BROWSER=1 cursor-agent login
+
+# Antigravity CLI (alternative). Install the official `agy` binary, 1.5.22 or newer.
+# Sign in once. Nous never reads that login and never starts this command itself.
+# agy acp --login
 ```
 
 ### Start
@@ -79,13 +83,22 @@ cargo run --manifest-path src-tauri/Cargo.toml
 
 `NOUS_HARNESS_CWD` may be an absolute project directory. When it is unset the CLI starts in the host's current directory.
 
-Open the window, choose **New thread**, then **Send**. Interrupt and Resume are on the same thread. The transcript stays in the window. Nous stores a short label, status, tool name, relative path, and digest for each observation. Those rows show under **Recorded in Nous** and in the evidence the lifecycle projection already reads. They are not a copy of the chat.
+One harness per window. The backend from the commands above must already be running.
+
+```bash
+NOUS_HARNESS=grok-build cargo run --manifest-path src-tauri/Cargo.toml
+NOUS_HARNESS=cursor-agent cargo run --manifest-path src-tauri/Cargo.toml
+NOUS_HARNESS=agy NOUS_AGY_MODEL=gemini-pro-orchestrator cargo run --manifest-path src-tauri/Cargo.toml
+```
+
+Open the window. The Agent desk has a harness picker (Grok Build, Cursor, Antigravity) with installed, signed-in, and version status. `NOUS_HARNESS` is only the starting choice. Choose **New thread**, then **Send**. Interrupt and Resume are on the same thread. A tool call inside the workspace is allowed and shown in the thread. A path outside that directory is denied. The transcript stays in the window. Nous stores a short label, status, tool name, relative path, and digest for each observation. Those rows show under **Recorded in Nous** and in the evidence the lifecycle projection already reads. They are not a copy of the chat.
 
 ### Switch harness and K2
 
 | Variable | Values | Effect |
 |---|---|---|
-| `NOUS_HARNESS` | `grok-build` (default), `cursor-agent` | Which binary the desk spawns. `grok` uses `grok agent --always-approve stdio`. `cursor-agent` uses `cursor-agent acp`. `claude-code` is refused by this desk. |
+| `NOUS_HARNESS` | `grok-build` (default), `cursor-agent`, `agy` | Starting harness. `grok` uses `grok agent --always-approve stdio`. `cursor-agent` uses `cursor-agent acp`. `agy` uses `agy acp` and the binary's own cached login. `claude-code` is refused by this desk. The picker can change this while no thread is running. |
+| `NOUS_AGY_MODEL` | a Gemini or Orchestrator id | Antigravity only. Default `gemini-pro-orchestrator` (Orchestrator, Carbon). If that option is refused, the host tries `gemini-4-carbon-high`. Ids starting with `claude-` are not offered. |
 | `NOUS_K2_ADAPTER` | unset, `grok-build`, `jev` | Unset leaves K2 unavailable. `grok-build` sends one bounded capsule through the local Grok CLI. `jev` is the System One seam. |
 | `NOUS_K2_JEV_ENDPOINT` | one `http(s)` URL | Used only when the adapter is `jev`. A list is refused. |
 | `NOUS_K2_MODEL` | one model id | The single classifier id for that endpoint. |

@@ -17,7 +17,7 @@
 //! a process while claiming admission it never resolved would be lying in the
 //! exact way the contract exists to prevent.
 
-use nous_local_host::acp::{AcpReply, AcpRuntime, ThreadSnapshot};
+use nous_local_host::acp::{AcpReply, AcpRuntime, HarnessCard, ThreadSnapshot};
 use nous_local_host::contract::{Operation, Refusal, Request, Response, Status};
 use nous_local_host::discovery::{resolve_from_path, DiscoveryError};
 use nous_local_host::endpoint::LocalAdmissionAuthority;
@@ -301,6 +301,50 @@ async fn acp_resume(
 }
 
 #[tauri::command]
+async fn acp_catalog(
+    window: tauri::WebviewWindow,
+    acp: State<'_, std::sync::Arc<AcpRuntime>>,
+) -> Result<Vec<HarnessCard>, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = std::sync::Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || runtime.catalog())
+        .await
+        .unwrap_or_default())
+}
+
+#[tauri::command]
+async fn acp_select(
+    window: tauri::WebviewWindow,
+    acp: State<'_, std::sync::Arc<AcpRuntime>>,
+    kind: String,
+) -> Result<AcpReply, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = std::sync::Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || runtime.select(&kind))
+        .await
+        .unwrap_or_else(|_| AcpReply::failure("not_running")))
+}
+
+#[tauri::command]
+async fn acp_model(
+    window: tauri::WebviewWindow,
+    acp: State<'_, std::sync::Arc<AcpRuntime>>,
+    model: String,
+) -> Result<AcpReply, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = std::sync::Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || runtime.set_model(&model))
+        .await
+        .unwrap_or_else(|_| AcpReply::failure("not_running")))
+}
+
+#[tauri::command]
 async fn acp_threads(
     window: tauri::WebviewWindow,
     acp: State<'_, std::sync::Arc<AcpRuntime>>,
@@ -406,6 +450,9 @@ fn main() {
             acp_prompt,
             acp_interrupt,
             acp_resume,
+            acp_catalog,
+            acp_select,
+            acp_model,
             acp_threads
         ])
         .build(tauri::generate_context!())

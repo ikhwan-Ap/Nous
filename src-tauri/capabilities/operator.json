@@ -16,6 +16,9 @@
     "allow-acp-prompt",
     "allow-acp-interrupt",
     "allow-acp-resume",
+    "allow-acp-catalog",
+    "allow-acp-select",
+    "allow-acp-model",
     "allow-acp-threads",
     "core:event:allow-listen",
     "core:event:allow-unlisten"

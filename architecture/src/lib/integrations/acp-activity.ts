@@ -28,7 +28,7 @@ export const ACP_ACTIVITIES = [
 ] as const;
 export type AcpActivityKind = (typeof ACP_ACTIVITIES)[number];
 
-export const ACP_HARNESSES = ['grok-build', 'cursor-agent'] as const;
+export const ACP_HARNESSES = ['grok-build', 'cursor-agent', 'agy'] as const;
 export type AcpHarnessName = (typeof ACP_HARNESSES)[number];
 
 const STATUSES = new Set(['pending', 'started', 'running', 'waiting', 'completed', 'done', 'cancelled', 'failed', 'active']);

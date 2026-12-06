@@ -18,7 +18,9 @@ Read from [pingdotgg/t3code](https://github.com/pingdotgg/t3code) at `apps/web/s
 - Collapsible tool cards with status and target (path or command name).
 - A plan checklist taken from `session/update` `plan` entries.
 - A composer, Interrupt (`session/cancel`), and Resume (`session/load`).
-- Permission requests rendered in the thread. The host records the decision.
+- Permission requests rendered in the thread. A path inside the workspace is allowed. A path outside it is denied. The decision is shown on the same row.
+- Antigravity extras T3 already renders: `session_info_update` becomes the thread title, `usage_update` becomes a context meter, and `agent_thought_chunk` stays collapsed.
+- A harness picker (Grok Build, Cursor, Antigravity) with installed, signed-in, and version. Antigravity's model list is the Gemini and Orchestrator ids. `claude-*` is not listed.
 - Empty, checking, and error copy instead of a blank pane.
 
 ## What stays different, on purpose
@@ -26,8 +28,9 @@ Read from [pingdotgg/t3code](https://github.com/pingdotgg/t3code) at `apps/web/s
 - **Recorded in Nous** is the differentiator. The timeline is local. PostgreSQL stores a bounded `acp-host` event: label, status, tool name, relative path, digest. Not the prompt, the transcript, or a diff.
 - T3's diff panel is not copied. A patch is source text. The desk shows the relative path and the tool status. The bytes stay with the CLI.
 - Nous still has Work, Evidence, Structure, Health, Alerts, and Checks. The desk does not replace those pages.
-- The host allows a local tool call and shows that decision. T3 can leave the turn blocked until a person clicks. Blocking the CLI on a click is a later step; auto-allow without saying so would hide the request, so the request is visible.
+- The host decides a permission from the path: inside the workspace is allow, outside is deny. T3 can leave the turn blocked until a person clicks. A click gate is a later step. The request and the decision are both visible. `--dangerously-skip-permissions` is not passed.
+- T3 prepares an Antigravity profile and can copy account files into it. Nous does not. It spawns `agy acp` with no extra arguments and lets that binary use the login it already has. A missing login is one message: run `agy acp --login`. Nous does not start that command and does not read the token file.
 
 ## Replay
 
-`src/lib/acp-replay.ts` folds recorded `session/update` and `session/request_permission` lines through the same reducer the window uses. `src/lib/acp-replay.test.ts` covers a streamed reply, a plan, a permission, and a completed read. A signed-in `cursor-agent` turn is still the proof that the CLI emits those lines.
+`src/lib/acp-replay.ts` folds recorded `session/update`, `session/request_permission`, `session/set_config_option`, `session/cancel`, and `session/load` lines through the same reducer the window uses. The fixtures cover a streamed reply, a plan, a permission, a completed read, and an Antigravity/Cursor sequence (model, title, context meter, thought, permission, cancel, load). A signed-in `cursor-agent` or `agy` turn is still the proof that the CLI emits those lines.
