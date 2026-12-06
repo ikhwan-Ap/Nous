@@ -148,7 +148,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecordedActivity[] 
         <div className="min-w-0">
           <h2 className="text-[13px] font-medium text-foreground">Agent</h2>
           <p className="truncate text-[11px] text-muted-foreground">
-            {harness === 'cursor-agent' ? 'Cursor CLI' : 'Grok'} over ACP. Turns are recorded in Nous as evidence, not as a chat log.
+            {harness === 'cursor-agent' ? 'Cursor CLI' : harness === 'grok-build' ? 'Grok' : 'Checking the harness'} over ACP. Turns are recorded in Nous as evidence, not as a chat log.
           </p>
         </div>
         <button
@@ -192,6 +192,9 @@ export function AgentDesk({ recorded }: { recorded: readonly RecordedActivity[] 
                 <span className="rounded-full border border-border px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
                   {selected.status}
                 </span>
+                {selected.step ? (
+                  <span className="min-w-0 truncate text-[12px] text-foreground">Now: {selected.step}</span>
+                ) : null}
                 <button type="button" onClick={() => { void interrupt(); }} disabled={busy || selected.status !== 'running'} className="flex h-7 items-center gap-1 rounded-[var(--radius)] border border-border px-2 text-[12px] disabled:opacity-50">
                   <Square className="h-3 w-3" /> Interrupt
                 </button>
@@ -217,11 +220,28 @@ export function AgentDesk({ recorded }: { recorded: readonly RecordedActivity[] 
                   </ol>
                 )}
                 {selected.tools.length > 0 && (
-                  <ul aria-label="Tool calls">
+                  <ul aria-label="Tool calls" className="space-y-1">
                     {selected.tools.map((tool) => (
-                      <li key={tool.id} className="text-[12px] text-foreground">
-                        <span className="mr-2 font-mono text-[11px] text-muted-foreground">{tool.status}</span>
-                        {tool.title}
+                      <li key={tool.id}>
+                        <details className="rounded-md border border-border px-2 py-1">
+                          <summary className="cursor-pointer text-[12px] text-foreground">
+                            <span className="mr-2 font-mono text-[11px] uppercase text-muted-foreground">{tool.status}</span>
+                            {tool.title}
+                          </summary>
+                          <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+                            {tool.target || tool.name}
+                          </p>
+                        </details>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {selected.permissions.length > 0 && (
+                  <ul aria-label="Permissions">
+                    {selected.permissions.map((item, index) => (
+                      <li key={`${item.title}-${index}`} className="text-[12px] text-foreground">
+                        <span className="mr-2 text-[10px] uppercase text-muted-foreground">{item.decision}</span>
+                        {item.title}
                       </li>
                     ))}
                   </ul>

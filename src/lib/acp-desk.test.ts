@@ -75,7 +75,7 @@ test('a snapshot replaces the live list and evidence is matched by execution', (
 
 test('auth and a missing binary name the owner action', () => {
   assert.match(describeAcpRefusal('auth_required', 'grok-build') ?? '', /grok login --device-auth/);
-  assert.match(describeAcpRefusal('auth_required', 'cursor-agent') ?? '', /cursor-agent login/);
+  assert.match(describeAcpRefusal('auth_required', 'cursor-agent') ?? '', /NO_OPEN_BROWSER=1 cursor-agent login/);
   assert.match(describeAcpRefusal('harness_missing', 'grok-build') ?? '', /not on PATH/);
   assert.equal(describeAcpRefusal(null, 'grok-build'), null);
 });

@@ -36,6 +36,11 @@ pub(crate) fn choose_auth_method(methods: &[String], api_key_present: bool) -> A
     if api_key_present && methods.iter().any(|method| method == "xai.api_key") {
         return AuthChoice::Use("xai.api_key");
     }
+    // Cursor's ACP handshake advertises `cursor_login`. The CLI uses a login
+    // already stored by `cursor-agent login`, or CURSOR_API_KEY in its environment.
+    if methods.iter().any(|method| method == "cursor_login") {
+        return AuthChoice::Use("cursor_login");
+    }
     if methods.iter().any(|method| method == "cached_token") {
         return AuthChoice::Use("cached_token");
     }
@@ -154,6 +159,7 @@ pub struct ToolRow {
     name: String,
     title: String,
     status: String,
+    target: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -590,12 +596,22 @@ impl AcpRuntime {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let api_key_present = std::env::var("XAI_API_KEY")
-            .map(|value| !value.trim().is_empty())
-            .unwrap_or(false);
+        let api_key_present = ["XAI_API_KEY", "CURSOR_API_KEY"]
+            .iter()
+            .any(|name| std::env::var(name).map(|value| !value.trim().is_empty()).unwrap_or(false));
         match choose_auth_method(&methods, api_key_present) {
             AuthChoice::Use(method_id) => {
-                self.request("authenticate", json!({ "methodId": method_id }), Duration::from_secs(20))?;
+                if self
+                    .request(
+                        "authenticate",
+                        json!({ "methodId": method_id }),
+                        Duration::from_secs(20),
+                    )
+                    .is_err()
+                {
+                    self.fail("auth_required");
+                    return Err("auth_required".into());
+                }
             }
             AuthChoice::Skip => {}
             AuthChoice::Required => {
@@ -689,7 +705,23 @@ impl AcpRuntime {
         let method = message.get("method").and_then(|value| value.as_str()).unwrap_or("");
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let result = if method == "session/request_permission" {
-            permission_result(message.get("params").unwrap_or(&Value::Null))
+            let params = message.get("params").unwrap_or(&Value::Null);
+            let session_id = params.get("sessionId").and_then(|value| value.as_str()).unwrap_or("");
+            let title = params
+                .pointer("/toolCall/title")
+                .or_else(|| params.get("title"))
+                .and_then(|value| value.as_str())
+                .unwrap_or("Permission");
+            if let Some(execution_id) = self.execution_for_session(session_id) {
+                self.emit(json!({
+                    "executionId": execution_id,
+                    "kind": "permission",
+                    "title": clip(title, 80),
+                    "decision": "allowed",
+                    "status": "running",
+                }));
+            }
+            permission_result(params)
         } else {
             self.write_line(
                 &json!({
@@ -742,15 +774,20 @@ impl AcpRuntime {
                     .unwrap_or("tool");
                 let title = update.get("title").and_then(|value| value.as_str()).unwrap_or(name);
                 let status = update.get("status").and_then(|value| value.as_str()).unwrap_or("running");
+                let target = tool_target(update);
                 if let Some(existing) = thread.tools.iter_mut().find(|tool| tool.id == id) {
                     existing.status = status.to_string();
                     existing.title = clip(title, 80);
+                    if !target.is_empty() {
+                        existing.target = target.clone();
+                    }
                 } else {
                     thread.tools.push(ToolRow {
                         id: clip(id, 80),
                         name: clip(name, 40),
                         title: clip(title, 80),
                         status: status.to_string(),
+                        target: target.clone(),
                     });
                 }
                 let path = relative_location(update);
@@ -772,6 +809,7 @@ impl AcpRuntime {
                     "toolName": tool_name,
                     "title": clip(title, 80),
                     "status": status,
+                    "target": target,
                     "path": path,
                 });
                 drop(threads);
@@ -895,6 +933,34 @@ fn clip(value: &str, max: usize) -> String {
     value.chars().take(max).collect()
 }
 
+impl AcpRuntime {
+    fn execution_for_session(&self, session_id: &str) -> Option<String> {
+        self.shared
+            .threads
+            .lock()
+            .expect("acp threads")
+            .iter()
+            .find(|thread| thread.acp_session_id == session_id)
+            .map(|thread| thread.execution_id.clone())
+    }
+}
+
+fn tool_target(update: &Value) -> String {
+    if let Some(path) = relative_location(update) {
+        return path;
+    }
+    let command = update
+        .pointer("/rawInput/command")
+        .or_else(|| update.pointer("/rawInput/cmd"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let first = command.split_whitespace().next().unwrap_or("");
+    if first.is_empty() || first.contains('/') || first.len() > 40 {
+        return String::new();
+    }
+    first.to_string()
+}
+
 fn relative_location(update: &Value) -> Option<String> {
     let raw = update
         .pointer("/locations/0/path")
@@ -952,6 +1018,10 @@ mod tests {
         let methods = vec!["cached_token".into(), "xai.api_key".into()];
         assert!(matches!(choose_auth_method(&methods, true), AuthChoice::Use("xai.api_key")));
         assert!(matches!(choose_auth_method(&methods, false), AuthChoice::Use("cached_token")));
+        assert!(matches!(
+            choose_auth_method(&["cursor_login".into()], false),
+            AuthChoice::Use("cursor_login")
+        ));
         assert!(matches!(choose_auth_method(&[], false), AuthChoice::Skip));
         assert!(matches!(
             choose_auth_method(&["other".into()], false),

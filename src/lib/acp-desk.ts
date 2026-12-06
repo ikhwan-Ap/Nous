@@ -19,6 +19,12 @@ export interface AgentTool {
   name: string;
   title: string;
   status: string;
+  target: string;
+}
+
+export interface AgentPermission {
+  title: string;
+  decision: string;
 }
 
 export interface AgentPlanStep {
@@ -40,6 +46,8 @@ export interface AgentThread {
   tools: AgentTool[];
   plan: AgentPlanStep[];
   files: AgentFile[];
+  permissions: AgentPermission[];
+  step: string;
 }
 
 export interface RecordedActivity {
@@ -97,6 +105,8 @@ export function applyAcpUpdate(threads: readonly AgentThread[], payload: unknown
         tools: [],
         plan: [],
         files: [],
+        permissions: [],
+        step: '',
       };
   let next = { ...current, status: statusOf(payload.status, current.status) };
   if (payload.kind === 'message') {
@@ -113,6 +123,7 @@ export function applyAcpUpdate(threads: readonly AgentThread[], payload: unknown
       name: text(payload.toolName, 40) || 'tool',
       title: text(payload.title, 80) || text(payload.toolName, 40) || 'tool',
       status: text(payload.status, 20) || 'running',
+      target: text(payload.target, 120),
     };
     const tools = next.tools.slice();
     const toolIndex = tools.findIndex((item) => item.id === id);
@@ -124,7 +135,14 @@ export function applyAcpUpdate(threads: readonly AgentThread[], payload: unknown
         files = [...files, { path: payload.path, status: tool.status }];
       }
     }
-    next = { ...next, tools, files };
+    next = { ...next, tools, files, step: tool.status === 'completed' || tool.status === 'failed' ? '' : tool.title };
+  } else if (payload.kind === 'permission') {
+    const title = text(payload.title, 80) || 'Permission';
+    next = {
+      ...next,
+      step: title,
+      permissions: [...next.permissions, { title, decision: text(payload.decision, 20) || 'allowed' }].slice(-12),
+    };
   } else if (payload.kind === 'plan' && Array.isArray(payload.entries)) {
     const plan = payload.entries.slice(0, 12).flatMap((entry) => {
       if (!record(entry) || typeof entry.title !== 'string') return [];
@@ -161,6 +179,7 @@ export function replaceThreads(snapshots: unknown): AgentThread[] {
               name: text(tool.name, 40),
               title: text(tool.title, 80),
               status: text(tool.status, 20),
+              target: text(tool.target, 120),
             }];
           })
         : [],
@@ -176,6 +195,8 @@ export function replaceThreads(snapshots: unknown): AgentThread[] {
             return [{ path: file.path, status: text(file.status, 20) }];
           })
         : [],
+      permissions: [],
+      step: '',
     }];
   });
 }
@@ -192,7 +213,7 @@ export function recordedForExecution(
 export function describeAcpRefusal(reason: string | null, harness: string): string | null {
   if (!reason) return null;
   if (reason === 'auth_required' && harness === 'cursor-agent') {
-    return 'Cursor CLI is not signed in. Run `cursor-agent login` on this machine.';
+    return 'Cursor CLI is not signed in. Run NO_OPEN_BROWSER=1 cursor-agent login and approve the link it prints.';
   }
   if (reason === 'auth_required') {
     return 'Grok is not signed in. Run `grok login --device-auth` on this machine, or set XAI_API_KEY if this CLI offers that method.';

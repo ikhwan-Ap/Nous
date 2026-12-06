@@ -55,8 +55,10 @@ curl -fsSL https://x.ai/cli/install.sh | bash
 # On SSH or a remote VM: grok login --device-auth
 # If a build also lists `xai.api_key`, export XAI_API_KEY="xai-..." instead.
 
-# Cursor CLI (alternative)
-# install cursor-agent, then: cursor-agent login
+# Cursor CLI (alternative). The installer also links `agent`; Nous looks up `cursor-agent`.
+# curl -fsSL https://cursor.com/install | bash
+# Headless sign-in prints a browser URL. Approve it, then `cursor-agent status` says logged in.
+# NO_OPEN_BROWSER=1 cursor-agent login
 ```
 
 ### Start
