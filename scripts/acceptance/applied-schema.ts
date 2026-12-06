@@ -358,6 +358,11 @@ export const APPLIED_SCHEMA_MANIFEST: {
     { table: 'knowledge_candidate_receipts', column: 'review_kind' },
     { table: 'knowledge_candidate_receipts', column: 'review_reason' },
     { table: 'knowledge_candidate_receipts', column: 'authority_granted' },
+    { table: 'knowledge_candidate_receipts', column: 'p_calibrated' },
+    { table: 'knowledge_candidate_receipts', column: 'uncertainty' },
+    { table: 'knowledge_candidate_receipts', column: 'calibration_profile_id' },
+    { table: 'knowledge_candidate_receipts', column: 'choice_reason_code' },
+    { table: 'knowledge_candidate_receipts', column: 'active_source' },
     // Added by 2026-09-06_knowledge_publication.sql. The authority a
     // publication CARRIED, which is the whole reason the table is separate
     // from the version it publishes: without these a publication row could not

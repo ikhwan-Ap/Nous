@@ -49,23 +49,37 @@ test('candidate receipt migration is forward-only, append-only, and authority-fa
   );
 });
 
-test('candidate receipt manifest is bounded identity and closed attention only', () => {
+test('candidate receipt manifest includes calibration and active_source columns without forbidden substrings', () => {
   assert.deepEqual(KNOWLEDGE_CANDIDATE_RECEIPT_COLUMNS, [
     'project_id', 'job_id', 'operation_id', 'proposal_id',
     'knowledge_id', 'version_no', 'capsule_id',
     'classification', 'requires_review', 'review_kind', 'review_reason',
     'dependencies', 'governing_decision_ids', 'authority_granted',
+    'p_calibrated', 'uncertainty', 'calibration_profile_id', 'choice_reason_code', 'active_source',
     'recorded_at',
   ]);
   for (const column of KNOWLEDGE_CANDIDATE_RECEIPT_COLUMNS) {
     assert.doesNotMatch(
       column,
-      /prompt|transcript|stdout|stderr|source_body|raw|provider|model|credential|secret|password|path|payload/i,
+      /prompt|transcript|stdout|stderr|source_body|raw|provider|model|credential|secret|token|password|path|payload/i,
     );
   }
 });
 
-test('candidate receipt inserts exact bounded fields and keeps authority false', async () => {
+test('Migration 49 adds calibration and active_source columns safely and forward-only', () => {
+  const sql = readFileSync(
+    new URL('../../../../db/migrations/2026-12-07_02_knowledge_candidate_calibration.sql', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(sql, /DROP\s+TABLE|DROP\s+COLUMN|ALTER\s+COLUMN|TRUNCATE/i);
+  assert.match(sql, /ALTER TABLE\s+(?:public\.)?knowledge_candidate_receipts/i);
+  for (const col of ['p_calibrated', 'uncertainty', 'calibration_profile_id', 'choice_reason_code', 'active_source']) {
+    assert.match(sql, new RegExp(`ADD COLUMN IF NOT EXISTS\\s+${col}\\b`, 'i'));
+  }
+  assert.match(sql, /active_source IN \('env', 'keychain', 'cli_login', 'none'\)/);
+});
+
+test('candidate receipt inserts exact bounded fields including optional calibration and activeSource and keeps authority false', async () => {
   const calls: Array<{ sql: string; params?: unknown[] }> = [];
   const client = {
     query: async (sql: string, params?: unknown[]) => {
@@ -96,10 +110,36 @@ test('candidate receipt inserts exact bounded fields and keeps authority false',
     receipt.dependencies,
     receipt.governingDecisionIds,
     false,
+    null,
+    null,
+    null,
+    null,
+    null,
+  ]);
+
+  const calibratedReceipt: KnowledgeCandidateReceipt = {
+    ...receipt,
+    proposalId: 'proposal-2',
+    pCalibrated: 0.88,
+    uncertainty: 0.12,
+    calibrationProfileId: 'cal-profile-v1',
+    choiceReasonCode: 'operator_selected_model',
+    activeSource: 'keychain',
+  };
+  assert.deepEqual(
+    await persistKnowledgeCandidateReceipt(client, calibratedReceipt),
+    { ok: true, status: 'recorded' },
+  );
+  assert.deepEqual(calls[1]!.params?.slice(14), [
+    0.88,
+    0.12,
+    'cal-profile-v1',
+    'operator_selected_model',
+    'keychain',
   ]);
 });
 
-test('candidate receipt refuses authority, malformed attention, and oversized arrays before SQL', async () => {
+test('candidate receipt refuses authority, malformed attention, invalid calibration fields, and oversized arrays before SQL', async () => {
   let queries = 0;
   const client = {
     query: async () => {
@@ -112,6 +152,12 @@ test('candidate receipt refuses authority, malformed attention, and oversized ar
     { ...receipt, reviewRequest: { kind: 'approved', reason: 'normative_choice' } },
     { ...receipt, dependencies: Array.from({ length: 33 }, (_, i) => `dep-${i}`) },
     { ...receipt, governingDecisionIds: ['DEC-001', 'DEC-001'] },
+    { ...receipt, pCalibrated: 1.2 },
+    { ...receipt, pCalibrated: Number.NaN },
+    { ...receipt, uncertainty: -0.1 },
+    { ...receipt, calibrationProfileId: 'bad id' },
+    { ...receipt, choiceReasonCode: 'bad reason' },
+    { ...receipt, activeSource: 'plaintext_file' },
   ]) {
     assert.deepEqual(
       await persistKnowledgeCandidateReceipt(client, bad as never),
@@ -137,6 +183,11 @@ test('candidate receipt exact retry is inert and a conflicting operation is refu
           dependencies: receipt.dependencies,
           governing_decision_ids: receipt.governingDecisionIds,
           authority_granted: false,
+          p_calibrated: null,
+          uncertainty: null,
+          calibration_profile_id: null,
+          choice_reason_code: null,
+          active_source: null,
         }],
       };
     },
@@ -161,6 +212,11 @@ test('candidate receipt exact retry is inert and a conflicting operation is refu
           dependencies: receipt.dependencies,
           governing_decision_ids: receipt.governingDecisionIds,
           authority_granted: false,
+          p_calibrated: null,
+          uncertainty: null,
+          calibration_profile_id: null,
+          choice_reason_code: null,
+          active_source: null,
         }],
       };
     },

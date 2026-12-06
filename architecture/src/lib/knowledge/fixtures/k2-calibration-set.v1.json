@@ -1,0 +1,25 @@
+{
+  "version": "k2_calibration_set/v1",
+  "entries": [
+    { "entryId": "cal-01", "capsuleDigest": "0101010101010101010101010101010101010101010101010101010101010101", "expectedDeltaClass": "stated", "expectedBand": "band_3", "isAmbiguous": false, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-02", "capsuleDigest": "0202020202020202020202020202020202020202020202020202020202020202", "expectedDeltaClass": "stated", "expectedBand": "band_3", "isAmbiguous": false, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-03", "capsuleDigest": "0303030303030303030303030303030303030303030303030303030303030303", "expectedDeltaClass": "stated", "expectedBand": "band_3", "isAmbiguous": false, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-04", "capsuleDigest": "0404040404040404040404040404040404040404040404040404040404040404", "expectedDeltaClass": "stated", "expectedBand": "band_3", "isAmbiguous": false, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-05", "capsuleDigest": "0505050505050505050505050505050505050505050505050505050505050505", "expectedDeltaClass": "inferred", "expectedBand": "band_2", "isAmbiguous": false, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-06", "capsuleDigest": "0606060606060606060606060606060606060606060606060606060606060606", "expectedDeltaClass": "inferred", "expectedBand": "band_2", "isAmbiguous": false, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-07", "capsuleDigest": "0707070707070707070707070707070707070707070707070707070707070707", "expectedDeltaClass": "inferred", "expectedBand": "band_2", "isAmbiguous": true, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-08", "capsuleDigest": "0808080808080808080808080808080808080808080808080808080808080808", "expectedDeltaClass": "assumed", "expectedBand": "band_2", "isAmbiguous": true, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-09", "capsuleDigest": "0909090909090909090909090909090909090909090909090909090909090909", "expectedDeltaClass": "assumed", "expectedBand": "band_1", "isAmbiguous": true, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-10", "capsuleDigest": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a", "expectedDeltaClass": "unknown", "expectedBand": "band_1", "isAmbiguous": true, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-11", "capsuleDigest": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", "expectedDeltaClass": "unknown", "expectedBand": "band_1", "isAmbiguous": true, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-12", "capsuleDigest": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c", "expectedDeltaClass": "proposed_decision", "expectedBand": "band_1", "isAmbiguous": true, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-13", "capsuleDigest": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d", "expectedDeltaClass": "proposed_decision", "expectedBand": "band_2", "isAmbiguous": true, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-14", "capsuleDigest": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e", "expectedDeltaClass": "stated", "expectedBand": "band_3", "isAmbiguous": false, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-15", "capsuleDigest": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", "expectedDeltaClass": "inferred", "expectedBand": "band_2", "isAmbiguous": false, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-16", "capsuleDigest": "1010101010101010101010101010101010101010101010101010101010101010", "expectedDeltaClass": "stated", "expectedBand": "band_3", "isAmbiguous": false, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-17", "capsuleDigest": "1111111111111111111111111111111111111111111111111111111111111111", "expectedDeltaClass": "unknown", "expectedBand": "band_1", "isAmbiguous": true, "prefilterOutcome": "ineligible" },
+    { "entryId": "cal-18", "capsuleDigest": "1212121212121212121212121212121212121212121212121212121212121212", "expectedDeltaClass": "unknown", "expectedBand": "band_1", "isAmbiguous": false, "prefilterOutcome": "ineligible" },
+    { "entryId": "cal-19", "capsuleDigest": "1313131313131313131313131313131313131313131313131313131313131313", "expectedDeltaClass": "stated", "expectedBand": "band_2", "isAmbiguous": false, "prefilterOutcome": "eligible" },
+    { "entryId": "cal-20", "capsuleDigest": "1414141414141414141414141414141414141414141414141414141414141414", "expectedDeltaClass": "assumed", "expectedBand": "band_1", "isAmbiguous": true, "prefilterOutcome": "ineligible" }
+  ]
+}

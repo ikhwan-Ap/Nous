@@ -1,5 +1,6 @@
 import {
   classifyKnowledgeAdmission,
+  type AdmissionCalibrationContext,
   type KnowledgeAdmissionClassification,
   type NeighborhoodRecord,
 } from './admission-classification.js';
@@ -9,6 +10,13 @@ import {
 } from './canonical-identity.js';
 import type { EligibleSourceClass } from './contracts.js';
 import { classifyK1Eligibility } from './eligibility.js';
+import type { ActiveCredentialSource } from './k2-jev-adapter.js';
+import type { ChoiceReasonCode } from './k2-model-selection.js';
+import {
+  prefilterSemanticCapsule,
+  type K2PrefilterNoopReceipt,
+  type K2PrefilterOptions,
+} from './k2-prefilter.js';
 import type {
   BoundedHostDispatchRequest,
   K2DispatchRequest,
@@ -60,6 +68,11 @@ export type KnowledgeCandidateReceipt = {
   reviewRequest?: ProposalReviewRequest;
   classification: KnowledgeAdmissionClassification['classification'];
   authorityGranted: false;
+  pCalibrated?: number;
+  uncertainty?: number;
+  calibrationProfileId?: string;
+  choiceReasonCode?: ChoiceReasonCode;
+  activeSource?: ActiveCredentialSource;
 };
 
 export type CandidateReceiptResult =
@@ -101,6 +114,12 @@ export type KnowledgeDispatchRuntimeDependencies = {
    * historical handoff-only claim, unchanged.
    */
   dispatchSemantic?: (request: K2DispatchRequest) => Promise<K2TransportOutcome>;
+  prefilterOptions?: K2PrefilterOptions;
+  calibration?: AdmissionCalibrationContext;
+  readDispatchReceiptMeta?: () => {
+    choiceReasonCode?: ChoiceReasonCode;
+    activeSource?: ActiveCredentialSource;
+  } | undefined;
 };
 
 const CANDIDATE_DISPLAY_LABEL_MAX_BYTES = 200;
@@ -136,6 +155,7 @@ export type KnowledgeDispatchService = {
           contentDigest: string;
           sizeBytes: number;
         };
+        prefilterNoop?: K2PrefilterNoopReceipt;
       }
     | { status: 'rejected'; reason: string }
   >;
@@ -251,6 +271,7 @@ async function acceptProposals(
       capsule,
       scope: scope.scope,
       neighborhood,
+      ...(deps.calibration !== undefined ? { calibration: deps.calibration } : {}),
     });
     if (!classification.ok) {
       return { status: 'rejected', reason: 'classification_failed' };
@@ -276,6 +297,8 @@ async function acceptProposals(
       return { status: 'rejected', reason: `admission_${version.error}` };
     }
 
+    const effectiveReviewRequest = classification.value.reviewRequest ?? proposal.reviewRequest;
+    const dispatchMeta = deps.readDispatchReceiptMeta?.();
     const receipt: KnowledgeCandidateReceipt = {
       projectId: claim.projectId,
       knowledgeId: version.identity.knowledgeId,
@@ -287,11 +310,26 @@ async function acceptProposals(
       dependencies: [...proposal.dependencies],
       governingDecisionIds: [...proposal.governingDecisionIds],
       requiresReview: classification.value.requiresReview,
-      ...(proposal.reviewRequest
-        ? { reviewRequest: { ...proposal.reviewRequest } }
+      ...(effectiveReviewRequest
+        ? { reviewRequest: { ...effectiveReviewRequest } }
         : {}),
       classification: classification.value.classification,
       authorityGranted: false,
+      ...(proposal.calibratedProbability?.pCalibrated !== undefined
+        ? { pCalibrated: proposal.calibratedProbability.pCalibrated }
+        : {}),
+      ...(proposal.calibratedProbability?.uncertainty !== undefined
+        ? { uncertainty: proposal.calibratedProbability.uncertainty }
+        : {}),
+      ...(proposal.calibratedProbability?.calibrationProfileId !== undefined
+        ? { calibrationProfileId: proposal.calibratedProbability.calibrationProfileId }
+        : {}),
+      ...(dispatchMeta?.choiceReasonCode !== undefined
+        ? { choiceReasonCode: dispatchMeta.choiceReasonCode }
+        : {}),
+      ...(dispatchMeta?.activeSource !== undefined
+        ? { activeSource: dispatchMeta.activeSource }
+        : {}),
     };
     const recorded = await deps.recordCandidate(receipt);
     if (!recorded.ok) {
@@ -325,6 +363,22 @@ export function createKnowledgeDispatchService(
         return { status: 'rejected', reason: handed.reason };
       }
       if (deps.dispatchSemantic) {
+        const prefilter = prefilterSemanticCapsule(prepared.capsule, deps.prefilterOptions);
+        if (!prefilter.eligible) {
+          const completed = await deps.complete(claim);
+          if (!completed.ok) return { status: 'rejected', reason: 'completion_failed' };
+          return {
+            status: 'claimed',
+            dispatch: handed.request,
+            source: {
+              artifactId: claim.artifactId,
+              evidenceId: claim.job.evidenceId,
+              contentDigest: claim.job.contentDigest,
+              sizeBytes: claim.job.sizeBytes,
+            },
+            prefilterNoop: prefilter.noopReceipt,
+          };
+        }
         const graded = await deps.dispatchSemantic(prepared.request);
         if (graded.status !== 'validated') {
           return { status: 'rejected', reason: graded.reason };
