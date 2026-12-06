@@ -3,11 +3,11 @@
 - **Trajectory:** `<ON_TRACK | AT_RISK | BLOCKED | READY_FOR_MERGE>`
 - **Aggregator Checkpoint:** `<Cycle # / Cadence: Watchdog | Hourly (clean integration worktree) | Morning Digest>`
 - **Integration Branch (`integration/nous-desktop`):** `<HEAD 40-char SHA | tree SHA | awaiting Sync Gate A creation on origin>`
-- **Gemini Branch (`gemini/agy-harness`):** `WP-01 (published 2dc0d1a; tree 4ae17a4)` / Plan v2 (`e4848b5`; tree `077d962`) / `<latest HEAD + tree SHA>`
-- **Cursor Branch (`cursor/tauri-host-run-8247`):** `044d98d51a78a8723e00e628c059f3614e258531` (PR #17 base: `docs/tauri-host-direction`) / `<latest HEAD + tree SHA>`
-- **Single-`agy` FIFO Lock:** `agy_active_processes=<0|1>` (`MUST be <= 1`) · `fifo_queue=<empty | list>`
+- **Gemini Branch (`gemini/agy-harness`):** `WP-01 (published 2dc0d1a; tree 4ae17a4)` / Plan v2.1 (`744dadb`; tree `504d4ca`) / `<latest HEAD + tree SHA>` (PR #18 empty/closed after Sync Gate A FF)
+- **Cursor Branch (`cursor/tauri-host-run-8247`):** `044d98d51a78a8723e00e628c059f3614e258531` (PR #17 base: `docs/tauri-host-direction`, 41 ahead / 3 behind `main`) / `<latest HEAD + tree SHA>`
+- **Single-`agy` FIFO Lock (Loop 1 Sole Launcher + `flock`):** `agy_active_processes=<0|1>` · `agy_owned_pid=<none|pid>` · `foreign_agy_detected=<false|true>` · `fifo_queue=<empty | list>`
 - **Subscription Account Health:** `agy=<OK|RATE_LIMIT|AUTH_REQ>` · `cursor=<OK|RATE_LIMIT|AUTH_REQ>` · `grok=<OK|RATE_LIMIT|AUTH_REQ|UNINSTALLED>` · `429_count=<0>`
-- **Owner Decisions Needed:** `OQ-1..OQ-6 (blocked-on-owner defaults active)` · `<Sync Gate A origin/integration/nous-desktop tree alignment | Optional manual post-FIFO live agy go | Action item>`
+- **Owner Decisions Needed:** `OQ-1..OQ-7 (blocked-on-owner defaults active)` · `<Sync Gate A tree + merge-base 2dc0d1a | PR #17 + main merge path | Optional manual post-FIFO live agy/grok go>`
 
 ---
 
@@ -105,7 +105,7 @@ flowchart LR
 | `WP-02` | Gemini | `WP-01` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | Confinement guard suite + no-login spawn check |
 | `WP-03` | Gemini | `WP-02` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | Separation guard |
 | `WP-04` | Gemini | `WP-03` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | Symlink/drive-letter + expiring thread-allow + non-blocking perm tests |
-| `WP-05` | Gemini | `WP-04` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | `_x.ai/*` + `messageId` + empty-env non-shadowing tests |
+| `WP-05` | Gemini | `WP-04` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | `mock-proven only` (`_x.ai/*` + `messageId` + 20s `"grok_not_honoring_permissions"` watchdog; live `grok` `UNPROVEN`) |
 | `WP-06a` | Gemini | `WP-05` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | Mock `options.rs` + K5 `start-context` test |
 | `WP-06b` | Gemini | `WP-12` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | Mock `agy` stdio + `OQ-2`/`OQ-5` tests (`0` live `agy` spawned) |
 | `WP-07` | Cursor | `WP-02` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | Mock `cursor-agent` + replay dedup + `ALL_HARNESSES` no-login check |
@@ -113,13 +113,13 @@ flowchart LR
 | `WP-09` | Gemini | `WP-06a` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | `<48-mig alias view + empty-env test + guard pass>` |
 | `WP-10` | Gemini | `WP-09` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | `<49-mig PG pass + n/n_min/CI default-off + activeSource column>` |
 | `WP-11` | Gemini | `WP-05, WP-06a, WP-07, WP-10` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | `<fake-ACP + cursor + grok (agy dropped; manual deferred = PASS)>` |
-| `WP-12` | Gemini | `WP-08, WP-11` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | `<Linux Secret Service cross-process + K2 seam + startup policy + fallback bounds>` |
+| `WP-12` | Gemini | `WP-08, WP-11` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | `<self-provisioned Linux Secret Service or UNPROVEN + k2-dispatch-once.ts + Windows/macOS UNPROVEN>` |
 | `WP-13` | Cursor | `WP-03, WP-07, WP-08` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | `<screenshots: WorkPage + sidebar (merge gated on WP-08 PASS)>` |
 | `WP-14` | Cursor | `WP-06a, WP-13` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | `<screenshots: thinking + tools + plan>` |
 | `WP-15` | Cursor | `WP-04, WP-14` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | `<malicious-.git/config RCE test + screenshots: SHA + Diff Drawer + Perm Bar>` |
 | `WP-16` | Cursor | `WP-12, WP-15` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | `<screenshots: T3 Settings panels + jev fields + activeSource>` |
 | `WP-17` | Cursor | `WP-06a, WP-07, WP-15, WP-16` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | `<final dark/light screenshot matrix + consent fallback banner>` |
-| `WP-18` | Gemini | `WP-06b, WP-09, WP-11, WP-12, WP-17` | `<pending>` | `integration/nous-desktop` | `-` | `-` | N/A (final gate) | `<49-mig PG + windowed Tauri E2E w/o live agy + docs + OQ-6 sign-off>` |
+| `WP-18` | Gemini | `WP-06b, WP-09, WP-11, WP-12, WP-17` | `<pending>` | `integration/nous-desktop` | `-` | `-` | N/A (final gate) | `<49-mig PG + windowed Tauri E2E w/o live agy + DoD UNPROVEN labels + PR #17 / OQ-6 sign-off>` |
 
 ---
 
@@ -157,5 +157,5 @@ flowchart LR
 1. **Currently Executing:** `Awaiting Sync Gate A`
 2. **Next Unblocked After Sync Gate A:** `WP-02` (`Gemini` — Early Governance/Doc Revisions + Guards)
 3. **Critical Escalations / Decisions Needed from Adit:**
-   - **Sync Gate A:** Publish PLAN v2.1 to `PR #18`, create `origin/integration/nous-desktop`, fast-forward `cursor/tauri-host-run-8247`, and verify matching `git rev-parse <ref>^{tree}`.
-   - **Open Owner Questions (`OQ-1`–`OQ-6` in `PLAN.md`):** Confirm or keep `blocked-on-owner` safe defaults (`autoFallbackEnabled=false`, hide `claude-*` on `agy`, `.env*`/`*.pem` `AskUser` never auto-allow, `crossVendorFallbackConsent=false`, visible `useOsKeychain` + `authMode` toggles, and `PR #17` `docs/tauri-host-direction` → `main` landing path).
+   - **Sync Gate A:** Publish PLAN v2.2 to `PR #18`, create `origin/integration/nous-desktop`, fast-forward `cursor/tauri-host-run-8247` (closing PR #18 cleanly), verify matching `git rev-parse <ref>^{tree}`, and verify `git merge-base --is-ancestor 2dc0d1a origin/integration/nous-desktop`.
+   - **Open Owner Questions (`OQ-1`–`OQ-7` in `PLAN.md`):** Confirm or keep `blocked-on-owner` safe defaults (desk `autoFallbackEnabled=false`, hide vs badged `"third-party via agy"`, `.env*`/`*.pem` `AskUser` never auto-allow, cross-harness `crossVendorFallbackConsent=false`, visible `useOsKeychain` + `authMode`, `PR #17` `docs/tauri-host-direction` + `main` merge landing path, and Grok `mock-proven only` vs hold `WP-05`).

@@ -1,4 +1,4 @@
-# Nous Desktop & ACP Plan (v2.1) — Single-`agy` FIFO Schedule & Integration Runbook
+# Nous Desktop & ACP Plan (v2.2) — Single-`agy` FIFO Schedule & Integration Runbook
 
 - **Owner:** Outer Aggregator / Scheduler (acting strictly under [`PLAN.md`](./PLAN.md))
 - **Authority Model:** Adit (PM) → Outer Aggregator (Scheduler) → Gemini/Carbon (Lead Planner + Serialized Gemini WPs + Serialized Cursor Reviews) & Cursor (Cursor Harness + Headless Rust Smoke + T3 Settings/Desk UI)
@@ -7,27 +7,33 @@
 
 ---
 
-## 1. Mandatory Pre-Launch Gate: Sync Gate A (GitHub Alignment by Tree Identity)
+## 1. Mandatory Pre-Launch Gate: Sync Gate A (GitHub Alignment, Ancestry & PR Roles)
 
 **Published Remote State:**
-- **PR #18 (`origin/gemini/agy-harness`):** Already published on GitHub with `c9a7c9b` (Plan v1), **`WP-01` (published `2dc0d1a`; tree `4ae17a4`, full `4ae17a42f6b77a4218aa4554a62f1af51910fbb5`)**, and Plan v2 (`e4848b5`; tree `077d9620da8a330e2ae2e56ab9b60f29dd94334c`).
-- **PR #17 (`origin/cursor/tauri-host-run-8247`):** Sits at `044d98d51a78a8723e00e628c059f3614e258531` with base **`docs/tauri-host-direction`** (~41 commits ahead of `main`, NOT `main`).
+- **PR #18 (`origin/gemini/agy-harness` → `cursor/tauri-host-run-8247`):** Published on GitHub with `c9a7c9b` (Plan v1), **`WP-01` (published `2dc0d1a`; tree `4ae17a4`, full `4ae17a42f6b77a4218aa4554a62f1af51910fbb5`)**, Plan v2 (`e4848b5`; tree `077d962`), and Plan v2.1 (`744dadb`; tree `504d4ca`).
+- **PR #17 (`origin/cursor/tauri-host-run-8247` → `docs/tauri-host-direction`):** Sits at `044d98d51a78a8723e00e628c059f3614e258531` targeting **`docs/tauri-host-direction`** (**41 commits ahead / 3 commits behind `main`**, NOT `main`).
 - **`origin/integration/nous-desktop`:** Does **not** exist on `origin` yet.
 
 **Sync Gate A Checklist (Owner / Cloud Agent MUST complete BEFORE dispatching `WP-02` or any Cursor WP):**
-1. Publish PLAN v2.1 (`docs/carbon-plan/*`) onto `origin/gemini/agy-harness` (PR #18, preserving `WP-01` tree `4ae17a42f6b77a4218aa4554a62f1af51910fbb5` / `2dc0d1a` in history).
+1. Publish PLAN v2.2 (`docs/carbon-plan/*`) onto `origin/gemini/agy-harness` (PR #18).
 2. Create and push **`origin/integration/nous-desktop`** pointing at that aligned PR #18 tip.
 3. Fast-forward **`cursor/tauri-host-run-8247`** (both local and `origin`) onto `origin/integration/nous-desktop`.
-4. **Verify Tree Identity (NEVER pin dead local commit SHAs as gates):** Run `git rev-parse origin/integration/nous-desktop^{tree}`, `git rev-parse origin/gemini/agy-harness^{tree}`, and `git rev-parse origin/cursor/tauri-host-run-8247^{tree}` and assert all three return the identical 40-char tree SHA (and that `WP-01`'s published tree `4ae17a42f6b77a4218aa4554a62f1af51910fbb5` is an ancestor).
-5. **Post-`WP-18` Landing Posture (`OQ-6` — `blocked-on-owner`):** Note that PR #17 targets `docs/tauri-host-direction` rather than `main`; after `WP-18` `PASS`, `integration/nous-desktop` stops cleanly for Adit's answer to `OQ-6` on the final landing PR path to `main`.
+4. **Verify Tree Identity & Commit Ancestry (Item `4`):**
+   - Assert `git rev-parse origin/integration/nous-desktop^{tree}`, `git rev-parse origin/gemini/agy-harness^{tree}`, and `git rev-parse origin/cursor/tauri-host-run-8247^{tree}` return the identical 40-char tree SHA.
+   - Assert commit ancestry via **`git merge-base --is-ancestor 2dc0d1a origin/integration/nous-desktop`** (never speak of a tree SHA as an ancestor).
+5. **Post-Gate-A PR Lifecycle & Final Landing (`OQ-6` — `blocked-on-owner`):**
+   - Once step 3 fast-forwards `cursor/tauri-host-run-8247` to match `gemini/agy-harness`, **PR #18 (`gemini/agy-harness` → `cursor/tauri-host-run-8247`) becomes empty and closes cleanly** (`gemini/agy-harness` remains Gemini's WP working branch).
+   - **PR #17 (`cursor/tauri-host-run-8247` → `docs/tauri-host-direction`)** becomes the single consolidated review PR: after `WP-18` `PASS` on `integration/nous-desktop`, `cursor/tauri-host-run-8247` fast-forwards to `integration/nous-desktop` for review on PR #17. Because `docs/tauri-host-direction` is **41 commits ahead / 3 commits behind `main`**, `main`'s 3 commits must be merged in before the final umbrella PR lands on `main` (`OQ-6`).
 
 ---
 
 ## 2. Hard `agy` FIFO, Rework Delta & No-Login Operating Invariants
 
-1. **Strict `MAX_AGY_PROCESSES = 1` (Ever) & NO Live `agy` in FIFO (`Item 4`):**
-   - Never run two `agy` sessions simultaneously.
-   - Never spawn a secondary `agy` review chat while Gemini is actively running a Gemini implementation WP.
+1. **Strict `MAX_AGY_PROCESSES = 1`, Sole Launcher & Owned-PID Safety (`Item 3` & `Item 4`):**
+   - **Loop 1 (`*/15 * * * *`) is the SOLE automated launcher of `agy`.** Loop 2, Loop 3, Cursor workers, git hooks, and tests NEVER launch `agy`.
+   - Never run two `agy` sessions simultaneously or spawn a secondary review chat while Gemini runs a WP.
+   - **Atomic `flock` + Owned-PID State:** Every `agy` check-and-spawn acquires an exclusive `flock -n .nous/scheduler/agy-fifo.lock`, inspects the process table, records launched `{ pid, startTicks, role, wpId }` into `.nous/scheduler/agy-owned.json`, and kills **ONLY that verified `(pid, startTicks)`** on stall—**NEVER kill by process name (`pkill`/`killall`)**!
+   - **Foreign `agy` Rule (`NEVER KILL`):** Any live `agy` process not matching `.nous/scheduler/agy-owned.json` (including Adit's own interactive session or any `agy ... --login`) is **foreign**: treat the FIFO slot as **`BUSY_FOREIGN_AGY`**, do **not** spawn, **never** kill or signal it, and alert Adit if it holds the slot.
    - **Zero live `agy` pilot runs inside the FIFO (`Item 4a` & `4b`):** `agy` is excluded from `NOUS_K2_ADAPTER` and from `WP-11`'s batch K2 pilot (`WP-06b` and `WP-18` also prove `agy` purely via mock-ACP stdio tests). Any interactive live `agy` smoke test is strictly a **manual post-FIFO step executed ONLY on Adit's explicit go (`deferred = PASS` for `WP-11`)**.
 2. **Never Invoke Login Commands (`Item 11b`):**
    - Never run `agy login`, `agy acp --login`, `cursor-agent login`, or `grok login`, and enforce via guard test that zero child spawn / IPC args contain `"login"`.
@@ -47,14 +53,15 @@ When a Cursor WP (`WP-07`, `WP-08`, `WP-13`–`WP-17`) finishes OR a Gemini WP (
 
 ```mermaid
 flowchart TD
-    Event["Scheduler Tick / Completion Event"] --> Check{"Active agy process running?"}
-    Check -->|"Yes (busy on Gemini WP or Review)"| Enqueue["Enqueue request into single agy FIFO (DO NOT spawn 2nd agy)"]
-    Check -->|"Stalled > 25m without auth/429"| KillFirst["Kill & reap stalled agy (pgrep -x agy == 0) BEFORE single retry"]
+    Event["Loop 1 Tick / Completion Event (acquires flock -n)"] --> Check{"Active agy process running?"}
+    Check -->|"Yes (owned PID busy on Gemini WP or Review)"| Enqueue["Enqueue request into single agy FIFO (DO NOT spawn 2nd agy)"]
+    Check -->|"Yes (foreign agy / login / Adit session)"| ForeignBusy["Slot BUSY_FOREIGN_AGY: NEVER kill; alert Adit & sleep"]
+    Check -->|"Owned PID stalled > 25m without auth/429"| KillFirst["Verify (pid, startTicks) == agy-owned.json; kill ONLY owned PID before single retry"]
     Check -->|"auth_required / 429 / unreachable"| Halt["Halt lane + Alert Adit immediately (NEVER run agy login)"]
-    Check -->|"No (idle, 0 agy processes running)"| Pick{"Cursor Review / Delta Re-Review waiting?"}
-    Pick -->|"Yes (priority to keep Cursor lane moving)"| RunReview["Dispatch single agy session: Gemini Review or Delta Re-Review"]
+    Check -->|"No (idle under flock, 0 agy processes running)"| Pick{"Cursor Review / Delta Re-Review waiting?"}
+    Pick -->|"Yes (priority to keep Cursor lane moving)"| RunReview["Launch single agy under flock + record PID: Gemini Review or Delta Re-Review"]
     Pick -->|"No"| NextGem{"Next Gemini WP eligible (depends_on merged in integration/nous-desktop)?"}
-    NextGem -->|"Yes"| RunGem["Fast-forward gemini/agy-harness -> integration/nous-desktop; Dispatch next Gemini WP"]
+    NextGem -->|"Yes"| RunGem["Fast-forward gemini/agy-harness -> integration/nous-desktop; launch & record PID"]
     NextGem -->|"No"| Sleep["Idle (0 agy processes — tail available for queued Cursor reviews)"]
     RunReview --> Verdict{"Verdict"}
     Verdict -->|"PASS"| MergeCur["Merge Cursor WP -> integration/nous-desktop; unlock Cursor dependents"]
@@ -91,27 +98,31 @@ flowchart TD
 
 ## 5. Scheduled Cadences (WIB / `Asia/Jakarta`)
 
-### Loop 1 — Active WP Watchdog & FIFO Dispatcher (`*/15 * * * *`, jittered, zero LLM cost)
-1. Check local process table (`agy` active count MUST be `0` or `1`; `> 1` is an immediate scheduler fault halt).
+### Loop 1 — Active WP Watchdog & Sole `agy` FIFO Launcher (`*/15 * * * *`, jittered; zero LLM cost on watchdog checks, incurs LLM cost only when launching a queued WP or review)
+1. **Acquire Exclusive Lock (`flock -n .nous/scheduler/agy-fifo.lock`) & Classify Processes (`Item 3`):**
+   - Inspect OS process table against `.nous/scheduler/agy-owned.json` (`{ pid, startTicks, role, wpId }`):
+     - If `> 1` `agy` processes exist: immediate scheduler fault halt (`NEVER` auto-kill foreign processes) + alert Adit.
+     - If an unowned **foreign `agy` process** exists (including `agy ... --login` or Adit's interactive session): mark slot **`BUSY_FOREIGN_AGY`**, do **NOT** kill or spawn, and alert Adit.
 2. Inspect active Cursor or Gemini worker completion status:
-   - If **Gemini WP** finished green: verify `owned_paths`, `git diff --check`, merge into `integration/nous-desktop`, update `REPORT-TEMPLATE.md`, pop highest-priority FIFO item (queued Cursor review/delta re-review first, else next eligible Gemini WP).
-   - If **Cursor WP** finished (`WP-13` checked against `WP-08` `PASS` before merge): verify `owned_paths`, `git diff --check`, enqueue `Review(WP-xx)` into the single `agy` FIFO. When `agy` turns idle, execute `Review(WP-xx)`. On `PASS`, merge into `integration/nous-desktop`, fast-forward `cursor/tauri-host-run-8247`, and dispatch the next eligible Cursor WP. On `REWORK_REQUIRED`, return findings (`rework_count <= 2`; `> 2` sets `BLOCKED` and alerts Adit) and instruct Cursor to merge `integration/nous-desktop` before delta re-review.
-3. **Stale-Worker Recovery (`Item 4c`):** Zero file/git/log changes for `> 25 minutes` marks `STALLED` and inspects last output for `auth_required` / `429`. Before executing the single retry on a stalled Gemini/review worker, **explicitly kill and reap the stalled `agy` process (`SIGTERM` → bounded wait → `SIGKILL`) and assert `pgrep -x agy` equals `0`** so two `agy` processes can NEVER exist concurrently.
+   - If **Gemini WP** finished green: clear `.nous/scheduler/agy-owned.json`, verify `owned_paths`, `git diff --check`, merge into `integration/nous-desktop`, update `REPORT-TEMPLATE.md`, and under `flock` pop + launch the highest-priority FIFO item (recording the newly spawned `(pid, startTicks)`).
+   - If **Cursor WP** finished (`WP-13` checked against `WP-08` `PASS` before merge): verify `owned_paths`, `git diff --check`, enqueue `Review(WP-xx)` into the single `agy` FIFO. When `0` `agy` processes exist under `flock`, launch `Review(WP-xx)` and record its PID. On `PASS`, clear `.nous/scheduler/agy-owned.json`, merge into `integration/nous-desktop`, fast-forward `cursor/tauri-host-run-8247`, and dispatch the next eligible Cursor WP. On `REWORK_REQUIRED`, return findings (`rework_count <= 2`; `> 2` sets `BLOCKED` and alerts Adit) and instruct Cursor to merge `integration/nous-desktop` before delta re-review.
+3. **Owned-PID-Only Stale-Worker Recovery (`Item 3` & `Item 4c`):** Zero file/git/log changes for `> 25 minutes` marks `STALLED` and inspects last output for `auth_required` / `429`. Before executing the single retry on a stalled Gemini/review worker, **verify `(pid, startTicks)` matches `.nous/scheduler/agy-owned.json` and `/proc/<owned_pid>/stat`**, kill and reap **ONLY `<owned_pid>`** (`SIGTERM <owned_pid>` → 10s wait → `SIGKILL <owned_pid>`, **never `pkill` or kill-by-name!**), clear `.nous/scheduler/agy-owned.json`, and confirm under `flock` that zero foreign `agy` processes exist before spawning the single retry.
 
-### Loop 2 — Hourly Health & Integration Check (`0 * * * *`)
+### Loop 2 — Hourly Health & Integration Check (`0 * * * *`, zero LLM cost)
 1. Verify `git status -sb` is clean on quiescent worktrees and `integration/nous-desktop` advances monotonically.
-2. Verify zero orphaned child processes (`grok`, `cursor-agent`, stray `agy`, stray `postgres` on `55433`).
+2. Verify zero orphaned child processes (`grok`, `cursor-agent`, stray `postgres` on `55433`); if any **foreign `agy`** process is observed, report `BUSY_FOREIGN_AGY` to Adit—**never kill it**.
 3. **Clean Integration Worktree Check ONLY (`Item 4c`):** Run `npm run typecheck` and `cargo check --manifest-path src-tauri/Cargo.toml` **strictly on a clean, quiescent `integration/nous-desktop` worktree** when `integration/nous-desktop^{tree}` changed in the last hour—**NEVER run `cargo check` on moving `gemini/agy-harness` or `cursor/tauri-host-run-8247` WP branches** (avoiding Cargo target-lock contention and half-written WP noise).
 4. Emit a timestamped snapshot using [`REPORT-TEMPLATE.md`](./REPORT-TEMPLATE.md).
 
 ### Loop 3 — Morning Owner Digest (`0 7 * * *` WIB) & Immediate Escalation Triggers
 - **Immediate Alerts (Do Not Guess — Stop Lane & Notify Adit):**
-  1. **Sync Gate A Missing / Tree Drift:** `origin/integration/nous-desktop` does not exist on `origin`, or pre-dispatch tree alignment (`git rev-parse <ref>^{tree}`) across `origin/integration/nous-desktop`, `origin/gemini/agy-harness`, and `origin/cursor/tauri-host-run-8247` fails.
-  2. **`auth_required`:** Any CLI (`agy`, `cursor-agent`, `grok`) reports `auth_required` (never auto-run login).
-  3. **Quota / Rate Limit (`429` / `rate_limit` / `quota`):** Any circuit breaker trip in `WP-08`, `WP-11`, or interactive runs.
-  4. **Duplicate `agy` Guard Violation:** More than 1 `agy` process detected simultaneously.
-  5. **`rework_count > 2` or Contract Conflict.**
-  6. **`WP-18 PASS`:** `integration/nous-desktop` ready for Adit's `OQ-1`–`OQ-6` sign-off and optional manual post-FIFO `agy` verification go.
+  1. **Sync Gate A Missing / Ancestry or Tree Drift:** `origin/integration/nous-desktop` does not exist on `origin`, `git merge-base --is-ancestor 2dc0d1a origin/integration/nous-desktop` fails, or pre-dispatch tree alignment (`git rev-parse <ref>^{tree}`) fails.
+  2. **Foreign `agy` / Login Conflict (`BUSY_FOREIGN_AGY`):** Non-owned `agy` process (or `agy ... --login`) occupies host; scheduler halts `agy` launch without touching foreign PID.
+  3. **`auth_required`:** Any CLI (`agy`, `cursor-agent`, `grok`) reports `auth_required` (never auto-run login).
+  4. **Quota / Rate Limit (`429` / `rate_limit` / `quota`):** Any circuit breaker trip in `WP-08`, `WP-11`, or interactive runs.
+  5. **Duplicate `agy` Guard Violation:** More than 1 `agy` process detected simultaneously.
+  6. **`rework_count > 2` or Contract Conflict.**
+  7. **`WP-18 PASS`:** `integration/nous-desktop` ready for Adit's `OQ-1`–`OQ-7` sign-off, PR #17 consolidated review (`docs/tauri-host-direction` + `main` merge), and optional manual post-FIFO `agy` / `grok` verification go.
 - **Quiet Overnight Rule:** Do not alert Adit for normal WP completions, incremental merges to `integration/nous-desktop`, first-attempt delta re-reviews, or green hourly clean-worktree checks.
 
 ---
@@ -127,9 +138,9 @@ sequenceDiagram
     participant Cur as Cursor Agent (cursor branch)
     participant Gem as Gemini / Carbon (SINGLE agy slot)
 
-    Note over Adit,Int: Sync Gate A: Publish PLAN v2.1 (PR #18), create origin/integration/nous-desktop, verify matching trees
-    Adit->>Agg: Sync Gate A Ready + Approve PLAN v2.1
-    Agg->>Gem: FIFO #1: WP-02 (Early Docs + Guards)
+    Note over Adit,Int: Sync Gate A: Publish PLAN v2.2 (PR #18), create origin/integration/nous-desktop, FF cursor (PR #18 empty/closed), check tree + merge-base 2dc0d1a
+    Adit->>Agg: Sync Gate A Ready + Approve PLAN v2.2
+    Agg->>Gem: Loop 1 (flock + owned-PID): FIFO #1 WP-02 (Early Docs + Guards)
     Gem-->>Agg: WP-02 PASS -> merge to Int
     Int-->>Cur: FF cursor branch from Int
     par Independent Cursor Execution + Serialized Gemini Chain
@@ -153,5 +164,5 @@ sequenceDiagram
     Cur-->>Agg: WP-17 DONE -> FIFO Review PASS -> merge to Int
     Agg->>Gem: Final FIFO: WP-18 on integration/nous-desktop (49-mig PG + E2E w/o live agy + Reconcile Docs)
     Gem-->>Agg: WP-18 PASS + Final Visual Report
-    Agg-->>Adit: 07:00 WIB Digest (Mermaid DAG + Proofs + OQ-1..OQ-6 Landing + Optional Manual agy Go)
+    Agg-->>Adit: 07:00 WIB Digest (PR #17 Consolidated Review + OQ-1..OQ-7 + Main Merge + Optional Manual agy/grok Go)
 ```

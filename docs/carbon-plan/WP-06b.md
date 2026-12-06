@@ -16,8 +16,8 @@ Read `AGENTS.md`, `SUBAGENTS.md`, [`PLAN.md`](./PLAN.md) (§4, §5, §7.2, `Open
 
 **FIFO, Owner-Gate & No-Live-Run Non-Negotiables:**
 - **Strict No-Live-`agy` Rule (Item 4):** Do **NOT** spawn any live `agy` process or run `agy login` / `agy acp --login` in tests, scripts, or verification! Any live interactive `agy` smoke test is strictly a manual post-FIFO step run only on Adit's explicit go (`deferred = PASS`).
-- **Item 7 (`OQ-2` — `blocked-on-owner (default off/safe until answered)`):** Stripping `claude-*` from `agy`'s advertised model choices vs Decision `7` is an open owner question (`PLAN.md` `OQ-2`). Implement a config flag `hide_third_party_agy_models` (persisted via `settings_store` / `provider_env`) defaulting **safe/hidden (`true`: `claude-*` excluded from `agy` selection until Adit answers `OQ-2`)** rather than hardcoding an unchangeable rule.
-- **Item 7 (`OQ-5` — `blocked-on-owner (default off/safe until answered)`):** `authMode` (`cli_login` vs `api_key`) MUST come from `WP-12`'s visible T3 settings (`settings_store.rs` / `provider_env.rs`), with `NOUS_AGY_AUTH_MODE` honored ONLY as an explicit badged env override (empty/whitespace ignored per Dissent Mitigation 1), defaulting safely to `cli_login` (`oauth-personal`) until Adit confirms `OQ-5`.
+- **Item 7 (`OQ-2` — `blocked-on-owner (default off/safe until answered)`):** Showing `claude-*` badged `"third-party via agy"` (non-default/non-fallback, and whether explicit operator pick stays allowed under Decision `7`) vs hiding them completely from `agy`'s `configOptions` is an open owner question (`PLAN.md` `OQ-2`). Implement `hide_third_party_agy_models` (persisted via `settings_store` / `provider_env`) defaulting **safe/hidden (`true`: `claude-*` hidden until Adit answers `OQ-2`)** rather than hardcoding an unchangeable rule.
+- **Item 7 (`OQ-5` — `blocked-on-owner (default off/safe until answered)`):** `authMode` (`cli_login` vs `api_key`) and `useOsKeychain` MUST come from `WP-12`'s visible T3 settings (`settings_store.rs` / `provider_env.rs`), with `NOUS_AGY_AUTH_MODE` honored ONLY as an explicit badged env override (empty/whitespace ignored per Dissent Mitigation 1). `useOsKeychain = false` allows non-empty `env` or native CLI login ONLY (never plaintext keyfiles per Decision `3`), and headless Linux without Secret Service fails closed (`keyring_unavailable`). Safe default stays `cli_login` (`oauth-personal`) until Adit confirms `OQ-5`.
 - **Item 11b:** Assert `AgyDriver::spawn_args()` equals `&["acp"]` and contains zero `"login"` / `"--login"` args.
 
 ---
@@ -37,7 +37,7 @@ Read `AGENTS.md`, `SUBAGENTS.md`, [`PLAN.md`](./PLAN.md) (§4, §5, §7.2, `Open
 
 1. **Dynamic `configOptions` Negotiation (`src-tauri/src/acp/harnesses/agy.rs`):**
    - Implement `post_create_session` parsing `session/new` / `session/load` `configOptions` (`model`, `mode`, `thought_level`) matching `src/lib/__fixtures__/acp-wire/agy-init-new.jsonl`.
-   - Apply `hide_third_party_agy_models` policy (`OQ-2` safe default `true`): filter any option/choice whose `value` or `modelId` starts with `claude-` (case-insensitive) when enabled, and validate `accept_model` safely without hardcoding unlisted models (Decision `7`).
+   - Apply `hide_third_party_agy_models` policy (`OQ-2` safe default `true`): hide `claude-*` (case-insensitive) when `true`, or surface them badged `"third-party via agy"` (never selected as default/fallback) when `false`; validate `accept_model` safely without hardcoding unlisted models (Decision `7`).
    - Return `PostCreateSessionOutcome { advertised_models, config_options, clear_selected_model }` cleanly so `WP-06a`'s `acp_set_option` works identically for `agy`.
 2. **Visible Auth Mode + Non-Empty Env Override (`harnesses/agy.rs`, `provider_env.rs`):**
    - Return `api_key_env() -> Some("GEMINI_API_KEY")`.
