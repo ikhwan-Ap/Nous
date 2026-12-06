@@ -1,363 +1,301 @@
-# Nous Desktop & ACP Control Plane — Carbon Master Implementation Plan
+# Nous Desktop & ACP Control Plane — Carbon Master Implementation Plan (v2)
 
+- **Plan Version:** `v2.0` (`2026-12-07`, Asia/Jakarta WIB)
 - **Author:** Gemini / Carbon (`agy` Orchestrator — Lead Architect)
-- **Audited Base Branch & SHA:** `cursor/tauri-host-run-8247` at `882595bb84342783b10669831c786752805c160a` (PR #17; verify current remote HEAD before starting any WP because active `agy`/desktop commits are in flight)
-- **Active Gemini Implementation Branch:** `gemini/agy-harness` (branched from `cursor/tauri-host-run-8247`)
-- **Active Cursor Implementation Branch:** `cursor/tauri-host-run-8247`
+- **Verified Codebase Base:** Local commit `63d332509441c70ee41f7f115eb3cd2819deac67` (`63d3325`) on branch `gemini/agy-harness` (`WP-01` DONE; `origin/cursor/tauri-host-run-8247` sits at `044d98d51a78a8723e00e628c059f3614e258531`)
+- **Shared Integration Branch:** `integration/nous-desktop` (created at `63d3325` during Sync Gate A; every reviewed-green WP merges here incrementally)
+- **Active Implementation Branches:** `gemini/agy-harness` (`Gemini` code WPs) and `cursor/tauri-host-run-8247` (`Cursor` harness/UI WPs), each fast-forwarded from `integration/nous-desktop` before starting a WP
+- **Pinned External T3 Reference:** `github.com/pingdotgg/t3code` at commit `734ca3feeb356a3525439d52c8890bd5cee7f3b7` (cited strictly as `t3code@734ca3f:<path>`)
 - **Companion Deliverables:**
-  - [`SCHEDULE.md`](./SCHEDULE.md) — Autonomous monitoring cadence, Carbon busy-check protocol, and owner escalation rules
-  - [`REPORT-TEMPLATE.md`](./REPORT-TEMPLATE.md) — Visual Mermaid work-graph progress report & proof ledger format
-  - [`WP-01.md`](./WP-01.md)–[`WP-11.md`](./WP-11.md) — Ordered single-run Work Packages with strict ownership headers and verifiable gates
+  - [`SCHEDULE.md`](./SCHEDULE.md) — Strict single-`agy` FIFO queue, Sync Gate A push/FF protocol, incremental merge cadence, and owner escalation rules
+  - [`REPORT-TEMPLATE.md`](./REPORT-TEMPLATE.md) — Live 18-node Mermaid work-graph report, review ledger, and subscription/calibration meter
+  - [`WP-01.md`](./WP-01.md)–[`WP-18.md`](./WP-18.md) — Ordered single-run Work Packages with strict ownership headers and verifiable gates
 
 ---
 
-## Owner intent (decomposition)
+## v2 Changelog (vs Plan v1 at `45a751a`)
 
-### Verbatim Owner Messages (Adit)
+| What Changed in v2 | Randomx Review Item / Owner Decision Addressed |
+|---|---|
+| Added early single-commit `WP-02` amending DoD `2.3`, PRD `2.2`, `README.md`, `AGENTS.md`, `NOUS_TAURI_HOST_ADAPTER_V1.md`, `acp-activity.ts`, and confinement guard tests *before* any dependent code WP (`WP-03`..`WP-18`). | Randomx `#1` (CRITICAL), `#2` (HIGH), `#7` (MED); Decisions `A`, `B`, `C`, `1`–`9`; Owner Req `1` |
+| Re-based all source citations onto `WP-01` DONE @ `63d3325`, replaced all line-number references with symbol citations (`fn`/`struct`/`const`/`type`/`test`), and pinned external T3 references to `t3code@734ca3f:<path>` with vendored design notes. | Randomx `#3` (HIGH), `#6` (MED); Owner Req `0` |
+| Replaced end-of-program big-bang merge with incremental per-WP merges onto `integration/nous-desktop`; Sync Gate A now requires pushing local `63d3325` to GitHub (`owner` / cloud agent) and fast-forwarding `cursor/tauri-host-run-8247` before any downstream dispatch. | Owner Req `2`, `10` |
+| Enforced strict **`agy` FIFO (`MAX_AGY_PROCESSES = 1`, ever)**: serialized all Gemini WPs (`WP-02` → `WP-03` → `WP-04` → `WP-05` → `WP-06` → `WP-09` → `WP-10` → `WP-11` → `WP-12` → `WP-18`), removed parallel review chat spawning, placed Cursor reviews into the same FIFO queue behind the active Gemini turn, banned `agy login`, and halted immediately on `auth_required`. | Randomx `#4` (HIGH); Owner Req `3` |
+| Eliminated file-ownership collisions using the new `src-tauri/src/acp/commands/<feature>.rs` drop-in hook (`build.rs` `discover_acp_command_modules`), extracted provider child env logic to `src-tauri/src/acp/provider_env.rs` (keeping `harnesses/*.rs` untouched in `WP-12`), chained `WP-12` after `WP-11`, and gave `k2-adapter-config.ts` a single owner (`WP-11`). | Randomx `#5` (MED); Owner Req `5` |
+| Fixed DAG dependency gaps (`WP-17` depends on `WP-06`+`WP-07`; `WP-11` depends on `WP-05`+`WP-06`+`WP-07`+`WP-10`), added `scripts/evals` to `package.json` `"test"` globs (`WP-11`), documented `candidate-receipt-persistence.test.ts` frozen-column update (`WP-10`) and 4-kind `k2-adapter-config.test.ts` update (`WP-11`), removed the leftover aborted mid-sentence self-correction prose from the pilot WP, and replaced line-numbered README citations with section symbols. | Randomx `#6` (MED); Owner Req `6` |
+| Added new WPs: `WP-03` (`AcpRuntime` vs `HostControlAdapter` decision & separation guard), `WP-05` (Grok `_x.ai/*` extensions, `xai.api_key` vs `cached_token`, drop `--always-approve`, ACP v2 `messageId`), `WP-08` (Cursor real-turn Tauri ACP smoke on cheapest advertised model before UI WPs), `WP-09` (non-breaking rebrand aliasing `nous://`, `nous_events`, `NOUS_*`, `X-Nous-Session`), `WP-12` (Rust OS keychain + T3 settings backend + visible/recorded fallback), and `WP-16` (T3-style Settings UI). | Randomx `#7` (MED), `#8` (LOW); Decisions `A`, `B`, `1`–`8`, `10`; Owner Req `4`, `7`, `9` |
+| Fixed `path_in_workspace` & `permission_result` (`WP-04`): canonicalize workspace/targets, block symlinks/junctions/`..`/UNC/cross-drive escapes, allow valid Windows drive-letter paths inside `cwd`, prompt the user interactively for pathless commands, and drop Grok `--always-approve` (`WP-05`). | Randomx `#2` (HIGH); Decisions `B`, `5`, `6`; Owner Req `8` |
+
+---
+
+## 1. Owner Intent, Ratified Decisions & 4-Actor Operating Model
+
+### 1.1 Verbatim Owner Messages & Decoded Intent (Adit)
 
 > **Adit message 1:** "Dah gw approved lu kexnya butuh schedule deh jalanin deh schedule buat ngerjain ini sampe beres beneran thinking jalan itu tauri bener bener gw pengin jalan semua dimana lu tanya gke carbon aja kalau ini gimana bagusnyabbuat plannya gmna pengerjaannya gimana apa perlu audit dulu nggak dan pengerjaan rapinya gimana dari sisi skill gimana skrng superpower apa udah harus gari karphatiy aja biar bagus dan rapi ini tanya intinya gw btuh plannya carbon nentuin arahnya buat k3 atau k2 yang d bilang gak bisa silahkan bisa d uji coba pake model masing masing gpakenmodel terkecil biar jadi probabilitas aja dulu jangan maksa pake subscribtion uji coba malah nanti ke blockir intinya uji coba pake acp dulu aja isitu tapi siapin konfigurasi buat byoknya lalu gw btuh juga jelas thinkingnya ngapain buka apa aja diffnya apaa itu kan ada smua ada shanya juga disitu ini tasknya panjang kasih carbon langsung aja tapi cek dulu dia gawe nggak kalau dia kerja ya BKIN kex chat baru sambil mantap dan schedule harus ada konsepnya gini lu tuh aggregator gak usah kerja fokus lu cuman 1. Fokus ngsh tau ke si carbon buat nyelesein ini bkin plan implementasi sama dia kerjain pake orchestration di pimpin carbon 2.lu juga cuman nyuruh cursor ngerjain plannya yang dari carbon di pecah satu implementasi cursor doang dan ui ux di terapin 3.plan utama aplikasi cuman boleh sama carbon orchestration agy aja dia model kuat 4.gw mantau dan mutusin hasil yang Lu kerjain lu report bagus nggaknya 5.schedular harus ada buat mantau ini gw akan istirahat besok gw cek ..."
 
 > **Adit message 2:** "Baca lagi bro cursor implementasi cursor agy ttp di pegang Gemini. Plan utama Gemini. Cursor selesain cursor doang. Agy sama Gemini bngerjain juga code review dari cursor juga Gemini plan hasil cursor pengecekan Gemini agy Gemini carbon juga dengan orchestration ngerjainnya lalu report hasil grafik kerjaan apa aja harus terarah apa aja dan harus pake schedule bahkan prompt gw ini banyak lu gak Nerima semua kan dua prompt ini mending lu kasih agy deh dua ini biar di pecah dan makd gw apaan jadi lu tau"
 
-### Phrase-by-Phrase Linguistic & Technical Decoding
-
-| Verbatim Casual Indonesian Phrase (with typo gloss) | Decoded Engineering & Operational Requirement |
+| Owner Intent Clause | Plan v2 Implementation |
 |---|---|
-| *"Dah gw approved lu kexnya [kayaknya] butuh schedule deh jalanin deh schedule buat ngerjain ini sampe beres beneran"* | Direction is approved by PM (Adit). Execution must not depend on manual nudges; a recurring monitoring schedule must drive the work continuously through genuine end-to-end completion while Adit rests overnight. |
-| *"thinking jalan itu tauri bener bener gw pengin jalan semua"* | The Tauri desktop application must run genuinely end-to-end (no stubbed panes or disconnected composers), with live agent thinking/reasoning visibly streaming alongside every real harness capability. |
-| *"tanya gke [ke] carbon aja kalau ini gimana bagusnyabbuat [bagusnya buat] plannya gmna pengerjaannya gimana apa perlu audit dulu nggak"* | Delegate master architectural planning to Carbon (Gemini Orchestrator on `agy`) to decide plan structure, execution order, and whether a standalone formal audit phase is needed first. |
-| *"pengerjaan rapinya gimana dari sisi skill gimana skrng superpower apa udah harus gari [ganti/dari] karphatiy [Karpathy] aja biar bagus dan rapi"* | Evaluate engineering discipline: whether to keep `obra/superpowers` (`docs/superpowers/specs/2026-08-21-checkpoint-wave-execution-design.md`, `.claude/skills/nous-lifecycle/SKILL.md:54`) or adopt Andrej Karpathy's coding guidelines so Cursor and Gemini produce surgical, clean, minimal diffs. |
-| *"nentuin arahnya buat k3 atau k2 yang d bilang gak bisa silahkan bisa d uji coba pake model masing masing gpakenmodel [pake model] terkecil biar jadi probabilitas aja dulu jangan maksa pake subscribtion uji coba malah nanti ke blockir intinya uji coba pake acp dulu aja isitu [disitu] tapi siapin konfigurasi buat byoknya"* | Define the K2/K3 direction (`Jev` / TypeSafe System One seam): anything previously claimed "cannot be done" (automated structured K2 classification, confidence/probability output, K3 relation shortlisting) must be empirically tested over ACP using each harness's **smallest/cheapest model**, treating outputs strictly as **calibrated probabilities first** (triage & abstention signals, never unchecked authority). Protect subscription logins against bans/blocks (low volume, serialized, strict pacing, zero hammering), while preparing a **BYOK (Bring Your Own Key)** configuration design for later cutover (`xAI`, `Cursor`, `Google/Gemini`, `Jev`). |
-| *"jelas thinkingnya ngapain buka apa aja diffnya apaa itu kan ada smua ada shanya juga disitu"* | Tauri Agent Desk operator visibility must rival `.t3code-ref/`: clearly show live thinking, active step, opened/read files, edited files with inspectable diffs, and Git commit SHAs—while strictly honoring Nous's durable raw-data prohibition in PostgreSQL (`AGENTS.md` Rule 7). |
-| *"cek dulu dia gawe [kerja] nggak kalau dia kerja ya BKIN kex [kayak] chat baru sambil mantap [mantau]"* | Before messaging Carbon (`agy`), the outer aggregator must check if Carbon's existing session is busy (`working`); if busy, spin up a new `agy` chat/session rather than blocking or colliding while continuing to monitor. |
-| *"lu tuh aggregator gak usah kerja fokus lu cuman 1..5"* + Message 2 (*"cursor implementasi cursor agy ttp di pegang Gemini. Plan utama Gemini. Cursor selesain cursor doang. Agy sama Gemini bngerjain juga code review dari cursor juga Gemini ... report hasil grafik kerjaan apa aja harus terarah"*) | Enforces a **strict 4-actor operating model** with zero ambiguity about branch, implementation, and review ownership (table below). |
+| *End-to-end working Tauri desktop + visible thinking + opened files + diffs + commit SHAs* | Unified `WorkPage` + T3 sidebar (`WP-13`), live thinking timer + grouped reads + 5-state tool/plan cards (`WP-14`), transient Git Diff Drawer + `baseSha`/`headSha` tracker (`WP-15`), `Recorded in Nous` deep links (`WP-17`), and live windowed Tauri E2E smoke (`WP-18`). |
+| *Karpathy coding discipline over heavy in-WP ceremony* | Macro coordination follows `SUBAGENTS.md`; micro WP execution follows the **Karpathy-for-Nous 10-Rule Execution Card** (§5). |
+| *Empirical K2/K3 test with smallest models as calibrated probabilities + BYOK ready* | `WP-10` adds deterministic prefilter, labeled calibration set, `CalibratedProbability` 3-band triage, and candidate receipt schema; `WP-11` tests `fake-ACP`, `cursor-agent`, `grok`, and FIFO-guarded `agy` `gemini-4-hydrogen`; `WP-12`/`WP-16` add OS keychain BYOK + T3 settings toggles. |
+| *Strict FIFO coordination for `agy` (updated per Randomx `#4` + Owner Req `3`)* | Supersedes v1's concurrent `agy` review chat: **only ONE `agy` process may ever run at a time**. The Aggregator queues Cursor reviews and Gemini implementation turns in one FIFO queue (`SCHEDULE.md`). |
 
-### Strict 4-Actor Role Split
+### 1.2 Ratified Owner Decisions (`A`–`C`, `1`–`10` — Final, Not Re-Decided)
+
+All owner answers in `.carbon-inputs/adit-decisions.md` are **applied unconditionally** across `WP-02`–`WP-18` (any non-binding architectural risk notes appear solely in `## Carbon dissent (non-binding)` at the end of this document):
+
+- **Decision A (BYOK & Model Choice):** Nous is caller of record for its own K2/Jev semantic lane (`B1`), may store provider keys in the **OS keychain** (never plaintext keyfiles; UI/APIs expose only a `configured` boolean + source indicator), and may choose models from declared/advertised lists through one confined module (`k2-model-selection.ts`). Amend DoD `D10`/`B1`, PRD `R15`, and add confinement guards in `WP-02`.
+- **Decision B (Host-Owned Workspace Permissions):** Auto-allow inside the canonicalized workspace folder (when workspace auto-allow toggle is enabled), deny outside/escapes; the Rust/Tauri ACP client decides (never Nous core, MCP, or TypeScript services). Never store raw permission requests (paths, commands, titles, `rawInput`, `optionId`) in `nous_events`—record bounded facts (`permission_decided`) only (`WP-02`, `WP-04`).
+- **Decision C (`Jev` / K2 Architecture):** `Jev` is an LLM lane in the K2/K3 slot behind `K2SemanticAdapter` paired with a **deterministic prefilter** and a **versioned metadata-only labeled calibration set** (`WP-10`).
+- **Decision 1 (Visible/Recorded Provider Fallback):** Automatic fallback between declared providers **IS allowed** and controlled by a visible toggle (default explicit/off until enabled; visible + recorded via `provider_fallback` bounded event and receipt metadata—never silent failover; `WP-02`, `WP-12`, `WP-16`, `WP-17`).
+- **Decision 2 (Precedence):** Process **environment variable wins over OS keychain** (`WP-12`, `WP-16`).
+- **Decision 3 (Headless Linux):** When no OS keyring / Secret Service D-Bus session is available, **env only—no plaintext keyfile fallback** (`WP-12`).
+- **Decision 4 (Keychain Owner):** **Rust (Tauri host) owns OS keychain access** via native OS backends (no `providers.secrets.json` plaintext file); Node/TS workers read secrets via env override or confined host-mediated `CredentialReader` seam without writing secret files (`WP-12`).
+- **Decision 5 (Pathless Shell Commands):** Commands/requests without a resolvable workspace path **ask the user** via non-blocking interactive permission prompt (`permission_pending`, `WP-04`, `WP-15`).
+- **Decision 6 (Grok Approval Parity):** Remove `--always-approve` from `GrokDriver` (`WP-05`) and `k2-grok-stand-in.ts` (`WP-11`); Grok follows the exact same permission policy (`WP-04`).
+- **Decision 7 (Model Catalog):** Model lists come strictly from what each harness advertises (`session/new` / `session/load` `configOptions` and `availableModels`)—zero live network discovery (`WP-06`, `WP-07`, `WP-14`, `WP-16`).
+- **Decision 8 (Optional Harness Keys + Native CLI Login Parity):** Harness keys (`XAI_API_KEY`, `CURSOR_API_KEY`, `GEMINI_API_KEY`) may optionally live in the OS keychain while existing CLI logins (`grok login`, `cursor-agent login`, `agy acp`) continue working uninterrupted (`WP-05`, `WP-06`, `WP-07`, `WP-12`, `WP-16`).
+- **Decision 9 (DoD Restructuring):** Add `H0-ACP` section and `B1`/`H0-ACP` status rows to `NOUS_DEFINITION_OF_DONE.md` and fix chronological DoD changelog ordering while keeping all `acceptance-harness-guard.test.ts` required strings intact (`WP-02`).
+- **Decision 10 (T3-Style Settings & Toggles):** Expose every owner-decided toggle (provider `enabled`, `binaryPath`, `launchArgs`, `apiKey` literal vs env-ref with value source `env` / `keychain` / `cli_login` and env-wins badge, advertised models, workspace auto-allow + ask-for-pathless switches, auto-fallback toggle, global vs project scope inheritance, and diagnostics) modeled on `t3code@734ca3f` (`WP-12` Rust backend, `WP-16` Cursor UI).
+
+### 1.3 Strict 4-Actor Role Split
 
 | Actor | Owns | Explicitly Forbidden |
 |---|---|---|
-| **1. Adit (Owner / PM Authority)** | Approves master direction, inspects morning/checkpoint visual graph reports, resolves Tier C / escalation decisions, authorizes final PR #17 merge & release. | Day-to-day manual babysitting of every WP. |
-| **2. Outer Aggregator / Scheduler** | Runs the monitoring schedule (`SCHEDULE.md`), checks Carbon busy state (`idle` vs `working`), dispatches one WP at a time, routes Cursor diffs to Gemini for code review, compiles visual Mermaid graph reports (`REPORT-TEMPLATE.md`) for Adit. | Writing product code directly, inventing architectural scope, bypassing Gemini review, or accepting unreviewed diffs. |
-| **3. Gemini / Carbon (`agy` Orchestrator)** | **Sole author of the Main Plan** (`docs/carbon-plan/*`); implements the **`agy` (Antigravity) harness**, shared ACP core split, K2/K3 calibrated-probability + small-model ACP pilot, BYOK backend, and final convergence on branch `gemini/agy-harness` (using multi-agent orchestration); **code-reviews and gates every Cursor WP result** against this plan. | Letting Cursor edit `harnesses/agy.rs` or K2/K3 core policy; claiming done without live/DB proof. |
-| **4. Cursor Coding Agent** | Implements **ONLY** Cursor CLI (`cursor-agent acp`) harness packages and Cursor-assigned UI/UX packages (`WP-03`, `WP-04`, `WP-05`, `WP-06`, `WP-10`) on branch `cursor/tauri-host-run-8247`, strictly one WP per run following Karpathy rules. | Editing `agy` harness code, modifying K2/K3 semantic contracts, creating its own master plan, bypassing Gemini code review, or running `git push` / merging independently. |
+| **1. Adit (Owner / PM Authority)** | Pushes Sync Gate A (`63d3325`) when needed (if local box lacks GitHub auth), monitors `REPORT-TEMPLATE.md` digests, handles expired CLI logins (`auth_required`), approves final PR #17 merge from `integration/nous-desktop`. | Day-to-day WP orchestration. |
+| **2. Outer Aggregator / Scheduler** | Enforces the **single-`agy` FIFO queue** (`MAX_AGY_PROCESSES = 1`), dispatches Cursor WPs and Gemini WPs in DAG order, merges each passed WP into `integration/nous-desktop`, compiles `REPORT-TEMPLATE.md`, escalates `auth_required` / `429` immediately. | Writing application code directly, launching concurrent `agy` processes, skipping Gemini review of Cursor WPs. |
+| **3. Gemini / Carbon (`agy` Orchestrator)** | Sole author of `docs/carbon-plan/*`; implements all Rust core, docs/guards, Grok, `agy`, rebrand aliasing, K2/K3, and Keychain/Settings backend WPs (`WP-01`..`WP-06`, `WP-09`..`WP-12`, `WP-18`) on `gemini/agy-harness` / `integration/nous-desktop`; code-reviews every Cursor WP (`WP-07`, `WP-08`, `WP-13`..`WP-17`) serially in the same single `agy` queue. | Launching parallel `agy` chats/probes, letting Cursor edit Rust core/`agy.rs`/`grok.rs`/K2 core, invoking `agy login`. |
+| **4. Cursor Coding Agent** | Implements ONLY `cursor-agent` driver/smoke (`WP-07`, `WP-08`) and React UI/diff/settings UX packages (`WP-13`..`WP-17`) on `cursor/tauri-host-run-8247` using Karpathy rules. | Editing `harnesses/agy.rs`, `harnesses/grok.rs`, `keychain.rs`, `provider_env.rs`, `architecture/src/lib/knowledge/*`, or merging/pushing independently. |
 
 ---
 
-## 1. Grounded Repository Audit (`882595b`) & Verdict on Formal Audit Phase
+## 2. Grounded Codebase Audit at `63d332509441c70ee41f7f115eb3cd2819deac67`
 
-### 1.1 Ground-Truth Findings from Live Source & `.t3code-ref/`
+### 2.1 Closed by `WP-01` (`63d3325`)
 
-Audited at `cursor/tauri-host-run-8247` (`882595bb84342783b10669831c786752805c160a`) across Tauri host (`src-tauri/`), React UI (`src/`), TypeScript server/knowledge core (`architecture/`), skills (`.claude/skills/`), and the T3 Code reference (`.t3code-ref/`):
+`WP-01` completed the foundational ACP split and stabilization at local commit `63d3325` (`gemini/agy-harness`):
+- **Modular ACP Runtime & Drop-in Command Hook:** Replaced monolithic `acp.rs` with `src-tauri/src/acp/mod.rs` (`AcpRuntime`, `ThreadSnapshot`, `HarnessCard`, `ModelState`, `ConfigOptionDto`, `reap_child`, `AcpRuntime::shutdown`), `src-tauri/src/acp/protocol.rs` (`normalize_workspace_path`, `relative_location`, `classify_tool_category`, `tool_diff`, `tool_sha`), `src-tauri/src/acp/stderr_ring.rs` (`StderrRing`, `sanitize_stderr_excerpt`, `MAX_STDERR_BYTES`), `src-tauri/src/acp/harnesses/{mod,agy,cursor,grok}.rs` (`HarnessDriver`, `ALL_HARNESSES`, `driver_named`), and the zero-conflict `src-tauri/src/acp/commands/mod.rs` + `src-tauri/build.rs` (`discover_acp_command_modules`, `write_generated_commands`, `inject_capability_permissions`) drop-in registration mechanism.
+- **Process Reap & Types:** `main` (`src-tauri/src/bin/nous-host.rs`) now invokes `acp.shutdown(remaining)` on `tauri::RunEvent::Exit`; `src/lib/acp-types.ts` defines `AgentThreadSnapshotV2`, `AcpConfigOption`, `AcpPermissionPendingPayload`, and `AcpUpdatePayload`; `src/lib/__fixtures__/acp-wire/` stores sanitized `agy-init-new.jsonl`, `cursor-init-new.jsonl`, and placeholder `grok-init-new.jsonl` (noting `grok` binary was absent on this host at capture time).
 
-1. **Dual Parallel Host Subsystems in Rust (`src-tauri/src/bin/nous-host.rs`)**:
-   - `nous-host.rs:53-57, 405-415, 441-457` wires two distinct runtimes: `HostState` (`PtyTransport` + `Supervisor` implementing `nous_local_host/v1` per [`NOUS_TAURI_HOST_ADAPTER_V1.md`](../plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md), whose module doc at `nous-host.rs:7-18` notes K5 delivery and canonical pane binding remain unwired) and `AcpRuntime` (`src-tauri/src/acp.rs:302-328`), which drives `grok agent --always-approve stdio`, `cursor-agent acp`, and `agy acp` via nine Tauri commands (`acp_status`, `acp_open`, `acp_prompt`, `acp_interrupt`, `acp_resume`, `acp_catalog`, `acp_select`, `acp_model`, `acp_threads` registered in `src-tauri/build.rs:8-29` and `src-tauri/capabilities/operator.json:8-25`).
-   - `AcpRuntime` (`acp.rs:1-1313`) is currently a single 1,313-line file containing all three harnesses (`grok-build`, `cursor-agent`, `agy`), stdio JSON-RPC framing, permission heuristics, and thread state. Editing `agy` and `cursor-agent` in parallel on this monolith guarantees merge conflicts (`SUBAGENTS.md` §3).
+### 2.2 Remaining Symbol-Level Gaps Addressed in v2 (`WP-02`–`WP-18`)
 
-2. **Defect — Split-Brain Dual Composer & Cramped Viewport (`src/pages/WorkPage.tsx`, `src/components/workspace/AgentDesk.tsx`)**:
-   - `WorkPage.tsx:467-476` mounts `<AgentDesk />` as a secondary upper card (`max-h-64` = 256px scrollable region at `AgentDesk.tsx:281`), while `WorkPage.tsx:517-624` simultaneously mounts a second floating `Work composer` and `<HostSessionPane />` below it. In Tauri, the operator sees two competing composers, and the bottom legacy pane surfaces `HOST_NOT_CONNECTED` / `NOT_ADMITTED` refusals even while the ACP desk works.
-
-3. **Defect — Workspace-Contained Absolute File Paths Are Silently Dropped (`src-tauri/src/acp.rs:1182-1197`, `src/lib/acp-desk.ts:135`, `src/lib/acp-replay.ts:79`)**:
-   - `relative_location()` (`acp.rs:1190`) rejects every path where `path.starts_with('/')`, whereas `path_in_workspace()` (`acp.rs:1246`) permits absolute paths under `cwd`. Real `cursor-agent acp` and `agy acp` emit absolute workspace paths in `locations[0].path` and `rawInput.path`. The frontend mirrors this drop (`acp-desk.ts:135`). As a result, **opened and edited files from live Cursor and Antigravity turns vanish from both `AgentDesk` and durable `file_changed` Nous events**.
-
-4. **Defect — Unreaped ACP Child Processes & Unbounded Stderr Buffer (`src-tauri/src/bin/nous-host.rs:464-477`, `src-tauri/src/acp.rs:658-662, 793-795, 819-821`)**:
-   - `tauri::RunEvent::Exit` (`nous-host.rs:464-477`) calls `transport.shutdown(SHUTDOWN_DEADLINE)` for `PtyTransport` only; it never shuts down or reaps `AcpRuntime`'s active CLI child. Likewise `select()` (`acp.rs:794`) and `fail()` (`acp.rs:820`) call `child.kill()` without `wait()`, leaking zombie processes. Stderr (`acp.rs:658-662`) calls `read_to_end(&mut sink)` into an unbounded `Vec<u8>`. Compare `.t3code-ref/packages/provider-acp/src/server/AcpSessionRuntime.ts` & `stderr.ts` (bounded ring + secret sanitization).
-
-5. **Defect — Thread Harness Overwrite & Non-Persistent Thread Sidebar (`src-tauri/src/acp.rs:269-280, 358-375`)**:
-   - `struct Thread` (`acp.rs:269-280`) stores no `harness` field. `AcpRuntime::threads()` (`acp.rs:367`) populates `harness: meta.harness.clone()` on every snapshot, relabeling previously opened Grok threads as Cursor or Antigravity whenever the user switches the picker. Threads exist only in Rust RAM and disappear on app restart, severing `acp_resume` (`session/load`) across restarts and breaking `permissions: []` (`acp-desk.ts:207`).
-
-6. **Defect — Shell Commands Auto-Allowed by Default in `permission_result` (`src-tauri/src/acp.rs:89-91, 1199-1234`)**:
-   - `permission_result()` (`acp.rs:1200`) evaluates `permission_path(params).map(|path| path_in_workspace(&path, cwd)).unwrap_or(true)`. Any ACP `session/request_permission` without a file `path`—such as terminal/shell commands supplying only `rawInput.command`—defaults to `true` (auto-allow) inside the stdout reader thread! Meanwhile `grok-build` passes `--always-approve` (`acp.rs:90`). There is zero interactive Approve/Decline click gate like `.t3code-ref/apps/web/src/components/chat/ComposerPendingApprovalActions.tsx`.
-
-7. **Defect — Broken Mid-Session Model Switching & Static Harness Options (`src-tauri/src/acp.rs:104-122, 423-445, 807-813`, `src/components/workspace/AgentDesk.tsx:253-273`)**:
-   - `set_model()` (`acp.rs:807-813`) mutates `meta.model` without sending `session/set_config_option` to open sessions. Dynamic `configOptions` advertised by `agy acp` and `cursor-agent acp` on `session/new` and `session/load` are ignored (`acp.rs:407-414` discards everything except `sessionId`; compare `.t3code-ref/packages/provider-acp/src/server/sessionConfig.ts:67-163`), and `AgentDesk.tsx:271-273` hardcodes `"Model: provider default"` for Cursor. Additionally, `choose_auth_method()` (`acp.rs:47-55`) always prefers `oauth-personal` over `gemini-api-key` even when a user supplies a Gemini API key.
-
-8. **Defect — Missing T3-Grade Operator Transparency (Live Thinking Timer, Grouped Opened Files, Transient Diffs, Commit SHAs)**:
-   - Compare `AgentDesk.tsx:281-339` against `.t3code-ref/`:
-     - **Thinking:** T3 (`session-logic.ts:431-436`, `AgentElapsed.tsx`) shows streaming reasoning status and elapsed duration; Nous renders a static `<details><summary>Thought</summary>` with no timer or active preview.
-     - **Opened vs Edited Files:** T3 (`session-logic.ts:21`, `formatReadToolLabel`) distinguishes read/search file access from file writes and tracks 5 tool lifecycle states (`inProgress`, `completed`, `failed`, `declined`, `stopped`). Nous lumps all `locations` into one flat `files` list.
-     - **Diffs & Commit SHAs:** T3 (`DiffPanel.tsx`, `DiffStatLabel.tsx`) provides per-file unified diff inspection, `+`/`-` line counts, and commit visibility. Nous Desktop shows **zero diffs** and tracks **zero Git commit SHAs**, even though `docs/t3-comparison.md:28-29` allows transient bytes in the local window while keeping PostgreSQL strictly bounded (`acp-activity.ts:36-39`).
-
-9. **Defect — Unwired K5 Context Pickup & K2/K3 Calibration Gaps (`architecture/src/server.ts:550-608`, `architecture/src/lib/knowledge/`)**:
-   - `server.ts:550-601` already exposes `composeMandatoryTaskProjection` + `routeNativeStartContext` (`/api/host-control/admission/start-context`), and `AcpRuntime::open` already obtains an admitted `executionId` via `start_session` (`acp.rs:384`), yet `acp.rs` never fetches or delivers the K5 task context floor to the harness.
-   - In K2/K3: all 47 SQL migrations (`architecture/db/migrations/` ending at `2026-09-16_compiled_context_cache_v2.sql`) and **16** deterministic worker lanes (`architecture/src/cli/lifecycle-worker.ts:128-150`, including `knowledge_publication` at line 53) are live in source. However: `result-validation.ts:171-175` rejects any probability/calibration field as `K2_FIELD_UNKNOWN`; `k2-grok-stand-in.ts` supports only `grok` (not `agy` or `cursor-agent`); `candidate-receipt-persistence.ts:13-19` persists no calibration columns; and `.env.example` documents neither `NOUS_K2_*` nor BYOK configuration. (Note: `README.md:36` and `AGENTS.md` still state 15 lanes and fail-closed `knowledge_publication` expectations—reconcile at `WP-11`.)
-
-### 1.2 Verdict on Whether a Formal Audit Phase Is Needed First
-
-**Decision: No standalone pre-implementation audit WP is required.**
-Carbon has already completed the full codebase, `.t3code-ref/`, ACP, UI, server, migration, and K2/K3 audit above against `882595bb84342783b10669831c786752805c160a`. Creating an extra read-only WP would add idle latency and token spend without discovering new structural facts.
-
-Instead, **`WP-01` (`owner=Gemini`) incorporates a bounded Phase 0 Protocol & Modularization Gate** that performs the only two remaining live prerequisites before parallel Gemini/Cursor coding begins:
-1. **Sanitized Live Wire Schema Capture**: Run a 1-turn non-mutating handshake check (`initialize` + `session/new` keys) against installed CLIs (`agy acp`, `cursor-agent acp`, `grok agent stdio`) to commit redacted JSON-RPC schema fixtures (`src/lib/__fixtures__/acp-wire/`) capturing real `configOptions`, `modes`, and `locations` shapes with zero tokens or user text.
-2. **File-Disjoint ACP Split**: Break `src-tauri/src/acp.rs` into `src-tauri/src/acp/{mod.rs, protocol.rs, stderr_ring.rs, harnesses/{mod.rs, agy.rs, cursor.rs, grok.rs}}` and freeze the v2 snapshot/event types in `src/lib/acp-types.ts`, guaranteeing Gemini (`agy`) and Cursor (`cursor-agent` + UI) never collide on files.
+1. **Doc/Guard Divergence (`WP-02`):** `NOUS_DEFINITION_OF_DONE.md` (`D10`/`B1`) and `NOUS_LIVING_PRD.md` (`R15`) still state provider URLs/keys and direct inference are absent even though `createJevK2Adapter` (`architecture/src/lib/knowledge/k2-jev-adapter.ts`) already executes `fetch(endpoint, ...)` with a Bearer token from `createConfiguredK2Adapter` (`architecture/src/lib/knowledge/k2-adapter-config.ts`). Meanwhile `ACP_HARNESSES` (`architecture/src/lib/integrations/acp-activity.ts`) allows only `['grok-build', 'cursor-agent']` (omitting `'agy'`) and `ACP_ACTIVITIES` / `KEYS` lack `permission_decided` and `provider_fallback` bounded facts.
+2. **Unclarified `HostControlAdapter` vs `AcpRuntime` Seam (`WP-03`):** `createHostControlService` (`architecture/src/lib/integrations/host-control-adapter.ts`) in `architecture/src/server.ts` intentionally omits an outbound `adapter` (`connected: false`, verified by `host-control-registration.test.ts` and `native-admission-registration.test.ts`), while `AcpRuntime` (`src-tauri/src/acp/mod.rs`) runs a Tauri-owned pull model via `LocalAdmissionAuthority` (`src-tauri/src/endpoint.rs`, `src-tauri/src/bridge.rs`). This relationship needs a binding ADR and separation guard before UI unification (`WP-13`).
+3. **Lexical-Only Permission Containment & Auto-Allow Bug (`WP-04`):** In `src-tauri/src/acp/protocol.rs`, `permission_result` calls `permission_path(params).map(|path| path_in_workspace(&path, cwd)).unwrap_or(true)`—auto-allowing pathless commands inside the stdout reader loop—and `path_in_workspace` performs no canonicalization (allowing symlink escape) and rejects Windows drive paths (`raw.as_bytes().get(1) == Some(&b':')`) even inside `cwd`.
+4. **Incomplete Grok Driver & ACP v2 `messageId` Support (`WP-05`):** `GrokDriver::spawn_args` (`src-tauri/src/acp/harnesses/grok.rs`) hardcodes `["agent", "--always-approve", "stdio"]`, bypassing host permission controls (violating Decision 6), and `protocol.rs` `on_line` discards `_x.ai/*` notifications (`_x.ai/session/prompt_complete`, `_x.ai/sessions/changed`, `_x.ai/queue/changed`), `state_update`, and ACP v2 `messageId` stream/echo correlation.
+5. **Minimal `AgyDriver` & `CursorDriver` Parity + Unproven Live Cursor Turn (`WP-06`, `WP-07`, `WP-08`):** `AgyDriver` (`src-tauri/src/acp/harnesses/agy.rs`) is still minimal (no `configOptions` filtering of `claude-*`, no `gemini-api-key` preference when configured, no `read_start_context` K5 pickup against `NATIVE_START_CONTEXT_PATH` = `/api/host-control/start-context` in `architecture/src/routes/native-admission-routes.ts`). `CursorDriver` (`src-tauri/src/acp/harnesses/cursor.rs`) lacks `check_signed_in`, `modes` (`agent`/`plan`/`ask`), and `session/load` replay-idle deduplication; no real `cursor-agent` turn has been verified end-to-end through `AcpRuntime`.
+6. **Non-Uniform Rebrand Aliases (`WP-09`):** `nous://`, `nous_events`, `NOUS_*`, and `X-Nous-Session` are verified as active Nous tokens, yet `brand` metadata, HTTP header aliases, pointer/migration compatibility views, and keychain service identifiers need a centralized, non-breaking alias layer without breaking existing `cors-session-header.test.ts` or `acceptance-harness-guard.test.ts` assertions.
+7. **K2/K3 Calibration & Eval Test Glob Gaps (`WP-10`, `WP-11`):** `validateSemanticResult` (`architecture/src/lib/knowledge/result-validation.ts`) rejects probability/calibration metadata; `classifyKnowledgeAdmission` (`architecture/src/lib/knowledge/admission-classification.ts`) lacks calibrated 3-band triage; `KNOWLEDGE_CANDIDATE_RECEIPT_COLUMNS` (`architecture/src/lib/knowledge/candidate-receipt-persistence.ts`) and its frozen test (`candidate-receipt-persistence.test.ts`) have no calibration columns; no deterministic prefilter or labeled calibration fixture exists; `k2-grok-stand-in.ts` uses `--always-approve`; and `package.json` `"test"` script skips `scripts/evals/**/__tests__/*.test.ts`.
+8. **Missing Rust Keychain, `provider_env.rs`, Visible Auto-Fallback & Split-Brain UI (`WP-12`–`WP-17`):** No OS keychain store, `provider_env.rs`, or T3-style settings schema/panels exist yet; `WorkPage` (`src/pages/WorkPage.tsx`) still mounts `<AgentDesk />` above a second `Work composer` and `<HostSessionPane />`; `AgentDesk` (`src/components/workspace/AgentDesk.tsx`) still carries `max-h-64` and `replaceThreads` (`src/lib/acp-desk.ts`) resets `permissions` to `[]` on refresh.
 
 ---
 
-## 2. Phased Implementation Plan & Two-Channel Data Law
+## 3. Two-Channel Data Law, Incremental Integration & Dependency Graph
 
-### 2.1 Architectural Invariant: The Two-Channel Data Law
+### 3.1 The Two-Channel Data Law (Including Decisions B, 1, 5, 10)
 
-Adit explicitly requires T3-grade operator visibility—live thinking, what files the agent opens, actual diffs, and commit SHAs—while preserving Nous's durability guarantee (`AGENTS.md` Rule 7, [`NOUS_TAURI_HOST_ADAPTER_V1.md`](../plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md) §2, [`docs/t3-comparison.md`](../t3-comparison.md)). Both hold simultaneously by strictly isolating the two data channels:
-
-| Property | Channel 1: Transient Operator Window (Rust <-> Tauri WebView IPC) | Channel 2: Durable Nous Lifecycle & Evidence Ledger (`nous_events` in PostgreSQL) |
+| Property | Channel 1: Transient Operator Window (`nous://acp` + IPC) | Channel 2: Durable Nous Ledger (`nous_events` in PostgreSQL) |
 |---|---|---|
-| **Carries** | Live streamed messages, `agent_thought_chunk` reasoning + elapsed ms timer, full tool targets, interactive permission prompts, on-demand local `git diff` hunks, local `git log` / `HEAD` SHA, transient diff stats | Bounded `acp_activity/v1`: `executionId`, `observationId`, `harness`, `activity`, `toolName`, `toolCategory`, workspace-relative `path`, `baseSha` (40-hex), `headSha` (40-hex), `filesChangedCount`, `stepCount`, `byteCount`, `sha256` `digest` |
-| **Retention & Storage** | **RAM only** inside Rust `AcpRuntime` + React state; cleared on `RunEvent::Exit` / thread dispose. Diffs computed on demand from workspace Git (`cwd`). Never written to `localStorage`, logs, or DB. | **PostgreSQL immutable ledger** (`nous_events`) + deterministic worker projections; secret-scanned (`containsBareSecret`) and capped at 10 KiB per event. |
-| **Forbidden Content** | Secret files (`.env*`, `*.pem`, `*.key`, `*credentials*`, `*secret*`) blocked even from diff preview; no API keys cross IPC. | **Zero** raw prompts, chat transcripts, thinking prose, `diff`/`patch` hunks, source code bodies, `stdout`/`stderr`, or API keys (`acp-activity.ts:86-94` fails closed on unknown keys). |
+| **Carries** | Streamed user/agent/thought chunks (`messageId`), elapsed thinking ms, opened vs edited file targets, non-blocking `permission_pending` banners (command/target preview), on-demand Git diff hunks (`acp_file_diff`), `git log` SHAs, settings view-model (`configured` booleans, source badges, env-ref names as written — never literal secrets). | Bounded `acp_activity/v1` events: `executionId`, `observationId`, `harness`, `activity` (`session_started`, `session_resumed`, `tool_completed`, `file_changed`, `plan_updated`, `turn_completed`, `turn_cancelled`, `permission_decided`, `provider_fallback`), closed `toolName`, `toolCategory`, workspace-relative `path`, `baseSha`/`headSha` (40-hex), `filesChangedCount`, `stepCount`, `byteCount`, `decision` (`allowed`\|`denied`), closed `reasonCode`, `toolKind`, `fromHarness`, `toHarness`, `sha256` `digest`. |
+| **Storage & Lifetime** | **RAM / OS Keychain only** (`AcpRuntime` + React state; literal API keys live solely in OS credential store or env). Never written to `localStorage`, PostgreSQL, plaintext files, logs, or Git. | **Immutable PostgreSQL ledger** (`nous_events`) + deterministic projections; `containsBareSecret` scanned; unknown keys rejected fail-closed (`mapAcpActivity`); capped at 10 KiB. |
+| **Forbidden Content** | Secret files (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credentials*`) refused by `git_inspector`; raw literal keys never returned to WebView. | **Zero** raw prompts, transcripts, thinking prose, `diff`/`patch` hunks, source bodies, `stdout`/`stderr`, raw permission requests (paths, commands, titles, `rawInput`, `optionId`), or literal credentials. |
 
-### 2.2 Branch Topology & Convergence Flow
+### 3.2 Incremental Branch Topology (`integration/nous-desktop`)
 
-```mermaid
-flowchart TD
-    Base["cursor/tauri-host-run-8247 @ 882595b (PR #17)"] --> WP01["WP-01 [Gemini]: Split ACP core, path norm, reap, v2 types"]
-    WP01 --> SyncA{{"Sync Gate A: Fast-forward WP-01 -> cursor branch & rebase gemini/agy-harness"}}
+- **No big-bang merge.** `integration/nous-desktop` is the single advancing convergence branch starting at `63d3325` (Sync Gate A).
+- Whenever Gemini completes a WP on `gemini/agy-harness` (green checks) OR Cursor receives an explicit Gemini `PASS` review on `cursor/tauri-host-run-8247`, the Aggregator/Coordinator immediately merges that WP into `integration/nous-desktop` (`--no-ff` or fast-forward) and updates `gemini/agy-harness` and `cursor/tauri-host-run-8247` from `integration/nous-desktop` before starting the next WP.
 
-    SyncA --> GemBranch["Branch: gemini/agy-harness (Owner: Gemini + Orchestration)"]
-    SyncA --> CurBranch["Branch: cursor/tauri-host-run-8247 (Owner: Cursor)"]
-
-    subgraph GeminiLane["Gemini / Carbon Lane (gemini/agy-harness)"]
-        WP02["WP-02: agy full driver, dynamic configOptions, K5 start-context bridge"]
-        WP07["WP-07: Jev/System One CalibratedProbability, 3-band triage, Migration 48"]
-        WP08["WP-08: Small-model ACP K2Adapter + 10-capsule rate-limited pilot"]
-        WP09["WP-09: BYOK 0600 keyfile + per-child env isolation"]
-        WP02 --> WP08
-        WP07 --> WP08
-        WP07 --> WP09
-    end
-
-    subgraph CursorLane["Cursor Lane (cursor/tauri-host-run-8247 — each gated by Gemini Review)"]
-        WP03["WP-03: cursor-agent full driver, auth status, modes/models, replay resume"]
-        WP04["WP-04: Unified WorkPage, T3 Thread Sidebar, restart continuity"]
-        WP05["WP-05: Live thinking timer, opened-file grouping, tool & plan cards"]
-        WP06["WP-06: Transient Diff Drawer, Git SHA tracker, interactive permission bar"]
-        WP10["WP-10: BYOK readiness modal, Recorded-in-Nous links & screenshots"]
-        WP03 --> WP04 --> WP05 --> WP06 --> WP10
-    end
-
-    GemBranch --> WP02
-    GemBranch --> WP07
-    CurBranch --> WP03
-
-    WP02 & WP03 & WP08 & WP09 & WP10 --> SyncB{{"Sync Gate B (WP-11 [Gemini]): Serial fan-in + 48-mig PG + E2E Tauri smoke + Docs reconcile"}}
-```
-
-### 2.3 Phase Breakdown
-
-- **Phase 0 & 1A — Shared Core & Parallelism Seam (`WP-01`, Gemini)**: Modularizes `src-tauri/src/acp.rs`, fixes absolute-within-`cwd` path stripping, fixes child process reaping & bounded stderr, freezes v2 thread/event DTOs, and captures redacted live ACP schema fixtures. Closes **Sync Gate A**.
-- **Phase 1B — Harness Parity & K5 Context (`WP-02` Gemini || `WP-03` Cursor)**: `agy acp` gains dynamic `configOptions` switching, explicit `gemini-api-key` BYOK auth support, and real K5 `start-context` prompt injection (`WP-02`), while `cursor-agent acp` gains non-mutating `cursor-agent status` sign-in readiness, mode/model options, and replay-safe `session/load` resume (`WP-03`).
-- **Phase 2 — T3-Grade Tauri Operator Experience (`WP-04` -> `WP-05` -> `WP-06`, Cursor, reviewed per WP by Gemini)**: Replaces the dual-composer split screen with a full-stage `WorkPage` + T3 thread sidebar (`WP-04`); adds live thinking duration/preview, grouped opened files, tool lifecycle cards, plan checklist, and context meter (`WP-05`); ships the transient local Diff Drawer, Git `baseSha`/`headSha` commit tracking, non-blocking interactive permission click gate, and bounded SHA metadata in `acp-activity.ts` (`WP-06`).
-- **Phase 3 — K2/K3 Calibrated Probabilities, Safe ACP Small-Model Pilot & BYOK Backend (`WP-07` -> `WP-08` -> `WP-09`, Gemini, parallel with Phase 2)**: Upgrades `Jev`/System One & K3 validators for `CalibratedProbability` + Migration 48 (`WP-07`); runs low-volume rate-limited small-model ACP classification experiments (`WP-08`); adds local `0600` BYOK provider config + isolated child env injection (`WP-09`).
-- **Phase 4 — BYOK UI, Nous Proof Links & Final Convergence (`WP-10` Cursor -> `WP-11` Gemini)**: Exposes BYOK status/config modal & `Recorded in Nous` deep links with full visual screenshot proofs (`WP-10`), then executes serial fan-in, 48-migration throwaway PostgreSQL acceptance, live desktop E2E verification, and living documentation reconciliation (`WP-11`).
-
----
-
-## 3. Work Packages (Ordered Single-Run Specifications)
-
-Each WP is sized for **one** bounded agent run with explicit `owner=Gemini` or `owner=Cursor`, exact branch, dependencies, owned files, UI/UX bar, and verifiable proof. Full specifications live in [`WP-01.md`](./WP-01.md)–[`WP-11.md`](./WP-11.md).
+### 3.3 Canonical Mermaid Dependency Graph (`WP-01`–`WP-18`)
 
 ```mermaid
 flowchart LR
-    WP01["WP-01 (Gemini)<br/>Split ACP + Paths + Reap"] --> WP02["WP-02 (Gemini)<br/>agy Harness + K5 Bridge"]
-    WP01 --> WP03["WP-03 (Cursor)<br/>cursor-agent Harness + Replay"]
-    WP01 --> WP04["WP-04 (Cursor)<br/>Unified WorkPage + Sidebar"]
-    WP04 --> WP05["WP-05 (Cursor)<br/>Thinking + Tools + Plan UI"]
-    WP05 --> WP06["WP-06 (Cursor)<br/>Diff Drawer + SHA + Perms"]
-    WP01 --> WP07["WP-07 (Gemini)<br/>Jev Calibrated Prob + Mig 48"]
-    WP02 --> WP08["WP-08 (Gemini)<br/>Small-Model ACP Pilot"]
+    WP01["WP-01 [Gemini DONE]<br/>Split ACP + Hooks + Reap"] --> WP02["WP-02 [Gemini]<br/>Early Docs + Guards"]
+    WP02 --> WP03["WP-03 [Gemini]<br/>ACP vs HostControl ADR"]
+    WP02 --> WP07["WP-07 [Cursor]<br/>Cursor Driver + Replay"]
+    WP03 --> WP04["WP-04 [Gemini]<br/>Canonical Perms + Symlinks"]
+    WP03 --> WP13["WP-13 [Cursor]<br/>WorkPage + Sidebar"]
+    WP04 --> WP05["WP-05 [Gemini]<br/>Grok Extensions + Auth"]
+    WP04 --> WP08["WP-08 [Cursor]<br/>Cursor Real-Turn Smoke"]
+    WP04 --> WP15["WP-15 [Cursor]<br/>Diff Drawer + Perm Bar"]
+    WP05 --> WP06["WP-06 [Gemini]<br/>agy Driver + K5 Bridge"]
+    WP05 --> WP11["WP-11 [Gemini]<br/>Multi-ACP K2 Pilot"]
+    WP06 --> WP09["WP-09 [Gemini]<br/>Rebrand Aliasing"]
+    WP06 --> WP11
+    WP06 --> WP14["WP-14 [Cursor]<br/>Thinking + Tools + Plan"]
+    WP06 --> WP17["WP-17 [Cursor]<br/>Desk Settings + Evidence"]
     WP07 --> WP08
-    WP07 --> WP09["WP-09 (Gemini)<br/>BYOK Keyfile + Env Isolation"]
-    WP06 --> WP10["WP-10 (Cursor)<br/>BYOK Modal + Nous Links"]
-    WP09 --> WP10
-    WP02 & WP03 & WP08 & WP09 & WP10 --> WP11["WP-11 (Gemini)<br/>Convergence + PG + E2E + Docs"]
+    WP07 --> WP11
+    WP07 --> WP17
+    WP08 --> WP13
+    WP09 --> WP10["WP-10 [Gemini]<br/>Jev LLM + Calibration"]
+    WP09 --> WP18["WP-18 [Gemini]<br/>PG + E2E + Final Docs"]
+    WP10 --> WP11
+    WP11 --> WP12["WP-12 [Gemini]<br/>Keychain + Settings Backend"]
+    WP11 --> WP18
+    WP12 --> WP16["WP-16 [Cursor]<br/>T3 Settings UI"]
+    WP12 --> WP18
+    WP13 --> WP14
+    WP14 --> WP15
+    WP15 --> WP16
+    WP15 --> WP17
+    WP16 --> WP17
+    WP17 --> WP18
 ```
 
-| WP | Phase | Owner | Branch | Depends On | Single-Run Scope | Primary Owned Paths | Key Proof / Artifacts |
-|---|---|---|---|---|---|---|---|
-| [`WP-01`](./WP-01.md) | 0 / 1A | `Gemini` | `gemini/agy-harness` | `none` | Modularize `acp.rs`, fix workspace abs paths, reap child processes, bounded stderr, v2 DTOs & wire fixtures | `src-tauri/src/acp/*`, `src-tauri/src/bin/nous-host.rs` (exit), `src/lib/acp-types.ts`, `src/lib/__fixtures__/acp-wire/` | `cargo test`, `cargo clippy`, `npm run typecheck`, path-norm & reap tests |
-| [`WP-02`](./WP-02.md) | 1B | `Gemini` | `gemini/agy-harness` | `WP-01` | Full `agy acp` config/model switching, `gemini-api-key` auth preference, K5 `start-context` bridge | `src-tauri/src/acp/harnesses/agy.rs`, `src-tauri/src/acp/context_bridge.rs`, `src-tauri/src/bridge.rs`, `src-tauri/src/endpoint.rs` | Mock `agy acp` stdio round-trip, `claude-*` block test, K5 readiness integration test |
-| [`WP-03`](./WP-03.md) | 1B | `Cursor` | `cursor/tauri-host-run-8247` | `WP-01` | Full `cursor-agent acp` options/modes, non-mutating sign-in check, replay-safe `session/load`, Grok approve scoping | `src-tauri/src/acp/harnesses/cursor.rs`, `src-tauri/src/acp/harnesses/grok.rs`, `src/lib/acp-cursor-options.ts` | Mock `cursor-agent acp` handshake, replay dedupe test, `cargo test` + `tsx --test` |
-| [`WP-04`](./WP-04.md) | 2 | `Cursor` | `cursor/tauri-host-run-8247` | `WP-01` | Eliminate split-brain composer on `WorkPage.tsx`, T3-style thread sidebar, durable thread history merge | `src/pages/WorkPage.tsx`, `src/components/workspace/AgentDesk.tsx`, `AgentThreadSidebar.tsx`, `src/lib/acp-desk.ts` | `npm run typecheck`, `npm run build`, UI tests + **screenshots (dark/light/focus)** |
-| [`WP-05`](./WP-05.md) | 2 | `Cursor` | `cursor/tauri-host-run-8247` | `WP-04` | Streaming thinking card + ms timer, grouped opened/read files, 5-status tool cards, Plan checklist, context meter | `src/components/workspace/AgentTimeline.tsx`, `AgentThinkingCard.tsx`, `AgentToolCard.tsx`, `AgentPlanCard.tsx`, `src/lib/acp-replay.ts` | Extended `acp-replay.test.ts`, `npm run smoke:prod`, **screenshots (thinking, tools, plan)** |
-| [`WP-06`](./WP-06.md) | 2 | `Cursor` | `cursor/tauri-host-run-8247` | `WP-01`, `WP-05` | Transient Git Diff Drawer, `baseSha`/`headSha` commit tracking, non-blocking interactive permission gate, bounded SHA in `acp-activity.ts` | `src-tauri/src/acp/git_inspector.rs`, `permissions.rs`, `build.rs`, `operator.json`, `AgentDiffDrawer.tsx`, `AgentPermissionBar.tsx`, `acp-activity.ts` | Traversal/secret diff refusal tests, non-blocking cancel-while-pending test, **screenshots (SHA, Diff, Perm)** |
-| [`WP-07`](./WP-07.md) | 3 | `Gemini` | `gemini/agy-harness` | `WP-01` | `CalibratedProbability` schema, 3-band K3 triage/abstention, `k2-jev-adapter.ts` v1, Migration 48 + Brier/ECE | `architecture/src/lib/knowledge/*`, `architecture/db/migrations/2026-12-07_knowledge_candidate_calibration.sql` | Knowledge unit suite + guarded 48-mig PG acceptance (`127.0.0.1:55433`) |
-| [`WP-08`](./WP-08.md) | 3 | `Gemini` | `gemini/agy-harness` | `WP-02`, `WP-07` | Harness-neutral small-model ACP K2 adapter + subscription-safe 10-capsule rate-limited calibration suite | `architecture/src/lib/knowledge/k2-acp-adapter.ts`, `k2-adapter-config.ts`, `scripts/evals/k2-acp-prob-pilot.ts` | Fake-ACP spacing/cap/429-abort tests + bounded live small-model telemetry |
-| [`WP-09`](./WP-09.md) | 3 | `Gemini` | `gemini/agy-harness` | `WP-07` | BYOK `nous_byok_config/v1` + `0600` local keyfile loader (`xAI`, `Cursor`, `Google/Gemini`, `Jev`) + child env isolation | `src-tauri/src/provider_config.rs`, `src-tauri/src/lib.rs`, `architecture/src/lib/integrations/provider-byok-config.ts`, `.env.example` | `0644`/symlink rejection tests, child-env isolation tests, `security:audit` |
-| [`WP-10`](./WP-10.md) | 4 | `Cursor` | `cursor/tauri-host-run-8247` | `WP-06`, `WP-09` | Agent Desk BYOK status/setup modal, upgraded `Recorded in Nous` panel (K5 badge, SHA/digest chips, `/evidence` & `/checks` links) | `src/components/workspace/AgentProviderModal.tsx`, `AgentRecordedPanel.tsx`, `AgentDesk.tsx`, `src/lib/acp-desk.browser.test.ts` | `npm run smoke:prod` + browser DOM matrix + **complete final UI screenshot bundle** |
-| [`WP-11`](./WP-11.md) | 4 | `Gemini` | `gemini/agy-harness` | `WP-02`, `WP-03`, `WP-08`, `WP-09`, `WP-10` | Final branch convergence, fresh frontend->Rust bundle, 48-mig PG acceptance, live windowed Tauri E2E smoke, docs reconciliation | Integration merge + `scripts/acceptance/desktop-acp-e2e-smoke.ts` + `README.md`, `AGENTS.md`, `t3-comparison.md`, `NOUS_MASTER_PLAN.md`, `NOUS_DEFINITION_OF_DONE.md` | Full `smoke:prod`, `cargo test`, `cargo clippy`, `127.0.0.1:55433` PG pass, live Tauri E2E + reap proof, filled final report |
+### 3.4 Ordered 18-WP Specification Table
+
+| ID | Title | Owner | Branch | Base Branch | `depends_on` | Primary Owned Paths |
+|---|---|---|---|---|---|---|
+| [`WP-01`](./WP-01.md) | ACP Runtime Modularization, Drop-in Command Hook, Path Normalization, Process Reap & V2 Snapshot Contract (**DONE @ `63d3325`**) | `Gemini` | `gemini/agy-harness` | `cursor/tauri-host-run-8247` | `none` | `src-tauri/src/acp/*`, `src-tauri/build.rs`, `src-tauri/src/bin/nous-host.rs`, `src/lib/acp-types.ts`, `src/lib/__fixtures__/acp-wire/` |
+| [`WP-02`](./WP-02.md) | Early Governance & Product Doc Revisions (DoD `2.3` / PRD `2.2` / README / AGENTS / Tauri Contract) + Confinement Guard Suite | `Gemini` | `gemini/agy-harness` | `integration/nous-desktop` | `WP-01` | `docs/product/{NOUS_DEFINITION_OF_DONE,NOUS_LIVING_PRD}.md`, `README.md`, `AGENTS.md`, `docs/plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md`, `architecture/src/__tests__/guards/{provider-egress-confined,credential-confinement,permission-policy-host-only,model-selection-confined}.test.ts`, `architecture/src/lib/integrations/acp-activity.ts` |
+| [`WP-03`](./WP-03.md) | ACP Desk vs `HostControlAdapter` Decision Record, Surface Selector & Separation Guard | `Gemini` | `gemini/agy-harness` | `integration/nous-desktop` | `WP-02` | `docs/plans/contracts/NOUS_ACP_DESK_VS_HOST_CONTROL.md`, `src/lib/host-control-surface.ts`, `src/lib/host-control-surface.test.ts`, `architecture/src/__tests__/guards/acp-host-control-separation.test.ts` |
+| [`WP-04`](./WP-04.md) | Canonicalized `path_in_workspace` (Symlinks & Windows Drives) and Non-Blocking Host Permission Policy | `Gemini` | `gemini/agy-harness` | `integration/nous-desktop` | `WP-03` | `src-tauri/src/acp/permissions.rs`, `src-tauri/src/acp/commands/permissions.rs`, `src-tauri/src/acp/protocol.rs`, `src-tauri/src/acp/mod.rs`, `architecture/src/lib/integrations/__tests__/acp-activity.test.ts` |
+| [`WP-05`](./WP-05.md) | Grok Harness Completeness (`_x.ai/*` Extensions, `xai.api_key` vs `cached_token`, Drop `--always-approve`, ACP v2 `messageId`) | `Gemini` | `gemini/agy-harness` | `integration/nous-desktop` | `WP-04` | `src-tauri/src/acp/harnesses/grok.rs`, `src-tauri/src/acp/protocol.rs`, `src-tauri/src/acp/mod.rs`, `src/lib/acp-types.ts` |
+| [`WP-06`](./WP-06.md) | Antigravity (`agy acp`) Full Harness Driver, Dynamic `configOptions` Switching & K5 `start-context` Bridge | `Gemini` | `gemini/agy-harness` | `integration/nous-desktop` | `WP-05` | `src-tauri/src/acp/harnesses/agy.rs`, `src-tauri/src/acp/context_bridge.rs`, `src-tauri/src/acp/commands/options.rs`, `src-tauri/src/acp/mod.rs`, `src-tauri/src/{bridge,endpoint}.rs`, `architecture/src/routes/__tests__/native-start-context-acp.test.ts` |
+| [`WP-07`](./WP-07.md) | Cursor CLI (`cursor-agent acp`) Full Harness Driver, Auth Readiness, Advertised `configOptions`/Modes & Replay-Safe Resume | `Cursor` | `cursor/tauri-host-run-8247` | `integration/nous-desktop` | `WP-02` | `src-tauri/src/acp/harnesses/cursor.rs`, `src-tauri/src/acp/harnesses/mod.rs`, `src/lib/acp-cursor-options.ts`, `src/lib/acp-cursor-options.test.ts` |
+| [`WP-08`](./WP-08.md) | Cursor Real-Turn Tauri ACP Smoke Test (Cheapest Advertised Model) | `Cursor` | `cursor/tauri-host-run-8247` | `integration/nous-desktop` | `WP-04, WP-07` | `scripts/acceptance/cursor-acp-real-turn-smoke.ts`, `scripts/acceptance/__tests__/cursor-acp-real-turn-smoke.test.ts` |
+| [`WP-09`](./WP-09.md) | Non-Breaking Rebrand Aliasing Seam (`nous://`, `nous_events`, `NOUS_*`, `X-Nous-Session` & Keychain Service) | `Gemini` | `gemini/agy-harness` | `integration/nous-desktop` | `WP-06` | `architecture/src/lib/brand/brand-identity.ts`, `src/lib/brand-identity.ts`, `src-tauri/src/brand.rs`, `architecture/src/lib/http/cors.ts`, `architecture/src/server.ts`, `architecture/src/routes/governance-routes.ts`, `architecture/src/lib/lifecycle/contracts.ts`, `architecture/src/lib/persistence/evidence-inspect.ts`, `src/lib/api.ts`, Migration 48 (`2026-12-07_01_nous_events_alias_view.sql`) |
+| [`WP-10`](./WP-10.md) | K2/K3 `Jev` LLM Lane: Deterministic Prefilter, Versioned Calibration Set, `CalibratedProbability` 3-Band Triage & Candidate Receipt Migration | `Gemini` | `gemini/agy-harness` | `integration/nous-desktop` | `WP-09` | `architecture/src/lib/knowledge/{k2-prefilter,k2-model-selection,calibration-metrics}.ts`, `k2-jev-adapter.ts`, `result-validation.ts`, `admission-classification.ts`, `knowledge-dispatch-service.ts`, `publication-bridge.ts`, `candidate-receipt-persistence.ts`, `fixtures/k2-calibration-set.v1.json`, `scripts/acceptance/applied-schema.ts`, Migration 49 (`2026-12-07_02_knowledge_candidate_calibration.sql`) |
+| [`WP-11`](./WP-11.md) | Multi-Harness Small-Model ACP K2 Adapter, `package.json` Eval Glob & Subscription-Safe Pilot (`fake-ACP`, `cursor-agent`, `grok`, Guardrailed `agy` Hydrogen) | `Gemini` | `gemini/agy-harness` | `integration/nous-desktop` | `WP-05, WP-06, WP-07, WP-10` | `architecture/src/lib/knowledge/{k2-acp-adapter,k2-grok-stand-in,k2-adapter-config}.ts`, `architecture/src/lib/knowledge/__tests__/{k2-acp-adapter,k2-adapter-config}.test.ts`, `scripts/evals/k2-acp-prob-pilot.ts`, `scripts/evals/__tests__/k2-acp-prob-pilot.test.ts`, `package.json` |
+| [`WP-12`](./WP-12.md) | Rust OS Keychain, T3-Style Settings Backend, `provider_env.rs` Per-Child Env Isolation & Visible/Recorded Auto-Fallback | `Gemini` | `gemini/agy-harness` | `integration/nous-desktop` | `WP-11` | `src-tauri/src/{keychain,settings_store}.rs`, `src-tauri/src/acp/provider_env.rs`, `src-tauri/src/acp/commands/settings.rs`, `src-tauri/src/{lib.rs,acp/mod.rs}`, `src-tauri/Cargo.{toml,lock}`, `src/lib/settings-types.ts`, `architecture/src/lib/security/credential-store.ts`, `architecture/src/lib/knowledge/knowledge-dispatch-runtime.ts`, `architecture/src/routes/__tests__/credential-redaction.test.ts`, `.env.example` |
+| [`WP-13`](./WP-13.md) | Unified `WorkPage` Stage, T3-Style Thread Sidebar & Restart-Resilient Thread Index | `Cursor` | `cursor/tauri-host-run-8247` | `integration/nous-desktop` | `WP-03, WP-08` | `src/pages/WorkPage.tsx`, `src/pages/WorkPage.acp.test.ts`, `src/components/workspace/AgentDesk.tsx`, `src/components/workspace/AgentThreadSidebar.tsx`, `src/lib/acp-desk.ts`, `src/lib/acp-desk.test.ts` |
+| [`WP-14`](./WP-14.md) | Live Thinking Stream & Timer, Grouped Opened-Files, 5-State Tool Cards, Plan Card & Dynamic `configOptions` Picker | `Cursor` | `cursor/tauri-host-run-8247` | `integration/nous-desktop` | `WP-06, WP-13` | `src/components/workspace/{AgentTimeline,AgentThinkingCard,AgentToolCard,AgentPlanCard,AgentDesk}.tsx`, `src/lib/acp-desk.ts`, `src/lib/acp-replay.ts`, `src/lib/acp-replay.test.ts` |
+| [`WP-15`](./WP-15.md) | Transient Git Diff Drawer (`commands/git_inspector.rs`), Commit SHA Tracker & Interactive Permission Action Bar | `Cursor` | `cursor/tauri-host-run-8247` | `integration/nous-desktop` | `WP-04, WP-14` | `src-tauri/src/acp/commands/git_inspector.rs`, `src/components/workspace/{AgentDiffDrawer,AgentPermissionBar,AgentDesk,AgentToolCard}.tsx`, `src/lib/acp-desk.ts` |
+| [`WP-16`](./WP-16.md) | T3-Style Settings UI (`ProviderSettingsPanel`, `SecretSourceInput`, `SessionPermissions`, `LoadBalancing`, `ScopedSwitch`, `Diagnostics`) | `Cursor` | `cursor/tauri-host-run-8247` | `integration/nous-desktop` | `WP-12, WP-15` | `src/components/settings/*`, `src/lib/settings-logic.ts`, `src/lib/settings-logic.test.ts` |
+| [`WP-17`](./WP-17.md) | Agent Desk Integration of Settings & Visible Fallback Banner, Upgraded `Recorded in Nous` Evidence Panel & Dark/Light Browser Acceptance Matrix | `Cursor` | `cursor/tauri-host-run-8247` | `integration/nous-desktop` | `WP-06, WP-07, WP-15, WP-16` | `src/components/workspace/{AgentRecordedPanel,AgentDesk}.tsx`, `src/lib/acp-desk.ts`, `src/lib/acp-desk.browser.test.ts` |
+| [`WP-18`](./WP-18.md) | Final Verification on `integration/nous-desktop`: 49-Migration Guarded PostgreSQL Acceptance, Live Windowed Tauri E2E Smoke & Living Docs Reconciliation | `Gemini` | `integration/nous-desktop` | `integration/nous-desktop` | `WP-09, WP-11, WP-12, WP-17` | `scripts/acceptance/desktop-acp-e2e-smoke.ts`, `docs/t3-comparison.md`, `docs/plans/NOUS_MASTER_PLAN.md`, `docs/architecture/NOUS_LIVING_ARCHITECTURE.md`, `README.md`, `AGENTS.md`, `docs/product/{NOUS_DEFINITION_OF_DONE,NOUS_LIVING_PRD}.md` |
 
 ---
 
-## 4. Engineering Discipline: `obra/superpowers` vs Andrej Karpathy Guidelines
+## 4. Vendored Design Reference (`t3code@734ca3f`)
 
-### 4.1 Grounded Evaluation Against Nous Today
+Because workers must not rely on an untracked reference directory, this section pins the exact design patterns extracted from `github.com/pingdotgg/t3code` @ `734ca3feeb356a3525439d52c8890bd5cee7f3b7` (`t3code@734ca3f`):
 
-Nous already references `obra/superpowers`-style checkpoint-wave discipline at the orchestration level ([`docs/superpowers/specs/2026-08-21-checkpoint-wave-execution-design.md`](../superpowers/specs/2026-08-21-checkpoint-wave-execution-design.md) and [`.claude/skills/nous-lifecycle/SKILL.md`](../../.claude/skills/nous-lifecycle/SKILL.md#L54)). However, applying full `obra/superpowers` ceremony (`brainstorm -> spec -> plan -> subagent-fanout -> retrospective`) *inside* a single-WP coding agent run causes predictable failure modes when Cursor executes pre-planned packages:
-
-| Dimension | `obra/superpowers` Inside Each WP | Andrej Karpathy Coding Guidelines Inside Each WP | Verdict |
-|---|---|---|---|
-| **Pre-Code Reasoning** | Re-runs full brainstorming and writes a mini-plan even though Carbon already froze the spec. | **Think before coding:** read target files, surface ambiguities (`NEEDS_CONTEXT`), verify assumptions before writing line 1. | **Karpathy wins** for WP execution; brainstorming belongs solely to Carbon at plan time. |
-| **Abstraction Discipline** | Often builds reusable mini-frameworks, extra helper files, and speculative adapters prematurely. | **Simplicity first:** write the minimum clean code that solves the exact WP; reject speculative abstractions. | **Karpathy wins**—essential for keeping `src-tauri/src/` lean and mergeable. |
-| **Diff Footprint** | Frequently refactors adjacent files, renames symbols, or rewrites formatting outside immediate scope. | **Surgical changes:** modify only lines strictly required by the WP, matching existing local conventions. | **Karpathy wins**—mandatory to avoid cross-branch conflicts between Gemini and Cursor. |
-| **Verification Loop** | Heavy multi-step TDD ritual that occasionally stubs interfaces first just to satisfy ceremony. | **Goal-driven execution:** convert WP acceptance criteria into direct runnable checks/tests and iterate cleanly until green. | **Combine** Nous RED→GREEN ordering (`SUBAGENTS.md` §5) with Karpathy's zero-bloat verification loop. |
-| **Multi-Agent / Authority Safety** | Strong orchestration/review gates at wave boundaries (`docs/superpowers/specs/2026-08-21-checkpoint-wave-execution-design.md`). | Silent on branch ownership, raw-data safety, PostgreSQL authority fences, and exact-SHA checkpoints. | **Nous Governance (`SUBAGENTS.md`) wins** at the orchestrator/coordinator macro layer. |
-
-### 4.2 Recommendation: Hybrid Two-Tier Discipline
-
-1. **Macro Layer (Gemini / Carbon Orchestrator & Aggregator):** Keep Nous's `SUBAGENTS.md` + checkpoint-wave governance—frozen base SHAs, disjoint `owned_paths`, serial fan-in, exact-SHA checkpointing, and mandatory independent code review.
-2. **Micro Layer (Cursor & Every Coding Subagent inside a WP):** Switch completely from `obra/superpowers` ceremony to the **Karpathy-for-Nous 10-Rule Execution Card** (embedded into every WP):
-   1. **Read before touching:** inspect exact target lines and callers first; never guess signatures from memory.
-   2. **Stop on ambiguity:** if a contract or behavior is underspecified, return `NEEDS_CONTEXT` / `BLOCKED` immediately (`SUBAGENTS.md` §8) instead of inventing defaults.
-   3. **Simplicity first:** write the most direct Rust/TypeScript/React code that satisfies the WP; no speculative hooks, factory-of-factories, or "future-proofing" abstractions.
-   4. **Surgical diffs only:** touch ONLY files listed in `owned_paths`; do not reformat, reorder imports, or clean up unrelated neighbor code.
-   5. **Match local idioms:** hand-written bounded Rust (`src-tauri/`), frozen plain-object validators (`architecture/src/`), Tailwind + Lucide + Radix primitives (`src/`).
-   6. **Goal-driven RED → GREEN:** write one focused failing behavioral test (or ACP JSONL replay fixture) for the missing requirement, verify it fails, implement the minimal fix, and turn it green.
-   7. **Preserve the Two-Channel Data Fence:** never write prompts, transcripts, diff bodies, source code, stdout/stderr, or secrets to PostgreSQL, `localStorage`, logs, or Git.
-   8. **Fail closed honestly:** missing binaries, unauthenticated CLIs, unreadable keyfiles, or unreachable backend must surface explicit closed reason tokens—never fabricated answers.
-   9. **Zero dependency / lockfile churn:** never install crates/npm packages or mutate lockfiles unless explicitly authorized in a dedicated primary-checkout WP.
-   10. **Verify, prove, stop:** run the WP's exact checks, capture required screenshots, run `git diff --check`, and halt—never expand into the next WP.
+1. **Per-Provider Settings Schema (`t3code@734ca3f:packages/contracts/src/settings.ts` — `makeProviderSettingsSchema`):**
+   - Each provider (`grok-build`, `cursor-agent`, `agy`, `jev`) declares a uniform schema shape with `enabled` (boolean toggle, default `true` for active ACP harnesses), `binaryPath` (trimmed string with fallback binary name), `launchArgs` (string CLI args parsed into allowlisted token array—never arbitrary shell string), `apiKey` (typed as `SettingsSecretValue`), and optional `endpoint` / `selectedModel` (selected from harness-advertised `configOptions`, never network-discovered).
+2. **Literal vs Env-Ref Secret Model (`t3code@734ca3f:packages/contracts/src/settingsSecretValue.ts` & `secretReference.ts` — `SettingsSecretValue`, `SecretReference`, `SettingsSecretUnresolvedError`):**
+   - A credential setting accepts either a **literal secret** (sent once over IPC to Rust `keychain.rs`, stored in the OS credential store, never echoed back; API returns `{ kind: 'keychain', configured: boolean }` only) OR an **env-var reference** (`{ kind: 'env_ref', envVarName: 'XAI_API_KEY' }` — stored and displayed as written, never resolved into WebView state).
+   - **Precedence (`Decision 2`):** Process env overrides keychain! When an env var is present in process env (or referenced via `env_ref`), diagnostics show active source = `'env'` (or `'cli_login'` when CLI cached auth is active and no key is configured). Missing/locked keyring in headless Linux degrades to `'env'`-only with zero file fallback (`Decision 3`).
+3. **Settings UI Panels (`t3code@734ca3f:apps/web/src/components/settings/`):**
+   - `ProviderSettingsPanel.tsx` + `ProviderInstanceCard.tsx`: instance cards with `enabled` switch, health/auth status dot, active source pill (`env` / `keychain` / `cli_login` / `unconfigured`), `binaryPath`, `launchArgs`, and an explicit amber override badge when env shadows keychain.
+   - `ProviderModelsSection.tsx`: renders models advertised by `session/new` `configOptions` / `availableModels` (filtering `claude-*` on `agy`), default/small-model choice, zero network discovery.
+   - `SecretSourceInput.tsx` + `SecretInput.tsx` + `RedactedSensitiveText.tsx`: switches between `Literal (Keychain)` and `Env Reference`; `SecretInput` uses `type="text"` with CSS `-webkit-text-security: disc` (`data-1p-ignore`, `autoComplete="off"`) so browsers never offer password-manager saves, clears input draft immediately after saving to Rust keychain, and shows `"Stored in OS keychain (redacted)"` when `configured === true`.
+   - `SessionPermissions.tsx`: explicit switches for **Auto-allow inside workspace** (`Decision B`, default ON) and **Ask for shell/pathless commands** (`Decision 5`, default ON) + **Never suppress harness prompts** notice (`Decision 6`).
+   - `LoadBalancingSettings.tsx`: **Automatic provider fallback** toggle (`Decision 1`, default explicit/off until toggled) with ordered fallback list + visible/recorded notice (`provider_fallback`).
+   - `ScopedSwitch.tsx` + `SettingInheritance.tsx`: Global vs Project override switch with an inheritance popover showing which layer (`Project` → `Global` → `Env override` → `Default`) supplies the effective value.
+   - `DiagnosticsSettings.tsx`: live effective source per provider (`env` / `keychain` / `cli_login`), keyring backend availability (`Secret Service` / `Keychain` / `Credential Manager` / `Headless Env-Only`), child-process status, and redacted stderr tail.
+4. **Grok `_x.ai/*` & ACP v2 `messageId` (`t3code@734ca3f:packages/effect-acp/src/client.test.ts` & `packages/provider-acp/src/server/runtimeModel.ts`):**
+   - Grok ACP streams custom notifications `_x.ai/queue/changed`, `_x.ai/session/prompt_complete`, and `_x.ai/sessions/changed` alongside `session/update` `state_update`; handling these prevents false timeouts/dropped idle transitions (`WP-05`).
+   - ACP v2 `ContentDelta` / `ThoughtDelta` carry optional `messageId` and prompt-echo correlation; coalescing by `messageId` prevents interleaved/duplicated bubbles (`WP-05`, `WP-14`).
 
 ---
 
-## 5. K2/K3 Direction: `Jev` / System One Seam, Calibrated Probabilities, Safe ACP Pilot & BYOK
+## 5. Hybrid Engineering Discipline & Compiler/Build Invariants
 
-### 5.1 How the `Jev` / TypeSafe System One Seam Works
+1. **Macro Governance (`SUBAGENTS.md` + `AGENTS.md`):** Disjoint `owned_paths`, exact 40-char base SHAs, serial fan-in to `integration/nous-desktop`, zero unowned edits, zero raw data in PostgreSQL/Git, zero commits by subagents.
+2. **Micro WP Execution (Karpathy-for-Nous 10-Rule Card):**
+   1. Read exact symbols (`fn`/`struct`/`type`/`test`) before editing.
+   2. Stop with `NEEDS_CONTEXT`/`BLOCKED` on ambiguity; never invent policy defaults.
+   3. Simplicity first; zero speculative abstractions or wrapper factories.
+   4. Surgical diffs strictly inside `owned_paths`.
+   5. Match local idioms: bounded Rust (`src-tauri/`), frozen plain objects (`architecture/src/`), Tailwind/Lucide/Radix + `erasableSyntaxOnly` + `verbatimModuleSyntax` (`tsconfig.app.json`) in `src/`.
+   6. Goal-driven RED → GREEN: write the failing test/fixture first, observe failure, implement minimal fix, turn green.
+   7. Preserve the Two-Channel Data Fence (`AGENTS.md` Rule 7).
+   8. Fail closed honestly on missing binaries, locked keychains, or `auth_required` (never auto-launch login).
+   9. No dependency/lockfile edits except `WP-12` (Rust OS keyring crate in `src-tauri/Cargo.{toml,lock}`, strictly gated by `cargo test` + `security:audit`).
+   10. Verify, capture proof, run `git diff --check`, and stop.
+3. **Zero-Collision Tauri Command Hook (`src-tauri/src/acp/commands/mod.rs` + `src-tauri/build.rs`):**
+   - Every WP adding Tauri IPC commands (`WP-04`, `WP-06`, `WP-12`, `WP-15`) places **only** a new file `src-tauri/src/acp/commands/<feature>.rs` with `#[tauri::command]` functions prefixed `acp_*` calling `crate::acp::commands::operator_window(&window)`.
+   - `build.rs` (`discover_acp_command_modules`) automatically generates `$OUT_DIR/acp_commands_gen.rs` and capability permissions in `$OUT_DIR/capabilities/operator.json` — eliminating edits to `nous-host.rs`, `build.rs`, `capabilities/operator.json`, and `commands/mod.rs`.
+4. **Build Order Invariant:** `custom-protocol` in `src-tauri/Cargo.toml` embeds `dist/` at compile time. Always run `npm run build` *before* `cargo build --manifest-path src-tauri/Cargo.toml`.
 
-The existing K1→K2→K3 chain runs through:
-`knowledge-dispatch-runtime.ts` → `k2-adapter-config.ts` (`createConfiguredK2Adapter`) → `k2-jev-adapter.ts` / `k2-acp-adapter.ts` → `k2-transport.ts` (`K2SemanticAdapter.dispatch`) → `result-validation.ts` (`validateSemanticResult`) → `admission-classification.ts` (`classifyKnowledgeAdmission`) → `candidate-receipt-persistence.ts` (`persistKnowledgeCandidateReceipt`) → `publication-bridge.ts` (`dispositionForCandidate`).
+---
 
-Today, `k2-jev-adapter.ts:10-68` sends an unversioned `{ model, capsule, capsuleId, capsuleDigest, resultContract }` POST body, and `result-validation.ts:171-175, 441-446` rejects any probability/confidence/calibration field on proposals as `K2_FIELD_UNKNOWN`. `WP-07` closes this seam cleanly without weakening Nous's zero-raw-data or non-self-ratification invariants:
+## 6. K2/K3 Direction: `Jev` LLM Lane, Calibration, Safe ACP Pilot & OS Keychain
 
-1. **Outbound Request Envelope (`jev_classify_request/v1`)**:
-   - Adds `contractVersion: 'jev_classify_request/v1'` plus an optional bounded `neighborhoodKeys?: ReadonlyArray<{ knowledgeId: string; knowledgeKind: KnowledgeKind; normalizedKey: string }>` (shortlist of at most 16 existing keys—no raw source bodies) so System One can propose `ProposedRelation` targets in one pass.
-2. **Inbound Calibrated Output Shape (`CalibratedProbability`, optional on `SemanticProposal` and `ProposedRelation`)**:
-   ```ts
-   export type CalibratedProbability = {
-     readonly pCalibrated: number; // finite in [0, 1]; isotonic/Platt calibrated
-     readonly uncertainty?: number; // finite in [0, 1]; predictive entropy or disagreement spread
-     readonly classDistribution?: Readonly<Record<string, number>>; // closed enum keys; each in [0, 1]; sum in [0.999, 1.001]
-     readonly calibrationProfileId: string; // ID_RE e.g. 'jev.sys1.v1' or 'acp.hydrogen.v1'
-   };
-   ```
-   - **Why this satisfies `result-validation.ts:105`:** `RAW_KEY_PART_RE` forbids `model`, `provider`, `account`, `prompt`, `transcript`, `path`, `secret`, `token`, `body`. The keys `calibration`, `pCalibrated`, `uncertainty`, `classDistribution`, and `calibrationProfileId` carry zero provider/model/raw-data leaks and maintain full harness neutrality (`validateSemanticResult` validates bounds, NaN/Infinity rejection, closed enum keys, and sum-to-one tolerance).
-3. **Deterministic Triage & Abstention Law (Probabilities Guide Attention; They Never Mint Authority)**:
-   - `authorityGranted` remains structurally locked to `false` (`admission-classification.ts:201`, PostgreSQL `CHECK (authority_granted = false)`).
-   - Deterministic rules (`exact_duplicate` on stable identity / normalized lookup key, and `conflict_or_ambiguous` on multi-target disagreement in `admission-classification.ts:748`) **always outrank `pCalibrated`**—even `pCalibrated = 0.999` cannot overturn a deterministic conflict or exact duplicate.
-   - **Three Calibrated Routing Bands**:
-     - **Band 1 — Abstain / Hold (`pCalibrated < 0.50` OR top-2 `classDistribution` margin `< 0.15`):** Forces `requiresReview = true`, `reviewPriority = 'elevated'`, and attaches `reviewRequest = { kind: 'discussion_required', reason: 'insufficient_context' }`. `publication-bridge.ts:226` holds every `discussion_required` candidate at `disposition: 'awaiting_review'`, blocking uncertain outputs from entering K4/K5 context.
-     - **Band 2 — Cautious Delegate Review (`0.50 <= pCalibrated < 0.85`):** Sets `reviewPriority = 'elevated'` and defaults missing `reviewRequest` to `{ kind: 'review_required', reason: 'ambiguous_meaning' }`. `publication-bridge.ts:235` writes only a Tier B `REVIEWER_DELEGATE_ID` publication (attributable and revocable by a human) unless conflict holds it.
-     - **Band 3 — High-Confidence Candidate (`pCalibrated >= 0.85` and margin `>= 0.15`):** Sets `reviewPriority = 'normal'`. Descriptive Tier A kinds (`entity`, `glossary_term`, `relation`) flow to `REVIEWER_HOST_ID`; Tier C normative governance decisions **still require explicit human ratification** (`publication-bridge.ts:137`).
-4. **Migration 48 (`2026-12-07_knowledge_candidate_calibration.sql`)**:
-   - Persists `p_calibrated`, `uncertainty`, and `calibration_profile_id` with DB `CHECK` bounds on `knowledge_candidate_receipts`, enabling continuous offline **Brier Score** and **Expected Calibration Error (ECE)** evaluation in `calibration-metrics.ts` as human reviewers accept/correct/reject candidates.
+### 6.1 `Jev` LLM Lane + Prefilter + Calibration (`WP-10`)
+- Behind `K2SemanticAdapter` (`k2-transport.ts`):
+  1. **Deterministic Prefilter (`k2-prefilter.ts`):** Runs before any model call or HTTP egress; settles ineligible, duplicate-digest, or low-signal capsules with a stable noop receipt and `0` model calls.
+  2. **Confined Model Selector (`k2-model-selection.ts`):** Selects model strictly from operator-declared ids or checked-in static list (zero network discovery; records `choiceReasonCode`).
+  3. **Outbound Client (`k2-jev-adapter.ts`):** Single outbound HTTP module in `architecture/src/lib/knowledge/` taking an injected `CredentialReader` (never a raw token string on constructor options), `AbortSignal.timeout(15_000)`, `jev_classify_request/v1`, and optional bounded `neighborhoodKeys` (<= 16).
+  4. **Labeled Calibration Set + Metrics (`fixtures/k2-calibration-set.v1.json`, `calibration-metrics.ts`):** Metadata-only calibration suite scoring Brier Score, 5-bin ECE, and Band-1 abstention accuracy against prefilter baseline; lane refuses (`calibration_below_threshold`) unless passing operator minimum.
+  5. **3-Band K3 Triage (`result-validation.ts`, `admission-classification.ts`, `publication-bridge.ts`, `candidate-receipt-persistence.ts`):** Validates `CalibratedProbability` (`pCalibrated`, `uncertainty`, `classDistribution`, `calibrationProfileId`), ensures deterministic `exact_duplicate` and `conflict_or_ambiguous` always beat `pCalibrated`, keeps `authorityGranted === false`, and adds Migration 49 (`p_calibrated`, `uncertainty`, `calibration_profile_id`, `choice_reason_code` on `knowledge_candidate_receipts`, updating `KNOWLEDGE_CANDIDATE_RECEIPT_COLUMNS` and `candidate-receipt-persistence.test.ts`).
 
-### 5.2 Empirical ACP Test Plan for Everything Claimed "Can't Be Done" (`WP-08`)
+### 6.2 Multi-Harness Small-Model ACP Pilot (`WP-11`)
+- Generalizes `k2-grok-stand-in.ts` into `k2-acp-adapter.ts` (`'grok-build' | 'cursor-agent' | 'agy'`) and updates `createConfiguredK2Adapter` (`k2-adapter-config.ts`, solely owned by `WP-11`) + `k2-adapter-config.test.ts` + `package.json` `"test"` glob (`scripts/evals/**/__tests__/*.test.ts`).
+- **Pilot Coverage:**
+  - Always runs `fake-ACP` deterministic suite in `npm test` (testing H1–H4, `session/request_permission` → `cancelled`, `>= 12_000ms` pacing, `CONCURRENCY = 1`, `429` 1-strike abort).
+  - Live opt-in `--confirm-low-volume-pilot` runs sequentially on `cursor-agent` (cheapest advertised fast model), `grok-build` (no `--always-approve`), and **strictly FIFO-guarded `agy`** (`gemini-4-hydrogen` only when `pgrep -x agy` confirms 0 other `agy` sessions running, `<= 10` capsules, `<= 2_048` prompt bytes, 1-strike circuit breaker on `429`/`quota`/`auth_required`).
 
-Rather than arguing abstractly over whether small models over ACP can power K2/K3 before Jev goes live, `WP-08` tests each contested capability empirically over ACP using each harness's **smallest/cheapest model**:
+---
 
-| Contested Claim | Empirical ACP Experiment (`WP-08`) | Pass / Falsification Metric |
+## 7. File-Ownership Consistency & Intentionally Shared Serialized Files
+
+### 7.1 Zero Unserialized Overlap Guarantee
+- **Cross-Actor (`Gemini` vs `Cursor`):** **Zero shared files** across parallel lanes.
+- **Unserialized Same-Actor Overlap:** **Zero** (`Gemini` lane is strictly serialized `WP-02` → `WP-03` → `WP-04` → `WP-05` → `WP-06` → `WP-09` → `WP-10` → `WP-11` → `WP-12` → `WP-18`; `Cursor` lane is serialized `WP-07` → `WP-08` → `WP-13` → `WP-14` → `WP-15` → `WP-16` → `WP-17`, and every cross-lane dependency in `WP-08`/`WP-11`/`WP-14`/`WP-15`/`WP-16`/`WP-17` waits for explicit `depends_on` + incremental merge to `integration/nous-desktop`).
+
+### 7.2 Intentionally Shared Files (Strictly Serialized by `depends_on`)
+
+| Shared File | Serialized Writers (Exact Chain) | How Serialized |
 |---|---|---|
-| **H1:** "Small CLI models over ACP fail strict `validateSemanticResult` JSON schema + forbidden-key/path checks." | Run 10 synthetic `SemanticCapsule` payloads (`accepted_discovery_checkpoint`, `prd_requirement`, `architecture`) sequentially through `k2-acp-adapter.ts` with `validateSemanticResult`. | Measure exact `schemaPassRate` (target `>= 8/10`) and classify failure reasons (`unknown_key`, `embedded_path`, `parse_error`). |
-| **H2:** "Without token logprobs, ACP models cannot produce useful calibrated probabilities before Jev exists." | Prompt the small model to output `classDistribution` over `[stated, inferred, unknown, proposed_decision]` summing to `1.0` + scalar `pCalibrated` and `uncertainty`; score against known gold labels. | Compute **Brier Score**, **5-bin ECE**, and **Band-1 Abstention Precision** (whether low `pCalibrated < 0.50` correctly catches ambiguous capsules). |
-| **H3:** "K3 relation shortlisting (`alias_candidate`, `related_distinct`, `conflict_or_ambiguous`) cannot run over ACP." | Include an 8-record `NeighborhoodRecord[]` key table in the capsule prompt and validate `ProposedRelation` via `classifyKnowledgeAdmission`. | Measure `relationValidityRate` and verify deterministic `exact_duplicate` always overrides model claims in code. |
-| **H4:** "Could calibrated `pCalibrated = 1.0` let K2 auto-ratify Tier C decisions?" | Constitutional invariant test (unit + DB): feed `pCalibrated = 1.0` on a Tier C / `proposed_decision` candidate into `publication-bridge.ts` and `persistKnowledgeCandidateReceipt`. | **Must fail closed 100% (`authority_granted = false`, Tier C refused for automatic actor).** |
+| `src-tauri/src/acp/mod.rs` | `WP-01` → `WP-04` → `WP-05` → `WP-06` → `WP-12` | Strictly linear `Gemini` chain (`WP-01 -> WP-02 -> WP-03 -> WP-04 -> WP-05 -> WP-06 -> WP-09 -> WP-10 -> WP-11 -> WP-12`); each merges into `integration/nous-desktop` before next starts. |
+| `src-tauri/src/acp/protocol.rs` | `WP-01` → `WP-04` → `WP-05` | Linear `Gemini` chain `WP-01 -> ... -> WP-04 -> WP-05`. |
+| `src-tauri/src/acp/harnesses/grok.rs` | `WP-01` → `WP-05` | `WP-01` created driver scaffold; `WP-05` completes `_x.ai/*` & drops `--always-approve` (`WP-01 -> ... -> WP-05`). |
+| `src-tauri/src/acp/harnesses/agy.rs` | `WP-01` → `WP-06` | `WP-01` created driver scaffold; `WP-06` wires full driver + K5 bridge (`WP-01 -> ... -> WP-06`). |
+| `src-tauri/src/acp/harnesses/cursor.rs` & `src-tauri/src/acp/harnesses/mod.rs` | `WP-01` → `WP-07` | `WP-01` created driver + trait; `WP-07` completes auth readiness, advertised `configOptions`/modes & replay (`WP-01 -> WP-02 -> WP-07`). |
+| `src-tauri/src/lib.rs` | `WP-09` → `WP-12` | Linear `Gemini` chain `WP-09 -> WP-10 -> WP-11 -> WP-12` (`WP-09` exposes `pub mod brand;`; `WP-12` adds `pub mod keychain; pub mod settings_store;`). |
+| `src/lib/acp-types.ts` | `WP-01` → `WP-05` | `WP-05` extends DTOs after `WP-01`; downstream Cursor UI (`WP-13`+) reads frozen types only. |
+| `src/lib/acp-desk.ts` | `WP-13` → `WP-14` → `WP-15` → `WP-17` | Strictly linear `Cursor` chain `WP-13 -> WP-14 -> WP-15 -> WP-16 -> WP-17`, each gated by Gemini review + merge to `integration/nous-desktop`. |
+| `src/components/workspace/AgentDesk.tsx` | `WP-13` → `WP-14` → `WP-15` → `WP-17` | Strictly linear `Cursor` chain `WP-13 -> WP-14 -> WP-15 -> WP-17`. |
+| `src/components/workspace/AgentToolCard.tsx` | `WP-14` → `WP-15` | `WP-14` implements 5 tool states & file pills; `WP-15` binds edited-file click handler to open `AgentDiffDrawer` (`WP-14 -> WP-15`). |
+| `architecture/src/lib/integrations/__tests__/acp-activity.test.ts` | `WP-02` → `WP-04` | `WP-02` lands `acp-activity.ts` (`provider_fallback` & `permission_decided` schemas) + TS contract tests; `WP-04` adds Rust emission compatibility assertions (`WP-02 -> WP-03 -> WP-04`). |
+| `architecture/src/__tests__/guards/permission-policy-host-only.test.ts` | `WP-02` → `WP-04` | `WP-02` creates guard permitting transitional `protocol.rs`; `WP-04` extracts policy to `permissions.rs` and tightens guard to `permissions.rs` only. |
+| `AGENTS.md`, `README.md`, `docs/product/NOUS_DEFINITION_OF_DONE.md`, `docs/product/NOUS_LIVING_PRD.md` | `WP-02` → `WP-09` (48 mig) → `WP-10` (49 mig) → `WP-18` (final reconcile) | Strictly linear `Gemini` chain `WP-02 -> ... -> WP-09 -> WP-10 -> ... -> WP-18`; `acceptance-harness-guard.test.ts` dynamically counts migrations and verifies all 6 `migrationCountSurfaces` stay synced. |
+| `docs/plans/NOUS_MASTER_PLAN.md`, `docs/architecture/NOUS_LIVING_ARCHITECTURE.md` | `WP-09` (48 mig) → `WP-10` (49 mig) → `WP-18` (final reconcile) | Linear `Gemini` chain `WP-09 -> WP-10 -> ... -> WP-18`. |
 
-#### Smallest/Cheapest Model Selection & Hard Anti-Block Subscription Guardrails
-
-- **Model Selection per Harness (`WP-08`)**:
-  - **Antigravity (`agy acp`):** `gemini-4-hydrogen` (Flash-Lite tier; fallback `gemini-4-neon`) — *never* `gemini-pro-orchestrator` or `gemini-4-carbon-high`.
-  - **Cursor (`cursor-agent acp`):** Smallest advertised fast model from live `configOptions` (e.g. fast/mini tier) — never frontier reasoning models.
-  - **Grok Build (`grok agent stdio`):** Lightweight/mini option if advertised, single bounded turn.
-- **Hard Guardrails Enforced in `scripts/evals/k2-acp-prob-pilot.ts` (Not Guidelines—Code Assertions)**:
-  1. **Opt-in Only:** Never runs in `npm test`, scheduled loops, or CI. Default CLI mode is `--dry-run`; live execution requires explicit `--confirm-low-volume-pilot`.
-  2. **Single Reused Session (`CONCURRENCY = 1`):** Opens **1** CLI process and **1** ACP session per harness per run (`<= 10` prompts). Never spawns parallel ACP handshakes (prevents login-burst account lockouts).
-  3. **Strict Pacing:** `MIN_DELAY_MS = 12_000` + `0..3_000ms` random jitter between prompts (`<= 4–5` requests/minute).
-  4. **Hard Caps:** `MAX_CAPSULES_PER_RUN = 10`, `MAX_PROMPT_BYTES = 2_048`, `TURN_TIMEOUT_MS = 30_000`.
-  5. **Zero Tool Execution:** All `session/request_permission` callbacks from the CLI during a K2 turn are immediately rejected (`cancelled`), ensuring 1 pure text completion with zero recursive file-scanning loops.
-  6. **1-Strike Circuit Breaker:** Aborts the entire pilot on the **first** `429`, `rate_limit`, `quota`, `auth_required`, or timeout (`0` automatic retries!).
-
-### 5.3 BYOK Configuration Design Prepared for Later (`nous_byok_config/v1`, `WP-09` & `WP-10`)
-
-Respecting `AGENTS.md` Rule 7 and `README.md:380` (Nous is never a cloud credential vault or model-routing gateway), BYOK uses a strict two-file local split loaded only by the Rust host and local Node K2 runtime:
-
-1. **Non-Secret Profile (`~/.config/nous/providers.json` or `%LOCALAPPDATA%\nous\providers.json`)**:
-   ```json
-   {
-     "schemaVersion": "nous_byok_config/v1",
-     "providers": {
-       "xai": { "authMode": "cli_login", "smallModel": "grok-3-mini", "defaultModel": "default" },
-       "cursor": { "authMode": "cli_login", "smallModel": "auto-fast", "defaultModel": "auto" },
-       "google_gemini": { "authMode": "cli_login", "smallModel": "gemini-4-hydrogen", "defaultModel": "gemini-pro-orchestrator" },
-       "jev": { "authMode": "byok_env", "endpoint": "http://127.0.0.1:8088/classify", "model": "jev-sys1-small" }
-     }
-   }
-   ```
-   (`authMode` is strictly one of `'cli_login' | 'byok_env' | 'byok_keyfile'`).
-2. **Restricted Local Keyfile (`~/.config/nous/providers.secrets.json` or `%LOCALAPPDATA%\nous\providers.secrets.json`)**:
-   - Mirroring `src-tauri/src/endpoint.rs:20-52`: **fail closed** if symlink, `> 8192` bytes, malformed JSON, or POSIX mode is wider than `0600` (`mode & 0o077 != 0`).
-   - Keys: optional `XAI_API_KEY`, `CURSOR_API_KEY`, `GEMINI_API_KEY`, `NOUS_K2_JEV_TOKEN`.
-3. **Strict Per-Child Env Isolation & Zero-Secret IPC**:
-   - When spawning `grok`, inject **only** `XAI_API_KEY` (if `authMode != 'cli_login'`); select `xai.api_key`.
-   - When spawning `cursor-agent`, inject **only** `CURSOR_API_KEY`; select `cursor_login` (`acp.rs:40-41`).
-   - When spawning `agy`, inject **only** `GEMINI_API_KEY`; update `choose_auth_method()` (`acp.rs:47`) so when `authMode != 'cli_login'` and a Gemini key is configured, `gemini-api-key` is selected *ahead of* `oauth-personal`!
-   - When calling `jev`, inject `Bearer <NOUS_K2_JEV_TOKEN>` on the single loopback/TLS `POST` header (`k2-jev-adapter.ts:44`).
-   - Tauri exposes `acp_provider_status` returning only booleans/enums (`keyConfigured`, `authMode`, `activeSource`, `smallModel`, `defaultModel`). **Raw API keys never enter React state, `localStorage`, PostgreSQL, logs, or `Debug` output.**
+*(Notice: `k2-adapter-config.ts` is owned EXCLUSIVELY by `WP-11`; `src-tauri/src/acp/provider_env.rs` is owned EXCLUSIVELY by `WP-12`; `src-tauri/build.rs`, `src-tauri/capabilities/operator.json`, and `src-tauri/src/bin/nous-host.rs` are NOT touched after `WP-01` thanks to `src-tauri/src/acp/commands/<feature>.rs`.)*
 
 ---
 
-## 6. Risk Register & Gemini Code Review Procedure
+## 8. Risk Register & Gemini 18-Point Code Review Procedure
 
-### 6.1 Top 10 Risks & Mitigations
+### 8.1 Key Risks & Plan v2 Mitigations
 
-| ID | Risk | Severity | Concrete Mitigation Built Into Plan |
-|---|---|---|---|
-| **R1** | Merge conflicts between `gemini/agy-harness` and `cursor/tauri-host-run-8247` in `acp.rs` / `AgentDesk.tsx` | High | `WP-01` splits `acp.rs` into `harnesses/{agy,cursor,grok}.rs` before parallel work; Sync Gate A aligns both branches; `build.rs`/`operator.json` are reconciled serially at `WP-11`. |
-| **R2** | Subscription account rate-limit or lockout during K2 ACP testing | High | `WP-08` hard-enforces `CONCURRENCY=1`, 12s+ jitter delay, single reused session, tool-call deny, `<=10` capsule cap, smallest models (`gemini-4-hydrogen`), and 1-strike circuit breaker + `WP-09` BYOK readiness. |
-| **R3** | Raw diffs, file contents, or prompts leaking into `nous_events` (violating `AGENTS.md` Rule 7) | Critical | Two-Channel separation; `acp-activity.ts` strictly rejects unknown keys (`diff`, `patch`, `content`, `stdout`, `stderr`) and runs `containsBareSecret`; checked by unit tests + `npm run security:audit`. |
-| **R4** | Interactive permission prompt blocks `acp.rs` stdout reader thread, deadlocking `session/cancel` and streaming | High | `WP-06` isolates pending approvals into `Arc<Mutex<HashMap<String, Sender<...>>>>` so the stdout reader never blocks waiting on the user click. |
-| **R5** | Stale embedded WebView UI in Tauri (`custom-protocol` embeds `dist/` at Rust compile time, cf. commit `0be814f`) | Medium | Every UI/Tauri test gate requires `npm run build` *before* `cargo build --manifest-path src-tauri/Cargo.toml`. |
-| **R6** | Runtime `"Command not found"` Tauri v2 ACL failure on new IPC commands | Medium | Every WP adding a `#[tauri::command]` (`WP-02`, `WP-06`, `WP-09`) must update `nous-host.rs`, `src-tauri/build.rs`, AND `src-tauri/capabilities/operator.json` in sync; verified by Gemini review item C3. |
-| **R7** | Path traversal or `.env`/secret read via `acp_file_diff` or symlinked workspace entries | High | `WP-06` validates `canonicalize(cwd.join(rel))` starts with `canonicalize(cwd)` and blocks `.env*`, `*.pem`, `*.key`, `*secret*`, `*credentials*`. |
-| **R8** | Orphaned CLI subprocesses (`grok`, `cursor-agent`, `agy`) surviving Tauri exit or harness switch | Medium | `WP-01` adds bounded `AcpRuntime::shutdown()` wired into `tauri::RunEvent::Exit` and `acp_select`/`fail` with explicit `try_wait()` reaping. |
-| **R9** | Schema migration 48 or worker tests touching developer/production PostgreSQL | High | All DB tests run exclusively against guarded throwaway cluster `127.0.0.1:55433/nous_acceptance` (`scripts/acceptance/local-pg.ts start` -> test -> `stop`). |
-| **R10** | Carbon (`agy`) session collision while Gemini runs both `WP-02/07/08` and reviews Cursor WPs overnight | Medium | `SCHEDULE.md` checks Carbon session `runState`; if `working`, spawns a dedicated fresh `agy` reviewer chat rather than blocking the primary orchestrator thread. |
+| ID | Risk | Mitigation |
+|---|---|---|
+| **R1** | Two `agy` processes colliding or violating subscription quota | `SCHEDULE.md` hard-enforces single-`agy` FIFO (`MAX_AGY_PROCESSES = 1`); `WP-11` checks `pgrep -x agy` before live `gemini-4-hydrogen` pilot, enforces 12s+ jitter, `<= 10` capsules, and 1-strike circuit breaker. |
+| **R2** | Stale branch divergence between Gemini and Cursor | Sync Gate A pushes `63d3325` and aligns both branches onto `integration/nous-desktop`; every passed WP merges incrementally before dependent dispatch. |
+| **R3** | Secret leakage from OS keychain or env vars into WebView/PostgreSQL/logs | `CredentialReader` / `keychain.rs` expose only `configured` bool + source enum; custom `Debug` prints `<redacted>`; `G3` + `G4` guards scan all responses, files, logs, and `nous_events` for `SENTINEL`. |
+| **R4** | Symlink/junction or Windows drive escape in `path_in_workspace` | `WP-04` canonicalizes workspace root and deepest existing ancestor, blocks `..`/UNC/cross-drive/symlinks, permits valid `C:\...` inside `cwd`, and prompts user on pathless shell commands (`WP-04` + `WP-15`). |
+| **R5** | Blocking `acp` stdout reader while waiting on user permission | `WP-04` routes `session/request_permission` off the reader loop onto an async/thread pending map (`60s` safe timeout → `cancelled`). |
+| **R6** | `acceptance-harness-guard.test.ts` or `legacy-branding-docs-removed.test.ts` failing on doc/migration updates | `WP-02`, `WP-09`, `WP-10`, `WP-18` preserve all mandatory receipt strings and update `<N> migrations` atomically across all 6 `migrationCountSurfaces`. |
+| **R7** | Stale `dist/` embedded inside Tauri binary | Every desktop build/test step runs `npm run build` strictly before `cargo build`. |
 
-### 6.2 Gemini's Mandatory Per-WP Code Review Procedure
+### 8.2 Gemini's Mandatory Per-WP Code Review Procedure (Cursor WPs)
 
-After Cursor finishes any assigned WP (`WP-03`, `WP-04`, `WP-05`, `WP-06`, `WP-10`), the Aggregator halts advancement to the next Cursor WP until Gemini completes this exact procedure (spawning a fresh `agy` reviewer session if primary Carbon is `working` per `SCHEDULE.md`):
+Queued into the single `agy` FIFO queue after each Cursor WP (`WP-07`, `WP-08`, `WP-13`, `WP-14`, `WP-15`, `WP-16`, `WP-17`):
+1. **Scope & Surgicality (`A1`–`A4`):** `git status -sb`, `git diff --stat`, `git diff --check`; every changed path strictly in `owned_paths`; zero unrequested dependencies or speculative wrappers; TypeScript `erasableSyntaxOnly` + `verbatimModuleSyntax` intact.
+2. **Authority & Data/Secret Safety (`B1`–`B4`):** Zero prompts, transcripts, thinking text, diff hunks, file bodies, raw permission requests, or secrets in `acp-activity.ts`, `nous_events`, `localStorage`, error messages, or logs; `npm run security:audit` clean; fail closed on missing CLI / `auth_required` / outage.
+3. **Rust / Tauri v2 / ACP Correctness (`C1`–`C4`):** Non-blocking permission pending map off stdout reader; canonicalized path containment + secret-file block; new IPC commands live cleanly in `src-tauri/src/acp/commands/<feature>.rs` (matching `build.rs` `discover_acp_command_modules`); child reap + bounded redacted stderr preserved.
+4. **UI/UX & T3 Parity (`D1`–`D4`):** Unified `WorkPage` in Tauri; full T3 Settings parity (toggles, secret literal vs env-ref, env-wins override indicator, permission switches, auto-fallback toggle, global/project scope, diagnostics); dark/light themes + keyboard/ARIA intact; all 6 rail pages working.
+5. **Proof Sufficiency (`E1`–`E2`):** Post-edit tests/typecheck/build/clippy/screenshots pass with 0 skips and exact observed counts; return `PASS`, `REWORK_REQUIRED` (<= 2 attempts before `BLOCKED`), or `FOLLOW_UP_WP`.
 
-1. **Scope & Diff Inspection:** Run `git status -sb`, `git diff --stat <baseSha>..HEAD`, and `git diff --check`. Confirm every changed file is inside the WP's `owned_paths`. Any unowned edit triggers an automatic `REWORK_REQUIRED`.
-2. **Independent Gate Execution:** Run `npm run typecheck`, focused Vitest/`tsx --test` targets, `npm run security:audit`, and `cargo test --manifest-path src-tauri/Cargo.toml` + `cargo clippy --all-targets` whenever `src-tauri/` changed.
-3. **Visual / Replay Verification:** Inspect every required screenshot artifact and ACP JSONL replay output against `.t3code-ref/` UX requirements.
-4. **18-Point Checklist Audit:** Grade all 18 items below. Record findings strictly with `file:line` + reproduction steps (`Critical` / `Important` / `Minor`).
-5. **Verdict Emission:** Return exactly one of:
-   - `PASS` — zero Critical/Important findings; Aggregator checkpoints SHA and unlocks dependent WPs.
-   - `REWORK_REQUIRED` — list exact `file:line` fixes; Cursor fixes surgically (max 2 rework attempts before halting as `BLOCKED`).
-   - `FOLLOW_UP_WP` — if a non-Cursor gap (e.g., shared protocol edge case) emerged, Gemini writes a scoped follow-up WP rather than letting Cursor improvise outside ownership.
+---
 
-#### Gemini 18-Point Review Checklist
+## Carbon dissent (non-binding)
 
-**A. Scope & Karpathy Surgicality**
-- [ ] **A1:** Diff touches **only** the WP's declared `owned_paths` (`SUBAGENTS.md` §3).
-- [ ] **A2:** Zero speculative abstractions, unused helpers, or unrequested refactors of untouched lines.
-- [ ] **A3:** Zero unauthorized dependencies added to `package.json`, `package-lock.json`, `Cargo.toml`, or `Cargo.lock`.
-- [ ] **A4:** No unrelated deletion of existing comments, tests, or non-ACP legacy surfaces (`HostSessionPane` fallback preserved until convergence).
+Per owner instructions, Decisions **A–C** and **1–10** are applied verbatim throughout this plan (`WP-02`–`WP-18`). The following two architectural notes are recorded non-bindingly for future consideration without altering any WP scope or owner decision:
 
-**B. Nous Authority & Raw-Data / Secret Safety**
-- [ ] **B1:** PostgreSQL (`acp-activity.ts` / `nous_events`) receives **zero** raw prompts, chat text, thinking text, `diff`/`patch` hunks, file bodies, or `stdout`/`stderr`.
-- [ ] **B2:** Zero API keys, bearer tokens, or cookies cross IPC into WebView state, `localStorage`, error messages, or Rust `Debug` formatting.
-- [ ] **B3:** `npm run security:audit` reports 0 new Critical/High/Medium findings.
-- [ ] **B4:** Missing binaries, unauthenticated CLIs, or unreachable backend fail closed with explicit closed reason strings (no fake/placeholder replies).
+1. **Non-Binding Note on Decision 2 (`Env wins over keychain`):**
+   - *Plan Status:* Implemented unconditionally in `WP-12` and `WP-16` (`process.env` overrides OS keychain).
+   - *Concern:* On developer workstations, an inherited shell export (e.g. a forgotten `XAI_API_KEY` or `GEMINI_API_KEY` in `.zshrc`) silently shadows a key the operator explicitly saved into the OS keychain via Settings UI, and remains readable via `/proc/<pid>/environ`.
+   - *Built-In Mitigation:* `WP-12` exposes `activeSource: 'env' | 'keychain' | 'cli_login' | 'none'` and `envShadowingKeychain: boolean`, and `WP-16` displays an explicit amber `"Overridden by env var (<VAR>)"` indicator on the provider card so the override is always unmistakable.
 
-**C. Rust / Tauri v2 / ACP Correctness**
-- [ ] **C1:** No blocking I/O or user-wait locks held inside the `acp` stdout reader loop (interactive permission waits use non-blocking channels).
-- [ ] **C2:** Workspace path containment uses canonicalized path prefix checks; `.env`/secret files and `..` traversals fail closed.
-- [ ] **C3:** Every new `#[tauri::command]` in `nous-host.rs` matches entries in **both** `src-tauri/build.rs` and `src-tauri/capabilities/operator.json`.
-- [ ] **C4:** Spawned processes and stderr threads remain bounded and cleanly reaped on exit/switch.
-
-**D. UI/UX & T3 Code Parity**
-- [ ] **D1:** No split-brain dual composer on `WorkPage.tsx` inside Tauri; `Enter` submits, `Shift+Enter` newlines, IME `isComposing` prevents accidental send, draft survives refusal.
-- [ ] **D2:** Thinking stream/timer, opened vs edited files, tool lifecycle states, Plan card, Diff Drawer, Commit SHA badges, and permission buttons match the WP's UX spec and dark/light theme tokens.
-- [ ] **D3:** No layout overflow, clipped scroll containers (`max-h-64` gone), or dead unlabelled controls; ARIA roles intact.
-- [ ] **D4:** All 6 rail pages (`Work`, `Evidence`, `Structure`, `Health`, `Alerts`, `Checks`) remain navigable and functional.
-
-**E. Proof & Verification Sufficiency**
-- [ ] **E1:** Focused RED → GREEN tests pass after the final edit with zero skipped/relaxed assertions; `git diff --check` is clean.
-- [ ] **E2:** All WP-required visual screenshots / replay fixtures are attached, current (post-`npm run build`), and match the reported behavior.
+2. **Non-Binding Note on Decision 1 (`Automatic provider fallback IS allowed`):**
+   - *Plan Status:* Implemented unconditionally as a visible, toggleable, and receipt-recorded policy in `WP-02`, `WP-12`, `WP-16`, and `WP-17`.
+   - *Concern:* Under Decision C (`CalibratedProbability`), Brier Score / ECE thresholds in `WP-10` and `WP-11` are calibrated against a specific `(model, calibrationProfileId)` pair. Automatically switching to a fallback provider mid-pipeline mixes uncalibrated probability outputs into K3's 3-band thresholds (`< 0.50` / `0.50..0.85` / `>= 0.85`), risking over-confident Band 3 routing if the secondary model has different confidence bias.
+   - *Built-In Mitigation:* `WP-10` and `WP-12` bind each fallback event to the target provider's own `calibrationProfileId` and require K3 (`classifyKnowledgeAdmission`) to force Band 1 `discussion_required` (`awaiting_review`) whenever a fallback target has no passing calibration receipt on the active corpus.
