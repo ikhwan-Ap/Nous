@@ -24,6 +24,7 @@ fn main() {
         "acp_resume",
         "acp_catalog",
         "acp_select",
+        "acp_models",
         "acp_model",
         "acp_threads",
     ]);

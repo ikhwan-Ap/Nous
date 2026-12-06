@@ -18,6 +18,7 @@
     "allow-acp-resume",
     "allow-acp-catalog",
     "allow-acp-select",
+    "allow-acp-models",
     "allow-acp-model",
     "allow-acp-threads",
     "core:event:allow-listen",

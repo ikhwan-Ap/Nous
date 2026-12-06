@@ -3,7 +3,6 @@
 //! Speaks the Agent Client Protocol over stdio to one allowlisted binary.
 //! `NOUS_HARNESS=grok-build` (the default) runs `grok agent stdio`.
 //! `NOUS_HARNESS=cursor-agent` runs `cursor-agent acp`.
-//! `NOUS_HARNESS=agy` runs `agy acp` and reuses that binary's own login.
 //! `claude-code` is not driven here.
 //!
 //! Live text stays in this process and is emitted to the operator window.
@@ -42,18 +41,6 @@ pub(crate) fn choose_auth_method(methods: &[String], api_key_present: bool) -> A
     if methods.iter().any(|method| method == "cursor_login") {
         return AuthChoice::Use("cursor_login");
     }
-    // Antigravity's cached Google login. The binary reads its own store.
-    // Nous never opens that file and never sends a token.
-    for method in ["oauth-personal", "oauth-business", "agent-platform", "gemini-api-key"] {
-        if methods.iter().any(|candidate| candidate == method) {
-            return AuthChoice::Use(match method {
-                "oauth-personal" => "oauth-personal",
-                "oauth-business" => "oauth-business",
-                "agent-platform" => "agent-platform",
-                _ => "gemini-api-key",
-            });
-        }
-    }
     if methods.iter().any(|method| method == "cached_token") {
         return AuthChoice::Use("cached_token");
     }
@@ -76,13 +63,6 @@ fn profile_named(kind: &str) -> Result<Profile, &'static str> {
             names: &["cursor-agent"],
             args: &["acp"],
         }),
-        // Official binary only. No --login, no token arguments, no
-        // --dangerously-skip-permissions.
-        "agy" => Ok(Profile {
-            kind: "agy",
-            names: &["agy"],
-            args: &["acp"],
-        }),
         "claude-code" => Err("harness_unsupported"),
         _ => Ok(Profile {
             kind: "grok-build",
@@ -95,30 +75,33 @@ fn profile_named(kind: &str) -> Result<Profile, &'static str> {
 fn initial_kind() -> String {
     match std::env::var("NOUS_HARNESS").unwrap_or_default().as_str() {
         "cursor-agent" => "cursor-agent".into(),
-        "agy" => "agy".into(),
         "claude-code" => "claude-code".into(),
         _ => "grok-build".into(),
     }
 }
 
-const AGY_MODELS: &[&str] = &[
-    "gemini-4-neon",
-    "gemini-4-carbon",
-    "gemini-4-hydrogen",
-    "gemini-pro-orchestrator-neon",
-    "gemini-pro-orchestrator",
-    "gemini-pro-orchestrator-argon",
-    "gemini-4-carbon-high",
-];
-const AGY_DEFAULT_MODEL: &str = "gemini-pro-orchestrator";
-const AGY_FALLBACK_MODEL: &str = "gemini-4-carbon-high";
+fn model_id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 80
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'_' || byte == b'-')
+}
 
-fn agy_model_from_env() -> String {
-    let configured = std::env::var("NOUS_AGY_MODEL").unwrap_or_default();
-    if AGY_MODELS.contains(&configured.as_str()) && !configured.starts_with("claude-") {
-        return configured;
+fn cursor_model_from_env() -> String {
+    let configured = std::env::var("NOUS_CURSOR_MODEL").unwrap_or_default();
+    if model_id_ok(&configured) {
+        configured
+    } else {
+        String::new()
     }
-    AGY_DEFAULT_MODEL.to_string()
+}
+
+fn accept_model(chosen: &str, advertised: &[ModelChoice]) -> bool {
+    if chosen.is_empty() || chosen == "default" {
+        return true;
+    }
+    model_id_ok(chosen) && (advertised.is_empty() || advertised.iter().any(|item| item.id == chosen))
 }
 
 fn resolve_binary(names: &[&str]) -> Option<PathBuf> {
@@ -180,6 +163,20 @@ fn usable_id(value: &str) -> bool {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ModelChoice {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelState {
+    pub current: String,
+    pub options: Vec<ModelChoice>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HarnessCard {
     pub kind: String,
     pub label: String,
@@ -236,6 +233,8 @@ pub struct ToolRow {
     title: String,
     status: String,
     target: String,
+    diff: String,
+    sha: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -293,6 +292,7 @@ struct Shared {
 struct Meta {
     harness: String,
     model: String,
+    models: Vec<ModelChoice>,
     ready: bool,
     reason: Option<String>,
     session_token: String,
@@ -316,7 +316,8 @@ impl AcpRuntime {
                 generation: Mutex::new(0),
                 meta: Mutex::new(Meta {
                     harness,
-                    model: agy_model_from_env(),
+                    model: cursor_model_from_env(),
+                    models: Vec::new(),
                     ready: false,
                     reason: None,
                     session_token: String::new(),
@@ -420,27 +421,31 @@ impl AcpRuntime {
         if acp_session_id.is_empty() || acp_session_id.len() > 200 {
             return AcpReply::failure("harness_refused");
         }
-        if harness == "agy" {
-            let chosen = if AGY_MODELS.contains(&model.as_str()) && !model.starts_with("claude-") {
-                model
-            } else {
-                AGY_DEFAULT_MODEL.to_string()
-            };
-            let params = json!({
-                "sessionId": acp_session_id,
-                "configId": "model",
-                "value": chosen,
-            });
-            if self.request("session/set_config_option", params, Duration::from_secs(15)).is_err() {
-                let _ = self.request(
-                    "session/set_config_option",
-                    json!({
-                        "sessionId": acp_session_id,
-                        "configId": "model",
-                        "value": AGY_FALLBACK_MODEL,
-                    }),
-                    Duration::from_secs(15),
-                );
+        if harness == "cursor-agent" {
+            let options = read_model_options(&created);
+            {
+                let mut meta = self.shared.meta.lock().expect("acp meta");
+                if !options.is_empty() {
+                    meta.models = options.clone();
+                }
+            }
+            if !model.is_empty() && accept_model(&model, &options) {
+                let applied = self
+                    .request(
+                        "session/set_config_option",
+                        json!({
+                            "sessionId": acp_session_id,
+                            "configId": "model",
+                            "value": model,
+                        }),
+                        Duration::from_secs(15),
+                    )
+                    .is_ok();
+                if !applied {
+                    self.shared.meta.lock().expect("acp meta").model.clear();
+                }
+            } else if !model.is_empty() {
+                self.shared.meta.lock().expect("acp meta").model.clear();
             }
         }
         {
@@ -738,7 +743,7 @@ impl AcpRuntime {
             let meta = self.shared.meta.lock().expect("acp meta");
             (meta.harness.clone(), meta.ready, meta.reason.clone())
         };
-        ["grok-build", "cursor-agent", "agy"]
+        ["grok-build", "cursor-agent"]
             .into_iter()
             .filter_map(|kind| {
                 let profile = profile_named(kind).ok()?;
@@ -759,7 +764,7 @@ impl AcpRuntime {
                     label: match profile.kind {
                         "grok-build" => "Grok Build",
                         "cursor-agent" => "Cursor",
-                        _ => "Antigravity",
+                        _ => profile.kind,
                     }
                     .to_string(),
                     installed: binary.is_some(),
@@ -767,7 +772,6 @@ impl AcpRuntime {
                     signed_in,
                     auth_hint: match profile.kind {
                         "cursor-agent" => "NO_OPEN_BROWSER=1 cursor-agent login",
-                        "agy" => "agy acp --login",
                         _ => "grok login --device-auth",
                     }
                     .to_string(),
@@ -799,17 +803,77 @@ impl AcpRuntime {
         }
         let mut meta = self.shared.meta.lock().expect("acp meta");
         meta.harness = kind.to_string();
+        meta.models.clear();
         meta.ready = false;
         meta.reason = None;
         AcpReply::success(None, kind, "selected")
     }
 
+    pub fn model_state(&self) -> ModelState {
+        let meta = self.shared.meta.lock().expect("acp meta");
+        let mut options = vec![ModelChoice {
+            id: "default".into(),
+            label: "Provider default".into(),
+        }];
+        for choice in &meta.models {
+            if !options.iter().any(|item| item.id == choice.id) {
+                options.push(choice.clone());
+            }
+        }
+        if !meta.model.is_empty() && !options.iter().any(|item| item.id == meta.model) {
+            options.push(ModelChoice {
+                id: meta.model.clone(),
+                label: meta.model.clone(),
+            });
+        }
+        ModelState {
+            current: if meta.model.is_empty() {
+                "default".into()
+            } else {
+                meta.model.clone()
+            },
+            options,
+        }
+    }
+
     pub fn set_model(self: &Arc<Self>, model: &str) -> AcpReply {
-        if !AGY_MODELS.contains(&model) || model.starts_with("claude-") {
+        let chosen = if model == "default" { String::new() } else { model.to_string() };
+        let advertised = self.shared.meta.lock().expect("acp meta").models.clone();
+        if !accept_model(&chosen, &advertised) {
             return AcpReply::failure("model_rejected");
         }
-        self.shared.meta.lock().expect("acp meta").model = model.to_string();
-        AcpReply::success(None, "agy", "model")
+        let session_id = self
+            .shared
+            .threads
+            .lock()
+            .expect("acp threads")
+            .last()
+            .map(|thread| thread.acp_session_id.clone())
+            .filter(|id| !id.is_empty());
+        if !chosen.is_empty() {
+            if let Some(session_id) = session_id {
+                if self
+                    .request(
+                        "session/set_config_option",
+                        json!({
+                            "sessionId": session_id,
+                            "configId": "model",
+                            "value": chosen,
+                        }),
+                        Duration::from_secs(15),
+                    )
+                    .is_err()
+                {
+                    return AcpReply::failure("model_rejected");
+                }
+            }
+        }
+        let harness = {
+            let mut meta = self.shared.meta.lock().expect("acp meta");
+            meta.model = chosen;
+            meta.harness.clone()
+        };
+        AcpReply::success(None, &harness, "model")
     }
 
     fn fail(&self, reason: &str) {
@@ -966,11 +1030,20 @@ impl AcpRuntime {
                 let title = update.get("title").and_then(|value| value.as_str()).unwrap_or(name);
                 let status = update.get("status").and_then(|value| value.as_str()).unwrap_or("running");
                 let target = tool_target(update);
+                let diff = tool_diff(update);
+                let sha = tool_sha(update);
+                let opened = name == "read";
                 if let Some(existing) = thread.tools.iter_mut().find(|tool| tool.id == id) {
                     existing.status = status.to_string();
                     existing.title = clip(title, 80);
                     if !target.is_empty() {
                         existing.target = target.clone();
+                    }
+                    if !diff.is_empty() {
+                        existing.diff = diff.clone();
+                    }
+                    if !sha.is_empty() {
+                        existing.sha = sha.clone();
                     }
                 } else {
                     thread.tools.push(ToolRow {
@@ -979,14 +1052,21 @@ impl AcpRuntime {
                         title: clip(title, 80),
                         status: status.to_string(),
                         target: target.clone(),
+                        diff: diff.clone(),
+                        sha: sha.clone(),
                     });
                 }
                 let path = relative_location(update);
+                let file_status = if opened { "opened" } else { status };
                 if let Some(path) = path.clone() {
-                    if !thread.files.iter().any(|file| file.path == path) {
+                    if let Some(existing) = thread.files.iter_mut().find(|file| file.path == path) {
+                        if existing.status != "opened" {
+                            existing.status = file_status.to_string();
+                        }
+                    } else {
                         thread.files.push(FileRow {
                             path: path.clone(),
-                            status: status.to_string(),
+                            status: file_status.to_string(),
                         });
                     }
                 }
@@ -1002,6 +1082,9 @@ impl AcpRuntime {
                     "status": status,
                     "target": target,
                     "path": path,
+                    "opened": opened,
+                    "diff": diff,
+                    "sha": sha,
                 });
                 drop(threads);
                 self.emit(payload);
@@ -1249,6 +1332,92 @@ fn path_in_workspace(raw: &str, cwd: &Path) -> bool {
     true
 }
 
+fn read_model_options(created: &Value) -> Vec<ModelChoice> {
+    let mut out = Vec::new();
+    let listed = created
+        .pointer("/models/availableModels")
+        .and_then(|value| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for item in listed.iter().take(32) {
+        let Some(id) = item.get("modelId").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        if !model_id_ok(id) {
+            continue;
+        }
+        let label = item.get("name").and_then(|value| value.as_str()).unwrap_or(id);
+        out.push(ModelChoice {
+            id: id.to_string(),
+            label: clip(label, 80),
+        });
+    }
+    if !out.is_empty() {
+        return out;
+    }
+    let options = created
+        .pointer("/configOptions")
+        .and_then(|value| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for option in options {
+        if option.get("id").and_then(|value| value.as_str()) != Some("model") {
+            continue;
+        }
+        let values = option.get("options").and_then(|value| value.as_array()).cloned().unwrap_or_default();
+        for item in values.iter().take(32) {
+            let Some(id) = item.get("value").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            if !model_id_ok(id) {
+                continue;
+            }
+            let label = item.get("name").and_then(|value| value.as_str()).unwrap_or(id);
+            out.push(ModelChoice {
+                id: id.to_string(),
+                label: clip(label, 80),
+            });
+        }
+    }
+    out
+}
+
+fn tool_diff(update: &Value) -> String {
+    let Some(items) = update.get("content").and_then(|value| value.as_array()) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for item in items.iter().take(4) {
+        if item.get("type").and_then(|value| value.as_str()) != Some("diff") {
+            continue;
+        }
+        let path = item.get("path").and_then(|value| value.as_str()).unwrap_or("");
+        if path.is_empty() || path.starts_with('/') || path.contains("..") || path.chars().nth(1) == Some(':') {
+            continue;
+        }
+        let old = item.get("oldText").and_then(|value| value.as_str()).unwrap_or("");
+        let new = item.get("newText").and_then(|value| value.as_str()).unwrap_or("");
+        let piece = format!("--- {path}\n-{old}\n+{new}\n");
+        if out.len() + piece.len() > 4_000 {
+            break;
+        }
+        out.push_str(&piece);
+    }
+    out
+}
+
+fn tool_sha(update: &Value) -> String {
+    for pointer in ["/rawOutput/sha", "/rawOutput/commit", "/rawOutput/oid", "/sha"] {
+        if let Some(value) = update.pointer(pointer).and_then(|item| item.as_str()) {
+            let trimmed = value.trim();
+            if (7..=40).contains(&trimmed.len()) && trimmed.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return trimmed.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 fn permission_path(params: &Value) -> Option<String> {
     params
         .pointer("/toolCall/locations/0/path")
@@ -1276,10 +1445,44 @@ mod tests {
             choose_auth_method(&["other".into()], false),
             AuthChoice::Required
         ));
-        assert!(matches!(
-            choose_auth_method(&["oauth-personal".into(), "gemini-api-key".into()], false),
-            AuthChoice::Use("oauth-personal")
-        ));
+    }
+
+    #[test]
+    fn a_cursor_model_must_be_a_safe_id_and_one_the_cli_advertised() {
+        assert!(accept_model("", &[]));
+        assert!(accept_model("default", &[]));
+        assert!(accept_model("gpt-5", &[]));
+        assert!(!accept_model("has space", &[]));
+        assert!(!accept_model("not-advertised", &[ModelChoice {
+            id: "gpt-5".into(),
+            label: "GPT-5".into(),
+        }]));
+        assert!(accept_model("gpt-5", &[ModelChoice {
+            id: "gpt-5".into(),
+            label: "GPT-5".into(),
+        }]));
+        let listed = read_model_options(&json!({
+            "models": { "availableModels": [{ "modelId": "gpt-5", "name": "GPT-5" }] }
+        }));
+        assert_eq!(listed[0].id, "gpt-5");
+        assert_eq!(listed[0].label, "GPT-5");
+    }
+
+    #[test]
+    fn a_tool_update_keeps_a_workspace_diff_and_a_sha() {
+        let update = json!({
+            "kind": "edit",
+            "content": [{ "type": "diff", "path": "src/lib/api.ts", "oldText": "a", "newText": "b" }],
+            "rawOutput": { "sha": "abc123def456" }
+        });
+        assert!(tool_diff(&update).contains("src/lib/api.ts"));
+        assert_eq!(tool_sha(&update), "abc123def456");
+        let outside = json!({
+            "content": [{ "type": "diff", "path": "/etc/passwd", "oldText": "x", "newText": "y" }],
+            "rawOutput": { "sha": "not a sha" }
+        });
+        assert!(tool_diff(&outside).is_empty());
+        assert!(tool_sha(&outside).is_empty());
     }
 
     #[test]
@@ -1293,14 +1496,6 @@ mod tests {
         assert_eq!(permission_result(&inside, cwd).1, "allowed");
         let outside = json!({ "options": [{ "optionId": "allow" }, { "optionId": "reject" }], "path": "/etc/passwd" });
         assert_eq!(permission_result(&outside, cwd).1, "denied");
-    }
-
-    #[test]
-    fn claude_model_ids_are_not_selectable() {
-        let runtime = AcpRuntime::new();
-        assert!(!runtime.set_model("claude-sonnet").ok);
-        assert!(runtime.set_model("gemini-pro-orchestrator").ok);
-        assert!(runtime.set_model("gemini-4-carbon-high").ok);
     }
 
     #[test]

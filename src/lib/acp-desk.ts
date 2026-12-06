@@ -20,6 +20,8 @@ export interface AgentTool {
   title: string;
   status: string;
   target: string;
+  diff?: string;
+  sha?: string;
 }
 
 export interface AgentPermission {
@@ -120,22 +122,29 @@ export function applyAcpUpdate(threads: readonly AgentThread[], payload: unknown
     }
   } else if (payload.kind === 'tool') {
     const id = text(payload.toolId, 80) || 'tool';
-    const tool: AgentTool = {
-      id,
-      name: text(payload.toolName, 40) || 'tool',
-      title: text(payload.title, 80) || text(payload.toolName, 40) || 'tool',
-      status: text(payload.status, 20) || 'running',
-      target: text(payload.target, 120),
-    };
     const tools = next.tools.slice();
     const toolIndex = tools.findIndex((item) => item.id === id);
+    const previous = toolIndex >= 0 ? tools[toolIndex] : undefined;
+    const tool: AgentTool = {
+      id,
+      name: text(payload.toolName, 40) || previous?.name || 'tool',
+      title: text(payload.title, 80) || previous?.title || text(payload.toolName, 40) || 'tool',
+      status: text(payload.status, 20) || previous?.status || 'running',
+      target: text(payload.target, 120) || previous?.target || '',
+      diff: text(payload.diff, 4_000) || previous?.diff,
+      sha: text(payload.sha, 40) || previous?.sha,
+    };
     if (toolIndex >= 0) tools[toolIndex] = tool;
     else tools.push(tool);
     let files = next.files;
     if (typeof payload.path === 'string' && payload.path && !payload.path.startsWith('/') && !payload.path.includes('..')) {
-      if (!files.some((file) => file.path === payload.path)) {
-        files = [...files, { path: payload.path, status: tool.status }];
-      }
+      const fileStatus = payload.opened === true ? 'opened' : tool.status;
+      const fileIndex = files.findIndex((file) => file.path === payload.path);
+      if (fileIndex >= 0) {
+        if (files[fileIndex]?.status !== 'opened') {
+          files = files.map((file, index) => index === fileIndex ? { ...file, status: fileStatus } : file);
+        }
+      } else files = [...files, { path: payload.path, status: fileStatus }];
     }
     next = { ...next, tools, files, step: tool.status === 'completed' || tool.status === 'failed' ? '' : tool.title };
   } else if (payload.kind === 'permission') {
@@ -189,6 +198,8 @@ export function replaceThreads(snapshots: unknown): AgentThread[] {
               title: text(tool.title, 80),
               status: text(tool.status, 20),
               target: text(tool.target, 120),
+              diff: text(tool.diff, 4_000) || undefined,
+              sha: text(tool.sha, 40) || undefined,
             }];
           })
         : [],
@@ -225,23 +236,20 @@ export function describeAcpRefusal(reason: string | null, harness: string): stri
   if (reason === 'auth_required' && harness === 'cursor-agent') {
     return 'Authentication required. Run NO_OPEN_BROWSER=1 cursor-agent login once and approve the link it prints. Nous will not start another login.';
   }
-  if (reason === 'auth_required' && harness === 'agy') {
-    return 'Authentication required. Run `agy acp --login` once on this machine. Nous will not start another login.';
-  }
   if (reason === 'auth_required') {
     return 'Authentication required. Run `grok login --device-auth` on this machine, or set XAI_API_KEY if this CLI offers that method.';
   }
   if (reason === 'harness_missing' && harness === 'cursor-agent') {
     return 'cursor-agent is not on PATH. Install the Cursor CLI, or choose another harness.';
   }
-  if (reason === 'harness_missing' && harness === 'agy') {
-    return 'agy is not on PATH. Install the Antigravity CLI (1.5.22 or newer).';
-  }
   if (reason === 'harness_missing') {
     return 'grok is not on PATH. Install the Grok Build CLI, or choose another harness.';
   }
   if (reason === 'harness_unsupported') {
-    return 'NOUS_HARNESS=claude-code is not driven by this desk. Use grok-build, cursor-agent, or agy.';
+    return 'NOUS_HARNESS=claude-code is not driven by this desk. Use grok-build or cursor-agent.';
+  }
+  if (reason === 'model_rejected') {
+    return 'That model is not one this Cursor session advertised. The provider default stays selected.';
   }
   if (reason === 'authority_unavailable') return 'Nous did not admit this session. Check that the backend and Postgres are running.';
   if (reason === 'resume_unavailable') return 'This harness did not resume the session.';

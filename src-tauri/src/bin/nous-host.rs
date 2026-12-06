@@ -17,7 +17,7 @@
 //! a process while claiming admission it never resolved would be lying in the
 //! exact way the contract exists to prevent.
 
-use nous_local_host::acp::{AcpReply, AcpRuntime, HarnessCard, ThreadSnapshot};
+use nous_local_host::acp::{AcpReply, AcpRuntime, HarnessCard, ModelState, ThreadSnapshot};
 use nous_local_host::contract::{Operation, Refusal, Request, Response, Status};
 use nous_local_host::discovery::{resolve_from_path, DiscoveryError};
 use nous_local_host::endpoint::LocalAdmissionAuthority;
@@ -330,6 +330,23 @@ async fn acp_select(
 }
 
 #[tauri::command]
+async fn acp_models(
+    window: tauri::WebviewWindow,
+    acp: State<'_, std::sync::Arc<AcpRuntime>>,
+) -> Result<ModelState, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = std::sync::Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || runtime.model_state())
+        .await
+        .unwrap_or(ModelState {
+            current: "default".into(),
+            options: Vec::new(),
+        }))
+}
+
+#[tauri::command]
 async fn acp_model(
     window: tauri::WebviewWindow,
     acp: State<'_, std::sync::Arc<AcpRuntime>>,
@@ -452,6 +469,7 @@ fn main() {
             acp_resume,
             acp_catalog,
             acp_select,
+            acp_models,
             acp_model,
             acp_threads
         ])

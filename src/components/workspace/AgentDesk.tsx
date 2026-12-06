@@ -30,15 +30,10 @@ interface HarnessCard {
   authHint: string;
 }
 
-const AGY_MODELS: ReadonlyArray<readonly [string, string]> = [
-  ['gemini-pro-orchestrator', 'Orchestrator (Carbon)'],
-  ['gemini-pro-orchestrator-neon', 'Orchestrator (Neon)'],
-  ['gemini-pro-orchestrator-argon', 'Orchestrator (Argon)'],
-  ['gemini-4-neon', 'Gemini 4 Neon'],
-  ['gemini-4-carbon', 'Gemini 4 Carbon'],
-  ['gemini-4-hydrogen', 'Gemini 4 Hydrogen'],
-  ['gemini-4-carbon-high', 'Gemini 4 Carbon, high'],
-];
+interface ModelState {
+  current?: string;
+  options?: Array<{ id?: string; label?: string }>;
+}
 
 function replyOf(value: unknown): DeskReply {
   return value && typeof value === 'object' ? value as DeskReply : {};
@@ -59,7 +54,10 @@ export function AgentDesk({ recorded }: { recorded: readonly RecordedActivity[] 
   const [notice, setNotice] = React.useState<string | null>(null);
   const [harness, setHarness] = React.useState('grok-build');
   const [catalog, setCatalog] = React.useState<HarnessCard[]>([]);
-  const [model, setModel] = React.useState('gemini-pro-orchestrator');
+  const [model, setModel] = React.useState('default');
+  const [modelOptions, setModelOptions] = React.useState<Array<{ id: string; label: string }>>([
+    { id: 'default', label: 'Provider default' },
+  ]);
 
   const refresh = React.useCallback(async () => {
     try {
@@ -69,6 +67,15 @@ export function AgentDesk({ recorded }: { recorded: readonly RecordedActivity[] 
       if (status.ok === false) setNotice(describeAcpRefusal(status.reason ?? null, reported));
       const cards = await invoke('acp_catalog');
       if (Array.isArray(cards)) setCatalog(cards as HarnessCard[]);
+      const models = await invoke('acp_models') as ModelState;
+      if (models && Array.isArray(models.options)) {
+        const options = models.options.flatMap((option) => {
+          if (!option || typeof option.id !== 'string' || typeof option.label !== 'string') return [];
+          return [{ id: option.id, label: option.label }];
+        });
+        if (options.length > 0) setModelOptions(options);
+        if (typeof models.current === 'string') setModel(models.current);
+      }
       const snapshots = await invoke('acp_threads');
       const next = replaceThreads(snapshots);
       setThreads(next);
@@ -171,14 +178,13 @@ export function AgentDesk({ recorded }: { recorded: readonly RecordedActivity[] 
         <div className="min-w-0">
           <h2 className="text-[13px] font-medium text-foreground">Agent</h2>
           <p className="truncate text-[11px] text-muted-foreground">
-            {harness === 'cursor-agent' ? 'Cursor' : harness === 'agy' ? 'Antigravity' : harness === 'grok-build' ? 'Grok Build' : 'Checking the harness'} over ACP. Turns are recorded in Nous as evidence, not as a chat log.
+            {(catalog.find((card) => card.kind === harness)?.label ?? 'Checking the harness')} over ACP. Turns are recorded in Nous as evidence, not as a chat log.
           </p>
         </div>
         <div className="flex items-center gap-1" role="group" aria-label="Harness">
           {(catalog.length > 0 ? catalog : [
             { kind: 'grok-build', label: 'Grok Build', installed: false, version: '', signedIn: null, authHint: '' },
             { kind: 'cursor-agent', label: 'Cursor', installed: false, version: '', signedIn: null, authHint: '' },
-            { kind: 'agy', label: 'Antigravity', installed: false, version: '', signedIn: null, authHint: '' },
           ]).map((card) => (
             <button
               key={card.kind}
@@ -250,26 +256,27 @@ export function AgentDesk({ recorded }: { recorded: readonly RecordedActivity[] 
                 {selected.usage ? (
                   <span className="text-[11px] text-muted-foreground" aria-label="Context used">{selected.usage}</span>
                 ) : null}
-                {harness === 'agy' ? (
+                {harness === 'cursor-agent' ? (
                   <label className="ml-auto text-[11px] text-muted-foreground">
                     Model
                     <select
-                      aria-label="Antigravity model"
-                      value={model}
+                      aria-label="Cursor model"
+                      value={modelOptions.some((option) => option.id === model) ? model : 'default'}
                       onChange={(event) => {
                         const next = event.target.value;
                         setModel(next);
-                        void invoke('acp_model', { model: next });
+                        void invoke('acp_model', { model: next }).then((value) => {
+                          const reply = replyOf(value);
+                          if (reply.ok === false) setNotice(describeAcpRefusal(reply.reason ?? 'model_rejected', harness));
+                        });
                       }}
                       className="ml-1 rounded-[var(--radius)] border border-border bg-transparent px-1 text-[12px] text-foreground"
                     >
-                      {AGY_MODELS.map(([id, label]) => (
-                        <option key={id} value={id}>{label}</option>
+                      {modelOptions.map((option) => (
+                        <option key={option.id} value={option.id}>{option.label}</option>
                       ))}
                     </select>
                   </label>
-                ) : harness === 'cursor-agent' ? (
-                  <span className="ml-auto text-[11px] text-muted-foreground">Model: provider default</span>
                 ) : null}
                 <button type="button" onClick={() => { void interrupt(); }} disabled={busy || selected.status !== 'running'} className="flex h-7 items-center gap-1 rounded-[var(--radius)] border border-border px-2 text-[12px] disabled:opacity-50">
                   <Square className="h-3 w-3" /> Interrupt
@@ -313,7 +320,11 @@ export function AgentDesk({ recorded }: { recorded: readonly RecordedActivity[] 
                           </summary>
                           <p className="mt-1 font-mono text-[11px] text-muted-foreground">
                             {tool.target || tool.name}
+                            {tool.sha ? <span className="ml-2" title={tool.sha}>{tool.sha.slice(0, 7)}</span> : null}
                           </p>
+                          {tool.diff ? (
+                            <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-foreground">{tool.diff}</pre>
+                          ) : null}
                         </details>
                       </li>
                     ))}
@@ -329,9 +340,16 @@ export function AgentDesk({ recorded }: { recorded: readonly RecordedActivity[] 
                     ))}
                   </ul>
                 )}
-                {selected.files.length > 0 && (
+                {selected.files.some((file) => file.status === 'opened') && (
+                  <ul aria-label="Files opened">
+                    {selected.files.filter((file) => file.status === 'opened').map((file) => (
+                      <li key={file.path} className="font-mono text-[12px] text-foreground">{file.path}</li>
+                    ))}
+                  </ul>
+                )}
+                {selected.files.some((file) => file.status !== 'opened') && (
                   <ul aria-label="File edits">
-                    {selected.files.map((file) => (
+                    {selected.files.filter((file) => file.status !== 'opened').map((file) => (
                       <li key={file.path} className="font-mono text-[12px] text-foreground">{file.path}</li>
                     ))}
                   </ul>

@@ -126,10 +126,6 @@ test('reports installed when the allowlisted executable resolves on PATH', () =>
 test('grok and cursor are registered ACP desks and claude is not implied by their binaries', () => {
   assert.ok(REGISTERED_HARNESS_KINDS.includes('grok-build'));
   assert.ok(REGISTERED_HARNESS_KINDS.includes('cursor-agent'));
-  assert.ok(REGISTERED_HARNESS_KINDS.includes('agy'));
-  const agy = detectHarness('agy', probe({ onPath: ['agy'] }));
-  assert.equal(agy.installed, true);
-  if (agy.installed) assert.equal(agy.capabilities.nativeResume, true);
   const grok = detectHarness('grok-build', probe({ onPath: ['grok'] }));
   assert.equal(grok.installed, true);
   if (!grok.installed) return;

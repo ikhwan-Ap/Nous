@@ -30,7 +30,7 @@ import { whichSync } from '@isaacs/which';
 export const HARNESS_DETECTOR_CONTRACT_VERSION = 1;
 
 /** Adapter kinds registered with Nous. Server-owned; not caller-extensible. */
-export type HarnessKind = 'claude-code' | 'grok-build' | 'cursor-agent' | 'agy';
+export type HarnessKind = 'claude-code' | 'grok-build' | 'cursor-agent';
 
 /**
  * Bounded static capability flags an adapter declares about itself.
@@ -155,18 +155,6 @@ const REGISTRY: readonly HarnessRegistration[] = Object.freeze([
   Object.freeze({
     kind: 'cursor-agent' as const,
     executableNames: Object.freeze(['cursor-agent']),
-    capabilities: Object.freeze({
-      hookEventIngestion: false,
-      startupContextDelivery: false,
-      genericLaunch: true,
-      liveInput: true,
-      nativeResume: true,
-      cancelStop: true,
-    }),
-  }),
-  Object.freeze({
-    kind: 'agy' as const,
-    executableNames: Object.freeze(['agy']),
     capabilities: Object.freeze({
       hookEventIngestion: false,
       startupContextDelivery: false,
