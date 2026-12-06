@@ -290,3 +290,107 @@ test('git SHAs, changed file counts, toolCategory, and grok watchdog turn_cancel
     { ok: false, reason: 'invalid_activity' },
   );
 });
+
+test('WP-04: Rust permission_decided and permission_policy_changed shapes pass fail-closed mapping and reject raw fields', () => {
+  const decidedCases: Array<{
+    decision: 'allowed' | 'denied';
+    reasonCode: string;
+    toolKind: 'read' | 'write' | 'command' | 'edit' | 'execute' | 'other';
+    status: 'completed' | 'cancelled';
+    label: string;
+  }> = [
+    { decision: 'allowed', reasonCode: 'inside_workspace', toolKind: 'read', status: 'completed', label: 'Permission decided' },
+    { decision: 'denied', reasonCode: 'outside_workspace', toolKind: 'write', status: 'cancelled', label: 'Permission decided' },
+    { decision: 'denied', reasonCode: 'path_escape', toolKind: 'edit', status: 'cancelled', label: 'Permission decided' },
+    { decision: 'denied', reasonCode: 'unresolved_target', toolKind: 'command', status: 'cancelled', label: 'Permission decided' },
+    { decision: 'denied', reasonCode: 'sensitive_file', toolKind: 'read', status: 'cancelled', label: 'Permission decided' },
+    { decision: 'allowed', reasonCode: 'user_allowed', toolKind: 'execute', status: 'completed', label: 'Permission decided' },
+    { decision: 'denied', reasonCode: 'user_denied', toolKind: 'command', status: 'cancelled', label: 'Permission decided' },
+    { decision: 'denied', reasonCode: 'permission_timeout', toolKind: 'other', status: 'cancelled', label: 'Permission decided' },
+    { decision: 'allowed', reasonCode: 'thread_allow_granted', toolKind: 'command', status: 'completed', label: 'Permission decided' },
+    { decision: 'allowed', reasonCode: 'thread_allow_used', toolKind: 'command', status: 'completed', label: 'Permission decided' },
+    { decision: 'denied', reasonCode: 'thread_allow_expired', toolKind: 'command', status: 'cancelled', label: 'Permission decided' },
+  ];
+
+  for (const item of decidedCases) {
+    const mapped = mapAcpActivity({
+      executionId: 'desktop.exec.1',
+      activity: 'permission_decided',
+      observationId: 'obs_wp04_1',
+      harness: 'agy',
+      label: item.label,
+      decision: item.decision,
+      reasonCode: item.reasonCode,
+      toolKind: item.toolKind,
+      status: item.status,
+    }, scope);
+    assert.equal(mapped.ok, true, `expected ${item.reasonCode} (${item.toolKind}) to map`);
+    if (!mapped.ok) continue;
+    assert.equal(mapped.envelope.type, 'host:permission:decided');
+    assert.equal(mapped.envelope.payload.decision, item.decision);
+    assert.equal(mapped.envelope.payload.reasonCode, item.reasonCode);
+    assert.equal(mapped.envelope.payload.toolKind, item.toolKind);
+    assert.equal(mapped.envelope.payload.status, item.status);
+  }
+
+  const policyCases: Array<{
+    executionId: string;
+    decision: 'allowed' | 'denied';
+    reasonCode: string;
+    label: string;
+  }> = [
+    { executionId: 'acp.policy', decision: 'allowed', reasonCode: 'policy_updated', label: 'Permission policy updated' },
+    { executionId: 'desktop.exec.1', decision: 'denied', reasonCode: 'workspace_auto_allow_changed', label: 'Workspace auto allow changed' },
+    { executionId: 'desktop.exec.1', decision: 'allowed', reasonCode: 'ask_pathless_changed', label: 'Ask pathless commands changed' },
+    { executionId: 'acp.policy', decision: 'allowed', reasonCode: 'ask_all_writes_changed', label: 'Ask all writes changed' },
+  ];
+
+  for (const item of policyCases) {
+    const mapped = mapAcpActivity({
+      executionId: item.executionId,
+      activity: 'permission_policy_changed',
+      observationId: 'obs_wp04_policy',
+      harness: 'cursor-agent',
+      label: item.label,
+      decision: item.decision,
+      reasonCode: item.reasonCode,
+      status: 'active',
+    }, scope);
+    assert.equal(mapped.ok, true, `expected ${item.reasonCode} to map`);
+    if (!mapped.ok) continue;
+    assert.equal(mapped.envelope.type, 'host:permission:policy_changed');
+    assert.equal(mapped.envelope.payload.reasonCode, item.reasonCode);
+    assert.equal(mapped.envelope.payload.status, 'active');
+  }
+
+  for (const forbiddenExtra of [
+    { requestId: 'req-1' },
+    { allowInThread: true },
+    { target: 'src/lib/api.ts' },
+    { options: [] },
+    { optionId: 'allow_once' },
+    { rawInput: { cmd: 'ls' } },
+    { path: '.env' },
+    { command: 'cat .env' },
+    { title: 'Run shell command' },
+    { toolName: 'bash' },
+    { label: 'Permission decided src/lib/api.ts' },
+    { label: 'Permission decided C:\\work\\a.rs' },
+  ]) {
+    assert.deepEqual(
+      mapAcpActivity({
+        executionId: 'desktop.exec.1',
+        activity: 'permission_decided',
+        observationId: 'obs_wp04_bad',
+        harness: 'grok-build',
+        label: 'Permission decided',
+        decision: 'denied',
+        reasonCode: 'unresolved_target',
+        toolKind: 'command',
+        status: 'cancelled',
+        ...forbiddenExtra,
+      }, scope),
+      { ok: false, reason: 'invalid_activity' },
+    );
+  }
+});

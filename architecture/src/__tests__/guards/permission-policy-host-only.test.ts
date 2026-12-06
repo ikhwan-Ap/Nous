@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url';
  *
  * TypeScript lifecycle services never decide ACP permission requests or carry
  * host permission-decision logic. Rust permission decisions live in one module
- * (transitioning `acp/protocol.rs` -> `acp/permissions.rs`). Child spawn
- * invocation arguments in Rust and TypeScript never invoke `"login"` or `"--login"`.
+ * (`acp/permissions.rs`). Child spawn invocation arguments in Rust and
+ * TypeScript never invoke `"login"` or `"--login"`.
  */
 const REPO_ROOT = normalize(join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..'));
 const ARCH_SRC = join(REPO_ROOT, 'architecture', 'src');
@@ -26,7 +26,7 @@ const ALLOWED_K2_CANCEL_ONLY = new Set([
 ]);
 
 const RUST_PERMISSION_FN_RE = /\bfn\s+(?:permission_result|path_in_workspace|evaluate_permission)\b/;
-const ALLOWED_RUST_POLICY_FILES = new Set(['acp/permissions.rs', 'acp/protocol.rs']);
+const ALLOWED_RUST_POLICY_FILES = new Set(['acp/permissions.rs']);
 
 function walkNonTest(dir: string, exts: readonly string[], out: string[] = []): string[] {
   if (!existsSync(dir)) return out;
@@ -164,9 +164,13 @@ test('Rust ACP permission-decision policy lives in one module boundary', () => {
       matches.push(rel);
     }
   }
-  assert.ok(matches.length >= 1, 'expected at least one Rust module owning permission_result/path_in_workspace');
+  assert.deepEqual(
+    matches,
+    ['acp/permissions.rs'],
+    'Rust permission policy must live strictly in acp/permissions.rs',
+  );
   const outsideAllowed = matches.filter((rel) => !ALLOWED_RUST_POLICY_FILES.has(rel));
-  assert.deepEqual(outsideAllowed, [], 'Rust permission policy must live only in acp/permissions.rs or acp/protocol.rs');
+  assert.deepEqual(outsideAllowed, [], 'Rust permission policy must live only in acp/permissions.rs');
 });
 
 test('Item 11b: zero child spawn args or Rust Command builders invoke login or --login', () => {

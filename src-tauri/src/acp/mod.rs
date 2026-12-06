@@ -12,12 +12,18 @@
 
 pub mod commands;
 pub(crate) mod harnesses;
+pub mod permissions;
 pub(crate) mod protocol;
 pub mod stderr_ring;
 
 use crate::endpoint::LocalAdmissionAuthority;
 use harnesses::cursor::cursor_model_from_env;
 use harnesses::{driver_named, initial_kind, AuthChoice, ALL_HARNESSES};
+use permissions::{
+    evaluate_permission, policy_change_fact, resolve_user_permission_choice, PendingPermissionDto,
+    PendingPermissionEntry, PermissionEvaluation, PermissionPolicy, PermissionResolution,
+    ThreadGrantMap, PERMISSION_PROMPT_TIMEOUT,
+};
 use protocol::{
     classify_tool_category, clip, push_message, relative_location, tool_diff, tool_sha,
     tool_target, TEXT_LIMIT,
@@ -28,7 +34,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use stderr_ring::{pump_stderr, StderrRing};
@@ -207,6 +213,14 @@ pub(in crate::acp) struct Shared {
     pub(in crate::acp) generation: Mutex<u64>,
     pub(in crate::acp) meta: Mutex<Meta>,
     pub(in crate::acp) app: Mutex<Option<AppHandle>>,
+    pub(in crate::acp) permission_policy: Mutex<PermissionPolicy>,
+    pub(in crate::acp) thread_grants: Mutex<ThreadGrantMap>,
+    pub(in crate::acp) pending_permissions: Mutex<HashMap<String, PendingPermissionEntry>>,
+    pub(in crate::acp) permission_timeout: Mutex<Duration>,
+    #[cfg(test)]
+    pub(in crate::acp) recorded_for_test: Mutex<Vec<Value>>,
+    #[cfg(test)]
+    pub(in crate::acp) emitted_for_test: Mutex<Vec<Value>>,
 }
 
 pub(in crate::acp) struct Meta {
@@ -334,8 +348,142 @@ impl AcpRuntime {
                     cwd: harness_cwd(),
                 }),
                 app: Mutex::new(None),
+                permission_policy: Mutex::new(PermissionPolicy::default()),
+                thread_grants: Mutex::new(ThreadGrantMap::default()),
+                pending_permissions: Mutex::new(HashMap::new()),
+                permission_timeout: Mutex::new(PERMISSION_PROMPT_TIMEOUT),
+                #[cfg(test)]
+                recorded_for_test: Mutex::new(Vec::new()),
+                #[cfg(test)]
+                emitted_for_test: Mutex::new(Vec::new()),
             },
         })
+    }
+
+    pub fn set_permission_policy(&self, policy: PermissionPolicy) {
+        *self
+            .shared
+            .permission_policy
+            .lock()
+            .expect("acp permission_policy") = policy;
+    }
+
+    pub fn permission_policy(&self) -> PermissionPolicy {
+        *self
+            .shared
+            .permission_policy
+            .lock()
+            .expect("acp permission_policy")
+    }
+
+    pub fn update_permission_policy(
+        &self,
+        auto_allow_workspace: bool,
+        ask_pathless_commands: bool,
+        ask_all_writes: Option<bool>,
+    ) -> PermissionPolicy {
+        let (prev, next) = {
+            let mut policy = self
+                .shared
+                .permission_policy
+                .lock()
+                .expect("acp permission_policy");
+            let prev = *policy;
+            let next = PermissionPolicy {
+                auto_allow_workspace,
+                ask_pathless_commands,
+                ask_all_writes: ask_all_writes.unwrap_or(prev.ask_all_writes),
+            };
+            *policy = next;
+            (prev, next)
+        };
+        let (reason_code, decision, label) = policy_change_fact(prev, next);
+        let (execution_id, harness) = {
+            let threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(last) = threads.last() {
+                (last.execution_id.clone(), last.harness.clone())
+            } else {
+                drop(threads);
+                let meta = self.shared.meta.lock().expect("acp meta");
+                ("acp.policy".to_string(), meta.harness.clone())
+            }
+        };
+        self.record(
+            &execution_id,
+            "permission_policy_changed",
+            json!({
+                "label": label,
+                "harness": harness,
+                "decision": decision,
+                "reasonCode": reason_code,
+                "status": "active",
+            }),
+        );
+        next
+    }
+
+    pub fn pending_permissions(&self, execution_id: Option<&str>) -> Vec<PendingPermissionDto> {
+        let pending = self
+            .shared
+            .pending_permissions
+            .lock()
+            .expect("acp pending_permissions");
+        let mut items: Vec<PendingPermissionDto> = pending
+            .iter()
+            .filter(|(_, entry)| execution_id.is_none_or(|id| entry.execution_id == id))
+            .map(|(request_id, entry)| entry.to_dto(request_id))
+            .collect();
+        items.sort_by(|a, b| {
+            a.execution_id
+                .cmp(&b.execution_id)
+                .then_with(|| a.request_id.cmp(&b.request_id))
+        });
+        items
+    }
+
+    pub fn respond_permission(
+        &self,
+        request_id: &str,
+        option_id: &str,
+        allow_in_thread: bool,
+    ) -> AcpReply {
+        if !usable_id(request_id) {
+            return AcpReply::failure("unknown_request");
+        }
+        let (entry, resolution, should_grant_thread) = {
+            let mut pending = self
+                .shared
+                .pending_permissions
+                .lock()
+                .expect("acp pending_permissions");
+            let Some(entry_ref) = pending.get(request_id) else {
+                return AcpReply::failure("unknown_request");
+            };
+            let (resolution, should_grant_thread) =
+                match resolve_user_permission_choice(entry_ref, option_id, allow_in_thread) {
+                    Ok(res) => res,
+                    Err(reason) => return AcpReply::failure(reason),
+                };
+            let entry = pending
+                .remove(request_id)
+                .expect("checked pending permission entry");
+            (entry, resolution, should_grant_thread)
+        };
+        if should_grant_thread {
+            self.shared
+                .thread_grants
+                .lock()
+                .expect("acp thread_grants")
+                .grant(&entry.execution_id, entry.tool_kind, Instant::now());
+        }
+        let status = match &resolution {
+            PermissionResolution::Resolved { decision, .. } => *decision,
+            PermissionResolution::Aborted => "denied",
+        };
+        let execution_id = entry.execution_id.clone();
+        let harness = entry.harness.clone();
+        let _ = entry.sender.send(resolution);
+        AcpReply::success(Some(execution_id), &harness, status)
     }
 
     pub fn bind_app(self: &Arc<Self>, app: AppHandle) {
@@ -613,6 +761,7 @@ impl AcpRuntime {
                 None => return AcpReply::failure("unknown_thread"),
             }
         };
+        self.clear_thread_grants_and_pending(execution_id);
         if self
             .notify("session/cancel", json!({ "sessionId": acp_session_id }))
             .is_err()
@@ -663,6 +812,11 @@ impl AcpRuntime {
             }
         };
         let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
+        self.shared
+            .thread_grants
+            .lock()
+            .expect("acp thread_grants")
+            .clear_execution(execution_id);
         if self
             .request(
                 "session/load",
@@ -961,8 +1115,340 @@ impl AcpRuntime {
         }
         *self.shared.stdin.lock().expect("acp stdin") = None;
         self.shared.pending.lock().expect("acp pending").clear();
+        self.shared
+            .thread_grants
+            .lock()
+            .expect("acp thread_grants")
+            .clear_all();
+        let aborted_entries: Vec<PendingPermissionEntry> = self
+            .shared
+            .pending_permissions
+            .lock()
+            .expect("acp pending_permissions")
+            .drain()
+            .map(|(_, entry)| entry)
+            .collect();
+        for entry in aborted_entries {
+            let _ = entry.sender.send(PermissionResolution::Aborted);
+        }
         let mut child = self.shared.child.lock().expect("acp child").take();
         reap_child(&mut child, deadline)
+    }
+
+    fn clear_thread_grants_and_pending(&self, execution_id: &str) {
+        self.shared
+            .thread_grants
+            .lock()
+            .expect("acp thread_grants")
+            .clear_execution(execution_id);
+        let aborted: Vec<PendingPermissionEntry> = {
+            let mut pending = self
+                .shared
+                .pending_permissions
+                .lock()
+                .expect("acp pending_permissions");
+            let keys: Vec<String> = pending
+                .iter()
+                .filter(|(_, entry)| entry.execution_id == execution_id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter()
+                .filter_map(|key| pending.remove(&key))
+                .collect()
+        };
+        for entry in aborted {
+            let _ = entry.sender.send(PermissionResolution::Aborted);
+        }
+    }
+
+    pub(in crate::acp) fn handle_permission_request(
+        self: &Arc<Self>,
+        id: Value,
+        params: &Value,
+    ) {
+        let session_id = params
+            .get("sessionId")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let title = clip(
+            params
+                .pointer("/toolCall/title")
+                .or_else(|| params.get("title"))
+                .and_then(|value| value.as_str())
+                .unwrap_or("Permission"),
+            80,
+        );
+        let thread_info = {
+            let threads = self.shared.threads.lock().expect("acp threads");
+            threads
+                .iter()
+                .find(|thread| thread.acp_session_id == session_id)
+                .map(|thread| (thread.execution_id.clone(), thread.harness.clone()))
+        };
+        let Some((execution_id, thread_harness)) = thread_info else {
+            let _ = self.write_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "outcome": { "outcome": "cancelled" } }
+                })
+                .to_string(),
+            );
+            return;
+        };
+
+        let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
+        let policy = *self
+            .shared
+            .permission_policy
+            .lock()
+            .expect("acp permission_policy");
+        let outcome = {
+            let mut grants = self
+                .shared
+                .thread_grants
+                .lock()
+                .expect("acp thread_grants");
+            evaluate_permission(
+                params,
+                &cwd,
+                &policy,
+                &mut grants,
+                &execution_id,
+                Instant::now(),
+            )
+        };
+
+        if outcome.expired_thread_grant {
+            self.record_permission_decided(
+                &execution_id,
+                &thread_harness,
+                "denied",
+                "thread_allow_expired",
+                outcome.tool_kind,
+                "cancelled",
+            );
+        }
+
+        match outcome.evaluation {
+            PermissionEvaluation::Allowed {
+                reason_code,
+                outcome_json,
+            } => {
+                let _ = self.write_line(
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": outcome_json }).to_string(),
+                );
+                self.emit_permission_outcome(&execution_id, &title, "allowed", "completed");
+                self.record_permission_decided(
+                    &execution_id,
+                    &thread_harness,
+                    "allowed",
+                    reason_code,
+                    outcome.tool_kind,
+                    "completed",
+                );
+            }
+            PermissionEvaluation::Denied {
+                reason_code,
+                outcome_json,
+            } => {
+                let _ = self.write_line(
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": outcome_json }).to_string(),
+                );
+                self.emit_permission_outcome(&execution_id, &title, "denied", "cancelled");
+                self.record_permission_decided(
+                    &execution_id,
+                    &thread_harness,
+                    "denied",
+                    reason_code,
+                    outcome.tool_kind,
+                    "cancelled",
+                );
+            }
+            PermissionEvaluation::AskUser {
+                reason_code,
+                category,
+                target,
+                allow_thread_option,
+                options_from_harness,
+                options,
+            } => {
+                let request_id = uuid::Uuid::new_v4().simple().to_string();
+                let (tx, rx) = mpsc::channel();
+                let captured_gen = *self.shared.generation.lock().expect("acp generation");
+                let timeout = *self.shared.permission_timeout.lock().expect("acp timeout");
+                let emit_options = options.clone();
+                self.shared
+                    .pending_permissions
+                    .lock()
+                    .expect("acp pending_permissions")
+                    .insert(
+                        request_id.clone(),
+                        PendingPermissionEntry {
+                            execution_id: execution_id.clone(),
+                            harness: thread_harness.clone(),
+                            tool_kind: outcome.tool_kind,
+                            category,
+                            title: title.clone(),
+                            target: target.clone(),
+                            reason_code,
+                            allow_thread_option,
+                            options_from_harness,
+                            options,
+                            sender: tx,
+                        },
+                    );
+                self.emit(json!({
+                    "executionId": execution_id,
+                    "kind": "permission_pending",
+                    "requestId": request_id,
+                    "title": title,
+                    "category": category,
+                    "target": target,
+                    "options": emit_options,
+                }));
+                let runtime = Arc::clone(self);
+                let tool_kind = outcome.tool_kind;
+                std::thread::spawn(move || {
+                    runtime.wait_for_permission_reply(
+                        id,
+                        request_id,
+                        execution_id,
+                        thread_harness,
+                        tool_kind,
+                        title,
+                        captured_gen,
+                        timeout,
+                        rx,
+                    );
+                });
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn wait_for_permission_reply(
+        &self,
+        id: Value,
+        request_id: String,
+        execution_id: String,
+        harness: String,
+        tool_kind: &'static str,
+        title: String,
+        captured_gen: u64,
+        timeout: Duration,
+        rx: Receiver<PermissionResolution>,
+    ) {
+        let resolved = match rx.recv_timeout(timeout) {
+            Ok(res) => Some(res),
+            Err(RecvTimeoutError::Timeout) => {
+                let removed = self
+                    .shared
+                    .pending_permissions
+                    .lock()
+                    .expect("acp pending_permissions")
+                    .remove(&request_id);
+                if removed.is_some() {
+                    Some(PermissionResolution::Resolved {
+                        outcome_json: json!({ "outcome": { "outcome": "cancelled" } }),
+                        decision: "denied",
+                        reason_code: "permission_timeout",
+                    })
+                } else {
+                    rx.try_recv().ok()
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => None,
+        };
+        let Some(resolution) = resolved else {
+            return;
+        };
+        if *self.shared.generation.lock().expect("acp generation") != captured_gen {
+            return;
+        }
+        match resolution {
+            PermissionResolution::Resolved {
+                outcome_json,
+                decision,
+                reason_code,
+            } => {
+                let status = if decision == "allowed" {
+                    "completed"
+                } else {
+                    "cancelled"
+                };
+                let _ = self.write_line(
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": outcome_json }).to_string(),
+                );
+                self.emit_permission_outcome(&execution_id, &title, decision, status);
+                self.record_permission_decided(
+                    &execution_id,
+                    &harness,
+                    decision,
+                    reason_code,
+                    tool_kind,
+                    status,
+                );
+            }
+            PermissionResolution::Aborted => {
+                let _ = self.write_line(
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "outcome": { "outcome": "cancelled" } }
+                    })
+                    .to_string(),
+                );
+                self.emit_permission_outcome(&execution_id, &title, "denied", "cancelled");
+                self.record_permission_decided(
+                    &execution_id,
+                    &harness,
+                    "denied",
+                    "user_denied",
+                    tool_kind,
+                    "cancelled",
+                );
+            }
+        }
+    }
+
+    fn emit_permission_outcome(
+        &self,
+        execution_id: &str,
+        title: &str,
+        decision: &str,
+        status: &str,
+    ) {
+        self.emit(json!({
+            "executionId": execution_id,
+            "kind": "permission",
+            "title": clip(title, 80),
+            "decision": decision,
+            "status": status,
+        }));
+    }
+
+    fn record_permission_decided(
+        &self,
+        execution_id: &str,
+        harness: &str,
+        decision: &str,
+        reason_code: &str,
+        tool_kind: &str,
+        status: &str,
+    ) {
+        self.record(
+            execution_id,
+            "permission_decided",
+            json!({
+                "label": "Permission decided",
+                "harness": harness,
+                "decision": decision,
+                "reasonCode": reason_code,
+                "toolKind": tool_kind,
+                "status": status,
+            }),
+        );
     }
 
     fn fail(&self, reason: &str) {
@@ -1248,7 +1734,17 @@ impl AcpRuntime {
         }
     }
 
-    pub(in crate::acp) fn record(&self, execution_id: &str, activity: &str, mut body: Value) {
+    pub(in crate::acp) fn record(&self, execution_id: &str, activity: &str, body: Value) {
+        let observation_id = uuid::Uuid::new_v4().simple().to_string();
+        let payload = build_record_body(execution_id, activity, &observation_id, body);
+        #[cfg(test)]
+        {
+            self.shared
+                .recorded_for_test
+                .lock()
+                .expect("acp recorded_for_test")
+                .push(payload.clone());
+        }
         let token = self
             .shared
             .meta
@@ -1259,25 +1755,28 @@ impl AcpRuntime {
         if token.is_empty() {
             return;
         }
-        let observation_id = uuid::Uuid::new_v4().simple().to_string();
-        if let Some(object) = body.as_object_mut() {
-            object.insert("executionId".into(), json!(execution_id));
-            object.insert("activity".into(), json!(activity));
-            object.insert("observationId".into(), json!(observation_id));
-        }
-        let Ok(text) = serde_json::to_string(&body) else {
+        let Ok(text) = serde_json::to_string(&payload) else {
             return;
         };
         let _ = LocalAdmissionAuthority::default().post_acp_activity(&token, &text);
     }
 
     pub(in crate::acp) fn emit(&self, payload: Value) {
+        #[cfg(test)]
+        {
+            self.shared
+                .emitted_for_test
+                .lock()
+                .expect("acp emitted_for_test")
+                .push(payload.clone());
+        }
         let app = self.shared.app.lock().expect("acp app");
         if let Some(app) = app.as_ref() {
             let _ = app.emit_to(OPERATOR, "nous://acp", payload);
         }
     }
 
+    #[allow(dead_code)]
     pub(in crate::acp) fn execution_for_session(&self, session_id: &str) -> Option<String> {
         self.shared
             .threads
@@ -1289,11 +1788,26 @@ impl AcpRuntime {
     }
 }
 
+pub(in crate::acp) fn build_record_body(
+    execution_id: &str,
+    activity: &str,
+    observation_id: &str,
+    mut body: Value,
+) -> Value {
+    if let Some(object) = body.as_object_mut() {
+        object.insert("executionId".into(), json!(execution_id));
+        object.insert("activity".into(), json!(activity));
+        object.insert("observationId".into(), json!(observation_id));
+    }
+    body
+}
+
 #[cfg(test)]
 mod tests {
     use super::harnesses::cursor::{accept_model, read_model_options};
     use super::harnesses::choose_auth_method;
-    use super::protocol::{path_in_workspace, permission_result, relative_location, tool_diff, tool_sha};
+    use super::permissions::{path_in_workspace, PermissionEvaluation};
+    use super::protocol::{relative_location, tool_diff, tool_sha};
     use super::*;
 
     #[test]
@@ -1374,10 +1888,26 @@ mod tests {
         assert!(!path_in_workspace("../secrets.env", cwd));
         assert!(!path_in_workspace("/etc/passwd", cwd));
         assert!(path_in_workspace("/work/nous/README.md", cwd));
+        let policy = PermissionPolicy::default();
+        let mut grants = ThreadGrantMap::default();
         let inside = json!({ "options": [{ "optionId": "allow" }, { "optionId": "reject" }], "path": "README.md" });
-        assert_eq!(permission_result(&inside, cwd).1, "allowed");
+        assert!(matches!(
+            evaluate_permission(&inside, cwd, &policy, &mut grants, "exec-1", Instant::now())
+                .evaluation,
+            PermissionEvaluation::Allowed {
+                reason_code: "inside_workspace",
+                ..
+            }
+        ));
         let outside = json!({ "options": [{ "optionId": "allow" }, { "optionId": "reject" }], "path": "/etc/passwd" });
-        assert_eq!(permission_result(&outside, cwd).1, "denied");
+        assert!(matches!(
+            evaluate_permission(&outside, cwd, &policy, &mut grants, "exec-1", Instant::now())
+                .evaluation,
+            PermissionEvaluation::Denied {
+                reason_code: "outside_workspace",
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -1581,5 +2111,366 @@ mod tests {
         let settled = &runtime.threads()[0];
         assert!(!settled.thinking_active);
         assert_eq!(settled.messages.len(), 2);
+    }
+
+    fn push_test_thread(runtime: &Arc<AcpRuntime>, execution_id: &str, acp_session_id: &str) {
+        runtime.shared.threads.lock().expect("acp threads").push(Thread {
+            execution_id: execution_id.into(),
+            acp_session_id: acp_session_id.into(),
+            harness: "grok-build".into(),
+            title: "New thread".into(),
+            status: "running".into(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            plan: Vec::new(),
+            files: Vec::new(),
+            opened_files: Vec::new(),
+            edited_files: Vec::new(),
+            base_sha: None,
+            head_sha: None,
+            thinking_active: false,
+            thinking_ms: 0,
+            thinking_started_at: None,
+            config_options: Vec::new(),
+            usage: String::new(),
+            agent_bytes: 0,
+        });
+    }
+
+    #[cfg(unix)]
+    fn attach_echo_pipe(runtime: &Arc<AcpRuntime>) -> BufReader<std::process::ChildStdout> {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn cat pipe");
+        let stdin = child.stdin.take().expect("cat stdin");
+        let stdout = child.stdout.take().expect("cat stdout");
+        *runtime.shared.stdin.lock().expect("acp stdin") = Some(stdin);
+        *runtime.shared.child.lock().expect("acp child") = Some(child);
+        BufReader::new(stdout)
+    }
+
+    fn assert_closed_permission_record(entry: &Value) {
+        let obj = entry.as_object().expect("recorded JSON object");
+        let allowed_keys: std::collections::BTreeSet<&str> = match obj
+            .get("activity")
+            .and_then(|v| v.as_str())
+        {
+            Some("permission_decided") => [
+                "executionId",
+                "activity",
+                "observationId",
+                "label",
+                "harness",
+                "decision",
+                "reasonCode",
+                "toolKind",
+                "status",
+            ]
+            .into_iter()
+            .collect(),
+            Some("permission_policy_changed") => [
+                "executionId",
+                "activity",
+                "observationId",
+                "label",
+                "harness",
+                "decision",
+                "reasonCode",
+                "status",
+            ]
+            .into_iter()
+            .collect(),
+            other => panic!("unexpected recorded activity: {other:?}"),
+        };
+        let actual_keys: std::collections::BTreeSet<&str> =
+            obj.keys().map(String::as_str).collect();
+        assert_eq!(actual_keys, allowed_keys, "closed key set violated: {entry}");
+    }
+
+    #[test]
+    fn drop_in_permission_commands_are_auto_registered_by_build_script() {
+        for cmd in [
+            "acp_respond_permission",
+            "acp_permission_policy",
+            "acp_pending_permissions",
+        ] {
+            assert!(
+                commands::is_registered(cmd),
+                "{cmd} must be registered in commands_gen"
+            );
+        }
+    }
+
+    #[test]
+    fn permission_policy_updates_emit_bounded_fact_and_never_widen_outside_workspace() {
+        let runtime = AcpRuntime::new();
+        push_test_thread(&runtime, "exec-pol", "acp-pol");
+
+        let updated = runtime.update_permission_policy(false, true, Some(true));
+        assert!(!updated.auto_allow_workspace);
+        assert!(updated.ask_pathless_commands);
+        assert!(updated.ask_all_writes);
+        assert_eq!(runtime.permission_policy(), updated);
+
+        runtime.set_permission_policy(PermissionPolicy::default());
+        assert_eq!(runtime.permission_policy(), PermissionPolicy::default());
+
+        let recorded = runtime
+            .shared
+            .recorded_for_test
+            .lock()
+            .expect("recorded")
+            .clone();
+        assert_eq!(recorded.len(), 1);
+        assert_closed_permission_record(&recorded[0]);
+        assert_eq!(recorded[0]["activity"], "permission_policy_changed");
+        assert_eq!(recorded[0]["reasonCode"], "policy_updated");
+
+        // Outside workspace remains Denied even with auto_allow_workspace = true.
+        let dir = tempfile::tempdir().expect("tempdir");
+        *runtime.shared.meta.lock().expect("acp meta") = Meta {
+            harness: "grok-build".into(),
+            model: String::new(),
+            models: Vec::new(),
+            ready: false,
+            reason: None,
+            session_token: String::new(),
+            cwd: dir.path().to_path_buf(),
+        };
+        let out_line = json!({
+            "jsonrpc": "2.0",
+            "id": 91,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "acp-pol",
+                "toolCall": {
+                    "kind": "edit",
+                    "title": "Edit /etc/passwd",
+                    "locations": [{ "path": "/etc/passwd" }]
+                },
+                "options": [{ "optionId": "allow_once", "kind": "allow_once" }, { "optionId": "reject_once", "kind": "reject_once" }]
+            }
+        });
+        runtime.on_line(&out_line.to_string());
+        let recorded = runtime
+            .shared
+            .recorded_for_test
+            .lock()
+            .expect("recorded")
+            .clone();
+        assert_eq!(recorded.len(), 2);
+        assert_closed_permission_record(&recorded[1]);
+        assert_eq!(recorded[1]["decision"], "denied");
+        assert_eq!(recorded[1]["reasonCode"], "outside_workspace");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pending_pathless_permission_does_not_block_reader_and_allows_interrupt_and_respond() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = AcpRuntime::new();
+        runtime.shared.meta.lock().expect("acp meta").cwd = dir.path().to_path_buf();
+        push_test_thread(&runtime, "exec-nb", "acp-nb");
+        let mut reader = attach_echo_pipe(&runtime);
+
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "acp-nb",
+                "toolCall": {
+                    "kind": "command",
+                    "title": "Run cargo check",
+                    "rawInput": { "command": "cargo check" }
+                },
+                "options": [
+                    { "optionId": "allow_once", "label": "Approve", "kind": "allow_once" },
+                    { "optionId": "reject_once", "label": "Decline", "kind": "reject_once" }
+                ]
+            }
+        });
+        let started = Instant::now();
+        runtime.on_line(&req.to_string());
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "on_line must return immediately for AskUser permission"
+        );
+
+        // Stdout reader thread continues processing agent chunks while permission is pending.
+        let update_line = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "acp-nb",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "still streaming" }
+                }
+            }
+        });
+        runtime.on_line(&update_line.to_string());
+        assert_eq!(runtime.threads()[0].messages.len(), 1);
+
+        let pending = runtime.pending_permissions(Some("exec-nb"));
+        assert_eq!(pending.len(), 1);
+        let request_id = pending[0].request_id.clone();
+
+        // Fail closed on missing request_id and invalid option_id.
+        assert_eq!(
+            runtime.respond_permission("missing-req", "allow_once", false).reason.as_deref(),
+            Some("unknown_request")
+        );
+        assert_eq!(
+            runtime.respond_permission(&request_id, "bogus_option", false).reason.as_deref(),
+            Some("invalid_option")
+        );
+        assert_eq!(runtime.pending_permissions(Some("exec-nb")).len(), 1);
+
+        // Approve with allow_in_thread = true.
+        let reply = runtime.respond_permission(&request_id, "allow_once", true);
+        assert!(reply.ok);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read json-rpc reply");
+        let sent: Value = serde_json::from_str(&line).expect("parse reply");
+        assert_eq!(sent["id"], 7);
+        assert_eq!(sent["result"]["outcome"]["outcome"], "selected");
+        assert_eq!(sent["result"]["outcome"]["optionId"], "allow_once");
+
+        // Next pathless command in same (exec-nb, command) uses thread allow immediately.
+        let req2 = json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "acp-nb",
+                "toolCall": { "kind": "command", "title": "Run second command", "rawInput": { "command": "ls" } },
+                "options": [{ "optionId": "allow_once", "kind": "allow_once" }]
+            }
+        });
+        runtime.on_line(&req2.to_string());
+        let mut line2 = String::new();
+        reader.read_line(&mut line2).expect("read thread-allow reply");
+        let sent2: Value = serde_json::from_str(&line2).expect("parse reply 2");
+        assert_eq!(sent2["id"], 8);
+
+        // New pending permission can be interrupted immediately; interrupt also clears thread grants.
+        {
+            let mut grants = runtime.shared.thread_grants.lock().expect("grants");
+            assert_eq!(grants.len(), 1);
+            grants.clear_all();
+        }
+        let req3 = json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "acp-nb",
+                "toolCall": { "kind": "command", "title": "Third cmd", "rawInput": { "command": "pwd" } }
+            }
+        });
+        runtime.on_line(&req3.to_string());
+        assert_eq!(runtime.pending_permissions(None).len(), 1);
+
+        let intr = runtime.interrupt("exec-nb");
+        assert!(intr.ok);
+        assert!(runtime.pending_permissions(None).is_empty());
+        assert!(runtime.shared.thread_grants.lock().expect("grants").is_empty());
+
+        let mut cancel_line = String::new();
+        reader.read_line(&mut cancel_line).expect("read cancel");
+        let cancel_msg: Value = serde_json::from_str(&cancel_line).expect("parse cancel");
+        let mut abort_line = String::new();
+        reader.read_line(&mut abort_line).expect("read aborted permission");
+        let abort_msg: Value = serde_json::from_str(&abort_line).expect("parse abort");
+        assert!(
+            cancel_msg["method"] == "session/cancel" || abort_msg["method"] == "session/cancel"
+        );
+
+        let recorded = runtime
+            .shared
+            .recorded_for_test
+            .lock()
+            .expect("recorded")
+            .clone();
+        assert!(recorded.iter().any(|r| r["reasonCode"] == "thread_allow_granted"));
+        assert!(recorded.iter().any(|r| r["reasonCode"] == "thread_allow_used"));
+        for item in &recorded {
+            assert_closed_permission_record(item);
+        }
+
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unapproved_pending_permission_times_out_fail_closed_and_shutdown_clears_grants() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = AcpRuntime::new();
+        runtime.shared.meta.lock().expect("acp meta").cwd = dir.path().to_path_buf();
+        *runtime.shared.permission_timeout.lock().expect("timeout") = Duration::from_millis(40);
+        push_test_thread(&runtime, "exec-to", "acp-to");
+        let mut reader = attach_echo_pipe(&runtime);
+
+        runtime.shared.thread_grants.lock().expect("grants").grant(
+            "exec-to",
+            "command",
+            Instant::now(),
+        );
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+        assert!(runtime.shared.thread_grants.lock().expect("grants").is_empty());
+        drop(reader);
+
+        // Re-attach pipe and verify timeout emits cancelled + `permission_timeout`.
+        reader = attach_echo_pipe(&runtime);
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "acp-to",
+                "toolCall": { "kind": "command", "title": "Timed out cmd", "rawInput": { "command": "whoami" } }
+            }
+        });
+        runtime.on_line(&req.to_string());
+
+        let mut timed_out_line = String::new();
+        reader
+            .read_line(&mut timed_out_line)
+            .expect("read timeout response");
+        let parsed: Value = serde_json::from_str(&timed_out_line).expect("parse timeout json");
+        assert_eq!(parsed["id"], 15);
+        assert_eq!(parsed["result"]["outcome"]["outcome"], "cancelled");
+
+        // Wait briefly for the worker thread to finish recording right after write_line.
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            let has_timeout = runtime
+                .shared
+                .recorded_for_test
+                .lock()
+                .expect("recorded")
+                .iter()
+                .any(|item| item["reasonCode"] == "permission_timeout");
+            if has_timeout || Instant::now() >= deadline {
+                assert!(has_timeout, "expected permission_timeout record");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let recorded = runtime
+            .shared
+            .recorded_for_test
+            .lock()
+            .expect("recorded")
+            .clone();
+        for item in &recorded {
+            assert_closed_permission_record(item);
+        }
+        assert!(runtime.shutdown(Duration::from_secs(2)));
     }
 }

@@ -1,4 +1,4 @@
-//! ACP JSON-RPC framing, path normalization, tool classification, and permission helpers.
+//! ACP JSON-RPC framing, path normalization, tool classification, and prompt updates.
 
 use super::{AcpRuntime, Message};
 use serde_json::{json, Value};
@@ -104,48 +104,26 @@ impl AcpRuntime {
         self.apply_update(session_id, update);
     }
 
-    fn answer_agent(&self, message: &Value) {
+    fn answer_agent(self: &Arc<Self>, message: &Value) {
         let method = message
             .get("method")
             .and_then(|value| value.as_str())
             .unwrap_or("");
         let id = message.get("id").cloned().unwrap_or(Value::Null);
-        let result = if method == "session/request_permission" {
+        if method == "session/request_permission" {
             let params = message.get("params").unwrap_or(&Value::Null);
-            let session_id = params
-                .get("sessionId")
-                .and_then(|value| value.as_str())
-                .unwrap_or("");
-            let title = params
-                .pointer("/toolCall/title")
-                .or_else(|| params.get("title"))
-                .and_then(|value| value.as_str())
-                .unwrap_or("Permission");
-            let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
-            let (result, decision) = permission_result(params, &cwd);
-            if let Some(execution_id) = self.execution_for_session(session_id) {
-                self.emit(json!({
-                    "executionId": execution_id,
-                    "kind": "permission",
-                    "title": clip(title, 80),
-                    "decision": decision,
-                    "status": "completed",
-                }));
-            }
-            result
-        } else {
-            self.write_line(
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": { "code": -32601, "message": "method_not_supported" }
-                })
-                .to_string(),
-            )
-            .ok();
+            self.handle_permission_request(id, params);
             return;
-        };
-        let _ = self.write_line(&json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string());
+        }
+        self.write_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": "method_not_supported" }
+            })
+            .to_string(),
+        )
+        .ok();
     }
 }
 
@@ -305,67 +283,6 @@ pub(in crate::acp) fn relative_location(update: &Value, cwd: &Path) -> Option<St
     normalize_workspace_path(raw, cwd)
 }
 
-pub(in crate::acp) fn permission_result(params: &Value, cwd: &Path) -> (Value, &'static str) {
-    let allow = permission_path(params)
-        .map(|path| path_in_workspace(&path, cwd))
-        .unwrap_or(true);
-    let wanted = if allow { "allow" } else { "reject" };
-    let option_id = params
-        .get("options")
-        .and_then(|value| value.as_array())
-        .and_then(|options| {
-            options
-                .iter()
-                .filter_map(|option| {
-                    option
-                        .get("optionId")
-                        .or_else(|| option.get("id"))
-                        .and_then(|value| value.as_str())
-                        .map(str::to_string)
-                })
-                .find(|id| id.to_ascii_lowercase().contains(wanted))
-                .or_else(|| {
-                    if allow {
-                        options.first().and_then(|option| {
-                            option
-                                .get("optionId")
-                                .or_else(|| option.get("id"))
-                                .and_then(|value| value.as_str())
-                                .map(str::to_string)
-                        })
-                    } else {
-                        None
-                    }
-                })
-        });
-    match option_id {
-        Some(option_id) => (
-            json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),
-            if allow { "allowed" } else { "denied" },
-        ),
-        None => (
-            json!({ "outcome": { "outcome": "cancelled" } }),
-            if allow { "allowed" } else { "denied" },
-        ),
-    }
-}
-
-/// A permission with no path is treated as workspace-scoped. An absolute path
-/// must stay under the thread directory. `..` is always outside.
-pub(in crate::acp) fn path_in_workspace(raw: &str, cwd: &Path) -> bool {
-    if raw.split(['/', '\\']).any(|part| part == "..") {
-        return false;
-    }
-    if raw.len() > 1 && raw.as_bytes().get(1) == Some(&b':') {
-        return false;
-    }
-    let path = Path::new(raw);
-    if path.is_absolute() {
-        return path.starts_with(cwd);
-    }
-    true
-}
-
 pub(in crate::acp) fn tool_diff(update: &Value, cwd: &Path) -> String {
     let Some(items) = update.get("content").and_then(|value| value.as_array()) else {
         return String::new();
@@ -402,15 +319,6 @@ pub(in crate::acp) fn tool_sha(update: &Value) -> String {
         }
     }
     String::new()
-}
-
-pub(in crate::acp) fn permission_path(params: &Value) -> Option<String> {
-    params
-        .pointer("/toolCall/locations/0/path")
-        .or_else(|| params.pointer("/toolCall/rawInput/path"))
-        .or_else(|| params.get("path"))
-        .and_then(|value| value.as_str())
-        .map(str::to_string)
 }
 
 #[cfg(test)]
