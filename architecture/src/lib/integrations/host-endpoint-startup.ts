@@ -16,6 +16,12 @@ export function isNativeSessionStartPath(path: string): boolean {
   return path === '/api/host-control/session/start';
 }
 
+/** One bounded ACP observation. Exact path, POST, native credential only. */
+export function isNativeAcpActivityPath(path: string): boolean {
+  const [route] = path.split('?', 1);
+  return route === '/api/host-control/acp-activity';
+}
+
 export function isNativeAdmissionPath(path: string): boolean {
   return path === '/api/host-control/admission/start' || path === '/api/host-control/admission/resume';
 }
@@ -58,6 +64,17 @@ const DESKTOP_READ_PATHS = new Set([
   // project, and a 403 unless it matches the active project.
   '/api/lifecycle/workspace-projection',
   '/api/host-control/admission-status',
+  // The other rail pages. Exact GETs only. A prefix would also admit a write
+  // that happens to share the first segment.
+  '/api/artifacts',
+  '/api/projects',
+  '/api/graphify/status',
+  '/api/graphify/view',
+  '/api/health',
+  '/api/governance/gates',
+  '/api/alerts',
+  '/api/smoke/summary',
+  '/api/smoke/checklist/v2',
   // Start-context pickup. The reader is the SessionStart hook of a CLI this
   // host spawned — a same-user child that finds the credential in the handoff
   // file rather than receiving it through argv or the environment. It is a GET
@@ -109,7 +126,7 @@ export function attachHostEndpoint(server: Server, userDir?: string) {
     authorized(path: string, header: string | undefined, method: string | undefined): boolean {
       if (!published) return false;
       const permitted = method === 'POST'
-        ? isNativeAdmissionPath(path) || isNativeSessionPath(path) || isNativeSessionStartPath(path)
+        ? isNativeAdmissionPath(path) || isNativeSessionPath(path) || isNativeSessionStartPath(path) || isNativeAcpActivityPath(path)
         : method === 'GET' && (isDesktopReadPath(path) || isNativeReadinessPath(path));
       return permitted && isAuthorized(header ?? null, token);
     },

@@ -37,8 +37,9 @@ import { routeProjectImport } from './routes/project-import-routes.js';
 import { routeEvents } from './routes/events-routes.js';
 import { routeLifecycle } from './routes/lifecycle-routes.js';
 import { routeHostControl } from './routes/host-control-routes.js';
+import { routeAcpActivity } from './routes/acp-activity-routes.js';
 import { createHostControlService, type HostControlServiceOptions } from './lib/integrations/host-control-adapter.js';
-import { attachHostEndpoint, isNativeAdmissionPath, isNativeSessionPath, isNativeSessionStartPath } from './lib/integrations/host-endpoint-startup.js';
+import { attachHostEndpoint, isNativeAcpActivityPath, isNativeAdmissionPath, isNativeSessionPath, isNativeSessionStartPath } from './lib/integrations/host-endpoint-startup.js';
 import { createStartReadiness } from './lib/integrations/native-start-readiness.js';
 import { routeNativeStartReadiness } from './routes/native-start-readiness-route.js';
 import { routeNativeSession } from './routes/native-session-routes.js';
@@ -402,7 +403,7 @@ const server = createServer((req, res) => {
     const nativeAuthorized = req.headers.origin === undefined
       && nativeEndpoint.authorized(req.url, req.headers.authorization, req.method);
     const requestAuthorized = (isNativeAdmissionPath(req.url) || isNativeSessionPath(req.url)
-      || isNativeSessionStartPath(req.url))
+      || isNativeSessionStartPath(req.url) || isNativeAcpActivityPath(req.url))
       // Admission, desktop bootstrap and interactive-session creation are
       // native-only: an API token is neither an execution grant nor authority
       // to initialize native scope.
@@ -598,6 +599,12 @@ const server = createServer((req, res) => {
     // composer. Reusing this context is what keeps the pickup from becoming a
     // second, weaker way to reach the mandatory floor.
     if (await routeNativeStartContext(req, res, nativeContext)) return;
+    if (await routeAcpActivity(req, res, {
+      maxBodyBytes: MAX_BODY_BYTES,
+      activeProjectId: activeProjectId ?? '',
+      activeSessionId: sessionToken,
+      appendHostEvent: (event) => appendNousEvent(event, { databaseUrl: env.NOUS_DATABASE_URL }),
+    })) return;
     if (await routeHostControl(req, res, {
       allowedOrigins: ALLOWED_ORIGINS,
       maxBodyBytes: MAX_BODY_BYTES,

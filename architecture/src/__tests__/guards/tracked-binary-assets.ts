@@ -12,5 +12,7 @@ export const TRACKED_BINARY_ASSETS: ReadonlySet<string> = Object.freeze(
     // src-tauri/icons/make-icon.mjs. Raw BGRA pixels and mask rows contain
     // 0x00 by construction.
     'src-tauri/icons/icon.ico',
+    // PNG the Linux Tauri build embeds. Compressed image bytes include 0x00.
+    'src-tauri/icons/icon.png',
   ]),
 );

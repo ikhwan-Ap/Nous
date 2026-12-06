@@ -17,6 +17,7 @@
 //! a process while claiming admission it never resolved would be lying in the
 //! exact way the contract exists to prevent.
 
+use nous_local_host::acp::{AcpReply, AcpRuntime, HarnessCard, ModelState, ThreadSnapshot};
 use nous_local_host::contract::{Operation, Refusal, Request, Response, Status};
 use nous_local_host::discovery::{resolve_from_path, DiscoveryError};
 use nous_local_host::endpoint::LocalAdmissionAuthority;
@@ -225,6 +226,155 @@ struct ApiReadReply {
 ///
 /// Returned only to that window, and only as a stale-handle fence — it is not
 /// a credential and does not substitute for the window capability check.
+fn operator_window(window: &tauri::WebviewWindow) -> bool {
+    local_caller(window) && window.label() == nous_local_host::ipc::OPERATOR_WINDOW_LABEL
+}
+
+#[tauri::command]
+async fn acp_status(window: tauri::WebviewWindow, acp: State<'_, std::sync::Arc<AcpRuntime>>) -> Result<AcpReply, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = std::sync::Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || runtime.status()).await.unwrap_or_else(|_| AcpReply::failure("not_running")))
+}
+
+#[tauri::command]
+async fn acp_open(
+    window: tauri::WebviewWindow,
+    acp: State<'_, std::sync::Arc<AcpRuntime>>,
+    session: String,
+) -> Result<AcpReply, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = std::sync::Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || runtime.open(&session))
+        .await
+        .unwrap_or_else(|_| AcpReply::failure("not_running")))
+}
+
+#[tauri::command]
+async fn acp_prompt(
+    window: tauri::WebviewWindow,
+    acp: State<'_, std::sync::Arc<AcpRuntime>>,
+    execution_id: String,
+    text: String,
+) -> Result<AcpReply, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = std::sync::Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || runtime.prompt(&execution_id, &text))
+        .await
+        .unwrap_or_else(|_| AcpReply::failure("not_running")))
+}
+
+#[tauri::command]
+async fn acp_interrupt(
+    window: tauri::WebviewWindow,
+    acp: State<'_, std::sync::Arc<AcpRuntime>>,
+    execution_id: String,
+) -> Result<AcpReply, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = std::sync::Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || runtime.interrupt(&execution_id))
+        .await
+        .unwrap_or_else(|_| AcpReply::failure("not_running")))
+}
+
+#[tauri::command]
+async fn acp_resume(
+    window: tauri::WebviewWindow,
+    acp: State<'_, std::sync::Arc<AcpRuntime>>,
+    execution_id: String,
+) -> Result<AcpReply, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = std::sync::Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || runtime.resume(&execution_id))
+        .await
+        .unwrap_or_else(|_| AcpReply::failure("not_running")))
+}
+
+#[tauri::command]
+async fn acp_catalog(
+    window: tauri::WebviewWindow,
+    acp: State<'_, std::sync::Arc<AcpRuntime>>,
+) -> Result<Vec<HarnessCard>, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = std::sync::Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || runtime.catalog())
+        .await
+        .unwrap_or_default())
+}
+
+#[tauri::command]
+async fn acp_select(
+    window: tauri::WebviewWindow,
+    acp: State<'_, std::sync::Arc<AcpRuntime>>,
+    kind: String,
+) -> Result<AcpReply, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = std::sync::Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || runtime.select(&kind))
+        .await
+        .unwrap_or_else(|_| AcpReply::failure("not_running")))
+}
+
+#[tauri::command]
+async fn acp_models(
+    window: tauri::WebviewWindow,
+    acp: State<'_, std::sync::Arc<AcpRuntime>>,
+) -> Result<ModelState, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = std::sync::Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || runtime.model_state())
+        .await
+        .unwrap_or(ModelState {
+            current: "default".into(),
+            options: Vec::new(),
+        }))
+}
+
+#[tauri::command]
+async fn acp_model(
+    window: tauri::WebviewWindow,
+    acp: State<'_, std::sync::Arc<AcpRuntime>>,
+    model: String,
+) -> Result<AcpReply, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = std::sync::Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || runtime.set_model(&model))
+        .await
+        .unwrap_or_else(|_| AcpReply::failure("not_running")))
+}
+
+#[tauri::command]
+async fn acp_threads(
+    window: tauri::WebviewWindow,
+    acp: State<'_, std::sync::Arc<AcpRuntime>>,
+) -> Result<Vec<ThreadSnapshot>, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = std::sync::Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || runtime.threads())
+        .await
+        .unwrap_or_default())
+}
+
 #[tauri::command]
 fn host_epoch(window: tauri::WebviewWindow, state: State<'_, HostState>) -> Option<Uuid> {
     let caller = CallerContext {
@@ -274,10 +424,13 @@ fn main() {
         transport: Mutex::new(PtyTransport::new(executable)),
         supervisor: Mutex::new(Supervisor::new()),
     };
+    let acp = AcpRuntime::new();
+    let acp_for_setup = acp.clone();
 
     tauri::Builder::default()
         .manage(state)
-        .setup(|app| {
+        .manage(acp)
+        .setup(move |app| {
             let config = app
                 .config()
                 .app
@@ -298,6 +451,7 @@ fn main() {
             // window. A hidden, unfocused, or unresponsive renderer must not be
             // able to stall a reader that is applying backpressure to a CLI.
             let handle = app.handle().clone();
+            acp_for_setup.bind_app(handle.clone());
             std::thread::spawn(move || observe_forever(handle));
             Ok(())
         })
@@ -307,7 +461,17 @@ fn main() {
             host_terminal_reply,
             host_api_read,
             host_session_bootstrap,
-            host_session_start
+            host_session_start,
+            acp_status,
+            acp_open,
+            acp_prompt,
+            acp_interrupt,
+            acp_resume,
+            acp_catalog,
+            acp_select,
+            acp_models,
+            acp_model,
+            acp_threads
         ])
         .build(tauri::generate_context!())
         .expect("failed to start the Nous desktop host")

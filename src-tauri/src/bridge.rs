@@ -338,6 +338,17 @@ impl HttpAdmissionAuthority {
         Self::api_reply(&raw)
     }
 
+    /// Record one bounded ACP observation. The path is fixed; the body is the
+    /// closed activity object the TypeScript mapper accepts. Nothing here is a
+    /// general write proxy.
+    pub fn post_acp_activity(&self, session: &str, body: &str) -> Result<(u16, String), Refusal> {
+        if !is_usable_session(session) || body.len() > 8_192 {
+            return Err(Refusal::InvalidInput);
+        }
+        let raw = self.exchange("POST", "/api/host-control/acp-activity", body, session)?;
+        Self::api_reply(&raw)
+    }
+
     fn api_reply(raw: &[u8]) -> Result<(u16, String), Refusal> {
         let text = std::str::from_utf8(raw).map_err(|_| Refusal::AuthorityUnavailable)?;
         let (head, body) = text

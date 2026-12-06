@@ -120,6 +120,22 @@ test('reports installed when the allowlisted executable resolves on PATH', () =>
   if (!result.installed) return;
   assert.equal(result.kind, 'claude-code');
   assert.equal(result.reason, null);
+  assert.equal(result.capabilities.genericLaunch, false);
+});
+
+test('grok and cursor are registered ACP desks and claude is not implied by their binaries', () => {
+  assert.ok(REGISTERED_HARNESS_KINDS.includes('grok-build'));
+  assert.ok(REGISTERED_HARNESS_KINDS.includes('cursor-agent'));
+  const grok = detectHarness('grok-build', probe({ onPath: ['grok'] }));
+  assert.equal(grok.installed, true);
+  if (!grok.installed) return;
+  assert.equal(grok.capabilities.liveInput, true);
+  assert.equal(grok.capabilities.cancelStop, true);
+  assert.equal(grok.capabilities.nativeResume, true);
+  const cursor = detectHarness('cursor-agent', probe({ onPath: ['cursor-agent'] }));
+  assert.equal(cursor.installed, true);
+  const missing = detectHarness('cursor-agent', probe({ onPath: ['claude'] }));
+  assert.equal(missing.installed, false);
 });
 
 test('absent harness is unavailable with a stable reason and no capabilities', () => {
