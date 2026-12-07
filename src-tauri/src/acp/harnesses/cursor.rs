@@ -199,6 +199,7 @@ fn probe_cursor_status(binary: &Path, timeout: Duration) -> Option<bool> {
     }
     let Ok(mut child) = Command::new(binary)
         .arg("status")
+        .env_remove("CURSOR_API_KEY")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -581,5 +582,21 @@ mod tests {
             started.elapsed() < Duration::from_millis(200),
             "a non-empty key must not spawn status"
         );
+
+        let blank_env = write_script(
+            "cursor-blank-env",
+            "#!/bin/sh\nif [ -n \"${CURSOR_API_KEY+x}\" ]; then echo 'login required'; exit 1; fi\necho 'Logged in'\nexit 0\n",
+        );
+        let previous = std::env::var("CURSOR_API_KEY").ok();
+        unsafe { std::env::set_var("CURSOR_API_KEY", "   ") };
+        let stripped =
+            CursorDriver.check_signed_in_with_env(&blank_env, Some("   "), Duration::from_secs(2));
+        let stripped_public = CursorDriver.check_signed_in(&blank_env);
+        match previous {
+            Some(value) => unsafe { std::env::set_var("CURSOR_API_KEY", value) },
+            None => unsafe { std::env::remove_var("CURSOR_API_KEY") },
+        }
+        assert_eq!(stripped, Some(true));
+        assert_eq!(stripped_public, Some(true));
     }
 }

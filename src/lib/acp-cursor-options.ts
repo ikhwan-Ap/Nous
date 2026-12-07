@@ -3,18 +3,20 @@
  *
  * Parses the modes and configOptions a `cursor-agent acp` session advertises
  * and validates a later `session/set_mode` or `session/set_config_option`.
+ * Option values follow the same bounds as Rust `config_option_value_ok`:
+ * non-empty, at most 120 bytes, ASCII graphic, no quotes or backslashes, and
+ * not a leading `--` flag. Session ids are opaque and may contain `--`.
  * It does not spawn the CLI and it never reads account identity.
  */
 
 import type { AcpConfigOption, AcpConfigOptionChoice } from './acp-types';
 
-export const CURSOR_MODE_IDS = ['agent', 'plan', 'ask'] as const;
-export type CursorModeId = (typeof CURSOR_MODE_IDS)[number];
-
 const MODEL_MAX = 120;
+const VALUE_MAX = 120;
+const ID_MAX = 160;
 const LABEL_MAX = 80;
 const OPTION_LIMIT = 16;
-const CHOICE_LIMIT = 32;
+const CHOICE_LIMIT = 64;
 const SESSION_ID_MAX = 200;
 
 export interface CursorAdvertisedSession {
@@ -27,7 +29,7 @@ export interface CursorAdvertisedSession {
 
 export interface CursorModeSelection {
   readonly method: 'session/set_mode';
-  readonly params: { readonly sessionId: string; readonly modeId: CursorModeId };
+  readonly params: { readonly sessionId: string; readonly modeId: string };
 }
 
 export interface CursorModelSelection {
@@ -50,6 +52,16 @@ function clipLabel(value: unknown, fallback: string): string {
   return text.slice(0, LABEL_MAX);
 }
 
+/** Same acceptance rule as Rust `config_option_value_ok`. */
+export function cursorOptionValueOk(value: string): boolean {
+  if (value.length === 0 || value.length > VALUE_MAX || value.startsWith('--')) return false;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x21 || code > 0x7e || value[index] === '"' || value[index] === '\\') return false;
+  }
+  return true;
+}
+
 /** Bracketed Cursor slugs such as `default[]` and `composer-2.5[fast=true]`. */
 export function cursorModelIdOk(value: string): boolean {
   if (value.length === 0 || value.length > MODEL_MAX) return false;
@@ -57,17 +69,17 @@ export function cursorModelIdOk(value: string): boolean {
   return /^[A-Za-z0-9._\-[\],=]+$/.test(value);
 }
 
-export function cursorModeIdOk(value: string): value is CursorModeId {
-  return (CURSOR_MODE_IDS as readonly string[]).includes(value);
+/** Advertised mode ids use the shared option-value rule, not a fixed list. */
+export function cursorModeIdOk(value: string): boolean {
+  return cursorOptionValueOk(value);
+}
+
+function cursorConfigIdOk(value: string): boolean {
+  return value.length > 0 && value.length <= ID_MAX && /^[A-Za-z0-9_.:-]+$/.test(value);
 }
 
 function sessionIdOk(value: string): boolean {
-  return (
-    value.length > 0 &&
-    value.length <= SESSION_ID_MAX &&
-    !value.includes('--') &&
-    !/[\u0000-\u001f\u007f\s]/.test(value)
-  );
+  return value.length > 0 && value.length <= SESSION_ID_MAX && !/[\u0000-\u001f\u007f\s]/.test(value);
 }
 
 function unwrapSession(value: unknown): Record<string, unknown> {
@@ -141,6 +153,22 @@ function currentValue(raw: Record<string, unknown> | undefined, accept: (id: str
   return accept(value) ? value : null;
 }
 
+function optionFromRaw(raw: Record<string, unknown>, acceptChoice: (id: string) => boolean): AcpConfigOption | null {
+  const id = typeof raw.id === 'string' ? raw.id : typeof raw.configId === 'string' ? raw.configId : '';
+  if (!cursorConfigIdOk(id)) return null;
+  const category = typeof raw.category === 'string' && cursorConfigIdOk(raw.category) ? raw.category : id;
+  const kind = typeof raw.type === 'string' && cursorConfigIdOk(raw.type) ? raw.type : 'select';
+  const current = currentValue(raw, acceptChoice);
+  return {
+    id,
+    label: clipLabel(raw.name ?? raw.label, id),
+    category: category.slice(0, 40),
+    type: kind.slice(0, 24),
+    ...(current ? { currentValue: current } : {}),
+    options: choiceList(raw.options, acceptChoice),
+  };
+}
+
 /**
  * Read advertised Cursor modes and config options from a `session/new` result
  * or a JSON-RPC envelope whose `result` is that object.
@@ -149,46 +177,43 @@ export function parseCursorSessionOptions(created: unknown): CursorAdvertisedSes
   const session = unwrapSession(created);
   const modeState = modesFromSession(session);
   const modelChoices = modelsFromSession(session);
-  const modelRaw = configOptionRaw(session, 'model');
-  const modeRaw = configOptionRaw(session, 'mode');
-  const modeChoices =
-    modeRaw !== undefined ? choiceList(modeRaw.options, cursorModeIdOk) : modeState.modes;
-  const currentModeId = currentValue(modeRaw, cursorModeIdOk) ?? modeState.currentModeId;
+  const parsed: AcpConfigOption[] = [];
+  if (Array.isArray(session.configOptions)) {
+    for (const item of session.configOptions) {
+      if (parsed.length >= OPTION_LIMIT || !record(item)) continue;
+      const accept = item.id === 'model' || item.category === 'model' ? cursorModelIdOk : cursorOptionValueOk;
+      const option = optionFromRaw(item, accept);
+      if (option && !parsed.some((existing) => existing.id === option.id)) parsed.push(option);
+    }
+  }
+  if (!parsed.some((option) => option.id === 'mode') && (modeState.modes.length > 0 || modeState.currentModeId)) {
+    parsed.push({
+      id: 'mode',
+      label: 'Mode',
+      category: 'mode',
+      type: 'select',
+      ...(modeState.currentModeId ? { currentValue: modeState.currentModeId } : {}),
+      options: modeState.modes,
+    });
+  }
+  const modeOption = parsed.find((option) => option.id === 'mode');
+  const modelOption = parsed.find((option) => option.id === 'model');
+  const currentModeId = modeOption?.currentValue ?? modeState.currentModeId;
   const currentModelId =
-    currentValue(modelRaw, cursorModelIdOk) ??
+    modelOption?.currentValue ??
     (record(session.models) &&
     typeof session.models.currentModelId === 'string' &&
     cursorModelIdOk(session.models.currentModelId)
       ? session.models.currentModelId
       : null);
-
-  const configOptions: AcpConfigOption[] = [];
-  if (modeChoices.length > 0 || currentModeId) {
-    configOptions.push({
-      id: 'mode',
-      label: clipLabel(modeRaw?.name, 'Mode'),
-      category: 'mode',
-      type: 'select',
-      ...(currentModeId ? { currentValue: currentModeId } : {}),
-      options: modeChoices,
-    });
-  }
-  if (modelChoices.length > 0 || currentModelId) {
-    configOptions.push({
-      id: 'model',
-      label: clipLabel(modelRaw?.name, 'Model'),
-      category: 'model',
-      type: 'select',
-      ...(currentModelId ? { currentValue: currentModelId } : {}),
-      options: modelChoices,
-    });
-  }
+  const modes = modeOption && modeOption.options.length > 0 ? modeOption.options : modeState.modes;
+  const models = modelOption && modelOption.options.length > 0 ? modelOption.options : modelChoices;
   return {
-    currentModeId,
-    modes: modeChoices,
+    currentModeId: currentModeId ?? null,
+    modes,
     currentModelId,
-    models: modelChoices,
-    configOptions: configOptions.slice(0, OPTION_LIMIT),
+    models,
+    configOptions: parsed.slice(0, OPTION_LIMIT),
   };
 }
 

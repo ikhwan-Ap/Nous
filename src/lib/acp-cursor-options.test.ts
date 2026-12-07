@@ -52,7 +52,9 @@ test('cursor wire fixture modes and bracketed model slugs validate', () => {
   const model = advertised.configOptions.find((option) => option.id === 'model');
   assert.equal(model?.currentValue, 'default[]');
   assert.equal(cursorModeIdOk('agent'), true);
-  assert.equal(cursorModeIdOk('debug'), false);
+  assert.equal(cursorModeIdOk('debug'), true);
+  assert.equal(cursorModeIdOk('--debug'), false);
+  assert.equal(cursorModeIdOk('has space'), false);
   assert.equal(cursorModelIdOk('has space'), false);
   assert.equal(cursorModelIdOk('composer-2.5[fast = true]'), false);
   assert.equal(cursorModelIdOk('--dangerously-skip-permissions'), false);
@@ -73,10 +75,31 @@ test('advertised cursor mode and model selections build the ACP requests', () =>
     params: { sessionId: 'sess-1', configId: 'model', value: 'composer-2.5[fast=true]' },
   });
   assert.equal(selectCursorMode('sess-1', 'ask', advertised)?.params.modeId, 'ask');
+  assert.equal(selectCursorMode('sess--1', 'plan', advertised)?.params.sessionId, 'sess--1');
   assert.equal(selectCursorMode('sess-1', 'debug', advertised), null);
   assert.equal(selectCursorMode('sess 1', 'agent', advertised), null);
+  assert.equal(selectCursorMode('--not-a-session', 'agent', advertised)?.params.modeId, 'agent');
   assert.equal(selectCursorModel('sess-1', 'has space', advertised), null);
   assert.equal(selectCursorModel('sess-1', '--flag', advertised), null);
   assert.equal(selectCursorModel('sess-1', 'not-advertised[]', advertised), null);
   assert.equal(selectCursorModel('', 'default[]', advertised), null);
+
+  const withExtra = parseCursorSessionOptions({
+    configOptions: [
+      {
+        id: 'thinking',
+        name: 'Thinking',
+        category: 'thought_level',
+        type: 'select',
+        currentValue: 'high',
+        options: [
+          { value: 'high', name: 'High' },
+          { value: '--nope', name: 'Bad' },
+        ],
+      },
+    ],
+  });
+  const thinking = withExtra.configOptions.find((option) => option.id === 'thinking');
+  assert.deepEqual(thinking?.options.map((choice) => choice.id), ['high']);
+  assert.equal(thinking?.currentValue, 'high');
 });

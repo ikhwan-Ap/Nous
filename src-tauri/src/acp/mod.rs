@@ -312,6 +312,8 @@ pub(in crate::acp) struct Shared {
     pub(in crate::acp) emitted_for_test: Mutex<Vec<Value>>,
     #[cfg(test)]
     pub(in crate::acp) admission_endpoint_for_test: Mutex<Option<PathBuf>>,
+    #[cfg(test)]
+    pub(in crate::acp) session_load_timeout: Mutex<Duration>,
 }
 
 pub(in crate::acp) struct Meta {
@@ -552,28 +554,22 @@ pub(in crate::acp) fn parse_session_config_options(created: &Value) -> Vec<Confi
     parsed
 }
 
-/// The session/load replay window closes on an explicit idle marker as well as
-/// on the load response. `state_update` idle and t3code's `replay_idle` meta
-/// both count; the update that carries the marker is still treated as replay.
+/// Prior transcript held aside while `session/load` replays into an empty buffer.
+/// A failed load puts it back. A successful load drops it.
+struct TranscriptHold {
+    messages: Vec<Message>,
+    agent_bytes: usize,
+    consumed_prompt_message_id: Option<String>,
+    unconsumed_user_prompt: Option<String>,
+}
+
+/// Only an explicit replay-idle marker closes the window early. A historical
+/// `state_update` of `idle` is part of a multi-turn replay and must not.
 fn session_load_replay_went_idle(update: &Value) -> bool {
-    if update
+    update
         .pointer("/_meta/t3SessionLoadReady")
         .and_then(Value::as_str)
         == Some("replay_idle")
-    {
-        return true;
-    }
-    if update.get("sessionUpdate").and_then(Value::as_str) != Some("state_update") {
-        return false;
-    }
-    matches!(
-        update
-            .get("state")
-            .and_then(Value::as_str)
-            .map(|state| state.trim().to_ascii_lowercase())
-            .as_deref(),
-        Some("idle")
-    )
 }
 
 impl AcpRuntime {
@@ -614,6 +610,8 @@ impl AcpRuntime {
                 emitted_for_test: Mutex::new(Vec::new()),
                 #[cfg(test)]
                 admission_endpoint_for_test: Mutex::new(None),
+                #[cfg(test)]
+                session_load_timeout: Mutex::new(Duration::from_secs(30)),
             },
         })
     }
@@ -954,7 +952,7 @@ impl AcpRuntime {
             else {
                 return AcpReply::failure("unknown_thread");
             };
-            if thread.status == "running" {
+            if thread.status == "running" || thread.loading_session {
                 return AcpReply::failure("busy");
             }
             let first = !thread.first_prompt_dispatched;
@@ -1149,29 +1147,67 @@ impl AcpRuntime {
         )
     }
 
-    fn mark_loading_session(&self, execution_id: &str, loading: bool) {
+    fn session_load_timeout(&self) -> Duration {
+        #[cfg(test)]
+        {
+            *self
+                .shared
+                .session_load_timeout
+                .lock()
+                .expect("acp load timeout")
+        }
+        #[cfg(not(test))]
+        {
+            Duration::from_secs(30)
+        }
+    }
+
+    fn finish_session_load(&self, execution_id: &str, succeeded: bool, prior: TranscriptHold) {
         let mut threads = self.shared.threads.lock().expect("acp threads");
-        if let Some(thread) = threads
+        let Some(thread) = threads
             .iter_mut()
             .find(|thread| thread.execution_id == execution_id)
-        {
-            thread.loading_session = loading;
+        else {
+            return;
+        };
+        thread.loading_session = false;
+        if succeeded {
+            thread.status = "waiting".into();
+            return;
         }
+        thread.messages = prior.messages;
+        thread.agent_bytes = prior.agent_bytes;
+        thread.consumed_prompt_message_id = prior.consumed_prompt_message_id;
+        thread.unconsumed_user_prompt = prior.unconsumed_user_prompt;
     }
 
     pub fn resume(self: &Arc<Self>, execution_id: &str) -> AcpReply {
         if let Err(reason) = self.ensure() {
             return AcpReply::failure(&reason);
         }
-        let (acp_session_id, thread_harness) = {
-            let threads = self.shared.threads.lock().expect("acp threads");
-            match threads
-                .iter()
+        let (acp_session_id, thread_harness, prior) = {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            let Some(thread) = threads
+                .iter_mut()
                 .find(|thread| thread.execution_id == execution_id)
-            {
-                Some(thread) => (thread.acp_session_id.clone(), thread.harness.clone()),
-                None => return AcpReply::failure("unknown_thread"),
+            else {
+                return AcpReply::failure("unknown_thread");
+            };
+            if thread.status == "running" || thread.loading_session {
+                return AcpReply::failure("busy");
             }
+            thread.loading_session = true;
+            let prior = TranscriptHold {
+                messages: std::mem::take(&mut thread.messages),
+                agent_bytes: std::mem::replace(&mut thread.agent_bytes, 0),
+                consumed_prompt_message_id: thread.consumed_prompt_message_id.take(),
+                unconsumed_user_prompt: thread.unconsumed_user_prompt.take(),
+            };
+            (
+                thread.acp_session_id.clone(),
+                thread.harness.clone(),
+                prior,
+            )
         };
         let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
         self.disarm_grok_watchdog(execution_id);
@@ -1180,24 +1216,15 @@ impl AcpRuntime {
             .lock()
             .expect("acp thread_grants")
             .clear_execution(execution_id);
-        self.mark_loading_session(execution_id, true);
         let loaded = self.request(
             "session/load",
             json!({ "sessionId": acp_session_id, "cwd": cwd, "mcpServers": [] }),
-            Duration::from_secs(30),
+            self.session_load_timeout(),
         );
-        self.mark_loading_session(execution_id, false);
-        if loaded.is_err() {
+        let succeeded = loaded.is_ok();
+        self.finish_session_load(execution_id, succeeded, prior);
+        if !succeeded {
             return AcpReply::failure("resume_unavailable");
-        }
-        {
-            let mut threads = self.shared.threads.lock().expect("acp threads");
-            if let Some(thread) = threads
-                .iter_mut()
-                .find(|thread| thread.execution_id == execution_id)
-            {
-                thread.status = "waiting".into();
-            }
         }
         self.record(
             execution_id,
@@ -4922,6 +4949,24 @@ mod tests {
                 "state": "idle"
             }),
         );
+        assert!(
+            runtime.shared.threads.lock().expect("threads")[0].loading_session,
+            "historical idle must not close the session/load window"
+        );
+        runtime.apply_update(
+            "acp-meta",
+            &json!({
+                "sessionUpdate": "plan",
+                "entries": [{ "content": "Still replaying", "status": "pending" }]
+            }),
+        );
+        assert_eq!(replay_activities(&runtime).len(), before_idle);
+        runtime.apply_update(
+            "acp-meta",
+            &json!({
+                "_meta": { "t3SessionLoadReady": "replay_idle" }
+            }),
+        );
         assert!(!runtime.shared.threads.lock().expect("threads")[0].loading_session);
         runtime.apply_update(
             "acp-meta",
@@ -4955,7 +5000,18 @@ mod tests {
                 harness: "cursor-agent".into(),
                 title: "Resume".into(),
                 status: "waiting".into(),
-                messages: Vec::new(),
+                messages: vec![
+                    Message {
+                        role: "user".into(),
+                        text: "old-user".into(),
+                        message_id: None,
+                    },
+                    Message {
+                        role: "agent".into(),
+                        text: "old-agent".into(),
+                        message_id: None,
+                    },
+                ],
                 tools: vec![ToolRow {
                     id: "edit-1".into(),
                     name: "edit".into(),
@@ -4984,7 +5040,7 @@ mod tests {
                 k5_attached: false,
                 k5_capsule_id: None,
                 usage: String::new(),
-                agent_bytes: 0,
+                agent_bytes: 99,
                 pending_stop_reason: None,
                 queued_prompts: 0,
                 unconsumed_user_prompt: None,
@@ -5001,6 +5057,34 @@ mod tests {
             reader.read_line(&mut line).expect("read session/load");
             let request: Value = serde_json::from_str(&line).expect("parse session/load");
             assert_eq!(request["method"], "session/load");
+            peer_runtime.on_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "acp-replay",
+                        "update": {
+                            "sessionUpdate": "user_message_chunk",
+                            "content": { "type": "text", "text": "hello" }
+                        }
+                    }
+                })
+                .to_string(),
+            );
+            peer_runtime.on_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "acp-replay",
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": "world" }
+                        }
+                    }
+                })
+                .to_string(),
+            );
             let replay_tool = json!({
                 "jsonrpc": "2.0",
                 "method": "session/update",
@@ -5025,6 +5109,39 @@ mod tests {
                     "method": "session/update",
                     "params": {
                         "sessionId": "acp-replay",
+                        "update": { "sessionUpdate": "state_update", "state": "idle" }
+                    }
+                })
+                .to_string(),
+            );
+            assert!(
+                peer_runtime.shared.threads.lock().expect("threads")[0].loading_session,
+                "turn-1 idle must leave the load window open"
+            );
+            peer_runtime.on_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "acp-replay",
+                        "update": {
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": "edit-2",
+                            "kind": "edit",
+                            "title": "Edit README.md",
+                            "status": "completed",
+                            "locations": [{ "path": "README.md" }]
+                        }
+                    }
+                })
+                .to_string(),
+            );
+            peer_runtime.on_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "acp-replay",
                         "update": {
                             "sessionUpdate": "plan",
                             "entries": [
@@ -5042,10 +5159,20 @@ mod tests {
                 "replay window must not record tool, file, or plan activity"
             );
             let snap = &peer_runtime.threads()[0];
-            assert_eq!(snap.tools.len(), 1);
+            assert_eq!(snap.tools.len(), 2);
             assert_eq!(snap.tools[0].status, "completed");
+            assert_eq!(snap.tools[1].id, "edit-2");
             assert_eq!(snap.plan.len(), 2);
             assert!(!snap.plan.iter().any(|step| step.title == "Old step"));
+            assert_eq!(snap.messages.len(), 2);
+            assert_eq!(snap.messages[0].text, "hello");
+            assert_eq!(snap.messages[1].text, "world");
+            assert!(!snap.messages.iter().any(|message| message.text == "old-user"));
+            {
+                let threads = peer_runtime.shared.threads.lock().expect("threads");
+                assert_eq!(threads[0].agent_bytes, "world".len());
+                assert!(threads[0].loading_session);
+            }
             peer_runtime.on_line(
                 &json!({
                     "jsonrpc": "2.0",
@@ -5078,7 +5205,7 @@ mod tests {
                     "sessionId": "acp-replay",
                     "update": {
                         "sessionUpdate": "tool_call_update",
-                        "toolCallId": "edit-2",
+                        "toolCallId": "edit-3",
                         "kind": "edit",
                         "title": "Edit README.md",
                         "status": "completed",
@@ -5124,8 +5251,202 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(runtime.threads()[0].tools.len(), 2);
+        assert_eq!(runtime.threads()[0].tools.len(), 3);
+        assert_eq!(runtime.threads()[0].messages.len(), 2);
+        assert_eq!(runtime.threads()[0].messages[0].text, "hello");
+        assert_eq!(runtime.threads()[0].messages[1].text, "world");
+        assert_eq!(
+            runtime.shared.threads.lock().expect("threads")[0].agent_bytes,
+            "world".len()
+        );
         assert_eq!(runtime.threads()[0].plan[0].title, "Live plan");
         assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    fn push_cursor_thread(
+        runtime: &Arc<AcpRuntime>,
+        execution_id: &str,
+        session_id: &str,
+        status: &str,
+    ) {
+        runtime
+            .shared
+            .threads
+            .lock()
+            .expect("threads")
+            .push(Thread {
+                execution_id: execution_id.into(),
+                acp_session_id: session_id.into(),
+                harness: "cursor-agent".into(),
+                title: "Resume".into(),
+                status: status.into(),
+                messages: vec![Message {
+                    role: "user".into(),
+                    text: "keep-me".into(),
+                    message_id: None,
+                }],
+                tools: Vec::new(),
+                plan: Vec::new(),
+                files: Vec::new(),
+                opened_files: Vec::new(),
+                edited_files: Vec::new(),
+                base_sha: None,
+                head_sha: None,
+                thinking_active: false,
+                thinking_ms: 0,
+                thinking_started_at: None,
+                config_options: Vec::new(),
+                uses_modes: false,
+                first_prompt_dispatched: true,
+                k5_attached: false,
+                k5_capsule_id: None,
+                usage: String::new(),
+                agent_bytes: 7,
+                pending_stop_reason: None,
+                queued_prompts: 0,
+                unconsumed_user_prompt: None,
+                consumed_prompt_message_id: None,
+                active_prompt_rpc_id: None,
+                watchdog_tripped: false,
+                loading_session: false,
+            });
+    }
+
+    fn mark_cursor_ready(runtime: &AcpRuntime) {
+        let mut meta = runtime.shared.meta.lock().expect("meta");
+        meta.ready = true;
+        meta.harness = "cursor-agent".into();
+    }
+
+    #[test]
+    fn prompt_and_resume_refuse_when_the_other_holds_the_turn() {
+        let runtime = AcpRuntime::new();
+        mark_cursor_ready(&runtime);
+        push_cursor_thread(&runtime, "exec-busy", "acp-busy", "running");
+
+        let resumed = runtime.resume("exec-busy");
+        assert_eq!(resumed.reason.as_deref(), Some("busy"));
+        {
+            let threads = runtime.shared.threads.lock().expect("threads");
+            assert_eq!(threads[0].status, "running");
+            assert!(!threads[0].loading_session);
+            assert_eq!(threads[0].messages[0].text, "keep-me");
+            assert_eq!(threads[0].agent_bytes, 7);
+        }
+
+        {
+            let mut threads = runtime.shared.threads.lock().expect("threads");
+            threads[0].status = "waiting".into();
+            threads[0].loading_session = true;
+        }
+        let prompted = runtime.prompt("exec-busy", "do not send");
+        assert_eq!(prompted.reason.as_deref(), Some("busy"));
+        {
+            let threads = runtime.shared.threads.lock().expect("threads");
+            assert_eq!(threads[0].status, "waiting");
+            assert!(threads[0].loading_session);
+            assert_eq!(threads[0].messages.len(), 1);
+            assert_eq!(threads[0].messages[0].text, "keep-me");
+        }
+
+        let resumed_again = runtime.resume("exec-busy");
+        assert_eq!(resumed_again.reason.as_deref(), Some("busy"));
+        assert!(runtime.shared.threads.lock().expect("threads")[0].loading_session);
+    }
+
+    #[cfg(unix)]
+    fn resume_failure_restores_transcript_and_later_records(
+        runtime: &Arc<AcpRuntime>,
+        peer: impl FnOnce(&Arc<AcpRuntime>, Value) + Send + 'static,
+    ) {
+        let mut reader = attach_echo_pipe(runtime);
+        let peer_runtime = Arc::clone(runtime);
+        let handle = std::thread::spawn(move || {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read session/load");
+            let request: Value = serde_json::from_str(&line).expect("parse session/load");
+            peer(&peer_runtime, request);
+        });
+        let started = Instant::now();
+        let reply = runtime.resume("exec-fail");
+        handle.join().expect("mock acp peer");
+        assert!(!reply.ok);
+        assert_eq!(reply.reason.as_deref(), Some("resume_unavailable"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        {
+            let threads = runtime.shared.threads.lock().expect("threads");
+            assert!(!threads[0].loading_session);
+            assert_eq!(threads[0].messages.len(), 1);
+            assert_eq!(threads[0].messages[0].text, "keep-me");
+            assert_eq!(threads[0].agent_bytes, 7);
+        }
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-fail",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "edit-live",
+                        "kind": "edit",
+                        "title": "Edit README.md",
+                        "status": "completed",
+                        "locations": [{ "path": "README.md" }]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        assert!(replay_activities(runtime)
+            .iter()
+            .any(|activity| activity == "tool_completed"));
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_load_error_clears_the_replay_window() {
+        let runtime = AcpRuntime::new();
+        mark_cursor_ready(&runtime);
+        push_cursor_thread(&runtime, "exec-fail", "acp-fail", "waiting");
+        resume_failure_restores_transcript_and_later_records(&runtime, |peer, request| {
+            peer.on_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "acp-fail",
+                        "update": {
+                            "sessionUpdate": "user_message_chunk",
+                            "content": { "type": "text", "text": "replayed" }
+                        }
+                    }
+                })
+                .to_string(),
+            );
+            peer.on_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "error": { "code": -32000, "message": "no such session" }
+                })
+                .to_string(),
+            );
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_load_timeout_clears_the_replay_window() {
+        let runtime = AcpRuntime::new();
+        mark_cursor_ready(&runtime);
+        *runtime
+            .shared
+            .session_load_timeout
+            .lock()
+            .expect("timeout") = Duration::from_millis(80);
+        push_cursor_thread(&runtime, "exec-fail", "acp-fail", "waiting");
+        resume_failure_restores_transcript_and_later_records(&runtime, |_peer, _request| {});
     }
 }
