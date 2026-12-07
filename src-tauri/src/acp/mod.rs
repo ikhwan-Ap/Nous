@@ -15,9 +15,20 @@ pub mod context_bridge;
 pub(crate) mod harnesses;
 pub mod permissions;
 pub(crate) mod protocol;
+pub mod provider_env;
 pub mod stderr_ring;
+pub mod thread_index;
 
 use crate::endpoint::LocalAdmissionAuthority;
+#[cfg(test)]
+use crate::keychain::InMemoryKeychain;
+use crate::keychain::KeychainBackend;
+#[cfg(not(test))]
+use crate::keychain::OsKeychain;
+use crate::settings_store::{
+    is_valid_project_id, resolve_effective_settings, GlobalSettings, ProviderSettings,
+    SettingsStore, HELD_FALLBACK_HARNESSES, MAX_FALLBACK_HOPS,
+};
 use context_bridge::{
     fetch_first_prompt_k5_context, is_k5_context_echo, ContextStatusDto, K5_START_CONTEXT_TIMEOUT,
 };
@@ -33,9 +44,13 @@ use protocol::{
     classify_tool_category, clip, extract_message_id, push_message, push_message_with_id,
     relative_location, tool_diff, tool_sha, tool_target, TEXT_LIMIT,
 };
+use provider_env::{
+    build_harness_spawn_spec, is_third_party_agy_model_id, resolve_provider_credential,
+    ActiveSource, HarnessPolicy,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -44,10 +59,15 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use stderr_ring::{pump_stderr, StderrRing};
 use tauri::{AppHandle, Emitter};
+use thread_index::{
+    compute_cwd_digest, now_iso8601_utc, safe_persisted_thread_title, ResumableThreadRow,
+    ThreadIndexStore,
+};
 
 const OPERATOR: &str = crate::ipc::OPERATOR_WINDOW_LABEL;
 const PROMPT_LIMIT: usize = 4_000;
 pub const GROK_PERMISSION_WATCHDOG_SECS: u64 = 20;
+pub const FALLBACK_REPLAY_CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -288,6 +308,41 @@ fn initial_model_for_harness(harness: &str) -> String {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(in crate::acp) struct ThreadFallbackState {
+    pub(in crate::acp) visited_harnesses: BTreeSet<String>,
+    pub(in crate::acp) last_k5_context_block: Option<String>,
+    pub(in crate::acp) rehydrated_from_index: bool,
+}
+
+#[derive(Debug)]
+pub(in crate::acp) struct PendingFallbackReplayEntry {
+    pub(in crate::acp) execution_id: String,
+    pub(in crate::acp) to_harness: String,
+    pub(in crate::acp) sender: Sender<bool>,
+}
+
+enum FallbackAttemptOutcome {
+    NotEligible,
+    CancelledConsentRequired,
+    Replayed {
+        to_harness: String,
+        result: Result<Value, String>,
+    },
+}
+
+fn classify_fallback_reason_code(err_reason: &str) -> &'static str {
+    match err_reason {
+        "rate_limit" => "rate_limit",
+        "auth_required" => "auth_required",
+        "not_running" | "harness_missing" | "harness_exited" | "harness_unavailable" => {
+            "harness_unavailable"
+        }
+        "harness_timeout" | "timeout" => "timeout",
+        _ => "turn_failed",
+    }
+}
+
 pub(in crate::acp) struct Shared {
     pub(in crate::acp) stdin: Mutex<Option<std::process::ChildStdin>>,
     pub(in crate::acp) pending: Mutex<HashMap<i64, Sender<Value>>>,
@@ -306,6 +361,15 @@ pub(in crate::acp) struct Shared {
     pub(in crate::acp) grok_watchdog_timeout: Mutex<Duration>,
     pub(in crate::acp) grok_watchdogs: Mutex<HashMap<String, GrokWatchdogState>>,
     pub(in crate::acp) next_watchdog_token: Mutex<u64>,
+    pub(in crate::acp) settings_store: SettingsStore,
+    pub(in crate::acp) thread_index: ThreadIndexStore,
+    pub(in crate::acp) keychain: Arc<dyn KeychainBackend>,
+    pub(in crate::acp) active_source: Mutex<ActiveSource>,
+    pub(in crate::acp) thread_active_sources: Mutex<HashMap<String, ActiveSource>>,
+    pub(in crate::acp) thread_fallback_states: Mutex<HashMap<String, ThreadFallbackState>>,
+    pub(in crate::acp) harness_cooldowns: Mutex<HashMap<String, Instant>>,
+    pub(in crate::acp) pending_fallback_replays: Mutex<HashMap<String, PendingFallbackReplayEntry>>,
+    pub(in crate::acp) fallback_replay_timeout: Mutex<Duration>,
     #[cfg(test)]
     pub(in crate::acp) recorded_for_test: Mutex<Vec<Value>>,
     #[cfg(test)]
@@ -314,6 +378,20 @@ pub(in crate::acp) struct Shared {
     pub(in crate::acp) admission_endpoint_for_test: Mutex<Option<PathBuf>>,
     #[cfg(test)]
     pub(in crate::acp) session_load_timeout: Mutex<Duration>,
+    #[cfg(test)]
+    pub(in crate::acp) driver_overrides_for_test: Mutex<HashMap<String, Arc<dyn HarnessDriver>>>,
+    #[cfg(test)]
+    pub(in crate::acp) signed_in_overrides_for_test: Mutex<HashMap<String, Option<bool>>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HarnessReadinessEntry {
+    /// Native CLI login state from `driver.check_signed_in` (or test override),
+    /// tracked independently from env/keychain credentials.
+    pub cli_signed_in: Option<bool>,
+    /// Composite readiness: ready via native CLI login, configured env/keychain
+    /// credential + installed binary, or active ready session.
+    pub signed_in: Option<bool>,
 }
 
 pub(in crate::acp) struct Meta {
@@ -324,6 +402,7 @@ pub(in crate::acp) struct Meta {
     pub(in crate::acp) reason: Option<String>,
     pub(in crate::acp) session_token: String,
     pub(in crate::acp) cwd: PathBuf,
+    pub(in crate::acp) project_id: Option<String>,
 }
 
 pub struct AcpRuntime {
@@ -362,8 +441,7 @@ pub(in crate::acp) fn reap_child(child: &mut Option<Child>, deadline: Duration) 
     }
 }
 
-fn resolve_binary(names: &[&str]) -> Option<PathBuf> {
-    let path = std::env::var("PATH").unwrap_or_default();
+fn resolve_binary_in_path(names: &[&str], path: &str) -> Option<PathBuf> {
     let separator = if cfg!(windows) { ';' } else { ':' };
     for dir in path.split(separator).take(128) {
         if dir.is_empty() {
@@ -383,6 +461,25 @@ fn resolve_binary(names: &[&str]) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn initial_bound_project_id() -> Option<String> {
+    #[cfg(test)]
+    {
+        None
+    }
+    #[cfg(not(test))]
+    {
+        for key in ["NOUS_PROJECT_ID", "NOUS_PROJECT"] {
+            if let Ok(raw) = std::env::var(key) {
+                let trimmed = raw.trim();
+                if is_valid_project_id(trimmed) {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+        None
+    }
 }
 
 fn harness_cwd() -> PathBuf {
@@ -574,7 +671,38 @@ fn session_load_replay_went_idle(update: &Value) -> bool {
 
 impl AcpRuntime {
     pub fn new() -> Arc<Self> {
+        #[cfg(test)]
+        let keychain: Arc<dyn KeychainBackend> = Arc::new(InMemoryKeychain::new());
+        #[cfg(not(test))]
+        let keychain: Arc<dyn KeychainBackend> = Arc::new(OsKeychain::new());
+        Self::with_stores(
+            SettingsStore::default(),
+            ThreadIndexStore::default(),
+            keychain,
+        )
+    }
+
+    pub fn with_stores(
+        settings_store: SettingsStore,
+        thread_index: ThreadIndexStore,
+        keychain: Arc<dyn KeychainBackend>,
+    ) -> Arc<Self> {
         let harness = initial_kind();
+        let initial_project_id = initial_bound_project_id();
+        let startup_policy = settings_store
+            .load()
+            .map(|settings| {
+                let empty_readiness = BTreeMap::new();
+                resolve_effective_settings(
+                    &settings,
+                    initial_project_id.as_deref(),
+                    &empty_readiness,
+                    |k| std::env::var(k).ok(),
+                )
+                .permissions
+                .to_permission_policy()
+            })
+            .unwrap_or_default();
         Arc::new(Self {
             shared: Shared {
                 stdin: Mutex::new(None),
@@ -592,9 +720,10 @@ impl AcpRuntime {
                     reason: None,
                     session_token: String::new(),
                     cwd: harness_cwd(),
+                    project_id: initial_project_id,
                 }),
                 app: Mutex::new(None),
-                permission_policy: Mutex::new(PermissionPolicy::default()),
+                permission_policy: Mutex::new(startup_policy),
                 thread_grants: Mutex::new(ThreadGrantMap::default()),
                 pending_permissions: Mutex::new(HashMap::new()),
                 permission_timeout: Mutex::new(PERMISSION_PROMPT_TIMEOUT),
@@ -604,6 +733,15 @@ impl AcpRuntime {
                 )),
                 grok_watchdogs: Mutex::new(HashMap::new()),
                 next_watchdog_token: Mutex::new(1),
+                settings_store,
+                thread_index,
+                keychain,
+                active_source: Mutex::new(ActiveSource::None),
+                thread_active_sources: Mutex::new(HashMap::new()),
+                thread_fallback_states: Mutex::new(HashMap::new()),
+                harness_cooldowns: Mutex::new(HashMap::new()),
+                pending_fallback_replays: Mutex::new(HashMap::new()),
+                fallback_replay_timeout: Mutex::new(FALLBACK_REPLAY_CONFIRM_TIMEOUT),
                 #[cfg(test)]
                 recorded_for_test: Mutex::new(Vec::new()),
                 #[cfg(test)]
@@ -612,8 +750,334 @@ impl AcpRuntime {
                 admission_endpoint_for_test: Mutex::new(None),
                 #[cfg(test)]
                 session_load_timeout: Mutex::new(Duration::from_secs(30)),
+                #[cfg(test)]
+                driver_overrides_for_test: Mutex::new(HashMap::new()),
+                #[cfg(test)]
+                signed_in_overrides_for_test: Mutex::new(HashMap::new()),
             },
         })
+    }
+
+    pub fn settings_store(&self) -> &SettingsStore {
+        &self.shared.settings_store
+    }
+
+    pub fn thread_index(&self) -> &ThreadIndexStore {
+        &self.shared.thread_index
+    }
+
+    pub fn keychain(&self) -> &Arc<dyn KeychainBackend> {
+        &self.shared.keychain
+    }
+
+    pub fn active_harness_name(&self) -> String {
+        self.shared.meta.lock().expect("acp meta").harness.clone()
+    }
+
+    pub fn bound_project_id(&self) -> Option<String> {
+        self.shared
+            .meta
+            .lock()
+            .expect("acp meta")
+            .project_id
+            .clone()
+    }
+
+    pub fn bind_project_id(&self, project_id: Option<String>) {
+        let clean = project_id.and_then(|raw| {
+            let trimmed = raw.trim().to_string();
+            is_valid_project_id(&trimmed).then_some(trimmed)
+        });
+        {
+            let mut meta = self.shared.meta.lock().expect("acp meta");
+            meta.project_id = clean.clone();
+        }
+        if let Ok(global) = self.shared.settings_store.load() {
+            let empty_readiness = BTreeMap::new();
+            let effective = resolve_effective_settings(
+                &global,
+                clean.as_deref(),
+                &empty_readiness,
+                |k| std::env::var(k).ok(),
+            );
+            self.set_permission_policy(effective.permissions.to_permission_policy());
+        }
+    }
+
+    pub fn workspace_cwd(&self) -> PathBuf {
+        self.shared.meta.lock().expect("acp meta").cwd.clone()
+    }
+
+    pub fn is_child_running(&self) -> bool {
+        let mut child = self.shared.child.lock().expect("acp child");
+        match child.as_mut() {
+            Some(proc) => matches!(proc.try_wait(), Ok(None)),
+            None => false,
+        }
+    }
+
+    pub fn list_resumable(&self) -> Vec<ResumableThreadRow> {
+        let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
+        self.shared.thread_index.list_for_cwd(&cwd)
+    }
+
+    pub fn set_fallback_replay_timeout(&self, timeout: Duration) {
+        *self
+            .shared
+            .fallback_replay_timeout
+            .lock()
+            .expect("acp fallback_replay_timeout") = timeout;
+    }
+
+    pub fn respond_fallback_replay(&self, request_id: &str, confirmed: bool) -> AcpReply {
+        if !usable_id(request_id) {
+            return AcpReply::failure("unknown_request");
+        }
+        let entry = self
+            .shared
+            .pending_fallback_replays
+            .lock()
+            .expect("acp pending_fallback_replays")
+            .remove(request_id);
+        let Some(entry) = entry else {
+            return AcpReply::failure("unknown_request");
+        };
+        let _ = entry.sender.send(confirmed);
+        AcpReply::success(
+            Some(entry.execution_id),
+            &entry.to_harness,
+            if confirmed { "confirmed" } else { "cancelled" },
+        )
+    }
+
+    pub(in crate::acp) fn with_driver<R>(
+        &self,
+        kind: &str,
+        f: impl FnOnce(&dyn HarnessDriver) -> R,
+    ) -> Result<R, &'static str> {
+        #[cfg(test)]
+        {
+            let override_driver = self
+                .shared
+                .driver_overrides_for_test
+                .lock()
+                .expect("acp driver_overrides_for_test")
+                .get(kind)
+                .cloned();
+            if let Some(driver) = override_driver {
+                return Ok(f(driver.as_ref()));
+            }
+        }
+        let driver = driver_named(kind)?;
+        Ok(f(driver))
+    }
+
+    pub(in crate::acp) fn harness_policy_for(&self, harness_kind: &str) -> HarnessPolicy {
+        let bound_project = self.bound_project_id();
+        let global = self.shared.settings_store.load().unwrap_or_default();
+        let empty_readiness = BTreeMap::new();
+        let effective = resolve_effective_settings(
+            &global,
+            bound_project.as_deref(),
+            &empty_readiness,
+            |k| std::env::var(k).ok(),
+        );
+        let auth_mode = effective
+            .providers
+            .get(harness_kind)
+            .map(|p| p.auth_mode)
+            .unwrap_or_default();
+        HarnessPolicy {
+            auth_mode,
+            hide_third_party_agy_models: effective.hide_third_party_agy_models,
+            use_os_keychain: effective.use_os_keychain,
+        }
+    }
+
+    pub(in crate::acp) fn normalize_options_for_harness(
+        &self,
+        harness_kind: &str,
+        raw: &[ConfigOptionDto],
+    ) -> Vec<ConfigOptionDto> {
+        let policy = self.harness_policy_for(harness_kind);
+        self.with_driver(harness_kind, |driver| {
+            driver.normalize_config_options(raw, &policy)
+        })
+        .unwrap_or_else(|_| raw.to_vec())
+    }
+
+    pub(in crate::acp) fn resolve_provider_binary_with_path(
+        &self,
+        kind: &str,
+        settings: Option<&ProviderSettings>,
+        search_path: Option<&str>,
+    ) -> Option<PathBuf> {
+        if let Some(cfg) = settings {
+            let custom = cfg.binary_path.trim();
+            if !custom.is_empty() {
+                let candidate = PathBuf::from(custom);
+                return candidate.is_file().then_some(candidate);
+            }
+        }
+        let Some(path_str) = search_path else {
+            let _ = self.with_driver(kind, |driver| driver.binary_names());
+            return None;
+        };
+        self.with_driver(kind, |driver| {
+            resolve_binary_in_path(driver.binary_names(), path_str)
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub(in crate::acp) fn resolve_provider_binary(
+        &self,
+        kind: &str,
+        settings: Option<&ProviderSettings>,
+    ) -> Option<PathBuf> {
+        #[cfg(test)]
+        {
+            self.resolve_provider_binary_with_path(kind, settings, None)
+        }
+        #[cfg(not(test))]
+        {
+            let path = std::env::var("PATH").unwrap_or_default();
+            self.resolve_provider_binary_with_path(kind, settings, Some(&path))
+        }
+    }
+
+    pub(in crate::acp) fn probe_native_cli_signed_in(
+        &self,
+        kind: &str,
+        binary: Option<&Path>,
+    ) -> Option<bool> {
+        #[cfg(test)]
+        {
+            if let Some(overridden) = self
+                .shared
+                .signed_in_overrides_for_test
+                .lock()
+                .expect("acp signed_in_overrides_for_test")
+                .get(kind)
+                .copied()
+            {
+                return overridden;
+            }
+        }
+        if HELD_FALLBACK_HARNESSES.contains(&kind) {
+            return None;
+        }
+        #[cfg(test)]
+        {
+            let _ = binary;
+            None
+        }
+        #[cfg(not(test))]
+        {
+            binary.and_then(|path| {
+                self.with_driver(kind, |d| d.check_signed_in(path))
+                    .ok()
+                    .flatten()
+            })
+        }
+    }
+
+    pub fn harness_readiness_entries(
+        &self,
+        global: &GlobalSettings,
+        project_id: Option<&str>,
+    ) -> BTreeMap<String, HarnessReadinessEntry> {
+        let (active, ready, reason) = {
+            let meta = self.shared.meta.lock().expect("acp meta");
+            (meta.harness.clone(), meta.ready, meta.reason.clone())
+        };
+        let empty_map = BTreeMap::new();
+        let prelim =
+            resolve_effective_settings(global, project_id, &empty_map, |k| std::env::var(k).ok());
+        let mut out = BTreeMap::new();
+        for driver in ALL_HARNESSES {
+            let kind = driver.kind();
+            let p_settings = prelim
+                .providers
+                .get(kind)
+                .cloned()
+                .unwrap_or_else(|| ProviderSettings::default_for(kind));
+            let binary = self.resolve_provider_binary(kind, Some(&p_settings));
+            let cli_signed_in = self.probe_native_cli_signed_in(kind, binary.as_deref());
+            let cred = resolve_provider_credential(
+                kind,
+                &p_settings,
+                prelim.use_os_keychain,
+                cli_signed_in,
+                self.shared.keychain.as_ref(),
+                |k| std::env::var(k).ok(),
+            );
+            let signed_in = if (cred.has_secret() && binary.is_some()) || (active == kind && ready)
+            {
+                Some(true)
+            } else if active == kind && reason.as_deref() == Some("auth_required") {
+                Some(false)
+            } else {
+                cli_signed_in
+            };
+            out.insert(
+                kind.to_string(),
+                HarnessReadinessEntry {
+                    cli_signed_in,
+                    signed_in,
+                },
+            );
+        }
+        out
+    }
+
+    pub fn harness_readiness_map_for_project(
+        &self,
+        global: &GlobalSettings,
+        project_id: Option<&str>,
+    ) -> BTreeMap<String, Option<bool>> {
+        self.harness_readiness_entries(global, project_id)
+            .into_iter()
+            .map(|(k, v)| (k, v.signed_in))
+            .collect()
+    }
+
+    pub fn harness_readiness_map(&self, global: &GlobalSettings) -> BTreeMap<String, Option<bool>> {
+        let bound = self.bound_project_id();
+        self.harness_readiness_map_for_project(global, bound.as_deref())
+    }
+
+    pub(in crate::acp) fn persist_thread_index_row(&self, execution_id: &str) {
+        let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
+        let active_source = self
+            .shared
+            .thread_active_sources
+            .lock()
+            .expect("acp thread_active_sources")
+            .get(execution_id)
+            .copied()
+            .unwrap_or_else(|| *self.shared.active_source.lock().expect("acp active_source"));
+        let row = {
+            let threads = self.shared.threads.lock().expect("acp threads");
+            threads
+                .iter()
+                .find(|t| t.execution_id == execution_id)
+                .map(|t| ResumableThreadRow {
+                    execution_id: t.execution_id.clone(),
+                    harness: t.harness.clone(),
+                    acp_session_id: t.acp_session_id.clone(),
+                    cwd_digest: compute_cwd_digest(&cwd),
+                    title: safe_persisted_thread_title(&t.harness),
+                    status: t.status.clone(),
+                    base_sha: t.base_sha.clone(),
+                    head_sha: t.head_sha.clone(),
+                    active_source,
+                    updated_at: now_iso8601_utc(),
+                })
+        };
+        if let Some(row) = row {
+            let _ = self.shared.thread_index.upsert(row);
+        }
     }
 
     pub fn set_permission_policy(&self, policy: PermissionPolicy) {
@@ -756,17 +1220,26 @@ impl AcpRuntime {
 
     pub fn status(self: &Arc<Self>) -> AcpReply {
         let kind = self.shared.meta.lock().expect("acp meta").harness.clone();
-        let driver = match driver_named(&kind) {
-            Ok(driver) => driver,
-            Err(reason) => return AcpReply::failure(reason),
-        };
-        if resolve_binary(driver.binary_names()).is_none() {
+        if self.with_driver(&kind, |_| ()).is_err() {
+            return AcpReply::failure("harness_unsupported");
+        }
+        let bound_project = self.bound_project_id();
+        let global = self.shared.settings_store.load().unwrap_or_default();
+        let empty_readiness = BTreeMap::new();
+        let effective = resolve_effective_settings(
+            &global,
+            bound_project.as_deref(),
+            &empty_readiness,
+            |k| std::env::var(k).ok(),
+        );
+        let p_settings = effective.providers.get(&kind);
+        if self.resolve_provider_binary(&kind, p_settings).is_none() {
             return AcpReply::failure("harness_missing");
         }
         {
             let meta = self.shared.meta.lock().expect("acp meta");
             if meta.ready {
-                return AcpReply::success(None, driver.kind(), "ready");
+                return AcpReply::success(None, &kind, "ready");
             }
             if meta.reason.is_some() {
                 return AcpReply::failure(meta.reason.as_deref().unwrap_or("not_running"));
@@ -775,7 +1248,7 @@ impl AcpRuntime {
         if let Err(reason) = self.ensure() {
             return AcpReply::failure(&reason);
         }
-        AcpReply::success(None, driver.kind(), "ready")
+        AcpReply::success(None, &kind, "ready")
     }
 
     pub fn threads(self: &Arc<Self>) -> Vec<ThreadSnapshot> {
@@ -823,7 +1296,22 @@ impl AcpRuntime {
         if let Err(reason) = self.ensure() {
             return AcpReply::failure(&reason);
         }
-        let (status, body) = match LocalAdmissionAuthority::default().start_session(session) {
+        #[cfg(test)]
+        let test_endpoint = self
+            .shared
+            .admission_endpoint_for_test
+            .lock()
+            .expect("acp admission_endpoint_for_test")
+            .clone();
+        #[cfg(test)]
+        let start_reply = if test_endpoint.is_some() {
+            LocalAdmissionAuthority::with_path(test_endpoint).start_session(session)
+        } else {
+            LocalAdmissionAuthority::default().start_session(session)
+        };
+        #[cfg(not(test))]
+        let start_reply = LocalAdmissionAuthority::default().start_session(session);
+        let (status, body) = match start_reply {
             Ok(reply) => reply,
             Err(_) => return AcpReply::failure("authority_unavailable"),
         };
@@ -841,6 +1329,15 @@ impl AcpRuntime {
             .to_string();
         if !usable_id(&execution_id) {
             return AcpReply::failure("authority_unavailable");
+        }
+        if let Some(admitted_project_id) = parsed
+            .get("projectId")
+            .or_else(|| parsed.pointer("/identity/projectId"))
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|id| is_valid_project_id(id))
+        {
+            self.bind_project_id(Some(admitted_project_id.to_string()));
         }
         let (cwd, model, harness) = {
             let meta = self.shared.meta.lock().expect("acp meta");
@@ -862,18 +1359,21 @@ impl AcpRuntime {
         if acp_session_id.is_empty() || acp_session_id.len() > 200 {
             return AcpReply::failure("harness_refused");
         }
-        let Ok(driver) = driver_named(&harness) else {
+        let Ok(mut outcome) = self.with_driver(&harness, |driver| {
+            driver.post_create_session(
+                &acp_session_id,
+                &created,
+                &model,
+                &mut |method, params, timeout| self.request(method, params, timeout),
+            )
+        }) else {
             return AcpReply::failure("harness_unsupported");
         };
-        let mut outcome = driver.post_create_session(
-            &acp_session_id,
-            &created,
-            &model,
-            &mut |method, params, timeout| self.request(method, params, timeout),
-        );
         if outcome.config_options.is_empty() {
             outcome.config_options = parse_session_config_options(&created);
         }
+        outcome.config_options =
+            self.normalize_options_for_harness(&harness, &outcome.config_options);
         let uses_modes = created.get("modes").and_then(Value::as_object).is_some();
         let initial_config_options = outcome.config_options.clone();
         {
@@ -919,6 +1419,25 @@ impl AcpRuntime {
                 loading_session: false,
             });
         }
+        let active_source = *self.shared.active_source.lock().expect("acp active_source");
+        self.shared
+            .thread_active_sources
+            .lock()
+            .expect("acp thread_active_sources")
+            .insert(execution_id.clone(), active_source);
+        self.shared
+            .thread_fallback_states
+            .lock()
+            .expect("acp thread_fallback_states")
+            .insert(
+                execution_id.clone(),
+                ThreadFallbackState {
+                    visited_harnesses: BTreeSet::from([harness.clone()]),
+                    last_k5_context_block: None,
+                    rehydrated_from_index: false,
+                },
+            );
+        self.persist_thread_index_row(&execution_id);
         self.record(
             &execution_id,
             "session_started",
@@ -926,6 +1445,7 @@ impl AcpRuntime {
                 "label": "Session started",
                 "status": "running",
                 "harness": harness,
+                "activeSource": active_source.as_str(),
             }),
         );
         self.emit(json!({
@@ -944,7 +1464,7 @@ impl AcpRuntime {
             return AcpReply::failure("invalid_input");
         }
         let user_text = text.trim();
-        let (acp_session_id, thread_harness, is_first_prompt) = {
+        let (acp_session_id, mut thread_harness, is_first_prompt) = {
             let mut threads = self.shared.threads.lock().expect("acp threads");
             let Some(thread) = threads
                 .iter_mut()
@@ -977,6 +1497,7 @@ impl AcpRuntime {
             "status": "running",
         }));
         let mut prompt_blocks = Vec::with_capacity(2);
+        let mut current_k5_block: Option<String> = None;
         if is_first_prompt {
             let session_token = self
                 .shared
@@ -1005,11 +1526,28 @@ impl AcpRuntime {
             }
             self.emit(attachment.status_dto(execution_id).emit_payload());
             if let Some(k5_block) = attachment.context_block {
+                current_k5_block = Some(k5_block.clone());
                 prompt_blocks.push(json!({ "type": "text", "text": k5_block }));
             }
+            let mut fb_states = self
+                .shared
+                .thread_fallback_states
+                .lock()
+                .expect("acp thread_fallback_states");
+            let entry = fb_states.entry(execution_id.to_string()).or_default();
+            entry.visited_harnesses.insert(thread_harness.clone());
+            entry.last_k5_context_block = current_k5_block.clone();
+        } else {
+            current_k5_block = self
+                .shared
+                .thread_fallback_states
+                .lock()
+                .expect("acp thread_fallback_states")
+                .get(execution_id)
+                .and_then(|s| s.last_k5_context_block.clone());
         }
         prompt_blocks.push(json!({ "type": "text", "text": user_text }));
-        let result = self.request_for_thread(
+        let mut result = self.request_for_thread(
             execution_id,
             "session/prompt",
             json!({
@@ -1019,7 +1557,7 @@ impl AcpRuntime {
             Duration::from_secs(600),
         );
         self.disarm_grok_watchdog(execution_id);
-        let (pending_stop, already_tripped) = {
+        let (mut pending_stop, already_tripped) = {
             let mut threads = self.shared.threads.lock().expect("acp threads");
             if let Some(thread) = threads
                 .iter_mut()
@@ -1040,8 +1578,42 @@ impl AcpRuntime {
             {
                 thread.status = "interrupted".into();
             }
+            drop(threads);
+            self.persist_thread_index_row(execution_id);
             return AcpReply::failure("grok_not_honoring_permissions");
         }
+
+        // Guarded 1-hop ACP desk auto-fallback (`OQ-1`, `OQ-2`, `OQ-4`, `OQ-7` / v2.4 `H4`).
+        if let Err(ref err_reason) = result {
+            match self.try_auto_fallback_turn(
+                execution_id,
+                &thread_harness,
+                err_reason,
+                user_text,
+                current_k5_block.as_deref(),
+            ) {
+                FallbackAttemptOutcome::NotEligible => {}
+                FallbackAttemptOutcome::CancelledConsentRequired => {
+                    return AcpReply::failure("consent_required");
+                }
+                FallbackAttemptOutcome::Replayed {
+                    to_harness,
+                    result: replay_result,
+                } => {
+                    thread_harness = to_harness;
+                    result = replay_result;
+                    pending_stop = self
+                        .shared
+                        .threads
+                        .lock()
+                        .expect("acp threads")
+                        .iter_mut()
+                        .find(|t| t.execution_id == execution_id)
+                        .and_then(|t| t.pending_stop_reason.take());
+                }
+            }
+        }
+
         let (status, outcome, activity) = match &result {
             Ok(value) => {
                 let stop = value
@@ -1077,6 +1649,7 @@ impl AcpRuntime {
                 0
             }
         };
+        self.persist_thread_index_row(execution_id);
         self.record(
             execution_id,
             activity,
@@ -1096,6 +1669,371 @@ impl AcpRuntime {
         match result {
             Ok(_) => AcpReply::success(Some(execution_id.to_string()), &thread_harness, status),
             Err(reason) => AcpReply::failure(&reason),
+        }
+    }
+
+    fn try_auto_fallback_turn(
+        self: &Arc<Self>,
+        execution_id: &str,
+        from_harness: &str,
+        err_reason: &str,
+        user_text: &str,
+        k5_block: Option<&str>,
+    ) -> FallbackAttemptOutcome {
+        let bound_project = self.bound_project_id();
+        let global = self.shared.settings_store.load().unwrap_or_default();
+        let readiness = self.harness_readiness_map_for_project(&global, bound_project.as_deref());
+        let effective = resolve_effective_settings(
+            &global,
+            bound_project.as_deref(),
+            &readiness,
+            |k| std::env::var(k).ok(),
+        );
+        if !effective.fallback.auto_fallback_enabled || MAX_FALLBACK_HOPS == 0 {
+            return FallbackAttemptOutcome::NotEligible;
+        }
+
+        let cooldown_dur = Duration::from_secs(effective.fallback.cooldown_seconds);
+        let now = Instant::now();
+        {
+            self.shared
+                .harness_cooldowns
+                .lock()
+                .expect("acp harness_cooldowns")
+                .insert(from_harness.to_string(), now);
+        }
+
+        let (visited_snapshot, includes_summary) = {
+            let mut fb_states = self
+                .shared
+                .thread_fallback_states
+                .lock()
+                .expect("acp thread_fallback_states");
+            let entry = fb_states.entry(execution_id.to_string()).or_default();
+            entry.visited_harnesses.insert(from_harness.to_string());
+            (entry.visited_harnesses.clone(), entry.rehydrated_from_index)
+        };
+
+        // Select first eligible target from `H4` `effective_fallback_order` (already excludes
+        // held `grok-build`, disabled providers, and any harness without `signed_in == Some(true)`).
+        let to_harness = {
+            let mut cooldowns = self
+                .shared
+                .harness_cooldowns
+                .lock()
+                .expect("acp harness_cooldowns");
+            cooldowns.retain(|_, started| now.saturating_duration_since(*started) < cooldown_dur);
+            effective
+                .effective_fallback_order
+                .iter()
+                .find(|candidate| {
+                    let kind = candidate.as_str();
+                    if kind == from_harness || visited_snapshot.contains(kind) {
+                        return false;
+                    }
+                    if cooldowns.contains_key(kind) {
+                        return false;
+                    }
+                    // OQ-2: never auto-fallback into `agy` when locked to a `claude-*` model.
+                    if kind == "agy" {
+                        if let Some(agy_cfg) = effective.providers.get("agy") {
+                            if is_third_party_agy_model_id(&agy_cfg.selected_model) {
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                })
+                .cloned()
+        };
+        let Some(to_harness) = to_harness else {
+            return FallbackAttemptOutcome::NotEligible;
+        };
+
+        let reason_code = classify_fallback_reason_code(err_reason);
+        let includes_k5 = k5_block.is_some();
+        let prompt_bytes = user_text.len() + k5_block.map_or(0, str::len);
+        let timeout = *self
+            .shared
+            .fallback_replay_timeout
+            .lock()
+            .expect("acp fallback_replay_timeout");
+        let expires_in_ms = timeout.as_millis() as u64;
+        let request_id = uuid::Uuid::new_v4().simple().to_string();
+        let (tx, rx) = mpsc::channel();
+
+        self.shared
+            .pending_fallback_replays
+            .lock()
+            .expect("acp pending_fallback_replays")
+            .insert(
+                request_id.clone(),
+                PendingFallbackReplayEntry {
+                    execution_id: execution_id.to_string(),
+                    to_harness: to_harness.clone(),
+                    sender: tx,
+                },
+            );
+
+        // OQ-4: Pause BEFORE sending any bytes across the harness/provider boundary.
+        self.emit(json!({
+            "executionId": execution_id,
+            "kind": "fallback_replay_pending",
+            "requestId": request_id,
+            "fromHarness": from_harness,
+            "toHarness": to_harness,
+            "reasonCode": reason_code,
+            "promptBytes": prompt_bytes,
+            "contextScope": {
+                "includesPrompt": true,
+                "includesK5StartContext": includes_k5,
+                "includesRehydratedSummary": includes_summary,
+            },
+            "expiresInMs": expires_in_ms,
+        }));
+
+        let confirmed = match rx.recv_timeout(timeout) {
+            Ok(choice) => choice,
+            Err(_) => {
+                self.shared
+                    .pending_fallback_replays
+                    .lock()
+                    .expect("acp pending_fallback_replays")
+                    .remove(&request_id);
+                false
+            }
+        };
+
+        if !confirmed {
+            {
+                let mut threads = self.shared.threads.lock().expect("acp threads");
+                if let Some(thread) = threads
+                    .iter_mut()
+                    .find(|t| t.execution_id == execution_id)
+                {
+                    thread.status = "interrupted".into();
+                    if thread.thinking_active {
+                        if let Some(started) = thread.thinking_started_at.take() {
+                            thread.thinking_ms = thread
+                                .thinking_ms
+                                .saturating_add(started.elapsed().as_millis() as u64);
+                        }
+                        thread.thinking_active = false;
+                    }
+                }
+            }
+            self.persist_thread_index_row(execution_id);
+            self.emit(json!({
+                "executionId": execution_id,
+                "kind": "fallback_replay_cancelled",
+                "requestId": request_id,
+                "fromHarness": from_harness,
+                "toHarness": to_harness,
+                "reasonCode": "consent_required",
+            }));
+            self.record(
+                execution_id,
+                "turn_cancelled",
+                json!({
+                    "label": "Turn cancelled",
+                    "status": "cancelled",
+                    "outcome": "cancelled",
+                    "reasonCode": "consent_required",
+                    "harness": from_harness,
+                }),
+            );
+            self.emit(json!({
+                "executionId": execution_id,
+                "kind": "status",
+                "status": "interrupted",
+            }));
+            return FallbackAttemptOutcome::CancelledConsentRequired;
+        }
+
+        // Confirmed for THIS single replay event (`OQ-4` — never saved as standing consent).
+        // Switch child process to `to_harness`, open session, and replay max 1 hop.
+        self.stop_child(Duration::from_secs(2));
+        {
+            let mut meta = self.shared.meta.lock().expect("acp meta");
+            meta.harness = to_harness.clone();
+            meta.model = initial_model_for_harness(&to_harness);
+            if to_harness == "agy" && is_third_party_agy_model_id(&meta.model) {
+                meta.model.clear();
+            }
+            meta.models.clear();
+            meta.ready = false;
+            meta.reason = None;
+        }
+
+        if let Err(err) = self.ensure() {
+            return FallbackAttemptOutcome::Replayed {
+                to_harness,
+                result: Err(err),
+            };
+        }
+
+        let (cwd, desired_model) = {
+            let meta = self.shared.meta.lock().expect("acp meta");
+            (meta.cwd.clone(), meta.model.clone())
+        };
+        let created = match self.request(
+            "session/new",
+            json!({ "cwd": cwd, "mcpServers": [] }),
+            Duration::from_secs(30),
+        ) {
+            Ok(v) => v,
+            Err(err) => {
+                return FallbackAttemptOutcome::Replayed {
+                    to_harness,
+                    result: Err(err),
+                }
+            }
+        };
+        let new_session_id = created
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if new_session_id.is_empty() || new_session_id.len() > 200 {
+            return FallbackAttemptOutcome::Replayed {
+                to_harness,
+                result: Err("harness_refused".into()),
+            };
+        }
+
+        let mut outcome = self
+            .with_driver(&to_harness, |driver| {
+                driver.post_create_session(
+                    &new_session_id,
+                    &created,
+                    &desired_model,
+                    &mut |method, params, t| self.request(method, params, t),
+                )
+            })
+            .unwrap_or_default();
+        if outcome.config_options.is_empty() {
+            outcome.config_options = parse_session_config_options(&created);
+        }
+        outcome.config_options =
+            self.normalize_options_for_harness(&to_harness, &outcome.config_options);
+
+        // OQ-2: ensure fallback onto `agy` never leaves a `claude-*` model selected.
+        if to_harness == "agy" {
+            if let Some(model_opt) = outcome
+                .config_options
+                .iter_mut()
+                .find(|opt| opt.id == "model" || opt.category == "model")
+            {
+                if model_opt
+                    .current_value
+                    .as_deref()
+                    .is_some_and(is_third_party_agy_model_id)
+                {
+                    let non_claude = model_opt
+                        .options
+                        .iter()
+                        .find(|c| !is_third_party_agy_model_id(&c.id))
+                        .map(|c| c.id.clone());
+                    if let Some(safe_id) = non_claude {
+                        let _ = self.request(
+                            "session/set_config_option",
+                            json!({
+                                "sessionId": new_session_id,
+                                "configId": "model",
+                                "value": safe_id,
+                            }),
+                            Duration::from_secs(15),
+                        );
+                        model_opt.current_value = Some(safe_id);
+                    } else {
+                        return FallbackAttemptOutcome::Replayed {
+                            to_harness,
+                            result: Err("no_default_model".into()),
+                        };
+                    }
+                }
+            }
+        }
+
+        let to_active_source = *self.shared.active_source.lock().expect("acp active_source");
+        {
+            let mut fb_states = self
+                .shared
+                .thread_fallback_states
+                .lock()
+                .expect("acp thread_fallback_states");
+            let entry = fb_states.entry(execution_id.to_string()).or_default();
+            entry.visited_harnesses.insert(to_harness.clone());
+        }
+        self.shared
+            .thread_active_sources
+            .lock()
+            .expect("acp thread_active_sources")
+            .insert(execution_id.to_string(), to_active_source);
+
+        let uses_modes = created.get("modes").and_then(Value::as_object).is_some();
+        let next_opts = outcome.config_options.clone();
+        {
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(thread) = threads
+                .iter_mut()
+                .find(|t| t.execution_id == execution_id)
+            {
+                thread.acp_session_id = new_session_id.clone();
+                thread.harness = to_harness.clone();
+                thread.uses_modes = uses_modes;
+                thread.config_options = outcome.config_options;
+                thread.unconsumed_user_prompt = Some(user_text.to_string());
+                thread.consumed_prompt_message_id = None;
+            }
+        }
+
+        self.persist_thread_index_row(execution_id);
+        self.record(
+            execution_id,
+            "provider_fallback",
+            json!({
+                "label": "Provider fallback",
+                "harness": to_harness,
+                "fromHarness": from_harness,
+                "toHarness": to_harness,
+                "reasonCode": reason_code,
+                "activeSource": to_active_source.as_str(),
+                "status": "running",
+            }),
+        );
+        self.emit(json!({
+            "executionId": execution_id,
+            "kind": "provider_fallback",
+            "fromHarness": from_harness,
+            "toHarness": to_harness,
+            "reasonCode": reason_code,
+            "activeSource": to_active_source.as_str(),
+        }));
+        if !next_opts.is_empty() {
+            self.emit_config_options(execution_id, &next_opts, "running");
+        }
+
+        let mut replay_blocks = Vec::with_capacity(2);
+        if let Some(k5) = k5_block {
+            replay_blocks.push(json!({ "type": "text", "text": k5 }));
+        }
+        replay_blocks.push(json!({ "type": "text", "text": user_text }));
+
+        let replay_result = self.request_for_thread(
+            execution_id,
+            "session/prompt",
+            json!({
+                "sessionId": new_session_id,
+                "prompt": replay_blocks,
+            }),
+            Duration::from_secs(600),
+        );
+        self.disarm_grok_watchdog(execution_id);
+
+        FallbackAttemptOutcome::Replayed {
+            to_harness,
+            result: replay_result,
         }
     }
 
@@ -1182,9 +2120,99 @@ impl AcpRuntime {
     }
 
     pub fn resume(self: &Arc<Self>, execution_id: &str) -> AcpReply {
-        if let Err(reason) = self.ensure() {
+        let in_ram = self
+            .shared
+            .threads
+            .lock()
+            .expect("acp threads")
+            .iter()
+            .any(|t| t.execution_id == execution_id);
+
+        let mut inserted_from_index = false;
+        if !in_ram {
+            let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
+            let Some(indexed) = self.shared.thread_index.find_for_cwd(execution_id, &cwd) else {
+                return AcpReply::failure("unknown_thread");
+            };
+            let any_running = self
+                .shared
+                .threads
+                .lock()
+                .expect("acp threads")
+                .iter()
+                .any(|t| t.status == "running" || t.loading_session);
+            if any_running {
+                return AcpReply::failure("busy");
+            }
+            let needs_switch = {
+                let meta = self.shared.meta.lock().expect("acp meta");
+                meta.harness != indexed.harness
+            };
+            if needs_switch {
+                self.stop_child(Duration::from_secs(2));
+                let mut meta = self.shared.meta.lock().expect("acp meta");
+                meta.harness = indexed.harness.clone();
+                meta.model = initial_model_for_harness(&indexed.harness);
+                meta.models.clear();
+                meta.ready = false;
+                meta.reason = None;
+            }
+            if let Err(reason) = self.ensure() {
+                return AcpReply::failure(&reason);
+            }
+            self.shared
+                .threads
+                .lock()
+                .expect("acp threads")
+                .push(Thread {
+                    execution_id: indexed.execution_id.clone(),
+                    acp_session_id: indexed.acp_session_id.clone(),
+                    harness: indexed.harness.clone(),
+                    title: indexed.title.clone(),
+                    status: "waiting".into(),
+                    messages: Vec::new(),
+                    tools: Vec::new(),
+                    plan: Vec::new(),
+                    files: Vec::new(),
+                    opened_files: Vec::new(),
+                    edited_files: Vec::new(),
+                    base_sha: indexed.base_sha.clone(),
+                    head_sha: indexed.head_sha.clone(),
+                    thinking_active: false,
+                    thinking_ms: 0,
+                    thinking_started_at: None,
+                    config_options: Vec::new(),
+                    uses_modes: false,
+                    first_prompt_dispatched: true,
+                    k5_attached: false,
+                    k5_capsule_id: None,
+                    usage: String::new(),
+                    agent_bytes: 0,
+                    pending_stop_reason: None,
+                    queued_prompts: 0,
+                    unconsumed_user_prompt: None,
+                    consumed_prompt_message_id: None,
+                    active_prompt_rpc_id: None,
+                    watchdog_tripped: false,
+                    loading_session: false,
+                });
+            self.shared
+                .thread_fallback_states
+                .lock()
+                .expect("acp thread_fallback_states")
+                .insert(
+                    execution_id.to_string(),
+                    ThreadFallbackState {
+                        visited_harnesses: BTreeSet::from([indexed.harness]),
+                        last_k5_context_block: None,
+                        rehydrated_from_index: true,
+                    },
+                );
+            inserted_from_index = true;
+        } else if let Err(reason) = self.ensure() {
             return AcpReply::failure(&reason);
         }
+
         let (acp_session_id, thread_harness, prior) = {
             let mut threads = self.shared.threads.lock().expect("acp threads");
             let Some(thread) = threads
@@ -1224,12 +2252,46 @@ impl AcpRuntime {
         let succeeded = loaded.is_ok();
         self.finish_session_load(execution_id, succeeded, prior);
         if !succeeded {
+            if inserted_from_index {
+                self.shared
+                    .threads
+                    .lock()
+                    .expect("acp threads")
+                    .retain(|t| t.execution_id != execution_id);
+            }
             return AcpReply::failure("resume_unavailable");
         }
+        if let Ok(ref loaded_val) = loaded {
+            let parsed_opts = parse_session_config_options(loaded_val);
+            if !parsed_opts.is_empty() {
+                let normalized = self.normalize_options_for_harness(&thread_harness, &parsed_opts);
+                let mut threads = self.shared.threads.lock().expect("acp threads");
+                if let Some(thread) = threads
+                    .iter_mut()
+                    .find(|t| t.execution_id == execution_id)
+                {
+                    thread.config_options = normalized;
+                    thread.uses_modes =
+                        loaded_val.get("modes").and_then(Value::as_object).is_some();
+                }
+            }
+        }
+        let active_source = *self.shared.active_source.lock().expect("acp active_source");
+        self.shared
+            .thread_active_sources
+            .lock()
+            .expect("acp thread_active_sources")
+            .insert(execution_id.to_string(), active_source);
+        self.persist_thread_index_row(execution_id);
         self.record(
             execution_id,
             "session_resumed",
-            json!({ "label": "Session resumed", "status": "waiting", "harness": thread_harness.clone() }),
+            json!({
+                "label": "Session resumed",
+                "status": "waiting",
+                "harness": thread_harness.clone(),
+                "activeSource": active_source.as_str(),
+            }),
         );
         self.emit(json!({
             "executionId": execution_id,
@@ -1241,21 +2303,53 @@ impl AcpRuntime {
 
     fn ensure(self: &Arc<Self>) -> Result<(), String> {
         let kind = self.shared.meta.lock().expect("acp meta").harness.clone();
-        let driver = driver_named(&kind).map_err(|reason| reason.to_string())?;
+        if self.with_driver(&kind, |_| ()).is_err() {
+            return Err("harness_unsupported".to_string());
+        }
         {
             let meta = self.shared.meta.lock().expect("acp meta");
             if meta.ready {
                 return Ok(());
             }
         }
-        let binary =
-            resolve_binary(driver.binary_names()).ok_or_else(|| "harness_missing".to_string())?;
+        let bound_project = self.bound_project_id();
+        let global = self.shared.settings_store.load().unwrap_or_default();
+        let empty_readiness = BTreeMap::new();
+        let effective_settings = resolve_effective_settings(
+            &global,
+            bound_project.as_deref(),
+            &empty_readiness,
+            |k| std::env::var(k).ok(),
+        );
+        let p_settings = effective_settings
+            .providers
+            .get(&kind)
+            .cloned()
+            .unwrap_or_else(|| ProviderSettings::default_for(&kind));
+        let binary = self
+            .resolve_provider_binary(&kind, Some(&p_settings))
+            .ok_or_else(|| "harness_missing".to_string())?;
         self.stop_child(Duration::from_secs(1));
-        let cwd = harness_cwd();
-        let mut command = Command::new(&binary);
+        let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
+        let cwd = if cwd.as_os_str().is_empty() {
+            harness_cwd()
+        } else {
+            cwd
+        };
+        let cli_signed_in = self.probe_native_cli_signed_in(&kind, Some(&binary));
+        let (spawn_spec, effective_cred) = build_harness_spawn_spec(
+            &kind,
+            &binary,
+            &cwd,
+            &p_settings,
+            effective_settings.use_os_keychain,
+            cli_signed_in,
+            self.shared.keychain.as_ref(),
+            |k| std::env::var(k).ok(),
+        )?;
+        let mut command = Command::new(&spawn_spec.program);
+        spawn_spec.apply_to_command(&mut command);
         command
-            .args(driver.spawn_args())
-            .current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1286,7 +2380,7 @@ impl AcpRuntime {
         *self.shared.child.lock().expect("acp child") = Some(child);
         {
             let mut meta = self.shared.meta.lock().expect("acp meta");
-            meta.harness = driver.kind().to_string();
+            meta.harness = kind.clone();
             meta.cwd = cwd;
             meta.reason = None;
         }
@@ -1328,11 +2422,12 @@ impl AcpRuntime {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let api_key_present = driver
-            .api_key_env()
-            .and_then(|name| std::env::var(name).ok())
-            .is_some_and(|value| !value.trim().is_empty());
-        match driver.choose_auth(&methods, api_key_present) {
+        let api_key_present = effective_cred.has_secret();
+        let auth_choice = self
+            .with_driver(&kind, |driver| driver.choose_auth(&methods, api_key_present))
+            .map_err(|r| r.to_string())?;
+        let mut resolved_source = effective_cred.active_source;
+        match auth_choice {
             AuthChoice::Use(method_id) => {
                 if self
                     .request(
@@ -1345,6 +2440,9 @@ impl AcpRuntime {
                     self.fail("auth_required");
                     return Err("auth_required".into());
                 }
+                if resolved_source == ActiveSource::None {
+                    resolved_source = ActiveSource::CliLogin;
+                }
             }
             AuthChoice::Skip => {}
             AuthChoice::Required => {
@@ -1352,31 +2450,28 @@ impl AcpRuntime {
                 return Err("auth_required".into());
             }
         }
+        *self.shared.active_source.lock().expect("acp active_source") = resolved_source;
         self.shared.meta.lock().expect("acp meta").ready = true;
         Ok(())
     }
 
     pub fn catalog(self: &Arc<Self>) -> Vec<HarnessCard> {
-        let (active, ready, reason) = {
-            let meta = self.shared.meta.lock().expect("acp meta");
-            (meta.harness.clone(), meta.ready, meta.reason.clone())
-        };
+        let bound_project = self.bound_project_id();
+        let global = self.shared.settings_store.load().unwrap_or_default();
+        let readiness = self.harness_readiness_map_for_project(&global, bound_project.as_deref());
+        let effective = resolve_effective_settings(
+            &global,
+            bound_project.as_deref(),
+            &readiness,
+            |k| std::env::var(k).ok(),
+        );
         ALL_HARNESSES
             .iter()
             .map(|driver| {
                 let kind = driver.kind();
-                let binary = resolve_binary(driver.binary_names());
-                let signed_in = if active == kind {
-                    if ready {
-                        Some(true)
-                    } else if reason.as_deref() == Some("auth_required") {
-                        Some(false)
-                    } else {
-                        None
-                    }
-                } else {
-                    binary.as_deref().and_then(|path| driver.check_signed_in(path))
-                };
+                let p_settings = effective.providers.get(kind);
+                let binary = self.resolve_provider_binary(kind, p_settings);
+                let signed_in = readiness.get(kind).copied().flatten();
                 HarnessCard {
                     kind: kind.to_string(),
                     label: driver.label().to_string(),
@@ -1449,18 +2544,45 @@ impl AcpRuntime {
         } else {
             model.to_string()
         };
-        let advertised = self.shared.meta.lock().expect("acp meta").models.clone();
-        if !harnesses::cursor::accept_model(&chosen, &advertised) {
+        let (target_harness, session_id, thread_model_ids) = {
+            let threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(last) = threads.last() {
+                let listed: Vec<String> = last
+                    .config_options
+                    .iter()
+                    .find(|opt| opt.id == "model" || opt.category == "model")
+                    .map(|opt| opt.options.iter().map(|c| c.id.clone()).collect())
+                    .unwrap_or_default();
+                let sid = if last.acp_session_id.is_empty() {
+                    None
+                } else {
+                    Some(last.acp_session_id.clone())
+                };
+                (last.harness.clone(), sid, listed)
+            } else {
+                drop(threads);
+                let meta = self.shared.meta.lock().expect("acp meta");
+                (meta.harness.clone(), None, Vec::new())
+            }
+        };
+        let driver_ok = self
+            .with_driver(&target_harness, |driver| driver.accept_model(&chosen))
+            .unwrap_or(false);
+        if !driver_ok {
             return AcpReply::failure("model_rejected");
         }
-        let session_id = self
-            .shared
-            .threads
-            .lock()
-            .expect("acp threads")
-            .last()
-            .map(|thread| thread.acp_session_id.clone())
-            .filter(|id| !id.is_empty());
+        if !chosen.is_empty() {
+            if !thread_model_ids.is_empty() {
+                if !thread_model_ids.iter().any(|id| id == &chosen) {
+                    return AcpReply::failure("model_rejected");
+                }
+            } else {
+                let advertised = self.shared.meta.lock().expect("acp meta").models.clone();
+                if !advertised.is_empty() && !advertised.iter().any(|item| item.id == chosen) {
+                    return AcpReply::failure("model_rejected");
+                }
+            }
+        }
         if !chosen.is_empty() {
             if let Some(session_id) = session_id {
                 if self
@@ -1479,12 +2601,11 @@ impl AcpRuntime {
                 }
             }
         }
-        let harness = {
+        {
             let mut meta = self.shared.meta.lock().expect("acp meta");
             meta.model = chosen;
-            meta.harness.clone()
-        };
-        AcpReply::success(None, &harness, "model")
+        }
+        AcpReply::success(None, &target_harness, "model")
     }
 
     /// Dynamically switch a harness-advertised session config option or mode.
@@ -1518,6 +2639,12 @@ impl AcpRuntime {
                 {
                     return AcpReply::failure("model_rejected");
                 }
+            } else if config_id == "model"
+                && !self
+                    .with_driver(&thread.harness, |driver| driver.accept_model(value))
+                    .unwrap_or(false)
+            {
+                return AcpReply::failure("model_rejected");
             }
             (
                 thread.acp_session_id.clone(),
@@ -1551,7 +2678,7 @@ impl AcpRuntime {
         if config_id == "model" {
             self.shared.meta.lock().expect("acp meta").model = value.to_string();
         }
-        let (updated_options, thread_status) = {
+        let raw_options = {
             let mut threads = self.shared.threads.lock().expect("acp threads");
             if let Some(thread) = threads
                 .iter_mut()
@@ -1572,10 +2699,25 @@ impl AcpRuntime {
                         opt.current_value = Some(value.to_string());
                     }
                 }
-                (thread.config_options.clone(), thread.status.clone())
+                Some(thread.config_options.clone())
             } else {
-                (Vec::new(), "waiting".to_string())
+                None
             }
+        };
+        let (updated_options, thread_status) = if let Some(opts) = raw_options {
+            let normalized = self.normalize_options_for_harness(&thread_harness, &opts);
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(thread) = threads
+                .iter_mut()
+                .find(|thread| thread.execution_id == execution_id)
+            {
+                thread.config_options = normalized.clone();
+                (normalized, thread.status.clone())
+            } else {
+                (normalized, "waiting".to_string())
+            }
+        } else {
+            (Vec::new(), "waiting".to_string())
         };
         self.emit_config_options(execution_id, &updated_options, &thread_status);
         AcpReply::success(Some(execution_id.to_string()), &thread_harness, &thread_status)
@@ -1704,6 +2846,24 @@ impl AcpRuntime {
         };
         for entry in aborted {
             let _ = entry.sender.send(PermissionResolution::Aborted);
+        }
+        let aborted_replays: Vec<PendingFallbackReplayEntry> = {
+            let mut replays = self
+                .shared
+                .pending_fallback_replays
+                .lock()
+                .expect("acp pending_fallback_replays");
+            let keys: Vec<String> = replays
+                .iter()
+                .filter(|(_, entry)| entry.execution_id == execution_id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter()
+                .filter_map(|key| replays.remove(&key))
+                .collect()
+        };
+        for replay in aborted_replays {
+            let _ = replay.sender.send(false);
         }
     }
 
@@ -2930,10 +4090,21 @@ impl AcpRuntime {
                     }
                 }
                 if changed {
-                    let snapshot = thread.config_options.clone();
+                    let raw_snapshot = thread.config_options.clone();
                     let status = thread.status.clone();
                     drop(threads);
-                    self.emit_config_options(&execution_id, &snapshot, &status);
+                    let normalized =
+                        self.normalize_options_for_harness(&thread_harness, &raw_snapshot);
+                    {
+                        let mut threads = self.shared.threads.lock().expect("acp threads");
+                        if let Some(t) = threads
+                            .iter_mut()
+                            .find(|t| t.execution_id == execution_id)
+                        {
+                            t.config_options = normalized.clone();
+                        }
+                    }
+                    self.emit_config_options(&execution_id, &normalized, &status);
                 }
             }
             "current_mode_update" => {
@@ -3510,6 +4681,7 @@ mod tests {
             reason: None,
             session_token: String::new(),
             cwd: dir.path().to_path_buf(),
+            project_id: None,
         };
         let out_line = json!({
             "jsonrpc": "2.0",
@@ -5448,5 +6620,1222 @@ mod tests {
             .expect("timeout") = Duration::from_millis(80);
         push_cursor_thread(&runtime, "exec-fail", "acp-fail", "waiting");
         resume_failure_restores_transcript_and_later_records(&runtime, |_peer, _request| {});
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // WP-12 Acceptance Tests: Startup Policy Load, H4, H6, H9, K2 Seam,
+    // Diagnostics/Secrets, and Per-Replay Guarded Auto-Fallback (OQ-1..7)
+    // ─────────────────────────────────────────────────────────────────────
+
+    use super::thread_index::test_support::spawn_wp12_admission_server;
+
+    #[cfg(unix)]
+    fn write_mock_acp_harness_script(dir: &Path, name: &str, mode: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script_path = dir.join(name);
+        let log_path = dir.join(format!("{name}.methods.log"));
+        let env_log_path = dir.join(format!("{name}.env.json"));
+        let body = format!(
+            r#"#!/usr/bin/env node
+const fs = require('fs');
+const readline = require('readline');
+const mode = {mode:?};
+const logPath = {log_lit:?};
+const envPath = {env_lit:?};
+fs.writeFileSync(envPath, JSON.stringify({{
+  XAI_API_KEY: process.env.XAI_API_KEY ?? null,
+  CURSOR_API_KEY: process.env.CURSOR_API_KEY ?? null,
+  GEMINI_API_KEY: process.env.GEMINI_API_KEY ?? null,
+  NOUS_K2_JEV_TOKEN: process.env.NOUS_K2_JEV_TOKEN ?? null,
+}}));
+function send(obj) {{
+  fs.writeSync(1, JSON.stringify(obj) + '\n');
+}}
+const rl = readline.createInterface({{ input: process.stdin, crlfDelay: Infinity }});
+let sessionCount = 0;
+rl.on('line', (line) => {{
+  if (!line.trim()) return;
+  let msg;
+  try {{ msg = JSON.parse(line); }} catch {{ return; }}
+  const method = msg.method;
+  if (typeof method === 'string') {{
+    fs.appendFileSync(logPath, method + ':' + JSON.stringify(msg.params || {{}}) + '\n');
+  }}
+  if (method === 'initialize') {{
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{ protocolVersion: 1, authMethods: [{{ id: 'cursor_login' }}, {{ id: 'oauth-personal' }}, {{ id: 'cached_token' }}] }} }});
+  }} else if (method === 'authenticate') {{
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{}} }});
+  }} else if (method === 'session/new') {{
+    sessionCount += 1;
+    const sid = mode + '-sess-' + sessionCount;
+    const opts = mode.startsWith('agy')
+      ? [{{
+          id: 'model', name: 'Model', category: 'model', type: 'select',
+          currentValue: mode === 'agy_claude_only' ? 'claude-sonnet-4' : 'gemini-2.5-pro',
+          options: mode === 'agy_claude_only'
+            ? [{{ value: 'claude-sonnet-4', name: 'Claude Sonnet 4' }}]
+            : [
+                {{ value: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' }},
+                {{ value: 'claude-sonnet-4', name: 'Claude Sonnet 4' }}
+              ]
+        }}]
+      : [{{
+          id: 'model', name: 'Model', category: 'model', type: 'select',
+          currentValue: 'composer-1',
+          options: [{{ value: 'composer-1', name: 'Composer 1' }}]
+        }}];
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{ sessionId: sid, configOptions: opts }} }});
+  }} else if (method === 'session/load') {{
+    const sid = (msg.params && msg.params.sessionId) || 'loaded-sess';
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{ sessionId: sid }} }});
+  }} else if (method === 'session/set_config_option') {{
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{}} }});
+  }} else if (method === 'session/prompt') {{
+    if (mode === 'fail_always') {{
+      send({{ jsonrpc: '2.0', id: msg.id, error: {{ code: -32001, message: 'rate_limit' }} }});
+    }} else {{
+      const sid = (msg.params && msg.params.sessionId) || 'sess';
+      send({{
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {{
+          sessionId: sid,
+          update: {{
+            sessionUpdate: 'agent_message_chunk',
+            messageId: 'm-' + mode,
+            content: {{ type: 'text', text: 'reply-from-' + mode }}
+          }}
+        }}
+      }});
+      send({{ jsonrpc: '2.0', id: msg.id, result: {{ stopReason: 'end_turn' }} }});
+    }}
+  }} else if (msg.id !== undefined) {{
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{}} }});
+  }}
+}});
+"#,
+            mode = mode,
+            log_lit = log_path.to_string_lossy(),
+            env_lit = env_log_path.to_string_lossy(),
+        );
+        std::fs::write(&script_path, body).unwrap();
+        let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).unwrap();
+        script_path
+    }
+
+    #[test]
+    fn acp_runtime_new_startup_policy_child_helper() {
+        if std::env::var("NOUS_TEST_ACP_NEW_STARTUP_POLICY").ok().as_deref() != Some("1") {
+            return;
+        }
+        let runtime = AcpRuntime::new();
+        assert_eq!(
+            runtime.permission_policy(),
+            PermissionPolicy {
+                auto_allow_workspace: false,
+                ask_pathless_commands: false,
+                ask_all_writes: true,
+            }
+        );
+    }
+
+    #[test]
+    fn m10_package_license_and_startup_permission_policy_load() {
+        assert_eq!(env!("CARGO_PKG_LICENSE"), "AGPL-3.0-only");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings_path = dir.path().join("settings.json");
+        let store = SettingsStore::new(settings_path);
+        let mut persisted = GlobalSettings::default();
+        persisted.permissions.workspace_auto_allow = false;
+        persisted.permissions.ask_pathless_commands = false;
+        persisted.permissions.ask_all_writes = true;
+        store.save(&persisted).expect("save persisted settings");
+
+        // Direct `AcpRuntime::new()` proof in an isolated child process (zero env races).
+        let exe = std::env::current_exe().expect("current test exe");
+        let child_out = Command::new(&exe)
+            .args([
+                "--exact",
+                "acp::tests::acp_runtime_new_startup_policy_child_helper",
+                "--nocapture",
+            ])
+            .env("NOUS_APP_DATA_DIR", dir.path())
+            .env("NOUS_TEST_ACP_NEW_STARTUP_POLICY", "1")
+            .env("PATH", "")
+            .env("DBUS_SESSION_BUS_ADDRESS", "")
+            .output()
+            .expect("spawn AcpRuntime::new child helper");
+        assert!(
+            child_out.status.success(),
+            "AcpRuntime::new startup policy load failed: {}",
+            String::from_utf8_lossy(&child_out.stderr)
+        );
+
+        let index = ThreadIndexStore::new(dir.path().join("acp-thread-index.json"));
+        let keychain = Arc::new(crate::keychain::InMemoryKeychain::new());
+        let runtime = AcpRuntime::with_stores(store, index, keychain);
+
+        // Startup hydration into `permissions.rs`.
+        assert_eq!(
+            runtime.permission_policy(),
+            PermissionPolicy {
+                auto_allow_workspace: false,
+                ask_pathless_commands: false,
+                ask_all_writes: true,
+            }
+        );
+
+        // Live update via `settings_update_impl` updates `permissions.rs` and emits `permission_policy_changed`.
+        let updated_view = crate::acp::commands::settings::settings_update_impl(
+            &runtime,
+            crate::settings_store::SettingsUpdateInput {
+                permissions: Some(crate::settings_store::PermissionSettingsPatch {
+                    workspace_auto_allow: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("settings_update_impl");
+        assert!(updated_view.effective.permissions.workspace_auto_allow);
+        assert!(runtime.permission_policy().auto_allow_workspace);
+
+        let recorded = runtime.shared.recorded_for_test.lock().unwrap();
+        assert!(recorded.iter().any(|ev| {
+            ev["activity"] == "permission_policy_changed"
+                && ev["reasonCode"] == "workspace_auto_allow_changed"
+                && ev["decision"] == "allowed"
+        }));
+    }
+
+    #[test]
+    fn h4_runtime_effective_fallback_order_excludes_unsigned_and_held_grok_build() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let index = ThreadIndexStore::new(dir.path().join("acp-thread-index.json"));
+        let keychain = Arc::new(crate::keychain::InMemoryKeychain::new());
+        let runtime = AcpRuntime::with_stores(store, index, keychain);
+
+        // Fresh default fallbackOrder is ["cursor-agent", "agy"].
+        let initial_view =
+            crate::acp::commands::settings::settings_get_impl(&runtime, None).unwrap();
+        assert_eq!(
+            initial_view.global.fallback.fallback_order,
+            vec!["cursor-agent".to_string(), "agy".to_string()]
+        );
+
+        // Even when grok-build is explicitly listed in fallbackOrder and overridden to signed_in=Some(true),
+        // WP-05 acceptance is HELD (`OQ-7`), so grok-build is excluded; Some(false) and None are excluded too.
+        crate::acp::commands::settings::settings_update_impl(
+            &runtime,
+            crate::settings_store::SettingsUpdateInput {
+                fallback: Some(crate::settings_store::FallbackSettingsPatch {
+                    fallback_order: Some(vec![
+                        "grok-build".into(),
+                        "cursor-agent".into(),
+                        "agy".into(),
+                    ]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        {
+            let mut ov = runtime
+                .shared
+                .signed_in_overrides_for_test
+                .lock()
+                .unwrap();
+            ov.insert("grok-build".into(), Some(true));
+            ov.insert("cursor-agent".into(), Some(false));
+            ov.insert("agy".into(), Some(true));
+        }
+        let view1 = crate::acp::commands::settings::settings_get_impl(&runtime, None).unwrap();
+        assert_eq!(
+            view1.effective.effective_fallback_order,
+            vec!["agy".to_string()]
+        );
+
+        {
+            let mut ov = runtime
+                .shared
+                .signed_in_overrides_for_test
+                .lock()
+                .unwrap();
+            ov.insert("agy".into(), None);
+        }
+        let view2 = crate::acp::commands::settings::settings_get_impl(&runtime, None).unwrap();
+        assert!(view2.effective.effective_fallback_order.is_empty());
+    }
+
+    struct MockAgyH6Driver;
+
+    impl HarnessDriver for MockAgyH6Driver {
+        fn kind(&self) -> &'static str {
+            "agy"
+        }
+        fn label(&self) -> &'static str {
+            "Antigravity"
+        }
+        fn binary_names(&self) -> &'static [&'static str] {
+            &["agy"]
+        }
+        fn spawn_args(&self) -> &'static [&'static str] {
+            &["acp"]
+        }
+        fn choose_auth(&self, _methods: &[String], _has_api_key: bool) -> AuthChoice {
+            AuthChoice::Skip
+        }
+        fn auth_hint(&self) -> &'static str {
+            "agy acp --login"
+        }
+        fn api_key_env(&self) -> Option<&'static str> {
+            Some("GEMINI_API_KEY")
+        }
+        fn normalize_config_options(
+            &self,
+            raw: &[ConfigOptionDto],
+            policy: &HarnessPolicy,
+        ) -> Vec<ConfigOptionDto> {
+            provider_env::apply_agy_third_party_model_policy(raw, policy)
+        }
+        fn accept_model(&self, id: &str) -> bool {
+            // Accepts slash/colon slugs that `harnesses::cursor::accept_model` rejects!
+            id.is_empty()
+                || id == "default"
+                || id == "gemini/2.5-pro:thinking"
+                || id == "claude-sonnet-4"
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn h6_driver_hooks_preserve_third_party_agy_badge_hide_policy_and_route_set_model() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let index = ThreadIndexStore::new(dir.path().join("acp-thread-index.json"));
+        let keychain = Arc::new(crate::keychain::InMemoryKeychain::new());
+        let runtime = AcpRuntime::with_stores(store, index, keychain);
+
+        runtime
+            .shared
+            .driver_overrides_for_test
+            .lock()
+            .unwrap()
+            .insert("agy".into(), Arc::new(MockAgyH6Driver));
+
+        {
+            let mut meta = runtime.shared.meta.lock().unwrap();
+            meta.ready = true;
+            meta.harness = "agy".into();
+        }
+        runtime.shared.threads.lock().unwrap().push(Thread {
+            execution_id: "exec-h6".into(),
+            acp_session_id: "sess-h6".into(),
+            harness: "agy".into(),
+            title: "H6 test".into(),
+            status: "waiting".into(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            plan: Vec::new(),
+            files: Vec::new(),
+            opened_files: Vec::new(),
+            edited_files: Vec::new(),
+            base_sha: None,
+            head_sha: None,
+            thinking_active: false,
+            thinking_ms: 0,
+            thinking_started_at: None,
+            config_options: vec![ConfigOptionDto {
+                id: "model".into(),
+                label: "Model".into(),
+                category: "model".into(),
+                kind: "select".into(),
+                current_value: Some("gemini/2.5-pro:thinking".into()),
+                options: vec![
+                    ConfigOptionChoiceDto {
+                        id: "gemini/2.5-pro:thinking".into(),
+                        label: "Gemini 2.5 Pro".into(),
+                        description: None,
+                    },
+                    ConfigOptionChoiceDto {
+                        id: "claude-sonnet-4".into(),
+                        label: "Claude Sonnet 4".into(),
+                        description: None,
+                    },
+                ],
+            }],
+            uses_modes: false,
+            first_prompt_dispatched: false,
+            k5_attached: false,
+            k5_capsule_id: None,
+            usage: String::new(),
+            agent_bytes: 0,
+            pending_stop_reason: None,
+            queued_prompts: 0,
+            unconsumed_user_prompt: None,
+            consumed_prompt_message_id: None,
+            active_prompt_rpc_id: None,
+            watchdog_tripped: false,
+            loading_session: false,
+        });
+
+        // 1. `set_model` on a non-Cursor (`agy`) thread uses `MockAgyH6Driver::accept_model`,
+        // accepting `gemini/2.5-pro:thinking` (which `harnesses::cursor::accept_model` rejects!).
+        assert!(!harnesses::cursor::accept_model(
+            "gemini/2.5-pro:thinking",
+            &[]
+        ));
+        let mut reader = attach_echo_pipe(&runtime);
+        let peer_rt = Arc::clone(&runtime);
+        let peer = std::thread::spawn(move || {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            peer_rt.on_line(
+                &json!({ "jsonrpc": "2.0", "id": req["id"], "result": {} }).to_string(),
+            );
+            reader
+        });
+        let model_reply = runtime.set_model("gemini/2.5-pro:thinking");
+        let mut reader = peer.join().unwrap();
+        assert!(model_reply.ok, "{model_reply:?}");
+
+        // 2. `acp_set_option` response preserves `"third-party via agy"` badge (`OQ-2` default hide=false).
+        let peer_rt2 = Arc::clone(&runtime);
+        let peer2 = std::thread::spawn(move || {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            peer_rt2.on_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "result": {
+                        "configOptions": [{
+                            "id": "model",
+                            "name": "Model",
+                            "category": "model",
+                            "type": "select",
+                            "currentValue": "claude-sonnet-4",
+                            "options": [
+                                { "value": "gemini/2.5-pro:thinking", "name": "Gemini 2.5 Pro" },
+                                { "value": "claude-sonnet-4", "name": "Claude Sonnet 4" }
+                            ]
+                        }]
+                    }
+                })
+                .to_string(),
+            );
+        });
+        let set_opt = runtime.set_option("exec-h6", "model", "claude-sonnet-4");
+        peer2.join().unwrap();
+        assert!(set_opt.ok, "{set_opt:?}");
+        let snap1 = &runtime.threads()[0];
+        let claude_choice = snap1.config_options[0]
+            .options
+            .iter()
+            .find(|c| c.id == "claude-sonnet-4")
+            .expect("claude choice visible when hideThirdPartyAgyModels=false");
+        assert_eq!(
+            claude_choice.description.as_deref(),
+            Some("third-party via agy")
+        );
+
+        // 3. `config_option_update` notification also preserves `"third-party via agy"` badge,
+        // and hides `claude-*` when `hideThirdPartyAgyModels = true`.
+        runtime.apply_update(
+            "sess-h6",
+            &json!({
+                "sessionUpdate": "config_option_update",
+                "configOptions": [{
+                    "id": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "gemini/2.5-pro:thinking",
+                    "options": [
+                        { "value": "gemini/2.5-pro:thinking", "name": "Gemini 2.5 Pro" },
+                        { "value": "claude-sonnet-4", "name": "Claude Sonnet 4" }
+                    ]
+                }]
+            }),
+        );
+        let snap2 = &runtime.threads()[0];
+        assert_eq!(
+            snap2.config_options[0]
+                .options
+                .iter()
+                .find(|c| c.id == "claude-sonnet-4")
+                .and_then(|c| c.description.as_deref()),
+            Some("third-party via agy")
+        );
+
+        // Toggle `hideThirdPartyAgyModels = true` and verify `config_option_update` filters `claude-*` out.
+        crate::acp::commands::settings::settings_update_impl(
+            &runtime,
+            crate::settings_store::SettingsUpdateInput {
+                hide_third_party_agy_models: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        runtime.apply_update(
+            "sess-h6",
+            &json!({
+                "sessionUpdate": "config_option_update",
+                "configOptions": [{
+                    "id": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "claude-sonnet-4",
+                    "options": [
+                        { "value": "gemini/2.5-pro:thinking", "name": "Gemini 2.5 Pro" },
+                        { "value": "claude-sonnet-4", "name": "Claude Sonnet 4" }
+                    ]
+                }]
+            }),
+        );
+        let snap3 = &runtime.threads()[0];
+        assert!(snap3.config_options[0]
+            .options
+            .iter()
+            .all(|c| !c.id.starts_with("claude-")));
+        assert_eq!(
+            snap3.config_options[0].current_value.as_deref(),
+            Some("gemini/2.5-pro:thinking")
+        );
+        let _ = runtime.shutdown(Duration::from_secs(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn h9_restart_rehydration_lists_resumable_respawns_and_loads_session_with_zero_prompt_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ws = dir.path().join("workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        let admission = spawn_wp12_admission_server(dir.path());
+        let mock_cursor = write_mock_acp_harness_script(dir.path(), "mock-cursor-h9", "cursor_ok");
+
+        let settings_path = dir.path().join("settings.json");
+        let index_path = dir.path().join("acp-thread-index.json");
+        let store = SettingsStore::new(settings_path.clone());
+        let mut settings = GlobalSettings::default();
+        settings
+            .providers
+            .get_mut("cursor-agent")
+            .unwrap()
+            .binary_path = mock_cursor.to_string_lossy().into_owned();
+        settings
+            .providers
+            .get_mut("cursor-agent")
+            .unwrap()
+            .auth_mode = crate::settings_store::AuthMode::ApiKey;
+        store.save(&settings).unwrap();
+
+        let keychain = Arc::new(crate::keychain::InMemoryKeychain::new());
+        keychain
+            .set(
+                "cursor-agent",
+                &crate::keychain::SecretString::new("cursor-kc-secret-h9").unwrap(),
+            )
+            .unwrap();
+
+        let prompt_sentinel = "SENTINEL_USER_PROMPT_DO_NOT_INDEX_9911";
+        let exec_id = {
+            let rt1 = AcpRuntime::with_stores(
+                store.clone(),
+                ThreadIndexStore::new(index_path.clone()),
+                keychain.clone(),
+            );
+            {
+                let mut meta = rt1.shared.meta.lock().unwrap();
+                meta.harness = "cursor-agent".into();
+                meta.cwd = ws.clone();
+            }
+            *rt1.shared.admission_endpoint_for_test.lock().unwrap() =
+                Some(admission.endpoint_file.clone());
+
+            let opened = rt1.open("sess.h9.1");
+            assert!(opened.ok, "{opened:?}");
+            let eid = opened.execution_id.unwrap();
+
+            // Verify `session_started` recorded `activeSource` (`keychain`) and child env isolated keys.
+            let recorded = rt1.shared.recorded_for_test.lock().unwrap().clone();
+            assert!(recorded.iter().any(|ev| {
+                ev["activity"] == "session_started" && ev["activeSource"] == "keychain"
+            }));
+
+            let prompted = rt1.prompt(&eid, prompt_sentinel);
+            assert!(prompted.ok, "{prompted:?}");
+            assert!(rt1.shutdown(Duration::from_secs(2)));
+            eid
+        };
+
+        // Verify the on-disk thread index contains ZERO prompt, message, path, or secret sentinel bytes!
+        let index_json = std::fs::read_to_string(&index_path).expect("index file exists");
+        assert!(!index_json.contains(prompt_sentinel));
+        assert!(!index_json.contains("reply-from-cursor_ok"));
+        assert!(!index_json.contains("cursor-kc-secret-h9"));
+        assert!(!index_json.contains(&ws.to_string_lossy().to_string()));
+
+        // Simulate app restart: create a brand-new `AcpRuntime` with empty RAM threads.
+        let rt2 = AcpRuntime::with_stores(
+            SettingsStore::new(settings_path),
+            ThreadIndexStore::new(index_path),
+            keychain,
+        );
+        {
+            let mut meta = rt2.shared.meta.lock().unwrap();
+            meta.harness = "cursor-agent".into();
+            meta.cwd = ws;
+        }
+        assert!(rt2.threads().is_empty());
+
+        let resumable = rt2.list_resumable();
+        assert_eq!(resumable.len(), 1);
+        assert_eq!(resumable[0].execution_id, exec_id);
+        assert_eq!(resumable[0].acp_session_id, "cursor_ok-sess-1");
+        assert_eq!(resumable[0].active_source, ActiveSource::Keychain);
+
+        // Unknown execution absent from both RAM and index still fails closed with `unknown_thread`.
+        let unknown = rt2.resume("absent.exec.id");
+        assert!(!unknown.ok);
+        assert_eq!(unknown.reason.as_deref(), Some("unknown_thread"));
+
+        // Resuming the indexed `exec_id` re-spawns the mock harness and sends `session/load`.
+        let resumed = rt2.resume(&exec_id);
+        assert!(resumed.ok, "{resumed:?}");
+        let methods_log =
+            std::fs::read_to_string(dir.path().join("mock-cursor-h9.methods.log")).unwrap();
+        assert!(
+            methods_log.contains("session/load:{\"cwd\":"),
+            "expected session/load call in log: {methods_log}"
+        );
+        assert!(methods_log.contains("\"sessionId\":\"cursor_ok-sess-1\""));
+
+        let recorded2 = rt2.shared.recorded_for_test.lock().unwrap().clone();
+        assert!(recorded2.iter().any(|ev| {
+            ev["activity"] == "session_resumed" && ev["activeSource"] == "keychain"
+        }));
+        assert!(rt2.shutdown(Duration::from_secs(2)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desk_fallback_deny_timeout_and_confirm_enforce_per_replay_gate_1_hop_cooldown_and_no_ping_pong() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let admission = spawn_wp12_admission_server(dir.path());
+
+        let mock_cursor_fail =
+            write_mock_acp_harness_script(dir.path(), "mock-cursor-fail", "fail_always");
+        let mock_agy_ok = write_mock_acp_harness_script(dir.path(), "mock-agy-ok", "agy_ok");
+
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let mut settings = GlobalSettings::default();
+        assert!(settings.fallback.auto_fallback_enabled); // OQ-1 default true
+        settings
+            .providers
+            .get_mut("cursor-agent")
+            .unwrap()
+            .binary_path = mock_cursor_fail.to_string_lossy().into_owned();
+        settings.providers.get_mut("agy").unwrap().binary_path =
+            mock_agy_ok.to_string_lossy().into_owned();
+        store.save(&settings).unwrap();
+
+        let make_runtime = || {
+            let rt = AcpRuntime::with_stores(
+                store.clone(),
+                ThreadIndexStore::new(dir.path().join("acp-thread-index.json")),
+                Arc::new(crate::keychain::InMemoryKeychain::new()),
+            );
+            {
+                let mut meta = rt.shared.meta.lock().unwrap();
+                meta.harness = "cursor-agent".into();
+                meta.cwd = ws.clone();
+            }
+            *rt.shared.admission_endpoint_for_test.lock().unwrap() =
+                Some(admission.endpoint_file.clone());
+            {
+                let mut ov = rt.shared.signed_in_overrides_for_test.lock().unwrap();
+                ov.insert("cursor-agent".into(), Some(true));
+                ov.insert("agy".into(), Some(true));
+                ov.insert("grok-build".into(), Some(true)); // Held per OQ-7 -> still excluded!
+            }
+            rt
+        };
+
+        // Case A: Operator DENY (`confirmed == false`) sends ZERO bytes to target `agy` and emits `consent_required`.
+        let agy_log_path = dir.path().join("mock-agy-ok.methods.log");
+        let _ = std::fs::remove_file(&agy_log_path);
+        let rt_deny = make_runtime();
+        let open_a = rt_deny.open("sess.fb.deny");
+        assert!(open_a.ok);
+        let exec_a = open_a.execution_id.unwrap();
+
+        let rt_deny_responder = Arc::clone(&rt_deny);
+        let responder = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                let req_id = rt_deny_responder
+                    .shared
+                    .pending_fallback_replays
+                    .lock()
+                    .unwrap()
+                    .keys()
+                    .next()
+                    .cloned();
+                if let Some(rid) = req_id {
+                    let rep = rt_deny_responder.respond_fallback_replay(&rid, false);
+                    assert!(rep.ok);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("never observed fallback_replay_pending");
+        });
+        let deny_reply = rt_deny.prompt(&exec_a, "hello deny");
+        responder.join().unwrap();
+        assert!(!deny_reply.ok);
+        assert_eq!(deny_reply.reason.as_deref(), Some("consent_required"));
+        assert!(
+            !agy_log_path.exists(),
+            "zero bytes/spawns may touch target harness when replay is denied"
+        );
+        assert!(rt_deny
+            .shared
+            .emitted_for_test
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "fallback_replay_cancelled"
+                && e["reasonCode"] == "consent_required"));
+        assert!(rt_deny
+            .shared
+            .recorded_for_test
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r["activity"] == "turn_cancelled" && r["reasonCode"] == "consent_required"));
+        assert!(rt_deny.shutdown(Duration::from_secs(2)));
+
+        // Case B: Timeout (`expiresInMs`) sends ZERO bytes to target `agy` and emits `consent_required`.
+        let rt_timeout = make_runtime();
+        rt_timeout.set_fallback_replay_timeout(Duration::from_millis(60));
+        let open_b = rt_timeout.open("sess.fb.timeout");
+        let exec_b = open_b.execution_id.unwrap();
+        let timeout_reply = rt_timeout.prompt(&exec_b, "hello timeout");
+        assert!(!timeout_reply.ok);
+        assert_eq!(timeout_reply.reason.as_deref(), Some("consent_required"));
+        assert!(
+            !agy_log_path.exists(),
+            "zero bytes/spawns may touch target harness on 60s confirmation timeout"
+        );
+        assert!(rt_timeout.shutdown(Duration::from_secs(2)));
+
+        // Case C: Confirm (`confirmed == true`) performs 1-hop replay to `agy`, records `provider_fallback`
+        // with `activeSource`, enforces cooldown + no ping-pong, AND asks confirmation again on a subsequent event!
+        let rt_confirm = make_runtime();
+        let open_c1 = rt_confirm.open("sess.fb.confirm1");
+        let exec_c1 = open_c1.execution_id.unwrap();
+
+        let rt_c1_resp = Arc::clone(&rt_confirm);
+        let responder_c1 = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                let req_id = rt_c1_resp
+                    .shared
+                    .pending_fallback_replays
+                    .lock()
+                    .unwrap()
+                    .keys()
+                    .next()
+                    .cloned();
+                if let Some(rid) = req_id {
+                    let rep = rt_c1_resp.respond_fallback_replay(&rid, true);
+                    assert!(rep.ok);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("never observed first fallback_replay_pending");
+        });
+        let confirm_reply = rt_confirm.prompt(&exec_c1, "hello confirm");
+        responder_c1.join().unwrap();
+        assert!(confirm_reply.ok, "{confirm_reply:?}");
+        assert_eq!(confirm_reply.harness.as_deref(), Some("agy"));
+        assert!(rt_confirm
+            .shared
+            .recorded_for_test
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| {
+                r["activity"] == "provider_fallback"
+                    && r["fromHarness"] == "cursor-agent"
+                    && r["toHarness"] == "agy"
+                    && r["activeSource"] == "cli_login"
+            }));
+
+        // Subsequent event check (`OQ-4` — zero standing consent): open a new thread back on `cursor-agent`,
+        // clear `agy` cooldown, trigger failure, and prove it pauses at `fallback_replay_pending` AGAIN
+        // (timing out to `consent_required` when unconfirmed instead of silently auto-replaying!).
+        assert!(rt_confirm.select("cursor-agent").ok);
+        rt_confirm.shared.harness_cooldowns.lock().unwrap().clear();
+        rt_confirm.set_fallback_replay_timeout(Duration::from_millis(60));
+        let open_c2 = rt_confirm.open("sess.fb.confirm2");
+        let exec_c2 = open_c2.execution_id.unwrap();
+        let second_event = rt_confirm.prompt(&exec_c2, "second event must re-confirm");
+        assert!(!second_event.ok);
+        assert_eq!(second_event.reason.as_deref(), Some("consent_required"));
+
+        // Toggle `autoFallbackEnabled = false` and verify zero fallback prompt is emitted.
+        crate::acp::commands::settings::settings_update_impl(
+            &rt_confirm,
+            crate::settings_store::SettingsUpdateInput {
+                fallback: Some(crate::settings_store::FallbackSettingsPatch {
+                    auto_fallback_enabled: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        rt_confirm.shared.emitted_for_test.lock().unwrap().clear();
+        let open_c3 = rt_confirm.open("sess.fb.off");
+        let exec_c3 = open_c3.execution_id.unwrap();
+        let off_reply = rt_confirm.prompt(&exec_c3, "fallback disabled");
+        assert!(!off_reply.ok);
+        assert_ne!(off_reply.reason.as_deref(), Some("consent_required"));
+        assert!(!rt_confirm
+            .shared
+            .emitted_for_test
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "fallback_replay_pending"));
+
+        assert!(rt_confirm.shutdown(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn acp_k2_dispatch_once_spawns_node_entry_with_keychain_active_source_and_zero_disk_secrets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings_path = dir.path().join("settings.json");
+        let store = SettingsStore::new(settings_path.clone());
+        let index = ThreadIndexStore::new(dir.path().join("acp-thread-index.json"));
+        let keychain = Arc::new(crate::keychain::InMemoryKeychain::new());
+        let runtime = AcpRuntime::with_stores(store, index, keychain);
+
+        let sentinel = "ZQX_97531_KJWPVBM";
+        let st = crate::acp::commands::settings::secret_set_impl(&runtime, "jev", sentinel)
+            .expect("secret_set_impl");
+        assert_eq!(st.active_source, ActiveSource::Keychain);
+        assert!(matches!(
+            st.api_key,
+            crate::settings_store::SecretSetting::LiteralRef { configured: true }
+        ));
+
+        // Configure `jev` endpoint & model via `settings_update_impl`.
+        let mut jev_map = BTreeMap::new();
+        jev_map.insert(
+            "jev".to_string(),
+            crate::settings_store::ProviderSettingsPatch {
+                adapter: Some("jev".into()),
+                endpoint: Some("https://jev.example/classify".into()),
+                selected_model: Some("system-one".into()),
+                ..Default::default()
+            },
+        );
+        crate::acp::commands::settings::settings_update_impl(
+            &runtime,
+            crate::settings_store::SettingsUpdateInput {
+                providers: jev_map,
+                ..Default::default()
+            },
+        )
+        .expect("update jev settings");
+
+        let diag = crate::acp::commands::settings::diagnostics_snapshot_impl(&runtime, None)
+            .expect("diagnostics");
+        assert!(diag.keyring_available);
+        assert_eq!(
+            diag.providers
+                .iter()
+                .find(|p| p.provider == "jev")
+                .map(|p| p.active_source),
+            Some(ActiveSource::Keychain)
+        );
+        let diag_json = serde_json::to_string(&diag).unwrap();
+        assert!(!diag_json.contains(sentinel));
+
+        // Ensure `settings.json` on disk holds ZERO characters of `sentinel`.
+        let disk_settings = std::fs::read_to_string(&settings_path).unwrap();
+        assert!(!disk_settings.contains(sentinel));
+
+        // Invoke real `node --import tsx architecture/src/scripts/k2-dispatch-once.ts`
+        // (with invalid project flag `-bad` first -> exit 2, and valid project without DB URL -> exit 2,
+        // proving `activeSource == keychain` round-trips through the spawned Node child without leaking `sentinel`!).
+        let bad_reply =
+            crate::acp::commands::settings::k2_dispatch_once_impl(&runtime, "-bad", None);
+        assert_eq!(bad_reply.exit_code, 2);
+        assert_eq!(bad_reply.reason.as_deref(), Some("invalid_args"));
+
+        if std::env::var("NOUS_DATABASE_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .is_none()
+            && std::env::var("NOUS_WORKER_DATABASE_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .is_none()
+        {
+            let reply =
+                crate::acp::commands::settings::k2_dispatch_once_impl(&runtime, "nous", None);
+            assert_eq!(reply.contract_version, "k2_dispatch_once/v1");
+            assert!(!reply.ok);
+            assert_eq!(reply.status, "rejected");
+            assert_eq!(reply.reason.as_deref(), Some("missing_database_url"));
+            assert_eq!(reply.active_source, ActiveSource::Keychain);
+            assert_eq!(reply.exit_code, 2);
+            let reply_json = serde_json::to_string(&reply).unwrap();
+            assert!(!reply_json.contains(sentinel));
+        }
+
+        // Delete secret and verify `configured == false` + `activeSource == None`.
+        let after_del =
+            crate::acp::commands::settings::secret_delete_impl(&runtime, "jev").unwrap();
+        assert_eq!(after_del.active_source, ActiveSource::None);
+        assert!(matches!(
+            after_del.api_key,
+            crate::settings_store::SecretSetting::LiteralRef { configured: false }
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding1_logged_out_cli_with_keychain_secret_reports_keychain_across_status_set_diagnostics_and_ensure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let admission = spawn_wp12_admission_server(dir.path());
+        let mock_agy = write_mock_acp_harness_script(dir.path(), "mock-agy-f1", "agy_ok");
+        let mock_cursor = write_mock_acp_harness_script(dir.path(), "mock-cursor-f1", "cursor_ok");
+
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let mut initial = GlobalSettings::default();
+        // Keep default `authMode = cli_login` (`OQ-5`) while pointing to existing binaries.
+        assert_eq!(
+            initial.providers["agy"].auth_mode,
+            crate::settings_store::AuthMode::CliLogin
+        );
+        assert_eq!(
+            initial.providers["cursor-agent"].auth_mode,
+            crate::settings_store::AuthMode::CliLogin
+        );
+        initial.providers.get_mut("agy").unwrap().binary_path =
+            mock_agy.to_string_lossy().into_owned();
+        initial
+            .providers
+            .get_mut("cursor-agent")
+            .unwrap()
+            .binary_path = mock_cursor.to_string_lossy().into_owned();
+        store.save(&initial).unwrap();
+
+        let runtime = AcpRuntime::with_stores(
+            store,
+            ThreadIndexStore::new(dir.path().join("acp-thread-index.json")),
+            Arc::new(crate::keychain::InMemoryKeychain::new()),
+        );
+        {
+            let mut meta = runtime.shared.meta.lock().unwrap();
+            meta.harness = "agy".into();
+            meta.cwd = ws;
+        }
+        *runtime.shared.admission_endpoint_for_test.lock().unwrap() =
+            Some(admission.endpoint_file.clone());
+        {
+            // Simulate logged-out native CLIs (`None` for agy default probe, `Some(false)` for cursor-agent status).
+            let mut ov = runtime.shared.signed_in_overrides_for_test.lock().unwrap();
+            ov.insert("agy".into(), None);
+            ov.insert("cursor-agent".into(), Some(false));
+        }
+
+        // 1. `secret_set_impl` reports `ActiveSource::Keychain` (not `CliLogin`) while composite `signed_in` is `Some(true)`.
+        let set_agy = crate::acp::commands::settings::secret_set_impl(
+            &runtime,
+            "agy",
+            "AIzaFakeTestKey123456",
+        )
+        .expect("secret_set agy");
+        assert_eq!(set_agy.active_source, ActiveSource::Keychain);
+        assert_eq!(set_agy.signed_in, Some(true));
+
+        let set_cursor = crate::acp::commands::settings::secret_set_impl(
+            &runtime,
+            "cursor-agent",
+            "cur-fake-key-987654",
+        )
+        .expect("secret_set cursor-agent");
+        assert_eq!(set_cursor.active_source, ActiveSource::Keychain);
+        assert_eq!(set_cursor.signed_in, Some(true));
+
+        // 2. `provider_status_impl` agrees on `ActiveSource::Keychain` + `signed_in == Some(true)`.
+        let statuses =
+            crate::acp::commands::settings::provider_status_impl(&runtime, None).unwrap();
+        for id in ["agy", "cursor-agent"] {
+            let row = statuses.iter().find(|r| r.provider == id).unwrap();
+            assert_eq!(row.active_source, ActiveSource::Keychain, "{id} status");
+            assert_eq!(row.signed_in, Some(true), "{id} composite readiness");
+        }
+
+        // 3. `diagnostics_snapshot_impl` agrees on `ActiveSource::Keychain` + `signed_in == Some(true)`.
+        let diag =
+            crate::acp::commands::settings::diagnostics_snapshot_impl(&runtime, None).unwrap();
+        for id in ["agy", "cursor-agent"] {
+            let row = diag.providers.iter().find(|r| r.provider == id).unwrap();
+            assert_eq!(row.active_source, ActiveSource::Keychain, "{id} diagnostics");
+            assert_eq!(row.signed_in, Some(true), "{id} diagnostics readiness");
+        }
+
+        // 4. `AcpRuntime::open` (`ensure()`) agrees on `ActiveSource::Keychain` for both `agy` and `cursor-agent`.
+        let open_agy = runtime.open("sess.f1.agy");
+        assert!(open_agy.ok, "{open_agy:?}");
+        assert_eq!(
+            *runtime.shared.active_source.lock().unwrap(),
+            ActiveSource::Keychain
+        );
+        assert!(runtime
+            .shared
+            .recorded_for_test
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| ev["activity"] == "session_started"
+                && ev["harness"] == "agy"
+                && ev["activeSource"] == "keychain"));
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+
+        assert!(runtime.select("cursor-agent").ok);
+        let open_cur = runtime.open("sess.f1.cursor");
+        assert!(open_cur.ok, "{open_cur:?}");
+        assert_eq!(
+            *runtime.shared.active_source.lock().unwrap(),
+            ActiveSource::Keychain
+        );
+        assert!(runtime
+            .shared
+            .recorded_for_test
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| ev["activity"] == "session_started"
+                && ev["harness"] == "cursor-agent"
+                && ev["activeSource"] == "keychain"));
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding2_unrelated_project_patch_never_widens_live_policy_while_bound_project_overrides_take_effect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let admission = spawn_wp12_admission_server(dir.path());
+        let mock_cursor_fail =
+            write_mock_acp_harness_script(dir.path(), "mock-cursor-f2", "fail_always");
+        let mock_agy_ok = write_mock_acp_harness_script(dir.path(), "mock-agy-f2", "agy_ok");
+
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let mut initial = GlobalSettings::default();
+        initial.permissions.workspace_auto_allow = false;
+        initial.providers.get_mut("agy").unwrap().binary_path =
+            mock_agy_ok.to_string_lossy().into_owned();
+        store.save(&initial).unwrap();
+
+        let runtime = AcpRuntime::with_stores(
+            store,
+            ThreadIndexStore::new(dir.path().join("acp-thread-index.json")),
+            Arc::new(crate::keychain::InMemoryKeychain::new()),
+        );
+        {
+            let mut meta = runtime.shared.meta.lock().unwrap();
+            meta.harness = "cursor-agent".into();
+            meta.cwd = ws;
+        }
+        *runtime.shared.admission_endpoint_for_test.lock().unwrap() =
+            Some(admission.endpoint_file.clone());
+        {
+            let mut ov = runtime.shared.signed_in_overrides_for_test.lock().unwrap();
+            ov.insert("cursor-agent".into(), Some(true));
+            ov.insert("agy".into(), Some(true));
+        }
+        assert_eq!(runtime.bound_project_id(), None);
+        assert!(!runtime.permission_policy().auto_allow_workspace);
+
+        // 1. Review repro: permissive override on unrelated `"other-proj"` MUST NOT widen live runtime policy
+        // or emit live `permission_policy_changed` / `auto_fallback_changed` facts!
+        let other_view = crate::acp::commands::settings::settings_update_impl(
+            &runtime,
+            crate::settings_store::SettingsUpdateInput {
+                project_id: Some("other-proj".into()),
+                permissions: Some(crate::settings_store::PermissionSettingsPatch {
+                    workspace_auto_allow: Some(true),
+                    ..Default::default()
+                }),
+                fallback: Some(crate::settings_store::FallbackSettingsPatch {
+                    auto_fallback_enabled: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("other-proj update");
+        assert!(other_view.effective.permissions.workspace_auto_allow);
+        assert!(
+            !runtime.permission_policy().auto_allow_workspace,
+            "unrelated project override must never widen live PermissionPolicy"
+        );
+        assert!(runtime.shared.recorded_for_test.lock().unwrap().is_empty());
+
+        // 2. Bind runtime to `"bound-proj"`; `"other-proj"` remains isolated, while `"bound-proj"` overrides
+        // drive live PermissionPolicy, effective `auto_fallback_changed`, `harness_policy_for`, `ensure`, and `try_auto_fallback_turn`.
+        runtime.bind_project_id(Some("bound-proj".into()));
+        assert_eq!(runtime.bound_project_id().as_deref(), Some("bound-proj"));
+        assert!(!runtime.permission_policy().auto_allow_workspace);
+
+        let mut bound_providers = BTreeMap::new();
+        bound_providers.insert(
+            "cursor-agent".to_string(),
+            crate::settings_store::ProviderSettingsPatch {
+                binary_path: Some(mock_cursor_fail.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        );
+        let bound_view = crate::acp::commands::settings::settings_update_impl(
+            &runtime,
+            crate::settings_store::SettingsUpdateInput {
+                project_id: Some("bound-proj".into()),
+                hide_third_party_agy_models: Some(true),
+                providers: bound_providers,
+                permissions: Some(crate::settings_store::PermissionSettingsPatch {
+                    workspace_auto_allow: Some(true),
+                    ..Default::default()
+                }),
+                fallback: Some(crate::settings_store::FallbackSettingsPatch {
+                    auto_fallback_enabled: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("bound-proj update");
+        assert!(bound_view.global.fallback.auto_fallback_enabled); // Global stayed true
+        assert!(!bound_view.effective.fallback.auto_fallback_enabled); // Effective became false
+        assert!(runtime.permission_policy().auto_allow_workspace);
+        assert!(runtime.harness_policy_for("agy").hide_third_party_agy_models);
+        assert!(runtime
+            .shared
+            .recorded_for_test
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| ev["activity"] == "permission_policy_changed"
+                && ev["reasonCode"] == "auto_fallback_changed"
+                && ev["decision"] == "denied"));
+
+        // `ensure()` uses `"bound-proj"`'s `cursor-agent` `binary_path`, and `try_auto_fallback_turn`
+        // honors `"bound-proj"`'s `auto_fallback_enabled == false` (emitting zero `fallback_replay_pending`).
+        let opened = runtime.open("sess.f2.bound");
+        assert!(opened.ok, "{opened:?}");
+        let eid = opened.execution_id.unwrap();
+        runtime.shared.emitted_for_test.lock().unwrap().clear();
+        let turn = runtime.prompt(&eid, "project-scoped fallback off");
+        assert!(!turn.ok);
+        assert!(!runtime
+            .shared
+            .emitted_for_test
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "fallback_replay_pending"));
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn finding3_non_empty_invalid_binary_path_returns_none_without_path_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&path_dir).unwrap();
+        let path_agy = if cfg!(windows) {
+            path_dir.join("agy.exe")
+        } else {
+            path_dir.join("agy")
+        };
+        std::fs::write(&path_agy, b"#!/bin/sh\nexit 0\n").unwrap();
+        let search_path = path_dir.to_string_lossy().into_owned();
+
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let runtime = AcpRuntime::with_stores(
+            store,
+            ThreadIndexStore::new(dir.path().join("acp-thread-index.json")),
+            Arc::new(crate::keychain::InMemoryKeychain::new()),
+        );
+
+        // Empty `binary_path` resolves from `PATH`.
+        let default_agy = ProviderSettings::default_for("agy");
+        assert_eq!(
+            runtime.resolve_provider_binary_with_path("agy", Some(&default_agy), Some(&search_path)),
+            Some(path_agy)
+        );
+
+        // Non-empty `binary_path` pointing to a missing file MUST return `None` (no `PATH` fallback),
+        // matching `build_harness_spawn_spec` / `ensure()` failing closed with `harness_missing`.
+        let missing = dir
+            .path()
+            .join("nonexistent-agy")
+            .to_string_lossy()
+            .into_owned();
+        let mut bad_agy = ProviderSettings::default_for("agy");
+        bad_agy.binary_path = missing.clone();
+        assert_eq!(
+            runtime.resolve_provider_binary_with_path("agy", Some(&bad_agy), Some(&search_path)),
+            None
+        );
+
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            "agy".to_string(),
+            crate::settings_store::ProviderSettingsPatch {
+                binary_path: Some(missing),
+                ..Default::default()
+            },
+        );
+        crate::acp::commands::settings::settings_update_impl(
+            &runtime,
+            crate::settings_store::SettingsUpdateInput {
+                providers,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let statuses =
+            crate::acp::commands::settings::provider_status_impl(&runtime, None).unwrap();
+        let agy_status = statuses.iter().find(|r| r.provider == "agy").unwrap();
+        assert!(!agy_status.installed);
+        assert!(!agy_status.fallback_eligible);
+
+        assert!(runtime.select("agy").ok);
+        assert_eq!(runtime.ensure().unwrap_err(), "harness_missing");
     }
 }

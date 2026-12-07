@@ -1,8 +1,8 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
+import test from 'node:test';
 import { createConfiguredK2Adapter } from '../k2-adapter-config.js';
-import { createJevK2Adapter } from '../k2-jev-adapter.js';
 import { proposalsFromStandInText } from '../k2-grok-stand-in.js';
+import { createJevK2Adapter, type JevDispatchMeta } from '../k2-jev-adapter.js';
 import type { BoundedHostDispatchRequest } from '../k2-transport.js';
 
 const request = {
@@ -14,14 +14,18 @@ const request = {
   capsule: { source: { evidenceId: 'evidence-1', contentDigest: 'd'.repeat(64) } },
 } as unknown as BoundedHostDispatchRequest;
 
-test('an unset or unknown K2 adapter binds nothing', () => {
+test('an unset, unknown, whitespace, or agy K2 adapter binds nothing', () => {
   assert.equal(createConfiguredK2Adapter({}), undefined);
   assert.equal(createConfiguredK2Adapter({ NOUS_K2_ADAPTER: 'openai' }), undefined);
+  assert.equal(createConfiguredK2Adapter({ NOUS_K2_ADAPTER: 'agy' }), undefined);
+  assert.equal(createConfiguredK2Adapter({}, { settings: { adapter: 'agy' } }), undefined);
   assert.equal(createConfiguredK2Adapter({ NOUS_K2_ADAPTER: '' }), undefined);
+  assert.equal(createConfiguredK2Adapter({ NOUS_K2_ADAPTER: '   ' }), undefined);
 });
 
-test('grok and jev are the only configured kinds', () => {
+test('grok-build, cursor-agent, and jev are the three configured kinds', () => {
   assert.equal(typeof createConfiguredK2Adapter({ NOUS_K2_ADAPTER: 'grok-build' })?.dispatch, 'function');
+  assert.equal(typeof createConfiguredK2Adapter({ NOUS_K2_ADAPTER: 'cursor-agent' })?.dispatch, 'function');
   assert.equal(typeof createConfiguredK2Adapter({ NOUS_K2_ADAPTER: 'jev' })?.dispatch, 'function');
 });
 
@@ -66,4 +70,123 @@ test('jev fails closed without one endpoint and one model, and posts that pair o
   assert.equal(body.model, 'system-one');
   assert.equal(body.capsuleId, request.capsuleId);
   assert.equal('prompt' in body, false);
+});
+
+test('injectable credentialReader & settings work when env is unset and empty/whitespace env never shadows them', async () => {
+  let seenEndpoint = '';
+  let seenBody = '';
+  let seenToken: string | undefined;
+  let seenMeta: JevDispatchMeta | undefined;
+  let readerCalls = 0;
+
+  // G1 sentinel token in injected CredentialReader + empty/whitespace env strings
+  const adapter = createConfiguredK2Adapter(
+    {
+      NOUS_K2_ADAPTER: '   ',
+      NOUS_K2_JEV_ENDPOINT: '',
+      NOUS_K2_MODEL: '  ',
+      NOUS_K2_JEV_TOKEN: '   ',
+    },
+    {
+      settings: {
+        adapter: 'jev',
+        endpoint: 'https://jev.example/classify',
+        model: 'system-one',
+      },
+      credentialReader: {
+        async read() {
+          readerCalls += 1;
+          return { token: 'sk-test-SENTINEL', activeSource: 'keychain' };
+        },
+      },
+      onDispatchMeta: (meta) => {
+        seenMeta = meta;
+      },
+      post: async (endpoint, body, token) => {
+        seenEndpoint = endpoint;
+        seenBody = body;
+        seenToken = token;
+        return { proposals: [] };
+      },
+    },
+  );
+
+  assert.ok(adapter);
+  const res = await adapter.dispatch(request);
+  assert.deepEqual(res, { proposals: [] });
+  assert.equal(readerCalls, 1);
+  assert.equal(seenEndpoint, 'https://jev.example/classify');
+  assert.equal(seenToken, 'sk-test-SENTINEL');
+  assert.equal(seenMeta?.activeSource, 'keychain');
+  assert.equal(seenMeta?.choiceReasonCode, 'operator_selected_model');
+  // G1: sentinel secret never enters outbound JSON body
+  assert.equal(seenBody.includes('sk-test-SENTINEL'), false);
+});
+
+test('non-empty trimmed env vars override injected settings and credentialReader while propagating activeSource', async () => {
+  let readerCalls = 0;
+  let seenBody = '';
+  let seenToken: string | undefined;
+  let seenMeta: JevDispatchMeta | undefined;
+
+  const adapter = createConfiguredK2Adapter(
+    {
+      NOUS_K2_ADAPTER: ' jev ',
+      NOUS_K2_JEV_ENDPOINT: ' https://env.example/classify ',
+      NOUS_K2_MODEL: ' system-env ',
+      NOUS_K2_JEV_TOKEN: ' env-secret-token ',
+      NOUS_K2_ACTIVE_SOURCE: 'keychain',
+    },
+    {
+      settings: {
+        adapter: 'cursor-agent',
+        endpoint: 'https://settings.example/classify',
+        model: 'system-settings',
+      },
+      credentialReader: {
+        async read() {
+          readerCalls += 1;
+          return { token: 'should-not-read', activeSource: 'keychain' };
+        },
+      },
+      onDispatchMeta: (meta) => {
+        seenMeta = meta;
+      },
+      post: async (_endpoint, body, token) => {
+        seenBody = body;
+        seenToken = token;
+        return { proposals: [] };
+      },
+    },
+  );
+
+  assert.ok(adapter);
+  await adapter.dispatch(request);
+  assert.equal(readerCalls, 0);
+  assert.equal(seenToken, 'env-secret-token');
+  assert.equal(seenMeta?.activeSource, 'keychain');
+  assert.equal(seenMeta?.choiceReasonCode, 'operator_env_override');
+  const parsed = JSON.parse(seenBody) as { model: string };
+  assert.equal(parsed.model, 'system-env');
+});
+
+test('injectable openAcpSession supports cursor-agent and grok-build via settings without shadowing empty env', async () => {
+  const opened: Array<{ kind: string; model: string | undefined }> = [];
+  const adapter = createConfiguredK2Adapter(
+    { NOUS_K2_ADAPTER: '', NOUS_K2_MODEL: '  ' },
+    {
+      settings: { adapter: 'cursor-agent', model: 'composer-fast' },
+      openAcpSession: async (kind, model) => {
+        opened.push({ kind, model });
+        return {
+          prompt: async () => '{"proposals":[]}',
+          close: () => undefined,
+        };
+      },
+    },
+  );
+  assert.ok(adapter);
+  const out = await adapter.dispatch(request) as { proposals: unknown[] };
+  assert.deepEqual(out.proposals, []);
+  assert.deepEqual(opened, [{ kind: 'cursor-agent', model: 'composer-fast' }]);
 });

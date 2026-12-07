@@ -7,6 +7,7 @@ pub(crate) mod agy;
 pub(crate) mod cursor;
 pub(crate) mod grok;
 
+use super::provider_env::HarnessPolicy;
 use super::{ConfigOptionDto, ModelChoice};
 use serde_json::Value;
 use std::path::Path;
@@ -54,6 +55,23 @@ pub(crate) trait HarnessDriver: Send + Sync {
         _send_request: &mut dyn FnMut(&str, Value, Duration) -> Result<Value, String>,
     ) -> PostCreateSessionOutcome {
         PostCreateSessionOutcome::default()
+    }
+
+    /// Normalize or filter `configOptions` (e.g. `agy` `"third-party via agy"`
+    /// badges and optional hide policy) across `session/new`, `acp_set_option`
+    /// responses, and `config_option_update` notifications (v2.4 `H6`).
+    fn normalize_config_options(
+        &self,
+        raw: &[ConfigOptionDto],
+        _policy: &HarnessPolicy,
+    ) -> Vec<ConfigOptionDto> {
+        raw.to_vec()
+    }
+
+    /// Validate whether a model identifier is syntactically acceptable to this
+    /// harness driver (v2.4 `H6`).
+    fn accept_model(&self, id: &str) -> bool {
+        id.is_empty() || id == "default" || cursor::model_id_ok(id)
     }
 }
 
