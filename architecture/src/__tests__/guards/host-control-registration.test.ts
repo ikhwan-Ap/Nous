@@ -99,8 +99,14 @@ test('host-control is auth-protected and rate-limited like every other control s
   // rate-limit gate, not below it, with GET /api/health as the sole exemption.
   assert.doesNotMatch(SERVER, /\bPROTECTED_PREFIXES\b/, 'default-open prefix list must stay removed');
   const fnBlock = declarationBlock(SERVER, 'function requiresProtection(', '\n}');
+  assert.match(fnBlock, /method === 'GET' && url === '\/api\/health'/);
+  assert.match(fnBlock, /replace\(\/\\\/\+\/g,\s*'\/'\)/);
+  assert.ok(
+    fnBlock.indexOf("url === '/api/health'") < fnBlock.indexOf("replace(/\\/+"),
+    'raw GET /api/health exemption must run before slash collapsing so //api/health stays protected',
+  );
   assert.match(fnBlock, /pathname === '\/api' \|\| pathname\.startsWith\('\/api\/'\)/);
-  assert.match(fnBlock, /method === 'GET' && pathname === '\/api\/health'/);
+  assert.match(fnBlock, /split\('\/'\)\.filter\(Boolean\)\[0\] === 'api'/);
   assert.equal((fnBlock.match(/return false;/g) ?? []).length, 1, 'GET /api/health must be the only exemption');
   assert.doesNotMatch(fnBlock, /host-control/, 'host-control must never be exempted from protection');
 

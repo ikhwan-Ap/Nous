@@ -295,9 +295,13 @@ function controlRoomDbUnavailable(err: unknown): boolean {
 }
 
 function requiresProtection(method: string | undefined, url: string): boolean {
-  const pathname = url.split('?', 1)[0];
-  if (method === 'GET' && pathname === '/api/health') return false;
-  return pathname === '/api' || pathname.startsWith('/api/');
+  // Exact GET /api/health (no query string, no extra slashes) is the sole
+  // unauthenticated exception, matching routeGovernance's exact path check.
+  if (method === 'GET' && url === '/api/health') return false;
+  const rawPathname = url.split('?', 1)[0];
+  const pathname = rawPathname.replace(/\/+/g, '/');
+  if (pathname === '/api' || pathname.startsWith('/api/')) return true;
+  return pathname.split('/').filter(Boolean)[0] === 'api';
 }
 
 function defaultProjectRepoRoot(): string {

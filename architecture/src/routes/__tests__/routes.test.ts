@@ -39,8 +39,14 @@ test('server SSE route is behind default-deny /api auth and generic 500s stay bo
   assert.doesNotMatch(source, /\bPROTECTED_PREFIXES\b/);
   const fnBlock = source.match(/function requiresProtection\([\s\S]*?\n\}/)?.[0] ?? '';
   assert.ok(fnBlock, 'server.ts must define default-deny requiresProtection');
+  assert.match(fnBlock, /method === 'GET' && url === '\/api\/health'/);
+  assert.match(fnBlock, /replace\(\/\\\/\+\/g,\s*'\/'\)/);
+  assert.ok(
+    fnBlock.indexOf("url === '/api/health'") < fnBlock.indexOf("replace(/\\/+"),
+    'raw GET /api/health exemption must run before slash collapsing so //api/health stays protected',
+  );
   assert.match(fnBlock, /pathname === '\/api' \|\| pathname\.startsWith\('\/api\/'\)/);
-  assert.match(fnBlock, /method === 'GET' && pathname === '\/api\/health'/);
+  assert.match(fnBlock, /split\('\/'\)\.filter\(Boolean\)\[0\] === 'api'/);
   assert.equal((fnBlock.match(/return false;/g) ?? []).length, 1, 'GET /api/health must be the sole exemption');
   const gateIdx = source.indexOf('if (requiresProtection(req.method, req.url))');
   const eventsIdx = source.indexOf('routeEvents(req, res');

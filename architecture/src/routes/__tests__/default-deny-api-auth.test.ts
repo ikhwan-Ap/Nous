@@ -2,6 +2,7 @@ import test, { after, before, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,9 +66,28 @@ function extractStartupJson(stdout: string): Record<string, unknown> | null {
   return null;
 }
 
+function rawHttpRequest(
+  port: number,
+  method: string,
+  path: string,
+  headers: Record<string, string> = {},
+): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ hostname: '127.0.0.1', port, method, path, headers }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { body += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+    });
+    req.once('error', reject);
+    req.end();
+  });
+}
+
 describe('US-02 default-deny /api auth and single CORS source (live HTTP)', () => {
   let tmpDir = '';
   let tempUserDir = '';
+  let serverPort = 0;
   let baseUrl = '';
   let child: ChildProcess | null = null;
   let startupPayload: Record<string, unknown> = {};
@@ -79,8 +99,8 @@ describe('US-02 default-deny /api auth and single CORS source (live HTTP)', () =
     mkdirSync(tempRoot, { recursive: true });
     mkdirSync(tempUserDir, { recursive: true });
 
-    const port = await getFreePort();
-    baseUrl = `http://127.0.0.1:${port}`;
+    serverPort = await getFreePort();
+    baseUrl = `http://127.0.0.1:${serverPort}`;
 
     child = spawn(process.execPath, ['--import', 'tsx', SERVER_ENTRY], {
       cwd: REPO_ROOT,
@@ -93,7 +113,7 @@ describe('US-02 default-deny /api auth and single CORS source (live HTTP)', () =
         NOUS_PROJECT_SLUG: 'nous',
         NOUS_DATABASE_URL: '',
         NOUS_V2_BIND: '127.0.0.1',
-        NOUS_V2_PORT: String(port),
+        NOUS_V2_PORT: String(serverPort),
         NOUS_V2_API_TOKEN: TEST_TOKEN,
         NOUS_V2_ALLOWED_ORIGIN: ALLOWED_ORIGIN,
         NOUS_V2_RATE_LIMIT_PER_MINUTE: '0',
@@ -164,7 +184,7 @@ describe('US-02 default-deny /api auth and single CORS source (live HTTP)', () =
     assert.equal(body.status, 'ok');
   });
 
-  test('GET /api/unmapped-future-endpoint and POST /api/health return 401 without a token', async () => {
+  test('unauthenticated /api variants including multi-slash, HEAD /api/health, and query-bearing health return 401', async () => {
     for (const [method, path] of [
       ['GET', '/api/unmapped-future-endpoint'],
       ['GET', '/api/unmapped-future-endpoint?probe=1'],
@@ -172,17 +192,45 @@ describe('US-02 default-deny /api auth and single CORS source (live HTTP)', () =
       ['POST', '/api/health?probe=1'],
       ['PUT', '/api/health'],
       ['DELETE', '/api/health'],
+      ['HEAD', '/api/health'],
+      // M-1: routeGovernance only serves exact GET /api/health without a query
+      // string, so requiresProtection exempts only exact GET /api/health and
+      // consistently denies GET /api/health?probe=1 with 401 when unauthenticated.
+      ['GET', '/api/health?probe=1'],
       ['GET', '/api'],
       ['GET', '/api/'],
+      ['GET', '/api//x'],
+      ['GET', '/api//health'],
       ['GET', '/api/health/extra'],
       ['GET', '/api/healthz'],
       ['GET', '/api/dashboard/settings'],
+      // C-1 / I-1: leading multi-slash bypasses must never reach routeBrowserTasks
+      // or exempt /api/health.
+      ['GET', '//api/browser-tasks/123'],
+      ['GET', '///api/browser-tasks/123'],
+      ['GET', '//api/browser-tasks/123/evidence'],
+      ['GET', '//api/browser-tasks/123/activity'],
+      ['POST', '//api/browser-tasks/123/actions'],
+      ['GET', '//api/health'],
+      ['GET', '///api/health'],
     ] as const) {
-      const res = await fetch(`${baseUrl}${path}`, { method });
-      assert.equal(res.status, 401, `${method} ${path} must return 401 without a token (never 404 or open)`);
-      assert.match(res.headers.get('www-authenticate') ?? '', /Bearer/);
-      const body = await res.json() as { error?: { message?: string } };
-      assert.equal(body.error?.message, 'unauthorized');
+      const rawRes = await rawHttpRequest(serverPort, method, path);
+      assert.equal(rawRes.status, 401, `raw ${method} ${path} must return 401 without a token (never 404 or open)`);
+      assert.match(String(rawRes.headers['www-authenticate'] ?? ''), /Bearer/);
+      if (method === 'HEAD') {
+        assert.equal(rawRes.body, '');
+      } else {
+        const body = JSON.parse(rawRes.body) as { error?: { message?: string } };
+        assert.equal(body.error?.message, 'unauthorized');
+      }
+
+      const fetchRes = await fetch(`${baseUrl}${path}`, { method });
+      assert.equal(fetchRes.status, 401, `fetch ${method} ${path} must return 401 without a token`);
+      assert.match(fetchRes.headers.get('www-authenticate') ?? '', /Bearer/);
+      if (method !== 'HEAD') {
+        const fetchBody = await fetchRes.json() as { error?: { message?: string } };
+        assert.equal(fetchBody.error?.message, 'unauthorized');
+      }
     }
 
     const wrongTokenRes = await fetch(`${baseUrl}/api/unmapped-future-endpoint`, {
@@ -208,11 +256,17 @@ describe('US-02 default-deny /api auth and single CORS source (live HTTP)', () =
     });
     assert.equal(projectRes.status, 200);
 
-    // With a valid token, an unmapped /api path clears auth and falls through to 404.
+    // With a valid token, unmapped /api paths (including query-bearing /api/health)
+    // clear auth and fall through to 404.
     const unmappedRes = await fetch(`${baseUrl}/api/unmapped-future-endpoint`, {
       headers: { Authorization: `Bearer ${TEST_TOKEN}` },
     });
     assert.equal(unmappedRes.status, 404);
+
+    const healthQueryAuthed = await fetch(`${baseUrl}/api/health?probe=1`, {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    assert.equal(healthQueryAuthed.status, 404);
   });
 
   test('native handoff credential acceptance logic remains unchanged', async () => {
