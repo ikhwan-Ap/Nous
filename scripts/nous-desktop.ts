@@ -133,19 +133,33 @@ export function desktopUsage(): string {
 
 // ── Secret-safe logging & URL redaction ─────────────────────────────────
 
+const REDACT_PLACEHOLDER = '__NOUS_REDACTED__';
+const QUERY_SECRET_KEYS = new Set(['password', 'sslpassword']);
+const QUERY_SECRET_RE = /([?&](?:ssl)?password=)[^&#\s]+/gi;
+
 export function redactDatabaseUrl(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
+    let mutated = false;
     if (parsed.password) {
-      parsed.password = 'REDACTED';
-      return parsed.toString().replace(':REDACTED@', ':[REDACTED]@');
+      parsed.password = REDACT_PLACEHOLDER;
+      mutated = true;
     }
-    return parsed.toString();
+    for (const key of [...new Set(parsed.searchParams.keys())]) {
+      if (QUERY_SECRET_KEYS.has(key.toLowerCase())) {
+        parsed.searchParams.set(key, REDACT_PLACEHOLDER);
+        mutated = true;
+      }
+    }
+    const rendered = parsed.toString();
+    return mutated ? rendered.split(REDACT_PLACEHOLDER).join('[REDACTED]') : rendered;
   } catch {
-    return rawUrl.replace(
-      /((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^/@\s:]+:)[^/@\s]+(@)/gi,
-      '$1[REDACTED]$2',
-    );
+    return rawUrl
+      .replace(
+        /((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^/@\s:]+:)[^/@\s]+(@)/gi,
+        '$1[REDACTED]$2',
+      )
+      .replace(QUERY_SECRET_RE, '$1[REDACTED]');
   }
 }
 
@@ -161,8 +175,9 @@ export function extractSecretValues(
   };
   const addUrlPassword = (rawUrl: string | undefined) => {
     if (!rawUrl) return;
+    const trimmedUrl = rawUrl.trim();
     try {
-      const parsed = new URL(rawUrl.trim());
+      const parsed = new URL(trimmedUrl);
       if (parsed.password) {
         add(parsed.password);
         try {
@@ -171,9 +186,23 @@ export function extractSecretValues(
           // Malformed percent-encoding; raw form is already added.
         }
       }
+      for (const [key, value] of parsed.searchParams.entries()) {
+        if (QUERY_SECRET_KEYS.has(key.toLowerCase())) {
+          add(value);
+        }
+      }
+      for (const match of parsed.search.matchAll(/[?&](?:ssl)?password=([^&#\s]+)/gi)) {
+        if (match[1]) add(match[1]);
+      }
     } catch {
-      const match = /:\/\/[^/@\s:]+:([^/@\s]+)@/.exec(rawUrl);
+      const match = /:\/\/[^/@\s:]+:([^/@\s]+)@/.exec(trimmedUrl);
       if (match?.[1]) add(match[1]);
+      for (const qm of trimmedUrl.matchAll(/[?&](?:ssl)?password=([^&#\s]+)/gi)) {
+        if (qm[1]) {
+          add(qm[1]);
+          try { add(decodeURIComponent(qm[1])); } catch { /* ignore */ }
+        }
+      }
     }
   };
 
@@ -195,10 +224,12 @@ export function sanitizeLogLine(line: string, knownSecrets: readonly string[] = 
       out = out.split(secret).join('[REDACTED]');
     }
   }
-  out = out.replace(
-    /((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^/@\s:]+:)[^/@\s]+(@)/gi,
-    '$1[REDACTED]$2',
-  );
+  out = out
+    .replace(
+      /((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^/@\s:]+:)[^/@\s]+(@)/gi,
+      '$1[REDACTED]$2',
+    )
+    .replace(QUERY_SECRET_RE, '$1[REDACTED]');
   return redactSecrets(out).redacted;
 }
 
@@ -401,6 +432,58 @@ export type ManagedPostgresHandle = {
   stop: () => Promise<void>;
 };
 
+export async function stopOwnedPostgres(opts: {
+  dataDir: string;
+  pgPid: number | null;
+  platform?: NodeJS.Platform;
+  log?: DesktopLogger;
+  isRunning: () => boolean;
+  runPgCtl: (args: string[]) => { status: number | null };
+  isPidAliveFn?: (pid: number) => boolean;
+  killPid?: (pid: number, signal: NodeJS.Signals) => void;
+  fastTimeoutSec?: number;
+  immediateTimeoutSec?: number;
+  reapWaitMs?: number;
+}): Promise<void> {
+  const platform = opts.platform ?? process.platform;
+  const checkAlive = opts.isPidAliveFn ?? isPidAlive;
+  const sendKill = opts.killPid ?? ((pid, sig) => { process.kill(pid, sig); });
+  const fastTimeoutSec = opts.fastTimeoutSec ?? 10;
+  const immediateTimeoutSec = opts.immediateTimeoutSec ?? 5;
+  const reapWaitMs = opts.reapWaitMs ?? 2_000;
+
+  const stillAlive = () => {
+    if (opts.pgPid !== null && platform !== 'win32') return checkAlive(opts.pgPid);
+    return opts.isRunning();
+  };
+
+  if (opts.isRunning() || stillAlive()) {
+    opts.log?.info('pg', `stopping managed PostgreSQL (pg_ctl stop -m fast -t ${fastTimeoutSec})`);
+    opts.runPgCtl(['-D', opts.dataDir, '-m', 'fast', '-t', String(fastTimeoutSec), '-w', 'stop']);
+  }
+
+  if (stillAlive()) {
+    opts.log?.error(
+      'pg',
+      `fast stop did not terminate postmaster; escalating to pg_ctl stop -m immediate -t ${immediateTimeoutSec}`,
+    );
+    opts.runPgCtl(['-D', opts.dataDir, '-m', 'immediate', '-t', String(immediateTimeoutSec), '-w', 'stop']);
+  }
+
+  if (opts.pgPid !== null && checkAlive(opts.pgPid)) {
+    opts.log?.error('pg', `immediate stop did not terminate owned postmaster pid ${opts.pgPid}; sending SIGKILL`);
+    try {
+      sendKill(opts.pgPid, 'SIGKILL');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ESRCH') throw err;
+    }
+    const deadline = Date.now() + reapWaitMs;
+    while (checkAlive(opts.pgPid) && Date.now() < deadline) {
+      await delay(50);
+    }
+  }
+}
+
 export async function startManagedPostgres(opts: {
   dataDir: string;
   port: number;
@@ -489,7 +572,13 @@ export async function startManagedPostgres(opts: {
   if (!existsSync(join(dataDir, 'PG_VERSION'))) {
     opts.log?.info('pg', `initializing fresh PostgreSQL cluster in ${dataDir}`);
     runPgBin('initdb', ['-D', dataDir, '-U', user, '-A', 'trust', '-E', 'UTF8']);
-    writeFileSync(join(dataDir, 'pg_hba.conf'), renderManagedPgHba(platform), { encoding: 'utf8', mode: 0o600 });
+  }
+  // Enforce hardened loopback-only pg_hba.conf on every owned start to close
+  // any drift or post-initdb crash window.
+  const hbaPath = join(dataDir, 'pg_hba.conf');
+  writeFileSync(hbaPath, renderManagedPgHba(platform), { encoding: 'utf8', mode: 0o600 });
+  if (platform !== 'win32') {
+    try { chmodSync(hbaPath, 0o600); } catch { /* ignore on filesystems without chmod */ }
   }
 
   let socketDir = dataDir;
@@ -511,10 +600,16 @@ export async function startManagedPostgres(opts: {
     owned = true;
     await ensureDatabaseExists();
   } catch (err) {
-    if (owned && isRunning()) {
-      try {
-        runPgBin('pg_ctl', ['-D', dataDir, '-m', 'fast', '-w', 'stop'], true);
-      } catch { /* best-effort rollback */ }
+    if (owned) {
+      const startedPid = readPostmasterPid(dataDir)?.pid ?? null;
+      await stopOwnedPostgres({
+        dataDir,
+        pgPid: startedPid,
+        platform,
+        log: opts.log,
+        isRunning,
+        runPgCtl: (args) => runPgBin('pg_ctl', args, true),
+      }).catch(() => undefined);
     }
     if (tempSocketDir) rmSync(tempSocketDir, { recursive: true, force: true });
     throw err;
@@ -539,16 +634,14 @@ export async function startManagedPostgres(opts: {
       if (stopped) return;
       stopped = true;
       try {
-        if (isRunning()) {
-          opts.log?.info('pg', `stopping managed PostgreSQL (pg_ctl stop -m fast)`);
-          runPgBin('pg_ctl', ['-D', dataDir, '-m', 'fast', '-w', 'stop'], true);
-        }
-        if (pgPid !== null && platform !== 'win32') {
-          const deadline = Date.now() + 5_000;
-          while (isPidAlive(pgPid) && Date.now() < deadline) {
-            await delay(50);
-          }
-        }
+        await stopOwnedPostgres({
+          dataDir,
+          pgPid,
+          platform,
+          log: opts.log,
+          isRunning,
+          runPgCtl: (args) => runPgBin('pg_ctl', args, true),
+        });
       } finally {
         if (tempSocketDir) {
           rmSync(tempSocketDir, { recursive: true, force: true });
@@ -654,11 +747,29 @@ export async function runDesktopMigrations(opts: {
       await client.query('BEGIN');
       try {
         await client.query('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"');
-        await client.query(NOUS_EVENTS_SCHEMA_SQL);
         await client.query('COMMIT');
       } catch (err) {
         await client.query('ROLLBACK').catch(() => undefined);
-        throw new Error(`nous_events bootstrap failed: ${err instanceof Error ? err.message : String(err)}`);
+        throw new Error(`uuid-ossp extension bootstrap failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+
+      // Guard NOUS_EVENTS_SCHEMA_SQL: it runs `ALTER TABLE nous_events ALTER COLUMN
+      // task_id TYPE TEXT`, which PostgreSQL rejects once migration #48 has created
+      // the `lifecycle_events` view referencing `nous_events`.
+      const eventsCheck = await client.query(
+        "SELECT to_regclass('public.nous_events') IS NOT NULL AS events_present, to_regclass('public.lifecycle_events') IS NOT NULL AS view_present",
+      );
+      const eventsPresent = Boolean(eventsCheck.rows[0]?.events_present);
+      const viewPresent = Boolean(eventsCheck.rows[0]?.view_present);
+      if (!eventsPresent && !viewPresent) {
+        await client.query('BEGIN');
+        try {
+          await client.query(NOUS_EVENTS_SCHEMA_SQL);
+          await client.query('COMMIT');
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => undefined);
+          throw new Error(`nous_events bootstrap failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
     }
 
@@ -992,10 +1103,16 @@ async function defaultRunCargoBuild(
   await runForegroundCommand(cargoBin, args, { cwd: repoRoot, env, log, abortSignal });
 }
 
-function runForegroundCommand(
+export function runForegroundCommand(
   command: string,
   args: string[],
-  opts: { cwd: string; env: Readonly<NodeJS.ProcessEnv>; log?: DesktopLogger; abortSignal?: AbortSignal },
+  opts: {
+    cwd: string;
+    env: Readonly<NodeJS.ProcessEnv>;
+    log?: DesktopLogger;
+    abortSignal?: AbortSignal;
+    graceMs?: number;
+  },
 ): Promise<void> {
   return new Promise((resolvePromise, rejectPromise) => {
     const isPosix = process.platform !== 'win32';
@@ -1010,8 +1127,11 @@ function runForegroundCommand(
     logger.pipeStream('build', child.stdout, false);
     logger.pipeStream('build', child.stderr, true);
 
+    let abortStopPromise: Promise<void> | null = null;
     const onAbort = () => {
-      void stopChildProcessTree(child, { graceMs: 2_000 });
+      if (!abortStopPromise) {
+        abortStopPromise = stopChildProcessTree(child, { graceMs: opts.graceMs ?? 2_000 }).catch(() => undefined);
+      }
     };
     if (opts.abortSignal) {
       if (opts.abortSignal.aborted) onAbort();
@@ -1020,14 +1140,33 @@ function runForegroundCommand(
     const cleanup = () => {
       opts.abortSignal?.removeEventListener('abort', onAbort);
     };
-    child.once('error', (err) => {
+    let settled = false;
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
       cleanup();
-      rejectPromise(err);
+      if (err) rejectPromise(err);
+      else resolvePromise();
+    };
+    child.once('error', (err) => {
+      const pendingStop = abortStopPromise;
+      if (pendingStop) {
+        void pendingStop.finally(() => finish(err));
+      } else {
+        finish(err);
+      }
     });
     child.once('close', (code, signal) => {
-      cleanup();
-      if (code === 0) resolvePromise();
-      else rejectPromise(new Error(`${command} ${args[0] ?? ''} failed (code=${code}, signal=${signal})`));
+      const settle = () => {
+        if (code === 0 && !abortStopPromise) finish();
+        else finish(new Error(`${command} ${args[0] ?? ''} failed (code=${code}, signal=${signal})`));
+      };
+      const pendingStop = abortStopPromise;
+      if (pendingStop) {
+        void pendingStop.finally(settle);
+      } else {
+        settle();
+      }
     });
   });
 }
@@ -1303,6 +1442,14 @@ export type DesktopSupervisorResult = {
   reason: string;
 };
 
+export function resolveHealthHost(serverBind: string): string {
+  const trimmed = serverBind.trim();
+  if (!trimmed || trimmed === '0.0.0.0') return '127.0.0.1';
+  if (trimmed === '::' || trimmed === '[::]') return '[::1]';
+  if (trimmed.includes(':') && !trimmed.startsWith('[')) return `[${trimmed}]`;
+  return trimmed;
+}
+
 export async function runDesktopSupervisor(
   options: {
     dev?: boolean;
@@ -1352,10 +1499,7 @@ export async function runDesktopSupervisor(
   const nousRoot = rawEnv.NOUS_ROOT?.trim() ? resolve(rawEnv.NOUS_ROOT.trim()) : repoRoot;
   const serverBind = rawEnv.NOUS_V2_BIND?.trim() || DEFAULTS.V2_BIND;
   const serverPort = rawEnv.NOUS_V2_PORT?.trim() || DEFAULTS.V2_PORT;
-  const healthHostRaw = serverBind === '0.0.0.0' ? '127.0.0.1' : serverBind;
-  const healthHost = healthHostRaw.includes(':') && !healthHostRaw.startsWith('[')
-    ? `[${healthHostRaw}]`
-    : healthHostRaw;
+  const healthHost = resolveHealthHost(serverBind);
   const serverHealthUrl = `http://${healthHost}:${serverPort}/api/health`;
   const viteHealthUrl = `http://127.0.0.1:${VITE_DEV_PORT}/`;
 
@@ -1418,6 +1562,12 @@ export async function runDesktopSupervisor(
     }
   };
 
+  const maybeAbortOnSignal = async (): Promise<DesktopSupervisorResult | null> => {
+    if (!receivedSignal) return null;
+    await stopAllInReverseOrder();
+    return { exitCode: 0, reason: `signal:${receivedSignal}` };
+  };
+
   try {
     // 1. PostgreSQL (managed local PG 17 or external DATABASE_URL)
     let pgHandle: ManagedPostgresHandle | null = null;
@@ -1440,15 +1590,16 @@ export async function runDesktopSupervisor(
       log.info('pg', `using external PostgreSQL from ${dbConfig.source} (${redactDatabaseUrl(databaseUrl)})`);
     }
 
-    if (receivedSignal) {
-      await stopAllInReverseOrder();
-      return { exitCode: 0, reason: `signal:${receivedSignal}` };
-    }
+    let aborted = await maybeAbortOnSignal();
+    if (aborted) return aborted;
 
     // 2. Migrations (all 49 files, idempotent via nous_schema_migrations)
     const runMigrationsFn = deps.runMigrations ?? ((url, root, logger) =>
       runDesktopMigrations({ databaseUrl: url, repoRoot: root, log: logger }));
     await runMigrationsFn(databaseUrl, repoRoot, log);
+
+    aborted = await maybeAbortOnSignal();
+    if (aborted) return aborted;
 
     // 3. Project bootstrap (reusing scripts/project-bootstrap.ts)
     const bootstrapFn = deps.bootstrapProject ?? bootstrapDesktopProject;
@@ -1460,6 +1611,9 @@ export async function runDesktopSupervisor(
       env: rawEnv,
       log,
     });
+
+    aborted = await maybeAbortOnSignal();
+    if (aborted) return aborted;
 
     // 4. Frontend dist/ freshness check (skip in desktop:dev and smoke)
     const ensureDistFn = deps.ensureDist ?? ((args) => ensureDistBuild({
@@ -1490,10 +1644,8 @@ export async function runDesktopSupervisor(
       ...(allowedOrigins ? { NOUS_V2_ALLOWED_ORIGIN: allowedOrigins } : {}),
     };
 
-    if (receivedSignal) {
-      await stopAllInReverseOrder();
-      return { exitCode: 0, reason: `signal:${receivedSignal}` };
-    }
+    aborted = await maybeAbortOnSignal();
+    if (aborted) return aborted;
 
     // 6. Start backend server and wait for /api/health
     log.info('server', `starting architecture/src/server.ts on ${serverBind}:${serverPort}`);
@@ -1524,6 +1676,9 @@ export async function runDesktopSupervisor(
       isAborted: () => (receivedSignal ? `aborted by ${receivedSignal}` : serverExitedReason),
     });
     log.info('server', `healthy at ${serverHealthUrl}`);
+
+    aborted = await maybeAbortOnSignal();
+    if (aborted) return aborted;
 
     // Smoke mode exits cleanly after proving PG -> migrations -> bootstrap -> server health.
     if (smoke) {
@@ -1564,10 +1719,8 @@ export async function runDesktopSupervisor(
       log.info('vite', `ready at ${viteHealthUrl}`);
     }
 
-    if (receivedSignal) {
-      await stopAllInReverseOrder();
-      return { exitCode: 0, reason: `signal:${receivedSignal}` };
-    }
+    aborted = await maybeAbortOnSignal();
+    if (aborted) return aborted;
 
     // 8. Ensure and launch Tauri desktop host (nous-host)
     const ensureHostFn = deps.ensureHost ?? ((args) => ensureHostBinary({
@@ -1583,6 +1736,9 @@ export async function runDesktopSupervisor(
       env: childEnv,
       log,
     });
+
+    aborted = await maybeAbortOnSignal();
+    if (aborted) return aborted;
 
     log.info('host', `launching ${hostBin.binaryPath}`);
     const spawnHostFn = deps.spawnHost ?? ((args) => spawnManagedProcess({

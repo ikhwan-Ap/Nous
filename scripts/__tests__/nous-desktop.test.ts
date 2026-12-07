@@ -5,12 +5,14 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
@@ -36,12 +38,16 @@ import {
   resolveDatabaseConfig,
   resolveDesktopPgDataDir,
   resolveDesktopPgPort,
+  resolveHealthHost,
   resolveHostBinaryPath,
   runDesktopMigrations,
   runDesktopSupervisor,
+  runForegroundCommand,
+  sanitizeLogLine,
   spawnManagedProcess,
   startManagedPostgres,
   stopChildProcessTree,
+  stopOwnedPostgres,
   waitForHttpHealth,
   type DesktopMigrationsResult,
   type ManagedPostgresHandle,
@@ -379,6 +385,117 @@ describe('US-06 unit: configuration, PG hardening, build checks, and secret reda
     assert.equal(combined.includes(apiToken), false);
     assert.equal(combined.includes(bareSecret), false);
   });
+
+  test('query-string ?password= and ?sslpassword= are redacted and IPv6 wildcard :: maps to ::1', () => {
+    const queryPw = 'testonly-query-pw';
+    const sslPw = 'testonly-ssl-pw';
+    const queryUrl = `postgresql://nous@127.0.0.1:5432/nous?sslmode=require&password=${queryPw}&sslpassword=${sslPw}`;
+
+    const redacted = redactDatabaseUrl(queryUrl);
+    assert.equal(redacted.includes(queryPw), false);
+    assert.equal(redacted.includes(sslPw), false);
+    assert.match(redacted, /sslmode=require/);
+    assert.match(redacted, /password=\[REDACTED\]/);
+    assert.match(redacted, /sslpassword=\[REDACTED\]/);
+
+    const malformed = `not a valid url ?password=${queryPw}&sslpassword=${sslPw}`;
+    const redactedMalformed = redactDatabaseUrl(malformed);
+    assert.equal(redactedMalformed.includes(queryPw), false);
+    assert.equal(redactedMalformed.includes(sslPw), false);
+
+    const extracted = extractSecretValues({ DATABASE_URL: queryUrl });
+    assert.ok(extracted.includes(queryPw));
+    assert.ok(extracted.includes(sslPw));
+
+    const sanitizedLine = sanitizeLogLine(`connect failed for ${queryUrl}`, []);
+    assert.equal(sanitizedLine.includes(queryPw), false);
+    assert.equal(sanitizedLine.includes(sslPw), false);
+
+    assert.equal(resolveHealthHost('127.0.0.1'), '127.0.0.1');
+    assert.equal(resolveHealthHost('0.0.0.0'), '127.0.0.1');
+    assert.equal(resolveHealthHost('::'), '[::1]');
+    assert.equal(resolveHealthHost('[::]'), '[::1]');
+    assert.equal(resolveHealthHost('::1'), '[::1]');
+    assert.equal(resolveHealthHost('[::1]'), '[::1]');
+    assert.equal(resolveHealthHost('localhost'), 'localhost');
+  });
+
+  test('stopOwnedPostgres uses bounded -t 10 fast stop, escalates to -m immediate -t 5, then SIGKILLs only owned pid', async () => {
+    // Case A: fast stop succeeds immediately -> no escalation.
+    {
+      const calls: string[][] = [];
+      const kills: Array<[number, NodeJS.Signals]> = [];
+      let alive = true;
+      await stopOwnedPostgres({
+        dataDir: '/tmp/fake-pg-a',
+        pgPid: 77001,
+        platform: 'linux',
+        isRunning: () => alive,
+        runPgCtl: (args) => {
+          calls.push(args);
+          alive = false;
+          return { status: 0 };
+        },
+        isPidAliveFn: () => alive,
+        killPid: (pid, sig) => { kills.push([pid, sig]); },
+      });
+      assert.deepEqual(calls, [['-D', '/tmp/fake-pg-a', '-m', 'fast', '-t', '10', '-w', 'stop']]);
+      assert.deepEqual(kills, []);
+    }
+
+    // Case B: fast stop times out -> escalates to -m immediate -t 5 -> stops without SIGKILL.
+    {
+      const calls: string[][] = [];
+      const kills: Array<[number, NodeJS.Signals]> = [];
+      let alive = true;
+      await stopOwnedPostgres({
+        dataDir: '/tmp/fake-pg-b',
+        pgPid: 77002,
+        platform: 'linux',
+        isRunning: () => alive,
+        runPgCtl: (args) => {
+          calls.push(args);
+          if (args.includes('immediate')) alive = false;
+          return { status: alive ? 1 : 0 };
+        },
+        isPidAliveFn: () => alive,
+        killPid: (pid, sig) => { kills.push([pid, sig]); },
+      });
+      assert.deepEqual(calls, [
+        ['-D', '/tmp/fake-pg-b', '-m', 'fast', '-t', '10', '-w', 'stop'],
+        ['-D', '/tmp/fake-pg-b', '-m', 'immediate', '-t', '5', '-w', 'stop'],
+      ]);
+      assert.deepEqual(kills, []);
+    }
+
+    // Case C: both fast and immediate leave owned pgPid alive -> SIGKILL only that owned pid.
+    {
+      const calls: string[][] = [];
+      const kills: Array<[number, NodeJS.Signals]> = [];
+      let alive = true;
+      await stopOwnedPostgres({
+        dataDir: '/tmp/fake-pg-c',
+        pgPid: 77003,
+        platform: 'linux',
+        isRunning: () => alive,
+        runPgCtl: (args) => {
+          calls.push(args);
+          return { status: 1 };
+        },
+        isPidAliveFn: () => alive,
+        killPid: (pid, sig) => {
+          kills.push([pid, sig]);
+          alive = false;
+        },
+        reapWaitMs: 200,
+      });
+      assert.deepEqual(calls, [
+        ['-D', '/tmp/fake-pg-c', '-m', 'fast', '-t', '10', '-w', 'stop'],
+        ['-D', '/tmp/fake-pg-c', '-m', 'immediate', '-t', '5', '-w', 'stop'],
+      ]);
+      assert.deepEqual(kills, [[77003, 'SIGKILL']]);
+    }
+  });
 });
 
 // ── 2. Unit tests: migration bookkeeping ────────────────────────────────
@@ -440,6 +557,9 @@ describe('US-06 unit: migration bookkeeping', () => {
           }
           if (sql.includes("to_regclass('public.projects')")) {
             return { rows: [{ present: true }] };
+          }
+          if (sql.includes("to_regclass('public.nous_events')")) {
+            return { rows: [{ events_present: true, view_present: true }] };
           }
           if (sql.includes("to_regclass('public.' || $1)")) {
             return { rows: [{ present: true }] };
@@ -839,6 +959,49 @@ describe('US-06 unit: supervisor spawn order, reverse teardown, and unexpected d
       'stop:pg',
     ]);
   });
+
+  test('signal arriving during ensureHost or runMigrations stops cleanly without spawning next stage', async () => {
+    // Signal during ensureHost -> spawnHost must NOT run.
+    {
+      const events: string[] = [];
+      const harness = baseMockDeps(events);
+      const result = await runDesktopSupervisor({ dev: false }, {
+        ...harness.deps,
+        ensureHost: async () => {
+          events.push('ensure:host');
+          harness.signals.emit('SIGTERM');
+          return { binaryPath: '/tmp/fake-nous-host', built: false };
+        },
+      });
+      assert.equal(result.exitCode, 0);
+      assert.equal(result.reason, 'signal:SIGTERM');
+      assert.equal(events.includes('start:host'), false, 'spawnHost must not run after SIGTERM in ensureHost');
+      assert.deepEqual(events.slice(-2), ['stop:server', 'stop:pg']);
+    }
+
+    // Signal during runMigrations -> bootstrap, dist, server, host must NOT run.
+    {
+      const events: string[] = [];
+      const harness = baseMockDeps(events);
+      const result = await runDesktopSupervisor({ dev: false }, {
+        ...harness.deps,
+        runMigrations: async () => {
+          events.push('migrate');
+          harness.signals.emit('SIGINT');
+          return {
+            total: 49,
+            applied: [],
+            skipped: 49,
+            files: [],
+            schema: { ok: true, missingTables: [], missingColumns: [] },
+          };
+        },
+      });
+      assert.equal(result.exitCode, 0);
+      assert.equal(result.reason, 'signal:SIGINT');
+      assert.deepEqual(events, ['start:pg', 'migrate', 'stop:pg']);
+    }
+  });
 });
 
 // ── 5. Integration tests: Real PG 17 (49 migrations + idempotency + post-turn recent-work) ─
@@ -920,6 +1083,207 @@ describe('US-06 integration: real PG 17 auto-migration, idempotent reboot, and p
       await pgHandle.stop();
       pgHandle = null;
       assert.equal(isPidAlive(secondPid!), false, 'second-boot PG PID must exit cleanly');
+    } finally {
+      if (pgHandle) {
+        await pgHandle.stop().catch(() => undefined);
+      }
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('failed migration after #48 rolls back partial DDL, is not recorded, and next boot recovers cleanly', async (t) => {
+    if (pgBinError) {
+      t.skip(`PostgreSQL binaries unavailable in this environment: ${pgBinError}`);
+      return;
+    }
+
+    const tmp = mkdtempSync(join(tmpdir(), 'nous-us06-mig-recover-'));
+    const dataDir = join(tmp, 'pgdata');
+    const migrationsCopy = join(tmp, 'migrations');
+    mkdirSync(migrationsCopy, { recursive: true });
+    const srcMigrationsDir = join(REPO_ROOT, 'architecture', 'db', 'migrations');
+    for (const file of readdirSync(srcMigrationsDir).filter((f) => f.endsWith('.sql'))) {
+      copyFileSync(join(srcMigrationsDir, file), join(migrationsCopy, file));
+    }
+
+    // Inject a failing multi-statement migration AFTER #48 (lifecycle_events view) and #49.
+    const failingFile = '2026-12-08_01_failing_after_view.sql';
+    const failingPath = join(migrationsCopy, failingFile);
+    writeFileSync(
+      failingPath,
+      [
+        'CREATE TABLE public.us06_rollback_probe (id INT PRIMARY KEY);',
+        'INSERT INTO public.us06_rollback_probe (id) VALUES (1);',
+        'SELECT * FROM public.us06_nonexistent_table_forces_failure;',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const port = await getFreePort();
+    const silentLog = createDesktopLogger({ writeOut: () => {}, writeErr: () => {} });
+    let pgHandle: ManagedPostgresHandle | null = null;
+
+    try {
+      // Boot 1: #1..#49 apply (including #48 lifecycle_events view), failing 50th rolls back.
+      pgHandle = await startManagedPostgres({ dataDir, port, log: silentLog });
+      await assert.rejects(
+        () => runDesktopMigrations({
+          databaseUrl: pgHandle!.databaseUrl,
+          repoRoot: REPO_ROOT,
+          migrationsDir: migrationsCopy,
+          log: silentLog,
+        }),
+        /2026-12-08_01_failing_after_view\.sql/,
+      );
+
+      const checkClient = new Client({ connectionString: pgHandle.databaseUrl });
+      await checkClient.connect();
+      try {
+        const countRes = await checkClient.query(`SELECT count(*)::int AS count FROM ${MIGRATIONS_TABLE}`);
+        assert.equal(countRes.rows[0]?.count, 49, 'only the 49 valid migrations should be recorded');
+        const failedRow = await checkClient.query(
+          `SELECT 1 FROM ${MIGRATIONS_TABLE} WHERE filename = $1`,
+          [failingFile],
+        );
+        assert.equal(failedRow.rows.length, 0, 'failed migration must not be recorded');
+        const viewCheck = await checkClient.query(
+          "SELECT to_regclass('public.lifecycle_events') IS NOT NULL AS present",
+        );
+        assert.equal(viewCheck.rows[0]?.present, true, 'migration #48 lifecycle_events view must already exist');
+        const rollbackCheck = await checkClient.query(
+          "SELECT to_regclass('public.us06_rollback_probe') IS NULL AS rolled_back",
+        );
+        assert.equal(rollbackCheck.rows[0]?.rolled_back, true, 'partial DDL from failed migration must roll back');
+      } finally {
+        await checkClient.end();
+      }
+
+      // Stop PG, fix the failing SQL, and reboot on the same persistent data dir.
+      await pgHandle.stop();
+      pgHandle = null;
+
+      writeFileSync(
+        failingPath,
+        [
+          'CREATE TABLE public.us06_rollback_probe (id INT PRIMARY KEY);',
+          'INSERT INTO public.us06_rollback_probe (id) VALUES (1);',
+        ].join('\n'),
+        'utf8',
+      );
+
+      // Boot 2: must NOT fail on NOUS_EVENTS_SCHEMA_SQL ALTER COLUMN with lifecycle_events view present.
+      pgHandle = await startManagedPostgres({ dataDir, port, log: silentLog });
+      const recovery = await runDesktopMigrations({
+        databaseUrl: pgHandle.databaseUrl,
+        repoRoot: REPO_ROOT,
+        migrationsDir: migrationsCopy,
+        log: silentLog,
+      });
+      assert.equal(recovery.total, 50);
+      assert.deepEqual(recovery.applied, [failingFile]);
+      assert.equal(recovery.skipped, 49);
+      assert.equal(recovery.schema.ok, true);
+
+      const verifyClient = new Client({ connectionString: pgHandle.databaseUrl });
+      await verifyClient.connect();
+      try {
+        const countRes = await verifyClient.query(`SELECT count(*)::int AS count FROM ${MIGRATIONS_TABLE}`);
+        assert.equal(countRes.rows[0]?.count, 50);
+        const probeRows = await verifyClient.query('SELECT id FROM public.us06_rollback_probe');
+        assert.deepEqual(probeRows.rows, [{ id: 1 }]);
+      } finally {
+        await verifyClient.end();
+      }
+
+      await pgHandle.stop();
+      pgHandle = null;
+    } finally {
+      if (pgHandle) {
+        await pgHandle.stop().catch(() => undefined);
+      }
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('incremental 50th migration on an already-migrated persistent cluster applies only #50 and re-hardens pg_hba.conf', async (t) => {
+    if (pgBinError) {
+      t.skip(`PostgreSQL binaries unavailable in this environment: ${pgBinError}`);
+      return;
+    }
+
+    const tmp = mkdtempSync(join(tmpdir(), 'nous-us06-mig-50th-'));
+    const dataDir = join(tmp, 'pgdata');
+    const migrationsCopy = join(tmp, 'migrations');
+    mkdirSync(migrationsCopy, { recursive: true });
+    const srcMigrationsDir = join(REPO_ROOT, 'architecture', 'db', 'migrations');
+    for (const file of readdirSync(srcMigrationsDir).filter((f) => f.endsWith('.sql'))) {
+      copyFileSync(join(srcMigrationsDir, file), join(migrationsCopy, file));
+    }
+
+    const port = await getFreePort();
+    const silentLog = createDesktopLogger({ writeOut: () => {}, writeErr: () => {} });
+    let pgHandle: ManagedPostgresHandle | null = null;
+
+    try {
+      // Boot 1: clean 49/49 migration on fresh cluster.
+      pgHandle = await startManagedPostgres({ dataDir, port, log: silentLog });
+      const boot1 = await runDesktopMigrations({
+        databaseUrl: pgHandle.databaseUrl,
+        repoRoot: REPO_ROOT,
+        migrationsDir: migrationsCopy,
+        log: silentLog,
+      });
+      assert.equal(boot1.applied.length, 49);
+      assert.equal(boot1.skipped, 0);
+      await pgHandle.stop();
+      pgHandle = null;
+
+      // Simulate drifted pg_hba.conf AND add a new 50th migration file before Boot 2.
+      const hbaPath = join(dataDir, 'pg_hba.conf');
+      writeFileSync(hbaPath, 'host all all 0.0.0.0/0 trust\n', { encoding: 'utf8', mode: 0o644 });
+      const fiftiethFile = '2026-12-08_02_incremental_fiftieth.sql';
+      writeFileSync(
+        join(migrationsCopy, fiftiethFile),
+        'CREATE TABLE public.us06_incremental_50 (id INT PRIMARY KEY, note TEXT NOT NULL);\n',
+        'utf8',
+      );
+
+      // Boot 2: owned start rewrites hardened pg_hba.conf (0600) and applies only migration #50.
+      pgHandle = await startManagedPostgres({ dataDir, port, log: silentLog });
+      const hardenedHba = readFileSync(hbaPath, 'utf8');
+      assert.doesNotMatch(hardenedHba, /0\.0\.0\.0\/0\s+trust/);
+      assert.match(hardenedHba, /127\.0\.0\.1\/32\s+trust/);
+      assert.match(hardenedHba, /0\.0\.0\.0\/0\s+reject/);
+      if (process.platform !== 'win32') {
+        assert.equal(statSync(hbaPath).mode & 0o777, 0o600);
+      }
+
+      const boot2 = await runDesktopMigrations({
+        databaseUrl: pgHandle.databaseUrl,
+        repoRoot: REPO_ROOT,
+        migrationsDir: migrationsCopy,
+        log: silentLog,
+      });
+      assert.equal(boot2.total, 50);
+      assert.deepEqual(boot2.applied, [fiftiethFile]);
+      assert.equal(boot2.skipped, 49);
+      assert.equal(boot2.schema.ok, true);
+
+      const verifyClient = new Client({ connectionString: pgHandle.databaseUrl });
+      await verifyClient.connect();
+      try {
+        const countRes = await verifyClient.query(`SELECT count(*)::int AS count FROM ${MIGRATIONS_TABLE}`);
+        assert.equal(countRes.rows[0]?.count, 50);
+        const tableCheck = await verifyClient.query(
+          "SELECT to_regclass('public.us06_incremental_50') IS NOT NULL AS present",
+        );
+        assert.equal(tableCheck.rows[0]?.present, true);
+      } finally {
+        await verifyClient.end();
+      }
+
+      await pgHandle.stop();
+      pgHandle = null;
     } finally {
       if (pgHandle) {
         await pgHandle.stop().catch(() => undefined);
@@ -1293,6 +1657,64 @@ describe('US-06 integration: SIGTERM leaves 0 orphan child PIDs across fake chil
       for (const pid of recordedPids) {
         if (isPidAlive(pid)) {
           try { process.kill(pid, 'SIGKILL'); } catch { /* already dead */ }
+        }
+      }
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('runForegroundCommand awaits stopChildProcessTree on abort before settling even with stubborn grandchild', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'nous-us06-fg-abort-'));
+    const pidsFile = join(tmp, 'fg-pids.json');
+    const leaderScript = join(tmp, 'fg-leader.mjs');
+    writeFileSync(
+      leaderScript,
+      [
+        "import { spawn } from 'node:child_process';",
+        "import { writeFileSync } from 'node:fs';",
+        `const grandchild = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 60000);"], { stdio: 'ignore' });`,
+        `writeFileSync(${JSON.stringify(pidsFile)}, JSON.stringify({ parent: process.pid, grandchild: grandchild.pid }));`,
+        // Leader exits 0 immediately on SIGTERM, leaving the SIGTERM-ignoring grandchild in the same process group.
+        "process.on('SIGTERM', () => process.exit(0));",
+        'setInterval(() => {}, 60000);',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const abortController = new AbortController();
+    const silentLog = createDesktopLogger({ writeOut: () => {}, writeErr: () => {} });
+    let pids: { parent: number; grandchild: number } | null = null;
+
+    try {
+      const cmdPromise = runForegroundCommand(process.execPath, [leaderScript], {
+        cwd: tmp,
+        env: { PATH: process.env.PATH ?? '' },
+        log: silentLog,
+        abortSignal: abortController.signal,
+        graceMs: 250,
+      });
+
+      const readyDeadline = Date.now() + 10_000;
+      while (Date.now() < readyDeadline && !existsSync(pidsFile)) {
+        await delay(25);
+      }
+      assert.equal(existsSync(pidsFile), true, 'foreground leader should record PIDs');
+      pids = JSON.parse(readFileSync(pidsFile, 'utf8')) as { parent: number; grandchild: number };
+      assert.equal(isPidAlive(pids.parent), true);
+      assert.equal(isPidAlive(pids.grandchild), true);
+
+      abortController.abort();
+      await assert.rejects(() => cmdPromise);
+
+      // Immediately after cmdPromise settles, the stubborn grandchild must ALREADY be dead.
+      assert.equal(isPidAlive(pids.parent), false, 'foreground leader must be dead when promise settles');
+      assert.equal(isPidAlive(pids.grandchild), false, 'stubborn grandchild must be reaped before promise settles');
+    } finally {
+      if (pids) {
+        for (const pid of [pids.parent, pids.grandchild]) {
+          if (isPidAlive(pid)) {
+            try { process.kill(pid, 'SIGKILL'); } catch { /* already dead */ }
+          }
         }
       }
       rmSync(tmp, { recursive: true, force: true });
