@@ -17,15 +17,101 @@ function isSecretKey(key: string): boolean {
 const BENIGN_TERMS = 'id|name|path|type|status|count|size|index|version|model|mode|url|host|port|region|branch|commit|format|level|locale|tag|label|title|stage';
 const BENIGN_KEY_RE = new RegExp(`(?:^|[^a-z0-9])(?:${BENIGN_TERMS})(?:[^a-z0-9]|$)`, 'i');
 const ASSIGNMENT_RE = /\b([A-Z0-9_]{3,})\s*[:=]\s*["']?[A-Za-z0-9_\-\/+.=]{12,}["']?/g;
-const PEM_RE = /-----BEGIN (?:RSA |OPENSSH |EC |DSA |PGP )?PRIVATE KEY-----[\s\S]*?-----END[^-]*-----/g;
-const BARE_SECRET_PATTERNS: Array<[RegExp, string]> = [
-  [/\bsk-(?:ant|live|proj)-[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_API_KEY]'],
-  [/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, '[REDACTED_GITHUB_TOKEN]'],
-  [/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED_AWS_ACCESS_KEY]'],
-  [/\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[REDACTED_JWT]'],
-  [/\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^\s/@:]+:[^\s/@]+@[^\s]+/gi, '[REDACTED_CREDENTIAL_URL]'],
-  [/https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/g, '[REDACTED_SLACK_WEBHOOK]'],
-];
+export interface BareSecretDefinition {
+  readonly id: string;
+  readonly regex: RegExp;
+  readonly replacement: string;
+  readonly message: string;
+}
+
+const PEM_PRIVATE_KEY_HEADER_SOURCE = '-----BEGIN (?:RSA |OPENSSH |EC |DSA |PGP )?PRIVATE KEY-----';
+const PEM_RE = new RegExp(`${PEM_PRIVATE_KEY_HEADER_SOURCE}[\\s\\S]*?-----END[^-]*-----`, 'g');
+const CREDENTIAL_DB_URL_PREFIX_SOURCE =
+  '\\b(?:postgres(?:ql)?|mysql|mongodb(?:\\+srv)?|redis):\\/\\/[^\\s/@:]+:[^\\s/@]+@';
+
+/**
+ * Shared 10 bare-secret classes used by both runtime redaction and the
+ * repository security audit scanner (`architecture/src/cli/security-audit.ts`).
+ * Regexes omit the `g` flag so `.test()` callers stay stateless.
+ */
+export const BARE_SECRET_DEFINITIONS: ReadonlyArray<Readonly<BareSecretDefinition>> = Object.freeze([
+  Object.freeze({
+    id: 'OPENAI_ANTHROPIC_KEY',
+    regex: /\bsk-(?:ant|live|proj)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/,
+    replacement: '[REDACTED_API_KEY]',
+    message: 'literal Anthropic/OpenAI key (sk-ant-/sk-live-/sk-proj-...)',
+  }),
+  Object.freeze({
+    id: 'OPENAI_KEY',
+    regex: /\bsk-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
+    replacement: '[REDACTED_API_KEY]',
+    message: 'literal OpenAI-style key (sk-...)',
+  }),
+  Object.freeze({
+    id: 'GITHUB_TOKEN',
+    regex: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
+    replacement: '[REDACTED_GITHUB_TOKEN]',
+    message: 'GitHub token literal',
+  }),
+  Object.freeze({
+    id: 'XAI_KEY',
+    regex: /\bxai-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
+    replacement: '[REDACTED_XAI_KEY]',
+    message: 'xAI API key literal (xai-...)',
+  }),
+  Object.freeze({
+    id: 'GOOGLE_API_KEY',
+    regex: /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/,
+    replacement: '[REDACTED_GOOGLE_API_KEY]',
+    message: 'Google API key literal (AIza...)',
+  }),
+  Object.freeze({
+    id: 'GENERIC_AWS_KEY',
+    regex: /\bAKIA[0-9A-Z]{16}\b/,
+    replacement: '[REDACTED_AWS_ACCESS_KEY]',
+    message: 'AWS access key id literal',
+  }),
+  Object.freeze({
+    id: 'GENERIC_PRIVATE_KEY',
+    regex: new RegExp(PEM_PRIVATE_KEY_HEADER_SOURCE),
+    replacement: '[REDACTED_PRIVATE_KEY]',
+    message: 'private key block',
+  }),
+  Object.freeze({
+    id: 'TELEGRAM_BOT_TOKEN',
+    regex: /\b\d{6,12}:[A-Za-z0-9_-]{30,}(?![A-Za-z0-9_-])/,
+    replacement: '[REDACTED_TELEGRAM_BOT_TOKEN]',
+    message: 'Telegram bot token literal',
+  }),
+  Object.freeze({
+    id: 'CREDENTIAL_DB_URL',
+    regex: new RegExp(CREDENTIAL_DB_URL_PREFIX_SOURCE, 'i'),
+    replacement: '[REDACTED_CREDENTIAL_URL]',
+    message: 'credentialed database URL literal',
+  }),
+  Object.freeze({
+    id: 'SLACK_WEBHOOK',
+    regex: /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/,
+    replacement: '[REDACTED_SLACK_WEBHOOK]',
+    message: 'Slack webhook URL literal',
+  }),
+]);
+
+const JWT_BARE_PATTERN: readonly [RegExp, string] = Object.freeze([
+  /\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
+  '[REDACTED_JWT]',
+]);
+
+const BARE_SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = Object.freeze([
+  ...BARE_SECRET_DEFINITIONS.map((def): readonly [RegExp, string] => {
+    const source = def.id === 'CREDENTIAL_DB_URL'
+      ? `${def.regex.source}[^\\s]*`
+      : def.regex.source;
+    const flags = def.regex.flags.includes('g') ? def.regex.flags : `${def.regex.flags}g`;
+    return Object.freeze([new RegExp(source, flags), def.replacement] as const);
+  }),
+  JWT_BARE_PATTERN,
+]);
 const ENV_PATH_RE = /(?:^|[\/\\\s])\.env(?:\.[a-z0-9_.-]+)?(?:[\/\\\s]|$)/i;
 const SECRET_PATH_RE = /(secret|credential|private[_-]?key|\.pem|\.key)/i;
 const SECRET_DOTFILE_OR_KEYSTORE_RE =
