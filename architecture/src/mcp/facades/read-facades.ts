@@ -1,6 +1,5 @@
-import { existsSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { isAbsolute, normalize, resolve } from 'node:path';
-import { isKnownProject, projectRoot } from '../../lib/core/domain.js';
 import { mcpGraphifyQuery, mcpGraphifyStatus } from '../../lib/integrations/graphify.js';
 import { recallDecisionAuthority } from '../../lib/lifecycle/decision-authority-recall.js';
 import { resolveLifecycleProjectId } from '../../lib/lifecycle/overview.js';
@@ -24,7 +23,7 @@ import {
   repoDiffFiles,
   repoDiffHunks,
   repoDiffStat,
-  repoReadFile,
+  repoReadFileGuarded,
   repoRecentCommits,
   repoSearch,
   repoShowCommit,
@@ -180,24 +179,27 @@ function invalidMode(name: FacadeName): never {
   );
 }
 
-function projectSlug(args: McpToolArgs, fallback: string): string {
-  const slug = typeof args.projectSlug === 'string' ? args.projectSlug.trim() : '';
-  const value = slug || fallback;
-  if (!/^[a-zA-Z0-9_-]+$/.test(value)) throw new Error('invalid projectSlug');
-  return value;
+function assertScopedProjectSlug(ctx: McpHandlerContext, args: McpToolArgs): string {
+  const raw = args.projectSlug;
+  if (raw === undefined) return ctx.projectSlug;
+  if (typeof raw !== 'string') {
+    throw new Error('project_scope_mismatch');
+  }
+  const requested = raw.trim();
+  if (!requested) return ctx.projectSlug;
+  if (requested !== ctx.projectSlug) {
+    throw new Error('project_scope_mismatch');
+  }
+  return ctx.projectSlug;
 }
 
-function projectCwd(ctx: McpHandlerContext, slug: string): string {
-  if (slug === ctx.projectSlug) return ctx.monorepoRoot;
-  if (!isKnownProject(slug)) throw new Error(`unknown projectSlug: ${slug}`);
-  const registeredRoot = projectRoot(slug);
-  if (registeredRoot && existsSync(registeredRoot)) return registeredRoot;
-  const root = [
-    resolve(ctx.nousRoot, '..', slug),
-    resolve(ctx.nousRoot, 'projects', slug),
-  ].find((candidate) => existsSync(candidate));
-  if (!root) throw new Error(`project root not found for slug: ${slug}`);
-  return root;
+function canonicalizeRootPath(rootPath: string): string {
+  const abs = resolve(rootPath);
+  try {
+    return realpathSync(abs);
+  } catch {
+    return abs;
+  }
 }
 
 function repoPath(value: unknown): string {
@@ -278,10 +280,34 @@ export function createWorkspaceHandler(ctx: McpHandlerContext): McpToolHandler {
       };
     }
     if (args.mode === 'ensure') {
+      if (args.slug !== undefined) {
+        if (typeof args.slug !== 'string') {
+          throw new Error('project_scope_mismatch');
+        }
+        const requestedSlug = args.slug.trim();
+        if (requestedSlug && requestedSlug !== ctx.projectSlug) {
+          throw new Error('project_scope_mismatch');
+        }
+      }
+      let scopedSourceRoot: string | undefined;
+      if (args.sourceRoot !== undefined) {
+        if (typeof args.sourceRoot !== 'string') {
+          throw new Error('project_scope_mismatch');
+        }
+        const requestedSourceRoot = args.sourceRoot.trim();
+        if (requestedSourceRoot) {
+          const expectedRoot = canonicalizeRootPath(ctx.monorepoRoot);
+          const actualRoot = canonicalizeRootPath(requestedSourceRoot);
+          if (actualRoot !== expectedRoot) {
+            throw new Error('project_scope_mismatch');
+          }
+          scopedSourceRoot = expectedRoot;
+        }
+      }
       return ensureProject({
-        slug: typeof args.slug === 'string' ? args.slug : '',
+        slug: ctx.projectSlug,
         displayName: typeof args.displayName === 'string' ? args.displayName : undefined,
-        sourceRoot: typeof args.sourceRoot === 'string' ? args.sourceRoot : undefined,
+        sourceRoot: scopedSourceRoot,
         manualOverride: typeof args.manualOverride === 'string' ? args.manualOverride : undefined,
       }, { nousRoot: ctx.nousRoot });
     }
@@ -381,30 +407,33 @@ export function createAuthorityHandler(ctx: McpHandlerContext): McpToolHandler {
 
 export function createRepoHandler(ctx: McpHandlerContext): McpToolHandler {
   return (args) => {
-    const slug = projectSlug(args, ctx.projectSlug);
-    const cwd = () => projectCwd(ctx, slug);
-    if (args.mode === 'status') return { projectSlug: slug, cwd: cwd(), status: repoStatus(cwd()) ?? null };
+    const slug = assertScopedProjectSlug(ctx, args);
+    const cwd = ctx.monorepoRoot;
+    if (args.mode === 'status') return { projectSlug: slug, cwd, status: repoStatus(cwd) ?? null };
     if (args.mode === 'diff_stat') {
       const base = typeof args.base === 'string' ? args.base.trim() : undefined;
-      return { projectSlug: slug, base: base || 'HEAD', stat: repoDiffStat(cwd(), base) ?? null };
+      return { projectSlug: slug, base: base || 'HEAD', stat: repoDiffStat(cwd, base) ?? null };
     }
     if (args.mode === 'diff_files') {
       const base = typeof args.base === 'string' ? args.base.trim() : undefined;
-      return { projectSlug: slug, base: base || 'HEAD', files: repoDiffFiles(cwd(), base) ?? [] };
+      return { projectSlug: slug, base: base || 'HEAD', files: repoDiffFiles(cwd, base) ?? [] };
     }
     if (args.mode === 'diff_hunks') {
       const files = Array.isArray(args.files) ? args.files.map(repoPath).slice(0, 50) : [];
       const maxLines = Math.max(1, Math.min(1000, Number(args.maxLines) || 200));
-      return { projectSlug: slug, files, maxLines, hunks: repoDiffHunks(cwd(), files.length ? files : undefined, maxLines) ?? [] };
+      return { projectSlug: slug, files, maxLines, hunks: repoDiffHunks(cwd, files.length ? files : undefined, maxLines) ?? [] };
     }
     if (args.mode === 'show_commit') {
       const hash = String(args.hash ?? '').trim();
       if (!hash) throw new Error('hash is required');
-      return { projectSlug: slug, hash, commit: repoShowCommit(cwd(), hash) ?? null };
+      return { projectSlug: slug, hash, commit: repoShowCommit(cwd, hash) ?? null };
     }
     if (args.mode === 'recent_commits') {
-      const limit = Math.max(1, Math.min(50, Number(args.limit) || 10));
-      return { projectSlug: slug, limit, commits: repoRecentCommits(cwd(), limit) ?? [] };
+      const parsedLimit = Number(args.limit);
+      const limit = Number.isFinite(parsedLimit) && parsedLimit > 0
+        ? Math.max(1, Math.min(50, Math.trunc(parsedLimit)))
+        : 10;
+      return { projectSlug: slug, limit, commits: repoRecentCommits(cwd, limit) ?? [] };
     }
     if (args.mode === 'read_file') {
       const path = repoPath(args.path);
@@ -412,16 +441,23 @@ export function createRepoHandler(ctx: McpHandlerContext): McpToolHandler {
         return { projectSlug: slug, path, blocked: true, reason: 'blocked_secret_path', content: null };
       }
       const maxChars = Math.max(1, Math.min(100000, Number(args.maxChars) || 60000));
-      const content = repoReadFile(cwd(), path);
-      return content && content.length > maxChars
+      const read = repoReadFileGuarded(cwd, path);
+      if (!read.ok) {
+        if (read.reason === 'blocked_secret_path') {
+          return { projectSlug: slug, path, blocked: true, reason: 'blocked_secret_path', content: null };
+        }
+        return { projectSlug: slug, path, truncated: false, content: null };
+      }
+      const content = read.content;
+      return content.length > maxChars
         ? { projectSlug: slug, path, truncated: true, maxChars, totalChars: content.length, content: `${content.slice(0, maxChars)}\n\n[... truncated ...]` }
-        : { projectSlug: slug, path, truncated: false, content: content ?? null };
+        : { projectSlug: slug, path, truncated: false, content };
     }
     if (args.mode === 'search') {
       const query = String(args.query ?? '').trim();
       if (!query) throw new Error('query is required');
       const limit = Math.max(1, Math.min(200, Number(args.limit) || 50));
-      const results = repoSearch(cwd(), query) ?? [];
+      const results = repoSearch(cwd, query) ?? [];
       return { projectSlug: slug, query, limit, hits: results.slice(0, limit), total: results.length };
     }
     return invalidMode('repo');
@@ -453,6 +489,7 @@ export function createGraphHandler(ctx: McpHandlerContext): McpToolHandler {
 
 export function createEvidenceHandler(ctx: McpHandlerContext): McpToolHandler {
   return (args) => {
+    const slug = assertScopedProjectSlug(ctx, args);
     if (args.mode === 'promote') {
       return (async () => {
         const caseId = String(args.caseId ?? '').trim();
@@ -480,7 +517,7 @@ export function createEvidenceHandler(ctx: McpHandlerContext): McpToolHandler {
         caseId: typeof args.caseId === 'string' ? args.caseId.trim() : undefined,
         path: typeof args.path === 'string' ? args.path.trim() : undefined,
         artifactId: typeof args.artifactId === 'string' ? args.artifactId.trim() : undefined,
-        projectSlug: typeof args.projectSlug === 'string' ? args.projectSlug.trim() : undefined,
+        projectSlug: slug,
         claimClass,
       }, {
         nousRoot: ctx.nousRoot,
@@ -502,10 +539,11 @@ export function createMemoryHandler(ctx: McpHandlerContext): McpToolHandler {
     artifactRegistry: ctx.artifactRegistry,
   };
   return (args) => {
+    const slug = assertScopedProjectSlug(ctx, args);
     if (args.mode === 'recall') {
       return memoryRecall({
         query: typeof args.query === 'string' ? args.query : undefined,
-        projectSlug: typeof args.projectSlug === 'string' ? args.projectSlug : undefined,
+        projectSlug: slug,
         sessionId: typeof args.sessionId === 'string' ? args.sessionId : undefined,
         kind: args.kind === 'turn' || args.kind === 'checkpoint' || args.kind === 'any' ? args.kind : undefined,
         limit: typeof args.limit === 'number' ? args.limit : undefined,
@@ -515,7 +553,7 @@ export function createMemoryHandler(ctx: McpHandlerContext): McpToolHandler {
     }
     if (args.mode === 'status') {
       return memoryStatus({
-        projectSlug: typeof args.projectSlug === 'string' ? args.projectSlug : undefined,
+        projectSlug: slug,
         lastN: typeof args.lastN === 'number' ? args.lastN : undefined,
       }, dependencies);
     }
@@ -529,7 +567,7 @@ export function createMemoryHandler(ctx: McpHandlerContext): McpToolHandler {
         : undefined;
       return memoryCheckpoint({
         content: typeof args.content === 'string' ? args.content : '',
-        projectSlug: typeof args.projectSlug === 'string' ? args.projectSlug : undefined,
+        projectSlug: slug,
         sessionId: typeof args.sessionId === 'string' ? args.sessionId : undefined,
         path: typeof args.path === 'string' ? args.path : undefined,
         evidencePath: typeof args.evidencePath === 'string' ? args.evidencePath : undefined,

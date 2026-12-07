@@ -282,14 +282,21 @@ test('routes: project intel graphify status preserves its response', async () =>
   assert.equal(statusRes.statusCode, 200);
   assert.match(statusRes.body, /available/);
 
-  // The build endpoint now records a durable ask; it never builds or imports.
+  // The build endpoint now records a durable ask for the active project; it never builds or imports.
   // Full contract coverage lives in graphify-rebuild-routes.test.ts.
   const buildRes = new MockResponse();
-  const buildHandled = await routeProjectIntel(mockRequest('POST', '/api/projects/build-graphify', { projectSlug: 'new-app' }), buildRes as never, baseCtx);
+  const buildHandled = await routeProjectIntel(mockRequest('POST', '/api/projects/build-graphify', { projectSlug: 'app' }), buildRes as never, baseCtx);
   assert.equal(buildHandled, true);
   assert.equal(buildRes.statusCode, 202);
   assert.match(buildRes.body, /"status":"requested"/);
   assert.doesNotMatch(buildRes.body, /"imported"/);
+
+  // Cross-project requests fail closed with 403 active_project_mismatch.
+  const mismatchRes = new MockResponse();
+  const mismatchHandled = await routeProjectIntel(mockRequest('POST', '/api/projects/build-graphify', { projectSlug: 'new-app' }), mismatchRes as never, baseCtx);
+  assert.equal(mismatchHandled, true);
+  assert.equal(mismatchRes.statusCode, 403);
+  assert.match(mismatchRes.body, /active_project_mismatch/);
 });
 
 /**
@@ -325,6 +332,7 @@ test('routes: graphify rebuild endpoints carry one canonical slug into the durab
       mockRequest('POST', url, { projectSlug: '  sample-project  ' }),
       res as never,
       rebuildCtx({
+        activeProjectSlug: 'sample-project',
         requestGraphifyRebuild: async (input: { registeredProjectSlug: string }) => {
           seen.push(input.registeredProjectSlug);
           return { ok: true as const, status: 'requested' as const, eventId: '1' };

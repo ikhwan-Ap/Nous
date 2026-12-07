@@ -50,7 +50,7 @@ function ctxFor(
     nousRoot: 'root',
     nousRepoRoot: 'repo',
     databaseUrl: 'db',
-    activeProjectSlug: 'app',
+    activeProjectSlug: 'sample-project',
     mutationRateLimited: () => false,
     projectRoot: () => { mark('projectRoot'); return 'sample-root'; },
     defaultProjectRepoRoot: () => { mark('defaultProjectRepoRoot'); return 'repo'; },
@@ -176,6 +176,7 @@ test('an unregistered project fails closed with 404 and no accepted claim', asyn
     mockRequest('POST', '/api/projects/build-graphify', { projectSlug: 'ghost-project' }),
     res as never,
     ctxFor(recorded, {
+      activeProjectSlug: 'ghost-project',
       requestGraphifyRebuild: async () => ({ ok: false as const, reason: 'unregistered_project' as const }),
     }),
   );
@@ -381,4 +382,22 @@ test('the server wires the durable rebuild seam and injects no build function', 
   const block = source.slice(start, source.indexOf('})) return;', start));
   assert.match(block, /requestGraphifyRebuild/);
   assert.doesNotMatch(block, /runGraphifyBuild/);
+});
+
+test('rebuild endpoints reject a mismatched projectSlug or slug with 403 active_project_mismatch', async () => {
+  for (const url of ['/api/projects/build-graphify', '/api/projects/import-graphify']) {
+    for (const body of [{ projectSlug: 'other-project' }, { slug: 'other-project' }]) {
+      const recorded: Recorded = { calls: [], requests: [] };
+      const res = new MockResponse();
+      const handled = await routeProjectIntel(
+        mockRequest('POST', url, body),
+        res as never,
+        ctxFor(recorded, { activeProjectSlug: 'sample-project' }),
+      );
+      assert.equal(handled, true);
+      assert.equal(res.statusCode, 403, `${url} ${JSON.stringify(body)}`);
+      assert.match(res.body, /active_project_mismatch/);
+      assert.deepEqual(recorded.calls, [], `${url} must not run durable seam or audit on mismatch`);
+    }
+  }
 });

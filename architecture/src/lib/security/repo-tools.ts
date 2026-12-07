@@ -1,6 +1,7 @@
 import { execFileSync } from 'child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'fs';
 import { isAbsolute, relative, resolve, sep } from 'path';
+import { looksLikeSecretPath, redactSecrets } from './redaction.js';
 
 export type RepoStatus = {
   branch: string;
@@ -44,13 +45,52 @@ export type RepoCommit = {
   files: string[];
 };
 
+const SAFE_GIT_FLAGS = [
+  '-c', 'core.fsmonitor=false',
+  '-c', 'core.hooksPath=/dev/null',
+  '-c', 'protocol.allow=never',
+] as const;
+
+const GIT_HASH_RE = /^[0-9a-f]{7,64}$/i;
+const GIT_COMMIT_SHA_RE = /^[0-9a-f]{40,64}$/i;
+
 function git(cwd: string, args: string[], timeout = 8000): string | null {
   try {
     if (!existsSync(cwd)) return null;
-    return execFileSync('git', args, { cwd, encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'ignore'] });
+    return execFileSync('git', [...SAFE_GIT_FLAGS, ...args], {
+      cwd,
+      encoding: 'utf8',
+      timeout,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' },
+    });
   } catch {
     return null;
   }
+}
+
+function isValidGitHash(hash: string): boolean {
+  if (!hash || hash.startsWith('-')) return false;
+  return GIT_HASH_RE.test(hash);
+}
+
+function resolveCommitish(repoRoot: string, base: string): string | null {
+  if (!base || base.startsWith('-') || /[\x00-\x1f\x7f\s]/.test(base)) {
+    return null;
+  }
+  const out = git(repoRoot, [
+    'rev-parse', '--verify', '--quiet', '--end-of-options', `${base}^{commit}`,
+  ]);
+  const resolved = out?.trim() ?? '';
+  return GIT_COMMIT_SHA_RE.test(resolved) ? resolved : null;
+}
+
+function clampCommitLimit(limit: unknown): number {
+  if (typeof limit !== 'number' || !Number.isFinite(limit)) return 10;
+  const int = Math.trunc(limit);
+  if (int < 1) return 1;
+  if (int > 50) return 50;
+  return int;
 }
 
 function gitRepoRoot(cwd: string): string | null {
@@ -112,9 +152,17 @@ export function repoDiffStat(cwd: string, base?: string): RepoDiffStat | null {
   const repoRoot = resolveRepo(cwd);
   if (!repoRoot) return null;
 
-  const target = base || 'HEAD';
-  const cmd = base ? ['diff', '--shortstat', `${base}...HEAD`] : ['diff', '--shortstat', 'HEAD'];
-  const output = git(repoRoot, cmd);
+  let revArg = 'HEAD';
+  if (base !== undefined && base !== '') {
+    const resolvedBase = resolveCommitish(repoRoot, base);
+    if (!resolvedBase) return null;
+    revArg = `${resolvedBase}...HEAD`;
+  }
+
+  const output = git(repoRoot, [
+    'diff', '--no-ext-diff', '--no-textconv', '--shortstat', '--end-of-options', revArg, '--',
+  ]);
+  if (output === null) return null;
   if (!output) return { insertions: 0, deletions: 0, files: 0 };
 
   const m = output.match(/(\d+)\s+files?\s+changed(?:,\s+(\d+)\s+insertions?\(\+\))?(?:,\s+(\d+)\s+deletions?\(-\))?/);
@@ -131,9 +179,17 @@ export function repoDiffFiles(cwd: string, base?: string): RepoDiffFile[] | null
   const repoRoot = resolveRepo(cwd);
   if (!repoRoot) return null;
 
-  const target = base || 'HEAD';
-  const cmd = base ? ['diff', '--numstat', `${base}...HEAD`] : ['diff', '--numstat', 'HEAD'];
-  const output = git(repoRoot, cmd);
+  let revArg = 'HEAD';
+  if (base !== undefined && base !== '') {
+    const resolvedBase = resolveCommitish(repoRoot, base);
+    if (!resolvedBase) return null;
+    revArg = `${resolvedBase}...HEAD`;
+  }
+
+  const output = git(repoRoot, [
+    'diff', '--no-ext-diff', '--no-textconv', '--numstat', '--end-of-options', revArg, '--',
+  ]);
+  if (output === null) return null;
   if (!output) return [];
 
   const files: RepoDiffFile[] = [];
@@ -154,9 +210,10 @@ export function repoDiffHunks(cwd: string, files?: string[], maxLines = 200): Re
   const repoRoot = resolveRepo(cwd);
   if (!repoRoot) return null;
 
-  const args = ['diff', '--unified=3', '--no-color'];
+  const args = ['diff', '--no-ext-diff', '--no-textconv', '--unified=3', '--no-color', '--end-of-options'];
   if (files && files.length) args.push('--', ...files);
   const output = git(repoRoot, args);
+  if (output === null) return null;
   if (!output) return [];
 
   const hunks: RepoDiffHunk[] = [];
@@ -205,15 +262,20 @@ export function repoDiffHunks(cwd: string, files?: string[], maxLines = 200): Re
 }
 
 export function repoShowCommit(cwd: string, hash: string): RepoCommit | null {
+  if (!isValidGitHash(hash)) return null;
   const repoRoot = resolveRepo(cwd);
   if (!repoRoot) return null;
 
   const format = '%H\x01%h\x01%an\x01%ad\x01%s\x01%b\x01';
-  const output = git(repoRoot, ['show', '--no-patch', '--format=' + format, hash]);
+  const output = git(repoRoot, [
+    'show', '--no-ext-diff', '--no-textconv', '--no-patch', '--format=' + format, '--end-of-options', hash, '--',
+  ]);
   if (!output) return null;
 
   const parts = output.split('\x01');
-  const files = git(repoRoot, ['show', '--name-only', '--format=', hash]);
+  const files = git(repoRoot, [
+    'show', '--no-ext-diff', '--no-textconv', '--name-only', '--format=', '--end-of-options', hash, '--',
+  ]);
   const fileList = files ? files.split('\n').filter(Boolean) : [];
 
   return {
@@ -231,13 +293,16 @@ export function repoRecentCommits(cwd: string, limit = 10): RepoCommit[] | null 
   const repoRoot = resolveRepo(cwd);
   if (!repoRoot) return null;
 
-  const format = '%H\x01%h\x01%an\x01%ad\x01%s\x01%b\x01';
-  const output = git(repoRoot, ['log', `-${limit}`, '--format=' + format]);
+  const safeLimit = clampCommitLimit(limit);
+  const format = '%H\x01%h\x01%an\x01%ad\x01%s\x01%b\x1e';
+  const output = git(repoRoot, [
+    'log', '--no-ext-diff', '--no-textconv', '-n', String(safeLimit), '--format=' + format, '--end-of-options',
+  ]);
   if (!output) return [];
 
   const commits: RepoCommit[] = [];
-  const entries = output.split('\n\n');
-  for (const entry of entries) {
+  for (const rawEntry of output.split('\x1e')) {
+    const entry = rawEntry.replace(/^\r?\n/, '');
     if (!entry.trim()) continue;
     const parts = entry.split('\x01');
     commits.push({
@@ -246,7 +311,7 @@ export function repoRecentCommits(cwd: string, limit = 10): RepoCommit[] | null 
       author: parts[2] || 'unknown',
       date: parts[3] || 'unknown',
       subject: parts[4] || '',
-      body: parts[5] || '',
+      body: (parts[5] || '').trim(),
       files: [],
     });
   }
@@ -262,12 +327,12 @@ export function resolveGitRevision(
   cwd: string,
   revision: string,
 ): { ok: true; revision: string } | { ok: false; error: string } {
-  if (!/^[0-9a-f]{7,64}$/i.test(revision)) {
+  if (!isValidGitHash(revision)) {
     return { ok: false, error: 'invalid_git_revision:format' };
   }
   const repoRoot = resolveRepo(cwd);
   if (!repoRoot) return { ok: false, error: 'git_repository_not_found' };
-  const output = git(repoRoot, ['rev-parse', '--verify', '--quiet', `${revision}^{commit}`], 8000);
+  const output = git(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${revision}^{commit}`], 8000);
   if (!output) return { ok: false, error: 'git_revision_not_found' };
   const resolved = output.trim();
   if (!/^[0-9a-f]{40}$/i.test(resolved)) {
@@ -276,34 +341,46 @@ export function resolveGitRevision(
   return { ok: true, revision: resolved };
 }
 
-function resolveRepoFile(cwd: string, path: string): string | null {
-  const repoRoot = resolveRepo(cwd);
-  if (!repoRoot) return null;
+type ResolvedRepoFile =
+  | { ok: true; path: string; canonicalRel: string }
+  | { ok: false; reason: 'blocked_secret_path' | 'not_found' | 'outside_repo' };
+
+function resolveRepoFile(cwd: string, path: string, knownRepoRoot?: string): ResolvedRepoFile {
+  const repoRoot = knownRepoRoot ?? resolveRepo(cwd);
+  if (!repoRoot) return { ok: false, reason: 'outside_repo' };
 
   const fullPath = resolve(repoRoot, path);
   const rel = relative(repoRoot, fullPath);
-  if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) return null;
-  if (!existsSync(fullPath)) return null;
+  if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) {
+    return { ok: false, reason: 'outside_repo' };
+  }
+  const normalizedRel = rel.replace(/\\/g, '/');
+  if (looksLikeSecretPath(normalizedRel)) {
+    return { ok: false, reason: 'blocked_secret_path' };
+  }
+  if (!existsSync(fullPath)) return { ok: false, reason: 'not_found' };
 
   try {
     const canonicalRoot = realpathSync(repoRoot);
     const canonicalPath = realpathSync(fullPath);
-    const canonicalRel = relative(canonicalRoot, canonicalPath);
-    return isAbsolute(canonicalRel)
-      || canonicalRel === '..'
-      || canonicalRel.startsWith(`..${sep}`)
-      ? null
-      : canonicalPath;
+    const canonicalRel = relative(canonicalRoot, canonicalPath).replace(/\\/g, '/');
+    if (isAbsolute(canonicalRel) || canonicalRel === '..' || canonicalRel.startsWith('../')) {
+      return { ok: false, reason: 'outside_repo' };
+    }
+    if (looksLikeSecretPath(canonicalRel)) {
+      return { ok: false, reason: 'blocked_secret_path' };
+    }
+    return { ok: true, path: canonicalPath, canonicalRel };
   } catch {
-    return null;
+    return { ok: false, reason: 'not_found' };
   }
 }
 
 export function repoFileSize(cwd: string, path: string): number | null {
   const resolved = resolveRepoFile(cwd, path);
-  if (!resolved) return null;
+  if (!resolved.ok) return null;
   try {
-    const info = statSync(resolved);
+    const info = statSync(resolved.path);
     return info.isFile() ? info.size : null;
   } catch {
     return null;
@@ -312,15 +389,38 @@ export function repoFileSize(cwd: string, path: string): number | null {
 
 export function repoReadFileBytes(cwd: string, path: string, maxBytes?: number): Buffer | null {
   const resolved = resolveRepoFile(cwd, path);
-  if (!resolved) return null;
+  if (!resolved.ok) return null;
   try {
     if (maxBytes !== undefined) {
-      const info = statSync(resolved);
+      const info = statSync(resolved.path);
       if (!info.isFile() || info.size > maxBytes) return null;
     }
-    return readFileSync(resolved);
+    return readFileSync(resolved.path);
   } catch {
     return null;
+  }
+}
+
+export type RepoReadFileGuardedResult =
+  | { ok: true; content: string }
+  | { ok: false; reason: 'blocked_secret_path' | 'not_found' | 'outside_repo' | 'too_large' | 'unreadable' };
+
+export function repoReadFileGuarded(
+  cwd: string,
+  path: string,
+  maxBytes?: number,
+): RepoReadFileGuardedResult {
+  const resolved = resolveRepoFile(cwd, path);
+  if (!resolved.ok) return resolved;
+  try {
+    const info = statSync(resolved.path);
+    if (!info.isFile()) return { ok: false, reason: 'not_found' };
+    if (maxBytes !== undefined && info.size > maxBytes) {
+      return { ok: false, reason: 'too_large' };
+    }
+    return { ok: true, content: readFileSync(resolved.path, 'utf8') };
+  } catch {
+    return { ok: false, reason: 'unreadable' };
   }
 }
 
@@ -332,7 +432,7 @@ export function repoReadFile(cwd: string, path: string, maxBytes?: number): stri
 export function repoHead(cwd: string): string | null {
   const repoRoot = resolveRepo(cwd);
   if (!repoRoot) return null;
-  const output = git(repoRoot, ['rev-parse', '--verify', '--quiet', 'HEAD'], 8000)?.trim();
+  const output = git(repoRoot, ['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD'], 8000)?.trim();
   return output && /^[0-9a-f]{40}$/i.test(output) ? output : null;
 }
 
@@ -340,23 +440,27 @@ export function repoSearch(cwd: string, query: string): Array<{ path: string; li
   const repoRoot = resolveRepo(cwd);
   if (!repoRoot) return null;
 
-  try {
-    const output = execFileSync('git', ['grep', '-n', '-i', '-e', query], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      timeout: 10000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const results: Array<{ path: string; line: number; content: string }> = [];
-    for (const line of output.split('\n')) {
-      if (!line) continue;
-      const m = line.match(/^([^:]+):(\d+):(.*)$/);
-      if (m) {
-        results.push({ path: m[1], line: parseInt(m[2]), content: m[3] });
-      }
+  const output = git(repoRoot, ['grep', '-n', '-i', '--no-textconv', '-e', query, '--'], 10000);
+  if (!output) return [];
+
+  const results: Array<{ path: string; line: number; content: string }> = [];
+  const allowedCache = new Map<string, boolean>();
+  for (const line of output.split('\n')) {
+    if (!line) continue;
+    const m = line.match(/^([^:]+):(\d+):(.*)$/);
+    if (!m) continue;
+    const hitPath = m[1];
+    let allowed = allowedCache.get(hitPath);
+    if (allowed === undefined) {
+      allowed = !looksLikeSecretPath(hitPath) && resolveRepoFile(repoRoot, hitPath, repoRoot).ok;
+      allowedCache.set(hitPath, allowed);
     }
-    return results;
-  } catch {
-    return [];
+    if (!allowed) continue;
+    results.push({
+      path: hitPath,
+      line: parseInt(m[2], 10),
+      content: redactSecrets(m[3]).redacted,
+    });
   }
+  return results;
 }

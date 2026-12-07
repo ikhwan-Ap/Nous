@@ -26,7 +26,10 @@ const BARE_SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^\s/@:]+:[^\s/@]+@[^\s]+/gi, '[REDACTED_CREDENTIAL_URL]'],
   [/https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/g, '[REDACTED_SLACK_WEBHOOK]'],
 ];
-const ENV_PATH_RE = /(?:^|[\/\\\s])\.env(?:\.[a-z0-9]+)?(?:[\/\\\s]|$)/i;
+const ENV_PATH_RE = /(?:^|[\/\\\s])\.env(?:\.[a-z0-9_.-]+)?(?:[\/\\\s]|$)/i;
+const SECRET_PATH_RE = /(secret|credential|private[_-]?key|\.pem|\.key)/i;
+const SECRET_DOTFILE_OR_KEYSTORE_RE =
+  /(?:^|\/)(?:\.git\/config|\.npmrc|\.pypirc|\.netrc|id_rsa[^/]*|id_ed25519[^/]*)(?:\/|$)|\.(?:p12|pfx|jks)(?:$|\/)/i;
 
 function redactBareSecrets(text: string): { redacted: string; hits: number } {
   let hits = 0;
@@ -76,7 +79,12 @@ export function redactSecrets(text: string): { redacted: string; hits: number } 
 }
 
 export function looksLikeSecretPath(path: string): boolean {
-  return ENV_PATH_RE.test(' ' + path + ' ') || /(secret|credential|private[_-]?key|\.pem|\.key)/i.test(path);
+  const normalized = path.replace(/\\/g, '/');
+  return (
+    ENV_PATH_RE.test(' ' + normalized + ' ')
+    || SECRET_PATH_RE.test(normalized)
+    || SECRET_DOTFILE_OR_KEYSTORE_RE.test(normalized)
+  );
 }
 
 const INJECTION_PATTERNS: Array<{ re: RegExp; label: string }> = [

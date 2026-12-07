@@ -72,13 +72,56 @@ function error(req: IncomingMessage, res: ServerResponse, ctx: ProjectIntelRoute
   json(req, res, ctx, status, { error: { message: msg } });
 }
 
+function parseRequestUrl(rawUrl: string): URL {
+  try {
+    return new URL(rawUrl, 'http://localhost');
+  } catch {
+    throw new HttpError(400, 'invalid request url');
+  }
+}
+
+function resolveScopedProjectSlug(
+  rawSlug: unknown,
+  activeProjectSlug: string,
+  opts: { required?: boolean; invalidMessage?: string } = {},
+): string {
+  const missing = rawSlug === undefined || rawSlug === null
+    || (typeof rawSlug === 'string' && rawSlug.trim() === '');
+  if (missing) {
+    if (opts.required) {
+      throw new HttpError(400, opts.invalidMessage ?? 'projectSlug is required');
+    }
+    if (!activeProjectSlug) {
+      throw new HttpError(403, 'active_project_mismatch');
+    }
+    return activeProjectSlug;
+  }
+  let slug: string;
+  try {
+    slug = normalizeProjectSlug(rawSlug);
+  } catch (err) {
+    const msg = opts.invalidMessage ?? (err instanceof Error ? err.message : 'invalid projectSlug');
+    throw new HttpError(400, msg);
+  }
+  if (!activeProjectSlug || slug !== activeProjectSlug) {
+    throw new HttpError(403, 'active_project_mismatch');
+  }
+  return slug;
+}
+
 export async function routeProjectIntel(req: IncomingMessage, res: ServerResponse, ctx: ProjectIntelRouteContext): Promise<boolean> {
   const rawUrl = req.url || '';
 
   if (req.method === 'GET' && rawUrl.startsWith('/api/graphify/status')) {
+    let slug: string;
     try {
-      const url = new URL(rawUrl, 'http://localhost');
-      const slug = url.searchParams.get('projectSlug') || ctx.activeProjectSlug;
+      const url = parseRequestUrl(rawUrl);
+      slug = resolveScopedProjectSlug(url.searchParams.get('projectSlug'), ctx.activeProjectSlug);
+    } catch (err) {
+      error(req, res, ctx, err, 400);
+      return true;
+    }
+    try {
       json(req, res, ctx, 200, await ctx.checkGraphifyStatus(ctx.nousRoot, slug));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -90,10 +133,20 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
   // Read-only structural view over the published graph. The caller names a project,
   // never a path; unreadable graphs fail closed rather than looking empty.
   if (req.method === 'GET' && rawUrl.startsWith('/api/graphify/view')) {
-    const url = new URL(rawUrl, 'http://localhost');
-    // Explicit slug required, like /api/graphify/report: an implicit fallback could
-    // silently render a different project's structure than the caller asked for.
-    const result = ctx.graphifyViewDto(ctx.nousRoot, url.searchParams.get('projectSlug') ?? '');
+    let slug: string;
+    try {
+      const url = parseRequestUrl(rawUrl);
+      // Explicit slug required, like /api/graphify/report: an implicit fallback could
+      // silently render a different project's structure than the caller asked for.
+      slug = resolveScopedProjectSlug(url.searchParams.get('projectSlug'), ctx.activeProjectSlug, {
+        required: true,
+        invalidMessage: 'graphify_view_invalid_project',
+      });
+    } catch (err) {
+      error(req, res, ctx, err, 400);
+      return true;
+    }
+    const result = ctx.graphifyViewDto(ctx.nousRoot, slug);
     if (!result.ok) {
       json(req, res, ctx, result.reason === 'graphify_view_invalid_project' ? 400 : 409, {
         error: { message: result.reason },
@@ -106,9 +159,10 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
 
   if (req.method === 'GET' && rawUrl.startsWith('/api/graphify/report')) {
     try {
-      const url = new URL(rawUrl, 'http://localhost');
-      const slug = decodeURIComponent(url.searchParams.get('projectSlug') || '');
-      if (!slug) throw new HttpError(400, 'projectSlug is required');
+      const url = parseRequestUrl(rawUrl);
+      const slug = resolveScopedProjectSlug(url.searchParams.get('projectSlug'), ctx.activeProjectSlug, {
+        required: true,
+      });
       const reportPath = join(ctx.graphifyOutputDir(ctx.nousRoot, slug), 'GRAPH_REPORT.md');
       if (!existsSync(reportPath)) throw new HttpError(404, 'GRAPH_REPORT.md not found — build Graphify first');
       res.writeHead(200, corsHeaders(req, ctx.allowedOrigins, { 'Content-Type': 'text/markdown; charset=utf-8' }));
@@ -123,7 +177,7 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
     if (rateLimited(req, res, ctx, 'query')) return true;
     try {
       const body = await readJson(req, ctx.maxBodyBytes) as { projectSlug?: string; question?: string };
-      const projectSlug = body.projectSlug || ctx.activeProjectSlug;
+      const projectSlug = resolveScopedProjectSlug(body.projectSlug, ctx.activeProjectSlug);
       const question = body.question || '';
       const result = await ctx.runGraphifyQuery(ctx.nousRoot, projectSlug, question);
       ctx.writeAuditEvent(ctx.nousRoot, { source: 'http', eventType: 'graphify_query', projectSlug, severity: 'low', summary: `graphify query: ${question}`, payload: { question, nodes: result.nodes } });
@@ -138,7 +192,7 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
     if (rateLimited(req, res, ctx, 'notes')) return true;
     try {
       const body = await readJson(req, ctx.maxBodyBytes) as { projectSlug?: string };
-      const projectSlug = body.projectSlug || ctx.activeProjectSlug;
+      const projectSlug = resolveScopedProjectSlug(body.projectSlug, ctx.activeProjectSlug);
       const result = ctx.generateGraphifyNotes(ctx.nousRoot, projectSlug);
       ctx.writeAuditEvent(ctx.nousRoot, { source: 'http', eventType: 'graphify_notes', projectSlug, severity: 'low', summary: `graphify notes: ${projectSlug} (${result.files.length} files)`, payload: { files: result.files, counts: result.counts } });
       json(req, res, ctx, 200, result);
@@ -159,7 +213,13 @@ export async function routeProjectIntel(req: IncomingMessage, res: ServerRespons
     try {
       const body = await readJson(req, ctx.maxBodyBytes) as { projectSlug?: string; slug?: string };
       // Shape first: an unshaped slug never reaches the durable seam.
-      const projectSlug = normalizeProjectSlug(body.projectSlug || body.slug || ctx.activeProjectSlug);
+      const primaryRawSlug = body.projectSlug !== undefined && body.projectSlug !== ''
+        ? body.projectSlug
+        : body.slug;
+      const projectSlug = resolveScopedProjectSlug(primaryRawSlug, ctx.activeProjectSlug);
+      if (body.projectSlug && body.slug) {
+        resolveScopedProjectSlug(body.slug, ctx.activeProjectSlug);
+      }
       // No caller path, no caller ignore flags, no caller name. The registered
       // source root is resolved by the worker from the project registry, so a
       // request cannot select a tree to index.
