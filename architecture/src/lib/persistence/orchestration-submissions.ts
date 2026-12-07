@@ -16,6 +16,8 @@ import { ingestMandatoryContextAttestationsOnOpenTransaction } from '../context/
 
 const ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 const POSTGRES_INTEGER_MAX = 2_147_483_647;
+const PROJECT_SUBMISSIONS_LOCK_SQL =
+  "SELECT pg_advisory_xact_lock(hashtext('nous:orchestration-submissions:v1'), hashtext($1))";
 
 type QueryClient = {
   query(sql: string, params?: unknown[]): Promise<{ rows: any[] }>;
@@ -480,7 +482,8 @@ async function withCoordinatorLease(
     await client.query('BEGIN');
     try {
       await client.query(
-        "SELECT pg_advisory_xact_lock(hashtext('nous:orchestration-submissions:v1'))",
+        PROJECT_SUBMISSIONS_LOCK_SQL,
+        [identity.projectId],
       );
       const selected = await client.query(
         `SELECT project_id, plan_id, run_id, generation, status,
@@ -668,7 +671,8 @@ export async function registerActiveSubmission(
     await client.query('BEGIN');
     try {
       await client.query(
-        "SELECT pg_advisory_xact_lock(hashtext('nous:orchestration-submissions:v1'))",
+        PROJECT_SUBMISSIONS_LOCK_SQL,
+        [record.projectId],
       );
       const existing = await client.query(
         `SELECT plan_version, plan_digest, generation, status, created_at,
@@ -765,7 +769,7 @@ export async function registerActiveSubmission(
       });
       if (!lease) throw new Error('invalid_initial_lease');
       // One bounded statement instead of up to 100 sequential round trips while
-      // the global advisory lock is held. `executions` is already parent-before
+      // the project advisory lock is held. `executions` is already parent-before
       // -child ordered, which the self-FK needs; unnest preserves array order.
       await client.query(
         `INSERT INTO orchestration_executions (
@@ -883,7 +887,8 @@ export function createAppendSubmissionEventsAtomically(
       await client.query('BEGIN');
       try {
         await client.query(
-          "SELECT pg_advisory_xact_lock(hashtext('nous:orchestration-submissions:v1'))",
+          PROJECT_SUBMISSIONS_LOCK_SQL,
+          [input.projectId],
         );
         const selected = await client.query(
           `SELECT project_id, plan_id, plan_version, run_id, generation,

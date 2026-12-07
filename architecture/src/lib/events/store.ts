@@ -9,8 +9,24 @@ const { Pool } = pg;
 type QueryClient = { query(sql: string, params?: unknown[]): Promise<{ rows: any[] }>; release?(): void };
 type PoolLike = { connect(): Promise<QueryClient>; end?(): Promise<void>; on?(event: 'error', listener: (error: Error) => void): void };
 
-let sharedPool: PoolLike | null = null;
-let sharedPoolUrl: string | null = null;
+export const MAX_SHARED_POOLS = 4;
+
+const sharedPools = new Map<string, PoolLike>();
+const sharedPoolInFlight = new WeakMap<PoolLike, number>();
+
+function getPoolInFlight(pool: PoolLike): number {
+  return sharedPoolInFlight.get(pool) ?? 0;
+}
+
+function incrementPoolInFlight(pool: PoolLike): void {
+  sharedPoolInFlight.set(pool, getPoolInFlight(pool) + 1);
+}
+
+function decrementPoolInFlight(pool: PoolLike): void {
+  const next = getPoolInFlight(pool) - 1;
+  if (next <= 0) sharedPoolInFlight.delete(pool);
+  else sharedPoolInFlight.set(pool, next);
+}
 
 export const NOUS_EVENTS_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS nous_events (
@@ -69,20 +85,64 @@ export function createNousEventPool(
   return pool;
 }
 
-function getPool(databaseUrl: string): PoolLike | null {
-  if (!databaseUrl) return null;
-  if (sharedPool && sharedPoolUrl === databaseUrl) return sharedPool;
-  if (sharedPool?.end) sharedPool.end().catch(() => undefined);
-  sharedPool = createNousEventPool(databaseUrl);
-  sharedPoolUrl = databaseUrl;
-  return sharedPool;
+type SharedPoolAcquireResult =
+  | { ok: true; pool: PoolLike }
+  | { ok: false; error: 'no_database_url' | 'shared_pool_capacity_exhausted' };
+
+function acquireSharedPool(databaseUrl: string): SharedPoolAcquireResult {
+  if (!databaseUrl) return { ok: false, error: 'no_database_url' };
+
+  const existing = sharedPools.get(databaseUrl);
+  if (existing) {
+    // Refresh recency so least-recently-used idle pools are evicted first.
+    sharedPools.delete(databaseUrl);
+    sharedPools.set(databaseUrl, existing);
+    incrementPoolInFlight(existing);
+    return { ok: true, pool: existing };
+  }
+
+  if (sharedPools.size >= MAX_SHARED_POOLS) {
+    let evictUrl: string | null = null;
+    let evictPool: PoolLike | null = null;
+    for (const [candidateUrl, candidatePool] of sharedPools.entries()) {
+      if (getPoolInFlight(candidatePool) === 0) {
+        evictUrl = candidateUrl;
+        evictPool = candidatePool;
+        break;
+      }
+    }
+    if (!evictUrl || !evictPool) {
+      return { ok: false, error: 'shared_pool_capacity_exhausted' };
+    }
+    sharedPools.delete(evictUrl);
+    if (evictPool.end) evictPool.end().catch(() => undefined);
+  }
+
+  const created = createNousEventPool(databaseUrl);
+  if (!created) return { ok: false, error: 'no_database_url' };
+  sharedPools.set(databaseUrl, created);
+  incrementPoolInFlight(created);
+  return { ok: true, pool: created };
 }
 
-export async function closeNousEventPool(): Promise<void> {
-  const pool = sharedPool;
-  sharedPool = null;
-  sharedPoolUrl = null;
-  if (pool?.end) await pool.end();
+export async function closeNousEventPool(url?: string): Promise<void> {
+  if (url !== undefined) {
+    const pool = sharedPools.get(url);
+    if (!pool) return;
+    sharedPools.delete(url);
+    if (pool.end) await pool.end();
+    return;
+  }
+
+  const pools = [...sharedPools.values()];
+  sharedPools.clear();
+  if (pools.length === 0) return;
+
+  const results = await Promise.allSettled(
+    pools.map((pool) => (pool.end ? pool.end() : Promise.resolve())),
+  );
+  const rejected = results.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+  if (rejected) throw rejected.reason;
 }
 
 export async function withNousEventClient<T>(
@@ -97,8 +157,9 @@ export async function withNousEventClient<T>(
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   }
-  const pool = getPool(databaseUrl);
-  if (!pool) return { ok: false, error: 'no_database_url' };
+  const acquired = acquireSharedPool(databaseUrl);
+  if (!acquired.ok) return acquired;
+  const { pool } = acquired;
   let client: QueryClient | null = null;
   try {
     client = await pool.connect();
@@ -106,7 +167,11 @@ export async function withNousEventClient<T>(
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   } finally {
-    client?.release?.();
+    try {
+      client?.release?.();
+    } finally {
+      decrementPoolInFlight(pool);
+    }
   }
 }
 
