@@ -14,12 +14,108 @@ import { mapAcpActivity } from '../lib/integrations/acp-activity.js';
 
 export const ACP_ACTIVITY_PATH = '/api/host-control/acp-activity';
 
+export type PostTurnTriggerOptions = {
+  debounceMs?: number;
+  run: () => Promise<void>;
+  onError?: (err: unknown) => void;
+};
+
+export type PostTurnTrigger = {
+  schedule: () => void;
+  dispose: () => void;
+  isRunning: () => boolean;
+  pending: () => boolean;
+};
+
+/**
+ * Debounced, single-flight trigger for post-turn projection work.
+ *
+ * Bursts within `debounceMs` coalesce into one run. A schedule arriving while
+ * a run is already in flight never launches a concurrent run; instead it marks
+ * a single trailing rerun once the active run settles. Errors are forwarded to
+ * `onError` and never crash the caller.
+ */
+export function createDebouncedPostTurnTrigger(opts: PostTurnTriggerOptions): PostTurnTrigger {
+  const debounceMs = Math.max(
+    0,
+    Math.min(
+      typeof opts.debounceMs === 'number' && Number.isFinite(opts.debounceMs)
+        ? Math.floor(opts.debounceMs)
+        : 250,
+      60_000,
+    ),
+  );
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let inFlight = false;
+  let rerunRequested = false;
+  let disposed = false;
+
+  const armTimer = () => {
+    if (disposed) return;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    timer = setTimeout(execute, debounceMs);
+    timer.unref?.();
+  };
+
+  const execute = () => {
+    timer = null;
+    if (disposed) return;
+    if (inFlight) {
+      rerunRequested = true;
+      return;
+    }
+    inFlight = true;
+    rerunRequested = false;
+    void Promise.resolve()
+      .then(() => opts.run())
+      .catch((err) => {
+        try {
+          opts.onError?.(err);
+        } catch {
+          // Never allow an error logger to crash the server process.
+        }
+      })
+      .finally(() => {
+        inFlight = false;
+        if (!disposed && rerunRequested) {
+          rerunRequested = false;
+          armTimer();
+        }
+      });
+  };
+
+  return {
+    schedule() {
+      if (disposed) return;
+      if (inFlight) {
+        rerunRequested = true;
+        return;
+      }
+      armTimer();
+    },
+    dispose() {
+      disposed = true;
+      rerunRequested = false;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    },
+    isRunning: () => inFlight,
+    pending: () => timer !== null || rerunRequested,
+  };
+}
+
 export type AcpActivityRouteContext = {
   maxBodyBytes: number;
   activeProjectId: string;
   activeSessionId: string;
   appendHostEvent?: (event: LifecycleEventEnvelope) => Promise<EventPersistResult>;
   now?: () => string;
+  onTurnCompleted?: (event: LifecycleEventEnvelope) => void;
 };
 
 function isPath(url: string): boolean {
@@ -71,5 +167,12 @@ export async function routeAcpActivity(
     return send(503, { ok: false, reason: 'append_failed' });
   }
   if (!stored.ok) return send(503, { ok: false, reason: 'append_failed' });
+  if (mapped.envelope.type === 'host:turn:completed' && ctx.onTurnCompleted) {
+    try {
+      ctx.onTurnCompleted(mapped.envelope);
+    } catch {
+      // Post-turn trigger failures must never break activity ingestion.
+    }
+  }
   return send(200, { ok: true, status: stored.status, eventType: mapped.envelope.type });
 }

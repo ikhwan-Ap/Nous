@@ -26,6 +26,9 @@
     "smoke:prod": "npm run typecheck && npm run build && npm test",
     "typecheck": "tsc --noEmit -p tsconfig.architecture.json && tsc -b",
     "dev": "concurrently \"npm run nous:v2:server\" \"vite\"",
+    "desktop": "tsx scripts/nous-desktop.ts",
+    "desktop:dev": "tsx scripts/nous-desktop.ts --dev",
+    "desktop:smoke": "tsx scripts/nous-desktop.ts --smoke",
     "build": "vite build && tsx scripts/stamp-build.ts",
     "preview": "vite preview",
     "acceptance:uji-eko-1": "tsx scripts/acceptance/uji-eko-1.ts --project hermes"

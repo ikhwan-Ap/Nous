@@ -14,6 +14,7 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import type { IncomingMessage } from 'node:http';
+import { BRAND_SESSION_HEADER } from '../../brand/brand-identity.js';
 import { corsHeaders, resolveOrigin } from '../cors.js';
 
 const ORIGIN = 'http://127.0.0.1:4501';
@@ -92,64 +93,53 @@ describe('origin admission does not widen', () => {
   });
 });
 
-describe('the server preflight path matches the common helper', () => {
-  /**
-   * server.ts carries its own copy of corsHeaders for the OPTIONS short-circuit
-   * and its 401/429 replies, and it is not importable (it binds a listener at
-   * module scope), so the allowance is read from source. The value may be an
-   * inline literal or a named constant; both are resolved so the guard pins the
-   * advertised headers rather than the spelling.
-   */
-  function advertisedAllowHeaders(source: string): string {
-    const assigned = source.match(/'Access-Control-Allow-Headers':\s*([^\n]+?)(?:,\s*)?$/m)?.[1]?.trim();
-    assert.ok(assigned, 'server.ts still declares an allow-headers list');
-    const literal = assigned.match(/^'([^']*)'$/)?.[1];
-    if (literal !== undefined) return literal;
-
-    const resolved = source.match(new RegExp(`const ${assigned}\\s*=\\s*'([^']*)'`))?.[1];
-    assert.ok(resolved !== undefined, `server.ts must define ${assigned} as a string literal`);
-    return resolved;
-  }
-
-  test('the source guard resolves an inline multi-header literal', () => {
-    const source = "'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Nous-Session',";
-    assert.equal(advertisedAllowHeaders(source), 'Content-Type, Authorization, X-Nous-Session');
-  });
-
-  test('server.ts advertises the same session header', async () => {
+describe('the server preflight path uses the single common CORS helper', () => {
+  test('server.ts imports corsHeaders from ./lib/http/cors.js with no duplicate implementation', async () => {
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');
     const source = readFileSync(join(import.meta.dirname, '..', '..', '..', 'server.ts'), 'utf8');
-    const advertised = advertisedAllowHeaders(source);
 
-    assert.ok(
-      advertised.toLowerCase().includes('x-nous-session'),
-      'the server preflight must admit the session header the browser always sends',
+    assert.match(
+      source,
+      /import\s*\{[^}]*\bcorsHeaders\b[^}]*\}\s*from\s*'\.\/lib\/http\/cors\.js';/,
+      'server.ts must import corsHeaders from the single CORS module',
     );
-    assert.doesNotMatch(advertised, /\*/, 'the server must not widen to an arbitrary-header wildcard');
+    assert.doesNotMatch(source, /\bfunction resolveOrigin\s*\(/, 'server.ts must not keep a duplicate resolveOrigin');
+    assert.doesNotMatch(source, /\bfunction corsHeaders\s*\(/, 'server.ts must not keep a duplicate corsHeaders');
+    assert.doesNotMatch(source, /\bALLOWED_REQUEST_HEADERS\b/, 'server.ts must not duplicate ALLOWED_REQUEST_HEADERS');
+    assert.doesNotMatch(source, /'Access-Control-Allow-Headers'/, 'server.ts must not inline Access-Control-Allow-Headers');
+    assert.doesNotMatch(source, /'Access-Control-Allow-Origin'/, 'server.ts must not inline Access-Control-Allow-Origin');
   });
 
-  test('server.ts never reflects wildcard origins into credentialed CORS', async () => {
+  test('server.ts passes ALLOWED_ORIGINS into corsHeaders for preflight and error replies', async () => {
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');
     const source = readFileSync(join(import.meta.dirname, '..', '..', '..', 'server.ts'), 'utf8');
-    const resolveOriginBlock = source.match(
-      /function resolveOrigin\([\s\S]*?\n\}/,
+
+    assert.match(source, /res\.writeHead\(204,\s*corsHeaders\(req,\s*ALLOWED_ORIGINS\)\)/);
+    assert.match(source, /res\.writeHead\(401,\s*corsHeaders\(req,\s*ALLOWED_ORIGINS,/);
+    assert.match(source, /res\.writeHead\(429,\s*corsHeaders\(req,\s*ALLOWED_ORIGINS,/);
+    assert.match(source, /res\.writeHead\(known \? err\.status : 500,\s*corsHeaders\(req,\s*ALLOWED_ORIGINS,/);
+  });
+
+  test('the shared CORS helper binds BRAND_SESSION_HEADER and never reflects wildcard origins', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const corsSource = readFileSync(join(import.meta.dirname, '..', 'cors.ts'), 'utf8');
+
+    assert.match(corsSource, /BRAND_SESSION_HEADER/, 'cors.ts must derive the session header from BRAND_SESSION_HEADER');
+    const resolveOriginBlock = corsSource.match(
+      /export function resolveOrigin\([\s\S]*?\n\}/,
     )?.[0];
-    assert.ok(resolveOriginBlock, 'server.ts must keep an explicit origin resolver');
+    assert.ok(resolveOriginBlock, 'cors.ts must keep an explicit origin resolver');
     assert.doesNotMatch(resolveOriginBlock, /includes\(['"]\*['"]\)/);
     assert.doesNotMatch(resolveOriginBlock, /return origin/);
-  });
 
-  test('the server and the common helper advertise the same list', async () => {
-    const { readFileSync } = await import('node:fs');
-    const { join } = await import('node:path');
-    const source = readFileSync(join(import.meta.dirname, '..', '..', '..', 'server.ts'), 'utf8');
-
-    const fromServer = advertisedAllowHeaders(source)
-      .split(',').map((name) => name.trim().toLowerCase()).sort();
-    const fromHelper = allowedHeaderNames(corsHeaders(preflight({ origin: ORIGIN }), [ORIGIN])).sort();
-
-    assert.deepEqual(fromServer, fromHelper, 'a browser cannot tell the two paths apart; neither may drift');
+    const headers = corsHeaders(preflight({ origin: ORIGIN }), [ORIGIN]);
+    assert.ok(
+      allowedHeaderNames(headers).includes(BRAND_SESSION_HEADER.toLowerCase()),
+      `preflight must allow ${BRAND_SESSION_HEADER}`,
+    );
+    assert.doesNotMatch(String(headers['Access-Control-Allow-Headers']), /\*/);
   });
 });

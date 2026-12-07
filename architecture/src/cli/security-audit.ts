@@ -3,15 +3,20 @@ import { readFileSync, existsSync, statSync, readdirSync } from 'fs';
 import { join, relative, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
+import { BARE_SECRET_DEFINITIONS } from '../lib/security/redaction.js';
 
 const __filename = fileURLToPath(import.meta.url);
-const REPO_ROOT = process.env.NOUS_ROOT && process.env.NOUS_ROOT.length > 0
-  ? process.env.NOUS_ROOT
-  : join(__filename, '..', '..', '..', '..');
+const DEFAULT_REPO_ROOT = join(__filename, '..', '..', '..', '..');
+
+function resolveRepoRoot(rootOverride?: string): string {
+  if (rootOverride && rootOverride.length > 0) return rootOverride;
+  if (process.env.NOUS_ROOT && process.env.NOUS_ROOT.length > 0) return process.env.NOUS_ROOT;
+  return DEFAULT_REPO_ROOT;
+}
 
 type Severity = 'high' | 'medium' | 'low';
 
-interface Finding {
+export interface Finding {
   id: string;
   severity: Severity;
   message: string;
@@ -19,29 +24,96 @@ interface Finding {
   line?: number;
 }
 
-const SECRET_PATTERNS: Array<{ id: string; regex: RegExp; severity: Severity; message: string }> = [
-  { id: 'OPENAI_KEY', regex: /\bsk-[A-Za-z0-9]{20,}\b/, severity: 'high', message: 'literal OpenAI-style key (sk-...)' },
-  { id: 'GENERIC_AWS_KEY', regex: /\bAKIA[0-9A-Z]{16}\b/, severity: 'high', message: 'AWS access key id literal' },
-  { id: 'GENERIC_PRIVATE_KEY', regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/, severity: 'high', message: 'private key block' },
-  { id: 'TELEGRAM_BOT_TOKEN', regex: /\b\d{6,12}:[A-Za-z0-9_-]{30,}\b/, severity: 'high', message: 'Telegram bot token literal' },
-];
+export interface SecretPattern {
+  readonly id: string;
+  readonly regex: RegExp;
+  readonly severity: Severity;
+  readonly message: string;
+}
 
-const TRACKED_TEXT_EXTENSIONS = new Set(['.ts', '.js', '.cjs', '.mjs', '.json', '.yaml', '.yml', '.md', '.bat', '.ps1', '.sh', '.ini', '.env', '.example', '.cfg', '.conf']);
+export const SECRET_PATTERNS: ReadonlyArray<Readonly<SecretPattern>> = Object.freeze(
+  BARE_SECRET_DEFINITIONS.map((def) =>
+    Object.freeze({
+      id: def.id,
+      regex: def.regex,
+      severity: 'high' as const,
+      message: def.message,
+    }),
+  ),
+);
 
-const SKIP_DIRS = new Set(['node_modules', '.git', 'archive', 'data', 'backups', 'dist', 'build', '.n8n']);
+const SCAN_SECRET_PATTERNS = SECRET_PATTERNS.map((pattern) => ({
+  ...pattern,
+  globalRegex: new RegExp(
+    pattern.regex.source,
+    pattern.regex.flags.includes('g') ? pattern.regex.flags : `${pattern.regex.flags}g`,
+  ),
+}));
+
+export const TRACKED_TEXT_EXTENSIONS = new Set([
+  '.ts', '.js', '.cjs', '.mjs', '.json', '.yaml', '.yml', '.md',
+  '.bat', '.ps1', '.sh', '.ini', '.env', '.example', '.cfg', '.conf',
+  '.rs', '.toml',
+]);
+
+export const SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'archive',
+  'data',
+  'backups',
+  'dist',
+  'build',
+  '.n8n',
+  '.nous',
+  '.plan',
+  '.review-scratch',
+  '.vite',
+  '.graphify',
+  '.ruff_cache',
+  '.mypy_cache',
+  '.pytest_cache',
+]);
+
+const SKIP_RELATIVE_DIRS = new Set([
+  'src-tauri/target',
+  '.claude/worktrees',
+]);
+
+const TEST_PLACEHOLDER_RE =
+  /MIIabc123|REDACTED|abcdef0123456789|abcdefghijklmnop|1234567890abcdef|1234567890123456|abc123def456|synthetic|testonly|sentinel|should-(?:not-appear|never-surface|strip|be-stripped)|never-surface|not-for-durable-storage|fake|placeholder|example/i;
+
+const TEST_DB_URL_DUMMY_PASSWORD_RE =
+  /^(?:p|pw|y|pass|password|<password>|secret|s3cretpass|supersecretpw|tok3n|hunter2|nous_acceptance_password|\$\{[^}]+\})$/i;
+
+const DOC_DB_URL_PLACEHOLDER_RE =
+  /^(?:password|<password>|\$\{[^}]+\})$/i;
+
+const ACCEPTANCE_LOOPBACK_DB_URL =
+  'postgresql://nous_acceptance:nous_acceptance_password@127.0.0.1:55433/nous_acceptance';
 
 function shouldSkipDir(name: string): boolean {
   return SKIP_DIRS.has(name) || name.startsWith('.cache');
 }
 
-function listFiles(dir: string): string[] {
+function listFiles(dir: string, repoRoot: string): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name.startsWith('.') && entry.name !== '.env.example' && entry.name !== '.gitignore') continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       if (shouldSkipDir(entry.name)) continue;
-      out.push(...listFiles(full));
+      const relDir = relative(repoRoot, full).split(sep).join('/');
+      if (SKIP_RELATIVE_DIRS.has(relDir)) continue;
+      out.push(...listFiles(full, repoRoot));
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    if (entry.name === '.git' || entry.name.startsWith('.cache')) continue;
+    if (
+      (entry.name === '.env' || entry.name.startsWith('.env.'))
+      && entry.name !== '.env.example'
+      && !isTrackedByGit(full, repoRoot)
+    ) {
       continue;
     }
     const ext = entry.name.includes('.') ? entry.name.slice(entry.name.lastIndexOf('.')) : '';
@@ -52,40 +124,232 @@ function listFiles(dir: string): string[] {
   return out;
 }
 
-function isTrackedByGit(file: string): boolean {
+function isTrackedByGit(file: string, repoRoot: string): boolean {
   try {
-    execFileSync('git', ['ls-files', '--error-unmatch', file], { cwd: REPO_ROOT, stdio: ['ignore', 'ignore', 'ignore'] });
+    execFileSync('git', ['ls-files', '--error-unmatch', file], { cwd: repoRoot, stdio: ['ignore', 'ignore', 'ignore'] });
     return true;
   } catch {
     return false;
   }
 }
 
-function scanSecrets(files: string[]): Finding[] {
+interface RustLexState {
+  blockCommentDepth: number;
+  rawStringHashes: number | null;
+}
+
+function countRustBraces(line: string, state: RustLexState): { opens: number; closes: number } {
+  let opens = 0;
+  let closes = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    if (state.rawStringHashes !== null) {
+      const closing = `"${'#'.repeat(state.rawStringHashes)}`;
+      const endIdx = line.indexOf(closing, i);
+      if (endIdx < 0) break;
+      state.rawStringHashes = null;
+      i = endIdx + closing.length - 1;
+      continue;
+    }
+    const ch = line[i];
+    const next = line[i + 1];
+    if (state.blockCommentDepth > 0) {
+      if (ch === '/' && next === '*') {
+        state.blockCommentDepth += 1;
+        i += 1;
+      } else if (ch === '*' && next === '/') {
+        state.blockCommentDepth -= 1;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') break;
+    if (ch === '/' && next === '*') {
+      state.blockCommentDepth += 1;
+      i += 1;
+      continue;
+    }
+    const rawPrefixAllowed =
+      i === 0
+      || !/[A-Za-z0-9_]/.test(line[i - 1]!)
+      || (line[i - 1] === 'b' && (i === 1 || !/[A-Za-z0-9_]/.test(line[i - 2]!)));
+    if (ch === 'r' && rawPrefixAllowed) {
+      let hashes = 0;
+      let j = i + 1;
+      while (j < line.length && line[j] === '#') {
+        hashes += 1;
+        j += 1;
+      }
+      if (j < line.length && line[j] === '"') {
+        const closing = `"${'#'.repeat(hashes)}`;
+        const endIdx = line.indexOf(closing, j + 1);
+        if (endIdx >= 0) {
+          i = endIdx + closing.length - 1;
+          continue;
+        }
+        state.rawStringHashes = hashes;
+        break;
+      }
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < line.length) {
+        if (line[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (line[i] === '"') break;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      if (next === '\\' && line[i + 3] === "'") {
+        i += 3;
+        continue;
+      }
+      if (line[i + 2] === "'") {
+        i += 2;
+        continue;
+      }
+    }
+    if (ch === '{') opens += 1;
+    else if (ch === '}') closes += 1;
+  }
+  return { opens, closes };
+}
+
+function computeRustCfgTestLines(lines: string[]): boolean[] {
+  const result = new Array<boolean>(lines.length).fill(false);
+  const lexState: RustLexState = { blockCommentDepth: 0, rawStringHashes: null };
+  let pendingCfgTest = false;
+  let cfgTestDepth = 0;
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx]!;
+    const braces = countRustBraces(line, lexState);
+    if (cfgTestDepth > 0) {
+      result[idx] = true;
+      cfgTestDepth = Math.max(0, cfgTestDepth + braces.opens - braces.closes);
+      continue;
+    }
+    if (/^\s*#\[cfg\(test\)\]\s*$/.test(line)) {
+      pendingCfgTest = true;
+      continue;
+    }
+    if (pendingCfgTest) {
+      if (/^\s*(?:\/\/.*)?$/.test(line) || /^\s*#\[/.test(line)) {
+        continue;
+      }
+      if (/^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{/.test(line)) {
+        pendingCfgTest = false;
+        result[idx] = true;
+        cfgTestDepth = Math.max(0, braces.opens - braces.closes);
+        continue;
+      }
+      pendingCfgTest = false;
+    }
+  }
+  return result;
+}
+
+function extractDbUrlPassword(matchText: string): string | null {
+  const schemeEnd = matchText.indexOf('://');
+  if (schemeEnd < 0 || !matchText.endsWith('@')) return null;
+  const userPass = matchText.slice(schemeEnd + 3, -1);
+  const colonIdx = userPass.indexOf(':');
+  if (colonIdx < 0) return null;
+  return userPass.slice(colonIdx + 1);
+}
+
+function scanSecrets(files: string[], repoRoot: string): Finding[] {
   const findings: Finding[] = [];
   for (const file of files) {
+    const rel = relative(repoRoot, file).split(sep).join('/');
+    if (rel.endsWith('.env.example')) continue;
+    if (rel === 'architecture/src/cli/security-audit.ts') continue;
+
     let content: string;
     try { content = readFileSync(file, 'utf8'); } catch { continue; }
-    const rel = relative(REPO_ROOT, file).split(sep).join('/');
     const lines = content.split(/\r?\n/);
-    for (const pattern of SECRET_PATTERNS) {
-      lines.forEach((line, idx) => {
-        if (!pattern.regex.test(line)) return;
-        if (rel.endsWith('.env.example')) return;
-        if (rel === 'docs/audits/AUDIT_NOUS_2026-06-08_21-11.md' && pattern.id === 'OPENAI_KEY') return;
-        if (rel.startsWith('architecture/src/cli/security-audit.ts')) return;
-        if (rel.includes('/__tests__/') && /MIIabc123|REDACTED|abcdef0123456789xyz|fake|placeholder|example/i.test(line)) return;
-        if (rel.startsWith('docs/') && line.includes('sk-d855') === false && pattern.id === 'OPENAI_KEY' && /example|placeholder|fake/i.test(line)) return;
-        findings.push({ id: pattern.id, severity: pattern.severity, message: `${pattern.message} in tracked file`, file: rel, line: idx + 1 });
-      });
+    const isRustFile = rel.endsWith('.rs');
+    const isRustIntegrationTest = isRustFile && (rel.includes('/tests/') || rel.startsWith('tests/'));
+    const rustCfgTestLines = isRustFile && !isRustIntegrationTest ? computeRustCfgTestLines(lines) : null;
+    const isTsTestFile = rel.includes('/__tests__/') || rel.startsWith('__tests__/');
+
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const line = lines[idx]!;
+      const isTestContext = isTsTestFile || isRustIntegrationTest || Boolean(rustCfgTestLines?.[idx]);
+      const reportedSpans: Array<{ start: number; end: number }> = [];
+
+      for (const pattern of SCAN_SECRET_PATTERNS) {
+        for (const match of line.matchAll(pattern.globalRegex)) {
+          const matched = match[0];
+          const start = match.index ?? 0;
+          const end = start + matched.length;
+
+          if (
+            rel === 'docs/audits/AUDIT_NOUS_2026-06-08_21-11.md'
+            && (pattern.id === 'OPENAI_KEY' || pattern.id === 'OPENAI_ANTHROPIC_KEY')
+          ) {
+            continue;
+          }
+          if (
+            rel.startsWith('docs/')
+            && !line.includes('sk-d855')
+            && (pattern.id === 'OPENAI_KEY' || pattern.id === 'OPENAI_ANTHROPIC_KEY')
+            && /example|placeholder|fake/i.test(line)
+          ) {
+            continue;
+          }
+          if (pattern.id === 'CREDENTIAL_DB_URL') {
+            if (
+              (rel === 'README.md' || rel.startsWith('docs/') || rel.startsWith('scripts/acceptance/'))
+              && line.slice(start).startsWith(ACCEPTANCE_LOOPBACK_DB_URL)
+            ) {
+              continue;
+            }
+            if (rel === 'README.md' || rel.startsWith('docs/')) {
+              const docPw = extractDbUrlPassword(matched);
+              if (docPw !== null && DOC_DB_URL_PLACEHOLDER_RE.test(docPw)) continue;
+            }
+          }
+          if (isTestContext) {
+            if (pattern.id === 'GENERIC_PRIVATE_KEY') {
+              if (TEST_PLACEHOLDER_RE.test(line)) continue;
+            } else if (pattern.id === 'CREDENTIAL_DB_URL') {
+              const testPw = extractDbUrlPassword(matched);
+              if (
+                TEST_PLACEHOLDER_RE.test(matched)
+                || (testPw !== null && TEST_DB_URL_DUMMY_PASSWORD_RE.test(testPw))
+              ) {
+                continue;
+              }
+            } else if (TEST_PLACEHOLDER_RE.test(matched)) {
+              continue;
+            }
+          }
+
+          if (reportedSpans.some((span) => span.start <= start && end <= span.end)) {
+            continue;
+          }
+          reportedSpans.push({ start, end });
+          findings.push({
+            id: pattern.id,
+            severity: pattern.severity,
+            message: `${pattern.message} in tracked file`,
+            file: rel,
+            line: idx + 1,
+          });
+        }
+      }
     }
   }
   return findings;
 }
 
-function checkGitIgnore(): Finding[] {
+function checkGitIgnore(repoRoot: string): Finding[] {
   const findings: Finding[] = [];
-  const ignorePath = join(REPO_ROOT, '.gitignore');
+  const ignorePath = join(repoRoot, '.gitignore');
   if (!existsSync(ignorePath)) {
     findings.push({ id: 'GITIGNORE_MISSING', severity: 'high', message: '.gitignore is missing' });
     return findings;
@@ -103,14 +367,14 @@ function checkGitIgnore(): Finding[] {
   return findings;
 }
 
-function checkEnvFiles(): Finding[] {
+function checkEnvFiles(repoRoot: string): Finding[] {
   const findings: Finding[] = [];
-  const envPath = join(REPO_ROOT, '.env');
+  const envPath = join(repoRoot, '.env');
   if (!existsSync(envPath)) {
     findings.push({ id: 'ENV_MISSING', severity: 'medium', message: '.env not found at repo root; copy .env.example then fill values' });
     return findings;
   }
-  if (isTrackedByGit(envPath)) {
+  if (isTrackedByGit(envPath, repoRoot)) {
     findings.push({ id: 'ENV_TRACKED_BY_GIT', severity: 'high', message: '.env is tracked by git; remove and add to .gitignore', file: '.env' });
   }
   const content = readFileSync(envPath, 'utf8');
@@ -159,9 +423,9 @@ function checkNousConfig(): Finding[] {
   return findings;
 }
 
-function checkBackupFreshness(): Finding[] {
+function checkBackupFreshness(repoRoot: string): Finding[] {
   const findings: Finding[] = [];
-  const dir = join(REPO_ROOT, 'backups', 'postgresql');
+  const dir = join(repoRoot, 'backups', 'postgresql');
   if (!existsSync(dir)) {
     findings.push({ id: 'BACKUP_DIR_MISSING', severity: 'low', message: 'backups/postgresql/ not created yet; run scripts/db-backup.ps1' });
     return findings;
@@ -199,14 +463,15 @@ export interface SecurityAuditResult {
   ok: boolean;
 }
 
-export function runSecurityAudit(): SecurityAuditResult {
-  const files = listFiles(REPO_ROOT);
+export function runSecurityAudit(rootOverride?: string): SecurityAuditResult {
+  const repoRoot = resolveRepoRoot(rootOverride);
+  const files = listFiles(repoRoot, repoRoot);
   const findings: Finding[] = [];
-  findings.push(...scanSecrets(files));
-  findings.push(...checkGitIgnore());
-  findings.push(...checkEnvFiles());
+  findings.push(...scanSecrets(files, repoRoot));
+  findings.push(...checkGitIgnore(repoRoot));
+  findings.push(...checkEnvFiles(repoRoot));
   findings.push(...checkNousConfig());
-  findings.push(...checkBackupFreshness());
+  findings.push(...checkBackupFreshness(repoRoot));
   const summary = summarise(findings);
   return { findings, summary, ok: summary.high === 0 };
 }

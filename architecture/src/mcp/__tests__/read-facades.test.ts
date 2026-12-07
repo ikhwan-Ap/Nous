@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -253,5 +254,149 @@ test('read facades reject unknown modes', () => {
       () => entry.create(ctx)({ mode: 'unknown' }),
       /mode must be one of/,
     );
+  }
+});
+
+test('repo facade blocks secret symlinks on read_file and returns 0 hits in search', () => {
+  const root = mkdtempSync(join(tmpdir(), 'repo-facade-secret-symlink-'));
+  const repo = join(root, 'repo');
+  try {
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    execFileSync('git', ['init', '--quiet'], { cwd: repo });
+    const marker = 'FACADE_SYMLINK_SECRET_TOKEN_XYZ';
+    writeFileSync(join(repo, '.env'), `API_KEY=${marker}\n`, 'utf8');
+    writeFileSync(join(repo, 'docs', 'note.txt'), 'placeholder\n', 'utf8');
+    execFileSync('git', ['add', '--', 'docs/note.txt'], { cwd: repo, stdio: 'ignore' });
+    unlinkSync(join(repo, 'docs', 'note.txt'));
+    symlinkSync('../.env', join(repo, 'docs', 'note.txt'));
+
+    const handler = createRepoHandler({
+      ...fakeContext(),
+      monorepoRoot: repo,
+      projectSlug: 'nous',
+    });
+
+    assert.deepEqual(
+      handler({ mode: 'read_file', path: 'docs/note.txt' }),
+      {
+        projectSlug: 'nous',
+        path: 'docs/note.txt',
+        blocked: true,
+        reason: 'blocked_secret_path',
+        content: null,
+      },
+    );
+
+    const searchRes = handler({ mode: 'search', query: marker }) as {
+      hits: unknown[];
+      total: number;
+    };
+    assert.deepEqual(searchRes.hits, []);
+    assert.equal(searchRes.total, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('repo, evidence, and memory facades reject cross-project projectSlug with project_scope_mismatch', () => {
+  const root = mkdtempSync(join(tmpdir(), 'facade-scope-lock-'));
+  try {
+    const nousRoot = join(root, 'nous');
+    const activeRepo = join(root, 'active-repo');
+    const otherRepo = join(nousRoot, 'projects', 'other-project');
+    mkdirSync(activeRepo, { recursive: true });
+    mkdirSync(otherRepo, { recursive: true });
+    writeFileSync(join(otherRepo, 'secret.txt'), 'other project file\n', 'utf8');
+
+    const ctx: McpHandlerContext = {
+      ...fakeContext(),
+      nousRoot,
+      monorepoRoot: activeRepo,
+      projectSlug: 'active-project',
+    };
+
+    const repo = createRepoHandler(ctx);
+    for (const args of [
+      { mode: 'status', projectSlug: 'other-project' },
+      { mode: 'diff_stat', projectSlug: 'other-project' },
+      { mode: 'diff_files', projectSlug: 'other-project' },
+      { mode: 'diff_hunks', projectSlug: 'other-project' },
+      { mode: 'show_commit', projectSlug: 'other-project', hash: 'abcdef1' },
+      { mode: 'recent_commits', projectSlug: 'other-project' },
+      { mode: 'read_file', projectSlug: 'other-project', path: 'README.md' },
+      { mode: 'search', projectSlug: 'other-project', query: 'foo' },
+    ]) {
+      assert.throws(() => repo(args), /project_scope_mismatch/, `repo.${args.mode}`);
+    }
+
+    const evidence = createEvidenceHandler(ctx);
+    assert.throws(
+      () => evidence({ mode: 'inspect', projectSlug: 'other-project' }),
+      /project_scope_mismatch/,
+    );
+    assert.throws(
+      () => evidence({ mode: 'promote', projectSlug: 'other-project', caseId: 'c1' }),
+      /project_scope_mismatch/,
+    );
+
+    const memory = createMemoryHandler(ctx);
+    assert.throws(
+      () => memory({ mode: 'recall', projectSlug: 'other-project', query: 'x' }),
+      /project_scope_mismatch/,
+    );
+    assert.throws(
+      () => memory({ mode: 'status', projectSlug: 'other-project' }),
+      /project_scope_mismatch/,
+    );
+    assert.throws(
+      () => memory({ mode: 'checkpoint', projectSlug: 'other-project', content: 'x' }),
+      /project_scope_mismatch/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('workspace.ensure rejects mismatched slug or sourceRoot and permits matching scope', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-ensure-scope-'));
+  try {
+    const nousRoot = join(root, 'nous');
+    const activeRepo = join(root, 'active-repo');
+    const otherRepo = join(root, 'other-repo');
+    mkdirSync(nousRoot, { recursive: true });
+    mkdirSync(activeRepo, { recursive: true });
+    mkdirSync(otherRepo, { recursive: true });
+
+    const ctx: McpHandlerContext = {
+      ...fakeContext(),
+      nousRoot,
+      monorepoRoot: activeRepo,
+      projectSlug: 'active-project',
+    };
+    const workspace = createWorkspaceHandler(ctx);
+
+    assert.throws(
+      () => workspace({ mode: 'ensure', slug: 'other-project' }),
+      /project_scope_mismatch/,
+    );
+    assert.equal(existsSync(join(nousRoot, 'projects', 'other-project')), false);
+
+    assert.throws(
+      () => workspace({ mode: 'ensure', slug: 'active-project', sourceRoot: otherRepo }),
+      /project_scope_mismatch/,
+    );
+    assert.equal(existsSync(join(nousRoot, 'projects', 'active-project')), false);
+
+    // Matching slug and sourceRoot succeeds.
+    const ensured = await workspace({
+      mode: 'ensure',
+      slug: 'active-project',
+      sourceRoot: activeRepo,
+    }) as { ok: boolean; slug: string };
+    assert.equal(ensured.ok, true);
+    assert.equal(ensured.slug, 'active-project');
+    assert.equal(existsSync(join(nousRoot, 'projects', 'active-project', 'nous-workspace', 'README.md')), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

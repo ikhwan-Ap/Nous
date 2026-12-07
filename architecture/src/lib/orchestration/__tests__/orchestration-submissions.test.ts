@@ -531,7 +531,7 @@ test('registration validates receipt then atomically supersedes the active run',
   });
   assert.deepEqual(calls.map(({ sql }) => sql.trim().split(/\s+/).slice(0, 3).join(' ')), [
     'BEGIN',
-    'SELECT pg_advisory_xact_lock(hashtext(\'nous:orchestration-submissions:v1\'))',
+    "SELECT pg_advisory_xact_lock(hashtext('nous:orchestration-submissions:v1'), hashtext($1))",
     'SELECT plan_version, plan_digest,',
     'SELECT COALESCE(MAX(generation), 0)',
     'UPDATE orchestration_submissions SET',
@@ -543,6 +543,7 @@ test('registration validates receipt then atomically supersedes the active run',
     'INSERT INTO nous_events',
     'COMMIT',
   ]);
+  assert.deepEqual(calls[1].params, ['nous']);
   const insert = calls.find(({ sql }) => sql.includes('INSERT INTO orchestration_submissions'));
   assert.ok(insert);
   assert.equal(JSON.stringify(insert.params).includes('Implement the bounded task.'), false);
@@ -1357,4 +1358,326 @@ test('registered authority drives submit_result without persisting host prompts'
   assert.equal(JSON.stringify(row).includes('private dispatch prompt'), false);
   assert.equal(JSON.stringify(events).includes('private dispatch prompt'), false);
   assert.equal(persistedSql.join('\n').includes('private dispatch prompt'), false);
+});
+
+const EXPECTED_PROJECT_LOCK_SQL =
+  "SELECT pg_advisory_xact_lock(hashtext('nous:orchestration-submissions:v1'), hashtext($1))";
+
+test('REL-04: all three advisory-lock paths use 2-arg project-scoped pg_advisory_xact_lock', async () => {
+  const source = readFileSync(
+    new URL('../../persistence/orchestration-submissions.ts', import.meta.url),
+    'utf8',
+  );
+  // No 1-arg global advisory lock may remain anywhere in orchestration-submissions.ts.
+  assert.doesNotMatch(
+    source,
+    /pg_advisory_xact_lock\(\s*hashtext\([^)]+\)\s*\)/,
+    'global 1-arg pg_advisory_xact_lock must be replaced with 2-arg project-scoped lock',
+  );
+  assert.ok(
+    source.includes(EXPECTED_PROJECT_LOCK_SQL),
+    'orchestration-submissions.ts must declare the 2-arg project-scoped advisory lock SQL',
+  );
+
+  // 1. withCoordinatorLease (acquire, renew, release)
+  const leaseLocks: Array<{ sql: string; params?: unknown[] }> = [];
+  const leaseClient = {
+    async query(sql: string, params?: unknown[]) {
+      if (sql.includes('pg_advisory_xact_lock')) leaseLocks.push({ sql: sql.trim(), params });
+      if (sql.includes('FOR UPDATE')) {
+        return {
+          rows: [{
+            project_id: 'proj-lease',
+            plan_id: 'plan-1',
+            run_id: 'run-1',
+            generation: 1,
+            lease_holder_id: 'coordinator-a',
+            lease_epoch: 1,
+            lease_expires_at: '2026-08-16T12:05:00.000Z',
+            lease_live: true,
+          }],
+        };
+      }
+      if (sql.includes('UPDATE orchestration_submissions')) {
+        return {
+          rows: [{
+            lease_holder_id: 'coordinator-a',
+            lease_epoch: 1,
+            lease_expires_at: '2026-08-16T12:10:00.000Z',
+          }],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+  const acquireRes = await acquireCoordinatorLease({
+    projectId: 'proj-lease', planId: 'plan-1', runId: 'run-1', generation: 1,
+    holderId: 'coordinator-a', ttlMs: 60_000,
+  }, { client: leaseClient });
+  const renewRes = await renewCoordinatorLease({
+    projectId: 'proj-lease', planId: 'plan-1', runId: 'run-1', generation: 1,
+    holderId: 'coordinator-a', leaseEpoch: 1, ttlMs: 60_000,
+  }, { client: leaseClient });
+  const releaseRes = await releaseCoordinatorLease({
+    projectId: 'proj-lease', planId: 'plan-1', runId: 'run-1', generation: 1,
+    holderId: 'coordinator-a', leaseEpoch: 1,
+  }, { client: leaseClient });
+  assert.equal(acquireRes.ok, true);
+  assert.equal(renewRes.ok, true);
+  assert.equal(releaseRes.ok, true);
+  assert.equal(leaseLocks.length, 3);
+  for (const call of leaseLocks) {
+    assert.equal(call.sql, EXPECTED_PROJECT_LOCK_SQL);
+    assert.deepEqual(call.params, ['proj-lease']);
+  }
+
+  // 2. registerActiveSubmission
+  const regLocks: Array<{ sql: string; params?: unknown[] }> = [];
+  const regRes = await registerActiveSubmission({
+    projectId: 'proj-register',
+    runId: 'run-1',
+    plan: plan(),
+    receipt: receipt(),
+    coordinatorHolderId: 'coordinator-a',
+    leaseTtlMs: 300_000,
+  }, {
+    client: {
+      async query(sql: string, params?: unknown[]) {
+        if (sql.includes('pg_advisory_xact_lock')) regLocks.push({ sql: sql.trim(), params });
+        if (sql.includes('WHERE project_id = $1 AND plan_id = $2 AND run_id = $3')) return { rows: [] };
+        if (sql.includes('COALESCE(MAX(generation), 0) + 1')) return { rows: [{ generation: 1 }] };
+        if (sql.includes('INSERT INTO orchestration_submissions')) {
+          return { rows: [{ lease_epoch: 1, lease_expires_at: '2026-08-16T12:05:00.000Z' }] };
+        }
+        if (sql.includes('INSERT INTO nous_events')) return { rows: [{ id: '1' }] };
+        return { rows: [] };
+      },
+    },
+  });
+  assert.equal(regRes.ok, true);
+  assert.deepEqual(regLocks, [{ sql: EXPECTED_PROJECT_LOCK_SQL, params: ['proj-register'] }]);
+
+  // 3. createAppendSubmissionEventsAtomically
+  const appendLocks: Array<{ sql: string; params?: unknown[] }> = [];
+  const append = createAppendSubmissionEventsAtomically({
+    client: {
+      async query(sql: string, params?: unknown[]) {
+        if (sql.includes('pg_advisory_xact_lock')) appendLocks.push({ sql: sql.trim(), params });
+        if (sql.includes("status = 'active'") && sql.includes('FOR UPDATE')) {
+          return {
+            rows: [{
+              project_id: 'proj-append', plan_id: 'plan-1', plan_version: 'v1',
+              run_id: 'run-1', generation: 1, lease_epoch: 1, lease_live: true,
+            }],
+          };
+        }
+        if (sql.includes('FROM orchestration_executions')) {
+          return {
+            rows: [{
+              task_id: 'task-1', capsule_id: 'capsule-task-1', capsule_digest: 'a'.repeat(64),
+              capsule_generation: 1, dependency_digest: 'b'.repeat(64),
+            }],
+          };
+        }
+        if (sql.includes('INSERT INTO nous_events')) return { rows: [{ id: '1' }] };
+        return { rows: [] };
+      },
+    },
+  });
+  const appendRes = await append({
+    projectId: 'proj-append',
+    planId: 'plan-1',
+    planVersion: 'v1',
+    runId: 'run-1',
+    generation: 1,
+    leaseEpoch: 1,
+    taskContexts: [taskContext('task-1')],
+    events: [{ ...lifecycleEvent('task-1'), projectId: 'proj-append' }],
+  });
+  assert.equal(appendRes.ok, true);
+  assert.deepEqual(appendLocks, [{ sql: EXPECTED_PROJECT_LOCK_SQL, params: ['proj-append'] }]);
+});
+
+test('REL-04: unrelated projects do not serialize on the same advisory lock while same-project transactions do', async () => {
+  // Simulates PostgreSQL 2-arg pg_advisory_xact_lock(key1, key2):
+  // distinct (namespace, projectId) pairs run concurrently without blocking;
+  // identical pairs serialize until COMMIT/ROLLBACK.
+  const heldLocks = new Map<string, Array<() => void>>();
+
+  const acquireLock = async (lockKey: string): Promise<void> => {
+    const waiters = heldLocks.get(lockKey);
+    if (!waiters) {
+      heldLocks.set(lockKey, []);
+      return;
+    }
+    await new Promise<void>((resolve) => waiters.push(resolve));
+  };
+
+  const releaseLock = (lockKey: string): void => {
+    const waiters = heldLocks.get(lockKey);
+    if (!waiters) return;
+    const next = waiters.shift();
+    if (next) next();
+    else heldLocks.delete(lockKey);
+  };
+
+  const makeLockingClient = (
+    projectId: string,
+    opts: { onSelect?: () => Promise<void> } = {},
+  ) => {
+    let heldKey: string | null = null;
+    return {
+      async query(sql: string, params: unknown[] = []) {
+        const trimmed = sql.trim();
+        if (trimmed === EXPECTED_PROJECT_LOCK_SQL) {
+          assert.equal(params.length, 1);
+          const key = `nous:orchestration-submissions:v1::${String(params[0])}`;
+          await acquireLock(key);
+          heldKey = key;
+          return { rows: [] };
+        }
+        if (trimmed === 'COMMIT' || trimmed === 'ROLLBACK') {
+          if (heldKey) {
+            const key = heldKey;
+            heldKey = null;
+            releaseLock(key);
+          }
+          return { rows: [] };
+        }
+        if (sql.includes('FROM orchestration_executions')) {
+          return {
+            rows: [{
+              task_id: 'task-1', capsule_id: 'capsule-task-1', capsule_digest: 'a'.repeat(64),
+              capsule_generation: 1, dependency_digest: 'b'.repeat(64),
+            }],
+          };
+        }
+        if (sql.includes('WHERE project_id = $1 AND plan_id = $2 AND run_id = $3')) {
+          return { rows: [] };
+        }
+        if (sql.includes('COALESCE(MAX(generation), 0) + 1')) {
+          return { rows: [{ generation: 1 }] };
+        }
+        if (sql.includes('INSERT INTO orchestration_submissions')) {
+          return { rows: [{ lease_epoch: 1, lease_expires_at: '2026-08-16T12:05:00.000Z' }] };
+        }
+        if (sql.includes('FOR UPDATE')) {
+          if (opts.onSelect) await opts.onSelect();
+          return {
+            rows: [{
+              project_id: projectId,
+              plan_id: 'plan-1',
+              plan_version: 'v1',
+              run_id: 'run-1',
+              generation: 1,
+              lease_holder_id: 'coordinator-a',
+              lease_epoch: 1,
+              lease_expires_at: '2026-08-16T12:05:00.000Z',
+              lease_live: true,
+            }],
+          };
+        }
+        if (sql.includes('UPDATE orchestration_submissions')) {
+          return {
+            rows: [{
+              lease_holder_id: 'coordinator-a',
+              lease_epoch: 1,
+              lease_expires_at: '2026-08-16T12:10:00.000Z',
+            }],
+          };
+        }
+        if (sql.includes('INSERT INTO nous_events')) return { rows: [{ id: '1' }] };
+        return { rows: [] };
+      },
+    };
+  };
+
+  let alphaInsideTx!: () => void;
+  const alphaInsideTxPromise = new Promise<void>((resolve) => { alphaInsideTx = resolve; });
+  let releaseAlphaTx!: () => void;
+  const releaseAlphaTxPromise = new Promise<void>((resolve) => { releaseAlphaTx = resolve; });
+
+  // Hold project-alpha's transaction open while holding its project advisory lock.
+  const alphaTx1 = renewCoordinatorLease({
+    projectId: 'project-alpha',
+    planId: 'plan-1',
+    runId: 'run-1',
+    generation: 1,
+    holderId: 'coordinator-a',
+    leaseEpoch: 1,
+    ttlMs: 60_000,
+  }, {
+    client: makeLockingClient('project-alpha', {
+      onSelect: async () => {
+        alphaInsideTx();
+        await releaseAlphaTxPromise;
+      },
+    }),
+  });
+
+  await alphaInsideTxPromise;
+
+  // A second transaction on the SAME project (project-alpha) must wait on alpha's lock.
+  let alphaTx2EnteredSelect = false;
+  const alphaTx2 = renewCoordinatorLease({
+    projectId: 'project-alpha',
+    planId: 'plan-1',
+    runId: 'run-1',
+    generation: 1,
+    holderId: 'coordinator-a',
+    leaseEpoch: 1,
+    ttlMs: 60_000,
+  }, {
+    client: makeLockingClient('project-alpha', {
+      onSelect: async () => {
+        alphaTx2EnteredSelect = true;
+      },
+    }),
+  });
+
+  // Unrelated project-beta must complete registration, lease renew, and atomic
+  // event append IMMEDIATELY without blocking on project-alpha's open transaction.
+  const betaRegister = await registerActiveSubmission({
+    projectId: 'project-beta',
+    runId: 'run-1',
+    plan: plan(),
+    receipt: receipt(),
+    coordinatorHolderId: 'coordinator-a',
+    leaseTtlMs: 300_000,
+  }, { client: makeLockingClient('project-beta') });
+
+  const betaLease = await renewCoordinatorLease({
+    projectId: 'project-beta',
+    planId: 'plan-1',
+    runId: 'run-1',
+    generation: 1,
+    holderId: 'coordinator-a',
+    leaseEpoch: 1,
+    ttlMs: 60_000,
+  }, { client: makeLockingClient('project-beta') });
+
+  const betaAppend = await createAppendSubmissionEventsAtomically({
+    client: makeLockingClient('project-beta'),
+  })({
+    projectId: 'project-beta',
+    planId: 'plan-1',
+    planVersion: 'v1',
+    runId: 'run-1',
+    generation: 1,
+    leaseEpoch: 1,
+    taskContexts: [taskContext('task-1')],
+    events: [{ ...lifecycleEvent('task-1'), projectId: 'project-beta' }],
+  });
+
+  assert.equal(betaRegister.ok, true);
+  assert.equal(betaLease.ok, true);
+  assert.equal(betaAppend.ok, true);
+  assert.equal(alphaTx2EnteredSelect, false, 'same-project tx2 must remain serialized behind alpha tx1');
+
+  // Once project-alpha tx1 commits, project-alpha tx2 proceeds and completes.
+  releaseAlphaTx();
+  const [res1, res2] = await Promise.all([alphaTx1, alphaTx2]);
+  assert.equal(res1.ok, true);
+  assert.equal(res2.ok, true);
+  assert.equal(alphaTx2EnteredSelect, true);
 });
