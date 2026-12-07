@@ -277,3 +277,9 @@ export interface ResumableThreadRow {
   readonly activeSource: ActiveCredentialSource;
   readonly updatedAt: string;
 }
+
+export interface ContextStatusDto {
+  readonly executionId: string;
+  readonly k5Attached: boolean;
+  readonly capsuleId?: string;
+}

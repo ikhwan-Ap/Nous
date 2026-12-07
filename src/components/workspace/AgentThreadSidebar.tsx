@@ -11,6 +11,7 @@ export type ThreadDotStatus =
   | 'approval'
   | 'interrupted'
   | 'done'
+  | 'resumable'
   | 'history'
   | 'idle';
 
@@ -22,6 +23,7 @@ const DOT_CLASS: Record<ThreadDotStatus, string> = {
   approval: 'bg-orange-500',
   interrupted: 'bg-rose-500',
   done: 'bg-muted-foreground/70',
+  resumable: 'bg-sky-500/70 ring-1 ring-sky-500/40',
   history: 'bg-transparent ring-1 ring-muted-foreground/50',
   idle: 'bg-muted-foreground/40',
 };
@@ -42,8 +44,9 @@ export function harnessPill(harness: string): string | null {
 }
 
 export function threadStatusDot(thread: AgentThread): ThreadDotStatus {
+  if (thread.resumable && thread.historical) return 'resumable';
   if (thread.historical || thread.status === 'history') return 'history';
-  if (thread.permissions.some((item) => item.decision === 'pending')) return 'approval';
+  if (thread.pendingFallbackReplay || thread.permissions.some((item) => item.decision === 'pending')) return 'approval';
   if (
     thread.status === 'running'
     || thread.status === 'waiting'
@@ -77,6 +80,7 @@ export function AgentThreadSidebar({
   onSelect,
   onCreate,
   onOpenHistory,
+  onSelectResumable,
   creating = false,
 }: {
   threads: readonly AgentThread[];
@@ -84,6 +88,7 @@ export function AgentThreadSidebar({
   onSelect: (executionId: string) => void;
   onCreate: () => void;
   onOpenHistory: (executionId: string) => void;
+  onSelectResumable?: (executionId: string) => void;
   creating?: boolean;
 }) {
   const countLabel = React.useMemo(
@@ -119,21 +124,29 @@ export function AgentThreadSidebar({
         {threads.map((thread) => {
           const title = visibleThreadTitle(thread);
           const live = !thread.historical;
-          const pill = live ? harnessPill(thread.harness) : null;
+          const isResumable = thread.historical === true && thread.resumable === true;
+          const pill = (live || isResumable) ? harnessPill(thread.harness) : null;
           const dot = threadStatusDot(thread);
-          const sha = live && thread.headSha ? thread.headSha.slice(0, 7) : '';
+          const sha = (live || isResumable) && thread.headSha ? thread.headSha.slice(0, 7) : '';
           const selectedRow = thread.executionId === selectedId;
+          const rowKind = live ? 'live' : isResumable ? 'resumable' : 'history';
           return (
             <li key={thread.executionId}>
               <button
                 type="button"
                 data-execution-id={thread.executionId}
-                data-thread-kind={live ? 'live' : 'history'}
+                data-thread-kind={rowKind}
                 title={thread.executionId}
                 aria-current={selectedRow ? 'true' : undefined}
                 onClick={() => {
-                  if (thread.historical) onOpenHistory(thread.executionId);
-                  else onSelect(thread.executionId);
+                  if (isResumable) {
+                    if (onSelectResumable) onSelectResumable(thread.executionId);
+                    else onSelect(thread.executionId);
+                  } else if (thread.historical) {
+                    onOpenHistory(thread.executionId);
+                  } else {
+                    onSelect(thread.executionId);
+                  }
                 }}
                 onKeyDown={onRowKeyDown}
                 className="flex w-full flex-col items-start gap-1 px-3 py-2 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=true]:bg-accent"
@@ -146,7 +159,12 @@ export function AgentThreadSidebar({
                   />
                   <span className="min-w-0 flex-1 truncate text-[12px] text-foreground">{title}</span>
                 </span>
-                <span className="flex w-full min-w-0 items-center gap-1 pl-3.5">
+                <span className="flex w-full min-w-0 flex-wrap items-center gap-1 pl-3.5">
+                  {isResumable ? (
+                    <span className="rounded-full border border-sky-500/40 bg-sky-500/10 px-1.5 py-px text-[9px] font-medium uppercase tracking-wide text-sky-700 dark:text-sky-300">
+                      Resumable
+                    </span>
+                  ) : null}
                   {pill ? (
                     <span className="rounded-full border border-border px-1.5 py-px text-[10px] uppercase tracking-wide text-muted-foreground">
                       {pill}
@@ -157,7 +175,12 @@ export function AgentThreadSidebar({
                       {sha}
                     </span>
                   ) : null}
-                  {thread.historical ? (
+                  {isResumable && thread.activeSource ? (
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {thread.activeSource}
+                    </span>
+                  ) : null}
+                  {thread.historical && !isResumable ? (
                     <span className="min-w-0 truncate text-[10px] text-muted-foreground">
                       {[thread.recordedStatus, thread.recordedOutcome].filter(Boolean).join(' · ')}
                       {thread.recordedTime ? ` ${thread.recordedTime}` : ''}
@@ -172,7 +195,9 @@ export function AgentThreadSidebar({
       </ul>
       {selected?.historical ? (
         <p role="status" className="flex-none border-t border-border px-3 py-2 text-[11px] leading-snug text-muted-foreground">
-          {HISTORY_RESUME_NOTE}
+          {selected.resumable
+            ? 'Resumable post-restart session — use Resume or Continue in another harness.'
+            : HISTORY_RESUME_NOTE}
         </p>
       ) : null}
     </aside>

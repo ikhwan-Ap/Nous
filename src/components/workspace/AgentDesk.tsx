@@ -5,26 +5,41 @@ import React from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Check, Copy, FileDiff, GitBranch, Square } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRightLeft,
+  Check,
+  Copy,
+  FileDiff,
+  GitBranch,
+  RotateCcw,
+  Settings,
+  Square,
+  X,
+} from 'lucide-react';
+import { SettingsDrawer } from '@/components/settings/SettingsDrawer';
 import { AgentDiffDrawer } from '@/components/workspace/AgentDiffDrawer';
 import {
   AgentPermissionBar,
   respondPermissionViaHost,
 } from '@/components/workspace/AgentPermissionBar';
+import { AgentRecordedPanel } from '@/components/workspace/AgentRecordedPanel';
 import { AgentThreadSidebar } from '@/components/workspace/AgentThreadSidebar';
 import { AgentTimeline } from '@/components/workspace/AgentTimeline';
 import { bootstrapDesktopSession, desktopSessionToken } from '@/lib/desktop-api-transport';
 import {
   HISTORY_RESUME_NOTE,
   applyAcpUpdate,
+  applyContextStatus,
   applyGitSnapshot,
   applyPendingPermissionsSnapshot,
   describeAcpRefusal,
   describeConfigOptionChoice,
   describeHarnessLoginHint,
+  dismissFallbackNotice,
   filterVisibleConfigOption,
   isThirdPartyAgyModelOption,
-  mergeHistoricalThreads,
+  mergeResumableThreads,
   parseContextUsage,
   parseGitSnapshot,
   recordedForExecution,
@@ -36,8 +51,21 @@ import {
   type GitFileDiff,
   type RecentWorkEntry,
 } from '@/lib/acp-desk';
-import type { AcpConfigOption } from '@/lib/acp-types';
-import { THIRD_PARTY_AGY_BADGE } from '@/lib/settings-types';
+import type { AcpConfigOption, AcpHarnessKind } from '@/lib/acp-types';
+import {
+  continueThreadViaHost,
+  describeFallbackReplayPrompt,
+  harnessDisplayLabel,
+  listContinueTargets,
+  parseResumableThreads,
+  respondFallbackReplayViaHost,
+  resumeThreadViaHost,
+} from '@/lib/settings-logic';
+import {
+  THIRD_PARTY_AGY_BADGE,
+  type ContextStatusDto,
+  type ResumableThreadRow,
+} from '@/lib/settings-types';
 
 interface DeskReply {
   ok?: boolean;
@@ -280,9 +308,24 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
   const [commitsOpen, setCommitsOpen] = React.useState(false);
   const [recordingSha, setRecordingSha] = React.useState(false);
   const [shaRecorded, setShaRecorded] = React.useState(false);
+  const [settingsOpen, setSettingsOpen] = React.useState(false);
+  const [resumableRows, setResumableRows] = React.useState<ResumableThreadRow[]>([]);
+  const [respondingReplayId, setRespondingReplayId] = React.useState<string | null>(null);
+  const [continuingHarness, setContinuingHarness] = React.useState<string | null>(null);
 
   const composingRef = React.useRef(false);
   const sendingRef = React.useRef(false);
+
+  const refreshContextStatus = React.useCallback(async (executionId: string) => {
+    try {
+      const dto = await invoke<ContextStatusDto>('acp_context_status', { executionId });
+      if (dto && typeof dto === 'object' && typeof dto.executionId === 'string') {
+        setThreads((current) => applyContextStatus(current, dto));
+      }
+    } catch {
+      // Optional in non-Tauri preview environments.
+    }
+  }, []);
 
   const refreshPendingPermissions = React.useCallback(async (executionId?: string) => {
     try {
@@ -335,6 +378,12 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
       const snapshots = await invoke('acp_threads');
       setThreads((current) => replaceThreads(snapshots, current));
       try {
+        const rawResumable = await invoke('acp_list_resumable');
+        setResumableRows(parseResumableThreads(rawResumable));
+      } catch {
+        setNotice('Could not list resumable threads from the desktop host.');
+      }
+      try {
         const settingsView = await invoke('acp_settings_get') as {
           effective?: { hideThirdPartyAgyModels?: unknown };
         };
@@ -363,10 +412,18 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
           kind?: unknown;
           status?: unknown;
           toolCategory?: unknown;
+          toHarness?: unknown;
         };
         if (typeof typed.executionId === 'string') {
           const execId = typed.executionId;
           setSelectedId((current) => current ?? execId);
+          if (
+            (typed.kind === 'provider_fallback' || typed.kind === 'thread_continued')
+            && typeof typed.toHarness === 'string'
+            && typed.toHarness
+          ) {
+            setHarness(typed.toHarness);
+          }
           if (typed.kind === 'permission_pending') {
             void refreshPendingPermissions(execId);
           } else if (
@@ -393,13 +450,14 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
     if (first) setSelectedId(first);
   }, [threads, selectedId]);
 
-  const visibleThreads = mergeHistoricalThreads(threads, recorded);
+  const visibleThreads = mergeResumableThreads(threads, resumableRows, recorded);
   const selected = visibleThreads.find((thread) => thread.executionId === selectedId) ?? null;
 
   React.useEffect(() => {
     if (!selected || selected.historical) return;
     void refreshGitSnapshot(selected.executionId);
-  }, [selected?.executionId, selected?.historical, refreshGitSnapshot]);
+    void refreshContextStatus(selected.executionId);
+  }, [selected?.executionId, selected?.historical, refreshGitSnapshot, refreshContextStatus]);
 
   const composer = describeAgentComposer({ selected, busy, draft });
   const evidence = recordedForExecution(recorded, selected?.executionId ?? null);
@@ -485,13 +543,109 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
     }
   };
 
-  const resume = async () => {
-    if (!selected || selected.historical) return;
+  const ensureDesktopSession = async (): Promise<string | null> => {
+    try {
+      if (!desktopSessionToken()) await bootstrapDesktopSession();
+    } catch {
+      // Fall through so Rust runtime can report exact refusal if session bootstrap failed.
+    }
+    return desktopSessionToken();
+  };
+
+  const resume = async (targetExecutionId?: string, targetHarness?: string) => {
+    const execId = targetExecutionId ?? selected?.executionId;
+    const isHistoryNonResumable = !targetExecutionId && selected?.historical && !selected?.resumable;
+    if (!execId || isHistoryNonResumable) return;
     setBusy(true);
     try {
-      await after(await invoke('acp_resume', { executionId: selected.executionId }));
+      const session = await ensureDesktopSession();
+      const outcome = await resumeThreadViaHost({
+        executionId: execId,
+        harness: targetHarness ?? selected?.harness ?? harness,
+        session,
+      });
+      if (!outcome.ok) {
+        setRefusalReason(outcome.reason);
+        setNotice(outcome.errorMessage ?? 'Could not resume this thread.');
+        return;
+      }
+      setRefusalReason(null);
+      setNotice(null);
+      if (outcome.harness) setHarness(outcome.harness);
+      if (outcome.executionId) setSelectedId(outcome.executionId);
+      await queryClient.invalidateQueries({ queryKey: ['lifecycle-work'] });
+      await refresh();
     } finally {
       setBusy(false);
+    }
+  };
+
+  const continueInHarness = async (priorExecutionId: string, targetHarness: AcpHarnessKind) => {
+    if (!priorExecutionId) return;
+    setBusy(true);
+    setContinuingHarness(targetHarness);
+    try {
+      const session = await ensureDesktopSession();
+      const outcome = await continueThreadViaHost({
+        priorExecutionId,
+        targetHarness,
+        session,
+      });
+      if (!outcome.ok) {
+        setRefusalReason(outcome.reason);
+        setNotice(
+          outcome.errorMessage
+            ?? `Could not continue this thread in ${harnessDisplayLabel(targetHarness)}.`,
+        );
+        return;
+      }
+      setRefusalReason(null);
+      setNotice(null);
+      if (outcome.harness) setHarness(outcome.harness);
+      if (outcome.executionId) setSelectedId(outcome.executionId);
+      await queryClient.invalidateQueries({ queryKey: ['lifecycle-work'] });
+      await refresh();
+    } finally {
+      setContinuingHarness(null);
+      setBusy(false);
+    }
+  };
+
+  const handleRespondFallbackReplay = async (requestId: string, confirmed: boolean) => {
+    if (!selected || selected.historical) return;
+    setRespondingReplayId(requestId);
+    try {
+      const outcome = await respondFallbackReplayViaHost({
+        requestId,
+        confirmed,
+      });
+      if (!outcome.ok) {
+        setRefusalReason(outcome.reason);
+        setNotice(outcome.errorMessage ?? 'Could not deliver replay confirmation.');
+        if (outcome.reason === 'unknown_request') {
+          setThreads((current) =>
+            current.map((thread) =>
+              thread.executionId === selected.executionId
+                && thread.pendingFallbackReplay?.requestId === requestId
+                ? { ...thread, pendingFallbackReplay: null }
+                : thread,
+            ),
+          );
+        }
+      } else {
+        setRefusalReason(null);
+        setNotice(null);
+        setThreads((current) =>
+          current.map((thread) =>
+            thread.executionId === selected.executionId
+              && thread.pendingFallbackReplay?.requestId === requestId
+              ? { ...thread, pendingFallbackReplay: null }
+              : thread,
+          ),
+        );
+      }
+    } finally {
+      setRespondingReplayId(null);
     }
   };
 
@@ -628,6 +782,27 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
 
   const harnesses = catalog.length > 0 ? catalog : FALLBACK_HARNESSES;
   const threadConfigOptions = selected && !selected.historical ? (selected.configOptions ?? []) : [];
+  const continueTargets = selected && (!selected.historical || selected.resumable)
+    ? listContinueTargets(selected.harness || harness, harnesses)
+    : [];
+  const replayPrompt = selected && !selected.historical && selected.pendingFallbackReplay
+    ? describeFallbackReplayPrompt(selected.pendingFallbackReplay)
+    : null;
+  const advertisedModelsByHarness: Record<string, readonly { readonly id: string; readonly label: string }[]> = {};
+  for (const item of threads) {
+    const modelOpt = item.configOptions?.find((opt) => opt.id === 'model' || opt.category === 'model');
+    if (item.harness && modelOpt && modelOpt.options.length > 0) {
+      advertisedModelsByHarness[item.harness] = modelOpt.options.map((choice) => ({
+        id: choice.id,
+        label: choice.description && !choice.label.includes(choice.description)
+          ? `${choice.label} (${choice.description})`
+          : choice.label,
+      }));
+    }
+  }
+  if (!advertisedModelsByHarness[activeHarness] && modelOptions.length > 0) {
+    advertisedModelsByHarness[activeHarness] = modelOptions;
+  }
   const selectedExplicitPicks: Record<string, string> = {};
   if (selected && !selected.historical) {
     const prefix = `${selected.executionId}:`;
@@ -693,10 +868,21 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
               </span>
             </button>
           ))}
+          <button
+            type="button"
+            aria-label="Open settings"
+            title="Settings"
+            onClick={() => setSettingsOpen(true)}
+            className="ml-1 flex h-7 w-7 items-center justify-center rounded-[var(--radius)] border border-border text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Settings aria-hidden="true" className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
       {notice && (
-        <p role="status" className="border-b border-border px-4 py-2 text-[12px] text-muted-foreground">{notice}</p>
+        <p role="alert" className="border-b border-destructive/30 bg-destructive/5 px-4 py-2 text-[12px] text-foreground">
+          {notice}
+        </p>
       )}
       {showLoginHint && loginHint ? (
         <div className="border-b border-border px-4 py-2">
@@ -725,6 +911,10 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
           }}
           onCreate={() => { void openThread(); }}
           onOpenHistory={(executionId) => { void openHistory(executionId); }}
+          onSelectResumable={(executionId) => {
+            setSelectedId(executionId);
+            setCommitsOpen(false);
+          }}
           creating={busy}
         />
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -888,30 +1078,118 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
                 </div>
               ) : null}
 
-              <div className="ml-auto flex items-center gap-1.5">
+              {!(selected.resumable && selected.historical) ? (
+                <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => { void interrupt(); }}
+                    disabled={busy || selected.historical || selected.status !== 'running'}
+                    className="flex h-7 items-center gap-1 rounded-[var(--radius)] border border-border px-2 text-[12px] disabled:opacity-50"
+                  >
+                    <Square className="h-3 w-3" /> Interrupt
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { void resume(selected.executionId, selected.harness); }}
+                    disabled={busy || selected.historical}
+                    className="inline-flex h-7 items-center gap-1 rounded-[var(--radius)] border border-border px-2 text-[12px] hover:bg-accent disabled:opacity-50"
+                  >
+                    <RotateCcw aria-hidden="true" className="h-3 w-3" />
+                    Resume
+                  </button>
+                  {continueTargets.map((target) => (
+                    <button
+                      key={target.harness}
+                      type="button"
+                      disabled={busy || (!selected.historical && selected.status === 'running')}
+                      onClick={() => { void continueInHarness(selected.executionId, target.harness); }}
+                      className="inline-flex h-7 items-center gap-1 rounded-[var(--radius)] border border-border bg-card px-2 text-[12px] text-foreground hover:bg-accent disabled:opacity-50"
+                    >
+                      <ArrowRightLeft aria-hidden="true" className="h-3 w-3 text-muted-foreground" />
+                      {continuingHarness === target.harness ? 'Continuing…' : target.buttonLabel}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {selected?.resumable && selected.historical ? (
+            <section
+              role="region"
+              aria-label="Resumable post-restart session"
+              className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-sky-500/30 bg-sky-500/10 px-4 py-2 text-[12px]"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-medium text-foreground">
+                  Resumable session from prior run ({harnessDisplayLabel(selected.harness)})
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  Resume re-attaches via session/load on {harnessDisplayLabel(selected.harness)}, or continue on another harness with a bounded continuity handoff.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => { void interrupt(); }}
-                  disabled={busy || selected.historical || selected.status !== 'running'}
-                  className="flex h-7 items-center gap-1 rounded-[var(--radius)] border border-border px-2 text-[12px] disabled:opacity-50"
+                  disabled={busy}
+                  onClick={() => { void resume(selected.executionId, selected.harness); }}
+                  className="inline-flex h-7 items-center gap-1 rounded-[var(--radius)] border border-primary/50 bg-primary px-2.5 text-[12px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
                 >
-                  <Square className="h-3 w-3" /> Interrupt
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { void resume(); }}
-                  disabled={busy || selected.historical}
-                  className="h-7 rounded-[var(--radius)] border border-border px-2 text-[12px] disabled:opacity-50"
-                >
+                  <RotateCcw aria-hidden="true" className="h-3 w-3" />
                   Resume
                 </button>
+                {continueTargets.map((target) => (
+                  <button
+                    key={`banner-${target.harness}`}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => { void continueInHarness(selected.executionId, target.harness); }}
+                    className="inline-flex h-7 items-center gap-1 rounded-[var(--radius)] border border-border bg-background px-2.5 text-[12px] text-foreground hover:bg-accent disabled:opacity-50"
+                  >
+                    <ArrowRightLeft aria-hidden="true" className="h-3 w-3 text-muted-foreground" />
+                    {continuingHarness === target.harness ? 'Continuing…' : target.buttonLabel}
+                  </button>
+                ))}
               </div>
+            </section>
+          ) : null}
+
+          {selected?.fallbackNotice ? (
+            <div
+              role="status"
+              data-fallback-banner={selected.fallbackNotice.kind}
+              className={
+                selected.fallbackNotice.kind === 'confirmed'
+                  ? 'flex flex-none items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-[12px] text-foreground'
+                  : 'flex flex-none items-center justify-between gap-2 border-b border-border bg-muted/60 px-4 py-2 text-[12px] text-muted-foreground'
+              }
+            >
+              <span>
+                {selected.fallbackNotice.kind === 'confirmed'
+                  ? `Fallback confirmed & switched ${harnessDisplayLabel(selected.fallbackNotice.fromHarness)} → ${harnessDisplayLabel(selected.fallbackNotice.toHarness)} (${selected.fallbackNotice.reasonCode}, source: ${selected.fallbackNotice.activeSource}). Recorded in Nous.`
+                  : `Replay declined or expired — zero bytes sent to ${harnessDisplayLabel(selected.fallbackNotice.toHarness)}.`}
+              </span>
+              <button
+                type="button"
+                aria-label="Dismiss fallback notice"
+                onClick={() => {
+                  setThreads((current) => dismissFallbackNotice(current, selected.executionId));
+                }}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <X aria-hidden="true" className="h-3 w-3" />
+              </button>
             </div>
           ) : null}
 
           {!selected ? (
             <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
               <p className="text-[13px] text-muted-foreground">Open a thread to start a session.</p>
+              {resumableRows.length > 0 ? (
+                <p className="mt-1 text-[12px] text-muted-foreground">
+                  Or select a resumable session in the sidebar to resume or continue it in another harness.
+                </p>
+              ) : null}
             </div>
           ) : (
             <AgentTimeline
@@ -920,6 +1198,63 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
               onOpenDiff={selected.historical ? undefined : (path, inlineDiff) => handleOpenDiff(path, inlineDiff)}
             />
           )}
+
+          {selected ? (
+            <AgentRecordedPanel thread={selected} evidence={evidence} />
+          ) : null}
+
+          {replayPrompt ? (
+            <section
+              role="region"
+              aria-label="Confirm cross-harness replay"
+              data-fallback-replay-request-id={replayPrompt.requestId}
+              className="flex-none border-t border-amber-500/50 bg-amber-500/10 px-4 py-3 text-[12px]"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <AlertTriangle aria-hidden="true" className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <span className="font-semibold text-foreground">
+                      Confirm cross-harness replay: {replayPrompt.fromLabel} → {replayPrompt.toLabel}
+                    </span>
+                    <span className="rounded-full border border-amber-500/40 bg-background/80 px-1.5 py-px font-mono text-[10px] text-amber-700 dark:text-amber-300">
+                      {replayPrompt.reasonCode}
+                    </span>
+                  </div>
+                  <ul aria-label="Replay payload scope" className="list-disc pl-5 text-[11px] text-foreground">
+                    {replayPrompt.scopeItems.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                  <p className="text-[11px] text-muted-foreground">
+                    Expires in {replayPrompt.expiresSeconds}s — declining or timing out sends zero bytes to {replayPrompt.toLabel}. Every replay requires explicit confirmation (no remember option).
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={respondingReplayId === replayPrompt.requestId}
+                    onClick={() => {
+                      void handleRespondFallbackReplay(replayPrompt.requestId, true);
+                    }}
+                    className="h-7 rounded-[var(--radius)] border border-emerald-600/50 bg-emerald-600 px-2.5 text-[12px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    Confirm replay
+                  </button>
+                  <button
+                    type="button"
+                    disabled={respondingReplayId === replayPrompt.requestId}
+                    onClick={() => {
+                      void handleRespondFallbackReplay(replayPrompt.requestId, false);
+                    }}
+                    className="h-7 rounded-[var(--radius)] border border-destructive/50 bg-background px-2.5 text-[12px] text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                  >
+                    Do not replay
+                  </button>
+                </div>
+              </div>
+            </section>
+          ) : null}
 
           {selected && !selected.historical && (selected.pendingPermissions?.length ?? 0) > 0 ? (
             <AgentPermissionBar
@@ -988,6 +1323,15 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
           />
         ) : null}
       </div>
+      <SettingsDrawer
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        advertisedModelsByHarness={advertisedModelsByHarness}
+        onSettingsUpdated={(updatedView) => {
+          setHideThirdPartyAgyModels(updatedView.effective.hideThirdPartyAgyModels);
+          void refresh();
+        }}
+      />
     </section>
   );
 }

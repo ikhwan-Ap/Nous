@@ -16,8 +16,12 @@ import type {
   AcpToolCategory,
 } from './acp-types';
 import {
+  ACTIVE_CREDENTIAL_SOURCES,
   THIRD_PARTY_AGY_BADGE,
+  type ActiveCredentialSource,
+  type ContextStatusDto,
   type FallbackReplayPendingPayload,
+  type ResumableThreadRow,
 } from './settings-types';
 
 export type AgentRole = 'user' | 'agent' | 'thought';
@@ -35,8 +39,9 @@ export type AgentToolLifecycleState =
 export const PERMISSION_THREAD_GRANT_TTL_MINUTES = 30 as const;
 export const PERMISSION_THREAD_GRANT_MAX_USES = 25 as const;
 
-/** Shown on a historical row. Resume-after-restart is a later settings slice. */
-export const HISTORY_RESUME_NOTE = 'History — resume after restart arrives with Settings (WP-17)';
+/** Shown on a non-resumable historical row. */
+export const HISTORY_RESUME_NOTE =
+  'History — read-only record (use Resume or Continue if listed as resumable)';
 
 export interface AgentMessage {
   role: AgentRole;
@@ -124,6 +129,43 @@ export interface ContextUsageSummary {
   label: string;
 }
 
+export type ThreadFallbackNotice =
+  | {
+      readonly kind: 'confirmed';
+      readonly fromHarness: string;
+      readonly toHarness: string;
+      readonly reasonCode: string;
+      readonly activeSource: ActiveCredentialSource;
+    }
+  | {
+      readonly kind: 'cancelled';
+      readonly fromHarness: string;
+      readonly toHarness: string;
+      readonly reasonCode: string;
+    };
+
+export type ThreadRecordedFactCategory =
+  | 'read'
+  | 'write'
+  | 'command'
+  | 'plan'
+  | 'permission'
+  | 'fallback'
+  | 'session'
+  | 'other';
+
+/** Bounded live Channel-2 observation metadata attached to a thread for `AgentRecordedPanel`. */
+export interface ThreadRecordedFact {
+  readonly id: string;
+  readonly label: string;
+  readonly category: ThreadRecordedFactCategory;
+  readonly status?: string;
+  readonly path?: string;
+  readonly headSha?: string;
+  readonly digest?: string;
+  readonly activeSource?: ActiveCredentialSource;
+}
+
 export interface AgentThread {
   executionId: string;
   priorExecutionId?: string | null;
@@ -150,8 +192,20 @@ export interface AgentThread {
   configOptions?: readonly AcpConfigOption[];
   /** Transient Channel-1 local git inspection snapshot. */
   gitSnapshot?: GitSnapshot | null;
-  /** Plumbed OQ-4 per-replay confirmation payload (card UI arrives in US-08). */
+  /** Plumbed OQ-4 per-replay confirmation payload. */
   pendingFallbackReplay?: FallbackReplayPendingPayload | null;
+  /** Dismissible banner after confirmed or declined/expired fallback replay. */
+  fallbackNotice?: ThreadFallbackNotice | null;
+  /** Live credential source enum from runtime or `acp_list_resumable` (never fabricated). */
+  activeSource?: ActiveCredentialSource;
+  /** K5 task-capsule attachment state from `context_status` / `acp_context_status`. */
+  k5Attached?: boolean;
+  k5CapsuleId?: string | null;
+  /** Bounded live Channel-2 observations observed for this execution. */
+  recordedFacts?: readonly ThreadRecordedFact[];
+  /** True when backed by a host-indexed `acp_list_resumable` row (H9). */
+  resumable?: boolean;
+  resumableUpdatedAt?: string;
   /** Recent-work row that is not in the live runtime. */
   historical?: boolean;
   recordedStatus?: string;
@@ -217,6 +271,24 @@ function statusOf(value: unknown, fallback: AgentRunStatus): AgentRunStatus {
 
 const HOST_CHATTER_LABEL = /^(?:tool|host):/;
 const RAW_EXECUTION_ID = /^desktop\.exec\./;
+const ACTIVE_SOURCE_SET = new Set<string>(ACTIVE_CREDENTIAL_SOURCES);
+
+function parseActiveSource(value: unknown): ActiveCredentialSource | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return ACTIVE_SOURCE_SET.has(trimmed) ? (trimmed as ActiveCredentialSource) : undefined;
+}
+
+function upsertRecordedFact(
+  facts: readonly ThreadRecordedFact[] | undefined,
+  fact: ThreadRecordedFact,
+): ThreadRecordedFact[] {
+  const existing = facts ? [...facts] : [];
+  const idx = existing.findIndex((item) => item.id === fact.id);
+  if (idx >= 0) existing[idx] = fact;
+  else existing.push(fact);
+  return existing.length > 24 ? existing.slice(existing.length - 24) : existing;
+}
 
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
@@ -843,6 +915,16 @@ export function applyAcpUpdate(
       }
     }
     const nextHeadSha = tool.sha && tool.sha.length >= 7 ? tool.sha : next.headSha;
+    const nextRecordedFacts = isTerminalToolStatus(tool.status)
+      ? upsertRecordedFact(next.recordedFacts, {
+          id: `tool:${tool.id}`,
+          label: tool.title,
+          category,
+          status: normalizeToolStatus(tool.status),
+          ...(normalizedPath ? { path: normalizedPath } : {}),
+          ...(tool.sha && tool.sha.length >= 7 ? { headSha: tool.sha } : {}),
+        })
+      : next.recordedFacts;
     next = {
       ...next,
       tools,
@@ -850,6 +932,7 @@ export function applyAcpUpdate(
       ...(openedFiles ? { openedFiles } : {}),
       ...(editedFiles ? { editedFiles } : {}),
       ...(nextHeadSha ? { headSha: nextHeadSha } : {}),
+      ...(nextRecordedFacts ? { recordedFacts: nextRecordedFacts } : {}),
       step: isTerminalToolStatus(tool.status) ? '' : tool.title,
     };
   } else if (payload.kind === 'permission') {
@@ -869,6 +952,14 @@ export function applyAcpUpdate(
     const permissions = decision === 'pending'
       ? [...settled, ...pendingRows, { title, decision: 'pending' }].slice(-12)
       : [...settled, { title, decision }, ...pendingRows].slice(-12);
+    const nextRecordedFacts = decision !== 'pending'
+      ? upsertRecordedFact(next.recordedFacts, {
+          id: `perm:${reqId ?? `${title}:${next.permissions.length}`}`,
+          label: title,
+          category: 'permission',
+          status: decision,
+        })
+      : next.recordedFacts;
     next = {
       ...next,
       step: pendingPermissions[0]?.title ?? (decision === 'pending' ? title : ''),
@@ -876,6 +967,7 @@ export function applyAcpUpdate(
       ...(next.pendingPermissions !== undefined || pendingPermissions.length > 0
         ? { pendingPermissions }
         : {}),
+      ...(nextRecordedFacts ? { recordedFacts: nextRecordedFacts } : {}),
     };
   } else if (payload.kind === 'permission_pending') {
     const title = text(payload.title, 80) || 'Permission';
@@ -952,7 +1044,48 @@ export function applyAcpUpdate(
       if (!record(entry) || typeof entry.title !== 'string') return [];
       return [{ title: entry.title.slice(0, 80), status: text(entry.status, 20) || 'pending' }];
     });
-    next = { ...next, plan };
+    const nextRecordedFacts = plan.length > 0
+      ? upsertRecordedFact(next.recordedFacts, {
+          id: 'plan:latest',
+          label: `Plan updated (${plan.length} ${plan.length === 1 ? 'step' : 'steps'})`,
+          category: 'plan',
+          status: 'recorded',
+        })
+      : next.recordedFacts;
+    next = {
+      ...next,
+      plan,
+      ...(nextRecordedFacts ? { recordedFacts: nextRecordedFacts } : {}),
+    };
+  } else if (payload.kind === 'context_status') {
+    const k5Attached = payload.k5Attached === true;
+    const capsuleId = k5Attached ? (optionalId(payload.capsuleId) ?? null) : null;
+    next = {
+      ...next,
+      k5Attached,
+      k5CapsuleId: capsuleId,
+    };
+  } else if (payload.kind === 'thread_continued') {
+    const priorExecutionId = optionalId(payload.priorExecutionId) ?? next.priorExecutionId ?? null;
+    const fromHarness = text(payload.fromHarness, 32);
+    const toHarness = text(payload.toHarness, 32);
+    const activeSource = parseActiveSource(payload.activeSource);
+    const nextRecordedFacts = upsertRecordedFact(next.recordedFacts, {
+      id: `continued:${priorExecutionId ?? executionId}`,
+      label: fromHarness && toHarness
+        ? `Continued from ${fromHarness} to ${toHarness}`
+        : 'Thread continued',
+      category: 'session',
+      status: 'continued',
+      ...(activeSource ? { activeSource } : {}),
+    });
+    next = {
+      ...next,
+      ...(priorExecutionId ? { priorExecutionId } : {}),
+      ...(toHarness ? { harness: toHarness } : {}),
+      ...(activeSource ? { activeSource } : {}),
+      recordedFacts: nextRecordedFacts,
+    };
   } else if (payload.kind === 'fallback_replay_pending') {
     const requestId = optionalId(payload.requestId, 120);
     const fromHarness = text(payload.fromHarness, 32);
@@ -979,8 +1112,65 @@ export function applyAcpUpdate(
         },
       };
     }
-  } else if (payload.kind === 'fallback_replay_cancelled' || payload.kind === 'provider_fallback') {
-    next = { ...next, pendingFallbackReplay: null };
+  } else if (payload.kind === 'fallback_replay_cancelled') {
+    const fromHarness = text(payload.fromHarness, 32);
+    const toHarness = text(payload.toHarness, 32);
+    const reasonCode = text(payload.reasonCode, 48) || 'consent_required';
+    const nextRecordedFacts = toHarness
+      ? upsertRecordedFact(next.recordedFacts, {
+          id: `fallback-cancelled:${optionalId(payload.requestId, 120) ?? toHarness}`,
+          label: `Fallback replay declined (${fromHarness || next.harness || 'harness'} → ${toHarness})`,
+          category: 'fallback',
+          status: 'cancelled',
+        })
+      : next.recordedFacts;
+    next = {
+      ...next,
+      pendingFallbackReplay: null,
+      ...(toHarness
+        ? {
+            fallbackNotice: {
+              kind: 'cancelled',
+              fromHarness: fromHarness || next.harness,
+              toHarness,
+              reasonCode,
+            },
+          }
+        : {}),
+      ...(nextRecordedFacts ? { recordedFacts: nextRecordedFacts } : {}),
+    };
+  } else if (payload.kind === 'provider_fallback') {
+    const fromHarness = text(payload.fromHarness, 32);
+    const toHarness = text(payload.toHarness, 32);
+    const reasonCode = text(payload.reasonCode, 48) || 'provider_error';
+    const activeSource = parseActiveSource(payload.activeSource) ?? 'none';
+    const validBoundary = Boolean(fromHarness && toHarness && fromHarness !== toHarness);
+    const nextRecordedFacts = validBoundary
+      ? upsertRecordedFact(next.recordedFacts, {
+          id: `fallback:${fromHarness}:${toHarness}:${reasonCode}`,
+          label: `Provider fallback ${fromHarness} → ${toHarness} (${reasonCode})`,
+          category: 'fallback',
+          status: 'confirmed',
+          activeSource,
+        })
+      : next.recordedFacts;
+    next = {
+      ...next,
+      pendingFallbackReplay: null,
+      ...(validBoundary ? { harness: toHarness, activeSource } : {}),
+      ...(validBoundary
+        ? {
+            fallbackNotice: {
+              kind: 'confirmed',
+              fromHarness,
+              toHarness,
+              reasonCode,
+              activeSource,
+            },
+          }
+        : {}),
+      ...(nextRecordedFacts ? { recordedFacts: nextRecordedFacts } : {}),
+    };
   }
 
   const copy = threads.slice();
@@ -1220,9 +1410,112 @@ export function replaceThreads(snapshots: unknown, previous: readonly AgentThrea
       ...(prior?.pendingFallbackReplay !== undefined
         ? { pendingFallbackReplay: prior.pendingFallbackReplay }
         : {}),
+      ...(prior?.fallbackNotice !== undefined ? { fallbackNotice: prior.fallbackNotice } : {}),
+      ...(prior?.activeSource !== undefined ? { activeSource: prior.activeSource } : {}),
+      ...(prior?.k5Attached !== undefined ? { k5Attached: prior.k5Attached } : {}),
+      ...(prior?.k5CapsuleId !== undefined ? { k5CapsuleId: prior.k5CapsuleId } : {}),
+      ...(prior?.recordedFacts !== undefined ? { recordedFacts: prior.recordedFacts } : {}),
       historical: false,
     }];
   });
+}
+
+/** Hydrate K5 context attachment status from `invoke('acp_context_status')`. */
+export function applyContextStatus(
+  threads: readonly AgentThread[],
+  dto: ContextStatusDto | null | undefined,
+): AgentThread[] {
+  if (!dto || !dto.executionId) return [...threads];
+  const k5Attached = dto.k5Attached === true;
+  const capsuleId = k5Attached ? (optionalId(dto.capsuleId) ?? null) : null;
+  return threads.map((thread) =>
+    thread.executionId === dto.executionId
+      ? { ...thread, k5Attached, k5CapsuleId: capsuleId }
+      : thread,
+  );
+}
+
+/** Dismiss the transient fallback banner on one thread without touching history. */
+export function dismissFallbackNotice(
+  threads: readonly AgentThread[],
+  executionId: string,
+): AgentThread[] {
+  return threads.map((thread) =>
+    thread.executionId === executionId ? { ...thread, fallbackNotice: null } : thread,
+  );
+}
+
+/**
+ * Merge live threads, post-restart `acp_list_resumable` rows (`H9`), and
+ * `/api/lifecycle/recent-work` entries without fabricating absent fields.
+ */
+export function mergeResumableThreads(
+  live: readonly AgentThread[],
+  resumable: readonly ResumableThreadRow[],
+  recorded: readonly RecentWorkEntry[],
+): AgentThread[] {
+  const resumableById = new Map<string, ResumableThreadRow>();
+  for (const row of resumable) {
+    if (row.executionId && !resumableById.has(row.executionId)) {
+      resumableById.set(row.executionId, row);
+    }
+  }
+  const recordedById = new Map<string, RecentWorkEntry>();
+  for (const entry of recorded) {
+    if (
+      typeof entry.executionId === 'string'
+      && entry.executionId
+      && !HOST_CHATTER_LABEL.test(entry.label)
+      && !recordedById.has(entry.executionId)
+    ) {
+      recordedById.set(entry.executionId, entry);
+    }
+  }
+
+  const enrichedLive = live.map((thread) => {
+    const indexed = resumableById.get(thread.executionId);
+    if (!indexed) return thread;
+    return {
+      ...thread,
+      ...(thread.activeSource === undefined ? { activeSource: indexed.activeSource } : {}),
+      ...(thread.baseSha === undefined && indexed.baseSha ? { baseSha: indexed.baseSha } : {}),
+      ...(thread.headSha === undefined && indexed.headSha ? { headSha: indexed.headSha } : {}),
+    };
+  });
+
+  const liveIds = new Set(enrichedLive.map((thread) => thread.executionId));
+  const resumableOnly: AgentThread[] = [];
+  const seen = new Set<string>(liveIds);
+
+  for (const row of resumable) {
+    if (!row.executionId || seen.has(row.executionId)) continue;
+    seen.add(row.executionId);
+    const rec = recordedById.get(row.executionId);
+    resumableOnly.push({
+      executionId: row.executionId,
+      title: row.title || (rec ? humanHistoryTitle(rec.label, row.executionId) : 'Resumable session'),
+      status: 'history',
+      harness: row.harness,
+      messages: [],
+      tools: [],
+      plan: [],
+      files: [],
+      permissions: [],
+      step: '',
+      ...(row.baseSha ? { baseSha: row.baseSha } : {}),
+      ...(row.headSha ? { headSha: row.headSha } : {}),
+      activeSource: row.activeSource,
+      resumable: true,
+      resumableUpdatedAt: row.updatedAt,
+      historical: true,
+      recordedStatus: rec?.status ?? row.status,
+      recordedOutcome: rec?.outcome,
+      recordedTime: rec?.time ?? (row.updatedAt || null),
+    });
+  }
+
+  const remainingHistory = mergeHistoricalThreads([...enrichedLive, ...resumableOnly], recorded);
+  return remainingHistory;
 }
 
 /**
@@ -1311,10 +1604,15 @@ export function describeAcpRefusal(reason: string | null, harness: string): stri
   if (reason === 'no_default_model') {
     return 'Agy advertised no non-third-party default model. Pick a model explicitly or check your Agy configuration.';
   }
-  if (reason === 'unknown_request') return 'That permission request already resolved or timed out.';
+  if (reason === 'unknown_request') return 'That request already resolved or timed out.';
   if (reason === 'invalid_option') return 'That option is not valid for the pending request.';
+  if (reason === 'invalid_input') return 'The request contained an invalid identifier or parameter.';
   if (reason === 'authority_unavailable') return 'Nous did not admit this session. Check that the backend and Postgres are running.';
-  if (reason === 'resume_unavailable') return 'This harness did not resume the session.';
+  if (reason === 'resume_unavailable') return 'This harness did not resume the session. You can continue it in another harness instead.';
+  if (reason === 'consent_required') return 'Cross-harness replay requires explicit confirmation and was cancelled.';
+  if (reason === 'protocol_frame_too_large') return 'The harness returned a response frame that exceeded the safety bound.';
+  if (reason === 'harness_refused') return 'The harness refused to open or resume the session.';
+  if (reason === 'host_unavailable' || reason === 'not_running') return 'This window cannot reach the desktop host.';
   if (reason === 'busy') return 'This thread is already running.';
   if (reason === 'unknown_thread') return 'That thread is not open in this host.';
   return 'The harness did not accept that.';
