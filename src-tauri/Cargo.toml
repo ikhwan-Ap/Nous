@@ -2,6 +2,7 @@
 name = "nous-local-host"
 version = "0.1.0"
 edition = "2021"
+license = "AGPL-3.0-only"
 description = "Nous local host adapter: owns an installed coding CLI process and its PTY."
 publish = false
 
@@ -20,6 +21,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = "2.11.5"
 uuid = { version = "1", features = ["v4", "serde"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
 
 [build-dependencies]
 tauri-build = "2.6.3"

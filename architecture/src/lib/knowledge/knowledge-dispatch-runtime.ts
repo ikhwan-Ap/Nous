@@ -1,8 +1,23 @@
 import { withNousEventClient } from '../events/store.js';
+import {
+  isKeyringUnavailableFromEnv,
+  readK2Credential,
+  resolveK2RuntimeActiveSource,
+} from '../security/credential-store.js';
+import { DEFAULT_MIN_CALIBRATION_SAMPLES } from './calibration-metrics.js';
 import { admitKnowledgeVersion } from './canonical-identity.js';
 import { persistKnowledgeCandidateReceipt } from './candidate-receipt-persistence.js';
 import { createDurableK2TransportService } from './capsule-dispatch.js';
-import { createConfiguredK2Adapter } from './k2-adapter-config.js';
+import {
+  createConfiguredK2Adapter,
+  type K2AdapterSettings,
+} from './k2-adapter-config.js';
+import type {
+  ActiveCredentialSource,
+  CredentialReader,
+  JevDispatchMeta,
+} from './k2-jev-adapter.js';
+import type { BoundedHostDispatchRequest, K2SemanticAdapter } from './k2-transport.js';
 import { ELIGIBLE_SOURCE_CLASSES, deriveKnowledgeJobIdentity } from './contracts.js';
 import { toSizeBytes } from './job-persistence.js';
 import {
@@ -363,9 +378,55 @@ function toNeighborhood(row: unknown): NeighborhoodRecord | null {
   };
 }
 
+const CLOSED_K2_ADAPTER_REASONS = new Set([
+  'binding_unconfigured',
+  'keyring_unavailable',
+  'calibration_below_threshold',
+  'fallback_target_uncalibrated',
+  'binding_refused',
+]);
+
+export type K2CalibrationReceiptSummary = {
+  passed: boolean;
+  sampleCount: number;
+  nMin?: number | undefined;
+};
+
+export type K2FallbackRuntimeConfig = {
+  enabled?: boolean | undefined;
+  targetSettings: K2AdapterSettings;
+  targetCalibration?: K2CalibrationReceiptSummary | null | undefined;
+  targetCredentialReader?: CredentialReader | undefined;
+};
+
+export type KnowledgeDispatchRuntimeOptions = {
+  holderId: string;
+  leaseTtlMs?: number;
+  credentialReader?: CredentialReader | undefined;
+  k2Settings?: K2AdapterSettings | undefined;
+  env?: NodeJS.ProcessEnv | undefined;
+  requireConfiguredAdapter?: boolean | undefined;
+  k2Fallback?: K2FallbackRuntimeConfig | undefined;
+};
+
+function hasPassingCalibrationReceipt(
+  receipt: K2CalibrationReceiptSummary | null | undefined,
+): boolean {
+  if (!receipt || receipt.passed !== true) return false;
+  const floor =
+    typeof receipt.nMin === 'number' && Number.isSafeInteger(receipt.nMin) && receipt.nMin >= 1
+      ? receipt.nMin
+      : DEFAULT_MIN_CALIBRATION_SAMPLES;
+  return (
+    typeof receipt.sampleCount === 'number'
+    && Number.isSafeInteger(receipt.sampleCount)
+    && receipt.sampleCount >= floor
+  );
+}
+
 export function createPostgresKnowledgeDispatchRuntimeDependencies(
   client: KnowledgeDispatchQueryClient,
-  options: { holderId: string; leaseTtlMs?: number },
+  options: KnowledgeDispatchRuntimeOptions,
 ): KnowledgeDispatchRuntimeDependencies {
   const leaseTtlMs = options.leaseTtlMs ?? KNOWLEDGE_DISPATCH_DEFAULT_LEASE_TTL_MS;
   if (!ID_RE.test(options.holderId)
@@ -374,8 +435,80 @@ export function createPostgresKnowledgeDispatchRuntimeDependencies(
     || leaseTtlMs > MAX_LEASE_TTL_MS) {
     throw new Error('invalid_knowledge_dispatch_runtime');
   }
-  const adapter = createConfiguredK2Adapter(process.env);
-  const transport = createDurableK2TransportService({ client, adapter });
+  const effectiveEnv = options.env ?? process.env;
+  const effectiveReader = options.credentialReader ?? readK2Credential(effectiveEnv);
+  let lastDispatchMeta: JevDispatchMeta | undefined;
+  let lastClosedAdapterReason: string | undefined;
+
+  const baseAdapter = createConfiguredK2Adapter(effectiveEnv, {
+    credentialReader: effectiveReader,
+    settings: options.k2Settings,
+    onDispatchMeta: (meta) => {
+      lastDispatchMeta = meta;
+    },
+  });
+
+  const fallbackConfig = options.k2Fallback;
+  const wrappedAdapter: K2SemanticAdapter | undefined = baseAdapter
+    ? {
+        async dispatch(request: BoundedHostDispatchRequest) {
+          lastClosedAdapterReason = undefined;
+          if (isKeyringUnavailableFromEnv(effectiveEnv)) {
+            lastClosedAdapterReason = 'keyring_unavailable';
+            throw new Error('keyring_unavailable');
+          }
+          try {
+            return await baseAdapter.dispatch(request);
+          } catch (primaryErr) {
+            const primaryCode =
+              primaryErr instanceof Error && CLOSED_K2_ADAPTER_REASONS.has(primaryErr.message)
+                ? primaryErr.message
+                : undefined;
+
+            if (fallbackConfig?.enabled === true) {
+              // Dissent Mitigation 2 / OQ-1: K2 fallback requires a passing calibration
+              // receipt (n >= n_min) for the target; otherwise fail closed immediately!
+              if (!hasPassingCalibrationReceipt(fallbackConfig.targetCalibration)) {
+                lastClosedAdapterReason = 'fallback_target_uncalibrated';
+                throw new Error('fallback_target_uncalibrated');
+              }
+              const fallbackAdapter = createConfiguredK2Adapter(
+                {},
+                {
+                  credentialReader: fallbackConfig.targetCredentialReader ?? effectiveReader,
+                  settings: fallbackConfig.targetSettings,
+                  onDispatchMeta: (meta) => {
+                    lastDispatchMeta = meta;
+                  },
+                },
+              );
+              if (!fallbackAdapter) {
+                lastClosedAdapterReason = 'binding_unconfigured';
+                throw new Error('binding_unconfigured');
+              }
+              // Max 1 hop on K2 lane: never retry beyond the single calibrated target.
+              try {
+                return await fallbackAdapter.dispatch(request);
+              } catch (fbErr) {
+                if (fbErr instanceof Error && CLOSED_K2_ADAPTER_REASONS.has(fbErr.message)) {
+                  lastClosedAdapterReason = fbErr.message;
+                }
+                throw fbErr;
+              }
+            }
+
+            if (primaryCode !== undefined) {
+              lastClosedAdapterReason = primaryCode;
+            }
+            throw primaryErr;
+          }
+        },
+      }
+    : undefined;
+
+  const transport = createDurableK2TransportService({ client, adapter: wrappedAdapter });
+  const shouldBindSemanticDispatch =
+    wrappedAdapter !== undefined || options.requireConfiguredAdapter === true;
 
   return {
     async claimNext(projectSlug) {
@@ -391,7 +524,48 @@ export function createPostgresKnowledgeDispatchRuntimeDependencies(
       return dispatch;
     },
     handOff: (request) => transport.handOffCapsuleToHost(request),
-    ...(adapter ? { dispatchSemantic: (request: Parameters<typeof transport.dispatch>[0]) => transport.dispatch(request) } : {}),
+    ...(shouldBindSemanticDispatch
+      ? {
+          dispatchSemantic: async (request: Parameters<typeof transport.dispatch>[0]) => {
+            if (isKeyringUnavailableFromEnv(effectiveEnv)) {
+              return {
+                status: 'unavailable' as const,
+                contractVersion: 'k2_transport/v1' as const,
+                reason: 'keyring_unavailable' as unknown as 'adapter_unavailable',
+              };
+            }
+            if (!wrappedAdapter) {
+              return {
+                status: 'unavailable' as const,
+                contractVersion: 'k2_transport/v1' as const,
+                reason: 'binding_unconfigured' as unknown as 'adapter_unavailable',
+              };
+            }
+            const outcome = await transport.dispatch(request);
+            if (
+              outcome.status === 'rejected'
+              && outcome.reason === 'adapter_failed'
+              && lastClosedAdapterReason !== undefined
+            ) {
+              return {
+                ...outcome,
+                reason: lastClosedAdapterReason as typeof outcome.reason,
+              };
+            }
+            return outcome;
+          },
+        }
+      : {}),
+    readDispatchReceiptMeta: () => {
+      const activeSource: ActiveCredentialSource =
+        lastDispatchMeta?.activeSource ?? resolveK2RuntimeActiveSource(effectiveEnv);
+      return {
+        activeSource,
+        ...(lastDispatchMeta?.choiceReasonCode !== undefined
+          ? { choiceReasonCode: lastDispatchMeta.choiceReasonCode }
+          : {}),
+      };
+    },
     async restore(projectSlug, capsuleId, capsuleDigest) {
       const result = await client.query(KNOWLEDGE_DISPATCH_RESTORE_SQL, [
         projectSlug,
@@ -436,7 +610,7 @@ export function createPostgresKnowledgeDispatchRuntimeDependencies(
 
 type RuntimeFactory = (
   client: KnowledgeDispatchQueryClient,
-  options: { holderId: string; leaseTtlMs?: number },
+  options: KnowledgeDispatchRuntimeOptions,
 ) => KnowledgeDispatchRuntimeDependencies;
 
 type ServiceFactory = (deps: KnowledgeDispatchRuntimeDependencies) => KnowledgeDispatchService;
@@ -448,19 +622,32 @@ export function createPostgresKnowledgeDispatchDependencies(options: {
   client?: KnowledgeDispatchQueryClient;
   runtimeFactory?: RuntimeFactory;
   serviceFactory?: ServiceFactory;
+  credentialReader?: CredentialReader | undefined;
+  k2Settings?: K2AdapterSettings | undefined;
+  env?: NodeJS.ProcessEnv | undefined;
+  requireConfiguredAdapter?: boolean | undefined;
+  k2Fallback?: K2FallbackRuntimeConfig | undefined;
 }) {
   const runtimeFactory = options.runtimeFactory ?? createPostgresKnowledgeDispatchRuntimeDependencies;
   const serviceFactory = options.serviceFactory ?? createKnowledgeDispatchService;
+  const buildRuntimeOptions = (): KnowledgeDispatchRuntimeOptions => ({
+    holderId: options.holderId,
+    ...(options.leaseTtlMs === undefined ? {} : { leaseTtlMs: options.leaseTtlMs }),
+    ...(options.credentialReader === undefined ? {} : { credentialReader: options.credentialReader }),
+    ...(options.k2Settings === undefined ? {} : { k2Settings: options.k2Settings }),
+    ...(options.env === undefined ? {} : { env: options.env }),
+    ...(options.requireConfiguredAdapter === undefined
+      ? {}
+      : { requireConfiguredAdapter: options.requireConfiguredAdapter }),
+    ...(options.k2Fallback === undefined ? {} : { k2Fallback: options.k2Fallback }),
+  });
 
   return {
     async claim(projectSlug: string) {
       const result = await withNousEventClient(async (client) => {
         await client.query('BEGIN');
         try {
-          const service = serviceFactory(runtimeFactory(client, {
-            holderId: options.holderId,
-            ...(options.leaseTtlMs === undefined ? {} : { leaseTtlMs: options.leaseTtlMs }),
-          }));
+          const service = serviceFactory(runtimeFactory(client, buildRuntimeOptions()));
           const outcome = await service.claim(projectSlug);
           await client.query(outcome.status === 'claimed' ? 'COMMIT' : 'ROLLBACK');
           return outcome;
@@ -480,10 +667,7 @@ export function createPostgresKnowledgeDispatchDependencies(options: {
       const result = await withNousEventClient(async (client) => {
         await client.query('BEGIN');
         try {
-          const service = serviceFactory(runtimeFactory(client, {
-            holderId: options.holderId,
-            ...(options.leaseTtlMs === undefined ? {} : { leaseTtlMs: options.leaseTtlMs }),
-          }));
+          const service = serviceFactory(runtimeFactory(client, buildRuntimeOptions()));
           const outcome = await service.submit(projectSlug, input);
           await client.query(outcome.status === 'accepted' ? 'COMMIT' : 'ROLLBACK');
           return outcome;
