@@ -571,7 +571,7 @@ export function WorkPage(): React.JSX.Element {
               <button
                 type="button"
                 aria-expanded={diagnosticsOpen}
-                aria-controls="host-pty-diagnostics"
+                aria-controls={surface.mountDiagnosticsPane ? 'host-pty-diagnostics' : undefined}
                 onClick={() => setDiagnosticsOpen((open) => !open)}
                 className="text-[12px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >

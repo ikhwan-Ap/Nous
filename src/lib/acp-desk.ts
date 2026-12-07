@@ -154,10 +154,14 @@ function parseConfigOptions(value: unknown): AcpConfigOption[] {
   });
 }
 
+function isSafeRelativePath(path: string): boolean {
+  return path.length > 0 && !path.startsWith('/') && !path.includes('..');
+}
+
 function parseFiles(value: unknown): AgentFile[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((file) => {
-    if (!record(file) || typeof file.path !== 'string' || !file.path) return [];
+    if (!record(file) || typeof file.path !== 'string' || !isSafeRelativePath(file.path)) return [];
     return [{ path: file.path.slice(0, 240), status: text(file.status, 20) }];
   });
 }
@@ -199,7 +203,13 @@ export function applyAcpUpdate(threads: readonly AgentThread[], payload: unknown
         permissions: [],
         step: '',
       };
-  let next = { ...current, status: statusOf(payload.status, current.status) };
+  const nextStatus = statusOf(payload.status, current.status);
+  const leftRunning = current.status === 'running' && nextStatus !== 'running';
+  let next: AgentThread = {
+    ...current,
+    status: nextStatus,
+    step: leftRunning || nextStatus === 'done' || nextStatus === 'interrupted' ? '' : current.step,
+  };
   if (payload.kind === 'message') {
     const role: AgentRole = payload.role === 'user' || payload.role === 'thought' ? payload.role : 'agent';
     next = { ...next, messages: appendMessage(next.messages, role, text(payload.text, TEXT_LIMIT)) };
@@ -226,7 +236,7 @@ export function applyAcpUpdate(threads: readonly AgentThread[], payload: unknown
     if (toolIndex >= 0) tools[toolIndex] = tool;
     else tools.push(tool);
     let files = next.files;
-    if (typeof payload.path === 'string' && payload.path && !payload.path.startsWith('/') && !payload.path.includes('..')) {
+    if (typeof payload.path === 'string' && isSafeRelativePath(payload.path)) {
       const fileStatus = payload.opened === true ? 'opened' : tool.status;
       const fileIndex = files.findIndex((file) => file.path === payload.path);
       if (fileIndex >= 0) {
@@ -239,10 +249,13 @@ export function applyAcpUpdate(threads: readonly AgentThread[], payload: unknown
   } else if (payload.kind === 'permission') {
     const title = text(payload.title, 80) || 'Permission';
     const settled = next.permissions.filter((item) => item.decision !== 'pending');
+    const decision = text(payload.decision, 20) || 'allowed';
+    const permissions = [...settled, { title, decision }].slice(-12);
+    const hasPending = permissions.some((item) => item.decision === 'pending');
     next = {
       ...next,
-      step: title,
-      permissions: [...settled, { title, decision: text(payload.decision, 20) || 'allowed' }].slice(-12),
+      step: hasPending ? title : '',
+      permissions,
     };
   } else if (payload.kind === 'permission_pending') {
     const title = text(payload.title, 80) || 'Permission';
@@ -296,10 +309,20 @@ export function replaceThreads(snapshots: unknown, previous: readonly AgentThrea
     const configPresent = Array.isArray(item.configOptions);
     const headPresent = typeof item.headSha === 'string' || item.headSha === null;
     const basePresent = typeof item.baseSha === 'string' || item.baseSha === null;
+    const nextStatus = statusOf(item.status, prior?.status ?? 'idle');
+    const permissions = prior?.permissions ?? [];
+    const hasPendingPermission = permissions.some((permission) => permission.decision === 'pending');
+    const leftRunning = prior?.status === 'running' && nextStatus !== 'running';
+    const step = leftRunning
+      || nextStatus === 'done'
+      || nextStatus === 'interrupted'
+      || (nextStatus !== 'running' && !hasPendingPermission)
+      ? ''
+      : (prior?.step ?? '');
     return [{
       executionId: item.executionId,
       title: text(item.title, 80) || prior?.title || 'New thread',
-      status: statusOf(item.status, prior?.status ?? 'idle'),
+      status: nextStatus,
       harness: text(item.harness, 40) || prior?.harness || '',
       messages: Array.isArray(item.messages)
         ? item.messages.flatMap((message) => {
@@ -328,8 +351,8 @@ export function replaceThreads(snapshots: unknown, previous: readonly AgentThrea
           })
         : (prior?.plan ?? []),
       files: filesPresent ? parseFiles(item.files) : (prior?.files ?? []),
-      permissions: prior?.permissions ?? [],
-      step: prior?.step ?? '',
+      permissions,
+      step,
       usage: text(item.usage, 40) || prior?.usage,
       model: prior?.model,
       headSha: carried(headPresent, optionalSha(item.headSha), prior?.headSha),

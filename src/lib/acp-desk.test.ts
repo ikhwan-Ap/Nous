@@ -224,3 +224,76 @@ test('history rows merge by execution id and invent nothing the recent-work row 
   assert.equal(history?.recordedOutcome, 'finished');
   assert.equal(history?.recordedTime, '2026-09-11T11:00:00.000Z');
 });
+
+test('thread step clears when permissions settle or status leaves running', () => {
+  let threads = applyAcpUpdate([], {
+    executionId: 'desktop.exec.step',
+    kind: 'permission_pending',
+    title: 'Run tests',
+    status: 'running',
+  });
+  assert.equal(threads[0]?.step, 'Run tests');
+
+  // Settling the permission with no remaining pending items clears step.
+  threads = applyAcpUpdate(threads, {
+    executionId: 'desktop.exec.step',
+    kind: 'permission',
+    title: 'Run tests',
+    decision: 'allowed',
+    status: 'running',
+  });
+  assert.equal(threads[0]?.step, '');
+  assert.equal(threads[0]?.permissions.some((item) => item.decision === 'pending'), false);
+
+  // Active tool step while running clears when status leaves running via event.
+  threads = applyAcpUpdate(threads, {
+    executionId: 'desktop.exec.step',
+    kind: 'tool',
+    toolId: 't-step',
+    toolName: 'edit',
+    title: 'Edit adapter',
+    status: 'in_progress',
+  });
+  assert.equal(threads[0]?.step, 'Edit adapter');
+
+  const doneByEvent = applyAcpUpdate(threads, {
+    executionId: 'desktop.exec.step',
+    kind: 'status',
+    status: 'waiting',
+  });
+  assert.equal(doneByEvent[0]?.step, '');
+
+  // Active step while running also clears when replaceThreads moves status out of running.
+  const waitingSnapshot = replaceThreads([{
+    executionId: 'desktop.exec.step',
+    title: 'Step',
+    status: 'waiting',
+    harness: 'cursor-agent',
+  }], threads);
+  assert.equal(waitingSnapshot[0]?.step, '');
+
+  const doneSnapshot = replaceThreads([{
+    executionId: 'desktop.exec.step',
+    title: 'Step',
+    status: 'done',
+    harness: 'cursor-agent',
+  }], threads);
+  assert.equal(doneSnapshot[0]?.step, '');
+});
+
+test('replaceThreads filters absolute and parent-traversal paths in snapshot files', () => {
+  const threads = replaceThreads([{
+    executionId: 'desktop.exec.paths',
+    title: 'Paths',
+    status: 'waiting',
+    harness: 'cursor-agent',
+    files: [
+      { path: 'src/pages/WorkPage.tsx', status: 'edited' },
+      { path: '/etc/passwd', status: 'opened' },
+      { path: '../outside.env', status: 'opened' },
+      { path: 'src/../../secret.txt', status: 'edited' },
+      { path: '', status: 'opened' },
+    ],
+  }]);
+  assert.deepEqual(threads[0]?.files, [{ path: 'src/pages/WorkPage.tsx', status: 'edited' }]);
+});

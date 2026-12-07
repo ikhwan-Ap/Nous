@@ -51,6 +51,93 @@ function replyOf(value: unknown): DeskReply {
   return value && typeof value === 'object' ? value as DeskReply : {};
 }
 
+export const NO_THREAD_COMPOSER_PLACEHOLDER = 'Open a thread to start a session';
+
+export interface AgentComposerState {
+  readonly disabled: boolean;
+  readonly canSubmit: boolean;
+  readonly placeholder: string;
+}
+
+export function describeAgentComposer(input: {
+  selected: Pick<AgentThread, 'historical'> | null;
+  busy: boolean;
+  draft: string;
+}): AgentComposerState {
+  const disabled = !input.selected || input.selected.historical === true;
+  const placeholder = !input.selected
+    ? NO_THREAD_COMPOSER_PLACEHOLDER
+    : input.selected.historical
+      ? HISTORY_RESUME_NOTE
+      : 'Tell the agent what to do';
+  return {
+    disabled,
+    canSubmit: !input.busy && !disabled && input.draft.trim().length > 0,
+    placeholder,
+  };
+}
+
+export type SubmitPromptOutcome =
+  | { readonly kind: 'blocked'; readonly clearDraft: false }
+  | { readonly kind: 'accepted'; readonly clearDraft: true; readonly reply: DeskReply }
+  | {
+      readonly kind: 'refused';
+      readonly clearDraft: false;
+      readonly refusalReason: string | null;
+      readonly notice: string;
+    }
+  | { readonly kind: 'error'; readonly clearDraft: false; readonly notice: string };
+
+export async function submitAgentPrompt(input: {
+  selected: Pick<AgentThread, 'executionId' | 'historical'> | null;
+  draft: string;
+  harness: string;
+}): Promise<SubmitPromptOutcome> {
+  const text = input.draft.trim();
+  if (!text || !input.selected || input.selected.historical) {
+    return { kind: 'blocked', clearDraft: false };
+  }
+  try {
+    const result = await invoke('acp_prompt', {
+      executionId: input.selected.executionId,
+      text,
+    });
+    const reply = replyOf(result);
+    if (reply.ok !== true) {
+      return {
+        kind: 'refused',
+        clearDraft: false,
+        refusalReason: typeof reply.reason === 'string' ? reply.reason : null,
+        notice: describeAcpRefusal(reply.reason ?? null, reply.harness ?? input.harness)
+          ?? 'The prompt did not reach the harness.',
+      };
+    }
+    return { kind: 'accepted', clearDraft: true, reply };
+  } catch {
+    return {
+      kind: 'error',
+      clearDraft: false,
+      notice: 'The prompt did not reach the harness.',
+    };
+  }
+}
+
+export type HistoryResumeOutcome =
+  | { readonly kind: 'readonly_history' }
+  | { readonly kind: 'reply'; readonly result: unknown }
+  | { readonly kind: 'error'; readonly notice: string };
+
+export async function requestHistoryResume(executionId: string): Promise<HistoryResumeOutcome> {
+  try {
+    const result = await invoke('acp_resume', { executionId });
+    const reply = replyOf(result);
+    if (reply.reason === 'unknown_thread') return { kind: 'readonly_history' };
+    return { kind: 'reply', result };
+  } catch {
+    return { kind: 'error', notice: 'This window cannot reach the desktop host.' };
+  }
+}
+
 /**
  * Full-height ACP stage: one thread list, one transcript, one composer.
  *
@@ -136,6 +223,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
 
   const visibleThreads = mergeHistoricalThreads(threads, recorded);
   const selected = visibleThreads.find((thread) => thread.executionId === selectedId) ?? null;
+  const composer = describeAgentComposer({ selected, busy, draft });
   const evidence = recordedForExecution(recorded, selected?.executionId ?? null);
   const loginHint = describeHarnessLoginHint(harness);
   const showLoginHint = catalog.length === 0 || visibleThreads.length === 0 || refusalReason === 'auth_required';
@@ -173,22 +261,24 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
     sendingRef.current = true;
     setBusy(true);
     try {
-      const result = await invoke('acp_prompt', { executionId: selected.executionId, text });
-      const reply = replyOf(result);
-      if (reply.ok === false) {
-        setRefusalReason(typeof reply.reason === 'string' ? reply.reason : null);
-        setNotice(describeAcpRefusal(reply.reason ?? null, reply.harness ?? harness));
+      const outcome = await submitAgentPrompt({ selected, draft, harness });
+      if (outcome.kind === 'blocked') return;
+      if (outcome.kind === 'refused') {
+        setRefusalReason(outcome.refusalReason);
+        setNotice(outcome.notice);
+        return;
+      }
+      if (outcome.kind === 'error') {
+        setNotice(outcome.notice);
         return;
       }
       setDraft('');
       setRefusalReason(null);
       setNotice(null);
-      if (typeof reply.harness === 'string') setHarness(reply.harness);
-      if (reply.executionId) setSelectedId(reply.executionId);
+      if (typeof outcome.reply.harness === 'string') setHarness(outcome.reply.harness);
+      if (outcome.reply.executionId) setSelectedId(outcome.reply.executionId);
       await queryClient.invalidateQueries({ queryKey: ['lifecycle-work'] });
       await refresh();
-    } catch {
-      setNotice('The prompt did not reach the harness.');
     } finally {
       sendingRef.current = false;
       setBusy(false);
@@ -219,12 +309,13 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
     setSelectedId(executionId);
     setBusy(true);
     try {
-      const result = await invoke('acp_resume', { executionId });
-      const reply = replyOf(result);
-      if (reply.reason === 'unknown_thread') return;
-      await after(result);
-    } catch {
-      setNotice('This window cannot reach the desktop host.');
+      const outcome = await requestHistoryResume(executionId);
+      if (outcome.kind === 'readonly_history') return;
+      if (outcome.kind === 'error') {
+        setNotice(outcome.notice);
+        return;
+      }
+      await after(outcome.result);
     } finally {
       setBusy(false);
     }
@@ -236,7 +327,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
     <section aria-label="Agent desk" className="flex min-h-0 flex-1 flex-col bg-background">
       <div className="flex flex-none items-center justify-between gap-3 border-b border-border px-4 py-2">
         <div className="min-w-0">
-          <h2 className="text-[13px] font-medium text-foreground">Agent</h2>
+          <h1 className="text-[13px] font-medium text-foreground">Agent</h1>
           <p className="truncate text-[11px] text-muted-foreground">
             {(harnesses.find((card) => card.kind === harness)?.label ?? 'Checking the harness')} over ACP. Turns are recorded in Nous as evidence, not as a chat log.
           </p>
@@ -418,7 +509,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
                   </ul>
                 )}
                 <div>
-                  <h3 className="text-[11px] uppercase tracking-wide text-muted-foreground">Recorded in Nous</h3>
+                  <h2 className="text-[11px] uppercase tracking-wide text-muted-foreground">Recorded in Nous</h2>
                   {evidence.length === 0 ? (
                     <p className="mt-1 text-[12px] text-muted-foreground">Nothing recorded for this thread yet.</p>
                   ) : (
@@ -447,20 +538,21 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
               id="agent-prompt"
               rows={2}
               value={draft}
-              disabled={selected?.historical === true}
+              disabled={composer.disabled}
               onChange={(event) => setDraft(event.target.value)}
               onCompositionStart={() => { composingRef.current = true; }}
               onCompositionEnd={() => { composingRef.current = false; }}
               onKeyDown={(event) => {
+                if (composer.disabled) return;
                 if (event.key !== 'Enter' || event.shiftKey) return;
                 if (event.nativeEvent.isComposing || composingRef.current) return;
                 event.preventDefault();
                 void send();
               }}
-              placeholder={selected?.historical ? HISTORY_RESUME_NOTE : 'Tell the agent what to do'}
+              placeholder={composer.placeholder}
               className="min-w-0 flex-1 resize-none bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
             />
-            <button type="submit" disabled={busy || selected?.historical === true || draft.trim().length === 0} className="h-7 rounded-[var(--radius)] border border-border px-2 text-[12px] disabled:opacity-50">
+            <button type="submit" disabled={!composer.canSubmit} className="h-7 rounded-[var(--radius)] border border-border px-2 text-[12px] disabled:opacity-50">
               Send
             </button>
           </form>

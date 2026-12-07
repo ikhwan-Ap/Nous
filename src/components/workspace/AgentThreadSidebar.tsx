@@ -55,9 +55,10 @@ export function threadStatusDot(thread: AgentThread): ThreadDotStatus {
   return 'idle';
 }
 
-function shortExecutionId(executionId: string): string {
-  if (executionId.length <= 12) return executionId;
-  return `${executionId.slice(0, 8)}…`;
+export function shortExecutionId(executionId: string): string {
+  const stripped = executionId.replace(RAW_EXECUTION_ID, '') || executionId;
+  if (stripped.length <= 12) return stripped;
+  return `${stripped.slice(0, 8)}…`;
 }
 
 function moveFocus(current: HTMLButtonElement, key: 'ArrowDown' | 'ArrowUp'): void {
