@@ -1,4 +1,4 @@
-# Nous Desktop & ACP Plan (v2.3) — Single-`agy` FIFO Schedule & Integration Runbook
+# Nous Desktop & ACP Plan (v2.4) — Single-`agy` FIFO Schedule & Integration Runbook
 
 - **Owner:** Outer Aggregator / Scheduler (acting strictly under [`PLAN.md`](./PLAN.md))
 - **Authority Model:** Adit (PM) → Outer Aggregator (Scheduler) → Gemini/Carbon (Lead Planner + Serialized Gemini WPs + Serialized Cursor Reviews) & Cursor (Cursor Harness + Headless Rust Smoke + T3 Settings/Desk UI)
@@ -9,18 +9,24 @@
 
 ## 1. Mandatory Pre-Launch Gate: Sync Gate A (Owner-Approved GitHub Alignment, Ancestry & `OQ-6` PR #17 → `main`)
 
-**Published Remote State:**
+**Observed Remote State at v2.4 (`M10`, `git ls-remote` 2026-12-07 WIB) — Sync Gate A EXECUTED:**
+- Gate A merge commit **`22f6445`** (`22f644519f55506a28014196fb11f0aa205d1325`; parents `5772067` + `1ff7fcc`; tree **`f6f4df0`**) is the head of `origin/cursor/tauri-host-run-8247`, `origin/gemini/agy-harness`, and `origin/integration/nous-desktop` (which now exists); `origin/main` = `1ff7fcc`; `docs/tauri-host-direction` = `0be814f` (retired from landing path).
+- **PR #18 is merged**; **PR #17 is retargeted to `main` and open**. The only remaining `OQ-6` landing step is step 6 below (PR #17 → `main` after `WP-18`, with Adit's approval).
+- Gate A also landed `LICENSE` (`AGPL-3.0-only`), `NOTICE` (Ikhwan Aditya Putra), and `package.json` `"license": "AGPL-3.0-only"`; `WP-12` adds the same to `src-tauri/Cargo.toml`.
+- **Host fact (`R3`):** `grok` 1.0.104 is installed but NOT signed in and NOT accepted; Grok is **deferred by owner** ([`./inputs/adit-grok-deferral.md`](./inputs/adit-grok-deferral.md)) — Cursor and `agy` first.
+
+**Pre-Gate-A Remote State (historical record, superseded by the block above):**
 - **PR #18 (`origin/gemini/agy-harness` → `cursor/tauri-host-run-8247`):** Published on GitHub through `WP-10` (`origin/gemini/agy-harness` at **`d069c74`**; local `HEAD` `d426343`, identical shared tree **`1d1cfa1`**), carrying `WP-01` (`2dc0d1a`; tree `4ae17a4`), `WP-02` (`c7b4caf`), `WP-03` (`dcd7e6e`), `WP-04` (`f5daaca`), `WP-05` (`40a6c85` — **`implemented, acceptance held (live smoke pending)`** per `OQ-7`), `WP-06a` (`0b1b181`), `WP-09` (`1090357`), and `WP-10` (`d069c74`).
 - **PR #17 (`origin/cursor/tauri-host-run-8247`):** Currently at `044d98d51a78a8723e00e628c059f3614e258531` with base `docs/tauri-host-direction` (`0be814f`). Per owner decision **`OQ-6`**, **`docs/tauri-host-direction` is retired from the landing path** and PR #17 is retargeted directly to **`main`** (`1ff7fcc`) after merging `main` into `cursor/tauri-host-run-8247`.
 - **`origin/integration/nous-desktop`:** Retained under `OQ-6` as the clean incremental WP convergence & hourly check branch; does **not** exist on `origin` yet and is created at Sync Gate A.
 
-**Sync Gate A Checklist (Strictly Gated — Requires Explicit Owner Approval Before Any Push / Merge / Retarget; NEVER Auto-Run Before Dispatching `WP-07`+):**
+**Sync Gate A Checklist (Strictly Gated — Requires Explicit Owner Approval Before Any Push / Merge / Retarget; NEVER Auto-Run Before Dispatching `WP-07`+) — steps 1–5 EXECUTED at `22f6445`; re-run the step 5 assertions before each dispatch:**
 1. Publish PLAN v2.3 (`docs/carbon-plan/*`) onto `origin/gemini/agy-harness` (PR #18) on top of `d069c74` (`WP-10`).
 2. Merge `origin/main` (`1ff7fcc`) and `origin/gemini/agy-harness` (`d069c74` + PLAN v2.3) into `cursor/tauri-host-run-8247` (both local and `origin`).
 3. Create and push **`origin/integration/nous-desktop`** pointing at that converged `origin/cursor/tauri-host-run-8247` tip, and fast-forward `gemini/agy-harness` to `origin/integration/nous-desktop`.
 4. **Retarget PR #17 directly to `main` & Auto-Close PR #18 (`OQ-6`):**
    - Retarget GitHub **PR #17 (`cursor/tauri-host-run-8247`)** base directly to **`main`** (leaving `docs/tauri-host-direction` untouched and off the landing path).
-   - Because `origin/cursor/tauri-host-run-8247` now contains `origin/gemini/agy-harness`'s full ancestry (`2dc0d1a`..`d069c74` + PLAN v2.3), **PR #18 (`gemini/agy-harness` → `cursor/tauri-host-run-8247`) becomes empty and closes cleanly** (`gemini/agy-harness` remains Gemini's active WP working branch for `WP-11`, `WP-12`, and `WP-06b`).
+   - Because `origin/cursor/tauri-host-run-8247` now contains `origin/gemini/agy-harness`'s full ancestry (`2dc0d1a`..`d069c74` + PLAN v2.3), **PR #18 (`gemini/agy-harness` → `cursor/tauri-host-run-8247`) is merged** (observed at `22f6445`) (`gemini/agy-harness` remains Gemini's active WP working branch for `WP-11`, `WP-12`, and `WP-06b`).
 5. **Verify Commit Ancestry & Tree Identity with Runnable Git Commands:**
    - Assert commit ancestry on real commit refs (never speak of a tree SHA as an ancestor):
      - `git merge-base --is-ancestor 2dc0d1a origin/integration/nous-desktop`
@@ -29,7 +35,7 @@
      - `git merge-base --is-ancestor origin/main origin/cursor/tauri-host-run-8247`
      - `git merge-base --is-ancestor d069c74 origin/cursor/tauri-host-run-8247`
    - Assert `git rev-parse origin/integration/nous-desktop^{tree}`, `git rev-parse origin/gemini/agy-harness^{tree}`, and `git rev-parse origin/cursor/tauri-host-run-8247^{tree}` return the identical 40-char tree SHA.
-6. **Post-`WP-18` Final Landing Gate (`OQ-6` + `OQ-7`):** After `WP-18` `PASS` on `integration/nous-desktop` (including `WP-05` §5.4 live `grok` smoke `PASS` or an explicit written owner waiver per `OQ-7`), fast-forward `cursor/tauri-host-run-8247` to `origin/integration/nous-desktop`, re-verify `git merge-base --is-ancestor origin/main origin/cursor/tauri-host-run-8247`, and land **PR #17 directly to `main`** ONLY upon Adit's explicit approval.
+6. **Post-`WP-18` Final Landing Gate (`OQ-6` + `OQ-7`):** After `WP-18` `PASS` on `integration/nous-desktop` (including `WP-05` §5.4 live `grok` smoke `PASS` or an explicit written owner waiver per `OQ-7` — v2.4 `B2`: the waiver is [`./inputs/adit-grok-deferral.md`](./inputs/adit-grok-deferral.md)), fast-forward `cursor/tauri-host-run-8247` to `origin/integration/nous-desktop`, re-verify `git merge-base --is-ancestor origin/main origin/cursor/tauri-host-run-8247`, and land **PR #17 directly to `main`** ONLY upon Adit's explicit approval.
 
 ---
 
@@ -43,7 +49,7 @@
    - **Zero live `agy` pilot runs inside the FIFO (`Item 4a` & `4b`):** `agy` is excluded from `NOUS_K2_ADAPTER` and from `WP-11`'s batch K2 pilot (`WP-06b` and `WP-18` also prove `agy` purely via mock-ACP stdio tests). Any interactive live `agy` smoke test is strictly a **manual post-FIFO step executed ONLY on Adit's explicit go (`deferred = PASS` for `WP-11`)**.
 2. **Never Invoke Login Commands (`Item 11b`):**
    - Never run `agy login`, `agy acp --login`, `cursor-agent login`, or `grok login`, and enforce via guard test that zero child spawn / IPC args contain `"login"`.
-   - Any `auth_required` signal immediately sets the lane `BLOCKED`, preserves work untouched, and alerts Adit.
+   - Any `auth_required` signal immediately sets the lane `BLOCKED`, preserves work untouched, and alerts Adit. **Exception (v2.4 `B2`):** a harness the owner has deferred (`grok-build`, per [`./inputs/adit-grok-deferral.md`](./inputs/adit-grok-deferral.md)) is never spawned; its row records `deferred_by_owner`, which is NOT `auth_required`, NOT a circuit-breaker strike, and NOT lane-halting.
 3. **Incremental Integration Merges & Cursor Rework Merge-Integration (`Item 11a`):**
    - **Every passed WP merges immediately into `integration/nous-desktop`.**
    - On fresh WP dispatch, fast-forward `gemini/agy-harness` or `cursor/tauri-host-run-8247` to `origin/integration/nous-desktop`.
@@ -122,11 +128,11 @@ flowchart TD
 - **Immediate Alerts (Do Not Guess — Stop Lane & Notify Adit):**
   1. **Sync Gate A Missing / Ancestry or Tree Drift:** `origin/integration/nous-desktop` does not exist on `origin`, `git merge-base --is-ancestor 2dc0d1a origin/integration/nous-desktop` or `d069c74` or `origin/main` ancestry check fails, or pre-dispatch tree alignment (`git rev-parse <ref>^{tree}`) fails.
   2. **Foreign `agy` / Login Conflict (`BUSY_FOREIGN_AGY`):** Non-owned `agy` process (or `agy ... --login`) occupies host; scheduler halts `agy` launch without touching foreign PID.
-  3. **`auth_required`:** Any CLI (`agy`, `cursor-agent`, `grok`) reports `auth_required` (never auto-run login).
+  3. **`auth_required`:** Any spawned CLI (`agy`, `cursor-agent`, `grok`) reports `auth_required` (never auto-run login). `deferred_by_owner` rows (unspawned `grok-build`) never alert.
   4. **Quota / Rate Limit (`429` / `rate_limit` / `quota`):** Any circuit breaker trip in `WP-08`, `WP-11`, or interactive runs.
   5. **Duplicate `agy` Guard Violation:** More than 1 `agy` process detected simultaneously.
   6. **`rework_count > 2` or Contract Conflict.**
-  7. **`WP-18` Ready / `OQ-7` Live `grok` Gate:** If `WP-05` live `grok` smoke (`WP-05` §5.4) is still pending when `WP-17` merges, stop and notify Adit before `WP-18` sign-off (requires `grok` binary + live smoke `PASS` or explicit owner waiver); once `WP-18` `PASS` completes, notify Adit for final **PR #17 (`cursor/tauri-host-run-8247` → `main`)** merge approval (`OQ-6`) and optional manual post-FIFO `agy` verification go.
+  7. **`WP-18` Ready / `OQ-7` Live `grok` Gate:** If `WP-05` live `grok` smoke (`WP-05` §5.4) is still pending when `WP-17` merges, stop and notify Adit before `WP-18` sign-off (requires `grok` binary + live smoke `PASS` or explicit owner waiver — v2.4 `B2`: waiver on file as [`./inputs/adit-grok-deferral.md`](./inputs/adit-grok-deferral.md), so this is informational, not a halt); once `WP-18` `PASS` completes, notify Adit for final **PR #17 (`cursor/tauri-host-run-8247` → `main`)** merge approval (`OQ-6`) and optional manual post-FIFO `agy` verification go.
 - **Quiet Overnight Rule:** Do not alert Adit for normal WP completions, incremental merges to `integration/nous-desktop`, first-attempt delta re-reviews, or green hourly clean-worktree checks.
 
 ---
@@ -142,14 +148,14 @@ sequenceDiagram
     participant Cur as Cursor Agent (cursor branch)
     participant Gem as Gemini / Carbon (SINGLE agy slot)
 
-    Note over Adit,Int: Published base d069c74 (WP-01..WP-10; WP-05 acceptance held per OQ-7). Sync Gate A needs Adit approval!
-    Adit->>Agg: Approve Gate A (merge main + gemini -> cursor, create Int, retarget PR #17 -> main, close PR #18)
+    Note over Adit,Int: Gate A executed at 22f6445 (WP-01..WP-10; WP-05 acceptance held per OQ-7, grok deferred by owner)
+    Adit->>Agg: Gate A done (main + gemini -> cursor at 22f6445, Int created, PR #17 -> main open, PR #18 merged)
     Agg->>Cur: Fast-forward cursor branch from Int + Dispatch WP-07 (cursor-agent driver + no-login check)
     Cur-->>Agg: WP-07 DONE -> Review(WP-07) PASS -> merge WP-07 to Int (unlocks WP-11 & early WP-13!)
     par Cursor Smoke & Early Fixture Work + Gemini K2 Pilot
         Agg->>Cur: Dispatch WP-08 (Headless Rust Smoke) + allow WP-13 offline start on wire fixtures
     and
-        Agg->>Gem: Loop 1 (flock + owned-PID): FIFO WP-11 (K2 Grok/Cursor, NO agy; grok missing = honest)
+        Agg->>Gem: Loop 1 (flock + owned-PID): FIFO WP-11 (K2 Cursor live; grok deferred_by_owner, NO agy)
     end
     Cur-->>Agg: WP-08 DONE -> FIFO Review PASS -> merge WP-08 to Int (unlocks WP-13 merge & WP-12!)
     Gem-->>Agg: WP-11 DONE -> merge WP-11 to Int
@@ -161,7 +167,7 @@ sequenceDiagram
     Note over Agg,Cur: WP-12 + WP-15 merged -> unlock WP-16 (T3 Settings, autoFallback=true) -> WP-17 (Per-Replay Prompt+Ctx Banner)
     Note over Agg,Gem: Queued WP-15/16/17 Reviews + Delta Re-Reviews run cleanly during agy-idle tail!
     Cur-->>Agg: WP-17 DONE -> FIFO Review PASS -> merge to Int
-    Note over Adit,Gem: OQ-7 Acceptance Gate: WP-05 §5.4 live grok smoke PASS (or explicit owner waiver) required before WP-18 closes!
+    Note over Adit,Gem: OQ-7 Acceptance Gate: WP-05 §5.4 live grok smoke PASS or owner waiver (adit-grok-deferral.md on file) before WP-18 closes
     Agg->>Gem: Final FIFO: WP-18 on integration/nous-desktop (49-mig PG + E2E w/o live agy + Reconcile Docs)
     Gem-->>Agg: WP-18 PASS + Final Visual Report
     Agg-->>Adit: 07:00 WIB Digest (Approve PR #17 -> main landing [OQ-6] + Optional Manual Post-FIFO Live agy Check)

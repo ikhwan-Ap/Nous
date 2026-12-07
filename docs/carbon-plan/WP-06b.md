@@ -24,6 +24,7 @@ Read `AGENTS.md`, `SUBAGENTS.md`, [`PLAN.md`](./PLAN.md) (§4, §5, §7.2, `Open
 
 ## 2. Ownership & Scope Boundaries
 
+- **License (v2.4 `R2`):** repository license is **`AGPL-3.0-only`** (`LICENSE` + `NOTICE`, attribution **Ikhwan Aditya Putra**). New files created by this WP inherit it; do NOT add conflicting license/copyright headers or third-party code under incompatible licenses.
 - **Owned Paths (Write Scope):**
   - `src-tauri/src/acp/harnesses/agy.rs` (complete dynamic option parsing, auth selection, key-env declaration, and mock-stdio unit tests)
   - `src-tauri/src/acp/provider_env.rs` (wire visible auth mode and third-party model filter from settings store and non-empty env override for the interactive `agy` driver)
@@ -38,6 +39,8 @@ Read `AGENTS.md`, `SUBAGENTS.md`, [`PLAN.md`](./PLAN.md) (§4, §5, §7.2, `Open
 1. **Dynamic `configOptions` Negotiation (`src-tauri/src/acp/harnesses/agy.rs`):**
    - Implement `post_create_session` parsing `session/new` / `session/load` `configOptions` (`model`, `mode`, `thought_level`) matching `src/lib/__fixtures__/acp-wire/agy-init-new.jsonl`.
    - Apply `hide_third_party_agy_models` policy (`OQ-2` default **`false`**): keep advertised `claude-*` (case-insensitive) models **shown** and annotate their choice metadata/description with **`"third-party via agy"`**, ensure they are **NEVER chosen as the default model (`clear_selected_model = true` / fallback to non-`claude-*` advertised Gemini choice) and NEVER auto-fallback targets**, while **permitting explicit `accept_model` selection** when explicitly picked by the operator; if an operator manually sets `hide_third_party_agy_models = true`, filter `claude-*` out. Validate `accept_model` safely without hardcoding unlisted models (Decision `7`).
+   - **Never-default enforcement on the wire (v2.4 `H6`):** if `created` reports a `claude-*` current model and the operator made no explicit pick, `post_create_session` MUST use its `send_request` callback to send `session/set_config_option` (`configId: "model"`) selecting the first advertised non-`claude-*` Gemini choice, and only then return `clear_selected_model = false` with that Gemini id selected (if no Gemini choice is advertised, return `clear_selected_model = true` and surface `no_default_model` instead of silently running `claude-*`). Clearing `meta.model` in Rust alone is insufficient.
+   - Implement `WP-12`'s v2.4 `H6` hooks for `AgyDriver`: `normalize_config_options` (badge + optional hide, applied by `acp/mod.rs` on every `acp_set_option` response and `config_option_update`) and `accept_model` (advertised-only, explicit `claude-*` pick allowed).
    - Return `PostCreateSessionOutcome { advertised_models, config_options, clear_selected_model }` cleanly so `WP-06a`'s `acp_set_option` works identically for `agy`.
 2. **Visible Auth Mode (`OQ-5` `default, owner skipped`) + Non-Empty Env Override (`harnesses/agy.rs`, `provider_env.rs`):**
    - Return `api_key_env() -> Some("GEMINI_API_KEY")`.
@@ -61,9 +64,10 @@ Read `AGENTS.md`, `SUBAGENTS.md`, [`PLAN.md`](./PLAN.md) (§4, §5, §7.2, `Open
    - `agy-init-new.jsonl` parses `model`, `mode`, and `thought_level`; under `OQ-2` default (`hide_third_party_agy_models = false`), `claude-*` models are **kept visible** with badge `"third-party via agy"`, NEVER selected as default/fallback target, and explicitly pickable via `acp_set_option` (`hide_third_party_agy_models = true` hides them when toggled);
    - `AgyDriver::spawn_args()` equals `&["acp"]` and contains zero `"login"` / `"--login"`;
    - Visible `auth_mode = "cli_login"` (`default, owner skipped` per `OQ-5`) selects `"oauth-personal"`, while explicit `auth_mode = "api_key"` + non-empty `GEMINI_API_KEY` selects `"gemini-api-key"` and `GEMINI_API_KEY=""` never shadows `"oauth-personal"`;
-   - `acp_set_option` (`WP-06a`) works against mock `agy` stdio stream without touching live `agy`.
+   - `acp_set_option` (`WP-06a`) works against mock `agy` stdio stream without touching live `agy`, and the badge survives the `acp_set_option` response and a `config_option_update` notification (via `WP-12` `H6` hooks);
+   - a mock `session/new` whose current model is `claude-*` triggers exactly one `session/set_config_option` to an advertised Gemini choice before the first prompt (v2.4 `H6`).
 2. `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` clean.
-3. Confirm `0` live `agy` child processes were spawned during tests/checks; `git diff --check` clean.
+3. Confirm `0` live `agy` child processes were spawned during tests/checks; `npx tsx --test architecture/src/__tests__/guards/credential-confinement.test.ts` (v2.4 `L14`) and `git diff --check` clean.
 4. **Incremental Merge:** Merge `gemini/agy-harness` into `integration/nous-desktop` before final `WP-18` verification.
 
 ---
