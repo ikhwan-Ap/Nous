@@ -4102,7 +4102,7 @@ impl AcpRuntime {
                 let _ = self.write_line(
                     &json!({ "jsonrpc": "2.0", "id": id, "result": outcome_json }).to_string(),
                 );
-                self.emit_permission_outcome(&execution_id, &title, "allowed", "completed");
+                self.emit_permission_outcome(&execution_id, None, &title, "allowed", "completed");
                 self.record_permission_decided(
                     &execution_id,
                     &thread_harness,
@@ -4119,7 +4119,7 @@ impl AcpRuntime {
                 let _ = self.write_line(
                     &json!({ "jsonrpc": "2.0", "id": id, "result": outcome_json }).to_string(),
                 );
-                self.emit_permission_outcome(&execution_id, &title, "denied", "cancelled");
+                self.emit_permission_outcome(&execution_id, None, &title, "denied", "cancelled");
                 self.record_permission_decided(
                     &execution_id,
                     &thread_harness,
@@ -4169,6 +4169,9 @@ impl AcpRuntime {
                     "title": title,
                     "category": category,
                     "target": target,
+                    "reasonCode": reason_code,
+                    "toolKind": outcome.tool_kind,
+                    "allowThreadOption": allow_thread_option,
                     "options": emit_options,
                 }));
                 let runtime = Arc::clone(self);
@@ -4244,7 +4247,13 @@ impl AcpRuntime {
                 let _ = self.write_line(
                     &json!({ "jsonrpc": "2.0", "id": id, "result": outcome_json }).to_string(),
                 );
-                self.emit_permission_outcome(&execution_id, &title, decision, status);
+                self.emit_permission_outcome(
+                    &execution_id,
+                    Some(&request_id),
+                    &title,
+                    decision,
+                    status,
+                );
                 self.record_permission_decided(
                     &execution_id,
                     &harness,
@@ -4263,7 +4272,13 @@ impl AcpRuntime {
                     })
                     .to_string(),
                 );
-                self.emit_permission_outcome(&execution_id, &title, "denied", "cancelled");
+                self.emit_permission_outcome(
+                    &execution_id,
+                    Some(&request_id),
+                    &title,
+                    "denied",
+                    "cancelled",
+                );
                 self.record_permission_decided(
                     &execution_id,
                     &harness,
@@ -4279,17 +4294,22 @@ impl AcpRuntime {
     fn emit_permission_outcome(
         &self,
         execution_id: &str,
+        request_id: Option<&str>,
         title: &str,
         decision: &str,
         status: &str,
     ) {
-        self.emit(json!({
+        let mut payload = json!({
             "executionId": execution_id,
             "kind": "permission",
             "title": clip(title, 80),
             "decision": decision,
             "status": status,
-        }));
+        });
+        if let (Some(req_id), Some(obj)) = (request_id, payload.as_object_mut()) {
+            obj.insert("requestId".into(), json!(req_id));
+        }
+        self.emit(payload);
     }
 
     fn record_permission_decided(
@@ -9808,5 +9828,153 @@ setInterval(() => {{}}, 1000);
             .any(|b| b["text"].as_str() == Some(user_prompt)));
 
         assert!(rt.shutdown(Duration::from_secs(2)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn channel_one_permission_events_carry_request_id_and_pending_policy_metadata() {
+        let runtime = AcpRuntime::new();
+        let cwd = std::env::temp_dir().join(format!("nous-perm-reqid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cwd);
+        std::fs::create_dir_all(&cwd).expect("create temp cwd");
+        std::fs::write(cwd.join("ok.ts"), "export const x = 1;\n").expect("write ok.ts");
+        std::fs::write(cwd.join(".env"), "SECRET=1\n").expect("write .env");
+        runtime.shared.meta.lock().expect("meta").cwd = cwd.clone();
+        push_test_thread(&runtime, "exec-perm-id", "acp-perm-id");
+        let mut reader = attach_echo_pipe(&runtime);
+
+        // 1. Pathless shell command enters AskUser with allowThreadOption=true & reasonCode.
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 301,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "acp-perm-id",
+                    "toolCall": { "kind": "command", "title": "Run shell", "rawInput": { "command": "npm test" } },
+                    "options": [
+                        { "optionId": "allow_once", "kind": "allow_once" },
+                        { "optionId": "reject_once", "kind": "reject_once" }
+                    ]
+                }
+            })
+            .to_string(),
+        );
+
+        // 2. In-workspace sensitive file enters AskUser with allowThreadOption=false & sensitive_file.
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 302,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "acp-perm-id",
+                    "toolCall": { "kind": "read", "title": "Read .env", "locations": [{ "path": ".env" }] },
+                    "options": [
+                        { "optionId": "allow_once", "kind": "allow_once" },
+                        { "optionId": "reject_once", "kind": "reject_once" }
+                    ]
+                }
+            })
+            .to_string(),
+        );
+
+        // 3. Concurrent auto-allowed workspace read emits kind="permission" WITHOUT requestId.
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 303,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "acp-perm-id",
+                    "toolCall": { "kind": "read", "title": "Read ok.ts", "locations": [{ "path": "ok.ts" }] },
+                    "options": [{ "optionId": "allow_once", "kind": "allow_once" }]
+                }
+            })
+            .to_string(),
+        );
+        let mut auto_line = String::new();
+        reader.read_line(&mut auto_line).expect("read auto-allow");
+
+        let pending = runtime.pending_permissions(Some("exec-perm-id"));
+        assert_eq!(pending.len(), 2);
+        let shell_req = pending
+            .iter()
+            .find(|p| p.title == "Run shell")
+            .expect("shell pending")
+            .request_id
+            .clone();
+        let env_req = pending
+            .iter()
+            .find(|p| p.title == "Read .env")
+            .expect("env pending")
+            .request_id
+            .clone();
+
+        // Approve the shell prompt and verify Channel-1 outcome carries the exact requestId.
+        let reply = runtime.respond_permission(&shell_req, "allow_once", false);
+        assert!(reply.ok);
+        let mut shell_resp = String::new();
+        reader.read_line(&mut shell_resp).expect("read shell allow");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut emitted = Vec::new();
+        while Instant::now() < deadline {
+            emitted = runtime
+                .shared
+                .emitted_for_test
+                .lock()
+                .expect("emitted")
+                .clone();
+            if emitted
+                .iter()
+                .any(|e| e["kind"] == "permission" && e["requestId"].as_str() == Some(shell_req.as_str()))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let shell_pending_ev = emitted
+            .iter()
+            .find(|e| e["kind"] == "permission_pending" && e["requestId"] == shell_req)
+            .expect("shell permission_pending");
+        assert_eq!(shell_pending_ev["reasonCode"], "unresolved_target");
+        assert_eq!(shell_pending_ev["toolKind"], "command");
+        assert_eq!(shell_pending_ev["allowThreadOption"], true);
+
+        let env_pending_ev = emitted
+            .iter()
+            .find(|e| e["kind"] == "permission_pending" && e["requestId"] == env_req)
+            .expect("env permission_pending");
+        assert_eq!(env_pending_ev["reasonCode"], "sensitive_file");
+        assert_eq!(env_pending_ev["toolKind"], "read");
+        assert_eq!(env_pending_ev["allowThreadOption"], false);
+
+        let auto_ev = emitted
+            .iter()
+            .find(|e| e["kind"] == "permission" && e["title"] == "Read ok.ts")
+            .expect("auto-allow outcome");
+        assert!(auto_ev.get("requestId").is_none());
+
+        let shell_outcome_ev = emitted
+            .iter()
+            .find(|e| e["kind"] == "permission" && e["requestId"] == shell_req)
+            .expect("interactive outcome carries exact requestId");
+        assert_eq!(shell_outcome_ev["decision"], "allowed");
+
+        // Channel 2 permission_decided stays closed (zero requestId leaked into durable record).
+        let recorded = runtime
+            .shared
+            .recorded_for_test
+            .lock()
+            .expect("recorded")
+            .clone();
+        for rec in recorded.iter().filter(|r| r["activity"] == "permission_decided") {
+            assert!(rec.get("requestId").is_none());
+        }
+
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+        let _ = std::fs::remove_dir_all(&cwd);
     }
 }

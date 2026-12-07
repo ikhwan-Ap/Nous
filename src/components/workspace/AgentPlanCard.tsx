@@ -47,7 +47,7 @@ export interface AgentPlanCardProps {
  * auto-collapse when > 8 steps, and one-click Markdown copy.
  */
 export function AgentPlanCard({ entries }: AgentPlanCardProps) {
-  const [expanded, setExpanded] = React.useState(entries.length <= COLLAPSE_THRESHOLD);
+  const [userExpanded, setUserExpanded] = React.useState<boolean | null>(null);
   const [copied, setCopied] = React.useState(false);
   const listId = React.useId();
 
@@ -59,6 +59,7 @@ export function AgentPlanCard({ entries }: AgentPlanCardProps) {
   ).length;
   const percent = Math.round((completed / total) * 100);
   const collapsible = total > COLLAPSE_THRESHOLD;
+  const expanded = userExpanded !== null ? userExpanded : !collapsible;
   const visibleEntries = collapsible && !expanded
     ? entries.slice(0, COLLAPSE_THRESHOLD)
     : entries;
@@ -146,7 +147,7 @@ export function AgentPlanCard({ entries }: AgentPlanCardProps) {
           type="button"
           aria-expanded={expanded}
           aria-controls={listId}
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={() => setUserExpanded(!expanded)}
           className="mt-2 text-[11px] font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {expanded ? 'Show fewer steps' : `Show all ${total} steps (+${total - COLLAPSE_THRESHOLD} more)`}

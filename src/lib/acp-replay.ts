@@ -170,6 +170,9 @@ export function deskEventFromAcpLine(line: string, executionId: string): Record<
     if (configId === 'model' && val) {
       return { executionId, kind: 'model', text: val, status: 'running' };
     }
+    if (configId && val) {
+      return { executionId, kind: 'config_option_patch', configId, value: val, status: 'running' };
+    }
     return null;
   }
   if (kind === 'current_mode_update') {
@@ -177,15 +180,9 @@ export function deskEventFromAcpLine(line: string, executionId: string): Record<
     if (!modeId) return null;
     return {
       executionId,
-      kind: 'config_options',
-      configOptions: [{
-        id: 'mode',
-        label: 'Mode',
-        category: 'mode',
-        type: 'select',
-        currentValue: modeId,
-        options: [{ id: modeId, label: modeId }],
-      }],
+      kind: 'config_option_patch',
+      configId: 'mode',
+      value: modeId,
       status: 'running',
     };
   }

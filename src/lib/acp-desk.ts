@@ -421,29 +421,83 @@ export function pickSafeDefaultConfigChoice(
 }
 
 /**
- * Resolve the controlled `<select>` value for a config option.
+ * Resolve the controlled `<select>` value for a config option (`OQ-2`).
  *
- * When `option.currentValue` matches an advertised choice, returns it (allowing
- * explicit operator picks of `claude-*` on `agy`). When unset, NEVER silently
- * defaults to a third-party-via-agy model: returns `''` so the UI displays an
- * explicit unselected placeholder instead of auto-picking `claude-*`.
+ * - Safe non-third-party `currentValue` choices are returned directly.
+ * - A third-party-via-agy choice (e.g. `claude-*` on `agy`) is returned ONLY
+ *   when `explicitlyPickedValue` matches that exact choice id (explicit
+ *   operator selection).
+ * - Whenever `currentValue` is unset, dropped by an options update, or an
+ *   unpicked third-party-via-agy choice, falls back to
+ *   `pickSafeDefaultConfigChoice(harness, option)?.id ?? ''` — never silently
+ *   selecting a third-party-via-agy model.
  */
 export function resolveConfigOptionDisplayValue(
   harness: string,
   option: AcpConfigOption,
-  allowExplicitThirdParty = true,
+  explicitlyPickedValue?: string | null,
 ): string {
   const current = option.currentValue?.trim() ?? '';
-  if (current) {
-    const matched = option.options.find((choice) => choice.id === current);
-    if (matched) {
-      if (!allowExplicitThirdParty && isThirdPartyAgyChoice(harness, option, matched)) {
-        return pickSafeDefaultConfigChoice(harness, option)?.id ?? '';
-      }
+  const matched = current
+    ? option.options.find((choice) => choice.id === current)
+    : undefined;
+  if (matched) {
+    if (!isThirdPartyAgyChoice(harness, option, matched)) {
+      return matched.id;
+    }
+    if (
+      explicitlyPickedValue !== undefined
+      && explicitlyPickedValue !== null
+      && explicitlyPickedValue === matched.id
+    ) {
       return matched.id;
     }
   }
-  return '';
+  return pickSafeDefaultConfigChoice(harness, option)?.id ?? '';
+}
+
+/** OQ-2: true when a legacy `acp_models` choice is a third-party-via-agy model. */
+export function isThirdPartyAgyModelOption(
+  harness: string,
+  option: { readonly id: string; readonly label: string },
+): boolean {
+  if (harness !== 'agy') return false;
+  return (
+    isThirdPartyAgyModelId(option.id)
+    || option.label.includes(THIRD_PARTY_AGY_BADGE)
+  );
+}
+
+/** OQ-2 safe-default selection for the legacy `acp_models` fallback `<select>`. */
+export function resolveLegacyModelDisplayValue(
+  harness: string,
+  currentModel: string,
+  options: readonly { readonly id: string; readonly label: string }[],
+  explicitlyPickedModel?: string | null,
+): string {
+  const matched = options.find((opt) => opt.id === currentModel);
+  if (matched) {
+    if (!isThirdPartyAgyModelOption(harness, matched)) {
+      return matched.id;
+    }
+    if (
+      explicitlyPickedModel !== undefined
+      && explicitlyPickedModel !== null
+      && explicitlyPickedModel === matched.id
+    ) {
+      return matched.id;
+    }
+  }
+  if (harness === 'agy') {
+    const gemini = options.find(
+      (opt) => !isThirdPartyAgyModelOption(harness, opt)
+        && opt.id.trim().toLowerCase().startsWith('gemini'),
+    );
+    if (gemini) return gemini.id;
+    const safe = options.find((opt) => !isThirdPartyAgyModelOption(harness, opt));
+    return safe?.id ?? '';
+  }
+  return options.some((opt) => opt.id === 'default') ? 'default' : (options[0]?.id ?? '');
 }
 
 /** Parse `"used/size"` usage text into a percentage pill summary (amber >= 75%, red >= 90%). */
@@ -583,9 +637,10 @@ function parsePendingPermission(
 ): AgentPendingPermission | null {
   const executionId = optionalId(raw.executionId) ?? fallbackExecutionId;
   if (!executionId) return null;
+  const requestId = optionalId(raw.requestId, 120);
+  if (!requestId) return null;
   const title = text(raw.title, 80) || 'Permission';
   const target = text(raw.target, 120);
-  const requestId = optionalId(raw.requestId, 120) ?? `pending:${title}:${target}`;
   const category = text(raw.category, 24) || 'permission';
   const reasonCode = typeof raw.reasonCode === 'string' ? raw.reasonCode.slice(0, 48) : undefined;
   const toolKind = typeof raw.toolKind === 'string' ? raw.toolKind.slice(0, 24) : undefined;
@@ -799,28 +854,24 @@ export function applyAcpUpdate(
     };
   } else if (payload.kind === 'permission') {
     const title = text(payload.title, 80) || 'Permission';
-    const settled = next.permissions.filter((item) => item.decision !== 'pending');
     const decision = text(payload.decision, 20) || 'allowed';
-    const permissions = [...settled, { title, decision }].slice(-12);
-    const hasPending = permissions.some((item) => item.decision === 'pending');
+    const reqId = optionalId(payload.requestId, 120);
 
     let pendingPermissions = next.pendingPermissions ?? [];
-    if (decision !== 'pending' && pendingPermissions.length > 0) {
-      const reqId = optionalId(payload.requestId, 120);
-      if (reqId) {
-        pendingPermissions = pendingPermissions.filter((item) => item.requestId !== reqId);
-      } else {
-        const matchIdx = pendingPermissions.findIndex((item) => item.title === title);
-        if (matchIdx >= 0) {
-          pendingPermissions = pendingPermissions.filter((_, idx) => idx !== matchIdx);
-        } else if (pendingPermissions.length === 1) {
-          pendingPermissions = [];
-        }
-      }
+    if (decision !== 'pending' && reqId && pendingPermissions.length > 0) {
+      pendingPermissions = pendingPermissions.filter((item) => item.requestId !== reqId);
     }
+    const settled = next.permissions.filter((item) => item.decision !== 'pending');
+    const pendingRows: AgentPermission[] = pendingPermissions.map((item) => ({
+      title: item.title,
+      decision: 'pending',
+    }));
+    const permissions = decision === 'pending'
+      ? [...settled, ...pendingRows, { title, decision: 'pending' }].slice(-12)
+      : [...settled, { title, decision }, ...pendingRows].slice(-12);
     next = {
       ...next,
-      step: hasPending ? title : (pendingPermissions[0]?.title ?? ''),
+      step: pendingPermissions[0]?.title ?? (decision === 'pending' ? title : ''),
       permissions,
       ...(next.pendingPermissions !== undefined || pendingPermissions.length > 0
         ? { pendingPermissions }
@@ -840,7 +891,9 @@ export function applyAcpUpdate(
       ...next,
       step: title,
       permissions: [...next.permissions, { title, decision: 'pending' }].slice(-12),
-      pendingPermissions,
+      ...(parsedPending || next.pendingPermissions !== undefined
+        ? { pendingPermissions }
+        : {}),
     };
   } else if (payload.kind === 'config_options') {
     const parsed = parseConfigOptions(payload.configOptions);
@@ -850,6 +903,33 @@ export function applyAcpUpdate(
       configOptions: parsed,
       ...(modelOpt?.currentValue ? { model: modelOpt.currentValue } : {}),
     };
+  } else if (payload.kind === 'config_option_patch') {
+    const configId = optionalId(payload.configId, 80);
+    const value = text(payload.value, 120);
+    if (configId && value) {
+      const existing = next.configOptions ?? [];
+      const hasExisting = existing.some((opt) => opt.id === configId);
+      const updatedConfig = hasExisting
+        ? existing.map((opt) =>
+            opt.id === configId ? { ...opt, currentValue: value } : opt,
+          )
+        : [
+            ...existing,
+            {
+              id: configId,
+              label: configId === 'mode' ? 'Mode' : configId,
+              category: configId,
+              type: 'select',
+              currentValue: value,
+              options: [{ id: value, label: value }],
+            },
+          ];
+      next = {
+        ...next,
+        configOptions: updatedConfig,
+        ...(configId === 'model' ? { model: value } : {}),
+      };
+    }
   } else if (payload.kind === 'title') {
     const title = text(payload.title, 80);
     if (title) next = { ...next, title };

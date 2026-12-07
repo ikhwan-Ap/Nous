@@ -23,7 +23,7 @@ import {
   describeConfigOptionChoice,
   describeHarnessLoginHint,
   filterVisibleConfigOption,
-  isThirdPartyAgyModelId,
+  isThirdPartyAgyModelOption,
   mergeHistoricalThreads,
   parseContextUsage,
   parseGitSnapshot,
@@ -31,6 +31,7 @@ import {
   removePendingPermission,
   replaceThreads,
   resolveConfigOptionDisplayValue,
+  resolveLegacyModelDisplayValue,
   type AgentThread,
   type GitFileDiff,
   type RecentWorkEntry,
@@ -163,6 +164,7 @@ export interface AgentConfigOptionsPickerProps {
   readonly harness: string;
   readonly configOptions: readonly AcpConfigOption[];
   readonly hideThirdPartyAgyModels?: boolean;
+  readonly explicitSelections?: Readonly<Record<string, string>>;
   readonly disabled?: boolean;
   readonly onSelectOption: (configId: string, value: string) => void;
 }
@@ -172,12 +174,14 @@ export interface AgentConfigOptionsPickerProps {
  *
  * Enforces OQ-2 for `agy`: `claude-*` choices stay visible by default
  * (`hideThirdPartyAgyModels = false`), carry the `"third-party via agy"` badge,
- * are never silently auto-defaulted when unset, and allow explicit operator pick.
+ * fall back to a safe non-third-party default unless explicitly picked by the
+ * operator, and allow explicit operator pick.
  */
 export function AgentConfigOptionsPicker({
   harness,
   configOptions,
   hideThirdPartyAgyModels = false,
+  explicitSelections,
   disabled = false,
   onSelectOption,
 }: AgentConfigOptionsPickerProps) {
@@ -188,7 +192,11 @@ export function AgentConfigOptionsPicker({
       {configOptions.map((rawOption) => {
         const option = filterVisibleConfigOption(harness, rawOption, hideThirdPartyAgyModels);
         if (option.options.length === 0) return null;
-        const selectedValue = resolveConfigOptionDisplayValue(harness, option);
+        const selectedValue = resolveConfigOptionDisplayValue(
+          harness,
+          option,
+          explicitSelections?.[option.id],
+        );
         const selectedChoice = option.options.find((choice) => choice.id === selectedValue);
         const selectedMeta = selectedChoice
           ? describeConfigOptionChoice(harness, option, selectedChoice)
@@ -259,6 +267,8 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
     { id: 'default', label: 'Provider default' },
   ]);
   const [hideThirdPartyAgyModels, setHideThirdPartyAgyModels] = React.useState(false);
+  const [explicitOptionPicks, setExplicitOptionPicks] = React.useState<Record<string, string>>({});
+  const [explicitLegacyModelPick, setExplicitLegacyModelPick] = React.useState<string | null>(null);
   const [respondingPermissionId, setRespondingPermissionId] = React.useState<string | null>(null);
   const [diffDrawerOpen, setDiffDrawerOpen] = React.useState(false);
   const [diffSelectedPath, setDiffSelectedPath] = React.useState<string | null>(null);
@@ -503,9 +513,10 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
 
   const handleSelectConfigOption = async (configId: string, value: string) => {
     if (!selected || selected.historical) return;
+    const execId = selected.executionId;
     try {
       const reply = replyOf(await invoke('acp_set_option', {
-        executionId: selected.executionId,
+        executionId: execId,
         configId,
         value,
       }));
@@ -513,6 +524,10 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
         setNotice(describeAcpRefusal(reply.reason ?? 'model_rejected', activeHarness));
       } else {
         setNotice(null);
+        setExplicitOptionPicks((prev) => ({
+          ...prev,
+          [`${execId}:${configId}`]: value,
+        }));
       }
       await refresh();
     } catch {
@@ -613,14 +628,31 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
 
   const harnesses = catalog.length > 0 ? catalog : FALLBACK_HARNESSES;
   const threadConfigOptions = selected && !selected.historical ? (selected.configOptions ?? []) : [];
+  const selectedExplicitPicks: Record<string, string> = {};
+  if (selected && !selected.historical) {
+    const prefix = `${selected.executionId}:`;
+    for (const [key, val] of Object.entries(explicitOptionPicks)) {
+      if (key.startsWith(prefix)) {
+        selectedExplicitPicks[key.slice(prefix.length)] = val;
+      }
+    }
+  }
 
   const legacyVisibleModels = activeHarness === 'agy' && hideThirdPartyAgyModels
-    ? modelOptions.filter((option) => !isThirdPartyAgyModelId(option.id))
+    ? modelOptions.filter((option) => !isThirdPartyAgyModelOption(activeHarness, option))
     : modelOptions;
-  const legacySelectedModel = legacyVisibleModels.some((option) => option.id === model)
-    ? model
-    : (activeHarness === 'agy' ? '' : 'default');
-  const legacyModelIsThirdPartyAgy = activeHarness === 'agy' && isThirdPartyAgyModelId(legacySelectedModel);
+  const legacySelectedModel = resolveLegacyModelDisplayValue(
+    activeHarness,
+    model,
+    legacyVisibleModels,
+    explicitLegacyModelPick,
+  );
+  const legacySelectedOption = legacyVisibleModels.find(
+    (option) => option.id === legacySelectedModel,
+  );
+  const legacyModelIsThirdPartyAgy = legacySelectedOption
+    ? isThirdPartyAgyModelOption(activeHarness, legacySelectedOption)
+    : false;
 
   return (
     <section aria-label="Agent desk" className="flex min-h-0 flex-1 flex-col bg-background">
@@ -646,6 +678,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
                     setNotice(describeAcpRefusal(reply.reason ?? null, card.kind));
                   } else {
                     setHarness(card.kind);
+                    setExplicitLegacyModelPick(null);
                     void refresh();
                   }
                 }).catch(() => setNotice('This window cannot reach the desktop host.'));
@@ -802,6 +835,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
                   harness={activeHarness}
                   configOptions={threadConfigOptions}
                   hideThirdPartyAgyModels={hideThirdPartyAgyModels}
+                  explicitSelections={selectedExplicitPicks}
                   disabled={busy}
                   onSelectOption={(configId, value) => {
                     void handleSelectConfigOption(configId, value);
@@ -817,10 +851,14 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
                       onChange={(event) => {
                         const next = event.target.value;
                         if (!next) return;
-                        setModel(next);
                         void invoke('acp_model', { model: next }).then((value) => {
                           const reply = replyOf(value);
-                          if (reply.ok === false) setNotice(describeAcpRefusal(reply.reason ?? 'model_rejected', activeHarness));
+                          if (reply.ok === false) {
+                            setNotice(describeAcpRefusal(reply.reason ?? 'model_rejected', activeHarness));
+                          } else {
+                            setModel(next);
+                            setExplicitLegacyModelPick(next);
+                          }
                         });
                       }}
                       className="ml-1 rounded-[var(--radius)] border border-border bg-background px-1.5 py-0.5 text-[12px] text-foreground"
@@ -829,7 +867,7 @@ export function AgentDesk({ recorded }: { recorded: readonly RecentWorkEntry[] }
                         <option value="" disabled>Select model…</option>
                       ) : null}
                       {legacyVisibleModels.map((option) => {
-                        const thirdParty = activeHarness === 'agy' && isThirdPartyAgyModelId(option.id);
+                        const thirdParty = isThirdPartyAgyModelOption(activeHarness, option);
                         const label = thirdParty && !option.label.includes(THIRD_PARTY_AGY_BADGE)
                           ? `${option.label} — ${THIRD_PARTY_AGY_BADGE}`
                           : option.label;

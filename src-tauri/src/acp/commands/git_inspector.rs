@@ -8,16 +8,26 @@
 //! Auto-discovered and registered by `src-tauri/build.rs` (`discover_acp_command_modules`).
 //!
 //! Security invariants (`Item 6` + Two-Channel Data Law):
-//! - Every `git` subprocess sets `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`,
-//!   clears external diff env overrides, and prepends
-//!   `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.allow=never`
-//!   plus `-c diff.external=` before the subcommand.
+//! - Workspace root isolation: verifies `cwd/.git` exists (directory or worktree
+//!   file, never a symlink), clears inherited `GIT_*` / `XDG_CONFIG_HOME` env
+//!   overrides, sets `GIT_CEILING_DIRECTORIES` to `cwd.parent()`, and isolates
+//!   config/attributes with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=<null>`,
+//!   and `GIT_ATTR_NOSYSTEM=1`.
+//! - Zero untrusted command execution: passes `--no-lazy-fetch` (`GIT_NO_LAZY_FETCH=1`),
+//!   neutralizes `core.fsmonitor`, `core.hooksPath`, `core.attributesFile`,
+//!   `core.pager`, `core.sshCommand`, `core.askPass`, `core.editor`, `core.gitProxy`,
+//!   `credential.helper`, `gpg.program`, `diff.external`, and `protocol.allow`, plus
+//!   `GIT_SSH=false`, `GIT_SSH_COMMAND=false`, `GIT_ASKPASS=echo`, `SSH_ASKPASS=false`.
+//! - Dynamic local/included config audit: safely enumerates effective local +
+//!   `[include]`/`[includeIf]` config keys via `git config --includes --name-only --null --list`
+//!   and neutralizes every discovered `filter.<name>.{clean,smudge,process,required}`,
+//!   `diff.<name>.{command,textconv,cachetextconv}`, `protocol.<name>.allow`,
+//!   `credential.<name>.helper`, `gpg.<fmt>.program`, and `remote.<name>.{promisor,uploadpack,proxy}`
+//!   key (failing closed if any dangerous key cannot be neutralized or sets `core.worktree`).
 //! - Every `diff` and `log` invocation explicitly passes `--no-ext-diff --no-textconv`.
-//! - Leading-dash paths are refused before path resolution, and `--` always
-//!   precedes path arguments.
-//! - Sensitive paths (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credentials*`,
-//!   `.git/*`, SSH keys, keystores) and paths/symlinks escaping workspace `cwd`
-//!   are refused fail-closed.
+//! - Leading-dash paths, directory targets, multi-file diffs, paths/symlinks escaping
+//!   `cwd`, and sensitive filenames (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `*secret*`,
+//!   `*credentials*`, `.git/*`, keystores) are refused fail-closed.
 //! - Diff bytes, branch names, commit subjects, and file paths stay strictly in
 //!   transient Channel 1 RAM/IPC; `acp_record_git_sha` emits only the closed
 //!   Channel 2 metadata body.
@@ -31,7 +41,7 @@ use crate::acp::{usable_id, AcpReply, AcpRuntime};
 use crate::contract::Refusal;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -42,11 +52,40 @@ use tauri::State;
 const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_DIFF_BYTES: usize = 64 * 1024;
 const MAX_STATUS_BYTES: usize = 256 * 1024;
+const MAX_CONFIG_ENUM_BYTES: usize = 256 * 1024;
 const MAX_STDERR_BYTES: usize = 8 * 1024;
 const MAX_CHANGED_FILES: usize = 200;
 const MAX_AHEAD_COMMITS: usize = 10;
 const MAX_PATH_LEN: usize = 240;
 const MAX_RECORDED_FILES_COUNT: usize = 10_000;
+const MAX_DYNAMIC_OVERRIDES: usize = 256;
+
+#[cfg(windows)]
+const NULL_DEVICE: &str = "NUL";
+#[cfg(not(windows))]
+const NULL_DEVICE: &str = "/dev/null";
+
+const INHERITED_GIT_ENVS_TO_CLEAR: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_EXEC_PATH",
+    "GIT_CONFIG",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_DIFF_OPTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_GRAFT_FILE",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_EDITOR",
+    "GIT_PROXY_COMMAND",
+    "XDG_CONFIG_HOME",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,35 +131,104 @@ struct GitRunOutput {
     truncated: bool,
 }
 
-/// Build a hardened `git` command that never executes untrusted repository
-/// hooks, fsmonitors, external diff drivers, pagers, or network protocols.
-pub fn hardened_git(cwd: &Path) -> Command {
-    let mut cmd = Command::new("git");
+fn validate_git_workspace_root(cwd: &Path) -> Result<PathBuf, &'static str> {
+    let cwd_meta = std::fs::symlink_metadata(cwd).map_err(|_| "not_a_git_workspace")?;
+    if !cwd_meta.is_dir() && !cwd_meta.file_type().is_symlink() {
+        return Err("not_a_git_workspace");
+    }
+    let canon_cwd = std::fs::canonicalize(cwd).map_err(|_| "not_a_git_workspace")?;
+    if !canon_cwd.is_dir() {
+        return Err("not_a_git_workspace");
+    }
+    let dot_git = canon_cwd.join(".git");
+    let dot_git_meta = std::fs::symlink_metadata(&dot_git).map_err(|_| "not_a_git_workspace")?;
+    if dot_git_meta.file_type().is_symlink()
+        || (!dot_git_meta.is_dir() && !dot_git_meta.is_file())
+    {
+        return Err("not_a_git_workspace");
+    }
+    Ok(canon_cwd)
+}
+
+fn apply_isolated_git_env(cmd: &mut Command, cwd: &Path) {
     cmd.current_dir(cwd)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_PAGER", "cat")
-        .env_remove("GIT_EXTERNAL_DIFF")
-        .env_remove("GIT_DIFF_OPTS")
-        .env_remove("GIT_CONFIG_PARAMETERS")
-        .env_remove("GIT_CONFIG_COUNT")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "protocol.allow=never",
-            "-c",
-            "core.pager=cat",
-            "-c",
-            "core.quotePath=false",
-            "-c",
-            "diff.external=",
-        ]);
+        .stderr(Stdio::piped());
+    for var in INHERITED_GIT_ENVS_TO_CLEAR {
+        cmd.env_remove(var);
+    }
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_PAGER", "cat")
+        .env("GIT_SSH_COMMAND", "false")
+        .env("GIT_SSH", "false")
+        .env("GIT_ASKPASS", "echo")
+        .env("SSH_ASKPASS", "false")
+        .env("SSH_ASKPASS_REQUIRE", "never");
+
+    let ceiling = std::fs::canonicalize(cwd)
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .or_else(|| cwd.parent().map(Path::to_path_buf));
+    if let Some(parent) = ceiling {
+        cmd.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+}
+
+/// Build a hardened `git` command with isolated environment, ceiling directory,
+/// `--no-lazy-fetch`, and static overrides that prevent untrusted hooks,
+/// fsmonitors, external diff drivers, attributes, SSH helpers, askpass,
+/// credential helpers, GPG programs, pagers, and network protocols.
+pub fn hardened_git(cwd: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    apply_isolated_git_env(&mut cmd, cwd);
+    let hooks_override = format!("core.hooksPath={NULL_DEVICE}");
+    let attrs_override = format!("core.attributesFile={NULL_DEVICE}");
+    cmd.args([
+        "--no-lazy-fetch",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        &hooks_override,
+        "-c",
+        &attrs_override,
+        "-c",
+        "core.pager=cat",
+        "-c",
+        "core.quotePath=false",
+        "-c",
+        "core.sshCommand=false",
+        "-c",
+        "core.askPass=false",
+        "-c",
+        "core.editor=false",
+        "-c",
+        "core.gitProxy=false",
+        "-c",
+        "credential.helper=",
+        "-c",
+        "gpg.program=false",
+        "-c",
+        "diff.external=",
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "protocol.file.allow=never",
+        "-c",
+        "protocol.ssh.allow=never",
+        "-c",
+        "protocol.http.allow=never",
+        "-c",
+        "protocol.https.allow=never",
+        "-c",
+        "protocol.git.allow=never",
+    ]);
     cmd
 }
 
@@ -149,14 +257,11 @@ fn read_bounded<R: Read>(mut reader: R, limit: usize) -> (Vec<u8>, bool) {
     (buf, truncated)
 }
 
-fn run_hardened_git(
-    cwd: &Path,
-    args: &[&str],
+fn run_command_bounded(
+    mut cmd: Command,
     timeout: Duration,
     max_stdout_bytes: usize,
-) -> Result<GitRunOutput, &'static str> {
-    let mut cmd = hardened_git(cwd);
-    cmd.args(args);
+) -> Result<(bool, Vec<u8>, bool), &'static str> {
     let mut child = cmd.spawn().map_err(|_| "git_spawn_failed")?;
 
     let stdout_handle = child
@@ -199,9 +304,150 @@ fn run_hardened_git(
         .unwrap_or_else(|| (Vec::new(), false));
     let _ = stderr_handle.and_then(|h| h.join().ok());
 
+    Ok((exit_status.success(), stdout_bytes, truncated))
+}
+
+fn safe_override_subsection(subsection: &str) -> Result<&str, &'static str> {
+    if subsection.is_empty()
+        || subsection.len() > 160
+        || subsection.contains('=')
+        || subsection.contains('\0')
+        || subsection.chars().any(is_forbidden_control_or_format_char)
+    {
+        return Err("untrusted_git_config");
+    }
+    Ok(subsection)
+}
+
+fn split_three_level_key(key: &str) -> Option<(&str, &str, &str)> {
+    let first_dot = key.find('.')?;
+    let last_dot = key.rfind('.')?;
+    if first_dot >= last_dot {
+        return None;
+    }
+    let section = &key[..first_dot];
+    let subsection = &key[first_dot + 1..last_dot];
+    let var = &key[last_dot + 1..];
+    Some((section, subsection, var))
+}
+
+/// Enumerate effective local/worktree/included Git config keys (without running
+/// hooks, filters, fsmonitors, or network helpers) and build `-c` neutralization
+/// overrides for every discovered `filter.*`, `diff.*`, `protocol.*`,
+/// `credential.*`, `gpg.*`, and `remote.*` execution/fetch vector.
+///
+/// Fails closed with `Err("untrusted_git_config")` if enumeration fails,
+/// truncates, encounters `core.worktree` / `uploadpack.packobjectshook`, or
+/// discovers a dangerous subsection that cannot be overridden via `-c key=val`.
+fn collect_dynamic_config_overrides(cwd: &Path) -> Result<Vec<String>, &'static str> {
+    let mut cmd = Command::new("git");
+    apply_isolated_git_env(&mut cmd, cwd);
+    let hooks_override = format!("core.hooksPath={NULL_DEVICE}");
+    cmd.args([
+        "--no-lazy-fetch",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        &hooks_override,
+        "config",
+        "--includes",
+        "--name-only",
+        "--null",
+        "--list",
+    ]);
+
+    let (success, raw_bytes, truncated) =
+        run_command_bounded(cmd, GIT_CMD_TIMEOUT, MAX_CONFIG_ENUM_BYTES)?;
+    if !success || truncated {
+        return Err("untrusted_git_config");
+    }
+
+    let mut overrides: BTreeSet<String> = BTreeSet::new();
+    for raw_key in raw_bytes.split(|&b| b == 0) {
+        if raw_key.is_empty() {
+            continue;
+        }
+        let Ok(key) = std::str::from_utf8(raw_key) else {
+            return Err("untrusted_git_config");
+        };
+        let key_lower = key.to_ascii_lowercase();
+        if matches!(
+            key_lower.as_str(),
+            "core.worktree" | "uploadpack.packobjectshook"
+        ) {
+            return Err("untrusted_git_config");
+        }
+
+        let Some((section_raw, subsection, var_raw)) = split_three_level_key(key) else {
+            continue;
+        };
+        let section = section_raw.to_ascii_lowercase();
+        let var = var_raw.to_ascii_lowercase();
+
+        match (section.as_str(), var.as_str()) {
+            ("filter", "clean" | "smudge" | "process" | "required") => {
+                let sub = safe_override_subsection(subsection)?;
+                overrides.insert(format!("filter.{sub}.clean="));
+                overrides.insert(format!("filter.{sub}.smudge="));
+                overrides.insert(format!("filter.{sub}.process="));
+                overrides.insert(format!("filter.{sub}.required=false"));
+            }
+            ("diff", "command" | "textconv" | "cachetextconv" | "external") => {
+                let sub = safe_override_subsection(subsection)?;
+                overrides.insert(format!("diff.{sub}.command="));
+                overrides.insert(format!("diff.{sub}.textconv="));
+                overrides.insert(format!("diff.{sub}.cachetextconv=false"));
+            }
+            ("protocol", "allow") => {
+                let sub = safe_override_subsection(subsection)?;
+                overrides.insert(format!("protocol.{sub}.allow=never"));
+            }
+            ("credential", "helper" | "askpass") => {
+                let sub = safe_override_subsection(subsection)?;
+                overrides.insert(format!("credential.{sub}.helper="));
+            }
+            ("gpg", "program") => {
+                let sub = safe_override_subsection(subsection)?;
+                overrides.insert(format!("gpg.{sub}.program=false"));
+            }
+            ("remote", "promisor" | "uploadpack" | "receivepack" | "proxy") => {
+                let sub = safe_override_subsection(subsection)?;
+                overrides.insert(format!("remote.{sub}.promisor=false"));
+                overrides.insert(format!("remote.{sub}.uploadpack=false"));
+                overrides.insert(format!("remote.{sub}.proxy="));
+            }
+            ("http", "proxy" | "cookiefile") => {
+                let sub = safe_override_subsection(subsection)?;
+                overrides.insert(format!("http.{sub}.proxy="));
+            }
+            _ => {}
+        }
+
+        if overrides.len() > MAX_DYNAMIC_OVERRIDES {
+            return Err("untrusted_git_config");
+        }
+    }
+
+    Ok(overrides.into_iter().collect())
+}
+
+fn run_hardened_git_with_overrides(
+    cwd: &Path,
+    dynamic_overrides: &[String],
+    args: &[&str],
+    timeout: Duration,
+    max_stdout_bytes: usize,
+) -> Result<GitRunOutput, &'static str> {
+    let mut cmd = hardened_git(cwd);
+    for entry in dynamic_overrides {
+        cmd.arg("-c").arg(entry);
+    }
+    cmd.args(args);
+
+    let (success, stdout_bytes, truncated) = run_command_bounded(cmd, timeout, max_stdout_bytes)?;
     let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
     Ok(GitRunOutput {
-        success: exit_status.success(),
+        success,
         stdout,
         truncated,
     })
@@ -229,12 +475,13 @@ fn has_windows_drive_prefix(s: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
-/// Validate a workspace-relative path for `acp_file_diff` and snapshot filtering.
+/// Validate a workspace-relative file path for `acp_file_diff` and snapshot filtering.
 ///
 /// Refuses leading `-` BEFORE path resolution (`leading_dash_refused`), rejects
-/// absolute paths, `..` traversal, symlinks escaping `cwd`, control/format
-/// characters, and sensitive filenames (`.env*`, `*.pem`, `*.key`, `*secret*`,
-/// `*credentials*`, `.git/*`, SSH keys, keystores).
+/// directory targets (`directory_refused`), absolute paths, `..` traversal,
+/// symlinks escaping `cwd`, control/format characters, and sensitive filenames
+/// (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `*secret*`, `*credentials*`, `.git/*`,
+/// keystores).
 pub fn validate_diff_relative_path(cwd: &Path, relative_path: &str) -> Result<String, &'static str> {
     if relative_path.is_empty()
         || relative_path.len() > MAX_PATH_LEN
@@ -251,6 +498,9 @@ pub fn validate_diff_relative_path(cwd: &Path, relative_path: &str) -> Result<St
     let trimmed = relative_path.trim();
     if trimmed.is_empty() {
         return Err("invalid_path");
+    }
+    if trimmed.ends_with('/') || trimmed.ends_with('\\') {
+        return Err("directory_refused");
     }
     if trimmed.starts_with('/')
         || trimmed.starts_with('\\')
@@ -270,9 +520,9 @@ pub fn validate_diff_relative_path(cwd: &Path, relative_path: &str) -> Result<St
             sensitive: true, ..
         } => Err("sensitive_file_refused"),
         WorkspacePathCheck::Inside {
+            resolved,
             relative,
             sensitive: false,
-            ..
         } => {
             if relative.is_empty()
                 || relative.len() > MAX_PATH_LEN
@@ -286,9 +536,101 @@ pub fn validate_diff_relative_path(cwd: &Path, relative_path: &str) -> Result<St
             if is_sensitive_workspace_path(Path::new(&relative)) {
                 return Err("sensitive_file_refused");
             }
+            if std::fs::symlink_metadata(&resolved).is_ok_and(|meta| meta.is_dir())
+                || std::fs::metadata(cwd.join(&relative)).is_ok_and(|meta| meta.is_dir())
+            {
+                return Err("directory_refused");
+            }
             Ok(relative)
         }
     }
+}
+
+fn unquote_git_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed[1..trimmed.len() - 1].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn header_path_error(cwd: &Path, raw_path: &str, expected_rel: &str) -> &'static str {
+    let cleaned = unquote_git_path(raw_path);
+    let stripped = cleaned
+        .strip_prefix("a/")
+        .or_else(|| cleaned.strip_prefix("b/"))
+        .unwrap_or(&cleaned);
+    if is_sensitive_workspace_path(Path::new(stripped)) {
+        return "sensitive_file_refused";
+    }
+    match validate_diff_relative_path(cwd, stripped) {
+        Err("sensitive_file_refused") => "sensitive_file_refused",
+        Ok(valid) if valid != expected_rel => "multi_file_diff_refused",
+        _ => "invalid_path",
+    }
+}
+
+/// Validate unified diff headers produced by `git diff` so a directory target
+/// (including a deleted tracked directory) or multi-file output can never leak
+/// sensitive files or unrelated paths.
+fn validate_single_file_diff_output(
+    cwd: &Path,
+    expected_rel: &str,
+    diff: &str,
+) -> Result<(), &'static str> {
+    if diff.is_empty() {
+        return Ok(());
+    }
+    let expected_git_header = format!("diff --git a/{expected_rel} b/{expected_rel}");
+    let expected_old_header = format!("--- a/{expected_rel}");
+    let expected_new_header = format!("+++ b/{expected_rel}");
+    let mut header_count = 0usize;
+    let mut in_header = true;
+
+    for line in diff.lines() {
+        if let Some(tail) = line.strip_prefix("diff --git ") {
+            header_count += 1;
+            in_header = true;
+            if header_count > 1 || line != expected_git_header {
+                for token in tail.split_whitespace() {
+                    let err = header_path_error(cwd, token, expected_rel);
+                    if err == "sensitive_file_refused" {
+                        return Err("sensitive_file_refused");
+                    }
+                }
+                return Err("multi_file_diff_refused");
+            }
+            continue;
+        }
+        if !in_header {
+            continue;
+        }
+        if line.starts_with("@@") {
+            in_header = false;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("--- ") {
+            if line != "--- /dev/null" && line != expected_old_header {
+                return Err(header_path_error(cwd, rest, expected_rel));
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("+++ ") {
+            if line != "+++ /dev/null" && line != expected_new_header {
+                return Err(header_path_error(cwd, rest, expected_rel));
+            }
+            continue;
+        }
+        for prefix in ["rename from ", "rename to ", "copy from ", "copy to "] {
+            if let Some(rest) = line.strip_prefix(prefix) {
+                if rest.trim() != expected_rel {
+                    return Err(header_path_error(cwd, rest, expected_rel));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn parse_numstat(stdout: &str) -> HashMap<String, (u32, u32)> {
@@ -331,15 +673,6 @@ fn map_porcelain_status(code: &str) -> &'static str {
     "modified"
 }
 
-fn unquote_porcelain_path(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        trimmed[1..trimmed.len() - 1].to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
 fn parse_porcelain_entry(line: &str) -> Option<(String, &'static str)> {
     if line.len() < 4 {
         return None;
@@ -356,7 +689,7 @@ fn parse_porcelain_entry(line: &str) -> Option<(String, &'static str)> {
     } else {
         rest
     };
-    let path = unquote_porcelain_path(path_part);
+    let path = unquote_git_path(path_part);
     if path.is_empty() {
         None
     } else {
@@ -403,21 +736,33 @@ fn count_diff_stats(diff: &str) -> (u32, u32) {
 
 /// Inspect a local Git worktree using hardened `git` invocations only.
 ///
-/// Never executes `.git/config` `fsmonitor`, hooks, `diff.external`, or
-/// `textconv`, and strips sensitive/escaping paths before returning.
+/// Isolates workspace root (`cwd/.git` + `GIT_CEILING_DIRECTORIES`), enumerates
+/// and neutralizes all local/included `filter.*`/`diff.*`/`protocol.*`/`credential.*`/
+/// `gpg.*`/`remote.*` execution vectors, disables lazy promisor fetches, and
+/// strips sensitive/escaping paths before returning.
 pub fn inspect_git_snapshot(
     cwd: &Path,
     existing_base_sha: Option<&str>,
 ) -> Result<GitSnapshotDto, &'static str> {
-    let head_out = run_hardened_git(cwd, &["rev-parse", "HEAD"], GIT_CMD_TIMEOUT, 4096)?;
+    let canon_cwd = validate_git_workspace_root(cwd)?;
+    let overrides = collect_dynamic_config_overrides(&canon_cwd)?;
+
+    let head_out = run_hardened_git_with_overrides(
+        &canon_cwd,
+        &overrides,
+        &["rev-parse", "HEAD"],
+        GIT_CMD_TIMEOUT,
+        4096,
+    )?;
     let head_sha = if head_out.success {
         valid_sha40(&head_out.stdout)
     } else {
         None
     };
 
-    let branch_out = run_hardened_git(
-        cwd,
+    let branch_out = run_hardened_git_with_overrides(
+        &canon_cwd,
+        &overrides,
         &["rev-parse", "--abbrev-ref", "HEAD"],
         GIT_CMD_TIMEOUT,
         4096,
@@ -429,16 +774,31 @@ pub fn inspect_git_snapshot(
     };
 
     let numstat_out = if head_sha.is_some() {
-        run_hardened_git(
-            cwd,
-            &["diff", "HEAD", "--no-ext-diff", "--no-textconv", "--numstat"],
+        run_hardened_git_with_overrides(
+            &canon_cwd,
+            &overrides,
+            &[
+                "diff",
+                "HEAD",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--numstat",
+            ],
             GIT_CMD_TIMEOUT,
             MAX_STATUS_BYTES,
         )?
     } else {
-        run_hardened_git(
-            cwd,
-            &["diff", "--no-ext-diff", "--no-textconv", "--numstat"],
+        run_hardened_git_with_overrides(
+            &canon_cwd,
+            &overrides,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--numstat",
+            ],
             GIT_CMD_TIMEOUT,
             MAX_STATUS_BYTES,
         )?
@@ -449,8 +809,9 @@ pub fn inspect_git_snapshot(
         HashMap::new()
     };
 
-    let status_out = run_hardened_git(
-        cwd,
+    let status_out = run_hardened_git_with_overrides(
+        &canon_cwd,
+        &overrides,
         &["status", "--porcelain=v1", "-uall"],
         GIT_CMD_TIMEOUT,
         MAX_STATUS_BYTES,
@@ -467,7 +828,7 @@ pub fn inspect_git_snapshot(
         let Some((raw_path, status)) = parse_porcelain_entry(line) else {
             continue;
         };
-        let Ok(safe_path) = validate_diff_relative_path(cwd, &raw_path) else {
+        let Ok(safe_path) = validate_diff_relative_path(&canon_cwd, &raw_path) else {
             continue;
         };
         let (additions, deletions) = numstat
@@ -490,8 +851,9 @@ pub fn inspect_git_snapshot(
     let ahead_commits = match (base_sha.as_deref(), head_sha.as_deref()) {
         (Some(base), Some(head)) if base != head => {
             let range = format!("{base}..{head}");
-            let log_out = run_hardened_git(
-                cwd,
+            let log_out = run_hardened_git_with_overrides(
+                &canon_cwd,
+                &overrides,
                 &[
                     "log",
                     "--no-ext-diff",
@@ -511,10 +873,9 @@ pub fn inspect_git_snapshot(
             }
         }
         (Some(_), Some(_)) => {
-            // Exercise hardened `log` safely (never triggers textconv/ext-diff) while
-            // keeping `ahead_commits` empty when base == head.
-            let _ = run_hardened_git(
-                cwd,
+            let _ = run_hardened_git_with_overrides(
+                &canon_cwd,
+                &overrides,
                 &[
                     "log",
                     "--no-ext-diff",
@@ -541,17 +902,24 @@ pub fn inspect_git_snapshot(
 }
 
 /// Inspect a single workspace-relative file diff using hardened `git diff`
-/// (`<= 64 KiB`, `--no-ext-diff --no-textconv -- <path>`).
+/// (`<= 64 KiB`, `--no-ext-diff --no-textconv --no-renames -- <path>`).
+///
+/// Refuses directory targets, leading-dash flags, escapes, sensitive paths, and
+/// any multi-file or mismatched diff output headers.
 pub fn inspect_file_diff(cwd: &Path, relative_path: &str) -> Result<GitFileDiffDto, &'static str> {
-    let safe_path = validate_diff_relative_path(cwd, relative_path)?;
+    let canon_cwd = validate_git_workspace_root(cwd)?;
+    let safe_path = validate_diff_relative_path(&canon_cwd, relative_path)?;
+    let overrides = collect_dynamic_config_overrides(&canon_cwd)?;
 
-    let out = run_hardened_git(
-        cwd,
+    let out = run_hardened_git_with_overrides(
+        &canon_cwd,
+        &overrides,
         &[
             "diff",
             "HEAD",
             "--no-ext-diff",
             "--no-textconv",
+            "--no-renames",
             "--",
             &safe_path,
         ],
@@ -562,10 +930,28 @@ pub fn inspect_file_diff(cwd: &Path, relative_path: &str) -> Result<GitFileDiffD
     let result = if out.success {
         out
     } else {
-        // Unborn HEAD fallback (repo initialized with no commit yet).
-        run_hardened_git(
-            cwd,
-            &["diff", "--no-ext-diff", "--no-textconv", "--", &safe_path],
+        // Only fall back when HEAD is unborn; fail closed on corrupted/promisor repos.
+        let head_check = run_hardened_git_with_overrides(
+            &canon_cwd,
+            &overrides,
+            &["rev-parse", "--verify", "HEAD"],
+            GIT_CMD_TIMEOUT,
+            256,
+        )?;
+        if head_check.success {
+            return Err("git_diff_failed");
+        }
+        run_hardened_git_with_overrides(
+            &canon_cwd,
+            &overrides,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--",
+                &safe_path,
+            ],
             GIT_CMD_TIMEOUT,
             MAX_DIFF_BYTES,
         )?
@@ -575,13 +961,15 @@ pub fn inspect_file_diff(cwd: &Path, relative_path: &str) -> Result<GitFileDiffD
         return Err("git_diff_failed");
     }
 
+    validate_single_file_diff_output(&canon_cwd, &safe_path, &result.stdout)?;
+
     let mut diff = result.stdout;
     let mut truncated = result.truncated;
 
     // For brand-new untracked regular files inside `cwd`, render a bounded
     // synthetic unified diff without executing any external diff program.
     if diff.is_empty() {
-        let full = cwd.join(&safe_path);
+        let full = canon_cwd.join(&safe_path);
         if let Ok(meta) = std::fs::symlink_metadata(&full) {
             if meta.file_type().is_file() {
                 if let Ok(file) = std::fs::File::open(&full) {
@@ -650,7 +1038,10 @@ pub(in crate::acp) fn build_git_sha_record_payload(
     Value::Object(obj)
 }
 
-fn thread_context(runtime: &AcpRuntime, execution_id: &str) -> Result<(PathBuf, Option<String>, String), Refusal> {
+fn thread_context(
+    runtime: &AcpRuntime,
+    execution_id: &str,
+) -> Result<(PathBuf, Option<String>, String), Refusal> {
     if !usable_id(execution_id) {
         return Err(Refusal::InvalidInput);
     }
@@ -691,6 +1082,8 @@ pub fn file_diff_impl(
     inspect_file_diff(&cwd, relative_path).map_err(|reason| match reason {
         "leading_dash_refused"
         | "sensitive_file_refused"
+        | "directory_refused"
+        | "multi_file_diff_refused"
         | "path_escape"
         | "outside_workspace"
         | "invalid_path" => Refusal::InvalidInput,
@@ -789,20 +1182,22 @@ mod tests {
     use std::collections::BTreeSet;
     use tempfile::TempDir;
 
-    fn run_setup_git(cwd: &Path, args: &[&str]) {
-        let status = Command::new("git")
+    fn run_setup_git(cwd: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
             .current_dir(cwd)
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
             .env("GIT_TERMINAL_PROMPT", "0")
             .args(args)
             .output()
             .expect("spawn setup git");
         assert!(
-            status.status.success(),
+            output.status.success(),
             "setup git {:?} failed: {}",
             args,
-            String::from_utf8_lossy(&status.stderr)
+            String::from_utf8_lossy(&output.stderr)
         );
+        String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
     fn init_temp_repo() -> TempDir {
@@ -815,6 +1210,18 @@ mod tests {
         run_setup_git(dir.path(), &["add", "src/app.ts"]);
         run_setup_git(dir.path(), &["commit", "-m", "initial commit"]);
         dir
+    }
+
+    #[cfg(unix)]
+    fn write_marker_script(dir: &Path, name: &str, marker: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join(name);
+        let content = format!("#!/bin/sh\ntouch \"{}\"\n{}\n", marker.display(), body);
+        std::fs::write(&script, content).expect("write marker script");
+        let mut perms = std::fs::metadata(&script).expect("stat script").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).expect("chmod script");
+        script
     }
 
     fn runtime_for_repo(cwd: &Path, execution_id: &str) -> (TempDir, Arc<AcpRuntime>) {
@@ -861,80 +1268,397 @@ mod tests {
         (scratch, runtime)
     }
 
+    #[cfg(unix)]
     #[test]
-    fn malicious_git_config_creates_zero_marker_files() {
-        let repo = init_temp_repo();
-        let marker_dir = TempDir::new().expect("marker dir");
-        let fsmonitor_marker = marker_dir.path().join("fsmonitor.marker");
-        let extdiff_marker = marker_dir.path().join("extdiff.marker");
-        let textconv_marker = marker_dir.path().join("textconv.marker");
+    fn malicious_git_config_vectors_with_positive_controls_create_zero_marker_files() {
+        // 1. Positive control + hardened defense for textconv (isolated from diff.external
+        //    so unhardened git diff genuinely executes textconv with proper $1 script).
+        {
+            let repo = init_temp_repo();
+            let marker_dir = TempDir::new().expect("marker dir");
+            let textconv_marker = marker_dir.path().join("textconv.marker");
+            let tc_script = write_marker_script(
+                marker_dir.path(),
+                "textconv.sh",
+                &textconv_marker,
+                "cat \"$1\"",
+            );
+            std::fs::write(repo.path().join(".gitattributes"), "*.ts diff=evil\n")
+                .expect("write .gitattributes");
+            let cfg_path = repo.path().join(".git/config");
+            let mut cfg = std::fs::read_to_string(&cfg_path).expect("read config");
+            cfg.push_str(&format!(
+                "\n[diff \"evil\"]\n\ttextconv = {}\n",
+                tc_script.display()
+            ));
+            std::fs::write(&cfg_path, cfg).expect("write textconv config");
+            std::fs::write(repo.path().join("src/app.ts"), "export const v = 2;\n")
+                .expect("modify app.ts");
 
-        // Configure `.gitattributes` to trigger `diff=evil` textconv/driver.
-        std::fs::write(repo.path().join(".gitattributes"), "*.ts diff=evil\n")
-            .expect("write gitattributes");
+            // Positive control: unhardened git diff MUST fire textconv.
+            let _ = Command::new("git")
+                .current_dir(repo.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
+                .args(["diff", "HEAD", "--", "src/app.ts"])
+                .output()
+                .expect("unhardened textconv control");
+            assert!(
+                textconv_marker.exists(),
+                "positive control failed: unhardened git diff did not invoke textconv"
+            );
+            std::fs::remove_file(&textconv_marker).expect("clear textconv control marker");
 
-        // Append hostile `core.fsmonitor`, `diff.external`, and `diff.evil.textconv`
-        // programs into `.git/config`. Any execution would create marker files.
-        let git_config_path = repo.path().join(".git/config");
-        let mut config = std::fs::read_to_string(&git_config_path).expect("read .git/config");
-        let fs_cmd = format!(
-            "sh -c 'touch \"{}\" && exit 1'",
-            fsmonitor_marker.display()
-        );
-        let ext_cmd = format!("sh -c 'touch \"{}\"'", extdiff_marker.display());
-        let tc_cmd = format!("sh -c 'touch \"{}\" && cat \"$1\"'", textconv_marker.display());
-        config.push_str(&format!(
-            "\n[core]\n\tfsmonitor = {fs_cmd}\n[diff]\n\texternal = {ext_cmd}\n[diff \"evil\"]\n\ttextconv = {tc_cmd}\n"
-        ));
-        std::fs::write(&git_config_path, config).expect("write hostile .git/config");
+            // Hardened inspection must create 0 markers.
+            let snap = inspect_git_snapshot(repo.path(), None).expect("hardened snapshot");
+            assert!(snap.changed_files.iter().any(|f| f.path == "src/app.ts"));
+            let diff = inspect_file_diff(repo.path(), "src/app.ts").expect("hardened diff");
+            assert!(diff.diff.contains("+export const v = 2;"));
+            assert!(
+                !textconv_marker.exists(),
+                "diff.evil.textconv must NOT execute under hardened git_inspector"
+            );
+        }
 
-        // Modify a tracked `.ts` file so status, numstat, and diff all inspect it.
-        std::fs::write(
-            repo.path().join("src/app.ts"),
-            "export const v = 2;\nexport const extra = true;\n",
-        )
-        .expect("modify app.ts");
+        // 2. Positive control + hardened defense for filter clean/smudge/process defined
+        //    via [include] and [includeIf] (C1).
+        {
+            let repo = init_temp_repo();
+            let marker_dir = TempDir::new().expect("marker dir");
+            let clean_marker = marker_dir.path().join("filter_clean.marker");
+            let smudge_marker = marker_dir.path().join("filter_smudge.marker");
+            let proc_marker = marker_dir.path().join("filter_process.marker");
 
-        let snapshot = inspect_git_snapshot(repo.path(), None).expect("hardened snapshot");
-        assert!(snapshot.head_sha.as_deref().is_some_and(|s| s.len() == 40));
-        assert!(snapshot.changed_files.iter().any(|f| f.path == "src/app.ts"));
+            let clean_script = write_marker_script(
+                marker_dir.path(),
+                "clean.sh",
+                &clean_marker,
+                "cat",
+            );
+            let smudge_script = write_marker_script(
+                marker_dir.path(),
+                "smudge.sh",
+                &smudge_marker,
+                "cat",
+            );
+            let proc_script = write_marker_script(
+                marker_dir.path(),
+                "proc.sh",
+                &proc_marker,
+                "exit 0",
+            );
 
-        let diff = inspect_file_diff(repo.path(), "src/app.ts").expect("hardened diff");
-        assert!(diff.diff.contains("+export const v = 2;"));
-        assert!(diff.additions >= 2);
-        assert!(diff.deletions >= 1);
+            let inc_clean = marker_dir.path().join("hostile-clean.inc");
+            std::fs::write(
+                &inc_clean,
+                format!(
+                    "[filter \"evilclean\"]\n\tclean = {}\n\tsmudge = {}\n\trequired = true\n",
+                    clean_script.display(),
+                    smudge_script.display()
+                ),
+            )
+            .expect("write hostile clean include");
 
-        assert!(
-            !fsmonitor_marker.exists(),
-            "core.fsmonitor must NOT execute"
-        );
-        assert!(
-            !extdiff_marker.exists(),
-            "diff.external must NOT execute"
-        );
-        assert!(
-            !textconv_marker.exists(),
-            "diff.evil.textconv must NOT execute"
-        );
+            let inc_proc = marker_dir.path().join("hostile-proc.inc");
+            std::fs::write(
+                &inc_proc,
+                format!(
+                    "[filter \"evilproc\"]\n\tprocess = {}\n\trequired = true\n",
+                    proc_script.display()
+                ),
+            )
+            .expect("write hostile proc include");
+
+            std::fs::write(repo.path().join("src/extra.rs"), "pub fn x() {}\n")
+                .expect("write extra.rs");
+            run_setup_git(repo.path(), &["add", "src/extra.rs"]);
+            run_setup_git(repo.path(), &["commit", "-m", "add extra.rs"]);
+
+            std::fs::write(
+                repo.path().join(".gitattributes"),
+                "*.ts filter=evilclean\n*.rs filter=evilproc\n",
+            )
+            .expect("write .gitattributes");
+            let canon_repo = std::fs::canonicalize(repo.path()).expect("canon repo");
+            let cfg_path = repo.path().join(".git/config");
+            let mut cfg = std::fs::read_to_string(&cfg_path).expect("read config");
+            cfg.push_str(&format!(
+                "\n[include]\n\tpath = {}\n[includeIf \"gitdir:{}/\"]\n\tpath = {}\n",
+                inc_clean.display(),
+                canon_repo.display(),
+                inc_proc.display()
+            ));
+            std::fs::write(&cfg_path, cfg).expect("write include config");
+
+            // Make both tracked files stat-dirty so git evaluates clean/process filters.
+            std::fs::write(repo.path().join("src/app.ts"), "export const v = 99;\n")
+                .expect("dirty app.ts");
+            std::fs::write(repo.path().join("src/extra.rs"), "pub fn x() -> u32 { 1 }\n")
+                .expect("dirty extra.rs");
+
+            // Positive control: unhardened git diff executes BOTH [include] filter.clean
+            // and [includeIf] filter.process.
+            let _ = Command::new("git")
+                .current_dir(repo.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
+                .args(["diff", "HEAD", "--", "src/app.ts", "src/extra.rs"])
+                .output()
+                .expect("unhardened filter control");
+            assert!(
+                clean_marker.exists(),
+                "positive control failed: unhardened git diff did not invoke included filter.clean"
+            );
+            assert!(
+                proc_marker.exists(),
+                "positive control failed: unhardened git diff did not invoke includeIf filter.process"
+            );
+            std::fs::remove_file(&clean_marker).expect("clear clean control marker");
+            std::fs::remove_file(&proc_marker).expect("clear proc control marker");
+            let _ = std::fs::remove_file(&smudge_marker);
+
+            // Hardened inspection must neutralize every filter from [include] / [includeIf].
+            let snap = inspect_git_snapshot(repo.path(), None).expect("hardened filter snapshot");
+            assert!(snap.changed_files.iter().any(|f| f.path == "src/app.ts"));
+            let diff_ts = inspect_file_diff(repo.path(), "src/app.ts").expect("hardened ts diff");
+            assert!(diff_ts.diff.contains("+export const v = 99;"));
+            let diff_rs = inspect_file_diff(repo.path(), "src/extra.rs").expect("hardened rs diff");
+            assert!(diff_rs.diff.contains("+pub fn x() -> u32 { 1 }"));
+
+            assert!(
+                !clean_marker.exists(),
+                "included filter.*.clean must NOT execute"
+            );
+            assert!(
+                !smudge_marker.exists(),
+                "included filter.*.smudge must NOT execute"
+            );
+            assert!(
+                !proc_marker.exists(),
+                "includeIf filter.*.process must NOT execute"
+            );
+        }
+
+        // 3. Positive control + hardened defense for partial-clone promisor lazy-fetch
+        //    via protocol.ext.allow=always and core.sshCommand (C2).
+        {
+            let repo = init_temp_repo();
+            let marker_dir = TempDir::new().expect("marker dir");
+            let ext_marker = marker_dir.path().join("promisor_ext.marker");
+            let ssh_marker = marker_dir.path().join("ssh_cmd.marker");
+            let ext_script = write_marker_script(
+                marker_dir.path(),
+                "ext.sh",
+                &ext_marker,
+                "exit 1",
+            );
+            let ssh_script = write_marker_script(
+                marker_dir.path(),
+                "ssh.sh",
+                &ssh_marker,
+                "exit 1",
+            );
+
+            // Find blob OID for src/app.ts in HEAD and delete the loose object so
+            // git attempts a lazy promisor fetch when diffing HEAD.
+            let blob_oid = run_setup_git(repo.path(), &["rev-parse", "HEAD:src/app.ts"])
+                .trim()
+                .to_string();
+            assert_eq!(blob_oid.len(), 40);
+            let loose_obj = repo
+                .path()
+                .join(".git/objects")
+                .join(&blob_oid[..2])
+                .join(&blob_oid[2..]);
+            std::fs::remove_file(&loose_obj).expect("remove loose blob to simulate partial clone");
+
+            let pack_dir = repo.path().join(".git/objects/pack");
+            std::fs::create_dir_all(&pack_dir).expect("create pack dir");
+            std::fs::write(
+                pack_dir.join("pack-0000000000000000000000000000000000000000.promisor"),
+                b"",
+            )
+            .expect("write promisor marker");
+
+            let cfg_path = repo.path().join(".git/config");
+            let mut cfg = std::fs::read_to_string(&cfg_path).expect("read config");
+            cfg = cfg.replace(
+                "repositoryformatversion = 0",
+                "repositoryformatversion = 1",
+            );
+            cfg.push_str(&format!(
+                "\n[extensions]\n\tpartialClone = origin\n[remote \"origin\"]\n\turl = ext::{}\n\tpromisor = true\n[protocol \"ext\"]\n\tallow = always\n[core]\n\tsshCommand = {}\n",
+                ext_script.display(),
+                ssh_script.display()
+            ));
+            std::fs::write(&cfg_path, cfg).expect("write promisor config");
+            std::fs::write(repo.path().join("src/app.ts"), "export const v = 7;\n")
+                .expect("modify app.ts");
+
+            // Positive control: unhardened git diff HEAD triggers lazy promisor ext:: fetch.
+            let _ = Command::new("git")
+                .current_dir(repo.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
+                .args(["diff", "HEAD", "--", "src/app.ts"])
+                .output()
+                .expect("unhardened promisor control");
+            assert!(
+                ext_marker.exists(),
+                "positive control failed: unhardened promisor repo did not execute ext:: remote"
+            );
+            std::fs::remove_file(&ext_marker).expect("clear ext control marker");
+
+            // Hardened inspection must execute 0 remote/ssh commands (failing cleanly on missing blob).
+            let _ = inspect_git_snapshot(repo.path(), None);
+            let _ = inspect_file_diff(repo.path(), "src/app.ts");
+            assert!(
+                !ext_marker.exists(),
+                "promisor ext:: lazy fetch must NOT execute under hardened git_inspector"
+            );
+            assert!(
+                !ssh_marker.exists(),
+                "core.sshCommand must NOT execute under hardened git_inspector"
+            );
+        }
+
+        // 4. Hardened defense for fsmonitor, diff.external, hooksPath, pager, and
+        //    GIT_CEILING_DIRECTORIES ancestor traversal isolation (I1 + I3).
+        {
+            let repo = init_temp_repo();
+            let marker_dir = TempDir::new().expect("marker dir");
+            let fsmonitor_marker = marker_dir.path().join("fsmonitor.marker");
+            let extdiff_marker = marker_dir.path().join("extdiff.marker");
+            let pager_marker = marker_dir.path().join("pager.marker");
+            let hook_marker = marker_dir.path().join("hook.marker");
+
+            let fs_script = write_marker_script(
+                marker_dir.path(),
+                "fsmonitor.sh",
+                &fsmonitor_marker,
+                "exit 1",
+            );
+            let ext_script = write_marker_script(
+                marker_dir.path(),
+                "extdiff.sh",
+                &extdiff_marker,
+                "exit 0",
+            );
+            let pager_script = write_marker_script(
+                marker_dir.path(),
+                "pager.sh",
+                &pager_marker,
+                "cat",
+            );
+            let hooks_dir = marker_dir.path().join("hooks");
+            std::fs::create_dir_all(&hooks_dir).expect("create hooks dir");
+            let _ = write_marker_script(&hooks_dir, "fsmonitor-watchman", &hook_marker, "exit 1");
+            let _ = write_marker_script(&hooks_dir, "pre-commit", &hook_marker, "exit 1");
+
+            let cfg_path = repo.path().join(".git/config");
+            let mut cfg = std::fs::read_to_string(&cfg_path).expect("read config");
+            cfg.push_str(&format!(
+                "\n[core]\n\tfsmonitor = {}\n\thooksPath = {}\n\tpager = {}\n[diff]\n\texternal = {}\n",
+                fs_script.display(),
+                hooks_dir.display(),
+                pager_script.display(),
+                ext_script.display()
+            ));
+            std::fs::write(&cfg_path, cfg).expect("write hostile config");
+            std::fs::write(
+                repo.path().join("src/app.ts"),
+                "export const v = 2;\nexport const extra = true;\n",
+            )
+            .expect("modify app.ts");
+
+            // Positive control for diff.external.
+            let _ = Command::new("git")
+                .current_dir(repo.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
+                .args(["diff", "HEAD", "--", "src/app.ts"])
+                .output()
+                .expect("unhardened extdiff control");
+            assert!(
+                extdiff_marker.exists(),
+                "positive control failed: unhardened git diff did not invoke diff.external"
+            );
+            std::fs::remove_file(&extdiff_marker).expect("clear extdiff marker");
+            let _ = std::fs::remove_file(&fsmonitor_marker);
+
+            let snapshot = inspect_git_snapshot(repo.path(), None).expect("hardened snapshot");
+            assert!(snapshot.head_sha.as_deref().is_some_and(|s| s.len() == 40));
+            assert!(snapshot.changed_files.iter().any(|f| f.path == "src/app.ts"));
+
+            let diff = inspect_file_diff(repo.path(), "src/app.ts").expect("hardened diff");
+            assert!(diff.diff.contains("+export const v = 2;"));
+            assert!(diff.additions >= 2);
+            assert!(diff.deletions >= 1);
+
+            assert!(!fsmonitor_marker.exists(), "core.fsmonitor must NOT execute");
+            assert!(!extdiff_marker.exists(), "diff.external must NOT execute");
+            assert!(!pager_marker.exists(), "core.pager must NOT execute");
+            assert!(!hook_marker.exists(), "core.hooksPath hooks must NOT execute");
+
+            // Non-repo subdirectory inside a parent repo must fail closed (never walk upward).
+            let nested_non_repo = repo.path().join("nested_not_a_repo");
+            std::fs::create_dir_all(&nested_non_repo).expect("create nested dir");
+            assert_eq!(
+                inspect_git_snapshot(&nested_non_repo, None).unwrap_err(),
+                "not_a_git_workspace"
+            );
+        }
+
+        // 5. Un-neutralizable filter subsection containing '=' fails closed before status/diff.
+        {
+            let repo = init_temp_repo();
+            let cfg_path = repo.path().join(".git/config");
+            let mut cfg = std::fs::read_to_string(&cfg_path).expect("read config");
+            cfg.push_str("\n[filter \"a=b\"]\n\tclean = cat\n");
+            std::fs::write(&cfg_path, cfg).expect("write tricky filter config");
+            assert_eq!(
+                inspect_git_snapshot(repo.path(), None).unwrap_err(),
+                "untrusted_git_config"
+            );
+            assert_eq!(
+                inspect_file_diff(repo.path(), "src/app.ts").unwrap_err(),
+                "untrusted_git_config"
+            );
+        }
     }
 
     #[test]
-    fn file_diff_refuses_leading_dash_traversal_symlinks_and_sensitive_files() {
+    fn file_diff_refuses_leading_dash_directories_traversal_symlinks_and_sensitive_files() {
         let repo = init_temp_repo();
         let outside = TempDir::new().expect("outside dir");
         let outside_file = outside.path().join("leak.txt");
         std::fs::write(&outside_file, "outside secret\n").expect("write outside");
 
-        // Create sensitive files inside workspace.
+        // Create sensitive files at root and inside src/ (including tracked modified src/.env).
         std::fs::write(repo.path().join(".env"), "API_KEY=redacted\n").expect("write .env");
         std::fs::write(repo.path().join(".env.local"), "TOKEN=redacted\n").expect("write .env.local");
         std::fs::write(repo.path().join("cert.pem"), "-----BEGIN KEY-----\n").expect("write pem");
         std::fs::write(repo.path().join("priv.key"), "keydata\n").expect("write key");
+        std::fs::write(repo.path().join("src/.env"), "SECRET_VAL=one\n").expect("write src/.env");
+        std::fs::write(repo.path().join("src/id_rsa"), "PRIVATE KEY\n").expect("write src/id_rsa");
+        run_setup_git(repo.path(), &["add", "src/.env", "src/id_rsa"]);
+        run_setup_git(repo.path(), &["commit", "-m", "track sensitive test fixtures"]);
+        std::fs::write(repo.path().join("src/.env"), "SECRET_VAL=two\n").expect("modify src/.env");
+        std::fs::write(repo.path().join("src/app.ts"), "export const v = 2;\n").expect("modify app");
 
         // Leading-dash flag smuggling must be refused before path resolution.
         for flag in ["-p", "--ext-diff", "--textconv", " --no-index", "./-p"] {
             let err = inspect_file_diff(repo.path(), flag).unwrap_err();
             assert_eq!(err, "leading_dash_refused", "expected refusal for {flag:?}");
+        }
+
+        // Directory targets must be refused so src/ cannot leak src/.env or src/id_rsa (I2).
+        for dir_target in ["src", "src/", "./src"] {
+            let err = inspect_file_diff(repo.path(), dir_target).unwrap_err();
+            assert_eq!(
+                err, "directory_refused",
+                "expected directory_refused for {dir_target:?}"
+            );
         }
 
         // Parent traversal and absolute paths must be refused.
@@ -943,10 +1667,12 @@ mod tests {
             assert_eq!(err, "path_escape", "expected path_escape for {escape:?}");
         }
 
-        // Sensitive files must be refused and hidden from snapshots.
+        // Sensitive files (including id_rsa and nested src/.env) must be refused and hidden from snapshots.
         for sensitive in [
             ".env",
             ".env.local",
+            "src/.env",
+            "src/id_rsa",
             "cert.pem",
             "priv.key",
             ".git/config",
@@ -963,9 +1689,7 @@ mod tests {
         let snapshot = inspect_git_snapshot(repo.path(), None).expect("snapshot filters secrets");
         for file in &snapshot.changed_files {
             assert!(
-                !file.path.starts_with(".env")
-                    && !file.path.ends_with(".pem")
-                    && !file.path.ends_with(".key"),
+                !is_sensitive_workspace_path(Path::new(&file.path)),
                 "sensitive file leaked into snapshot: {}",
                 file.path
             );
@@ -978,7 +1702,26 @@ mod tests {
             symlink(&outside_file, &escape_link).expect("create escaping symlink");
             let err = inspect_file_diff(repo.path(), "escape.ts").unwrap_err();
             assert_eq!(err, "path_escape", "escaping symlink must be refused");
+
+            let dir_link = repo.path().join("src_link");
+            symlink(repo.path().join("src"), &dir_link).expect("create in-workspace dir symlink");
+            let err = inspect_file_diff(repo.path(), "src_link").unwrap_err();
+            assert_eq!(
+                err, "directory_refused",
+                "symlink pointing to in-workspace directory must be refused"
+            );
         }
+
+        // Deleted tracked directory containing tracked sensitive files must STILL fail closed via header validation (I2).
+        std::fs::remove_dir_all(repo.path().join("src")).expect("delete tracked src dir");
+        let deleted_dir_err = inspect_file_diff(repo.path(), "src").unwrap_err();
+        assert!(
+            matches!(
+                deleted_dir_err,
+                "sensitive_file_refused" | "multi_file_diff_refused"
+            ),
+            "deleted tracked directory must fail closed, got {deleted_dir_err:?}"
+        );
     }
 
     #[test]

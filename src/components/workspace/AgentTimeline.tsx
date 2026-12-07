@@ -79,20 +79,23 @@ export function AgentTimeline({ thread, evidence, onOpenDiff }: AgentTimelinePro
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
   const pinnedRef = React.useRef(true);
   const lastExecutionRef = React.useRef<string | null>(null);
-  const lastLengthRef = React.useRef(0);
+  const lastFingerprintRef = React.useRef('');
 
-  const activityFingerprint =
-    thread.messages.length
-    + thread.messages.reduce((sum, msg) => sum + msg.text.length, 0)
-    + thread.tools.length * 100
-    + thread.plan.length * 10
-    + thread.permissions.length * 10;
+  const activityFingerprint = [
+    thread.messages.length,
+    thread.messages.reduce((sum, msg) => sum + msg.text.length, 0),
+    thread.tools
+      .map((tool) => `${tool.id}:${tool.status}:${tool.diff?.length ?? 0}:${tool.sha ?? ''}`)
+      .join('|'),
+    thread.plan.map((step) => `${step.title}:${step.status}`).join('|'),
+    thread.permissions.map((perm) => `${perm.decision}:${perm.title}`).join('|'),
+  ].join('#');
 
   React.useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const taskChanged = lastExecutionRef.current !== thread.executionId;
-    const appended = activityFingerprint !== lastLengthRef.current;
+    const appended = activityFingerprint !== lastFingerprintRef.current;
     const anchor = describeLogAnchor({
       taskChanged,
       pinned: pinnedRef.current,
@@ -103,7 +106,7 @@ export function AgentTimeline({ thread, evidence, onOpenDiff }: AgentTimelinePro
       pinnedRef.current = true;
     }
     lastExecutionRef.current = thread.executionId;
-    lastLengthRef.current = activityFingerprint;
+    lastFingerprintRef.current = activityFingerprint;
   }, [thread.executionId, activityFingerprint]);
 
   const handleScroll = () => {

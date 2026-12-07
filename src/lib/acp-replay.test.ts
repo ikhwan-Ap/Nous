@@ -23,6 +23,7 @@ import {
   pickSafeDefaultConfigChoice,
   removePendingPermission,
   resolveConfigOptionDisplayValue,
+  resolveLegacyModelDisplayValue,
 } from './acp-desk';
 import { AgentConfigOptionsPicker } from '../components/workspace/AgentDesk';
 import { AgentDiffDrawer, DIFF_DRAWER_CHANNEL_BANNER, classifyDiffLine } from '../components/workspace/AgentDiffDrawer';
@@ -404,13 +405,76 @@ test('OQ-2 agy configOptions badge claude-* as third-party via agy, never auto-d
   assert.equal(pickSafeDefaultConfigChoice('agy', onlyClaude), null);
   assert.equal(resolveConfigOptionDisplayValue('agy', onlyClaude), '');
   assert.equal(
+    resolveConfigOptionDisplayValue('agy', { ...onlyClaude, currentValue: claudeChoice.id }),
+    '',
+  );
+  assert.equal(
     pickSafeDefaultConfigChoice('agy', { ...modelOption, currentValue: undefined })?.id,
     'gemini-4-neon',
   );
+  // Unset or unpicked claude-* currentValue falls back to safe non-third-party default (I5).
+  assert.equal(
+    resolveConfigOptionDisplayValue('agy', { ...modelOption, currentValue: undefined }),
+    'gemini-4-neon',
+  );
+  const unpickedClaude = { ...modelOption, currentValue: claudeChoice.id };
+  assert.equal(resolveConfigOptionDisplayValue('agy', unpickedClaude), 'gemini-4-neon');
+
+  // Unpicked third-party model identified via badge description also falls back to safe default.
+  const badgedProxyOption = {
+    ...modelOption,
+    currentValue: 'partner-sonnet',
+    options: [
+      { id: 'partner-sonnet', label: 'Partner Sonnet', description: THIRD_PARTY_AGY_BADGE },
+      { id: 'gemini-4-neon', label: 'Gemini 4 Neon' },
+    ],
+  };
+  assert.equal(resolveConfigOptionDisplayValue('agy', badgedProxyOption), 'gemini-4-neon');
 
   // Explicit operator selection of claude-* is preserved and renders the OQ-2 badge pill.
-  const explicitClaude = { ...modelOption, currentValue: claudeChoice.id };
-  assert.equal(resolveConfigOptionDisplayValue('agy', explicitClaude), claudeChoice.id);
+  assert.equal(resolveConfigOptionDisplayValue('agy', unpickedClaude, claudeChoice.id), claudeChoice.id);
+
+  // If options later change and drop the explicitly picked claude-* id, fall back to safe default.
+  const droppedExplicitOption = {
+    ...unpickedClaude,
+    options: shown.options.filter((c) => c.id !== claudeChoice.id),
+  };
+  assert.equal(
+    resolveConfigOptionDisplayValue('agy', droppedExplicitOption, claudeChoice.id),
+    'gemini-4-neon',
+  );
+
+  // Legacy fallback model selector obeys the same OQ-2 safe-default and label-badge rules.
+  const legacyOptions = [
+    { id: 'claude-opus-5-5', label: 'Claude Opus 5.5 (third-party via agy)' },
+    { id: 'partner-model', label: `Partner (${THIRD_PARTY_AGY_BADGE})` },
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon' },
+  ];
+  assert.equal(resolveLegacyModelDisplayValue('agy', 'claude-opus-5-5', legacyOptions), 'gemini-4-neon');
+  assert.equal(resolveLegacyModelDisplayValue('agy', 'partner-model', legacyOptions), 'gemini-4-neon');
+  assert.equal(
+    resolveLegacyModelDisplayValue('agy', 'claude-opus-5-5', legacyOptions, 'claude-opus-5-5'),
+    'claude-opus-5-5',
+  );
+
+  // Replaying current_mode_update must NOT clobber model or thought_level configOptions (I5).
+  const [afterModeUpdate] = replayAcpTranscript([
+    ...lines,
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-agy',
+        update: { sessionUpdate: 'current_mode_update', currentModeId: 'plan' },
+      },
+    }),
+  ], EXEC);
+  assert.equal(afterModeUpdate?.configOptions?.length, thread.configOptions.length);
+  assert.equal(afterModeUpdate?.configOptions?.find((o) => o.id === 'model')?.currentValue, 'gemini-4-neon');
+  assert.equal(afterModeUpdate?.configOptions?.find((o) => o.id === 'thought_level')?.currentValue, 'high');
+  const updatedMode = afterModeUpdate?.configOptions?.find((o) => o.id === 'mode');
+  assert.equal(updatedMode?.currentValue, 'plan');
+  assert.equal(updatedMode?.options.length, 4);
 
   // When hidden explicitly, claude-* models are filtered out.
   const hidden = filterVisibleConfigOption('agy', modelOption, true);
@@ -419,13 +483,25 @@ test('OQ-2 agy configOptions badge claude-* as third-party via agy, never auto-d
   const priorReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
   Object.defineProperty(globalThis, 'React', { configurable: true, value: React });
   try {
-    const html = renderToStaticMarkup(createElement(AgentConfigOptionsPicker, {
+    // Unpicked server-pushed claude-* currentValue falls back to gemini-4-neon in production picker.
+    const unpickedHtml = renderToStaticMarkup(createElement(AgentConfigOptionsPicker, {
       harness: 'agy',
-      configOptions: [explicitClaude],
+      configOptions: [unpickedClaude],
       onSelectOption: () => undefined,
     }));
-    assert.match(html, /third-party via agy/);
-    assert.match(html, /data-badge="third-party-via-agy"/);
+    assert.match(unpickedHtml, /value="gemini-4-neon" selected=""/);
+    assert.doesNotMatch(unpickedHtml, /data-badge="third-party-via-agy"/);
+
+    // Explicitly picked claude-* renders selected with the OQ-2 badge pill.
+    const pickedHtml = renderToStaticMarkup(createElement(AgentConfigOptionsPicker, {
+      harness: 'agy',
+      configOptions: [unpickedClaude],
+      explicitSelections: { model: claudeChoice.id },
+      onSelectOption: () => undefined,
+    }));
+    assert.match(pickedHtml, new RegExp(`value="${claudeChoice.id}" selected=""`));
+    assert.match(pickedHtml, /third-party via agy/);
+    assert.match(pickedHtml, /data-badge="third-party-via-agy"/);
   } finally {
     if (priorReact) Object.defineProperty(globalThis, 'React', priorReact);
     else Reflect.deleteProperty(globalThis, 'React');
@@ -530,6 +606,89 @@ test('AgentPermissionBar handles pathless 30m/25 thread grant, disables thread g
 
   threads = removePendingPermission(threads, EXEC, 'req-env-2');
   assert.equal(threads[0]?.pendingPermissions?.length, 0);
+});
+
+test('I4: permission outcome removes ONLY the exact requestId and never wipes concurrent pending AskUser prompts', () => {
+  // Missing requestId on permission_pending fails closed for interactive pendingPermissions.
+  let threads = applyAcpUpdate([], {
+    executionId: EXEC,
+    kind: 'permission_pending',
+    title: 'Missing id prompt',
+    category: 'command',
+    target: 'echo hi',
+  });
+  assert.equal(threads[0]?.pendingPermissions ?? undefined, undefined);
+
+  // Add a pathless AskUser request (req-shell-1).
+  threads = applyAcpUpdate([], {
+    executionId: EXEC,
+    kind: 'permission_pending',
+    requestId: 'req-shell-1',
+    title: 'Run shell',
+    category: 'command',
+    target: 'npm test',
+    reasonCode: 'unresolved_target',
+    toolKind: 'command',
+    allowThreadOption: true,
+    options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
+  });
+  assert.equal(threads[0]?.pendingPermissions?.length, 1);
+
+  // Concurrent auto-allowed workspace read emits kind='permission' WITHOUT requestId:
+  // MUST NOT clear the unrelated pending AskUser prompt!
+  threads = applyAcpUpdate(threads, {
+    executionId: EXEC,
+    kind: 'permission',
+    title: 'Read src/app.ts',
+    decision: 'allowed',
+    status: 'completed',
+  });
+  assert.deepEqual(
+    threads[0]?.pendingPermissions?.map((p) => p.requestId),
+    ['req-shell-1'],
+  );
+  assert.equal(threads[0]?.step, 'Run shell');
+  assert.equal(threads[0]?.permissions.some((p) => p.decision === 'pending'), true);
+
+  // Add a second pending prompt with the EXACT SAME title ('Run shell') and a sensitive-file prompt.
+  threads = applyAcpUpdate(threads, {
+    executionId: EXEC,
+    kind: 'permission_pending',
+    requestId: 'req-shell-2',
+    title: 'Run shell',
+    category: 'command',
+    target: 'cargo test',
+    reasonCode: 'unresolved_target',
+    toolKind: 'command',
+    allowThreadOption: true,
+  });
+  threads = applyAcpUpdate(threads, {
+    executionId: EXEC,
+    kind: 'permission_pending',
+    requestId: 'req-env-3',
+    title: 'Read .env',
+    category: 'read',
+    target: '.env',
+    reasonCode: 'sensitive_file',
+    toolKind: 'read',
+    allowThreadOption: false,
+  });
+  assert.equal(threads[0]?.pendingPermissions?.find((p) => p.requestId === 'req-env-3')?.allowThreadOption, false);
+
+  // Resolving req-shell-1 by exact requestId removes ONLY req-shell-1, leaving req-shell-2 and req-env-3 intact.
+  threads = applyAcpUpdate(threads, {
+    executionId: EXEC,
+    kind: 'permission',
+    requestId: 'req-shell-1',
+    title: 'Run shell',
+    decision: 'allowed',
+    status: 'completed',
+  });
+  assert.deepEqual(
+    threads[0]?.pendingPermissions?.map((p) => p.requestId),
+    ['req-shell-2', 'req-env-3'],
+  );
+  assert.equal(threads[0]?.step, 'Run shell');
 });
 
 test('AgentDiffDrawer renders Channel-1 banner, unified diff hunks, and filters sensitive snapshot files', () => {

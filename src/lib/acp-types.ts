@@ -109,6 +109,9 @@ export interface AcpPermissionPendingPayload {
   readonly title: string;
   readonly category: AcpToolCategory;
   readonly target: string;
+  readonly reasonCode?: string;
+  readonly toolKind?: string;
+  readonly allowThreadOption?: boolean;
   readonly options: readonly AcpPermissionOptionDto[];
 }
 
@@ -184,6 +187,7 @@ export type AcpUpdatePayload =
   | {
       readonly executionId: string;
       readonly kind: 'permission';
+      readonly requestId?: string;
       readonly title: string;
       readonly decision: string;
       readonly status: string;
