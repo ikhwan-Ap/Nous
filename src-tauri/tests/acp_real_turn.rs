@@ -6,6 +6,12 @@
 //! The default test speaks to a temp mock `cursor-agent` and a loopback
 //! admission stand-in. `real_cursor_agent_single_turn` is `#[ignore]` and is
 //! the only path that may launch the installed CLI. It never runs `login`.
+//!
+//! `cargo test --test acp_real_turn` also compiles `nous-host`. With the
+//! default `custom-protocol` feature, `tauri::generate_context!` requires
+//! `frontendDist` (`../dist`) at compile time, before this test can run.
+//! The acceptance runner creates an empty `dist/` for that invocation.
+//! This file cannot create it first, and `dist/` is not a committed fixture.
 
 use nous_local_host::acp::AcpRuntime;
 use serde_json::{json, Value};
@@ -401,6 +407,13 @@ fn mock_acp_turn_reaps_the_child() {
         .messages
         .iter()
         .any(|message| message.role == "agent" && message.text == "mock-ack"));
+    let mock_bytes: usize = snapshot
+        .messages
+        .iter()
+        .filter(|message| message.role == "agent")
+        .map(|message| message.text.len())
+        .sum();
+    assert!(mock_bytes > 0, "mock turn produced no assistant bytes");
 
     let methods = fs::read_to_string(bin.join("methods.log")).unwrap_or_default();
     assert_eq!(
@@ -501,7 +514,8 @@ fn real_cursor_agent_single_turn() {
         .filter(|message| message.role == "agent")
         .map(|message| message.text.len())
         .sum();
-    let outcome = if snapshot.status == "waiting" {
+    assert!(bytes > 0, "succeeded turn produced no assistant bytes");
+    let outcome = if snapshot.status == "waiting" && bytes > 0 {
         "succeeded"
     } else {
         "failed"

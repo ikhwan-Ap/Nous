@@ -11,7 +11,7 @@
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -93,6 +93,43 @@ export function cursorAgentPids(rows: readonly ProcessRow[]): number[] {
 export function leakedPids(before: readonly number[], after: readonly number[]): number[] {
   const prior = new Set(before);
   return after.filter((pid) => !prior.has(pid));
+}
+
+/**
+ * `cargo test --test acp_real_turn` compiles the nous-host bin before the test
+ * runs. With the default `custom-protocol` feature, `tauri::generate_context!`
+ * requires `frontendDist` (`../dist`) at compile time. This runner creates an
+ * empty `dist/` only when the worktree has none, then deletes that directory.
+ * It does not depend on a committed `dist/`. A bare `cargo test` cannot create
+ * the directory first, because the check happens while compiling `nous-host`.
+ */
+export type FrontendDistLease = { path: string; created: boolean };
+
+export function acquireFrontendDist(repoRoot: string): FrontendDistLease {
+  const path = join(repoRoot, 'dist');
+  if (existsSync(path)) return { path, created: false };
+  mkdirSync(path, { recursive: true });
+  return { path, created: true };
+}
+
+export function releaseFrontendDist(lease: FrontendDistLease): void {
+  if (lease.created) rmSync(lease.path, { recursive: true, force: true });
+}
+
+/** Copy the caller environment and pin the throwaway data dir. A set NOUS_PG_BIN stays. */
+export function throwawayPgEnv(base: NodeJS.ProcessEnv, dataDir: string): NodeJS.ProcessEnv {
+  return { ...base, NOUS_PG_DATA_DIR: dataDir };
+}
+
+export function turnSucceeded(metrics: TurnMetrics): boolean {
+  return metrics.status === 'waiting' && metrics.outcome === 'succeeded' && metrics.bytes > 0;
+}
+
+export function redactCargoTail(output: string, limit = 800): string {
+  const redacted = output
+    .replace(/postgres(?:ql)?:\/\/\S+/gi, '[redacted-url]')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+  return redacted.length <= limit ? redacted : redacted.slice(-limit);
 }
 
 export function parseTurnMetrics(output: string): TurnMetrics | null {
@@ -328,10 +365,10 @@ async function runConfirmedTurn(): Promise<number> {
   const localAppData = mkdtempSync(join(tmpdir(), 'nous-cursor-turn-'));
   const harnessCwd = mkdtempSync(join(tmpdir(), 'nous-cursor-cwd-'));
   const pgData = mkdtempSync(join(tmpdir(), 'nous-acceptance-pg-'));
-  const pgEnv: NodeJS.ProcessEnv = { ...process.env, NOUS_PG_DATA_DIR: pgData };
-  delete pgEnv.NOUS_PG_BIN;
+  const pgEnv = throwawayPgEnv(process.env, pgData);
   const before = cursorAgentPids(listProcessCommands());
   let server: ChildProcess | null = null;
+  let frontendDist: FrontendDistLease | null = null;
   try {
     const started = spawnSync('npx', ['tsx', 'scripts/acceptance/local-pg.ts', 'start'], {
       cwd: REPO_ROOT,
@@ -351,6 +388,8 @@ async function runConfirmedTurn(): Promise<number> {
     const session = JSON.parse(boot.body) as { sessionToken?: string };
     if (!session.sessionToken) throw new Error('session bootstrap returned no token');
 
+    // Empty dist satisfies generate_context! only for this cargo invocation.
+    frontendDist = acquireFrontendDist(REPO_ROOT);
     const cargo = runCargoTurn(localAppData, harnessCwd, session.sessionToken);
     if (cargo.output.includes('auth_required') || cargo.output.includes(BLOCKED_AUTH)) {
       process.stderr.write(`${BLOCKED_AUTH}\n`);
@@ -358,7 +397,7 @@ async function runConfirmedTurn(): Promise<number> {
     }
     const metrics = parseTurnMetrics(cargo.output);
     if (cargo.status !== 0 || !metrics) {
-      process.stderr.write('real cursor turn failed\n');
+      process.stderr.write(`real cursor turn failed\n${redactCargoTail(cargo.output)}\n`);
       return 1;
     }
     process.stdout.write(`${METRICS_PREFIX}${JSON.stringify(metrics)}\n`);
@@ -369,14 +408,15 @@ async function runConfirmedTurn(): Promise<number> {
       throw new Error('nous_events is missing host:session:started or host:turn:completed');
     }
     if (events.leaks !== 0) throw new Error(`nous_events payload leaked raw turn text (${events.leaks})`);
-    if (metrics.status !== 'waiting' || metrics.outcome !== 'succeeded') {
-      throw new Error('turn metrics were not status=waiting outcome=succeeded');
+    if (!turnSucceeded(metrics)) {
+      throw new Error('turn metrics were not a non-empty succeeded reply');
     }
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
     const leaked = leakedPids(before, cursorAgentPids(listProcessCommands()));
     if (leaked.length !== 0) throw new Error(`surviving cursor-agent pids: ${leaked.join(',')}`);
     return 0;
   } finally {
+    if (frontendDist) releaseFrontendDist(frontendDist);
     stopChild(server);
     spawnSync('npx', ['tsx', 'scripts/acceptance/local-pg.ts', 'stop'], {
       cwd: REPO_ROOT,

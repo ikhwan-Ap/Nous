@@ -101,13 +101,16 @@ function shellSingleQuote(value: string): string {
 /**
  * Options passed through `pg_ctl -o` to postgres.
  *
- * TCP stays on 127.0.0.1:55433. The unix socket stays inside the throwaway
- * data directory. The packaged default socket directory is not writable by an
+ * TCP stays on 127.0.0.1:55433. On Unix, the socket stays inside the throwaway
+ * data directory: the packaged default socket directory is not writable by an
  * unprivileged user, and postgres exits when it cannot create the lock file.
- * `stop` removes the data directory and the socket with it.
+ * `pg_ctl.exe` does not parse POSIX quotes, so Windows keeps the TCP options
+ * only. `stop` removes the data directory and any socket with it.
  */
-export function pgCtlServerOptions(dataDir: string): string {
-  return `-p ${PORT} -c listen_addresses=${ACCEPTANCE_TARGET.host} -c unix_socket_directories=${shellSingleQuote(dataDir)}`;
+export function pgCtlServerOptions(dataDir: string, platform: NodeJS.Platform = process.platform): string {
+  const tcp = `-p ${PORT} -c listen_addresses=${ACCEPTANCE_TARGET.host}`;
+  if (platform === 'win32') return tcp;
+  return `${tcp} -c unix_socket_directories=${shellSingleQuote(dataDir)}`;
 }
 
 function run(bin: string, args: string[], allowFail = false): string {

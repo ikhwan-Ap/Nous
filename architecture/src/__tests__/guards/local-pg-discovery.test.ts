@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { pgBinDir } from '../../../../scripts/acceptance/local-pg.js';
+import { pgBinDir, pgCtlServerOptions } from '../../../../scripts/acceptance/local-pg.js';
 
 const BINARIES = ['initdb', 'pg_ctl', 'createdb', 'postgres'];
 
@@ -117,6 +117,28 @@ test('falls through to /usr/local/bin on Linux when versioned installs are absen
   assert.equal(pgBinDir({
     platform: 'linux', override: '', isExecutable: installed(['/usr/local/bin']),
   }), '/usr/local/bin');
+});
+
+test('Linux pg_ctl options keep TCP on 127.0.0.1 and the unix socket in the data dir', () => {
+  const options = pgCtlServerOptions('/tmp/nous-acceptance-pg', 'linux');
+  assert.equal(
+    options,
+    "-p 55433 -c listen_addresses=127.0.0.1 -c unix_socket_directories='/tmp/nous-acceptance-pg'",
+  );
+  const spaced = pgCtlServerOptions("/tmp/nous data/it's-pg", 'linux');
+  assert.equal(
+    spaced,
+    "-p 55433 -c listen_addresses=127.0.0.1 -c unix_socket_directories='/tmp/nous data/it'\\''s-pg'",
+  );
+  assert.equal(spaced.includes('/var/run/postgresql'), false);
+  const localPg = readFileSync(new URL('../../../../scripts/acceptance/local-pg.ts', import.meta.url), 'utf8');
+  assert.match(localPg, /'-h', ACCEPTANCE_TARGET\.host, '-p'/);
+});
+
+test('Windows pg_ctl options stay on TCP and omit the POSIX unix socket directory', () => {
+  const options = pgCtlServerOptions('C:/Users/Nous/AppData/Local/Temp/nous-acceptance-pg', 'win32');
+  assert.equal(options, '-p 55433 -c listen_addresses=127.0.0.1');
+  assert.equal(options.includes('unix_socket_directories'), false);
 });
 
 test('missing binaries report the manual override and macOS installation hint', () => {

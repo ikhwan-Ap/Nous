@@ -21,7 +21,7 @@ import {
   summarizeProvenance,
   verifyAppliedSchema,
 } from '../../../../scripts/acceptance/run-acceptance.js';
-import { childStdio, pgCtlServerOptions } from '../../../../scripts/acceptance/local-pg.js';
+import { childStdio } from '../../../../scripts/acceptance/local-pg.js';
 import { KNOWLEDGE_CAPSULE_IDENTITY_COLUMNS } from '../../lib/knowledge/capsule-persistence.js';
 import {
   ADMIT_KNOWLEDGE_VERSION_SQL,
@@ -995,19 +995,6 @@ test('canonical acceptance URL and cluster bind are 127.0.0.1', () => {
   assert.match(ACCEPTANCE_URL_EXAMPLE, /@127\.0\.0\.1:55433\/nous_acceptance/);
   const localPg = readFileSync(new URL('../../../../scripts/acceptance/local-pg.ts', import.meta.url), 'utf8');
   assert.match(localPg, /listen_addresses=\$\{ACCEPTANCE_TARGET\.host\}/);
-  assert.match(localPg, /unix_socket_directories=/);
-  assert.match(localPg, /'-h', ACCEPTANCE_TARGET\.host, '-p'/);
-  const plain = pgCtlServerOptions('/tmp/nous-acceptance-pg');
-  assert.equal(
-    plain,
-    "-p 55433 -c listen_addresses=127.0.0.1 -c unix_socket_directories='/tmp/nous-acceptance-pg'",
-  );
-  const spaced = pgCtlServerOptions("/tmp/nous data/it's-pg");
-  assert.equal(
-    spaced,
-    "-p 55433 -c listen_addresses=127.0.0.1 -c unix_socket_directories='/tmp/nous data/it'\\''s-pg'",
-  );
-  assert.equal(spaced.includes('/var/run/postgresql'), false);
   const readme = readFileSync(new URL('../../../../scripts/acceptance/README.md', import.meta.url), 'utf8');
   assert.doesNotMatch(readme, /@localhost:55433/);
 });

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ikhwan Aditya Putra
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   PROMPT_MARKER,
+  acquireFrontendDist,
   classifyCursorAuthProbe,
   countPayloadLeaks,
   cursorAgentPids,
@@ -14,6 +16,10 @@ import {
   leakedPids,
   parseTurnMetrics,
   pickCheapestCursorModel,
+  redactCargoTail,
+  releaseFrontendDist,
+  throwawayPgEnv,
+  turnSucceeded,
 } from '../cursor-acp-real-turn-smoke.js';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -105,6 +111,57 @@ test('turn metrics parse the sanitized line and ignore surrounding cargo output'
     bytes: 14,
   });
   assert.equal(parseTurnMetrics('no metrics'), null);
+});
+
+test('a succeeded turn requires assistant bytes', () => {
+  const metrics = {
+    executionId: 'desktop.exec.1',
+    model: 'composer-2.5[fast=true]',
+    status: 'waiting',
+    outcome: 'succeeded',
+    bytes: 14,
+  };
+  assert.equal(turnSucceeded(metrics), true);
+  assert.equal(turnSucceeded({ ...metrics, bytes: 0 }), false);
+  assert.equal(turnSucceeded({ ...metrics, outcome: 'failed' }), false);
+});
+
+test('the smoke runner creates a temporary dist and does not remove one it did not create', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nous-dist-lease-'));
+  try {
+    const created = acquireFrontendDist(root);
+    assert.equal(created.created, true);
+    assert.equal(existsSync(created.path), true);
+    releaseFrontendDist(created);
+    assert.equal(existsSync(created.path), false);
+
+    mkdirSync(join(root, 'dist'));
+    writeFileSync(join(root, 'dist', 'index.html'), '<!doctype html>');
+    const existing = acquireFrontendDist(root);
+    assert.equal(existing.created, false);
+    releaseFrontendDist(existing);
+    assert.equal(existsSync(join(root, 'dist', 'index.html')), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('throwaway pg env keeps an explicit NOUS_PG_BIN and leaves discovery unset', () => {
+  const kept = throwawayPgEnv({ NOUS_PG_BIN: '/usr/lib/postgresql/17/bin', PATH: '/bin' }, '/tmp/pg');
+  assert.equal(kept.NOUS_PG_BIN, '/usr/lib/postgresql/17/bin');
+  assert.equal(kept.NOUS_PG_DATA_DIR, '/tmp/pg');
+  const discovered = throwawayPgEnv({ PATH: '/bin' }, '/tmp/pg');
+  assert.equal(Object.hasOwn(discovered, 'NOUS_PG_BIN'), false);
+  assert.equal(discovered.NOUS_PG_DATA_DIR, '/tmp/pg');
+});
+
+test('cargo failure tails drop database URLs and stay bounded', () => {
+  const url = 'postgresql://nous_acceptance:nous_acceptance_password@127.0.0.1:55433/nous_acceptance';
+  const tail = redactCargoTail(`${'x'.repeat(900)}\n${url}\nfrontendDist missing`);
+  assert.equal(tail.includes(url), false);
+  assert.equal(tail.includes('[redacted-url]'), true);
+  assert.ok(tail.length <= 800);
+  assert.equal(tail.endsWith('frontendDist missing'), true);
 });
 
 test('auth probe classification treats negative login phrases before positive ones', () => {
