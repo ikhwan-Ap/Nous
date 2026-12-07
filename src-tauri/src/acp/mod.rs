@@ -55,6 +55,8 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use stderr_ring::{pump_stderr, StderrRing};
@@ -66,8 +68,79 @@ use thread_index::{
 
 const OPERATOR: &str = crate::ipc::OPERATOR_WINDOW_LABEL;
 const PROMPT_LIMIT: usize = 4_000;
+/// Hard cap on a single newline-delimited ACP JSON-RPC stdout frame (2 MiB).
+pub const MAX_ACP_STDOUT_LINE_BYTES: usize = 2 * 1024 * 1024;
 pub const GROK_PERMISSION_WATCHDOG_SECS: u64 = 20;
 pub const FALLBACK_REPLAY_CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::acp) enum BoundedLineOutcome {
+    Line,
+    Eof,
+    TooLarge,
+    IoError,
+}
+
+fn append_bounded_bytes(buf: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) {
+    let needed = buf.len() + chunk.len();
+    debug_assert!(needed <= max_bytes);
+    if needed > buf.capacity() {
+        let target_cap = buf
+            .capacity()
+            .saturating_mul(2)
+            .max(needed)
+            .max(8 * 1024)
+            .min(max_bytes);
+        buf.reserve_exact(target_cap - buf.len());
+    }
+    buf.extend_from_slice(chunk);
+}
+
+/// Read one newline-delimited frame from `reader` into `buf` without ever
+/// growing `buf` past `max_bytes`.
+///
+/// Clears `buf` on entry. On `TooLarge`, stops reading immediately without
+/// allocating for the overflowing remainder.
+pub(in crate::acp) fn read_bounded_acp_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> BoundedLineOutcome {
+    buf.clear();
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return BoundedLineOutcome::IoError,
+        };
+        if available.is_empty() {
+            if buf.is_empty() {
+                return BoundedLineOutcome::Eof;
+            }
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return BoundedLineOutcome::Line;
+        }
+        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
+            if buf.len().saturating_add(nl_pos) > max_bytes {
+                return BoundedLineOutcome::TooLarge;
+            }
+            append_bounded_bytes(buf, &available[..nl_pos], max_bytes);
+            reader.consume(nl_pos + 1);
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return BoundedLineOutcome::Line;
+        }
+        let chunk_len = available.len();
+        if buf.len().saturating_add(chunk_len) > max_bytes {
+            return BoundedLineOutcome::TooLarge;
+        }
+        append_bounded_bytes(buf, available, max_bytes);
+        reader.consume(chunk_len);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -382,6 +455,8 @@ pub(in crate::acp) struct Shared {
     pub(in crate::acp) driver_overrides_for_test: Mutex<HashMap<String, Arc<dyn HarnessDriver>>>,
     #[cfg(test)]
     pub(in crate::acp) signed_in_overrides_for_test: Mutex<HashMap<String, Option<bool>>>,
+    #[cfg(test)]
+    pub(in crate::acp) max_stdout_buf_cap_for_test: AtomicUsize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -754,6 +829,8 @@ impl AcpRuntime {
                 driver_overrides_for_test: Mutex::new(HashMap::new()),
                 #[cfg(test)]
                 signed_in_overrides_for_test: Mutex::new(HashMap::new()),
+                #[cfg(test)]
+                max_stdout_buf_cap_for_test: AtomicUsize::new(0),
             },
         })
     }
@@ -1349,7 +1426,13 @@ impl AcpRuntime {
             Duration::from_secs(30),
         ) {
             Ok(value) => value,
-            Err(reason) => return AcpReply::failure(&reason),
+            Err(reason) => {
+                let meta_reason = self.shared.meta.lock().expect("acp meta").reason.clone();
+                if meta_reason.as_deref() == Some("protocol_frame_too_large") {
+                    return AcpReply::failure("protocol_frame_too_large");
+                }
+                return AcpReply::failure(&reason);
+            }
         };
         let acp_session_id = created
             .get("sessionId")
@@ -1547,15 +1630,24 @@ impl AcpRuntime {
                 .and_then(|s| s.last_k5_context_block.clone());
         }
         prompt_blocks.push(json!({ "type": "text", "text": user_text }));
-        let mut result = self.request_for_thread(
-            execution_id,
-            "session/prompt",
-            json!({
-                "sessionId": acp_session_id,
-                "prompt": prompt_blocks,
-            }),
-            Duration::from_secs(600),
-        );
+        let mut result = self
+            .request_for_thread(
+                execution_id,
+                "session/prompt",
+                json!({
+                    "sessionId": acp_session_id,
+                    "prompt": prompt_blocks,
+                }),
+                Duration::from_secs(600),
+            )
+            .map_err(|err| {
+                let meta_reason = self.shared.meta.lock().expect("acp meta").reason.clone();
+                if meta_reason.as_deref() == Some("protocol_frame_too_large") {
+                    "protocol_frame_too_large".to_string()
+                } else {
+                    err
+                }
+            });
         self.disarm_grok_watchdog(execution_id);
         let (mut pending_stop, already_tripped) = {
             let mut threads = self.shared.threads.lock().expect("acp threads");
@@ -2391,10 +2483,62 @@ impl AcpRuntime {
         };
         let reader_runtime = Arc::clone(self);
         std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines() {
-                let Ok(line) = line else { break };
-                reader_runtime.on_line(&line);
+            let mut reader = BufReader::new(stdout);
+            let mut line_buf = Vec::new();
+            let mut frame_too_large = false;
+            loop {
+                let outcome =
+                    read_bounded_acp_line(&mut reader, &mut line_buf, MAX_ACP_STDOUT_LINE_BYTES);
+                #[cfg(test)]
+                reader_runtime
+                    .shared
+                    .max_stdout_buf_cap_for_test
+                    .fetch_max(line_buf.capacity(), Ordering::Relaxed);
+                match outcome {
+                    BoundedLineOutcome::Line => {
+                        let Ok(line) = std::str::from_utf8(&line_buf) else {
+                            break;
+                        };
+                        reader_runtime.on_line(line);
+                        if line_buf.capacity() > 64 * 1024 {
+                            line_buf = Vec::new();
+                        }
+                    }
+                    BoundedLineOutcome::Eof | BoundedLineOutcome::IoError => break,
+                    BoundedLineOutcome::TooLarge => {
+                        frame_too_large = true;
+                        break;
+                    }
+                }
+            }
+            drop(line_buf);
+            drop(reader);
+            if frame_too_large {
+                {
+                    let mut gen_guard = reader_runtime
+                        .shared
+                        .generation
+                        .lock()
+                        .expect("acp generation");
+                    if *gen_guard != generation {
+                        return;
+                    }
+                    *gen_guard = gen_guard.saturating_add(1);
+                }
+                {
+                    let mut meta = reader_runtime.shared.meta.lock().expect("acp meta");
+                    meta.ready = false;
+                    meta.reason = Some("protocol_frame_too_large".into());
+                }
+                let mut child = reader_runtime
+                    .shared
+                    .child
+                    .lock()
+                    .expect("acp child")
+                    .take();
+                let _ = reap_child(&mut child, Duration::from_secs(1));
+                let _ = reader_runtime.stop_child(Duration::from_secs(1));
+                return;
             }
             if *reader_runtime.shared.generation.lock().expect("acp generation") != generation {
                 return;
@@ -2403,15 +2547,24 @@ impl AcpRuntime {
             meta.ready = false;
             meta.reason = Some("harness_exited".into());
         });
-        let init = self.request(
-            "initialize",
-            json!({
-                "protocolVersion": 1,
-                "clientCapabilities": {},
-                "clientInfo": { "name": "nous-desktop", "version": "0.1.0" },
-            }),
-            Duration::from_secs(20),
-        )?;
+        let init = self
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": 1,
+                    "clientCapabilities": {},
+                    "clientInfo": { "name": "nous-desktop", "version": "0.1.0" },
+                }),
+                Duration::from_secs(20),
+            )
+            .map_err(|err| {
+                let meta_reason = self.shared.meta.lock().expect("acp meta").reason.clone();
+                if meta_reason.as_deref() == Some("protocol_frame_too_large") {
+                    "protocol_frame_too_large".to_string()
+                } else {
+                    err
+                }
+            })?;
         let methods = init
             .get("authMethods")
             .and_then(|value| value.as_array())
@@ -2437,6 +2590,17 @@ impl AcpRuntime {
                     )
                     .is_err()
                 {
+                    if self
+                        .shared
+                        .meta
+                        .lock()
+                        .expect("acp meta")
+                        .reason
+                        .as_deref()
+                        == Some("protocol_frame_too_large")
+                    {
+                        return Err("protocol_frame_too_large".into());
+                    }
                     self.fail("auth_required");
                     return Err("auth_required".into());
                 }
@@ -2451,6 +2615,17 @@ impl AcpRuntime {
             }
         }
         *self.shared.active_source.lock().expect("acp active_source") = resolved_source;
+        if *self.shared.generation.lock().expect("acp generation") != generation {
+            let reason = self
+                .shared
+                .meta
+                .lock()
+                .expect("acp meta")
+                .reason
+                .clone()
+                .unwrap_or_else(|| "harness_exited".into());
+            return Err(reason);
+        }
         self.shared.meta.lock().expect("acp meta").ready = true;
         Ok(())
     }
@@ -7837,5 +8012,359 @@ rl.on('line', (line) => {{
 
         assert!(runtime.select("agy").ok);
         assert_eq!(runtime.ensure().unwrap_err(), "harness_missing");
+    }
+
+    #[test]
+    fn read_bounded_acp_line_enforces_limit_and_bounds_buffer_capacity() {
+        const TWO_AND_HALF_MIB: usize = (5 * 1024 * 1024) / 2;
+
+        // Basic LF, CRLF, empty line, and EOF.
+        let mut reader = BufReader::new(std::io::Cursor::new(b"{\"a\":1}\n{\"b\":2}\r\n\nlast"));
+        let mut buf = Vec::new();
+        assert_eq!(
+            read_bounded_acp_line(&mut reader, &mut buf, MAX_ACP_STDOUT_LINE_BYTES),
+            BoundedLineOutcome::Line
+        );
+        assert_eq!(buf, b"{\"a\":1}");
+        assert_eq!(
+            read_bounded_acp_line(&mut reader, &mut buf, MAX_ACP_STDOUT_LINE_BYTES),
+            BoundedLineOutcome::Line
+        );
+        assert_eq!(buf, b"{\"b\":2}");
+        assert_eq!(
+            read_bounded_acp_line(&mut reader, &mut buf, MAX_ACP_STDOUT_LINE_BYTES),
+            BoundedLineOutcome::Line
+        );
+        assert!(buf.is_empty());
+        assert_eq!(
+            read_bounded_acp_line(&mut reader, &mut buf, MAX_ACP_STDOUT_LINE_BYTES),
+            BoundedLineOutcome::Line
+        );
+        assert_eq!(buf, b"last");
+        assert_eq!(
+            read_bounded_acp_line(&mut reader, &mut buf, MAX_ACP_STDOUT_LINE_BYTES),
+            BoundedLineOutcome::Eof
+        );
+
+        // Exact 2 MiB line followed by newline succeeds and stays bounded.
+        let mut exact = vec![b'x'; MAX_ACP_STDOUT_LINE_BYTES];
+        exact.push(b'\n');
+        let mut exact_reader = BufReader::new(std::io::Cursor::new(exact));
+        let mut exact_buf = Vec::new();
+        assert_eq!(
+            read_bounded_acp_line(&mut exact_reader, &mut exact_buf, MAX_ACP_STDOUT_LINE_BYTES),
+            BoundedLineOutcome::Line
+        );
+        assert_eq!(exact_buf.len(), MAX_ACP_STDOUT_LINE_BYTES);
+        assert!(
+            exact_buf.capacity() <= TWO_AND_HALF_MIB,
+            "capacity {} exceeded 2.5 MiB",
+            exact_buf.capacity()
+        );
+
+        // 3 MiB newline-free stream with non-power-of-two chunks trips TooLarge without
+        // reading all 3 MiB and keeps buffer capacity <= 2.5 MiB (in fact <= 2 MiB).
+        struct ChunkedSpamReader {
+            remaining: usize,
+            read_total: usize,
+            chunk_size: usize,
+        }
+        impl Read for ChunkedSpamReader {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                if self.remaining == 0 {
+                    return Ok(0);
+                }
+                let n = out.len().min(self.chunk_size).min(self.remaining);
+                out[..n].fill(b'a');
+                self.remaining -= n;
+                self.read_total += n;
+                Ok(n)
+            }
+        }
+        let spam = ChunkedSpamReader {
+            remaining: 3 * 1024 * 1024,
+            read_total: 0,
+            chunk_size: 7_777,
+        };
+        let mut spam_reader = BufReader::new(spam);
+        let mut spam_buf = Vec::new();
+        assert_eq!(
+            read_bounded_acp_line(&mut spam_reader, &mut spam_buf, MAX_ACP_STDOUT_LINE_BYTES),
+            BoundedLineOutcome::TooLarge
+        );
+        assert!(
+            spam_buf.capacity() <= TWO_AND_HALF_MIB,
+            "buffer capacity {} exceeded 2.5 MiB",
+            spam_buf.capacity()
+        );
+        assert!(
+            spam_buf.capacity() <= MAX_ACP_STDOUT_LINE_BYTES,
+            "buffer capacity {} exceeded 2 MiB cap",
+            spam_buf.capacity()
+        );
+        assert!(
+            spam_reader.get_ref().read_total <= TWO_AND_HALF_MIB,
+            "reader consumed {} bytes (> 2.5 MiB) instead of stopping on overflow",
+            spam_reader.get_ref().read_total
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_acp_stdout_overflow_sets_reason_reaps_child_and_caps_buffer() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const TWO_AND_HALF_MIB: usize = (5 * 1024 * 1024) / 2;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let write_overflow_script = |name: &str, on_prompt_only: bool, pid_file: &Path| -> PathBuf {
+            let path = dir.path().join(name);
+            let pid_lit = pid_file.to_string_lossy();
+            let body = if on_prompt_only {
+                format!(
+                    r#"#!/usr/bin/env node
+const fs = require('fs');
+const readline = require('readline');
+fs.writeFileSync({pid_lit:?}, String(process.pid));
+function send(obj) {{ fs.writeSync(1, JSON.stringify(obj) + '\n'); }}
+const rl = readline.createInterface({{ input: process.stdin, crlfDelay: Infinity }});
+rl.on('line', (line) => {{
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {{
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{ protocolVersion: 1, authMethods: [] }} }});
+  }} else if (msg.method === 'session/new') {{
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{ sessionId: 'overflow-sess-1', configOptions: [] }} }});
+  }} else if (msg.method === 'session/prompt') {{
+    try {{
+      const chunk = Buffer.alloc(65536, 0x61);
+      for (let sent = 0; sent < 3 * 1024 * 1024; sent += chunk.length) {{
+        fs.writeSync(1, chunk);
+      }}
+    }} catch (_) {{}}
+    setInterval(() => {{}}, 1000);
+  }}
+}});
+"#
+                )
+            } else {
+                format!(
+                    r#"#!/usr/bin/env node
+const fs = require('fs');
+fs.writeFileSync({pid_lit:?}, String(process.pid));
+try {{
+  const chunk = Buffer.alloc(65536, 0x61);
+  for (let sent = 0; sent < 3 * 1024 * 1024; sent += chunk.length) {{
+    fs.writeSync(1, chunk);
+  }}
+}} catch (_) {{}}
+setInterval(() => {{}}, 1000);
+"#
+                )
+            };
+            std::fs::write(&path, body).unwrap();
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path, perms).unwrap();
+            path
+        };
+
+        let assert_pid_reaped = |pid_file: &Path| {
+            let pid_str = std::fs::read_to_string(pid_file).expect("child pid file");
+            let pid: i32 = pid_str.trim().parse().expect("numeric pid");
+            let status = Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("run kill -0");
+            assert!(
+                !status.success(),
+                "overflow child pid {pid} is still alive after reap"
+            );
+        };
+
+        // Case 1: Immediate 3 MiB newline-free stdout during initialize/ensure().
+        let pid_file1 = dir.path().join("overflow-init.pid");
+        let init_overflow_bin = write_overflow_script("mock-overflow-init", false, &pid_file1);
+        let store1 = SettingsStore::new(dir.path().join("settings-1.json"));
+        let mut settings1 = GlobalSettings::default();
+        settings1.fallback.auto_fallback_enabled = false;
+        settings1.providers.get_mut("agy").unwrap().binary_path =
+            init_overflow_bin.to_string_lossy().into_owned();
+        store1.save(&settings1).unwrap();
+        let rt1 = AcpRuntime::with_stores(
+            store1,
+            ThreadIndexStore::new(dir.path().join("index-1.json")),
+            Arc::new(crate::keychain::InMemoryKeychain::new()),
+        );
+        {
+            let mut meta = rt1.shared.meta.lock().unwrap();
+            meta.harness = "agy".into();
+            meta.cwd = ws.clone();
+        }
+        rt1.shared
+            .signed_in_overrides_for_test
+            .lock()
+            .unwrap()
+            .insert("agy".into(), Some(true));
+
+        let started = Instant::now();
+        let err = rt1.ensure().expect_err("3 MiB frame must fail ensure");
+        let elapsed = started.elapsed();
+        assert_eq!(err, "protocol_frame_too_large");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "expected reap in < 2s, took {elapsed:?}"
+        );
+        {
+            let meta = rt1.shared.meta.lock().unwrap();
+            assert!(!meta.ready);
+            assert_eq!(meta.reason.as_deref(), Some("protocol_frame_too_large"));
+        }
+        assert!(!rt1.is_child_running(), "overflow child must be reaped");
+        assert_pid_reaped(&pid_file1);
+        let peak_cap1 = rt1
+            .shared
+            .max_stdout_buf_cap_for_test
+            .load(Ordering::Relaxed);
+        assert!(peak_cap1 > 0 && peak_cap1 <= TWO_AND_HALF_MIB, "peak_cap1={peak_cap1}");
+
+        // Case 2: 3 MiB newline-free stdout mid-session during session/prompt.
+        let admission = spawn_wp12_admission_server(dir.path());
+        let pid_file2 = dir.path().join("overflow-prompt.pid");
+        let prompt_overflow_bin = write_overflow_script("mock-overflow-prompt", true, &pid_file2);
+        let store2 = SettingsStore::new(dir.path().join("settings-2.json"));
+        let mut settings2 = GlobalSettings::default();
+        settings2.fallback.auto_fallback_enabled = false;
+        settings2.providers.get_mut("agy").unwrap().binary_path =
+            prompt_overflow_bin.to_string_lossy().into_owned();
+        store2.save(&settings2).unwrap();
+        let rt2 = AcpRuntime::with_stores(
+            store2,
+            ThreadIndexStore::new(dir.path().join("index-2.json")),
+            Arc::new(crate::keychain::InMemoryKeychain::new()),
+        );
+        {
+            let mut meta = rt2.shared.meta.lock().unwrap();
+            meta.harness = "agy".into();
+            meta.cwd = ws;
+        }
+        *rt2.shared.admission_endpoint_for_test.lock().unwrap() =
+            Some(admission.endpoint_file.clone());
+        rt2.shared
+            .signed_in_overrides_for_test
+            .lock()
+            .unwrap()
+            .insert("agy".into(), Some(true));
+
+        let opened = rt2.open("sess.overflow.prompt");
+        assert!(opened.ok, "{opened:?}");
+        let eid = opened.execution_id.unwrap();
+        let started = Instant::now();
+        let reply = rt2.prompt(&eid, "trigger 3 MiB stdout");
+        let elapsed = started.elapsed();
+        assert!(!reply.ok);
+        assert_eq!(reply.reason.as_deref(), Some("protocol_frame_too_large"));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "expected reap in < 2s, took {elapsed:?}"
+        );
+        {
+            let meta = rt2.shared.meta.lock().unwrap();
+            assert!(!meta.ready);
+            assert_eq!(meta.reason.as_deref(), Some("protocol_frame_too_large"));
+        }
+        assert!(!rt2.is_child_running(), "overflow child must be reaped");
+        assert_pid_reaped(&pid_file2);
+        let peak_cap2 = rt2
+            .shared
+            .max_stdout_buf_cap_for_test
+            .load(Ordering::Relaxed);
+        assert!(peak_cap2 > 0 && peak_cap2 <= TWO_AND_HALF_MIB, "peak_cap2={peak_cap2}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn in_workspace_hardened_sensitive_paths_prompt_user_and_cancel_on_timeout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ws = dir.path().join("repo");
+        std::fs::create_dir_all(ws.join(".git/hooks")).expect("create .git/hooks");
+        std::fs::write(ws.join(".git/hooks/pre-commit"), b"#!/bin/sh\n").unwrap();
+        std::fs::write(ws.join(".git/config"), b"[core]\n").unwrap();
+        std::fs::write(ws.join(".npmrc"), b"//registry.npmjs.org/:_authToken=redacted\n").unwrap();
+        std::fs::write(ws.join("id_ed25519"), b"PRIVATE").unwrap();
+
+        let runtime = AcpRuntime::new();
+        assert_eq!(
+            *runtime.shared.permission_timeout.lock().expect("timeout"),
+            Duration::from_secs(60)
+        );
+        runtime.shared.meta.lock().expect("acp meta").cwd = ws;
+        runtime.set_permission_policy(PermissionPolicy {
+            auto_allow_workspace: true,
+            ask_pathless_commands: true,
+            ask_all_writes: false,
+        });
+        *runtime.shared.permission_timeout.lock().expect("timeout") = Duration::from_millis(40);
+        push_test_thread(&runtime, "exec-sens", "acp-sens");
+        let mut reader = attach_echo_pipe(&runtime);
+
+        for (idx, rel) in [
+            ".git/hooks/pre-commit",
+            ".git/config",
+            ".npmrc",
+            "id_ed25519",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let rpc_id = 100 + idx as i64;
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "acp-sens",
+                    "toolCall": {
+                        "kind": "write",
+                        "title": "Edit sensitive path",
+                        "locations": [{ "path": rel }]
+                    },
+                    "options": [
+                        { "optionId": "allow_once", "kind": "allow_once" },
+                        { "optionId": "reject_once", "kind": "reject_once" }
+                    ]
+                }
+            });
+            runtime.on_line(&req.to_string());
+            let pending = runtime.pending_permissions(Some("exec-sens"));
+            assert!(
+                pending.iter().any(|p| p.reason_code == "sensitive_file" && !p.allow_thread_option),
+                "{rel} must require AskUser with reason_code=sensitive_file, not auto-allow"
+            );
+
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read timeout response");
+            let parsed: Value = serde_json::from_str(&line).expect("parse json");
+            assert_eq!(parsed["id"], rpc_id, "{rel}");
+            assert_eq!(parsed["result"]["outcome"]["outcome"], "cancelled", "{rel}");
+        }
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn tauri_conf_enables_freeze_prototype() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json");
+        let raw = std::fs::read_to_string(&path).expect("read tauri.conf.json");
+        let parsed: Value = serde_json::from_str(&raw).expect("parse tauri.conf.json");
+        assert_eq!(
+            parsed.pointer("/app/security/freezePrototype"),
+            Some(&json!(true)),
+            "tauri.conf.json must set app.security.freezePrototype = true"
+        );
     }
 }

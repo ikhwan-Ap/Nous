@@ -26,7 +26,7 @@
     ],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost",
-      "freezePrototype": false
+      "freezePrototype": true
     }
   },
   "bundle": {

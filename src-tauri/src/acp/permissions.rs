@@ -412,7 +412,22 @@ fn pop_non_root(path: &mut PathBuf, drive: Option<u8>) -> bool {
 /// Resolve an anchored filesystem path left-to-right through symlinks on disk
 /// up to the deepest existing ancestor, appending any non-existing normal tail
 /// segments while rejecting uncreated `..`, UNC paths, NUL bytes, and symlink loops.
+///
+/// Security ceiling (OS non-sandbox TOCTOU): this canonicalization runs in the
+/// Tauri host process before replying to an ACP `session/request_permission`
+/// prompt, while the harness CLI executes the actual filesystem syscall
+/// asynchronously as an unsandboxed child process. Without OS sandboxing
+/// (Landlock/Seatbelt/AppContainer) or host-owned `O_NOFOLLOW` descriptor
+/// passing, a racing process could swap a path component for a symlink between
+/// this check and the child's open/exec.
 pub fn canonical_resolve_with_ancestor(path: &Path) -> Option<PathBuf> {
+    canonical_resolve_with_ancestor_with(path, |p| std::fs::canonicalize(p))
+}
+
+fn canonical_resolve_with_ancestor_with<F>(path: &Path, canonicalize: F) -> Option<PathBuf>
+where
+    F: Fn(&Path) -> std::io::Result<PathBuf>,
+{
     let raw = path.to_str()?;
     let (init_drive, init_segs) = split_anchored_path(raw)?;
     let mut current_drive = init_drive;
@@ -461,18 +476,17 @@ pub fn canonical_resolve_with_ancestor(path: &Path) -> Option<PathBuf> {
                         }
                     }
                     Ok(_) => {
-                        if let Ok(canon) = std::fs::canonicalize(&candidate) {
-                            let normalized = strip_windows_verbatim_pathbuf(canon);
-                            if let Some((canon_drive, _)) = normalized
-                                .to_str()
-                                .and_then(parse_windows_drive_abs)
-                            {
-                                current_drive = Some(canon_drive);
-                            }
-                            current = normalized;
-                        } else {
-                            current = candidate;
+                        let Ok(canon) = canonicalize(&candidate) else {
+                            return None;
+                        };
+                        let normalized = strip_windows_verbatim_pathbuf(canon);
+                        if let Some((canon_drive, _)) = normalized
+                            .to_str()
+                            .and_then(parse_windows_drive_abs)
+                        {
+                            current_drive = Some(canon_drive);
                         }
+                        current = normalized;
                     }
                     Err(err) if err.kind() == ErrorKind::NotFound => {
                         tail_mode = true;
@@ -490,15 +504,25 @@ pub fn canonical_resolve_with_ancestor(path: &Path) -> Option<PathBuf> {
 fn is_sensitive_segment(seg: &str) -> bool {
     let lower = seg.trim().to_ascii_lowercase();
     !lower.is_empty()
-        && (lower.starts_with(".env")
+        && (matches!(lower.as_str(), ".git" | ".npmrc" | ".pypirc" | ".netrc")
+            || lower.starts_with(".env")
+            || lower.starts_with("id_rsa")
+            || lower.starts_with("id_ed25519")
+            || lower.starts_with("id_ecdsa")
             || lower.ends_with(".pem")
             || lower.ends_with(".key")
+            || lower.ends_with(".p12")
+            || lower.ends_with(".pfx")
+            || lower.ends_with(".jks")
+            || lower.ends_with(".keystore")
             || lower.contains("secret")
             || lower.contains("credentials"))
 }
 
-/// Returns `true` when any path segment matches `.env*`, `*.pem`, `*.key`,
-/// `*secret*`, or `*credentials*` (case-insensitive).
+/// Returns `true` when any path segment matches `.env*`, `.git` (covering
+/// `.git/hooks` and `.git/config`), `.npmrc`, `.pypirc`, `.netrc`, `id_rsa*`,
+/// `id_ed25519*`, `id_ecdsa*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`,
+/// `*.keystore`, `*secret*`, or `*credentials*` (case-insensitive).
 pub fn is_sensitive_workspace_path(path: &Path) -> bool {
     let raw = path.to_string_lossy().replace('\\', "/");
     raw.split('/')
@@ -1259,27 +1283,72 @@ mod tests {
         for sensitive_rel in [
             ".env",
             ".env.local",
+            ".git",
+            ".git/hooks",
+            ".git/hooks/pre-commit",
+            ".git/config",
+            ".npmrc",
+            "packages/app/.npmrc",
+            ".pypirc",
+            ".netrc",
+            "id_rsa",
+            "id_rsa.pub",
+            "id_ed25519",
+            "keys/id_ed25519_ci",
+            "id_ecdsa",
+            "keys/id_ecdsa_sk",
             "certs/server.pem",
             "certs/private.key",
+            "certs/client.p12",
+            "certs/windows.pfx",
+            "certs/trust.jks",
+            "certs/release.keystore",
             "config/my_secret.json",
             "auth/credentials.toml",
         ] {
+            for tool_kind in ["read", "write"] {
+                let params = json!({
+                    "toolCall": { "kind": tool_kind, "locations": [{ "path": sensitive_rel }] },
+                    "options": [{ "optionId": "allow_once", "kind": "allow_once" }, { "optionId": "reject_once", "kind": "reject_once" }]
+                });
+                let out = evaluate_permission(&params, &cwd, &policy, &mut grants, "exec-1", now);
+                match out.evaluation {
+                    PermissionEvaluation::AskUser {
+                        reason_code,
+                        allow_thread_option,
+                        ..
+                    } => {
+                        assert_eq!(reason_code, "sensitive_file", "{tool_kind} {sensitive_rel}");
+                        assert!(!allow_thread_option, "{tool_kind} {sensitive_rel}");
+                    }
+                    other => panic!(
+                        "expected AskUser for {tool_kind} {sensitive_rel}, got {other:?}"
+                    ),
+                }
+            }
+        }
+
+        // Verify fail-closed interactive prompt timeout remains 60s.
+        assert_eq!(PERMISSION_PROMPT_TIMEOUT, Duration::from_secs(60));
+
+        // Non-sensitive dotfiles/paths like `.gitignore` and `.github/` remain auto-allowed.
+        for normal_rel in [".gitignore", ".github/workflows/ci.yml", "src/main.rs"] {
             let params = json!({
-                "toolCall": { "kind": "read", "locations": [{ "path": sensitive_rel }] },
+                "toolCall": { "kind": "read", "locations": [{ "path": normal_rel }] },
                 "options": [{ "optionId": "allow_once", "kind": "allow_once" }, { "optionId": "reject_once", "kind": "reject_once" }]
             });
             let out = evaluate_permission(&params, &cwd, &policy, &mut grants, "exec-1", now);
-            match out.evaluation {
-                PermissionEvaluation::AskUser {
-                    reason_code,
-                    allow_thread_option,
-                    ..
-                } => {
-                    assert_eq!(reason_code, "sensitive_file", "{sensitive_rel}");
-                    assert!(!allow_thread_option, "{sensitive_rel}");
-                }
-                other => panic!("expected AskUser for {sensitive_rel}, got {other:?}"),
-            }
+            assert!(
+                matches!(
+                    out.evaluation,
+                    PermissionEvaluation::Allowed {
+                        reason_code: "inside_workspace",
+                        ..
+                    }
+                ),
+                "expected inside_workspace auto-allow for {normal_rel}, got {:?}",
+                out.evaluation
+            );
         }
 
         // Outside-workspace sensitive file MUST stay Denied, never AskUser.
@@ -1296,6 +1365,30 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn canonical_resolve_fails_closed_when_canonicalize_errors_on_existing_entry() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let existing = dir.path().join("existing.txt");
+        std::fs::write(&existing, b"hello").expect("write existing");
+
+        // Sanity check: normal std::fs::canonicalize succeeds.
+        assert!(canonical_resolve_with_ancestor(&existing).is_some());
+
+        // When canonicalize fails on the existing entry, fail closed with None
+        // instead of falling back to the uncanonicalized candidate path.
+        let result = canonical_resolve_with_ancestor_with(&existing, |p| {
+            if p.file_name() == existing.file_name() {
+                Err(std::io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    "simulated canonicalize failure",
+                ))
+            } else {
+                std::fs::canonicalize(p)
+            }
+        });
+        assert_eq!(result, None);
     }
 
     #[test]

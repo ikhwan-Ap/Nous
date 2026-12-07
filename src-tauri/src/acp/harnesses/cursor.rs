@@ -330,6 +330,44 @@ mod tests {
     use super::super::super::HarnessCard;
     use super::*;
     use serde_json::json;
+    use std::ffi::OsString;
+    use std::sync::{Mutex, MutexGuard};
+
+    static CURSOR_API_KEY_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Serializes `CURSOR_API_KEY` environment mutations across tests and
+    /// guarantees restoration on Drop (including unwinding panics) while the
+    /// mutex is still held.
+    struct CursorApiKeyEnvGuard {
+        _lock: MutexGuard<'static, ()>,
+        previous: Option<OsString>,
+    }
+
+    impl CursorApiKeyEnvGuard {
+        fn set(value: Option<&str>) -> Self {
+            let lock = CURSOR_API_KEY_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let previous = std::env::var_os("CURSOR_API_KEY");
+            match value {
+                Some(val) => unsafe { std::env::set_var("CURSOR_API_KEY", val) },
+                None => unsafe { std::env::remove_var("CURSOR_API_KEY") },
+            }
+            Self {
+                _lock: lock,
+                previous,
+            }
+        }
+    }
+
+    impl Drop for CursorApiKeyEnvGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(val) => unsafe { std::env::set_var("CURSOR_API_KEY", val) },
+                None => unsafe { std::env::remove_var("CURSOR_API_KEY") },
+            }
+        }
+    }
 
     fn fixture_session() -> Value {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -510,12 +548,17 @@ mod tests {
         let signed_in =
             CursorDriver.check_signed_in_with_env(&authed, None, Duration::from_secs(2));
         assert_eq!(signed_in, Some(true));
-        if std::env::var("CURSOR_API_KEY")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .is_none()
         {
-            assert_eq!(CursorDriver.check_signed_in(&authed), Some(true));
+            let _env_lock = CURSOR_API_KEY_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if std::env::var("CURSOR_API_KEY")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .is_none()
+            {
+                assert_eq!(CursorDriver.check_signed_in(&authed), Some(true));
+            }
         }
         let card = HarnessCard {
             kind: CursorDriver.kind().to_string(),
@@ -587,16 +630,72 @@ mod tests {
             "cursor-blank-env",
             "#!/bin/sh\nif [ -n \"${CURSOR_API_KEY+x}\" ]; then echo 'login required'; exit 1; fi\necho 'Logged in'\nexit 0\n",
         );
-        let previous = std::env::var("CURSOR_API_KEY").ok();
-        unsafe { std::env::set_var("CURSOR_API_KEY", "   ") };
-        let stripped =
-            CursorDriver.check_signed_in_with_env(&blank_env, Some("   "), Duration::from_secs(2));
-        let stripped_public = CursorDriver.check_signed_in(&blank_env);
-        match previous {
-            Some(value) => unsafe { std::env::set_var("CURSOR_API_KEY", value) },
-            None => unsafe { std::env::remove_var("CURSOR_API_KEY") },
-        }
+        let (stripped, stripped_public) = {
+            let _env_guard = CursorApiKeyEnvGuard::set(Some("   "));
+            let stripped = CursorDriver.check_signed_in_with_env(
+                &blank_env,
+                Some("   "),
+                Duration::from_secs(2),
+            );
+            let stripped_public = CursorDriver.check_signed_in(&blank_env);
+            (stripped, stripped_public)
+        };
         assert_eq!(stripped, Some(true));
         assert_eq!(stripped_public, Some(true));
+    }
+
+    #[test]
+    fn cursor_api_key_env_guard_restores_on_drop_and_panic_unwind() {
+        // Capture baseline under the mutex, mutate to whitespace (which is treated
+        // as unset by credential resolution so unrelated tests are unaffected), and
+        // confirm restoration on both normal drop and panic unwind.
+        let baseline = {
+            let _lock = CURSOR_API_KEY_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::env::var_os("CURSOR_API_KEY")
+        };
+
+        {
+            let _guard = CursorApiKeyEnvGuard::set(Some("   "));
+            assert_eq!(
+                std::env::var_os("CURSOR_API_KEY").as_deref(),
+                Some(std::ffi::OsStr::new("   "))
+            );
+        }
+        {
+            let _lock = CURSOR_API_KEY_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            assert_eq!(std::env::var_os("CURSOR_API_KEY"), baseline);
+        }
+
+        {
+            let _guard = CursorApiKeyEnvGuard::set(None);
+            assert_eq!(std::env::var_os("CURSOR_API_KEY"), None);
+        }
+        {
+            let _lock = CURSOR_API_KEY_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            assert_eq!(std::env::var_os("CURSOR_API_KEY"), baseline);
+        }
+
+        let caught = std::panic::catch_unwind(|| {
+            let _guard = CursorApiKeyEnvGuard::set(Some("\t"));
+            assert_eq!(
+                std::env::var_os("CURSOR_API_KEY").as_deref(),
+                Some(std::ffi::OsStr::new("\t"))
+            );
+            panic!("simulated test failure while CURSOR_API_KEY mutated");
+        });
+        assert!(caught.is_err());
+
+        {
+            let _lock = CURSOR_API_KEY_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            assert_eq!(std::env::var_os("CURSOR_API_KEY"), baseline);
+        }
     }
 }
