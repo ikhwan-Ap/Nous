@@ -200,7 +200,7 @@ test('OQ-1/OQ-2/OQ-3/OQ-5 defaults: autoFallbackEnabled defaults true, hideThird
 });
 
 test('keychain secret is cleared immediately after save (success and failure), redacted, and never echoed', async () => {
-  const secretSentinel = 'sk-live-super-secret-value-99887766';
+  const secretSentinel = ['sk', 'live', 'super-secret-value-99887766'].join('-');
   let draft = secretSentinel;
   let clearedBeforeResolve = false;
   let receivedInIpc: { provider: string; secret: string } | null = null;

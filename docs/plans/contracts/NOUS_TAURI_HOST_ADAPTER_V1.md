@@ -401,24 +401,19 @@ React DOM, real epoch/control IPC with a refused unadmitted start, and blocked
 external navigation, then terminates only its owned test process tree and
 removes its profile. This proves neither normal CLI cleanup nor model delivery.
 
-`freezePrototype` is false (the Tauri default): installed Cytoscape 3.34.0
-initializes selector prototypes with `Object.assign`, including `toString`.
-Freezing `Object.prototype` caused a measured startup TypeError before React
-mounted. CSP, generated command ACL, local-only operator-webview capability,
-origin checks and external-navigation denial stay enabled; this compatibility
-choice does not grant shell, remote IPC, or wider command permissions.
+`freezePrototype` is now `true` in `src-tauri/tauri.conf.json` (hardened in `US-05p` / `SEC-09`, superseding the earlier Cytoscape `false` workaround once verified cleanly against the packaged bundle and Playwright shell tests). CSP, generated command ACL, local-only operator-webview capability, origin checks, and external-navigation denial stay enabled.
 
 ## 7b. ACP desk permission policy
 
-Applies only to the ACP client (`grok-build`, `cursor-agent`, `agy`); `claude-code` is refused by this desk. The Rust host decides every `session/request_permission` in one module (`src-tauri/src/acp/permissions.rs`, transitional `protocol.rs`). Agent harnesses, untrusted repository content, and the website preview cannot change, widen, or bypass this policy; only authenticated Tauri operator-window IPC may update operator-visible switches (`Decision 10`), and every switch change emits a bounded `permission_policy_changed` fact to `nous_events`.
+Applies only to the ACP client (`grok-build`, `cursor-agent`, `agy`); `claude-code` is refused by this desk. The Rust host decides every `session/request_permission` in one module (`src-tauri/src/acp/permissions.rs`). Agent harnesses, untrusted repository content, and the website preview cannot change, widen, or bypass this policy; only authenticated Tauri operator-window IPC may update operator-visible switches (`Decision 10`), and every switch change emits a bounded `permission_policy_changed` fact to `nous_events`. Note: path checks are application-layer canonicalization (`canonicalize` fails closed to `None` on existing entries per `US-05p` `SEC-07`), not an OS kernel sandbox (non-sandbox TOCTOU ceiling documented).
 
 | Input | Decision |
 |---|---|
 | Target resolves, after canonicalization (workspace & ancestors), inside the project workspace root | allow (when `workspaceAutoAllow` is enabled; excluding in-workspace sensitive files below) |
 | Target outside the root (including any outside-workspace sensitive file), a `..` escape, a symlink/junction leaving the root, a UNC/other-drive path, or a Windows short-name alias escaping the root | deny (permanently non-overridable `outside_workspace` / `path_escape`) |
-| In-workspace sensitive files (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credentials*`) | never auto-allowed (`blocked-on-owner` pending `OQ-3`; safe default: interactive `AskUser` vs hard `Denied`) |
+| In-workspace sensitive files (`.env*`, `*.pem`, `*.key`, `*secret*`, `*credentials*`, `.git/hooks/*`, `.git/config`, `.npmrc`, `.pypirc`, `.netrc`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`) | never auto-allowed (`OQ-3` final + `US-05p` `SEC-07`: interactive `AskUser` with `60s` timeout -> `cancelled`; outside-workspace sensitive files remain permanently `Denied`) |
 | Target cannot be resolved to a path (for example an opaque/pathless shell command such as `cat .env`) | ask the user via non-blocking interactive `permission_pending` (`Decision 5`; `60s` timeout -> `cancelled`) |
-| Harness flag or mode that suppresses permission requests (such as `--always-approve`) | forbidden (`Decision 6`); policy is not in force if suppressed (`grok-build` stays `mock-proven only` with bounded tool-turn watchdog `"grok_not_honoring_permissions"` while `grok` CLI is absent per `OQ-7`) |
+| Harness flag or mode that suppresses permission requests (such as `--always-approve`) | forbidden (`Decision 6`); policy is not in force if suppressed (`grok-build` / `WP-05` stays acceptance held — **`mock-proven only`**, live approval parity **`UNPROVEN`** — with bounded `20s` tool-turn watchdog `"grok_not_honoring_permissions"` while `grok` 1.0.104 is unsigned and deferred; per `OQ-7`, `docs/carbon-plan/inputs/adit-grok-deferral.md` is a deferral and not a waiver) |
 
 Durable output is a bounded fact only: harness, closed `toolKind`, `decision` (`allowed`\|`denied`), closed `reasonCode` (`inside_workspace`, `outside_workspace`, `path_escape`, `unresolved_target`, `sensitive_file`, `thread_allow_granted`/`used`/`expired`, `permission_timeout`, `workspace_auto_allow_changed`), optional `activeSource` kind enum (`env`\|`keychain`\|`cli_login`\|`none`) on session/fallback facts, and an `observationId` carried by `acp_activity/v1`. Paths, commands, tool titles, `rawInput`, `optionId`, message text, and secret values stay in the local operator window and are never persisted to PostgreSQL.
 

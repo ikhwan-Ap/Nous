@@ -48,20 +48,35 @@ The Tauri host is the operator app. It shows the React workspace and, on the Wor
 - Install one harness and sign in. The desk does not call a model API itself.
 
 ```bash
-# Grok Build CLI (default)
-curl -fsSL https://x.ai/cli/install.sh | bash
-# This CLI's ACP handshake advertises the `grok.com` sign-in method.
+# Cursor CLI (default ACP desk harness when signed in).
+# The installer also links `agent`; Nous looks up `cursor-agent`.
+# curl -fsSL https://cursor.com/install.sh | bash
+# Headless sign-in prints a browser URL. Approve it, then `cursor-agent status` says logged in.
+# NO_OPEN_BROWSER=1 cursor-agent login
+
+# Antigravity CLI (`agy acp`). Shows `claude-*` badged "third-party via agy" (never defaulted, OQ-2).
+# Sign in manually outside Nous; Nous never spawns `login`.
+
+# Grok Build CLI (`grok agent stdio`; WP-05 acceptance held — `mock-proven only` / live CLI `UNPROVEN` per OQ-7).
+# curl -fsSL https://x.ai/cli/install.sh | bash
 # On a machine with a browser: grok login
 # On SSH or a remote VM: grok login --device-auth
 # If a build also lists `xai.api_key`, export XAI_API_KEY="xai-..." instead.
-
-# Cursor CLI (alternative). The installer also links `agent`; Nous looks up `cursor-agent`.
-# curl -fsSL https://cursor.com/install | bash
-# Headless sign-in prints a browser URL. Approve it, then `cursor-agent status` says logged in.
-# NO_OPEN_BROWSER=1 cursor-agent login
 ```
 
 ### Start
+
+One-command local desktop supervisor (`scripts/nous-desktop.ts`, starts managed local PostgreSQL 17, applies all 49 migrations via `nous_schema_migrations`, bootstraps `slug='nous'`, builds `dist/` if stale, starts `architecture/src/server.ts` with post-turn projection, and launches `nous-host` with reverse-order zero-orphan teardown):
+
+```bash
+npm install
+npm run desktop                 # persistent local PG + build-if-needed + server + nous-host
+npm run desktop:dev             # Vite dev server (:4501) + server (:4500) + nous-host
+npm run desktop:smoke           # headless supervisor boot smoke (PG + 49 migrations + /api/health + teardown)
+npm run acceptance:golden-path  # US-09 scripted PG 17 :55433 mock-ACP Golden-Path proof (holds OQ-7 gate)
+```
+
+Manual two-terminal startup (against an external PostgreSQL instance) remains available:
 
 ```bash
 export NOUS_DATABASE_URL="postgresql://USER:PASSWORD@127.0.0.1:5432/nous"
@@ -82,17 +97,18 @@ cargo run --manifest-path src-tauri/Cargo.toml
 One harness per window. The backend from the commands above must already be running.
 
 ```bash
-NOUS_HARNESS=grok-build cargo run --manifest-path src-tauri/Cargo.toml
 NOUS_HARNESS=cursor-agent NOUS_CURSOR_MODEL=gpt-5 cargo run --manifest-path src-tauri/Cargo.toml
+NOUS_HARNESS=agy cargo run --manifest-path src-tauri/Cargo.toml
+NOUS_HARNESS=grok-build cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
-Open the window. The Agent desk has a harness picker with installed, signed-in, and version status. `NOUS_HARNESS` is only the starting choice. Choose **New thread**, then **Send**. Interrupt and Resume are on the same thread. For Cursor, the model menu lists Provider default until the session advertises models, and `NOUS_CURSOR_MODEL` selects one of those ids. A tool path inside the workspace is allowed and shown in the thread. A path outside that directory is denied. The thread shows collapsed thinking, files the agent opened, tool calls, a capped diff, and a short SHA when the CLI sends one. Diff text and SHAs stay in the window. Nous stores a short label, status, tool name, relative path, and digest for each observation. Those rows show under **Recorded in Nous** and in the evidence the lifecycle projection already reads. They are not a copy of the chat.
+Open the window. The Agent desk has a harness picker with installed, signed-in, and version status, plus a compact Settings drawer (`activeSource`, OS keychain redacted key input, permission switches, `OQ-1` fallback default `true`, `OQ-4` per-replay confirmation, `OQ-5` `useOsKeychain`/`authMode` `"default, owner skipped"`). `NOUS_HARNESS` is only the starting choice. Choose **New thread**, then **Send** (first prompt attaches bounded `[Nous K5 Task Context v1]` when admitted). Interrupt, post-restart Resume (`acp_list_resumable` -> `acp_resume`), and cross-harness Continuation (`acp_continue_thread`, bounded `<= 2 KiB` `[Nous Continuity Handoff v1]`) are wired on the desk. A non-sensitive tool path inside the workspace is allowed when `workspaceAutoAllow` is enabled; any path outside the workspace is denied; in-workspace sensitive files (`OQ-3`) and pathless commands ask the operator interactively via `AgentPermissionBar` (`60s` timeout -> `cancelled`). The thread shows collapsed thinking, files the agent opened, tool calls, a hardened transient Diff Drawer (`acp_git_snapshot` / `acp_file_diff`), and a short SHA badge (`acp_record_git_sha`). Diff text stays in the window. Nous stores only bounded facts (`label`, `status`, `toolName`, relative `path`, `baseSha`/`headSha`, closed permission enums, `activeSource`, `digest`) in `nous_events` under **Recorded in Nous**. They are not a copy of the chat.
 
 ### Switch harness and K2
 
 | Variable | Values | Effect |
 |---|---|---|
-| `NOUS_HARNESS` | `grok-build` (default), `cursor-agent`, `agy` | Starting harness. `grok-build` uses `grok agent stdio` (no `--always-approve`; obeys workspace permission policy; currently **`mock-proven only`** when `grok` CLI is absent). `cursor-agent` uses `cursor-agent acp`. `agy` uses `agy acp`. `claude-code` is refused by this desk. Never auto-invokes `login` / `--login`. The picker can change this while no thread is running. |
+| `NOUS_HARNESS` | `cursor-agent` (desk default), `agy`, `grok-build` | Starting harness. `cursor-agent` uses `cursor-agent acp`. `agy` uses `agy acp` (shows `claude-*` badged `"third-party via agy"`, never default or fallback per `OQ-2`). `grok-build` uses `grok agent stdio` (no `--always-approve`; `20s` watchdog; `WP-05` acceptance held — **`mock-proven only`** / live `grok` CLI **`UNPROVEN`** per `OQ-7`; `docs/carbon-plan/inputs/adit-grok-deferral.md` is a deferral and not a waiver). `claude-code` is refused by this desk. Never auto-invokes `login` / `--login`. The picker can change this while no thread is running. |
 | `NOUS_CURSOR_MODEL` | one model id | Cursor only. Sent with `session/set_config_option` after the CLI advertises it. Unset leaves the provider default. An id the session did not list is not sent. |
 | `NOUS_K2_ADAPTER` | unset, `grok-build`, `cursor-agent` (planned), `jev` | Unset leaves K2 unavailable (`agy` is excluded from K2 and fails closed). `grok-build` / `cursor-agent` drive the local CLI without `--always-approve`. `jev` is the System One HTTP seam. |
 | `NOUS_K2_JEV_ENDPOINT` | one `http(s)` URL | Used only when the adapter is `jev`. A list is refused. |
@@ -244,11 +260,11 @@ Evidence is stored as bounded metadata plus contained pointers carrying project,
 
 ### Worker lanes
 
-`lifecycle-worker` is a deterministic **one-shot** CLI. It never schedules itself; a harness or external scheduler owns repetition. The current lanes are:
+`lifecycle-worker` is a deterministic **one-shot** CLI. It never schedules itself; a harness or external scheduler owns repetition. The current 16 lanes (`architecture/src/cli/lifecycle-worker.ts`) are:
 
-`projection`, `invalidation`, `workspace_projection`, `milestone`, `retention`, `payload_janitor`, `compiled_context_janitor`, `graphify_schedule`, `graphify_publication`, `orientation_projection`, `main_resume`, `evidence_publication`, `evidence_recovery`, `knowledge`, `knowledge_reconciliation`.
+`projection`, `invalidation`, `workspace_projection`, `milestone`, `retention`, `payload_janitor`, `compiled_context_janitor`, `graphify_schedule`, `graphify_publication`, `orientation_projection`, `main_resume`, `evidence_publication`, `evidence_recovery`, `knowledge`, `knowledge_publication`, `knowledge_reconciliation`.
 
-Lane order is deliberate — for example, `knowledge_reconciliation` runs after `invalidation` so it reads the staleness verdict that lane just wrote.
+Lane order is deliberate — for example, `knowledge_reconciliation` runs after `invalidation` so it reads the staleness verdict that lane just wrote, while `knowledge_publication` publishes only machine-attributable admitted candidates and holds human-decided ones without minting a reviewer identity.
 
 ### MCP surface
 

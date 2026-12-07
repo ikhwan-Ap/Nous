@@ -94,7 +94,7 @@ Selected harness (Claude Code reference adapter shown today)
 Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   │
   ├─► One-shot worker CLI (host/external scheduler owns repetition):
-  │     Current lanes (exact `lifecycle-worker` set):
+  │     Current lanes (16 total, exact `lifecycle-worker` set):
   │     projection    → lifecycle_projection_state (plans, tasks, main-resume)
   │     invalidation  → decision_authority_store (supersedes, never deletes)
   │     workspace_projection → retryable workspace repair (not DB authority)
@@ -109,6 +109,7 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   │     evidence_publication → finalize verified bodies against the reservation authority
   │     evidence_recovery    → republish only from its own verified digest-addressed stage
   │     knowledge            → K1 eligibility projected from promoted evidence events
+  │     knowledge_publication → publishes machine-attributable admitted candidates; holds human-decided ones
   │     knowledge_reconciliation → K3 freshness recomputed from state invalidation wrote
   │
   │     Project-local MCP pull/return bridge:
@@ -117,7 +118,7 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
   │     knowledge_dispatch.submit → exact capsule/lease restore + validation + unpublished K3 candidates
   │                                + bounded attention receipts + atomic K1 completion
   │     Achievement is not a worker lane: atomic core exists; trusted candidate producer still blocked.
-  │     Neither knowledge lane publishes, ratifies, persists lineage, nor accepts an alias.
+  │     Neither `knowledge` nor `knowledge_reconciliation` publishes, ratifies, persists lineage, nor accepts an alias; `knowledge_publication` mints no reviewer identity.
   │
   │     Integrated service: task composition + authority-first L1/L2 cache
   │     Pending: Tauri/Rust native context handoff and expansion resolver/delivery
@@ -138,7 +139,7 @@ Lifecycle events → nous_events (PostgreSQL, idempotent, immutable)
 | Harness adapter/local host | Registered launch semantics, capability translation, bounded event/result transport, native-handle mapping | A second model/tool loop or lifecycle authority |
 | Lifecycle core (`lib/lifecycle/`) | Contracts, validation, identity, authority, safety, freshness | Host-specific execution |
 | PostgreSQL | Immutable events and authoritative operational projections | Raw prompts, transcripts, stdout/stderr, source bodies, secrets |
-| One-shot worker CLI (`cli/lifecycle-worker.ts`, `lib/lifecycle/*-worker.ts`) | Run selected bounded projection, invalidation, workspace_projection, milestone, retention, janitor, Graphify schedule/publication, orientation-projection, main-resume, evidence-publication, evidence-recovery, knowledge, and knowledge-reconciliation lanes once; atomic achievement core is not a lane and is not yet fed by a trusted candidate producer | Repetition, scheduling, PM authority, evidence binding admission, supplying source bytes for evidence recovery, full context compilation, or unconstrained autonomous work |
+| One-shot worker CLI (`cli/lifecycle-worker.ts`, `lib/lifecycle/*-worker.ts`) | Run selected bounded projection, invalidation, workspace_projection, milestone, retention, janitor, Graphify schedule/publication, orientation-projection, main-resume, evidence-publication, evidence-recovery, knowledge, knowledge-publication, and knowledge-reconciliation lanes (16 total) once; atomic achievement core is not a lane and is not yet fed by a trusted candidate producer | Repetition, scheduling, PM authority, evidence binding admission, supplying source bytes for evidence recovery, full context compilation, or unconstrained autonomous work |
 | Evidence layer | Resolvable immutable artifacts under `runtime/evidence/` plus bounded PostgreSQL identity, claim, digest, receipt, lineage, and retention metadata | Lifecycle authority, unrestricted raw output, or self-verification |
 | Project knowledge (K3 integrated; broader acceptance remains open) | Typed project-scoped concepts/assertions, provenance, freshness facets, correction/supersession, and reviewed taxonomy | Decisions, implementation truth, conversation memory, or global domain vocabulary |
 | Memory (`lib/persistence/memory-hybrid.ts`) | Bounded continuity and provenance-bound checkpoints | Project knowledge or current PASS proof |
@@ -317,4 +318,5 @@ Evidence is stored as bounded metadata plus contained pointers (`nous://`, `arti
 - Disposable PG: `scripts/acceptance/local-pg.ts` — loopback port 55433, with OS temp default or an explicit disposable `NOUS_PG_DATA_DIR`; this workstation's verified cluster lives at `D:/App/laragon/data/nous-acceptance-pg`.
 - Suites (40 registered, reported with provenance, never flattened): 31 PostgreSQL, including the guarded K4 orientation-overview, compiled-context-cache, current-session knowledge-dispatch, decision-ratification, Graphify annotation-authority, and evidence-verified-event suites, plus 9 logic suites including the task-started dispatch producer and the Graphify annotation producer. PostgreSQL counts never include logic suites, and a logic-only `--suites` selection is refused as database evidence with `postgres_suites_required`. The tree carries 49 migrations; older aggregate suite/migration counts in historical receipts remain true at their recorded SHAs but are not current-tree counts.
 - Full: canonical `npm test` package script runs the maintained architecture guards/tests plus the `src/lib` and `src/pages` frontend suites named in that script; the real-PG acceptance harness remains separate.
+- One-command desktop supervisor & US-09 golden-path proof: `scripts/nous-desktop.ts` (`npm run desktop` / `desktop:dev` / `desktop:smoke`) manages local PostgreSQL 17, applies all 49 migrations via the `nous_schema_migrations` ledger, bootstraps `slug='nous'`, checks `dist/` freshness, starts `architecture/src/server.ts` with debounced post-turn projection, and launches `nous-host` with reverse-order zero-orphan teardown. The modular Rust ACP runtime (`src-tauri/src/acp/`: canonical `permissions.rs`, `2 MiB` bounded stdout reader, `CursorDriver`, `AgyDriver`, held `GrokDriver`, K5 first-prompt `context_bridge.rs`, `thread_index.rs` `cwdDigest`, cold-restart `session_token` binding, cross-harness `acp_continue_thread`, hardened `git_inspector.rs`, and Rust OS credential-store seam `keychain.rs` / `settings_store.rs` with Windows/macOS/unprovisioned-Linux keychains explicitly `UNPROVEN`) is exercised on throwaway PG 17 (`127.0.0.1:55433/nous_acceptance`) by `scripts/acceptance/golden-path-usability-smoke.ts` + `src-tauri/tests/desktop_acp_e2e.rs` (mock-ACP default, 0 live `agy` / `grok`). Per `OQ-7`, `WP-05` (`grok-build`) remains acceptance held (`mock-proven only`, live `grok` `UNPROVEN`; `docs/carbon-plan/inputs/adit-grok-deferral.md` is a deferral, not a close-out waiver), and US-09 stops short of final acceptance awaiting owner confirmation.
 - No GitHub Actions or Docker acceptance is required; verification completes locally before push.

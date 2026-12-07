@@ -29,6 +29,7 @@
     "desktop": "tsx scripts/nous-desktop.ts",
     "desktop:dev": "tsx scripts/nous-desktop.ts --dev",
     "desktop:smoke": "tsx scripts/nous-desktop.ts --smoke",
+    "acceptance:golden-path": "tsx scripts/acceptance/golden-path-usability-smoke.ts",
     "build": "vite build && tsx scripts/stamp-build.ts",
     "preview": "vite preview",
     "acceptance:uji-eko-1": "tsx scripts/acceptance/uji-eko-1.ts --project hermes"

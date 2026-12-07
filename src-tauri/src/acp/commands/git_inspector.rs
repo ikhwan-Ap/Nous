@@ -1061,14 +1061,22 @@ pub fn git_snapshot_impl(
     let snapshot = inspect_git_snapshot(&cwd, existing_base_sha.as_deref())
         .map_err(|_| Refusal::HostUnavailable)?;
 
-    let mut threads = runtime.shared.threads.lock().expect("acp threads");
-    if let Some(thread) = threads.iter_mut().find(|t| t.execution_id == execution_id) {
-        if thread.base_sha.is_none() {
-            thread.base_sha = snapshot.base_sha.clone();
+    let mut updated_sha = false;
+    {
+        let mut threads = runtime.shared.threads.lock().expect("acp threads");
+        if let Some(thread) = threads.iter_mut().find(|t| t.execution_id == execution_id) {
+            if thread.base_sha.is_none() && snapshot.base_sha.is_some() {
+                thread.base_sha = snapshot.base_sha.clone();
+                updated_sha = true;
+            }
+            if snapshot.head_sha.is_some() && thread.head_sha != snapshot.head_sha {
+                thread.head_sha = snapshot.head_sha.clone();
+                updated_sha = true;
+            }
         }
-        if snapshot.head_sha.is_some() {
-            thread.head_sha = snapshot.head_sha.clone();
-        }
+    }
+    if updated_sha {
+        runtime.persist_thread_index_row(execution_id);
     }
     Ok(snapshot)
 }
@@ -1111,6 +1119,7 @@ pub fn record_git_sha_impl(runtime: &AcpRuntime, execution_id: &str) -> AcpReply
             }
         }
     }
+    runtime.persist_thread_index_row(execution_id);
     let body = build_git_sha_record_payload(
         &harness,
         snapshot.base_sha.as_deref(),

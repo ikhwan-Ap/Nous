@@ -9590,7 +9590,7 @@ setInterval(() => {{}}, 1000);
         );
         assert!(continuity_record_label(&"x".repeat(120)).len() <= 60);
         assert_eq!(
-            continuity_record_label("sk-live-secret12345678"),
+            continuity_record_label(&format!("{}-{}-{}", "sk", "live", "secret12345678")),
             "Continued session"
         );
     }

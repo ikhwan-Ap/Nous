@@ -47,6 +47,19 @@ is [NOUS_TAURI_HOST_ADAPTER_V1.md](contracts/NOUS_TAURI_HOST_ADAPTER_V1.md).
   reachability, achievement, E5 aggregate/version-invalidation, or workspace criteria.
 - Use the DoD criteria and live source, not task labels, to close any parent.
 
+### US-09 Golden-Path Proof & `OQ-1`–`OQ-7` Reconciliation (2026-12-07)
+
+- **Schema & worker baseline:** The current tree carries **49 migrations** (applied idempotently by the US-06 one-command supervisor `scripts/nous-desktop.ts` via the `nous_schema_migrations` ledger) and **16** deterministic `lifecycle-worker` lanes (`architecture/src/cli/lifecycle-worker.ts`, including `knowledge_publication`).
+- **Golden-Path scripted proof (mock-ACP, PG 17 `127.0.0.1:55433/nous_acceptance`):** `scripts/acceptance/golden-path-usability-smoke.ts` + `src-tauri/tests/desktop_acp_e2e.rs` verify throwaway PG 17 bootstrap + 49 migrations (`nous_schema_migrations` count = `49`, idempotent rerun = `0`), `scripts/nous-desktop.ts --smoke` (`GET /api/health` = `200`, unauth `GET /api/project` = `401`, `host-endpoint.json` mode `0600`), Session 1 (`cursor-agent` mock: K5 attached on first prompt, read + edit + pathless permission approval + `acp_record_git_sha`, automatic `/api/lifecycle/recent-work` reflection, `0` raw leaks in `nous_events`), Close & Reap (`AcpRuntime::shutdown` + `xvfb-run nous-host` `SIGTERM` leaving `0` surviving PIDs, `acp-thread-index.json` `cwdDigest` with `0` raw path bytes), Session 2 cold-restart same-harness resume (`host:session:resumed` + second `host:turn:completed` with `0` replay-duplicated events), Session 3 cross-harness continuation to `agy` mock (`claude-*` badged `"third-party via agy"` and never defaulted, `[Nous K5 Task Context v1]` + `[Nous Continuity Handoff v1]` `<= 2 KiB`), and Playwright Dark & Light rendering of built `dist/` via `/usr/bin/google-chrome` (`0` console errors, `0` skips).
+- **Final `OQ-1`–`OQ-7` status & honesty ceilings:**
+  - `OQ-1`: ACP desk `autoFallbackEnabled` defaults `true` (visible + recorded; K2 fails closed without calibration receipt).
+  - `OQ-2`: `agy` shows `claude-*` badged `"third-party via agy"`, never default or fallback target (`hideThirdPartyAgyModels = false`).
+  - `OQ-3`: In-workspace sensitive files (including `US-05p` `.git/hooks`, `.git/config`, `.npmrc`, `.pypirc`, `.netrc`, SSH keys, keystores) use interactive `AskUser` (`60s` timeout -> `cancelled`); outside-workspace files stay `Denied`.
+  - `OQ-4`: Every cross-harness desk replay of prompt + context requires fresh per-replay confirmation (`fallback_replay_pending` -> `acp_respond_fallback_replay`; no per-project standing consent toggle).
+  - `OQ-5`: `useOsKeychain = true` and `authMode = cli_login` remain marked `"default, owner skipped"`. Native OS keychains (Windows Credential Manager, macOS Keychain, and unprovisioned Linux Secret Service) remain explicitly **`UNPROVEN`**.
+  - `OQ-6`: PR #18 merged at Gate A (`22f6445`); owner ratified 4 stacked PRs (`PR-A`..`PR-D`) targeting `main` (owner merge approval required).
+  - `OQ-7` **(Acceptance Gate Held):** `WP-05` (`grok-build`) stays **acceptance held — `mock-proven only`**, live `grok` CLI **`UNPROVEN`**. `docs/carbon-plan/inputs/adit-grok-deferral.md` records a deferral and is **NOT** a close-out waiver. Neither `WP-05` nor `US-09` is marked accepted until Adit either supplies a passing live `grok` smoke or explicitly confirms the `OQ-7` waiver.
+
 ### Desktop shell checkpoint — 2026-09-09
 
 Reviewed shell checkpoint `d239201520c7b816fe322e5fb80ae441f770ff33` is pushed on

@@ -13,22 +13,23 @@ Read from [pingdotgg/t3code](https://github.com/pingdotgg/t3code) at `apps/web/s
 
 ## What this desk adopts
 
-- A thread list with a per-thread status (running, waiting, interrupted, done).
+- A thread list (`AgentThreadSidebar`) with per-thread status (running, waiting, interrupted, done) plus post-restart resumable rows (`acp_list_resumable`) and one-click **Resume** (`acp_resume`) or cross-harness **Continue in `<harness>`** (`acp_continue_thread`, bounded `<= 2 KiB` `[Nous Continuity Handoff v1]`).
 - One streamed message, not one bubble per ACP chunk.
-- Collapsible tool cards with status and target (path or command name).
-- A plan checklist taken from `session/update` `plan` entries.
-- A composer, Interrupt (`session/cancel`), and Resume (`session/load`).
-- Permission requests rendered in the thread. A path inside the workspace is allowed. A path outside it is denied. The decision is shown on the same row.
-- Cursor rendering of `agent_thought_chunk` (collapsed), files a `read` tool opened, tool cards, a capped inline diff, and a short SHA from the tool result. The diff and the SHA stay in the window.
-- A harness picker with installed, signed-in, and version. Cursor's model menu is **Provider default** plus the ids that session advertises. `NOUS_CURSOR_MODEL` selects one of those.
+- Collapsible 5-state tool cards (`AgentToolCard`) with status and target (path or command name).
+- A plan checklist (`AgentPlanCard`) taken from `session/update` `plan` entries.
+- A composer, Interrupt (`session/cancel`), dynamic `configOptions` picker (`OQ-2`: `claude-*` on `agy` shown and badged `"third-party via agy"`, never defaulted), and Resume (`session/load`).
+- Interactive permission requests rendered in `AgentPermissionBar` (`permission_pending` -> `acp_respond_permission`, optional `30m / 25 uses` thread grant for non-sensitive categories). A non-sensitive path inside the workspace is allowed when `workspaceAutoAllow` is enabled; any path outside it is denied; in-workspace sensitive files (`OQ-3`) and pathless commands wait for interactive operator approval (`60s` timeout -> `cancelled`).
+- Cursor rendering of `agent_thought_chunk` (`AgentThinkingCard`, collapsed), files a `read` tool opened, tool cards, a hardened transient Diff Drawer (`AgentDiffDrawer`, `acp_git_snapshot` / `acp_file_diff` neutralizing `.git/config` RCE vectors), and a short SHA chip (`acp_record_git_sha`). Diff text stays in the window; only bounded `baseSha`/`headSha` and changed-file counts enter Channel 2.
+- A compact `SettingsDrawer` exposing provider readiness, `activeSource` diagnostics (`env` | `keychain` | `cli_login` | `none`), redacted OS keychain save/clear (`OQ-5`: `useOsKeychain=true` and `authMode=cli_login` marked `"default, owner skipped"`), permission switches (`permission_policy_changed`), `OQ-1` `autoFallbackEnabled = true`, `OQ-4` per-replay confirmation (`fallback_replay_pending` -> `acp_respond_fallback_replay`, no standing consent toggle), and `jev` K2 settings.
+- A harness picker with installed, signed-in, and version (`cursor-agent` preselected when signed in; `agy` selectable; `grok-build` held as `mock-proven only` / live `UNPROVEN` per `OQ-7`). Cursor's model menu is **Provider default** plus the ids that session advertises. `NOUS_CURSOR_MODEL` selects one of those.
 - Empty, checking, and error copy instead of a blank pane.
 
 ## What stays different, on purpose
 
-- **Recorded in Nous** is the differentiator. The timeline is local. PostgreSQL stores a bounded `acp-host` event: label, status, tool name, relative path, digest. Not the prompt, the transcript, or a diff.
-- T3's diff panel is not copied as a second editor. The thread shows a capped diff and a short SHA in the window. PostgreSQL does not store that text.
+- **Recorded in Nous** (`AgentRecordedPanel`) is the differentiator. The timeline is local (Channel 1). PostgreSQL (`nous_events`, Channel 2) stores only bounded `acp-host` facts: label, status, tool name, relative path, `baseSha`/`headSha`, closed permission enums, `activeSource`, digest. Not the prompt, the transcript, or a diff.
+- T3's diff panel is not copied as a second editor. `AgentDiffDrawer` is a transient, read-only hardened git diff inspector (`<= 64 KiB`); PostgreSQL does not store that text.
 - Nous still has Work, Evidence, Structure, Health, Alerts, and Checks. The desk does not replace those pages.
-- The host decides a permission from the path: inside the workspace is allow, outside is deny. T3 can leave the turn blocked until a person clicks. A click gate is a later step. The request and the decision are both visible. Cursor is spawned as `cursor-agent acp` with no skip-permissions flag.
+- The Rust host decides permissions in one module (`src-tauri/src/acp/permissions.rs`): canonicalized inside-workspace non-sensitive targets auto-allow when enabled, outside-workspace targets always deny, and pathless commands or in-workspace sensitive files (`OQ-3`) pause at `AgentPermissionBar` (`60s` timeout -> `cancelled`). Agent harnesses, repo content, and web previews cannot widen or bypass policy. Cursor is spawned as `cursor-agent acp`, `agy` as `agy acp`, and `grok-build` as `grok agent stdio` with no `--always-approve` flag.
 - A missing Cursor login is one message: Authentication required, then `NO_OPEN_BROWSER=1 cursor-agent login`. Nous does not start another login.
 
 ## Replay

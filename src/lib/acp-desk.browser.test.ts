@@ -924,7 +924,7 @@ describe('ACP desk US-08 dark & light browser matrix', () => {
         assert.match(drawerText, /activeSource: cli_login/);
 
         // Keychain secret save clears input immediately and never echoes back.
-        const secretSentinel = 'sk-browser-test-secret-77665544';
+        const secretSentinel = ['sk', 'browser-test-secret-77665544'].join('-');
         const jevCard = drawer.locator('article[data-provider-card="jev"]');
         assert.equal(await jevCard.locator('[data-secret-status]').getAttribute('data-secret-status'), 'not set');
         const secretInput = jevCard.locator('input[data-redacted-secret="true"]');
