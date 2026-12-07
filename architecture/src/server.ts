@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { parseServerEnv, parseRateLimit, type ServerEnv, DEFAULTS } from './lib/core/runtime-config.js';
 import { listKnownProjects, isKnownProject, projectLabel, projectRoot, projectProfile, resolveProjectFile, NOUS_META_SLUG } from './lib/core/domain.js';
 import { runtimeStateSummary, runtimeLabel, runtimeMode, isRuntimeEnabled } from './lib/core/runtime-state.js';
-import { sanitizePromptInjection } from './lib/security/redaction.js';
+import { redactSecrets, sanitizePromptInjection } from './lib/security/redaction.js';
 import { isAuthorized as checkAuth } from './lib/security/auth.js';
 import { corsHeaders } from './lib/http/cors.js';
 import { FixedWindowLimiter, MAX_BUCKETS, clientIp as resolveClientIp } from './lib/http/rate-limiter.js';
@@ -39,7 +39,7 @@ import { routeProjectImport } from './routes/project-import-routes.js';
 import { routeEvents } from './routes/events-routes.js';
 import { routeLifecycle } from './routes/lifecycle-routes.js';
 import { routeHostControl } from './routes/host-control-routes.js';
-import { routeAcpActivity } from './routes/acp-activity-routes.js';
+import { createDebouncedPostTurnTrigger, routeAcpActivity } from './routes/acp-activity-routes.js';
 import { createHostControlService, type HostControlServiceOptions } from './lib/integrations/host-control-adapter.js';
 import { attachHostEndpoint, isNativeAcpActivityPath, isNativeAdmissionPath, isNativeSessionPath, isNativeSessionStartPath } from './lib/integrations/host-endpoint-startup.js';
 import { createStartReadiness } from './lib/integrations/native-start-readiness.js';
@@ -56,6 +56,8 @@ import { requestGraphifyRebuild, resolveRegisteredProjectIdOrThrow } from './lib
 import { readLifecycleOverview } from './lib/lifecycle/overview.js';
 import { readRecentWork } from './lib/lifecycle/recent-work.js';
 import { appendNousEvent, ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger, withNousEventClient } from './lib/events/index.js';
+import { projectPendingLifecycleEvents } from './lib/events/subscribers/host-event-projector.js';
+import { repairPendingWorkspaceProjections } from './lib/lifecycle/achievement.js';
 import { ensureBrowserSelectionsTable, cleanupOldSelections } from './lib/browser/index.js';
 import { ensureBrowserTasksTable, reconcileStaleLocks } from './lib/browser-tasks/index.js';
 import { drainAllBrowsersForShutdown } from './lib/browser/engine.js';
@@ -92,6 +94,54 @@ function isValidAbsPath(p: string | undefined): p is string {
   return existsSync(p);
 }
 const NOUS_REPO_ROOT = isValidAbsPath(env.NOUS_ROOT) ? env.NOUS_ROOT : join(__dirname, '..', '..', '..');
+
+const POST_TURN_PROJECTION_DEBOUNCE_MS = (() => {
+  const raw = process.env.NOUS_POST_TURN_PROJECTION_DEBOUNCE_MS?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return 250;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) ? Math.max(0, Math.min(parsed, 60_000)) : 250;
+})();
+
+function logPostTurnProjectionError(context: string, detail: unknown): void {
+  const raw = detail instanceof Error ? detail.message : String(detail);
+  const safe = redactSecrets(raw).redacted;
+  console.error(`[post-turn-projection] ${context}: ${safe}`);
+}
+
+async function runPostTurnProjectionPass(): Promise<void> {
+  const databaseUrl = (process.env.NOUS_WORKER_DATABASE_URL?.trim() || env.NOUS_DATABASE_URL || '').trim();
+  if (!databaseUrl) return;
+
+  // Bounded drain: pass 1 may observe & persist the commit-visibility watermark
+  // (returning eventsProcessed=0, halted=true), and pass 2 consumes once settled.
+  const MAX_PROJECTION_PASSES = 4;
+  for (let pass = 0; pass < MAX_PROJECTION_PASSES; pass += 1) {
+    const projected = await projectPendingLifecycleEvents({ databaseUrl, limit: 100 });
+    if (!projected.ok) {
+      logPostTurnProjectionError('projection failed', projected.error);
+      break;
+    }
+    if (!projected.halted) break;
+    if (projected.eventsProcessed === 0 && pass + 1 < MAX_PROJECTION_PASSES) {
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 25));
+    }
+  }
+
+  const repaired = await repairPendingWorkspaceProjections({
+    nousRoot: NOUS_REPO_ROOT,
+    databaseUrl,
+    limit: 100,
+  });
+  if (!repaired.ok) {
+    logPostTurnProjectionError('workspace_projection failed', repaired.error);
+  }
+}
+
+const postTurnProjection = createDebouncedPostTurnTrigger({
+  debounceMs: POST_TURN_PROJECTION_DEBOUNCE_MS,
+  run: runPostTurnProjectionPass,
+  onError: (err) => logPostTurnProjectionError('unexpected error', err),
+});
 
 
 class HttpError extends Error {
@@ -566,6 +616,7 @@ const server = createServer((req, res) => {
       activeProjectId: activeProjectId ?? '',
       activeSessionId: sessionToken,
       appendHostEvent: (event) => appendNousEvent(event, { databaseUrl: env.NOUS_DATABASE_URL }),
+      onTurnCompleted: () => { postTurnProjection.schedule(); },
     })) return;
     if (await routeHostControl(req, res, {
       allowedOrigins: ALLOWED_ORIGINS,
@@ -768,6 +819,7 @@ let _shutdownOnce = false;
 async function _gracefulShutdown(signal: string) {
   if (_shutdownOnce) return;
   _shutdownOnce = true;
+  postTurnProjection.dispose();
   console.log(`Nous received ${signal}, draining browser sessions...`);
   try { await drainAllBrowsersForShutdown(); } catch { /* non-blocking */ }
   server.close(() => { process.exit(0); });
