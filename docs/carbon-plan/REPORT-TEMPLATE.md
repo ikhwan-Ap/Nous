@@ -2,12 +2,12 @@
 
 - **Trajectory:** `<ON_TRACK | AT_RISK | BLOCKED | READY_FOR_MERGE>`
 - **Aggregator Checkpoint:** `<Cycle # / Cadence: Watchdog | Hourly (clean integration worktree) | Morning Digest>`
-- **Integration Branch (`integration/nous-desktop`):** `<HEAD 40-char SHA | tree SHA | awaiting Sync Gate A creation on origin>`
-- **Gemini Branch (`gemini/agy-harness`):** `WP-01 (published 2dc0d1a; tree 4ae17a4)` / Plan v2.1 (`744dadb`; tree `504d4ca`) / `<latest HEAD + tree SHA>` (PR #18 empty/closed after Sync Gate A FF)
-- **Cursor Branch (`cursor/tauri-host-run-8247`):** `044d98d51a78a8723e00e628c059f3614e258531` (PR #17 base: `docs/tauri-host-direction`, 41 ahead / 3 behind `main`) / `<latest HEAD + tree SHA>`
+- **Integration Branch (`integration/nous-desktop`):** `<HEAD 40-char SHA | tree SHA | awaiting owner-approved Sync Gate A creation on origin>`
+- **Gemini Branch (`gemini/agy-harness`):** `origin/gemini/agy-harness d069c74 (local HEAD d426343, shared tree 1d1cfa1) — WP-01..WP-04, WP-06a, WP-09, WP-10 DONE; WP-05 40a6c85 implemented, acceptance held (OQ-7)` (PR #18 auto-closes/empties once Sync Gate A merges into `cursor/tauri-host-run-8247`)
+- **Cursor Branch (`cursor/tauri-host-run-8247`):** `044d98d51a78a8723e00e628c059f3614e258531` (PR #17 retargeted directly to `main` after merging `main` into branch per `OQ-6`; `docs/tauri-host-direction` retired from landing path) / `<latest HEAD + tree SHA>`
 - **Single-`agy` FIFO Lock (Loop 1 Sole Launcher + `flock`):** `agy_active_processes=<0|1>` · `agy_owned_pid=<none|pid>` · `foreign_agy_detected=<false|true>` · `fifo_queue=<empty | list>`
 - **Subscription Account Health:** `agy=<OK|RATE_LIMIT|AUTH_REQ>` · `cursor=<OK|RATE_LIMIT|AUTH_REQ>` · `grok=<OK|RATE_LIMIT|AUTH_REQ|UNINSTALLED>` · `429_count=<0>`
-- **Owner Decisions Needed:** `OQ-1..OQ-7 (blocked-on-owner defaults active)` · `<Sync Gate A tree + merge-base 2dc0d1a | PR #17 + main merge path | Optional manual post-FIFO live agy/grok go>`
+- **Owner Decisions & Active Gates:** `OQ-1..OQ-4, OQ-6, OQ-7 decided (./inputs/adit-oq-answers.md); OQ-5 = default, owner skipped` · `<Sync Gate A approval | WP-05 live grok smoke or owner waiver (OQ-7) | final PR #17 -> main landing | optional manual post-FIFO live agy go>`
 
 ---
 
@@ -25,16 +25,16 @@ flowchart LR
 
     subgraph GateA["Phase 0 / 1A: Modular Seam + Sync Gate A"]
         WP01["WP-01 [Gemini DONE]<br/>Split ACP + Hooks + Reap"]
-        WP02["WP-02 [Gemini]<br/>Early Docs + Guards"]
+        WP02["WP-02 [Gemini DONE]<br/>Early Docs + Guards"]
     end
 
     subgraph GemCore["Gemini Serialized FIFO Lane (gemini/agy-harness -> integration/nous-desktop)"]
-        WP03["WP-03 [Gemini]<br/>ACP vs HostControl ADR"]
-        WP04["WP-04 [Gemini]<br/>Canonical Perms + tempfile"]
-        WP05["WP-05 [Gemini]<br/>Grok Extensions + Auth"]
-        WP06a["WP-06a [Gemini]<br/>Neutral Options + K5 Bridge"]
-        WP09["WP-09 [Gemini]<br/>Rebrand Aliasing"]
-        WP10["WP-10 [Gemini]<br/>Jev LLM + Calibration (CI)"]
+        WP03["WP-03 [Gemini DONE]<br/>ACP vs HostControl ADR"]
+        WP04["WP-04 [Gemini DONE]<br/>Canonical Perms + tempfile"]
+        WP05["WP-05 [Gemini HELD]<br/>Grok (Live Smoke Pending)"]
+        WP06a["WP-06a [Gemini DONE]<br/>Neutral Options + K5 Bridge"]
+        WP09["WP-09 [Gemini DONE]<br/>Rebrand Aliasing"]
+        WP10["WP-10 [Gemini DONE]<br/>Jev LLM + Calibration (CI)"]
         WP11["WP-11 [Gemini]<br/>K2 ACP (Grok/Cursor) + Pilot"]
         WP12["WP-12 [Gemini]<br/>Keychain + K2 Seam + Policy"]
         WP06b["WP-06b [Gemini]<br/>agy Driver (No Live Run)"]
@@ -47,7 +47,7 @@ flowchart LR
         WP14["WP-14 [Cursor]<br/>Thinking + Tools + Plan"]
         WP15["WP-15 [Cursor]<br/>Hardened Diff + Perm Bar"]
         WP16["WP-16 [Cursor]<br/>T3 Settings UI"]
-        WP17["WP-17 [Cursor]<br/>Desk Settings + Evidence"]
+        WP17["WP-17 [Cursor]<br/>Desk Settings + ReplayGate"]
     end
 
     subgraph FinalGate["Final Acceptance (integration/nous-desktop)"]
@@ -91,8 +91,9 @@ flowchart LR
     WP17 --> WP18
 
     %% --- Update live node statuses below ---
-    class WP01 done
-    class WP02,WP03,WP04,WP05,WP06a,WP06b,WP07,WP08,WP09,WP10,WP11,WP12,WP13,WP14,WP15,WP16,WP17,WP18 pending
+    class WP01,WP02,WP03,WP04,WP06a,WP09,WP10 done
+    class WP05 in_review
+    class WP06b,WP07,WP08,WP11,WP12,WP13,WP14,WP15,WP16,WP17,WP18 pending
 ```
 
 ---
@@ -102,31 +103,31 @@ flowchart LR
 | WP | Owner | `depends_on` | Status | Branch | Integration Merge SHA (`integration/nous-desktop`) | Static / Unit Checks | Gemini Review | Visual / DB / Live Proof |
 |---|---|---|---|---|---|---|---|---|
 | `WP-01` | Gemini | `none` | `DONE` | `gemini/agy-harness` | `published 2dc0d1a (tree 4ae17a4) — awaiting Sync Gate A` | `cargo test`, `cargo clippy`, `npm run typecheck`, `acp-desk`+`acp-replay` | Self + verified | Wire fixtures + reap unit proof |
-| `WP-02` | Gemini | `WP-01` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | Confinement guard suite + no-login spawn check |
-| `WP-03` | Gemini | `WP-02` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | Separation guard |
-| `WP-04` | Gemini | `WP-03` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | Symlink/drive-letter + expiring thread-allow + non-blocking perm tests |
-| `WP-05` | Gemini | `WP-04` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | `mock-proven only` (`_x.ai/*` + `messageId` + 20s `"grok_not_honoring_permissions"` watchdog; live `grok` `UNPROVEN`) |
-| `WP-06a` | Gemini | `WP-05` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | Mock `options.rs` + K5 `start-context` test |
-| `WP-06b` | Gemini | `WP-12` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | Mock `agy` stdio + `OQ-2`/`OQ-5` tests (`0` live `agy` spawned) |
+| `WP-02` | Gemini | `WP-01` | `DONE` | `gemini/agy-harness` | `published c7b4caf (local c4929e1) — awaiting Sync Gate A` | Guard suite + `npm run typecheck` | Self + verified | Confinement guard suite + no-login spawn check (pre-v2.3 OQs reconciled in `WP-18`) |
+| `WP-03` | Gemini | `WP-02` | `DONE` | `gemini/agy-harness` | `published dcd7e6e (local 23479b0) — awaiting Sync Gate A` | Separation guard + `host-control-surface` tests | Self + verified | Separation ADR & selector tests |
+| `WP-04` | Gemini | `WP-03` | `DONE` | `gemini/agy-harness` | `published f5daaca (local 78f75f1) — awaiting Sync Gate A` | `cargo test`, `cargo clippy`, `permission-policy` guard | Self + verified | Symlink/drive-letter + `OQ-3` sensitive-file `AskUser` (`60s`) + expiring thread-allow tests |
+| `WP-05` | Gemini | `WP-04` | `implemented, acceptance held (live smoke pending)` | `gemini/agy-harness` | `published 40a6c85 (local 9b7f7ba) — awaiting Sync Gate A; acceptance held per OQ-7` | `cargo test`, `cargo clippy` (mock-ACP stdio only) | Held (`OQ-7`) | `mock-proven only` (`_x.ai/*` + `messageId` + `20s` `"grok_not_honoring_permissions"` watchdog; live `grok` `UNPROVEN` — `WP-05` §5.4 smoke required) |
+| `WP-06a` | Gemini | `WP-05` | `DONE` | `gemini/agy-harness` | `published 0b1b181 (local 815a30a) — awaiting Sync Gate A` | `cargo test`, `cargo clippy`, `native-start-context-acp` | Self + verified | Mock `options.rs` + K5 `start-context` bridge test |
+| `WP-06b` | Gemini | `WP-12` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | Mock `agy` stdio + `OQ-2` (`"third-party via agy"`, never default/fallback) + `OQ-5` (`default, owner skipped`) tests (`0` live `agy` spawned) |
 | `WP-07` | Cursor | `WP-02` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | Mock `cursor-agent` + replay dedup + `ALL_HARNESSES` no-login check |
 | `WP-08` | Cursor | `WP-04, WP-07` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | `<acp_real_turn.rs mock + 1 real cursor-agent turn + SQL check>` |
-| `WP-09` | Gemini | `WP-06a` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | `<48-mig alias view + empty-env test + guard pass>` |
-| `WP-10` | Gemini | `WP-09` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | `<49-mig PG pass + n/n_min/CI default-off + activeSource column>` |
-| `WP-11` | Gemini | `WP-05, WP-06a, WP-07, WP-10` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | `<fake-ACP + cursor + grok (agy dropped; manual deferred = PASS)>` |
-| `WP-12` | Gemini | `WP-08, WP-11` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | `<self-provisioned Linux Secret Service or UNPROVEN + k2-dispatch-once.ts + Windows/macOS UNPROVEN>` |
+| `WP-09` | Gemini | `WP-06a` | `DONE` | `gemini/agy-harness` | `published 1090357 (local 27a6dea) — awaiting Sync Gate A` | `cargo test`, `npm test`, 48-mig PG check | Self + verified | 48-mig `lifecycle_events` alias view + empty-env non-shadowing + guard pass |
+| `WP-10` | Gemini | `WP-09` | `DONE` | `gemini/agy-harness` | `published d069c74 (local d426343, tree 1d1cfa1) — awaiting Sync Gate A` | `npm run typecheck`, knowledge suites, 49-mig PG check | Self + verified | 49-mig PG pass + `n`/`n_min`/CI default-off + `active_source` column |
+| `WP-11` | Gemini | `WP-05, WP-06a, WP-07, WP-10` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | `<fake-ACP + cursor + grok (agy dropped; honest harness_missing if WP-05 smoke still pending per OQ-7; manual agy deferred = PASS)>` |
+| `WP-12` | Gemini | `WP-08, WP-11` | `<pending>` | `gemini/agy-harness` | `-` | `-` | N/A | `<self-provisioned Linux Secret Service or UNPROVEN + k2-dispatch-once.ts + per-replay fallback confirmation + Windows/macOS UNPROVEN>` |
 | `WP-13` | Cursor | `WP-03, WP-07, WP-08` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | `<screenshots: WorkPage + sidebar (merge gated on WP-08 PASS)>` |
-| `WP-14` | Cursor | `WP-06a, WP-13` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | `<screenshots: thinking + tools + plan>` |
+| `WP-14` | Cursor | `WP-06a, WP-13` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | `<screenshots: thinking + tools + plan + "third-party via agy" picker>` |
 | `WP-15` | Cursor | `WP-04, WP-14` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | `<malicious-.git/config RCE test + screenshots: SHA + Diff Drawer + Perm Bar>` |
-| `WP-16` | Cursor | `WP-12, WP-15` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | `<screenshots: T3 Settings panels + jev fields + activeSource>` |
-| `WP-17` | Cursor | `WP-06a, WP-07, WP-15, WP-16` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | `<final dark/light screenshot matrix + consent fallback banner>` |
-| `WP-18` | Gemini | `WP-06b, WP-09, WP-11, WP-12, WP-17` | `<pending>` | `integration/nous-desktop` | `-` | `-` | N/A (final gate) | `<49-mig PG + windowed Tauri E2E w/o live agy + DoD UNPROVEN labels + PR #17 / OQ-6 sign-off>` |
+| `WP-16` | Cursor | `WP-12, WP-15` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | `<screenshots: T3 Settings panels (autoFallback=true, third-party agy visible, OQ-5 default/owner skipped, no per-project consent) + activeSource>` |
+| `WP-17` | Cursor | `WP-06a, WP-07, WP-15, WP-16` | `<pending>` | `cursor/tauri-host-run-8247` | `-` | `-` | `<PENDING>` | `<final dark/light screenshot matrix + per-replay prompt+context confirmation banner>` |
+| `WP-18` | Gemini | `WP-06b, WP-09, WP-11, WP-12, WP-17` | `<pending>` | `integration/nous-desktop` | `-` | `-` | N/A (final gate) | `<49-mig PG + windowed Tauri E2E w/o live agy + WP-05 live grok smoke PASS or waiver (OQ-7) + DoD UNPROVEN labels + PR #17 -> main sign-off (OQ-6)>` |
 
 ---
 
 ## 3. Completed Since Last Report
 
-- **Summary of completed deltas:** `WP-01 (published 2dc0d1a; tree 4ae17a4)` on PR #18 (`src-tauri/src/acp/{mod,protocol,stderr_ring}.rs`, `src-tauri/src/acp/commands/mod.rs`, `src-tauri/build.rs`, `src-tauri/src/acp/harnesses/{mod,agy,cursor,grok}.rs`, `src/lib/acp-types.ts`, `src/lib/__fixtures__/acp-wire/`).
-- **Captured Visual Proofs (UI WPs):** `<none yet — WP-13 may start early on wire fixtures after WP-03 + WP-07; merges gated behind WP-08 PASS>`
+- **Summary of completed deltas:** `WP-01` (`2dc0d1a`), `WP-02` (`c7b4caf`), `WP-03` (`dcd7e6e`), `WP-04` (`f5daaca`), `WP-05` (`40a6c85` — **`implemented, acceptance held (live smoke pending)`** per `OQ-7`), `WP-06a` (`0b1b181`), `WP-09` (`1090357`), and `WP-10` (`d069c74` / local `d426343`, shared tree `1d1cfa1`) published on `origin/gemini/agy-harness` (PR #18).
+- **Captured Visual Proofs (UI WPs):** `<none yet — WP-13 may start early on wire fixtures after Sync Gate A + WP-07; merges gated behind WP-08 PASS>`
 
 ---
 
@@ -154,8 +155,9 @@ flowchart LR
 
 ## 6. Next Directed Queue & Decisions for Adit
 
-1. **Currently Executing:** `Awaiting Sync Gate A`
-2. **Next Unblocked After Sync Gate A:** `WP-02` (`Gemini` — Early Governance/Doc Revisions + Guards)
-3. **Critical Escalations / Decisions Needed from Adit:**
-   - **Sync Gate A:** Publish PLAN v2.2 to `PR #18`, create `origin/integration/nous-desktop`, fast-forward `cursor/tauri-host-run-8247` (closing PR #18 cleanly), verify matching `git rev-parse <ref>^{tree}`, and verify `git merge-base --is-ancestor 2dc0d1a origin/integration/nous-desktop`.
-   - **Open Owner Questions (`OQ-1`–`OQ-7` in `PLAN.md`):** Confirm or keep `blocked-on-owner` safe defaults (desk `autoFallbackEnabled=false`, hide vs badged `"third-party via agy"`, `.env*`/`*.pem` `AskUser` never auto-allow, cross-harness `crossVendorFallbackConsent=false`, visible `useOsKeychain` + `authMode`, `PR #17` `docs/tauri-host-direction` + `main` merge landing path, and Grok `mock-proven only` vs hold `WP-05`).
+1. **Currently Executing:** `Awaiting Owner-Approved Sync Gate A (PLAN v2.3 on origin/gemini/agy-harness d069c74)`
+2. **Next Unblocked After Sync Gate A:** `WP-07` (`Cursor` — Cursor Driver + Replay; unlocks `WP-08`, `WP-11`, and offline `WP-13`)
+3. **Owner Approvals & Acceptance Gates:**
+   - **Sync Gate A (`OQ-6`):** Owner approval required before pushing PLAN v2.3, merging `origin/main` + `origin/gemini/agy-harness` into `cursor/tauri-host-run-8247`, creating `origin/integration/nous-desktop`, fast-forwarding `gemini/agy-harness`, retargeting **PR #17 directly to `main`** (`docs/tauri-host-direction` retired), closing empty PR #18, and verifying `git merge-base --is-ancestor` + `^{tree}` equality.
+   - **`WP-05` Held Acceptance Gate (`OQ-7`):** Code `40a6c85` stays on branch, but `WP-05` remains **`implemented, acceptance held (live smoke pending)`** until `grok` is installed and `WP-05` §5.4 live smoke passes (or Adit grants an explicit owner waiver before `WP-18` final acceptance).
+   - **Settled OQ Policy Active (`./inputs/adit-oq-answers.md`):** `OQ-1` (`autoFallbackEnabled = true`), `OQ-2` (`hideThirdPartyAgyModels = false`, `"third-party via agy"`, never default/fallback, explicit pick allowed), `OQ-3` (in-workspace sensitive files `AskUser` `60s`, outside `Denied`), `OQ-4` (per-project consent OFF / drop `crossVendorFallbackConsent`, confirm each replay of prompt + context via `fallback_replay_pending` / `acp_respond_fallback_replay`), `OQ-5` (`default, owner skipped`: `useOsKeychain = true`, `authMode = 'cli_login'`, badged env override only).

@@ -6,6 +6,7 @@ depends_on=WP-05
 # WP-06a — Harness-Neutral Dynamic `configOptions` Switching (`commands/options.rs`) & K5 `start-context` Bridge (`context_bridge.rs`)
 
 - **Phase:** 1B (Harness-Neutral Control & K5 Context Pickup — split from `WP-06` so `WP-09`..`WP-12` and `WP-14`..`WP-17` proceed independently of `agy.rs`)
+- **Status:** **DONE** — published `0b1b181` on `origin/gemini/agy-harness` (local `815a30a`).
 - **Single-Run Goal:** Implement the harness-neutral ACP control features in shared runtime/commands/bridge layers: live mid-session `session/set_config_option` + `session/set_mode` + `config_option_update` handling (`commands/options.rs`, `acp/mod.rs`), and real Nous **K5 compiled task context** pickup from `NATIVE_START_CONTEXT_PATH` (`/api/host-control/start-context`) delivered cleanly on a thread's first prompt (`context_bridge.rs`, `bridge.rs`, `endpoint.rs`) without exposing K5 context in `thread.messages` or spawning any `agy` process.
 
 ---
