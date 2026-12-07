@@ -16,7 +16,7 @@
 // Starting, continuing and cancelling work all require the trusted host seam,
 // which is not wired. The composer states that instead of offering a control.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useOutletContext } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ArrowUp, Globe, Loader, Maximize2, MessagesSquare, Minimize2, PanelRight, PanelRightClose, Play } from 'lucide-react';
@@ -48,6 +48,7 @@ import {
   describeSessionLauncher,
   startDesktopSession,
 } from '@/lib/desktop-session-start';
+import { resolveWorkSurfaceMode } from '@/lib/host-control-surface';
 import type { SendableControl } from '@/components/workspace/HostSessionPane';
 
 /**
@@ -177,7 +178,7 @@ function Evidence({ entry }: { entry: LifecycleWorkEntry }) {
   );
 }
 
-export function WorkPage() {
+export function WorkPage(): React.JSX.Element {
   const location = useLocation();
   // Details and Focus are shell state, so the shell hands this canvas both the
   // state and the way to change it. The work column it affects is the shell's
@@ -201,6 +202,7 @@ export function WorkPage() {
   // Which surface the stage is showing. The header above it is the same row in
   // both modes, so switching swaps the canvas and nothing else.
   const [canvas, setCanvas] = useState<'chat' | 'browser'>('chat');
+  const [diagnosticsOpen, setDiagnosticsOpen] = React.useState(false);
   // The draft is the operator's, so it lives here and survives a refused send.
   // Clearing it on a refusal would look like the message went somewhere.
   const [draft, setDraft] = useState('');
@@ -367,6 +369,11 @@ export function WorkPage() {
     ended: composerConnection?.ended ?? false,
     starting: startingSession,
   });
+  const surface = resolveWorkSurfaceMode({
+    isTauri: isTauri(),
+    canvas,
+    showDiagnostics: diagnosticsOpen,
+  });
 
   // The work column is the shell's chrome now, so this page is the canvas
   // alone. Focus still lives in the stage header here because it belongs to
@@ -455,66 +462,16 @@ export function WorkPage() {
           </div>
         </div>
 
-        {canvas === 'browser' ? (
-          <BrowserSurface
-            read={browserRead}
-            capture={captureForActiveProject}
-            capturePending={capturePendingForActiveProject}
-            captureError={captureErrorForActiveProject}
-            onCaptureText={captureText}
-          />
-        ) : (<>
-        {isTauri() && (
-          <AgentDesk recorded={entries.map((entry) => ({
-            id: entry.id,
-            label: entry.label,
-            status: entry.status,
-            outcome: entry.outcome,
-            time: entry.time,
-            executionId: entry.executionId ?? null,
-          }))} />
-        )}
-        {selected ? (
-          <>
-            <div className="flex-none px-8 pt-8">
-              <p className="text-[11px] uppercase tracking-wide text-muted-foreground/70">The work</p>
-              <h1 className="mt-2 max-w-[600px] break-words text-base leading-relaxed text-foreground">{detail?.title}</h1>
-              <p className="mt-2 text-[13px] text-muted-foreground">{status?.line}</p>
-            </div>
-
-            <Evidence entry={selected} />
-
-            {/* Keyed by selection: opening other work is a different log, not
-                new entries in this one. Without the remount the live region
-                would announce the replaced history as if it had just happened. */}
-            {/* The activity of THIS work, not the project's whole log. */}
-            <Timeline key={selected.id} entries={selectWorkActivity(entries, selected)} anchorKey={selected.id} />
-          </>
-        ) : unavailable ? (
-          <div className="flex-none px-8 pt-8">
-            <h1 className="text-base font-medium text-foreground">Work is unavailable</h1>
-            <p className="mt-2 max-w-[520px] text-[13px] leading-relaxed text-muted-foreground">
-              The lifecycle projection could not be read, so what work exists is unknown.
-            </p>
-          </div>
-        ) : (
-          <div className="flex-none px-8 pt-8">
-            <h1 className="text-base font-medium text-foreground">No work yet</h1>
-            <p className="mt-2 max-w-[520px] text-[13px] leading-relaxed text-muted-foreground">
-              Work recorded against this project appears here with its state and evidence.
-            </p>
-          </div>
-        )}
-        </>)}
-
         {/* The overlay lane spans the canvas but passes clicks through, so only
             the control itself is interactive and the log stays readable under it.
             It belongs to the chat surface: the Browser surface states its own
             boundary and must not be overlaid by a second disabled composer.
             Conditionally rendered rather than hidden — a `hidden` attribute is
             overridden by the `flex` utility on this same element, which left
-            the composer visible over the Browser surface. */}
+            the composer visible over the Browser surface. On the desktop stage
+            the desk owns the only composer, so this overlay is omitted. */}
         {canvas !== 'browser' && (
+          surface.hideLegacyComposer ? null : (
         <div
           className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-8 pb-6"
         >
@@ -581,47 +538,110 @@ export function WorkPage() {
             <p id="work-composer-hint" className="sr-only">
               {composer.hint}
             </p>
-            {/* The host boundary lives with the composer, not above the work.
-                Starting and stopping a CLI is part of continuing this work, and
-                the canvas above stays what the user came to read.
-
-                With no execution, the pane still mounts to report whether this
-                build has a host, but renders no dead control. New Session obtains
-                the canonical execution from lifecycle authority; once it answers,
-                this same pane binds it and exposes Start. */}
-            {isTauri() && (
-              <div className="mt-2">
-                {launcher.offered && (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={!launcher.enabled}
-                      aria-label={launcher.label}
-                      title={launcher.refusal ?? launcher.label}
-                      onClick={() => { void startSession(); }}
-                      className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      {startingSession
-                        ? <Loader aria-hidden="true" className="h-4 w-4 animate-spin" />
-                        : <Play aria-hidden="true" className="h-4 w-4" />}
-                    </button>
-                    {(sessionRefusal ?? launcher.refusal) && (
-                      <span className="min-w-0 flex-1 text-[10px] leading-snug text-muted-foreground/80">
-                        {sessionRefusal ?? launcher.refusal}
-                      </span>
-                    )}
-                  </div>
-                )}
-                <HostSessionPane
-                  executionId={selectedExecutionId}
-                  projectSlug={activeProject}
-                  onConnectionChange={receiveComposerConnection}
-                />
-              </div>
-            )}
           </form>
         </div>
+          )
         )}
+
+        {canvas === 'browser' ? (
+          <BrowserSurface
+            read={browserRead}
+            capture={captureForActiveProject}
+            capturePending={capturePendingForActiveProject}
+            captureError={captureErrorForActiveProject}
+            onCaptureText={captureText}
+          />
+        ) : surface.primarySurface === 'acp_desk' ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <AgentDesk recorded={entries.map((entry) => ({
+              id: entry.id,
+              label: entry.label,
+              operation: entry.operation,
+              status: entry.status,
+              outcome: entry.outcome,
+              duration: entry.duration,
+              time: entry.time,
+              runId: entry.runId,
+              taskId: entry.taskId,
+              sessionId: entry.sessionId,
+              executionId: entry.executionId ?? null,
+              workerId: entry.workerId,
+            }))} />
+            <div className="flex-none border-t border-border px-4 py-2">
+              <button
+                type="button"
+                aria-expanded={diagnosticsOpen}
+                aria-controls={surface.mountDiagnosticsPane ? 'host-pty-diagnostics' : undefined}
+                onClick={() => setDiagnosticsOpen((open) => !open)}
+                className="text-[12px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Host PTY Diagnostics
+              </button>
+              {surface.mountDiagnosticsPane ? (
+                <div id="host-pty-diagnostics" className="mt-2">
+                  {launcher.offered && (
+                    <div className="mb-2 flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!launcher.enabled}
+                        aria-label={launcher.label}
+                        title={launcher.refusal ?? launcher.label}
+                        onClick={() => { void startSession(); }}
+                        className="flex h-7 w-7 flex-none items-center justify-center rounded-[var(--radius)] border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {startingSession
+                          ? <Loader aria-hidden="true" className="h-4 w-4 animate-spin" />
+                          : <Play aria-hidden="true" className="h-4 w-4" />}
+                      </button>
+                      {(sessionRefusal ?? launcher.refusal) && (
+                        <span className="min-w-0 flex-1 text-[10px] leading-snug text-muted-foreground/80">
+                          {sessionRefusal ?? launcher.refusal}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <HostSessionPane
+                    executionId={selectedExecutionId}
+                    projectSlug={activeProject}
+                    onConnectionChange={receiveComposerConnection}
+                  />
+                </div>
+              ) : null}
+            </div>
+          </div>
+        ) : (<>
+        {selected ? (
+          <>
+            <div className="flex-none px-8 pt-8">
+              <p className="text-[11px] uppercase tracking-wide text-muted-foreground/70">The work</p>
+              <h1 className="mt-2 max-w-[600px] break-words text-base leading-relaxed text-foreground">{detail?.title}</h1>
+              <p className="mt-2 text-[13px] text-muted-foreground">{status?.line}</p>
+            </div>
+
+            <Evidence entry={selected} />
+
+            {/* Keyed by selection: opening other work is a different log, not
+                new entries in this one. Without the remount the live region
+                would announce the replaced history as if it had just happened. */}
+            {/* The activity of THIS work, not the project's whole log. */}
+            <Timeline key={selected.id} entries={selectWorkActivity(entries, selected)} anchorKey={selected.id} />
+          </>
+        ) : unavailable ? (
+          <div className="flex-none px-8 pt-8">
+            <h1 className="text-base font-medium text-foreground">Work is unavailable</h1>
+            <p className="mt-2 max-w-[520px] text-[13px] leading-relaxed text-muted-foreground">
+              The lifecycle projection could not be read, so what work exists is unknown.
+            </p>
+          </div>
+        ) : (
+          <div className="flex-none px-8 pt-8">
+            <h1 className="text-base font-medium text-foreground">No work yet</h1>
+            <p className="mt-2 max-w-[520px] text-[13px] leading-relaxed text-muted-foreground">
+              Work recorded against this project appears here with its state and evidence.
+            </p>
+          </div>
+        )}
+        </>)}
       </div>
     </div>
   );

@@ -16,9 +16,9 @@
  * dist/ over loopback and stubs only the identity/list reads the shell needs
  * to mount — no sample project data, and no mutation.
  *
- * Skips (rather than fails) when Chromium is missing or nothing has been
- * built, matching the convention in
- * architecture/src/lib/browser/__tests__/browser-smoke.test.ts.
+ * A missing browser executable or a missing production build fails the suite.
+ * Playwright's managed Chromium is not required: launch goes through
+ * `resolveBrowserExecutable`.
  *
  * A STALE build is different, and is a hard failure rather than a skip. If
  * dist/ was produced from other sources, every assertion here would pass
@@ -37,6 +37,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import test, { after, before, describe } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright-core';
+import { resolveBrowserExecutable } from './browser-executable';
 import {
   collectBuildInputs,
   describeBuildFreshness,
@@ -62,7 +63,6 @@ function currentSourceHash(): string {
   })));
 }
 
-const CHROMIUM_AVAILABLE = existsSync(chromium.executablePath());
 const BUILD_PRESENT = existsSync(join(dist, 'index.html'));
 const SOURCE_HASH = currentSourceHash();
 const freshness = describeBuildFreshness({
@@ -71,11 +71,17 @@ const freshness = describeBuildFreshness({
   sourceHash: SOURCE_HASH,
 });
 
-// Absent build or no browser: honestly skippable. Stale build: never.
-const SKIP = !CHROMIUM_AVAILABLE || freshness.state === 'absent';
-const SKIP_REASON = !CHROMIUM_AVAILABLE
-  ? 'chromium is not installed'
-  : 'no production build in dist/ — run `npm run build` first';
+function requireFreshBuild(): void {
+  if (!BUILD_PRESENT || freshness.state === 'absent') {
+    assert.fail('no production build in dist/ — run `npm run build` first');
+  }
+  if (freshness.state !== 'fresh') {
+    assert.fail(
+      `dist/ is ${freshness.state}: ${freshness.reason}. `
+      + 'Run `npm run build` and re-run.',
+    );
+  }
+}
 
 const MIME: Record<string, string> = {
   '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
@@ -225,22 +231,10 @@ function serveDist(): Promise<TestServer> {
 // and it FAILS outright on a stale build, because serving dead bytes must
 // never be reported as a pass.
 test('the built bundle corresponds to the current sources', () => {
-  if (freshness.state === 'stale') {
-    assert.fail(
-      `dist/ is stale: ${freshness.reason}. `
-      + 'The browser matrix would otherwise pass against bytes that are no longer in the tree. '
-      + 'Run `npm run build` and re-run.',
-    );
-  }
-  if (freshness.state === 'absent') {
-    console.log(`  → shell runtime matrix SKIPPED: ${SKIP_REASON}`);
-    return;
-  }
-  if (!CHROMIUM_AVAILABLE) {
-    console.log(`  → shell runtime matrix SKIPPED: ${SKIP_REASON}`);
-    return;
-  }
-  assert.equal(freshness.state, 'fresh');
+  const executable = resolveBrowserExecutable();
+  assert.equal(executable.length > 0, true);
+  requireFreshBuild();
+  console.log(`  → shell runtime matrix launched via ${executable}`);
 });
 
 /**
@@ -251,7 +245,7 @@ test('the built bundle corresponds to the current sources', () => {
  * never went idle) and a shutdown that raced handlers still reading dist/
  * (surfacing as an ENOENT after the suite had already finished).
  */
-describe('test server lifecycle', { skip: !BUILD_PRESENT ? 'no build to serve' : false }, () => {
+describe('test server lifecycle', () => {
   test('the SSE endpoint stays open instead of closing and forcing reconnects', async () => {
     const { origin, shutdown } = await serveDist();
     try {
@@ -374,14 +368,20 @@ describe('test server lifecycle', { skip: !BUILD_PRESENT ? 'no build to serve' :
   });
 });
 
-describe('shell runtime', { skip: SKIP ? SKIP_REASON : false }, () => {
+describe('shell runtime', () => {
   let browser: Browser;
   let origin: string;
   let shutdown: () => Promise<void>;
 
   before(async () => {
+    const executable = resolveBrowserExecutable();
+    requireFreshBuild();
     ({ origin, shutdown } = await serveDist());
-    browser = await chromium.launch();
+    console.log(`  → shell runtime matrix launched via ${executable}`);
+    browser = await chromium.launch({
+      executablePath: executable,
+      args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    });
   });
 
   after(async () => {
