@@ -69,7 +69,11 @@ export function pgBinDir(options: {
     'C:/Program Files/PostgreSQL/18/bin',
     'C:/Program Files/PostgreSQL/17/bin',
     'C:/Program Files/PostgreSQL/16/bin',
-    '/usr/lib/postgresql/16/bin',
+    // Debian/Ubuntu packages land in /usr/lib/postgresql/<major>/bin.
+    // Newest supported major wins. An explicit NOUS_PG_BIN never reaches this list.
+    ...(platform === 'linux'
+      ? ['18', '17', '16'].map((version) => `/usr/lib/postgresql/${version}/bin`)
+      : ['/usr/lib/postgresql/16/bin']),
     '/usr/local/bin',
   ];
   for (const dir of candidates) {

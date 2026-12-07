@@ -69,6 +69,56 @@ test('preserves the existing Linux installation location', () => {
   assert.equal(pgBinDir({ platform: 'linux', override: '', isExecutable: installed([dir]) }), dir);
 });
 
+for (const version of ['18', '17', '16']) {
+  test(`discovers Linux PostgreSQL ${version} under /usr/lib/postgresql without an override`, () => {
+    const dir = `/usr/lib/postgresql/${version}/bin`;
+    assert.equal(pgBinDir({ platform: 'linux', override: '', isExecutable: installed([dir]) }), dir);
+  });
+}
+
+test('prefers the newest Linux PostgreSQL under /usr/lib/postgresql', () => {
+  const newest = '/usr/lib/postgresql/18/bin';
+  const older = ['/usr/lib/postgresql/17/bin', '/usr/lib/postgresql/16/bin'];
+  assert.equal(pgBinDir({
+    platform: 'linux', override: '', isExecutable: installed([newest, ...older]),
+  }), newest);
+  assert.equal(pgBinDir({
+    platform: 'linux', override: '', isExecutable: installed(older),
+  }), older[0]);
+});
+
+test('skips an incomplete Linux PostgreSQL install and selects the next complete one', () => {
+  const incomplete = '/usr/lib/postgresql/18/bin';
+  const complete = '/usr/lib/postgresql/17/bin';
+  const present = installed([incomplete, complete, '/usr/local/bin']);
+  assert.equal(pgBinDir({
+    platform: 'linux', override: '',
+    isExecutable: (path) => path !== join(incomplete, 'postgres') && present(path),
+  }), complete);
+});
+
+test('explicit NOUS_PG_BIN wins over a newer Linux installation', () => {
+  const override = '/opt/pinned/postgresql/bin';
+  const newer = '/usr/lib/postgresql/18/bin';
+  assert.equal(pgBinDir({
+    platform: 'linux', override, isExecutable: installed([override, newer]),
+  }), override);
+});
+
+test('an incomplete NOUS_PG_BIN fails closed on Linux instead of falling through', () => {
+  assert.throws(() => pgBinDir({
+    platform: 'linux',
+    override: '/opt/incomplete/bin',
+    isExecutable: installed(['/usr/lib/postgresql/17/bin']),
+  }), /NOUS_PG_BIN.*initdb.*pg_ctl.*createdb.*postgres/);
+});
+
+test('falls through to /usr/local/bin on Linux when versioned installs are absent', () => {
+  assert.equal(pgBinDir({
+    platform: 'linux', override: '', isExecutable: installed(['/usr/local/bin']),
+  }), '/usr/local/bin');
+});
+
 test('missing binaries report the manual override and macOS installation hint', () => {
   assert.throws(() => pgBinDir({ platform: 'darwin', override: '', isExecutable: () => false }),
     /NOUS_PG_BIN.*initdb.*pg_ctl.*createdb.*postgres.*brew install postgresql@18/);
