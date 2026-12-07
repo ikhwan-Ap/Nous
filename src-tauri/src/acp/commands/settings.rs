@@ -24,6 +24,7 @@ use crate::settings_store::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -186,7 +187,7 @@ pub fn settings_get_impl(
     project_id: Option<&str>,
 ) -> Result<SettingsViewDto, Refusal> {
     let global = runtime.settings_store().load().map_err(map_settings_error)?;
-    let readiness = runtime.harness_readiness_map(&global);
+    let readiness = runtime.harness_readiness_map_for_project(&global, project_id);
     runtime
         .settings_store()
         .view(project_id, &readiness, |k| std::env::var(k).ok())
@@ -198,16 +199,24 @@ pub fn settings_update_impl(
     patch: SettingsUpdateInput,
 ) -> Result<SettingsViewDto, Refusal> {
     let project_id = patch.project_id.clone();
+    let bound_project = runtime.bound_project_id();
     let prev_global = runtime.settings_store().load().unwrap_or_default();
     let prev_policy = runtime.permission_policy();
-    let prev_auto_fb = prev_global.fallback.auto_fallback_enabled;
+    let empty_readiness = BTreeMap::new();
+    let prev_runtime_effective = resolve_effective_settings(
+        &prev_global,
+        bound_project.as_deref(),
+        &empty_readiness,
+        |k| std::env::var(k).ok(),
+    );
+    let prev_auto_fb = prev_runtime_effective.fallback.auto_fallback_enabled;
 
     let updated_global = runtime
         .settings_store()
         .apply_update(patch)
         .map_err(map_settings_error)?;
 
-    let readiness = runtime.harness_readiness_map(&updated_global);
+    let readiness = runtime.harness_readiness_map_for_project(&updated_global, project_id.as_deref());
     let effective = resolve_effective_settings(
         &updated_global,
         project_id.as_deref(),
@@ -215,28 +224,46 @@ pub fn settings_update_impl(
         |k| std::env::var(k).ok(),
     );
 
-    let next_policy = effective.permissions.to_permission_policy();
-    if next_policy != prev_policy {
-        runtime.update_permission_policy(
-            next_policy.auto_allow_workspace,
-            next_policy.ask_pathless_commands,
-            Some(next_policy.ask_all_writes),
-        );
-    }
+    let applies_to_runtime =
+        project_id.is_none() || project_id.as_deref() == bound_project.as_deref();
+    if applies_to_runtime {
+        let bound_effective_owned;
+        let runtime_effective = if project_id.as_deref() == bound_project.as_deref() {
+            &effective
+        } else {
+            bound_effective_owned = resolve_effective_settings(
+                &updated_global,
+                bound_project.as_deref(),
+                &empty_readiness,
+                |k| std::env::var(k).ok(),
+            );
+            &bound_effective_owned
+        };
 
-    if updated_global.fallback.auto_fallback_enabled != prev_auto_fb {
-        let harness = runtime.active_harness_name();
-        runtime.record(
-            "acp.policy",
-            "permission_policy_changed",
-            json!({
-                "label": "Auto fallback policy changed",
-                "harness": harness,
-                "decision": if updated_global.fallback.auto_fallback_enabled { "allowed" } else { "denied" },
-                "reasonCode": "auto_fallback_changed",
-                "status": "active",
-            }),
-        );
+        let next_policy = runtime_effective.permissions.to_permission_policy();
+        if next_policy != prev_policy {
+            runtime.update_permission_policy(
+                next_policy.auto_allow_workspace,
+                next_policy.ask_pathless_commands,
+                Some(next_policy.ask_all_writes),
+            );
+        }
+
+        let next_auto_fb = runtime_effective.fallback.auto_fallback_enabled;
+        if next_auto_fb != prev_auto_fb {
+            let harness = runtime.active_harness_name();
+            runtime.record(
+                "acp.policy",
+                "permission_policy_changed",
+                json!({
+                    "label": "Auto fallback policy changed",
+                    "harness": harness,
+                    "decision": if next_auto_fb { "allowed" } else { "denied" },
+                    "reasonCode": "auto_fallback_changed",
+                    "status": "active",
+                }),
+            );
+        }
     }
 
     let project_override = project_id
@@ -254,8 +281,16 @@ pub fn provider_status_impl(
     runtime: &AcpRuntime,
     project_id: Option<&str>,
 ) -> Result<Vec<ProviderStatusDto>, Refusal> {
-    let view = settings_get_impl(runtime, project_id)?;
-    let readiness = runtime.harness_readiness_map(&view.global);
+    let global = runtime.settings_store().load().map_err(map_settings_error)?;
+    let entries = runtime.harness_readiness_entries(&global, project_id);
+    let readiness: BTreeMap<String, Option<bool>> = entries
+        .iter()
+        .map(|(k, v)| (k.clone(), v.signed_in))
+        .collect();
+    let view = runtime
+        .settings_store()
+        .view(project_id, &readiness, |k| std::env::var(k).ok())
+        .map_err(map_settings_error)?;
     let mut rows = Vec::with_capacity(PROVIDER_IDS.len());
 
     for id in PROVIDER_IDS {
@@ -265,19 +300,20 @@ pub fn provider_status_impl(
             .get(*id)
             .cloned()
             .unwrap_or_else(|| ProviderSettings::default_for(id));
-        let (installed, signed_in) = if *id == "jev" {
+        let (installed, signed_in, cli_signed_in) = if *id == "jev" {
             let custom = p_settings.binary_path.trim();
             let has_node = custom.is_empty() || Path::new(custom).is_file();
-            (has_node, None)
+            (has_node, None, None)
         } else {
             let bin = runtime.resolve_provider_binary(id, Some(&p_settings));
-            (bin.is_some(), readiness.get(*id).copied().flatten())
+            let entry = entries.get(*id).copied().unwrap_or_default();
+            (bin.is_some(), entry.signed_in, entry.cli_signed_in)
         };
         let cred = resolve_provider_credential(
             id,
             &p_settings,
             view.effective.use_os_keychain,
-            signed_in,
+            cli_signed_in,
             runtime.keychain().as_ref(),
             |k| std::env::var(k).ok(),
         );
@@ -340,7 +376,8 @@ pub fn secret_set_impl(
         .settings_store()
         .set_keychain_configured(trimmed_provider, true)
         .map_err(map_settings_error)?;
-    let all = provider_status_impl(runtime, None)?;
+    let bound_project = runtime.bound_project_id();
+    let all = provider_status_impl(runtime, bound_project.as_deref())?;
     all.into_iter()
         .find(|row| row.provider == trimmed_provider)
         .ok_or(Refusal::InvalidRequest)
@@ -362,7 +399,8 @@ pub fn secret_delete_impl(
         .settings_store()
         .set_keychain_configured(trimmed_provider, false)
         .map_err(map_settings_error)?;
-    let all = provider_status_impl(runtime, None)?;
+    let bound_project = runtime.bound_project_id();
+    let all = provider_status_impl(runtime, bound_project.as_deref())?;
     all.into_iter()
         .find(|row| row.provider == trimmed_provider)
         .ok_or(Refusal::InvalidRequest)

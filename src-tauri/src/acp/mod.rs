@@ -26,8 +26,8 @@ use crate::keychain::KeychainBackend;
 #[cfg(not(test))]
 use crate::keychain::OsKeychain;
 use crate::settings_store::{
-    resolve_effective_settings, GlobalSettings, ProviderSettings, SettingsStore,
-    HELD_FALLBACK_HARNESSES, MAX_FALLBACK_HOPS,
+    is_valid_project_id, resolve_effective_settings, GlobalSettings, ProviderSettings,
+    SettingsStore, HELD_FALLBACK_HARNESSES, MAX_FALLBACK_HOPS,
 };
 use context_bridge::{
     fetch_first_prompt_k5_context, is_k5_context_echo, ContextStatusDto, K5_START_CONTEXT_TIMEOUT,
@@ -384,6 +384,16 @@ pub(in crate::acp) struct Shared {
     pub(in crate::acp) signed_in_overrides_for_test: Mutex<HashMap<String, Option<bool>>>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HarnessReadinessEntry {
+    /// Native CLI login state from `driver.check_signed_in` (or test override),
+    /// tracked independently from env/keychain credentials.
+    pub cli_signed_in: Option<bool>,
+    /// Composite readiness: ready via native CLI login, configured env/keychain
+    /// credential + installed binary, or active ready session.
+    pub signed_in: Option<bool>,
+}
+
 pub(in crate::acp) struct Meta {
     pub(in crate::acp) harness: String,
     pub(in crate::acp) model: String,
@@ -392,6 +402,7 @@ pub(in crate::acp) struct Meta {
     pub(in crate::acp) reason: Option<String>,
     pub(in crate::acp) session_token: String,
     pub(in crate::acp) cwd: PathBuf,
+    pub(in crate::acp) project_id: Option<String>,
 }
 
 pub struct AcpRuntime {
@@ -430,9 +441,7 @@ pub(in crate::acp) fn reap_child(child: &mut Option<Child>, deadline: Duration) 
     }
 }
 
-#[cfg_attr(test, allow(dead_code))]
-fn resolve_binary(names: &[&str]) -> Option<PathBuf> {
-    let path = std::env::var("PATH").unwrap_or_default();
+fn resolve_binary_in_path(names: &[&str], path: &str) -> Option<PathBuf> {
     let separator = if cfg!(windows) { ';' } else { ':' };
     for dir in path.split(separator).take(128) {
         if dir.is_empty() {
@@ -452,6 +461,25 @@ fn resolve_binary(names: &[&str]) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn initial_bound_project_id() -> Option<String> {
+    #[cfg(test)]
+    {
+        None
+    }
+    #[cfg(not(test))]
+    {
+        for key in ["NOUS_PROJECT_ID", "NOUS_PROJECT"] {
+            if let Ok(raw) = std::env::var(key) {
+                let trimmed = raw.trim();
+                if is_valid_project_id(trimmed) {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+        None
+    }
 }
 
 fn harness_cwd() -> PathBuf {
@@ -660,9 +688,20 @@ impl AcpRuntime {
         keychain: Arc<dyn KeychainBackend>,
     ) -> Arc<Self> {
         let harness = initial_kind();
+        let initial_project_id = initial_bound_project_id();
         let startup_policy = settings_store
             .load()
-            .map(|settings| settings.permissions.to_permission_policy())
+            .map(|settings| {
+                let empty_readiness = BTreeMap::new();
+                resolve_effective_settings(
+                    &settings,
+                    initial_project_id.as_deref(),
+                    &empty_readiness,
+                    |k| std::env::var(k).ok(),
+                )
+                .permissions
+                .to_permission_policy()
+            })
             .unwrap_or_default();
         Arc::new(Self {
             shared: Shared {
@@ -681,6 +720,7 @@ impl AcpRuntime {
                     reason: None,
                     session_token: String::new(),
                     cwd: harness_cwd(),
+                    project_id: initial_project_id,
                 }),
                 app: Mutex::new(None),
                 permission_policy: Mutex::new(startup_policy),
@@ -732,6 +772,36 @@ impl AcpRuntime {
 
     pub fn active_harness_name(&self) -> String {
         self.shared.meta.lock().expect("acp meta").harness.clone()
+    }
+
+    pub fn bound_project_id(&self) -> Option<String> {
+        self.shared
+            .meta
+            .lock()
+            .expect("acp meta")
+            .project_id
+            .clone()
+    }
+
+    pub fn bind_project_id(&self, project_id: Option<String>) {
+        let clean = project_id.and_then(|raw| {
+            let trimmed = raw.trim().to_string();
+            is_valid_project_id(&trimmed).then_some(trimmed)
+        });
+        {
+            let mut meta = self.shared.meta.lock().expect("acp meta");
+            meta.project_id = clean.clone();
+        }
+        if let Ok(global) = self.shared.settings_store.load() {
+            let empty_readiness = BTreeMap::new();
+            let effective = resolve_effective_settings(
+                &global,
+                clean.as_deref(),
+                &empty_readiness,
+                |k| std::env::var(k).ok(),
+            );
+            self.set_permission_policy(effective.permissions.to_permission_policy());
+        }
     }
 
     pub fn workspace_cwd(&self) -> PathBuf {
@@ -803,10 +873,15 @@ impl AcpRuntime {
     }
 
     pub(in crate::acp) fn harness_policy_for(&self, harness_kind: &str) -> HarnessPolicy {
+        let bound_project = self.bound_project_id();
         let global = self.shared.settings_store.load().unwrap_or_default();
         let empty_readiness = BTreeMap::new();
-        let effective =
-            resolve_effective_settings(&global, None, &empty_readiness, |k| std::env::var(k).ok());
+        let effective = resolve_effective_settings(
+            &global,
+            bound_project.as_deref(),
+            &empty_readiness,
+            |k| std::env::var(k).ok(),
+        );
         let auth_mode = effective
             .providers
             .get(harness_kind)
@@ -831,68 +906,109 @@ impl AcpRuntime {
         .unwrap_or_else(|_| raw.to_vec())
     }
 
-    pub(in crate::acp) fn resolve_provider_binary(
+    pub(in crate::acp) fn resolve_provider_binary_with_path(
         &self,
         kind: &str,
         settings: Option<&ProviderSettings>,
+        search_path: Option<&str>,
     ) -> Option<PathBuf> {
         if let Some(cfg) = settings {
             let custom = cfg.binary_path.trim();
             if !custom.is_empty() {
                 let candidate = PathBuf::from(custom);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
+                return candidate.is_file().then_some(candidate);
             }
+        }
+        let Some(path_str) = search_path else {
+            let _ = self.with_driver(kind, |driver| driver.binary_names());
+            return None;
+        };
+        self.with_driver(kind, |driver| {
+            resolve_binary_in_path(driver.binary_names(), path_str)
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub(in crate::acp) fn resolve_provider_binary(
+        &self,
+        kind: &str,
+        settings: Option<&ProviderSettings>,
+    ) -> Option<PathBuf> {
+        #[cfg(test)]
+        {
+            self.resolve_provider_binary_with_path(kind, settings, None)
+        }
+        #[cfg(not(test))]
+        {
+            let path = std::env::var("PATH").unwrap_or_default();
+            self.resolve_provider_binary_with_path(kind, settings, Some(&path))
+        }
+    }
+
+    pub(in crate::acp) fn probe_native_cli_signed_in(
+        &self,
+        kind: &str,
+        binary: Option<&Path>,
+    ) -> Option<bool> {
+        #[cfg(test)]
+        {
+            if let Some(overridden) = self
+                .shared
+                .signed_in_overrides_for_test
+                .lock()
+                .expect("acp signed_in_overrides_for_test")
+                .get(kind)
+                .copied()
+            {
+                return overridden;
+            }
+        }
+        if HELD_FALLBACK_HARNESSES.contains(&kind) {
+            return None;
         }
         #[cfg(test)]
         {
-            let _ = self.with_driver(kind, |driver| driver.binary_names());
+            let _ = binary;
             None
         }
         #[cfg(not(test))]
         {
-            self.with_driver(kind, |driver| resolve_binary(driver.binary_names()))
-                .ok()
-                .flatten()
+            binary.and_then(|path| {
+                self.with_driver(kind, |d| d.check_signed_in(path))
+                    .ok()
+                    .flatten()
+            })
         }
     }
 
-    pub fn harness_readiness_map(&self, global: &GlobalSettings) -> BTreeMap<String, Option<bool>> {
+    pub fn harness_readiness_entries(
+        &self,
+        global: &GlobalSettings,
+        project_id: Option<&str>,
+    ) -> BTreeMap<String, HarnessReadinessEntry> {
         let (active, ready, reason) = {
             let meta = self.shared.meta.lock().expect("acp meta");
             (meta.harness.clone(), meta.ready, meta.reason.clone())
         };
         let empty_map = BTreeMap::new();
-        let prelim = resolve_effective_settings(global, None, &empty_map, |k| std::env::var(k).ok());
+        let prelim =
+            resolve_effective_settings(global, project_id, &empty_map, |k| std::env::var(k).ok());
         let mut out = BTreeMap::new();
         for driver in ALL_HARNESSES {
             let kind = driver.kind();
-            #[cfg(test)]
-            {
-                if let Some(overridden) = self
-                    .shared
-                    .signed_in_overrides_for_test
-                    .lock()
-                    .expect("acp signed_in_overrides_for_test")
-                    .get(kind)
-                    .copied()
-                {
-                    out.insert(kind.to_string(), overridden);
-                    continue;
-                }
-            }
             let p_settings = prelim
                 .providers
                 .get(kind)
                 .cloned()
                 .unwrap_or_else(|| ProviderSettings::default_for(kind));
             let binary = self.resolve_provider_binary(kind, Some(&p_settings));
+            let cli_signed_in = self.probe_native_cli_signed_in(kind, binary.as_deref());
             let cred = resolve_provider_credential(
                 kind,
                 &p_settings,
                 prelim.use_os_keychain,
-                None,
+                cli_signed_in,
                 self.shared.keychain.as_ref(),
                 |k| std::env::var(k).ok(),
             );
@@ -901,25 +1017,34 @@ impl AcpRuntime {
                 Some(true)
             } else if active == kind && reason.as_deref() == Some("auth_required") {
                 Some(false)
-            } else if HELD_FALLBACK_HARNESSES.contains(&kind) {
-                None
             } else {
-                #[cfg(test)]
-                {
-                    None
-                }
-                #[cfg(not(test))]
-                {
-                    binary.as_deref().and_then(|path| {
-                        self.with_driver(kind, |d| d.check_signed_in(path))
-                            .ok()
-                            .flatten()
-                    })
-                }
+                cli_signed_in
             };
-            out.insert(kind.to_string(), signed_in);
+            out.insert(
+                kind.to_string(),
+                HarnessReadinessEntry {
+                    cli_signed_in,
+                    signed_in,
+                },
+            );
         }
         out
+    }
+
+    pub fn harness_readiness_map_for_project(
+        &self,
+        global: &GlobalSettings,
+        project_id: Option<&str>,
+    ) -> BTreeMap<String, Option<bool>> {
+        self.harness_readiness_entries(global, project_id)
+            .into_iter()
+            .map(|(k, v)| (k, v.signed_in))
+            .collect()
+    }
+
+    pub fn harness_readiness_map(&self, global: &GlobalSettings) -> BTreeMap<String, Option<bool>> {
+        let bound = self.bound_project_id();
+        self.harness_readiness_map_for_project(global, bound.as_deref())
     }
 
     pub(in crate::acp) fn persist_thread_index_row(&self, execution_id: &str) {
@@ -1098,8 +1223,16 @@ impl AcpRuntime {
         if self.with_driver(&kind, |_| ()).is_err() {
             return AcpReply::failure("harness_unsupported");
         }
+        let bound_project = self.bound_project_id();
         let global = self.shared.settings_store.load().unwrap_or_default();
-        let p_settings = global.providers.get(&kind);
+        let empty_readiness = BTreeMap::new();
+        let effective = resolve_effective_settings(
+            &global,
+            bound_project.as_deref(),
+            &empty_readiness,
+            |k| std::env::var(k).ok(),
+        );
+        let p_settings = effective.providers.get(&kind);
         if self.resolve_provider_binary(&kind, p_settings).is_none() {
             return AcpReply::failure("harness_missing");
         }
@@ -1196,6 +1329,15 @@ impl AcpRuntime {
             .to_string();
         if !usable_id(&execution_id) {
             return AcpReply::failure("authority_unavailable");
+        }
+        if let Some(admitted_project_id) = parsed
+            .get("projectId")
+            .or_else(|| parsed.pointer("/identity/projectId"))
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|id| is_valid_project_id(id))
+        {
+            self.bind_project_id(Some(admitted_project_id.to_string()));
         }
         let (cwd, model, harness) = {
             let meta = self.shared.meta.lock().expect("acp meta");
@@ -1538,11 +1680,15 @@ impl AcpRuntime {
         user_text: &str,
         k5_block: Option<&str>,
     ) -> FallbackAttemptOutcome {
+        let bound_project = self.bound_project_id();
         let global = self.shared.settings_store.load().unwrap_or_default();
-        let readiness = self.harness_readiness_map(&global);
-        let effective = resolve_effective_settings(&global, None, &readiness, |k| {
-            std::env::var(k).ok()
-        });
+        let readiness = self.harness_readiness_map_for_project(&global, bound_project.as_deref());
+        let effective = resolve_effective_settings(
+            &global,
+            bound_project.as_deref(),
+            &readiness,
+            |k| std::env::var(k).ok(),
+        );
         if !effective.fallback.auto_fallback_enabled || MAX_FALLBACK_HOPS == 0 {
             return FallbackAttemptOutcome::NotEligible;
         }
@@ -2166,10 +2312,15 @@ impl AcpRuntime {
                 return Ok(());
             }
         }
+        let bound_project = self.bound_project_id();
         let global = self.shared.settings_store.load().unwrap_or_default();
         let empty_readiness = BTreeMap::new();
-        let effective_settings =
-            resolve_effective_settings(&global, None, &empty_readiness, |k| std::env::var(k).ok());
+        let effective_settings = resolve_effective_settings(
+            &global,
+            bound_project.as_deref(),
+            &empty_readiness,
+            |k| std::env::var(k).ok(),
+        );
         let p_settings = effective_settings
             .providers
             .get(&kind)
@@ -2185,13 +2336,14 @@ impl AcpRuntime {
         } else {
             cwd
         };
+        let cli_signed_in = self.probe_native_cli_signed_in(&kind, Some(&binary));
         let (spawn_spec, effective_cred) = build_harness_spawn_spec(
             &kind,
             &binary,
             &cwd,
             &p_settings,
             effective_settings.use_os_keychain,
-            None,
+            cli_signed_in,
             self.shared.keychain.as_ref(),
             |k| std::env::var(k).ok(),
         )?;
@@ -2304,13 +2456,20 @@ impl AcpRuntime {
     }
 
     pub fn catalog(self: &Arc<Self>) -> Vec<HarnessCard> {
+        let bound_project = self.bound_project_id();
         let global = self.shared.settings_store.load().unwrap_or_default();
-        let readiness = self.harness_readiness_map(&global);
+        let readiness = self.harness_readiness_map_for_project(&global, bound_project.as_deref());
+        let effective = resolve_effective_settings(
+            &global,
+            bound_project.as_deref(),
+            &readiness,
+            |k| std::env::var(k).ok(),
+        );
         ALL_HARNESSES
             .iter()
             .map(|driver| {
                 let kind = driver.kind();
-                let p_settings = global.providers.get(kind);
+                let p_settings = effective.providers.get(kind);
                 let binary = self.resolve_provider_binary(kind, p_settings);
                 let signed_in = readiness.get(kind).copied().flatten();
                 HarnessCard {
@@ -4522,6 +4681,7 @@ mod tests {
             reason: None,
             session_token: String::new(),
             cwd: dir.path().to_path_buf(),
+            project_id: None,
         };
         let out_line = json!({
             "jsonrpc": "2.0",
@@ -7359,5 +7519,323 @@ rl.on('line', (line) => {{
             after_del.api_key,
             crate::settings_store::SecretSetting::LiteralRef { configured: false }
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding1_logged_out_cli_with_keychain_secret_reports_keychain_across_status_set_diagnostics_and_ensure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let admission = spawn_wp12_admission_server(dir.path());
+        let mock_agy = write_mock_acp_harness_script(dir.path(), "mock-agy-f1", "agy_ok");
+        let mock_cursor = write_mock_acp_harness_script(dir.path(), "mock-cursor-f1", "cursor_ok");
+
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let mut initial = GlobalSettings::default();
+        // Keep default `authMode = cli_login` (`OQ-5`) while pointing to existing binaries.
+        assert_eq!(
+            initial.providers["agy"].auth_mode,
+            crate::settings_store::AuthMode::CliLogin
+        );
+        assert_eq!(
+            initial.providers["cursor-agent"].auth_mode,
+            crate::settings_store::AuthMode::CliLogin
+        );
+        initial.providers.get_mut("agy").unwrap().binary_path =
+            mock_agy.to_string_lossy().into_owned();
+        initial
+            .providers
+            .get_mut("cursor-agent")
+            .unwrap()
+            .binary_path = mock_cursor.to_string_lossy().into_owned();
+        store.save(&initial).unwrap();
+
+        let runtime = AcpRuntime::with_stores(
+            store,
+            ThreadIndexStore::new(dir.path().join("acp-thread-index.json")),
+            Arc::new(crate::keychain::InMemoryKeychain::new()),
+        );
+        {
+            let mut meta = runtime.shared.meta.lock().unwrap();
+            meta.harness = "agy".into();
+            meta.cwd = ws;
+        }
+        *runtime.shared.admission_endpoint_for_test.lock().unwrap() =
+            Some(admission.endpoint_file.clone());
+        {
+            // Simulate logged-out native CLIs (`None` for agy default probe, `Some(false)` for cursor-agent status).
+            let mut ov = runtime.shared.signed_in_overrides_for_test.lock().unwrap();
+            ov.insert("agy".into(), None);
+            ov.insert("cursor-agent".into(), Some(false));
+        }
+
+        // 1. `secret_set_impl` reports `ActiveSource::Keychain` (not `CliLogin`) while composite `signed_in` is `Some(true)`.
+        let set_agy = crate::acp::commands::settings::secret_set_impl(
+            &runtime,
+            "agy",
+            "AIzaFakeTestKey123456",
+        )
+        .expect("secret_set agy");
+        assert_eq!(set_agy.active_source, ActiveSource::Keychain);
+        assert_eq!(set_agy.signed_in, Some(true));
+
+        let set_cursor = crate::acp::commands::settings::secret_set_impl(
+            &runtime,
+            "cursor-agent",
+            "cur-fake-key-987654",
+        )
+        .expect("secret_set cursor-agent");
+        assert_eq!(set_cursor.active_source, ActiveSource::Keychain);
+        assert_eq!(set_cursor.signed_in, Some(true));
+
+        // 2. `provider_status_impl` agrees on `ActiveSource::Keychain` + `signed_in == Some(true)`.
+        let statuses =
+            crate::acp::commands::settings::provider_status_impl(&runtime, None).unwrap();
+        for id in ["agy", "cursor-agent"] {
+            let row = statuses.iter().find(|r| r.provider == id).unwrap();
+            assert_eq!(row.active_source, ActiveSource::Keychain, "{id} status");
+            assert_eq!(row.signed_in, Some(true), "{id} composite readiness");
+        }
+
+        // 3. `diagnostics_snapshot_impl` agrees on `ActiveSource::Keychain` + `signed_in == Some(true)`.
+        let diag =
+            crate::acp::commands::settings::diagnostics_snapshot_impl(&runtime, None).unwrap();
+        for id in ["agy", "cursor-agent"] {
+            let row = diag.providers.iter().find(|r| r.provider == id).unwrap();
+            assert_eq!(row.active_source, ActiveSource::Keychain, "{id} diagnostics");
+            assert_eq!(row.signed_in, Some(true), "{id} diagnostics readiness");
+        }
+
+        // 4. `AcpRuntime::open` (`ensure()`) agrees on `ActiveSource::Keychain` for both `agy` and `cursor-agent`.
+        let open_agy = runtime.open("sess.f1.agy");
+        assert!(open_agy.ok, "{open_agy:?}");
+        assert_eq!(
+            *runtime.shared.active_source.lock().unwrap(),
+            ActiveSource::Keychain
+        );
+        assert!(runtime
+            .shared
+            .recorded_for_test
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| ev["activity"] == "session_started"
+                && ev["harness"] == "agy"
+                && ev["activeSource"] == "keychain"));
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+
+        assert!(runtime.select("cursor-agent").ok);
+        let open_cur = runtime.open("sess.f1.cursor");
+        assert!(open_cur.ok, "{open_cur:?}");
+        assert_eq!(
+            *runtime.shared.active_source.lock().unwrap(),
+            ActiveSource::Keychain
+        );
+        assert!(runtime
+            .shared
+            .recorded_for_test
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| ev["activity"] == "session_started"
+                && ev["harness"] == "cursor-agent"
+                && ev["activeSource"] == "keychain"));
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding2_unrelated_project_patch_never_widens_live_policy_while_bound_project_overrides_take_effect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let admission = spawn_wp12_admission_server(dir.path());
+        let mock_cursor_fail =
+            write_mock_acp_harness_script(dir.path(), "mock-cursor-f2", "fail_always");
+        let mock_agy_ok = write_mock_acp_harness_script(dir.path(), "mock-agy-f2", "agy_ok");
+
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let mut initial = GlobalSettings::default();
+        initial.permissions.workspace_auto_allow = false;
+        initial.providers.get_mut("agy").unwrap().binary_path =
+            mock_agy_ok.to_string_lossy().into_owned();
+        store.save(&initial).unwrap();
+
+        let runtime = AcpRuntime::with_stores(
+            store,
+            ThreadIndexStore::new(dir.path().join("acp-thread-index.json")),
+            Arc::new(crate::keychain::InMemoryKeychain::new()),
+        );
+        {
+            let mut meta = runtime.shared.meta.lock().unwrap();
+            meta.harness = "cursor-agent".into();
+            meta.cwd = ws;
+        }
+        *runtime.shared.admission_endpoint_for_test.lock().unwrap() =
+            Some(admission.endpoint_file.clone());
+        {
+            let mut ov = runtime.shared.signed_in_overrides_for_test.lock().unwrap();
+            ov.insert("cursor-agent".into(), Some(true));
+            ov.insert("agy".into(), Some(true));
+        }
+        assert_eq!(runtime.bound_project_id(), None);
+        assert!(!runtime.permission_policy().auto_allow_workspace);
+
+        // 1. Review repro: permissive override on unrelated `"other-proj"` MUST NOT widen live runtime policy
+        // or emit live `permission_policy_changed` / `auto_fallback_changed` facts!
+        let other_view = crate::acp::commands::settings::settings_update_impl(
+            &runtime,
+            crate::settings_store::SettingsUpdateInput {
+                project_id: Some("other-proj".into()),
+                permissions: Some(crate::settings_store::PermissionSettingsPatch {
+                    workspace_auto_allow: Some(true),
+                    ..Default::default()
+                }),
+                fallback: Some(crate::settings_store::FallbackSettingsPatch {
+                    auto_fallback_enabled: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("other-proj update");
+        assert!(other_view.effective.permissions.workspace_auto_allow);
+        assert!(
+            !runtime.permission_policy().auto_allow_workspace,
+            "unrelated project override must never widen live PermissionPolicy"
+        );
+        assert!(runtime.shared.recorded_for_test.lock().unwrap().is_empty());
+
+        // 2. Bind runtime to `"bound-proj"`; `"other-proj"` remains isolated, while `"bound-proj"` overrides
+        // drive live PermissionPolicy, effective `auto_fallback_changed`, `harness_policy_for`, `ensure`, and `try_auto_fallback_turn`.
+        runtime.bind_project_id(Some("bound-proj".into()));
+        assert_eq!(runtime.bound_project_id().as_deref(), Some("bound-proj"));
+        assert!(!runtime.permission_policy().auto_allow_workspace);
+
+        let mut bound_providers = BTreeMap::new();
+        bound_providers.insert(
+            "cursor-agent".to_string(),
+            crate::settings_store::ProviderSettingsPatch {
+                binary_path: Some(mock_cursor_fail.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        );
+        let bound_view = crate::acp::commands::settings::settings_update_impl(
+            &runtime,
+            crate::settings_store::SettingsUpdateInput {
+                project_id: Some("bound-proj".into()),
+                hide_third_party_agy_models: Some(true),
+                providers: bound_providers,
+                permissions: Some(crate::settings_store::PermissionSettingsPatch {
+                    workspace_auto_allow: Some(true),
+                    ..Default::default()
+                }),
+                fallback: Some(crate::settings_store::FallbackSettingsPatch {
+                    auto_fallback_enabled: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("bound-proj update");
+        assert!(bound_view.global.fallback.auto_fallback_enabled); // Global stayed true
+        assert!(!bound_view.effective.fallback.auto_fallback_enabled); // Effective became false
+        assert!(runtime.permission_policy().auto_allow_workspace);
+        assert!(runtime.harness_policy_for("agy").hide_third_party_agy_models);
+        assert!(runtime
+            .shared
+            .recorded_for_test
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ev| ev["activity"] == "permission_policy_changed"
+                && ev["reasonCode"] == "auto_fallback_changed"
+                && ev["decision"] == "denied"));
+
+        // `ensure()` uses `"bound-proj"`'s `cursor-agent` `binary_path`, and `try_auto_fallback_turn`
+        // honors `"bound-proj"`'s `auto_fallback_enabled == false` (emitting zero `fallback_replay_pending`).
+        let opened = runtime.open("sess.f2.bound");
+        assert!(opened.ok, "{opened:?}");
+        let eid = opened.execution_id.unwrap();
+        runtime.shared.emitted_for_test.lock().unwrap().clear();
+        let turn = runtime.prompt(&eid, "project-scoped fallback off");
+        assert!(!turn.ok);
+        assert!(!runtime
+            .shared
+            .emitted_for_test
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "fallback_replay_pending"));
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn finding3_non_empty_invalid_binary_path_returns_none_without_path_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&path_dir).unwrap();
+        let path_agy = if cfg!(windows) {
+            path_dir.join("agy.exe")
+        } else {
+            path_dir.join("agy")
+        };
+        std::fs::write(&path_agy, b"#!/bin/sh\nexit 0\n").unwrap();
+        let search_path = path_dir.to_string_lossy().into_owned();
+
+        let store = SettingsStore::new(dir.path().join("settings.json"));
+        let runtime = AcpRuntime::with_stores(
+            store,
+            ThreadIndexStore::new(dir.path().join("acp-thread-index.json")),
+            Arc::new(crate::keychain::InMemoryKeychain::new()),
+        );
+
+        // Empty `binary_path` resolves from `PATH`.
+        let default_agy = ProviderSettings::default_for("agy");
+        assert_eq!(
+            runtime.resolve_provider_binary_with_path("agy", Some(&default_agy), Some(&search_path)),
+            Some(path_agy)
+        );
+
+        // Non-empty `binary_path` pointing to a missing file MUST return `None` (no `PATH` fallback),
+        // matching `build_harness_spawn_spec` / `ensure()` failing closed with `harness_missing`.
+        let missing = dir
+            .path()
+            .join("nonexistent-agy")
+            .to_string_lossy()
+            .into_owned();
+        let mut bad_agy = ProviderSettings::default_for("agy");
+        bad_agy.binary_path = missing.clone();
+        assert_eq!(
+            runtime.resolve_provider_binary_with_path("agy", Some(&bad_agy), Some(&search_path)),
+            None
+        );
+
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            "agy".to_string(),
+            crate::settings_store::ProviderSettingsPatch {
+                binary_path: Some(missing),
+                ..Default::default()
+            },
+        );
+        crate::acp::commands::settings::settings_update_impl(
+            &runtime,
+            crate::settings_store::SettingsUpdateInput {
+                providers,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let statuses =
+            crate::acp::commands::settings::provider_status_impl(&runtime, None).unwrap();
+        let agy_status = statuses.iter().find(|r| r.provider == "agy").unwrap();
+        assert!(!agy_status.installed);
+        assert!(!agy_status.fallback_eligible);
+
+        assert!(runtime.select("agy").ok);
+        assert_eq!(runtime.ensure().unwrap_err(), "harness_missing");
     }
 }
