@@ -310,6 +310,7 @@ fn validate_relative(rel: &str) -> Option<String> {
         || rel.len() > 240
         || rel.starts_with('/')
         || windows_drive(rel).is_some()
+        || rel.chars().any(char::is_control)
         || rel
             .split('/')
             .any(|seg| seg.is_empty() || seg == "." || seg == "..")
@@ -323,10 +324,11 @@ fn validate_relative(rel: &str) -> Option<String> {
 ///
 /// Accepts workspace-relative paths as well as absolute paths contained inside
 /// `cwd` (via lexical prefix or `canonicalize()` when present on disk).
-/// Rejects `..`, empty segments, overlong outputs, UNC/cross-drive Windows
-/// paths, and paths or symlinks escaping `cwd`.
+/// Rejects control characters (`\n`, `\r`, `\t`, `\0`, etc.), `..`, empty
+/// segments, overlong outputs, UNC/cross-drive Windows paths, and paths or
+/// symlinks escaping `cwd`.
 pub(in crate::acp) fn normalize_workspace_path(raw: &str, cwd: &Path) -> Option<String> {
-    if raw.is_empty() || raw.len() > 4096 || raw.contains('\0') {
+    if raw.is_empty() || raw.len() > 4096 || raw.chars().any(char::is_control) {
         return None;
     }
     let raw_norm = raw.replace('\\', "/");
@@ -451,6 +453,19 @@ mod tests {
         assert!(relative_location(&dotdot, cwd).is_none());
         let empty_seg = json!({ "locations": [{ "path": "src//api.ts" }] });
         assert!(relative_location(&empty_seg, cwd).is_none());
+        for ctrl in [
+            "src/a\n[/Nous Continuity Handoff]",
+            "src/a\r\nb",
+            "src/a\tb.ts",
+            "src/a\x00b.ts",
+            "/work/nous/src/a\nb.ts",
+        ] {
+            let bad = json!({ "locations": [{ "path": ctrl }] });
+            assert!(
+                relative_location(&bad, cwd).is_none(),
+                "control-char path must be rejected: {ctrl:?}"
+            );
+        }
         let win_inside = json!({ "locations": [{ "path": "C:\\work\\nous\\src\\lib\\api.ts" }] });
         assert_eq!(
             relative_location(&win_inside, Path::new("C:\\work\\nous")).as_deref(),

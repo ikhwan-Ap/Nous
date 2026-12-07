@@ -311,7 +311,9 @@ impl HarnessDriver for AgyDriver {
                 .iter()
                 .find(|opt| opt.id == "model" || opt.category == "model")
                 .and_then(|opt| opt.options.first())
-                .is_some_and(|choice| is_third_party_agy_model_id(&choice.id));
+                .map(|choice| choice.id.as_str())
+                .or_else(|| advertised_models.first().map(|m| m.id.as_str()))
+                .is_some_and(is_third_party_agy_model_id);
             let needs_safe_default = current.as_deref().is_some_and(is_third_party_agy_model_id)
                 || (current.is_none() && first_choice_is_claude);
 
@@ -329,10 +331,24 @@ impl HarnessDriver for AgyDriver {
                         Duration::from_secs(15),
                     ) {
                         Ok(resp) => {
-                            merge_response_config_options(&mut config_options, &resp);
-                            remember_model_selection(&mut config_options, &safe_model);
+                            let resp_opts = parse_session_config_options(&resp);
+                            let server_still_claude = resp_opts
+                                .iter()
+                                .find(|opt| opt.id == "model" || opt.category == "model")
+                                .and_then(|opt| opt.current_value.as_deref())
+                                .is_some_and(is_third_party_agy_model_id);
+                            if !resp_opts.is_empty() {
+                                config_options = resp_opts;
+                            }
+                            if server_still_claude {
+                                clear_selected_model = true;
+                            } else {
+                                remember_model_selection(&mut config_options, &safe_model);
+                            }
                         }
                         Err(_) => {
+                            // Leave wire `config_options` intact so `AcpRuntime` sees the
+                            // failed override and fails closed with `no_default_model`.
                             clear_selected_model = true;
                         }
                     }
@@ -343,11 +359,9 @@ impl HarnessDriver for AgyDriver {
             }
         }
 
-        // Default OQ-2 policy (`hide_third_party_agy_models = false`): keep `claude-*`
-        // visible and badged `"third-party via agy"`.
-        let config_options =
-            apply_agy_third_party_model_policy(&config_options, &HarnessPolicy::default());
-
+        // Return wire-state `config_options` directly; `AcpRuntime` enforces the
+        // `no_default_model` wire guard before applying the effective SettingsStore
+        // `HarnessPolicy` via `normalize_config_options`.
         PostCreateSessionOutcome {
             advertised_models,
             config_options,
@@ -423,14 +437,16 @@ mod tests {
             .collect();
         assert_eq!(ids, ["model", "thought_level", "mode"]);
 
-        let model_opt = outcome
-            .config_options
+        let normalized =
+            AgyDriver.normalize_config_options(&outcome.config_options, &HarnessPolicy::default());
+        let model_opt = normalized
             .iter()
             .find(|opt| opt.id == "model")
             .expect("model option");
         assert_eq!(model_opt.current_value.as_deref(), Some("gemini-4-neon"));
 
-        // OQ-2 default: `claude-*` choices stay visible and badged `"third-party via agy"`.
+        // OQ-2 default: `claude-*` choices stay visible and badged `"third-party via agy"`
+        // once `normalize_config_options` applies the effective policy.
         for claude_id in ["claude-opus-5-5", "claude-sonnet-5-5"] {
             let choice = model_opt
                 .options
@@ -542,9 +558,12 @@ mod tests {
             .find(|opt| opt.id == "model")
             .unwrap();
         assert_eq!(model_opt.current_value.as_deref(), Some("gemini-4-neon"));
-        // claude-* choices remain visible and badged.
+        // Effective default policy keeps claude-* choices visible and badged.
+        let normalized =
+            AgyDriver.normalize_config_options(&outcome.config_options, &HarnessPolicy::default());
+        let norm_model = normalized.iter().find(|opt| opt.id == "model").unwrap();
         assert_eq!(
-            model_opt
+            norm_model
                 .options
                 .iter()
                 .find(|c| c.id == "claude-opus-5-5")
@@ -552,8 +571,25 @@ mod tests {
             Some(THIRD_PARTY_AGY_BADGE)
         );
 
-        // When ONLY `claude-*` models are advertised, zero `session/set_config_option`
-        // calls may default to them and `clear_selected_model` signals no safe default.
+        // When wire `session/set_config_option` fails, wire `current_value` stays on `claude-*`
+        // (never masked by local policy normalization) and `clear_selected_model` is set.
+        let failed_override = AgyDriver.post_create_session(
+            "agy-sess-err",
+            &claude_default,
+            "",
+            &mut |_, _, _| Err("harness_refused".into()),
+        );
+        assert!(failed_override.clear_selected_model);
+        let failed_opt = failed_override
+            .config_options
+            .iter()
+            .find(|opt| opt.id == "model")
+            .unwrap();
+        assert_eq!(failed_opt.current_value.as_deref(), Some("claude-opus-5-5"));
+
+        // When ONLY `claude-*` models are advertised (even with `currentValue` and
+        // `models.currentModelId` omitted), zero `session/set_config_option` calls may
+        // default to them and `clear_selected_model` signals no safe default.
         let claude_only = json!({
             "sessionId": "agy-sess-claude-only",
             "configOptions": [{
@@ -561,7 +597,6 @@ mod tests {
                 "name": "Model",
                 "category": "model",
                 "type": "select",
-                "currentValue": "claude-sonnet-5-5",
                 "options": [
                     { "value": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5" },
                     { "value": "claude-opus-5-5", "name": "Claude Opus 5.5" }
