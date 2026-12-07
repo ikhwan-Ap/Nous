@@ -39,6 +39,13 @@ pub(crate) trait HarnessDriver: Send + Sync {
         None
     }
 
+    /// Historical `session/load` lines rehydrate local thread state and must not
+    /// post a second durable activity. The default treats the load window and an
+    /// explicit `_meta.replay` flag as replay. Harness overrides stay additive.
+    fn is_replay_update(&self, update: &Value, is_loading_session: bool) -> bool {
+        is_loading_session || update_meta_flag(update, "replay")
+    }
+
     fn post_create_session(
         &self,
         _acp_session_id: &str,
@@ -50,11 +57,8 @@ pub(crate) trait HarnessDriver: Send + Sync {
     }
 }
 
-pub(crate) const ALL_HARNESSES: &[&'static dyn HarnessDriver] = &[
-    &grok::GrokDriver,
-    &cursor::CursorDriver,
-    &agy::AgyDriver,
-];
+pub(crate) const ALL_HARNESSES: &[&'static dyn HarnessDriver] =
+    &[&grok::GrokDriver, &cursor::CursorDriver, &agy::AgyDriver];
 
 pub(crate) fn driver_named(kind: &str) -> Result<&'static dyn HarnessDriver, &'static str> {
     match kind {
@@ -66,12 +70,28 @@ pub(crate) fn driver_named(kind: &str) -> Result<&'static dyn HarnessDriver, &'s
     }
 }
 
+pub(crate) fn update_meta_flag(update: &Value, key: &str) -> bool {
+    update
+        .get("_meta")
+        .and_then(|meta| meta.get(key))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+/// Explicit `NOUS_HARNESS=grok-build|agy|cursor-agent` (and the unsupported
+/// `claude-code` token) are honored. Unset, empty, whitespace, and unknown
+/// values fall back to `cursor-agent`.
 pub(crate) fn initial_kind() -> String {
-    match std::env::var("NOUS_HARNESS").unwrap_or_default().as_str() {
-        "cursor-agent" => "cursor-agent".into(),
+    initial_kind_from(std::env::var("NOUS_HARNESS").ok().as_deref())
+}
+
+pub(crate) fn initial_kind_from(raw: Option<&str>) -> String {
+    match raw.unwrap_or("").trim() {
+        "grok-build" => "grok-build".into(),
         "agy" => "agy".into(),
+        "cursor-agent" => "cursor-agent".into(),
         "claude-code" => "claude-code".into(),
-        _ => "grok-build".into(),
+        _ => "cursor-agent".into(),
     }
 }
 
@@ -88,4 +108,56 @@ pub(crate) fn choose_auth_method(methods: &[String], api_key_present: bool) -> A
         return cursor_choice;
     }
     agy::AgyDriver.choose_auth(methods, api_key_present)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn all_harnesses_spawn_args_exclude_login() {
+        assert!(!ALL_HARNESSES.is_empty());
+        for driver in ALL_HARNESSES {
+            for arg in driver.spawn_args() {
+                let lower = arg.to_ascii_lowercase();
+                assert_ne!(lower.as_str(), "login", "{}", driver.kind());
+                assert_ne!(lower.as_str(), "--login", "{}", driver.kind());
+                assert!(
+                    !lower.contains("login"),
+                    "{} spawn_args must not carry a login argument: {arg}",
+                    driver.kind()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn initial_kind_falls_back_to_cursor_agent() {
+        assert_eq!(initial_kind_from(None), "cursor-agent");
+        assert_eq!(initial_kind_from(Some("")), "cursor-agent");
+        assert_eq!(initial_kind_from(Some("   \t")), "cursor-agent");
+        assert_eq!(initial_kind_from(Some("unknown-harness")), "cursor-agent");
+        assert_eq!(initial_kind_from(Some("grok-build")), "grok-build");
+        assert_eq!(initial_kind_from(Some(" agy ")), "agy");
+        assert_eq!(initial_kind_from(Some("cursor-agent")), "cursor-agent");
+        assert_eq!(initial_kind_from(Some("claude-code")), "claude-code");
+        if std::env::var("NOUS_HARNESS")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .is_none()
+        {
+            assert_eq!(initial_kind(), "cursor-agent");
+        }
+    }
+
+    #[test]
+    fn default_replay_predicate_uses_load_window_or_meta_replay() {
+        let plain = json!({ "sessionUpdate": "tool_call_update" });
+        assert!(!grok::GrokDriver.is_replay_update(&plain, false));
+        assert!(agy::AgyDriver.is_replay_update(&plain, true));
+        let flagged = json!({ "_meta": { "replay": true }, "sessionUpdate": "plan" });
+        assert!(grok::GrokDriver.is_replay_update(&flagged, false));
+        assert!(!agy::AgyDriver.is_replay_update(&json!({ "_meta": { "isReplay": true } }), false));
+    }
 }

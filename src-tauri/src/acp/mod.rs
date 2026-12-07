@@ -1,8 +1,8 @@
 //! ACP desk for a local coding CLI.
 //!
 //! Speaks the Agent Client Protocol over stdio to one allowlisted binary:
-//! - `NOUS_HARNESS=grok-build` (default) runs `grok agent stdio`.
-//! - `NOUS_HARNESS=cursor-agent` runs `cursor-agent acp`.
+//! - `NOUS_HARNESS=cursor-agent` (default) runs `cursor-agent acp`.
+//! - `NOUS_HARNESS=grok-build` runs `grok agent stdio`.
 //! - `NOUS_HARNESS=agy` runs `agy acp`.
 //!
 //! `claude-code` is not driven here.
@@ -23,7 +23,7 @@ use context_bridge::{
 };
 use harnesses::cursor::cursor_model_from_env;
 use harnesses::grok::grok_model_from_env;
-use harnesses::{driver_named, initial_kind, AuthChoice, ALL_HARNESSES};
+use harnesses::{driver_named, initial_kind, AuthChoice, HarnessDriver, ALL_HARNESSES};
 use permissions::{
     evaluate_permission, policy_change_fact, resolve_user_permission_choice, PendingPermissionDto,
     PendingPermissionEntry, PermissionEvaluation, PermissionPolicy, PermissionResolution,
@@ -219,6 +219,9 @@ pub(in crate::acp) struct Thread {
     pub(in crate::acp) consumed_prompt_message_id: Option<String>,
     pub(in crate::acp) active_prompt_rpc_id: Option<i64>,
     pub(in crate::acp) watchdog_tripped: bool,
+    /// True from the moment `resume` sends `session/load` until that response
+    /// returns or the replay goes idle. Replay lines still update the thread.
+    pub(in crate::acp) loading_session: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -547,6 +550,30 @@ pub(in crate::acp) fn parse_session_config_options(created: &Value) -> Vec<Confi
     }
 
     parsed
+}
+
+/// The session/load replay window closes on an explicit idle marker as well as
+/// on the load response. `state_update` idle and t3code's `replay_idle` meta
+/// both count; the update that carries the marker is still treated as replay.
+fn session_load_replay_went_idle(update: &Value) -> bool {
+    if update
+        .pointer("/_meta/t3SessionLoadReady")
+        .and_then(Value::as_str)
+        == Some("replay_idle")
+    {
+        return true;
+    }
+    if update.get("sessionUpdate").and_then(Value::as_str) != Some("state_update") {
+        return false;
+    }
+    matches!(
+        update
+            .get("state")
+            .and_then(Value::as_str)
+            .map(|state| state.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("idle")
+    )
 }
 
 impl AcpRuntime {
@@ -891,6 +918,7 @@ impl AcpRuntime {
                 consumed_prompt_message_id: None,
                 active_prompt_rpc_id: None,
                 watchdog_tripped: false,
+                loading_session: false,
             });
         }
         self.record(
@@ -1121,6 +1149,16 @@ impl AcpRuntime {
         )
     }
 
+    fn mark_loading_session(&self, execution_id: &str, loading: bool) {
+        let mut threads = self.shared.threads.lock().expect("acp threads");
+        if let Some(thread) = threads
+            .iter_mut()
+            .find(|thread| thread.execution_id == execution_id)
+        {
+            thread.loading_session = loading;
+        }
+    }
+
     pub fn resume(self: &Arc<Self>, execution_id: &str) -> AcpReply {
         if let Err(reason) = self.ensure() {
             return AcpReply::failure(&reason);
@@ -1142,14 +1180,14 @@ impl AcpRuntime {
             .lock()
             .expect("acp thread_grants")
             .clear_execution(execution_id);
-        if self
-            .request(
-                "session/load",
-                json!({ "sessionId": acp_session_id, "cwd": cwd, "mcpServers": [] }),
-                Duration::from_secs(30),
-            )
-            .is_err()
-        {
+        self.mark_loading_session(execution_id, true);
+        let loaded = self.request(
+            "session/load",
+            json!({ "sessionId": acp_session_id, "cwd": cwd, "mcpServers": [] }),
+            Duration::from_secs(30),
+        );
+        self.mark_loading_session(execution_id, false);
+        if loaded.is_err() {
             return AcpReply::failure("resume_unavailable");
         }
         {
@@ -2344,6 +2382,14 @@ impl AcpRuntime {
         };
         let execution_id = thread.execution_id.clone();
         let thread_harness = thread.harness.clone();
+        let skip_durable_record = driver_named(&thread.harness)
+            .map(|driver| {
+                HarnessDriver::is_replay_update(driver, update, thread.loading_session)
+            })
+            .unwrap_or(false);
+        if thread.loading_session && session_load_replay_went_idle(update) {
+            thread.loading_session = false;
+        }
         match kind {
             "user_message_chunk" => {
                 let text = update
@@ -2619,7 +2665,7 @@ impl AcpRuntime {
                     }
                 }
                 self.emit(payload);
-                if status == "completed" || status == "failed" {
+                if !skip_durable_record && (status == "completed" || status == "failed") {
                     self.record(
                         &execution_id,
                         "tool_completed",
@@ -2757,6 +2803,9 @@ impl AcpRuntime {
                 });
                 drop(threads);
                 self.emit(payload);
+                if skip_durable_record {
+                    return;
+                }
                 self.record(
                     &execution_id,
                     "plan_updated",
@@ -3108,6 +3157,7 @@ mod tests {
                 consumed_prompt_message_id: None,
                 active_prompt_rpc_id: None,
                 watchdog_tripped: false,
+                loading_session: false,
             });
         }
         assert!(runtime.select("cursor-agent").ok);
@@ -3153,6 +3203,7 @@ mod tests {
                 consumed_prompt_message_id: None,
                 active_prompt_rpc_id: None,
                 watchdog_tripped: false,
+                loading_session: false,
             });
         }
         runtime.apply_update(
@@ -3273,6 +3324,7 @@ mod tests {
             consumed_prompt_message_id: None,
             active_prompt_rpc_id: None,
             watchdog_tripped: false,
+            loading_session: false,
         });
         runtime.apply_update(
             "acp-think",
@@ -3325,6 +3377,7 @@ mod tests {
             consumed_prompt_message_id: None,
             active_prompt_rpc_id: None,
             watchdog_tripped: false,
+            loading_session: false,
         });
     }
 
@@ -4124,6 +4177,7 @@ mod tests {
                 consumed_prompt_message_id: None,
                 active_prompt_rpc_id: None,
                 watchdog_tripped: false,
+                loading_session: false,
             });
         }
         let reader = attach_echo_pipe(&runtime);
@@ -4315,6 +4369,7 @@ mod tests {
             consumed_prompt_message_id: None,
             active_prompt_rpc_id: None,
             watchdog_tripped: false,
+            loading_session: false,
         });
 
         // Closed refusal tokens before RPC dispatch.
@@ -4533,6 +4588,7 @@ mod tests {
             consumed_prompt_message_id: None,
             active_prompt_rpc_id: None,
             watchdog_tripped: false,
+            loading_session: false,
         });
 
         let reader = attach_echo_pipe(&runtime);
@@ -4711,6 +4767,7 @@ mod tests {
             consumed_prompt_message_id: None,
             active_prompt_rpc_id: None,
             watchdog_tripped: false,
+            loading_session: false,
         });
         let r_ref = runtime.prompt("exec.k5.ref", "Run without K5");
         assert!(r_ref.ok, "prompt must proceed fail-closed on refused K5");
@@ -4722,6 +4779,353 @@ mod tests {
         assert_eq!(prompts_after_ref[2].len(), 1);
         assert_eq!(prompts_after_ref[2][0]["text"], "Run without K5");
 
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+    }
+    fn replay_activities(runtime: &AcpRuntime) -> Vec<String> {
+        runtime
+            .shared
+            .recorded_for_test
+            .lock()
+            .expect("recorded")
+            .iter()
+            .filter_map(|row| {
+                row.get("activity")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .filter(|activity| {
+                matches!(
+                    activity.as_str(),
+                    "tool_completed" | "file_changed" | "plan_updated"
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn replay_meta_rehydrates_cursor_thread_without_durable_records() {
+        let runtime = AcpRuntime::new();
+        runtime
+            .shared
+            .threads
+            .lock()
+            .expect("threads")
+            .push(Thread {
+                execution_id: "exec-meta".into(),
+                acp_session_id: "acp-meta".into(),
+                harness: "cursor-agent".into(),
+                title: "Replay".into(),
+                status: "waiting".into(),
+                messages: Vec::new(),
+                tools: vec![ToolRow {
+                    id: "edit-1".into(),
+                    name: "edit".into(),
+                    category: "write".into(),
+                    title: "Edit README.md".into(),
+                    status: "running".into(),
+                    target: "README.md".into(),
+                    diff: String::new(),
+                    sha: String::new(),
+                }],
+                plan: vec![PlanRow {
+                    title: "Old step".into(),
+                    status: "pending".into(),
+                }],
+                files: Vec::new(),
+                opened_files: Vec::new(),
+                edited_files: Vec::new(),
+                base_sha: None,
+                head_sha: None,
+                thinking_active: false,
+                thinking_ms: 0,
+                thinking_started_at: None,
+                config_options: Vec::new(),
+                uses_modes: false,
+                first_prompt_dispatched: false,
+                k5_attached: false,
+                k5_capsule_id: None,
+                usage: String::new(),
+                agent_bytes: 0,
+                pending_stop_reason: None,
+                queued_prompts: 0,
+                unconsumed_user_prompt: None,
+                consumed_prompt_message_id: None,
+                active_prompt_rpc_id: None,
+                watchdog_tripped: false,
+                loading_session: false,
+            });
+        runtime.apply_update(
+            "acp-meta",
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "edit-1",
+                "kind": "edit",
+                "title": "Edit README.md",
+                "status": "completed",
+                "locations": [{ "path": "README.md" }],
+                "_meta": { "isReplay": true }
+            }),
+        );
+        runtime.apply_update(
+            "acp-meta",
+            &json!({
+                "sessionUpdate": "plan",
+                "entries": [{ "content": "Read README.md", "status": "completed" }],
+                "_meta": { "replay": true }
+            }),
+        );
+        let snap = &runtime.threads()[0];
+        assert_eq!(snap.tools.len(), 1);
+        assert_eq!(snap.tools[0].status, "completed");
+        assert_eq!(snap.plan.len(), 1);
+        assert_eq!(snap.plan[0].title, "Read README.md");
+        assert!(replay_activities(&runtime).is_empty());
+
+        runtime.apply_update(
+            "acp-meta",
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "edit-2",
+                "kind": "edit",
+                "title": "Edit README.md",
+                "status": "completed",
+                "locations": [{ "path": "README.md" }]
+            }),
+        );
+        let after = replay_activities(&runtime);
+        assert!(after.iter().any(|activity| activity == "tool_completed"));
+        assert!(after.iter().any(|activity| activity == "file_changed"));
+        assert_eq!(runtime.threads()[0].tools.len(), 2);
+
+        {
+            let mut threads = runtime.shared.threads.lock().expect("threads");
+            threads[0].loading_session = true;
+        }
+        let before_idle = replay_activities(&runtime).len();
+        runtime.apply_update(
+            "acp-meta",
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "edit-3",
+                "kind": "edit",
+                "title": "Edit README.md",
+                "status": "completed",
+                "locations": [{ "path": "README.md" }]
+            }),
+        );
+        assert_eq!(replay_activities(&runtime).len(), before_idle);
+        assert!(runtime.shared.threads.lock().expect("threads")[0].loading_session);
+        runtime.apply_update(
+            "acp-meta",
+            &json!({
+                "sessionUpdate": "state_update",
+                "state": "idle"
+            }),
+        );
+        assert!(!runtime.shared.threads.lock().expect("threads")[0].loading_session);
+        runtime.apply_update(
+            "acp-meta",
+            &json!({
+                "sessionUpdate": "plan",
+                "entries": [{ "content": "After idle", "status": "pending" }]
+            }),
+        );
+        assert!(replay_activities(&runtime)
+            .iter()
+            .any(|activity| activity == "plan_updated"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_load_replay_skips_records_until_the_load_window_closes() {
+        let runtime = AcpRuntime::new();
+        {
+            let mut meta = runtime.shared.meta.lock().expect("meta");
+            meta.ready = true;
+            meta.harness = "cursor-agent".into();
+        }
+        runtime
+            .shared
+            .threads
+            .lock()
+            .expect("threads")
+            .push(Thread {
+                execution_id: "exec-replay".into(),
+                acp_session_id: "acp-replay".into(),
+                harness: "cursor-agent".into(),
+                title: "Resume".into(),
+                status: "waiting".into(),
+                messages: Vec::new(),
+                tools: vec![ToolRow {
+                    id: "edit-1".into(),
+                    name: "edit".into(),
+                    category: "write".into(),
+                    title: "Edit README.md".into(),
+                    status: "running".into(),
+                    target: "README.md".into(),
+                    diff: String::new(),
+                    sha: String::new(),
+                }],
+                plan: vec![PlanRow {
+                    title: "Old step".into(),
+                    status: "pending".into(),
+                }],
+                files: Vec::new(),
+                opened_files: Vec::new(),
+                edited_files: Vec::new(),
+                base_sha: None,
+                head_sha: None,
+                thinking_active: false,
+                thinking_ms: 0,
+                thinking_started_at: None,
+                config_options: Vec::new(),
+                uses_modes: true,
+                first_prompt_dispatched: true,
+                k5_attached: false,
+                k5_capsule_id: None,
+                usage: String::new(),
+                agent_bytes: 0,
+                pending_stop_reason: None,
+                queued_prompts: 0,
+                unconsumed_user_prompt: None,
+                consumed_prompt_message_id: None,
+                active_prompt_rpc_id: None,
+                watchdog_tripped: false,
+                loading_session: false,
+            });
+
+        let mut reader = attach_echo_pipe(&runtime);
+        let peer_runtime = Arc::clone(&runtime);
+        let peer = std::thread::spawn(move || {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read session/load");
+            let request: Value = serde_json::from_str(&line).expect("parse session/load");
+            assert_eq!(request["method"], "session/load");
+            let replay_tool = json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-replay",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "edit-1",
+                        "kind": "edit",
+                        "title": "Edit README.md",
+                        "status": "completed",
+                        "locations": [{ "path": "README.md" }],
+                        "_meta": { "isReplay": true }
+                    }
+                }
+            });
+            peer_runtime.on_line(&replay_tool.to_string());
+            peer_runtime.on_line(&replay_tool.to_string());
+            peer_runtime.on_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "acp-replay",
+                        "update": {
+                            "sessionUpdate": "plan",
+                            "entries": [
+                                { "content": "Read README.md", "status": "completed" },
+                                { "content": "Leave the file", "status": "pending" }
+                            ],
+                            "_meta": { "replay": true }
+                        }
+                    }
+                })
+                .to_string(),
+            );
+            assert!(
+                replay_activities(&peer_runtime).is_empty(),
+                "replay window must not record tool, file, or plan activity"
+            );
+            let snap = &peer_runtime.threads()[0];
+            assert_eq!(snap.tools.len(), 1);
+            assert_eq!(snap.tools[0].status, "completed");
+            assert_eq!(snap.plan.len(), 2);
+            assert!(!snap.plan.iter().any(|step| step.title == "Old step"));
+            peer_runtime.on_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "result": { "sessionId": "acp-replay" }
+                })
+                .to_string(),
+            );
+        });
+
+        let reply = runtime.resume("exec-replay");
+        peer.join().expect("mock acp peer");
+        assert!(reply.ok, "{reply:?}");
+        assert_eq!(reply.status.as_deref(), Some("waiting"));
+        assert!(!runtime.shared.threads.lock().expect("threads")[0].loading_session);
+        assert!(replay_activities(&runtime).is_empty());
+        assert!(runtime
+            .shared
+            .recorded_for_test
+            .lock()
+            .expect("recorded")
+            .iter()
+            .any(|row| row["activity"] == "session_resumed"));
+
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-replay",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "edit-2",
+                        "kind": "edit",
+                        "title": "Edit README.md",
+                        "status": "completed",
+                        "locations": [{ "path": "README.md" }]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        runtime.on_line(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-replay",
+                    "update": {
+                        "sessionUpdate": "plan",
+                        "entries": [{ "content": "Live plan", "status": "pending" }]
+                    }
+                }
+            })
+            .to_string(),
+        );
+        let after = replay_activities(&runtime);
+        assert_eq!(
+            after
+                .iter()
+                .filter(|activity| activity.as_str() == "tool_completed")
+                .count(),
+            1
+        );
+        assert_eq!(
+            after
+                .iter()
+                .filter(|activity| activity.as_str() == "file_changed")
+                .count(),
+            1
+        );
+        assert_eq!(
+            after
+                .iter()
+                .filter(|activity| activity.as_str() == "plan_updated")
+                .count(),
+            1
+        );
+        assert_eq!(runtime.threads()[0].tools.len(), 2);
+        assert_eq!(runtime.threads()[0].plan[0].title, "Live plan");
         assert!(runtime.shutdown(Duration::from_secs(2)));
     }
 }
