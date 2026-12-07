@@ -17,7 +17,7 @@ export const DEFAULTS = {
   V2_PORT:            '4500',
   V2_BIND:            '127.0.0.1',
   N8N_BASE_URL:       'http://127.0.0.1:5678',
-  RATE_LIMIT_PER_MIN: '60',
+  V2_RATE_LIMIT_PER_MINUTE: '120',
   MAX_BODY_BYTES:     '262144',
   MAX_MESSAGE_CHARS:  '16000',
   TRUST_PROXY:         'false',
@@ -57,7 +57,7 @@ export const serverEnvSchema = sharedEnvSchema.extend({
     )
     .optional()
     .default(''),
-  NOUS_V2_RATE_LIMIT_PER_MINUTE:   z.string().optional().default(DEFAULTS.RATE_LIMIT_PER_MIN),
+  NOUS_V2_RATE_LIMIT_PER_MINUTE:   z.string().optional().default(DEFAULTS.V2_RATE_LIMIT_PER_MINUTE),
   NOUS_V2_MAX_BODY_BYTES:          z.string().optional().default(DEFAULTS.MAX_BODY_BYTES),
   NOUS_V2_MAX_MESSAGE_CHARS:       z.string().optional().default(DEFAULTS.MAX_MESSAGE_CHARS),
   NOUS_V2_TRUST_PROXY:             z.enum(['true', 'false']).optional().default(DEFAULTS.TRUST_PROXY),
@@ -77,6 +77,20 @@ export function parseServerEnv(raw: Record<string, string | undefined>): ServerE
 /** Parse shared env (for MCP server or other consumers). */
 export function parseSharedEnv(raw: Record<string, string | undefined>): SharedEnv {
   return sharedEnvSchema.parse(raw);
+}
+
+/**
+ * Parse a non-negative integer requests-per-minute ceiling.
+ * An explicit `'0'` opts out (returns `0`). Unset, empty, negative, or
+ * malformed values fall back to `fallback` so a typo never silently disables
+ * rate limiting.
+ */
+export function parseRateLimit(raw: string | undefined, fallback: number): number {
+  if (raw === undefined) return fallback;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return fallback;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : fallback;
 }
 
 // ── URL / display helpers ───────────────────────────────────────────────

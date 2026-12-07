@@ -2,14 +2,31 @@
 // Applied to evidence snippets and user input before they reach the LLM/context pack,
 // so project secrets do not leak to integration logs and injection verbs are neutralized.
 
-const SECRET_TERMS = 'api[_-]?key|secret|password|passwd|passphrase|token|bearer|authorization|private[_-]?key|client[_-]?secret|access[_-]?key|aws[_-]?secret|db[_-]?pass|connection[_-]?string';
+const NON_TOKEN_SECRET_TERMS = 'api[_-]?key|secret|password|passwd|passphrase|bearer|authorization|private[_-]?key|client[_-]?secret|access[_-]?key|aws[_-]?secret|db[_-]?pass|connection[_-]?string';
+const SECRET_TERMS = `${NON_TOKEN_SECRET_TERMS}|token`;
 const SECRET_LINE_RE = new RegExp(`(?:^|\\b)(?:${SECRET_TERMS})\\b`, 'i');
-// Key-oriented match: `_`/`-` count as separators so `db_password` and `API_TOKEN` hit,
-// while `tokenizer`/`MODEL` do not. Used by BOTH passes so they agree on what a secret key is.
-const SECRET_KEY_RE = new RegExp(`(?:^|[^a-z0-9])(?:${SECRET_TERMS})(?:[^a-z0-9]|$)`, 'i');
+// Key-oriented match: `_`/`-` (and camelCase transitions normalized before matching)
+// count as separators so `db_password`, `API_TOKEN`, `apiToken`, and `privateKey` hit,
+// while `tokenizer`, `maxTokens`, `passwordless_hint`, and `MODEL` do not.
+// Shared across text redaction and event payload redaction so both agree on secret keys.
+export const SECRET_KEY_RE = new RegExp(`(?:^|[^a-z0-9])(?:${SECRET_TERMS})(?:[^a-z0-9]|$)`, 'i');
+const NON_TOKEN_SECRET_KEY_RE = new RegExp(`(?:^|[^a-z0-9])(?:${NON_TOKEN_SECRET_TERMS})(?:[^a-z0-9]|$)`, 'i');
+// Non-secret LLM token-measurement segments (`tokenCount`, `token_budget`, `promptTokenLimit`):
+// only exempted when stripping them leaves zero remaining secret segments.
+const TOKEN_METRIC_SEGMENT_RE = /(^|[^a-z0-9])token[_-](?:count|counts|limit|limits|budget|usage|length|size|rate|cost|index|window|cap|estimate|threshold)(?=[^a-z0-9]|$)/gi;
 
-function isSecretKey(key: string): boolean {
-  return SECRET_KEY_RE.test(key);
+function normalizeKeySegments(key: string): string {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2');
+}
+
+export function isSecretKey(key: string): boolean {
+  const normalized = normalizeKeySegments(key);
+  if (!SECRET_KEY_RE.test(normalized)) return false;
+  if (NON_TOKEN_SECRET_KEY_RE.test(normalized)) return true;
+  const withoutTokenMetrics = normalized.replace(TOKEN_METRIC_SEGMENT_RE, '$1_');
+  return SECRET_KEY_RE.test(withoutTokenMetrics);
 }
 
 // Non-secret config keys whose values are often >=12 chars and were being corrupted

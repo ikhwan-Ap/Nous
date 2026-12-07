@@ -3,12 +3,13 @@ import { createServer } from 'http';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
 import { join, extname, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
-import { parseServerEnv, type ServerEnv, DEFAULTS } from './lib/core/runtime-config.js';
+import { parseServerEnv, parseRateLimit, type ServerEnv, DEFAULTS } from './lib/core/runtime-config.js';
 import { listKnownProjects, isKnownProject, projectLabel, projectRoot, projectProfile, resolveProjectFile, NOUS_META_SLUG } from './lib/core/domain.js';
 import { runtimeStateSummary, runtimeLabel, runtimeMode, isRuntimeEnabled } from './lib/core/runtime-state.js';
 import { sanitizePromptInjection } from './lib/security/redaction.js';
 import { isAuthorized as checkAuth } from './lib/security/auth.js';
 import { corsHeaders } from './lib/http/cors.js';
+import { FixedWindowLimiter, MAX_BUCKETS, clientIp as resolveClientIp } from './lib/http/rate-limiter.js';
 import { getCodeIndex } from './lib/search/code-index.js';
 import { reconcileHighRisk } from './lib/tools/reconcile.js';
 import { searchSourcesForTopic, searchSources } from './lib/search/search.js';
@@ -227,62 +228,45 @@ const ALLOWED_ORIGINS = env.NOUS_V2_ALLOWED_ORIGIN
   .filter((origin) => origin.length > 0);
 
 const API_TOKEN = env.NOUS_V2_API_TOKEN.trim();
-const RATE_LIMIT = Math.max(0, Number(env.NOUS_V2_RATE_LIMIT_PER_MINUTE) || 0);
-const MUTATION_RATE_LIMIT = Math.max(0, Number(process.env.NOUS_V2_MUTATION_RATE_LIMIT_PER_MINUTE) || 20);
+const RATE_LIMIT = parseRateLimit(env.NOUS_V2_RATE_LIMIT_PER_MINUTE, Number(DEFAULTS.V2_RATE_LIMIT_PER_MINUTE));
+const MUTATION_RATE_LIMIT = parseRateLimit(process.env.NOUS_V2_MUTATION_RATE_LIMIT_PER_MINUTE, 20);
 function authorized(req: import('http').IncomingMessage): boolean {
   const header = req.headers['authorization'];
   const authValue = Array.isArray(header) ? header[0] : (typeof header === 'string' ? header : null);
   return checkAuth(authValue, API_TOKEN);
 }
 
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+const rateLimiter = new FixedWindowLimiter({
+  limit: RATE_LIMIT,
+  windowMs: 60_000,
+  maxBuckets: MAX_BUCKETS,
+});
+
+// Lower per-client limit for expensive mutation endpoints.
+const mutationLimiter = new FixedWindowLimiter({
+  limit: MUTATION_RATE_LIMIT,
+  windowMs: 60_000,
+  maxBuckets: MAX_BUCKETS,
+});
 
 function clientIp(req: import('http').IncomingMessage): string {
-  if (TRUST_PROXY) {
-    const forwarded = req.headers['x-forwarded-for'];
-    if (typeof forwarded === 'string') return forwarded.split(',')[0].trim();
-  }
-  return req.socket.remoteAddress || 'unknown';
+  return resolveClientIp(req, TRUST_PROXY);
 }
 
 function rateLimited(req: import('http').IncomingMessage): boolean {
-  if (RATE_LIMIT <= 0) return false;
-  const key = clientIp(req);
-  const now = Date.now();
-  const bucket = rateBuckets.get(key);
-  if (!bucket || now >= bucket.resetAt) {
-    rateBuckets.set(key, { count: 1, resetAt: now + 60_000 });
-    return false;
-  }
-  bucket.count += 1;
-  return bucket.count > RATE_LIMIT;
+  return rateLimiter.isLimited(clientIp(req));
 }
 
-// Lower per-client limit for expensive mutation endpoints.
-const mutationBuckets = new Map<string, { count: number; resetAt: number }>();
 function mutationRateLimited(req: import('http').IncomingMessage): boolean {
-  if (MUTATION_RATE_LIMIT <= 0) return false;
-  const key = clientIp(req);
-  const now = Date.now();
-  const bucket = mutationBuckets.get(key);
-  if (!bucket || now >= bucket.resetAt) {
-    mutationBuckets.set(key, { count: 1, resetAt: now + 60_000 });
-    return false;
-  }
-  bucket.count += 1;
-  return bucket.count > MUTATION_RATE_LIMIT;
+  return mutationLimiter.isLimited(clientIp(req));
 }
 
-// Cleanup stale rate limit buckets every 60 seconds
+// Cleanup stale rate limit buckets every 60 seconds; unref so shutdown is not held open.
 setInterval(() => {
   const now = Date.now();
-  for (const [key, bucket] of rateBuckets.entries()) {
-    if (now >= bucket.resetAt) rateBuckets.delete(key);
-  }
-  for (const [key, bucket] of mutationBuckets.entries()) {
-    if (now >= bucket.resetAt) mutationBuckets.delete(key);
-  }
-}, 60_000);
+  rateLimiter.sweep(now);
+  mutationLimiter.sweep(now);
+}, 60_000).unref();
 
 function isMissingRelationError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
