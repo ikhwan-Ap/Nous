@@ -35,7 +35,7 @@
      - `git merge-base --is-ancestor origin/main origin/cursor/tauri-host-run-8247`
      - `git merge-base --is-ancestor d069c74 origin/cursor/tauri-host-run-8247`
    - Assert `git rev-parse origin/integration/nous-desktop^{tree}`, `git rev-parse origin/gemini/agy-harness^{tree}`, and `git rev-parse origin/cursor/tauri-host-run-8247^{tree}` return the identical 40-char tree SHA.
-6. **Post-`WP-18` Final Landing Gate (`OQ-6` + `OQ-7`):** After `WP-18` `PASS` on `integration/nous-desktop` (including `WP-05` §5.4 live `grok` smoke `PASS` or an explicit written owner waiver per `OQ-7` — v2.4 `B2`: the waiver is [`./inputs/adit-grok-deferral.md`](./inputs/adit-grok-deferral.md)), fast-forward `cursor/tauri-host-run-8247` to `origin/integration/nous-desktop`, re-verify `git merge-base --is-ancestor origin/main origin/cursor/tauri-host-run-8247`, and land **PR #17 directly to `main`** ONLY upon Adit's explicit approval.
+6. **Post-`WP-18` Final Landing Gate (`OQ-6` + `OQ-7`):** After `WP-18` `PASS` on `integration/nous-desktop` (including `WP-05` §5.4 live `grok` smoke `PASS` or an explicit written owner waiver per `OQ-7` — v2.4.1: [`./inputs/adit-grok-deferral.md`](./inputs/adit-grok-deferral.md) is NOT that waiver; ask Adit before `WP-18` `PASS`), fast-forward `cursor/tauri-host-run-8247` to `origin/integration/nous-desktop`, re-verify `git merge-base --is-ancestor origin/main origin/cursor/tauri-host-run-8247`, and land **PR #17 directly to `main`** ONLY upon Adit's explicit approval.
 
 ---
 
@@ -132,7 +132,7 @@ flowchart TD
   4. **Quota / Rate Limit (`429` / `rate_limit` / `quota`):** Any circuit breaker trip in `WP-08`, `WP-11`, or interactive runs.
   5. **Duplicate `agy` Guard Violation:** More than 1 `agy` process detected simultaneously.
   6. **`rework_count > 2` or Contract Conflict.**
-  7. **`WP-18` Ready / `OQ-7` Live `grok` Gate:** If `WP-05` live `grok` smoke (`WP-05` §5.4) is still pending when `WP-17` merges, stop and notify Adit before `WP-18` sign-off (requires `grok` binary + live smoke `PASS` or explicit owner waiver — v2.4 `B2`: waiver on file as [`./inputs/adit-grok-deferral.md`](./inputs/adit-grok-deferral.md), so this is informational, not a halt); once `WP-18` `PASS` completes, notify Adit for final **PR #17 (`cursor/tauri-host-run-8247` → `main`)** merge approval (`OQ-6`) and optional manual post-FIFO `agy` verification go.
+  7. **`WP-18` Ready / `OQ-7` Live `grok` Gate:** If `WP-05` live `grok` smoke (`WP-05` §5.4) is still pending when `WP-17` merges, stop and notify Adit before `WP-18` sign-off (requires `grok` binary + live smoke `PASS` or explicit owner waiver — v2.4.1: [`./inputs/adit-grok-deferral.md`](./inputs/adit-grok-deferral.md) only defers the smoke and keeps `WP-11` from spawning `grok`; it is NOT a pre-approved waiver, so this is a halt: ask Adit whether the 2026-12-07 remark waives finishing with `H0-ACP` `mock-proven only` or `WP-05` §5.4 must still run); once `WP-18` `PASS` completes, notify Adit for final **PR #17 (`cursor/tauri-host-run-8247` → `main`)** merge approval (`OQ-6`) and optional manual post-FIFO `agy` verification go.
 - **Quiet Overnight Rule:** Do not alert Adit for normal WP completions, incremental merges to `integration/nous-desktop`, first-attempt delta re-reviews, or green hourly clean-worktree checks.
 
 ---
@@ -167,7 +167,7 @@ sequenceDiagram
     Note over Agg,Cur: WP-12 + WP-15 merged -> unlock WP-16 (T3 Settings, autoFallback=true) -> WP-17 (Per-Replay Prompt+Ctx Banner)
     Note over Agg,Gem: Queued WP-15/16/17 Reviews + Delta Re-Reviews run cleanly during agy-idle tail!
     Cur-->>Agg: WP-17 DONE -> FIFO Review PASS -> merge to Int
-    Note over Adit,Gem: OQ-7 Acceptance Gate: WP-05 §5.4 live grok smoke PASS or owner waiver (adit-grok-deferral.md on file) before WP-18 closes
+    Note over Adit,Gem: OQ-7 Acceptance Gate: WP-05 §5.4 live grok smoke PASS or explicit owner waiver (ask Adit; deferral file is not a waiver) before WP-18 closes
     Agg->>Gem: Final FIFO: WP-18 on integration/nous-desktop (49-mig PG + E2E w/o live agy + Reconcile Docs)
     Gem-->>Agg: WP-18 PASS + Final Visual Report
     Agg-->>Adit: 07:00 WIB Digest (Approve PR #17 -> main landing [OQ-6] + Optional Manual Post-FIFO Live agy Check)
