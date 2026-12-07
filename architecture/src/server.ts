@@ -8,6 +8,7 @@ import { listKnownProjects, isKnownProject, projectLabel, projectRoot, projectPr
 import { runtimeStateSummary, runtimeLabel, runtimeMode, isRuntimeEnabled } from './lib/core/runtime-state.js';
 import { sanitizePromptInjection } from './lib/security/redaction.js';
 import { isAuthorized as checkAuth } from './lib/security/auth.js';
+import { corsHeaders } from './lib/http/cors.js';
 import { getCodeIndex } from './lib/search/code-index.js';
 import { reconcileHighRisk } from './lib/tools/reconcile.js';
 import { searchSourcesForTopic, searchSources } from './lib/search/search.js';
@@ -225,34 +226,6 @@ const ALLOWED_ORIGINS = env.NOUS_V2_ALLOWED_ORIGIN
   .map((origin) => origin.trim())
   .filter((origin) => origin.length > 0);
 
-function resolveOrigin(req: import('http').IncomingMessage): string | null {
-  const origin = req.headers.origin;
-  if (typeof origin !== 'string' || !origin) return null;
-  return ALLOWED_ORIGINS.includes(origin) ? origin : null;
-}
-
-/**
- * Mirrors the common helper's allowance. `X-Nous-Session` is not CORS-safelisted,
- * so a cross-origin browser preflights it here too and drops the real request
- * unless this OPTIONS short-circuit names it.
- */
-const ALLOWED_REQUEST_HEADERS = 'Content-Type, Authorization, X-Nous-Session';
-
-function corsHeaders(req: import('http').IncomingMessage, extra: Record<string, string> = {}): Record<string, string> {
-  const headers: Record<string, string> = {
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': ALLOWED_REQUEST_HEADERS,
-    Vary: 'Origin',
-    ...extra,
-  };
-  const allowed = resolveOrigin(req);
-  if (allowed) {
-    headers['Access-Control-Allow-Origin'] = allowed;
-    headers['Access-Control-Allow-Credentials'] = 'true';
-  }
-  return headers;
-}
-
 const API_TOKEN = env.NOUS_V2_API_TOKEN.trim();
 const RATE_LIMIT = Math.max(0, Number(env.NOUS_V2_RATE_LIMIT_PER_MINUTE) || 0);
 const MUTATION_RATE_LIMIT = Math.max(0, Number(process.env.NOUS_V2_MUTATION_RATE_LIMIT_PER_MINUTE) || 20);
@@ -321,10 +294,10 @@ function controlRoomDbUnavailable(err: unknown): boolean {
   return isMissingRelationError(err) || /NOUS_DATABASE_URL is required|connection|ECONNREFUSED|password authentication failed/i.test(msg);
 }
 
-const PROTECTED_PREFIXES = ['/api/project', '/api/projects', '/api/session', '/api/sessions', '/api/metrics', '/api/audit', '/api/risk', '/api/control-room', '/api/browser', '/api/browser-tasks', '/api/reconcile', '/api/smoke', '/api/dashboard', '/api/artifacts', '/api/executor-pool', '/api/alerts', '/api/graphify', '/api/browse-dirs', '/api/storage', '/api/signal', '/api/md-index', '/api/impl-events', '/api/governance', '/api/n8n', '/api/lifecycle', '/api/events', '/api/host-control'];
-
-function requiresProtection(url: string): boolean {
-  return PROTECTED_PREFIXES.some((prefix) => url.startsWith(prefix));
+function requiresProtection(method: string | undefined, url: string): boolean {
+  const pathname = url.split('?', 1)[0];
+  if (method === 'GET' && pathname === '/api/health') return false;
+  return pathname === '/api' || pathname.startsWith('/api/');
 }
 
 function defaultProjectRepoRoot(): string {
@@ -389,11 +362,11 @@ const server = createServer((req, res) => {
   void (async () => {
   if (!req.url) { res.writeHead(400).end('no url'); return; }
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, corsHeaders(req));
+    res.writeHead(204, corsHeaders(req, ALLOWED_ORIGINS));
     res.end();
     return;
   }
-  if (requiresProtection(req.url)) {
+  if (requiresProtection(req.method, req.url)) {
     // The desktop holds the native handoff credential and nothing else: its
     // packaged origin has no Vite proxy, so it never sees NOUS_V2_API_TOKEN.
     // A renderer `fetch` always sends an Origin; the Rust host's loopback
@@ -412,12 +385,12 @@ const server = createServer((req, res) => {
       // it — and additionally accepts the native credential for its reads.
       : authorized(req) || nativeAuthorized;
     if (!requestAuthorized) {
-      res.writeHead(401, corsHeaders(req, { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer realm="nous-v2"' }));
+      res.writeHead(401, corsHeaders(req, ALLOWED_ORIGINS, { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer realm="nous-v2"' }));
       res.end(JSON.stringify({ error: { message: 'unauthorized', type: 'invalid_request_error' } }));
       return;
     }
     if (rateLimited(req)) {
-      res.writeHead(429, corsHeaders(req, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
+      res.writeHead(429, corsHeaders(req, ALLOWED_ORIGINS, { 'Content-Type': 'application/json', 'Retry-After': '60' }));
       res.end(JSON.stringify({ error: { message: 'rate limit exceeded', type: 'rate_limit_error' } }));
       return;
     }
@@ -494,7 +467,8 @@ const server = createServer((req, res) => {
       maxBodyBytes: MAX_BODY_BYTES,
       maxMessageChars: MAX_MESSAGE_CHARS,
       trustProxy: TRUST_PROXY,
-      protectedPrefixes: PROTECTED_PREFIXES,
+      authPolicy: 'default_deny_api_except_health',
+      protectedPrefixes: ['/api/*'],
       activeProjectSlug: requestProject,
       knownProjects: listKnownProjects().map(p => typeof p === 'string' ? p : p.slug),
     }),
@@ -742,7 +716,7 @@ const server = createServer((req, res) => {
     const known = err instanceof HttpError;
     if (process.env.NOUS_DEBUG) console.error('Nous HTTP handler failed', err);
     if (!res.headersSent) {
-      res.writeHead(known ? err.status : 500, corsHeaders(req, { 'Content-Type': 'application/json' }));
+      res.writeHead(known ? err.status : 500, corsHeaders(req, ALLOWED_ORIGINS, { 'Content-Type': 'application/json' }));
       res.end(JSON.stringify(known
         ? { error: { code: 'HTTP_ERROR', message: err.message } }
         : { error: { code: 'INTERNAL', message: 'internal error' } }));
@@ -795,7 +769,7 @@ server.listen(port, env.NOUS_V2_BIND, () => {
     configuredProject: configuredProjectSlug,
     projectScope: 'per-session (in-process bindings do not survive a restart)',
     assistantLayers: ['code-source-search', 'ownership-gate-resolver', 'domain-guard', 'project-switch'],
-    auth: API_TOKEN ? 'token_required' : 'open_localhost',
+    auth: API_TOKEN ? 'token_or_native_handoff' : 'native_handoff_only',
     allowedOrigins: ALLOWED_ORIGINS.length ? ALLOWED_ORIGINS : 'none (no browser CORS)',
     rateLimitPerMinute: RATE_LIMIT,
   }, null, 2));

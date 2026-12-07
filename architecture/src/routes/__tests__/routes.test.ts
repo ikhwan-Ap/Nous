@@ -34,9 +34,17 @@ test('server initializes browser tasks schema once before reconciliation', () =>
   assert.match(source, /if \(!result\.ok\)[\s\S]*?return;[\s\S]*?reconcileStaleLocks/);
 });
 
-test('server SSE route is behind existing auth prefixes and generic 500s stay bounded', () => {
+test('server SSE route is behind default-deny /api auth and generic 500s stay bounded', () => {
   const source = readFileSync(join(sourceRoot, '..', 'server.ts'), 'utf8');
-  assert.match(source, /PROTECTED_PREFIXES = \[[^\]]*\/api\/events/);
+  assert.doesNotMatch(source, /\bPROTECTED_PREFIXES\b/);
+  const fnBlock = source.match(/function requiresProtection\([\s\S]*?\n\}/)?.[0] ?? '';
+  assert.ok(fnBlock, 'server.ts must define default-deny requiresProtection');
+  assert.match(fnBlock, /pathname === '\/api' \|\| pathname\.startsWith\('\/api\/'\)/);
+  assert.match(fnBlock, /method === 'GET' && pathname === '\/api\/health'/);
+  assert.equal((fnBlock.match(/return false;/g) ?? []).length, 1, 'GET /api/health must be the sole exemption');
+  const gateIdx = source.indexOf('if (requiresProtection(req.method, req.url))');
+  const eventsIdx = source.indexOf('routeEvents(req, res');
+  assert.ok(gateIdx > 0 && eventsIdx > gateIdx, 'SSE routeEvents must sit behind the default-deny /api auth gate');
   // Startup serves no request, so it has no session: it must scope cleanup to
   // the configured project identity and never invent one.
   assert.match(source, /cleanupOldSelections\([^)]*configuredProjectSlug/);

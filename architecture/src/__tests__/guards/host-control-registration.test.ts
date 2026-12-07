@@ -95,17 +95,20 @@ test('server supplies host-control scope it owns, never caller-supplied scope', 
 
 test('host-control is auth-protected and rate-limited like every other control surface', () => {
   // Starting and stopping admitted work is the most privileged thing this
-  // server exposes. It must sit behind the same bearer-token and rate-limit
-  // gate as the other mutating API prefixes, not below it.
-  const prefixes = SERVER.slice(
-    SERVER.indexOf('const PROTECTED_PREFIXES ='),
-  ).split('\n')[0];
-  assert.match(prefixes, /'\/api\/host-control'/);
+  // server exposes. It must sit behind the default-deny /api bearer-token and
+  // rate-limit gate, not below it, with GET /api/health as the sole exemption.
+  assert.doesNotMatch(SERVER, /\bPROTECTED_PREFIXES\b/, 'default-open prefix list must stay removed');
+  const fnBlock = declarationBlock(SERVER, 'function requiresProtection(', '\n}');
+  assert.match(fnBlock, /pathname === '\/api' \|\| pathname\.startsWith\('\/api\/'\)/);
+  assert.match(fnBlock, /method === 'GET' && pathname === '\/api\/health'/);
+  assert.equal((fnBlock.match(/return false;/g) ?? []).length, 1, 'GET /api/health must be the only exemption');
+  assert.doesNotMatch(fnBlock, /host-control/, 'host-control must never be exempted from protection');
 
   // The gate runs before the fan-in, so registration must come after it.
+  const gateIdx = SERVER.indexOf('if (requiresProtection(req.method, req.url))');
+  assert.ok(gateIdx >= 0, 'protection gate must exist in server.ts');
   assert.ok(
-    SERVER.indexOf('if (requiresProtection(req.url))')
-      < SERVER.indexOf('await routeHostControl(req, res, {'),
+    gateIdx < SERVER.indexOf('await routeHostControl(req, res, {'),
     'host-control must be registered after the protection gate',
   );
 });
@@ -118,8 +121,10 @@ test('the native credential authorizes admission exclusively, and reads only alo
   // opposite — the website preview reaches them with the API token through the
   // Vite proxy, so the native credential is an ADDITIONAL path, not a
   // replacement, or the browser UI loses its own data.
+  const gateStart = SERVER.indexOf('if (requiresProtection(req.method, req.url))');
+  assert.ok(gateStart >= 0, 'the protection gate marker must exist');
   const gate = SERVER.slice(
-    SERVER.indexOf('if (requiresProtection(req.url))'),
+    gateStart,
     SERVER.indexOf('const requestSession = await requestSessionScope(req)'),
   );
   assert.ok(gate.length > 0, 'the protection gate must be locatable');

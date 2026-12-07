@@ -183,6 +183,7 @@ export interface DashboardSettingsInput {
   maxBodyBytes: number;
   maxMessageChars: number;
   trustProxy: boolean;
+  authPolicy?: string;
   protectedPrefixes: string[];
   activeProjectSlug: string;
   knownProjects: string[];
@@ -201,6 +202,7 @@ export function dashboardSettingsPayload(input: DashboardSettingsInput) {
     generatedAt: new Date().toISOString(),
     runtime,
     server: safeBindings,
+    ...(input.authPolicy ? { authPolicy: input.authPolicy } : {}),
     protectedRoutes: input.protectedPrefixes.slice(),
     activeProject: input.activeProjectSlug,
     knownProjects: input.knownProjects,
