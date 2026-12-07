@@ -7,6 +7,10 @@
 export const ACP_HARNESS_KINDS = ['grok-build', 'cursor-agent', 'agy'] as const;
 export type AcpHarnessKind = (typeof ACP_HARNESS_KINDS)[number];
 
+export const CONTINUITY_HANDOFF_HEADER = '[Nous Continuity Handoff v1]' as const;
+export const CONTINUITY_HANDOFF_FOOTER = '[/Nous Continuity Handoff]' as const;
+export const MAX_CONTINUITY_HANDOFF_BYTES = 2_048 as const;
+
 export type AcpRunStatus = 'idle' | 'running' | 'waiting' | 'done' | 'interrupted';
 
 export type AcpMessageRole = 'user' | 'agent' | 'thought';
@@ -74,6 +78,7 @@ export interface AcpFileRowDto {
 
 export interface AgentThreadSnapshotV2 {
   readonly executionId: string;
+  readonly priorExecutionId?: string | null;
   readonly title: string;
   readonly status: AcpRunStatus;
   readonly harness: AcpHarnessKind | string;
@@ -120,8 +125,15 @@ export interface AcpReplyDto {
   readonly ok: boolean;
   readonly reason: string | null;
   readonly executionId: string | null;
+  readonly priorExecutionId?: string | null;
   readonly harness: string | null;
   readonly status: string | null;
+}
+
+export interface AcpContinueThreadRequest {
+  readonly priorExecutionId: string;
+  readonly targetHarness: AcpHarnessKind;
+  readonly session?: string;
 }
 
 export interface AcpModelChoiceDto {
@@ -204,4 +216,13 @@ export type AcpUpdatePayload =
       readonly kind: 'context_status';
       readonly k5Attached: boolean;
       readonly capsuleId?: string;
+    }
+  | {
+      readonly executionId: string;
+      readonly kind: 'thread_continued';
+      readonly priorExecutionId: string;
+      readonly fromHarness: AcpHarnessKind | string;
+      readonly toHarness: AcpHarnessKind | string;
+      readonly activeSource: string;
+      readonly status: AcpRunStatus | string;
     };

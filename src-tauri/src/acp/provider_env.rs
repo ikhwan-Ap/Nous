@@ -26,6 +26,7 @@ pub const K2_JEV_TOKEN_ENV: &str = "NOUS_K2_JEV_TOKEN";
 pub const K2_ACTIVE_SOURCE_ENV: &str = "NOUS_K2_ACTIVE_SOURCE";
 pub const K2_DISPATCH_ONCE_SCRIPT: &str = "architecture/src/scripts/k2-dispatch-once.ts";
 pub const THIRD_PARTY_AGY_BADGE: &str = "third-party via agy";
+pub const AGY_AUTH_MODE_ENV: &str = "NOUS_AGY_AUTH_MODE";
 
 const HARNESS_API_KEY_ENVS: &[&str] = &["XAI_API_KEY", "CURSOR_API_KEY", "GEMINI_API_KEY"];
 const ALL_SECRET_ENVS: &[&str] = &[
@@ -77,6 +78,41 @@ impl Default for HarnessPolicy {
 
 pub fn is_third_party_agy_model_id(model_id: &str) -> bool {
     model_id.trim().to_ascii_lowercase().starts_with("claude-")
+}
+
+/// Annotate a third-party (`claude-*`) `agy` model label with `"third-party via agy"`
+/// while leaving non-`claude-*` labels untouched (idempotent).
+pub fn badge_agy_third_party_label(model_id: &str, label: &str) -> String {
+    if !is_third_party_agy_model_id(model_id) {
+        return label.to_string();
+    }
+    let trimmed = label.trim();
+    if trimmed.contains(THIRD_PARTY_AGY_BADGE) {
+        trimmed.to_string()
+    } else if trimmed.is_empty() {
+        THIRD_PARTY_AGY_BADGE.to_string()
+    } else {
+        format!("{trimmed} ({THIRD_PARTY_AGY_BADGE})")
+    }
+}
+
+/// Parse non-empty trimmed `NOUS_AGY_AUTH_MODE` env override (`OQ-5` + Dissent Mitigation 1).
+/// Empty, whitespace-only, or unrecognized values return `None` and never shadow settings.
+pub fn agy_auth_mode_from_env<F>(env_lookup: F) -> Option<AuthMode>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let raw = non_empty_trimmed_env(AGY_AUTH_MODE_ENV, env_lookup)?;
+    AuthMode::parse_trimmed(&raw)
+}
+
+/// Resolve effective `agy` auth mode from visible settings plus optional non-empty
+/// `NOUS_AGY_AUTH_MODE` override (`OQ-5` default `cli_login`, `default, owner skipped`).
+pub fn resolve_agy_auth_mode<F>(settings_mode: AuthMode, env_lookup: F) -> AuthMode
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    agy_auth_mode_from_env(env_lookup).unwrap_or(settings_mode)
 }
 
 /// Apply `OQ-2` visibility and badge rules to `agy` `configOptions`:
@@ -284,12 +320,18 @@ where
         };
     }
 
+    let effective_auth_mode = if provider_id == "agy" {
+        resolve_agy_auth_mode(settings.auth_mode, &mut env_lookup)
+    } else {
+        settings.auth_mode
+    };
+
     // 3. OS keychain secret (when `useOsKeychain == true` and `LiteralRef` mode).
     let allows_keychain_mode = matches!(settings.api_key, SecretSetting::LiteralRef { .. });
     if use_os_keychain && allows_keychain_mode {
         if let Some(secret) = keychain_secret {
             let prefer_cli_login = provider_id != "jev"
-                && settings.auth_mode == AuthMode::CliLogin
+                && effective_auth_mode == AuthMode::CliLogin
                 && cli_signed_in == Some(true);
             if !prefer_cli_login {
                 return EffectiveCredential {
@@ -411,7 +453,7 @@ pub fn build_harness_spawn_spec<F>(
     use_os_keychain: bool,
     cli_signed_in: Option<bool>,
     keychain: &dyn KeychainBackend,
-    env_lookup: F,
+    mut env_lookup: F,
 ) -> Result<(ChildSpawnSpec, EffectiveCredential), String>
 where
     F: FnMut(&str) -> Option<String>,
@@ -436,14 +478,36 @@ where
         PathBuf::from(settings.binary_path.trim())
     };
 
+    let effective_auth_mode = if harness_kind == "agy" {
+        resolve_agy_auth_mode(settings.auth_mode, &mut env_lookup)
+    } else {
+        settings.auth_mode
+    };
+
     let effective = resolve_provider_credential(
         harness_kind,
         settings,
         use_os_keychain,
         cli_signed_in,
         keychain,
-        env_lookup,
+        &mut env_lookup,
     );
+
+    // Headless Linux without Secret Service fails closed (`keyring_unavailable`) when
+    // `agy` is explicitly in `api_key` mode with OS keychain custody configured and no
+    // non-empty `GEMINI_API_KEY` env override is present (Decision 3 / `OQ-5`).
+    if harness_kind == "agy"
+        && effective_auth_mode == AuthMode::ApiKey
+        && !effective.keyring_available
+        && !effective.has_secret()
+        && use_os_keychain
+        && matches!(
+            settings.api_key,
+            SecretSetting::LiteralRef { configured: true }
+        )
+    {
+        return Err(KEYRING_UNAVAILABLE_REASON.to_string());
+    }
 
     let env_remove: Vec<String> = ALL_SECRET_ENVS.iter().map(|s| (*s).to_string()).collect();
     let mut env_set = Vec::new();
@@ -766,5 +830,131 @@ mod tests {
 
         // Zero files written to temp dir.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn agy_spawn_spec_wires_gemini_api_key_auth_mode_env_override_and_headless_fail_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let keychain = InMemoryKeychain::new();
+        keychain
+            .set(
+                "agy",
+                &SecretString::new("kc-gemini-key-SENTINEL_123").unwrap(),
+            )
+            .unwrap();
+
+        // 1. Default `cli_login` with `cli_signed_in = Some(true)` and empty/blank env
+        // uses `CliLogin` (does not shadow with blank `GEMINI_API_KEY` or blank `NOUS_AGY_AUTH_MODE`).
+        let mut settings = ProviderSettings::default_for("agy");
+        settings.api_key = SecretSetting::LiteralRef { configured: true };
+        let (cli_spec, cli_cred) = build_harness_spawn_spec(
+            "agy",
+            Path::new("/usr/bin/agy"),
+            dir.path(),
+            &settings,
+            true,
+            Some(true),
+            &keychain,
+            |k| match k {
+                "GEMINI_API_KEY" => Some("   ".into()),
+                "NOUS_AGY_AUTH_MODE" => Some("\t ".into()),
+                _ => None,
+            },
+        )
+        .expect("cli_login spawn spec");
+        assert_eq!(cli_spec.args, vec!["acp"]);
+        assert_eq!(cli_cred.active_source, ActiveSource::CliLogin);
+        assert_eq!(cli_spec.env_value_for_test("GEMINI_API_KEY"), None);
+        assert!(cli_spec.env_remove.contains(&"GEMINI_API_KEY".to_string()));
+        assert!(cli_spec.env_remove.contains(&"XAI_API_KEY".to_string()));
+        assert!(cli_spec.env_remove.contains(&"CURSOR_API_KEY".to_string()));
+
+        // 2. Non-empty `NOUS_AGY_AUTH_MODE=api_key` flips keychain precedence onto `GEMINI_API_KEY`.
+        let (kc_spec, kc_cred) = build_harness_spawn_spec(
+            "agy",
+            Path::new("/usr/bin/agy"),
+            dir.path(),
+            &settings,
+            true,
+            Some(true),
+            &keychain,
+            |k| match k {
+                "NOUS_AGY_AUTH_MODE" => Some("api_key".into()),
+                _ => None,
+            },
+        )
+        .expect("api_key keychain spawn spec");
+        assert_eq!(kc_cred.active_source, ActiveSource::Keychain);
+        assert_eq!(
+            kc_spec.env_value_for_test("GEMINI_API_KEY"),
+            Some("kc-gemini-key-SENTINEL_123")
+        );
+        assert!(!format!("{kc_spec:?}").contains("SENTINEL_123"));
+
+        // 3. Non-empty trimmed `GEMINI_API_KEY` wins over keychain and records shadowing.
+        let (env_spec, env_cred) = build_harness_spawn_spec(
+            "agy",
+            Path::new("/usr/bin/agy"),
+            dir.path(),
+            &settings,
+            true,
+            Some(true),
+            &keychain,
+            |k| match k {
+                "GEMINI_API_KEY" => Some("  env-gemini-override-999  ".into()),
+                _ => None,
+            },
+        )
+        .expect("env override spawn spec");
+        assert_eq!(env_cred.active_source, ActiveSource::Env);
+        assert!(env_cred.env_shadowing_keychain);
+        assert_eq!(
+            env_cred.overriding_env_var.as_deref(),
+            Some("GEMINI_API_KEY")
+        );
+        assert_eq!(
+            env_spec.env_value_for_test("GEMINI_API_KEY"),
+            Some("env-gemini-override-999")
+        );
+
+        // 4. Headless Linux without Secret Service fails closed (`keyring_unavailable`) when
+        // `agy` is in `api_key` mode with keychain configured and no env override.
+        let unavailable = InMemoryKeychain::unavailable();
+        let mut api_key_settings = ProviderSettings::default_for("agy");
+        api_key_settings.auth_mode = AuthMode::ApiKey;
+        api_key_settings.api_key = SecretSetting::LiteralRef { configured: true };
+        let err = build_harness_spawn_spec(
+            "agy",
+            Path::new("/usr/bin/agy"),
+            dir.path(),
+            &api_key_settings,
+            true,
+            Some(false),
+            &unavailable,
+            |_| None,
+        )
+        .expect_err("headless api_key must fail closed");
+        assert_eq!(err, KEYRING_UNAVAILABLE_REASON);
+
+        // Still succeeds with non-empty `GEMINI_API_KEY` env override even when keyring is absent.
+        let (headless_env_spec, headless_env_cred) = build_harness_spawn_spec(
+            "agy",
+            Path::new("/usr/bin/agy"),
+            dir.path(),
+            &api_key_settings,
+            true,
+            Some(false),
+            &unavailable,
+            |k| match k {
+                "GEMINI_API_KEY" => Some("headless-env-gemini-key".into()),
+                _ => None,
+            },
+        )
+        .expect("headless env override succeeds");
+        assert_eq!(headless_env_cred.active_source, ActiveSource::Env);
+        assert_eq!(
+            headless_env_spec.env_value_for_test("GEMINI_API_KEY"),
+            Some("headless-env-gemini-key")
+        );
     }
 }

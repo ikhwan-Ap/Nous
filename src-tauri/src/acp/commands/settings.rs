@@ -745,3 +745,22 @@ pub async fn acp_list_resumable(
             .unwrap_or_default(),
     )
 }
+
+#[tauri::command]
+pub async fn acp_continue_thread(
+    window: tauri::WebviewWindow,
+    acp: State<'_, Arc<AcpRuntime>>,
+    prior_execution_id: String,
+    target_harness: String,
+    session: Option<String>,
+) -> Result<AcpReply, Refusal> {
+    if !operator_window(&window) {
+        return Err(Refusal::UnauthorizedWindow);
+    }
+    let runtime = Arc::clone(acp.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        runtime.continue_thread(&prior_execution_id, &target_harness, session.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| AcpReply::failure("not_running")))
+}

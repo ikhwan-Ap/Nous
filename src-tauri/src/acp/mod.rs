@@ -26,23 +26,26 @@ use crate::keychain::KeychainBackend;
 #[cfg(not(test))]
 use crate::keychain::OsKeychain;
 use crate::settings_store::{
-    is_valid_project_id, resolve_effective_settings, GlobalSettings, ProviderSettings,
-    SettingsStore, HELD_FALLBACK_HARNESSES, MAX_FALLBACK_HOPS,
+    is_valid_project_id, looks_like_raw_secret_token, resolve_effective_settings, GlobalSettings,
+    ProviderSettings, SettingsStore, HELD_FALLBACK_HARNESSES, MAX_FALLBACK_HOPS,
 };
 use context_bridge::{
     fetch_first_prompt_k5_context, is_k5_context_echo, ContextStatusDto, K5_START_CONTEXT_TIMEOUT,
 };
+use harnesses::agy::{agy_model_from_env, reported_agy_current_model, AgyDriver};
 use harnesses::cursor::cursor_model_from_env;
 use harnesses::grok::grok_model_from_env;
-use harnesses::{driver_named, initial_kind, AuthChoice, HarnessDriver, ALL_HARNESSES};
+use harnesses::{
+    driver_named, initial_kind, AuthChoice, HarnessDriver, PostCreateSessionOutcome, ALL_HARNESSES,
+};
 use permissions::{
     evaluate_permission, policy_change_fact, resolve_user_permission_choice, PendingPermissionDto,
     PendingPermissionEntry, PermissionEvaluation, PermissionPolicy, PermissionResolution,
     ThreadGrantMap, PERMISSION_PROMPT_TIMEOUT,
 };
 use protocol::{
-    classify_tool_category, clip, extract_message_id, push_message, push_message_with_id,
-    relative_location, tool_diff, tool_sha, tool_target, TEXT_LIMIT,
+    classify_tool_category, clip, extract_message_id, normalize_workspace_path, push_message,
+    push_message_with_id, relative_location, tool_diff, tool_sha, tool_target, TEXT_LIMIT,
 };
 use provider_env::{
     build_harness_spawn_spec, is_third_party_agy_model_id, resolve_provider_credential,
@@ -72,6 +75,14 @@ const PROMPT_LIMIT: usize = 4_000;
 pub const MAX_ACP_STDOUT_LINE_BYTES: usize = 2 * 1024 * 1024;
 pub const GROK_PERMISSION_WATCHDOG_SECS: u64 = 20;
 pub const FALLBACK_REPLAY_CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
+pub const CONTINUITY_HANDOFF_HEADER: &str = "[Nous Continuity Handoff v1]";
+pub const CONTINUITY_HANDOFF_FOOTER: &str = "[/Nous Continuity Handoff]";
+/// Hard UTF-8 byte ceiling (`2 KiB`) for the metadata-only cross-harness continuity handoff block.
+pub const MAX_CONTINUITY_HANDOFF_BYTES: usize = 2 * 1024;
+
+pub fn is_continuity_handoff_echo(text: &str) -> bool {
+    text.trim_start().starts_with(CONTINUITY_HANDOFF_HEADER)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::acp) enum BoundedLineOutcome {
@@ -195,6 +206,8 @@ pub struct AcpReply {
     pub ok: bool,
     pub reason: Option<String>,
     pub execution_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prior_execution_id: Option<String>,
     pub harness: Option<String>,
     pub status: Option<String>,
 }
@@ -205,6 +218,7 @@ impl AcpReply {
             ok: false,
             reason: Some(reason.to_string()),
             execution_id: None,
+            prior_execution_id: None,
             harness: None,
             status: None,
         }
@@ -219,6 +233,23 @@ impl AcpReply {
             ok: true,
             reason: None,
             execution_id,
+            prior_execution_id: None,
+            harness: Some(harness.to_string()),
+            status: Some(status.to_string()),
+        }
+    }
+
+    pub(in crate::acp) fn continued(
+        execution_id: String,
+        prior_execution_id: String,
+        harness: &str,
+        status: &str,
+    ) -> Self {
+        Self {
+            ok: true,
+            reason: None,
+            execution_id: Some(execution_id),
+            prior_execution_id: Some(prior_execution_id),
             harness: Some(harness.to_string()),
             status: Some(status.to_string()),
         }
@@ -265,6 +296,8 @@ pub struct FileRow {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSnapshot {
     pub execution_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prior_execution_id: Option<String>,
     pub title: String,
     pub status: String,
     pub harness: String,
@@ -284,6 +317,8 @@ pub struct ThreadSnapshot {
 
 pub(in crate::acp) struct Thread {
     pub(in crate::acp) execution_id: String,
+    pub(in crate::acp) prior_execution_id: Option<String>,
+    pub(in crate::acp) pending_continuity_handoff: Option<String>,
     pub(in crate::acp) acp_session_id: String,
     pub(in crate::acp) harness: String,
     pub(in crate::acp) title: String,
@@ -377,8 +412,267 @@ fn initial_model_for_harness(harness: &str) -> String {
     match harness {
         "grok-build" => grok_model_from_env(),
         "cursor-agent" => cursor_model_from_env(),
+        "agy" => agy_model_from_env(),
         _ => String::new(),
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::acp) struct BoundedToolFact {
+    pub(in crate::acp) category: String,
+    pub(in crate::acp) name: String,
+    pub(in crate::acp) outcome: String,
+    pub(in crate::acp) target: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::acp) struct ContinuityHandoffMetadata {
+    pub(in crate::acp) prior_execution_id: String,
+    pub(in crate::acp) from_harness: String,
+    pub(in crate::acp) to_harness: String,
+    pub(in crate::acp) base_sha: Option<String>,
+    pub(in crate::acp) head_sha: Option<String>,
+    pub(in crate::acp) touched_paths: Vec<(String, String)>,
+    pub(in crate::acp) recent_tools: Vec<BoundedToolFact>,
+}
+
+fn is_sha_hex(value: &str) -> bool {
+    let trimmed = value.trim();
+    (7..=40).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_sha40(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.len() == 40 && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn has_handoff_secret_indicator(value: &str) -> bool {
+    if looks_like_raw_secret_token(value) {
+        return true;
+    }
+    let lower = value.to_ascii_lowercase();
+    [
+        "sk-",
+        "sk_live",
+        "sk_test",
+        "xai-",
+        "aiza",
+        "ghp_",
+        "glpat-",
+        "bearer",
+        "secret",
+        "password",
+        "api_key",
+        "apikey",
+        "access_token",
+        "refresh_token",
+        "auth_token",
+        "client_secret",
+        "private_key",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+fn sanitize_handoff_token(raw: &str, max_chars: usize) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| c.is_control())
+        || has_handoff_secret_indicator(trimmed)
+    {
+        return None;
+    }
+    Some(clip(trimmed, max_chars))
+}
+
+fn map_bounded_tool_outcome(raw_status: &str) -> &'static str {
+    match raw_status.trim().to_ascii_lowercase().as_str() {
+        "completed" | "succeeded" | "ok" => "succeeded",
+        "failed" | "error" => "failed",
+        "declined" | "denied" => "declined",
+        "stopped" | "cancelled" | "canceled" => "cancelled",
+        "running" | "in_progress" | "inprogress" => "in_progress",
+        _ => "unknown",
+    }
+}
+
+fn sanitize_handoff_tool_target(raw: &str, cwd: &Path) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || has_handoff_secret_indicator(trimmed) {
+        return None;
+    }
+    if let Some(rel) = normalize_workspace_path(trimmed, cwd) {
+        if !has_handoff_secret_indicator(&rel) {
+            return Some(rel);
+        }
+        return None;
+    }
+    if trimmed.len() <= 32
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Some(trimmed.to_string());
+    }
+    None
+}
+
+pub(in crate::acp) fn continuity_record_label(prior_execution_id: &str) -> String {
+    let clean = prior_execution_id.trim();
+    if clean.is_empty() || has_handoff_secret_indicator(clean) {
+        return "Continued session".to_string();
+    }
+    let prefix = "Continue from ";
+    let max_id_len = 60usize.saturating_sub(prefix.len());
+    format!("{prefix}{}", clip(clean, max_id_len))
+}
+
+/// Build the metadata-only `[Nous Continuity Handoff v1]` block strictly capped at
+/// `MAX_CONTINUITY_HANDOFF_BYTES` (`2_048` UTF-8 bytes). Carries zero raw prompts,
+/// assistant text, diffs, or secrets.
+pub(in crate::acp) fn build_continuity_handoff_block(meta: &ContinuityHandoffMetadata) -> String {
+    let base_sha = meta
+        .base_sha
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| is_sha_hex(s))
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "none".to_string());
+    let head_sha = meta
+        .head_sha
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| is_sha_hex(s))
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "none".to_string());
+
+    let head = format!(
+        "{CONTINUITY_HANDOFF_HEADER}\npriorExecutionId={}\nfromHarness={}\ntoHarness={}\nbaseSha={base_sha}\nheadSha={head_sha}",
+        meta.prior_execution_id, meta.from_harness, meta.to_harness
+    );
+    let paths_header = format!("\ntouchedPaths={}", meta.touched_paths.len());
+    let tools_header = format!("\nrecentTools={}", meta.recent_tools.len());
+    let footer = format!("\n{CONTINUITY_HANDOFF_FOOTER}");
+
+    let fixed_len = head.len() + paths_header.len() + tools_header.len() + footer.len();
+    if fixed_len > MAX_CONTINUITY_HANDOFF_BYTES {
+        let minimal = format!("{head}{footer}");
+        return minimal;
+    }
+
+    let remaining = MAX_CONTINUITY_HANDOFF_BYTES - fixed_len;
+    let tools_reserve = if meta.recent_tools.is_empty() {
+        0
+    } else {
+        remaining.min(512)
+    };
+    let paths_budget = remaining.saturating_sub(tools_reserve);
+
+    let mut paths_body = String::new();
+    let total_paths = meta.touched_paths.len();
+    let mut omitted_paths = 0usize;
+    for (idx, (path, status)) in meta.touched_paths.iter().enumerate() {
+        let line = format!("\n- {path} ({status})");
+        let after = total_paths.saturating_sub(idx + 1);
+        let suffix_reserve = if after > 0 {
+            format!("\n... (+{after} paths omitted)").len()
+        } else {
+            0
+        };
+        if paths_body.len() + line.len() + suffix_reserve > paths_budget {
+            omitted_paths = total_paths - idx;
+            break;
+        }
+        paths_body.push_str(&line);
+    }
+    if omitted_paths > 0 {
+        let note = format!("\n... (+{omitted_paths} paths omitted)");
+        if paths_body.len() + note.len() <= paths_budget {
+            paths_body.push_str(&note);
+        }
+    }
+
+    let tools_budget = remaining.saturating_sub(paths_body.len());
+    let mut tools_body = String::new();
+    let total_tools = meta.recent_tools.len();
+    let mut omitted_tools = 0usize;
+    for (idx, fact) in meta.recent_tools.iter().enumerate() {
+        let line = match &fact.target {
+            Some(target) => format!(
+                "\n- {}/{} outcome={} target={target}",
+                fact.category, fact.name, fact.outcome
+            ),
+            None => format!("\n- {}/{} outcome={}", fact.category, fact.name, fact.outcome),
+        };
+        let after = total_tools.saturating_sub(idx + 1);
+        let suffix_reserve = if after > 0 {
+            format!("\n... (+{after} tools omitted)").len()
+        } else {
+            0
+        };
+        if tools_body.len() + line.len() + suffix_reserve > tools_budget {
+            omitted_tools = total_tools - idx;
+            break;
+        }
+        tools_body.push_str(&line);
+    }
+    if omitted_tools > 0 {
+        let note = format!("\n... (+{omitted_tools} tools omitted)");
+        if tools_body.len() + note.len() <= tools_budget {
+            tools_body.push_str(&note);
+        }
+    }
+
+    let out = format!("{head}{paths_header}{paths_body}{tools_header}{tools_body}{footer}");
+    if out.len() <= MAX_CONTINUITY_HANDOFF_BYTES {
+        out
+    } else {
+        format!("{head}{footer}")
+    }
+}
+
+fn agy_missing_non_claude_default(
+    harness: &str,
+    desired_model: &str,
+    created: &Value,
+    outcome: &PostCreateSessionOutcome,
+) -> bool {
+    if harness != "agy" {
+        return false;
+    }
+    let desired = desired_model.trim();
+    let explicit_pick_succeeded =
+        !desired.is_empty() && desired != "default" && !outcome.clear_selected_model;
+    if explicit_pick_succeeded {
+        return false;
+    }
+    let model_opt = outcome
+        .config_options
+        .iter()
+        .find(|opt| opt.id == "model" || opt.category == "model");
+    if let Some(opt) = model_opt {
+        if opt
+            .current_value
+            .as_deref()
+            .is_some_and(is_third_party_agy_model_id)
+        {
+            return true;
+        }
+        if opt.current_value.is_none()
+            && reported_agy_current_model(created, &parse_session_config_options(created))
+                .as_deref()
+                .is_some_and(is_third_party_agy_model_id)
+        {
+            return true;
+        }
+    } else if outcome.clear_selected_model
+        && reported_agy_current_model(created, &[])
+            .as_deref()
+            .is_some_and(is_third_party_agy_model_id)
+    {
+        return true;
+    }
+    false
 }
 
 #[derive(Clone, Debug, Default)]
@@ -881,6 +1175,77 @@ impl AcpRuntime {
         }
     }
 
+    pub fn bind_session_token(&self, session: &str) -> bool {
+        let trimmed = session.trim();
+        if !usable_id(trimmed) {
+            return false;
+        }
+        self.shared.meta.lock().expect("acp meta").session_token = trimmed.to_string();
+        true
+    }
+
+    pub fn session_token(&self) -> String {
+        self.shared
+            .meta
+            .lock()
+            .expect("acp meta")
+            .session_token
+            .clone()
+    }
+
+    /// Call `/api/host-control/session/bootstrap` and bind the server-issued
+    /// durable `sessionToken` into `meta.session_token` so cold-restart `acp_resume`
+    /// and subsequent `nous_events` writes succeed without calling `acp_open` first.
+    pub fn bootstrap_session(&self, session: &str) -> Result<(u16, String), crate::contract::Refusal> {
+        let (status, body) = self.admission_authority().bootstrap_session(session)?;
+        if (200..300).contains(&status) {
+            if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+                if let Some(token) = parsed
+                    .get("sessionToken")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| usable_id(s))
+                {
+                    self.bind_session_token(token);
+                }
+                if let Some(project_id) = parsed
+                    .get("projectId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| is_valid_project_id(id))
+                {
+                    self.bind_project_id(Some(project_id.to_string()));
+                } else if self.bound_project_id().is_none() {
+                    if let Some(slug) = parsed
+                        .get("projectSlug")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| is_valid_project_id(id))
+                    {
+                        self.bind_project_id(Some(slug.to_string()));
+                    }
+                }
+            }
+        }
+        Ok((status, body))
+    }
+
+    fn has_driver_override(&self, kind: &str) -> bool {
+        #[cfg(test)]
+        {
+            self.shared
+                .driver_overrides_for_test
+                .lock()
+                .expect("acp driver_overrides_for_test")
+                .contains_key(kind)
+        }
+        #[cfg(not(test))]
+        {
+            let _ = kind;
+            false
+        }
+    }
+
     pub fn workspace_cwd(&self) -> PathBuf {
         self.shared.meta.lock().expect("acp meta").cwd.clone()
     }
@@ -1346,6 +1711,7 @@ impl AcpRuntime {
                 };
                 ThreadSnapshot {
                     execution_id: thread.execution_id.clone(),
+                    prior_execution_id: thread.prior_execution_id.clone(),
                     title: thread.title.clone(),
                     status: thread.status.clone(),
                     harness: thread.harness.clone(),
@@ -1416,9 +1782,18 @@ impl AcpRuntime {
         {
             self.bind_project_id(Some(admitted_project_id.to_string()));
         }
-        let (cwd, model, harness) = {
+        let (cwd, raw_model, harness) = {
             let meta = self.shared.meta.lock().expect("acp meta");
             (meta.cwd.clone(), meta.model.clone(), meta.harness.clone())
+        };
+        let hide_third_party_agy =
+            harness == "agy" && self.harness_policy_for("agy").hide_third_party_agy_models;
+        let cleared_hidden_claude =
+            hide_third_party_agy && is_third_party_agy_model_id(&raw_model);
+        let model = if cleared_hidden_claude {
+            String::new()
+        } else {
+            raw_model
         };
         let created = match self.request(
             "session/new",
@@ -1457,6 +1832,14 @@ impl AcpRuntime {
         }
         outcome.config_options =
             self.normalize_options_for_harness(&harness, &outcome.config_options);
+        if agy_missing_non_claude_default(&harness, &model, &created, &outcome) {
+            return AcpReply::failure("no_default_model");
+        }
+        if hide_third_party_agy {
+            outcome
+                .advertised_models
+                .retain(|choice| !is_third_party_agy_model_id(&choice.id));
+        }
         let uses_modes = created.get("modes").and_then(Value::as_object).is_some();
         let initial_config_options = outcome.config_options.clone();
         {
@@ -1465,12 +1848,14 @@ impl AcpRuntime {
             if !outcome.advertised_models.is_empty() {
                 meta.models = outcome.advertised_models;
             }
-            if outcome.clear_selected_model {
+            if outcome.clear_selected_model || cleared_hidden_claude {
                 meta.model.clear();
             }
             let mut threads = self.shared.threads.lock().expect("acp threads");
             threads.push(Thread {
                 execution_id: execution_id.clone(),
+                prior_execution_id: None,
+                pending_continuity_handoff: None,
                 acp_session_id,
                 harness: harness.clone(),
                 title: "New thread".into(),
@@ -1547,7 +1932,7 @@ impl AcpRuntime {
             return AcpReply::failure("invalid_input");
         }
         let user_text = text.trim();
-        let (acp_session_id, mut thread_harness, is_first_prompt) = {
+        let (acp_session_id, mut thread_harness, is_first_prompt, continuity_handoff) = {
             let mut threads = self.shared.threads.lock().expect("acp threads");
             let Some(thread) = threads
                 .iter_mut()
@@ -1560,6 +1945,11 @@ impl AcpRuntime {
             }
             let first = !thread.first_prompt_dispatched;
             thread.first_prompt_dispatched = true;
+            let handoff = if first {
+                thread.pending_continuity_handoff.take()
+            } else {
+                None
+            };
             thread.status = "running".into();
             thread.pending_stop_reason = None;
             thread.watchdog_tripped = false;
@@ -1570,7 +1960,12 @@ impl AcpRuntime {
                 thread.title = title;
             }
             push_message(&mut thread.messages, "user", user_text);
-            (thread.acp_session_id.clone(), thread.harness.clone(), first)
+            (
+                thread.acp_session_id.clone(),
+                thread.harness.clone(),
+                first,
+                handoff,
+            )
         };
         self.emit(json!({
             "executionId": execution_id,
@@ -1579,7 +1974,7 @@ impl AcpRuntime {
             "text": user_text,
             "status": "running",
         }));
-        let mut prompt_blocks = Vec::with_capacity(2);
+        let mut prompt_blocks = Vec::with_capacity(3);
         let mut current_k5_block: Option<String> = None;
         if is_first_prompt {
             let session_token = self
@@ -1611,6 +2006,9 @@ impl AcpRuntime {
             if let Some(k5_block) = attachment.context_block {
                 current_k5_block = Some(k5_block.clone());
                 prompt_blocks.push(json!({ "type": "text", "text": k5_block }));
+            }
+            if let Some(handoff_block) = continuity_handoff {
+                prompt_blocks.push(json!({ "type": "text", "text": handoff_block }));
             }
             let mut fb_states = self
                 .shared
@@ -2010,41 +2408,11 @@ impl AcpRuntime {
             self.normalize_options_for_harness(&to_harness, &outcome.config_options);
 
         // OQ-2: ensure fallback onto `agy` never leaves a `claude-*` model selected.
-        if to_harness == "agy" {
-            if let Some(model_opt) = outcome
-                .config_options
-                .iter_mut()
-                .find(|opt| opt.id == "model" || opt.category == "model")
-            {
-                if model_opt
-                    .current_value
-                    .as_deref()
-                    .is_some_and(is_third_party_agy_model_id)
-                {
-                    let non_claude = model_opt
-                        .options
-                        .iter()
-                        .find(|c| !is_third_party_agy_model_id(&c.id))
-                        .map(|c| c.id.clone());
-                    if let Some(safe_id) = non_claude {
-                        let _ = self.request(
-                            "session/set_config_option",
-                            json!({
-                                "sessionId": new_session_id,
-                                "configId": "model",
-                                "value": safe_id,
-                            }),
-                            Duration::from_secs(15),
-                        );
-                        model_opt.current_value = Some(safe_id);
-                    } else {
-                        return FallbackAttemptOutcome::Replayed {
-                            to_harness,
-                            result: Err("no_default_model".into()),
-                        };
-                    }
-                }
-            }
+        if agy_missing_non_claude_default(&to_harness, &desired_model, &created, &outcome) {
+            return FallbackAttemptOutcome::Replayed {
+                to_harness,
+                result: Err("no_default_model".into()),
+            };
         }
 
         let to_active_source = *self.shared.active_source.lock().expect("acp active_source");
@@ -2212,6 +2580,20 @@ impl AcpRuntime {
     }
 
     pub fn resume(self: &Arc<Self>, execution_id: &str) -> AcpReply {
+        self.resume_with_session(execution_id, None)
+    }
+
+    pub fn resume_with_session(
+        self: &Arc<Self>,
+        execution_id: &str,
+        session: Option<&str>,
+    ) -> AcpReply {
+        if let Some(tok) = session.map(str::trim).filter(|s| !s.is_empty()) {
+            if !usable_id(tok) {
+                return AcpReply::failure("invalid_input");
+            }
+            self.bind_session_token(tok);
+        }
         let in_ram = self
             .shared
             .threads
@@ -2245,6 +2627,9 @@ impl AcpRuntime {
                 let mut meta = self.shared.meta.lock().expect("acp meta");
                 meta.harness = indexed.harness.clone();
                 meta.model = initial_model_for_harness(&indexed.harness);
+                if indexed.harness == "agy" && is_third_party_agy_model_id(&meta.model) {
+                    meta.model.clear();
+                }
                 meta.models.clear();
                 meta.ready = false;
                 meta.reason = None;
@@ -2258,6 +2643,8 @@ impl AcpRuntime {
                 .expect("acp threads")
                 .push(Thread {
                     execution_id: indexed.execution_id.clone(),
+                    prior_execution_id: None,
+                    pending_continuity_handoff: None,
                     acp_session_id: indexed.acp_session_id.clone(),
                     harness: indexed.harness.clone(),
                     title: indexed.title.clone(),
@@ -2368,6 +2755,9 @@ impl AcpRuntime {
                 }
             }
         }
+        if self.session_token().is_empty() {
+            let _ = self.bootstrap_session("");
+        }
         let active_source = *self.shared.active_source.lock().expect("acp active_source");
         self.shared
             .thread_active_sources
@@ -2391,6 +2781,362 @@ impl AcpRuntime {
             "status": "waiting",
         }));
         AcpReply::success(Some(execution_id.to_string()), &thread_harness, "waiting")
+    }
+
+    fn collect_continuity_metadata(
+        &self,
+        prior_execution_id: &str,
+        target_harness: &str,
+        cwd: &Path,
+    ) -> Option<ContinuityHandoffMetadata> {
+        {
+            let threads = self.shared.threads.lock().expect("acp threads");
+            if let Some(prior) = threads
+                .iter()
+                .find(|t| t.execution_id == prior_execution_id)
+            {
+                if driver_named(&prior.harness).is_err() {
+                    return None;
+                }
+                let mut seen_paths = BTreeSet::new();
+                let mut touched_paths = Vec::new();
+                let mut push_path = |raw_path: &str, raw_status: &str| {
+                    if touched_paths.len() >= 32 {
+                        return;
+                    }
+                    let Some(rel) = normalize_workspace_path(raw_path, cwd) else {
+                        return;
+                    };
+                    if has_handoff_secret_indicator(&rel) || !seen_paths.insert(rel.clone()) {
+                        return;
+                    }
+                    let status = sanitize_handoff_token(raw_status, 16)
+                        .unwrap_or_else(|| "touched".to_string());
+                    touched_paths.push((rel, status));
+                };
+                for f in &prior.edited_files {
+                    push_path(&f.path, &f.status);
+                }
+                for f in &prior.files {
+                    push_path(&f.path, &f.status);
+                }
+                for f in &prior.opened_files {
+                    push_path(&f.path, &f.status);
+                }
+                let start_idx = prior.tools.len().saturating_sub(8);
+                let recent_tools = prior.tools[start_idx..]
+                    .iter()
+                    .map(|tool| BoundedToolFact {
+                        category: sanitize_handoff_token(&tool.category, 16)
+                            .unwrap_or_else(|| "other".to_string()),
+                        name: sanitize_handoff_token(&tool.name, 24)
+                            .unwrap_or_else(|| "tool".to_string()),
+                        outcome: map_bounded_tool_outcome(&tool.status).to_string(),
+                        target: sanitize_handoff_tool_target(&tool.target, cwd),
+                    })
+                    .collect();
+                return Some(ContinuityHandoffMetadata {
+                    prior_execution_id: prior_execution_id.to_string(),
+                    from_harness: prior.harness.clone(),
+                    to_harness: target_harness.to_string(),
+                    base_sha: prior.base_sha.clone(),
+                    head_sha: prior.head_sha.clone(),
+                    touched_paths,
+                    recent_tools,
+                });
+            }
+        }
+
+        let indexed = self
+            .shared
+            .thread_index
+            .find_for_cwd(prior_execution_id, cwd)?;
+        if driver_named(&indexed.harness).is_err() {
+            return None;
+        }
+        Some(ContinuityHandoffMetadata {
+            prior_execution_id: prior_execution_id.to_string(),
+            from_harness: indexed.harness,
+            to_harness: target_harness.to_string(),
+            base_sha: indexed.base_sha,
+            head_sha: indexed.head_sha,
+            touched_paths: Vec::new(),
+            recent_tools: Vec::new(),
+        })
+    }
+
+    /// Continue a prior thread onto a target ACP harness (`acp_continue_thread`).
+    ///
+    /// Because ACP `sessionId`s are harness-private, this opens a fresh admitted
+    /// execution on `target_harness` linked to `prior_execution_id`, queues a
+    /// metadata-only `[Nous Continuity Handoff v1]` block (`<= 2 KiB`) for the
+    /// first prompt alongside K5 start-context, and records `host:session:started`
+    /// plus continuity lineage into `nous_events`. Zero raw prompts or transcripts
+    /// are ever fetched from Postgres.
+    pub fn continue_thread(
+        self: &Arc<Self>,
+        prior_execution_id: &str,
+        target_harness: &str,
+        session: Option<&str>,
+    ) -> AcpReply {
+        let prior_id = prior_execution_id.trim();
+        let target = target_harness.trim();
+        if !usable_id(prior_id) {
+            return AcpReply::failure("invalid_input");
+        }
+        if driver_named(target).is_err() {
+            return AcpReply::failure("harness_unsupported");
+        }
+        let explicit_session = match session.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(tok) if usable_id(tok) => Some(tok.to_string()),
+            Some(_) => return AcpReply::failure("invalid_input"),
+            None => None,
+        };
+        let any_busy = self
+            .shared
+            .threads
+            .lock()
+            .expect("acp threads")
+            .iter()
+            .any(|t| t.status == "running" || t.loading_session);
+        if any_busy {
+            return AcpReply::failure("busy");
+        }
+
+        let cwd = self.shared.meta.lock().expect("acp meta").cwd.clone();
+        let Some(handoff_meta) = self.collect_continuity_metadata(prior_id, target, &cwd) else {
+            return AcpReply::failure("unknown_thread");
+        };
+
+        let session_token = if let Some(tok) = explicit_session {
+            tok
+        } else {
+            let existing = self.session_token();
+            if !existing.is_empty() {
+                existing
+            } else {
+                let _ = self.bootstrap_session("");
+                self.session_token()
+            }
+        };
+        if !usable_id(&session_token) {
+            return AcpReply::failure("authority_unavailable");
+        }
+
+        let needs_switch = {
+            let meta = self.shared.meta.lock().expect("acp meta");
+            meta.harness != target
+        };
+        if needs_switch {
+            self.stop_child(Duration::from_secs(2));
+            let mut meta = self.shared.meta.lock().expect("acp meta");
+            meta.harness = target.to_string();
+            meta.model = initial_model_for_harness(target);
+            if target == "agy" && is_third_party_agy_model_id(&meta.model) {
+                meta.model.clear();
+            }
+            meta.models.clear();
+            meta.ready = false;
+            meta.reason = None;
+        } else if target == "agy" {
+            let mut meta = self.shared.meta.lock().expect("acp meta");
+            if is_third_party_agy_model_id(&meta.model) {
+                meta.model.clear();
+            }
+        }
+
+        if let Err(reason) = self.ensure() {
+            return AcpReply::failure(&reason);
+        }
+
+        let (status, body) = match self.admission_authority().start_session(&session_token) {
+            Ok(reply) => reply,
+            Err(_) => return AcpReply::failure("authority_unavailable"),
+        };
+        if !(200..300).contains(&status) {
+            return AcpReply::failure("authority_unavailable");
+        }
+        let parsed: Value = match serde_json::from_str(&body) {
+            Ok(value) => value,
+            Err(_) => return AcpReply::failure("authority_unavailable"),
+        };
+        let execution_id = parsed
+            .get("executionId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if !usable_id(&execution_id) || execution_id == prior_id {
+            return AcpReply::failure("authority_unavailable");
+        }
+        if let Some(admitted_project_id) = parsed
+            .get("projectId")
+            .or_else(|| parsed.pointer("/identity/projectId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| is_valid_project_id(id))
+        {
+            self.bind_project_id(Some(admitted_project_id.to_string()));
+        }
+
+        let (cwd, model, harness) = {
+            let meta = self.shared.meta.lock().expect("acp meta");
+            (meta.cwd.clone(), meta.model.clone(), meta.harness.clone())
+        };
+        let created = match self.request(
+            "session/new",
+            json!({ "cwd": cwd, "mcpServers": [] }),
+            Duration::from_secs(30),
+        ) {
+            Ok(value) => value,
+            Err(reason) => {
+                let meta_reason = self.shared.meta.lock().expect("acp meta").reason.clone();
+                if meta_reason.as_deref() == Some("protocol_frame_too_large") {
+                    return AcpReply::failure("protocol_frame_too_large");
+                }
+                return AcpReply::failure(&reason);
+            }
+        };
+        let acp_session_id = created
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if acp_session_id.is_empty() || acp_session_id.len() > 200 {
+            return AcpReply::failure("harness_refused");
+        }
+        let Ok(mut outcome) = self.with_driver(&harness, |driver| {
+            driver.post_create_session(
+                &acp_session_id,
+                &created,
+                &model,
+                &mut |method, params, timeout| self.request(method, params, timeout),
+            )
+        }) else {
+            return AcpReply::failure("harness_unsupported");
+        };
+        if outcome.config_options.is_empty() {
+            outcome.config_options = parse_session_config_options(&created);
+        }
+        outcome.config_options =
+            self.normalize_options_for_harness(&harness, &outcome.config_options);
+        if agy_missing_non_claude_default(&harness, &model, &created, &outcome) {
+            return AcpReply::failure("no_default_model");
+        }
+        if harness == "agy" && self.harness_policy_for("agy").hide_third_party_agy_models {
+            outcome
+                .advertised_models
+                .retain(|choice| !is_third_party_agy_model_id(&choice.id));
+        }
+
+        let handoff_block = build_continuity_handoff_block(&handoff_meta);
+        let uses_modes = created.get("modes").and_then(Value::as_object).is_some();
+        let initial_config_options = outcome.config_options.clone();
+        {
+            let mut meta = self.shared.meta.lock().expect("acp meta");
+            meta.session_token = session_token;
+            if !outcome.advertised_models.is_empty() {
+                meta.models = outcome.advertised_models;
+            }
+            if outcome.clear_selected_model {
+                meta.model.clear();
+            }
+            let mut threads = self.shared.threads.lock().expect("acp threads");
+            threads.push(Thread {
+                execution_id: execution_id.clone(),
+                prior_execution_id: Some(prior_id.to_string()),
+                pending_continuity_handoff: Some(handoff_block),
+                acp_session_id,
+                harness: harness.clone(),
+                title: "New thread".into(),
+                status: "waiting".into(),
+                messages: Vec::new(),
+                tools: Vec::new(),
+                plan: Vec::new(),
+                files: Vec::new(),
+                opened_files: Vec::new(),
+                edited_files: Vec::new(),
+                base_sha: handoff_meta.base_sha.clone(),
+                head_sha: handoff_meta.head_sha.clone(),
+                thinking_active: false,
+                thinking_ms: 0,
+                thinking_started_at: None,
+                config_options: outcome.config_options,
+                uses_modes,
+                first_prompt_dispatched: false,
+                k5_attached: false,
+                k5_capsule_id: None,
+                usage: String::new(),
+                agent_bytes: 0,
+                pending_stop_reason: None,
+                queued_prompts: 0,
+                unconsumed_user_prompt: None,
+                consumed_prompt_message_id: None,
+                active_prompt_rpc_id: None,
+                watchdog_tripped: false,
+                loading_session: false,
+            });
+        }
+        let active_source = *self.shared.active_source.lock().expect("acp active_source");
+        self.shared
+            .thread_active_sources
+            .lock()
+            .expect("acp thread_active_sources")
+            .insert(execution_id.clone(), active_source);
+        self.shared
+            .thread_fallback_states
+            .lock()
+            .expect("acp thread_fallback_states")
+            .insert(
+                execution_id.clone(),
+                ThreadFallbackState {
+                    visited_harnesses: BTreeSet::from([harness.clone()]),
+                    last_k5_context_block: None,
+                    rehydrated_from_index: false,
+                },
+            );
+        self.persist_thread_index_row(&execution_id);
+
+        let mut record_body = json!({
+            "label": continuity_record_label(prior_id),
+            "status": "running",
+            "harness": harness,
+            "fromHarness": handoff_meta.from_harness,
+            "toHarness": harness,
+            "activeSource": active_source.as_str(),
+        });
+        if let Some(ref base) = handoff_meta.base_sha {
+            if is_sha40(base) {
+                record_body["baseSha"] = json!(base.trim().to_ascii_lowercase());
+            }
+        }
+        if let Some(ref head) = handoff_meta.head_sha {
+            if is_sha40(head) {
+                record_body["headSha"] = json!(head.trim().to_ascii_lowercase());
+            }
+        }
+        if !handoff_meta.touched_paths.is_empty() {
+            record_body["filesChangedCount"] = json!(handoff_meta.touched_paths.len().min(10_000));
+        }
+        self.record(&execution_id, "session_started", record_body);
+
+        self.emit(json!({
+            "executionId": execution_id,
+            "kind": "thread_continued",
+            "priorExecutionId": prior_id,
+            "fromHarness": handoff_meta.from_harness,
+            "toHarness": harness,
+            "activeSource": active_source.as_str(),
+            "status": "waiting",
+        }));
+        self.emit(json!({
+            "executionId": execution_id,
+            "kind": "status",
+            "status": "waiting",
+        }));
+        if !initial_config_options.is_empty() {
+            self.emit_config_options(&execution_id, &initial_config_options, "waiting");
+        }
+        AcpReply::continued(execution_id, prior_id.to_string(), &harness, "waiting")
     }
 
     fn ensure(self: &Arc<Self>) -> Result<(), String> {
@@ -2576,9 +3322,12 @@ impl AcpRuntime {
             })
             .unwrap_or_default();
         let api_key_present = effective_cred.has_secret();
-        let auth_choice = self
-            .with_driver(&kind, |driver| driver.choose_auth(&methods, api_key_present))
-            .map_err(|r| r.to_string())?;
+        let auth_choice = if kind == "agy" && !self.has_driver_override(&kind) {
+            AgyDriver.choose_auth_with_mode(&methods, api_key_present, p_settings.auth_mode)
+        } else {
+            self.with_driver(&kind, |driver| driver.choose_auth(&methods, api_key_present))
+                .map_err(|r| r.to_string())?
+        };
         let mut resolved_source = effective_cred.active_source;
         match auth_choice {
             AuthChoice::Use(method_id) => {
@@ -2746,6 +3495,12 @@ impl AcpRuntime {
         if !driver_ok {
             return AcpReply::failure("model_rejected");
         }
+        if target_harness == "agy"
+            && is_third_party_agy_model_id(&chosen)
+            && self.harness_policy_for("agy").hide_third_party_agy_models
+        {
+            return AcpReply::failure("model_rejected");
+        }
         if !chosen.is_empty() {
             if !thread_model_ids.is_empty() {
                 if !thread_model_ids.iter().any(|id| id == &chosen) {
@@ -2827,6 +3582,13 @@ impl AcpRuntime {
                 thread.harness.clone(),
             )
         };
+        if thread_harness == "agy"
+            && config_id == "model"
+            && is_third_party_agy_model_id(value)
+            && self.harness_policy_for("agy").hide_third_party_agy_models
+        {
+            return AcpReply::failure("model_rejected");
+        }
         let rpc_result = if config_id == "mode" && uses_modes {
             self.request(
                 "session/set_mode",
@@ -2932,7 +3694,7 @@ impl AcpRuntime {
         }));
     }
 
-    fn k5_authority(&self) -> LocalAdmissionAuthority {
+    fn admission_authority(&self) -> LocalAdmissionAuthority {
         #[cfg(test)]
         {
             let override_path = self
@@ -2947,6 +3709,10 @@ impl AcpRuntime {
         {
             LocalAdmissionAuthority::default()
         }
+    }
+
+    fn k5_authority(&self) -> LocalAdmissionAuthority {
+        self.admission_authority()
     }
 
     pub fn shutdown(&self, deadline: Duration) -> bool {
@@ -3758,7 +4524,7 @@ impl AcpRuntime {
                     .pointer("/content/text")
                     .and_then(|value| value.as_str())
                     .unwrap_or("");
-                if text.is_empty() || is_k5_context_echo(text) {
+                if text.is_empty() || is_k5_context_echo(text) || is_continuity_handoff_echo(text) {
                     return;
                 }
                 let msg_id = extract_message_id(update);
@@ -3827,7 +4593,7 @@ impl AcpRuntime {
                         .and_then(|value| value.as_str())
                         == Some("user")
                 {
-                    if is_k5_context_echo(text) {
+                    if is_k5_context_echo(text) || is_continuity_handoff_echo(text) {
                         return;
                     }
                     if msg_id.is_some() && thread.consumed_prompt_message_id == msg_id {
@@ -4331,7 +5097,7 @@ impl AcpRuntime {
         let Ok(text) = serde_json::to_string(&payload) else {
             return;
         };
-        let _ = LocalAdmissionAuthority::default().post_acp_activity(&token, &text);
+        let _ = self.admission_authority().post_acp_activity(&token, &text);
     }
 
     pub(in crate::acp) fn emit(&self, payload: Value) {
@@ -4502,6 +5268,8 @@ mod tests {
             let mut threads = runtime.shared.threads.lock().expect("acp threads");
             threads.push(Thread {
                 execution_id: "exec-1".into(),
+                prior_execution_id: None,
+                pending_continuity_handoff: None,
                 acp_session_id: "acp-1".into(),
                 harness: "grok-build".into(),
                 title: "Grok work".into(),
@@ -4548,6 +5316,8 @@ mod tests {
             runtime.shared.meta.lock().expect("acp meta").cwd = cwd.to_path_buf();
             runtime.shared.threads.lock().expect("acp threads").push(Thread {
                 execution_id: "exec-2".into(),
+                prior_execution_id: None,
+                pending_continuity_handoff: None,
                 acp_session_id: "acp-2".into(),
                 harness: "agy".into(),
                 title: "New thread".into(),
@@ -4669,6 +5439,8 @@ mod tests {
         let runtime = AcpRuntime::new();
         runtime.shared.threads.lock().expect("acp threads").push(Thread {
             execution_id: "exec-think".into(),
+            prior_execution_id: None,
+            pending_continuity_handoff: None,
             acp_session_id: "acp-think".into(),
             harness: "agy".into(),
             title: "New thread".into(),
@@ -4722,6 +5494,8 @@ mod tests {
     fn push_test_thread(runtime: &Arc<AcpRuntime>, execution_id: &str, acp_session_id: &str) {
         runtime.shared.threads.lock().expect("acp threads").push(Thread {
             execution_id: execution_id.into(),
+            prior_execution_id: None,
+            pending_continuity_handoff: None,
             acp_session_id: acp_session_id.into(),
             harness: "grok-build".into(),
             title: "New thread".into(),
@@ -5523,6 +6297,8 @@ mod tests {
             let mut threads = runtime.shared.threads.lock().expect("threads");
             threads.push(Thread {
                 execution_id: "exec-turn".into(),
+                prior_execution_id: None,
+                pending_continuity_handoff: None,
                 acp_session_id: "acp-turn".into(),
                 harness: "grok-build".into(),
                 title: "New thread".into(),
@@ -5715,6 +6491,8 @@ mod tests {
         ];
         runtime.shared.threads.lock().expect("threads").push(Thread {
             execution_id: "exec-opt".into(),
+            prior_execution_id: None,
+            pending_continuity_handoff: None,
             acp_session_id: "acp-opt".into(),
             harness: "cursor-agent".into(),
             title: "Option test".into(),
@@ -5934,6 +6712,8 @@ mod tests {
             .expect("endpoint") = Some(mock_ok.endpoint_path.clone());
         runtime.shared.threads.lock().expect("threads").push(Thread {
             execution_id: "exec.k5.ok".into(),
+            prior_execution_id: None,
+            pending_continuity_handoff: None,
             acp_session_id: "acp.k5.ok".into(),
             harness: "cursor-agent".into(),
             title: "New thread".into(),
@@ -6113,6 +6893,8 @@ mod tests {
             .expect("endpoint") = Some(mock_ref.endpoint_path.clone());
         runtime.shared.threads.lock().expect("threads").push(Thread {
             execution_id: "exec.k5.ref".into(),
+            prior_execution_id: None,
+            pending_continuity_handoff: None,
             acp_session_id: "acp.k5.ok".into(),
             harness: "cursor-agent".into(),
             title: "New thread".into(),
@@ -6186,6 +6968,8 @@ mod tests {
             .expect("threads")
             .push(Thread {
                 execution_id: "exec-meta".into(),
+                prior_execution_id: None,
+                pending_continuity_handoff: None,
                 acp_session_id: "acp-meta".into(),
                 harness: "cursor-agent".into(),
                 title: "Replay".into(),
@@ -6343,6 +7127,8 @@ mod tests {
             .expect("threads")
             .push(Thread {
                 execution_id: "exec-replay".into(),
+                prior_execution_id: None,
+                pending_continuity_handoff: None,
                 acp_session_id: "acp-replay".into(),
                 harness: "cursor-agent".into(),
                 title: "Resume".into(),
@@ -6623,6 +7409,8 @@ mod tests {
             .expect("threads")
             .push(Thread {
                 execution_id: execution_id.into(),
+                prior_execution_id: None,
+                pending_continuity_handoff: None,
                 acp_session_id: session_id.into(),
                 harness: "cursor-agent".into(),
                 title: "Resume".into(),
@@ -7112,6 +7900,8 @@ rl.on('line', (line) => {{
         }
         runtime.shared.threads.lock().unwrap().push(Thread {
             execution_id: "exec-h6".into(),
+            prior_execution_id: None,
+            pending_continuity_handoff: None,
             acp_session_id: "sess-h6".into(),
             harness: "agy".into(),
             title: "H6 test".into(),
@@ -8366,5 +9156,152 @@ setInterval(() => {{}}, 1000);
             Some(&json!(true)),
             "tauri.conf.json must set app.security.freezePrototype = true"
         );
+    }
+
+    #[test]
+    fn continuity_handoff_block_is_metadata_only_and_strictly_capped_at_2_kib() {
+        let touched_paths: Vec<(String, String)> = (0..40)
+            .map(|i| {
+                (
+                    format!("src-tauri/src/acp/module_number_{i:02}/very_long_filename_segment_{i:02}.rs"),
+                    "edited".to_string(),
+                )
+            })
+            .collect();
+        let recent_tools: Vec<BoundedToolFact> = (0..8)
+            .map(|i| BoundedToolFact {
+                category: "write".into(),
+                name: "edit".into(),
+                outcome: if i % 3 == 0 { "failed" } else { "succeeded" }.into(),
+                target: Some(format!("src/lib/file_{i:02}.ts")),
+            })
+            .collect();
+        let meta = ContinuityHandoffMetadata {
+            prior_execution_id: "desktop.exec.prior001".into(),
+            from_harness: "cursor-agent".into(),
+            to_harness: "agy".into(),
+            base_sha: Some("a".repeat(40)),
+            head_sha: Some("b".repeat(40)),
+            touched_paths,
+            recent_tools,
+        };
+        let block = build_continuity_handoff_block(&meta);
+        assert!(block.starts_with(CONTINUITY_HANDOFF_HEADER));
+        assert!(block.ends_with(CONTINUITY_HANDOFF_FOOTER));
+        assert!(
+            block.len() <= MAX_CONTINUITY_HANDOFF_BYTES,
+            "handoff length {} exceeded 2 KiB",
+            block.len()
+        );
+        assert!(block.contains("priorExecutionId=desktop.exec.prior001"));
+        assert!(block.contains("fromHarness=cursor-agent"));
+        assert!(block.contains("toHarness=agy"));
+        assert!(block.contains(&format!("baseSha={}", "a".repeat(40))));
+        assert!(block.contains(&format!("headSha={}", "b".repeat(40))));
+        assert!(block.contains("touchedPaths=40"));
+        assert!(block.contains("recentTools=8"));
+        assert!(block.contains("paths omitted)"));
+        assert!(block.contains("write/edit outcome="));
+        assert!(is_continuity_handoff_echo(&block));
+
+        assert_eq!(
+            continuity_record_label("desktop.exec.prior001"),
+            "Continue from desktop.exec.prior001"
+        );
+        assert!(continuity_record_label(&"x".repeat(120)).len() <= 60);
+        assert_eq!(
+            continuity_record_label("sk-live-secret12345678"),
+            "Continued session"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_agy_driver_enforces_oq2_never_default_and_preserves_badge_across_set_option_and_updates() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let admission = spawn_wp12_admission_server(dir.path());
+        let mock_agy_claude_only =
+            write_mock_acp_harness_script(dir.path(), "mock-agy-claude-only", "agy_claude_only");
+        let mock_agy_ok = write_mock_acp_harness_script(dir.path(), "mock-agy-oq2", "agy_ok");
+
+        // Case 1: claude-only mock fails closed with `no_default_model` and never calls set_config_option.
+        let store1 = SettingsStore::new(dir.path().join("settings-only.json"));
+        let mut s1 = GlobalSettings::default();
+        s1.providers.get_mut("agy").unwrap().binary_path =
+            mock_agy_claude_only.to_string_lossy().into_owned();
+        store1.save(&s1).unwrap();
+        let rt1 = AcpRuntime::with_stores(
+            store1,
+            ThreadIndexStore::new(dir.path().join("idx-only.json")),
+            Arc::new(crate::keychain::InMemoryKeychain::new()),
+        );
+        {
+            let mut meta = rt1.shared.meta.lock().unwrap();
+            meta.harness = "agy".into();
+            meta.cwd = ws.clone();
+        }
+        *rt1.shared.admission_endpoint_for_test.lock().unwrap() =
+            Some(admission.endpoint_file.clone());
+        let fail_open = rt1.open("sess.agy.only");
+        assert!(!fail_open.ok);
+        assert_eq!(fail_open.reason.as_deref(), Some("no_default_model"));
+        let only_methods =
+            std::fs::read_to_string(dir.path().join("mock-agy-claude-only.methods.log")).unwrap();
+        assert!(!only_methods.contains("session/set_config_option"));
+        assert!(rt1.shutdown(Duration::from_secs(2)));
+
+        // Case 2: normal mock `agy` preserves `"third-party via agy"` badge on open, set_option,
+        // and config_option_update, and allows explicit operator pick of `claude-sonnet-4`.
+        let store2 = SettingsStore::new(dir.path().join("settings-ok.json"));
+        let mut s2 = GlobalSettings::default();
+        s2.providers.get_mut("agy").unwrap().binary_path =
+            mock_agy_ok.to_string_lossy().into_owned();
+        store2.save(&s2).unwrap();
+        let rt2 = AcpRuntime::with_stores(
+            store2,
+            ThreadIndexStore::new(dir.path().join("idx-ok.json")),
+            Arc::new(crate::keychain::InMemoryKeychain::new()),
+        );
+        {
+            let mut meta = rt2.shared.meta.lock().unwrap();
+            meta.harness = "agy".into();
+            meta.cwd = ws;
+        }
+        *rt2.shared.admission_endpoint_for_test.lock().unwrap() =
+            Some(admission.endpoint_file.clone());
+        let opened = rt2.open("sess.agy.ok");
+        assert!(opened.ok, "{opened:?}");
+        let eid = opened.execution_id.unwrap();
+        let snap = rt2.threads().into_iter().find(|t| t.execution_id == eid).unwrap();
+        let model_opt = snap.config_options.iter().find(|o| o.id == "model").unwrap();
+        assert_eq!(model_opt.current_value.as_deref(), Some("gemini-2.5-pro"));
+        assert_eq!(
+            model_opt
+                .options
+                .iter()
+                .find(|c| c.id == "claude-sonnet-4")
+                .and_then(|c| c.description.as_deref()),
+            Some("third-party via agy")
+        );
+
+        // Explicit operator pick via `set_option` succeeds and preserves badge.
+        let picked = rt2.set_option(&eid, "model", "claude-sonnet-4");
+        assert!(picked.ok, "{picked:?}");
+        let snap2 = rt2.threads().into_iter().find(|t| t.execution_id == eid).unwrap();
+        let model_opt2 = snap2.config_options.iter().find(|o| o.id == "model").unwrap();
+        assert_eq!(model_opt2.current_value.as_deref(), Some("claude-sonnet-4"));
+        assert_eq!(
+            model_opt2
+                .options
+                .iter()
+                .find(|c| c.id == "claude-sonnet-4")
+                .and_then(|c| c.description.as_deref()),
+            Some("third-party via agy")
+        );
+
+        assert!(crate::acp::commands::is_registered("acp_continue_thread"));
+        assert!(rt2.shutdown(Duration::from_secs(2)));
     }
 }

@@ -183,12 +183,13 @@ fn host_api_read(
 #[tauri::command]
 fn host_session_bootstrap(
     window: tauri::WebviewWindow,
+    acp: State<'_, std::sync::Arc<AcpRuntime>>,
     session: String,
 ) -> Result<ApiReadReply, Refusal> {
     if !local_caller(&window) || window.label() != nous_local_host::ipc::OPERATOR_WINDOW_LABEL {
         return Err(Refusal::UnauthorizedWindow);
     }
-    let (status, body) = LocalAdmissionAuthority::default().bootstrap_session(&session)?;
+    let (status, body) = acp.bootstrap_session(&session)?;
     Ok(ApiReadReply { status, body })
 }
 
@@ -290,14 +291,17 @@ async fn acp_resume(
     window: tauri::WebviewWindow,
     acp: State<'_, std::sync::Arc<AcpRuntime>>,
     execution_id: String,
+    session: Option<String>,
 ) -> Result<AcpReply, Refusal> {
     if !operator_window(&window) {
         return Err(Refusal::UnauthorizedWindow);
     }
     let runtime = std::sync::Arc::clone(acp.inner());
-    Ok(tauri::async_runtime::spawn_blocking(move || runtime.resume(&execution_id))
-        .await
-        .unwrap_or_else(|_| AcpReply::failure("not_running")))
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        runtime.resume_with_session(&execution_id, session.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| AcpReply::failure("not_running")))
 }
 
 #[tauri::command]
