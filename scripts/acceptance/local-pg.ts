@@ -93,6 +93,23 @@ export function childStdio(bin: string, args: string[]): StdioOptions {
     : 'pipe';
 }
 
+/** POSIX single quotes. pg_ctl hands `-o` to `/bin/sh -c`, which re-parses it. */
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Options passed through `pg_ctl -o` to postgres.
+ *
+ * TCP stays on 127.0.0.1:55433. The unix socket stays inside the throwaway
+ * data directory. The packaged default socket directory is not writable by an
+ * unprivileged user, and postgres exits when it cannot create the lock file.
+ * `stop` removes the data directory and the socket with it.
+ */
+export function pgCtlServerOptions(dataDir: string): string {
+  return `-p ${PORT} -c listen_addresses=${ACCEPTANCE_TARGET.host} -c unix_socket_directories=${shellSingleQuote(dataDir)}`;
+}
+
 function run(bin: string, args: string[], allowFail = false): string {
   const result = spawnSync(join(pgBinDir(), `${bin}${EXE}`), args, {
     encoding: 'utf8',
@@ -122,9 +139,10 @@ function start(): void {
   run('pg_ctl', [
     '-D', DATA_DIR,
     '-l', join(DATA_DIR, 'server.log'),
-    '-o', `-p ${PORT} -c listen_addresses=${ACCEPTANCE_TARGET.host}`,
+    '-o', pgCtlServerOptions(DATA_DIR),
     '-w', 'start',
   ]);
+  // TCP, not the unix socket. libpq would otherwise try the default socket dir.
   run('createdb', ['-h', ACCEPTANCE_TARGET.host, '-p', String(PORT), '-U', SUPERUSER, DB]);
   process.stdout.write(`started\n${ACCEPTANCE_URL_EXAMPLE}\n`);
 }
