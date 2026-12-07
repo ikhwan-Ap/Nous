@@ -1,7 +1,37 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ikhwan Aditya Putra
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import React, { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { replayAcpTranscript } from './acp-replay';
-import { applyAcpUpdate } from './acp-desk';
+import {
+  PERMISSION_THREAD_GRANT_MAX_USES,
+  PERMISSION_THREAD_GRANT_TTL_MINUTES,
+  applyAcpUpdate,
+  applyGitSnapshot,
+  applyPendingPermissionsSnapshot,
+  describeConfigOptionChoice,
+  filterVisibleConfigOption,
+  normalizeToolStatus,
+  parseContextUsage,
+  parseGitSnapshot,
+  pickPermissionOptionId,
+  pickSafeDefaultConfigChoice,
+  removePendingPermission,
+  resolveConfigOptionDisplayValue,
+} from './acp-desk';
+import { AgentConfigOptionsPicker } from '../components/workspace/AgentDesk';
+import { AgentDiffDrawer, DIFF_DRAWER_CHANNEL_BANNER, classifyDiffLine } from '../components/workspace/AgentDiffDrawer';
+import { AgentPermissionBar, respondPermissionViaHost } from '../components/workspace/AgentPermissionBar';
+import { AgentPlanCard, formatPlanAsMarkdown } from '../components/workspace/AgentPlanCard';
+import { AgentThinkingCard } from '../components/workspace/AgentThinkingCard';
+import { AgentTimeline } from '../components/workspace/AgentTimeline';
+import { AgentToolCard, groupTimelineTools } from '../components/workspace/AgentToolCard';
+import { THIRD_PARTY_AGY_BADGE } from './settings-types';
 
 const EXEC = 'desktop.exec.replay';
 
@@ -131,4 +161,457 @@ test('cancel is a status the desk can show without inventing a transcript', () =
   });
   assert.equal(thread?.status, 'interrupted');
   assert.equal(thread?.messages[0]?.text, 'Reading the README.');
+});
+
+test('full US-07 turn replays thought timer, 3x read grouping, plan, edit, usage, messageId coalescing, and all 5 tool states', () => {
+  const fullTurn = [
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: { sessionUpdate: 'user_message_chunk', messageId: 'u-1', content: { type: 'text', text: 'Inspect and patch api.ts' } },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: { sessionUpdate: 'agent_thought_chunk', messageId: 'th-1', content: { type: 'text', text: 'First ' } },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: { sessionUpdate: 'agent_thought_chunk', messageId: 'th-1', content: { type: 'text', text: 'reading files.' } },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: { sessionUpdate: 'tool_call', toolCallId: 'r1', kind: 'read', title: 'Read api.ts', status: 'completed', locations: [{ path: './src/lib/api.ts' }] },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: { sessionUpdate: 'tool_call', toolCallId: 'r2', kind: 'grep', title: 'Search desk', status: 'completed', locations: [{ path: 'src/lib/acp-desk.ts' }] },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: { sessionUpdate: 'tool_call', toolCallId: 'r3', kind: 'view', title: 'View README', status: 'completed', locations: [{ path: 'README.md' }] },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: {
+          sessionUpdate: 'plan',
+          entries: [
+            { content: 'Inspect sources', status: 'completed' },
+            { content: 'Patch API adapter', status: 'in_progress' },
+            { content: 'Run tests', status: 'pending' },
+          ],
+        },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: { sessionUpdate: 'tool_call', toolCallId: 'e1', kind: 'edit', title: 'Edit api.ts', status: 'inProgress', locations: [{ path: 'src/lib/api.ts' }] },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: { sessionUpdate: 'tool_call', toolCallId: 'c1', kind: 'bash', title: 'npm test', status: 'failed', rawInput: { command: 'npm test' } },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: { sessionUpdate: 'tool_call', toolCallId: 'c2', kind: 'shell', title: 'cat .env', status: 'declined', rawInput: { command: 'cat .env' } },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: { sessionUpdate: 'tool_call', toolCallId: 'c3', kind: 'terminal', title: 'sleep 99', status: 'stopped', rawInput: { command: 'sleep 99' } },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: { sessionUpdate: 'usage_update', used: 160_000, size: 200_000 },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: { sessionUpdate: 'agent_message_chunk', messageId: 'm-1', content: { type: 'text', text: 'Patched ' } },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: { sessionUpdate: 'agent_message_chunk', messageId: 'm-1', content: { type: 'text', text: 'api.ts cleanly.' } },
+      },
+    }),
+    line({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-us07',
+        update: { sessionUpdate: 'agent_message_chunk', messageId: 'm-2', content: { type: 'text', text: 'Ready for review.' } },
+      },
+    }),
+  ];
+
+  const [thread] = replayAcpTranscript(fullTurn, EXEC, { startTimeMs: 1_000, stepMs: 500 });
+  assert.ok(thread);
+  assert.equal(thread.thinkingActive, false);
+  assert.equal(thread.thinkingMs, 1_000);
+  assert.equal(thread.messages.find((m) => m.role === 'thought')?.text, 'First reading files.');
+  const agentMsgs = thread.messages.filter((m) => m.role === 'agent');
+  assert.equal(agentMsgs.length, 2);
+  assert.equal(agentMsgs[0]?.text, 'Patched api.ts cleanly.');
+  assert.equal(agentMsgs[1]?.text, 'Ready for review.');
+  assert.equal(thread.openedFiles?.length, 3);
+  assert.equal(thread.openedFiles?.[0]?.path, 'src/lib/api.ts');
+  assert.equal(thread.editedFiles?.[0]?.path, 'src/lib/api.ts');
+
+  const groups = groupTimelineTools(thread.tools);
+  assert.equal(groups[0]?.kind, 'read_group');
+  if (groups[0]?.kind === 'read_group') {
+    assert.equal(groups[0].tools.length, 3);
+  }
+  const states = new Set(thread.tools.map((t) => normalizeToolStatus(t.status)));
+  assert.deepEqual(
+    [...states].sort(),
+    ['completed', 'declined', 'failed', 'inProgress', 'stopped'],
+  );
+
+  const usage = parseContextUsage(thread.usage);
+  assert.deepEqual(usage, { used: 160_000, size: 200_000, percent: 80, tone: 'warn', label: '80%' });
+  assert.equal(parseContextUsage('190000/200000')?.tone, 'critical');
+  assert.equal(parseContextUsage('50000/200000')?.tone, 'normal');
+
+  // Render timeline + cards with React SSR to verify markup and zero dangling aria-controls.
+  const priorReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
+  Object.defineProperty(globalThis, 'React', { configurable: true, value: React });
+  try {
+    const html = renderToStaticMarkup(createElement(AgentTimeline, {
+      thread,
+      evidence: [],
+      onOpenDiff: () => undefined,
+    }));
+    assert.match(html, /role="log"/);
+    assert.match(html, /aria-live="polite"/);
+    assert.match(html, /Thought for 1\.0s/);
+    assert.match(html, /Opened 3 files/);
+    assert.match(html, /Proposed Plan/);
+    assert.match(html, /data-tool-status="inProgress"/);
+    assert.match(html, /data-tool-status="completed"/);
+    assert.match(html, /data-tool-status="failed"/);
+    assert.match(html, /data-tool-status="declined"/);
+    assert.match(html, /data-tool-status="stopped"/);
+    assert.match(html, /Patched api\.ts cleanly\./);
+
+    const activeThoughtHtml = renderToStaticMarkup(createElement(AgentThinkingCard, {
+      text: 'Analyzing diff hunks',
+      active: true,
+      startedAt: Date.now() - 2_000,
+      durationMs: 0,
+    }));
+    assert.match(activeThoughtHtml, /Thinking · /);
+    assert.match(activeThoughtHtml, /data-thinking-active="true"/);
+
+    const singleToolHtml = renderToStaticMarkup(createElement(AgentToolCard, {
+      tool: { id: 'e2', name: 'edit', category: 'write', title: 'Edit app.ts', status: 'completed', target: 'src/app.ts' },
+      diffStat: { path: 'src/app.ts', status: 'modified', additions: 5, deletions: 2 },
+      onOpenDiff: () => undefined,
+    }));
+    assert.match(singleToolHtml, /\+5/);
+    assert.match(singleToolHtml, /-2/);
+
+    const longPlan = Array.from({ length: 10 }, (_, idx) => ({
+      title: `Step ${idx + 1}`,
+      status: idx < 3 ? 'completed' : 'pending',
+    }));
+    const planHtml = renderToStaticMarkup(createElement(AgentPlanCard, { entries: longPlan }));
+    assert.match(planHtml, /3\/10/);
+    assert.match(planHtml, /Show all 10 steps/);
+    assert.match(formatPlanAsMarkdown(longPlan), /- \[x\] Step 1/);
+  } finally {
+    if (priorReact) Object.defineProperty(globalThis, 'React', priorReact);
+    else Reflect.deleteProperty(globalThis, 'React');
+  }
+});
+
+test('OQ-2 agy configOptions badge claude-* as third-party via agy, never auto-default, and allow explicit pick', () => {
+  const fixturePath = join(process.cwd(), 'src', 'lib', '__fixtures__', 'acp-wire', 'agy-init-new.jsonl');
+  const lines = readFileSync(fixturePath, 'utf8').trim().split('\n');
+  const [thread] = replayAcpTranscript(lines, EXEC);
+  assert.ok(thread?.configOptions && thread.configOptions.length >= 3);
+
+  const modelOption = thread.configOptions.find((opt) => opt.id === 'model');
+  assert.ok(modelOption);
+  assert.equal(modelOption.currentValue, 'gemini-4-neon');
+
+  // Default hideThirdPartyAgyModels=false keeps claude-* visible and badged.
+  const shown = filterVisibleConfigOption('agy', modelOption, false);
+  const claudeChoice = shown.options.find((c) => c.id.startsWith('claude-'));
+  assert.ok(claudeChoice);
+  assert.deepEqual(describeConfigOptionChoice('agy', shown, claudeChoice), {
+    label: claudeChoice.label,
+    isThirdPartyAgy: true,
+    badge: THIRD_PARTY_AGY_BADGE,
+  });
+
+  // Never auto-default to claude-* even when only claude-* options exist or currentValue is missing.
+  const onlyClaude = {
+    ...modelOption,
+    currentValue: undefined,
+    options: shown.options.filter((c) => c.id.startsWith('claude-')),
+  };
+  assert.equal(pickSafeDefaultConfigChoice('agy', onlyClaude), null);
+  assert.equal(resolveConfigOptionDisplayValue('agy', onlyClaude), '');
+  assert.equal(
+    pickSafeDefaultConfigChoice('agy', { ...modelOption, currentValue: undefined })?.id,
+    'gemini-4-neon',
+  );
+
+  // Explicit operator selection of claude-* is preserved and renders the OQ-2 badge pill.
+  const explicitClaude = { ...modelOption, currentValue: claudeChoice.id };
+  assert.equal(resolveConfigOptionDisplayValue('agy', explicitClaude), claudeChoice.id);
+
+  // When hidden explicitly, claude-* models are filtered out.
+  const hidden = filterVisibleConfigOption('agy', modelOption, true);
+  assert.equal(hidden.options.some((c) => c.id.startsWith('claude-')), false);
+
+  const priorReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
+  Object.defineProperty(globalThis, 'React', { configurable: true, value: React });
+  try {
+    const html = renderToStaticMarkup(createElement(AgentConfigOptionsPicker, {
+      harness: 'agy',
+      configOptions: [explicitClaude],
+      onSelectOption: () => undefined,
+    }));
+    assert.match(html, /third-party via agy/);
+    assert.match(html, /data-badge="third-party-via-agy"/);
+  } finally {
+    if (priorReact) Object.defineProperty(globalThis, 'React', priorReact);
+    else Reflect.deleteProperty(globalThis, 'React');
+  }
+});
+
+test('AgentPermissionBar handles pathless 30m/25 thread grant, disables thread grant on sensitive files, and invokes acp_respond_permission', async () => {
+  let threads = applyAcpUpdate([], {
+    executionId: EXEC,
+    kind: 'permission_pending',
+    requestId: 'req-shell-1',
+    title: 'Run shell command',
+    category: 'command',
+    target: 'npm test',
+    options: [
+      { optionId: 'allow_once', label: 'Allow', kind: 'allow_once' },
+      { optionId: 'reject_once', label: 'Reject', kind: 'reject_once' },
+    ],
+  });
+  assert.equal(threads[0]?.pendingPermissions?.length, 1);
+  assert.equal(threads[0]?.pendingPermissions?.[0]?.allowThreadOption, true);
+  assert.equal(pickPermissionOptionId(threads[0]?.pendingPermissions?.[0]?.options ?? [], 'allow'), 'allow_once');
+  assert.equal(pickPermissionOptionId(threads[0]?.pendingPermissions?.[0]?.options ?? [], 'decline'), 'reject_once');
+
+  // Hydrating authoritative PendingPermissionDto for a sensitive file disables thread grant (OQ-3).
+  threads = applyPendingPermissionsSnapshot(threads, [{
+    requestId: 'req-env-2',
+    executionId: EXEC,
+    title: 'Read .env',
+    category: 'read',
+    target: '.env',
+    reasonCode: 'sensitive_file',
+    toolKind: 'read',
+    allowThreadOption: false,
+    options: [
+      { optionId: 'allow_once', label: 'Allow', kind: 'allow_once' },
+      { optionId: 'reject_once', label: 'Reject', kind: 'reject_once' },
+    ],
+  }]);
+  assert.equal(threads[0]?.pendingPermissions?.[0]?.allowThreadOption, false);
+
+  const priorReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
+  Object.defineProperty(globalThis, 'React', { configurable: true, value: React });
+  try {
+    const pathlessHtml = renderToStaticMarkup(createElement(AgentPermissionBar, {
+      pending: [{
+        requestId: 'req-shell-1',
+        executionId: EXEC,
+        title: 'Run shell command',
+        category: 'command',
+        target: 'npm test',
+        reasonCode: 'unresolved_target',
+        allowThreadOption: true,
+        options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
+      }],
+      onRespond: () => undefined,
+    }));
+    assert.match(pathlessHtml, /Approve/);
+    assert.match(pathlessHtml, new RegExp(`${PERMISSION_THREAD_GRANT_TTL_MINUTES}m / ${PERMISSION_THREAD_GRANT_MAX_USES} uses`));
+    assert.match(pathlessHtml, /Decline/);
+
+    const sensitiveHtml = renderToStaticMarkup(createElement(AgentPermissionBar, {
+      pending: threads[0]?.pendingPermissions ?? [],
+      onRespond: () => undefined,
+    }));
+    assert.match(sensitiveHtml, /Sensitive workspace file/);
+    assert.doesNotMatch(sensitiveHtml, /Always allow in thread/);
+  } finally {
+    if (priorReact) Object.defineProperty(globalThis, 'React', priorReact);
+    else Reflect.deleteProperty(globalThis, 'React');
+  }
+
+  // Verify respondPermissionViaHost calls acp_respond_permission cleanly.
+  const calls: Array<{ command: string; args: unknown }> = [];
+  const priorWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string, args: unknown) => {
+          calls.push({ command, args });
+          return { ok: true, reason: null };
+        },
+      },
+    },
+  });
+  try {
+    const outcome = await respondPermissionViaHost({
+      requestId: 'req-shell-1',
+      optionId: 'allow_once',
+      allowInThread: true,
+    });
+    assert.deepEqual(outcome, { ok: true, reason: null });
+    assert.deepEqual(calls, [{
+      command: 'acp_respond_permission',
+      args: { requestId: 'req-shell-1', optionId: 'allow_once', allowInThread: true },
+    }]);
+  } finally {
+    if (priorWindow) Object.defineProperty(globalThis, 'window', priorWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
+
+  threads = removePendingPermission(threads, EXEC, 'req-env-2');
+  assert.equal(threads[0]?.pendingPermissions?.length, 0);
+});
+
+test('AgentDiffDrawer renders Channel-1 banner, unified diff hunks, and filters sensitive snapshot files', () => {
+  const snapshot = parseGitSnapshot({
+    branch: 'gemini/us-07-timeline-permbar',
+    baseSha: '1111111111111111111111111111111111111111',
+    headSha: '2222222222222222222222222222222222222222',
+    aheadCommits: [{ sha: '2222222222222222222222222222222222222222', shortSha: '2222222', subject: 'US-07 update' }],
+    changedFiles: [
+      { path: 'src/lib/acp-desk.ts', status: 'modified', additions: 12, deletions: 3 },
+      { path: '.env', status: 'untracked', additions: 1, deletions: 0 },
+    ],
+  });
+  assert.ok(snapshot);
+  assert.equal(snapshot.changedFiles.length, 1);
+  assert.equal(snapshot.changedFiles[0]?.path, 'src/lib/acp-desk.ts');
+
+  const threads = applyGitSnapshot(
+    applyAcpUpdate([], { executionId: EXEC, kind: 'status', status: 'waiting' }),
+    EXEC,
+    snapshot,
+  );
+  assert.equal(threads[0]?.baseSha, '1111111111111111111111111111111111111111');
+  assert.equal(threads[0]?.headSha, '2222222222222222222222222222222222222222');
+
+  assert.equal(classifyDiffLine('diff --git a/x b/x'), 'meta');
+  assert.equal(classifyDiffLine('@@ -1,2 +1,3 @@'), 'hunk');
+  assert.equal(classifyDiffLine('+added line'), 'add');
+  assert.equal(classifyDiffLine('-removed line'), 'del');
+  assert.equal(classifyDiffLine(' unchanged'), 'context');
+
+  const priorReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
+  Object.defineProperty(globalThis, 'React', { configurable: true, value: React });
+  try {
+    const html = renderToStaticMarkup(createElement(AgentDiffDrawer, {
+      open: true,
+      onClose: () => undefined,
+      snapshot,
+      selectedPath: 'src/lib/acp-desk.ts',
+      onSelectPath: () => undefined,
+      diff: {
+        path: 'src/lib/acp-desk.ts',
+        diff: '--- a/src/lib/acp-desk.ts\n+++ b/src/lib/acp-desk.ts\n@@ -1,1 +1,2 @@\n-old\n+new',
+        additions: 1,
+        deletions: 1,
+        truncated: false,
+      },
+      loading: false,
+      error: null,
+    }));
+    assert.match(html, new RegExp(DIFF_DRAWER_CHANNEL_BANNER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/&/g, '&amp;')));
+    assert.match(html, /1111111 → 2222222/);
+    assert.match(html, /data-diff-kind="add"/);
+    assert.match(html, /data-diff-kind="del"/);
+  } finally {
+    if (priorReact) Object.defineProperty(globalThis, 'React', priorReact);
+    else Reflect.deleteProperty(globalThis, 'React');
+  }
+});
+
+test('OQ-4 fallback_replay_pending and fallback_replay_cancelled plumb cleanly onto thread state', () => {
+  let threads = applyAcpUpdate([], {
+    executionId: EXEC,
+    kind: 'fallback_replay_pending',
+    requestId: 'fb-1',
+    fromHarness: 'cursor-agent',
+    toHarness: 'agy',
+    reasonCode: 'rate_limit',
+    promptBytes: 42,
+    contextScope: { includesPrompt: true, includesK5StartContext: true, includesRehydratedSummary: false },
+    expiresInMs: 60_000,
+  });
+  assert.equal(threads[0]?.pendingFallbackReplay?.requestId, 'fb-1');
+  assert.equal(threads[0]?.pendingFallbackReplay?.toHarness, 'agy');
+
+  threads = applyAcpUpdate(threads, {
+    executionId: EXEC,
+    kind: 'fallback_replay_cancelled',
+    requestId: 'fb-1',
+    fromHarness: 'cursor-agent',
+    toHarness: 'agy',
+    reasonCode: 'consent_required',
+  });
+  assert.equal(threads[0]?.pendingFallbackReplay, null);
 });

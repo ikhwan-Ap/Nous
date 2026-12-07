@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ikhwan Aditya Putra
+
 /**
  * Replay recorded ACP notifications into the desk's live state.
  *
@@ -5,7 +8,13 @@
  * Rust host emits that shape from `session/update` and `session/request_permission`.
  * A fixture can prove the timeline before a signed-in CLI is available.
  */
-import { applyAcpUpdate, type AgentThread } from './acp-desk';
+import {
+  applyAcpUpdate,
+  classifyToolCategory,
+  normalizeRelativeWorkspacePath,
+  parseConfigOptions,
+  type AgentThread,
+} from './acp-desk';
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -13,6 +22,24 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function text(value: unknown, max: number): string {
   return typeof value === 'string' ? value.slice(0, max) : '';
+}
+
+function extractMessageId(update: Record<string, unknown>): string | undefined {
+  const candidates: unknown[] = [
+    update.messageId,
+    record(update._meta) ? update._meta.messageId : undefined,
+    record(update.content) && record(update.content._meta)
+      ? update.content._meta.messageId
+      : undefined,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue;
+    const trimmed = candidate.trim();
+    if (trimmed && trimmed.length <= 160 && !/[\u0000-\u001f\u007f]/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return undefined;
 }
 
 /** Turn one ACP JSON-RPC line into the desk event, or null when it is not activity. */
@@ -23,10 +50,22 @@ export function deskEventFromAcpLine(line: string, executionId: string): Record<
   } catch {
     return null;
   }
-  if (!record(message) || typeof message.method !== 'string') return null;
+  if (!record(message)) return null;
+
+  // Handle `session/new` or `session/load` JSON-RPC results carrying `configOptions`.
+  if (typeof message.method !== 'string') {
+    if (record(message.result) && Array.isArray(message.result.configOptions)) {
+      const configOptions = parseConfigOptions(message.result.configOptions);
+      if (configOptions.length > 0) {
+        return { executionId, kind: 'config_options', configOptions, status: 'waiting' };
+      }
+    }
+    return null;
+  }
+
   if (message.method === 'session/set_config_option') {
     const params = record(message.params) ? message.params : {};
-    const value = text(params.value, 80);
+    const value = text(params.value, 120);
     if (params.configId !== 'model' || !value) return null;
     return { executionId, kind: 'model', text: value, status: 'waiting' };
   }
@@ -39,11 +78,31 @@ export function deskEventFromAcpLine(line: string, executionId: string): Record<
   if (message.method === 'session/request_permission') {
     const params = record(message.params) ? message.params : {};
     const tool = record(params.toolCall) ? params.toolCall : {};
+    const raw = record(tool.rawInput)
+      ? tool.rawInput
+      : record(params.rawInput)
+        ? params.rawInput
+        : {};
+    const location = Array.isArray(tool.locations) && record(tool.locations[0])
+      ? tool.locations[0].path
+      : Array.isArray(params.locations) && record(params.locations[0])
+        ? params.locations[0].path
+        : undefined;
+    const toolName = text(tool.kind ?? tool.name ?? params.toolKind ?? params.kind, 40);
+    const category = classifyToolCategory(toolName);
+    const target = normalizeRelativeWorkspacePath(location ?? raw.path ?? params.path)
+      ?? text(raw.command ?? raw.cmd ?? params.command, 120);
+    const requestId = typeof message.id === 'string' || typeof message.id === 'number'
+      ? `rpc-${String(message.id)}`
+      : text(params.requestId, 80) || undefined;
     return {
       executionId,
-      kind: 'permission',
+      kind: 'permission_pending',
+      ...(requestId ? { requestId } : {}),
       title: text(tool.title ?? params.title, 80) || 'Permission',
-      decision: 'pending',
+      category: category === 'other' ? 'permission' : category,
+      target,
+      ...(Array.isArray(params.options) ? { options: params.options } : {}),
       status: 'running',
     };
   }
@@ -52,13 +111,24 @@ export function deskEventFromAcpLine(line: string, executionId: string): Record<
   }
   const update = message.params.update;
   const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : '';
-  if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
+  if (
+    kind === 'agent_message_chunk'
+    || kind === 'agent_thought_chunk'
+    || kind === 'user_message_chunk'
+  ) {
     const content = record(update.content) ? update.content : {};
+    const messageId = extractMessageId(update);
+    const role = kind === 'agent_thought_chunk'
+      ? 'thought'
+      : kind === 'user_message_chunk'
+        ? 'user'
+        : 'agent';
     return {
       executionId,
       kind: 'message',
-      role: kind === 'agent_thought_chunk' ? 'thought' : 'agent',
+      role,
       text: text(content.text, 8_000),
+      ...(messageId ? { messageId } : {}),
       status: 'running',
     };
   }
@@ -67,8 +137,10 @@ export function deskEventFromAcpLine(line: string, executionId: string): Record<
       ? update.locations[0].path
       : undefined;
     const raw = record(update.rawInput) ? update.rawInput : {};
-    const target = text(location ?? raw.path ?? raw.command, 120);
+    const normalizedPath = normalizeRelativeWorkspacePath(location ?? raw.path);
+    const target = normalizedPath ?? text(raw.command ?? raw.cmd, 120);
     const name = text(update.kind ?? update.title, 40) || 'tool';
+    const category = classifyToolCategory(name);
     const diff = diffText(update);
     const sha = shaText(update);
     return {
@@ -76,13 +148,45 @@ export function deskEventFromAcpLine(line: string, executionId: string): Record<
       kind: 'tool',
       toolId: text(update.toolCallId, 80) || 'tool',
       toolName: name,
-      title: text(update.title, 80) || 'tool',
+      toolCategory: category,
+      title: text(update.title, 80) || name || 'tool',
       status: text(update.status, 20) || 'running',
       target,
-      path: typeof location === 'string' && !location.startsWith('/') && !location.includes('..') ? location : undefined,
-      opened: name === 'read',
+      path: normalizedPath ?? undefined,
+      opened: category === 'read',
       diff,
       sha,
+    };
+  }
+  if (kind === 'config_option_update') {
+    if (Array.isArray(update.configOptions)) {
+      const configOptions = parseConfigOptions(update.configOptions);
+      if (configOptions.length > 0) {
+        return { executionId, kind: 'config_options', configOptions, status: 'running' };
+      }
+    }
+    const configId = text(update.configId ?? update.id, 80);
+    const val = text(update.currentValue ?? update.value, 120);
+    if (configId === 'model' && val) {
+      return { executionId, kind: 'model', text: val, status: 'running' };
+    }
+    return null;
+  }
+  if (kind === 'current_mode_update') {
+    const modeId = text(update.currentModeId ?? update.modeId, 80);
+    if (!modeId) return null;
+    return {
+      executionId,
+      kind: 'config_options',
+      configOptions: [{
+        id: 'mode',
+        label: 'Mode',
+        category: 'mode',
+        type: 'select',
+        currentValue: modeId,
+        options: [{ id: modeId, label: modeId }],
+      }],
+      status: 'running',
     };
   }
   if (kind === 'session_info_update') {
@@ -113,11 +217,12 @@ function diffText(update: Record<string, unknown>): string {
   if (!Array.isArray(update.content)) return '';
   let out = '';
   for (const item of update.content.slice(0, 4)) {
-    if (!record(item) || item.type !== 'diff' || typeof item.path !== 'string') continue;
-    if (!item.path || item.path.startsWith('/') || item.path.includes('..')) continue;
+    if (!record(item) || item.type !== 'diff') continue;
+    const normalizedPath = normalizeRelativeWorkspacePath(item.path);
+    if (!normalizedPath) continue;
     const oldText = typeof item.oldText === 'string' ? item.oldText : '';
     const newText = typeof item.newText === 'string' ? item.newText : '';
-    const piece = `--- ${item.path}\n-${oldText}\n+${newText}\n`;
+    const piece = `--- ${normalizedPath}\n-${oldText}\n+${newText}\n`;
     if (out.length + piece.length > 4_000) break;
     out += piece;
   }
@@ -133,10 +238,21 @@ function shaText(update: Record<string, unknown>): string {
   return trimmed;
 }
 
+export interface ReplayOptions {
+  readonly startTimeMs?: number;
+  readonly stepMs?: number;
+}
+
 /** Fold a transcript into the threads the desk would show. */
-export function replayAcpTranscript(lines: readonly string[], executionId: string): AgentThread[] {
-  return lines.reduce<AgentThread[]>((threads, line) => {
+export function replayAcpTranscript(
+  lines: readonly string[],
+  executionId: string,
+  options?: ReplayOptions,
+): AgentThread[] {
+  const startMs = options?.startTimeMs ?? Date.now();
+  const stepMs = options?.stepMs ?? 0;
+  return lines.reduce<AgentThread[]>((threads, line, index) => {
     const event = deskEventFromAcpLine(line, executionId);
-    return event ? applyAcpUpdate(threads, event) : threads;
+    return event ? applyAcpUpdate(threads, event, startMs + index * stepMs) : threads;
   }, []);
 }

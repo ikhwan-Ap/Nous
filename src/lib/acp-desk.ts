@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ikhwan Aditya Putra
+
 /**
  * Live ACP desk state.
  *
@@ -6,10 +9,31 @@
  * copy of the message text.
  */
 
-import type { AcpConfigOption } from './acp-types';
+import type {
+  AcpConfigOption,
+  AcpConfigOptionChoice,
+  AcpPermissionOptionDto,
+  AcpToolCategory,
+} from './acp-types';
+import {
+  THIRD_PARTY_AGY_BADGE,
+  type FallbackReplayPendingPayload,
+} from './settings-types';
 
 export type AgentRole = 'user' | 'agent' | 'thought';
 export type AgentRunStatus = 'idle' | 'running' | 'waiting' | 'done' | 'interrupted' | 'history';
+
+/** Five canonical lifecycle states rendered by `AgentToolCard`. */
+export type AgentToolLifecycleState =
+  | 'inProgress'
+  | 'completed'
+  | 'failed'
+  | 'declined'
+  | 'stopped';
+
+/** Bounded thread-grant ceilings matching Rust `src-tauri/src/acp/permissions.rs`. */
+export const PERMISSION_THREAD_GRANT_TTL_MINUTES = 30 as const;
+export const PERMISSION_THREAD_GRANT_MAX_USES = 25 as const;
 
 /** Shown on a historical row. Resume-after-restart is a later settings slice. */
 export const HISTORY_RESUME_NOTE = 'History — resume after restart arrives with Settings (WP-17)';
@@ -17,11 +41,13 @@ export const HISTORY_RESUME_NOTE = 'History — resume after restart arrives wit
 export interface AgentMessage {
   role: AgentRole;
   text: string;
+  messageId?: string;
 }
 
 export interface AgentTool {
   id: string;
   name: string;
+  category?: AcpToolCategory | string;
   title: string;
   status: string;
   target: string;
@@ -34,6 +60,19 @@ export interface AgentPermission {
   decision: string;
 }
 
+/** Transient Channel-1 pending interactive permission request (RAM/IPC only). */
+export interface AgentPendingPermission {
+  requestId: string;
+  executionId: string;
+  title: string;
+  category: string;
+  target: string;
+  reasonCode?: string;
+  toolKind?: string;
+  allowThreadOption: boolean;
+  options: readonly AcpPermissionOptionDto[];
+}
+
 export interface AgentPlanStep {
   title: string;
   status: string;
@@ -44,8 +83,50 @@ export interface AgentFile {
   status: string;
 }
 
+/** Transient Channel-1 commit summary from `acp_git_snapshot`. */
+export interface GitCommitSummary {
+  sha: string;
+  shortSha: string;
+  subject: string;
+}
+
+/** Transient Channel-1 changed file stat from `acp_git_snapshot`. */
+export interface GitChangedFile {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+}
+
+/** Transient Channel-1 workspace git snapshot (never persisted to Nous). */
+export interface GitSnapshot {
+  branch: string;
+  baseSha: string | null;
+  headSha: string | null;
+  aheadCommits: readonly GitCommitSummary[];
+  changedFiles: readonly GitChangedFile[];
+}
+
+/** Transient Channel-1 single-file unified diff from `acp_file_diff`. */
+export interface GitFileDiff {
+  path: string;
+  diff: string;
+  additions: number;
+  deletions: number;
+  truncated: boolean;
+}
+
+export interface ContextUsageSummary {
+  used: number;
+  size: number;
+  percent: number;
+  tone: 'normal' | 'warn' | 'critical';
+  label: string;
+}
+
 export interface AgentThread {
   executionId: string;
+  priorExecutionId?: string | null;
   title: string;
   status: AgentRunStatus;
   harness: string;
@@ -53,7 +134,10 @@ export interface AgentThread {
   tools: AgentTool[];
   plan: AgentPlanStep[];
   files: AgentFile[];
+  openedFiles?: AgentFile[];
+  editedFiles?: AgentFile[];
   permissions: AgentPermission[];
+  pendingPermissions?: AgentPendingPermission[];
   step: string;
   usage?: string;
   model?: string;
@@ -61,7 +145,13 @@ export interface AgentThread {
   baseSha?: string;
   thinkingActive?: boolean;
   thinkingMs?: number;
+  /** Transient client-side timestamp for live thinking elapsed display only. */
+  thinkingStartedAt?: number;
   configOptions?: readonly AcpConfigOption[];
+  /** Transient Channel-1 local git inspection snapshot. */
+  gitSnapshot?: GitSnapshot | null;
+  /** Plumbed OQ-4 per-replay confirmation payload (card UI arrives in US-08). */
+  pendingFallbackReplay?: FallbackReplayPendingPayload | null;
   /** Recent-work row that is not in the live runtime. */
   historical?: boolean;
   recordedStatus?: string;
@@ -93,6 +183,8 @@ export interface RecentWorkEntry extends RecordedActivity {
 
 const TEXT_LIMIT = 8_000;
 const MESSAGE_LIMIT = 48;
+const MAX_PATH_LEN = 240;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -100,6 +192,13 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function text(value: unknown, max: number): string {
   return typeof value === 'string' ? value.slice(0, max) : '';
+}
+
+function optionalId(value: unknown, max = 160): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > max || CONTROL_CHAR_RE.test(trimmed)) return undefined;
+  return trimmed;
 }
 
 function statusOf(value: unknown, fallback: AgentRunStatus): AgentRunStatus {
@@ -129,40 +228,393 @@ function optionalSha(value: unknown): string | undefined {
   return trimmed ? trimmed.slice(0, 64) : undefined;
 }
 
-function parseConfigOptions(value: unknown): AcpConfigOption[] {
+/** Classify a tool call into the 4 display buckets matching Rust `protocol.rs`. */
+export function classifyToolCategory(
+  name: string,
+  explicitCategory?: string,
+): 'read' | 'write' | 'command' | 'other' {
+  const explicit = (explicitCategory ?? '').trim().toLowerCase();
+  if (explicit === 'read' || explicit === 'write' || explicit === 'command' || explicit === 'other') {
+    return explicit;
+  }
+  const lower = name.trim().toLowerCase();
+  if (
+    lower === 'read'
+    || lower === 'view'
+    || lower === 'grep'
+    || lower === 'glob'
+    || lower === 'search'
+    || lower === 'list'
+    || lower === 'open'
+  ) {
+    return 'read';
+  }
+  if (
+    lower === 'edit'
+    || lower === 'write'
+    || lower === 'delete'
+    || lower === 'move'
+    || lower === 'patch'
+    || lower === 'replace'
+    || lower === 'create'
+  ) {
+    return 'write';
+  }
+  if (
+    lower === 'bash'
+    || lower === 'shell'
+    || lower === 'terminal'
+    || lower === 'execute'
+    || lower === 'exec'
+    || lower === 'run'
+    || lower === 'command'
+  ) {
+    return 'command';
+  }
+  return 'other';
+}
+
+/** Normalize raw ACP tool statuses onto the 5 canonical UI lifecycle states. */
+export function normalizeToolStatus(raw: string): AgentToolLifecycleState {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'completed' || lower === 'succeeded' || lower === 'done' || lower === 'ok') {
+    return 'completed';
+  }
+  if (lower === 'failed' || lower === 'error') {
+    return 'failed';
+  }
+  if (lower === 'declined' || lower === 'denied' || lower === 'rejected') {
+    return 'declined';
+  }
+  if (lower === 'stopped' || lower === 'cancelled' || lower === 'canceled' || lower === 'interrupted') {
+    return 'stopped';
+  }
+  return 'inProgress';
+}
+
+function isTerminalToolStatus(raw: string): boolean {
+  return normalizeToolStatus(raw) !== 'inProgress';
+}
+
+/** Normalize a workspace-relative path, rejecting escapes, absolute paths, and control chars. */
+export function normalizeRelativeWorkspacePath(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (CONTROL_CHAR_RE.test(raw)) return null;
+  const norm = raw.replace(/\\/g, '/').trim().replace(/^\.\//, '');
+  if (!norm || norm.length > MAX_PATH_LEN) return null;
+  if (norm.startsWith('/') || /^[A-Za-z]:/.test(norm)) return null;
+  const segments = norm.split('/');
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return null;
+  return norm;
+}
+
+/** Client-side display hint ONLY (Rust `permissions.rs` is sole permission authority). */
+export function isSensitiveDisplayTarget(target: string): boolean {
+  const norm = target.replace(/\\/g, '/').trim();
+  if (!norm) return false;
+  return norm
+    .split('/')
+    .filter((seg) => seg.length > 0 && seg !== '.')
+    .some((seg) => {
+      const lower = seg.trim().toLowerCase();
+      return (
+        lower === '.git'
+        || lower === '.npmrc'
+        || lower === '.pypirc'
+        || lower === '.netrc'
+        || lower.startsWith('.env')
+        || lower.startsWith('id_rsa')
+        || lower.startsWith('id_ed25519')
+        || lower.startsWith('id_ecdsa')
+        || lower.endsWith('.pem')
+        || lower.endsWith('.key')
+        || lower.endsWith('.p12')
+        || lower.endsWith('.pfx')
+        || lower.endsWith('.jks')
+        || lower.endsWith('.keystore')
+        || lower.includes('secret')
+        || lower.includes('credentials')
+      );
+    });
+}
+
+/** OQ-2: true when an `agy` model identifier is a third-party `claude-*` model. */
+export function isThirdPartyAgyModelId(modelId: string): boolean {
+  return modelId.trim().toLowerCase().startsWith('claude-');
+}
+
+/** OQ-2: true when a config choice represents a third-party model exposed through `agy`. */
+export function isThirdPartyAgyChoice(
+  harness: string,
+  option: Pick<AcpConfigOption, 'id' | 'category'>,
+  choice: AcpConfigOptionChoice,
+): boolean {
+  if (harness !== 'agy') return false;
+  if (option.id !== 'model' && option.category !== 'model') return false;
+  return (
+    isThirdPartyAgyModelId(choice.id)
+    || (choice.description?.includes(THIRD_PARTY_AGY_BADGE) ?? false)
+    || choice.label.includes(THIRD_PARTY_AGY_BADGE)
+  );
+}
+
+/** Format a config choice label cleanly, separating any third-party-via-agy badge. */
+export function describeConfigOptionChoice(
+  harness: string,
+  option: Pick<AcpConfigOption, 'id' | 'category'>,
+  choice: AcpConfigOptionChoice,
+): { readonly label: string; readonly isThirdPartyAgy: boolean; readonly badge: string | null } {
+  const isThirdPartyAgy = isThirdPartyAgyChoice(harness, option, choice);
+  const cleanedLabel = choice.label
+    .replace(/\s*\(third-party via agy\)\s*/gi, '')
+    .trim() || choice.id;
+  return {
+    label: cleanedLabel,
+    isThirdPartyAgy,
+    badge: isThirdPartyAgy ? THIRD_PARTY_AGY_BADGE : null,
+  };
+}
+
+/**
+ * Filter advertised options for display per `OQ-2`:
+ * `hideThirdPartyAgyModels` defaults to `false` (show `claude-*` badged `"third-party via agy"`).
+ * Only hides `claude-*` on `agy` when explicitly enabled.
+ */
+export function filterVisibleConfigOption(
+  harness: string,
+  option: AcpConfigOption,
+  hideThirdPartyAgyModels = false,
+): AcpConfigOption {
+  if (harness !== 'agy' || (option.id !== 'model' && option.category !== 'model')) {
+    return option;
+  }
+  if (!hideThirdPartyAgyModels) {
+    return option;
+  }
+  const visible = option.options.filter((choice) => !isThirdPartyAgyChoice(harness, option, choice));
+  const currentAllowed = option.currentValue
+    && visible.some((choice) => choice.id === option.currentValue);
+  return {
+    ...option,
+    currentValue: currentAllowed ? option.currentValue : undefined,
+    options: visible,
+  };
+}
+
+/**
+ * Pick a safe non-third-party default choice for a config option (`OQ-2`).
+ * Never returns a `claude-*` or other third-party-via-agy model as default.
+ */
+export function pickSafeDefaultConfigChoice(
+  harness: string,
+  option: AcpConfigOption,
+): AcpConfigOptionChoice | null {
+  if (harness === 'agy' && (option.id === 'model' || option.category === 'model')) {
+    const gemini = option.options.find(
+      (choice) => !isThirdPartyAgyChoice(harness, option, choice)
+        && choice.id.trim().toLowerCase().startsWith('gemini'),
+    );
+    if (gemini) return gemini;
+    return option.options.find((choice) => !isThirdPartyAgyChoice(harness, option, choice)) ?? null;
+  }
+  return option.options[0] ?? null;
+}
+
+/**
+ * Resolve the controlled `<select>` value for a config option.
+ *
+ * When `option.currentValue` matches an advertised choice, returns it (allowing
+ * explicit operator picks of `claude-*` on `agy`). When unset, NEVER silently
+ * defaults to a third-party-via-agy model: returns `''` so the UI displays an
+ * explicit unselected placeholder instead of auto-picking `claude-*`.
+ */
+export function resolveConfigOptionDisplayValue(
+  harness: string,
+  option: AcpConfigOption,
+  allowExplicitThirdParty = true,
+): string {
+  const current = option.currentValue?.trim() ?? '';
+  if (current) {
+    const matched = option.options.find((choice) => choice.id === current);
+    if (matched) {
+      if (!allowExplicitThirdParty && isThirdPartyAgyChoice(harness, option, matched)) {
+        return pickSafeDefaultConfigChoice(harness, option)?.id ?? '';
+      }
+      return matched.id;
+    }
+  }
+  return '';
+}
+
+/** Parse `"used/size"` usage text into a percentage pill summary (amber >= 75%, red >= 90%). */
+export function parseContextUsage(usage: string | undefined): ContextUsageSummary | null {
+  if (!usage) return null;
+  const match = /^\s*(\d+)\s*\/\s*(\d+)\s*$/.exec(usage);
+  if (!match) return null;
+  const used = Number(match[1]);
+  const size = Number(match[2]);
+  if (!Number.isFinite(used) || !Number.isFinite(size) || size <= 0 || used < 0) return null;
+  const percent = Math.min(100, Math.max(0, Math.round((used / size) * 100)));
+  const tone: ContextUsageSummary['tone'] =
+    percent >= 90 ? 'critical' : percent >= 75 ? 'warn' : 'normal';
+  return {
+    used,
+    size,
+    percent,
+    tone,
+    label: `${percent}%`,
+  };
+}
+
+/** Format thinking duration milliseconds for live pulsing and collapsed summary chips. */
+export function formatThinkingDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0.0s';
+  if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
+  const totalSeconds = Math.round(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const rem = totalSeconds % 60;
+  return rem > 0 ? `${minutes}m ${rem}s` : `${minutes}m`;
+}
+
+/** Select the best harness optionId for Approve / Decline in `AgentPermissionBar`. */
+export function pickPermissionOptionId(
+  options: readonly AcpPermissionOptionDto[],
+  mode: 'allow' | 'decline',
+): string {
+  const isReject = (opt: AcpPermissionOptionDto): boolean => {
+    const kind = (opt.kind ?? '').toLowerCase();
+    const id = opt.optionId.toLowerCase();
+    return (
+      kind.includes('reject')
+      || kind.includes('deny')
+      || kind.includes('cancel')
+      || id.includes('reject')
+      || id.includes('deny')
+      || id.includes('decline')
+      || id.includes('cancel')
+    );
+  };
+  if (mode === 'decline') {
+    const rejectOnce = options.find((opt) => (opt.kind ?? '').toLowerCase() === 'reject_once');
+    if (rejectOnce) return rejectOnce.optionId;
+    const anyReject = options.find(isReject);
+    return anyReject?.optionId ?? 'decline';
+  }
+  const allowOnce = options.find(
+    (opt) => (opt.kind ?? '').toLowerCase() === 'allow_once'
+      || opt.optionId.toLowerCase() === 'allow_once'
+      || opt.optionId.toLowerCase().includes('allow_once'),
+  );
+  if (allowOnce) return allowOnce.optionId;
+  const anyAllow = options.find((opt) => {
+    if (isReject(opt)) return false;
+    const kind = (opt.kind ?? '').toLowerCase();
+    const id = opt.optionId.toLowerCase();
+    return kind.includes('allow') || id.includes('allow') || id.includes('approve');
+  });
+  if (anyAllow) return anyAllow.optionId;
+  const nonReject = options.find((opt) => !isReject(opt));
+  return nonReject?.optionId ?? 'allow';
+}
+
+export function parseConfigOptions(value: unknown): AcpConfigOption[] {
   if (!Array.isArray(value)) return [];
   return value.slice(0, 16).flatMap((item) => {
-    if (!record(item) || typeof item.id !== 'string' || typeof item.label !== 'string') return [];
+    if (!record(item) || typeof item.id !== 'string') return [];
+    const label = typeof item.label === 'string'
+      ? item.label
+      : typeof item.name === 'string'
+        ? item.name
+        : item.id;
     const options = Array.isArray(item.options)
       ? item.options.slice(0, 64).flatMap((choice) => {
-          if (!record(choice) || typeof choice.id !== 'string' || typeof choice.label !== 'string') return [];
+          if (!record(choice)) return [];
+          const choiceId = typeof choice.id === 'string'
+            ? choice.id
+            : typeof choice.value === 'string'
+              ? choice.value
+              : typeof choice.modelId === 'string'
+                ? choice.modelId
+                : '';
+          if (!choiceId) return [];
+          const choiceLabel = typeof choice.label === 'string'
+            ? choice.label
+            : typeof choice.name === 'string'
+              ? choice.name
+              : choiceId;
           return [{
-            id: choice.id.slice(0, 80),
-            label: choice.label.slice(0, 80),
+            id: choiceId.slice(0, 120),
+            label: choiceLabel.slice(0, 80),
             description: typeof choice.description === 'string' ? choice.description.slice(0, 160) : undefined,
           }];
         })
       : [];
     return [{
       id: item.id.slice(0, 80),
-      label: item.label.slice(0, 80),
-      category: text(item.category, 40),
-      type: text(item.type, 40),
+      label: label.slice(0, 80),
+      category: text(item.category, 40) || item.id.slice(0, 40),
+      type: text(item.type, 40) || 'select',
       currentValue: typeof item.currentValue === 'string' ? item.currentValue.slice(0, 120) : undefined,
       options,
     }];
   });
 }
 
-function isSafeRelativePath(path: string): boolean {
-  return path.length > 0 && !path.startsWith('/') && !path.includes('..');
+function parsePermissionOptions(value: unknown): AcpPermissionOptionDto[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 8).flatMap((opt) => {
+    if (!record(opt)) return [];
+    const optionId = optionalId(opt.optionId ?? opt.id, 80);
+    if (!optionId) return [];
+    const label = typeof opt.label === 'string'
+      ? opt.label.slice(0, 80)
+      : typeof opt.name === 'string'
+        ? opt.name.slice(0, 80)
+        : undefined;
+    const kind = typeof opt.kind === 'string' ? opt.kind.slice(0, 40) : undefined;
+    return [{ optionId, ...(label ? { label } : {}), ...(kind ? { kind } : {}) }];
+  });
+}
+
+function parsePendingPermission(
+  raw: Record<string, unknown>,
+  fallbackExecutionId: string,
+): AgentPendingPermission | null {
+  const executionId = optionalId(raw.executionId) ?? fallbackExecutionId;
+  if (!executionId) return null;
+  const title = text(raw.title, 80) || 'Permission';
+  const target = text(raw.target, 120);
+  const requestId = optionalId(raw.requestId, 120) ?? `pending:${title}:${target}`;
+  const category = text(raw.category, 24) || 'permission';
+  const reasonCode = typeof raw.reasonCode === 'string' ? raw.reasonCode.slice(0, 48) : undefined;
+  const toolKind = typeof raw.toolKind === 'string' ? raw.toolKind.slice(0, 24) : undefined;
+  const allowThreadOption = typeof raw.allowThreadOption === 'boolean'
+    ? raw.allowThreadOption
+    : reasonCode === 'sensitive_file'
+      ? false
+      : !isSensitiveDisplayTarget(target);
+  const options = parsePermissionOptions(raw.options);
+  return {
+    requestId,
+    executionId,
+    title,
+    category,
+    target,
+    ...(reasonCode ? { reasonCode } : {}),
+    ...(toolKind ? { toolKind } : {}),
+    allowThreadOption,
+    options,
+  };
 }
 
 function parseFiles(value: unknown): AgentFile[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((file) => {
-    if (!record(file) || typeof file.path !== 'string' || !isSafeRelativePath(file.path)) return [];
-    return [{ path: file.path.slice(0, 240), status: text(file.status, 20) }];
+    if (!record(file)) return [];
+    const normalized = normalizeRelativeWorkspacePath(file.path);
+    if (!normalized) return [];
+    return [{ path: normalized, status: text(file.status, 20) }];
   });
 }
 
@@ -172,20 +624,85 @@ function humanHistoryTitle(label: string, executionId: string): string {
   return title;
 }
 
-function appendMessage(messages: AgentMessage[], role: AgentRole, chunk: string): AgentMessage[] {
+/**
+ * Coalesce streamed message chunks matching Rust `protocol::push_message_with_id`:
+ * - When `messageId` is present, merge onto the most recent same-role message
+ *   with that `messageId` in the current turn (stopping at a `user` boundary).
+ * - When `messageId` is absent, merge onto the last message if role matches
+ *   and the last message also has no `messageId`.
+ */
+function appendMessage(
+  messages: AgentMessage[],
+  role: AgentRole,
+  chunk: string,
+  messageId?: string,
+): AgentMessage[] {
   if (!chunk) return messages;
   const next = messages.slice();
-  const last = next[next.length - 1];
-  if (last && last.role === role && last.text.length < TEXT_LIMIT) {
-    next[next.length - 1] = { role, text: (last.text + chunk).slice(0, TEXT_LIMIT) };
+  if (messageId) {
+    for (let i = next.length - 1; i >= 0; i -= 1) {
+      const msg = next[i];
+      if (!msg) continue;
+      if (role !== 'user' && msg.role === 'user') break;
+      if (msg.role === role && msg.messageId === messageId) {
+        if (msg.text.length < TEXT_LIMIT) {
+          next[i] = {
+            role,
+            text: (msg.text + chunk).slice(0, TEXT_LIMIT),
+            messageId,
+          };
+        }
+        return next;
+      }
+    }
   } else {
-    next.push({ role, text: chunk.slice(0, TEXT_LIMIT) });
+    const last = next[next.length - 1];
+    if (last && last.role === role && !last.messageId && last.text.length < TEXT_LIMIT) {
+      next[next.length - 1] = { role, text: (last.text + chunk).slice(0, TEXT_LIMIT) };
+      return next;
+    }
   }
+  next.push({
+    role,
+    text: chunk.slice(0, TEXT_LIMIT),
+    ...(messageId ? { messageId } : {}),
+  });
   return next.length > MESSAGE_LIMIT ? next.slice(next.length - MESSAGE_LIMIT) : next;
 }
 
+function settleThinking(thread: AgentThread, nowMs: number): AgentThread {
+  if (!thread.thinkingActive) return thread;
+  const elapsed = thread.thinkingStartedAt !== undefined
+    ? Math.max(0, nowMs - thread.thinkingStartedAt)
+    : 0;
+  return {
+    ...thread,
+    thinkingActive: false,
+    thinkingStartedAt: undefined,
+    thinkingMs: (thread.thinkingMs ?? 0) + elapsed,
+  };
+}
+
+function upsertFileList(
+  files: readonly AgentFile[],
+  path: string,
+  status: string,
+  preserveOpened: boolean,
+): AgentFile[] {
+  const index = files.findIndex((item) => item.path === path);
+  if (index >= 0) {
+    if (preserveOpened && files[index]?.status === 'opened') return [...files];
+    return files.map((item, idx) => (idx === index ? { ...item, status } : item));
+  }
+  return [...files, { path, status }];
+}
+
 /** Apply one `nous://acp` payload. Unknown payloads leave the list unchanged. */
-export function applyAcpUpdate(threads: readonly AgentThread[], payload: unknown): AgentThread[] {
+export function applyAcpUpdate(
+  threads: readonly AgentThread[],
+  payload: unknown,
+  nowMs: number = Date.now(),
+): AgentThread[] {
   if (!record(payload) || typeof payload.executionId !== 'string') return [...threads];
   const executionId = payload.executionId;
   const index = threads.findIndex((thread) => thread.executionId === executionId);
@@ -210,24 +727,44 @@ export function applyAcpUpdate(threads: readonly AgentThread[], payload: unknown
     status: nextStatus,
     step: leftRunning || nextStatus === 'done' || nextStatus === 'interrupted' ? '' : current.step,
   };
+  if (leftRunning || nextStatus === 'done' || nextStatus === 'interrupted') {
+    next = settleThinking(next, nowMs);
+  }
+
   if (payload.kind === 'message') {
     const role: AgentRole = payload.role === 'user' || payload.role === 'thought' ? payload.role : 'agent';
-    next = { ...next, messages: appendMessage(next.messages, role, text(payload.text, TEXT_LIMIT)) };
-    if (role === 'thought') next = { ...next, thinkingActive: true };
-    else if (role === 'agent') next = { ...next, thinkingActive: false };
+    const messageId = optionalId(payload.messageId);
+    next = {
+      ...next,
+      messages: appendMessage(next.messages, role, text(payload.text, TEXT_LIMIT), messageId),
+    };
+    if (role === 'thought') {
+      next = {
+        ...next,
+        thinkingActive: true,
+        thinkingStartedAt: next.thinkingActive ? (next.thinkingStartedAt ?? nowMs) : nowMs,
+      };
+    } else if (role === 'agent') {
+      next = settleThinking(next, nowMs);
+    }
     if (role === 'user' && next.title === 'New thread') {
       const title = text(payload.text, 48).trim();
       if (title) next = { ...next, title };
     }
   } else if (payload.kind === 'tool') {
+    next = settleThinking(next, nowMs);
     const id = text(payload.toolId, 80) || 'tool';
     const tools = next.tools.slice();
     const toolIndex = tools.findIndex((item) => item.id === id);
     const previous = toolIndex >= 0 ? tools[toolIndex] : undefined;
+    const toolName = text(payload.toolName, 40) || previous?.name || 'tool';
+    const explicitCat = text(payload.toolCategory ?? payload.category, 24) || previous?.category;
+    const category = classifyToolCategory(toolName, explicitCat);
     const tool: AgentTool = {
       id,
-      name: text(payload.toolName, 40) || previous?.name || 'tool',
-      title: text(payload.title, 80) || previous?.title || text(payload.toolName, 40) || 'tool',
+      name: toolName,
+      category,
+      title: text(payload.title, 80) || previous?.title || toolName || 'tool',
       status: text(payload.status, 20) || previous?.status || 'running',
       target: text(payload.target, 120) || previous?.target || '',
       diff: text(payload.diff, 4_000) || previous?.diff,
@@ -235,55 +772,251 @@ export function applyAcpUpdate(threads: readonly AgentThread[], payload: unknown
     };
     if (toolIndex >= 0) tools[toolIndex] = tool;
     else tools.push(tool);
+
     let files = next.files;
-    if (typeof payload.path === 'string' && isSafeRelativePath(payload.path)) {
-      const fileStatus = payload.opened === true ? 'opened' : tool.status;
-      const fileIndex = files.findIndex((file) => file.path === payload.path);
-      if (fileIndex >= 0) {
-        if (files[fileIndex]?.status !== 'opened') {
-          files = files.map((file, index) => index === fileIndex ? { ...file, status: fileStatus } : file);
-        }
-      } else files = [...files, { path: payload.path, status: fileStatus }];
+    let openedFiles = next.openedFiles;
+    let editedFiles = next.editedFiles;
+    const normalizedPath = normalizeRelativeWorkspacePath(payload.path);
+    if (normalizedPath) {
+      const isRead = payload.opened === true || category === 'read';
+      const fileStatus = isRead ? 'opened' : tool.status;
+      files = upsertFileList(files, normalizedPath, fileStatus, true);
+      if (isRead) {
+        openedFiles = upsertFileList(openedFiles ?? [], normalizedPath, 'opened', true);
+      } else if (category === 'write') {
+        editedFiles = upsertFileList(editedFiles ?? [], normalizedPath, tool.status, false);
+      }
     }
-    next = { ...next, tools, files, step: tool.status === 'completed' || tool.status === 'failed' ? '' : tool.title };
+    const nextHeadSha = tool.sha && tool.sha.length >= 7 ? tool.sha : next.headSha;
+    next = {
+      ...next,
+      tools,
+      files,
+      ...(openedFiles ? { openedFiles } : {}),
+      ...(editedFiles ? { editedFiles } : {}),
+      ...(nextHeadSha ? { headSha: nextHeadSha } : {}),
+      step: isTerminalToolStatus(tool.status) ? '' : tool.title,
+    };
   } else if (payload.kind === 'permission') {
     const title = text(payload.title, 80) || 'Permission';
     const settled = next.permissions.filter((item) => item.decision !== 'pending');
     const decision = text(payload.decision, 20) || 'allowed';
     const permissions = [...settled, { title, decision }].slice(-12);
     const hasPending = permissions.some((item) => item.decision === 'pending');
+
+    let pendingPermissions = next.pendingPermissions ?? [];
+    if (decision !== 'pending' && pendingPermissions.length > 0) {
+      const reqId = optionalId(payload.requestId, 120);
+      if (reqId) {
+        pendingPermissions = pendingPermissions.filter((item) => item.requestId !== reqId);
+      } else {
+        const matchIdx = pendingPermissions.findIndex((item) => item.title === title);
+        if (matchIdx >= 0) {
+          pendingPermissions = pendingPermissions.filter((_, idx) => idx !== matchIdx);
+        } else if (pendingPermissions.length === 1) {
+          pendingPermissions = [];
+        }
+      }
+    }
     next = {
       ...next,
-      step: hasPending ? title : '',
+      step: hasPending ? title : (pendingPermissions[0]?.title ?? ''),
       permissions,
+      ...(next.pendingPermissions !== undefined || pendingPermissions.length > 0
+        ? { pendingPermissions }
+        : {}),
     };
   } else if (payload.kind === 'permission_pending') {
     const title = text(payload.title, 80) || 'Permission';
+    const parsedPending = parsePendingPermission(payload, executionId);
+    const existingPending = next.pendingPermissions ?? [];
+    const pendingPermissions = parsedPending
+      ? [
+          ...existingPending.filter((item) => item.requestId !== parsedPending.requestId),
+          parsedPending,
+        ].slice(-12)
+      : existingPending;
     next = {
       ...next,
       step: title,
       permissions: [...next.permissions, { title, decision: 'pending' }].slice(-12),
+      pendingPermissions,
     };
   } else if (payload.kind === 'config_options') {
-    next = { ...next, configOptions: parseConfigOptions(payload.configOptions) };
+    const parsed = parseConfigOptions(payload.configOptions);
+    const modelOpt = parsed.find((opt) => opt.id === 'model' || opt.category === 'model');
+    next = {
+      ...next,
+      configOptions: parsed,
+      ...(modelOpt?.currentValue ? { model: modelOpt.currentValue } : {}),
+    };
   } else if (payload.kind === 'title') {
     const title = text(payload.title, 80);
     if (title) next = { ...next, title };
   } else if (payload.kind === 'usage') {
     next = { ...next, usage: text(payload.text, 40) };
   } else if (payload.kind === 'model') {
-    next = { ...next, model: text(payload.text, 80) };
+    const modelValue = text(payload.text, 120);
+    const updatedConfig = next.configOptions?.map((opt) =>
+      opt.id === 'model' || opt.category === 'model'
+        ? { ...opt, currentValue: modelValue }
+        : opt,
+    );
+    next = {
+      ...next,
+      model: modelValue,
+      ...(updatedConfig ? { configOptions: updatedConfig } : {}),
+    };
   } else if (payload.kind === 'plan' && Array.isArray(payload.entries)) {
     const plan = payload.entries.slice(0, 12).flatMap((entry) => {
       if (!record(entry) || typeof entry.title !== 'string') return [];
       return [{ title: entry.title.slice(0, 80), status: text(entry.status, 20) || 'pending' }];
     });
     next = { ...next, plan };
+  } else if (payload.kind === 'fallback_replay_pending') {
+    const requestId = optionalId(payload.requestId, 120);
+    const fromHarness = text(payload.fromHarness, 32);
+    const toHarness = text(payload.toHarness, 32);
+    const reasonCode = text(payload.reasonCode, 48);
+    if (requestId && fromHarness && toHarness) {
+      const ctx = record(payload.contextScope) ? payload.contextScope : {};
+      next = {
+        ...next,
+        pendingFallbackReplay: {
+          executionId,
+          kind: 'fallback_replay_pending',
+          requestId,
+          fromHarness: fromHarness as FallbackReplayPendingPayload['fromHarness'],
+          toHarness: toHarness as FallbackReplayPendingPayload['toHarness'],
+          reasonCode,
+          promptBytes: finiteNumber(payload.promptBytes) ?? 0,
+          contextScope: {
+            includesPrompt: true,
+            includesK5StartContext: ctx.includesK5StartContext === true,
+            includesRehydratedSummary: ctx.includesRehydratedSummary === true,
+          },
+          expiresInMs: finiteNumber(payload.expiresInMs) ?? 60_000,
+        },
+      };
+    }
+  } else if (payload.kind === 'fallback_replay_cancelled' || payload.kind === 'provider_fallback') {
+    next = { ...next, pendingFallbackReplay: null };
   }
+
   const copy = threads.slice();
   if (index >= 0) copy[index] = next;
   else copy.push(next);
   return copy;
+}
+
+/** Hydrate pending interactive permissions from `invoke('acp_pending_permissions')`. */
+export function applyPendingPermissionsSnapshot(
+  threads: readonly AgentThread[],
+  rawDtos: unknown,
+): AgentThread[] {
+  if (!Array.isArray(rawDtos)) return [...threads];
+  const byExecution = new Map<string, AgentPendingPermission[]>();
+  for (const item of rawDtos) {
+    if (!record(item)) continue;
+    const parsed = parsePendingPermission(item, '');
+    if (!parsed) continue;
+    const list = byExecution.get(parsed.executionId) ?? [];
+    list.push(parsed);
+    byExecution.set(parsed.executionId, list);
+  }
+  return threads.map((thread) => {
+    if (thread.historical) return thread;
+    const pending = byExecution.get(thread.executionId) ?? [];
+    const settled = thread.permissions.filter((item) => item.decision !== 'pending');
+    const pendingRows: AgentPermission[] = pending.map((item) => ({
+      title: item.title,
+      decision: 'pending',
+    }));
+    return {
+      ...thread,
+      pendingPermissions: pending,
+      permissions: [...settled, ...pendingRows].slice(-12),
+      step: pending.length > 0 ? (pending[0]?.title ?? thread.step) : thread.step,
+    };
+  });
+}
+
+/** Optimistically clear one pending permission request after `acp_respond_permission`. */
+export function removePendingPermission(
+  threads: readonly AgentThread[],
+  executionId: string,
+  requestId: string,
+): AgentThread[] {
+  return threads.map((thread) => {
+    if (thread.executionId !== executionId) return thread;
+    const remaining = (thread.pendingPermissions ?? []).filter(
+      (item) => item.requestId !== requestId,
+    );
+    const settled = thread.permissions.filter((item) => item.decision !== 'pending');
+    const pendingRows: AgentPermission[] = remaining.map((item) => ({
+      title: item.title,
+      decision: 'pending',
+    }));
+    return {
+      ...thread,
+      pendingPermissions: remaining,
+      permissions: [...settled, ...pendingRows].slice(-12),
+      step: remaining[0]?.title ?? (thread.status === 'running' ? thread.step : ''),
+    };
+  });
+}
+
+/** Parse and validate a `GitSnapshot` returned by `invoke('acp_git_snapshot')`. */
+export function parseGitSnapshot(raw: unknown): GitSnapshot | null {
+  if (!record(raw)) return null;
+  const branch = text(raw.branch, 120);
+  const baseSha = optionalSha(raw.baseSha) ?? null;
+  const headSha = optionalSha(raw.headSha) ?? null;
+  const aheadCommits: GitCommitSummary[] = Array.isArray(raw.aheadCommits)
+    ? raw.aheadCommits.slice(0, 10).flatMap((item) => {
+        if (!record(item) || typeof item.sha !== 'string') return [];
+        const sha = item.sha.trim().slice(0, 40);
+        if (sha.length < 7) return [];
+        return [{
+          sha,
+          shortSha: typeof item.shortSha === 'string' && item.shortSha
+            ? item.shortSha.slice(0, 12)
+            : sha.slice(0, 7),
+          subject: text(item.subject, 120),
+        }];
+      })
+    : [];
+  const changedFiles: GitChangedFile[] = Array.isArray(raw.changedFiles)
+    ? raw.changedFiles.slice(0, 200).flatMap((item) => {
+        if (!record(item)) return [];
+        const path = normalizeRelativeWorkspacePath(item.path);
+        if (!path || isSensitiveDisplayTarget(path)) return [];
+        return [{
+          path,
+          status: text(item.status, 20) || 'modified',
+          additions: Math.max(0, Math.trunc(finiteNumber(item.additions) ?? 0)),
+          deletions: Math.max(0, Math.trunc(finiteNumber(item.deletions) ?? 0)),
+        }];
+      })
+    : [];
+  return { branch, baseSha, headSha, aheadCommits, changedFiles };
+}
+
+/** Attach transient Channel-1 git snapshot and update thread base/head SHAs. */
+export function applyGitSnapshot(
+  threads: readonly AgentThread[],
+  executionId: string,
+  snapshot: GitSnapshot | null,
+): AgentThread[] {
+  return threads.map((thread) => {
+    if (thread.executionId !== executionId) return thread;
+    return {
+      ...thread,
+      gitSnapshot: snapshot,
+      baseSha: snapshot?.baseSha ?? thread.baseSha,
+      headSha: snapshot?.headSha ?? thread.headSha,
+    };
+  });
 }
 
 function carried<T>(present: boolean, snapshotValue: T, priorValue: T | undefined): T | undefined {
@@ -304,6 +1037,8 @@ export function replaceThreads(snapshots: unknown, previous: readonly AgentThrea
     if (!record(item) || typeof item.executionId !== 'string') return [];
     const prior = previous.find((thread) => thread.executionId === item.executionId);
     const filesPresent = Array.isArray(item.files);
+    const openedPresent = Array.isArray(item.openedFiles);
+    const editedPresent = Array.isArray(item.editedFiles);
     const thinkingActivePresent = typeof item.thinkingActive === 'boolean';
     const thinkingMsPresent = finiteNumber(item.thinkingMs) !== undefined;
     const configPresent = Array.isArray(item.configOptions);
@@ -311,7 +1046,10 @@ export function replaceThreads(snapshots: unknown, previous: readonly AgentThrea
     const basePresent = typeof item.baseSha === 'string' || item.baseSha === null;
     const nextStatus = statusOf(item.status, prior?.status ?? 'idle');
     const permissions = prior?.permissions ?? [];
-    const hasPendingPermission = permissions.some((permission) => permission.decision === 'pending');
+    const pendingPermissions = prior?.pendingPermissions;
+    const hasPendingPermission =
+      permissions.some((permission) => permission.decision === 'pending')
+      || (pendingPermissions?.length ?? 0) > 0;
     const leftRunning = prior?.status === 'running' && nextStatus !== 'running';
     const step = leftRunning
       || nextStatus === 'done'
@@ -319,23 +1057,49 @@ export function replaceThreads(snapshots: unknown, previous: readonly AgentThrea
       || (nextStatus !== 'running' && !hasPendingPermission)
       ? ''
       : (prior?.step ?? '');
+    const nextThinkingActive = carried(
+      thinkingActivePresent,
+      item.thinkingActive === true,
+      prior?.thinkingActive,
+    );
+    const nextThinkingStartedAt = nextThinkingActive === true
+      ? (prior?.thinkingStartedAt ?? Date.now())
+      : undefined;
+    const nextConfigOptions = configPresent ? parseConfigOptions(item.configOptions) : prior?.configOptions;
+    const modelFromConfig = nextConfigOptions?.find(
+      (opt) => opt.id === 'model' || opt.category === 'model',
+    )?.currentValue;
+
     return [{
       executionId: item.executionId,
+      ...(typeof item.priorExecutionId === 'string' || item.priorExecutionId === null
+        ? { priorExecutionId: item.priorExecutionId }
+        : prior?.priorExecutionId !== undefined
+          ? { priorExecutionId: prior.priorExecutionId }
+          : {}),
       title: text(item.title, 80) || prior?.title || 'New thread',
       status: nextStatus,
       harness: text(item.harness, 40) || prior?.harness || '',
       messages: Array.isArray(item.messages)
         ? item.messages.flatMap((message) => {
             if (!record(message) || (message.role !== 'user' && message.role !== 'agent' && message.role !== 'thought')) return [];
-            return [{ role: message.role, text: text(message.text, TEXT_LIMIT) }];
+            const messageId = optionalId(message.messageId);
+            return [{
+              role: message.role,
+              text: text(message.text, TEXT_LIMIT),
+              ...(messageId ? { messageId } : {}),
+            }];
           })
         : (prior?.messages ?? []),
       tools: Array.isArray(item.tools)
         ? item.tools.flatMap((tool) => {
             if (!record(tool) || typeof tool.id !== 'string') return [];
+            const name = text(tool.name, 40);
+            const category = classifyToolCategory(name, text(tool.category, 24) || undefined);
             return [{
               id: tool.id,
-              name: text(tool.name, 40),
+              name,
+              category,
               title: text(tool.title, 80),
               status: text(tool.status, 20),
               target: text(tool.target, 120),
@@ -345,21 +1109,37 @@ export function replaceThreads(snapshots: unknown, previous: readonly AgentThrea
           })
         : (prior?.tools ?? []),
       plan: Array.isArray(item.plan)
-        ? item.plan.flatMap((step) => {
-            if (!record(step) || typeof step.title !== 'string') return [];
-            return [{ title: step.title.slice(0, 80), status: text(step.status, 20) }];
+        ? item.plan.flatMap((stepItem) => {
+            if (!record(stepItem) || typeof stepItem.title !== 'string') return [];
+            return [{ title: stepItem.title.slice(0, 80), status: text(stepItem.status, 20) }];
           })
         : (prior?.plan ?? []),
       files: filesPresent ? parseFiles(item.files) : (prior?.files ?? []),
+      ...(openedPresent
+        ? { openedFiles: parseFiles(item.openedFiles) }
+        : prior?.openedFiles
+          ? { openedFiles: prior.openedFiles }
+          : {}),
+      ...(editedPresent
+        ? { editedFiles: parseFiles(item.editedFiles) }
+        : prior?.editedFiles
+          ? { editedFiles: prior.editedFiles }
+          : {}),
       permissions,
+      ...(pendingPermissions !== undefined ? { pendingPermissions } : {}),
       step,
       usage: text(item.usage, 40) || prior?.usage,
-      model: prior?.model,
+      model: modelFromConfig || prior?.model,
       headSha: carried(headPresent, optionalSha(item.headSha), prior?.headSha),
       baseSha: carried(basePresent, optionalSha(item.baseSha), prior?.baseSha),
-      thinkingActive: carried(thinkingActivePresent, item.thinkingActive === true, prior?.thinkingActive),
+      thinkingActive: nextThinkingActive,
       thinkingMs: carried(thinkingMsPresent, finiteNumber(item.thinkingMs), prior?.thinkingMs),
-      configOptions: configPresent ? parseConfigOptions(item.configOptions) : prior?.configOptions,
+      ...(nextThinkingStartedAt !== undefined ? { thinkingStartedAt: nextThinkingStartedAt } : {}),
+      configOptions: nextConfigOptions,
+      ...(prior?.gitSnapshot !== undefined ? { gitSnapshot: prior.gitSnapshot } : {}),
+      ...(prior?.pendingFallbackReplay !== undefined
+        ? { pendingFallbackReplay: prior.pendingFallbackReplay }
+        : {}),
       historical: false,
     }];
   });
@@ -444,8 +1224,15 @@ export function describeAcpRefusal(reason: string | null, harness: string): stri
     return 'NOUS_HARNESS=claude-code is not driven by this desk. Use grok-build or cursor-agent.';
   }
   if (reason === 'model_rejected') {
-    return 'That model is not one this Cursor session advertised. The provider default stays selected.';
+    return harness === 'agy'
+      ? 'That model or option is not advertised by this Agy session.'
+      : 'That model is not one this Cursor session advertised. The provider default stays selected.';
   }
+  if (reason === 'no_default_model') {
+    return 'Agy advertised no non-third-party default model. Pick a model explicitly or check your Agy configuration.';
+  }
+  if (reason === 'unknown_request') return 'That permission request already resolved or timed out.';
+  if (reason === 'invalid_option') return 'That option is not valid for the pending request.';
   if (reason === 'authority_unavailable') return 'Nous did not admit this session. Check that the backend and Postgres are running.';
   if (reason === 'resume_unavailable') return 'This harness did not resume the session.';
   if (reason === 'busy') return 'This thread is already running.';
