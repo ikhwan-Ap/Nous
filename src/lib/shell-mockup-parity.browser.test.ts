@@ -31,6 +31,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import test, { after, before, describe } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright-core';
+import { resolveBrowserExecutable } from './browser-executable';
 import { collectBuildInputs, describeBuildFreshness, hashSources, isContainedPath } from './build-freshness';
 
 const root = process.cwd();
@@ -47,7 +48,6 @@ function currentSourceHash(): string {
   return hashSources(inputs.map((path) => ({ path, content: readFileSync(join(root, path), 'utf8') })));
 }
 
-const CHROMIUM_AVAILABLE = existsSync(chromium.executablePath());
 const BUILD_PRESENT = existsSync(join(dist, 'index.html'));
 const freshness = describeBuildFreshness({
   buildPresent: BUILD_PRESENT,
@@ -55,10 +55,11 @@ const freshness = describeBuildFreshness({
   sourceHash: currentSourceHash(),
 });
 
-const SKIP = !CHROMIUM_AVAILABLE || freshness.state === 'absent';
-const SKIP_REASON = !CHROMIUM_AVAILABLE
-  ? 'chromium not installed'
-  : 'no production build in dist/ — run `npm run build` first';
+function requireFreshBuild(): void {
+  if (freshness.state !== 'fresh') {
+    assert.fail(`dist/ is ${freshness.state}: ${freshness.reason}. Run \`npm run build\` and re-run.`);
+  }
+}
 
 const MIME: Record<string, string> = {
   '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
@@ -357,24 +358,26 @@ function serve(): Promise<TestServer> {
 }
 
 test('the built bundle corresponds to current sources', () => {
-  if (freshness.state === 'stale') {
-    assert.fail(`dist/ is stale: ${freshness.reason}. Run \`npm run build\` and re-run.`);
-  }
-  if (SKIP) {
-    console.log(`  → mockup parity matrix SKIPPED: ${SKIP_REASON}`);
-    return;
-  }
-  assert.equal(freshness.state, 'fresh');
+  const executable = resolveBrowserExecutable();
+  assert.equal(executable.length > 0, true);
+  requireFreshBuild();
+  console.log(`  → mockup parity matrix launched via ${executable}`);
 });
 
-describe('the shipped shell renders the approved mockup', { skip: SKIP ? SKIP_REASON : false }, () => {
+describe('the shipped shell renders the approved mockup', () => {
   let browser: Browser;
   let origin: string;
   let shutdown: () => Promise<void>;
 
   before(async () => {
+    const executable = resolveBrowserExecutable();
+    requireFreshBuild();
     ({ origin, shutdown } = await serve());
-    browser = await chromium.launch();
+    console.log(`  → mockup parity matrix launched via ${executable}`);
+    browser = await chromium.launch({
+      executablePath: executable,
+      args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    });
   });
 
   after(async () => {

@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import {
   applyAcpUpdate,
   describeAcpRefusal,
+  describeHarnessLoginHint,
+  mergeHistoricalThreads,
   recordedForExecution,
   replaceThreads,
+  type AgentThread,
 } from './acp-desk';
 
 test('chunks from the agent append onto one message and a tool stays one row', () => {
@@ -77,6 +80,147 @@ test('auth and a missing binary name the owner action', () => {
   assert.match(describeAcpRefusal('auth_required', 'grok-build') ?? '', /grok login --device-auth/);
   assert.match(describeAcpRefusal('auth_required', 'cursor-agent') ?? '', /Authentication required/);
   assert.match(describeAcpRefusal('auth_required', 'cursor-agent') ?? '', /NO_OPEN_BROWSER=1 cursor-agent login/);
+  assert.match(describeAcpRefusal('auth_required', 'agy') ?? '', /agy acp --login/);
   assert.match(describeAcpRefusal('harness_missing', 'grok-build') ?? '', /not on PATH/);
   assert.equal(describeAcpRefusal(null, 'grok-build'), null);
+  assert.equal(describeHarnessLoginHint('cursor-agent'), 'NO_OPEN_BROWSER=1 cursor-agent login');
+  assert.equal(describeHarnessLoginHint('grok-build'), 'grok login --device-auth');
+  assert.equal(describeHarnessLoginHint('agy'), 'agy acp --login');
+});
+
+test('refresh keeps client permissions and snapshot thinking, files, and config', () => {
+  let prior: AgentThread[] = applyAcpUpdate([], {
+    executionId: 'desktop.exec.keep',
+    kind: 'permission',
+    title: 'Edit adapter',
+    decision: 'allowed',
+    status: 'waiting',
+  });
+  prior = applyAcpUpdate(prior, {
+    executionId: 'desktop.exec.keep',
+    kind: 'tool',
+    toolId: 't-keep',
+    toolName: 'edit',
+    title: 'Edit adapter',
+    status: 'completed',
+    path: 'src/lib/api.ts',
+  });
+  prior = applyAcpUpdate(prior, {
+    executionId: 'desktop.exec.keep',
+    kind: 'message',
+    role: 'thought',
+    text: 'Looking',
+    status: 'running',
+  });
+  prior = applyAcpUpdate(prior, {
+    executionId: 'desktop.exec.keep',
+    kind: 'permission_pending',
+    title: 'Run tests',
+    status: 'waiting',
+  });
+  const refreshed = replaceThreads([{
+    executionId: 'desktop.exec.keep',
+    title: 'Keep',
+    status: 'running',
+    harness: 'cursor-agent',
+    messages: [],
+    tools: [],
+    plan: [],
+    headSha: 'abcdef1234567890',
+    thinkingActive: false,
+    thinkingMs: 40,
+    configOptions: [{ id: 'model', label: 'Model', category: 'session', type: 'select', currentValue: 'auto', options: [] }],
+  }], prior);
+  assert.equal(refreshed[0]?.permissions.length, 2);
+  assert.equal(refreshed[0]?.permissions.some((item) => item.decision === 'pending'), true);
+  assert.equal(refreshed[0]?.files[0]?.path, 'src/lib/api.ts');
+  assert.equal(refreshed[0]?.thinkingMs, 40);
+  assert.equal(refreshed[0]?.thinkingActive, false);
+  assert.equal(refreshed[0]?.headSha, 'abcdef1234567890');
+  assert.equal(refreshed[0]?.configOptions?.[0]?.id, 'model');
+  assert.equal(refreshed[0]?.step, 'Run tests');
+
+  const partial = replaceThreads([{
+    executionId: 'desktop.exec.keep',
+    title: 'Keep',
+    status: 'running',
+    harness: 'cursor-agent',
+  }], refreshed);
+  assert.equal(partial[0]?.files[0]?.path, 'src/lib/api.ts');
+  assert.equal(partial[0]?.thinkingMs, 40);
+  assert.equal(partial[0]?.configOptions?.[0]?.id, 'model');
+  assert.equal(partial[0]?.permissions.length, 2);
+});
+
+test('history rows merge by execution id and invent nothing the recent-work row did not carry', () => {
+  const live: AgentThread[] = [{
+    executionId: 'desktop.exec.live',
+    title: 'Live turn',
+    status: 'running',
+    harness: 'cursor-agent',
+    messages: [{ role: 'agent', text: 'Working' }],
+    tools: [],
+    plan: [],
+    files: [{ path: 'src/pages/WorkPage.tsx', status: 'edited' }],
+    permissions: [],
+    step: '',
+    headSha: 'abc1234',
+  }];
+  const merged = mergeHistoricalThreads(live, [
+    {
+      id: 'chatter',
+      label: 'tool:Write',
+      time: '2026-09-11T10:00:00.000Z',
+      executionId: 'desktop.exec.tool',
+      status: 'completed',
+    },
+    {
+      id: 'host',
+      label: 'host:file:changed',
+      time: null,
+      executionId: 'desktop.exec.host',
+    },
+    {
+      id: 'same',
+      label: 'Should not duplicate the live thread',
+      time: null,
+      executionId: 'desktop.exec.live',
+      status: 'running',
+    },
+    {
+      id: 'blank',
+      label: 'No identity',
+      time: null,
+      executionId: null,
+    },
+    {
+      id: 'hist',
+      label: 'Audit the auth flow',
+      time: '2026-09-11T11:00:00.000Z',
+      executionId: 'desktop.exec.hist',
+      status: 'completed',
+      outcome: 'finished',
+    },
+    {
+      id: 'hist-again',
+      label: 'A later row for the same execution',
+      time: null,
+      executionId: 'desktop.exec.hist',
+      status: 'completed',
+    },
+  ]);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0]?.harness, 'cursor-agent');
+  assert.equal(merged[0]?.headSha, 'abc1234');
+  const history = merged[1];
+  assert.equal(history?.historical, true);
+  assert.equal(history?.status, 'history');
+  assert.equal(history?.title, 'Audit the auth flow');
+  assert.equal(history?.harness, '');
+  assert.deepEqual(history?.messages, []);
+  assert.deepEqual(history?.files, []);
+  assert.equal(history?.headSha, undefined);
+  assert.equal(history?.recordedStatus, 'completed');
+  assert.equal(history?.recordedOutcome, 'finished');
+  assert.equal(history?.recordedTime, '2026-09-11T11:00:00.000Z');
 });

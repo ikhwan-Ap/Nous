@@ -1,13 +1,18 @@
 /**
  * Live ACP desk state.
  *
- * The window holds the transcript so the operator can see the turn. Durable
- * Nous rows are a separate list: labels, status, and evidence pointers. They
- * are not a second copy of the message text.
+ * The window holds the turn the operator is watching. Durable Nous rows are a
+ * separate list: labels, status, and evidence pointers. They are not a second
+ * copy of the message text.
  */
 
+import type { AcpConfigOption } from './acp-types';
+
 export type AgentRole = 'user' | 'agent' | 'thought';
-export type AgentRunStatus = 'idle' | 'running' | 'waiting' | 'done' | 'interrupted';
+export type AgentRunStatus = 'idle' | 'running' | 'waiting' | 'done' | 'interrupted' | 'history';
+
+/** Shown on a historical row. Resume-after-restart is a later settings slice. */
+export const HISTORY_RESUME_NOTE = 'History — resume after restart arrives with Settings (WP-17)';
 
 export interface AgentMessage {
   role: AgentRole;
@@ -52,6 +57,16 @@ export interface AgentThread {
   step: string;
   usage?: string;
   model?: string;
+  headSha?: string;
+  baseSha?: string;
+  thinkingActive?: boolean;
+  thinkingMs?: number;
+  configOptions?: readonly AcpConfigOption[];
+  /** Recent-work row that is not in the live runtime. */
+  historical?: boolean;
+  recordedStatus?: string;
+  recordedOutcome?: string;
+  recordedTime?: string | null;
 }
 
 export interface RecordedActivity {
@@ -61,6 +76,19 @@ export interface RecordedActivity {
   outcome?: string;
   time: string | null;
   executionId: string | null;
+}
+
+/**
+ * Fields `/api/lifecycle/recent-work` actually returns. Historical threads are
+ * built from these only.
+ */
+export interface RecentWorkEntry extends RecordedActivity {
+  operation?: string;
+  duration?: number;
+  runId?: string | null;
+  taskId?: string | null;
+  sessionId?: string | null;
+  workerId?: string;
 }
 
 const TEXT_LIMIT = 8_000;
@@ -75,10 +103,69 @@ function text(value: unknown, max: number): string {
 }
 
 function statusOf(value: unknown, fallback: AgentRunStatus): AgentRunStatus {
-  if (value === 'running' || value === 'waiting' || value === 'done' || value === 'interrupted' || value === 'idle') {
+  if (
+    value === 'running'
+    || value === 'waiting'
+    || value === 'done'
+    || value === 'interrupted'
+    || value === 'idle'
+    || value === 'history'
+  ) {
     return value;
   }
   return fallback;
+}
+
+const HOST_CHATTER_LABEL = /^(?:tool|host):/;
+const RAW_EXECUTION_ID = /^desktop\.exec\./;
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function optionalSha(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, 64) : undefined;
+}
+
+function parseConfigOptions(value: unknown): AcpConfigOption[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 16).flatMap((item) => {
+    if (!record(item) || typeof item.id !== 'string' || typeof item.label !== 'string') return [];
+    const options = Array.isArray(item.options)
+      ? item.options.slice(0, 64).flatMap((choice) => {
+          if (!record(choice) || typeof choice.id !== 'string' || typeof choice.label !== 'string') return [];
+          return [{
+            id: choice.id.slice(0, 80),
+            label: choice.label.slice(0, 80),
+            description: typeof choice.description === 'string' ? choice.description.slice(0, 160) : undefined,
+          }];
+        })
+      : [];
+    return [{
+      id: item.id.slice(0, 80),
+      label: item.label.slice(0, 80),
+      category: text(item.category, 40),
+      type: text(item.type, 40),
+      currentValue: typeof item.currentValue === 'string' ? item.currentValue.slice(0, 120) : undefined,
+      options,
+    }];
+  });
+}
+
+function parseFiles(value: unknown): AgentFile[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((file) => {
+    if (!record(file) || typeof file.path !== 'string' || !file.path) return [];
+    return [{ path: file.path.slice(0, 240), status: text(file.status, 20) }];
+  });
+}
+
+function humanHistoryTitle(label: string, executionId: string): string {
+  const title = label.trim().slice(0, 80);
+  if (!title || title === executionId || RAW_EXECUTION_ID.test(title)) return 'Recorded work';
+  return title;
 }
 
 function appendMessage(messages: AgentMessage[], role: AgentRole, chunk: string): AgentMessage[] {
@@ -116,6 +203,8 @@ export function applyAcpUpdate(threads: readonly AgentThread[], payload: unknown
   if (payload.kind === 'message') {
     const role: AgentRole = payload.role === 'user' || payload.role === 'thought' ? payload.role : 'agent';
     next = { ...next, messages: appendMessage(next.messages, role, text(payload.text, TEXT_LIMIT)) };
+    if (role === 'thought') next = { ...next, thinkingActive: true };
+    else if (role === 'agent') next = { ...next, thinkingActive: false };
     if (role === 'user' && next.title === 'New thread') {
       const title = text(payload.text, 48).trim();
       if (title) next = { ...next, title };
@@ -149,11 +238,21 @@ export function applyAcpUpdate(threads: readonly AgentThread[], payload: unknown
     next = { ...next, tools, files, step: tool.status === 'completed' || tool.status === 'failed' ? '' : tool.title };
   } else if (payload.kind === 'permission') {
     const title = text(payload.title, 80) || 'Permission';
+    const settled = next.permissions.filter((item) => item.decision !== 'pending');
     next = {
       ...next,
       step: title,
-      permissions: [...next.permissions, { title, decision: text(payload.decision, 20) || 'allowed' }].slice(-12),
+      permissions: [...settled, { title, decision: text(payload.decision, 20) || 'allowed' }].slice(-12),
     };
+  } else if (payload.kind === 'permission_pending') {
+    const title = text(payload.title, 80) || 'Permission';
+    next = {
+      ...next,
+      step: title,
+      permissions: [...next.permissions, { title, decision: 'pending' }].slice(-12),
+    };
+  } else if (payload.kind === 'config_options') {
+    next = { ...next, configOptions: parseConfigOptions(payload.configOptions) };
   } else if (payload.kind === 'title') {
     const title = text(payload.title, 80);
     if (title) next = { ...next, title };
@@ -174,21 +273,40 @@ export function applyAcpUpdate(threads: readonly AgentThread[], payload: unknown
   return copy;
 }
 
-export function replaceThreads(snapshots: unknown): AgentThread[] {
+function carried<T>(present: boolean, snapshotValue: T, priorValue: T | undefined): T | undefined {
+  return present ? snapshotValue : priorValue;
+}
+
+/**
+ * Replace the live list from host snapshots.
+ *
+ * Client-side permissions, the current step, and the selected model are not
+ * on the snapshot, so a refresh keeps them. Files, thinking metrics, SHAs,
+ * and config options come from the snapshot when it carries the field and
+ * stay as they were when the field is absent.
+ */
+export function replaceThreads(snapshots: unknown, previous: readonly AgentThread[] = []): AgentThread[] {
   if (!Array.isArray(snapshots)) return [];
   return snapshots.flatMap((item) => {
     if (!record(item) || typeof item.executionId !== 'string') return [];
+    const prior = previous.find((thread) => thread.executionId === item.executionId);
+    const filesPresent = Array.isArray(item.files);
+    const thinkingActivePresent = typeof item.thinkingActive === 'boolean';
+    const thinkingMsPresent = finiteNumber(item.thinkingMs) !== undefined;
+    const configPresent = Array.isArray(item.configOptions);
+    const headPresent = typeof item.headSha === 'string' || item.headSha === null;
+    const basePresent = typeof item.baseSha === 'string' || item.baseSha === null;
     return [{
       executionId: item.executionId,
-      title: text(item.title, 80) || 'New thread',
-      status: statusOf(item.status, 'idle'),
-      harness: text(item.harness, 40),
+      title: text(item.title, 80) || prior?.title || 'New thread',
+      status: statusOf(item.status, prior?.status ?? 'idle'),
+      harness: text(item.harness, 40) || prior?.harness || '',
       messages: Array.isArray(item.messages)
         ? item.messages.flatMap((message) => {
             if (!record(message) || (message.role !== 'user' && message.role !== 'agent' && message.role !== 'thought')) return [];
             return [{ role: message.role, text: text(message.text, TEXT_LIMIT) }];
           })
-        : [],
+        : (prior?.messages ?? []),
       tools: Array.isArray(item.tools)
         ? item.tools.flatMap((tool) => {
             if (!record(tool) || typeof tool.id !== 'string') return [];
@@ -202,24 +320,72 @@ export function replaceThreads(snapshots: unknown): AgentThread[] {
               sha: text(tool.sha, 40) || undefined,
             }];
           })
-        : [],
+        : (prior?.tools ?? []),
       plan: Array.isArray(item.plan)
         ? item.plan.flatMap((step) => {
             if (!record(step) || typeof step.title !== 'string') return [];
             return [{ title: step.title.slice(0, 80), status: text(step.status, 20) }];
           })
-        : [],
-      files: Array.isArray(item.files)
-        ? item.files.flatMap((file) => {
-            if (!record(file) || typeof file.path !== 'string') return [];
-            return [{ path: file.path, status: text(file.status, 20) }];
-          })
-        : [],
-      permissions: [],
-      step: '',
-      usage: text(item.usage, 40) || undefined,
+        : (prior?.plan ?? []),
+      files: filesPresent ? parseFiles(item.files) : (prior?.files ?? []),
+      permissions: prior?.permissions ?? [],
+      step: prior?.step ?? '',
+      usage: text(item.usage, 40) || prior?.usage,
+      model: prior?.model,
+      headSha: carried(headPresent, optionalSha(item.headSha), prior?.headSha),
+      baseSha: carried(basePresent, optionalSha(item.baseSha), prior?.baseSha),
+      thinkingActive: carried(thinkingActivePresent, item.thinkingActive === true, prior?.thinkingActive),
+      thinkingMs: carried(thinkingMsPresent, finiteNumber(item.thinkingMs), prior?.thinkingMs),
+      configOptions: configPresent ? parseConfigOptions(item.configOptions) : prior?.configOptions,
+      historical: false,
     }];
   });
+}
+
+/**
+ * Live runtime threads plus recent-work rows the runtime does not have.
+ *
+ * History rows use the recent-work fields only. They do not invent message
+ * text, a harness, a SHA, or a path. `tool:` and `host:` labels are chatter.
+ */
+export function mergeHistoricalThreads(
+  live: readonly AgentThread[],
+  recorded: readonly RecentWorkEntry[],
+): AgentThread[] {
+  const liveIds = new Set(live.map((thread) => thread.executionId));
+  const seen = new Set<string>();
+  const history: AgentThread[] = [];
+  for (const entry of recorded) {
+    const executionId = typeof entry.executionId === 'string' ? entry.executionId : '';
+    if (!executionId || liveIds.has(executionId) || seen.has(executionId)) continue;
+    if (HOST_CHATTER_LABEL.test(entry.label)) continue;
+    seen.add(executionId);
+    history.push({
+      executionId,
+      title: humanHistoryTitle(entry.label, executionId),
+      status: 'history',
+      harness: '',
+      messages: [],
+      tools: [],
+      plan: [],
+      files: [],
+      permissions: [],
+      step: '',
+      historical: true,
+      recordedStatus: entry.status,
+      recordedOutcome: entry.outcome,
+      recordedTime: entry.time,
+    });
+  }
+  return [...live, ...history];
+}
+
+/** Static sign-in copy. Never passed to a Tauri invoke. */
+export function describeHarnessLoginHint(harness: string): string | null {
+  if (harness === 'cursor-agent') return 'NO_OPEN_BROWSER=1 cursor-agent login';
+  if (harness === 'grok-build') return 'grok login --device-auth';
+  if (harness === 'agy') return 'agy acp --login';
+  return null;
 }
 
 /** Rows Nous stored for this execution. The work canvas hides these as chatter. */
@@ -236,11 +402,17 @@ export function describeAcpRefusal(reason: string | null, harness: string): stri
   if (reason === 'auth_required' && harness === 'cursor-agent') {
     return 'Authentication required. Run NO_OPEN_BROWSER=1 cursor-agent login once and approve the link it prints. Nous will not start another login.';
   }
+  if (reason === 'auth_required' && harness === 'agy') {
+    return 'Authentication required. Run `agy acp --login` once on this machine. Nous will not start another login.';
+  }
   if (reason === 'auth_required') {
     return 'Authentication required. Run `grok login --device-auth` on this machine, or set XAI_API_KEY if this CLI offers that method.';
   }
   if (reason === 'harness_missing' && harness === 'cursor-agent') {
     return 'cursor-agent is not on PATH. Install the Cursor CLI, or choose another harness.';
+  }
+  if (reason === 'harness_missing' && harness === 'agy') {
+    return 'agy is not on PATH. Install the Agy CLI, or choose another harness.';
   }
   if (reason === 'harness_missing') {
     return 'grok is not on PATH. Install the Grok Build CLI, or choose another harness.';
