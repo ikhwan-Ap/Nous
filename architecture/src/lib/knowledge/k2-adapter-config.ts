@@ -7,7 +7,12 @@
  * overrides win over injected settings/readers; empty or whitespace env strings
  * never shadow injected defaults.
  */
-import { createAcpK2Adapter, type AcpK2HarnessKind, type K2AcpSession } from './k2-acp-adapter.js';
+import {
+  createAcpK2Adapter,
+  scrubK2AcpChildEnv,
+  type AcpK2HarnessKind,
+  type K2AcpSession,
+} from './k2-acp-adapter.js';
 import {
   ACTIVE_CREDENTIAL_SOURCES,
   createJevK2Adapter,
@@ -99,7 +104,7 @@ export function createConfiguredK2Adapter(
     return createAcpK2Adapter({
       kind,
       model,
-      env,
+      env: scrubK2AcpChildEnv(kind, env),
       ...(openAcpSession ? { open: () => openAcpSession(kind, model) } : {}),
     });
   }

@@ -27,6 +27,7 @@ export type AcpK2HarnessKind = (typeof ACP_K2_HARNESS_KINDS)[number];
 
 export const MAX_K2_ACP_PROMPT_BYTES = 2_048 as const;
 export const MAX_K2_ACP_NDJSON_LINE_BYTES = 2 * 1024 * 1024;
+export const MAX_K2_ACP_TURN_TEXT_BYTES = 256 * 1024;
 export const DEFAULT_K2_ACP_TIMEOUT_MS = 30_000 as const;
 const HANDSHAKE_TIMEOUT_MS = 20_000 as const;
 const MAX_STDERR_BYTES = 4_096 as const;
@@ -117,6 +118,46 @@ export function spawnSpecForAcpK2Harness(kind: AcpK2HarnessKind): K2AcpSpawnSpec
     return { command: 'cursor-agent', args: ['acp'] };
   }
   throw new Error('harness_unsupported');
+}
+
+export function scrubK2AcpChildEnv(
+  kind: AcpK2HarnessKind,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const scrubbed: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+
+    if (upper.startsWith('NOUS_K2_')) continue;
+    if (
+      upper === 'DATABASE_URL'
+      || upper.endsWith('_DATABASE_URL')
+      || upper === 'NOUS_V2_API_TOKEN'
+      || upper === 'PGPASSWORD'
+      || upper === 'POSTGRES_PASSWORD'
+    ) {
+      continue;
+    }
+    if (upper === 'GEMINI_API_KEY') continue;
+
+    if (upper === 'XAI_API_KEY') {
+      if (kind !== 'grok-build') continue;
+      const trimmed = value.trim();
+      if (trimmed.length > 0) scrubbed[key] = trimmed;
+      continue;
+    }
+
+    if (upper === 'CURSOR_API_KEY') {
+      if (kind !== 'cursor-agent') continue;
+      const trimmed = value.trim();
+      if (trimmed.length > 0) scrubbed[key] = trimmed;
+      continue;
+    }
+
+    scrubbed[key] = value;
+  }
+  return scrubbed;
 }
 
 function chooseAuthMethod(
@@ -306,7 +347,7 @@ export function openK2AcpSession(options: OpenK2AcpSessionOptions): Promise<K2Ac
   }
 
   const spec = spawnSpecForAcpK2Harness(options.kind);
-  const env = options.env ?? process.env;
+  const env = scrubK2AcpChildEnv(options.kind, options.env ?? process.env);
   const cwd = options.cwd ?? process.cwd();
   const turnTimeoutMs = typeof options.timeoutMs === 'number'
     && Number.isFinite(options.timeoutMs)
@@ -339,6 +380,7 @@ export function openK2AcpSession(options: OpenK2AcpSessionOptions): Promise<K2Ac
   const pending = new Map<number, PendingRpc>();
   let nextId = 1;
   let turnChunks: string[] = [];
+  let turnTextBytes = 0;
   let settled = false;
   let closed = false;
   let activeSessionId: string | undefined;
@@ -353,6 +395,22 @@ export function openK2AcpSession(options: OpenK2AcpSessionOptions): Promise<K2Ac
       entry.reject(error);
     }
     pending.clear();
+  };
+
+  const appendTurnChunk = (chunkText: string) => {
+    turnTextBytes += Buffer.byteLength(chunkText, 'utf8');
+    if (turnTextBytes > MAX_K2_ACP_TURN_TEXT_BYTES) {
+      turnChunks = [];
+      closed = true;
+      failAll(new Error('output_overflow'));
+      try {
+        child.kill();
+      } catch {
+        // ignore kill failure after output overflow
+      }
+      return;
+    }
+    turnChunks.push(chunkText);
   };
 
   child.on('error', (err: NodeJS.ErrnoException) => {
@@ -391,47 +449,67 @@ export function openK2AcpSession(options: OpenK2AcpSessionOptions): Promise<K2Ac
       };
     };
 
-    if (
-      message.method === 'session/request_permission'
-      && (typeof message.id === 'number' || typeof message.id === 'string')
-    ) {
-      if (child.stdin?.writable && !closed) {
+    if (typeof message.method === 'string') {
+      if (message.method === 'session/request_permission') {
+        if (
+          (typeof message.id === 'number' || typeof message.id === 'string')
+          && child.stdin?.writable
+          && !closed
+        ) {
+          child.stdin.write(`${JSON.stringify({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: { outcome: { outcome: 'cancelled' } },
+          })}\n`);
+        }
+        return;
+      }
+
+      if (message.method === 'session/update') {
+        if (
+          activeSessionId !== undefined
+          && typeof message.params?.sessionId === 'string'
+          && message.params.sessionId !== activeSessionId
+        ) {
+          return;
+        }
+        const update = message.params?.update;
+        if (
+          update?.sessionUpdate === 'agent_message_chunk'
+          && (update.content?.type === undefined || update.content.type === 'text')
+          && typeof update.content?.text === 'string'
+        ) {
+          appendTurnChunk(update.content.text);
+        }
+        return;
+      }
+
+      if (message.method === '_xai.grok/message_delta') {
+        const delta = message.params?.delta ?? message.params?.text;
+        if (typeof delta === 'string') {
+          appendTurnChunk(delta);
+        }
+        return;
+      }
+
+      // Reply with -32601 to any other agent-originated request; ignore notifications without id.
+      if (
+        (typeof message.id === 'number' || typeof message.id === 'string')
+        && child.stdin?.writable
+        && !closed
+      ) {
         child.stdin.write(`${JSON.stringify({
           jsonrpc: '2.0',
           id: message.id,
-          result: { outcome: { outcome: 'cancelled' } },
+          error: { code: -32601, message: 'method_not_supported' },
         })}\n`);
       }
       return;
     }
 
-    if (message.method === 'session/update') {
-      if (
-        activeSessionId !== undefined
-        && typeof message.params?.sessionId === 'string'
-        && message.params.sessionId !== activeSessionId
-      ) {
-        return;
-      }
-      const update = message.params?.update;
-      if (
-        update?.sessionUpdate === 'agent_message_chunk'
-        && (update.content?.type === undefined || update.content.type === 'text')
-        && typeof update.content?.text === 'string'
-      ) {
-        turnChunks.push(update.content.text);
-      }
-      return;
-    }
-
-    if (message.method === '_xai.grok/message_delta') {
-      const delta = message.params?.delta ?? message.params?.text;
-      if (typeof delta === 'string') {
-        turnChunks.push(delta);
-      }
-      return;
-    }
-
+    const hasResult = Object.prototype.hasOwnProperty.call(raw, 'result');
+    const hasError = Object.prototype.hasOwnProperty.call(raw, 'error');
+    if (!hasResult && !hasError) return;
     if (typeof message.id !== 'number') return;
     const entry = pending.get(message.id);
     if (!entry) return;
@@ -579,12 +657,26 @@ export function openK2AcpSession(options: OpenK2AcpSessionOptions): Promise<K2Ac
           throw new Error('prompt_too_large');
         }
         turnChunks = [];
+        turnTextBytes = 0;
         const result = await request('session/prompt', {
           sessionId,
           prompt: [{ type: 'text', text: userText }],
         }, turnTimeoutMs);
-        const streamed = turnChunks.join('');
-        return streamed || extractResultText(result);
+        if (turnChunks.length > 0) {
+          return turnChunks.join('');
+        }
+        const fallbackText = extractResultText(result);
+        if (Buffer.byteLength(fallbackText, 'utf8') > MAX_K2_ACP_TURN_TEXT_BYTES) {
+          closed = true;
+          failAll(new Error('output_overflow'));
+          try {
+            child.kill();
+          } catch {
+            // ignore kill failure after output overflow
+          }
+          throw new Error('output_overflow');
+        }
+        return fallbackText;
       },
       close() {
         if (closed) return;

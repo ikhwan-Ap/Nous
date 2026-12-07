@@ -5,6 +5,7 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { classifyK1Eligibility } from '../eligibility.js';
 import {
+  MAX_K2_ACP_TURN_TEXT_BYTES,
   classifyAcpSemanticReply,
   createAcpK2Adapter,
   openK2AcpSession,
@@ -510,4 +511,214 @@ test('k2-grok-stand-in openGrokAcpSession & createGrokAcpK2Adapter drop --always
   const envResult = await adapter.dispatch(request) as { proposals: unknown[] };
   assert.deepEqual(envResult.proposals, []);
   assert.deepEqual(replies, [{ jsonrpc: '2.0', id: 55, result: { outcome: { outcome: 'cancelled' } } }]);
+});
+
+test('agent request with colliding numeric id gets -32601 without resolving in-flight prompt', async () => {
+  const errorReplies: unknown[] = [];
+  let promptRpcId: number | string | undefined;
+
+  const { spawner } = createFakeAcpSpawner((msg, _child, send) => {
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, authMethods: [] } });
+    } else if (msg.method === 'session/new') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-collision' } });
+    } else if (msg.method === 'session/prompt') {
+      promptRpcId = msg.id;
+      // Notification without id + unknown agent request sharing the exact same numeric id as session/prompt
+      send({ jsonrpc: '2.0', method: '_x.ai/queue/changed', params: { size: 1 } });
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        method: 'fs/read_text_file',
+        params: { path: '/etc/passwd' },
+      });
+    } else if (msg.id === promptRpcId && 'error' in (msg as Record<string, unknown>)) {
+      errorReplies.push(msg);
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'sess-collision',
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '{"proposals":[]}' },
+          },
+        },
+      });
+      send({ jsonrpc: '2.0', id: promptRpcId, result: { stopReason: 'end_turn' } });
+    }
+  });
+
+  const session = await openK2AcpSession({ kind: 'cursor-agent', spawner });
+  try {
+    const text = await session.prompt('test collision');
+    assert.equal(text, '{"proposals":[]}');
+    assert.equal(errorReplies.length, 1);
+    assert.deepEqual(errorReplies[0], {
+      jsonrpc: '2.0',
+      id: promptRpcId,
+      error: { code: -32601, message: 'method_not_supported' },
+    });
+  } finally {
+    session.close();
+  }
+});
+
+test('openK2AcpSession scrubs NOUS_K2_*, DB secrets, and cross-harness or empty API keys from child env', async () => {
+  const capturedEnvs: Record<string, NodeJS.ProcessEnv | undefined> = {};
+
+  const capturingSpawner = ((command: string, _args?: readonly string[], spawnOpts?: { env?: NodeJS.ProcessEnv }) => {
+    capturedEnvs[command] = spawnOpts?.env;
+    const child = new EventEmitter() as FakeChild;
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.killed = false;
+    child.kill = () => {
+      if (!child.killed) {
+        child.killed = true;
+        child.emit('exit', 0, null);
+      }
+      return true;
+    };
+    let buf = '';
+    child.stdin.on('data', (chunk: Buffer | string) => {
+      buf += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      for (;;) {
+        const idx = buf.indexOf('\n');
+        if (idx === -1) break;
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line) as FakeServerMessage;
+        const send = (frame: unknown) => child.stdout.write(`${JSON.stringify(frame)}\n`);
+        if (msg.method === 'initialize') {
+          send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, authMethods: [] } });
+        } else if (msg.method === 'session/new') {
+          send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: `sess-${command}` } });
+        }
+      }
+    });
+    return child as unknown as ReturnType<K2AcpSpawner>;
+  }) as unknown as K2AcpSpawner;
+
+  const dirtyEnv: NodeJS.ProcessEnv = {
+    PATH: '/usr/local/bin:/usr/bin',
+    HOME: '/home/tester',
+    NOUS_K2_ADAPTER: 'cursor-agent',
+    NOUS_K2_JEV_TOKEN: 'jev-secret-sentinel',
+    NOUS_K2_ACTIVE_SOURCE: 'keychain',
+    NOUS_K2_MODEL: 'system-one',
+    NOUS_DATABASE_URL: 'postgresql://user:pass@localhost:5432/nous',
+    NOUS_WORKER_DATABASE_URL: 'postgresql://user:pass@localhost:5432/worker',
+    DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
+    NOUS_V2_API_TOKEN: 'v2-api-token-sentinel',
+    XAI_API_KEY: '  xai-key-trimmed  ',
+    CURSOR_API_KEY: '  cursor-key-trimmed  ',
+    GEMINI_API_KEY: 'gemini-key-dropped',
+  };
+
+  const grokSession = await openK2AcpSession({
+    kind: 'grok-build',
+    env: dirtyEnv,
+    spawner: capturingSpawner,
+  });
+  grokSession.close();
+
+  const cursorSession = await openK2AcpSession({
+    kind: 'cursor-agent',
+    env: dirtyEnv,
+    spawner: capturingSpawner,
+  });
+  cursorSession.close();
+
+  const grokEnv = capturedEnvs.grok!;
+  assert.equal(grokEnv.PATH, '/usr/local/bin:/usr/bin');
+  assert.equal(grokEnv.HOME, '/home/tester');
+  assert.equal(grokEnv.XAI_API_KEY, 'xai-key-trimmed');
+  assert.equal(grokEnv.CURSOR_API_KEY, undefined);
+  assert.equal(grokEnv.GEMINI_API_KEY, undefined);
+  assert.equal(grokEnv.NOUS_K2_ADAPTER, undefined);
+  assert.equal(grokEnv.NOUS_K2_JEV_TOKEN, undefined);
+  assert.equal(grokEnv.NOUS_K2_ACTIVE_SOURCE, undefined);
+  assert.equal(grokEnv.NOUS_K2_MODEL, undefined);
+  assert.equal(grokEnv.NOUS_DATABASE_URL, undefined);
+  assert.equal(grokEnv.NOUS_WORKER_DATABASE_URL, undefined);
+  assert.equal(grokEnv.DATABASE_URL, undefined);
+  assert.equal(grokEnv.NOUS_V2_API_TOKEN, undefined);
+
+  const cursorEnv = capturedEnvs['cursor-agent']!;
+  assert.equal(cursorEnv.PATH, '/usr/local/bin:/usr/bin');
+  assert.equal(cursorEnv.HOME, '/home/tester');
+  assert.equal(cursorEnv.CURSOR_API_KEY, 'cursor-key-trimmed');
+  assert.equal(cursorEnv.XAI_API_KEY, undefined);
+  assert.equal(cursorEnv.GEMINI_API_KEY, undefined);
+  assert.equal(cursorEnv.NOUS_K2_JEV_TOKEN, undefined);
+  assert.equal(cursorEnv.DATABASE_URL, undefined);
+  assert.equal(cursorEnv.NOUS_DATABASE_URL, undefined);
+
+  // Empty/whitespace own key is dropped rather than forwarded
+  const emptyKeySession = await openK2AcpSession({
+    kind: 'cursor-agent',
+    env: { PATH: '/usr/bin', CURSOR_API_KEY: '   ', XAI_API_KEY: '  ' },
+    spawner: capturingSpawner,
+  });
+  emptyKeySession.close();
+  assert.equal(capturedEnvs['cursor-agent']!.CURSOR_API_KEY, undefined);
+});
+
+test('per-turn cumulative text cap rejects output_overflow, kills child, and resets across turns', async () => {
+  let turnIndex = 0;
+  const { spawner, children } = createFakeAcpSpawner((msg, _child, send) => {
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, authMethods: [] } });
+    } else if (msg.method === 'session/new') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-cap' } });
+    } else if (msg.method === 'session/prompt') {
+      turnIndex += 1;
+      if (turnIndex <= 2) {
+        // Two chunks summing under MAX_K2_ACP_TURN_TEXT_BYTES per turn (and exceeding cap if summed across turns!)
+        const half = 'a'.repeat(100 * 1024);
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: { sessionId: 'sess-cap', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: half } } },
+        });
+        send({
+          jsonrpc: '2.0',
+          method: '_xai.grok/message_delta',
+          params: { delta: half },
+        });
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+        return;
+      }
+
+      // Turn 3 exceeds MAX_K2_ACP_TURN_TEXT_BYTES across multiple chunks (cap + 1)
+      const firstHalf = 'b'.repeat(MAX_K2_ACP_TURN_TEXT_BYTES / 2);
+      const secondHalfOver = 'c'.repeat(MAX_K2_ACP_TURN_TEXT_BYTES / 2 + 1);
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: 'sess-cap', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: firstHalf } } },
+      });
+      send({
+        jsonrpc: '2.0',
+        method: '_xai.grok/message_delta',
+        params: { delta: secondHalfOver },
+      });
+    }
+  });
+
+  const session = await openK2AcpSession({ kind: 'grok-build', spawner });
+  try {
+    const t1 = await session.prompt('turn 1');
+    const t2 = await session.prompt('turn 2');
+    assert.equal(Buffer.byteLength(t1, 'utf8'), 200 * 1024);
+    assert.equal(Buffer.byteLength(t2, 'utf8'), 200 * 1024);
+
+    await assert.rejects(() => session.prompt('turn 3'), /output_overflow/);
+    assert.equal(children[0]?.killed, true);
+  } finally {
+    session.close();
+  }
 });
