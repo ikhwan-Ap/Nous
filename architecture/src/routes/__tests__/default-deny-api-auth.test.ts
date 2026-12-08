@@ -239,22 +239,23 @@ describe('US-02 default-deny /api auth and single CORS source (live HTTP)', () =
     assert.equal(wrongTokenRes.status, 401);
   });
 
-  test('authorized request with valid token reaches protected routes and reports authPolicy', async () => {
-    const settingsRes = await fetch(`${baseUrl}/api/dashboard/settings`, {
-      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
-    });
-    assert.equal(settingsRes.status, 200);
-    const settings = await settingsRes.json() as {
-      authPolicy?: string;
-      protectedRoutes?: string[];
-    };
-    assert.equal(settings.authPolicy, 'default_deny_api_except_health');
-    assert.deepEqual(settings.protectedRoutes, ['/api/*']);
-
+  test('authorized request with valid token reaches protected routes while removed routes return 404', async () => {
     const projectRes = await fetch(`${baseUrl}/api/project`, {
       headers: { Authorization: `Bearer ${TEST_TOKEN}` },
     });
     assert.equal(projectRes.status, 200);
+
+    const gatesRes = await fetch(`${baseUrl}/api/governance/gates`, {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    assert.equal(gatesRes.status, 200);
+
+    // Removed legacy /api/dashboard/settings returns 404 when authenticated
+    // (while still returning 401 when unauthenticated above).
+    const removedRes = await fetch(`${baseUrl}/api/dashboard/settings`, {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    assert.equal(removedRes.status, 404);
 
     // With a valid token, unmapped /api paths (including query-bearing /api/health)
     // clear auth and fall through to 404.
@@ -290,7 +291,7 @@ describe('US-02 default-deny /api auth and single CORS source (live HTTP)', () =
   });
 
   test('OPTIONS preflight allows BRAND_SESSION_HEADER and enforces explicit origin allow-list', async () => {
-    const allowedRes = await fetch(`${baseUrl}/api/dashboard/settings`, {
+    const allowedRes = await fetch(`${baseUrl}/api/project`, {
       method: 'OPTIONS',
       headers: {
         Origin: ALLOWED_ORIGIN,
@@ -313,7 +314,7 @@ describe('US-02 default-deny /api auth and single CORS source (live HTTP)', () =
     assert.equal(allowedRes.headers.get('access-control-allow-credentials'), 'true');
     assert.equal(allowedRes.headers.get('vary'), 'Origin');
 
-    const deniedRes = await fetch(`${baseUrl}/api/dashboard/settings`, {
+    const deniedRes = await fetch(`${baseUrl}/api/project`, {
       method: 'OPTIONS',
       headers: {
         Origin: 'http://evil.example',

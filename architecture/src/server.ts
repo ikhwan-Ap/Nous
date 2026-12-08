@@ -4,24 +4,13 @@ import { existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { parseServerEnv, parseRateLimit, type ServerEnv, DEFAULTS } from './lib/core/runtime-config.js';
-import { listKnownProjects, isKnownProject, projectRoot, NOUS_META_SLUG } from './lib/core/domain.js';
+import { isKnownProject } from './lib/core/domain.js';
 import { runtimeStateSummary } from './lib/core/runtime-state.js';
 import { isAuthorized as checkAuth } from './lib/security/auth.js';
 import { redactSecrets } from './lib/security/redaction.js';
 import { corsHeaders } from './lib/http/cors.js';
 import { HttpError } from './lib/http/errors.js';
 import { createServerRateLimiters } from './lib/http/rate-limit.js';
-import { backupStatus, controlRoomHealth, detectProjectStackAt, importProject, listProjects as listControlRoomProjects, writeAuditEvent, writeProjectRuntimeProfile } from './lib/reporting/control-room.js';
-// No `runGraphifyBuild` here: the HTTP server records a rebuild REQUEST and the
-// graphify_schedule / graphify_publication lanes own preparation and publication.
-import { checkGraphifyStatus, generateGraphifyNotes, graphifyOutputDir, graphifyViewDto, runGraphifyQuery } from './lib/integrations/graphify.js';
-import { listArtifacts, getArtifactDetail } from './lib/persistence/executor-persistence.js';
-import { routeExecutor } from './routes/executor-pool-routes.js';
-import { routeProjectIntel } from './routes/project-intel-routes.js';
-import { routeControlRoom } from './routes/control-room-routes.js';
-import { routeBrowser } from './routes/browser-routes.js';
-import { routeBrowserTasks } from './routes/browser-tasks-routes.js';
-import { routeArtifacts } from './routes/artifact-routes.js';
 import { routeBrowseDirs } from './routes/browse-dirs-routes.js';
 import { routeEvents } from './routes/events-routes.js';
 import { routeLifecycle } from './routes/lifecycle-routes.js';
@@ -29,25 +18,16 @@ import { routeHostControlDispatch } from './routes/host-control-dispatch.js';
 import { attachHostEndpoint, isNativeAcpActivityPath, isNativeAdmissionPath, isNativeSessionPath, isNativeSessionStartPath } from './lib/integrations/host-endpoint-startup.js';
 import { createStartReadiness } from './lib/integrations/native-start-readiness.js';
 import { createPostgresCompiledContextCache } from './lib/context/compiled-context-cache.js';
-import { resolveRegisteredLifecycleProjectId } from './lib/lifecycle/project-identity.js';
-import { requestGraphifyRebuild, resolveRegisteredProjectIdOrThrow } from './lib/lifecycle/graphify-rebuild-request.js';
 import { readLifecycleOverview } from './lib/lifecycle/overview.js';
 import { readLifecycleDecisions } from './lib/lifecycle/decision-ledger-read.js';
 import { readRecentWork } from './lib/lifecycle/recent-work.js';
-import { appendNousEvent, ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger, withNousEventClient } from './lib/events/index.js';
-import { ensureBrowserSelectionsTable, cleanupOldSelections } from './lib/browser/index.js';
-import { ensureBrowserTasksTable, reconcileStaleLocks } from './lib/browser-tasks/index.js';
-import { drainAllBrowsersForShutdown } from './lib/browser/engine.js';
+import { ensureNousEventsTable, initAggregatorQueue, initEvidenceLogger } from './lib/events/index.js';
 import { createSessionProjectBindingStore } from './lib/server/session-project-binding.js';
 import { createServerSessionResolver } from './lib/server/session-resolution.js';
 import { createPostTurnProjection } from './lib/server/post-turn-projection.js';
 import {
-  createAlertsHandler,
-  createDashboardHandler,
-  createGovernanceDataHandler,
   createGovernanceHandler,
   createNativeSessionHandler,
-  createProjectImportHandler,
   type RouteDispatchContext,
   type RouteHandler,
 } from './lib/server/route-handlers.js';
@@ -89,7 +69,6 @@ const postTurnProjection = createPostTurnProjection({
 });
 
 const MAX_BODY_BYTES = Math.max(1024, Number(env.NOUS_V2_MAX_BODY_BYTES) || 262144);
-const MAX_MESSAGE_CHARS = Math.max(256, Number(env.NOUS_V2_MAX_MESSAGE_CHARS) || 16000);
 const TRUST_PROXY = env.NOUS_V2_TRUST_PROXY === 'true';
 
 const { resolveSession, requestSessionScope } = createServerSessionResolver({
@@ -99,12 +78,6 @@ const { resolveSession, requestSessionScope } = createServerSessionResolver({
   nousRoot: env.NOUS_ROOT,
   isKnownProject,
 });
-
-function wantsDebug(req: IncomingMessage): boolean {
-  const url = new URL(req.url || '/', 'http://localhost');
-  const header = String(req.headers['x-nous-debug'] || '').toLowerCase();
-  return url.searchParams.get('debug') === '1' || header === '1' || header === 'true';
-}
 
 const ALLOWED_ORIGINS = env.NOUS_V2_ALLOWED_ORIGIN
   .split(',')
@@ -121,21 +94,11 @@ function authorized(req: IncomingMessage): boolean {
   return checkAuth(authValue, API_TOKEN);
 }
 
-const { rateLimited, mutationRateLimited, dispose: disposeRateLimiters } = createServerRateLimiters({
+const { rateLimited, dispose: disposeRateLimiters } = createServerRateLimiters({
   rateLimit: RATE_LIMIT,
   mutationRateLimit: MUTATION_RATE_LIMIT,
   trustProxy: TRUST_PROXY,
 });
-
-function isMissingRelationError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /relation ".+" does not exist/i.test(msg);
-}
-
-function controlRoomDbUnavailable(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return isMissingRelationError(err) || /NOUS_DATABASE_URL is required|connection|ECONNREFUSED|password authentication failed/i.test(msg);
-}
 
 function requiresProtection(method: string | undefined, url: string): boolean {
   // Exact GET /api/health (no query string, no extra slashes) is the sole
@@ -145,50 +108,6 @@ function requiresProtection(method: string | undefined, url: string): boolean {
   const pathname = rawPathname.replace(/\/+/g, '/');
   if (pathname === '/api' || pathname.startsWith('/api/')) return true;
   return pathname.split('/').filter(Boolean)[0] === 'api';
-}
-
-async function importProjectAndPersistProfile(databaseUrl: string, input: Parameters<typeof importProject>[1]) {
-  const result = await importProject(databaseUrl, input);
-  const importMeta = input as Parameters<typeof importProject>[1] & { root?: string; stack?: { stack: string; languages: string[]; frameworks: string[]; markers: string[]; rootExists?: boolean } };
-  if (importMeta.root && existsSync(importMeta.root) && importMeta.stack) {
-    writeProjectRuntimeProfile(NOUS_REPO_ROOT, { slug: result.slug, name: result.name, root: importMeta.root, stack: { ...importMeta.stack, rootExists: importMeta.stack.rootExists ?? true } });
-  }
-  return result;
-}
-
-async function listProjectsWithProfiles(databaseUrl: string, nousRoot: string) {
-  let dbAvailable = true;
-  const dbProjects = await listControlRoomProjects(databaseUrl, nousRoot).catch((err) => {
-    if (!controlRoomDbUnavailable(err)) throw err;
-    // Topic counts live only in the database: withhold them rather than claim zero.
-    dbAvailable = false;
-    return [];
-  });
-  const bySlug = new Map<string, Record<string, unknown>>();
-  for (const project of listKnownProjects()) {
-    const root = projectRoot(project.slug);
-    bySlug.set(project.slug, {
-      slug: project.slug,
-      name: project.label,
-      label: project.label,
-      topicCount: dbAvailable ? 0 : null,
-      ...(detectProjectStackAtRoot(root || (project.slug === NOUS_META_SLUG ? NOUS_REPO_ROOT : ''))),
-      rootExists: !!root,
-    });
-  }
-  for (const project of dbProjects as Array<Record<string, unknown>>) {
-    const existing = bySlug.get(String(project.slug));
-    const merged = { ...existing, ...project };
-    if (existing && existing.rootExists === true) merged.rootExists = true;
-    bySlug.set(String(project.slug), merged);
-  }
-  const projects = [...bySlug.values()].sort((a, b) => String(a.name || a.label || a.slug).localeCompare(String(b.name || b.label || b.slug)));
-  // Only this provider knows whether the counts came from a live database.
-  return { projects, topicCountsAvailable: dbAvailable };
-}
-
-function detectProjectStackAtRoot(root: string) {
-  return root && existsSync(root) ? detectProjectStackAt(root) : { stack: 'unknown', languages: [], frameworks: [], markers: [], rootExists: false };
 }
 
 const server = createServer((req, res) => {
@@ -255,25 +174,16 @@ const server = createServer((req, res) => {
 
 const routeFactoryDeps = {
   env,
-  nousRepoRoot: NOUS_REPO_ROOT,
   configuredProjectSlug,
   allowedOrigins: ALLOWED_ORIGINS,
   maxBodyBytes: MAX_BODY_BYTES,
-  maxMessageChars: MAX_MESSAGE_CHARS,
-  trustProxy: TRUST_PROXY,
   sessionBindings,
   resolveSession,
-  mutationRateLimited,
-  controlRoomDbUnavailable,
-  wantsDebug,
-  listProjectsWithProfiles,
-  importProjectAndPersistProfile,
 };
 
 const routeHandlers: readonly RouteHandler[] = [
   createNativeSessionHandler(routeFactoryDeps),
   createGovernanceHandler(routeFactoryDeps),
-  createDashboardHandler(routeFactoryDeps),
   (req, res, { requestProject }) => routeEvents(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     activeProjectSlug: requestProject,
@@ -298,73 +208,10 @@ const routeHandlers: readonly RouteHandler[] = [
     startReadiness,
     postTurnProjection,
   }),
-  createGovernanceDataHandler(routeFactoryDeps),
-  (req, res, { requestProject }) => routeControlRoom(req, res, {
-    allowedOrigins: ALLOWED_ORIGINS,
-    nousRoot: env.NOUS_ROOT,
-    databaseUrl: env.NOUS_DATABASE_URL,
-    activeProjectSlug: requestProject,
-    controlRoomHealth,
-    backupStatus,
-  }),
-  (req, res, { requestProject }) => routeBrowser(req, res, {
-    allowedOrigins: ALLOWED_ORIGINS,
-    databaseUrl: env.NOUS_DATABASE_URL,
-    nousRoot: env.NOUS_ROOT,
-    projectSlug: requestProject,
-    maxBodyBytes: MAX_BODY_BYTES,
-  }),
-  (req, res, { requestProject }) => routeBrowserTasks(req, res, {
-    allowedOrigins: ALLOWED_ORIGINS,
-    databaseUrl: env.NOUS_DATABASE_URL,
-    maxBodyBytes: MAX_BODY_BYTES,
-    projectSlug: requestProject,
-  }),
-  (req, res) => routeExecutor(req, res, { allowedOrigins: ALLOWED_ORIGINS }),
-  (req, res, { requestProject }) => routeArtifacts(req, res, {
-    allowedOrigins: ALLOWED_ORIGINS,
-    activeProjectSlug: requestProject,
-    listArtifacts,
-    getArtifactDetail,
-  }),
-  createProjectImportHandler(routeFactoryDeps),
   (req, res) => routeBrowseDirs(req, res, {
     allowedOrigins: ALLOWED_ORIGINS,
     nousRoot: env.NOUS_ROOT,
   }),
-  (req, res, { requestProject }) => routeProjectIntel(req, res, {
-    allowedOrigins: ALLOWED_ORIGINS,
-    maxBodyBytes: MAX_BODY_BYTES,
-    nousRoot: env.NOUS_ROOT,
-    activeProjectSlug: requestProject,
-    mutationRateLimited,
-    checkGraphifyStatus,
-    graphifyOutputDir,
-    graphifyViewDto,
-    runGraphifyQuery,
-    generateGraphifyNotes,
-    // The rebuild endpoints record a durable ask; G2 prepares and G3 publishes.
-    // Bound only when a ledger exists, so an unconfigured deployment fails
-    // closed rather than accepting a request it cannot persist.
-    requestGraphifyRebuild: env.NOUS_DATABASE_URL
-      ? (input) => requestGraphifyRebuild(input, {
-          // An {ok:false} result is a CONNECTION failure, not proof the project
-          // is absent. Flattening it to null answered 404 "unregistered" for a
-          // database outage; the translator throws instead so the request layer
-          // reports authority_unavailable and a retryable 503. Only
-          // {ok:true, value:null} means genuinely unregistered.
-          resolveProjectId: (slug) => resolveRegisteredProjectIdOrThrow(
-            () => withNousEventClient(
-              (client) => resolveRegisteredLifecycleProjectId(slug, client, env),
-              env.NOUS_DATABASE_URL,
-            ),
-          ),
-          appendEvent: (event) => appendNousEvent(event, { databaseUrl: env.NOUS_DATABASE_URL }),
-        })
-      : undefined,
-    writeAuditEvent,
-  }),
-  createAlertsHandler(routeFactoryDeps),
 ];
 
 const nativeEndpoint = attachHostEndpoint(server);
@@ -380,29 +227,6 @@ server.listen(port, env.NOUS_V2_BIND, () => {
         .slice(0, 300);
       console.error(`Nous events schema init failed: ${safeError || 'unknown_error'}`);
     }
-  });
-  void ensureBrowserSelectionsTable(env.NOUS_DATABASE_URL).then((result) => {
-    if (!result.ok && process.env.NOUS_DEBUG) console.error('Browser selections schema init failed', result.error);
-    // Cleanup old selections on startup (7-day retention). Startup serves no
-    // request and so has no session: the configured project is the only
-    // identity it may use.
-    if (!configuredProjectSlug?.trim()) {
-      if (process.env.NOUS_DEBUG) console.error('Browser selection cleanup skipped: project identity absent');
-    } else {
-      void cleanupOldSelections(NOUS_REPO_ROOT, configuredProjectSlug, 7, env.NOUS_DATABASE_URL).then((cleanup) => {
-        if (cleanup.ok && cleanup.deleted > 0) console.log(`Browser selection cleanup: ${cleanup.deleted} old entries removed`);
-      });
-    }
-  });
-  void ensureBrowserTasksTable(env.NOUS_DATABASE_URL).then((result) => {
-    if (!result.ok) {
-      if (process.env.NOUS_DEBUG) console.error('Browser tasks schema init failed', result.error);
-      return;
-    }
-    // Startup stale-lock reconciliation (bounded, startup-only)
-    void reconcileStaleLocks(env.NOUS_DATABASE_URL).then((r) => {
-      if (r.ok && r.resetCount > 0) console.log(`browser-tasks: reconciled ${r.resetCount} stale lock(s)`);
-    }).catch(() => {});
   });
   initEvidenceLogger(NOUS_REPO_ROOT, env.NOUS_PROJECT_SLUG || 'nous');
   initAggregatorQueue();
@@ -424,15 +248,14 @@ server.listen(port, env.NOUS_V2_BIND, () => {
   }, null, 2));
 });
 
-// Graceful shutdown: drain browser sessions on SIGINT/SIGTERM. Idempotent.
+// Graceful shutdown on SIGINT/SIGTERM. Idempotent.
 let _shutdownOnce = false;
 async function _gracefulShutdown(signal: string) {
   if (_shutdownOnce) return;
   _shutdownOnce = true;
   postTurnProjection.dispose();
   disposeRateLimiters();
-  console.log(`Nous received ${signal}, draining browser sessions...`);
-  try { await drainAllBrowsersForShutdown(); } catch { /* non-blocking */ }
+  console.log(`Nous received ${signal}, shutting down...`);
   server.close(() => { process.exit(0); });
   setTimeout(() => { process.exit(0); }, 5000).unref();
 }

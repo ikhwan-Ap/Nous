@@ -57,12 +57,13 @@ test('wiring: no handler assigns to a shared active-project variable', () => {
 test('wiring: route contexts receive a per-request scope, not a captured global', () => {
   // Every `activeProjectSlug:` passed into a route context must be fed by the
   // per-request resolution, never a bare captured identifier.
+  const serverFields = [...serverSource.matchAll(/activeProjectSlug:\s*([^,\n]+)/g)].map((m) => m[1].trim());
+  assert.ok(serverFields.length > 0, 'server.ts route contexts still take an active project');
   for (const [label, source] of [
     ['server.ts', serverSource],
     ['lib/server/route-handlers.ts', routeHandlersSource],
   ] as const) {
     const contextFields = [...source.matchAll(/activeProjectSlug:\s*([^,\n]+)/g)].map((m) => m[1].trim());
-    assert.ok(contextFields.length > 0, `route contexts still take an active project (${label})`);
     for (const field of contextFields) {
       assert.notEqual(field, 'activeProjectSlug', `a captured module-scope slug must not be forwarded to a route (${label})`);
     }
@@ -92,12 +93,4 @@ test('wiring: the server resolves a session scope before dispatching routes', ()
     /resolveSessionProjectSlug/,
     'session-resolution.ts must delegate per-request scope to resolveSessionProjectSlug',
   );
-});
-
-test('wiring: startup cleanup uses the immutable configured project, not a mutable one', () => {
-  // Startup has no request and therefore no session: it must use the configured
-  // default explicitly rather than whatever a later switch happened to leave behind.
-  const cleanupCall = serverSource.match(/cleanupOldSelections\([^)]*\)/)?.[0] ?? '';
-  assert.ok(cleanupCall, 'startup selection cleanup still runs');
-  assert.doesNotMatch(cleanupCall, /\|\| 'nous'/, 'startup must not invent a project identity');
 });

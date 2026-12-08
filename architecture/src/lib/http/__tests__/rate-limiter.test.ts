@@ -7,6 +7,7 @@ import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULTS, parseRateLimit, serverEnvSchema } from '../../core/runtime-config.js';
+import { createServerRateLimiters } from '../rate-limit.js';
 import { clientIp, FixedWindowLimiter, MAX_BUCKETS } from '../rate-limiter.js';
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..', '..', '..');
@@ -401,7 +402,7 @@ describe('server.ts live HTTP rate limiting (default 120, explicit 0 opt-out, an
     }
   });
 
-  test('under TRUST_PROXY=true, over-limit requests get 429 on both general and mutation endpoints per client IP', async () => {
+  test('under TRUST_PROXY=true, over-limit requests get 429 per client IP and mutation limiter enforces its bound', async () => {
     const authHeaders = (ip: string) => ({
       Authorization: `Bearer ${TEST_TOKEN}`,
       'X-Forwarded-For': `${ip}, 10.0.0.1`,
@@ -425,25 +426,18 @@ describe('server.ts live HTTP rate limiting (default 120, explicit 0 opt-out, an
     assert.equal(otherIp.status, 200);
     await otherIp.arrayBuffer();
 
-    // Mutation rate limit = 3 for IP C on POST /api/reconcile
-    for (let i = 1; i <= 3; i += 1) {
-      const res = await fetch(`${proxyServer!.baseUrl}/api/reconcile`, {
-        method: 'POST',
-        headers: { ...authHeaders('198.51.100.12'), 'Content-Type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(res.status, 400, `mutation request ${i} for IP C should pass limiter and reach route validation`);
-      await res.arrayBuffer();
+    // Mutation rate limiter enforces its per-IP bound under TRUST_PROXY=true.
+    const limiters = createServerRateLimiters({ rateLimit: 5, mutationRateLimit: 3, trustProxy: true });
+    try {
+      const reqIpC = fakeReq({ 'x-forwarded-for': '198.51.100.12, 10.0.0.1' }) as IncomingMessage;
+      const reqIpD = fakeReq({ 'x-forwarded-for': '198.51.100.13, 10.0.0.1' }) as IncomingMessage;
+      for (let i = 1; i <= 3; i += 1) {
+        assert.equal(limiters.mutationRateLimited(reqIpC), false, `mutation request ${i} for IP C must pass`);
+      }
+      assert.equal(limiters.mutationRateLimited(reqIpC), true, 'mutation request 4 for IP C must be limited');
+      assert.equal(limiters.mutationRateLimited(reqIpD), false, 'distinct IP D must stay unaffected');
+    } finally {
+      limiters.dispose();
     }
-    const overMutation = await fetch(`${proxyServer!.baseUrl}/api/reconcile`, {
-      method: 'POST',
-      headers: { ...authHeaders('198.51.100.12'), 'Content-Type': 'application/json' },
-      body: '{}',
-    });
-    assert.equal(overMutation.status, 429);
-    assert.equal(overMutation.headers.get('retry-after'), '60');
-    assert.deepEqual(await overMutation.json(), {
-      error: { message: 'reconcile rate limit exceeded', type: 'rate_limit_error' },
-    });
   });
 });

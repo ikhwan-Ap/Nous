@@ -11,20 +11,15 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   detectStack,
   detectStackDetailed,
   resolveGraphifyIgnore,
   type GraphifyStack,
 } from '../graphify-stack-detect.js';
-
-// architecture/src/lib/integrations/__tests__ -> repo root
-const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', '..');
-const PRESET_DIR = join(REPO_ROOT, 'config', 'graphify-presets');
 
 const temps: string[] = [];
 test.after(() => {
@@ -288,21 +283,15 @@ const SUPPORTED_STACKS = {
 
 const SUPPORTED_STACK_KEYS = Object.keys(SUPPORTED_STACKS) as GraphifyStack[];
 
-test('every supported stack ships a real preset file', () => {
+/** Materialize a temporary nousRoot populated with one preset per supported stack. */
+function presetNousRootFixture(): { nousRoot: string; presetDir: string } {
+  const entries: Record<string, string> = {};
   for (const stack of SUPPORTED_STACK_KEYS) {
-    const preset = join(PRESET_DIR, `${stack}.gitignore`);
-    assert.ok(existsSync(preset), `missing preset for supported stack "${stack}": ${preset}`);
+    entries[`config/graphify-presets/${stack}.gitignore`] = `# preset:${stack}\nnode_modules/\n`;
   }
-});
-
-test('node preset excludes generated outputs that violate graph publication bounds', () => {
-  const preset = join(PRESET_DIR, 'nodejs-generic.gitignore');
-  const body = readFileSync(preset, 'utf8');
-  assert.match(body, /^target\/$/m);
-  assert.match(body, /^\.cache\/$/m);
-  assert.match(body, /^\.tools\/$/m);
-  assert.match(body, /^\*\*\/prisma\/generated\/$/m);
-});
+  const nousRoot = fixture(entries);
+  return { nousRoot, presetDir: join(nousRoot, 'config', 'graphify-presets') };
+}
 
 test('the detection matrix exercises every supported stack', () => {
   const covered = new Set(DETECTION_MATRIX.map((r) => r.stack));
@@ -315,21 +304,23 @@ test('the detection matrix exercises every supported stack', () => {
 // Ladder: project file > profile.stack > auto-detect > default.
 // ---------------------------------------------------------------------------
 
-test('rung 2: each supported profile.stack resolves to its own shipped preset', () => {
+test('rung 2: each supported profile.stack resolves to its own preset', () => {
+  const { nousRoot, presetDir } = presetNousRootFixture();
   const source = fixture({ 'README.md': '# no manifest, so auto-detect would say default\n' });
   for (const stack of SUPPORTED_STACK_KEYS) {
-    const resolution = resolveGraphifyIgnore(REPO_ROOT, source, stack);
+    const resolution = resolveGraphifyIgnore(nousRoot, source, stack);
     assert.equal(resolution.source, 'profile-stack', `profile.stack "${stack}" did not take rung 2`);
     assert.equal(resolution.stack, stack);
-    assert.equal(resolution.presetUsed, join(PRESET_DIR, `${stack}.gitignore`));
+    assert.equal(resolution.presetUsed, join(presetDir, `${stack}.gitignore`));
     assert.ok(existsSync(resolution.presetUsed!), `selected preset does not exist: ${resolution.presetUsed}`);
     assert.equal(resolution.projectIgnore, false);
   }
 });
 
 test('rung 3: auto-detect selects an existing preset for every matrix fixture', () => {
+  const { nousRoot } = presetNousRootFixture();
   for (const row of DETECTION_MATRIX) {
-    const resolution = resolveGraphifyIgnore(REPO_ROOT, fixture(row.entries), null);
+    const resolution = resolveGraphifyIgnore(nousRoot, fixture(row.entries), null);
     assert.equal(resolution.source, 'auto-detect', `${row.name}: expected rung 3`);
     assert.equal(resolution.stack, row.stack, `${row.name}: ladder stack must match detection`);
     assert.ok(existsSync(resolution.presetUsed!), `${row.name}: selected preset missing (${resolution.presetUsed})`);
@@ -337,20 +328,22 @@ test('rung 3: auto-detect selects an existing preset for every matrix fixture', 
 });
 
 test('rung 1: a project-owned .graphifyignore outranks profile.stack and detection', () => {
+  const { nousRoot } = presetNousRootFixture();
   const source = fixture({
     'package.json': pkg({ next: '^14.0.0' }),
     'turbo.json': '{}',
     '.graphifyignore': '*.log\n',
   });
-  const resolution = resolveGraphifyIgnore(REPO_ROOT, source, 'laravel-livewire');
+  const resolution = resolveGraphifyIgnore(nousRoot, source, 'laravel-livewire');
   assert.equal(resolution.source, 'project-file');
   assert.equal(resolution.projectIgnore, true);
   assert.equal(resolution.presetUsed, null);
 });
 
 test('an unknown profile.stack is ignored and detection wins', () => {
+  const { nousRoot } = presetNousRootFixture();
   const source = fixture({ 'package.json': pkg({ next: '^14.0.0' }), 'turbo.json': '{}' });
-  const resolution = resolveGraphifyIgnore(REPO_ROOT, source, 'rails-hotwire');
+  const resolution = resolveGraphifyIgnore(nousRoot, source, 'rails-hotwire');
   assert.equal(resolution.source, 'auto-detect');
   assert.equal(resolution.stack, 'nextjs-monorepo');
 });

@@ -24,7 +24,6 @@ import {
   clearTeardownRecords,
   readTeardownRecords,
 } from '../engine.js';
-import { routeBrowser } from '../../../routes/browser-routes.js';
 
 const CHROMIUM_AVAILABLE = existsSync(chromium.executablePath());
 const PROFILE_PREFIX = 'nous-cdp-';
@@ -117,70 +116,6 @@ test('connectBrowser requires server-owned nousRoot', async () => {
   const result = await connectBrowser({} as never);
   assert.equal(result.ok, false);
   if (!result.ok) assert.equal(result.error.code, 'BROWSER_INVALID_ARGUMENT');
-});
-
-test('POST /api/browser/disconnect requires sessionId and uses host project scope', async () => {
-  const ctx = { allowedOrigins: [], databaseUrl: '', nousRoot: process.cwd(), projectSlug: 'project-a', maxBodyBytes: 4096 };
-  const { Readable } = await import('node:stream');
-
-  const missingChunks: string[] = [];
-  let missingStatus = 0;
-  const missingRes = {
-    writeHead(code: number) { missingStatus = code; },
-    end(body?: string) { if (body) missingChunks.push(body); },
-  };
-  const missingRaw = JSON.stringify({ projectSlug: 'project-b' });
-  const missingReq = new Readable({ read() { this.push(Buffer.from(missingRaw)); this.push(null); } });
-  Object.assign(missingReq, {
-    method: 'POST',
-    url: '/api/browser/disconnect',
-    headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(missingRaw)) },
-  });
-  const missingHandled = await routeBrowser(missingReq as never, missingRes as never, ctx);
-  assert.equal(missingHandled, true);
-  assert.equal(missingStatus, 400);
-  assert.match(missingChunks.join(''), /SESSION_INVALID_ARGUMENT/);
-
-  const chunks: string[] = [];
-  let statusCode = 0;
-  const res = {
-    writeHead(code: number) { statusCode = code; },
-    end(body?: string) { if (body) chunks.push(body); },
-  };
-  const raw = JSON.stringify({ sessionId: 'sess-missing', projectSlug: 'project-b' });
-  const req = new Readable({ read() { this.push(Buffer.from(raw)); this.push(null); } });
-  Object.assign(req, {
-    method: 'POST',
-    url: '/api/browser/disconnect',
-    headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(raw)) },
-  });
-  const handled = await routeBrowser(req as never, res as never, ctx);
-  assert.equal(handled, true);
-  assert.ok(statusCode === 404 || statusCode === 400 || statusCode === 503);
-  assert.match(chunks.join(''), /SESSION_NOT_FOUND/);
-});
-
-test('POST /api/browser/connect rejects legacy attach body', async () => {
-  const ctx = { allowedOrigins: [], databaseUrl: '', nousRoot: process.cwd(), projectSlug: 'nous', maxBodyBytes: 4096 };
-  const chunks: string[] = [];
-  let statusCode = 0;
-  const res = {
-    writeHead(code: number) { statusCode = code; },
-    end(body?: string) { if (body) chunks.push(body); },
-  };
-  const raw = JSON.stringify({ wsEndpoint: 'http://127.0.0.1:9222', controlledMarker: 'marker-1234' });
-  const { Readable } = await import('node:stream');
-  const req = new Readable({ read() { this.push(Buffer.from(raw)); this.push(null); } });
-  Object.assign(req, {
-    method: 'POST',
-    url: '/api/browser/connect',
-    headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(raw)) },
-  });
-
-  const handled = await routeBrowser(req as never, res as never, ctx);
-  assert.equal(handled, true);
-  assert.equal(statusCode, 400);
-  assert.match(chunks.join(''), /BROWSER_INVALID_ARGUMENT/);
 });
 
 // ── Real controlled launch ──

@@ -3,12 +3,10 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { Readable } from 'node:stream';
 import { stripSensitiveQueryParams, isUrlAllowed } from '../url-policy.js';
 import { cleanupOldSelections, closeBrowserSelectionPool, getLatestSelection, getLatestUnconsumedSelection, getSelectionById, normalizeSelectionRow } from '../store.js';
 import { browserStatus, disconnectBrowser, navigateBrowser, releaseSessionSlot, releaseSessionSlotAfter, reserveSessionSlot, resetEngineSessions } from '../engine.js';
 import { BrowserToolFailure } from '../errors.js';
-import { routeBrowser } from '../../../routes/browser-routes.js';
 import pg from 'pg';
 const { Pool } = pg;
 
@@ -373,28 +371,6 @@ test('disconnectBrowser with no-opts must NOT clear other sessions', async () =>
   assert.equal(result.ok, false);
 });
 
-test('select-mode endpoint returns exact 403 MUTATION_APPROVAL_UNAVAILABLE', async () => {
-  const chunks: string[] = [];
-  let statusCode = 0;
-  const res = {
-    writeHead(code: number) { statusCode = code; },
-    end(body?: string) { if (body) chunks.push(body ?? ''); },
-  };
-  const req = new Readable({ read() { this.push(null); } });
-  Object.assign(req, { method: 'POST', url: '/api/browser/select-mode', headers: {} });
-  const handled = await routeBrowser(req as never, res as never, {
-    allowedOrigins: [],
-    databaseUrl: '',
-    nousRoot: process.cwd(),
-    projectSlug: 'nous',
-    maxBodyBytes: 4096,
-  });
-  assert.equal(handled, true);
-  assert.equal(statusCode, 403);
-  assert.match(chunks.join(''), /MUTATION_APPROVAL_UNAVAILABLE/);
-  assert.doesNotMatch(chunks.join(''), /FEATURE_REMOVED/);
-});
-
 test('cleanupOldSelections fails closed without project identity', async () => {
   const queries: string[] = [];
   const originalConnect = Pool.prototype.connect;
@@ -592,13 +568,4 @@ test('read, status, navigate, and connect outputs redact sensitive query params'
     const body = engineSrc.slice(start, next > start ? next : start + 2500);
     assert.match(body, /stripSensitiveQueryParams/, `${fn} must redact URLs`);
   }
-});
-
-test('browser generic 500 responses do not echo err.message', () => {
-  const routesSrc = readFileSync(new URL('../../../routes/browser-routes.ts', import.meta.url), 'utf8');
-  const start = routesSrc.indexOf('function sendHttpError');
-  const end = routesSrc.indexOf('\nfunction ', start + 1);
-  const body = routesSrc.slice(start, end > start ? end : start + 800);
-  assert.match(body, /HttpError/);
-  assert.doesNotMatch(body, /err instanceof Error \? err\.message/);
 });

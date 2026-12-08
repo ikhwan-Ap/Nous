@@ -9,8 +9,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
-import { routeArtifacts } from '../artifact-routes.js';
-import { routeAlerts } from '../alerts-routes.js';
 import { routeEvents } from '../events-routes.js';
 import { nousBus } from '../../lib/events/bus.js';
 import type { StoredNousEvent } from '../../lib/events/types.js';
@@ -82,128 +80,6 @@ function storedEvent(overrides: Partial<StoredNousEvent>): StoredNousEvent {
     ...overrides,
   };
 }
-
-// ── Artifacts ──────────────────────────────────────────────────────────────
-
-test('isolation: artifact list ignores a caller-supplied project override', async () => {
-  const seen: Array<Record<string, unknown>> = [];
-  const ctx = {
-    allowedOrigins: [],
-    activeProjectSlug: 'project-a',
-    listArtifacts: async (filters: Record<string, unknown>) => {
-      seen.push(filters);
-      return [];
-    },
-    getArtifactDetail: async () => null,
-  };
-
-  for (const url of [
-    '/api/artifacts?projectSlug=project-b',
-    '/api/artifacts?project=project-b',
-    '/api/artifacts?projectSlug=project-b&project=project-c&type=evidence',
-  ]) {
-    const res = new MockResponse();
-    const handled = await routeArtifacts(mockRequest('GET', url) as never, res as never, ctx);
-    assert.equal(handled, true);
-    assert.equal(res.statusCode, 200);
-  }
-
-  assert.equal(seen.length, 3);
-  for (const filters of seen) {
-    assert.equal(filters.projectSlug, 'project-a', 'list scope must come from the active project');
-  }
-  // Unrelated filters still pass through.
-  assert.equal(seen[2].type, 'evidence');
-});
-
-test('isolation: artifact list without any query is still scoped, never global', async () => {
-  let filters: Record<string, unknown> | undefined;
-  const res = new MockResponse();
-  await routeArtifacts(mockRequest('GET', '/api/artifacts') as never, res as never, {
-    allowedOrigins: [],
-    activeProjectSlug: 'project-a',
-    listArtifacts: async (input: Record<string, unknown>) => {
-      filters = input;
-      return [];
-    },
-    getArtifactDetail: async () => null,
-  });
-  assert.equal(filters?.projectSlug, 'project-a');
-});
-
-// ── Alerts ─────────────────────────────────────────────────────────────────
-
-test('isolation: alerts list ignores a caller-supplied project override', async () => {
-  const seen: Array<Record<string, unknown>> = [];
-  const res = new MockResponse();
-  const handled = await routeAlerts(mockRequest('GET', '/api/alerts?projectSlug=project-b&limit=5') as never, res as never, {
-    databaseUrl: 'postgres://local',
-    activeProjectSlug: 'project-a',
-    maxBodyBytes: 1024,
-    allowedOrigins: [],
-    listAlerts: async (_db: string, opts: Record<string, unknown>) => {
-      seen.push(opts);
-      return [];
-    },
-    createAlert: async () => ({ id: 'a' } as never),
-    acknowledgeAlertById: async () => null,
-    acknowledgeAlertsBulk: async () => 0,
-  } as never);
-
-  assert.equal(handled, true);
-  assert.equal(res.statusCode, 200);
-  assert.equal(seen[0]?.projectSlug, 'project-a', 'alerts scope must come from the active project');
-  assert.equal(seen[0]?.limit, 5, 'unrelated filters still apply');
-});
-
-test('isolation: alerts list without an active project fails closed instead of listing every project', async () => {
-  let listCalls = 0;
-  const res = new MockResponse();
-  await routeAlerts(mockRequest('GET', '/api/alerts') as never, res as never, {
-    databaseUrl: 'postgres://local',
-    activeProjectSlug: null,
-    maxBodyBytes: 1024,
-    allowedOrigins: [],
-    listAlerts: async () => {
-      listCalls++;
-      return [];
-    },
-    createAlert: async () => ({ id: 'a' } as never),
-    acknowledgeAlertById: async () => null,
-    acknowledgeAlertsBulk: async () => 0,
-  } as never);
-
-  assert.equal(listCalls, 0, 'an unscoped list must never reach the database');
-  assert.equal(res.statusCode, 503);
-  assert.match(res.body, /project_scope_unavailable/);
-});
-
-test('isolation: bulk acknowledge ignores a caller-supplied project override', async () => {
-  const resolved: string[] = [];
-  const res = new MockResponse();
-  await routeAlerts(
-    mockRequest('POST', '/api/alerts/acknowledge-all', { projectSlug: 'project-b' }) as never,
-    res as never,
-    {
-      databaseUrl: 'postgres://local',
-      activeProjectSlug: 'project-a',
-      maxBodyBytes: 1024,
-      allowedOrigins: [],
-      listAlerts: async () => [],
-      createAlert: async () => ({ id: 'a' } as never),
-      acknowledgeAlertById: async () => null,
-      acknowledgeAlertsBulk: async () => 1,
-      resolveProjectId: async (slug: string) => {
-        resolved.push(slug);
-        return `id-${slug}`;
-      },
-    } as never,
-  );
-
-  assert.equal(res.statusCode, 200);
-  assert.deepEqual(resolved, ['project-a'], 'a caller must not acknowledge another project\'s alerts');
-  assert.match(res.body, /"projectSlug":"project-a"/);
-});
 
 // ── Events (SSE) ───────────────────────────────────────────────────────────
 

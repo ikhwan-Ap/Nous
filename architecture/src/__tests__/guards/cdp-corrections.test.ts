@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 
 // === #310/#311 CDP correction wave — behavior tests ===
 
@@ -56,18 +56,6 @@ test('concurrent drains share completion', async () => {
   assert.ok(true);
 });
 
-test('server shutdown awaits drain', () => {
-  const serverSrc = readFileSync(new URL('../../server.ts', import.meta.url), 'utf8');
-  const shutdownFn = serverSrc.slice(serverSrc.indexOf('_gracefulShutdown'));
-  const drainCall = shutdownFn.indexOf('drainAllBrowsersForShutdown');
-  assert.ok(drainCall > 0);
-  assert.ok(
-    shutdownFn.slice(drainCall - 20, drainCall).includes('await') ||
-    shutdownFn.slice(drainCall).includes('.then('),
-    'drain must be awaited',
-  );
-});
-
 // -- Gap 3: Selection callback bounded observer --
 
 test('exposeFunction callback catch does not log raw data or exception message', () => {
@@ -109,38 +97,6 @@ test('createTask requires projectSlug', async () => {
   assert.ok(fnStr.includes('projectSlug') || fnStr.includes('project_id'), 'createTask must accept projectSlug');
 });
 
-test('browser-tasks route context has projectSlug and passes to store', () => {
-  const routesSrc = readFileSync(new URL('../../routes/browser-tasks-routes.ts', import.meta.url), 'utf8');
-  assert.ok(routesSrc.includes('projectSlug'), 'BrowserTasksRouteContext must include projectSlug');
-  assert.ok(routesSrc.includes('ctx.projectSlug'), 'routes must use ctx.projectSlug');
-});
-
-function taskSubrouteBlock(source: string, subroute: 'evidence' | 'activity'): string {
-  const start = source.indexOf(`if (segments.length === 4 && req.method === 'GET' && segments[3] === '${subroute}') {`);
-  assert.ok(start >= 0, `${subroute} handler must exist`);
-  const next = source.indexOf("\n  if (segments.length === 4", start + 1);
-  return source.slice(start, next < 0 ? source.length : next);
-}
-
-test('evidence and activity routes enforce project scope via getTask auth check', () => {
-  const routesSrc = readFileSync(new URL('../../routes/browser-tasks-routes.ts', import.meta.url), 'utf8');
-  const evidence = taskSubrouteBlock(routesSrc, 'evidence');
-  assert.match(evidence, /getTask\(taskId, ctx\.projectSlug, ctx\.databaseUrl\)/,
-    'evidence handler must authorise the task in the current project');
-  assert.match(evidence, /getSelectionsByTask\(taskId, ctx\.projectSlug,/,
-    'evidence query must retain current-project scope');
-  assert.ok(evidence.indexOf('getTask(') < evidence.indexOf('getSelectionsByTask('),
-    'evidence handler must authorise before querying selections');
-
-  const activity = taskSubrouteBlock(routesSrc, 'activity');
-  assert.match(activity, /getTask\(taskId, ctx\.projectSlug, ctx\.databaseUrl\)/,
-    'activity handler must authorise the task in the current project');
-  assert.match(activity, /getEventsByTask\(taskId, \{[^}]*projectSlug: ctx\.projectSlug/s,
-    'activity query must retain current-project scope');
-  assert.ok(activity.indexOf('getTask(') < activity.indexOf('getEventsByTask('),
-    'activity handler must authorise before querying events');
-});
-
 // -- Gap 6: Disconnect-all reachability --
 
 test('browser disconnect controls are absent from the neutral MCP catalog', () => {
@@ -150,13 +106,9 @@ test('browser disconnect controls are absent from the neutral MCP catalog', () =
   assert.ok(!catalog.includes('browser_disconnect'));
 });
 
-test('disconnectAllBrowsers not reachable through HTTP routes', () => {
-  const browserRoutes = readFileSync(new URL('../../routes/browser-routes.ts', import.meta.url), 'utf8');
-  const taskRoutes = readFileSync(new URL('../../routes/browser-tasks-routes.ts', import.meta.url), 'utf8');
-  assert.ok(!browserRoutes.includes('disconnectAllBrowsers'));
-  assert.ok(!browserRoutes.includes('drainAllBrowsersForShutdown'));
-  assert.ok(!taskRoutes.includes('disconnectAllBrowsers'));
-  assert.ok(!taskRoutes.includes('drainAllBrowsersForShutdown'));
+test('removed CDP HTTP route modules stay deleted', () => {
+  assert.equal(existsSync(new URL('../../routes/browser-routes.ts', import.meta.url)), false);
+  assert.equal(existsSync(new URL('../../routes/browser-tasks-routes.ts', import.meta.url)), false);
 });
 
 test('no dynamic export resolver in engine', () => {
