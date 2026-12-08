@@ -3,8 +3,9 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import test, { describe } from 'node:test';
 
 const ROOT = process.cwd();
@@ -13,6 +14,7 @@ const SCRIPT = resolve(ROOT, 'scripts/affected-gate.mjs');
 function runDry(
   args: string[],
   envOverrides: Record<string, string | undefined> = {},
+  cwd: string = ROOT,
 ): { status: number | null; stdout: string; stderr: string; lines: string[] } {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.NOUS_ACCEPTANCE_DATABASE_URL;
@@ -21,7 +23,7 @@ function runDry(
     else env[k] = v;
   }
   const r = spawnSync(process.execPath, [SCRIPT, ...args], {
-    cwd: ROOT,
+    cwd,
     encoding: 'utf8',
     env,
   });
@@ -203,5 +205,113 @@ describe('scripts/affected-gate.mjs (--dry-run)', () => {
 
     const badFlag = runDry(['--unknown-flag']);
     assert.equal(badFlag.status, 2);
+  });
+
+  test('I1: unknown, unclassified, deleted non-doc paths, and non-.rs src-tauri files widen to PK-Global', () => {
+    for (const path of [
+      'config/graphify-presets/default.gitignore',
+      '.mcp.json',
+      '.claude/settings.json',
+      'eslint.config.mjs',
+      'public/favicon.svg',
+      'deleted-root.ts',
+      'Makefile',
+      'src-tauri/icons/make-icon.mjs',
+      'src-tauri/icons/icon.png',
+      'docs/plans/contracts/fixtures/nous_local_host_v1/fixtures.json',
+      'docs/design/mockups/nous-product-workspace.html',
+    ]) {
+      const res = runDry(['--files', path, '--dry-run']);
+      assert.equal(res.status, 0, `${path} should exit 0`);
+      assert.equal(res.lines[0], '[gate] mode=PK-Global files=1', `${path} must widen to PK-Global`);
+    }
+
+    const deletedRs = runDry(['--files', 'src-tauri/src/acp/deleted_module.rs', '--dry-run']);
+    assert.equal(deletedRs.status, 0);
+    assert.equal(deletedRs.lines[0], '[gate] mode=PK-Rust files=1');
+
+    const docsNotice = runDry(['--files', 'NOTICE', '--dry-run']);
+    assert.equal(docsNotice.status, 0);
+    assert.equal(docsNotice.lines[0], '[gate] mode=Docs files=1');
+  });
+
+  test('I2: zero-match Node seeds, acceptance-only production modules without DB URL, and 0-test Rust modules widen', () => {
+    for (const path of [
+      'src/hooks/use-mobile.ts',
+      'src/lib/__fixtures__/acp-wire/agy-init-new.jsonl',
+      'src/components/workspace/AgentDesk.tsx,src/hooks/use-mobile.ts',
+    ]) {
+      const res = runDry(['--files', path, '--dry-run']);
+      assert.equal(res.status, 0, `${path} should exit 0`);
+      assert.match(res.lines[0]!, /^\[gate\] mode=PK-Node files=\d+$/, `${path} must widen to PK-Node`);
+    }
+
+    const accOnlyWithoutDb = runDry([
+      '--files',
+      'architecture/src/lib/knowledge/accepted-checkpoint-producer.ts',
+      '--dry-run',
+    ]);
+    assert.equal(accOnlyWithoutDb.status, 0);
+    assert.equal(accOnlyWithoutDb.lines[0], '[gate] mode=PK-Node files=1');
+
+    const accOnlyWithDb = runDry(
+      ['--files', 'architecture/src/lib/knowledge/accepted-checkpoint-producer.ts', '--dry-run'],
+      { NOUS_ACCEPTANCE_DATABASE_URL: 'postgres://127.0.0.1:55433/nous_acceptance' },
+    );
+    assert.equal(accOnlyWithDb.status, 0);
+    assert.equal(accOnlyWithDb.lines[0], '[gate] mode=FK files=1');
+    assert.match(accOnlyWithDb.stdout, /accepted-checkpoint-producer\.acceptance\.test\.ts/);
+
+    const discoveryRes = runDry(['--files', 'src-tauri/src/discovery.rs', '--dry-run']);
+    assert.equal(discoveryRes.status, 0);
+    assert.equal(discoveryRes.lines[0], '[gate] mode=FK files=1');
+    assert.ok(
+      discoveryRes.lines.includes('cargo test --manifest-path src-tauri/Cargo.toml --test discovery_live'),
+    );
+
+    const tmp = mkdtempSync(join(tmpdir(), 'nous-gate-rust-'));
+    try {
+      mkdirSync(join(tmp, 'src-tauri/src/acp'), { recursive: true });
+      writeFileSync(join(tmp, 'src-tauri/src/acp/no_inline_tests.rs'), 'pub fn ping() -> u8 { 1 }\n');
+      const noTestsRs = runDry(
+        ['--files', 'src-tauri/src/acp/no_inline_tests.rs', '--dry-run'],
+        {},
+        tmp,
+      );
+      assert.equal(noTestsRs.status, 0);
+      assert.equal(noTestsRs.lines[0], '[gate] mode=PK-Rust files=1');
+      assert.ok(noTestsRs.lines.includes('cargo test --manifest-path src-tauri/Cargo.toml'));
+      assert.ok(noTestsRs.lines.some((l) => l.includes('src/lib/acp-desk.test.ts')));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('I3: bad or missing --base/--files values, flag-prefixed option values, and git failures exit loudly', () => {
+    for (const args of [
+      ['--base'],
+      ['--base', ''],
+      ['--base', '--dry-run'],
+      ['--files'],
+      ['--files', '--dry-run'],
+      ['--base', 'nonexistent-ref-12345', '--dry-run'],
+    ]) {
+      const res = runDry(args);
+      assert.equal(res.status, 2, `${args.join(' ')} must exit 2`);
+      assert.equal(res.stdout.trim(), '', `${args.join(' ')} must not print mode=None`);
+      assert.ok(res.stderr.trim().length > 0, `${args.join(' ')} must report error to stderr`);
+    }
+
+    const tmp = mkdtempSync(join(tmpdir(), 'nous-gate-nogit-'));
+    try {
+      for (const args of [['--dry-run'], ['--base', 'HEAD', '--dry-run']]) {
+        const res = runDry(args, {}, tmp);
+        assert.equal(res.status, 1, `${args.join(' ')} outside git repo must exit 1`);
+        assert.equal(res.stdout.trim(), '', 'git failure must not print mode=None');
+        assert.ok(res.stderr.trim().length > 0, 'git failure must report error to stderr');
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
