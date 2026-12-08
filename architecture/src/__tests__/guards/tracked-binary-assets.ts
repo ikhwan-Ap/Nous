@@ -14,5 +14,22 @@ export const TRACKED_BINARY_ASSETS: ReadonlySet<string> = Object.freeze(
     'src-tauri/icons/icon.ico',
     // PNG the Linux Tauri build embeds. Compressed image bytes include 0x00.
     'src-tauri/icons/icon.png',
+    // Mobu rebrand previews. Not the live window icon. PNG chunk lengths
+    // contain 0x00; the artwork source is the SVG files beside them.
+    'branding/mantha/preview/icon-1024.png',
+    'branding/mantha/preview/icon-512.png',
+    'branding/mantha/preview/icon-256.png',
+    'branding/mantha/preview/icon-128.png',
+    'branding/mantha/preview/icon-64.png',
+    'branding/mantha/preview/icon-32.png',
+    'branding/mantha/preview/icon-16.png',
+    'branding/mantha/preview/icon-dark-128.png',
+    'branding/mantha/preview/icon-transparent-256.png',
+    'branding/mantha/preview/icon-small-64.png',
+    'branding/mantha/preview/icon-small-32.png',
+    'branding/mantha/preview/icon-small-16.png',
+    'branding/mantha/preview/tray-32.png',
+    'branding/mantha/preview/tray-22.png',
+    'branding/mantha/preview/tray-16.png',
   ]),
 );
