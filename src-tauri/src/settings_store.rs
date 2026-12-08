@@ -1342,13 +1342,12 @@ where
 
     if let Some(raw_cwd) = env_lookup(WORKSPACE_CWD_ENV_VAR) {
         let trimmed = raw_cwd.trim();
-        if !trimmed.is_empty() {
-            if let Ok(canon) = validate_workspace_cwd(trimmed) {
+        if !trimmed.is_empty()
+            && let Ok(canon) = validate_workspace_cwd(trimmed) {
                 workspace_cwd = Some(canon.to_string_lossy().into_owned());
                 provenance.insert("workspaceCwd".into(), SettingProvenance::Env);
                 env_overrides.insert("workspaceCwd".into(), WORKSPACE_CWD_ENV_VAR.into());
             }
-        }
     }
 
     let effective_fallback_order = compute_effective_fallback_order(
@@ -1655,11 +1654,10 @@ impl SettingsStore {
         project_id: Option<&str>,
         clear_project_override: Option<&str>,
     ) -> Result<GlobalSettings, SettingsError> {
-        if let Some(pid) = project_id {
-            if !is_valid_project_id(pid) {
+        if let Some(pid) = project_id
+            && !is_valid_project_id(pid) {
                 return Err(SettingsError::InvalidProjectId);
             }
-        }
         let canonical = validate_workspace_cwd(raw_path)
             .map_err(SettingsError::InvalidWorkspaceCwd)?
             .to_string_lossy()
@@ -1670,11 +1668,10 @@ impl SettingsStore {
             proj.workspace_cwd = Some(canonical);
         } else {
             current.workspace_cwd = Some(canonical);
-            if let Some(clear_pid) = clear_project_override {
-                if let Some(proj) = current.projects.get_mut(clear_pid) {
+            if let Some(clear_pid) = clear_project_override
+                && let Some(proj) = current.projects.get_mut(clear_pid) {
                     proj.workspace_cwd = None;
                 }
-            }
         }
         self.save(&current)
     }

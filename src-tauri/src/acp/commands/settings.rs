@@ -202,6 +202,17 @@ pub fn settings_update_impl(
     runtime: &AcpRuntime,
     patch: SettingsUpdateInput,
 ) -> Result<SettingsViewDto, Refusal> {
+    settings_update_impl_with_hook(runtime, patch, || {})
+}
+
+pub(in crate::acp) fn settings_update_impl_with_hook<H>(
+    runtime: &AcpRuntime,
+    patch: SettingsUpdateInput,
+    before_sync_hook: H,
+) -> Result<SettingsViewDto, Refusal>
+where
+    H: FnOnce(),
+{
     if runtime.is_state_poisoned() {
         return Err(Refusal::HostUnavailable);
     }
@@ -209,27 +220,73 @@ pub fn settings_update_impl(
     let bound_project = runtime.bound_project_id();
     let applies_to_runtime =
         project_id.is_none() || project_id.as_deref() == bound_project.as_deref();
+    let workspace_cwd_applies_to_runtime = applies_to_runtime || bound_project.is_none();
     let mutates_workspace_cwd =
         patch.workspace_cwd.is_some() || patch.clear_project_overrides == Some(true);
-    if applies_to_runtime && mutates_workspace_cwd && runtime.has_running_or_loading_thread() {
+    let patch_sets_workspace_cwd = patch.workspace_cwd.is_some();
+    if mutates_workspace_cwd && runtime.has_running_or_loading_thread() {
         return Err(Refusal::RequestConflict);
     }
-    let prev_global = runtime.settings_store().load().unwrap_or_default();
+    let settings_snapshot =
+        crate::acp::workspace_cwd::snapshot_settings(runtime.settings_store())
+            .map_err(map_settings_error)?;
+    let prev_global = &settings_snapshot.global;
     let prev_policy = runtime.permission_policy();
     let empty_readiness = BTreeMap::new();
     let prev_runtime_effective = resolve_effective_settings(
-        &prev_global,
+        prev_global,
         bound_project.as_deref(),
         &empty_readiness,
         |k| std::env::var(k).ok(),
     );
     let prev_auto_fb = prev_runtime_effective.fallback.auto_fallback_enabled;
-    let prev_workspace_cwd = prev_runtime_effective.workspace_cwd.clone();
+    let cwd_project = bound_project.as_deref().or(project_id.as_deref());
+    let prev_workspace_cwd = if cwd_project == bound_project.as_deref() {
+        prev_runtime_effective.workspace_cwd.clone()
+    } else {
+        resolve_effective_settings(
+            prev_global,
+            cwd_project,
+            &empty_readiness,
+            |k| std::env::var(k).ok(),
+        )
+        .workspace_cwd
+    };
 
     let updated_global = runtime
         .settings_store()
         .apply_update(patch)
         .map_err(map_settings_error)?;
+
+    before_sync_hook();
+
+    if workspace_cwd_applies_to_runtime && mutates_workspace_cwd {
+        let next_workspace_cwd = resolve_effective_settings(
+            &updated_global,
+            cwd_project,
+            &empty_readiness,
+            |k| std::env::var(k).ok(),
+        )
+        .workspace_cwd;
+        if patch_sets_workspace_cwd || next_workspace_cwd != prev_workspace_cwd {
+            let preserve_current_when_unset =
+                prev_workspace_cwd.is_none() && next_workspace_cwd.is_none();
+            if let Err(err) = runtime.sync_workspace_cwd_from_settings_for_project(
+                &updated_global,
+                cwd_project,
+                preserve_current_when_unset,
+            ) {
+                crate::acp::workspace_cwd::restore_settings_snapshot(
+                    runtime.settings_store(),
+                    &settings_snapshot,
+                );
+                return Err(match err {
+                    WorkspaceCwdError::ThreadRunning => Refusal::RequestConflict,
+                    _ => Refusal::HostUnavailable,
+                });
+            }
+        }
+    }
 
     if applies_to_runtime {
         runtime.invalidate_stale_child_if_idle();
@@ -256,10 +313,6 @@ pub fn settings_update_impl(
             );
             &bound_effective_owned
         };
-
-        if mutates_workspace_cwd && runtime_effective.workspace_cwd != prev_workspace_cwd {
-            runtime.sync_workspace_cwd_from_settings(&updated_global);
-        }
 
         let next_policy = runtime_effective.permissions.to_permission_policy();
         if next_policy != prev_policy {

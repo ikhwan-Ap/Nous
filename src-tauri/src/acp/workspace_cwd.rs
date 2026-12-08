@@ -116,11 +116,10 @@ fn is_unc_path(s: &str) -> bool {
 
 pub(crate) fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        if is_windows_drive_abs(rest) {
+    if let Some(rest) = text.strip_prefix(r"\\?\")
+        && is_windows_drive_abs(rest) {
             return PathBuf::from(rest);
         }
-    }
     path
 }
 
@@ -134,6 +133,29 @@ fn current_home_dir() -> Option<PathBuf> {
         std::env::var_os("HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkspaceOs {
+    Linux,
+    MacOs,
+    Windows,
+}
+
+impl WorkspaceOs {
+    pub(crate) const fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else {
+            Self::Linux
+        }
+    }
+
+    const fn is_windows(self) -> bool {
+        matches!(self, Self::Windows)
     }
 }
 
@@ -164,21 +186,27 @@ fn split_normalized_components(raw: &str, windows: bool) -> Option<(Option<char>
         }
         let drive = stripped.as_bytes()[0].to_ascii_lowercase() as char;
         let tail = &stripped[2..];
-        let segs = tail
+        let segs: Vec<String> = tail
             .split(['\\', '/'])
             .filter(|s| !s.is_empty())
             .map(|s| s.to_ascii_lowercase())
             .collect();
+        if segs.iter().any(|s| s == "." || s == "..") {
+            return None;
+        }
         Some((Some(drive), segs))
     } else {
         if !stripped.starts_with('/') {
             return None;
         }
-        let segs = stripped
+        let segs: Vec<String> = stripped
             .split('/')
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
+        if segs.iter().any(|s| s == "." || s == "..") {
+            return None;
+        }
         Some((None, segs))
     }
 }
@@ -201,9 +229,10 @@ fn segments_equal_ci(segs: &[String], expected: &[&str]) -> bool {
 /// Windows root and system-directory rules directly).
 pub(crate) fn classify_canonical_workspace_path(
     canonical_str: &str,
-    windows: bool,
+    os: WorkspaceOs,
     canonical_home: Option<&str>,
 ) -> Result<(), WorkspaceCwdError> {
+    let windows = os.is_windows();
     let Some((drive, segs)) = split_normalized_components(canonical_str, windows) else {
         return Err(WorkspaceCwdError::InvalidPath);
     };
@@ -223,8 +252,8 @@ pub(crate) fn classify_canonical_workspace_path(
     }
 
     // 3. Refuse the user's home directory itself and sensitive credential subdirs under it.
-    if let Some(home_raw) = canonical_home {
-        if let Some((home_drive, home_segs)) = split_normalized_components(home_raw, windows) {
+    if let Some(home_raw) = canonical_home
+        && let Some((home_drive, home_segs)) = split_normalized_components(home_raw, windows) {
             let same_root = drive == home_drive;
             let same_len = segs.len() == home_segs.len();
             let starts_with_home = same_root
@@ -248,7 +277,7 @@ pub(crate) fn classify_canonical_workspace_path(
                     ) {
                         return Err(WorkspaceCwdError::SensitiveDirectory);
                     }
-                    if !windows && first.eq_ignore_ascii_case("library") {
+                    if os == WorkspaceOs::MacOs && first.eq_ignore_ascii_case("library") {
                         return Err(WorkspaceCwdError::SensitiveDirectory);
                     }
                 }
@@ -262,7 +291,6 @@ pub(crate) fn classify_canonical_workspace_path(
                 }
             }
         }
-    }
 
     // 4. Refuse OS system directories (and their descendants) plus broad top-level mount roots.
     if windows {
@@ -313,13 +341,23 @@ pub(crate) fn classify_canonical_workspace_path(
             &["private", "var", "log"],
             &["private", "var", "spool"],
             &["private", "var", "vm"],
-            &["system"],
-            &["library"],
-            &["applications"],
         ];
         if UNIX_SENSITIVE_PREFIXES
             .iter()
             .any(|prefix| segments_have_prefix_ci(&segs, prefix))
+        {
+            return Err(WorkspaceCwdError::SensitiveDirectory);
+        }
+
+        const MACOS_SENSITIVE_PREFIXES: &[&[&str]] = &[
+            &["system"],
+            &["library"],
+            &["applications"],
+        ];
+        if os == WorkspaceOs::MacOs
+            && MACOS_SENSITIVE_PREFIXES
+                .iter()
+                .any(|prefix| segments_have_prefix_ci(&segs, prefix))
         {
             return Err(WorkspaceCwdError::SensitiveDirectory);
         }
@@ -419,7 +457,7 @@ pub(crate) fn validate_workspace_cwd_with_home(
     let canon_home_str = canon_home
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned());
-    classify_canonical_workspace_path(&canon_str, cfg!(windows), canon_home_str.as_deref())?;
+    classify_canonical_workspace_path(&canon_str, WorkspaceOs::current(), canon_home_str.as_deref())?;
 
     Ok(canonical)
 }
@@ -452,7 +490,7 @@ pub(crate) fn validate_workspace_cwd_on_load(raw: &str) -> Result<Option<String>
             let canon_home_str = canon_home
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned());
-            classify_canonical_workspace_path(trimmed, cfg!(windows), canon_home_str.as_deref())?;
+            classify_canonical_workspace_path(trimmed, WorkspaceOs::current(), canon_home_str.as_deref())?;
             Ok(None)
         }
         Err(other) => Err(other),
@@ -479,30 +517,25 @@ where
 {
     if let Some(raw_env) = env_lookup(WORKSPACE_CWD_ENV_VAR) {
         let trimmed = raw_env.trim();
-        if !trimmed.is_empty() {
-            if let Ok(canon) = validate_workspace_cwd(trimmed) {
+        if !trimmed.is_empty()
+            && let Ok(canon) = validate_workspace_cwd(trimmed) {
                 return (canon, WorkspaceCwdSource::Env);
             }
-        }
     }
 
-    if let Some(pid) = project_id {
-        if let Some(proj_cwd) = global
+    if let Some(pid) = project_id
+        && let Some(proj_cwd) = global
             .projects
             .get(pid)
             .and_then(|proj| proj.workspace_cwd.as_deref())
-        {
-            if let Ok(canon) = validate_workspace_cwd(proj_cwd) {
+            && let Ok(canon) = validate_workspace_cwd(proj_cwd) {
                 return (canon, WorkspaceCwdSource::Settings);
             }
-        }
-    }
 
-    if let Some(global_cwd) = global.workspace_cwd.as_deref() {
-        if let Ok(canon) = validate_workspace_cwd(global_cwd) {
+    if let Some(global_cwd) = global.workspace_cwd.as_deref()
+        && let Ok(canon) = validate_workspace_cwd(global_cwd) {
             return (canon, WorkspaceCwdSource::Settings);
         }
-    }
 
     let fallback = fallback_cwd
         .filter(|p| !p.as_os_str().is_empty())
@@ -522,6 +555,30 @@ pub(in crate::acp) fn resolve_startup_workspace_cwd(
 ) -> PathBuf {
     let global = settings_store.load().unwrap_or_default();
     resolve_workspace_cwd_with_env(&global, project_id, None, |k| std::env::var(k).ok()).0
+}
+
+pub(in crate::acp) struct SettingsSnapshot {
+    pub(in crate::acp) existed: bool,
+    pub(in crate::acp) global: GlobalSettings,
+}
+
+pub(in crate::acp) fn snapshot_settings(
+    store: &SettingsStore,
+) -> Result<SettingsSnapshot, SettingsError> {
+    let existed = std::fs::symlink_metadata(store.path()).is_ok();
+    let global = store.load()?;
+    Ok(SettingsSnapshot { existed, global })
+}
+
+pub(in crate::acp) fn restore_settings_snapshot(
+    store: &SettingsStore,
+    snapshot: &SettingsSnapshot,
+) {
+    if snapshot.existed {
+        let _ = store.save(&snapshot.global);
+    } else {
+        let _ = std::fs::remove_file(store.path());
+    }
 }
 
 fn map_settings_write_error(err: SettingsError) -> WorkspaceCwdError {
@@ -549,11 +606,10 @@ impl AcpRuntime {
         if self.shared.is_poisoned() {
             return Err(Refusal::HostUnavailable);
         }
-        if let Some(pid) = project_id {
-            if !is_valid_project_id(pid) {
+        if let Some(pid) = project_id
+            && !is_valid_project_id(pid) {
                 return Err(Refusal::InvalidRequest);
             }
-        }
         let (runtime_cwd, bound_project) = {
             let rt = self
                 .shared
@@ -579,6 +635,59 @@ impl AcpRuntime {
         })
     }
 
+    /// Shared runtime-state commit helper used by `set_workspace_cwd_with_env`
+    /// (both normal and `NOUS_HARNESS_CWD` branches) and
+    /// `sync_workspace_cwd_from_settings`.
+    ///
+    /// Lock rank: `1. runtime -> 2. policy`. Never holds locks across disk I/O
+    /// or `stop_child`. Returns `Ok(true)` when the caller must stop the idle
+    /// child outside locks, `Ok(false)` when no child stop is needed, or
+    /// `Err(WorkspaceCwdError::ThreadRunning)` if any thread is active.
+    fn commit_workspace_cwd_transition(
+        &self,
+        target_cwd: PathBuf,
+        stop_on_same_cwd: bool,
+    ) -> Result<bool, WorkspaceCwdError> {
+        let mut rt = self
+            .shared
+            .lock_runtime()
+            .map_err(|_| WorkspaceCwdError::HostUnavailable)?;
+        if rt
+            .threads
+            .iter()
+            .any(|thread| thread.status == "running" || thread.loading_session)
+        {
+            return Err(WorkspaceCwdError::ThreadRunning);
+        }
+        let changed = rt.meta.cwd != target_cwd;
+        if changed {
+            // Lock rank: 1. runtime -> 2. policy. Acquire before mutating `rt`
+            // so a poisoned policy lock fails closed without partial mutation.
+            let mut policy = self
+                .shared
+                .lock_policy()
+                .map_err(|_| WorkspaceCwdError::HostUnavailable)?;
+            rt.meta.cwd = target_cwd;
+            rt.meta.ready = false;
+            rt.meta.reason = None;
+            rt.threads.clear();
+            rt.turn_states.clear();
+            rt.thread_active_sources.clear();
+            rt.thread_handoff_summaries.clear();
+            rt.thread_task_ids.clear();
+            rt.meta.models.clear();
+            policy.thread_fallback_states.clear();
+            return Ok(true);
+        }
+        if stop_on_same_cwd {
+            rt.meta.ready = false;
+            rt.meta.reason = None;
+            crate::acp::turn_watchdog::mark_all_threads_for_session_recovery_in_rt(&mut rt);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub fn set_workspace_cwd(
         &self,
         path: &str,
@@ -591,19 +700,32 @@ impl AcpRuntime {
         &self,
         path: &str,
         project_id: Option<&str>,
-        mut env_lookup: F,
+        env_lookup: F,
     ) -> Result<WorkspaceCwdDto, WorkspaceCwdError>
     where
         F: FnMut(&str) -> Option<String>,
     {
+        self.set_workspace_cwd_with_env_and_hook(path, project_id, env_lookup, || {})
+    }
+
+    pub(in crate::acp) fn set_workspace_cwd_with_env_and_hook<F, H>(
+        &self,
+        path: &str,
+        project_id: Option<&str>,
+        mut env_lookup: F,
+        before_commit_hook: H,
+    ) -> Result<WorkspaceCwdDto, WorkspaceCwdError>
+    where
+        F: FnMut(&str) -> Option<String>,
+        H: FnOnce(),
+    {
         if self.shared.is_poisoned() {
             return Err(WorkspaceCwdError::HostUnavailable);
         }
-        if let Some(pid) = project_id {
-            if !is_valid_project_id(pid) {
+        if let Some(pid) = project_id
+            && !is_valid_project_id(pid) {
                 return Err(WorkspaceCwdError::InvalidProjectId);
             }
-        }
         let bound_project = {
             let rt = self
                 .shared
@@ -622,142 +744,122 @@ impl AcpRuntime {
         let canonical = validate_workspace_cwd(path)?;
         let canonical_str = canonical.to_string_lossy().into_owned();
 
+        let applies_to_runtime = project_id.is_none()
+            || bound_project.is_none()
+            || project_id == bound_project.as_deref();
+
+        // Snapshot prior settings before writing so a TOCTOU refusal during
+        // runtime commit restores `settings.json` cleanly and keeps
+        // `acp_get_workspace_cwd` synchronized with `rt.meta.cwd`.
+        let prev_snapshot =
+            snapshot_settings(&self.shared.settings_store).map_err(map_settings_write_error)?;
+
         let clear_bound_project_override = if project_id.is_none() {
             bound_project.as_deref()
         } else {
             None
         };
-        let updated_global = self
+        let _updated_global = self
             .shared
             .settings_store
             .set_workspace_cwd(&canonical_str, project_id, clear_bound_project_override)
             .map_err(map_settings_write_error)?;
 
-        let applies_to_runtime =
-            project_id.is_none() || project_id == bound_project.as_deref();
+        before_commit_hook();
 
         // `NOUS_HARNESS_CWD` always wins over persisted settings when non-empty and valid.
-        if let Some(raw_env) = env_lookup(WORKSPACE_CWD_ENV_VAR) {
-            let trimmed = raw_env.trim();
-            if !trimmed.is_empty() {
-                if let Ok(env_canon) = validate_workspace_cwd(trimmed) {
-                    if applies_to_runtime {
-                        let needs_stop = {
-                            let mut rt = self
-                                .shared
-                                .lock_runtime()
-                                .map_err(|_| WorkspaceCwdError::HostUnavailable)?;
-                            if rt
-                                .threads
-                                .iter()
-                                .any(|thread| thread.status == "running" || thread.loading_session)
-                            {
-                                return Err(WorkspaceCwdError::ThreadRunning);
-                            }
-                            if rt.meta.cwd != env_canon {
-                                rt.meta.cwd = env_canon.clone();
-                                rt.meta.ready = false;
-                                rt.meta.reason = None;
-                                true
-                            } else {
-                                false
-                            }
-                        };
-                        if needs_stop {
-                            self.stop_child(Duration::from_secs(2));
-                        }
-                    }
-                    return Ok(WorkspaceCwdDto {
-                        cwd: env_canon.to_string_lossy().into_owned(),
-                        source: WorkspaceCwdSource::Env,
-                    });
-                }
-            }
-        }
+        let env_canon = env_lookup(WORKSPACE_CWD_ENV_VAR)
+            .map(|raw| raw.trim().to_string())
+            .filter(|trimmed| !trimmed.is_empty())
+            .and_then(|trimmed| validate_workspace_cwd(&trimmed).ok());
+
+        let (target_cwd, stop_on_same_cwd, response) = if let Some(env_dir) = env_canon {
+            let env_str = env_dir.to_string_lossy().into_owned();
+            (
+                env_dir,
+                false,
+                WorkspaceCwdDto {
+                    cwd: env_str,
+                    source: WorkspaceCwdSource::Env,
+                },
+            )
+        } else {
+            (
+                canonical,
+                true,
+                WorkspaceCwdDto {
+                    cwd: canonical_str,
+                    source: WorkspaceCwdSource::Settings,
+                },
+            )
+        };
 
         if applies_to_runtime {
-            {
-                let mut rt = self
-                    .shared
-                    .lock_runtime()
-                    .map_err(|_| WorkspaceCwdError::HostUnavailable)?;
-                if rt
-                    .threads
-                    .iter()
-                    .any(|thread| thread.status == "running" || thread.loading_session)
-                {
-                    return Err(WorkspaceCwdError::ThreadRunning);
+            match self.commit_workspace_cwd_transition(target_cwd, stop_on_same_cwd) {
+                Ok(should_stop) => {
+                    if should_stop {
+                        self.stop_child(Duration::from_secs(2));
+                    }
                 }
-                let changed = rt.meta.cwd != canonical;
-                rt.meta.cwd = canonical.clone();
-                rt.meta.ready = false;
-                rt.meta.reason = None;
-                if changed {
-                    rt.threads.clear();
-                    rt.turn_states.clear();
-                    rt.thread_active_sources.clear();
-                    rt.thread_handoff_summaries.clear();
-                    rt.thread_task_ids.clear();
-                    rt.meta.models.clear();
+                Err(err) => {
+                    restore_settings_snapshot(&self.shared.settings_store, &prev_snapshot);
+                    return Err(err);
                 }
             }
-            self.stop_child(Duration::from_secs(2));
         }
 
-        let _ = updated_global;
-        Ok(WorkspaceCwdDto {
-            cwd: canonical_str,
-            source: WorkspaceCwdSource::Settings,
-        })
+        Ok(response)
     }
 
     pub(in crate::acp) fn sync_workspace_cwd_from_settings(&self, global: &GlobalSettings) {
-        if self.shared.is_poisoned() {
-            return;
-        }
-        let (bound_project, cur_cwd, any_running) = {
-            let Ok(rt) = self.shared.lock_runtime() else {
-                return;
-            };
-            let busy = rt
-                .threads
-                .iter()
-                .any(|thread| thread.status == "running" || thread.loading_session);
-            (rt.meta.project_id.clone(), rt.meta.cwd.clone(), busy)
-        };
-        if any_running {
-            return;
-        }
-        let (next_cwd, _) = resolve_workspace_cwd_with_env(
+        let _ = self.sync_workspace_cwd_from_settings_for_project(global, None, false);
+    }
+
+    pub(in crate::acp) fn sync_workspace_cwd_from_settings_for_project(
+        &self,
+        global: &GlobalSettings,
+        project_id: Option<&str>,
+        preserve_current_when_unset: bool,
+    ) -> Result<(), WorkspaceCwdError> {
+        self.sync_workspace_cwd_from_settings_with_env(
             global,
-            bound_project.as_deref(),
-            None,
+            project_id,
+            preserve_current_when_unset,
             |k| std::env::var(k).ok(),
-        );
-        if next_cwd == cur_cwd {
-            return;
+        )
+    }
+
+    pub(in crate::acp) fn sync_workspace_cwd_from_settings_with_env<F>(
+        &self,
+        global: &GlobalSettings,
+        project_id: Option<&str>,
+        preserve_current_when_unset: bool,
+        env_lookup: F,
+    ) -> Result<(), WorkspaceCwdError>
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        if self.shared.is_poisoned() {
+            return Err(WorkspaceCwdError::HostUnavailable);
         }
-        {
-            let Ok(mut rt) = self.shared.lock_runtime() else {
-                return;
-            };
-            if rt
-                .threads
-                .iter()
-                .any(|thread| thread.status == "running" || thread.loading_session)
-            {
-                return;
-            }
-            rt.meta.cwd = next_cwd;
-            rt.meta.ready = false;
-            rt.meta.reason = None;
-            rt.threads.clear();
-            rt.turn_states.clear();
-            rt.thread_active_sources.clear();
-            rt.thread_handoff_summaries.clear();
-            rt.thread_task_ids.clear();
-            rt.meta.models.clear();
+        let (bound_project, cur_cwd) = {
+            let rt = self
+                .shared
+                .lock_runtime()
+                .map_err(|_| WorkspaceCwdError::HostUnavailable)?;
+            (rt.meta.project_id.clone(), rt.meta.cwd.clone())
+        };
+        let effective_project = bound_project.as_deref().or(project_id);
+        let fallback_cwd = if preserve_current_when_unset {
+            Some(cur_cwd.as_path())
+        } else {
+            None
+        };
+        let (next_cwd, _) =
+            resolve_workspace_cwd_with_env(global, effective_project, fallback_cwd, env_lookup);
+        if self.commit_workspace_cwd_transition(next_cwd, false)? {
+            self.stop_child(Duration::from_secs(2));
         }
-        self.stop_child(Duration::from_secs(2));
+        Ok(())
     }
 }

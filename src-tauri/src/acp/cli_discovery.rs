@@ -31,6 +31,7 @@ pub const MAX_PATH_ENTRIES: usize = 128;
 const MAX_RAW_PATH_SEGMENTS: usize = 4096;
 pub const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const VERSION_PROBE_MAX_BYTES: usize = 256;
+const VERSION_PROBE_DRAIN_MAX_BYTES: usize = 4096;
 const VERSION_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(60);
 const VERSION_CACHE_MAX_ENTRIES: usize = 64;
 
@@ -434,16 +435,30 @@ pub(crate) fn clear_version_cache_for_test() {
 fn read_bounded_version_bytes<R: Read>(mut reader: R, limit: usize) -> (Vec<u8>, bool) {
     let mut buf = Vec::with_capacity(limit.min(256));
     let mut chunk = [0u8; 64];
-    let mut hit_cap = false;
     while buf.len() < limit {
         let remaining = limit - buf.len();
         let to_read = remaining.min(chunk.len());
         match reader.read(&mut chunk[..to_read]) {
+            Ok(0) => return (buf, false),
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return (buf, false),
+        }
+    }
+    // Drain and discard a bounded tail while keeping only the first `limit`
+    // bytes so moderately verbose `--version` outputs and usage/error banners
+    // exit cleanly with their real exit status instead of premature SIGPIPE.
+    let mut drained = 0usize;
+    let mut discard = [0u8; 256];
+    let mut hit_drain_cap = false;
+    while drained < VERSION_PROBE_DRAIN_MAX_BYTES {
+        let to_read = (VERSION_PROBE_DRAIN_MAX_BYTES - drained).min(discard.len());
+        match reader.read(&mut discard[..to_read]) {
             Ok(0) => break,
             Ok(n) => {
-                buf.extend_from_slice(&chunk[..n]);
-                if buf.len() >= limit {
-                    hit_cap = true;
+                drained += n;
+                if drained >= VERSION_PROBE_DRAIN_MAX_BYTES {
+                    hit_drain_cap = true;
                     break;
                 }
             }
@@ -451,7 +466,7 @@ fn read_bounded_version_bytes<R: Read>(mut reader: R, limit: usize) -> (Vec<u8>,
             Err(_) => break,
         }
     }
-    (buf, hit_cap)
+    (buf, hit_drain_cap)
 }
 
 pub(crate) fn parse_sanitized_version_line(raw_bytes: &[u8]) -> Option<String> {
@@ -469,6 +484,19 @@ pub(crate) fn parse_sanitized_version_line(raw_bytes: &[u8]) -> Option<String> {
         return None;
     }
     Some(line.to_string())
+}
+
+fn is_broken_pipe_exit(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal() == Some(13) || status.code() == Some(141)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        false
+    }
 }
 
 /// Run `<binary> --version` with strict bounds:
@@ -522,16 +550,17 @@ pub(crate) fn probe_version_line_uncached(binary: &Path, timeout: Duration) -> O
     let read_wait = deadline
         .saturating_duration_since(Instant::now())
         .max(Duration::from_millis(50));
-    let Ok((bytes, hit_cap)) = rx.recv_timeout(read_wait) else {
+    let Ok((bytes, hit_drain_cap)) = rx.recv_timeout(read_wait) else {
         process_tree::cleanup_detached_descendants(child_pid, Duration::from_millis(300));
         let _ = slot.take();
         return None;
     };
     let _ = slot.take();
 
-    // Accept exit 0, or a non-zero exit caused by closing the stdout pipe early
-    // once the strict 256-byte read cap was reached (e.g. SIGPIPE / EPIPE / 141).
-    if !status.success() && !hit_cap {
+    // Accept exit 0, or a Unix broken-pipe exit (SIGPIPE / 141) caused solely
+    // by closing stdout after reaching the bounded drain ceiling.
+    // Non-zero exits (e.g. exit 1/2 verbose usage banners) are rejected.
+    if !status.success() && !(hit_drain_cap && is_broken_pipe_exit(status)) {
         return None;
     }
     parse_sanitized_version_line(&bytes)

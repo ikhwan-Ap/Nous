@@ -26,6 +26,9 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 const MAX_SIGTERM_GRACE: Duration = Duration::from_secs(1);
 
+#[cfg(windows)]
+const MIN_WINDOWS_TASKKILL_WAIT: Duration = Duration::from_millis(250);
+
 /// Configure `cmd` to launch in its own OS process group.
 pub(crate) fn configure_process_group(cmd: &mut Command) {
     #[cfg(unix)]
@@ -62,6 +65,12 @@ mod unix_pg {
 
     /// Returns `Some(pgid)` iff `raw_pid` is a valid positive PID that leads its
     /// own process group distinct from this process's process group.
+    ///
+    /// Must be called strictly before `child.try_wait()` while the unreaped
+    /// `std::process::Child` keeps `raw_pid` pinned in the kernel process table.
+    /// On Darwin/macOS, `getpgid(pid)` returns `ESRCH` once a group leader
+    /// enters `SZOMB` even while grandchildren remain alive in `pgid == pid`;
+    /// checking `group_alive(pid)` while `pid` is still pinned covers that case.
     pub(super) fn verified_owned_pgid(raw_pid: u32) -> Option<i32> {
         let pid = i32::try_from(raw_pid).ok()?;
         if pid <= 1 {
@@ -71,10 +80,16 @@ mod unix_pg {
         // SAFETY: `getpgid` takes a scalar PID and has no Rust aliasing invariants.
         let child_pgid = unsafe { getpgid(pid) };
         if child_pgid == pid && child_pgid > 1 && child_pgid != own {
-            Some(child_pgid)
-        } else {
-            None
+            return Some(child_pgid);
         }
+        if child_pgid < 0
+            && io::Error::last_os_error().raw_os_error() == Some(ESRCH)
+            && pid != own
+            && group_alive(pid)
+        {
+            return Some(pid);
+        }
+        None
     }
 
     /// Send `sig` to the verified process group `-pgid`.
@@ -178,10 +193,11 @@ fn terminate_windows_tree(pid: u32, deadline: Instant) {
     else {
         return;
     };
+    let effective_deadline = deadline.max(Instant::now() + MIN_WINDOWS_TASKKILL_WAIT);
     loop {
         match killer.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if Instant::now() >= deadline => {
+            Ok(None) if Instant::now() >= effective_deadline => {
                 let _ = killer.kill();
                 let _ = killer.wait();
                 break;
@@ -322,11 +338,10 @@ pub(in crate::acp) fn reap_child(child: &mut Option<Child>, deadline: Duration) 
                 Err(_) => break,
             }
         }
-        if let Some(status) = reaped_status {
-            if owned_pgid.is_none_or(|pgid| !unix_pg::group_alive(pgid)) {
+        if let Some(status) = reaped_status
+            && owned_pgid.is_none_or(|pgid| !unix_pg::group_alive(pgid)) {
                 return ReapOutcome::Reaped(status);
             }
-        }
         std::thread::sleep(Duration::from_millis(10));
     }
 
@@ -346,11 +361,10 @@ pub(in crate::acp) fn reap_child(child: &mut Option<Child>, deadline: Duration) 
                 Err(_) => return ReapOutcome::TimedOut,
             }
         }
-        if let Some(status) = reaped_status {
-            if owned_pgid.is_none_or(|pgid| !unix_pg::group_alive(pgid)) {
+        if let Some(status) = reaped_status
+            && owned_pgid.is_none_or(|pgid| !unix_pg::group_alive(pgid)) {
                 return ReapOutcome::Reaped(status);
             }
-        }
         if Instant::now() >= total_deadline {
             return match reaped_status {
                 Some(status) => ReapOutcome::Reaped(status),

@@ -641,8 +641,8 @@ impl AcpRuntime {
                 |k| std::env::var(k).ok(),
             );
             self.set_permission_policy(effective.permissions.to_permission_policy());
-            if let Some(ref pid) = clean {
-                if global
+            if let Some(ref pid) = clean
+                && global
                     .projects
                     .get(pid)
                     .and_then(|p| p.workspace_cwd.as_deref())
@@ -650,7 +650,6 @@ impl AcpRuntime {
                 {
                     self.sync_workspace_cwd_from_settings(&global);
                 }
-            }
         }
     }
 
