@@ -79,8 +79,19 @@ function splitSqlStatements(sql: string): string[] {
   const statements: string[] = [];
   let current = '';
   let inSingleQuote = false;
+  let dollarTag: string | null = null;
   for (let i = 0; i < cleaned.length; i += 1) {
     const ch = cleaned[i];
+    if (dollarTag !== null) {
+      if (cleaned.startsWith(dollarTag, i)) {
+        current += dollarTag;
+        i += dollarTag.length - 1;
+        dollarTag = null;
+        continue;
+      }
+      current += ch;
+      continue;
+    }
     if (ch === "'") {
       if (inSingleQuote && cleaned[i + 1] === "'") {
         current += "''";
@@ -90,6 +101,15 @@ function splitSqlStatements(sql: string): string[] {
       inSingleQuote = !inSingleQuote;
       current += ch;
       continue;
+    }
+    if (!inSingleQuote && ch === '$') {
+      const tagMatch = /^\$[a-zA-Z0-9_]*\$/.exec(cleaned.slice(i));
+      if (tagMatch) {
+        dollarTag = tagMatch[0];
+        current += dollarTag;
+        i += dollarTag.length - 1;
+        continue;
+      }
     }
     if (ch === ';' && !inSingleQuote) {
       const trimmed = current.trim();
@@ -144,6 +164,17 @@ export function parseNousEventsDdl(sql: string, target: ParsedNousEventsDdl = {
   indexes: new Map(),
 }): ParsedNousEventsDdl {
   for (const statement of splitSqlStatements(sql)) {
+    const doBlockMatch = /^DO\s+(\$[a-zA-Z0-9_]*\$)([\s\S]*?)\1(?:\s+LANGUAGE\s+[a-z_]+)?$/i.exec(statement);
+    if (doBlockMatch) {
+      for (const rawInner of splitSqlStatements(doBlockMatch[2])) {
+        const stripped = rawInner
+          .replace(/^(?:(?:DECLARE\b[\s\S]*?)?\bBEGIN\b\s*|(?:(?:ELS)?IF\b[\s\S]*?\bTHEN\b|ELSE|LOOP)\s*)+/i, '')
+          .trim();
+        if (stripped) parseNousEventsDdl(`${stripped};`, target);
+      }
+      continue;
+    }
+
     const createTableMatch = /^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?"?nous_events"?\s*\(/i.exec(statement);
     if (createTableMatch) {
       const openIdx = createTableMatch[0].length - 1;
