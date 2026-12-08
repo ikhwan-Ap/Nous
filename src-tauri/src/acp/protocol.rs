@@ -11,6 +11,52 @@ use std::time::Duration;
 pub(in crate::acp) const MESSAGE_LIMIT: usize = 48;
 pub(in crate::acp) const TEXT_LIMIT: usize = 8_000;
 
+pub(in crate::acp) fn classify_jsonrpc_error(err: &Value) -> &'static str {
+    let msg = err.get("message").and_then(Value::as_str).unwrap_or("");
+    if msg == "grok_not_honoring_permissions" {
+        return "grok_not_honoring_permissions";
+    }
+    let code = err.get("code").and_then(Value::as_i64);
+    let data_reason = err
+        .pointer("/data/reason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        data_reason.as_str(),
+        "claude_subscription_not_supported" | "auth_required" | "authentication_required"
+    ) {
+        return "auth_required";
+    }
+    let startup_failure = err
+        .pointer("/data/startupFailureReason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        startup_failure.as_str(),
+        "gateway_signin_required" | "org_pin_mismatch" | "org_config_refused"
+    ) {
+        return "auth_required";
+    }
+    if code == Some(-32000) {
+        let lower = msg.trim().to_ascii_lowercase();
+        if lower.contains("auth")
+            || lower.contains("sign in")
+            || lower.contains("login")
+            || lower.contains("logged out")
+            || lower.contains("subscription")
+            || lower.contains("api key")
+            || lower.contains("console account")
+        {
+            return "auth_required";
+        }
+    }
+    "harness_refused"
+}
+
 impl AcpRuntime {
     pub(in crate::acp) fn request(
         self: &Arc<Self>,
@@ -74,15 +120,7 @@ impl AcpRuntime {
         let result = match receiver.recv_timeout(timeout) {
             Ok(value) => {
                 if let Some(err) = value.get("error") {
-                    let msg = err
-                        .get("message")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if msg == "grok_not_honoring_permissions" {
-                        Err("grok_not_honoring_permissions".into())
-                    } else {
-                        Err("harness_refused".into())
-                    }
+                    Err(classify_jsonrpc_error(err).into())
                 } else {
                     Ok(value.get("result").cloned().unwrap_or(json!({})))
                 }

@@ -1,5 +1,9 @@
 //! The Nous desktop host.
 //!
+//! FROZEN terminal lane (US-25): kept for the official claude CLI in a terminal;
+//! do not extend. Claude on the desk runs over ACP via claude-agent-acp
+//! (`acp/harnesses/claude.rs`).
+//!
 //! Wires the adapter to a Tauri window: the window owns the UI, Rust owns the
 //! CLI process, and the two speak the `nous_local_host/v1` envelope defined in
 //! `docs/plans/contracts/NOUS_TAURI_HOST_ADAPTER_V1.md`.

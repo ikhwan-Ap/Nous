@@ -31,7 +31,7 @@ export const ACP_ACTIVITIES = [
 ] as const;
 export type AcpActivityKind = (typeof ACP_ACTIVITIES)[number];
 
-export const ACP_HARNESSES = ['grok-build', 'cursor-agent', 'agy'] as const;
+export const ACP_HARNESSES = ['grok-build', 'cursor-agent', 'agy', 'claude-code'] as const;
 export type AcpHarnessName = (typeof ACP_HARNESSES)[number];
 
 export const ACP_ACTIVE_SOURCES = ['env', 'keychain', 'cli_login', 'none'] as const;

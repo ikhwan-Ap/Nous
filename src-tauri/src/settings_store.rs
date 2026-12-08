@@ -24,13 +24,13 @@ pub const MAX_FALLBACK_HOPS: u8 = 1;
 pub const DEFAULT_FALLBACK_COOLDOWN_SECONDS: u64 = 300;
 pub const FALLBACK_COOLDOWN_MS: u64 = 300_000;
 
-pub const PROVIDER_IDS: &[&str] = &["grok-build", "cursor-agent", "agy", "jev"];
-pub const DESK_HARNESS_IDS: &[&str] = &["grok-build", "cursor-agent", "agy"];
+pub const PROVIDER_IDS: &[&str] = &["grok-build", "cursor-agent", "agy", "claude-code", "jev"];
+pub const DESK_HARNESS_IDS: &[&str] = &["grok-build", "cursor-agent", "agy", "claude-code"];
 pub const K2_ALLOWED_ADAPTERS: &[&str] = &["jev", "grok-build", "cursor-agent"];
-/// Harnesses whose live acceptance is currently held (`OQ-7` / v2.4 `H4`).
+/// Harnesses whose live acceptance is currently held (`OQ-7` / v2.4 `H4` / US-25).
 /// Operators may still select them explicitly on the desk, but they are excluded
 /// from automatic fallback target selection.
-pub const HELD_FALLBACK_HARNESSES: &[&str] = &["grok-build"];
+pub const HELD_FALLBACK_HARNESSES: &[&str] = &["grok-build", "claude-code"];
 
 const MAX_SETTINGS_FILE_BYTES: u64 = 256 * 1024;
 const MAX_LAUNCH_ARGS: usize = 32;
@@ -174,6 +174,11 @@ pub struct ProviderSettings {
     pub auth_mode: AuthMode,
     #[serde(default)]
     pub api_key: SecretSetting,
+    /// `claude-code` only (US-25): when `true`, spawn `claude-agent-acp` with
+    /// `--hide-claude-auth` and allow Nous's configured Claude API key secret
+    /// to be injected (blocks claude.ai subscription logins). Default `false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub claude_api_key_only: bool,
     /// Present for `jev` (`K2 System One`): `'jev' | 'grok-build' | 'cursor-agent'` (never `'agy'`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter: Option<K2AdapterKind>,
@@ -191,6 +196,7 @@ impl ProviderSettings {
             launch_args: Vec::new(),
             auth_mode: AuthMode::CliLogin,
             api_key: SecretSetting::LiteralRef { configured: false },
+            claude_api_key_only: false,
             adapter: if provider_id == "jev" {
                 Some(K2AdapterKind::Jev)
             } else {
@@ -298,6 +304,8 @@ pub struct ProviderSettingsPatch {
     pub auth_mode: Option<AuthMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<SecretSetting>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_api_key_only: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adapter: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -430,6 +438,10 @@ pub struct SettingsViewDto {
 
 const fn default_true() -> bool {
     true
+}
+
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 const fn default_schema_version() -> u32 {
@@ -628,7 +640,10 @@ fn validate_selected_model(raw: &str) -> Result<String, SettingsError> {
         || trimmed.contains("--")
         || !trimmed.bytes().all(|b| {
             b.is_ascii_alphanumeric()
-                || matches!(b, b'.' | b'_' | b'-' | b':' | b'/' | b'[' | b']' | b'=' | b',')
+                || matches!(
+                    b,
+                    b'.' | b'_' | b'-' | b':' | b'/' | b'[' | b']' | b'=' | b',' | b'@'
+                )
         })
     {
         return Err(SettingsError::InvalidModel("invalid_selected_model"));
@@ -752,6 +767,11 @@ fn validate_and_normalize_provider(
     settings.binary_path = validate_binary_path(&settings.binary_path)?;
     settings.launch_args = validate_launch_args(&settings.launch_args)?;
     settings.api_key = validate_secret_setting(&settings.api_key)?;
+    if provider_id != "claude-code" && settings.claude_api_key_only {
+        return Err(SettingsError::InvalidPolicy(
+            "claude_api_key_only_only_valid_on_claude_code",
+        ));
+    }
     if provider_id == "jev" {
         if settings.adapter.is_none() {
             settings.adapter = Some(K2AdapterKind::Jev);
@@ -822,6 +842,11 @@ fn validate_project_patch(
         }
         if let Some(ref key) = p_patch.api_key {
             p_patch.api_key = Some(validate_secret_setting(key)?);
+        }
+        if p_patch.claude_api_key_only.is_some() && provider_id != "claude-code" {
+            return Err(SettingsError::InvalidPolicy(
+                "claude_api_key_only_only_valid_on_claude_code",
+            ));
         }
         if let Some(ref adapter_raw) = p_patch.adapter {
             if provider_id != "jev" {
@@ -966,6 +991,15 @@ fn apply_provider_patch(
         base.api_key = validate_secret_setting(key)?;
         provenance.insert(format!("{prefix}.apiKey"), layer);
     }
+    if let Some(api_only) = patch.claude_api_key_only {
+        if provider_id != "claude-code" {
+            return Err(SettingsError::InvalidPolicy(
+                "claude_api_key_only_only_valid_on_claude_code",
+            ));
+        }
+        base.claude_api_key_only = api_only;
+        provenance.insert(format!("{prefix}.claudeApiKeyOnly"), layer);
+    }
     if let Some(ref adapter_raw) = patch.adapter {
         if provider_id != "jev" {
             return Err(SettingsError::InvalidPolicy(
@@ -1065,6 +1099,16 @@ where
                 SettingProvenance::Global
             },
         );
+        if *id == "claude-code" {
+            provenance.insert(
+                format!("{pfx}.claudeApiKeyOnly"),
+                if cur_p.claude_api_key_only == def_p.claude_api_key_only {
+                    SettingProvenance::Default
+                } else {
+                    SettingProvenance::Global
+                },
+            );
+        }
         if *id == "jev" {
             provenance.insert(
                 format!("{pfx}.adapter"),
@@ -1407,6 +1451,9 @@ impl SettingsStore {
                 }
                 if p_patch.api_key.is_some() {
                     entry.api_key = p_patch.api_key;
+                }
+                if p_patch.claude_api_key_only.is_some() {
+                    entry.claude_api_key_only = p_patch.claude_api_key_only;
                 }
                 if p_patch.adapter.is_some() {
                     entry.adapter = p_patch.adapter;

@@ -866,8 +866,8 @@ fn continue_thread_cursor_to_agy_delivers_k5_and_bounded_handoff_and_never_defau
     assert_eq!(blocks2.len(), 1);
     assert_eq!(blocks2[0]["text"], "Second turn check");
 
-    // 5. Reject unsupported harness (`claude-code`) and unknown priorExecutionId.
-    let bad_harness = runtime.continue_thread(&prior_exec_id, "claude-code", None);
+    // 5. Reject unsupported harness (`unknown-harness`) and unknown priorExecutionId.
+    let bad_harness = runtime.continue_thread(&prior_exec_id, "unknown-harness", None);
     assert!(!bad_harness.ok);
     assert_eq!(bad_harness.reason.as_deref(), Some("harness_unsupported"));
     let bad_prior = runtime.continue_thread("desktop.exec.missing", "agy", None);

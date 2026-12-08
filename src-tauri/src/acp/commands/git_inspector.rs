@@ -1019,7 +1019,7 @@ pub(in crate::acp) fn build_git_sha_record_payload(
     files_changed_count: usize,
 ) -> Value {
     let valid_harness = match harness {
-        "grok-build" | "cursor-agent" | "agy" => harness,
+        "grok-build" | "cursor-agent" | "agy" | "claude-code" => harness,
         _ => "cursor-agent",
     };
     let clamped_count = files_changed_count.min(MAX_RECORDED_FILES_COUNT);

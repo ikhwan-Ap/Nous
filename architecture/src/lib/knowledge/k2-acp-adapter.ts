@@ -139,7 +139,14 @@ export function scrubK2AcpChildEnv(
     ) {
       continue;
     }
-    if (upper === 'GEMINI_API_KEY') continue;
+    if (
+      upper === 'GEMINI_API_KEY'
+      || upper === 'ANTHROPIC_API_KEY'
+      || upper === 'ANTHROPIC_AUTH_TOKEN'
+      || upper === 'CLAUDE_CODE_OAUTH_TOKEN'
+    ) {
+      continue;
+    }
 
     if (upper === 'XAI_API_KEY') {
       if (kind !== 'grok-build') continue;

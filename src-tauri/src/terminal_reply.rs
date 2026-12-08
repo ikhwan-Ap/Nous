@@ -1,5 +1,9 @@
 //! Narrow renderer terminal replies, separate from user input and readiness.
 //! Rust validates ownership and emits fixed bytes; it never parses CLI output.
+//!
+//! FROZEN terminal lane (US-25): kept for the official claude CLI in a terminal;
+//! do not extend. Claude on the desk runs over ACP via claude-agent-acp
+//! (`acp/harnesses/claude.rs`).
 use crate::contract::{HostControlIdentity, Refusal};
 use crate::host::{Host, ProcessTransport};
 use crate::ipc::CallerContext;

@@ -222,6 +222,12 @@ pub fn settings_update_impl(
         .apply_update(patch)
         .map_err(map_settings_error)?;
 
+    let applies_to_runtime =
+        project_id.is_none() || project_id.as_deref() == bound_project.as_deref();
+    if applies_to_runtime {
+        runtime.invalidate_stale_child_if_idle();
+    }
+
     let readiness = runtime.harness_readiness_map_for_project(&updated_global, project_id.as_deref());
     let effective = resolve_effective_settings(
         &updated_global,
@@ -230,8 +236,6 @@ pub fn settings_update_impl(
         |k| std::env::var(k).ok(),
     );
 
-    let applies_to_runtime =
-        project_id.is_none() || project_id.as_deref() == bound_project.as_deref();
     if applies_to_runtime {
         let bound_effective_owned;
         let runtime_effective = if project_id.as_deref() == bound_project.as_deref() {
@@ -390,6 +394,7 @@ pub fn secret_set_impl(
         .settings_store()
         .set_keychain_configured(trimmed_provider, true)
         .map_err(map_settings_error)?;
+    runtime.invalidate_stale_child_if_idle();
     let bound_project = runtime.bound_project_id();
     let all = provider_status_impl(runtime, bound_project.as_deref())?;
     all.into_iter()
@@ -416,6 +421,7 @@ pub fn secret_delete_impl(
         .settings_store()
         .set_keychain_configured(trimmed_provider, false)
         .map_err(map_settings_error)?;
+    runtime.invalidate_stale_child_if_idle();
     let bound_project = runtime.bound_project_id();
     let all = provider_status_impl(runtime, bound_project.as_deref())?;
     all.into_iter()

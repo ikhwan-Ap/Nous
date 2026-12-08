@@ -83,6 +83,9 @@ test('isolateK2WorkerEnv strips unrelated harness keys and blank tokens while cr
       XAI_API_KEY: 'xai-fake-should-be-stripped',
       CURSOR_API_KEY: 'cur-fake-should-be-stripped',
       GEMINI_API_KEY: 'gem-fake-should-be-stripped',
+      ANTHROPIC_API_KEY: 'sk-ant-fake-should-be-stripped',
+      ANTHROPIC_AUTH_TOKEN: 'auth-fake-should-be-stripped',
+      CLAUDE_CODE_OAUTH_TOKEN: 'oauth-fake-should-be-stripped',
       NOUS_K2_JEV_TOKEN: sentinel,
       NOUS_K2_ACTIVE_SOURCE: 'keychain',
     });
@@ -90,6 +93,9 @@ test('isolateK2WorkerEnv strips unrelated harness keys and blank tokens while cr
     assert.equal('XAI_API_KEY' in isolated, false);
     assert.equal('CURSOR_API_KEY' in isolated, false);
     assert.equal('GEMINI_API_KEY' in isolated, false);
+    assert.equal('ANTHROPIC_API_KEY' in isolated, false);
+    assert.equal('ANTHROPIC_AUTH_TOKEN' in isolated, false);
+    assert.equal('CLAUDE_CODE_OAUTH_TOKEN' in isolated, false);
     assert.equal(isolated.NOUS_K2_JEV_TOKEN, sentinel);
     assert.equal(isolated.NOUS_K2_ACTIVE_SOURCE, 'keychain');
 
